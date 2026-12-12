@@ -20,6 +20,10 @@ struct NativeAudioVoiceParams {
   float rolloff;
 };
 
+#ifdef ICICLE_MOBILE_AUDIO
+extern "C" {
+int32_t nativeAudioSetPlaying(uint64_t handle, int32_t active);
+#endif
 uint64_t createNativeAudioEngine(int32_t headlessNull);
 void destroyNativeAudioEngine(uint64_t handle);
 int32_t nativeAudioGetState(uint64_t handle);  // 0=closed, 1=headless, 2=running
@@ -35,5 +39,8 @@ void nativeAudioSetListener(
     float fx, float fy, float fz,
     float ux, float uy, float uz,
     float gain);
+#ifdef ICICLE_MOBILE_AUDIO
+}
+#endif
 
 }  // namespace icicle::desktop

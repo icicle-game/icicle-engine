@@ -360,7 +360,8 @@ public sealed partial class McpServer
                 if (string.IsNullOrWhiteSpace(line))
                     continue;
 
-                inFlight.RemoveAll(static t => t.IsCompleted);
+                // Failed writes must still be observed by the next drain.
+                inFlight.RemoveAll(static t => t.IsCompletedSuccessfully);
                 if (CanDispatchConcurrently(line))
                 {
                     var callTask = HandleMessageAsync(line, cancellationToken);

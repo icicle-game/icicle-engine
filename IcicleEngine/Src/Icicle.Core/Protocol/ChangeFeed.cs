@@ -28,7 +28,7 @@ public sealed record WorldChanges(
             var so = new JsonObject
             {
                 ["kind"] = s.Kind,
-                ["entity"] = s.Entity.Raw,
+                ["entity"] = ValueCodec.EncodeEntityId(s.Entity),
                 ["components"] = JsonUtil.StringArray(s.Components),
             };
             if (s.SceneId is not null) so["sceneId"] = s.SceneId;
@@ -39,7 +39,7 @@ public sealed record WorldChanges(
         {
             chArr.Add((JsonNode?)new JsonObject
             {
-                ["entity"] = c.Entity.Raw,
+                ["entity"] = ValueCodec.EncodeEntityId(c.Entity),
                 ["components"] = JsonUtil.StringArray(c.Components),
             });
         }

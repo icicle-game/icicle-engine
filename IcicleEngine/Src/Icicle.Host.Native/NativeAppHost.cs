@@ -18,6 +18,7 @@ public sealed record LentHostOptions
     public IHostInput? Input { get; init; }
     public IHostAudio? Audio { get; init; }
     public IHostStorage? Storage { get; init; }
+    public Func<string, IHostStorage>? ProjectStorage { get; init; }
     public Func<uint, Task<HostFontFile?>>? FontFallback { get; init; }
     public INativeUpscaler? Upscaler { get; init; }
     public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets { get; init; }
@@ -36,6 +37,7 @@ public sealed record AppLaunchInputs
 {
     /// <summary>Project directory path, standalone <c>.cs</c> file path, or <see langword="null"/> when supplying <see cref="GamePlugin"/> or starting editor-only.</summary>
     public string? GamePath { get; init; }
+    public string? StorageId { get; init; }
     /// <summary>Pre-built static Game <see cref="IPlugin"/> (or bundled project plugin).</summary>
     public IPlugin? GamePlugin { get; init; }
     /// <summary>Optional factory invoked on each build/rebuild when hosting a programmatic plugin.</summary>
@@ -884,7 +886,8 @@ public sealed class NativeAppHost : IAsyncDisposable
                 AssignIds = assignIds,
                 Input = lent?.Input,
                 Audio = lent?.Audio,
-                Storage = lent?.Storage,
+                Storage = (launch.Project?.Manifest.StorageId ?? launch.Resolved.StorageId) is { } storageId
+                    && lent?.ProjectStorage is { } projectStorage ? projectStorage(storageId) : lent?.Storage,
                 FontFallback = lent?.FontFallback,
                 Upscaler = lent?.Upscaler,
                 GpuDevice = GetSharedGpuDeviceAsync,
@@ -927,6 +930,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 Configure: configure,
                 Mode: mode));
 
+            loadedRev?.LogWarnings(app);
             await app.StartAsync(ct).ConfigureAwait(false);
             if (adoptAsync is not null)
                 await adoptAsync(app).ConfigureAwait(false);

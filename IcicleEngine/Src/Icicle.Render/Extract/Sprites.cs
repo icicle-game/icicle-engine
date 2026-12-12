@@ -442,7 +442,7 @@ public static class SpriteComponents
         ("source", FieldSchema.EnumOf("texture", "image")),
         ("texture", FieldSchema.AssetRef("icicle.texture")),
         ("image", FieldSchema.U32),
-        ("rect", FieldSchema.Vec4f.Default(new[] { 0f, 0f, 1f, 1f })),
+        ("rect", FieldSchema.Vec4f.Default(new[] { 0f, 0f, 1f, 1f }).Animatable(discrete: true)),
         ("color", FieldSchema.Vec4f.Default(new[] { 1f, 1f, 1f, 1f }).Color()),
         ("size", FieldSchema.Vec2f),
         ("anchor", FieldSchema.Vec2f.Default(new[] { 0.5f, 0.5f })),

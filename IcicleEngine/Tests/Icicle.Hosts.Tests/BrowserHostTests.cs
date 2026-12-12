@@ -7,12 +7,54 @@ using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Host.Browser;
 using Icicle.Render;
+using Icicle.Render.Extract;
+using Icicle.Render.Materials;
+using Icicle.Render.Pools;
 using Icicle.Text;
 
 namespace Icicle.Hosts.Tests;
 
 public sealed class BrowserHostTests
 {
+    [Fact]
+    public async Task BrowserDeviceLossKeepsSteppingAMovingMeshWhileWaitingForTheReplacement()
+    {
+        var bridge = new FakeBrowserBridge();
+        using var host = new BrowserHost(bridge);
+        await using var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default],
+            Host: new BrowserRenderHostAdapter(host), ExecutorMode: ExecutorMode.Single));
+        await app.StartAsync();
+        var mesh = app.Assets.Create("icicle.mesh:test/cube.mesh", BakedMesh.FromMeshData(Primitives.CreateBox(1f, 1f, 1f)));
+        var material = app.Assets.Create("icicle.material:test/red.mat",
+            MaterialData.Create(BuiltInShadingModels.Pbr, new Dictionary<string, JsonNode?>()));
+        var cube = app.World.Spawn(CoreComponents.Transform.Init(),
+            MeshRendererComponents.MeshRenderer.Init(("mesh", mesh), ("material", material)));
+        app.Step(1.0 / 60.0);
+        var renderer = Renderer.Of(app);
+        var replacement = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bridge.NextAdapter = replacement.Task;
+        bridge.DeviceLostTcs.SetResult("""{"reason":"unknown","message":"device lost"}""");
+        await renderer.Session.Device.Lost.WaitAsync(TimeSpan.FromSeconds(5));
+        bridge.DeviceLostTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        app.Step(1.0 / 60.0);
+        Assert.True(renderer.Rebuilding);
+        app.World.Insert(cube, CoreComponents.Transform.Init(("translation", new[] { 1f, 0f, 0f })));
+        app.Step(1.0 / 60.0);
+
+        bridge.NextAdapter = null;
+        replacement.SetResult(await bridge.GpuRequestAdapterAsync(false, ""));
+        for (var i = 0; i < 100 && Renderer.Of(app).Rebuilding; i++)
+        {
+            await Task.Delay(5);
+            app.Step(1.0 / 60.0);
+        }
+        var live = Renderer.LiveOf(app);
+        Assert.Equal(2, live.Session.Generation);
+        var target = app.World.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)!;
+        Assert.Same(live.Session, target.Session);
+        Assert.NotNull(target.Instances.SlotsOf(cube.Raw));
+    }
+
     [Fact]
     public void BrowserRenderHostAdapterCachesPresentationTargetsWithoutPerReadAllocation()
     {
@@ -169,6 +211,23 @@ public sealed class BrowserHostTests
         var joltLoad = text[start..end];
         // A second copy of the ABI version here drifts from JoltAbi.AbiVersion and rejects the shipped icicle-jolt.wasm.
         Assert.DoesNotContain("ij_version", joltLoad, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task BrowserStorageCommitsThroughOneBridgeCallAndKeepsPrimaryOnQuotaFailure()
+    {
+        var bridge = new FakeBrowserBridge();
+        IHostStorage storage = new BrowserStorage(bridge);
+        await storage.SetAsync("slot", "old");
+        Assert.True(await storage.TryReplaceAsync("slot", "old", "new", "previous"));
+        Assert.False(await storage.TryReplaceAsync("slot", "old", "stale", "previous"));
+        Assert.Equal("old", await storage.GetAsync("previous"));
+        bridge.ThrowOnStorage = true;
+        var error = await Assert.ThrowsAsync<IOException>(async () =>
+            await storage.TryReplaceAsync("slot", "new", "lost", "previous"));
+        Assert.Contains("QuotaExceededError", error.Message, StringComparison.Ordinal);
+        bridge.ThrowOnStorage = false;
+        Assert.Equal("new", await storage.GetAsync("slot"));
     }
 
     [Fact]
@@ -819,6 +878,29 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
+    public async Task PublishedBrowserFailsOnceWithOnlyASafeCodeAndFrame()
+    {
+        var bridge = new FakeBrowserBridge();
+        await using var host = new BrowserAppHost(bridge);
+        var reports = new List<string>();
+        int attempted = 0;
+        var plugin = new PluginDefinition("game.fail", register: [
+            SystemDefinition.Define("game.failOnce", _ =>
+            {
+                attempted++;
+                throw new InvalidOperationException("private path /home/player/progress");
+            }, on: CoreSchedules.Update),
+        ]);
+        await host.MountAsync(new BrowserAppMountOptions("main",
+            (platform, mode, exec) => App.Create(new AppOptions([plugin], Host: platform, Mode: mode, ExecutorMode: exec)),
+            Inspect: false, OnFailure: reports.Add));
+        bridge.PumpOneFrame(10);
+        Assert.Equal(1, attempted);
+        Assert.Equal(0, bridge.PendingFrameCount);
+        Assert.Matches("^ICICLE-STEP-[0-9]+$", Assert.Single(reports));
+    }
+
+    [Fact]
     public async Task BrowserAppHostRoutesHostMethodsRelayFramesPacingAndRebuild()
     {
         var bridge = new FakeBrowserBridge();
@@ -939,6 +1021,45 @@ public sealed class BrowserHostTests
         await appHost.DisposeAppAsync("main");
         Assert.Empty(appHost.ListApps());
         _ = relay;
+    }
+
+    [Fact]
+    public async Task BrowserBufferPreservesActiveWritesAndInvalidatesMappedMemoryOnUnmap()
+    {
+        var bridge = new FakeBrowserBridge();
+        using var gpu = new BrowserWebGpu(bridge);
+        using var session = await GpuSession.CreateAsync(gpu);
+        using var buffer = session.CreateBuffer(new GpuBufferDescriptor { Size = 16, Usage = GpuBufferUsage.MapWrite });
+        await Assert.ThrowsAsync<GpuException>(() => buffer.MapAsync(GpuMapMode.None));
+        await Assert.ThrowsAsync<GpuException>(() => buffer.MapAsync(GpuMapMode.Write, 8, ulong.MaxValue));
+        await buffer.MapAsync(GpuMapMode.Write, 8, 4);
+        await Assert.ThrowsAsync<GpuException>(() => buffer.MapAsync(GpuMapMode.Write));
+        Assert.Throws<GpuException>(() => buffer.GetMappedMemory(0));
+        Assert.Throws<GpuException>(() => buffer.GetMappedMemory(8, 8));
+        var memory = buffer.GetMappedMemory(8);
+        memory.Span[1] = 42;
+        buffer.Unmap();
+        Assert.Equal(new byte[] { 0, 42, 0, 0 }, bridge.LastWrittenMappedRange);
+        Assert.Throws<ObjectDisposedException>(() => _ = memory.Span);
+    }
+
+    [Fact]
+    public async Task BrowserBufferIgnoresLateMapCompletionAfterUnmapAndRemap()
+    {
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bridge = new FakeBrowserBridge { MapCompletion = pending.Task };
+        using var gpu = new BrowserWebGpu(bridge);
+        using var session = await GpuSession.CreateAsync(gpu);
+        using var buffer = session.CreateBuffer(new GpuBufferDescriptor { Size = 16, Usage = GpuBufferUsage.MapWrite });
+        var oldMap = buffer.MapAsync(GpuMapMode.Write, 0, 8);
+        buffer.Unmap();
+        bridge.MapCompletion = Task.CompletedTask;
+        await buffer.MapAsync(GpuMapMode.Write, 8, 8);
+        buffer.GetMappedRange(8)[0] = 42;
+        pending.SetResult();
+        await Assert.ThrowsAsync<GpuAbortException>(() => oldMap);
+        Assert.Equal(GpuBufferMapState.Mapped, buffer.MapState);
+        Assert.Equal(42, buffer.GetMappedRange(8)[0]);
     }
 
     [Fact]
@@ -1672,6 +1793,22 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
+    public async Task ContinuouslySteppingGamesDoNotEnterManagedCodeSynchronouslyWhenInputArrives()
+    {
+        var bridge = new FakeBrowserBridge();
+        await using var host = new BrowserAppHost(bridge);
+        await host.MountAsync(new BrowserAppMountOptions("main",
+            (h, mode, exec) => App.Create(new AppOptions([TransformPlugin.Instance], Host: h, Mode: mode, ExecutorMode: exec)),
+            Mode: AppMode.Play, CanvasSelector: "#main"));
+        Assert.Contains("main", bridge.AttachedInputs);
+        Assert.Equal(0, bridge.InputReadyRegistrations);
+        bridge.PumpOneFrame(16);
+        Assert.True(bridge.PendingFrameCount > 0);
+        await host.RebuildAppAsync("main");
+        Assert.Equal(0, bridge.InputReadyRegistrations);
+    }
+
+    [Fact]
     public async Task IdleEditAppStopsSteppingAndInputOrACanvasResizeWakesItAcrossRebuilds()
     {
         var bridge = new FakeBrowserBridge();
@@ -1758,7 +1895,8 @@ public sealed class BrowserHostTests
         public bool ReturnNullAdapter { get; set; }
         public bool ThrowAbortOnMap { get; set; }
         public bool TrapOnceOnShape { get; set; }
-        public TaskCompletionSource<string> DeviceLostTcs { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<string> DeviceLostTcs { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<string>? NextAdapter { get; set; }
 
         public string InputEventsJson { get; set; } = "[]";
         public bool UseBinaryInput { get; set; }
@@ -1816,6 +1954,7 @@ public sealed class BrowserHostTests
         public Task<string> GpuRequestAdapterAsync(bool forceFallback, string powerPreference)
         {
             LastAdapterRequest = (powerPreference, forceFallback);
+            if (NextAdapter is not null) return NextAdapter;
             if (ReturnNullAdapter) return Task.FromResult(string.Empty);
             return Task.FromResult($$"""
             {
@@ -1853,10 +1992,11 @@ public sealed class BrowserHostTests
         public void GpuRelease(int handle) => ReleasedHandles.Add(handle);
 
         public int GpuDeviceCreateBuffer(int deviceHandle, double size, double usage, bool mappedAtCreation, string label) => _nextHandle++;
+        public Task MapCompletion { get; set; } = Task.CompletedTask;
         public Task GpuBufferMapAsync(int bufferHandle, double mode, double offset, double size) =>
             ThrowAbortOnMap
                 ? Task.FromException(new InvalidOperationException("ICICLE_GPU_ABORT:device lost"))
-                : Task.CompletedTask;
+                : MapCompletion;
         public byte[] GpuBufferReadMappedRange(int bufferHandle, double offset, double size) => (byte[])MappedReadData.Clone();
         public void GpuBufferWriteMappedRange(int bufferHandle, double offset, ReadOnlySpan<byte> data) => LastWrittenMappedRange = data.ToArray();
         public void GpuBufferUnmap(int bufferHandle) { }
@@ -1965,6 +2105,7 @@ public sealed class BrowserHostTests
             $$"""{"handle":{{_nextHandle++}},"width":800,"height":600,"format":"bgra8unorm","usage":16}""";
 
         private readonly Dictionary<string, Action> _inputReadyCallbacks = new(StringComparer.Ordinal);
+        public int InputReadyRegistrations { get; private set; }
         public void TriggerInputReady(string windowId)
         {
             if (_inputReadyCallbacks.TryGetValue(windowId, out var cb)) cb();
@@ -1977,6 +2118,7 @@ public sealed class BrowserHostTests
         }
         public void InputSetReadyCallback(string windowId, Action? onReady)
         {
+            InputReadyRegistrations++;
             if (onReady is null) _inputReadyCallbacks.Remove(windowId);
             else _inputReadyCallbacks[windowId] = onReady;
         }
@@ -2040,6 +2182,15 @@ public sealed class BrowserHostTests
         // Rejected promises: localStorage failures arrive asynchronously, as they do when a worker forwards them.
         public Task<string?> StorageGetAsync(string key) =>
             ThrowOnStorage ? Task.FromException<string?>(new InvalidOperationException("SecurityError")) : Task.FromResult(Store.GetValueOrDefault(key));
+        public Task<bool> StorageTryReplaceAsync(string key, string? expected, string value, string? backupKey)
+        {
+            if (Store.GetValueOrDefault(key) != expected) return Task.FromResult(false);
+            if (ThrowOnStorage) return Task.FromException<bool>(new InvalidOperationException("QuotaExceededError"));
+            if (backupKey is not null && expected is not null) Store[backupKey] = expected;
+            Store[key] = value;
+            return Task.FromResult(true);
+        }
+
         public Task StorageSetAsync(string key, string value)
         {
             if (ThrowOnStorage) return Task.FromException(new InvalidOperationException("QuotaExceededError"));

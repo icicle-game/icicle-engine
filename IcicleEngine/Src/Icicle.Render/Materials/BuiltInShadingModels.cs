@@ -156,17 +156,18 @@ fn env_brdf_approx(spec_f0: vec3f, roughness: f32, ndv: f32) -> vec3f {
 fn indirect(s: Surface, v: vec3f) -> vec3f {
   let base_f0 = f0(s);
   let spec = specular_indirect(reflect(-v, s.n), s.roughness);
+  let diffuse_irradiance = irradiance(s.n);
   @if(icicle_alpha_blend) let a_cov = saturate(s.alpha);
   @if(icicle_alpha_blend) let spec_mask = saturate(a_cov * 20.0);
   if (has_env()) {
     let ndv = saturate(dot(s.n, v));
     let brdf = env_brdf_approx(base_f0, s.roughness, ndv);
     let kd = (1.0 - min(brdf, vec3f(1.0))) * (1.0 - s.metallic);
-    let diffuse = s.albedo * kd * irradiance(s.n);
+    let diffuse = s.albedo * kd * diffuse_irradiance;
     @if(icicle_alpha_blend) return (diffuse * a_cov + brdf * spec * spec_mask) * s.occlusion;
     @if(!icicle_alpha_blend) return (diffuse + brdf * spec) * s.occlusion;
   }
-  let diffuse = s.albedo * (1.0 - s.metallic) * irradiance(s.n);
+  let diffuse = s.albedo * (1.0 - s.metallic) * diffuse_irradiance;
   @if(icicle_alpha_blend) return (diffuse * a_cov + base_f0 * spec * spec_mask) * s.occlusion;
   @if(!icicle_alpha_blend) return (diffuse + base_f0 * spec) * s.occlusion;
 }

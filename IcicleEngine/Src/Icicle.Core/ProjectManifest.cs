@@ -14,6 +14,7 @@ public sealed record ProjectManifest(
     public const string CurrentFormat = "icicle.project@2";
     public string AssetsDir => Assets;
     public string CodeDir => Code;
+    public string? StorageId => Settings?["storageId"]?.GetValue<string>();
 
     public JsonObject ToJson()
     {
@@ -191,6 +192,11 @@ public static class ProjectManifestCodec
         var settings = json["settings"] as JsonObject;
         if (json.ContainsKey("settings") && settings is null)
             throw Invalid("Invalid Project Manifest: \"settings\" must be an object.", "settings");
+
+        if (settings is not null && settings.TryGetPropertyValue("storageId", out var id)
+            && (id is not JsonValue v || !v.TryGetValue<string>(out var text) || !Guid.TryParseExact(text, "N", out var guid)
+                || guid == Guid.Empty || guid.ToString("N") != text))
+            throw Invalid("Invalid Project Manifest: settings.storageId must be a nonzero UUID in 32 lowercase hexadecimal digits.", "settings.storageId");
 
         var aNorm = assets.ToLowerInvariant() + "/";
         var cNorm = code.ToLowerInvariant() + "/";

@@ -151,6 +151,10 @@ fn draw_word_of(idx: u32) -> u32 {
   return 4u * bases[base_stride * idx + 1u];
 }
 
+fn bucket_pending(idx: u32) -> bool {
+  return bases[base_stride * idx + 2u] != 0u;
+}
+
 @if(icicle_tier_t0) fn first_instance_of(idx: u32) -> u32 { return 0u; }
 @if(!icicle_tier_t0) fn first_instance_of(idx: u32) -> u32 { return base_of(idx); }
 
@@ -424,7 +428,7 @@ import icicle_geometry::{
 import icicle_instance_pool::{Instance, instance_deformed};
 import icicle_material_table::{header, draw_bucket, no_draw_bucket};
 import icicle_cluster_cull::{
-  CullUniforms, base_of, draw_word_of, sphere_inside, max_world_scale, projected_error_px, cluster_on_cut,
+  CullUniforms, base_of, draw_word_of, bucket_pending, sphere_inside, max_world_scale, projected_error_px, cluster_on_cut,
   cone_backfacing, hzb_occluded, flag_is_ortho, flag_prev_is_ortho, flag_hzb_valid,
   flag_enable_occlusion, flag_enable_cone, flag_enable_lod,
   stat_candidate, stat_pass1, stat_frustum, stat_cone, stat_lod_base, work_occluded_count, work_chunk_count, max_dispatch_x,
@@ -527,13 +531,15 @@ fn streamed_cut(
   let ob = select(no_draw_bucket, draw_bucket(inst.material, cull.passes.w), cull.passes.w != 0xffffffffu);
   let shb = select(no_draw_bucket, draw_bucket(inst.material, cull.passes.y), cull.passes.y != 0xffffffffu);
   var has_secondary = false;
+  var pending = false;
   for (var p = 0u; p < cull.limits.w; p++) {
-    if (((cull.passes.z >> p) & 1u) != 0u && draw_bucket(inst.material, p) != no_draw_bucket) {
-      has_secondary = true;
-      break;
-    }
+    if (((cull.passes.z >> p) & 1u) == 0u) { continue; }
+    let secondary = draw_bucket(inst.material, p);
+    if (secondary == no_draw_bucket) { continue; }
+    has_secondary = true;
+    if (bucket_pending(secondary)) { pending = true; break; }
   }
-  let has_view_draw = pb != no_draw_bucket || ob != no_draw_bucket || has_secondary;
+  let has_view_draw = !pending && (pb != no_draw_bucket || ob != no_draw_bucket || has_secondary);
   if (!has_view_draw && shb == no_draw_bucket && !is_streamed) { return; }
 
   if ((mask & mask_view) != 0u && (has_view_draw || is_streamed)) {
@@ -625,7 +631,7 @@ fn streamed_cut(
     }
   }
 
-  if ((mask & mask_shadow) != 0u && shb != no_draw_bucket) {
+  if (!pending && (mask & mask_shadow) != 0u && shb != no_draw_bucket) {
     var sh_cut = false;
     if (is_streamed) {
       sh_cut = streamed_cut(

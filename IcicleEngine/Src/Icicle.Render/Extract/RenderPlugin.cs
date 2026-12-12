@@ -119,6 +119,16 @@ public static partial class RenderPlugin
         return PostFrameHooks.GetOrCreateValue(world).Add(hook);
     }
 
+    // Extract can run while the next device or a Session Setup is still pending.
+    // World resources may then belong to the old, already disposed Session.
+    internal static T? SessionResource<T>(World world, ResourceDefinition resource) where T : class
+    {
+        if (Runtimes.TryGetValue(world, out var runtime) &&
+            (runtime.Current.IsDown || runtime.Current.Session.Device.Lost.IsCompleted))
+            return null;
+        return world.GetObjectResource<T>(resource);
+    }
+
     private static void ConfigurePresentation(IPresentationTarget? target, GpuSession session)
     {
         target?.Configure(session.Device, GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc);

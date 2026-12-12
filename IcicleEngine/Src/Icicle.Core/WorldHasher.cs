@@ -226,9 +226,7 @@ public static class WorldHasher
                 var off = at + leaf.WordOffset;
                 if (leaf.IsEntity)
                 {
-                    var lo = _buf[off] ^ leaf.Mask0;
-                    var hi = _buf[off + 1] ^ leaf.Mask1;
-                    var idx = scratch.LookupEntity(new Entity(lo | ((ulong)hi << 32)));
+                    var idx = scratch.LookupEntity(leaf.ReadEntity(srcWords));
                     if (forResource)
                     {
                         var mapped = idx >= 0 ? new Entity((ulong)(uint)cls![idx]) : Entity.None;
@@ -553,14 +551,14 @@ public static class WorldHasher
         }
     }
 
-    internal static (List<Entity> Entities, List<int> Ranks) CollectCovered(World world)
+    internal static (List<Entity> Entities, List<int> Ranks) CollectCovered(World world, bool saving = false)
     {
         var scratch = _scratch;
         _scratch = null;
         scratch ??= new HashScratch();
         try
         {
-            CollectCoveredInto(world, scratch);
+            CollectCoveredInto(world, scratch, saving);
             var n = scratch.EntityCount;
             var entities = new List<Entity>(n);
             var ranks = new List<int>(n);
@@ -577,7 +575,7 @@ public static class WorldHasher
         }
     }
 
-    private static void CollectCoveredInto(World world, HashScratch scratch)
+    private static void CollectCoveredInto(World world, HashScratch scratch, bool saving = false)
     {
         scratch.EntityCount = 0;
         scratch.PrepareEntityMap((int)world.NextEntityIndex);
@@ -603,6 +601,7 @@ public static class WorldHasher
                 stack[sp++] = (next, rank + 1);
             }
             var alive = world.TryGetLocationByIndex(idx, out var gen, out var arch, out _, out _);
+            if (saving && alive && arch!.Has(SceneComponents.Generated)) continue;
             scratch.AddCovered(Entity.FromParts(idx, gen), rank);
             if (alive && !arch!.HasSceneInstance)
             {

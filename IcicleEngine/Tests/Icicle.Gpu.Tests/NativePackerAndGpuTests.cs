@@ -236,6 +236,11 @@ public sealed class WgpuAbiLayoutTests
         // Critical SType / Feature / OptionalBool values.
         Assert.Equal(0x00000002u, WgpuSType.ShaderSourceWgsl);
         Assert.Equal(0x00030004u, WgpuSType.InstanceExtras);
+        Assert.Equal(0x00000008u, WgpuSType.SurfaceSourceAndroidNativeWindow);
+        Assert.Equal(4UL, WgpuInstanceBackend.Metal);
+        Assert.Equal(1UL, WgpuInstanceBackend.Vulkan);
+        Assert.Equal(Marshal.SizeOf<WgpuSurfaceSourceMetalLayer>(), Marshal.SizeOf<WgpuSurfaceSourceAndroidNativeWindow>());
+        Assert.Equal(Marshal.SizeOf<WgpuChainedStruct>(), Marshal.OffsetOf<WgpuSurfaceSourceAndroidNativeWindow>("Window").ToInt32());
         Assert.Equal(2u, WgpuOptionalBool.Undefined);
         Assert.True(WgpuEnums.TryParseFeature("multi-draw-indirect", out var mdi));
         Assert.Equal(0x00030004u, mdi);

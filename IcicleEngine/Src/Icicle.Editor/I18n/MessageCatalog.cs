@@ -300,7 +300,7 @@ public sealed partial class MessageCatalog
     private static readonly Lazy<MessageCatalog> ZhCnLazy = new(() => LoadEmbedded(EditorLocales.ZhCn, ZhCnResource));
     private static readonly Lazy<MessageCatalog> EnXaLazy = new(() => CreatePseudo(EnUs));
 
-    [GeneratedRegex(@"\{([A-Za-z0-9_]+)\}", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(MessagePlaceholders.Pattern, RegexOptions.CultureInvariant)]
     private static partial Regex PlaceholderRegex();
 
     private static bool IsZeroArgFunctionKey(string section, string key) =>
@@ -392,10 +392,7 @@ public sealed partial class MessageCatalog
     public static ImmutableArray<string> ExtractPlaceholders(string template)
     {
         ArgumentNullException.ThrowIfNull(template);
-        var set = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (Match match in PlaceholderRegex().Matches(template))
-            set.Add(match.Groups[1].Value);
-        return [.. set];
+        return [.. MessagePlaceholders.Names(PlaceholderRegex().Matches(template))];
     }
 
     public ImmutableArray<string> GetPlaceholders(string section, string key) =>

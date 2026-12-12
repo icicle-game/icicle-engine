@@ -41,6 +41,9 @@ public static partial class BrowserInterop
     public static IBrowserBridge CreateBridge() => DefaultBrowserBridge.Instance;
 
     // Environment / Clock / Frame / PNG
+    [JSImport("reportFailure", ModuleName)]
+    public static partial void ReportFailure(string code);
+
     [JSImport("envInfo", ModuleName)]
     public static partial string EnvInfo();
 
@@ -198,6 +201,12 @@ public static partial class BrowserInterop
         string windowId,
         [JSMarshalAs<JSType.Function<JSType.String>>] Action<string>? callback);
 
+    [JSImport("canvasWaitResize", ModuleName)]
+    private static partial Task<string> CanvasWaitResizeAsync(string windowId, int token, string previous);
+
+    [JSImport("canvasStopResize", ModuleName)]
+    private static partial void CanvasStopResize(string windowId);
+
     [JSImport("canvasSetSize", ModuleName)]
     public static partial void CanvasSetSize(string windowId, int width, int height);
 
@@ -227,6 +236,10 @@ public static partial class BrowserInterop
     public static partial void InputSetReadyCallback(
         string windowId,
         [JSMarshalAs<JSType.Function>] Action? callback);
+
+    // Omitting the callback clears it. Marshalling a null delegate can create a throwing JS wrapper.
+    [JSImport("inputSetReadyCallback", ModuleName)]
+    private static partial void ClearInputReadyCallback(string windowId);
 
     [JSImport("inputDrainJson", ModuleName)]
     public static partial string InputDrainJson();
@@ -323,6 +336,9 @@ public static partial class BrowserInterop
 
     [JSImport("storageSet", ModuleName)]
     public static partial Task StorageSetAsync(string key, string value);
+
+    [JSImport("storageTryReplace", ModuleName)]
+    public static partial Task<bool> StorageTryReplaceAsync(string key, string? expected, string value, string? backupKey);
 
     [JSImport("storageRemove", ModuleName)]
     public static partial Task StorageRemoveAsync(string key);
@@ -561,8 +577,34 @@ public static partial class BrowserInterop
             ParseCanvasMetrics(BrowserInterop.CanvasAttach(windowId, selectorOrId, syncDpr));
         public BrowserCanvasMetrics CanvasGetMetrics(string windowId) =>
             ParseCanvasMetrics(BrowserInterop.CanvasGetMetrics(windowId));
-        public void CanvasSetResizeCallback(string windowId, Action<BrowserCanvasMetrics>? onResize) =>
-            BrowserInterop.CanvasSetResizeCallback(windowId, onResize is null ? null : json => onResize(ParseCanvasMetrics(json)));
+        private static int s_resizeToken;
+        public void CanvasSetResizeCallback(string windowId, Action<BrowserCanvasMetrics>? onResize)
+        {
+            if (onResize is null) CanvasStopResize(windowId);
+            else if (!System.Runtime.CompilerServices.RuntimeFeature.IsMultithreadingSupported)
+                BrowserInterop.CanvasSetResizeCallback(windowId, json => onResize(ParseCanvasMetrics(json)));
+            else _ = WatchSizeAsync(windowId, onResize);
+        }
+
+        private static async Task WatchSizeAsync(string id, Action<BrowserCanvasMetrics> update)
+        {
+            int token = Interlocked.Increment(ref s_resizeToken);
+            string previous = "";
+            try
+            {
+                while (true)
+                {
+                    var json = await CanvasWaitResizeAsync(id, token, previous).ConfigureAwait(false);
+                    if (json.Length == 0) return;
+                    update(ParseCanvasMetrics(json));
+                    previous = json;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[icicle] canvas resize failed ({ex.GetType().Name})");
+            }
+        }
         public void CanvasSetSize(string windowId, int width, int height) =>
             BrowserInterop.CanvasSetSize(windowId, width, height);
         public void CanvasDetach(string windowId) => BrowserInterop.CanvasDetach(windowId);
@@ -576,8 +618,11 @@ public static partial class BrowserInterop
         public void InputAttach(string windowId, string selectorOrId) =>
             BrowserInterop.InputAttach(windowId, selectorOrId);
         public void InputDetach(string windowId) => BrowserInterop.InputDetach(windowId);
-        public void InputSetReadyCallback(string windowId, Action? onReady) =>
-            BrowserInterop.InputSetReadyCallback(windowId, onReady);
+        public void InputSetReadyCallback(string windowId, Action? onReady)
+        {
+            if (onReady is null) ClearInputReadyCallback(windowId);
+            else BrowserInterop.InputSetReadyCallback(windowId, onReady);
+        }
         public string InputDrainJson() => BrowserInterop.InputDrainJson();
         public int InputDrainBin(Span<byte> destination) => BrowserInterop.InputDrainBin(destination);
         public void InputSetImeState(string windowId, bool active, float x, float y, float width, float height) =>
@@ -620,6 +665,8 @@ public static partial class BrowserInterop
 
         public Task<string?> StorageGetAsync(string key) => BrowserInterop.StorageGetAsync(key);
         public Task StorageSetAsync(string key, string value) => BrowserInterop.StorageSetAsync(key, value);
+        public Task<bool> StorageTryReplaceAsync(string key, string? expected, string value, string? backupKey) =>
+            BrowserInterop.StorageTryReplaceAsync(key, expected, value, backupKey);
         public Task StorageRemoveAsync(string key) => BrowserInterop.StorageRemoveAsync(key);
         public Task<string> StorageKeysJsonAsync(string prefix) => BrowserInterop.StorageKeysAsync(prefix);
 

@@ -271,12 +271,22 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
         var csEnd = 0;
         var csMaxAlign = 1;
         var wgslMaxAlign = 4;
-        var directBlittable = true;
+        // The offset calculation below assumes the default sequential CLR layout.
+        var directBlittable = !symbol.GetAttributes().Any(static a =>
+            a.AttributeClass?.ToDisplayString() == "System.Runtime.InteropServices.StructLayoutAttribute" &&
+            (a.ConstructorArguments.Length != 1 ||
+             a.ConstructorArguments[0].Value is not (int)System.Runtime.InteropServices.LayoutKind.Sequential ||
+             a.NamedArguments.Any(static p => p.Key == "Pack" && p.Value.Value is not 0)));
 
         foreach (var member in symbol.GetMembers())
         {
-            if (member is not IFieldSymbol f || f.IsStatic || f.IsConst || f.IsImplicitlyDeclared)
+            if (member is not IFieldSymbol f || f.IsStatic || f.IsConst)
                 continue;
+            if (f.IsImplicitlyDeclared)
+            {
+                directBlittable = false;
+                continue;
+            }
 
             if (!TryClassify(f.Type, out var kind, out var wgslAlign, out var wgslSize, out var csAlign, out var csSize, out var blittableKind))
             {

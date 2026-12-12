@@ -155,15 +155,17 @@ public sealed class FieldSchema
     }
 
     /// <summary>Marks this field as drivable by animation clips (<paramref name="asRotation"/> requires a 4-float quaternion).</summary>
-    public FieldSchema Animatable(bool asRotation = false)
+    public FieldSchema Animatable(bool asRotation = false, bool discrete = false)
     {
+        if (asRotation && discrete) throw new ArgumentException("A rotation cannot be discrete.");
         if (asRotation && (Kind != FieldKind.Vector || Element?.Kind != FieldKind.F32 || ElementCount != 4))
         {
             throw new ArgumentOutOfRangeException(nameof(asRotation), "A rotation is 4 f32: a quaternion field.");
         }
-        var mode = asRotation ? "rotation" : "value";
+        var mode = asRotation ? "rotation" : discrete ? "discrete" : "value";
         var meta = new JsonObject { ["animatable"] = true };
         if (asRotation) meta["rotation"] = true;
+        if (discrete) meta["discrete"] = true;
         return WithJson(WithMeta(_json, meta), animateMode: mode);
     }
 
@@ -759,7 +761,11 @@ public sealed class FieldSchema
     }
 }
 
-internal readonly record struct HandleLeaf(int WordOffset, bool IsEntity, uint Mask0, uint Mask1);
+internal readonly record struct HandleLeaf(int WordOffset, bool IsEntity, uint Mask0, uint Mask1)
+{
+    internal Entity ReadEntity(ReadOnlySpan<uint> record) =>
+        new((record[WordOffset] ^ Mask0) | ((ulong)(record[WordOffset + 1] ^ Mask1) << 32));
+}
 internal readonly record struct LazyAssetLeaf(int WordOffset, int WordCount, FieldSchema Field);
 
 public sealed record SchemaField(string Name, FieldSchema Field, int ByteOffset, int WordOffset);
@@ -957,6 +963,16 @@ public sealed class ComponentSchema
                 f.Field.Write(words, baseWord + f.WordOffset, val);
             }
         }
+    }
+
+    internal void FillDefaults(Dictionary<string, object?> values)
+    {
+        if (values.Count == Fields.Count) return;
+        var empty = new uint[StrideWords];
+        ClearRecord(empty);
+        foreach (var f in Fields)
+            if (!values.ContainsKey(f.Name))
+                values.Add(f.Name, f.Field.Read(empty, f.WordOffset));
     }
 
     /// <summary>Produces a JSON Schema 2020-12 object with all-zero defaults computed for every field.</summary>

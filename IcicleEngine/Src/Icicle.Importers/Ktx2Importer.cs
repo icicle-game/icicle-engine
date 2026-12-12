@@ -57,12 +57,7 @@ public static class Ktx2Importer
     private static async Task<IReadOnlyDictionary<string, byte[]>> ImportAsync(ImportContext ctx)
     {
         JsonObject s = ctx.Settings;
-        InvalidOperationException Invalid(string why) =>
-            new($"Import Settings of \"{ctx.Path}\" are invalid: {why}.");
-
-        float pixelsPerUnit = (float)ImporterSettings.ReadNumber(s["pixelsPerUnit"]);
-        if (!float.IsFinite(pixelsPerUnit) || pixelsPerUnit <= 0f)
-            throw Invalid("pixelsPerUnit must be positive");
+        float pixelsPerUnit = ImporterSettings.PixelsPerUnit(ctx);
 
         byte[] sourceBytes = await ctx.ReadAsync(ctx.Path).ConfigureAwait(false);
         Ktx2Texture ktx;
@@ -76,18 +71,7 @@ public static class Ktx2Importer
         }
 
         TextureColorSpace colorSpace = ktx.Format.IsSrgb() ? TextureColorSpace.Srgb : TextureColorSpace.Linear;
-        bool isSquarePow2 = ktx.Width == ktx.Height && ktx.Width > 0 && BitOperations.IsPow2((uint)ktx.Width);
-        TextureUsage usage = s["usage"] is not null
-            ? BakedTextureCodec.ParseUsage(ImporterSettings.ReadString(s["usage"]))
-            : (colorSpace == TextureColorSpace.Linear || isSquarePow2 ? TextureUsage.Wrap : TextureUsage.Atlas);
-        if (colorSpace == TextureColorSpace.Linear && usage == TextureUsage.Atlas)
-            throw Invalid("usage \"atlas\" is not supported for linear KTX2 textures; use \"wrap\"");
-        SamplerKind sampler = s["sampler"] is not null
-            ? SamplerKindExtensions.Parse(ImporterSettings.ReadString(s["sampler"]))
-            : (usage == TextureUsage.Wrap ? SamplerKind.LinearRepeat : SamplerKind.LinearClamp);
-
-        var anchorArr = s["anchor"]!.AsArray();
-        var anchor = ((float)ImporterSettings.ReadNumber(anchorArr[0]), (float)ImporterSettings.ReadNumber(anchorArr[1]));
+        var (usage, sampler, anchor) = ImporterSettings.MainTexture(ctx, ktx.Width, ktx.Height, colorSpace);
         (int, int, int, int)? nineSlice = ImporterSettings.ReadNineSlice(s["nineSlice"]);
 
         int outWidth;

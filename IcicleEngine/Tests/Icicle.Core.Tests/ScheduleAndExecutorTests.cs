@@ -267,9 +267,12 @@ public sealed class ScheduleAndExecutorTests
             exec = parallel ? new ParallelExecutor(execCtx, runs, workers: 4) : new SingleThreadExecutor(execCtx);
             try
             {
-                var recording = new ScheduleRecording([], 0);
+                var recording = new ScheduleRecording([], 1);
+                recording.CriticalPath.AddRange(["previous.first", "previous.last"]);
                 runs.Run(exec, CoreSchedules.Update, recording);
                 Assert.True(recording.Spans.Count >= 3);
+                Assert.Equal(["previous.first", "previous.last"], recording.CriticalPath.Take(2));
+                Assert.Equal("game.exclusive", recording.CriticalPath[^1]);
             }
             finally
             {

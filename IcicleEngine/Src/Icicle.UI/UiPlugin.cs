@@ -1110,9 +1110,7 @@ public static class UiPlugin
             {
                 return;
             }
-            var timeWords = world.GetResourceWords(CoreResources.Time);
-            var elapsed = timeWords.Length > 1 ? BitConverter.UInt32BitsToSingle(timeWords[1]) : 0f;
-            runtime.Tick(elapsed);
+            runtime.Tick(world.GetObjectResource<GameClock>(CoreResources.Clock)!.UnscaledElapsed);
             runtime.DrainHostInput(world.GetObjectResource<InputFrameStore>(HostInputPlugin.InputFrame));
         });
 

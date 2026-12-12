@@ -16,7 +16,8 @@ public sealed record BrowserAppMountOptions(
     bool Inspect = true,
     double? FixedDt = null,
     bool SyncDevicePixelRatio = true,
-    IHostFiles? Files = null);
+    IHostFiles? Files = null,
+    Action<string>? OnFailure = null);
 
 public sealed record BrowserConnectOptions(
     bool ReadOnly = false,
@@ -276,7 +277,10 @@ public sealed class BrowserAppHost : IAsyncDisposable
         AppEntry? previous,
         SavedScene? savedScene)
     {
-        var host = new BrowserHost(_bridge, options.Files, frameRequested: () => RequestFrame(options.AppId));
+        // Only idle editors need a wake-up. A synchronous input callback can otherwise collide
+        // with a running Step's JavaScript imports on a threaded WebAssembly host.
+        var host = new BrowserHost(_bridge, options.Files,
+            frameRequested: options.Mode == AppMode.Edit ? () => RequestFrame(options.AppId) : null);
         App? app = null;
         try
         {
@@ -345,7 +349,9 @@ public sealed class BrowserAppHost : IAsyncDisposable
                     if (reason is not null)
                     {
                         e.LastError = reason;
-                        if (OperatingSystem.IsBrowser())
+                        if (options.OnFailure is not null && e.Driver.FailureCode is { } code)
+                            options.OnFailure(code);
+                        else if (OperatingSystem.IsBrowser())
                             Console.Error.WriteLine($"[icicle] app '{options.AppId}' paused: {reason}");
                     }
                     NotifyTableChanged();

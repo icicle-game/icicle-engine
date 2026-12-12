@@ -122,9 +122,7 @@ public sealed class Commands
             foreach (var leaf in schema.HandleLeaves)
             {
                 if (!leaf.IsEntity) continue;
-                var lo = words[leaf.WordOffset] ^ leaf.Mask0;
-                var hi = words[leaf.WordOffset + 1] ^ leaf.Mask1;
-                var ent = new Entity(lo | ((ulong)hi << 32));
+                var ent = leaf.ReadEntity(words);
                 if (!ent.IsTemporary) continue;
                 var resolved = Resolve(ent);
                 words[leaf.WordOffset] = (uint)(resolved.Raw & 0xFFFF_FFFFUL) ^ leaf.Mask0;

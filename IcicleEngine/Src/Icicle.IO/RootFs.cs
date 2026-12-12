@@ -142,7 +142,8 @@ public sealed class RootFs : IHostFiles
     private static string NormalizeFullPath(string path) =>
         Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
 
-    private static bool IsWithin(string root, string path)
+    /// <summary>Tests lexical containment, including the root itself, using the platform's path rules.</summary>
+    public static bool IsWithin(string root, string path)
     {
         var rel = Path.GetRelativePath(root, path);
         return rel != ".." &&

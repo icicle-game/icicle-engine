@@ -46,6 +46,110 @@ public sealed class CacheCodeDocumentTests
         };
 
     [Fact]
+    public async Task LogicGraphWiringAndThresholdChangesAreCheckedAndUndoable()
+    {
+        var disk = LogicGraph.ScoringGate(2).ToJson();
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main",
+            Connect: _ => FakeTransport((method, p) =>
+            {
+                if (method == "asset.write") disk = TomlCodec.Parse(TomlCodec.Emit(p["json"]!.AsObject()));
+                return Task.FromResult<JsonNode?>(method == "asset.read" ? new JsonObject { ["json"] = disk.DeepClone() } : null);
+            }), Selection: sel, Now: () => 0));
+        var docs = Inspector.LogicEditor.Documents(main, _ => { }, () => { });
+        var doc = docs.At("Assets/Gate.logic");
+        await doc.RefreshAsync();
+        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), sel);
+        var graph = Assert.IsType<LogicGraph>(doc.Doc);
+        Assert.Throws<FormatException>(() => Inspector.LogicEditor.Connect(graph, "next", 0, "score"));
+        Assert.Throws<FormatException>(() => Inspector.LogicEditor.Connect(graph, "next", 1, "next"));
+        var easier = Inspector.LogicEditor.Constant(graph, "threshold", 1);
+        await undo.GroupAsync(_ => "Change", g => doc.CommitAsync(easier, g));
+        Assert.True(LogicGraph.Parse(disk).Evaluate(new(), true).Open);
+        _ = await undo.UndoAsync();
+        Assert.False(LogicGraph.Parse(disk).Evaluate(new(), true).Open);
+        _ = await undo.RedoAsync();
+        Assert.True(LogicGraph.Parse(disk).Evaluate(new(), true).Open);
+        var alternate = Inspector.LogicEditor.Connect(doc.Doc!, "open", 0, "score");
+        await undo.GroupAsync(_ => "Connect", g => doc.CommitAsync(alternate, g));
+        Assert.False(LogicGraph.Parse(disk).Evaluate(new(), true).Open);
+        var added = Inspector.LogicEditor.Add(alternate, LogicOp.And);
+        Assert.Equal(alternate.Nodes.Count + 1, added.Nodes.Count);
+        var unlinked = added.Nodes[^1];
+        Assert.Equal(LogicOp.And, unlinked.Op);
+        Assert.True(Inspector.LogicEditor.CanRemove(added, unlinked.Id));
+        Assert.False(Inspector.LogicEditor.CanRemove(added, "score"));
+        Assert.Equal(alternate.Nodes, Inspector.LogicEditor.Remove(added, unlinked.Id).Nodes);
+    }
+
+
+    [Fact]
+    public async Task TerrainEditsUndoAcrossBordersAndRoundTripThroughAuthoredToml()
+    {
+        var disk = new TerrainField(15).ToJson();
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main",
+            Connect: _ => FakeTransport((method, p) =>
+            {
+                if (method == "asset.write") disk = TomlCodec.Parse(TomlCodec.Emit(p["json"]!.AsObject()));
+                return Task.FromResult<JsonNode?>(method == "asset.read" ? new JsonObject { ["json"] = disk.DeepClone() } : null);
+            }), Selection: sel, Now: () => 0));
+        var docs = Inspector.TerrainBrush.Documents(main, _ => { }, () => { });
+        var doc = docs.At("Assets/Valley.terrain");
+        await doc.RefreshAsync();
+        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), sel);
+        await undo.GroupAsync(_ => "Raise", g => Inspector.TerrainBrush.ApplyAsync(doc, g, 8, 0, 3, 2));
+        var raised = TerrainField.Parse(disk);
+        Assert.Equal(2, raised[8, 0]);
+        Assert.True(raised[7, 0] > 0);
+        Assert.Equal(raised[7, 0], raised[9, 0]);
+        _ = await undo.UndoAsync();
+        Assert.Equal(0, TerrainField.Parse(disk)[7, 0]);
+        _ = await undo.RedoAsync();
+        Assert.Equal(2, TerrainField.Parse(disk)[8, 0]);
+        await undo.GroupAsync(_ => "Lower", g => Inspector.TerrainBrush.ApplyAsync(doc, g, 8, 0, 3, -2));
+        Assert.Empty(disk["samples"]!.AsArray());
+    }
+
+
+    [Fact]
+    public async Task TileBrushPersistsAcrossUndoRedoAndReopeningTheDocument()
+    {
+        var disk = new TileMap(32, 3, ["Ground", "Decoration"]).ToJson();
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions(
+            Id: "main",
+            Connect: _ => FakeTransport((method, p) =>
+            {
+                if (method == "asset.write") disk = (JsonObject)p["json"]!.DeepClone();
+                return Task.FromResult<JsonNode?>(method == "asset.read" ? new JsonObject { ["json"] = disk.DeepClone() } : null);
+            }),
+            Selection: sel,
+            Now: () => 0.0));
+        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), sel);
+        const string path = "Assets/Garden.tilemap";
+        var doc = Inspector.TileBrush.Documents(main, _ => { }, () => { }).At(path);
+        await doc.RefreshAsync();
+        Assert.True(doc.Editable);
+        await undo.GroupAsync(_ => "Paint", g => Inspector.TileBrush.ApplyAsync(doc, g, 1, new(15, 0, 2, 3), 5));
+        await undo.GroupAsync(_ => "Fill", g => Inspector.TileBrush.ApplyAsync(doc, g, 1, new(0, 0, 1, 1), 7, fill: true));
+        Assert.Equal(7, doc.Doc![1, 14, 2]);
+        Assert.Equal(0, doc.Doc[1, 17, 2]);
+        _ = await undo.UndoAsync();
+        Assert.Equal(0, TileMap.Parse(disk)[1, 14, 2]);
+        Assert.Equal(5, TileMap.Parse(disk)[1, 16, 1]);
+        _ = await undo.RedoAsync();
+        await undo.GroupAsync(_ => "Erase", g => Inspector.TileBrush.ApplyAsync(doc, g, 1, new(15, 0, 1, 1), 0));
+        var reopened = Inspector.TileBrush.Documents(main, _ => { }, () => { }).At(path);
+        await reopened.RefreshAsync();
+        Assert.Equal(0, reopened.Doc![0, 14, 2]);
+        Assert.Equal(7, reopened.Doc[1, 14, 2]);
+        Assert.Equal(0, reopened.Doc[1, 15, 0]);
+        Assert.Equal(5, reopened.Doc[1, 16, 1]);
+    }
+
+
+    [Fact]
     public async Task WorldCacheReadsInitialFollowsDeltasAndDetectsAppReplacement()
     {
         var instance = "inst-1";
@@ -844,6 +948,29 @@ public sealed class CacheCodeDocumentTests
         Assert.Equal(1, standaloneCalls);
         Assert.Equal<ulong>([1UL, 2UL], standaloneIndex.Order);
     }
+    [Fact]
+    public async Task HierarchyAndSelectionRoundTripHighGenerationEntitiesWithoutAliasingZero()
+    {
+        const ulong parent = 9_007_199_254_740_992UL;
+        const ulong child = parent + 1;
+        AppCall call = (method, _) => Task.FromResult<JsonNode?>(method == "world.hierarchy"
+            ? JsonNode.Parse("""
+                {"entities":[
+                    {"entity":0,"parent":null},
+                    {"entity":"9007199254740992","parent":null},
+                    {"entity":"9007199254740993","parent":"9007199254740992"}
+                ]}
+                """)
+            : new JsonObject());
+        var reader = new EntityIndexReader(call, new WorldCache(call));
+        var index = await reader.IndexAsync();
+        Assert.Equal<ulong>([0, parent, child], index.Order);
+        Assert.Equal(parent, index.ParentOf(child));
+        var args = SelectionIds.WithEntityRefs(new JsonObject { ["entity"] = index.IdOf(child), ["parent"] = parent });
+        Assert.Equal("9007199254740993", args!["entity"]!.GetValue<string>());
+        Assert.Equal("9007199254740992", args["parent"]!.GetValue<string>());
+    }
+
     [Fact]
     public async Task EntityIndexBuildsFromTheLiveWorldHierarchyWithoutPerEntityReads()
     {

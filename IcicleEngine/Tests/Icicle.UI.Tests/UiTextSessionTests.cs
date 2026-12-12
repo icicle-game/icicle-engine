@@ -124,6 +124,33 @@ public sealed class UiTextSessionTests
     }
 
     [Fact]
+    public void ImeCandidateFollowsTheVisibleCaretAndScrollWithoutCommittingPreedit()
+    {
+        var (tree, surface, host, changes, _, _, _) = CreateField("hi", width: 40);
+        surface.Update(host);
+        surface.Focus("root/field", UiInputModality.Pointer);
+        var initial = host.ImeHistory.Last().State!;
+
+        surface.Dispatch(new ImeInputEvent("main", ImePhase.Start, "ni", 1), host);
+        var first = host.ImeHistory.Last().State!;
+        Assert.True(first.Rect.X > initial.Rect.X);
+        surface.Dispatch(new ImeInputEvent("main", ImePhase.Update, "ni", 2), host);
+        Assert.True(host.ImeHistory.Last().State!.Rect.X > first.Rect.X);
+
+        surface.Dispatch(new ImeInputEvent("main", ImePhase.Update, "nihaoshijie", 11), host);
+        var scrolled = host.ImeHistory.Last().State!;
+        Assert.True(UiTree.TextScroll(tree, "root/field") > 0);
+        Assert.True(scrolled.Rect.X + scrolled.Rect.Width <= 40 * tree.Scale);
+        Assert.Equal(initial.Text, scrolled.Text);
+        Assert.Equal(initial.Selection, scrolled.Selection);
+        Assert.Empty(changes);
+
+        surface.Dispatch(new ImeInputEvent("main", ImePhase.Cancel, ""), host);
+        Assert.Equal(0, UiTree.TextScroll(tree, "root/field"));
+        Assert.Equal(initial, host.ImeHistory.Last().State);
+    }
+
+    [Fact]
     public void ImeClampsOutOfRangeAndSurrogateCursorsAndHandlesEmptyCommit()
     {
         var (tree, surface, host, _, _, _, _) = CreateField("hi");
@@ -269,6 +296,29 @@ public sealed class UiTextSessionTests
         surface.Dispatch(KeyDown("Escape", "Escape"), host);
         Assert.Null(surface.State.FocusedId);
         Assert.Equal("alpha beta gamma", UiTextSession.FieldText(tree, entry));
+    }
+
+    [Fact]
+    public void HomeStaysAtTheStartOfTheDisplayedWrappedLine()
+    {
+        var (_, surface, host, _, _, _, _) = CreateField("WWWWWW", multiline: true, width: 30, height: 90);
+        surface.Focus("root/field", UiInputModality.Pointer);
+        surface.Dispatch(KeyDown("Home"), host);
+        var lineStart = surface.State.Caret;
+        Assert.InRange(lineStart, 1, 5);
+        surface.Dispatch(KeyDown("Home"), host);
+        Assert.Equal(lineStart, surface.State.Caret);
+    }
+
+    [Fact]
+    public void EndStaysOnAnEmptyLineBetweenNewlines()
+    {
+        var (_, surface, host, _, _, _, _) = CreateField("a\n\nb", multiline: true, height: 90);
+        surface.Focus("root/field", UiInputModality.Pointer);
+        surface.Dispatch(KeyDown("ArrowUp"), host);
+        Assert.Equal(2, surface.State.Caret);
+        surface.Dispatch(KeyDown("End"), host);
+        Assert.Equal(2, surface.State.Caret);
     }
 
     [Fact]

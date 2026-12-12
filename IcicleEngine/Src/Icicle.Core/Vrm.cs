@@ -1387,13 +1387,6 @@ public static class VrmPlugin
             });
         });
 
-    private static JsonObject EntityRefSchema => new()
-    {
-        ["anyOf"] = new JsonArray(
-            new JsonObject { ["type"] = "integer", ["minimum"] = 0 },
-            new JsonObject { ["type"] = "string" }),
-    };
-
     public static InspectionMethodDefinition PreviewExpressionsMethod { get; } = InspectionMethodDefinition.DefineSync(
         "vrm.preview_expressions",
         "Applies a temporary VRM expression preview layer in Edit Mode.",
@@ -1401,7 +1394,7 @@ public static class VrmPlugin
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
             {
-                ["entity"] = EntityRefSchema,
+                ["entity"] = ValueCodec.EntityRefSchema,
                 ["weights"] = new JsonObject { ["type"] = "object", ["additionalProperties"] = new JsonObject { ["type"] = "number" } },
             },
             required: ["entity", "weights"]),
@@ -1447,7 +1440,7 @@ public static class VrmPlugin
                 });
 
             PosePreview.Repose(ctx.App.World, e, existing?.Pose, layer);
-            return new JsonObject { ["entity"] = e.Raw, ["active"] = true };
+            return new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(e), ["active"] = true };
         });
 
     public static InspectionMethodDefinition ExpressionStateMethod { get; } = InspectionMethodDefinition.DefineSync(
@@ -1467,12 +1460,12 @@ public static class VrmPlugin
             var changes = new JsonArray();
             if ((since < 0 || cursor > since) && cur?.Expressions is not null)
             {
-                changes.Add((JsonNode?)new JsonObject { ["entity"] = cur.Entity.Raw });
+                changes.Add((JsonNode?)new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(cur.Entity) });
             }
             return new JsonObject
             {
                 ["active"] = cur?.Expressions is not null,
-                ["entity"] = cur is not null ? JsonValue.Create(cur.Entity.Raw) : null,
+                ["entity"] = cur is not null ? ValueCodec.EncodeEntityId(cur.Entity) : null,
                 ["changes"] = changes,
                 ["cursor"] = cursor,
             };

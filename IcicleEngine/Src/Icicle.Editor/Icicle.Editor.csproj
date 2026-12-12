@@ -9,6 +9,7 @@
   <ItemGroup>
     <AdditionalFiles Include="I18n/en-US.json" />
     <AdditionalFiles Include="I18n/zh-CN.json" />
+    <Compile Include="../Icicle.Generators/MessagePlaceholders.cs" Link="I18n/MessagePlaceholders.cs" />
     <EmbeddedResource Include="I18n/en-US.json" LogicalName="Icicle.Editor.I18n.en-US.json" />
     <EmbeddedResource Include="I18n/zh-CN.json" LogicalName="Icicle.Editor.I18n.zh-CN.json" />
   </ItemGroup>

@@ -63,7 +63,7 @@ public sealed class BrowserInput : IHostInput, IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         _bridge.InputAttach(windowId, selectorOrId);
-        _bridge.InputSetReadyCallback(windowId, _ready);
+        if (_ready is not null) _bridge.InputSetReadyCallback(windowId, _ready);
         _attachedWindows.Add(windowId);
     }
 
@@ -75,8 +75,9 @@ public sealed class BrowserInput : IHostInput, IDisposable
 
     internal void TransferWindowsTo(BrowserInput next)
     {
-        foreach (var windowId in _attachedWindows)
-            _bridge.InputSetReadyCallback(windowId, next._ready);
+        if (_ready != next._ready)
+            foreach (var windowId in _attachedWindows)
+                _bridge.InputSetReadyCallback(windowId, next._ready);
         next._attachedWindows.UnionWith(_attachedWindows);
         _attachedWindows.Clear();
     }
@@ -128,7 +129,11 @@ public sealed class BrowserInput : IHostInput, IDisposable
                 4 => new TextInputEvent(window, ReadBinString(bytes, ref pos)),
                 5 => ParseBinIme(window, bytes, ref pos),
                 6 => ParseBinDrop(window, bytes, ref pos),
-                7 => new FocusInputEvent(window, bytes[pos++] != 0),
+                7 => bytes[pos++] switch
+                {
+                    2 => new FocusInputEvent(window, false, Background: true),
+                    var value => new FocusInputEvent(window, value != 0),
+                },
                 8 => ParseBinGamepad(window, bytes, ref pos),
                 9 => new TouchInputEvent(
                     window,
@@ -339,7 +344,7 @@ public sealed class BrowserInput : IHostInput, IDisposable
                     GetDouble(el, "x"),
                     GetDouble(el, "y"),
                     ParseStrings(el, "paths")),
-                "focus" => new FocusInputEvent(window, GetBool(el, "focused")),
+                "focus" => new FocusInputEvent(window, GetBool(el, "focused"), GetBool(el, "background")),
                 "gamepad" => new GamepadInputEvent(
                     window,
                     GetInt(el, "gamepadId"),

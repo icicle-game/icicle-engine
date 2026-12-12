@@ -1,0 +1,12 @@
+id = "tk2a3b4c5d"
+format = "icicle.scene@1"
+
+[components]
+"trail.Board" = 1
+
+[[entities]]
+id = "board"
+
+[entities.components."trail.Board"]
+walls = [8, 162, 170, 40, 162]
+lights = [128, 8, 0, 0, 4]

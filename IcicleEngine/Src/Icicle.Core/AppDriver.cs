@@ -60,8 +60,13 @@ public sealed class AppDriver : IRedrawRequest
 
     public bool Paused => _paused;
 
+    /// <summary>A player-facing code for the Step that stopped the driver. Never includes exception text.</summary>
+    public string? FailureCode { get; private set; }
+
     public static bool? GetPaused(App app) =>
         ActiveDrivers.TryGetValue(app, out var drv) ? drv._paused : null;
+
+    public static string? GetFailureCode(App app) => TryGet(app)?.FailureCode;
 
     internal static AppDriver? TryGet(App app) =>
         ActiveDrivers.TryGetValue(app, out var drv) ? drv : null;
@@ -97,6 +102,7 @@ public sealed class AppDriver : IRedrawRequest
     public void Resume()
     {
         if (!_paused) return;
+        FailureCode = null;
         SetPaused(false);
         _lastTimestampMs = null;
         ScheduleLoop();
@@ -152,6 +158,7 @@ public sealed class AppDriver : IRedrawRequest
             {
                 // Disposed under this Frame: its World is gone, and nothing is left to pause or report to.
                 if (_app.IsDisposed) return;
+                FailureCode = $"ICICLE-STEP-{_app.World.GetResourceWords(CoreResources.Time)[2]}";
                 var reason = $"The Driver paused: a Step failed: {ex.Message}";
                 _app.Log.Write(LogLevel.Error, "host", reason);
                 SetPaused(true, reason);

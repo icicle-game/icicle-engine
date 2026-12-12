@@ -55,11 +55,12 @@ public sealed class DesktopAndTransportTests : IDisposable
     }
 
     [Fact]
-    public void DesktopNativeAddon_ExportsAll38SymbolsAndRemovesLegacyExports()
+    public void DesktopNativeAddon_ExportsAll39SymbolsAndRemovesLegacyExports()
     {
         var handle = DesktopNativeBindings.EnsureLoaded();
         Assert.NotEqual(nint.Zero, handle);
-        Assert.Equal(38, DesktopNativeBindings.ExportedSymbols.Count);
+        Assert.Equal(39, DesktopNativeBindings.ExportedSymbols.Count);
+        Assert.Contains("icicle_desktop_offer_restart", DesktopNativeBindings.ExportedSymbols);
 
         foreach (var symbol in DesktopNativeBindings.ExportedSymbols)
             Assert.True(NativeLibrary.TryGetExport(handle, symbol, out var addr) && addr != 0, $"Missing export: {symbol}");

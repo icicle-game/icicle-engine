@@ -25,6 +25,12 @@ icicle="$bundle/icicle"
 cd "$work"
 step() { echo "::group::$*"; "$@"; echo "::endgroup::"; }
 step "$icicle" new game --template 3d
+# Both the bundled compiler and the SDK must supply the generated context.
+printf '%s\n' 'using System.Text.Json.Serialization;' \
+  '[JsonSerializable(typeof(int))]' \
+  'internal partial class SmokeJson : JsonSerializerContext { }' \
+  'internal static class SmokeContext { public static SmokeJson Get() => SmokeJson.Default; }' \
+  > game/Src/SmokeJson.cs
 step "$icicle" run game --frames 10
 for profile in split aot; do
   echo "::group::$icicle publish game --profile $profile"

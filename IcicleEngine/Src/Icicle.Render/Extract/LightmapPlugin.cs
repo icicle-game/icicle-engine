@@ -612,7 +612,7 @@ public static class LightmapPlugin
         run: static ctx =>
         {
             var world = ctx.World;
-            var target = world.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract);
+            var target = RenderPlugin.SessionResource<MeshExtractTarget>(world, MeshRendererComponents.MeshExtract);
             var store = world.GetObjectResource<LightmapRuntimeStore>(RuntimeResource);
             if (target is null || store is null) return;
             var cfgWords = world.GetResourceWords(LightmapGI);

@@ -25,6 +25,15 @@ public sealed class SplitPublishTests : IDisposable
         }
     }
 
+    [Fact]
+    public void PublishPathContainmentRecognizesRootsAndRespectsDirectorySegments()
+    {
+        var root = Path.GetPathRoot(_tempRoot)!;
+        Assert.True(PublishStage.ContainsPath(root, _tempRoot));
+        Assert.True(PublishStage.ContainsPath(_tempRoot, Path.Combine(_tempRoot, "game", "..")));
+        Assert.False(PublishStage.ContainsPath(_tempRoot, _tempRoot + "-sibling"));
+    }
+
     [Theory]
     [InlineData("   ")]
     [InlineData(".")]
@@ -41,6 +50,17 @@ public sealed class SplitPublishTests : IDisposable
             Name = badName,
         }));
         Assert.Equal(IcicleErrorCodes.InvalidInput, err.Code);
+    }
+
+    [Fact]
+    public void PublishedGamesUseTheProjectStorageIdAcrossHosts()
+    {
+        const string id = "abcdef1234567890abcdef1234567890";
+        Assert.Contains("StorageId = split.Project.Manifest.StorageId", Publish.GenerateDesktopSplitProgram("demo"));
+        Assert.Contains("StorageId = bundle.Project.Manifest.StorageId", Publish.GenerateDesktopProgram("game", "demo"));
+        Assert.Contains("StorageId = bundled.Project.Manifest.StorageId", Publish.GenerateDesktopProgram("game", "demo", includeImporters: true));
+        Assert.Contains($"StoragePlugin.ForProject(\"{id}\")", Publish.GenerateWebProgram("game", storageId: id));
+        Assert.Contains("StoragePlugin.Instance", Publish.GenerateWebProgram("game"));
     }
 
     [Fact]
@@ -168,6 +188,68 @@ public sealed class SplitPublishTests : IDisposable
         Assert.Throws<IcicleError>(() => Publish.DiscoverUserProjectReferences(badXmlProj, repoRoot));
     }
 
+    [Theory]
+    [InlineData("win-x64")]
+    [InlineData("linux-x64")]
+    public void TargetLibrariesRequireMatchingNativeHeaders(string rid)
+    {
+        var dir = MakeDirForRid(rid);
+        var name = rid == "win-x64" ? "wgpu_native.dll" : "libwgpu_native.so";
+        File.WriteAllBytes(Path.Combine(dir, name), [1, 2, 3, 4]);
+        var error = Assert.Throws<IcicleError>(() => Publish.FindNativeLibraries(nativeBuildDir: dir, runtimeIdentifier: rid));
+        Assert.Contains(name, error.Message);
+        Assert.Contains(rid, error.Message);
+    }
+
+    private string MakeDirForRid(string rid) => Directory.CreateDirectory(Path.Combine(_tempRoot, rid)).FullName;
+
+    [Fact]
+    public async Task DesktopRejectsUnknownRidAndForeignAotBeforeOpeningTheProject()
+    {
+        var foreign = OperatingSystem.IsWindows() ? "linux-x64" : "win-x64";
+        foreach (var rid in new[] { foreign, "unknown-x64", "linux-ppc42" })
+        {
+            var error = await Assert.ThrowsAsync<IcicleError>(() => Publish.PublishProjectAsync(new PublishProjectOptions
+            {
+                ProjectDir = Path.Combine(_tempRoot, "not-opened"), OutDir = Path.Combine(_tempRoot, "unused"),
+                RepoRoot = _tempRoot, RuntimeIdentifier = rid,
+            }));
+            Assert.Contains(rid, error.Message);
+            if (rid == foreign) Assert.Contains("AOT", error.Message);
+            Assert.False(Directory.Exists(Path.Combine(_tempRoot, "unused")));
+        }
+    }
+
+    [Fact]
+    public void DifferentArchitectureInASameNamedNativeFileIsRejected()
+    {
+        var target = Publish.PlatformSlug() + (Publish.ArchSlug() == "arm64" ? "-x64" : "-arm64");
+        var dir = CreateFakeNativeDir();
+        var error = Assert.Throws<IcicleError>(() => Publish.FindNativeLibraries(nativeBuildDir: dir, runtimeIdentifier: target));
+        Assert.Contains(target, error.Message);
+    }
+
+    [Fact]
+    public async Task DesktopSplitCannotPublishHostLibrariesUnderAForeignRid()
+    {
+        var project = CreateMinimalProject("cross");
+        var rid = OperatingSystem.IsWindows() ? "linux-x64" : "win-x64";
+        var output = Path.Combine(_tempRoot, "cross-out");
+        var old = Directory.CreateDirectory(Path.Combine(output, $"Keep-{rid}")).FullName;
+        var sentinel = Path.Combine(old, "installed");
+        File.WriteAllText(sentinel, "previous");
+        var error = await Assert.ThrowsAsync<IcicleError>(() => Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = project, Name = "Keep", OutDir = output, Profile = PublishProfile.Split,
+            RuntimeIdentifier = rid, NativeBuildDir = CreateFakeNativeDir(),
+            RunProcess = (_, _, _, _) => throw new InvalidOperationException("Invoked SDK before validating libraries."),
+        }));
+        Assert.Contains(rid, error.Message);
+        Assert.Contains(OperatingSystem.IsWindows() ? "libwgpu_native.so" : "wgpu_native.dll", error.Message);
+        Assert.Equal("previous", File.ReadAllText(sentinel));
+        Assert.Equal([old], Directory.GetDirectories(output));
+    }
+
     [Fact]
     public async Task PublishDesktopSplitStagesCustomerAssembliesIntoIcpak()
     {
@@ -184,7 +266,7 @@ public sealed class SplitPublishTests : IDisposable
             ProjectDir = projDir,
             Target = PublishTarget.Desktop,
             Profile = PublishProfile.Split,
-            RuntimeIdentifier = "linux-x64",
+            RuntimeIdentifier = Publish.ResolveCurrentRid(),
             OutDir = Path.Combine(_tempRoot, "out-split"),
             Name = "SplitDemo",
             NativeBuildDir = fakeNativeDir,
@@ -206,7 +288,7 @@ public sealed class SplitPublishTests : IDisposable
                 else
                 {
                     Assert.Equal("publish", args[0]);
-                    await File.WriteAllBytesAsync(Path.Combine(outDir, "SplitDemo"), [0x7f, 0x45, 0x4c, 0x46], ct);
+                    await File.WriteAllBytesAsync(Path.Combine(outDir, OperatingSystem.IsWindows() ? "SplitDemo.exe" : "SplitDemo"), [0x7f, 0x45, 0x4c, 0x46], ct);
                     await File.WriteAllBytesAsync(Path.Combine(outDir, "Icicle.Core.dll"), [1, 2, 3], ct);
                     await File.WriteAllBytesAsync(Path.Combine(outDir, "SplitDemo.pdb"), [9, 9, 9], ct);
                 }
@@ -296,13 +378,13 @@ public sealed class SplitPublishTests : IDisposable
         var r2Dir = Path.Combine(_tempRoot, "r2");
         const long explicitTs = 9_223_372_036_854_775_800L;
         var (rcSplit, outSplit, _) = await RunCliAsync(
-            ["publish", projDir, "--profile", "split", "--rid", "linux-x64", "--timestamp", explicitTs.ToString(), "--name", "App", "--out", r2Dir],
+            ["publish", projDir, "--profile", "split", "--rid", Publish.ResolveCurrentRid(), "--timestamp", explicitTs.ToString(), "--name", "App", "--out", r2Dir],
             opts);
         Assert.Equal(0, rcSplit);
         var splitJson = JsonNode.Parse(outSplit)!;
         Assert.Equal("split", splitJson["profile"]?.GetValue<string>());
         Assert.Equal(explicitTs, splitJson["buildTimestamp"]?.GetValue<long>());
-        Assert.True(File.Exists(Path.Combine(r2Dir, "App-linux-x64", "content", $"base-{explicitTs}.icpak")));
+        Assert.True(File.Exists(Path.Combine(r2Dir, $"App-{Publish.ResolveCurrentRid()}", "content", $"base-{explicitTs}.icpak")));
 
         // Reject invalid --timestamp and removed flags.
         Assert.NotEqual(0, (await RunCliAsync(["publish", projDir, "--timestamp", "0"], opts)).Code);
@@ -336,7 +418,7 @@ public sealed class SplitPublishTests : IDisposable
         var dir = Path.Combine(_tempRoot, $"native-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         foreach (var lib in new[] { "wgpu_native", "icicle_desktop", "icicle_text" })
-            File.WriteAllBytes(Path.Combine(dir, Publish.SharedLibFileName(lib)), [1, 2, 3, 4]);
+            File.WriteAllBytes(Path.Combine(dir, Publish.SharedLibFileName(lib)), NativeLibraryFixture.Library());
         return dir;
     }
 
@@ -444,5 +526,59 @@ public sealed class SplitPublishTests : IDisposable
                 }));
         Assert.Equal([sentinel], Directory.GetFileSystemEntries(existingOut));
         Assert.Equal([existingOut], Directory.GetFileSystemEntries(existingRoot));
+    }
+
+    [Fact]
+    public async Task CancellationAfterStagingKeepsThePreviousRelease()
+    {
+        var project = CreateMinimalProject("late-cancel");
+        var output = Path.Combine(_tempRoot, "releases");
+        var previous = Directory.CreateDirectory(Path.Combine(output, "app-web")).FullName;
+        var old = Path.Combine(previous, "previous.txt");
+        File.WriteAllText(old, "previous");
+        using var cancellation = new CancellationTokenSource();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PublishStage.WithPublishTargetAsync(
+            new PublishStageOptions(project, output, "web", Name: "app"),
+            stage =>
+            {
+                File.WriteAllText(Path.Combine(stage.StagingDir, "new.txt"), "new");
+                cancellation.Cancel();
+                return Task.FromResult(0);
+            }, cancellation.Token));
+
+        Assert.Equal([previous], Directory.GetDirectories(output));
+        Assert.Equal([old], Directory.GetFiles(previous));
+        Assert.Equal("previous", File.ReadAllText(old));
+    }
+
+    [Theory]
+    [InlineData("linux/x64")]
+    [InlineData(@"win\arm64")]
+    [InlineData("")]
+    public async Task PublishSuffixMustBeASingleDirectoryNameBeforeStaging(string suffix)
+    {
+        var project = CreateMinimalProject("bad-suffix");
+        var root = Path.Combine(_tempRoot, "output");
+        var error = await Assert.ThrowsAsync<IcicleError>(() => PublishStage.WithPublishTargetAsync(
+            new PublishStageOptions(project, root, suffix, Name: "game"),
+            _ => Task.FromResult(0)));
+        Assert.Equal(IcicleErrorCodes.InvalidInput, error.Code);
+        Assert.False(Directory.Exists(root));
+    }
+
+    [Fact]
+    public async Task WebPublishRejectsDesktopRidBeforeLookingUpBuildInputs()
+    {
+        var error = await Assert.ThrowsAsync<IcicleError>(() => Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            Target = PublishTarget.Web,
+            RuntimeIdentifier = "linux-x64",
+            ProjectDir = Path.Combine(_tempRoot, "unprepared"),
+            OutDir = Path.Combine(_tempRoot, "release"),
+            RepoRoot = _tempRoot,
+        }));
+        Assert.Equal(IcicleErrorCodes.InvalidInput, error.Code);
+        Assert.Contains("--rid", error.Message);
     }
 }

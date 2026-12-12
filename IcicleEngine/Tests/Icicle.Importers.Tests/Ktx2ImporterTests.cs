@@ -376,22 +376,19 @@ public sealed class Ktx2ImporterTests
     [Theory]
     [InlineData(GpuTextureFormat.Bc5RgUnorm)]
     [InlineData(GpuTextureFormat.Rgba8Unorm)]
-    public async Task Ktx2Importer_NonSquareLinearDefaultsToWrapAndUploadsToTexturePages_AndRejectsExplicitLinearAtlas(GpuTextureFormat format)
+    [InlineData(GpuTextureFormat.Undefined)]
+    public async Task NonSquareLinearDefaultsToWrapAndUploadsToTexturePages_AndRejectsExplicitLinearAtlas(GpuTextureFormat format)
     {
         var rgba = MakeSolidRgba(512, 256, 128, 128, 255, 255);
         var mip0 = format.IsCompressed() ? BlockTextureCodec.Encode(rgba, 512, 256, format) : rgba;
-        var ktxBytes = Ktx2Codec.Encode(512, 256, format, [mip0], zlibCompress: true);
-        var source = new MemoryAssetSource("test", new Dictionary<string, byte[]>
-        {
-            ["normal.ktx2"] = ktxBytes,
-            ["bad_atlas.ktx2"] = ktxBytes,
-            ["bad_atlas.ktx2.import"] = Encoding.UTF8.GetBytes("usage = \"atlas\"\n"),
-        });
-
-        var result = await ImportPipeline.ImportAssetAsync(
-            Ktx2Importer.Definition,
-            "normal.ktx2",
-            p => source.ReadAsync(p));
+        var png = format == GpuTextureFormat.Undefined;
+        var path = png ? "normal.png" : "normal.ktx2";
+        var importer = png ? ImageImporter.Definition : Ktx2Importer.Definition;
+        var source = new MemoryAssetSource("test");
+        source.SetBytes(path, png ? PngCodec.EncodeRgba8(512, 256, rgba) : Ktx2Codec.Encode(512, 256, format, [mip0], zlibCompress: true));
+        var settings = png ? "colorSpace = \"linear\"\n" : "";
+        if (png) source.SetText(path + ".import", settings);
+        var result = await ImportPipeline.ImportAssetAsync(importer, path, p => source.ReadAsync(p));
         var baked = BakedTextureCodec.Decode(result.Assets[""]);
 
         Assert.Equal(TextureColorSpace.Linear, baked.ColorSpace);
@@ -407,11 +404,9 @@ public sealed class Ktx2ImporterTests
         Assert.Equal(0, entry.Layer);
         Assert.Equal(1, pages.Stats().Single(s => s.Key == "wrap/rgba8unorm/512").Layers.Used);
 
-        // Explicit usage = "atlas" on linear KTX2 must fail closed cleanly at import time.
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => ImportPipeline.ImportAssetAsync(
-            Ktx2Importer.Definition,
-            "bad_atlas.ktx2",
-            p => source.ReadAsync(p)));
+        source.SetText(path + ".import", settings + "usage = \"atlas\"\n");
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ImportPipeline.ImportAssetAsync(importer, path, p => source.ReadAsync(p)));
         Assert.Contains("atlas", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 }

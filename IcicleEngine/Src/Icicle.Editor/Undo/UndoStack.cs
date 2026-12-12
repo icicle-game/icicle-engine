@@ -1,8 +1,8 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using Icicle.Core;
+using Icicle.Core.Protocol;
 using Icicle.Editor.Commands;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Selection;
@@ -102,12 +102,9 @@ public static class KeyBurstTracker
 /// Inverse-op undo/redo stack with maximum depth 256, consecutive insert coalescing,
 /// <c>~k</c> spawn-reference shifting, gesture cancellation, file-action forwarding, and optimistic-lock force stepping.
 /// </summary>
-public sealed partial class UndoStack
+public sealed class UndoStack
 {
     public const int MaxDepth = 256;
-
-    [GeneratedRegex(@"^~(\d+)$", RegexOptions.CultureInvariant)]
-    private static partial Regex SpawnRefRegex();
 
     private sealed class WritesBuffer
     {
@@ -148,6 +145,7 @@ public sealed partial class UndoStack
     private readonly List<UndoGroup> _redos = [];
     private readonly List<IUndoGesture> _gestures = [];
     private int _made;
+    private int _basePosition;
     private string? _joinable;
     private int _era;
     private Task _queue = Task.CompletedTask;
@@ -172,13 +170,14 @@ public sealed partial class UndoStack
     public UndoLabel? UndoLabel => _undos.Count > 0 ? _undos[^1].Label : null;
     public UndoLabel? RedoLabel => _redos.Count > 0 ? _redos[^1].Label : null;
     public int Depth => _undos.Count;
-    public int Position => _undos.Count > 0 ? _undos[^1].Id : 0;
+    public int Position => _undos.Count > 0 ? _undos[^1].Id : _basePosition;
 
     /// <summary>Drops all groups and stops active gestures without restoring them.</summary>
     public void Clear()
     {
         _era++;
         _undos.Clear();
+        _basePosition = 0;
         _redos.Clear();
         _joinable = null;
         _queue = Task.CompletedTask;
@@ -486,7 +485,7 @@ public sealed partial class UndoStack
         merged.Actions.AddRange(actions);
 
         var done = new UndoGroup(
-            Id: ops.Count > 0 ? ++_made : (top?.Id ?? 0),
+            Id: ops.Count > 0 ? ++_made : Position,
             Label: into?.Label ?? group.Label,
             Before: into?.Before ?? group.Before,
             After: _selection.Current,
@@ -500,7 +499,10 @@ public sealed partial class UndoStack
             _undos.Add(done);
 
         if (_undos.Count > MaxDepth)
-            _undos.RemoveRange(0, _undos.Count - MaxDepth);
+        {
+            _basePosition = _undos[0].Id;
+            _undos.RemoveAt(0);
+        }
 
         _redos.Clear();
         _joinable = group.Join;
@@ -594,12 +596,7 @@ public sealed partial class UndoStack
             }
         }
 
-        var combined = new List<JsonObject>(inverse.Count + target.Ops.Count);
-        foreach (var op in inverse)
-            combined.Add((JsonObject)op.DeepClone());
-        foreach (var op in target.Ops)
-            combined.Add((JsonObject)ShiftSpawnRefs(op, inverse.Count)!);
-        target.Ops = combined;
+        target.Ops = WorldOpBatch.Combine([inverse, target.Ops]);
         target.Newest = newest;
     }
 
@@ -624,33 +621,6 @@ public sealed partial class UndoStack
             if (!b.ContainsKey(key)) return false;
         }
         return true;
-    }
-
-    // shortcut: shifts any string matching `~<n>`, so a literal text field equal to `~3` would shift too.
-    private static JsonNode? ShiftSpawnRefs(JsonNode? node, int by)
-    {
-        if (node is null) return null;
-        if (by == 0) return node.DeepClone();
-        if (JsonNodeHelpers.TryGetString(node, out var s))
-        {
-            var m = SpawnRefRegex().Match(s);
-            if (m.Success && int.TryParse(m.Groups[1].ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var idx))
-                return JsonValue.Create(string.Create(CultureInfo.InvariantCulture, $"~{idx + by}"));
-            return JsonValue.Create(s);
-        }
-        if (node is JsonArray arr)
-        {
-            var copy = new JsonArray();
-            foreach (var item in arr) copy.Add(ShiftSpawnRefs(item, by));
-            return copy;
-        }
-        if (node is JsonObject obj)
-        {
-            var copy = new JsonObject();
-            foreach (var (k, v) in obj) copy[k] = ShiftSpawnRefs(v, by);
-            return copy;
-        }
-        return node.DeepClone();
     }
 
     private static List<JsonObject> CloneOps(IEnumerable<JsonObject> ops)

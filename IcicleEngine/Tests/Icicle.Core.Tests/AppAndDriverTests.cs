@@ -314,6 +314,7 @@ public sealed class AppAndDriverTests
             shouldThrow = true;
             frames.Dequeue()(1516.0);
             Assert.True(driver.Paused);
+            Assert.Matches("^ICICLE-STEP-[0-9]+$", driver.FailureCode);
             Assert.Contains(pauseReasons, x => x.Paused && x.Reason is not null && x.Reason.Contains("step crash", StringComparison.Ordinal));
             Assert.Contains(app.Log.Read().Records, r => r.Level == LogLevel.Error && r.Source == "host");
 
@@ -327,6 +328,11 @@ public sealed class AppAndDriverTests
             Assert.Single(frames);
             frames.Dequeue()(1532.0);
             Assert.Equal(postBefore + 1, postRuns);
+
+            driver.Resume();
+            Assert.Null(driver.FailureCode);
+            driver.Pause();
+            Assert.Null(driver.FailureCode);
 
             // Fixed-dt mode skips FramePacing backpressure.
             driver.Stop();

@@ -97,7 +97,11 @@ set(TARGET_PERFORMANCE_TEST OFF CACHE BOOL "" FORCE)
 
 add_subdirectory("${JOLT_DIR}/Build" "${CMAKE_CURRENT_BINARY_DIR}/jolt" EXCLUDE_FROM_ALL)
 
-add_library(icicle_jolt SHARED
+set(ICICLE_LIBRARY_TYPE SHARED)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  set(ICICLE_LIBRARY_TYPE STATIC)
+endif()
+add_library(icicle_jolt ${ICICLE_LIBRARY_TYPE}
   "${CMAKE_CURRENT_SOURCE_DIR}/IcicleJolt.cpp"
 )
 

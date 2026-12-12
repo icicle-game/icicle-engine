@@ -424,7 +424,8 @@ public sealed class ScheduleRuns
         public bool Sliced { get; }
         public int ExpectedCount => Sliced ? SliceCount : 1;
         public int ActiveIndex => Owner.EditOnly ? IndexEdit : IndexAll;
-        public IReadOnlyList<int> After => Owner.EditOnly ? AfterEdit : AfterAll;
+        internal int[] After => Owner.EditOnly ? AfterEdit : AfterAll;
+        IReadOnlyList<int> ISystemRun.After => After;
 
         public int Start()
         {
@@ -880,9 +881,10 @@ public sealed class ScheduleRuns
             }
             if (last is null) return;
             recording.CriticalPathMs += last.PathMs;
-            var chain = new List<string>();
-            for (var cur = last; cur is not null; cur = cur.Predecessor) chain.Add(cur.Id);
-            for (var i = chain.Count - 1; i >= 0; i--) recording.CriticalPath.Add(chain[i]);
+            var path = recording.CriticalPath;
+            var start = path.Count;
+            for (var cur = last; cur is not null; cur = cur.Predecessor) path.Add(cur.Id);
+            path.Reverse(start, path.Count - start);
         }
     }
 }
@@ -895,7 +897,8 @@ public sealed class SingleThreadExecutor(ExecutorContext context) : IExecutor
     public void Run(string schedule)
     {
         var run = context.Begin(schedule);
-        foreach (var sys in run.Systems) sys.Run();
+        var systems = run.Systems;
+        for (var i = 0; i < systems.Count; i++) systems[i].Run();
         run.End();
     }
 

@@ -307,7 +307,7 @@ fn entry(id: u32) -> i32 {
             ["required"] = RenderJson.Strings("entities"),
             ["properties"] = new JsonObject
             {
-                ["entities"] = new JsonObject { ["type"] = "array", ["items"] = RenderJson.EntityRefSchema() },
+                ["entities"] = new JsonObject { ["type"] = "array", ["items"] = ValueCodec.EntityRefSchema },
                 ["layer"] = new JsonObject { ["type"] = "string" },
                 ["order"] = new JsonObject { ["type"] = "number" },
                 ["color"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "number" }, ["minItems"] = 4, ["maxItems"] = 4 },
@@ -349,7 +349,7 @@ fn entry(id: u32) -> i32 {
                 ?? throw IcicleError.InvalidParams("entities", "must be an array");
             var entities = new Entity[entArr.Count];
             for (var i = 0; i < entArr.Count; i++)
-                entities[i] = RenderJson.ResolveEntity(ctx.App.World, entArr[i], $"entities[{i}]");
+                entities[i] = ValueCodec.ResolveEntity(ctx.App.World, entArr[i], $"entities[{i}]");
 
             var layer = RenderJson.OptString(args, "layer") ?? "selection";
             var order = RenderJson.OptDouble(args, "order") ?? 0.0;

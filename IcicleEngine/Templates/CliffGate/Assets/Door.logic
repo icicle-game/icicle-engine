@@ -1,0 +1,41 @@
+id = "cg1d5n6z4t"
+format = "icicle.logic@1"
+score = "next"
+gate = "open"
+
+[[nodes]]
+id = "enter"
+op = "Entered"
+
+[[nodes]]
+id = "score"
+op = "Score"
+
+[[nodes]]
+id = "one"
+op = "Integer"
+value = 1
+
+[[nodes]]
+id = "add"
+op = "Add"
+a = "score"
+b = "one"
+
+[[nodes]]
+id = "next"
+op = "Select"
+a = "enter"
+b = "add"
+c = "score"
+
+[[nodes]]
+id = "threshold"
+op = "Integer"
+value = 2
+
+[[nodes]]
+id = "open"
+op = "AtLeast"
+a = "next"
+b = "threshold"

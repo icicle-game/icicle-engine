@@ -1,0 +1,341 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 1
+call = "trail.status"
+[steps.expect]
+mode = "menu"
+
+[[steps]]
+frame = 2
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyN", phase = "down" }, { kind = "key", code = "KeyN", phase = "up" }]
+
+[[steps]]
+frame = 10
+call = "trail.status"
+[steps.expect]
+mode = "playing"
+level = 1
+lit = 0
+x = 0
+y = 2
+
+[[steps]]
+frame = 11
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowUp", phase = "down" }, { kind = "key", code = "ArrowUp", phase = "up" }]
+
+[[steps]]
+frame = 12
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Escape", phase = "down" }, { kind = "key", code = "Escape", phase = "up" }]
+
+[[steps]]
+frame = 14
+call = "trail.status"
+[steps.expect]
+mode = "paused"
+x = 0
+y = 1
+
+[[steps]]
+frame = 15
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyO", phase = "down" }, { kind = "key", code = "KeyO", phase = "up" }]
+
+[[steps]]
+frame = 17
+call = "trail.status"
+[steps.expect]
+mode = "settings"
+
+[[steps]]
+frame = 18
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Escape", phase = "down" }, { kind = "key", code = "Escape", phase = "up" }]
+
+[[steps]]
+frame = 20
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyR", phase = "down" }, { kind = "key", code = "KeyR", phase = "up" }]
+
+[[steps]]
+frame = 26
+call = "trail.status"
+[steps.expect]
+mode = "playing"
+level = 1
+x = 0
+y = 2
+lit = 0
+
+[[steps]]
+frame = 27
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowUp", phase = "down" }, { kind = "key", code = "ArrowUp", phase = "up" }]
+
+[[steps]]
+frame = 28
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowUp", phase = "down" }, { kind = "key", code = "ArrowUp", phase = "up" }]
+
+[[steps]]
+frame = 29
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 30
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 31
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 32
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 33
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 34
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowDown", phase = "down" }, { kind = "key", code = "ArrowDown", phase = "up" }]
+
+[[steps]]
+frame = 35
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 36
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowDown", phase = "down" }, { kind = "key", code = "ArrowDown", phase = "up" }]
+
+[[steps]]
+frame = 37
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowDown", phase = "down" }, { kind = "key", code = "ArrowDown", phase = "up" }]
+
+[[steps]]
+frame = 38
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowDown", phase = "down" }, { kind = "key", code = "ArrowDown", phase = "up" }]
+
+[[steps]]
+frame = 39
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowLeft", phase = "down" }, { kind = "key", code = "ArrowLeft", phase = "up" }]
+
+[[steps]]
+frame = 40
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowLeft", phase = "down" }, { kind = "key", code = "ArrowLeft", phase = "up" }]
+
+[[steps]]
+frame = 41
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowLeft", phase = "down" }, { kind = "key", code = "ArrowLeft", phase = "up" }]
+
+[[steps]]
+frame = 42
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 43
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 44
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 45
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowUp", phase = "down" }, { kind = "key", code = "ArrowUp", phase = "up" }]
+
+[[steps]]
+frame = 46
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 47
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 48
+call = "trail.status"
+[steps.expect]
+level = 1
+lit = 3
+
+[[steps]]
+frame = 49
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowUp", phase = "down" }, { kind = "key", code = "ArrowUp", phase = "up" }]
+
+[[steps]]
+frame = 58
+call = "trail.status"
+[steps.expect]
+mode = "playing"
+level = 2
+x = 0
+y = 2
+
+[[steps]]
+frame = 59
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowDown", phase = "down" }, { kind = "key", code = "ArrowDown", phase = "up" }]
+
+[[steps]]
+frame = 60
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 61
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 62
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowDown", phase = "down" }, { kind = "key", code = "ArrowDown", phase = "up" }]
+
+[[steps]]
+frame = 63
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowUp", phase = "down" }, { kind = "key", code = "ArrowUp", phase = "up" }]
+
+[[steps]]
+frame = 64
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowUp", phase = "down" }, { kind = "key", code = "ArrowUp", phase = "up" }]
+
+[[steps]]
+frame = 65
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowUp", phase = "down" }, { kind = "key", code = "ArrowUp", phase = "up" }]
+
+[[steps]]
+frame = 66
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 67
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 68
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowUp", phase = "down" }, { kind = "key", code = "ArrowUp", phase = "up" }]
+
+[[steps]]
+frame = 69
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 70
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 71
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 72
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 73
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowDown", phase = "down" }, { kind = "key", code = "ArrowDown", phase = "up" }]
+
+[[steps]]
+frame = 74
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowDown", phase = "down" }, { kind = "key", code = "ArrowDown", phase = "up" }]
+
+[[steps]]
+frame = 77
+call = "trail.status"
+[steps.expect]
+mode = "complete"
+level = 2
+lit = 3
+
+[[steps]]
+frame = 78
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Enter", phase = "down" }, { kind = "key", code = "Enter", phase = "up" }]
+
+[[steps]]
+frame = 80
+call = "trail.status"
+[steps.expect]
+mode = "menu"

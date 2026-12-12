@@ -24,6 +24,7 @@ public sealed class BrowserStorage : IHostStorage
 
     public async ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             return await _bridge.StorageGetAsync(key).ConfigureAwait(false);
@@ -34,8 +35,23 @@ public sealed class BrowserStorage : IHostStorage
         }
     }
 
+    public async ValueTask<bool> TryReplaceAsync(string key, string? expected, string value,
+        string? backupKey = null, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            return await _bridge.StorageTryReplaceAsync(key, expected, value, backupKey).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new IOException($"Browser storage write failed for key '{key}': {ex.Message}", ex);
+        }
+    }
+
     public async ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             await _bridge.StorageSetAsync(key, value).ConfigureAwait(false);
@@ -48,6 +64,7 @@ public sealed class BrowserStorage : IHostStorage
 
     public async ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
             await _bridge.StorageRemoveAsync(key).ConfigureAwait(false);
@@ -60,6 +77,7 @@ public sealed class BrowserStorage : IHostStorage
 
     public async ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         string json;
         try
         {

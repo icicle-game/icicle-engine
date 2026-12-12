@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Icicle.Host.Native;
 
@@ -19,6 +20,8 @@ public sealed class ExamplesAndTemplatesTests
         { "Templates/Crowd", "p6tp7nj4rd" },
         { "Templates/GlassAndShadows", "g7s3k9m2p4" },
         { "Templates/Hello", null },
+        { "Templates/CliffGate", "cg7m2k9p4a" },
+        { "Templates/LanternTrail", "kt7f3m8v2c" },
         { "Templates/Orrery", "evp6skhhw0" },
         { "Templates/Particles", "bdw6bbt0c9" },
         { "Templates/PbrEnvProbes", "p8r2k6m4n9" },
@@ -37,6 +40,141 @@ public sealed class ExamplesAndTemplatesTests
         var root = Publish.FindRepoRoot(AppContext.BaseDirectory);
         Assert.NotNull(root);
         return root;
+    }
+
+    [Fact]
+    public async Task LanternTrailHashLocatesFirstDivergentInputAcrossExecutors()
+    {
+        var project = Path.Combine(RepoRoot(), "Templates", "LanternTrail");
+        var script = Icicle.Core.Protocol.RunScriptCodec.Read(await File.ReadAllTextAsync(Path.Combine(project, "checks.run")));
+        var options = new RunOptions
+        {
+            GamePath = project,
+            Script = script,
+            HashEvery = 1,
+            ExecutorMode = Icicle.Core.ExecutorMode.Single,
+        };
+        var original = await HeadlessRunner.RunHeadlessAsync(options);
+        Assert.True(original.Ok, string.Join(", ", original.Errors));
+        var parallel = await HeadlessRunner.RunHeadlessAsync(options with { ExecutorMode = Icicle.Core.ExecutorMode.Parallel, Threads = 2 });
+        Assert.True(parallel.Ok, string.Join(", ", parallel.Errors));
+        Assert.Equal(original.Hashes, parallel.Hashes);
+        var altered = script.Steps.Select(step =>
+        {
+            if (step.Frame != 11) return step;
+            var parameters = step.Params!.DeepClone().AsObject();
+            foreach (var key in parameters["events"]!.AsArray()) key!["code"] = "ArrowRight";
+            return step with { Params = parameters };
+        }).ToArray();
+        var changed = await HeadlessRunner.RunHeadlessAsync(options with { Script = script with { Steps = altered } });
+        var diff = await HeadlessRunner.DiffRunsAsync(original, changed);
+        Assert.Equal(12, diff.Frame);
+        Assert.Contains(diff.Differences!, d => d.Path.Contains("trail.Player", StringComparison.Ordinal) && d.Path.EndsWith("x", StringComparison.Ordinal));
+    }
+
+
+    [Theory]
+    [InlineData("lights = [128, 8, 0, 0, 4]", "lights = [0, 0, 0, 0, 0]")]
+    [InlineData("walls = [8, 162, 170, 40, 162]", "walls = [16, 16, 16, 16, 16]")]
+    public async Task LanternTrailGamepadCanResumeAndRetryRejectedLevelInParallel(string from, string broken)
+    {
+        var temp = Directory.CreateTempSubdirectory("icicle-trail-pad-");
+        try
+        {
+            var project = Path.Combine(temp.FullName, "Trail");
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            var io = new CliIo(stdout, stderr);
+            var created = await CliApp.RunAsync(["new", project, "--template", "lantern-trail"], io);
+            Assert.True(created == 0, stdout + stderr.ToString());
+            string summit = Path.Combine(project, "Assets", "Summit.scene");
+            string valid = await File.ReadAllTextAsync(summit);
+            Assert.Contains(from, valid);
+            await File.WriteAllTextAsync(summit, valid.Replace(from, broken));
+            var steps = new List<string> { "format = \"icicle.run@1\"" };
+            int frame = 1;
+            void Step(string method, string section, int delay = 1)
+            {
+                steps.Add($"[[steps]]\nframe = {frame}\ncall = \"{method}\"\n{section}");
+                frame += delay;
+            }
+            void Tap(Icicle.Core.GamepadButton button, int delay = 1) => Step("input.send",
+                $"[steps.params]\nevents = [{{ kind=\"gamepad\", buttons={(int)button} }}, {{ kind=\"gamepad\", buttons=0 }}]", delay);
+            void Walk(string path)
+            {
+                foreach (char move in path)
+                    Tap(move switch
+                    {
+                        'U' => Icicle.Core.GamepadButton.DpadUp,
+                        'D' => Icicle.Core.GamepadButton.DpadDown,
+                        'L' => Icicle.Core.GamepadButton.DpadLeft,
+                        _ => Icicle.Core.GamepadButton.DpadRight,
+                    });
+            }
+            Tap(Icicle.Core.GamepadButton.Back, 2);
+            Tap(Icicle.Core.GamepadButton.RightBumper, 2);
+            Step("trail.status", "[steps.expect]\nmode = \"settings\"\nlanguage = \"zh-CN\"\ntitle = \"灯塔小径\"");
+            Tap(Icicle.Core.GamepadButton.B, 2);
+            Tap(Icicle.Core.GamepadButton.X, 6);
+            Step("input.send", "[steps.params]\nevents = [{kind=\"focus\", focused=false}, {kind=\"focus\", focused=false}, {kind=\"focus\", focused=true}]", 2);
+            Step("trail.status", "[steps.expect]\nmode = \"paused\"");
+            Tap(Icicle.Core.GamepadButton.Start, 2);
+            Walk("UURRRRRDRDDDLLLRRRURRU");
+            frame += 6;
+            Step("trail.status", "[steps.expect]\nmode = \"failed\"\nlevel = 1\nlit = 3");
+            Step("asset.write", $"[steps.params]\npath = \"Assets/Summit.scene\"\ntext = {System.Text.Json.Nodes.JsonValue.Create(valid)!.ToJsonString()}", 2);
+            Tap(Icicle.Core.GamepadButton.Y, 6);
+            Step("trail.status", "[steps.expect]\nmode = \"playing\"\nlevel = 2\nlit = 0");
+            Walk("DRRDUUURRURRRRDD");
+            frame += 2;
+            Step("trail.status", "[steps.expect]\nmode = \"complete\"\nlevel = 2\nlit = 3");
+            var script = Path.Combine(project, "Gamepad.run");
+            await File.WriteAllTextAsync(script, string.Join("\n\n", steps));
+            var code = await CliApp.RunAsync(["run", project, "--adapter", "software", "--script", script,
+                "--executor", "parallel", "--threads", "2", "--out", Path.Combine(temp.FullName, "frames"),
+                "--config", "icicle.render={\"width\":512,\"height\":320}"], io);
+            Assert.True(code == 0, stdout + stderr.ToString());
+        }
+        finally { temp.Delete(recursive: true); }
+    }
+
+
+    [Theory]
+    [InlineData("lantern-trail", 9)]
+    [InlineData("cliff-gate", 7)]
+    public async Task PlayableTemplateRespondsToHostInput(string template, int checks)
+    {
+        var temp = Directory.CreateTempSubdirectory("icicle-play-");
+        try
+        {
+            var project = Path.Combine(temp.FullName, "Game");
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            var io = new CliIo(stdout, stderr);
+            var created = await CliApp.RunAsync(["new", project, "--template", template], io);
+            Assert.True(created == 0, stdout + stderr.ToString());
+            stdout.GetStringBuilder().Clear();
+            string[] shots = template == "cliff-gate" ? ["--shot", "3:Start", "--shot", "11:Open", "--shot", "15:Raised", "--shot", "19:Undo", "--shot", "23:Reload"] : [];
+            var result = await CliApp.RunAsync(["run", project, "--adapter", "software", "--script", Path.Combine(project, "checks.run"),
+                "--out", Path.Combine(temp.FullName, "frames"), "--config", "icicle.render={\"width\":512,\"height\":320}", .. shots], io);
+            Assert.True(result == 0, stdout + stderr.ToString());
+            using var output = JsonDocument.Parse(stdout.ToString());
+            var expects = output.RootElement.GetProperty("expects");
+            if (shots.Length != 0)
+            {
+                var images = output.RootElement.GetProperty("shots");
+                Assert.Equal(5, images.GetArrayLength());
+                Assert.All(images.EnumerateArray(), img => Assert.False(img.GetProperty("likelyBlank").GetBoolean()));
+                var pixels = images.EnumerateArray().Select(img => img.GetProperty("pixelHash").GetString()).ToArray();
+                Assert.NotEqual(pixels[0], pixels[1]);
+                Assert.NotEqual(pixels[1], pixels[2]);
+                Assert.Equal(pixels[1], pixels[3]);
+                Assert.Equal(pixels[0], pixels[4]);
+            }
+            Assert.Equal(checks, expects.GetArrayLength());
+            Assert.All(expects.EnumerateArray(), step => Assert.True(step.GetProperty("ok").GetBoolean()));
+        }
+        finally { temp.Delete(recursive: true); }
     }
 
     [Theory]

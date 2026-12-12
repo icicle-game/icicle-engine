@@ -288,7 +288,8 @@ public static class ComponentSnippet
                 var (c, vals) = prepared[i];
                 if (c.IsObject || (ReferenceEquals(c, CoreComponents.ChildOf) && toRoot)) continue;
                 var decoded = (Dictionary<string, object?>)vals[0]!;
-                var full = BuildFullRecordWithDefaults(world, c.Schema, decoded, $"text.components.{c.Id}");
+                var full = ValueCodec.MaterializeRecord(world, c.Schema, decoded, $"text.components.{c.Id}");
+                c.Schema.FillDefaults(full);
                 vals[0] = full;
             }
 
@@ -309,29 +310,14 @@ public static class ComponentSnippet
                 }
             }
 
-            // WorldOps that restore every target's prior values, in the same shape world.apply returns.
-            var inverse = new JsonArray();
-            foreach (var target in targets)
-            {
-                var (arch, _, _) = world.LocateOrThrow(target);
-                var present = new JsonObject();
-                var absent = new List<string>();
-                foreach (var (c, _) in prepared)
-                {
-                    if (!arch.Has(c)) absent.Add(c.Id);
-                    else if (ValueCodec.IsRestorable(c))
-                        present[c.Id] = ValueCodec.EncodeComponent(world, c, world.GetRaw(target, c), static e => ValueCodec.EncodeEntityId(e));
-                }
-                if (absent.Count > 0)
-                    inverse.Add((JsonNode?)new JsonObject { ["op"] = "remove", ["entity"] = ValueCodec.EncodeEntityId(target), ["components"] = JsonUtil.StringArray(absent) });
-                if (present.Count > 0)
-                    inverse.Add((JsonNode?)new JsonObject { ["op"] = "insert", ["entity"] = ValueCodec.EncodeEntityId(target), ["components"] = present, ["restore"] = true });
-            }
-
             var pastedComps = prepared.Select(static x => x.Comp).ToArray();
+            var values = pastedComps.Where(static c => !ReferenceEquals(c, CoreComponents.ChildOf)).ToArray();
+            var inverses = targets.Select(target => WorldOpBatch.RestoreComponents(world, target, values)).ToArray();
             for (var t = 0; t < targets.Count; t++)
             {
                 var target = targets[t];
+                // Earlier targets can be this target's siblings. Capture each move in the order it runs.
+                if (hasChildOf) inverses[t].Add(WorldOpBatch.RestorePosition(world, target));
                 foreach (var (c, vals) in prepared)
                 {
                     if (ReferenceEquals(c, CoreComponents.ChildOf) && toRoot) continue;
@@ -344,42 +330,11 @@ public static class ComponentSnippet
                 }
             }
 
-            return new PastedSnippet(ids, unresolved, inverse);
+            return new PastedSnippet(ids, unresolved, new JsonArray([.. inverses.Reverse().SelectMany(static ops => ops)]));
         }
         catch (SceneError ex)
         {
             throw ex.ToInvalidParams();
         }
-    }
-
-    internal static Dictionary<string, object?> BuildFullRecordWithDefaults(
-        World world,
-        ComponentSchema schema,
-        Dictionary<string, object?> decoded,
-        string path)
-    {
-        var full = new Dictionary<string, object?>(schema.Fields.Count, StringComparer.Ordinal);
-        var zero = new uint[Math.Max(1, schema.StrideWords)];
-        schema.ClearRecord(zero);
-        foreach (var sf in schema.Fields)
-        {
-            if (decoded.TryGetValue(sf.Name, out var raw) && raw is not null)
-            {
-                full[sf.Name] = FieldSchema.MapLeaves(sf.Field, raw, (lf, leaf) =>
-                {
-                    if (lf.AssetKind is { } ak)
-                    {
-                        var node = ReferenceEquals(leaf, DBNull.Value) ? null : leaf as JsonNode;
-                        return ValueCodec.ResolveAssetLeaf(world, node, $"{path}.{sf.Name}", ak, allowInline: true);
-                    }
-                    return leaf;
-                });
-            }
-            else
-            {
-                full[sf.Name] = sf.Field.Read(zero, sf.WordOffset);
-            }
-        }
-        return full;
     }
 }

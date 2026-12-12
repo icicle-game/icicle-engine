@@ -18,6 +18,9 @@ _Avoid_: Module, Addon, Extension, Mod
 把 App 推进一帧的唯一原语；本帧的 `dt` 由调用方作为输入给出。
 _Avoid_: Tick, Update
 
+**Game Clock**:
+游戏读写 `App.Clock` 或资源 `CoreResources.Clock` 的 `Scale` 和 `Paused`，下一次 Play Step 开始时生效。`Time.dt` 和 `Time.elapsed` 使用缩放后的秒数，`Time.frame` 仍按 Play Step 计。UI 用 `UnscaledElapsed`，基于 Driver 输入的时长。暂停或零速时 First 中的输入、菜单与资源加载继续，Startup 仍只执行一次，Extract、Render 照常，PostUpdate 和 Last 只执行允许 Edit 的系统，FixedUpdate、Update 及自定义 Schedule 跳过。暂停期间仍轮转 Message，清除待处理的固定步输入变化，保留已有固定步时间余量。Driver 调试暂停和 Redraw 不推进游戏时钟。
+
 **Step Number**:
 App 构建以来第几次 Step，从 0 起，Edit Mode 的 Step 也计。和 Time 的 frame 不同，Edit Mode 不推进 frame。取决于运行过程，不进 World Hash。
 _Avoid_: Frame number（那是 Time 的 frame）, Tick
@@ -230,6 +233,21 @@ _Avoid_: Level, Map, Scene graph, Prefab
 Entity 在 Scene 里的稳定字符串标识，跨运行有效；Entity 本身只在一次运行内有效。
 _Avoid_: UUID, Name, Persistent id, Entity id
 
+**Scene Transition**
+由会话持有的一次整关切换。先加载并确认候选 Scene 与依赖，校验通过后才替换旧关。关卡内编号按本次加载解析，根实体保持独立，资源与常驻实体由会话管理。取消或失败保留旧关。
+
+**Gameplay Recording**
+桌面 Play 的逐 Step 记录，沿用 Run Script 格式。记录游戏输入、时间增量、资源提交顺序与 World Hash，可在同构建、同宿主下定位首次分歧。
+
+**Logic Graph**
+以布尔值和整数为连线类型的无环游戏规则，存放于 `.logic`。按依赖顺序计算当前分数与开门状态。输入来自游戏维护的区域占用状态，实例数据由 `icicle.Logic` 组件持有。
+
+**Game Catalog**
+游戏用的多语言词条表，存放于 `.locale`。由 GameLocale 选择语言、回退词条、替换变量并通知界面刷新，与编辑器语言独立。
+
+**Rollback Session**
+记录有限窗口内的输入与模拟快照，根据权威输入修正预测，并按先后顺序交付一次已确认的表现事件。快照状态与重演逻辑由游戏提供。
+
 ### Agent 与工具接口
 
 **Inspection Protocol**:
@@ -348,6 +366,9 @@ _Avoid_: Clipboard data, Preset, Prefab（那是 Scene）
 
 **Undo Group**:
 客户端撤销栈里的一项：一次用户手势产生的写操作，连同引擎返回的逆操作。
+
+**World Op Batch**:
+一次 `world.apply` 的有序操作序列。返回的 `inverse` 可直接重放，客户端合并多批逆操作时应保留可选的 `restores` 和 `entityFields`。前者标识一次 `spawn` 重建的旧 Entity，后者列出 Component 或 Resource 中持有 Entity 引用的字段。`WorldOpBatch.Combine` 按重放顺序重排 `~n` 临时引用，将指向已重建 Entity 的旧编号替换为对应引用，保留普通文本、数值和 `expect` 前置条件。
 _Avoid_: Transaction, Undo step, Command（Commands 是 ECS 概念）
 
 **Gizmo**:
@@ -692,6 +713,12 @@ _Avoid_: Permutation, Keyword combination, Shader instance
 
 ### 空间与相机
 
+**Terrain Field 与 Terrain Patch**
+`.terrain` 按世界坐标保存稀疏高度样本及植被种子。Terrain Patch 覆盖 8×8 格，与邻块共享边缘高度和法线。Terrain Stream 按观察点和容量持有块，退出时释放为各块申请的资源。
+
+**Follow Camera**
+绕目标旋转的根 Camera，按半衰期平滑跟随，在物理插值后用球形扫掠缩短受遮挡的距离。相机状态由每个视图的游戏会话独立持有。
+
 **Transform**:
 Entity 相对父 Entity 的平移、旋转和缩放，2D 与 3D 共用同一个；世界单位是米。
 _Avoid_: Transform2D, Position, Node2D
@@ -843,6 +870,12 @@ _Avoid_: Sorting group, Y-sort parent, Canvas group
 **Sorted Draw**:
 2D Render Path 中不经 Sprite Pool 绘制、必须在自己的 Sort Key 位置单独发起绘制的一项内容，例如 2D 网格、Spine 骨架、Live2D 模型。
 _Avoid_: Batch breaker, Custom draw, Render item
+
+**Tile Set 与 Tile Map**
+`.tileset` 把正整数编号映射到图集矩形和碰撞标记。`.tilemap` 以 16×16 格为一块，分层保存正交地图。零表示空白。Sprite 和物理各自决定可见或参与模拟的范围。
+
+**Sprite Frame**
+引用 Tile Set 中的一格，配有持续时间和可选事件。通过 `SpriteFrames.Clip` 转换成 Animation Clip。矩形作为一个完整的值参与阶梯采样和状态切换。
 
 ### 物理
 
@@ -1090,9 +1123,17 @@ _Avoid_: Alpha mask, Transparency mask
 Host 当前把原生窗口的键盘与指针交给哪个 App 的哪个 Window；默认是 Editor App，Play 时可以交给 Game View 里的 Play App。
 _Avoid_: Mouse capture, Keyboard focus（那是界面控件的焦点）, Input target
 
+**Save Slot**:
+游戏命名空间内的一份版本化进度或设置，由 `SaveStore<T>` 读写。缺失返回空值，版本过高、迁移失败、损坏和并发冲突通过 `SaveSlotException.Failure` 区分。读操作不会回写迁移结果。普通写入先校验新旧内容，再按预期旧值替换，保留上一份有效内容。读取和迁移委托应当无副作用。用 `RestorePreviousAsync` 恢复快照，`ResetAsync` 显式替换不可读记录，`RemoveAsync` 显式删除主记录和恢复副本。
+内存使用同一实例内的锁，桌面使用同目录文件锁和原子替换，浏览器在页面同步比较并写入，支持 Web Locks 时可协调同源标签页。无 Web Locks 时只保证同一页面及其 Worker。自定义后端的默认实现需要单写入者。直接操作底层键值、删除与写入交错、跨键事务以及旧客户端读取之后在别处进行的同版本编辑不受保护。
+
 **Host Input**:
 由 Host 向 App 提供的规范化指针、滚轮、键盘、文本与输入法组合事件拉取接口，以及光标、输入法候选框、指针锁定的回传通道和系统剪贴板的读写；其中的焦点事件指 OS 窗口（浏览器里是页面）的焦点，App 得到或失去 Input Focus 时也发。
 _Avoid_: DOM events, Window events, Raw input
+
+**Input Action Transition**:
+一个输入动作的所有绑定合并后，动作在按下和松开之间的一次变化。逐帧查询覆盖本次 Step，FixedUpdate 查询覆盖上次固定更新以来的变化，同一次更新内的所有读取者共享相同的顺序和次数。
+_Avoid_: 按键事件，持续按住状态
 
 **GPU UI**:
 完全经由 WebGPU 渲染管线绘制的引擎原生界面系统，同一套布局与控件树既可按显示分辨率叠加为屏幕空间 2D HUD，也可渲染至离屏图像贴附于三维网格成为世界空间 3D UI。

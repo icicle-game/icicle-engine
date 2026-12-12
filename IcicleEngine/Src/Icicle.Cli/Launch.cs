@@ -69,7 +69,8 @@ public sealed record ParsedDesktopCommand(
     AppLaunchInputs App,
     WindowLaunch Window,
     HttpServeOptions? Http,
-    bool ReadOnly);
+    bool ReadOnly,
+    string? RecordPath = null);
 
 public sealed record EditorLaunch(
     AppLaunchInputs App,
@@ -120,7 +121,7 @@ public static partial class Launch
         "3d", "2d", "virtual-geometry", "realtime-gi", "particles",
         "glass-and-shadows", "pbr-env-probes",
         "showcase", "crowd", "orrery", "swarm", "physics-pile", "hello", "ui-upscale",
-        "world-streaming", "character-rig",
+        "world-streaming", "character-rig", "lantern-trail", "cliff-gate",
         "stress-ecs-geometry", "stress-particles", "stress-physics",
         "stress-sprites", "stress-gi-lighting", "stress-ui-animation",
     ];
@@ -202,6 +203,7 @@ public static partial class Launch
         .. StartFlags,
         .. WindowFlags,
         .. HttpFlags,
+        new("record", "Records Play input, timing and World Hashes in a Run Script", "<file.run>"),
     ];
 
     public static IReadOnlyList<FlagSpec> HeadlessEditorFlags { get; } =
@@ -247,7 +249,7 @@ public static partial class Launch
 
     public static IReadOnlyList<FlagSpec> PublishFlags { get; } =
     [
-        new("target", "desktop or web; desktop by default", "<desktop|web>"),
+        new("target", "desktop (default) or web bundle, android or ios project", "<desktop|web|android|ios>"),
         new("profile", "aot (full AOT, default) or split (desktop only: R2R engine + game DLL in content/*.icpak)", "<aot|split>"),
         new("out", "Where to write the published bundle; <projectDir>/release by default", "<dir>"),
         new("name", "Name of the published bundle; the Project folder name by default", "<name>"),
@@ -580,7 +582,10 @@ public static partial class Launch
 
         var app = ParseAppFlags(bag).ToLaunchInputs(game, defaultAdapter: GpuAdapterPreference.Hardware);
         var window = ParseWindowFlags(bag);
-        return new ParsedDesktopCommand(app, window, ParseHttp(bag), bag.GetBool("read-only"));
+        var record = bag.GetString("record");
+        if (record is not null && (!record.EndsWith(".run", StringComparison.OrdinalIgnoreCase) || app.Mode != AppMode.Play))
+            throw UsageError("--record expects a .run path in play mode.");
+        return new ParsedDesktopCommand(app, window, ParseHttp(bag), bag.GetBool("read-only"), record);
     }
 
     public static async Task<EditorLaunch> ParseEditorAsync(

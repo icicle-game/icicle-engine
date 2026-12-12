@@ -169,6 +169,14 @@ function resolveCanvas(selectorOrId, windowId) {
 // Environment, Clock, rAF, PNG Export
 // ---------------------------------------------------------------------------
 
+export function reportFailure(code) {
+  if (globalThis.document) {
+    globalThis.dispatchEvent(new CustomEvent("icicle:failure", { detail: code }));
+  } else {
+    globalThis.postMessage({ type: "icicle:error", code });
+  }
+}
+
 export function envInfo() {
   const nav = typeof navigator !== "undefined" ? navigator : undefined;
   const perf = typeof performance !== "undefined" ? performance : undefined;
@@ -1242,6 +1250,32 @@ export function canvasSetResizeCallback(windowId, callback) {
   if (entry) entry.onResize = typeof callback === "function" ? callback : null;
 }
 
+// Threaded hosts must not enter C# synchronously while a Step is importing JS.
+export function canvasWaitResize(windowId, token, previous) {
+  const entry = attachedCanvases.get(windowId);
+  if (!entry) return Promise.resolve("");
+  if (!previous) {
+    entry.finishResize?.("");
+    entry.resizeToken = token;
+  }
+  if (entry.resizeToken !== token) return Promise.resolve("");
+  if (entry.metricsJson !== previous) return Promise.resolve(entry.metricsJson);
+  return new Promise(resolve => {
+    entry.finishResize = entry.onResize = value => {
+      entry.finishResize = entry.onResize = null;
+      resolve(value);
+    };
+  });
+}
+
+export function canvasStopResize(windowId) {
+  const entry = attachedCanvases.get(windowId);
+  if (!entry) return;
+  entry.resizeToken = null;
+  entry.finishResize?.("");
+  entry.onResize = null;
+}
+
 export function canvasGetMetrics(windowId) {
   const entry = attachedCanvases.get(windowId);
   if (!entry) {
@@ -1278,8 +1312,8 @@ export function canvasSetSize(windowId, width, height) {
 export function canvasDetach(windowId) {
   const entry = attachedCanvases.get(windowId);
   if (!entry) return;
+  canvasStopResize(windowId);
   attachedCanvases.delete(windowId);
-  entry.onResize = null;
   entry.observer?.disconnect();
   if (entry.view && entry.onWinResize) {
     entry.view.removeEventListener?.("resize", entry.onWinResize);
@@ -1553,6 +1587,34 @@ function createGamepadDiffTracker() {
 const inputWindows = new Map();
 const readyInputEvents = [];
 let recentPaste = null;
+
+// Keep foreground/background transitions identical for the canvas and OffscreenCanvas hosts.
+export function watchWindowFocus(doc, dispatch) {
+  const view = doc.defaultView;
+  let state = "focus";
+  const set = (next) => {
+    if (state === next) return;
+    state = next;
+    dispatch(next);
+  };
+  const hide = () => set("background");
+  const show = () => set(doc.hidden ? "background" : doc.hasFocus?.() === false ? "blur" : "focus");
+  const focus = () => { if (!doc.hidden) set("focus"); };
+  const blur = () => { if (state !== "background") set("blur"); };
+  doc.addEventListener("visibilitychange", show);
+  view.addEventListener("pagehide", hide);
+  view.addEventListener("pageshow", show);
+  view.addEventListener("focus", focus);
+  view.addEventListener("blur", blur);
+  if (doc.hidden) hide();
+  return () => {
+    doc.removeEventListener("visibilitychange", show);
+    view.removeEventListener("pagehide", hide);
+    view.removeEventListener("pageshow", show);
+    view.removeEventListener("focus", focus);
+    view.removeEventListener("blur", blur);
+  };
+}
 
 export function inputAttach(windowId, selectorOrId) {
   inputDetach(windowId);
@@ -1890,15 +1952,19 @@ export function inputAttach(windowId, selectorOrId) {
   listen(canvas, "touchend", (e) => touchEvent("end", e));
   listen(canvas, "touchcancel", (e) => touchEvent("cancel", e));
 
+  const focusEvent = (type) => {
+    const focused = type === "focus";
+    if (!focused) {
+      release();
+      setPointerLock(false);
+    }
+    send({ kind: "focus", window: windowId, focused, background: type === "background" });
+  };
   const view = canvas.ownerDocument?.defaultView;
   if (view) {
     listen(view, "resize", markRectDirty, { passive: true });
     listen(view, "scroll", markRectDirty, { capture: true, passive: true });
-    listen(view, "focus", () => send({ kind: "focus", window: windowId, focused: true }));
-    listen(view, "blur", () => {
-      release();
-      send({ kind: "focus", window: windowId, focused: false });
-    });
+    cleanups.push(watchWindowFocus(canvas.ownerDocument, focusEvent));
     listen(view, "gamepadconnected", () => {
       if (pollGamepads()) onReady?.();
       if (pending.length > 0 || gamepads.hasConnected()) ensureFlush();
@@ -1921,8 +1987,9 @@ export function inputAttach(windowId, selectorOrId) {
         case "wheel": onWheel(e); break;
         case "keydown": keyEvent("down", e); break;
         case "keyup": keyEvent("up", e); break;
-        case "blur": release(); send({ kind: "focus", window: windowId, focused: false }); break;
-        case "focus": send({ kind: "focus", window: windowId, focused: true }); break;
+        case "background":
+        case "blur":
+        case "focus": focusEvent(e.type); break;
       }
     },
     setCursor(cursor) {
@@ -2075,7 +2142,7 @@ export function encodeInputEventsBin(events) {
         inputBinBuf[pos++] = 7;
         pos = writeInputBinStr(pos, ev.window);
         ensureInputBin(pos, 1);
-        inputBinBuf[pos++] = ev.focused ? 1 : 0;
+        inputBinBuf[pos++] = ev.background ? 2 : ev.focused ? 1 : 0;
         break;
       }
       case "gamepad": {
@@ -2193,6 +2260,7 @@ export function audioCreate() {
       if (typeof Ctor !== "function") return undefined;
       try {
         ctx = new Ctor();
+        if (background) ctx.suspend().catch(() => {});
         masterGain = ctx.createGain();
         masterGain.gain.value = 1;
         masterGain.connect(ctx.destination);
@@ -2248,8 +2316,13 @@ export function audioCreate() {
     source.start(0, Math.max(0, Number(params.offset ?? 0)));
   }
 
+  let background = false;
+  const stopWatching = globalThis.document?.defaultView && watchWindowFocus(document, (type) => {
+    background = type === "background";
+    if (background && ctx && ctx.state !== "closed") ctx.suspend().catch(() => {});
+  });
   const unlock = () => {
-    if (ctx && ctx.state === "suspended") {
+    if (!background && ctx && ctx.state === "suspended") {
       ctx.resume().catch(() => {});
     }
   };
@@ -2332,12 +2405,12 @@ export function audioCreate() {
       if (l.upZ) l.upZ.value = pose.up[2];
     },
     resume() {
-      const audio = ensureContext();
-      if (audio && audio.state === "suspended") audio.resume().catch(() => {});
+      if (!background && ensureContext()) unlock();
     },
     dispose() {
       if (closed) return;
       closed = true;
+      stopWatching?.();
       win?.removeEventListener("pointerdown", unlock);
       win?.removeEventListener("keydown", unlock);
       for (const vid of [...voices.keys()]) stopVoice(vid);
@@ -2443,6 +2516,13 @@ function storageLocal(op, key, value) {
     case "set":
       ls.setItem(`${STORAGE_PREFIX}${key}`, value);
       return null;
+    case "replace": {
+      const current = ls.getItem(STORAGE_PREFIX + key);
+      if (current !== value.expected) return false;
+      if (current !== null && value.backupKey != null) ls.setItem(STORAGE_PREFIX + value.backupKey, current);
+      ls.setItem(STORAGE_PREFIX + key, value.next);
+      return true;
+    }
     case "remove":
       ls.removeItem(`${STORAGE_PREFIX}${key}`);
       return null;
@@ -2486,6 +2566,12 @@ export function storageGet(key) {
 
 export function storageSet(key, value) {
   return storageCall("set", key, value);
+}
+
+export function storageTryReplace(key, expected, next, backupKey) {
+  const replace = () => storageCall("replace", key, { expected: expected ?? null, next, backupKey });
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request(STORAGE_PREFIX + key, replace) : replace();
 }
 
 export function storageRemove(key) {

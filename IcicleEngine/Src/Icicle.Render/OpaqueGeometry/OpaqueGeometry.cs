@@ -164,6 +164,7 @@ public sealed class OpaqueGeometry : IDisposable
     private float[] _localShadowViewsScratch = [];
     private ShaderSource? _errorColor;
     private int[] _drawOrder = [];
+    private readonly List<(int Bucket, CachedPipeline<IGpuRenderPipeline> Pipe)> _pendingOpaque = [];
     private int[] _cachedCapacities = [];
     private int _cachedInstancesVersion = -1;
     private int _cachedMaterialsVersion = -1;
@@ -558,10 +559,13 @@ public sealed class OpaqueGeometry : IDisposable
         var count = specs.Count;
         if (count != _drawOrder.Length)
         {
+            _pendingOpaque.Clear();
             var groups = new List<(CachedPipeline<IGpuRenderPipeline>? Pipe, List<int> Buckets)>();
             for (var b = 0; b < count; b++)
             {
                 var pipe = PipelineOf(specs[b]);
+                if (specs[b].PassId == OpaquePass.Id && pipe is { Pipeline: null })
+                    _pendingOpaque.Add((b, pipe));
                 var found = -1;
                 for (var g = 0; g < groups.Count; g++)
                 {
@@ -580,6 +584,8 @@ public sealed class OpaqueGeometry : IDisposable
             _basesDirty = true;
         }
 
+        if (_pendingOpaque.RemoveAll(static b => b.Pipe.Pipeline is not null) != 0)
+            _basesDirty = true;
         var room = Capacities();
         if (!_basesDirty) return;
 
@@ -613,6 +619,10 @@ public sealed class OpaqueGeometry : IDisposable
             words[stride * b + 1] = (uint)slot;
             words[stride * (count + b) + 1] = (uint)(count + slot);
         }
+        // The position-only prepass can be shared by ready and still-compiling materials.
+        // Mark the color bucket so culling can omit just the latter from the shared draw.
+        foreach (var (bucket, _) in _pendingOpaque)
+            words[stride * bucket + 2] = 1u;
         _session.Device.Queue.WriteBuffer(_bases.Buffer, 0, MemoryMarshal.AsBytes(words.AsSpan()));
         _basesTotal = (int)total;
         _primaryTotal = (int)primary;

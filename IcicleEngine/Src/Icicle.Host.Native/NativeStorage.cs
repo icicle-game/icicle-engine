@@ -96,6 +96,32 @@ public sealed partial class NativeStorage : IHostStorage
         await AtomicFile.WriteWholeAsync(Path.Combine(_root, name), Encoding.UTF8.GetBytes(content), cancellationToken).ConfigureAwait(false);
     }
 
+    public async ValueTask<bool> TryReplaceAsync(string key, string? expected, string value,
+        string? backupKey = null, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Directory.CreateDirectory(_root);
+        // Lock a stable sibling. The primary itself is replaced by rename during the write.
+        FileStream lease;
+        try
+        {
+            lease = new FileStream(Path.Combine(_root, FileNameOf(key) + ".lock"),
+                FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException ex) when ((ex.HResult & 0xffff) is 11 or 32 or 35)
+        {
+            return false; // A cooperating writer already holds the lock.
+        }
+        using (lease)
+        {
+            if (await GetAsync(key, cancellationToken).ConfigureAwait(false) != expected) return false;
+            if (backupKey is not null && expected is not null)
+                await SetAsync(backupKey, expected, cancellationToken).ConfigureAwait(false);
+            await SetAsync(key, value, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+    }
+
     public ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(key);

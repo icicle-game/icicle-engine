@@ -98,17 +98,13 @@ public sealed partial class UiTextSession
         ImeCursor: _preedit?.Cursor ?? 0);
 
     /// <summary>Field text with any active IME preedit spliced at the caret.</summary>
-    public string Shown
+    public string Shown => CurrentEntry is { } entry ? Visible(CurrentEdit(entry)).Text : string.Empty;
+
+    private (string Text, int Caret) Visible(UiTextEdit edit)
     {
-        get
-        {
-            var entry = CurrentEntry;
-            if (entry is null) return string.Empty;
-            var edit = CurrentEdit(entry);
-            var preedit = _preedit?.Text;
-            if (string.IsNullOrEmpty(preedit)) return edit.Text;
-            return string.Concat(edit.Text.AsSpan(0, edit.Focus), preedit.AsSpan(), edit.Text.AsSpan(edit.Focus));
-        }
+        if (_preedit is not { } preedit || preedit.Text.Length == 0) return (edit.Text, edit.Focus);
+        var text = string.Concat(edit.Text.AsSpan(0, edit.Focus), preedit.Text.AsSpan(), edit.Text.AsSpan(edit.Focus));
+        return (text, edit.Focus + preedit.Cursor);
     }
 
     /// <summary>Ends the session, clears horizontal scroll, and clears Host IME state.</summary>
@@ -129,8 +125,9 @@ public sealed partial class UiTextSession
         if (entry is null) return;
         var edit = CurrentEdit(entry);
         var s = _tree.Scale;
-        var field = LayoutField(entry, edit.Text);
-        var caretRect = field?.Layout.CaretRect(edit.Focus);
+        var visible = Visible(edit);
+        var field = LayoutField(entry, visible.Text);
+        var caretRect = field?.Layout.CaretRect(visible.Caret);
         (float X, float Y, float Width, float Height) rect = field is { } f && caretRect is { } r
             ? ((float)((f.X + r.X) * s), (float)((f.Y + r.Y) * s), (float)(Math.Max(1.0, r.Width) * s), (float)(r.Height * s))
             : ((float)(entry.X * s), (float)(entry.Y * s), (float)(entry.Width * s), (float)(entry.Height * s));
@@ -184,16 +181,25 @@ public sealed partial class UiTextSession
     public bool Ime(ImeInputEvent e)
     {
         ArgumentNullException.ThrowIfNull(e);
-        if (CurrentEntry is null) return false;
+        if (CurrentEntry is not { } entry) return false;
         if (e.Phase is ImePhase.Start or ImePhase.Update)
         {
             var cursor = e.Cursor is { } c ? Math.Clamp(c, 0, e.Text.Length) : e.Text.Length;
             _preedit = (e.Text, cursor);
-            return true;
         }
-        var wasComposing = _preedit.HasValue;
-        _preedit = null;
-        return e.Phase == ImePhase.Cancel || Insert(e.Text, TextEditKind.Type) || wasComposing;
+        else
+        {
+            var wasComposing = _preedit.HasValue;
+            _preedit = null;
+            if (e.Phase != ImePhase.Cancel)
+            {
+                if (Insert(e.Text, TextEditKind.Type)) return true;
+                if (!wasComposing) return false;
+            }
+        }
+        Reveal(entry);
+        PlaceIme(ifMoved: true);
+        return true;
     }
 
     /// <summary>Submits a single-line field as Enter does.</summary>
@@ -394,8 +400,9 @@ public sealed partial class UiTextSession
     private void Reveal(LaidOutUiNode entry)
     {
         if (entry.Node.TextInput?.Multiline == true) return;
-        if (LayoutField(entry, FieldText(_tree, entry)) is not { } field) return;
-        var x = field.Layout.CaretRect(_caret).X;
+        var visible = Visible(CurrentEdit(entry));
+        if (LayoutField(entry, visible.Text) is not { } field) return;
+        var x = field.Layout.CaretRect(visible.Caret).X;
         var room = Math.Max(0.0, entry.ContentWidth - UiTree.CaretRoom);
         var scroll = UiTree.TextScroll(_tree, entry.Id);
         if (x - scroll > room) scroll = x - room;
@@ -412,7 +419,7 @@ public sealed partial class UiTextSession
             return down ? edit.Text.Length : 0;
         }
         var r = field.Layout.CaretRect(edit.Focus);
-        var line = FindLineIndex(field.Layout.Lines, edit.Focus);
+        var line = field.Layout.LineOf(edit.Focus);
         if (down ? line >= field.Layout.LineCount - 1 : line <= 0)
         {
             return down ? edit.Text.Length : 0;
@@ -426,22 +433,9 @@ public sealed partial class UiTextSession
         {
             return toEnd ? edit.Text.Length : 0;
         }
-        var idx = FindLineIndex(field.Layout.Lines, edit.Focus);
+        var idx = field.Layout.LineOf(edit.Focus);
         if (idx < 0) return toEnd ? edit.Text.Length : 0;
         var line = field.Layout.Lines[idx];
-        if (!toEnd) return line.Start;
-        return line.End > 0 && edit.Text[line.End - 1] == '\n' ? line.End - 1 : line.End;
-    }
-
-    private static int FindLineIndex(IReadOnlyList<Icicle.Text.TextLine> lines, int focus)
-    {
-        for (var i = 0; i < lines.Count; i++)
-        {
-            if (focus >= lines[i].Start && focus <= lines[i].End)
-            {
-                return i;
-            }
-        }
-        return -1;
+        return toEnd ? line.End : line.Start;
     }
 }

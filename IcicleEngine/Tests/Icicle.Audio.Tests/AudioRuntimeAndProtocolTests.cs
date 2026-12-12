@@ -67,6 +67,51 @@ public sealed class AudioRuntimeAndProtocolTests
     }
 
     [Fact]
+    public async Task GameClockPausesEntityAndTransientBackendVoicesOnceAndResumesAtFrozenOffsets()
+    {
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 48_000) });
+        var fake = new FakeAudioBackend();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [InspectionPlugin.Instance, new PluginDefinition("test.files", register: [mem]), AudioPlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+        var clip = app.Assets.Load("icicle.audio:a.wav");
+        await app.Assets.SettledAsync();
+        app.World.Spawn(AudioComponents.AudioSource.Init(("clip", clip), ("state", "playing")));
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        await client.CallAsync("audio.play", new JsonObject { ["clip"] = "a.wav" });
+        app.Step(.25);
+        Assert.Equal(2, fake.Played.Count);
+
+        app.Clock.Paused = true;
+        app.Step(5);
+        app.Clock.Scale = 0;
+        app.Clock.Paused = false;
+        app.Step(5);
+        Assert.Equal(2, fake.Stopped.Count);
+        Assert.Equal(2, fake.Played.Count);
+        app.Clock.Scale = 1;
+        app.Step(.1);
+        Assert.Equal(4, fake.Played.Count);
+        Assert.All(fake.Played.Skip(2), voice => Assert.Equal(.25f, voice.Params.Offset, 4));
+    }
+
+
+    [Fact]
+    public void AudioStatusAndPlaybackResultsKeepHighGenerationEntityIdsExact()
+    {
+        const ulong raw = 9_007_199_254_740_993UL;
+        var listener = new AudioListenerStatus(raw, default, default, default, 0, 1).ToJson();
+        var voice = new AudioVoiceInfo(7, raw, "clip", "music", "playing", 0, 1, 1, false, false).ToJson();
+        Assert.Equal("9007199254740993", listener["entity"]!.GetValue<string>());
+        Assert.Equal("9007199254740993", voice["entity"]!.GetValue<string>());
+        var result = new JsonObject { ["entity"] = "9007199254740993", ["state"] = "paused" };
+        Assert.Null(JsonSchemaValidator.Validate(result, AudioInspectionMethods.Pause.ResultSchema));
+        result["state"] = "running";
+        Assert.Null(JsonSchemaValidator.Validate(result, AudioInspectionMethods.Resume.ResultSchema));
+    }
+
+    [Fact]
     public async Task AudioSourceAdvancesDeterministicallyEmitsFinishedSyncsSpatialAndMatchesHeadlessWorldHash()
     {
         var wav = AudioTestFixtures.MakeWav(48_000, 1, 24_000); // 0.5 s clip

@@ -1177,7 +1177,7 @@ public static class ContentPackPatch
         !string.IsNullOrWhiteSpace(name) &&
         name is not ("." or "..") &&
         !name.Contains("..", StringComparison.Ordinal) &&
-        name.IndexOfAny(InvalidBundleNameChars) < 0;
+        name.IndexOfAny(InvalidBundleNameChars) < 0 && !name.Any(char.IsControl);
 
     public static bool IsCodeSourcePath(string normalizedPath, string? codeDirRel)
     {
@@ -1316,7 +1316,8 @@ public static class ContentPackPatch
         var baseManifest = input.BaseManifest;
         var explicitDeletes = input.ExplicitDeletes;
         var hasExplicitDeletes = explicitDeletes is { Count: > 0 };
-        var filter = input.AssetFilter;
+        bool Selected(string key) => (input.AssetFilter is null || input.AssetFilter(key)) &&
+            !(hasExplicitDeletes && AssetManifest.IsDeletedKey(explicitDeletes, key));
 
         var patchAssets = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
         var patchIds = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -1335,7 +1336,7 @@ public static class ContentPackPatch
 
             foreach (var (key, bytes) in curAssets)
             {
-                if (hasExplicitDeletes && AssetManifest.IsDeletedKey(explicitDeletes, key))
+                if (!Selected(key))
                     continue;
                 var sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
                 if (baseManifest is null || !baseManifest.Assets.TryGetValue(key, out var baseSha))
@@ -1357,7 +1358,7 @@ public static class ContentPackPatch
             {
                 foreach (var key in baseManifest.Assets.Keys)
                 {
-                    if ((filter is null || filter(key)) && !curAssets.ContainsKey(key))
+                    if (Selected(key) && !curAssets.ContainsKey(key))
                         deleted.Add(key);
                 }
             }
@@ -1366,7 +1367,7 @@ public static class ContentPackPatch
             {
                 foreach (var (key, bytes) in curChunks)
                 {
-                    if (hasExplicitDeletes && AssetManifest.IsDeletedKey(explicitDeletes, key))
+                    if (!Selected(key))
                         continue;
                     var sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
                     if (baseManifest?.Chunks is null ||
@@ -1385,7 +1386,7 @@ public static class ContentPackPatch
             {
                 foreach (var key in baseManifest.Chunks.Keys)
                 {
-                    if ((filter is null || filter(key)) &&
+                    if (Selected(key) &&
                         (curChunks is null || !curChunks.ContainsKey(key)) &&
                         !curAssets.ContainsKey(key))
                     {
@@ -1398,7 +1399,7 @@ public static class ContentPackPatch
             {
                 foreach (var (key, id) in curIds)
                 {
-                    if (hasExplicitDeletes && AssetManifest.IsDeletedKey(explicitDeletes, key))
+                    if (!Selected(key))
                         continue;
                     if (baseManifest is null || !baseManifest.Ids.TryGetValue(key, out var baseId) || !string.Equals(id, baseId, StringComparison.Ordinal))
                         patchIds[key] = id;
@@ -1408,7 +1409,7 @@ public static class ContentPackPatch
             {
                 foreach (var key in baseManifest.Ids.Keys)
                 {
-                    if ((filter is null || filter(key)) &&
+                    if (Selected(key) &&
                         (curIds is null || !curIds.ContainsKey(key)) &&
                         !curAssets.ContainsKey(key))
                     {
@@ -1420,11 +1421,11 @@ public static class ContentPackPatch
             // Preserve any surviving sub-key (`file#sub`) whose parent key was tombstoned in the same pack.
             if (deleted.Count > 0)
             {
-                unchangedSkipped -= PreserveSurvivingSubKeys(curAssets, patchAssets, deleted, explicitDeletes);
+                unchangedSkipped -= PreserveSurvivingSubKeys(curAssets, patchAssets, deleted, Selected);
                 if (curChunks is not null)
-                    unchangedSkipped -= PreserveSurvivingSubKeys(curChunks, patchChunks, deleted, explicitDeletes);
+                    unchangedSkipped -= PreserveSurvivingSubKeys(curChunks, patchChunks, deleted, Selected);
                 if (curIds is not null)
-                    _ = PreserveSurvivingSubKeys(curIds, patchIds, deleted, explicitDeletes);
+                    _ = PreserveSurvivingSubKeys(curIds, patchIds, deleted, Selected);
             }
         }
 
@@ -1488,14 +1489,12 @@ public static class ContentPackPatch
         IReadOnlyDictionary<string, TValue> current,
         SortedDictionary<string, TValue> patch,
         SortedSet<string> deleted,
-        IReadOnlySet<string>? explicitDeletes)
+        Func<string, bool> selected)
     {
         var reEmitted = 0;
         foreach (var (key, value) in current)
         {
-            if (!patch.ContainsKey(key) &&
-                !(explicitDeletes is { Count: > 0 } && AssetManifest.IsDeletedKey(explicitDeletes, key)) &&
-                AssetManifest.IsDeletedKey(deleted, key))
+            if (!patch.ContainsKey(key) && selected(key) && AssetManifest.IsDeletedKey(deleted, key))
             {
                 patch[key] = value;
                 reEmitted++;

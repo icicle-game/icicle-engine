@@ -13,6 +13,7 @@
     <ProjectReference Include="../../Src/Icicle.Generators/Icicle.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
   <ItemGroup>
+    <AdditionalFiles Include="Fixtures/I18n/en-US.json" />
     <Using Include="Xunit" />
     <Using Include="Icicle.Tests" />
     <Compile Include="../Shared/Allocations.cs" Link="Allocations.cs" />

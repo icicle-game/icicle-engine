@@ -42,7 +42,7 @@ public sealed record InspectorPanelOptions(
 /// authored <c>.material</c> files (shading model switch + params + debounced preview sphere),
 /// <c>.png</c> texture dimension/preview display, lock-to-target, and all 10 <c>inspector.*</c> commands.
 /// </summary>
-public sealed class InspectorPanel : IEditorPanel
+public sealed partial class InspectorPanel : IEditorPanel
 {
     private const string AppPlugin = "icicle.app";
     private const string VisibilityComponent = "icicle.Visibility";
@@ -235,8 +235,14 @@ public sealed class InspectorPanel : IEditorPanel
             Toast: toast => Context()?.Toast(toast),
             Rebuild: Invalidate,
             Now: options.Now));
+        _logic = LogicEditor.Documents(options.Main, toast => Context()?.Toast(toast), Invalidate);
+        _terrains = TerrainBrush.Documents(options.Main, toast => Context()?.Toast(toast), Invalidate);
+        _tileMaps = TileBrush.Documents(options.Main, toast => Context()?.Toast(toast), Invalidate);
         options.Assets.OnChanged(paths =>
         {
+            _tileMaps.Changed(paths);
+            _terrains.Changed(paths);
+            _logic.Changed(paths);
             _materials.Changed(paths);
             Invalidate();
         });
@@ -334,6 +340,12 @@ public sealed class InspectorPanel : IEditorPanel
         FollowTarget(InspectedAsset(), Target());
         EditorAsync.Track(RefreshAsync(), "inspector.refresh");
         _materials.Frame(ShownMaterial());
+        if (InspectedAsset() is { } path)
+        {
+            if (AssetId.EndsIn(path, AssetSuffixes.TileMap)) _tileMaps.At(path).Frame();
+            if (AssetId.EndsIn(path, AssetSuffixes.Terrain)) _terrains.At(path).Frame();
+            if (AssetId.EndsIn(path, AssetSuffixes.Logic)) _logic.At(path).Frame();
+        }
     }
 
     /// <summary>Reads schemas and component/resource values for the current target when stale or changed.</summary>
@@ -2299,6 +2311,18 @@ public sealed class InspectorPanel : IEditorPanel
         if (MaterialFiles.IsMaterialFile(path))
         {
             children = BuildMaterialBody(ctx, path);
+        }
+        else if (AssetId.EndsIn(path, AssetSuffixes.TileMap))
+        {
+            children = BuildTileMap(ctx, path);
+        }
+        else if (AssetId.EndsIn(path, AssetSuffixes.Terrain))
+        {
+            children = BuildTerrain(ctx, path);
+        }
+        else if (AssetId.EndsIn(path, AssetSuffixes.Logic))
+        {
+            children = BuildLogic(ctx, path);
         }
         else if (isTexture || isEnvMap)
         {

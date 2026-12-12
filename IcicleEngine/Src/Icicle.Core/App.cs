@@ -68,6 +68,7 @@ public sealed class App : IAsyncDisposable
                 prev is null ? null : new Anchors(After: [prev])));
         }
         items.Add(CoreResources.Time);
+        items.Add(CoreResources.Clock);
         items.Add(CoreResources.FixedTime);
         items.Add(CoreResources.Rng);
         items.Add(CoreResources.FramePacing);
@@ -78,10 +79,15 @@ public sealed class App : IAsyncDisposable
         items.Add(CoreComponents.ChildOf);
         items.Add(CoreComponents.SceneId);
         items.Add(SceneComponents.SceneInstance);
+        items.Add(SceneComponents.Generated);
         items.Add(SceneComponents.SceneOverrides);
         items.Add(SceneComponents.SpawnedScene);
         items.Add(CoreMessages.AssetEvent);
         items.Add(SceneComponents.SceneAssetKind);
+        items.Add(GameCatalog.Kind);
+        items.Add(TerrainField.Kind);
+        items.Add(TileMap.Kind);
+        items.Add(TileSet.Kind);
         items.Add(CodeAssetKinds.Script);
         items.Add(CodeAssetKinds.Shader);
         items.Add(AssetStore.ApplyLoadsSystem);
@@ -160,10 +166,12 @@ public sealed class App : IAsyncDisposable
         _runs = runs;
         _screen = screen;
         _stepNumber = stepNumber;
+        world.InsertObjectResource(CoreResources.Clock, Clock);
         _collectProfile = collectProfile;
         _pluginContext = new PluginContext(registry, world, host, OnStep);
     }
 
+    public GameClock Clock { get; } = new();
     public AppMode Mode { get; }
     public string Instance { get; }
     public IHost Host { get; }
@@ -472,13 +480,16 @@ public sealed class App : IAsyncDisposable
         _systemMs.Clear();
 
         var spans = _collectProfile ? new List<StepProfileSpan>() : null;
-        var schedProfiles = _collectProfile ? new List<ScheduleProfile>() : null;
+        var schedProfiles = _collectProfile ? new List<ScheduleProfile>(_schedules.Count) : null;
         var stepStartMs = _collectProfile ? (Host.Now() ?? 0.0) : 0.0;
         StepProfileEntry? profileEntry = null;
 
         try
         {
-            _screen.Step(isEdit ? 0.0 : dt);
+            var sourceDelta = dt;
+            if (!isEdit) dt = Clock.Advance(dt);
+            var stopped = !isEdit && Clock.Stopped;
+            _screen.Step(isEdit ? 0.0 : sourceDelta);
             if (!isEdit)
             {
                 SetF32(timeWords, 0, (float)dt);
@@ -500,6 +511,11 @@ public sealed class App : IAsyncDisposable
                     var fixedWords = World.GetResourceWords(CoreResources.FixedTime);
                     var fixedStep = (double)GetF32(fixedWords, 0);
                     var maxSteps = fixedWords[2];
+                    var input = Registry.GetEntry(ResourceDefinition.Kind, CoreResources.InputState.Id) is not null
+                        ? World.GetObjectResource<InputStateStore>(CoreResources.InputState)
+                        : null;
+                    input?.QueueFixedChanges(!stopped && fixedStep > 0.0 && maxSteps > 0);
+                    if (stopped) continue;
                     var acc = (double)GetF32(fixedWords, 1) + dt;
                     SetF32(timeWords, 0, (float)fixedStep);
 
@@ -513,7 +529,9 @@ public sealed class App : IAsyncDisposable
                         acc = Math.Max(0.0, acc - fixedStep);
                         SetF32(fixedWords, 1, (float)acc);
                         if (recording is not null) recording.Iteration = (int)n;
-                        _runs.Run(_executor, sched.Id, recording);
+                        input?.BeginFixedUpdate();
+                        try { _runs.Run(_executor, sched.Id, recording); }
+                        finally { input?.EndFixedUpdate(); }
                         // Refresh in case a system modified FixedTime.
                         fixedStep = GetF32(fixedWords, 0);
                         maxSteps = fixedWords[2];
@@ -522,9 +540,14 @@ public sealed class App : IAsyncDisposable
                     SetF32(fixedWords, 1, (float)acc);
                     SetF32(timeWords, 0, (float)dt);
                 }
-                else
+                else if (!stopped || sched.Id is CoreSchedules.First or CoreSchedules.Extract or CoreSchedules.Render)
                 {
                     _runs.Run(_executor, sched.Id, recording);
+                }
+                else if (sched.Id is CoreSchedules.PostUpdate or CoreSchedules.Last)
+                {
+                    // Keep derived transforms and presentation current without advancing simulation.
+                    _runs.Run(_executor, sched.Id, recording, editOnly: true);
                 }
 
                 if (startMs.HasValue && Host.Now() is double endMs)

@@ -156,6 +156,13 @@ public interface IBrowserBridge
 
     Task<string?> StorageGetAsync(string key);
     Task StorageSetAsync(string key, string value);
+    async Task<bool> StorageTryReplaceAsync(string key, string? expected, string value, string? backupKey)
+    {
+        if (await StorageGetAsync(key).ConfigureAwait(false) != expected) return false;
+        if (backupKey is not null && expected is not null) await StorageSetAsync(backupKey, expected).ConfigureAwait(false);
+        await StorageSetAsync(key, value).ConfigureAwait(false);
+        return true;
+    }
     Task StorageRemoveAsync(string key);
     Task<string> StorageKeysJsonAsync(string prefix);
 

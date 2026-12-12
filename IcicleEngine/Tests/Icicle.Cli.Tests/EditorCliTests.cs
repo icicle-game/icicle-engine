@@ -494,6 +494,26 @@ public sealed class EditorCliTests : IDisposable
         Assert.Equal(0, await rwTask);
     }
 
+    [Theory]
+    [InlineData("lantern-trail", "play-viewport")]
+    [InlineData("cliff-gate", "play")]
+    public async Task PlayableTemplatesCanEnterPlayFromAnEditorSnapshot(string template, string state)
+    {
+        var output = Path.Combine(_tempRoot, "shots");
+        var project = Path.Combine(_tempRoot, "Sample");
+        var options = new CliAppOptions { ConfigDir = Path.Combine(_tempRoot, "settings") };
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        var io = new CliIo(stdout, stderr);
+        var created = await CliApp.RunAsync(["new", project, "--template", template], io, options);
+        Assert.True(created == 0, stdout + stderr.ToString());
+        stdout.GetStringBuilder().Clear();
+        var result = await CliApp.RunAsync(["editor-shot", project, "--out", output, "--theme", "glacier",
+            "--state", state, "--size", "960x640", "--adapter", "software"], io, options);
+        Assert.True(result == 0, stdout + stderr.ToString());
+        Assert.True(File.Exists(Path.Combine(output, $"glacier-{state}.png")));
+    }
+
     [Fact]
     public async Task EditorShotDemoRendersDefaultAndSelectedPngsWithLlvmpipeAndLeavesNoTempDirs()
     {

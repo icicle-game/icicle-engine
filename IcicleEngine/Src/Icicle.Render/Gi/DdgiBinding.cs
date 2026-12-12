@@ -1008,38 +1008,41 @@ fn prepare_gi() {
 
 fn probe_irradiance(dir: vec3f) -> vec3f {
   let hemi = mix(gi_ground, gi_sky, saturate(dir.y * 0.5 + 0.5));
-  if (gi_cage.weight_sum <= 1e-6) {
-    if (gi_cage_outer.weight_sum > 1e-6) {
-      return ddgi.params.w
-        * ddgi_cage_irradiance(ddgi, ddgi_irradiance, ddgi_sampler, gi_cage_outer, gi_cascade + 1u, dir);
-    }
-    return hemi;
+  var inner = hemi;
+  let inner_valid = gi_cage.weight_sum > 1e-6;
+  if (inner_valid) {
+    inner = ddgi_cage_irradiance(ddgi, ddgi_irradiance, ddgi_sampler, gi_cage, gi_cascade, dir) * ddgi.params.w;
+    if (gi_blend <= 0.0) { return inner; }
   }
-  let inner = ddgi_cage_irradiance(ddgi, ddgi_irradiance, ddgi_sampler, gi_cage, gi_cascade, dir) * ddgi.params.w;
-  if (gi_blend <= 0.0) { return inner; }
   var outer = hemi;
   if (gi_cage_outer.weight_sum > 1e-6) {
     outer = ddgi.params.w
       * ddgi_cage_irradiance(ddgi, ddgi_irradiance, ddgi_sampler, gi_cage_outer, gi_cascade + 1u, dir);
   }
+  if (!inner_valid) { return outer; }
   return mix(inner, outer, gi_blend);
 }
 
-fn dynamic_irradiance(dir: vec3f) -> vec3f {
+fn indirect_radiance(dir: vec3f) -> vec3f {
   if (gi_force_hemisphere) { return mix(gi_ground, gi_sky, saturate(dir.y * 0.5 + 0.5)); }
   if (!gi_ready) { prepare_gi(); }
-  let far = probe_irradiance(dir);
+  return probe_irradiance(dir);
+}
+
+fn near_field_bounce(far: vec3f) -> vec3f {
+  if (gi_force_hemisphere) { return far; }
   return far * (1.0 - gi_near.blocked) / (1.0 - gi_near.albedo);
 }
 
+fn dynamic_irradiance(dir: vec3f) -> vec3f {
+  return near_field_bounce(indirect_radiance(dir));
+}
+
 fn irradiance(dir: vec3f) -> vec3f {
-  if (gi_has_lightmap) {
-    if (gi_lightmap_hybrid && !gi_force_hemisphere) {
-      return mix(dynamic_irradiance(dir), gi_lightmap_rgb, 0.5);
-    }
-    return gi_lightmap_rgb;
-  }
-  return dynamic_irradiance(dir);
+  if (gi_has_lightmap && (!gi_lightmap_hybrid || gi_force_hemisphere)) { return gi_lightmap_rgb; }
+  let diffuse = dynamic_irradiance(dir);
+  if (gi_has_lightmap) { return mix(diffuse, gi_lightmap_rgb, 0.5); }
+  return diffuse;
 }
 
 fn rotate_env_dir(dir: vec3f, cos_r: f32, sin_r: f32) -> vec3f {
@@ -1130,20 +1133,16 @@ fn specular_indirect(reflect_dir: vec3f, roughness: f32) -> vec3f {
   let remaining = 1.0 - local_probe.a;
   if (remaining <= 1e-3) { return local_probe.rgb; }
 
-  var fallback = vec3f(0.0);
+  let far = indirect_radiance(reflect_dir);
+  let gloss = mix(1.0, 0.85, roughness);
+  var fallback = far;
   if (gi_env_handle != 0u) {
-    let env_rad = sample_env(reflect_dir, roughness);
-    if (gi_force_hemisphere) {
-      fallback = env_rad;
-    } else {
-      if (!gi_ready) { prepare_gi(); }
-      let probe_rad = probe_irradiance(reflect_dir);
-      let vis = 1.0 - gi_near.blocked;
-      fallback = mix(probe_rad * mix(1.0, 0.85, roughness), env_rad, vis);
+    fallback = sample_env(reflect_dir, roughness);
+    if (!gi_force_hemisphere) {
+      fallback = mix(far * gloss, fallback, 1.0 - gi_near.blocked);
     }
-  } else {
-    let base = dynamic_irradiance(reflect_dir);
-    fallback = select(base * mix(1.0, 0.85, roughness), base, gi_force_hemisphere);
+  } else if (!gi_force_hemisphere) {
+    fallback = near_field_bounce(far) * gloss;
   }
   return local_probe.rgb + fallback * remaining;
 }

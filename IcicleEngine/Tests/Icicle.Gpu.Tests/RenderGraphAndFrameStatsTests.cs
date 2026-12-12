@@ -84,6 +84,59 @@ public sealed class RenderGraphAndFrameStatsTests
     }
 
     [Fact]
+    public void FailedGraphCompilationNeverReusesThePreviousPlanOnRetry()
+    {
+        using var session = GpuSession.CreateBorrowed(new FakeGpuDevice([]));
+        using var target = session.CreateBuffer(new GpuBufferDescriptor { Size = 16, Usage = GpuBufferUsage.CopyDst });
+        var usage = GraphBufferUsage.CopyDst;
+        var executed = 0;
+        var feature = new FrameFeatureStub("copy", g =>
+        {
+            var buffer = g.ImportBuffer("target", target);
+            g.Output(buffer);
+            g.CopyPass("write", new PassDeclaration { Writes = [GraphAccess.Write(buffer, usage)] },
+                (_, _) => executed++);
+        });
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [feature], Validate = true });
+        graph.Render([]);
+        usage = GraphBufferUsage.Storage;
+        for (var i = 0; i < 2; i++)
+            Assert.Contains("target", Assert.Throws<InvalidOperationException>(() => graph.Render([])).Message);
+        Assert.Equal(1, executed);
+    }
+
+    [Fact]
+    public void DisposingGraphReleasesPooledAndHistoryResourcesButPreservesImports()
+    {
+        using var session = GpuSession.CreateBorrowed(new FakeGpuDevice([]));
+        using var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Size = new(8, 8),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+        var baseline = session.Stats();
+        var feature = new ViewFeatureStub("draw", (g, view) =>
+        {
+            var scratch = g.CreateBuffer("scratch", new GraphBufferDescriptor(64));
+            var history = g.History("color", new GraphTextureDescriptor { Format = GpuTextureFormat.Rgba8Unorm });
+            g.RasterPass("draw", new RasterPassDeclaration
+            {
+                Reads = [GraphAccess.Read(scratch, GraphBufferUsage.Uniform)],
+                Color = [view.Target, history.Current],
+            }, (pass, _) => pass.Draw(3));
+        });
+        var graph = new RenderGraph(session, new RenderGraphOptions { Features = [feature] });
+        graph.Render([new RenderView("v", new RenderPath("p", ["draw"]), target)]);
+        Assert.Equal(1, session.Stats().Buffers);
+        Assert.Equal(3, session.Stats().Textures);
+        graph.Dispose();
+        graph.Dispose();
+        Assert.True(session.IsLive(target));
+        Assert.Equal(baseline, session.Stats());
+    }
+
+    [Fact]
     public void RenderGraphCullsUnusedPassesPoolsTransientsAndMarksSinglePassAttachment()
     {
         var device = new FakeGpuDevice([]);

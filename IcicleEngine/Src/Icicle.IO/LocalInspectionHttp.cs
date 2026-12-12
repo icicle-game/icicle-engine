@@ -64,7 +64,10 @@ public sealed record LocalHttpRequest(
     string Url,
     string? Host,
     string? Origin,
-    Stream Body);
+    Stream Body)
+{
+    public long? ContentLength { get; init; }
+}
 
 /// <summary>Transport-agnostic HTTP response produced by <see cref="LocalInspectionHttp"/>.</summary>
 public sealed record LocalHttpResponse(
@@ -162,7 +165,9 @@ public static partial class LocalInspectionHttp
         if (!string.Equals(request.Method, "POST", StringComparison.Ordinal))
             return JsonReply(405, SerializeSimpleError("POST a JSON-RPC message."));
 
-        var (body, tooLarge) = await ReadUtf8BodyAsync(request.Body, maxBodyBytes, cancellationToken).ConfigureAwait(false);
+        var (body, tooLarge) = request.ContentLength > maxBodyBytes
+            ? (null, true)
+            : await ReadUtf8BodyAsync(request.Body, maxBodyBytes, cancellationToken).ConfigureAwait(false);
         if (tooLarge)
             return JsonReply(413, SerializeSimpleError($"Request body exceeds maximum size of {maxBodyBytes} bytes."));
 
@@ -198,27 +203,17 @@ public static partial class LocalInspectionHttp
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBodyBytes);
 
         var req = context.Request;
-        LocalHttpResponse response;
-        if (string.Equals(req.HttpMethod, "POST", StringComparison.Ordinal) &&
-            req.ContentLength64 > maxBodyBytes &&
-            RpcRouteRegex().IsMatch(ExtractPath(req.RawUrl)))
+        var localRequest = new LocalHttpRequest(
+            req.HttpMethod,
+            req.RawUrl ?? "/",
+            req.Headers["Host"],
+            req.Headers["Origin"],
+            req.InputStream)
         {
-            response = IsLocalRequest(req.Headers["Host"], req.Headers["Origin"])
-                ? JsonReply(413, SerializeSimpleError($"Request body exceeds maximum size of {maxBodyBytes} bytes."))
-                : JsonReply(403, SerializeSimpleError("Only local clients may connect."));
-        }
-        else
-        {
-            var localRequest = new LocalHttpRequest(
-                req.HttpMethod,
-                req.RawUrl ?? "/",
-                req.Headers["Host"],
-                req.Headers["Origin"],
-                req.InputStream);
-
-            response = await HandleAsync(localRequest, handler, allowPassthrough: next is not null, cancellationToken, maxBodyBytes)
-                .ConfigureAwait(false);
-        }
+            ContentLength = req.ContentLength64,
+        };
+        var response = await HandleAsync(localRequest, handler, allowPassthrough: next is not null, cancellationToken, maxBodyBytes)
+            .ConfigureAwait(false);
 
         if (!response.Handled)
         {
@@ -279,7 +274,7 @@ public static partial class LocalInspectionHttp
         int maxBodyBytes,
         CancellationToken cancellationToken)
     {
-        var chunkSize = Math.Min(8192, maxBodyBytes + 1);
+        var chunkSize = Math.Min(8192, maxBodyBytes);
         var chunk = ArrayPool<byte>.Shared.Rent(chunkSize);
         try
         {

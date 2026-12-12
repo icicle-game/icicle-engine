@@ -1,5 +1,6 @@
 using Icicle.Core;
 using Icicle.Host.Native;
+using Icicle.IO;
 
 namespace Icicle.Cli;
 
@@ -64,13 +65,7 @@ public static class PublishStage
     internal static readonly StringComparison PathCmp =
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-    public static bool ContainsPath(string parent, string child)
-    {
-        var p = Path.TrimEndingDirectorySeparator(Path.GetFullPath(parent));
-        var c = Path.TrimEndingDirectorySeparator(Path.GetFullPath(child));
-        return string.Equals(p, c, PathCmp) ||
-            c.StartsWith(p + Path.DirectorySeparatorChar, PathCmp);
-    }
+    public static bool ContainsPath(string parent, string child) => RootFs.IsWithin(parent, child);
 
     public static async Task<T> WithPublishTargetAsync<T>(
         PublishStageOptions options,
@@ -91,6 +86,8 @@ public static class PublishStage
                 IcicleErrorCodes.InvalidInput,
                 $"Invalid bundle name \"{name}\": use a single filename segment without path separators, \"..\", or invalid characters.");
         }
+        if (!ContentPackPatch.IsSafeBundleName(options.Suffix))
+            throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid publish suffix \"{options.Suffix}\".");
         var outRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.OutDir));
         var outputDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(outRoot, $"{name}-{options.Suffix}")));
 
@@ -110,6 +107,7 @@ public static class PublishStage
         {
             Directory.CreateDirectory(stagingDir);
             var result = await run(stage).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             SwapIntoPlace(stagingDir, outputDir);
             return result;
         }

@@ -46,6 +46,7 @@ public static partial class AtomicFile
     {
         ArgumentException.ThrowIfNullOrEmpty(file);
         ArgumentNullException.ThrowIfNull(write);
+        cancellationToken.ThrowIfCancellationRequested();
         var parent = Path.GetDirectoryName(file);
         if (!string.IsNullOrEmpty(parent))
             Directory.CreateDirectory(parent);
@@ -60,6 +61,7 @@ public static partial class AtomicFile
                 if (flushToDisk)
                     fs.Flush(flushToDisk: true);
             }
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(temp, file, overwrite: true);
             return result;
         }

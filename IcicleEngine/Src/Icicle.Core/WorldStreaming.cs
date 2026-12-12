@@ -988,7 +988,7 @@ public static class WorldStreamingPlugin
                             var comp = item.Component;
                             if (comp.IsObject) inits.Add(comp.Init(item.ObjectValue));
                             else if (comp.IsTag) inits.Add(comp.Init());
-                            else inits.Add(comp.Init(SceneCodec.MaterializeRecord(world, comp.Schema, item.Decoded!, $"entities[{origIdx}].components.{comp.Id}", null)));
+                            else inits.Add(comp.Init(ValueCodec.MaterializeRecord(world, comp.Schema, item.Decoded!, $"entities[{origIdx}].components.{comp.Id}")));
                         }
 
                         var entity = world.Spawn(inits.Count == 0 ? [] : [.. inits]);
@@ -1039,7 +1039,7 @@ public static class WorldStreamingPlugin
                             {
                                 var item = ep.Later[j];
                                 if (ReferenceEquals(item.Component, CoreComponents.ChildOf)) continue;
-                                var mat = SceneCodec.MaterializeRecord(world, item.Component.Schema, item.Decoded, $"entities[{origIdx}].components.{item.Component.Id}", job.Spawned);
+                                var mat = ValueCodec.MaterializeRecord(world, item.Component.Schema, item.Decoded, $"entities[{origIdx}].components.{item.Component.Id}", job.Spawned);
                                 world.Insert(job.Spawned[origIdx], item.Component, mat);
                             }
                         }
@@ -1090,13 +1090,6 @@ public static class WorldStreamingPlugin
                 world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
         });
 
-    private static JsonObject EntityRefSchema => new()
-    {
-        ["anyOf"] = new JsonArray(
-            new JsonObject { ["type"] = "integer", ["minimum"] = 0 },
-            new JsonObject { ["type"] = "string" }),
-    };
-
     private static JsonArray Vec3Json(Vector3 v) => new()
     {
         (JsonNode?)JsonValue.Create(ValueCodec.ShortestF32(v.X)),
@@ -1111,7 +1104,7 @@ public static class WorldStreamingPlugin
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
             {
-                ["entity"] = EntityRefSchema,
+                ["entity"] = ValueCodec.EntityRefSchema,
             }),
         JsonSchemaValidator.OpenObjectSchema(),
         static (p, ctx) =>
@@ -1239,7 +1232,7 @@ public static class WorldStreamingPlugin
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
             {
-                ["entity"] = EntityRefSchema,
+                ["entity"] = ValueCodec.EntityRefSchema,
                 ["pin"] = JsonSchemaValidator.BoolSchema(),
             },
             required: ["entity", "pin"]),

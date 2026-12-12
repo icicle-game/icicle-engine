@@ -360,6 +360,36 @@ public static partial class ValueCodec
         return result;
     }
 
+    // Scene plans defer Entity references as indices. Snippets and overrides already hold live Entities.
+    internal static Dictionary<string, object?> MaterializeRecord(
+        World world,
+        ComponentSchema schema,
+        Dictionary<string, object?> decoded,
+        string path,
+        Entity[]? spawned = null)
+    {
+        var final = new Dictionary<string, object?>(decoded.Count, StringComparer.Ordinal);
+        foreach (var (fname, rawVal) in decoded)
+        {
+            if (rawVal is null) continue;
+            var sf = schema.GetField(fname);
+            final[fname] = FieldSchema.MapLeaves(sf.Field, rawVal, (lf, leaf) =>
+            {
+                if (lf.IsEntity && leaf is int idx)
+                {
+                    return idx >= 0 && spawned is not null ? spawned[idx] : Entity.None;
+                }
+                if (lf.AssetKind is { } ak)
+                {
+                    var node = ReferenceEquals(leaf, DBNull.Value) ? null : (JsonNode)leaf;
+                    return ResolveAssetLeaf(world, node, $"{path}.{fname}", ak, allowInline: true);
+                }
+                return leaf;
+            });
+        }
+        return final;
+    }
+
     private static object DecodeFieldValue(
         FieldSchema field,
         JsonNode? raw,
@@ -614,6 +644,14 @@ public static partial class ValueCodec
         }
         return list;
     }
+
+    /// <summary>Inspection input accepting an Entity handle or a Scene Id.</summary>
+    public static JsonObject EntityRefSchema => new()
+    {
+        ["anyOf"] = new JsonArray(
+            new JsonObject { ["type"] = "integer", ["minimum"] = 0 },
+            new JsonObject { ["type"] = "string" }),
+    };
 
     /// <summary>Encodes an <see cref="Entity"/> handle as a JSON number when &lt;= 2^53 - 1, or as an exact decimal string above that.</summary>
     public static JsonValue EncodeEntityId(Entity entity) =>

@@ -13,6 +13,11 @@ public static class AssetSuffixes
     public const string Material = ".material";
     public const string Vfx = ".vfx";
     public const string Anim = ".anim";
+    public const string Logic = ".logic";
+    public const string Locale = ".locale";
+    public const string Terrain = ".terrain";
+    public const string TileMap = ".tilemap";
+    public const string TileSet = ".tileset";
     public const string AnimGraph = ".animgraph";
 
     public static IReadOnlyList<string> Sidecars { get; } = [Import, Uid];

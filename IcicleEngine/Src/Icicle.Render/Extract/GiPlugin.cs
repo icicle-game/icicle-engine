@@ -52,7 +52,7 @@ public static class GiPlugin
         run: static ctx =>
         {
             var world = ctx.World;
-            var runtime = world.GetObjectResource<GiRuntime>(GiRuntime.Resource);
+            var runtime = RenderPlugin.SessionResource<GiRuntime>(world, GiRuntime.Resource);
             if (runtime is null) return;
             var cfg = world.GetResource(GlobalIllumination);
             var enabled = GiResources.ReadBool(cfg, "enabled", false);

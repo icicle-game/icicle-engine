@@ -26,6 +26,106 @@ public sealed class PhysicsCoreTests
     private static float[] QuatZ(float radians) => [0f, 0f, MathF.Sin(radians * 0.5f), MathF.Cos(radians * 0.5f)];
 
     [Fact]
+    public async Task SceneTransitionRetiresJoltBodiesAfterEachSwitch()
+    {
+        static string Scene(int x) => $"""
+            format = "icicle.scene@1"
+            [components]
+            "icicle.Transform" = 1
+            "icicle.RigidBody" = 1
+            "icicle.Collider" = 1
+            [[entities]]
+            id = "player"
+            [entities.components."icicle.Transform"]
+            translation = [{x}, 0, 0]
+            [entities.components."icicle.RigidBody"]
+            kind = "static"
+            [entities.components."icicle.Collider"]
+            shape = "box"
+            halfExtents = [0.5, 0.5, 0.5]
+            """;
+        var source = MemoryAssetSource.FromText("game.files", new Dictionary<string, string>
+        {
+            ["east.scene"] = Scene(3), ["west.scene"] = Scene(-3),
+        });
+        await using var app = App.Create(new AppOptions(Plugins: [TransformPlugin.Instance, VolumePlugin.Instance,
+            JoltPhysicsPlugin.Instance, new PluginDefinition("game.level", register: [source])]));
+        await app.StartAsync();
+        var queries = app.World.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+        using var levels = new SceneTransition(app.World);
+        for (int i = 0; i < 20; i++)
+        {
+            bool east = i % 2 == 0;
+            levels.Request(east ? "icicle.scene:east.scene" : "icicle.scene:west.scene");
+            await app.Assets.SettledAsync();
+            app.Step(0);
+            levels.Update();
+            Assert.True(levels.State == SceneTransitionState.Active, levels.Error);
+            app.Step(1.0 / 60);
+            var ray = east ? Vector3.UnitX : -Vector3.UnitX;
+            Assert.Equal(1, queries.GetStats().Bodies);
+            Assert.Null(queries.Raycast(Vector3.Zero, -ray, 10));
+            Assert.Equal(Assert.Single(levels.Entities), queries.Raycast(Vector3.Zero, ray, 10)?.Entity);
+        }
+        levels.Dispose();
+        app.Step(1.0 / 60);
+        Assert.Equal(0, queries.GetStats().Bodies);
+    }
+
+    [Fact]
+    public async Task TerrainPhysicsMatchesAHillAndRetiresOnlyItsOwnBodies()
+    {
+        await using var app = await StartPhysicsAppAsync(interpolate: false);
+        var world = app.World;
+        var field = new TerrainField(123).Raise(new Vector2(4, 4), 2, 2);
+        var queries = world.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+        var before = world.AliveEntityCount;
+        using var terrain = new TerrainStream(1, patch => new TerrainColliders(world, patch));
+        terrain.Sync(field, Vector2.Zero);
+        app.Step(1.0 / 60);
+        var ray = new Vector3(4.05f, 10, 4.02f);
+        var hit = queries.Raycast(ray, -Vector3.UnitY, 20f);
+        Assert.NotNull(hit);
+        Assert.InRange(hit.Value.Distance, 8f, 8.15f);
+        terrain.Sync(field, new(100, 100));
+        app.Step(1.0 / 60);
+        Assert.Null(queries.Raycast(ray, -Vector3.UnitY, 20f));
+        Assert.Equal(before + 1, world.AliveEntityCount);
+        terrain.Dispose();
+        app.Step(1.0 / 60);
+        Assert.Equal(before, world.AliveEntityCount);
+    }
+
+
+    [Fact]
+    public async Task TileCollidersHoldAMovingBodyAcrossChunksAndReleaseOnEviction()
+    {
+        await using var app = await StartPhysicsAppAsync(interpolate: false);
+        var world = app.World;
+        var map = new TileMap(32, 8, ["Ground"]).Paint(0, new(0, 0, 32, 1), 1);
+        var set = new TileSet("Assets/Test.png", [new(1, new(0, 0, 1, 1), Solid: true)]);
+        using var colliders = new TileColliders(world);
+        var view = new TileArea(10, 0, 12, 8);
+        Assert.Equal(2, colliders.Sync(map, set, view));
+        Assert.Single(colliders.Entities(new(0, 0, 0)));
+        var ball = world.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(13f, 2, 0))),
+            PhysicsComponents.RigidBody2D.Init(("kind", "dynamic")),
+            PhysicsComponents.Collider2D.Init(("shape", "circle"), ("radius", .5f), ("friction", 0f)),
+            PhysicsComponents.Velocity2D.Init(("linear", Vec2(4, 0))));
+        for (int i = 0; i < 120; i++) app.Step(1.0 / 60);
+        var pos = (float[])world.Get(ball, CoreComponents.Transform)!["translation"]!;
+        Assert.True(pos[0] > 17);
+        Assert.InRange(pos[1], 1.45f, 1.55f);
+        Assert.Equal(0, colliders.Sync(map, set, view));
+        colliders.Sync(map, set, new(0, 0, 1, 1));
+        Assert.Empty(colliders.Entities(new(0, 1, 0)));
+        for (int i = 0; i < 60; i++) app.Step(1.0 / 60);
+        Assert.True(((float[])world.Get(ball, CoreComponents.Transform)!["translation"]!)[1] < 0);
+    }
+
+
+    [Fact]
     public void PhysicsPlugin_RequiresBackendContract()
     {
         var ex = Assert.Throws<AppBuildError>(() =>

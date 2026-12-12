@@ -29,7 +29,7 @@ public sealed record AudioListenerStatus(
 
     public JsonObject ToJson() => new()
     {
-        ["entity"] = Entity,
+        ["entity"] = ValueCodec.EncodeEntityId(new Entity(Entity)),
         ["position"] = Vec3(Position),
         ["forward"] = Vec3(Forward),
         ["up"] = Vec3(Up),
@@ -53,7 +53,7 @@ public sealed record AudioVoiceInfo(
     public JsonObject ToJson() => new()
     {
         ["voiceId"] = VoiceId,
-        ["entity"] = Entity.HasValue ? JsonValue.Create(Entity.Value) : null,
+        ["entity"] = Entity.HasValue ? ValueCodec.EncodeEntityId(new Entity(Entity.Value)) : null,
         ["clip"] = Clip,
         ["bus"] = Bus,
         ["state"] = State,
@@ -99,13 +99,6 @@ public sealed record AudioStatusResult(
 public static class AudioInspectionMethods
 {
     private static JsonObject BusEnumSchema => JsonSchemaValidator.EnumSchema(AudioBuses.AllNames);
-
-    private static JsonObject EntityRefSchema => new()
-    {
-        ["anyOf"] = new JsonArray(
-            new JsonObject { ["type"] = "integer", ["minimum"] = 0 },
-            new JsonObject { ["type"] = "string" }),
-    };
 
     private static AudioRuntime RequireRuntime(World world) =>
         world.GetObjectResource<AudioRuntime>(AudioResources.AudioRuntime)
@@ -257,7 +250,7 @@ public static class AudioInspectionMethods
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
-            ["entity"] = EntityRefSchema,
+            ["entity"] = ValueCodec.EntityRefSchema,
             ["clip"] = JsonSchemaValidator.StringSchema(),
             ["bus"] = BusEnumSchema,
             ["gain"] = JsonSchemaValidator.NumberSchema(),
@@ -317,7 +310,7 @@ public static class AudioInspectionMethods
                 return new JsonObject
                 {
                     ["voiceId"] = runtime.VoiceIdForEntity(e),
-                    ["entity"] = e.Raw,
+                    ["entity"] = ValueCodec.EncodeEntityId(e),
                     ["clip"] = nextClip == 0u ? string.Empty : (store.GetInfo(nextClip)?.Ref ?? string.Empty),
                     ["state"] = "playing",
                 };
@@ -348,12 +341,12 @@ public static class AudioInspectionMethods
         "Pauses an Entity's AudioSource, preserving its playback position.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
-            new Dictionary<string, JsonObject> { ["entity"] = EntityRefSchema },
+            new Dictionary<string, JsonObject> { ["entity"] = ValueCodec.EntityRefSchema },
             required: ["entity"]),
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
             {
-                ["entity"] = JsonSchemaValidator.IntegerSchema(),
+                ["entity"] = FieldSchema.EntityRef.JsonSchema,
                 ["state"] = new JsonObject { ["const"] = "paused" },
             },
             required: ["entity", "state"]),
@@ -369,7 +362,7 @@ public static class AudioInspectionMethods
             runtime.PauseEntityVoice(e);
             return new JsonObject
             {
-                ["entity"] = e.Raw,
+                ["entity"] = ValueCodec.EncodeEntityId(e),
                 ["state"] = "paused",
             };
         });
@@ -378,12 +371,12 @@ public static class AudioInspectionMethods
         "audio.resume",
         "Resumes the Host audio backend and, when `entity` is given, resumes its paused AudioSource.",
         InspectionEffect.Write,
-        JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["entity"] = EntityRefSchema }),
+        JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["entity"] = ValueCodec.EntityRefSchema }),
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
             {
                 ["state"] = JsonSchemaValidator.EnumSchema("headless", "suspended", "running", "closed"),
-                ["entity"] = JsonSchemaValidator.IntegerSchema(),
+                ["entity"] = FieldSchema.EntityRef.JsonSchema,
             },
             required: ["state"]),
         static (p, ctx) =>
@@ -404,7 +397,7 @@ public static class AudioInspectionMethods
             return new JsonObject
             {
                 ["state"] = state,
-                ["entity"] = e.Raw,
+                ["entity"] = ValueCodec.EncodeEntityId(e),
             };
         });
 
@@ -414,7 +407,7 @@ public static class AudioInspectionMethods
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
-            ["entity"] = EntityRefSchema,
+            ["entity"] = ValueCodec.EntityRefSchema,
             ["voiceId"] = JsonSchemaValidator.IntegerSchema(),
             ["bus"] = BusEnumSchema,
         }),

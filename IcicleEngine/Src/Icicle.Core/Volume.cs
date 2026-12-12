@@ -733,13 +733,6 @@ public static class VolumePlugin
         ["maxItems"] = 3,
     };
 
-    private static JsonObject EntityRefSchema => new()
-    {
-        ["anyOf"] = new JsonArray(
-            new JsonObject { ["type"] = "integer", ["minimum"] = 0 },
-            new JsonObject { ["type"] = "string" }),
-    };
-
     public static InspectionMethodDefinition ListMethod { get; } = InspectionMethodDefinition.DefineSync(
         "volume.list",
         "Lists every Volume Entity in deterministic Entity order with dimensions, world matrix, and domain component ids.",
@@ -756,7 +749,7 @@ public static class VolumePlugin
                 var v = VolumeData.FromRecord(rec);
                 arr.Add((JsonNode?)new JsonObject
                 {
-                    ["entity"] = e.Raw,
+                    ["entity"] = ValueCodec.EncodeEntityId(e),
                     ["shape"] = v.Shape,
                     ["halfExtents"] = FloatArray([v.HalfExtents.X, v.HalfExtents.Y, v.HalfExtents.Z]),
                     ["radius"] = (double)v.Radius,
@@ -798,7 +791,7 @@ public static class VolumePlugin
             {
                 arr.Add((JsonNode?)new JsonObject
                 {
-                    ["entity"] = a.Entity.Raw,
+                    ["entity"] = ValueCodec.EncodeEntityId(a.Entity),
                     ["priority"] = a.Volume.Priority,
                     ["channel"] = a.Volume.Channel,
                     ["distance"] = double.IsFinite(a.Distance) ? JsonValue.Create(a.Distance) : null,
@@ -816,8 +809,8 @@ public static class VolumePlugin
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
-            ["volume"] = EntityRefSchema,
-            ["target"] = EntityRefSchema,
+            ["volume"] = ValueCodec.EntityRefSchema,
+            ["target"] = ValueCodec.EntityRefSchema,
         }),
         JsonSchemaValidator.OpenObjectSchema(),
         static (p, ctx) =>
@@ -845,8 +838,8 @@ public static class VolumePlugin
             {
                 arr.Add((JsonNode?)new JsonObject
                 {
-                    ["volume"] = ov.Volume.Raw,
-                    ["target"] = ov.Target.Raw,
+                    ["volume"] = ValueCodec.EncodeEntityId(ov.Volume),
+                    ["target"] = ValueCodec.EncodeEntityId(ov.Target),
                     ["channel"] = ov.Channel,
                 });
             }
@@ -860,7 +853,7 @@ public static class VolumePlugin
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
             {
-                ["entity"] = EntityRefSchema,
+                ["entity"] = ValueCodec.EntityRefSchema,
                 ["point"] = Vec3Schema,
             },
             required: ["entity", "point"]),
@@ -876,7 +869,7 @@ public static class VolumePlugin
             var dist = vol.IsUnbound ? double.NegativeInfinity : VolumeMath.EvaluateVolumeSdf(pt, mat, vol);
             return new JsonObject
             {
-                ["entity"] = e.Raw,
+                ["entity"] = ValueCodec.EncodeEntityId(e),
                 ["distance"] = double.IsFinite(dist) ? JsonValue.Create(dist) : null,
                 ["inside"] = vol.IsEnabled && (vol.IsUnbound || dist <= 0.0),
                 ["weight"] = VolumeMath.EvaluateVolumeWeight(pt, mat, vol),

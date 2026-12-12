@@ -82,6 +82,11 @@ public static class ProjectTemplateCopier
         "*.vfx text eol=lf linguist-language=TOML\n" +
         "*.anim text eol=lf linguist-language=TOML\n" +
         "*.animgraph text eol=lf linguist-language=TOML\n" +
+        "*.tilemap text eol=lf linguist-language=TOML\n" +
+        "*.tileset text eol=lf linguist-language=TOML\n" +
+        "*.locale text eol=lf linguist-language=TOML\n" +
+        "*.logic text eol=lf linguist-language=TOML\n" +
+        "*.terrain text eol=lf linguist-language=TOML\n" +
         "*.run text eol=lf linguist-language=TOML\n" +
         "*.import text eol=lf linguist-language=TOML -merge\n" +
         "*.uid text eol=lf linguist-language=TOML -merge\n";
@@ -102,6 +107,11 @@ public static class ProjectTemplateCopier
         "    \"*.vfx\": \"toml\",\n" +
         "    \"*.anim\": \"toml\",\n" +
         "    \"*.animgraph\": \"toml\",\n" +
+        "    \"*.tilemap\": \"toml\",\n" +
+        "    \"*.tileset\": \"toml\",\n" +
+        "    \"*.locale\": \"toml\",\n" +
+        "    \"*.logic\": \"toml\",\n" +
+        "    \"*.terrain\": \"toml\",\n" +
         "    \"*.run\": \"toml\",\n" +
         "    \"*.import\": \"toml\",\n" +
         "    \"*.uid\": \"toml\"\n" +
@@ -187,6 +197,20 @@ public static class ProjectTemplateCopier
 
         Directory.CreateDirectory(dest);
         CopyDirectoryFiltered(source, dest, isRootLevel: true, stripMonorepo, cancellationToken);
+
+        var projectFile = Path.Combine(dest, ProjectManifestCodec.FileName);
+        if (File.Exists(projectFile))
+        {
+            var text = await File.ReadAllTextAsync(projectFile, cancellationToken).ConfigureAwait(false);
+            if (text.Contains(ProjectManifest.CurrentFormat, StringComparison.Ordinal))
+            {
+                var manifest = ProjectManifestCodec.FromToml(text);
+                var settings = manifest.Settings ?? new System.Text.Json.Nodes.JsonObject();
+                settings["storageId"] = Guid.NewGuid().ToString("N");
+                await WriteStandaloneFileAsync(dest, ProjectManifestCodec.FileName,
+                    ProjectManifestCodec.ToToml(manifest with { Settings = settings }), cancellationToken).ConfigureAwait(false);
+            }
+        }
 
         if (stripMonorepo)
         {

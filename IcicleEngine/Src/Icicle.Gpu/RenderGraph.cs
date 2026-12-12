@@ -552,8 +552,7 @@ public sealed class RenderGraph : IDisposable
     private byte[] _uploadArena = [];
     private int _uploadArenaUsed;
 
-    private FrameShape? _cachedShape;
-    private Compiled? _cachedCompiled;
+    private (FrameShape Shape, Compiled Plan)? _cache;
     private Compiled? _lastCompiled;
     private int _lastPassCount = -1;
 
@@ -603,15 +602,15 @@ public sealed class RenderGraph : IDisposable
         }
 
         var frame = Build(views, advances);
-        if (_cachedShape is null || _cachedCompiled is null || !FramesEqual(_cachedShape, frame))
+        if (_cache is not { } cache || !FramesEqual(cache.Shape, frame))
         {
             var hash = ComputeFrameHash(frame);
-            _cachedShape = CaptureShape(frame);
-            _cachedCompiled = Compile(frame, hash);
+            cache = (CaptureShape(frame), Compile(frame, hash));
+            _cache = cache;
         }
 
-        _lastCompiled = _cachedCompiled;
-        Execute(frame, _cachedCompiled, advances, retainPool, options);
+        _lastCompiled = cache.Plan;
+        Execute(frame, cache.Plan, advances, retainPool, options);
         _lastPassCount = frame.Passes.Count;
     }
 
@@ -684,6 +683,12 @@ public sealed class RenderGraph : IDisposable
         foreach (var item in _kept.Values)
             item.Dispose();
         _kept.Clear();
+        foreach (var pair in _histories.Values)
+            DestroyObjects(pair.Objects);
+        _histories.Clear();
+        foreach (var resources in _pool.Values)
+            DestroyObjects(resources);
+        _pool.Clear();
     }
 
     private int StageUpload(ReadOnlySpan<byte> data)
@@ -1835,9 +1840,9 @@ public sealed class RenderGraph : IDisposable
         return [.. list];
     }
 
-    private static void DestroyObjects(object[] objects)
+    private static void DestroyObjects(IReadOnlyList<object> objects)
     {
-        for (var i = 0; i < objects.Length; i++)
+        for (var i = 0; i < objects.Count; i++)
             DestroyObject(objects[i]);
     }
 

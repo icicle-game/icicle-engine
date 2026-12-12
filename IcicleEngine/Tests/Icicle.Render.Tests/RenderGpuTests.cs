@@ -394,6 +394,56 @@ public sealed class RenderGpuTests
     }
 
     [Fact]
+    public async Task SceneTransitionReclaimsPreviousGpuGeometryAfterEachSwitch()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var files = new Dictionary<string, byte[]>();
+        foreach (var level in new[] { "east", "west" })
+        {
+            files[level + ".mesh"] = BakedMeshCodec.Encode(BakedMesh.FromMeshData(Primitives.CreateBox()));
+            files[level + ".scene"] = System.Text.Encoding.UTF8.GetBytes($"""
+                format = "icicle.scene@1"
+                [components]
+                "icicle.MeshRenderer" = 1
+                [[entities]]
+                id = "player"
+                [entities.components."icicle.MeshRenderer"]
+                mesh = "icicle.mesh:{level}.mesh"
+                """);
+        }
+        var source = new MemoryAssetSource("game.files", files);
+        await using var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default,
+            new PluginDefinition("game.level", register: [source])], Host: new TestGpuHost(gpu)));
+        await app.StartAsync();
+        await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+        var residency = app.World.GetObjectResource<AssetResidency>(AssetResidency.Resource)!;
+        var before = residency.Geometry.Stats().Bytes.Used;
+        var active = before;
+        using var levels = new SceneTransition(app.World);
+        for (int i = 0; i < 20; i++)
+        {
+            string name = i % 2 == 0 ? "east" : "west";
+            levels.Request($"icicle.scene:{name}.scene");
+            for (int retry = 0; retry < 4 && levels.State == SceneTransitionState.Loading; retry++)
+            {
+                await app.Assets.SettledAsync();
+                app.Step(0);
+                levels.Update();
+            }
+            Assert.True(levels.State == SceneTransitionState.Active, levels.Error);
+            app.Step(1.0 / 60);
+            var bytes = residency.Geometry.Stats().Bytes.Used;
+            if (i == 0) active = bytes;
+            Assert.True(active > before);
+            Assert.Equal(active, bytes);
+            Assert.Equal($"icicle.mesh:{name}.mesh", Assert.Single(residency.Report().Assets, a => a.Kind == "icicle.mesh").Asset);
+        }
+        levels.Dispose();
+        app.Step(1.0 / 60);
+        Assert.Equal(before, residency.Geometry.Stats().Bytes.Used);
+    }
+
+    [Fact]
     public async Task AFirstThumbnailCalledOffTheSteppingThreadBuildsAndDrawsOnlyBetweenSteps()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
@@ -442,6 +492,56 @@ public sealed class RenderGpuTests
             release.Set();
             await app.DisposeAsync();
         }
+    }
+
+    [Fact]
+    public async Task PendingOpaqueMaterialDoesNotOccludeAReadyMaterialSharingItsPrepass()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var native = await GpuSession.CreateAsync(gpu);
+        var device = new GpuCacheLifetimeTests.CountingDevice(native.Device);
+        var host = new TestGpuHost(gpu) { SharedDeviceFactory = () => Task.FromResult<IGpuDevice>(device) };
+        await using var app = await StartRenderAppAsync(host, 64, 64);
+        var mesh = app.Assets.Create("icicle.mesh:box", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
+        var white = app.Assets.Create("icicle.material:white", MaterialData.Create(BuiltInShadingModels.Unlit));
+        app.World.Spawn(CoreComponents.Transform.Init(),
+            MeshRendererComponents.MeshRenderer.Init(("mesh", mesh), ("material", white)));
+        app.World.Spawn(CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })),
+            CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)),
+            CameraComponents.Camera.Init(("path", "icicle.forwardPlus")));
+
+        var state = Renderer.StateOf(app);
+        async Task<byte[]> CenterAsync()
+        {
+            app.Step(1.0 / 60.0);
+            var pixels = await state.Session.ReadTextureAsync(state.Windows.GetOrThrow("main").LastTarget!);
+            const int offset = 4 * (32 * 64 + 32);
+            return pixels[offset..(offset + 3)];
+        }
+
+        app.Step(1.0 / 60.0);
+        await CallRpcAsync(app, "render.ready");
+        var background = await CenterAsync();
+        Assert.All(background, channel => Assert.True(channel > 120));
+        var compiled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        device.HoldPipelines = compiled.Task;
+        try
+        {
+            var red = app.Assets.Create("icicle.material:red", MaterialData.Create(BuiltInShadingModels.Pbr,
+                new Dictionary<string, JsonNode?> { ["baseColorFactor"] = new JsonArray(1.0, 0.0, 0.0, 1.0) }));
+            app.World.Spawn(CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 1.25f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", mesh), ("material", red)));
+            var pending = await CenterAsync();
+            Assert.True(state.Session.Pipelines.HasPending);
+            Assert.Equal(background, pending);
+        }
+        finally
+        {
+            compiled.SetResult();
+            await state.Session.Pipelines.ReadyAsync();
+        }
+        var foreground = await CenterAsync();
+        Assert.True(foreground[0] > foreground[1] + 60);
     }
 
     [Fact]
@@ -610,6 +710,11 @@ public sealed class RenderGpuTests
         await CallRpcAsync(app, "render.remove_window", new JsonObject { ["window"] = "aux" });
 
         var bounds = (await CallRpcAsync(app, "render.bounds", new JsonObject { ["entities"] = new JsonArray { (JsonNode?)JsonValue.Create(cube.Raw) } }))!.AsObject();
+        var stringBounds = await CallRpcAsync(app, "render.bounds", new JsonObject
+        {
+            ["entities"] = new JsonArray(JsonValue.Create(cube.Raw.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+        });
+        Assert.True(JsonNode.DeepEquals(bounds, stringBounds));
         Assert.InRange(bounds["min"]!.AsArray()[0]!.GetValue<double>(), -0.51, -0.49);
         Assert.InRange(bounds["max"]!.AsArray()[0]!.GetValue<double>(), 0.49, 0.51);
 
@@ -1200,6 +1305,7 @@ public sealed class GpuCacheLifetimeTests
 
     internal sealed class CountingDevice(IGpuDevice inner, Task? holdPipelines = null) : IGpuDevice, IGpuUnwrappable
     {
+        public Task? HoldPipelines { get; set; } = holdPipelines;
         public int LiveBindGroups;
         public int LivePipelineLayouts;
         public object Inner => inner;
@@ -1248,7 +1354,7 @@ public sealed class GpuCacheLifetimeTests
 
         private async Task<T> Held<T>(Task<T> created)
         {
-            if (holdPipelines is not null) await holdPipelines.ConfigureAwait(false);
+            if (HoldPipelines is { } hold) await hold.ConfigureAwait(false);
             return await created.ConfigureAwait(false);
         }
     }

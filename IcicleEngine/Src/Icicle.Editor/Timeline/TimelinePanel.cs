@@ -428,11 +428,9 @@ public sealed class TimelinePanel : IEditorPanel
                     scene = sc;
             }
             var up = comps?[ChildOfComponent] as JsonObject;
-            var parentId = 0L;
-            var hasParent = up is not null && JsonNodeHelpers.TryGetInt64(up["parent"], out parentId);
-            if (!hasParent || (player is not null && foundInstance is not null))
+            if ((player is not null && foundInstance is not null) || !ValueCodec.TryDecodeEntityId(up?["parent"], out var parentId))
                 break;
-            entity = JsonValue.Create(parentId)!;
+            entity = ValueCodec.EncodeEntityId(parentId);
         }
 
         if (player is null) return new NoPlayerTarget(active);

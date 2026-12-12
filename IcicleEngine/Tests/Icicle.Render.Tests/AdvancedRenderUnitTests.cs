@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Render.Gi;
+using Icicle.Render.Materials;
 using Icicle.Render.Particles;
 using Icicle.Render.Pools;
 using Icicle.Render.Shaders;
@@ -625,6 +626,18 @@ public sealed class AdvancedRenderUnitTests
         var libSrc = ParticleRenderer.Library.Modules["./lib.wesl"];
         Assert.Contains("let nx = select(p_quad.x, 0.0, is_ribbon);", libSrc, StringComparison.Ordinal);
         Assert.DoesNotContain("let sphere_n = normalize(view.camera_right.xyz * p_quad.x", libSrc, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PbrIndirectLightingLimitsInlinedProbeSamplingOnWebGpu()
+    {
+        // Some backends inline both sides of a branch. Duplicating the DDGI lookup
+        // crashed the SwiftShader GPU process on the first PBR draw.
+        var pbr = BuiltInShadingModels.IcicleLibrary.Modules["./pbr.wesl"];
+        var gi = DdgiBinding.GiModuleWesl;
+        Assert.Equal(1, Regex.Count(pbr, @"\birradiance\s*\("));
+        Assert.Equal(1, Regex.Count(gi, @"(?<!fn )\bprobe_irradiance\s*\("));
+        Assert.Equal(2, Regex.Count(gi, @"\bddgi_cage_irradiance\s*\(\s*ddgi\b"));
     }
 
     [Fact]

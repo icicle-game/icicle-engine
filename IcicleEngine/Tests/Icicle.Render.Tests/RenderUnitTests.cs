@@ -18,6 +18,198 @@ namespace Icicle.Render.Tests;
 
 public sealed class RenderUnitTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TerrainMeshStoresOrthonormalTangentFramesForGpuUploads(bool coarse)
+    {
+        var patch = new TerrainField(7).Raise(new(2, 3), 4, 3).Build(new(0, 0), coarse);
+        var baked = TerrainMeshes.Bake(patch);
+        Assert.Equal(patch.Vertices.Count * 7, baked.Normals.Length);
+        for (int i = 0; i < patch.Vertices.Count; i++)
+        {
+            var vertex = baked.Normals.AsSpan(i * 7, 7);
+            var normal = new Vector3(vertex[..3]);
+            var tangent = new Vector3(vertex[3..6]);
+            Assert.Equal(patch.Vertices[i].Normal, normal);
+            Assert.Equal(1, tangent.Length(), 5);
+            Assert.Equal(0, Vector3.Dot(normal, tangent), 5);
+            Assert.True(tangent.X > 0);
+            Assert.True((Vector3.Cross(normal, tangent) * vertex[6]).Z > 0);
+        }
+    }
+
+    [Fact]
+    public async Task TerrainMeshesAndVegetationReleaseTheirRuntimeAssetsOnEviction()
+    {
+        await using var app = App.Create(new AppOptions(
+            Plugins: [TransformPlugin.Instance, VisibilityPlugin.Plugin, RenderAssetsPlugin.Plugin, MeshRendererPlugin.Plugin],
+            Host: new MinimalCpuHost()));
+        await app.StartAsync();
+        var world = app.World;
+        var terrain = new TerrainField(123).Raise(new(4, 4), 3, 2);
+        var tree = app.Assets.Create("icicle.mesh:#tree", BakedMesh.FromMeshData(Primitives.CreateCylinder()));
+        int before = world.AliveEntityCount;
+        var meshes = new TerrainMeshes(world, "ground", vegetation: tree);
+        var leases = new List<TerrainMesh>();
+        using var stream = new TerrainStream(1, patch =>
+        {
+            var acquired = meshes.Acquire(patch);
+            leases.Add(acquired);
+            return acquired;
+        });
+        stream.Sync(terrain, Vector2.Zero);
+        app.Step(1d / 60);
+        var original = leases[0].Handle;
+        var mesh = Assert.IsType<BakedMesh>(app.Assets.GetData(original));
+        Assert.Equal(2f, mesh.Bounds[4]);
+        Assert.Equal(81 * 3, mesh.Positions.Length);
+        Assert.Equal(before + 1 + stream.Resident[new(0, 0)].Vegetation.Count, world.AliveEntityCount);
+        stream.Sync(terrain, new Vector2(88, 99));
+        app.Step(1d / 60);
+        Assert.Equal(AssetState.Released, app.Assets.GetState(original));
+        Assert.Equal(AssetState.Ready, app.Assets.GetState(tree));
+        stream.Sync(terrain, Vector2.Zero);
+        app.Step(1d / 60);
+        Assert.Equal(original, leases[2].Handle);
+        stream.Dispose();
+        app.Step(1d / 60);
+        Assert.Equal(before, world.AliveEntityCount);
+        Assert.All(leases, lease => Assert.Equal(AssetState.Released, app.Assets.GetState(lease.Handle)));
+    }
+
+
+    [Fact]
+    public async Task SpriteFramesUseTimelineSamplingPreviewAndExistingEventOrder()
+    {
+        var atlas = new TileSet("icicle.texture:Assets/Hero.png",
+            [new(1, new(0, 0, .5f, 1)), new(2, new(.5f, 0, .5f, 1))]);
+        var walk = SpriteFrames.Clip("Hero", atlas,
+            [new(1, .125f, "left"), new(2, .375f, "right")]);
+        var idle = SpriteFrames.Clip("Hero", atlas, [new(1, .25f)]);
+        var jump = SpriteFrames.Clip("Hero", atlas, [new(2, .25f, "jump"), new(1, .125f, "land")]);
+        Assert.Equal(.5f, walk.Duration);
+        Assert.Equal(AnimationInterpolation.Step, Assert.Single(walk.Channels).Interpolation);
+        var source = MemoryAssetSource.FromText("game.files", new Dictionary<string, string>
+        {
+            ["walk.anim"] = AnimationCodec.ToToml(walk),
+            ["idle.anim"] = AnimationCodec.ToToml(idle),
+            ["jump.anim"] = AnimationCodec.ToToml(jump),
+        });
+        await using var app = App.Create(new AppOptions(
+            Plugins: [TransformPlugin.Instance, VisibilityPlugin.Plugin, RenderAssetsPlugin.Plugin, SpritePlugin.Plugin,
+                AnimationPlugin.Instance, new PluginDefinition("game.sprites", register: [source])],
+            Host: new MinimalCpuHost()));
+        await app.StartAsync();
+        var world = app.World;
+        var player = world.Spawn(CoreComponents.Transform.Init(), AnimationComponents.AnimationPlayer.Init());
+        var hero = world.Spawn(CoreComponents.Transform.Init(), CoreComponents.ChildOf.Init(("parent", player)),
+            AnimationComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("Hero")), ("player", player)),
+            SpriteComponents.Sprite.Init(("texture", 1u)));
+        Vector4 Rect()
+        {
+            Assert.True(world.TryGet(hero, SpriteComponents.Sprite, out var sprite));
+            Assert.Equal(1u, sprite.Texture);
+            return sprite.Rect;
+        }
+        var walkHandle = app.Assets.Load("icicle.animationClip:walk.anim");
+        var idleHandle = app.Assets.Load("icicle.animationClip:idle.anim");
+        var jumpHandle = app.Assets.Load("icicle.animationClip:jump.anim");
+        await app.Assets.SettledAsync();
+        app.Step(0);
+        Assert.True(app.Assets.GetState(walkHandle) == AssetState.Ready, app.Assets.GetInfo(walkHandle)?.Error);
+        var clip = Assert.IsType<AnimationClip>(app.Assets.GetData(walkHandle));
+        PosePreview.Repose(world, player, PosePreview.CreateClipLayer(player, "icicle.animationClip:walk.anim", clip, .125f), null);
+        Assert.Equal(atlas.Tiles[2].Rect, Rect());
+        PosePreview.Repose(world, player, null, null);
+        Assert.Equal(SpriteRow.Default.Rect, Rect());
+        AnimationCodec.Play(world, player, idleHandle);
+        app.Step(.1);
+        Assert.Equal(atlas.Tiles[1].Rect, Rect());
+
+        long cursor = 0;
+        string[] Events()
+        {
+            var (first, end) = world.Messages.Live(AnimationComponents.AnimationEvent);
+            var emitted = world.Messages.Read(AnimationComponents.AnimationEvent, Math.Max(first, cursor), end)
+                .Select(e => (string)e["name"]!).ToArray();
+            cursor = end;
+            return emitted;
+        }
+        AnimationCodec.Play(world, player, walkHandle, speed: 2);
+        app.Step(.35);
+        Assert.Equal(atlas.Tiles[2].Rect, Rect());
+        Assert.Equal(["left", "right", "left", "right"], Events());
+        AnimationCodec.Play(world, player, jumpHandle, mode: "once");
+        app.Step(.5);
+        Assert.Equal(["jump", "land"], Events());
+        Assert.Equal(atlas.Tiles[1].Rect, Rect());
+        app.Step(.4);
+        Assert.Empty(Events());
+
+        AnimationCodec.Play(world, player, idleHandle, weight: .25f);
+        AnimationCodec.Play(world, player, jumpHandle, slot: 1, weight: .75f);
+        app.Step(.1);
+        Assert.Equal(atlas.Tiles[2].Rect, Rect());
+        AnimationCodec.Play(world, player, idleHandle, weight: .75f);
+        AnimationCodec.Play(world, player, jumpHandle, slot: 1, weight: .25f);
+        app.Step(.1);
+        Assert.Equal(atlas.Tiles[1].Rect, Rect());
+
+        var changed = SpriteFrames.Clip("Hero", atlas, [new(2, .25f)]);
+        source.SetText("idle.anim", AnimationCodec.ToToml(changed));
+        app.Assets.Reload("icicle.animationClip:idle.anim");
+        await app.Assets.SettledAsync();
+        app.Step(.1);
+        Assert.Equal(atlas.Tiles[2].Rect, Rect());
+        Assert.Throws<ArgumentException>(() => SpriteFrames.Clip("Hero", atlas, [new(3, 1)]));
+        Assert.Throws<ArgumentException>(() => SpriteFrames.Clip("Hero", atlas, [new(1, 0)]));
+    }
+
+
+    [Fact]
+    public async Task TileSpritesReuseUnchangedChunksAndRetireCulledCells()
+    {
+        await using var app = App.Create(new AppOptions(
+            Plugins: [TransformPlugin.Instance, VisibilityPlugin.Plugin, RenderAssetsPlugin.Plugin, SpritePlugin.Plugin],
+            Host: new MinimalCpuHost()));
+        await app.StartAsync();
+        var world = app.World;
+        var atlas = new TileSet("Assets/Test.png", [new(1, new(.5f, 0, .5f, 1))]);
+        var map = new TileMap(1024, 4, ["Base", "Top"]).Paint(1, new(15, 2, 2, 1), 1);
+        var view = new TileArea(0, 0, 32, 4);
+        var before = world.AliveEntityCount;
+        using var sprites = new TileSprites(world, cellSize: 10);
+        Assert.Equal(2, sprites.Sync(map, atlas, view, 5));
+        app.Step(1.0 / 60);
+        var left = Assert.Single(sprites.Entities(new(1, 0, 0)));
+        var right = Assert.Single(sprites.Entities(new(1, 1, 0)));
+        Assert.True(world.TryGet(left, SpriteComponents.Sprite, out var tile));
+        Assert.Equal(new(.5f, 0f, .5f, 1f), tile.Rect);
+        Assert.Equal(new(10, 10), tile.Size);
+        Assert.Equal(5u, tile.Texture);
+        Assert.NotNull(world.GetObjectResource<SpritePool>(SpritePool.Resource)!.SlotOf(left));
+        Assert.Equal(0, sprites.Sync(map, atlas, view, 5));
+        map = map.Paint(1, new(16, 2, 1, 1), 9);
+        Assert.Equal(1, sprites.Sync(map, atlas, view, 5));
+        Assert.True(world.Alive(left));
+        Assert.False(world.Alive(right));
+        var missing = Assert.Single(sprites.Entities(new(1, 1, 0)));
+        Assert.True(world.TryGet(missing, SpriteComponents.Sprite, out var placeholder));
+        Assert.Equal(new(1, 0, 1, 1), placeholder.Color);
+        atlas = new TileSet(atlas.Texture, [new(9, new(0, 0, 1, 1))]);
+        sprites.Sync(map, atlas, new(16, 0, 10, 4), 6);
+        Assert.False(world.Alive(left));
+        Assert.False(world.Alive(missing));
+        Assert.True(world.TryGet(Assert.Single(sprites.Entities(new(1, 1, 0))), SpriteComponents.Sprite, out var reloaded));
+        Assert.Equal(6u, reloaded.Texture);
+        sprites.Dispose();
+        app.Step(1.0 / 60);
+        Assert.Equal(before, world.AliveEntityCount);
+        Assert.Null(world.GetObjectResource<SpritePool>(SpritePool.Resource)!.SlotOf(left));
+    }
+
+
     [Fact]
     public void RangeAllocatorSplitsAndCoalescesFreedRuns()
     {

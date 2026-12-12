@@ -1035,8 +1035,10 @@ public sealed class UiTree
 
     public void SetViewport(double width, double height)
     {
+        if (Width == width && Height == height) return;
         Width = width;
         Height = height;
+        Invalidate();
     }
 
     public void SetScale(double scale) => _ownScale = ClampScale(scale);
@@ -1624,8 +1626,8 @@ public sealed class UiTree
         {
             Time = target.Time.Value * 1000.0;
         }
-        Build();
         SetViewport(dw / s, dh / s);
+        Build();
         var engine = atlas.Engine;
         var layoutKey = new LayoutKey(
             _root,

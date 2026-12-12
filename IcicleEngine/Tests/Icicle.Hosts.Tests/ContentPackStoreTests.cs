@@ -54,6 +54,50 @@ public sealed class ContentPackStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task MobileInstallerKeepsPreviousContentOnAbortedOrCorruptUpgrade()
+    {
+        const string pack = "content/base-4.icpak";
+        const string project = "format = \"icicle.project@2\"\ngame = \"icicle.script:Src/Game.cs\"\nassets = \"Assets\"\ncode = \"Src\"\n";
+        var file = Path.Combine(_tempRoot, "base-4.icpak");
+        await ContentPackStore.WritePackAtomicAsync(file, new()
+        {
+            BuildTimestamp = 4, Assets = new Dictionary<string, byte[]> { ["Assets/msg.txt"] = "old"u8.ToArray() },
+        });
+        var data = await File.ReadAllBytesAsync(file);
+        var cache = Path.Combine(_tempRoot, "cache");
+        Stream Open(string path) => new MemoryStream(path == pack ? data : Encoding.UTF8.GetBytes(project));
+        var root = await MobileContent.InstallAsync(cache, pack, Open);
+        Assert.Equal(root, await MobileContent.InstallAsync(cache, pack, Open));
+        var digest = Path.GetFileName(root)["content-".Length..];
+        Assert.Equal(root, await MobileContent.InstallAsync(cache, pack,
+            _ => throw new InvalidOperationException("A warm start should use the verified cache."), expectedDigest: digest));
+        await File.WriteAllBytesAsync(Path.Combine(root, pack), [1, 2, 3]);
+        Assert.Equal(root, await MobileContent.InstallAsync(cache, pack, Open, expectedDigest: digest));
+        Assert.Equal(data, await File.ReadAllBytesAsync(Path.Combine(root, pack)));
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            MobileContent.InstallAsync(cache, pack, Open, expectedDigest: new string('0', 64)));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            MobileContent.InstallAsync(cache, pack, Open, expectedDigest: "../cache"));
+        await using (var game = new MobileGame())
+        {
+            await game.StartAsync(root, Path.Combine(_tempRoot, "storage"), new PluginDefinition("test.empty"), [], default);
+            Assert.NotNull(game.App);
+            Assert.Equal("old", Encoding.UTF8.GetString(await game.App.Host.Files!.ReadAsync("Assets/msg.txt")));
+        }
+        data[^1] ^= 0xff;
+        await Assert.ThrowsAsync<InvalidDataException>(() => MobileContent.InstallAsync(cache, pack, Open));
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => MobileContent.InstallAsync(cache, pack, Open, cts.Token));
+        await Assert.ThrowsAsync<ArgumentException>(() => MobileContent.InstallAsync(cache, "../base-4.icpak", Open));
+        using var bundle = await ContentPackStore.OpenPackBundleAsync(root, new PluginDefinition("mobile.test"));
+        await bundle.VerifyAllFilesCrc32Async();
+        Assert.Equal("old", Encoding.UTF8.GetString(await bundle.PrimarySource.ReadAsync("msg.txt")));
+        Assert.Single(Directory.GetDirectories(cache));
+    }
+
+
+    [Fact]
     public async Task MultiTimestampPacksOverrideAssetsScenesAndAssembliesAndRejectDuplicates()
     {
         var dllV1 = CompileAssembly("Demo.Game", """

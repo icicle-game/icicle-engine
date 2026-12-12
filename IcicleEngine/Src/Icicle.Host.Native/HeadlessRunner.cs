@@ -538,6 +538,7 @@ public static class HeadlessRunner
         try
         {
             var script = await LoadScriptAsync(options, cancellationToken).ConfigureAwait(false);
+            if (script.Recording is { } capture) options = GameplayRecordingFile.Apply(options, capture);
             if (options.ReadOnly && !string.IsNullOrEmpty(options.SavePath))
                 throw new IcicleError(IcicleErrorCodes.Forbidden, "save is not allowed in readOnly mode.");
 
@@ -562,7 +563,7 @@ public static class HeadlessRunner
                     new JsonObject { ["name"] = name, ["path"] = relPath }));
             }
 
-            var combined = new RunScript(script.Format, combinedSteps);
+            var combined = script with { Steps = combinedSteps };
             runner = new ScriptRunner(app, combined, new RunScriptOptions(options.Dt, options.ReadOnly));
 
             var lastStep = combinedSteps.Count > 0 ? combinedSteps.Max(static s => s.Frame) : 0;
@@ -975,6 +976,7 @@ public static class HeadlessRunner
                 Without: options.Without,
                 Configure: MergeAppConfigure(options.Configure, options.Seed),
                 Mode: options.Mode));
+            rev?.LogWarnings(app);
             await app.StartAsync(ct).ConfigureAwait(false);
             if (tookPackSet)
                 packSet = null;

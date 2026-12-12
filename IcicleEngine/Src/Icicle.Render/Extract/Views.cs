@@ -506,7 +506,7 @@ public static class RenderViewsPlugin
                 var vObj = new JsonObject
                 {
                     ["id"] = v.Id,
-                    ["camera"] = v.Camera.IsNone ? null : JsonValue.Create(v.Camera.Raw),
+                    ["camera"] = v.Camera.IsNone ? null : ValueCodec.EncodeEntityId(v.Camera),
                     ["window"] = v.Window is null ? null : JsonValue.Create(v.Window),
                     ["path"] = v.Path.Id,
                     ["order"] = v.Order,
@@ -543,7 +543,7 @@ public static class RenderViewsPlugin
             {
                 ["window"] = new JsonObject { ["type"] = "string" },
                 ["override"] = new JsonObject(),
-                ["camera"] = RenderJson.EntityRefSchema(),
+                ["camera"] = ValueCodec.EntityRefSchema,
                 ["transform"] = new JsonObject { ["type"] = "object" },
                 ["projection"] = new JsonObject { ["type"] = "object" },
             },
@@ -592,7 +592,7 @@ public static class RenderViewsPlugin
             var fovY = RenderJson.OptFloat(prObj, "fovY");
             var height = RenderJson.OptFloat(prObj, "height");
             Entity? cam = ovObj.TryGetPropertyValue("camera", out var camNode) && camNode is not null
-                ? RenderJson.ResolveEntity(ctx.App.World, camNode, "camera")
+                ? ValueCodec.ResolveEntity(ctx.App.World, camNode, "camera")
                 : null;
 
             rv.SetOverride(win, new ResolvedViewOverride(
@@ -613,7 +613,7 @@ public static class RenderViewsPlugin
             {
                 ["mode"] = new JsonObject { ["type"] = "string", ["enum"] = RenderJson.Strings(ViewModeExtensions.WireNames) },
                 ["window"] = new JsonObject { ["type"] = "string" },
-                ["camera"] = RenderJson.EntityRefSchema(),
+                ["camera"] = ValueCodec.EntityRefSchema,
             },
             ["required"] = RenderJson.Strings(["mode"]),
             ["additionalProperties"] = false,
@@ -625,7 +625,7 @@ public static class RenderViewsPlugin
             var win = rv.KnownWindow(RenderJson.OptString(parameters, "window") ?? "main");
             var mode = ViewModeExtensions.Parse(RenderJson.OptString(parameters, "mode") ?? "lit");
             Entity? cam = parameters.TryGetPropertyValue("camera", out var camNode) && camNode is not null
-                ? RenderJson.ResolveEntity(ctx.App.World, camNode, "camera")
+                ? ValueCodec.ResolveEntity(ctx.App.World, camNode, "camera")
                 : null;
             rv.SetMode(win, mode, cam);
             return new JsonObject();
@@ -692,7 +692,7 @@ public static class RenderViewsPlugin
             ["properties"] = new JsonObject
             {
                 ["window"] = new JsonObject { ["type"] = "string" },
-                ["camera"] = RenderJson.EntityRefSchema(),
+                ["camera"] = ValueCodec.EntityRefSchema,
                 ["enabled"] = new JsonObject { ["type"] = "boolean" },
                 ["backend"] = new JsonObject { ["type"] = "string" },
                 ["quality"] = new JsonObject { ["type"] = "string" },
@@ -707,7 +707,7 @@ public static class RenderViewsPlugin
             var rv = ViewsOf(ctx.App);
             var win = rv.KnownWindow(RenderJson.OptString(parameters, "window") ?? "main");
             Entity? cam = parameters.TryGetPropertyValue("camera", out var cn) && cn is not null
-                ? RenderJson.ResolveEntity(ctx.App.World, cn, "camera")
+                ? ValueCodec.ResolveEntity(ctx.App.World, cn, "camera")
                 : null;
             var enabledOpt = RenderJson.OptBool(parameters, "enabled");
             var backendOpt = RenderJson.OptString(parameters, "backend");

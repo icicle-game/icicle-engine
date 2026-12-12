@@ -778,6 +778,8 @@ public static partial class AnimationCodec
             throw Fail($"drives a rotation, which takes 4 numbers per keyframe, not {width}");
         if (width < 1 || start + width > length)
             throw Fail($"drives items {start} to {start + width - 1}, but its field has {length}");
+        if (f.AnimateMode == "discrete" && (width != length || interpolation != AnimationInterpolation.Step))
+            throw Fail("drives a discrete field, which requires whole values and step interpolation");
         if (isInteger && interpolation != AnimationInterpolation.Step)
             throw Fail("drives integers, which only step interpolation can");
 
@@ -1567,7 +1569,7 @@ public static class AnimationPlugin
         public int Start;
         public int Stride;
         public bool IsRotation;
-        public bool IsInteger;
+        public bool IsDiscrete;
         public float WeightSum;
         public float BestWeight;
         public float V0, V1, V2, V3;
@@ -2327,6 +2329,7 @@ public static class AnimationPlugin
                 ref readonly var rc = ref channels[ci];
                 var ch = rc.Channel;
                 var sf = rc.Field;
+                bool discrete = ch.IsInteger || sf.Field.AnimateMode == "discrete";
                 var stride = ch.Stride;
                 float[]? rented = null;
                 Span<float> sample = stride <= 4
@@ -2357,14 +2360,14 @@ public static class AnimationPlugin
                             Start = ch.Start,
                             Stride = stride,
                             IsRotation = ch.IsRotation,
-                            IsInteger = ch.IsInteger,
+                            IsDiscrete = discrete,
                             WeightSum = w,
                             BestWeight = w,
                             PoolOffset = -1,
                         };
                         if (stride <= 4)
                         {
-                            var mult = ch.IsInteger ? 1f : w;
+                            var mult = discrete ? 1f : w;
                             entry.V0 = sample[0] * mult;
                             if (stride > 1) entry.V1 = sample[1] * mult;
                             if (stride > 2) entry.V2 = sample[2] * mult;
@@ -2375,7 +2378,7 @@ public static class AnimationPlugin
                             var off = scratch.Alloc(stride);
                             entry.PoolOffset = off;
                             var dst = scratch.Pool.AsSpan(off, stride);
-                            if (ch.IsInteger) sample.CopyTo(dst);
+                            if (discrete) sample.CopyTo(dst);
                             else for (var k = 0; k < stride; k++) dst[k] = sample[k] * w;
                         }
                         entries.Add(entry);
@@ -2383,7 +2386,7 @@ public static class AnimationPlugin
                     else
                     {
                         ref var acc = ref CollectionsMarshal.AsSpan(entries)[foundIdx];
-                        if (ch.IsInteger)
+                        if (discrete)
                         {
                             if (w > acc.BestWeight)
                             {
@@ -2442,7 +2445,7 @@ public static class AnimationPlugin
         for (var ei = 0; ei < spanEntries.Length; ei++)
         {
             ref var acc = ref spanEntries[ei];
-            if (acc.IsInteger) continue;
+            if (acc.IsDiscrete) continue;
             if (acc.Stride <= 4)
             {
                 if (acc.IsRotation)
@@ -2527,7 +2530,7 @@ public static class AnimationPlugin
         for (var li = 0; li < layerEntries.Length; li++)
         {
             ref readonly var le = ref layerEntries[li];
-            if (isAdditive && le.IsInteger) continue;
+            if (isAdditive && le.IsDiscrete) continue;
 
             var stride = le.Stride;
             var field = le.Field.Field;
@@ -2615,7 +2618,7 @@ public static class AnimationPlugin
                         Start = unionStart,
                         Stride = unionStride,
                         IsRotation = le.IsRotation,
-                        IsInteger = le.IsInteger,
+                        IsDiscrete = le.IsDiscrete,
                         WeightSum = 1f,
                         BestWeight = 1f,
                         PoolOffset = unionStride <= 4 ? -1 : baseScratch.Alloc(unionStride),
@@ -2638,7 +2641,7 @@ public static class AnimationPlugin
                     Start = le.Start,
                     Stride = stride,
                     IsRotation = le.IsRotation,
-                    IsInteger = le.IsInteger,
+                    IsDiscrete = le.IsDiscrete,
                     WeightSum = 1f,
                     BestWeight = 1f,
                     PoolOffset = -1,
@@ -2695,7 +2698,7 @@ public static class AnimationPlugin
 
                 if (!isAdditive)
                 {
-                    if (le.IsInteger)
+                    if (le.IsDiscrete)
                     {
                         if (lw >= 0.5f) layerVals.CopyTo(baseVals);
                     }
@@ -3137,13 +3140,6 @@ public static class AnimationPlugin
             });
     }
 
-    private static JsonObject EntityRefSchema => new()
-    {
-        ["anyOf"] = new JsonArray(
-            new JsonObject { ["type"] = "integer", ["minimum"] = 0 },
-            new JsonObject { ["type"] = "string" }),
-    };
-
     private static JsonObject ApplyPreviewRequest(JsonObject p, InspectionContext ctx)
     {
         if (ctx.App.Mode != AppMode.Edit)
@@ -3160,7 +3156,7 @@ public static class AnimationPlugin
         PosePreview.Repose(ctx.App.World, e, layer, existing?.Expressions);
         return new JsonObject
         {
-            ["entity"] = e.Raw,
+            ["entity"] = ValueCodec.EncodeEntityId(e),
             ["clip"] = clipRef,
             ["time"] = (double)time,
             ["duration"] = (double)clip.Duration,
@@ -3174,7 +3170,7 @@ public static class AnimationPlugin
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
             {
-                ["entity"] = EntityRefSchema,
+                ["entity"] = ValueCodec.EntityRefSchema,
                 ["clip"] = JsonSchemaValidator.StringSchema(),
                 ["time"] = JsonSchemaValidator.NumberSchema(),
             },
@@ -3188,7 +3184,7 @@ public static class AnimationPlugin
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
-            ["entity"] = EntityRefSchema,
+            ["entity"] = ValueCodec.EntityRefSchema,
             ["clip"] = JsonSchemaValidator.StringSchema(),
             ["time"] = JsonSchemaValidator.NumberSchema(),
             ["clear"] = JsonSchemaValidator.BoolSchema(),
@@ -3242,7 +3238,7 @@ public static class AnimationPlugin
             {
                 events.Add((JsonNode?)new JsonObject
                 {
-                    ["entity"] = cur.Entity.Raw,
+                    ["entity"] = ValueCodec.EncodeEntityId(cur.Entity),
                     ["clip"] = pose.Clip,
                     ["time"] = (double)pose.Time,
                     ["duration"] = (double)pose.Duration,
@@ -3251,7 +3247,7 @@ public static class AnimationPlugin
             return new JsonObject
             {
                 ["active"] = cur?.Pose is not null,
-                ["entity"] = cur is not null ? JsonValue.Create(cur.Entity.Raw) : null,
+                ["entity"] = cur is not null ? ValueCodec.EncodeEntityId(cur.Entity) : null,
                 ["clip"] = cur?.Pose is not null ? JsonValue.Create(cur.Pose.Clip) : null,
                 ["time"] = cur?.Pose is not null ? JsonValue.Create((double)cur.Pose.Time) : null,
                 ["duration"] = cur?.Pose is not null ? JsonValue.Create((double)cur.Pose.Duration) : null,

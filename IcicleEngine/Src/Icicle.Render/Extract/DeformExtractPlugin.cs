@@ -63,7 +63,7 @@ public static class DeformExtractPlugin
         run: static ctx =>
         {
             var world = ctx.World;
-            var deformer = world.GetObjectResource<Deformer>(DeformerResource);
+            var deformer = RenderPlugin.SessionResource<Deformer>(world, DeformerResource);
             if (deformer is null) return;
 
             var scratch = ScratchByDeformer.GetOrCreateValue(deformer);

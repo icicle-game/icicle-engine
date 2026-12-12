@@ -316,6 +316,38 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task NativeStorage_OnlyOneConditionalWriterWinsAcrossInstances()
+    {
+        var dir = MakeDir("storage-race");
+        IHostStorage first = new NativeStorage(dir);
+        IHostStorage second = new NativeStorage(dir);
+        await first.SetAsync("slot", "original");
+        var writes = Enumerable.Range(0, 12)
+            .Select(i => (i % 2 == 0 ? first : second).TryReplaceAsync("slot", "original", $"new{i}", "previous").AsTask());
+        var results = await Task.WhenAll(writes);
+        Assert.Single(results, won => won);
+        Assert.Equal("original", await first.GetAsync("previous"));
+        Assert.Equal($"new{Array.IndexOf(results, true)}", await second.GetAsync("slot"));
+        Assert.DoesNotContain(Directory.GetFiles(dir), file => file.EndsWith(".tmp", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task NativeStorage_RecoversAfterRestartAndRejectsDowngrades()
+    {
+        var dir = MakeDir("storage-recovery");
+        SaveStore<int> Open(int version) => new(new NativeStorage(dir), "demo", version,
+            value => System.Text.Json.Nodes.JsonValue.Create(value), json => json!.GetValue<int>());
+        await Open(2).SaveAsync("slot", 14);
+        await Open(2).SaveAsync("slot", 21);
+        var ex = await Assert.ThrowsAsync<SaveSlotException>(async () => await Open(1).SaveAsync("slot", 5));
+        Assert.Equal(SaveFailure.NewerVersion, ex.Failure);
+        Assert.Equal(21, (await Open(2).LoadAsync("slot"))!.Data);
+        await new NativeStorage(dir).SetAsync("demo:slot", "{");
+        Assert.Equal(14, (await Open(2).RestorePreviousAsync("slot"))!.Data);
+        Assert.Equal(14, (await Open(2).LoadAsync("slot"))!.Data);
+    }
+
+    [Fact]
     public async Task NativeStorage_PersistsKeysAtomically()
     {
         var dir = MakeDir("storage");
@@ -734,6 +766,72 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public void RoslynGameLoader_ExposesJsonWarningsOnSuccessfulCompilation()
+    {
+        var dir = MakeDir("json-warning");
+        var file = Path.Combine(dir, "Game.cs");
+        File.WriteAllText(file, """
+            using System.Text.Json.Serialization;
+            using Icicle.Core;
+            [JsonSerializable(typeof(Demo.A))]
+            [JsonSerializable(typeof(Other.A))]
+            internal partial class GameJson : JsonSerializerContext { }
+            namespace Demo { public record A(int Points); }
+            namespace Other { public record A(int Level); }
+            public static class Game
+            {
+                public static IPlugin CreatePlugin() => new PluginDefinition("game.warning");
+            }
+            """);
+        using var revision = RoslynGameLoader.Load(dir, file, revision: 1);
+        Assert.Contains(revision.GeneratorWarnings, warning => warning.Contains("SYSLIB1031") && warning.Contains("Game.cs"));
+    }
+
+    [Fact]
+    public void RoslynGameLoader_RunsJsonAndComponentGeneratorsAcrossFailedReload()
+    {
+        var dir = MakeDir("json-generator");
+        var file = Path.Combine(dir, "Game.cs");
+        const string source = """
+            using Icicle.Core;
+            using System.Text.Json;
+            using System.Text.Json.Serialization;
+
+            [IcicleComponent("game.Player")]
+            public partial struct Player
+            {
+                public int Level;
+            }
+
+            public record Progress(int Level);
+            [JsonSerializable(typeof(Progress))]
+            internal partial class GameJson : JsonSerializerContext { }
+
+            public static class Game
+            {
+                public static IPlugin CreatePlugin()
+                {
+                    var info = GameJson.Default.Progress;
+                    var json = System.Text.Json.Nodes.JsonValue.Create(new Progress(7), info)!.ToJsonString();
+                    if (json != "{\"Level\":7}") throw new System.InvalidOperationException(json);
+                    var loaded = JsonDocument.Parse(json).RootElement.Deserialize(info)!;
+                    return new PluginDefinition("game.progress" + loaded.Level, register: [Player.Definition]);
+                }
+            }
+            """;
+        File.WriteAllText(file, source);
+        using var first = RoslynGameLoader.Load(dir, file, revision: 1);
+        Assert.Equal("game.progress7", first.Plugin.Name);
+        File.WriteAllText(file, source.Replace("partial class GameJson", "class GameJson"));
+        var diagnostic = Assert.Throws<IcicleError>(() => RoslynGameLoader.Load(dir, file, revision: 2));
+        Assert.Contains("SYSLIB1032", diagnostic.Message);
+        File.WriteAllText(file, source.Replace("7", "19"));
+        using var last = RoslynGameLoader.Load(dir, file, revision: 3);
+        Assert.Equal("game.progress19", last.Plugin.Name);
+        Assert.Equal("game.progress7", first.Plugin.Name);
+    }
+
+    [Fact]
     public async Task RoslynGameLoader_RunsIcicleComponentGeneratorAndReusesCachedSyntaxTrees()
     {
         var dir = Path.Combine(_tempRoot, "roslyn-gen");
@@ -901,6 +999,39 @@ public sealed class NativeHostTests : IDisposable
         watcher.PollOnce();
         watcher.PollOnce();
         Assert.True(loaded.Changes > before);
+    }
+
+    [Fact]
+    public async Task SwitchingProjectsInOneHostReopensTheRightPlayerStorage()
+    {
+        string MakeProject(string folder, string id)
+        {
+            var dir = CreateCsProject(folder, """
+                using Icicle.Core;
+                public static class Game { public static IPlugin CreatePlugin() => new PluginDefinition("demo.game"); }
+                """);
+            File.AppendAllText(Path.Combine(dir, "project.icicle"), $"[settings]\nstorageId = \"{id}\"\n");
+            return dir;
+        }
+        var first = MakeProject("one", "11111111111111111111111111111111");
+        var second = MakeProject("two", "22222222222222222222222222222222");
+        var root = MakeDir("saves");
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePath = first },
+            Lend = _ => new LentHostOptions { ProjectStorage = id => new NativeStorage(Path.Combine(root, id)) },
+            Paused = true,
+            RequestFrame = _ => { },
+        });
+        IHostStorage Storage() => host.TryGetApp("main")!.World.GetObjectResource<IHostStorage>(CoreResources.Storage)!;
+        await Storage().SetAsync("test", "one");
+        await host.OpenProjectAsync(second);
+        Assert.Null(await Storage().GetAsync("test"));
+        await Storage().SetAsync("test", "two");
+        await host.OpenProjectAsync(first);
+        Assert.Equal("one", await Storage().GetAsync("test"));
+        await host.OpenProjectAsync(second);
+        Assert.Equal("two", await Storage().GetAsync("test"));
     }
 
     [Fact]

@@ -6,6 +6,24 @@ namespace Icicle.Core.Tests;
 
 public sealed class AssetAndSceneTests
 {
+    [Fact]
+    public async Task GeneratedSubtreesParticipateInSimulationButStayOutOfSavedScenes()
+    {
+        await using var app = App.Create(new AppOptions([TransformPlugin.Instance]));
+        await app.StartAsync();
+        var world = app.World;
+        var camera = world.Spawn(CoreComponents.SceneId.Init("camera"));
+        string Snapshot() => SceneCodec.SaveScene(world).Scene.ToJson().ToJsonString();
+        var before = Snapshot();
+        var hash = WorldHasher.Compute(world).Hash;
+        var generated = world.Spawn(SceneComponents.Generated.Init(),
+            CoreComponents.ChildOf.Init(("parent", camera)), CoreComponents.Transform.Init());
+        world.Spawn(CoreComponents.Transform.Init(), CoreComponents.ChildOf.Init(("parent", generated)));
+        Assert.NotEqual(hash, WorldHasher.Compute(world).Hash);
+        Assert.Equal(before, Snapshot());
+        Assert.Equal(3, world.AliveEntityCount);
+    }
+
     private sealed class InMemoryHostFiles : IHostFiles
     {
         public Dictionary<string, byte[]> Files { get; } = new(StringComparer.Ordinal);
@@ -129,6 +147,174 @@ public sealed class AssetAndSceneTests
         const string toml = "# Keep me\nmesh = \"icicle.mesh:assets/a.glb#Box\"\n";
         var rewritten = AssetReference.RewriteStrings(toml, s => s == "icicle.mesh:assets/a.glb#Box" ? "icicle.mesh:hac6k7xyb3#Box" : null);
         Assert.Equal("# Keep me\nmesh = \"icicle.mesh:hac6k7xyb3#Box\"\n", rewritten);
+    }
+
+    [Fact]
+    public async Task LoadsFinishingDuringDeferredReleaseArePreservedOnlyIfRequestedAgain()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var kind = AssetKindDefinition.DefineAsync<string>("game.texture", async (bytes, _) =>
+        {
+            await gate.Task;
+            return bytes.Length == 0 ? throw new InvalidDataException("missing pixels") : Encoding.UTF8.GetString(bytes);
+        });
+        var source = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["ready.tex"] = "pixels",
+            ["bad.tex"] = "",
+            ["gone.tex"] = "unused",
+        });
+        await using var app = App.Create(new AppOptions(Plugins: [new PluginDefinition("game.assets", register: [kind, source])]));
+        await app.StartAsync();
+        var assets = app.Assets;
+        var ready = assets.Load("game.texture:ready.tex");
+        var bad = assets.Load("game.texture:bad.tex");
+        var gone = assets.Load("game.texture:gone.tex");
+        Assert.True(assets.Release("game.texture:ready.tex"));
+        Assert.True(assets.Release("game.texture:bad.tex"));
+        Assert.True(assets.Release("game.texture:gone.tex"));
+        gate.SetResult();
+        await assets.SettledAsync();
+        Assert.Equal(ready, assets.Load("game.texture:ready.tex"));
+        Assert.Equal(bad, assets.Load("game.texture:bad.tex"));
+        app.Step(0);
+        Assert.Equal("pixels", assets.GetData<string>(ready));
+        Assert.Equal(AssetState.Failed, assets.GetState(bad));
+        Assert.Equal(AssetState.Released, assets.GetState(gone));
+        Assert.False(assets.HasPendingWork);
+    }
+
+    [Fact]
+    public async Task LoadingAgainDoesNotReplaceAPendingPreviewOfAReleasedAsset()
+    {
+        const string path = "game.material:assets/paint.mat";
+        var source = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/paint.mat"] = "color = \"red\"\n",
+        });
+        var plugin = new PluginDefinition("game.assets", register: [MakeMaterialKind(), source]);
+        await using var app = App.Create(new AppOptions(Plugins: [plugin]));
+        await app.StartAsync();
+        var assets = app.Assets;
+        var handle = assets.Load(path);
+        await assets.SettledAsync();
+        app.Step(0);
+        Assert.True(assets.Release(path));
+        app.Step(0);
+        Assert.Equal(handle, assets.PreviewJson(path, new JsonObject { ["color"] = "yellow" }));
+        Assert.Equal(handle, assets.Load(path));
+        await assets.SettledAsync();
+        app.Step(0);
+        Assert.Equal("yellow", assets.GetData<TestMaterial>(handle)?.Color);
+    }
+
+    [Fact]
+    public async Task AReloadFailureDoesNotTurnAnExistingAssetIdIntoAMissingIdPlaceholder()
+    {
+        const string id = "game.material:m111111111";
+        const string file = "game.material:assets/paint.mat";
+        var source = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/paint.mat"] = "color = \"red\"\n",
+        });
+        var plugin = new PluginDefinition("game.assets", register: [MakeMaterialKind(), source]);
+        await using var app = App.Create(new AppOptions(Plugins: [plugin]));
+        await app.StartAsync();
+        var assets = app.Assets;
+        var existing = assets.Replace(id, new TestMaterial("yellow", 0));
+        app.Step(0);
+        Assert.Equal("yellow", assets.GetData<TestMaterial>(existing)?.Color);
+        assets.Load(file);
+        assets.Reload(id);
+        await assets.SettledAsync();
+        app.Step(0);
+        Assert.Equal(AssetState.Failed, assets.GetState(existing));
+
+        await assets.WriteFileAsync("assets/paint.mat", "id = \"m111111111\"\ncolor = \"blue\"\n"u8.ToArray());
+        Assert.Equal(existing, assets.Load(file));
+        await assets.SettledAsync();
+        app.Step(0);
+        Assert.Equal("blue", assets.GetData<TestMaterial>(existing)?.Color);
+    }
+
+    [Fact]
+    public async Task AFailedIdLookupDoesNotDisplaceAnAlreadyLoadedPathWhenAnIdIsAssigned()
+    {
+        const string file = "game.material:assets/paint.mat";
+        const string id = "game.material:m111111111";
+        var source = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/paint.mat"] = "color = \"red\"\n",
+        });
+        var plugin = new PluginDefinition("game.assets", register: [MakeMaterialKind(), source]);
+        await using var app = App.Create(new AppOptions(Plugins: [plugin]));
+        await app.StartAsync();
+        var assets = app.Assets;
+        var original = assets.Load(file);
+        var failed = assets.Load(id);
+        await assets.SettledAsync();
+        app.Step(0);
+        Assert.Equal(AssetState.Failed, assets.GetState(failed));
+
+        await assets.WriteFileAsync("assets/paint.mat", "id = \"m111111111\"\ncolor = \"red\"\n"u8.ToArray());
+        Assert.Equal(original, assets.Load(file));
+        Assert.Equal(original, assets.Load(id));
+        Assert.Equal(id, assets.ResolveCanonicalForHash(original));
+        Assert.Equal("red", assets.GetData<TestMaterial>(failed)?.Color);
+        Assert.Single(assets.GetEntries("game.material"));
+    }
+
+    [Fact]
+    public async Task AddingAnAssetIdPreservesTheHandleAcrossAllFileOperations()
+    {
+        const string path = "game.material:assets/paint.mat";
+        const string id = "game.material:m111111111";
+        var source = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/paint.mat"] = "color = \"red\"\n",
+        });
+        var plugin = new PluginDefinition("game.assets", register: [MakeMaterialKind(), source]);
+        await using var app = App.Create(new AppOptions(Plugins: [plugin]));
+        await app.StartAsync();
+        var assets = app.Assets;
+        var handle = assets.Load(path);
+        await assets.SettledAsync();
+        app.Step(0);
+        await assets.WriteFileAsync("assets/paint.mat", "id = \"m111111111\"\ncolor = \"blue\"\n"u8.ToArray());
+        Assert.Equal(id, assets.ResolveCanonicalForHash(handle));
+        Assert.Equal(handle, assets.Lookup(id));
+        Assert.True(assets.Release(id));
+        app.Step(0);
+        Assert.Equal(AssetState.Released, assets.GetState(handle));
+        Assert.Equal(handle, assets.Load(id));
+        await assets.SettledAsync();
+        app.Step(0);
+        Assert.Equal("blue", assets.GetData<TestMaterial>(handle)?.Color);
+        Assert.Equal(handle, assets.PreviewJson(id, new JsonObject { ["color"] = "yellow" }));
+        Assert.Equal(handle, assets.Reload(path));
+        Assert.Equal(handle, assets.Replace(id, new TestMaterial("green", 0)));
+        await assets.SettledAsync();
+        app.Step(0);
+        Assert.Equal("green", assets.GetData<TestMaterial>(handle)?.Color);
+        Assert.Equal(id, Assert.Single(assets.GetEntries()).Ref);
+    }
+
+    [Fact]
+    public async Task PendingLoadsBecomeReadyWhenGameTimeIsStopped()
+    {
+        var source = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/menu.mat"] = "id = \"m111111111\"\ncolor = \"red\"\n",
+        });
+        var plugin = new PluginDefinition("game.menu", register: [MakeTextureKind(), MakeMaterialKind(), source]);
+        await using var app = App.Create(new AppOptions([plugin]));
+        await app.StartAsync();
+        var handle = app.Assets.Load("game.material:assets/menu.mat");
+        await app.Assets.SettledAsync();
+        app.Clock.Scale = 0;
+        app.Step(5);
+        Assert.Equal(AssetState.Ready, app.Assets.GetInfo(handle)!.State);
+        Assert.Equal("red", app.Assets.GetData<TestMaterial>(handle)!.Color);
     }
 
     [Fact]

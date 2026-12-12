@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <DefineConstants Condition="'$(IcicleExcludeRoslyn)' != 'true' AND '$(PublishAot)' != 'true' AND '$(PublishSingleFile)' != 'true'">$(DefineConstants);ICICLE_ROSLYN</DefineConstants>
+    <IcicleUseRoslyn Condition="'$(IcicleExcludeRoslyn)' != 'true' AND '$(PublishAot)' != 'true' AND '$(PublishSingleFile)' != 'true'">true</IcicleUseRoslyn>
+    <DefineConstants Condition="'$(IcicleUseRoslyn)' == 'true'">$(DefineConstants);ICICLE_ROSLYN</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
@@ -9,8 +10,23 @@
     <ProjectReference Include="../Icicle.Render/Icicle.Render.csproj" />
     <ProjectReference Include="../Icicle.WebGpu.Native/Icicle.WebGpu.Native.csproj" />
   </ItemGroup>
-  <ItemGroup Condition="'$(IcicleExcludeRoslyn)' != 'true' AND '$(PublishAot)' != 'true' AND '$(PublishSingleFile)' != 'true'">
+  <ItemGroup Condition="'$(IcicleUseRoslyn)' == 'true'">
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+    <None Include="$(NetCoreRoot)LICENSE.txt" Link="LICENSES/dotnet-LICENSE.txt" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(NetCoreRoot)ThirdPartyNotices.txt" Link="LICENSES/dotnet-ThirdPartyNotices.txt" CopyToPublishDirectory="PreserveNewest" />
     <ProjectReference Include="../Icicle.Generators/Icicle.Generators.csproj" />
   </ItemGroup>
+  <Target Name="ResolveIcicleJsonGenerator" AfterTargets="ResolveTargetingPackAssets" Condition="'$(IcicleUseRoslyn)' == 'true'">
+    <ItemGroup>
+      <_IcicleJsonGenerator Include="@(Analyzer)"
+        Condition="'%(Analyzer.Filename)%(Analyzer.Extension)' == 'System.Text.Json.SourceGeneration.dll'
+                   AND '%(Analyzer.FrameworkReferenceName)' == 'Microsoft.NETCore.App'
+                   AND '%(Analyzer.NuGetPackageId)' == 'Microsoft.NETCore.App.Ref'" />
+    </ItemGroup>
+    <Error Condition="'@(_IcicleJsonGenerator->Count())' != '1'"
+           Text="Expected exactly one System.Text.Json.SourceGeneration.dll from Microsoft.NETCore.App.Ref for $(TargetFramework). Found @(_IcicleJsonGenerator->Count()) [@(_IcicleJsonGenerator)]." />
+    <ItemGroup>
+      <Reference Include="@(_IcicleJsonGenerator)" Private="true" />
+    </ItemGroup>
+  </Target>
 </Project>

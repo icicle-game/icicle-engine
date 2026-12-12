@@ -194,7 +194,7 @@ public static partial class SelectionIds
         return false;
     }
 
-    /// <summary>Converts <c>#&lt;n&gt;</c> entity selection ids in protocol parameter objects to numeric ids.</summary>
+    /// <summary>Converts Entity selection ids to lossless protocol references, preserving Scene Id strings.</summary>
     public static JsonNode? WithEntityRefs(JsonNode? node)
     {
         if (node is not JsonObject obj) return node?.DeepClone();
@@ -225,8 +225,10 @@ public static partial class SelectionIds
             foreach (var item in arr) mapped.Add(ConvertRef(item));
             return mapped;
         }
-        if (JsonNodeHelpers.TryGetString(value, out var s) && TryParseEntityNumber(s, out var entity))
-            return JsonValue.Create(entity);
+        if (JsonNodeHelpers.TryGetString(value, out var s))
+            return TryParseEntityNumber(s, out var raw) ? ValueCodec.EncodeEntityId(new Entity(raw)) : value!.DeepClone();
+        if (ValueCodec.TryDecodeEntityId(value, out var entity))
+            return ValueCodec.EncodeEntityId(entity);
         return value?.DeepClone();
     }
 }

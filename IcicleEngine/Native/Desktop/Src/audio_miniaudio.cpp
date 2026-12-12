@@ -90,6 +90,9 @@ uint64_t createNativeAudioEngine(int32_t headlessNull) {
   cfg.channels = 2;
   cfg.sampleRate = 48000;
   cfg.listenerCount = 1;
+#ifdef ICICLE_MOBILE_AUDIO
+  cfg.noAutoStart = MA_TRUE;
+#endif
   if (headlessNull != 0) {
     cfg.noDevice = MA_TRUE;
   }
@@ -114,6 +117,15 @@ uint64_t createNativeAudioEngine(int32_t headlessNull) {
   g_audioInstances.emplace(id, std::move(inst));
   return id;
 }
+
+#ifdef ICICLE_MOBILE_AUDIO
+int32_t nativeAudioSetPlaying(uint64_t handle, int32_t active) {
+  auto inst = findAudio(handle);
+  if (!inst || inst->isNull) return 0;
+  std::lock_guard<std::mutex> lock(inst->mu);
+  return (active ? ma_engine_start(&inst->engine) : ma_engine_stop(&inst->engine)) == MA_SUCCESS;
+}
+#endif
 
 void destroyNativeAudioEngine(uint64_t handle) {
   std::shared_ptr<NativeAudioInstance> inst;

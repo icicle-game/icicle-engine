@@ -235,7 +235,7 @@ public static class ParticlePlugin
         run: static ctx =>
         {
             var world = ctx.World;
-            var runtime = world.GetObjectResource<ParticleRuntime>(RuntimeResource);
+            var runtime = RenderPlugin.SessionResource<ParticleRuntime>(world, RuntimeResource);
             if (runtime is null) return;
             var sim = runtime.Simulator;
             var renderer = runtime.Renderer;
@@ -497,7 +497,7 @@ public static class ParticlePlugin
             ["type"] = "object",
             ["properties"] = new JsonObject
             {
-                ["entity"] = RenderJson.EntityRefSchema(),
+                ["entity"] = ValueCodec.EntityRefSchema,
                 ["readback"] = new JsonObject { ["type"] = "boolean" },
             },
             ["additionalProperties"] = false,
@@ -523,7 +523,7 @@ public static class ParticlePlugin
             }
 
             Entity? targetEntity = args.ContainsKey("entity") && args["entity"] is not null
-                ? RenderJson.ResolveEntity(world, args["entity"], "entity")
+                ? ValueCodec.ResolveEntity(world, args["entity"], "entity")
                 : null;
             var readback = RenderJson.OptBool(args, "readback") ?? false;
             var assets = world.GetObjectResource<AssetStore>(CoreResources.Assets);
@@ -559,7 +559,7 @@ public static class ParticlePlugin
 
                 var sysObj = new JsonObject
                 {
-                    ["entity"] = e.Raw,
+                    ["entity"] = ValueCodec.EncodeEntityId(e),
                     ["effect"] = entry.EffectRef,
                     ["playing"] = (uint)sys["playing"]! != 0u,
                     ["time"] = (float)sys["time"]!,
@@ -590,7 +590,7 @@ public static class ParticlePlugin
             ["type"] = "object",
             ["properties"] = new JsonObject
             {
-                ["entity"] = RenderJson.EntityRefSchema(),
+                ["entity"] = ValueCodec.EntityRefSchema,
                 ["time"] = new JsonObject { ["type"] = "number" },
                 ["playing"] = new JsonObject { ["type"] = "boolean" },
                 ["reset"] = new JsonObject { ["type"] = "boolean" },
@@ -612,7 +612,7 @@ public static class ParticlePlugin
 
             if (args.ContainsKey("entity") && args["entity"] is not null)
             {
-                var entity = RenderJson.ResolveEntity(world, args["entity"], "entity");
+                var entity = ValueCodec.ResolveEntity(world, args["entity"], "entity");
                 if (world.Get(entity, ParticleSystem) is null)
                     throw new IcicleError(IcicleErrorCodes.BadState, $"Entity {entity.Raw} does not have an icicle.ParticleSystem component.");
                 if (preview.Entity != entity)
@@ -651,7 +651,7 @@ public static class ParticlePlugin
             return new JsonObject
             {
                 ["active"] = preview.Active,
-                ["entity"] = preview.Entity is { } pe ? JsonValue.Create(pe.Raw) : null,
+                ["entity"] = preview.Entity is { } pe ? ValueCodec.EncodeEntityId(pe) : null,
                 ["time"] = preview.Time,
                 ["playing"] = preview.Playing,
             };
@@ -667,7 +667,7 @@ public static class ParticlePlugin
             ["required"] = RenderJson.Strings("entity", "count"),
             ["properties"] = new JsonObject
             {
-                ["entity"] = RenderJson.EntityRefSchema(),
+                ["entity"] = ValueCodec.EntityRefSchema,
                 ["emitter"] = new JsonObject
                 {
                     ["oneOf"] = new JsonArray
@@ -684,7 +684,7 @@ public static class ParticlePlugin
         static (args, ctx) =>
         {
             var world = ctx.App.World;
-            var entity = RenderJson.ResolveEntity(world, args["entity"], "entity");
+            var entity = ValueCodec.ResolveEntity(world, args["entity"], "entity");
             if (world.Get(entity, ParticleSystem) is null)
                 throw new IcicleError(IcicleErrorCodes.BadState, $"Entity {entity.Raw} does not have an icicle.ParticleSystem component.");
             var stepState = world.GetObjectResource<ParticleStepBuffer>(ParticleEcsPlugin.ParticleStepState)

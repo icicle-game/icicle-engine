@@ -376,6 +376,33 @@ public sealed class McpTests : IDisposable
         Assert.Contains(11, ids);
     }
 
+    private sealed class CompletingReader(TaskCompletionSource<string?> response) : StringReader(
+        """
+        {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"icicle_apps","arguments":{}}}
+        {"jsonrpc":"2.0","method":"notifications/initialized"}
+        """)
+    {
+        private int _reads;
+
+        public override ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken)
+        {
+            if (++_reads == 2)
+                response.SetResult("""{"jsonrpc":"2.0","id":1,"result":{"apps":[]}}""");
+            return base.ReadLineAsync(cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task RunStdioAsyncReportsACompletedConcurrentWriteFailure()
+    {
+        var response = new TaskCompletionSource<string?>();
+        var server = new McpServer(new ProtocolClient((_, _) => response.Task));
+        using var input = new CompletingReader(response);
+        using var output = new StringWriter();
+        output.Dispose();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => Task.Run(() => server.RunStdioAsync(input, output)));
+    }
+
     [Fact]
     public async Task RunStdioAsync_HandlesNdjsonLinesAndSkipsNotificationsAndBlankLines()
     {

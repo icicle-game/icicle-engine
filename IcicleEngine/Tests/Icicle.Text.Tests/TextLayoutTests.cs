@@ -168,6 +168,14 @@ public sealed class TextLayoutTests
     }
 
     [Fact]
+    public void OverflowingAnEarlierLineDoesNotEllipsizeAFittingLastLine()
+    {
+        var layout = Layout("abcdef\nx", new TextLayoutOptions(MaxWidth: 15));
+        Assert.True(layout.Truncated);
+        Assert.Equal(["ab…", "x"], Drawn(layout));
+    }
+
+    [Fact]
     public void MaxLinesAndClipOverflowBehaveCorrectly()
     {
         var l = Layout("one two three four", Word(40, maxLines: 2));

@@ -17,12 +17,12 @@ internal static class NativeLibSearch
     /// Returns the library file named by <paramref name="envVar"/> (a file, or a directory holding it), or null when
     /// the variable is unset. A set variable that names no file throws: an explicit override never falls back to another copy.
     /// </summary>
-    public static string? EnvOverridePath(string baseName, string envVar)
+    public static string? EnvOverridePath(string baseName, string envVar, string? fileName = null)
     {
         var fromEnv = Environment.GetEnvironmentVariable(envVar);
         if (string.IsNullOrEmpty(fromEnv))
             return null;
-        var path = Directory.Exists(fromEnv) ? Path.Combine(fromEnv, PlatformFileName(baseName)) : fromEnv;
+        var path = Directory.Exists(fromEnv) ? Path.Combine(fromEnv, fileName ?? PlatformFileName(baseName)) : fromEnv;
         if (File.Exists(path))
             return path;
         throw new DllNotFoundException($"{envVar} is set to '{fromEnv}', but native library '{path}' does not exist.");
@@ -57,6 +57,8 @@ internal static class NativeLibSearch
 
     public static nint Load(string baseName, string envVar)
     {
+        if (OperatingSystem.IsIOS()) return NativeLibrary.GetMainProgramHandle();
+        if (OperatingSystem.IsAndroid()) return NativeLibrary.Load(PlatformFileName(baseName));
         var fromEnv = EnvOverridePath(baseName, envVar);
         if (fromEnv is not null)
             return NativeLibrary.Load(fromEnv);

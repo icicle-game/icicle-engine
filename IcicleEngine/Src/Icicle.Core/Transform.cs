@@ -112,6 +112,19 @@ public static unsafe class TransformMath
         ];
     }
 
+    // Inspection writes can change a parent between Steps, before GlobalTransform is propagated.
+    internal static float[] CurrentGlobalMatrix(World world, Entity entity)
+    {
+        var chain = new Stack<TransformData>();
+        for (Entity? current = entity; current is { } e && world.TryGet(e, CoreComponents.Transform, out var local);
+             current = ValueCodec.TryGetParent(world, e))
+            chain.Push(local);
+
+        float[] matrix = [];
+        while (chain.TryPop(out var local)) matrix = GlobalMatrix(local, matrix);
+        return matrix;
+    }
+
     private static double Det3(ReadOnlySpan<double> m) =>
         m[0] * (m[5] * m[10] - m[6] * m[9]) -
         m[1] * (m[4] * m[10] - m[6] * m[8]) +

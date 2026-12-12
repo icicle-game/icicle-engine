@@ -151,18 +151,26 @@ public sealed class AudioRuntime : IDisposable
         if (reupload) StopVoicesPlaying(handle);
     }
 
+    private bool _paused;
+    internal void SetGamePaused(bool paused)
+    {
+        if (paused == _paused) return;
+        _paused = paused;
+        if (paused) StopVoicesPlaying(null);
+    }
+
     // Backend voices keep the clip data they started with, so a re-uploaded clip stops them and the Step restarts them at their current time.
-    private void StopVoicesPlaying(uint handle)
+    private void StopVoicesPlaying(uint? handle)
     {
         foreach (var v in _entityVoices.Values)
         {
-            if (!v.PlayingOnBackend || v.ClipHandle != handle) continue;
+            if (!v.PlayingOnBackend || (handle.HasValue && v.ClipHandle != handle.Value)) continue;
             _backend.StopVoice(v.VoiceId);
             v.PlayingOnBackend = false;
         }
         foreach (var v in _transientVoices.Values)
         {
-            if (!v.StartedOnBackend || v.ClipHandle != handle) continue;
+            if (!v.StartedOnBackend || (handle.HasValue && v.ClipHandle != handle.Value)) continue;
             _backend.StopVoice(v.VoiceId);
             v.StartedOnBackend = false;
         }
@@ -555,8 +563,10 @@ public sealed class AudioRuntime : IDisposable
         var clipRef = clipInfo?.Ref ?? string.Empty;
         var clipData = store.GetData<AudioClip>(options.ClipHandle);
 
-        if (clipData is not null)
+        bool startNow = false;
+        if (!_paused && clipData is not null)
         {
+            startNow = true;
             UploadClip(options.ClipHandle, clipData, clipInfo?.Generation ?? 1);
             var voiceParams = new AudioVoiceParams(
                 unchecked((int)options.ClipHandle),
@@ -577,7 +587,7 @@ public sealed class AudioRuntime : IDisposable
             options.Pitch,
             options.Loop,
             options.Offset,
-            clipData is not null);
+            startNow);
 
         return new TransientPlayResult(voiceId, clipRef);
     }

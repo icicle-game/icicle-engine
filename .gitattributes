@@ -5,6 +5,12 @@ project.icicle text eol=lf linguist-language=TOML
 *.material text eol=lf linguist-language=TOML
 *.vfx text eol=lf linguist-language=TOML
 *.anim text eol=lf linguist-language=TOML
+*.animgraph text eol=lf linguist-language=TOML
+*.tilemap text eol=lf linguist-language=TOML
+*.tileset text eol=lf linguist-language=TOML
+*.locale text eol=lf linguist-language=TOML
+*.logic text eol=lf linguist-language=TOML
+*.terrain text eol=lf linguist-language=TOML
 *.run text eol=lf linguist-language=TOML
 *.import text eol=lf linguist-language=TOML -merge
 *.uid text eol=lf linguist-language=TOML -merge

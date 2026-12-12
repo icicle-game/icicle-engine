@@ -121,7 +121,7 @@ public sealed record DropInputEvent(
     double Y,
     IReadOnlyList<string> Paths) : HostInputEvent(Window);
 
-public sealed record FocusInputEvent(string Window, bool Focused) : HostInputEvent(Window);
+public sealed record FocusInputEvent(string Window, bool Focused, bool Background = false) : HostInputEvent(Window);
 
 public sealed record GamepadInputEvent(
     string Window,

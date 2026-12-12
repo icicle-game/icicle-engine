@@ -37,6 +37,20 @@ dotnet build IcicleEngine/IcicleEngine.slnx -c Release
 ICICLE_CHECK_BOUNDARIES=1 dotnet test IcicleEngine/IcicleEngine.slnx -v minimal
 ```
 
+### Playable projects
+
+The [gameplay guide](docs/gameplay.md) covers the two sample games, save recovery, recording, new asset formats and native mobile project exports. Both templates include a deterministic `checks.run`.
+
+```bash
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Trail --template lantern-trail
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop Trail --record attempt.run
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Trail --script attempt.run --executor parallel --threads 2
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Pass --template cliff-gate
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Pass --script Pass/checks.run --shot 11:Open --shot 15:Raised --shot 19:Undo
+```
+
+**Lantern Trail** uses the arrow keys or a gamepad to collect lights and reach the lighthouse. **Cliff Gate** opens after two visits to the pressure plates. Use Left and Right to move, and Space to toggle a terrain edit.
+
 ### Create, Run, Edit, and Publish a Project
 
 ```bash

@@ -2927,7 +2927,8 @@ public static class SceneOverrides
                     return aNode ?? (object)DBNull.Value;
                 },
                 lazyCanonical);
-            var full = ComponentSnippet.BuildFullRecordWithDefaults(world, c.Schema, decoded, path);
+            var full = ValueCodec.MaterializeRecord(world, c.Schema, decoded, path);
+            c.Schema.FillDefaults(full);
             world.Insert(targetEntity, c, full);
         }
     }

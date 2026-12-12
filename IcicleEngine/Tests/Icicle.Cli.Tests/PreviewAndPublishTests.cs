@@ -24,6 +24,80 @@ public sealed class PreviewAndPublishTests : IDisposable
             Directory.Delete(_tempRoot, recursive: true);
     }
 
+    [Theory]
+    [InlineData(PublishTarget.Android, "android", "MainActivity.cs", "AndroidNativeLibrary")]
+    [InlineData(PublishTarget.Ios, "ios", "AppDelegate.cs", "NativeReference")]
+    public async Task MobileExportsStaticGameAndBakedPackWithExplicitPlatformInputs(
+        PublishTarget target, string platform, string entryPoint, string native)
+    {
+        var options = new PublishProjectOptions
+        {
+            ProjectDir = CreateMinimalCSharpProject("mobile-game"),
+            Target = target,
+            OutDir = Path.Combine(_tempRoot, "release"),
+            Name = "Test Game",
+            BuildTimestamp = 123456,
+            RunProcess = (_, _, _, _) => throw new InvalidOperationException("Export must work without a mobile SDK."),
+        };
+        var result = await Publish.PublishProjectAsync(options);
+        Assert.Equal("project", result.Profile);
+        Assert.Equal(platform, (string?)result.ToJson()["target"]);
+        Assert.Equal(".csproj", Path.GetExtension(result.Entry));
+        var project = await File.ReadAllTextAsync(result.Entry);
+        Assert.Contains($"net11.0-{platform}", project);
+        Assert.Contains(native, project);
+        Assert.Contains("IcicleExcludeRoslyn=true", project);
+        Assert.Contains("Icicle.Host.Native.csproj", project);
+        Assert.Contains("Icicle.Generators.csproj", project);
+        Assert.DoesNotContain("Icicle.Host.Desktop", project);
+        Assert.DoesNotContain("icicle_jolt", project);
+        Assert.DoesNotContain("icicle_mobile_audio", project);
+        Assert.DoesNotContain("UseMonoRuntime", project);
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, entryPoint)));
+        var boot = await File.ReadAllTextAsync(Path.Combine(result.OutputDir, "MobileBoot.cs"));
+        Assert.Contains("CreatePlugin()", boot);
+        if (target == PublishTarget.Android)
+        {
+            Assert.Matches("const string Digest = \"[0-9a-f]{64}\"", boot);
+            Assert.Contains("MobileBoot.Digest", await File.ReadAllTextAsync(Path.Combine(result.OutputDir, entryPoint)));
+        }
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, "content", "base-123456.icpak")));
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, "project.icicle")));
+        if (target == PublishTarget.Ios) Assert.True(File.Exists(Path.Combine(result.OutputDir, "Info.plist")));
+        await File.AppendAllTextAsync(Path.Combine(options.ProjectDir, "src", "SampleGame.cs"),
+            "\npublic class Music { public string Plugin => \"icicle.audio\"; }");
+        var music = await Publish.PublishProjectAsync(options with { Name = "Audio" });
+        Assert.Contains("icicle_mobile_audio", await File.ReadAllTextAsync(music.Entry));
+        Assert.Contains("MobileAudio", await File.ReadAllTextAsync(Path.Combine(music.OutputDir, "MobileBoot.cs")));
+        foreach (var bad in new[]
+        {
+            options with { Bake = false }, options with { Threads = true },
+            options with { RuntimeIdentifier = "linux-x64" }, options with { Profile = PublishProfile.Split },
+        })
+        {
+            await Assert.ThrowsAsync<IcicleError>(() => Publish.PublishProjectAsync(bad));
+            Assert.Equal(project, await File.ReadAllTextAsync(result.Entry));
+        }
+    }
+
+
+    [Fact]
+    public void PublishedBootAndStepErrorsOfferExplicitRecoveryAndAvoidExceptionDetails()
+    {
+        var html = Publish.GenerateWebIndexHtml("Test");
+        Assert.Contains("ICICLE-START", html);
+        Assert.Contains("location.reload()", html);
+        Assert.Contains("icicle:failure", html);
+        Assert.Contains("OnFailure: BrowserInterop.ReportFailure", Publish.GenerateWebProgram("Game.CreatePlugin()", "Assets", "Src", null));
+        foreach (var script in new[] { Publish.GenerateWebMainJs(), Publish.GenerateWebMainJs(threads: true), Publish.GenerateWebWorkerJs() })
+        {
+            Assert.DoesNotContain("err.message", script);
+            Assert.DoesNotContain("ev.message", script);
+            Assert.Contains("ICICLE-START", script);
+        }
+    }
+
+
     [Fact]
     public async Task PreviewServerSetsCoopCoepHeadersMimeTypesPrecompressedAndBlocksTraversal()
     {
@@ -191,13 +265,15 @@ public sealed class PreviewAndPublishTests : IDisposable
 
         var html = Publish.GenerateWebIndexHtml("A <B> & \"C\"");
         Assert.Contains("<title>A &lt;B&gt; &amp; &quot;C&quot;</title>", html);
-        Assert.Contains("id=\"icicle-canvas\"", html);
+        Assert.Contains("id=\"icicle-canvas\" tabindex=\"0\" autofocus", html);
         Assert.Contains("<script type=\"importmap\"></script>", html);
 
         var deskProg = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "Demo");
         Assert.Contains("global::Demo.Game.CreatePlugin()", deskProg);
         Assert.Contains("ContentPackStore.OpenPackBundleAsync(bundleDir, game, cts.Token)", deskProg);
         Assert.Contains("Files = bundle.HostFiles", deskProg);
+        Assert.Contains("StopOnFailure = true", deskProg);
+        Assert.Contains("DesktopDriver.ReportFailure(args, result.FailureCode)", deskProg);
         Assert.DoesNotContain("--patch-dir", deskProg);
         Assert.DoesNotContain("NativeRenderHostAdapter", deskProg);
         Assert.DoesNotContain("Upscaler => null", deskProg);
@@ -318,7 +394,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         var fakeNativeDir = Path.Combine(_tempRoot, "fake-native");
         Directory.CreateDirectory(fakeNativeDir);
         foreach (var lib in new[] { "wgpu_native", "icicle_desktop", "icicle_text" })
-            await File.WriteAllBytesAsync(Path.Combine(fakeNativeDir, Publish.SharedLibFileName(lib)), [1, 2, 3, 4]);
+            await File.WriteAllBytesAsync(Path.Combine(fakeNativeDir, Publish.SharedLibFileName(lib)), NativeLibraryFixture.Library());
 
         var outDir = Path.Combine(_tempRoot, "release");
         var seenTempDirs = new List<string>();
@@ -622,7 +698,10 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.DoesNotContain("import { dotnet }", mainJs);
         Assert.Contains("import.meta.resolve('./_framework/dotnet.js')", mainJs);
         // The worker has no localStorage: the page answers its storage requests.
-        Assert.Contains("import { serveWorkerStorage } from './icicle-browser.js';", mainJs);
+        Assert.Contains("from './icicle-browser.js';", mainJs);
+        Assert.Contains("reportFailure(data.code)", mainJs);
+        Assert.Contains("watchWindowFocus(document", mainJs);
+        Assert.Contains("event: { type }", mainJs);
         Assert.Contains("serveWorkerStorage(worker);", mainJs);
 
         var workerJs = await File.ReadAllTextAsync(workerJsPath);
@@ -762,7 +841,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         var fakeNativeDir = Path.Combine(_tempRoot, "fake-native-jolt");
         Directory.CreateDirectory(fakeNativeDir);
         foreach (var lib in new[] { "wgpu_native", "icicle_desktop", "icicle_text", "icicle_jolt" })
-            await File.WriteAllBytesAsync(Path.Combine(fakeNativeDir, Publish.SharedLibFileName(lib)), [1, 2, 3, 4]);
+            await File.WriteAllBytesAsync(Path.Combine(fakeNativeDir, Publish.SharedLibFileName(lib)), NativeLibraryFixture.Library());
 
         string? physDeskCsproj = null;
         string? physDeskProgram = null;
@@ -882,7 +961,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         var fakeNativeDir = Path.Combine(_tempRoot, "fake-native-unbaked");
         Directory.CreateDirectory(fakeNativeDir);
         foreach (var lib in new[] { "wgpu_native", "icicle_desktop", "icicle_text" })
-            await File.WriteAllBytesAsync(Path.Combine(fakeNativeDir, Publish.SharedLibFileName(lib)), [1, 2, 3, 4]);
+            await File.WriteAllBytesAsync(Path.Combine(fakeNativeDir, Publish.SharedLibFileName(lib)), NativeLibraryFixture.Library());
 
         Task<PublishProjectResult> PublishAsync() => Publish.PublishProjectAsync(new PublishProjectOptions
         {

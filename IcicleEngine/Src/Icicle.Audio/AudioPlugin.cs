@@ -11,6 +11,15 @@ public static class AudioPlugin
 
     public static SystemSetDefinition AudioSet { get; } = new(AudioSetId);
 
+    private static readonly SystemDefinition SyncClock = SystemDefinition.Define(
+        "icicle.audio.syncClock", on: CoreSchedules.First, edit: EditPolicy.Skip, pinned: true,
+        paramsMap: new()
+        {
+            ["runtime"] = SystemParam.Res(AudioResources.AudioRuntime),
+            ["clock"] = SystemParam.Res(CoreResources.Clock),
+        },
+        run: static ctx => ctx.Resource<AudioRuntime>("runtime").SetGamePaused(ctx.Resource<GameClock>("clock").Stopped));
+
     public static SystemDefinition StepSystem { get; } = SystemDefinition.Define(
         StepSystemId,
         on: CoreSchedules.PostUpdate,
@@ -66,6 +75,7 @@ public static class AudioPlugin
             AudioResources.AudioRuntime,
             AudioMessages.AudioFinished,
             AudioSet,
+            SyncClock,
             StepSystem,
             AudioInspectionMethods.Status,
             AudioInspectionMethods.SetBus,

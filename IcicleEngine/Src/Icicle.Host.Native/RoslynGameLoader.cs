@@ -36,6 +36,12 @@ public sealed class LoadedGameRevision : IDisposable
     public IPlugin Plugin { get; }
     public int Revision { get; }
     public IReadOnlyDictionary<string, string> Files { get; }
+    public IReadOnlyList<string> GeneratorWarnings { get; init; } = [];
+
+    internal void LogWarnings(App app)
+    {
+        foreach (var message in GeneratorWarnings) app.Log.Write(LogLevel.Warn, "compiler", message);
+    }
 
     public void Unload() => Interlocked.Exchange(ref _unload, null)?.Invoke();
 
@@ -245,8 +251,9 @@ public static class RoslynGameLoader
     private static readonly CSharpParseOptions ParseOptions =
         new(LanguageVersion.Latest, DocumentationMode.None, SourceCodeKind.Regular);
 
-    private static readonly ImmutableArray<ISourceGenerator> ComponentGenerators =
-        [new IcicleComponentGenerator().AsSourceGenerator()];
+    private static ImmutableArray<ISourceGenerator> CreateGenerators() =>
+        [new IcicleComponentGenerator().AsSourceGenerator(),
+         new System.Text.Json.SourceGeneration.JsonSourceGenerator().AsSourceGenerator()];
 
     private readonly record struct CachedReference(long Length, long LastWriteTicks, PortableExecutableReference Reference);
     private readonly record struct CachedSyntaxTree(long Length, long LastWriteTicks, SyntaxTree Tree);
@@ -534,17 +541,24 @@ public static class RoslynGameLoader
                 optimizationLevel: OptimizationLevel.Debug,
                 nullableContextOptions: NullableContextOptions.Enable));
 
-        var driver = CSharpGeneratorDriver.Create(ComponentGenerators, parseOptions: ParseOptions);
-        driver.RunGeneratorsAndUpdateCompilation(compilation, out compilation, out var generatorDiagnostics);
-        var generatorErrors = generatorDiagnostics
-            .Where(static d => d.Severity == DiagnosticSeverity.Error)
-            .Select(static d => d.ToString())
-            .ToArray();
-        if (generatorErrors.Length > 0)
+        GeneratorDriver driver;
+        try
+        {
+            driver = CSharpGeneratorDriver.Create(CreateGenerators(), parseOptions: ParseOptions);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or FileLoadException or BadImageFormatException or TypeLoadException)
+        {
+            throw new IcicleError(IcicleErrorCodes.BadState,
+                $"Cannot load source generators from '{AppContext.BaseDirectory}'. Expected Icicle.Generators.dll and System.Text.Json.SourceGeneration.dll. {ex.Message}",
+                innerException: ex);
+        }
+        driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out compilation, out var generatorDiagnostics);
+        if (generatorDiagnostics.Any(static d => d.Severity == DiagnosticSeverity.Error)
+            || driver.GetRunResult().Results.Any(static result => result.Exception is not null))
         {
             throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
-                $"Cannot compile the Game \"{entryScriptPath ?? codeRootOrFile}\":\n{string.Join('\n', generatorErrors)}");
+                $"Cannot compile the Game \"{entryScriptPath ?? codeRootOrFile}\":\n{string.Join('\n', generatorDiagnostics)}");
         }
 
         using var peStream = new MemoryStream();
@@ -552,8 +566,8 @@ public static class RoslynGameLoader
         var emit = compilation.Emit(peStream, pdbStream);
         if (!emit.Success)
         {
-            var errors = emit.Diagnostics
-                .Where(static d => d.Severity == DiagnosticSeverity.Error)
+            var errors = generatorDiagnostics.Where(static d => d.Severity == DiagnosticSeverity.Warning)
+                .Concat(emit.Diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error))
                 .Select(static d => d.ToString())
                 .ToArray();
             throw new IcicleError(
@@ -572,7 +586,11 @@ public static class RoslynGameLoader
                 ? Path.GetFileNameWithoutExtension(entryScriptPath)
                 : (File.Exists(codeRootOrFile) ? Path.GetFileNameWithoutExtension(codeRootOrFile) : null);
             var plugin = DiscoverPlugin(assembly, stem, entryScriptPath ?? codeRootOrFile);
-            return new LoadedGameRevision(plugin, revision, stamps, alc.Unload);
+            return new LoadedGameRevision(plugin, revision, stamps, alc.Unload)
+            {
+                GeneratorWarnings = generatorDiagnostics.Where(static d => d.Severity == DiagnosticSeverity.Warning)
+                    .Select(static d => d.ToString()).ToArray(),
+            };
         }
         catch
         {
@@ -592,7 +610,8 @@ public static class RoslynGameLoader
             if (string.IsNullOrEmpty(path))
                 return;
             var fileName = Path.GetFileName(path);
-            if (string.Equals(fileName, "Icicle.Generators.dll", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(fileName, "Icicle.Generators.dll", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(fileName, "System.Text.Json.SourceGeneration.dll", StringComparison.OrdinalIgnoreCase))
                 return;
             if (!seen.Add(fileName))
                 return;

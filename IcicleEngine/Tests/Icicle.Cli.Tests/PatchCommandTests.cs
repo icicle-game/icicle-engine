@@ -357,7 +357,7 @@ public sealed class PatchCommandTests : IDisposable
         var dir = Path.Combine(_tempRoot, $"native-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         foreach (var lib in new[] { "wgpu_native", "icicle_desktop", "icicle_text" })
-            File.WriteAllBytes(Path.Combine(dir, Publish.SharedLibFileName(lib)), [1, 2, 3, 4]);
+            File.WriteAllBytes(Path.Combine(dir, Publish.SharedLibFileName(lib)), NativeLibraryFixture.Library());
         return dir;
     }
 

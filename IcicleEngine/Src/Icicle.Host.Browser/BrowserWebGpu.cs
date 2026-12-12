@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using Icicle.Gpu;
 
@@ -519,56 +520,79 @@ internal sealed class BrowserGpuQueue(
 
 internal sealed class BrowserGpuBuffer : BrowserGpuObject, IGpuBuffer
 {
-    private byte[]? _staged;
-    private ulong _mappedOffset;
-    private ulong _mappedSize;
-    private bool _writable;
+    private sealed class MappedBytes(byte[] bytes) : MemoryManager<byte>
+    {
+        private byte[]? _bytes = bytes;
+        private byte[] Bytes => Volatile.Read(ref _bytes) ?? throw new ObjectDisposedException(nameof(MappedBytes));
+        public override Span<byte> GetSpan() => Bytes;
+        public override MemoryHandle Pin(int elementIndex = 0) => Bytes.AsMemory(elementIndex).Pin();
+        public override void Unpin() { } // The returned array pin owns its handle.
+        protected override void Dispose(bool disposing) => Volatile.Write(ref _bytes, null);
+    }
+
+    private readonly Lock _mapLock = new();
+    private BufferMapping _mapping;
+    private MappedBytes? _staged;
 
     internal BrowserGpuBuffer(IBrowserBridge bridge, int handle, GpuBufferDescriptor descriptor)
         : base(bridge, handle, descriptor.Label)
     {
         Size = descriptor.Size;
         Usage = descriptor.Usage;
+        _mapping = new(Size, descriptor.MappedAtCreation);
         if (descriptor.MappedAtCreation)
-        {
-            MapState = GpuBufferMapState.Mapped;
-            _mappedOffset = 0;
-            _mappedSize = descriptor.Size;
-            _writable = true;
-            _staged = new byte[checked((int)descriptor.Size)];
-        }
-        else
-        {
-            MapState = GpuBufferMapState.Unmapped;
-        }
+            _staged = new(new byte[checked((int)Size)]);
     }
 
     public ulong Size { get; }
     public GpuBufferUsage Usage { get; }
-    public GpuBufferMapState MapState { get; private set; }
+    public GpuBufferMapState MapState { get { lock (_mapLock) return _mapping.State; } }
 
     public async Task MapAsync(GpuMapMode mode, ulong offset = 0, ulong? size = null)
     {
-        var h = RequireHandle();
-        var len = size ?? (Size - offset);
-        MapState = GpuBufferMapState.Pending;
+        long generation;
+        int h;
+        Task pending;
+        lock (_mapLock)
+        {
+            generation = _mapping.Begin(mode, offset, size);
+            h = RequireHandle();
+            try
+            {
+                pending = Bridge.GpuBufferMapAsync(h, (ulong)mode, offset, size.HasValue ? (double)size.Value : -1.0);
+            }
+            catch (Exception ex)
+            {
+                _mapping.Cancel(generation);
+                throw BrowserWebGpu.TranslateAbortError(ex);
+            }
+        }
         try
         {
-            await Bridge.GpuBufferMapAsync(h, (ulong)mode, offset, size.HasValue ? (double)len : -1.0).ConfigureAwait(false);
+            await pending.ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            MapState = GpuBufferMapState.Unmapped;
+            lock (_mapLock) _mapping.Cancel(generation);
             throw BrowserWebGpu.TranslateAbortError(ex);
         }
 
-        _mappedOffset = offset;
-        _mappedSize = len;
-        _writable = (mode & GpuMapMode.Write) != 0;
-        _staged = (mode & GpuMapMode.Read) != 0
-            ? Bridge.GpuBufferReadMappedRange(h, offset, len)
-            : new byte[checked((int)len)];
-        MapState = GpuBufferMapState.Mapped;
+        lock (_mapLock)
+        {
+            _mapping.Complete(generation);
+            try
+            {
+                _staged = new(mode == GpuMapMode.Read
+                    ? Bridge.GpuBufferReadMappedRange(h, offset, _mapping.Size)
+                    : new byte[checked((int)_mapping.Size)]);
+            }
+            catch
+            {
+                _mapping.Reset();
+                Bridge.GpuBufferUnmap(h);
+                throw;
+            }
+        }
     }
 
     public Span<byte> GetMappedRange(ulong offset = 0, ulong? size = null) =>
@@ -576,31 +600,50 @@ internal sealed class BrowserGpuBuffer : BrowserGpuObject, IGpuBuffer
 
     public Memory<byte> GetMappedMemory(ulong offset = 0, ulong? size = null)
     {
-        if (MapState != GpuBufferMapState.Mapped || _staged is null)
-            throw new InvalidOperationException($"Buffer \"{Label}\" is not mapped.");
-        var len = size ?? (_mappedSize - (offset - _mappedOffset));
-        var rel = checked((int)(offset - _mappedOffset));
-        var count = checked((int)len);
-        return _staged.AsMemory(rel, count);
+        lock (_mapLock)
+        {
+            var len = _mapping.RangeSize(offset, size);
+            return _staged!.Memory.Slice(checked((int)(offset - _mapping.Offset)), checked((int)len));
+        }
+    }
+
+    private void ClearMapping(bool destroy)
+    {
+        ((IDisposable?)_staged)?.Dispose();
+        _staged = null;
+        _mapping.Reset(destroy);
     }
 
     public void Unmap()
     {
-        var h = RequireHandle();
-        if (MapState == GpuBufferMapState.Mapped && _writable && _staged is not null && _staged.Length > 0)
-            Bridge.GpuBufferWriteMappedRange(h, _mappedOffset, _staged);
-        _staged = null;
-        _writable = false;
-        MapState = GpuBufferMapState.Unmapped;
-        Bridge.GpuBufferUnmap(h);
+        lock (_mapLock)
+        {
+            if (_mapping.State == GpuBufferMapState.Unmapped) return;
+            var h = RequireHandle();
+            if (_mapping.Mode == GpuMapMode.Write && _staged is not null && _mapping.Size != 0)
+                Bridge.GpuBufferWriteMappedRange(h, _mapping.Offset, _staged.GetSpan());
+            ClearMapping(destroy: false);
+            Bridge.GpuBufferUnmap(h);
+        }
     }
 
     public void Destroy()
     {
-        _staged = null;
-        _writable = false;
-        MapState = GpuBufferMapState.Unmapped;
-        if (Handle != 0) Bridge.GpuBufferDestroy(Handle);
+        lock (_mapLock)
+        {
+            if (_mapping.Destroyed) return;
+            ClearMapping(destroy: true);
+            if (Handle != 0) Bridge.GpuBufferDestroy(Handle);
+        }
+    }
+
+    public override void Dispose()
+    {
+        lock (_mapLock)
+        {
+            ClearMapping(destroy: true);
+            base.Dispose();
+        }
     }
 }
 

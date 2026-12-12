@@ -1,0 +1,112 @@
+# 可玩模板与发布验证
+
+以下命令从仓库根目录运行。需要 .NET 11 SDK 和 [README](../README.md) 中的原生库。示例使用 Bash，`icicle` 指向本次 Release 构建的命令行程序。
+
+```bash
+dotnet build IcicleEngine/IcicleEngine.slnx -c Release
+icicle=IcicleEngine/Src/Icicle.Cli/bin/Release/net11.0/icicle
+"$icicle" new Trail --template lantern-trail
+"$icicle" run Trail --script Trail/checks.run --adapter software
+"$icicle" desktop Trail --adapter software --record attempt.run
+"$icicle" run Trail --script attempt.run --executor single
+"$icicle" run Trail --script attempt.run --executor parallel --threads 2
+```
+
+## 灯塔小径
+
+[LanternTrail](../IcicleEngine/Templates/LanternTrail) 是一个独立的两关收集游戏。每关点亮三盏灯，再走到最右侧的灯塔。主菜单、暂停和改键属于模板。输入动作、游戏时钟、存档、切关和回放由引擎提供。触摸屏可以直接点按钮和相邻格。
+
+| 意图 | 键盘 | 手柄 |
+| --- | --- | --- |
+| 移动 | 方向键、WASD 或改键后的 IJKL | 十字键 |
+| 继续、确认、通关后回菜单 | Enter | A |
+| 新游戏 | N | X |
+| 暂停、返回、恢复 | Esc | Start 或 B |
+| 打开设置 | O | Back |
+| 设置中切换方向键以外的移动键 | Enter | A |
+| 设置中切换英语与简体中文 | T | 右肩键 |
+| 重试 | R | Y |
+| 暂停或加载失败后回主菜单 | M | 左肩键 |
+
+`trail.status` 可读取模式、关卡、坐标和灯数。模板的 [checks.run](../IcicleEngine/Templates/LanternTrail/checks.run) 通过 `input.send` 发送真实格式的按键并检查九处状态。将新建项目中的第二关改成无法到达终点的布局，第一关仍能留在内存中。修复资源后可以重试。具体破坏与恢复步骤由 [模板测试](../IcicleEngine/Tests/Icicle.Cli.Tests/ExamplesAndTemplatesTests.cs) 在临时项目中执行。
+
+在编辑器使用 Game 面板查看菜单与游玩画面。灯塔小径使用屏幕 UI，没有供独立三维视口显示的场景几何。Game 面板调整尺寸后，静态菜单在下一次绘制时也会按新尺寸重新布局。
+
+## 山门
+
+```bash
+"$icicle" new Pass --template cliff-gate
+"$icicle" run Pass --script Pass/checks.run --adapter software --out Shots \
+  --shot 3:Start --shot 11:Open --shot 15:Raised --shot 19:Undo --shot 23:Reload
+"$icicle" editor Pass
+```
+
+[CliffGate](../IcicleEngine/Templates/CliffGate) 使用两块踏板。按左键踩下左侧，再按两次右键，经中间空地踩下右侧。重复停在踏板上只计一次，离开后再次进入才加分。空格切换左侧山坡的笔刷效果。按 `cliff.status` 返回的分数、门状态和重建块数检查行为。示例脚本包含七处断言。相同软件 GPU 和构建下，撤销后的画面应与抬升前一致，重载后应回到初始状态。
+
+在编辑器选择 `Assets/Door.logic` 可调整阈值、连接、预览和撤销。游戏启用 `LogicPlugin.Instance` 并写入 `icicle.Logic.inside`。Update 按依赖顺序执行，随后从组件读取 `score` 和 `open`。规则只接受整数和布尔值，最多 256 个节点，拒绝循环和错误的输入类型。运算集合在 [LogicGraph.cs](../IcicleEngine/Src/Icicle.Core/LogicGraph.cs) 中定义。此版本没有循环、任意 C# 执行或通用脚本虚拟机。
+
+`Assets/Ridge.terrain` 保存世界坐标的离散高度和植被种子。示例在文件基础上叠加几座程序化山丘。`TerrainStream` 在每次同步时更新观察点附近的 49 个块。细、粗网格共享边缘采样，法线使用块外一圈高度。对相邻版本或撤销，未触及这圈范围的块可以跳过逐点比对。跨多个版本会比较实际样本。同步成功前保留旧资源，瞬时持有量最多为常驻上限的两倍。调用者在 World 线程、查询遍历之外同步与释放，物理端按需要选择 `TerrainColliders`，只为近处细网格生成静态碰撞体。示例本身展示渲染和规则，碰撞验证由独立的 Jolt 测试执行。
+
+程序生成的地形、植被、瓦片和山门示例实体带有 `SceneComponents.Generated`。保存 Scene 时会跳过带此标记的整棵子树，World Hash 仍覆盖运行时状态。游戏加载时应根据原始资产再创建这类实体。
+
+## 运行约定
+
+- **输入。** 逐帧读取 `ActionTransitions`，固定更新消费跨帧保留的变化序列。同一步内各系统观察到相同序列。短按、双击和多个绑定合并后仍按发生顺序报告。UI 消费、失焦和暂停会影响交给游戏的输入。`ActionMapConfig` 可通过 `ToJson` 和 `Parse` 持久化。
+- **时间。** `App.Clock.Paused` 和 `Scale` 在下一次 Play Step 入口生效。暂停期间仍会运行 First、资源提交、允许 Edit 的派生系统和绘制。菜单按未缩放时钟刷新。恢复保留原有固定步余量，后台时间不会积累成补算。Driver 级暂停和 Redraw 维持各自的调试语义。
+- **切关。** 持有一个 `SceneTransition`，请求后在资源提交之后调用 `Update`，用无副作用的校验函数验收候选实体。加载进度为已发现的依赖数。`Cancel`、加载失败或校验失败继续保留原关卡。激活新关时释放原关卡实体和无其他引用的依赖。各关使用局部编号，原本的根实体仍是根，场景自带的父子关系照常生效。常驻相机、音频、设置和会话资源由游戏拥有。运行时新生的独立根实体需要由游戏负责清理。
+- **数据。** 新项目在 `project.icicle` 中获得稳定的 `settings.storageId`。发布更新时保留此值，独立游戏分配不同值。旧项目保留既有位置。`PlayerStorage` 按档案划分进度与设置。`SaveStore<T>` 会阻止高版本降级覆盖、损坏覆盖和过期的并发替换。显式 `RestorePreviousAsync`、`ResetAsync` 和 `RemoveAsync` 各有不同效果。旧槽位迁移须指定来源，`ImportAsync` 仅导入空目标，保留原数据。多写入者保证见 [Save Slot](../GLOSSARY.md)。
+- **回放。** 对同一构建、项目内容、起始状态和宿主，按 Step 保存 dt、输入、种子和资源提交顺序，用 World Hash 定位第一次差异。外部服务、未记录的文件变化和图像像素不在确定性保证内。录制过滤界面消费的键与文本输入。分享之前检查项目路径、输入和游戏状态。模板的起始存档和设置会影响回放，复测时使用同一初始档案。
+- **故障。** 切关错误可由游戏菜单重试。不可恢复的启动及帧错误显示短诊断码，宿主提供重启或退出路径，避免自动重试。调试时另查本机日志。桌面图形提示已在 Linux X11 流程验证，其他平台需独立核验。
+
+## 可选玩法模块
+
+| 入口 | 行为与范围 |
+| --- | --- |
+| `TileSet`、`TileMap`、`TileSprites`、`TileColliders` | 正交网格按 16×16 分块。零为空格，缺失编号显示品红并跳过碰撞。检查器提供画笔、擦除、连通填充和撤销重做。渲染和物理可以分别设置活动区域。 |
+| `SpriteFrames.Clip` | 把图集编号、帧时长、事件转为普通的阶梯动画通道。矩形整帧切换，多个播放槽取最大权重，叠加层只在覆盖权重达到一半时替换。图集布局变化时用新 Tile Set 重建 Clip。 |
+| `FollowCamera` | 每个视图各持有一个实例并注册其 System。对根相机调用 `Follow`，设置目标、轨道、碰撞半径和半衰期。传送后调用 `Teleport`，失去目标时保留上次姿态。 |
+| `GameCatalog`、`GameLocale` | `.locale` 支持词条回退、变量检查、字体选择、`one-other` 或 `other` 复数策略和 `en-XA` 伪语言。Changed 通知 UI 失效。项目自行决定需要随包携带的字形。 |
+| `InputWindow`、`RollbackSession` | 游戏提供无托管引用的状态、输入和结果以及纯单步函数。随机数状态也放入快照。预测和权威结果分开，`TryTakeConfirmed` 顺序交付一次确认事件。网络传输、重连、物理世界快照和跨宿主同步由项目另行设计。 |
+
+## 发布与真窗口检查
+
+```bash
+"$icicle" publish Trail --target desktop --profile aot --out ReleaseAot
+"$icicle" publish Trail --target desktop --profile split --out ReleaseSplit
+"$icicle" publish Trail --target web --out ReleaseWeb
+"$icicle" publish Trail --target web --threads --out ReleaseWorker
+"$icicle" preview ReleaseWorker/Trail-web --host 127.0.0.1 --port 8080
+```
+
+桌面发布按目标 RID 解析原生库，先检查文件格式与架构，再替换发布目录。跨操作系统 NativeAOT 构建会提前报错。分包需要目标平台完整的原生依赖。开发期只运行引擎组件生成器及从目标框架解析的 System.Text.Json 生成器，发布游戏不需要 Roslyn。
+
+在独立的 960×540 X11 测试显示器，按生成结果的 `entry` 启动 Linux 程序，带上 `--software --width 960 --height 540 --title TestTrail`。另一终端执行下列对应检查。桌面脚本需要 Pillow、xwd 和 xdotool，浏览器脚本需要 Playwright 及 Chromium，浏览器检查按画面、Web Audio 状态、存储和 HTTP 206 确认。脚本把截图留在输出目录。
+
+```bash
+python3 IcicleEngine/Scripts/SmokeLanternDesktop.py --out DesktopShots
+ICICLE_HEADED=1 ICICLE_RESIZE_CYCLES=16 node IcicleEngine/Scripts/SmokeLanternTrail.cjs http://127.0.0.1:8080 WebShots
+```
+
+## 原生移动工程
+
+从源码检出目录执行。导出会复制游戏代码、清单和内容包，并引用本地引擎项目与原生库。移动端不支持桌面分包、跳过烘焙或 Web 的线程开关。更新应用时保持原有项目标识、应用 ID 和签名。构建产物放在独立目录，避免移动端的 Roslyn 排除设置污染开发用的 obj 目录。
+
+```bash
+"$icicle" publish Trail --target android --out Mobile
+./IcicleEngine/Scripts/BuildMobileNative.sh android-arm64
+dotnet publish Mobile/Trail-android/Trail.csproj -c Release -r android-arm64 \
+  -p:IcicleExcludeRoslyn=true --artifacts-path "$PWD/Build/AndroidArm64" -o "$PWD/Packages/AndroidArm64"
+
+"$icicle" publish Trail --target ios --out Mobile
+./IcicleEngine/Scripts/BuildMobileNative.sh iossimulator-arm64
+dotnet build Mobile/Trail-ios/Trail.csproj -c Release -r iossimulator-arm64 \
+  -p:IcicleExcludeRoslyn=true --artifacts-path "$PWD/Build/IosSimulator"
+```
+
+Android 验证环境使用 .NET 11 Android 工作负载、JDK 21、Android SDK、NDK r27、Rust 工具链与 `ANDROID_NDK_ROOT`。模拟器把上方的 `android-arm64` 改为 `android-x64`，使用独立输出目录。安装前核对所选 APK 的签名。示例冒烟脚本针对 API 35、1080×2280、440 dpi 竖屏的独立模拟器，会实际触发 Home、低内存与强制停止。应用 ID 取自导出的 csproj。
+
+```bash
+python3 IcicleEngine/Scripts/SmokeLanternAndroid.py --serial emulator-5592 --package "$APPLICATION_ID" --out AndroidShots
+```
+
+Android 使用 SurfaceView、Vulkan 和应用专属存储。缓存由导出时的清单及资源包摘要共同标识。校验通过可复用，损坏则重新安装并检查 CRC。iOS 工程使用 UIKit 和 Metal，模拟器原生库需在 macOS 和 Xcode 环境构建。真机的 `ios-arm64` 还需要部署签名。本仓库的 Linux 验证涵盖 Android 模拟器和 iOS 引用程序集编译，iOS 原生链接、设备输入法、音频打断和真机性能仍需目标平台实测。

@@ -1,0 +1,24 @@
+id = "cg6s1t2v3w"
+format = "icicle.scene@1"
+
+[components]
+"icicle.Camera" = 1
+"icicle.Projection" = 1
+"icicle.Transform" = 1
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.48, 0.78, 0.94, 1.0]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.8
+near = 0.15
+far = 125.0
+
+[entities.components."icicle.Transform"]
+translation = [3.0, 6.3, 11.6]
+rotation = [-0.20846, 0.11708, 0.02514, 0.97068]

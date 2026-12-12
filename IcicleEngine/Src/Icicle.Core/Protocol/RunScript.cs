@@ -11,7 +11,8 @@ public sealed record RunScriptStep(
 
 public sealed record RunScript(
     string Format,
-    IReadOnlyList<RunScriptStep> Steps)
+    IReadOnlyList<RunScriptStep> Steps,
+    RunRecording? Recording = null)
 {
     public const string CurrentFormat = "icicle.run@1";
 }
@@ -57,6 +58,7 @@ public static class RunScriptCodec
         ["properties"] = new JsonObject
         {
             ["format"] = new JsonObject { ["const"] = RunScript.CurrentFormat },
+            ["recording"] = new JsonObject { ["type"] = "object" },
             ["steps"] = new JsonObject
             {
                 ["type"] = "array",
@@ -111,7 +113,8 @@ public static class RunScriptCodec
             if (hasExpect) ValidateExpect(expNode, $"steps[{i}].expect");
             steps.Add(new RunScriptStep(frame, call, parameters is null ? null : (JsonObject)parameters.DeepClone(), hasExpect, expNode?.DeepClone()));
         }
-        return new RunScript(fmt, steps);
+        var recording = doc["recording"] is JsonObject metadata ? RunRecording.Decode(metadata) : null;
+        return new RunScript(fmt, steps, recording);
     }
 
     /// <summary>Emits canonical TOML text for <paramref name="script"/>, encoding <see langword="null"/> as <c>{ "$null" = true }</c>.</summary>
@@ -135,6 +138,7 @@ public static class RunScriptCodec
             ["format"] = script.Format,
             ["steps"] = stepsArr,
         };
+        if (script.Recording is not null) doc["recording"] = script.Recording.Encode();
         return TomlEmitter.Emit(doc, RunSchema);
     }
 
@@ -308,6 +312,8 @@ public sealed class ScriptRunner
     private readonly App _app;
     private readonly ProtocolSend _send;
     private readonly double _dt;
+    private readonly RunRecording? _recording;
+    private readonly Dictionary<int, RecordedAsset[]>? _assets;
     private readonly (int Index, RunScriptStep Step)[] _ordered;
     private readonly StepOutcome?[] _outcomes;
     private int _next;
@@ -330,6 +336,8 @@ public sealed class ScriptRunner
         var opts = options ?? new RunScriptOptions();
         _app = app;
         _dt = opts.Dt;
+        _recording = script.Recording;
+        _assets = _recording?.Assets?.GroupBy(x => x.Frame).ToDictionary(g => g.Key, g => g.ToArray());
         _send = (app.Inspection ?? new InspectionServer(app)).CreateHandler(new InspectionServeOptions(ReadOnly: opts.ReadOnly));
         _ordered = script.Steps
             .Select(static (s, i) => (Index: i, Step: s))
@@ -390,8 +398,34 @@ public sealed class ScriptRunner
         await RunCallsAtAsync(_done, cancellationToken).ConfigureAwait(false);
         await _app.Assets.SettledAsync(cancellationToken).ConfigureAwait(false);
         if (hooks?.BeforeStep is not null) await hooks.BeforeStep(_done).ConfigureAwait(false);
-        _app.Step(_dt);
+        bool recorded = _recording is not null && _done < _recording.Deltas.Count;
+        var stepDelta = recorded ? _recording!.Deltas[_done] : _dt;
+        if (!recorded || _assets is null) _app.Step(stepDelta);
+        else
+        {
+            var due = _assets.GetValueOrDefault(_done) ?? [];
+            var store = _app.Assets;
+            long cursor = store.Changes.End;
+            store.ReplayCommits = due.Length == 0 ? [] : due.Select(a => a.Handle).ToArray();
+            try { _app.Step(stepDelta); }
+            finally { store.ReplayCommits = null; }
+            if (due.Length != 0 || store.Changes.End != cursor)
+            {
+                var changes = store.Changes.ReadSince(cursor).Records;
+                if (!changes.Select(c => new RecordedAsset(_done, c.Handle, c.Event)).SequenceEqual(due))
+                    throw new IcicleError(IcicleErrorCodes.InvalidScript, $"Asset results diverged at Step {_done + 1}.",
+                        path: "recording.assets");
+            }
+        }
         _done++;
+        if (recorded)
+        {
+            string expected = _recording!.Hashes[_done - 1];
+            string actual = WorldHasher.Compute(_app.World, _app.Assets.ResolveCanonicalForHash).Hash;
+            if (actual != expected)
+                throw new IcicleError(IcicleErrorCodes.InvalidScript, $"Recording diverged at Step {_done}. Expected {expected}, got {actual}.",
+                    path: $"recording.hashes[{_done - 1}]");
+        }
         if (hooks?.AfterStep is not null) await hooks.AfterStep(_done).ConfigureAwait(false);
         await RunCallsAtAsync(_done, cancellationToken).ConfigureAwait(false);
         return _done;

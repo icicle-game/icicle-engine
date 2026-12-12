@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 
@@ -50,6 +51,14 @@ public partial struct TestMover
 public partial struct TestScalar
 {
     public float Value;
+}
+
+[IcicleComponent("test.Reversed")]
+[StructLayout(LayoutKind.Explicit)]
+public partial struct TestReversed
+{
+    [FieldOffset(4)] public int First;
+    [FieldOffset(0)] public int Second;
 }
 
 public sealed class TypedEcsAndGeneratorTests
@@ -175,6 +184,20 @@ public sealed class TypedEcsAndGeneratorTests
         Assert.Equal(0.0, speedProp["minimum"]!.GetValue<double>());
         Assert.Equal(100.0, speedProp["maximum"]!.GetValue<double>());
         Assert.Equal(5.5, speedProp["default"]!.GetValue<double>());
+    }
+
+    [Fact]
+    public void GeneratedColumnRejectsDirectAccessWhenFieldOffsetsDifferDespiteEqualSize()
+    {
+        var component = TestReversed.Definition;
+        using var world = new World(BuildRegistry(component));
+        var value = new TestReversed { First = 3, Second = 7 };
+        world.Spawn(component, value);
+        var chunk = world.Archetypes.Single(a => a.Has(component)).Chunks[0];
+        Assert.True(chunk.TryGetColumn(component, out var column));
+        Assert.Equal(value, column.Get<TestReversed>(0));
+        Assert.Throws<InvalidOperationException>(() => column.AsSpan<TestReversed>());
+        Assert.Throws<InvalidOperationException>(() => column.GetRef<TestReversed>(0));
     }
 
     [Fact]

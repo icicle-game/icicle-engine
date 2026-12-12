@@ -207,7 +207,7 @@ public static class MeshRendererPlugin
         run: static ctx =>
         {
             var world = ctx.World;
-            var target = world.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract);
+            var target = RenderPlugin.SessionResource<MeshExtractTarget>(world, MeshRendererComponents.MeshExtract);
             if (target is null) return;
 
             var hidden = world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
@@ -338,7 +338,7 @@ public static class MeshRendererPlugin
                     var who = newlyRefused.Length == 1 ? "1 MeshRenderer is" : $"{newlyRefused.Length} MeshRenderers are";
                     ctx.Logger.Warn($"{who} not drawn: {reason}", new JsonObject
                     {
-                        ["entities"] = RenderJson.Ulongs(newlyRefused.Take(16).Select(e => e.Raw)),
+                        ["entities"] = new JsonArray(newlyRefused.Take(16).Select(ValueCodec.EncodeEntityId).ToArray()),
                         ["reason"] = reason,
                     });
                 }

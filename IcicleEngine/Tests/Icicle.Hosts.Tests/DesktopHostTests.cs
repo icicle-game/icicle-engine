@@ -109,12 +109,13 @@ public sealed class DesktopHostTests
     }
 
     [Fact]
-    public void NativeAddon_ExportsAll38Symbols_VersionVulkanAndUpscalers()
+    public void NativeAddon_ExportsAll39Symbols_VersionVulkanAndUpscalers()
     {
         Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
         var handle = DesktopNativeBindings.EnsureLoaded();
         Assert.NotEqual(nint.Zero, handle);
-        Assert.Equal(38, DesktopNativeBindings.ExportedSymbols.Count);
+        Assert.Equal(39, DesktopNativeBindings.ExportedSymbols.Count);
+        Assert.Contains("icicle_desktop_offer_restart", DesktopNativeBindings.ExportedSymbols);
 
         var missing = new List<string>();
         foreach (var symbol in DesktopNativeBindings.ExportedSymbols)
@@ -276,7 +277,7 @@ public sealed class DesktopHostTests
         var cancel = Assert.IsType<ImeInputEvent>(decoded.Events[3]);
         Assert.Equal((ImePhase.Cancel, "", (int?)null), (cancel.Phase, cancel.Text, cancel.Cursor));
 
-        // Verify live rebuilt native addon accepts IME enable/move/disable calls with unchanged 38-symbol ABI.
+        // Verify live rebuilt native addon accepts IME enable/move/disable calls with the desktop ABI.
         Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
         var addon = DesktopNativeAddon.Load();
         addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
@@ -785,6 +786,37 @@ public sealed class DesktopHostTests
         var readsAfterMiss = winReads;
         Assert.Null(await winFallback(0x03B2));
         Assert.Equal(readsAfterMiss, winReads);
+    }
+
+    [Fact]
+    public async Task PublishedDesktopStopsOnceOnAFailedStepWithoutRevealingDetails()
+    {
+        var addon = DesktopNativeAddon.Load();
+        addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
+        var count = 0;
+        var game = new PluginDefinition("test.fault", register: [
+            SystemDefinition.Define("test.fail", _ =>
+            {
+                count++;
+                throw new InvalidOperationException("private-path");
+            }, on: CoreSchedules.Update),
+        ]);
+        var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs { GamePlugin = game, GpuAdapter = GpuAdapterPreference.Software },
+                Window = new DesktopWindowOptions { Width = 160, Height = 100, Headless = true },
+                WatchCode = false,
+            },
+            MaxFrames = 5,
+            StopOnFailure = true,
+        });
+        Assert.False(result.Ok);
+        Assert.Matches("^ICICLE-STEP-[0-9]+$", result.FailureCode);
+        Assert.Equal(1, result.Frames);
+        Assert.Equal(1, count);
     }
 
     [Fact]

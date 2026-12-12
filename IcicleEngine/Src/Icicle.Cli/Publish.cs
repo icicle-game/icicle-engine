@@ -15,6 +15,8 @@ public enum PublishTarget
 {
     Desktop,
     Web,
+    Android,
+    Ios,
 }
 
 public enum PublishProfile
@@ -80,7 +82,7 @@ public sealed record PublishProjectResult(
         var obj = new JsonObject
         {
             ["ok"] = true,
-            ["target"] = Target == PublishTarget.Web ? "web" : "desktop",
+            ["target"] = Target.ToString().ToLowerInvariant(),
             ["profile"] = Profile,
             ["outputDir"] = OutputDir,
             ["entry"] = Entry,
@@ -184,12 +186,7 @@ public static partial class Publish
 
     public static string ResolveCurrentRid() => $"{PlatformSlug()}-{ArchSlug()}";
 
-    public static string SharedLibFileName(string baseName)
-    {
-        if (OperatingSystem.IsWindows()) return $"{baseName}.dll";
-        if (OperatingSystem.IsMacOS()) return $"lib{baseName}.dylib";
-        return $"lib{baseName}.so";
-    }
+    public static string SharedLibFileName(string baseName) => NativeLibSearch.PlatformFileName(baseName);
 
     /// <summary>Locates the engine source root containing <c>IcicleEngine.slnx</c> or <c>Src/Icicle.Core</c>.</summary>
     public static string? FindRepoRoot(string? startDir = null)
@@ -217,8 +214,11 @@ public static partial class Publish
     public static (IReadOnlyList<NamedArtifact> Found, IReadOnlyList<string> Missing) FindNativeLibraries(
         string? repoRoot = null,
         string? nativeBuildDir = null,
-        bool includePhysics = false)
+        bool includePhysics = false,
+        string? runtimeIdentifier = null)
     {
+        var rid = runtimeIdentifier ?? ResolveCurrentRid();
+        var target = new DesktopLibraryTarget(rid);
         var specs = new List<(string BaseName, string EnvVar)>(4)
         {
             ("wgpu_native", "ICICLE_WGPU_NATIVE_LIB"),
@@ -237,21 +237,27 @@ public static partial class Publish
 
         AddDir(nativeBuildDir);
         // A set override that names no file throws rather than letting another copy be packaged.
-        var envPaths = specs.Select(s => NativeLibSearch.EnvOverridePath(s.BaseName, s.EnvVar) is { } p ? Path.GetFullPath(p) : null).ToArray();
+        var envPaths = specs.Select(s => NativeLibSearch.EnvOverridePath(s.BaseName, s.EnvVar, target.Name(s.BaseName)) is { } p ? Path.GetFullPath(p) : null).ToArray();
         foreach (var envPath in envPaths)
             AddDir(Path.GetDirectoryName(envPath));
         if (!string.IsNullOrEmpty(repoRoot))
         {
-            AddDir(Path.Combine(repoRoot, "Native", "Build"));
-            AddDir(Path.Combine(repoRoot, "Native", "Build", "Release"));
+            var build = Path.Combine(repoRoot, "Native", "Build");
+            AddDir(Path.Combine(build, rid));
+            AddDir(Path.Combine(build, rid, "Release"));
+            if (rid == ResolveCurrentRid())
+            {
+                AddDir(build);
+                AddDir(Path.Combine(build, "Release"));
+            }
         }
-        AddDir(AppContext.BaseDirectory);
+        if (rid == ResolveCurrentRid()) AddDir(AppContext.BaseDirectory);
 
         var found = new List<NamedArtifact>(specs.Count);
         var missing = new List<string>();
         for (var i = 0; i < specs.Count; i++)
         {
-            var fileName = SharedLibFileName(specs[i].BaseName);
+            var fileName = target.Name(specs[i].BaseName);
             var resolved = envPaths[i];
             if (resolved is null)
             {
@@ -266,7 +272,10 @@ public static partial class Publish
                 }
             }
             if (resolved is not null)
+            {
+                target.Check(resolved);
                 found.Add(new NamedArtifact(fileName, resolved));
+            }
             else
                 missing.Add(fileName);
         }
@@ -561,14 +570,14 @@ public static partial class Publish
         return sb.ToString();
     }
 
-    private static StringBuilder BeginCsproj(string sdk, string? outputType = null)
+    private static StringBuilder BeginCsproj(string sdk, string? outputType = null, string framework = "net11.0")
     {
         var sb = new StringBuilder();
         sb.AppendLine($"<Project Sdk=\"{sdk}\">");
         sb.AppendLine("  <PropertyGroup>");
         if (outputType is not null)
             sb.AppendLine($"    <OutputType>{outputType}</OutputType>");
-        sb.AppendLine("    <TargetFramework>net11.0</TargetFramework>");
+        sb.AppendLine($"    <TargetFramework>{framework}</TargetFramework>");
         sb.AppendLine("    <LangVersion>latest</LangVersion>");
         sb.AppendLine("    <Nullable>enable</Nullable>");
         sb.AppendLine("    <ImplicitUsings>enable</ImplicitUsings>");
@@ -632,6 +641,7 @@ public static partial class Publish
                         Mounts = [],
                         Baked = true,
                         Root = split.Project.Root,
+                        StorageId = split.Project.Manifest.StorageId,
                         Files = split.HostFiles,
                         SceneDocument = sceneDoc,
                         Mode = AppMode.Play,
@@ -670,6 +680,7 @@ public static partial class Publish
                         Mounts = [],
                         Baked = true,
                         Root = bundle.Project.Root,
+                        StorageId = bundle.Project.Manifest.StorageId,
                         Files = bundle.HostFiles,
                         SceneDocument = sceneDoc,
                         Mode = AppMode.Play,
@@ -690,6 +701,7 @@ public static partial class Publish
                         Mounts = bundled.Mounts,
                         Baked = bundled.Project.Baked,
                         Root = bundled.Project.Root,
+                        StorageId = bundled.Project.Manifest.StorageId,
                         ScenePath = scene is null ? bundled.StartSceneFile : GameLoader.SceneFileOf(bundled.Project, scene),
                         Mode = AppMode.Play,
                         GpuAdapter = software ? GpuAdapterPreference.Software : GpuAdapterPreference.Hardware,
@@ -718,6 +730,13 @@ public static partial class Publish
             public static class Program
             {
                 public static async Task<int> Main(string[] args)
+                {
+                    try { return await RunGameAsync(args).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { return 0; }
+                    catch (Exception) { return DesktopDriver.ReportFailure(args); }
+                }
+
+                private static async Task<int> RunGameAsync(string[] args)
                 {
                     var headless = false;
                     var software = false;
@@ -775,8 +794,9 @@ public static partial class Publish
             {{fontReg}}        var bundleDir = AppContext.BaseDirectory;
             {{openAndLaunch}}
 
-                    await DesktopDriver.RunAsync(new RunDesktopAppOptions
+                    var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
                     {
+                        StopOnFailure = true,
                         MaxFrames = maxFrames,
                         Host = new DesktopAppHostOptions
                         {
@@ -793,7 +813,7 @@ public static partial class Publish
                             },
                         },
                     }, cts.Token).ConfigureAwait(false);
-                    return 0;
+                    return result.Ok ? 0 : DesktopDriver.ReportFailure(args, result.FailureCode);
                 }
             }
             """;
@@ -887,7 +907,8 @@ public static partial class Publish
         string codeDir = "src",
         string? startSceneRel = null,
         bool includeImporters = false,
-        PublishFeatures? features = null)
+        PublishFeatures? features = null,
+        string? storageId = null)
     {
         var feat = features ?? PublishFeatures.All(includeImporters);
         if (includeImporters && !feat.Importers)
@@ -911,6 +932,7 @@ public static partial class Publish
             ? "        var joltBridge = await BrowserJoltBridge.LoadAsync(bridgeUrl, joltWasmUrl).ConfigureAwait(false);\n        JoltPhysicsBackend.RegisterDefaultBridge(joltBridge);\n"
             : string.Empty;
         var fontReg = feat.Fonts && !feat.Ui ? "        BuiltInFonts.Register();\n" : string.Empty;
+        var storage = storageId is null ? "StoragePlugin.Instance" : $"StoragePlugin.ForProject({JsonUtil.ToCompactJson(JsonValue.Create(storageId))})";
         var assetsLit = JsonUtil.ToCompactJson(JsonValue.Create(assetsDir));
         var codeLit = JsonUtil.ToCompactJson(JsonValue.Create(codeDir));
         var sceneLit = startSceneRel is null ? "null" : JsonUtil.ToCompactJson(JsonValue.Create(startSceneRel));
@@ -950,7 +972,7 @@ public static partial class Publish
                         (browserHost, mode, exec) => App.Create(new AppOptions(
                         [
                             InspectionPlugin.Instance,
-                            StoragePlugin.Instance,
+                            {{storage}},
                             content.CreatePlugin({{assetsLit}}, {{codeLit}}),
             {{pluginLines}}                PluginRef.From(game),
                         ],
@@ -963,7 +985,8 @@ public static partial class Publish
                         CanvasSelector: "#icicle-canvas",
                         Paused: startScene is not null,
                         Inspect: false,
-                        Files: content.CreateHostFiles())).ConfigureAwait(false);
+                        Files: content.CreateHostFiles(),
+                        OnFailure: BrowserInterop.ReportFailure)).ConfigureAwait(false);
 
                     var app = host.TryGetApp("main");
                     if (app is not null && startScene is not null)
@@ -1018,15 +1041,37 @@ public static partial class Publish
                 color: #f8d7da;
                 font-size: 14px;
                 line-height: 1.5;
-                white-space: pre-wrap;
+                white-space: normal;
               }
               #error[hidden] { display: none; }
+              #reload { padding: 8px 14px; cursor: pointer; font: inherit; }
             </style>
             <script type="importmap"></script>
           </head>
           <body>
-            <canvas id="icicle-canvas"></canvas>
-            <p id="error" role="alert" hidden></p>
+            <canvas id="icicle-canvas" tabindex="0" autofocus></canvas>
+            <section id="error" role="alert" hidden>
+              <strong id="summary"></strong>
+              <p><code id="diagnostic"></code></p>
+              <button id="reload" type="button">Reload game</button>
+            </section>
+            <script>
+              const errorBox = document.querySelector('#error');
+              const reload = document.querySelector('#reload');
+              function showFailure(code) {
+                if (!errorBox.hidden) return;
+                const step = typeof code === 'string' && /^ICICLE-STEP-[0-9]{1,10}$/.test(code);
+                document.querySelector('#summary').textContent = step ? 'The game stopped.' : 'The game could not start.';
+                document.querySelector('#diagnostic').textContent = step ? code : 'ICICLE-START';
+                errorBox.hidden = false;
+                reload.focus();
+              }
+              reload.addEventListener('click', () => location.reload());
+              window.addEventListener('icicle:failure', e => showFailure(e.detail));
+              window.addEventListener('error', e => {
+                if (e.target instanceof HTMLScriptElement) showFailure('ICICLE-START');
+              }, true);
+            </script>
             <script type="module" src="./main.js"></script>
           </body>
         </html>
@@ -1056,14 +1101,7 @@ public static partial class Publish
         if (threads)
         {
             return """
-                import { serveWorkerStorage } from './icicle-browser.js';
-
-                const errorBox = document.querySelector('#error');
-                const showError = (message) => {
-                  if (!(errorBox instanceof HTMLElement)) return;
-                  errorBox.hidden = false;
-                  errorBox.textContent = message;
-                };
+                import { serveWorkerStorage, reportFailure, watchWindowFocus } from './icicle-browser.js';
 
                 try {
                   if (!globalThis.crossOriginIsolated) {
@@ -1094,18 +1132,10 @@ public static partial class Publish
                   serveWorkerStorage(worker);
                   worker.addEventListener('message', (ev) => {
                     const data = ev.data;
-                    if (data && data.type === 'icicle:error') {
-                      showError(data.message || 'Worker boot failed.');
-                      console.error('[icicle] web worker failed:', data.message);
-                    }
+                    if (data && data.type === 'icicle:error') reportFailure(data.code);
                   });
-                  worker.addEventListener('error', (ev) => {
-                    showError(ev.message || 'Worker failed to start.');
-                    console.error('[icicle] web worker error:', ev);
-                  });
-                  worker.addEventListener('messageerror', () => {
-                    showError('Failed to deserialize message from worker.');
-                  });
+                  worker.addEventListener('error', () => reportFailure('ICICLE-START'));
+                  worker.addEventListener('messageerror', () => reportFailure('ICICLE-START'));
 
                   // Workers do not inherit the document importmap, so resolve fingerprinted dotnet.js here.
                   const dotnetUrl = typeof import.meta.resolve === 'function'
@@ -1210,13 +1240,12 @@ public static partial class Publish
                   };
                   canvas.addEventListener('keydown', forwardKey('keydown'));
                   canvas.addEventListener('keyup', forwardKey('keyup'));
-                  globalThis.addEventListener('blur', () => {
-                    worker.postMessage({ type: 'icicle:input', windowId: 'main', event: { type: 'blur' } });
+                  watchWindowFocus(document, (type) => {
+                    if (type !== 'focus' && document.pointerLockElement === canvas) document.exitPointerLock();
+                    worker.postMessage({ type: 'icicle:input', windowId: 'main', event: { type } });
                   });
-                } catch (err) {
-                  const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-                  showError(message);
-                  console.error('[icicle] web boot failed:', err);
+                } catch {
+                  reportFailure('ICICLE-START');
                 }
                 """;
         }
@@ -1225,12 +1254,7 @@ public static partial class Publish
         return $$"""
             import { dotnet } from './_framework/dotnet.js';
 
-            const errorBox = document.querySelector('#error');
-            const showError = (message) => {
-              if (!(errorBox instanceof HTMLElement)) return;
-              errorBox.hidden = false;
-              errorBox.textContent = message;
-            };
+            import { reportFailure } from './icicle-browser.js';
 
             try {
               const { getAssemblyExports, getConfig } = await dotnet.create();
@@ -1239,10 +1263,8 @@ public static partial class Publish
               const rootUrl = new URL('./', import.meta.url).href;
               const bridgeUrl = new URL('./icicle-browser.js', import.meta.url).href;
             {{urlLines}}  {{bootCall}}
-            } catch (err) {
-              const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-              showError(message);
-              console.error('[icicle] web boot failed:', err);
+            } catch {
+              reportFailure('ICICLE-START');
             }
             """;
     }
@@ -1254,11 +1276,7 @@ public static partial class Publish
         return $$"""
             import { attachWorkerCanvasHost, registerOffscreenCanvas } from './icicle-browser.js';
 
-            const reportError = (err) => {
-              const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-              self.postMessage({ type: 'icicle:error', message });
-              console.error('[icicle] web worker boot failed:', err);
-            };
+            const reportError = () => self.postMessage({ type: 'icicle:error', code: 'ICICLE-START' });
 
             self.addEventListener('unhandledrejection', (ev) => reportError(ev.reason));
             attachWorkerCanvasHost('main');
@@ -1318,165 +1336,166 @@ public static partial class Publish
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        if (!string.IsNullOrEmpty(options.Name))
-            ValidateBundleName(options.Name);
+        var mobile = options.Target is PublishTarget.Android or PublishTarget.Ios;
+        if (mobile && (!options.Bake || options.Threads || options.RuntimeIdentifier is not null || options.Profile != PublishProfile.Aot))
+            throw Launch.UsageError("Mobile project export requires packaged content. Omit --no-bake, --threads, --rid and --profile.");
+        var web = options.Target == PublishTarget.Web;
+        if (web && options.Profile != PublishProfile.Aot)
+            throw Launch.UsageError("Web publishing only supports full AOT mode (--profile aot).");
+        if (web && options.RuntimeIdentifier is not null)
+            throw Launch.UsageError("--rid is only valid for desktop bundles.");
+        if (!options.Bake && (web || options.Profile == PublishProfile.Split))
+            throw Launch.UsageError(web
+                ? "Web publishing requires packaged content (omit --no-bake)."
+                : "Desktop split publishing requires packaged content (omit --no-bake).");
 
-        return options.Target == PublishTarget.Web
-            ? PublishWebAsync(options, cancellationToken)
-            : PublishDesktopAsync(options, cancellationToken);
+        var suffix = web || mobile ? options.Target.ToString().ToLowerInvariant() : options.RuntimeIdentifier ?? ResolveCurrentRid();
+        if (!web && !mobile) new DesktopLibraryTarget(suffix).ValidateProfile(options.Profile);
+        var repoRoot = options.RepoRoot ?? FindRepoRoot()
+            ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate the Icicle engine source root (IcicleEngine.slnx).");
+        var target = new PublishStageOptions(options.ProjectDir, options.OutDir, suffix, options.Name,
+            options.Bake, options.GamePlugin, options.ExtraPlugins ?? CliEnginePlugins.OfflineAssets);
+
+        return PublishStage.WithPublishTargetAsync(target, async stage =>
+        {
+            var prepared = await PreparedProjectBuild.PrepareAsync(
+                stage.ProjectDir, stage.Opened, repoRoot, includeImporters: !stage.ShouldBake,
+                includeFonts: options.IncludeFonts, cancellationToken).ConfigureAwait(false);
+            var tempDir = CreateTempStagingDir();
+            try
+            {
+                var result = mobile
+                    ? await ExportMobileAsync(options, stage, prepared, cancellationToken).ConfigureAwait(false)
+                    : web ? await PublishWebAsync(options, stage, prepared, tempDir, cancellationToken).ConfigureAwait(false)
+                    : await PublishDesktopAsync(options, stage, prepared, tempDir, suffix, cancellationToken).ConfigureAwait(false);
+                if (stage.ShouldBake && !mobile)
+                    File.Copy(Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName),
+                        Path.Combine(stage.StagingDir, ProjectManifestCodec.FileName), overwrite: true);
+                return result;
+            }
+            finally
+            {
+                SafeDeleteDirectory(tempDir);
+            }
+        }, cancellationToken);
     }
 
     private static async Task<PublishProjectResult> PublishDesktopAsync(
         PublishProjectOptions options,
+        PublishStageContext stage,
+        PreparedProjectBuild prepared,
+        string tempDir,
+        string rid,
         CancellationToken ct)
     {
+        var repoRoot = prepared.RepoRoot;
+        var features = prepared.Features;
         var profile = options.Profile;
-        if (profile == PublishProfile.Split && !options.Bake)
+        var runner = options.RunProcess ?? RunProcessAsync;
+        var (nativeLibs, missingLibs) = FindNativeLibraries(repoRoot, options.NativeBuildDir, features.Physics, rid);
+        if (missingLibs.Count > 0)
         {
             throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                "Desktop split publishing requires packaged content (omit --no-bake).");
+                IcicleErrorCodes.BadState,
+                $"Missing required native shared library for {ResolveCurrentRid()} to {rid} ({profile}): {string.Join(", ", missingLibs)}.",
+                hint: $"Build target libraries into IcicleEngine/Native/Build/{rid}/ or set ICICLE_WGPU_NATIVE_LIB, ICICLE_DESKTOP_ADDON, ICICLE_TEXT_LIB, and ICICLE_JOLT_LIB.");
         }
 
-        var repoRoot = options.RepoRoot ?? FindRepoRoot()
-            ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate the Icicle engine source root (IcicleEngine.slnx).");
-        var rid = string.IsNullOrEmpty(options.RuntimeIdentifier) ? ResolveCurrentRid() : options.RuntimeIdentifier;
+        var bakedAssets = 0;
+        long? buildTimestamp = null;
 
-        var runner = options.RunProcess ?? RunProcessAsync;
-        var extraPlugins = options.ExtraPlugins ?? CliEnginePlugins.OfflineAssets;
+        var exeName = rid.StartsWith("win", StringComparison.OrdinalIgnoreCase)
+            ? $"{stage.Name}.exe"
+            : stage.Name;
+        var destExe = Path.Combine(stage.StagingDir, exeName);
 
-        return await PublishStage.WithPublishTargetAsync(
-            new PublishStageOptions(options.ProjectDir, options.OutDir, rid, options.Name, options.Bake, options.GamePlugin, extraPlugins),
-            async stage =>
+        if (profile == PublishProfile.Split)
+        {
+            var (assemblyBytes, gameEntry) = await prepared.BuildCustomerAssembliesAsync(
+                stage.Name, runner, ct).ConfigureAwait(false);
+
+            var bakeRes = await stage.BakeIntoAsync(
+                stage.StagingDir,
+                ct,
+                buildTimestamp: options.BuildTimestamp,
+                assemblies: assemblyBytes,
+                gameEntry: gameEntry).ConfigureAwait(false);
+            bakedAssets = bakeRes.Assets;
+            buildTimestamp = bakeRes.BuildTimestamp;
+
+            var hostCsprojPath = Path.Combine(tempDir, $"{stage.Name}.csproj");
+            var hostProgramPath = Path.Combine(tempDir, "Program.cs");
+            var publishOut = Path.Combine(tempDir, "out");
+
+            await File.WriteAllTextAsync(
+                hostCsprojPath,
+                GenerateDesktopSplitHostCsproj(stage.Name, repoRoot, features),
+                Utf8NoBom,
+                ct).ConfigureAwait(false);
+            await File.WriteAllTextAsync(
+                hostProgramPath,
+                GenerateDesktopSplitProgram(stage.Name, features),
+                Utf8NoBom,
+                ct).ConfigureAwait(false);
+
+            _ = await RunDesktopDotnetPublishAsync(
+                hostCsprojPath, stage.ProjectDir, profile, rid, publishOut, exeName, "desktop split host", runner, tempDir, ct).ConfigureAwait(false);
+            CopyDirectoryRecursive(publishOut, stage.StagingDir, ct, excludePdb: true);
+        }
+        else
+        {
+            if (stage.ShouldBake)
             {
-                ValidateBundleName(stage.Name);
-                var prepared = await PreparedProjectBuild.PrepareAsync(
-                    stage.ProjectDir,
-                    stage.Opened,
-                    repoRoot,
-                    includeImporters: !stage.ShouldBake,
-                    includeFonts: options.IncludeFonts,
-                    ct).ConfigureAwait(false);
-                var features = prepared.Features;
+                var bakeRes = await stage.BakeIntoAsync(stage.StagingDir, ct, buildTimestamp: options.BuildTimestamp).ConfigureAwait(false);
+                bakedAssets = bakeRes.Assets;
+                buildTimestamp = bakeRes.BuildTimestamp;
+            }
+            else
+            {
+                CopyUnbakedProject(stage.ProjectDir, stage.StagingDir, stage.OutputDir, ct);
+            }
 
-                var (nativeLibs, missingLibs) = FindNativeLibraries(repoRoot, options.NativeBuildDir, includePhysics: features.Physics);
-                if (missingLibs.Count > 0)
-                {
-                    throw new IcicleError(
-                        IcicleErrorCodes.BadState,
-                        $"Missing required native shared library \"{missingLibs[0]}\".",
-                        hint: "Build native libraries into IcicleEngine/Native/Build/ or set ICICLE_WGPU_NATIVE_LIB, ICICLE_DESKTOP_ADDON, ICICLE_TEXT_LIB, and ICICLE_JOLT_LIB.");
-                }
+            var gameExpr = DiscoverGameEntryExpression(prepared.Sources, prepared.EntryFull);
+            var csprojPath = Path.Combine(tempDir, $"{stage.Name}.csproj");
+            var programPath = Path.Combine(tempDir, "Program.cs");
+            var publishOut = Path.Combine(tempDir, "out");
 
-                var bakedAssets = 0;
-                long? buildTimestamp = null;
+            await File.WriteAllTextAsync(
+                csprojPath,
+                GenerateDesktopCsproj(stage.Name, repoRoot, prepared.CodeDir, prepared.Sources, includeImporters: !stage.ShouldBake, features, prepared.UserProjectRefs),
+                Utf8NoBom,
+                ct).ConfigureAwait(false);
+            await File.WriteAllTextAsync(
+                programPath,
+                GenerateDesktopProgram(gameExpr, stage.Name, includeImporters: !stage.ShouldBake, features),
+                Utf8NoBom,
+                ct).ConfigureAwait(false);
 
-                var tempDir = CreateTempStagingDir();
-                try
-                {
-                    var exeName = rid.StartsWith("win", StringComparison.OrdinalIgnoreCase)
-                        ? $"{stage.Name}.exe"
-                        : stage.Name;
-                    var destExe = Path.Combine(stage.StagingDir, exeName);
+            var builtExe = await RunDesktopDotnetPublishAsync(
+                csprojPath, stage.ProjectDir, profile, rid, publishOut, exeName, "desktop executable", runner, tempDir, ct).ConfigureAwait(false);
+            File.Copy(builtExe, destExe, overwrite: true);
+        }
+        if (!OperatingSystem.IsWindows())
+            SetExecutableBit(destExe);
 
-                    if (profile == PublishProfile.Split)
-                    {
-                        var (assemblyBytes, gameEntry) = await prepared.BuildCustomerAssembliesAsync(
-                            stage.Name, runner, ct).ConfigureAwait(false);
+        foreach (var lib in nativeLibs)
+        {
+            var path = Path.Combine(stage.StagingDir, lib.FileName);
+            File.Copy(lib.SourcePath, path, overwrite: true);
+            new DesktopLibraryTarget(rid).Check(path);
+        }
 
-                        var bakeRes = await stage.BakeIntoAsync(
-                            stage.StagingDir,
-                            ct,
-                            buildTimestamp: options.BuildTimestamp,
-                            assemblies: assemblyBytes,
-                            gameEntry: gameEntry).ConfigureAwait(false);
-                        bakedAssets = bakeRes.Assets;
-                        buildTimestamp = bakeRes.BuildTimestamp;
-                        File.Copy(
-                            Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName),
-                            Path.Combine(stage.StagingDir, ProjectManifestCodec.FileName),
-                            overwrite: true);
+        var licenses = FindLicenseFiles(repoRoot, includePhysics: features.Physics);
+        if (licenses.Count > 0)
+        {
+            var licDir = Path.Combine(stage.StagingDir, "LICENSES");
+            Directory.CreateDirectory(licDir);
+            foreach (var lic in licenses)
+                File.Copy(lic.SourcePath, Path.Combine(licDir, lic.FileName), overwrite: true);
+        }
 
-                        var hostCsprojPath = Path.Combine(tempDir, $"{stage.Name}.csproj");
-                        var hostProgramPath = Path.Combine(tempDir, "Program.cs");
-                        var publishOut = Path.Combine(tempDir, "out");
-
-                        await File.WriteAllTextAsync(
-                            hostCsprojPath,
-                            GenerateDesktopSplitHostCsproj(stage.Name, repoRoot, features),
-                            Utf8NoBom,
-                            ct).ConfigureAwait(false);
-                        await File.WriteAllTextAsync(
-                            hostProgramPath,
-                            GenerateDesktopSplitProgram(stage.Name, features),
-                            Utf8NoBom,
-                            ct).ConfigureAwait(false);
-
-                        _ = await RunDesktopDotnetPublishAsync(
-                            hostCsprojPath, stage.ProjectDir, profile, rid, publishOut, exeName, "desktop split host", runner, tempDir, ct).ConfigureAwait(false);
-                        CopyDirectoryRecursive(publishOut, stage.StagingDir, ct, excludePdb: true);
-                    }
-                    else
-                    {
-                        if (stage.ShouldBake)
-                        {
-                            var bakeRes = await stage.BakeIntoAsync(stage.StagingDir, ct, buildTimestamp: options.BuildTimestamp).ConfigureAwait(false);
-                            bakedAssets = bakeRes.Assets;
-                            buildTimestamp = bakeRes.BuildTimestamp;
-                            File.Copy(
-                                Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName),
-                                Path.Combine(stage.StagingDir, ProjectManifestCodec.FileName),
-                                overwrite: true);
-                        }
-                        else
-                        {
-                            CopyUnbakedProject(stage.ProjectDir, stage.StagingDir, stage.OutputDir, ct);
-                        }
-
-                        var gameExpr = DiscoverGameEntryExpression(prepared.Sources, prepared.EntryFull);
-                        var csprojPath = Path.Combine(tempDir, $"{stage.Name}.csproj");
-                        var programPath = Path.Combine(tempDir, "Program.cs");
-                        var publishOut = Path.Combine(tempDir, "out");
-
-                        await File.WriteAllTextAsync(
-                            csprojPath,
-                            GenerateDesktopCsproj(stage.Name, repoRoot, prepared.CodeDir, prepared.Sources, includeImporters: !stage.ShouldBake, features, prepared.UserProjectRefs),
-                            Utf8NoBom,
-                            ct).ConfigureAwait(false);
-                        await File.WriteAllTextAsync(
-                            programPath,
-                            GenerateDesktopProgram(gameExpr, stage.Name, includeImporters: !stage.ShouldBake, features),
-                            Utf8NoBom,
-                            ct).ConfigureAwait(false);
-
-                        var builtExe = await RunDesktopDotnetPublishAsync(
-                            csprojPath, stage.ProjectDir, profile, rid, publishOut, exeName, "desktop executable", runner, tempDir, ct).ConfigureAwait(false);
-                        File.Copy(builtExe, destExe, overwrite: true);
-                    }
-                    if (!OperatingSystem.IsWindows())
-                        SetExecutableBit(destExe);
-
-                    foreach (var lib in nativeLibs)
-                        File.Copy(lib.SourcePath, Path.Combine(stage.StagingDir, lib.FileName), overwrite: true);
-
-                    var licenses = FindLicenseFiles(repoRoot, includePhysics: features.Physics);
-                    if (licenses.Count > 0)
-                    {
-                        var licDir = Path.Combine(stage.StagingDir, "LICENSES");
-                        Directory.CreateDirectory(licDir);
-                        foreach (var lic in licenses)
-                            File.Copy(lic.SourcePath, Path.Combine(licDir, lic.FileName), overwrite: true);
-                    }
-
-                    var profileSlug = profile == PublishProfile.Split ? "split" : "aot";
-                    return new PublishProjectResult(PublishTarget.Desktop, stage.OutputDir, Path.Combine(stage.OutputDir, exeName), bakedAssets, profileSlug, buildTimestamp);
-                }
-                finally
-                {
-                    SafeDeleteDirectory(tempDir);
-                }
-            },
-            ct).ConfigureAwait(false);
+        var profileSlug = profile == PublishProfile.Split ? "split" : "aot";
+        return new PublishProjectResult(PublishTarget.Desktop, stage.OutputDir, Path.Combine(stage.OutputDir, exeName), bakedAssets, profileSlug, buildTimestamp);
     }
 
     private static async Task<string> RunDesktopDotnetPublishAsync(
@@ -1600,194 +1619,157 @@ public static partial class Publish
 
     private static async Task<PublishProjectResult> PublishWebAsync(
         PublishProjectOptions options,
+        PublishStageContext stage,
+        PreparedProjectBuild prepared,
+        string tempDir,
         CancellationToken ct)
     {
+        var repoRoot = prepared.RepoRoot;
         var profile = options.Profile;
-        if (profile != PublishProfile.Aot)
-            throw new IcicleError(IcicleErrorCodes.InvalidInput, "Web publishing only supports full AOT mode (--profile aot).");
-
-        var repoRoot = options.RepoRoot ?? FindRepoRoot()
-            ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate the Icicle engine source root (IcicleEngine.slnx).");
-
+        var runner = options.RunProcess ?? RunProcessAsync;
         var browserJs = FindWebAsset(repoRoot,
             Path.Combine("Src", "Icicle.WebRunner", "wwwroot", "icicle-browser.js"),
             Path.Combine("Src", "Icicle.Host.Browser", "wwwroot", "icicle-browser.js"))
             ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate icicle-browser.js in the repository.");
 
-        var runner = options.RunProcess ?? RunProcessAsync;
-        var extraPlugins = options.ExtraPlugins ?? CliEnginePlugins.OfflineAssets;
+        var codeDir = prepared.CodeDir;
+        var sources = prepared.Sources;
+        var userRefs = prepared.UserProjectRefs;
+        var features = prepared.Features;
+        var gameExpr = DiscoverGameEntryExpression(sources, prepared.EntryFull);
+        var startScene = await stage.Opened.GetStartScenePathAsync().ConfigureAwait(false);
 
-        return await PublishStage.WithPublishTargetAsync(
-            new PublishStageOptions(options.ProjectDir, options.OutDir, "web", options.Name, options.Bake, options.GamePlugin, extraPlugins),
-            async stage =>
-            {
-                ValidateBundleName(stage.Name);
-                var prepared = await PreparedProjectBuild.PrepareAsync(
-                    stage.ProjectDir,
-                    stage.Opened,
-                    repoRoot,
-                    includeImporters: !stage.ShouldBake,
-                    includeFonts: options.IncludeFonts,
-                    ct).ConfigureAwait(false);
-                var codeDir = prepared.CodeDir;
-                var sources = prepared.Sources;
-                var userRefs = prepared.UserProjectRefs;
-                var features = prepared.Features;
-                var gameExpr = DiscoverGameEntryExpression(sources, prepared.EntryFull);
-                var startScene = await stage.Opened.GetStartScenePathAsync().ConfigureAwait(false);
+        var csprojPath = Path.Combine(tempDir, $"{stage.Name}.csproj");
+        var programPath = Path.Combine(tempDir, "Program.cs");
+        var wwwroot = Path.Combine(tempDir, "wwwroot");
+        var publishOut = Path.Combine(tempDir, "out");
+        Directory.CreateDirectory(wwwroot);
 
-                if (!stage.ShouldBake)
-                {
-                    throw new IcicleError(
-                        IcicleErrorCodes.InvalidInput,
-                        "Web publishing requires packaged content (omit --no-bake).");
-                }
-                var tempDir = CreateTempStagingDir();
-                try
-                {
-                    var csprojPath = Path.Combine(tempDir, $"{stage.Name}.csproj");
-                    var programPath = Path.Combine(tempDir, "Program.cs");
-                    var wwwroot = Path.Combine(tempDir, "wwwroot");
-                    var publishOut = Path.Combine(tempDir, "out");
-                    Directory.CreateDirectory(wwwroot);
+        var customIndex = Path.Combine(stage.ProjectDir, "index.html");
+        if (File.Exists(customIndex))
+        {
+            File.Copy(customIndex, Path.Combine(wwwroot, "index.html"), overwrite: true);
+        }
+        else
+        {
+            await File.WriteAllTextAsync(
+                Path.Combine(wwwroot, "index.html"),
+                GenerateWebIndexHtml(stage.Name),
+                Utf8NoBom,
+                ct).ConfigureAwait(false);
+        }
 
-                    var customIndex = Path.Combine(stage.ProjectDir, "index.html");
-                    if (File.Exists(customIndex))
-                    {
-                        File.Copy(customIndex, Path.Combine(wwwroot, "index.html"), overwrite: true);
-                    }
-                    else
-                    {
-                        await File.WriteAllTextAsync(
-                            Path.Combine(wwwroot, "index.html"),
-                            GenerateWebIndexHtml(stage.Name),
-                            Utf8NoBom,
-                            ct).ConfigureAwait(false);
-                    }
+        var includeText = features.Ui || features.Fonts;
+        var includeJolt = features.Physics;
 
-                    var includeText = features.Ui || features.Fonts;
-                    var includeJolt = features.Physics;
-
-                    await File.WriteAllTextAsync(
-                        Path.Combine(wwwroot, "main.js"),
-                        GenerateWebMainJs(includeText, options.Threads, includeJolt),
-                        Utf8NoBom,
-                        ct).ConfigureAwait(false);
-                    if (options.Threads)
-                    {
-                        await File.WriteAllTextAsync(
-                            Path.Combine(wwwroot, "worker.js"),
-                            GenerateWebWorkerJs(includeText, includeJolt),
-                            Utf8NoBom,
-                            ct).ConfigureAwait(false);
-                    }
-                    File.Copy(browserJs, Path.Combine(wwwroot, "icicle-browser.js"), overwrite: true);
-                    if (includeText)
-                    {
-                        var textWasm = FindWebAsset(repoRoot,
-                            Path.Combine("Native", "Wasm", "icicle-text.wasm"),
-                            Path.Combine("Src", "Icicle.WebRunner", "wwwroot", "icicle-text.wasm"))
-                            ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate Native/Wasm/icicle-text.wasm in the repository.");
-                        File.Copy(textWasm, Path.Combine(wwwroot, "icicle-text.wasm"), overwrite: true);
-                    }
-                    if (includeJolt)
-                    {
-                        var joltWasm = FindWebAsset(repoRoot,
-                            Path.Combine("Native", "Wasm", "icicle-jolt.wasm"),
-                            Path.Combine("Src", "Icicle.WebRunner", "wwwroot", "icicle-jolt.wasm"))
-                            ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate Native/Wasm/icicle-jolt.wasm in the repository.");
-                        File.Copy(joltWasm, Path.Combine(wwwroot, "icicle-jolt.wasm"), overwrite: true);
-                    }
-
-                    await File.WriteAllTextAsync(
-                        csprojPath,
-                        GenerateWebCsproj(stage.Name, repoRoot, codeDir, sources, includeImporters: !stage.ShouldBake, profile, options.Threads, features, userRefs),
-                        Utf8NoBom,
-                        ct).ConfigureAwait(false);
-                    await File.WriteAllTextAsync(
-                        programPath,
-                        GenerateWebProgram(gameExpr, stage.Opened.Manifest.AssetsDir, stage.Opened.Manifest.CodeDir, startScene, includeImporters: !stage.ShouldBake, features),
-                        Utf8NoBom,
-                        ct).ConfigureAwait(false);
-
-                    // Bake before calling dotnet publish so broken asset refs fail fast.
-                    var bakeRes = await stage.BakeIntoAsync(
-                        stage.StagingDir,
-                        ct,
-                        buildTimestamp: options.BuildTimestamp,
-                        writePackIndex: true).ConfigureAwait(false);
-                    var bakedAssets = bakeRes.Assets;
-
-                    var artifactsDir = PublishCacheDir(stage.ProjectDir, options.Threads ? "web-mt" : "web", profile);
-                    var pubArgs = new[]
-                    {
-                        "publish",
-                        csprojPath,
-                        "-c", "Release",
-                        "-p:UseArtifactsOutput=true",
-                        $"-p:ArtifactsPath={artifactsDir}",
-                        "-o", publishOut,
-                    };
-                    var proc = await runner("dotnet", pubArgs, tempDir, ct).ConfigureAwait(false);
-                    if (proc.ExitCode != 0)
-                    {
-                        var detail = FormatProcessFailure(proc);
-                        throw new IcicleError("icicle.build_failed", $"Failed to publish web bundle: {detail}");
-                    }
-
-                    CopyDirectoryRecursive(wwwroot, stage.StagingDir, ct);
-                    var publishedWwwroot = Path.Combine(publishOut, "wwwroot");
-                    if (Directory.Exists(publishedWwwroot))
-                        CopyDirectoryRecursive(publishedWwwroot, stage.StagingDir, ct);
-                    if (!includeText)
-                    {
-                        foreach (var file in new[] { "icicle-text.wasm", "icicle-text.wasm.br", "icicle-text.wasm.gz" })
-                            File.Delete(Path.Combine(stage.StagingDir, file));
-                    }
-                    if (!includeJolt)
-                    {
-                        foreach (var file in new[] { "icicle-jolt.wasm", "icicle-jolt.wasm.br", "icicle-jolt.wasm.gz" })
-                            File.Delete(Path.Combine(stage.StagingDir, file));
-                    }
-                    if (!options.Threads)
-                    {
-                        foreach (var file in new[] { "worker.js", "worker.js.br", "worker.js.gz" })
-                            File.Delete(Path.Combine(stage.StagingDir, file));
-                    }
-
-                    File.Copy(
-                        Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName),
-                        Path.Combine(stage.StagingDir, ProjectManifestCodec.FileName),
-                        overwrite: true);
-
-                    var webLicDir = Path.Combine(repoRoot, "Native", "Text", "Licenses");
-                    if (Directory.Exists(webLicDir))
-                    {
-                        var destLicDir = Path.Combine(stage.StagingDir, "LICENSES");
-                        Directory.CreateDirectory(destLicDir);
-                        foreach (var licPath in Directory.EnumerateFiles(webLicDir))
-                            File.Copy(licPath, Path.Combine(destLicDir, Path.GetFileName(licPath)), overwrite: true);
-                    }
-                    if (includeJolt)
-                    {
-                        var joltLic = Path.Combine(repoRoot, "Native", "Jolt", "Licenses", "JoltPhysics-MIT.txt");
-                        if (File.Exists(joltLic))
-                        {
-                            var destLicDir = Path.Combine(stage.StagingDir, "LICENSES");
-                            Directory.CreateDirectory(destLicDir);
-                            File.Copy(joltLic, Path.Combine(destLicDir, "JoltPhysics-MIT.txt"), overwrite: true);
-                        }
-                    }
-
-                    var entryHtml = Path.Combine(stage.OutputDir, "index.html");
-                    return new PublishProjectResult(PublishTarget.Web, stage.OutputDir, entryHtml, bakedAssets, BuildTimestamp: bakeRes.BuildTimestamp);
-                }
-                finally
-                {
-                    SafeDeleteDirectory(tempDir);
-                }
-            },
+        await File.WriteAllTextAsync(
+            Path.Combine(wwwroot, "main.js"),
+            GenerateWebMainJs(includeText, options.Threads, includeJolt),
+            Utf8NoBom,
             ct).ConfigureAwait(false);
+        if (options.Threads)
+        {
+            await File.WriteAllTextAsync(
+                Path.Combine(wwwroot, "worker.js"),
+                GenerateWebWorkerJs(includeText, includeJolt),
+                Utf8NoBom,
+                ct).ConfigureAwait(false);
+        }
+        File.Copy(browserJs, Path.Combine(wwwroot, "icicle-browser.js"), overwrite: true);
+        if (includeText)
+        {
+            var textWasm = FindWebAsset(repoRoot,
+                Path.Combine("Native", "Wasm", "icicle-text.wasm"),
+                Path.Combine("Src", "Icicle.WebRunner", "wwwroot", "icicle-text.wasm"))
+                ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate Native/Wasm/icicle-text.wasm in the repository.");
+            File.Copy(textWasm, Path.Combine(wwwroot, "icicle-text.wasm"), overwrite: true);
+        }
+        if (includeJolt)
+        {
+            var joltWasm = FindWebAsset(repoRoot,
+                Path.Combine("Native", "Wasm", "icicle-jolt.wasm"),
+                Path.Combine("Src", "Icicle.WebRunner", "wwwroot", "icicle-jolt.wasm"))
+                ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate Native/Wasm/icicle-jolt.wasm in the repository.");
+            File.Copy(joltWasm, Path.Combine(wwwroot, "icicle-jolt.wasm"), overwrite: true);
+        }
+
+        await File.WriteAllTextAsync(
+            csprojPath,
+            GenerateWebCsproj(stage.Name, repoRoot, codeDir, sources, includeImporters: !stage.ShouldBake, profile, options.Threads, features, userRefs),
+            Utf8NoBom,
+            ct).ConfigureAwait(false);
+        await File.WriteAllTextAsync(
+            programPath,
+            GenerateWebProgram(gameExpr, stage.Opened.Manifest.AssetsDir, stage.Opened.Manifest.CodeDir, startScene, includeImporters: !stage.ShouldBake, features, stage.Opened.Manifest.StorageId),
+            Utf8NoBom,
+            ct).ConfigureAwait(false);
+
+        // Bake before calling dotnet publish so broken asset refs fail fast.
+        var bakeRes = await stage.BakeIntoAsync(
+            stage.StagingDir,
+            ct,
+            buildTimestamp: options.BuildTimestamp,
+            writePackIndex: true).ConfigureAwait(false);
+        var bakedAssets = bakeRes.Assets;
+
+        var artifactsDir = PublishCacheDir(stage.ProjectDir, options.Threads ? "web-mt" : "web", profile);
+        var pubArgs = new[]
+        {
+            "publish",
+            csprojPath,
+            "-c", "Release",
+            "-p:UseArtifactsOutput=true",
+            $"-p:ArtifactsPath={artifactsDir}",
+            "-o", publishOut,
+        };
+        var proc = await runner("dotnet", pubArgs, tempDir, ct).ConfigureAwait(false);
+        if (proc.ExitCode != 0)
+        {
+            var detail = FormatProcessFailure(proc);
+            throw new IcicleError("icicle.build_failed", $"Failed to publish web bundle: {detail}");
+        }
+
+        CopyDirectoryRecursive(wwwroot, stage.StagingDir, ct);
+        var publishedWwwroot = Path.Combine(publishOut, "wwwroot");
+        if (Directory.Exists(publishedWwwroot))
+            CopyDirectoryRecursive(publishedWwwroot, stage.StagingDir, ct);
+        if (!includeText)
+        {
+            foreach (var file in new[] { "icicle-text.wasm", "icicle-text.wasm.br", "icicle-text.wasm.gz" })
+                File.Delete(Path.Combine(stage.StagingDir, file));
+        }
+        if (!includeJolt)
+        {
+            foreach (var file in new[] { "icicle-jolt.wasm", "icicle-jolt.wasm.br", "icicle-jolt.wasm.gz" })
+                File.Delete(Path.Combine(stage.StagingDir, file));
+        }
+        if (!options.Threads)
+        {
+            foreach (var file in new[] { "worker.js", "worker.js.br", "worker.js.gz" })
+                File.Delete(Path.Combine(stage.StagingDir, file));
+        }
+
+        var webLicDir = Path.Combine(repoRoot, "Native", "Text", "Licenses");
+        if (Directory.Exists(webLicDir))
+        {
+            var destLicDir = Path.Combine(stage.StagingDir, "LICENSES");
+            Directory.CreateDirectory(destLicDir);
+            foreach (var licPath in Directory.EnumerateFiles(webLicDir))
+                File.Copy(licPath, Path.Combine(destLicDir, Path.GetFileName(licPath)), overwrite: true);
+        }
+        if (includeJolt)
+        {
+            var joltLic = Path.Combine(repoRoot, "Native", "Jolt", "Licenses", "JoltPhysics-MIT.txt");
+            if (File.Exists(joltLic))
+            {
+                var destLicDir = Path.Combine(stage.StagingDir, "LICENSES");
+                Directory.CreateDirectory(destLicDir);
+                File.Copy(joltLic, Path.Combine(destLicDir, "JoltPhysics-MIT.txt"), overwrite: true);
+            }
+        }
+
+        var entryHtml = Path.Combine(stage.OutputDir, "index.html");
+        return new PublishProjectResult(PublishTarget.Web, stage.OutputDir, entryHtml, bakedAssets, BuildTimestamp: bakeRes.BuildTimestamp);
     }
 
     private static string? FindWebAsset(string repoRoot, params string[] relativeCandidates)

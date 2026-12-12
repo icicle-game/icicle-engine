@@ -189,48 +189,6 @@ internal static class RenderJson
         return arr;
     }
 
-    public static JsonArray Ulongs(IEnumerable<ulong> items)
-    {
-        var arr = new JsonArray();
-        foreach (var u in items) arr.Add((JsonNode?)JsonValue.Create(u));
-        return arr;
-    }
-
-    public static Entity ResolveEntity(World world, JsonNode? node, string path)
-    {
-        if (node is JsonValue jv)
-        {
-            if (jv.TryGetValue<ulong>(out var raw))
-            {
-                var e = new Entity(raw);
-                if (!world.Alive(e))
-                    throw new IcicleError(IcicleErrorCodes.NoEntity, $"Entity {raw} is not alive.", path: path);
-                return e;
-            }
-            if (jv.TryGetValue<long>(out var signed) && signed >= 0)
-            {
-                var e = new Entity((ulong)signed);
-                if (!world.Alive(e))
-                    throw new IcicleError(IcicleErrorCodes.NoEntity, $"Entity {signed} is not alive.", path: path);
-                return e;
-            }
-            if (jv.TryGetValue<string>(out var sid))
-            {
-                var found = world.FindBySceneId(sid);
-                if (found is { } e && world.Alive(e)) return e;
-                throw new IcicleError(IcicleErrorCodes.NoEntity, $"No live Entity has Scene Id \"{sid}\".", path: path);
-            }
-        }
-        throw IcicleError.InvalidParams(path, "must be an Entity handle or Scene Id");
-    }
-
-    public static JsonObject EntityRefSchema() => new()
-    {
-        ["anyOf"] = Array(
-            new JsonObject { ["type"] = "integer", ["minimum"] = 0 },
-            new JsonObject { ["type"] = "string" }),
-    };
-
     public static bool TryGetString(JsonNode? node, out string value)
     {
         if (node is JsonValue jv && jv.TryGetValue<string>(out var s)) { value = s; return true; }

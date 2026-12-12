@@ -1,4 +1,10 @@
+using System.Runtime.InteropServices;
+
 namespace Icicle.Core;
+
+/// <summary>Current window activity and transitions observed during this Step.</summary>
+public readonly record struct WindowFocus(bool Focused, bool Background = false, bool LostFocus = false,
+    bool RegainedFocus = false, bool EnteredBackground = false);
 
 /// <summary>Per-Step shared Host Input intake with priority consumption marks.</summary>
 public sealed class InputFrameStore(IHostInput? hostInput = null)
@@ -7,6 +13,9 @@ public sealed class InputFrameStore(IHostInput? hostInput = null)
     private HostInputEvent[] _current = [];
     private readonly HashSet<int> _consumed = [];
 
+    private readonly Dictionary<string, WindowFocus> _focus = new(StringComparer.Ordinal);
+
+    public WindowFocus Focus(string window = "main") => _focus.GetValueOrDefault(window, new WindowFocus(true));
     public IReadOnlyList<HostInputEvent> Events => _current;
     public IHostInput? HostInput { get; } = hostInput;
 
@@ -33,6 +42,20 @@ public sealed class InputFrameStore(IHostInput? hostInput = null)
         {
             batch.AddRange(_queued);
             _queued.Clear();
+        }
+        foreach (var (window, state) in _focus)
+            if (state.LostFocus || state.RegainedFocus || state.EnteredBackground)
+                _focus[window] = new WindowFocus(state.Focused, state.Background);
+        foreach (var ev in batch)
+        {
+            if (ev is not FocusInputEvent change) continue;
+            var before = Focus(change.Window);
+            var focused = change.Focused && !change.Background;
+            bool lost = before.Focused && !focused;
+            if (lost) source?.SetPointerLock(change.Window, false);
+            _focus[change.Window] = new WindowFocus(focused, change.Background,
+                before.LostFocus || lost, before.RegainedFocus || (!before.Focused && focused),
+                before.EnteredBackground || (!before.Background && change.Background));
         }
         _current = batch.ToArray();
         return _current;
@@ -65,8 +88,11 @@ public static class HostInputPlugin
         startSync: (ctx, _) => ctx.World.InsertObjectResource(InputFrame, new InputFrameStore(ctx.Host.Input)));
 }
 
+public enum InputDevice { None, KeyboardMouse, Gamepad, Touch }
+
 public abstract record InputBinding(double Scale = 1.0);
 
+public sealed record TouchBinding(double Scale = 1.0) : InputBinding(Scale);
 public sealed record KeyBinding(string Code, double Scale = 1.0) : InputBinding(Scale);
 public sealed record MouseButtonBinding(int Button, double Scale = 1.0) : InputBinding(Scale);
 public sealed record GamepadButtonBinding(GamepadButton Button, int? GamepadId = null, double Scale = 1.0) : InputBinding(Scale);
@@ -79,7 +105,7 @@ public sealed record GamepadAxisBinding(
 
 public sealed record Axis2dBinding(string X, string Y, bool Normalize = true);
 
-public sealed record ActionMapConfig(
+public sealed partial record ActionMapConfig(
     IReadOnlyDictionary<string, IReadOnlyList<InputBinding>>? Actions = null,
     IReadOnlyDictionary<string, Axis2dBinding>? Axes2d = null);
 
@@ -110,6 +136,36 @@ public sealed class InputActionsStore
         list.Add(binding);
     }
 
+    /// <summary>Replace one binding, or return the conflicting action without changing the map.</summary>
+    public string? TryRebind(string action, int index, InputBinding binding)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        var existing = _actions[action];
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((uint)index, (uint)existing.Count);
+        foreach (var (other, candidates) in _actions)
+        {
+            for (var i = 0; i < candidates.Count; i++)
+            {
+                if (other == action && index == i) continue;
+                if (Overlaps(binding, candidates[i])) return other;
+            }
+        }
+        existing[index] = binding;
+        return null;
+    }
+
+    private static bool Overlaps(InputBinding a, InputBinding b) => (a, b) switch
+    {
+        (TouchBinding, TouchBinding) => true,
+        (KeyBinding x, KeyBinding y) => x.Code == y.Code,
+        (MouseButtonBinding x, MouseButtonBinding y) => x.Button == y.Button,
+        (GamepadButtonBinding x, GamepadButtonBinding y) => (x.Button & y.Button) != 0 &&
+            (x.GamepadId is null || y.GamepadId is null || x.GamepadId == y.GamepadId),
+        (GamepadAxisBinding x, GamepadAxisBinding y) => x.Axis == y.Axis &&
+            (x.GamepadId is null || y.GamepadId is null || x.GamepadId == y.GamepadId),
+        _ => false,
+    };
+
     public void Clear(string action) => _actions.Remove(action);
 
     public void BindAxis2d(string name, Axis2dBinding binding) => _axes2d[name] = binding;
@@ -122,6 +178,8 @@ public sealed class InputActionsStore
 
     public IReadOnlyList<string> ActionNames() => [.. _actions.Keys];
 
+    internal Dictionary<string, List<InputBinding>>.KeyCollection Names => _actions.Keys;
+
     public ActionMapConfig Export()
     {
         var acts = new Dictionary<string, IReadOnlyList<InputBinding>>(StringComparer.Ordinal);
@@ -130,8 +188,11 @@ public sealed class InputActionsStore
         return new ActionMapConfig(acts, axes);
     }
 
+    internal uint Generation { get; private set; }
+
     public void Load(ActionMapConfig config)
     {
+        Generation++;
         _actions.Clear();
         _axes2d.Clear();
         if (config.Actions is not null)
@@ -145,31 +206,90 @@ public sealed class InputActionsStore
     }
 }
 
-/// <summary>Per-Step evaluated raw device and semantic action input state.</summary>
+/// <summary>A change in the pressed state of an action across all of its bindings.</summary>
+public readonly record struct InputActionTransition(string Action, bool Pressed);
+
+/// <summary>
+/// Held controls reflect the latest input. Edges and deltas cover this Step, or inside
+/// FixedUpdate all input since the preceding fixed update, shared by every reader.
+/// </summary>
 public sealed class InputStateStore
 {
     public const double DefaultDeadzone = 0.15;
     public const double MaxDeadzone = 0.95;
 
+    private sealed class Changes
+    {
+        public readonly HashSet<string> KeysPressed = new(StringComparer.Ordinal);
+        public readonly HashSet<string> KeysReleased = new(StringComparer.Ordinal);
+        public readonly HashSet<int> MousePressed = [];
+        public readonly HashSet<int> MouseReleased = [];
+        public readonly List<InputActionTransition> Actions = [];
+        public double MouseDx, MouseDy, WheelDx, WheelDy;
+
+        public void Clear()
+        {
+            KeysPressed.Clear();
+            KeysReleased.Clear();
+            MousePressed.Clear();
+            MouseReleased.Clear();
+            Actions.Clear();
+            MouseDx = MouseDy = WheelDx = WheelDy = 0;
+        }
+
+        public void CancelPresses()
+        {
+            KeysPressed.Clear();
+            MousePressed.Clear();
+            Actions.RemoveAll(static change => change.Pressed);
+            MouseDx = MouseDy = WheelDx = WheelDy = 0;
+        }
+
+        public void Append(Changes frame)
+        {
+            KeysPressed.UnionWith(frame.KeysPressed);
+            KeysReleased.UnionWith(frame.KeysReleased);
+            MousePressed.UnionWith(frame.MousePressed);
+            MouseReleased.UnionWith(frame.MouseReleased);
+            Actions.AddRange(frame.Actions);
+            MouseDx += frame.MouseDx;
+            MouseDy += frame.MouseDy;
+            WheelDx += frame.WheelDx;
+            WheelDy += frame.WheelDy;
+        }
+    }
+
+    private readonly Changes _frame = new();
+    private readonly Changes _fixed = new();
+    private bool _inFixedUpdate;
+    private Changes Current => _inFixedUpdate ? _fixed : _frame;
     private readonly List<HostInputEvent> _queued = [];
     private readonly HashSet<string> _keysDown = new(StringComparer.Ordinal);
-    private HashSet<string> _keysJustPressed = new(StringComparer.Ordinal);
-    private HashSet<string> _keysJustReleased = new(StringComparer.Ordinal);
     private readonly HashSet<int> _mouseDown = [];
-    private HashSet<int> _mouseJustPressed = [];
-    private HashSet<int> _mouseJustReleased = [];
     private double _mouseX;
     private double _mouseY;
-    private double _mouseDx;
-    private double _mouseDy;
-    private double _wheelDx;
-    private double _wheelDy;
+    private (double X, double Y) _lastPointer;
     private readonly Dictionary<int, GamepadSnapshot> _gamepads = [];
     private readonly Dictionary<int, TouchPoint> _touches = [];
     private readonly Dictionary<string, double> _actionValues = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _prevPressed = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _currPressed = new(StringComparer.Ordinal);
     private InputActionsStore? _lastActions;
+    private uint _generation;
+    public InputDevice LastDevice { get; private set; }
+    private readonly Dictionary<int, GamepadSnapshot> _maskedPads = [];
+
+    internal void QueueFixedChanges(bool enabled)
+    {
+        if (enabled) _fixed.Append(_frame);
+        else _fixed.Clear();
+    }
+
+    internal void BeginFixedUpdate() => _inFixedUpdate = true;
+
+    internal void EndFixedUpdate()
+    {
+        _inFixedUpdate = false;
+        _fixed.Clear();
+    }
 
     public void PushEvents(IEnumerable<HostInputEvent> events) => _queued.AddRange(events);
 
@@ -181,158 +301,206 @@ public sealed class InputStateStore
         return Math.Sign(raw) * ((abs - dz) / (1.0 - dz));
     }
 
-    public void Step(InputFrameStore? frame, InputActionsStore actions)
+    public void Step(InputFrameStore? frame, InputActionsStore actions) =>
+        StepBatch(frame?.Events ?? [], frame, actions);
+
+    public void Step(IHostInput? input, InputActionsStore actions) =>
+        StepBatch(input?.Drain() ?? [], null, actions);
+
+    private void MaskHeldGamepads()
     {
-        var batch = new List<(HostInputEvent Event, bool Consumed)>();
-        if (frame is not null)
+        foreach (var (id, pad) in _gamepads)
         {
-            var events = frame.Events;
-            for (var i = 0; i < events.Count; i++) batch.Add((events[i], frame.IsConsumed(i)));
-        }
-        StepBatch(batch, actions);
-    }
-
-    public void Step(IHostInput? input, InputActionsStore actions)
-    {
-        var batch = new List<(HostInputEvent Event, bool Consumed)>();
-        if (input is not null)
-        {
-            foreach (var ev in input.Drain()) batch.Add((ev, false));
-        }
-        StepBatch(batch, actions);
-    }
-
-    private void StepBatch(List<(HostInputEvent Event, bool Consumed)> batch, InputActionsStore actions)
-    {
-        _lastActions = actions;
-        _keysJustPressed = new HashSet<string>(StringComparer.Ordinal);
-        _keysJustReleased = new HashSet<string>(StringComparer.Ordinal);
-        _mouseJustPressed = [];
-        _mouseJustReleased = [];
-        _mouseDx = 0;
-        _mouseDy = 0;
-        _wheelDx = 0;
-        _wheelDy = 0;
-
-        if (_queued.Count > 0)
-        {
-            foreach (var ev in _queued) batch.Add((ev, false));
-            _queued.Clear();
-        }
-
-        foreach (var (ev, consumed) in batch)
-        {
-            switch (ev)
+            // Only mutate our own mask, never a snapshot retained by the game.
+            var axes = (float[])pad.Axes.Clone();
+            var buttons = pad.Buttons;
+            if (_maskedPads.TryGetValue(id, out var mask))
             {
-                case KeyInputEvent ke:
-                    if (ke.Phase == KeyPhase.Down)
-                    {
-                        if (consumed) break;
-                        if (_keysDown.Add(ke.Code)) _keysJustPressed.Add(ke.Code);
-                    }
-                    else
-                    {
-                        if (_keysDown.Remove(ke.Code)) _keysJustReleased.Add(ke.Code);
-                    }
-                    break;
+                buttons |= mask.Buttons;
+                for (int i = 0; i < axes.Length; i++)
+                    if (Math.Abs(mask.Axes[i]) > DefaultDeadzone) axes[i] = mask.Axes[i];
+            }
+            _maskedPads[id] = new GamepadSnapshot(id, buttons, axes);
+        }
+        _gamepads.Clear();
+    }
 
-                case PointerInputEvent pe:
-                    if (consumed)
+    private void StepBatch(IReadOnlyList<HostInputEvent> events, InputFrameStore? frame, InputActionsStore actions)
+    {
+        _frame.Clear();
+        if (_lastActions is not null && (_lastActions != actions || _generation != actions.Generation))
+        {
+            _fixed.Clear();
+            _keysDown.Clear();
+            _mouseDown.Clear();
+            _touches.Clear();
+            _actionValues.Clear();
+            MaskHeldGamepads();
+        }
+        _lastActions = actions;
+        _generation = actions.Generation;
+        foreach (var (name, previous) in _actionValues)
+        {
+            if (actions.Names.Contains(name)) continue;
+            if (Math.Abs(previous) > 0.5) _frame.Actions.Add(new(name, false));
+            _actionValues.Remove(name);
+        }
+        EvaluateActions(actions);
+
+        for (var i = 0; i < events.Count; i++)
+            ApplyEvent(events[i], frame?.IsConsumed(i) ?? false, actions);
+        foreach (var ev in _queued)
+            ApplyEvent(ev, false, actions);
+        _queued.Clear();
+    }
+
+    private void ApplyEvent(HostInputEvent ev, bool consumed, InputActionsStore actions)
+    {
+        switch (ev)
+        {
+            case KeyInputEvent ke:
+                if (ke.Phase == KeyPhase.Down)
+                {
+                    if (consumed || ke.Repeat) return;
+                    LastDevice = InputDevice.KeyboardMouse;
+                    if (_keysDown.Add(ke.Code)) _frame.KeysPressed.Add(ke.Code);
+                }
+                else
+                {
+                    if (_keysDown.Remove(ke.Code)) _frame.KeysReleased.Add(ke.Code);
+                }
+                break;
+
+            case PointerInputEvent pe:
+                // A consumed move still sets the origin of the next absolute-position delta.
+                var previous = _lastPointer;
+                _lastPointer = (pe.X, pe.Y);
+                if (consumed)
+                {
+                    if (pe.Phase == PointerPhase.Up && pe.Button >= 0)
                     {
-                        if (pe.Phase == PointerPhase.Up && pe.Button >= 0)
-                        {
-                            if (_mouseDown.Remove(pe.Button)) _mouseJustReleased.Add(pe.Button);
-                        }
-                        else if (pe.Phase == PointerPhase.Cancel)
-                        {
-                            foreach (var b in _mouseDown) _mouseJustReleased.Add(b);
-                            _mouseDown.Clear();
-                        }
-                        break;
-                    }
-                    if (pe.Dx.HasValue || pe.Dy.HasValue)
-                    {
-                        _mouseDx += pe.Dx ?? 0.0;
-                        _mouseDy += pe.Dy ?? 0.0;
-                    }
-                    else
-                    {
-                        _mouseDx += pe.X - _mouseX;
-                        _mouseDy += pe.Y - _mouseY;
-                    }
-                    _mouseX = pe.X;
-                    _mouseY = pe.Y;
-                    if (pe.Phase == PointerPhase.Down && pe.Button >= 0)
-                    {
-                        if (_mouseDown.Add(pe.Button)) _mouseJustPressed.Add(pe.Button);
-                    }
-                    else if (pe.Phase == PointerPhase.Up && pe.Button >= 0)
-                    {
-                        if (_mouseDown.Remove(pe.Button)) _mouseJustReleased.Add(pe.Button);
+                        if (_mouseDown.Remove(pe.Button)) _frame.MouseReleased.Add(pe.Button);
                     }
                     else if (pe.Phase == PointerPhase.Cancel)
                     {
-                        foreach (var b in _mouseDown) _mouseJustReleased.Add(b);
+                        foreach (var b in _mouseDown) _frame.MouseReleased.Add(b);
                         _mouseDown.Clear();
                     }
                     break;
-
-                case WheelInputEvent we:
-                    if (consumed) break;
-                    _wheelDx += we.Dx;
-                    _wheelDy += we.Dy;
-                    break;
-
-                case GamepadInputEvent ge:
-                    if (ge.Connected)
-                    {
-                        _gamepads[ge.GamepadId] = new GamepadSnapshot(ge.GamepadId, ge.Buttons, GamepadTracker.NormalizeAxes(ge.Axes));
-                    }
-                    else
-                    {
-                        _gamepads.Remove(ge.GamepadId);
-                    }
-                    break;
-
-                case TouchInputEvent te:
-                    if (te.Phase is TouchPhase.Start or TouchPhase.Move)
-                    {
-                        if (consumed) break;
-                        _touches[te.TouchId] = new TouchPoint(te.TouchId, te.X, te.Y);
-                    }
-                    else
-                    {
-                        _touches.Remove(te.TouchId);
-                    }
-                    break;
-
-                case FocusInputEvent fe when !fe.Focused:
-                    foreach (var k in _keysDown) _keysJustReleased.Add(k);
-                    _keysDown.Clear();
-                    foreach (var b in _mouseDown) _mouseJustReleased.Add(b);
+                }
+                if (pe.Phase == PointerPhase.Down) LastDevice = InputDevice.KeyboardMouse;
+                if (pe.Dx.HasValue || pe.Dy.HasValue)
+                {
+                    _frame.MouseDx += pe.Dx ?? 0.0;
+                    _frame.MouseDy += pe.Dy ?? 0.0;
+                }
+                else
+                {
+                    _frame.MouseDx += pe.X - previous.X;
+                    _frame.MouseDy += pe.Y - previous.Y;
+                }
+                _mouseX = pe.X;
+                _mouseY = pe.Y;
+                if (pe.Phase == PointerPhase.Down && pe.Button >= 0)
+                {
+                    if (_mouseDown.Add(pe.Button)) _frame.MousePressed.Add(pe.Button);
+                }
+                else if (pe.Phase == PointerPhase.Up && pe.Button >= 0)
+                {
+                    if (_mouseDown.Remove(pe.Button)) _frame.MouseReleased.Add(pe.Button);
+                }
+                else if (pe.Phase == PointerPhase.Cancel)
+                {
+                    foreach (var b in _mouseDown) _frame.MouseReleased.Add(b);
                     _mouseDown.Clear();
-                    _touches.Clear();
-                    break;
-            }
+                }
+                break;
+
+            case WheelInputEvent we:
+                if (consumed) break;
+                LastDevice = InputDevice.KeyboardMouse;
+                _frame.WheelDx += we.Dx;
+                _frame.WheelDy += we.Dy;
+                break;
+
+            case GamepadInputEvent ge:
+                if (ge.Connected)
+                {
+                    var buttons = ge.Buttons;
+                    var axes = GamepadTracker.NormalizeAxes(ge.Axes);
+                    if (consumed) _maskedPads[ge.GamepadId] = new GamepadSnapshot(ge.GamepadId, buttons, (float[])axes.Clone());
+                    if (_maskedPads.TryGetValue(ge.GamepadId, out var mask))
+                    {
+                        var held = buttons & mask.Buttons;
+                        buttons &= ~held;
+                        var neutral = true;
+                        for (var i = 0; i < axes.Length; i++)
+                        {
+                            if (Math.Abs(mask.Axes[i]) <= DefaultDeadzone) continue;
+                            if (Math.Abs(axes[i]) <= DefaultDeadzone) mask.Axes[i] = 0;
+                            else { axes[i] = 0; neutral = false; }
+                        }
+                        if (neutral && held == GamepadButton.None) _maskedPads.Remove(ge.GamepadId);
+                        else if (held != mask.Buttons) _maskedPads[ge.GamepadId] = mask with { Buttons = held };
+                    }
+                    if (consumed) Array.Clear(axes);
+                    else if (buttons != GamepadButton.None || Array.Exists(axes, static a => Math.Abs(a) > DefaultDeadzone))
+                        LastDevice = InputDevice.Gamepad;
+                    _gamepads[ge.GamepadId] = new GamepadSnapshot(ge.GamepadId, buttons, axes);
+                }
+                else
+                {
+                    _gamepads.Remove(ge.GamepadId);
+                    _maskedPads.Remove(ge.GamepadId);
+                }
+                break;
+
+            case TouchInputEvent te:
+                if (te.Phase is TouchPhase.Start or TouchPhase.Move)
+                {
+                    if (consumed || (te.Phase == TouchPhase.Move && !_touches.ContainsKey(te.TouchId))) return;
+                    LastDevice = InputDevice.Touch;
+                    _touches[te.TouchId] = new TouchPoint(te.TouchId, te.X, te.Y);
+                }
+                else
+                {
+                    _touches.Remove(te.TouchId);
+                }
+                break;
+
+            case FocusInputEvent fe when !fe.Focused:
+                _frame.CancelPresses();
+                _fixed.CancelPresses();
+                MaskHeldGamepads();
+                foreach (var k in _keysDown) _frame.KeysReleased.Add(k);
+                _keysDown.Clear();
+                foreach (var b in _mouseDown) _frame.MouseReleased.Add(b);
+                _mouseDown.Clear();
+                _touches.Clear();
+                break;
         }
+        if (ev is KeyInputEvent or PointerInputEvent { Phase: not PointerPhase.Move } or GamepadInputEvent or FocusInputEvent
+            or TouchInputEvent { Phase: not TouchPhase.Move })
+            EvaluateActions(actions);
+    }
 
-        _prevPressed.Clear();
-        foreach (var a in _currPressed) _prevPressed.Add(a);
-        _currPressed.Clear();
-        _actionValues.Clear();
-
-        foreach (var name in actions.ActionNames())
+    private void EvaluateActions(InputActionsStore actions)
+    {
+        foreach (var name in actions.Names)
         {
             var sum = 0.0;
-            foreach (var b in actions.BindingsOf(name)) sum += EvalBinding(b);
-            var clamped = Math.Clamp(sum, -1.0, 1.0);
-            _actionValues[name] = clamped;
-            if (Math.Abs(clamped) > 0.5) _currPressed.Add(name);
+            var bindings = actions.BindingsOf(name);
+            for (var i = 0; i < bindings.Count; i++) sum += EvalBinding(bindings[i]);
+            var wasPressed = IsPressed(name);
+            _actionValues[name] = Math.Clamp(sum, -1.0, 1.0);
+            var pressed = IsPressed(name);
+            if (pressed != wasPressed) _frame.Actions.Add(new(name, pressed));
         }
     }
 
     private double EvalBinding(InputBinding binding) => binding switch
     {
+        TouchBinding tb => _touches.Count > 0 ? tb.Scale : 0.0,
         KeyBinding kb => _keysDown.Contains(kb.Code) ? kb.Scale : 0.0,
         MouseButtonBinding mb => _mouseDown.Contains(mb.Button) ? mb.Scale : 0.0,
         GamepadButtonBinding gb => EvalGamepadButton(gb),
@@ -376,23 +544,26 @@ public sealed class InputStateStore
     }
 
     public bool IsKeyDown(string code) => _keysDown.Contains(code);
-    public bool IsKeyJustPressed(string code) => _keysJustPressed.Contains(code);
-    public bool IsKeyJustReleased(string code) => _keysJustReleased.Contains(code);
+    public bool IsKeyJustPressed(string code) => Current.KeysPressed.Contains(code);
+    public bool IsKeyJustReleased(string code) => Current.KeysReleased.Contains(code);
     public bool IsMouseDown(int button) => _mouseDown.Contains(button);
-    public bool IsMouseJustPressed(int button) => _mouseJustPressed.Contains(button);
-    public bool IsMouseJustReleased(int button) => _mouseJustReleased.Contains(button);
+    public bool IsMouseJustPressed(int button) => Current.MousePressed.Contains(button);
+    public bool IsMouseJustReleased(int button) => Current.MouseReleased.Contains(button);
     public (double X, double Y) MousePosition => (_mouseX, _mouseY);
-    public (double Dx, double Dy) MouseDelta => (_mouseDx, _mouseDy);
-    public (double Dx, double Dy) WheelDelta => (_wheelDx, _wheelDy);
+    public (double Dx, double Dy) MouseDelta => (Current.MouseDx, Current.MouseDy);
+    public (double Dx, double Dy) WheelDelta => (Current.WheelDx, Current.WheelDy);
     public GamepadSnapshot? Gamepad(int gamepadId = 0) => _gamepads.TryGetValue(gamepadId, out var gp) ? gp : null;
     public IReadOnlyList<GamepadSnapshot> ConnectedGamepads() => _gamepads.Values.OrderBy(g => g.GamepadId).ToArray();
     public IReadOnlyList<TouchPoint> Touches() => _touches.Values.OrderBy(t => t.TouchId).ToArray();
     public IReadOnlyList<string> PressedKeys() => _keysDown.OrderBy(k => k, StringComparer.Ordinal).ToArray();
     public IReadOnlyList<int> PressedMouseButtons() => _mouseDown.OrderBy(b => b).ToArray();
     public double ActionValue(string action) => _actionValues.GetValueOrDefault(action, 0.0);
-    public bool IsPressed(string action) => _currPressed.Contains(action);
-    public bool JustPressed(string action) => _currPressed.Contains(action) && !_prevPressed.Contains(action);
-    public bool JustReleased(string action) => !_currPressed.Contains(action) && _prevPressed.Contains(action);
+    public bool IsPressed(string action) => Math.Abs(ActionValue(action)) > 0.5;
+    public bool JustPressed(string action) => Current.Actions.Contains(new(action, true));
+    public bool JustReleased(string action) => Current.Actions.Contains(new(action, false));
+
+    /// <summary>Ordered changes, including repeated taps. Valid only within the current update.</summary>
+    public ReadOnlySpan<InputActionTransition> ActionTransitions => CollectionsMarshal.AsSpan(Current.Actions);
 
     public (double X, double Y) Axis2d(string name)
     {

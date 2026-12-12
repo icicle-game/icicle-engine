@@ -39,6 +39,29 @@ public sealed class IoTests : IDisposable
     }
 
     [Fact]
+    public async Task TemplateCopiesGetIndependentPersistentStorageIds()
+    {
+        var root = CreateTempDir();
+        var source = Directory.CreateDirectory(Path.Combine(root, "templates", "example")).FullName;
+        var manifest = new ProjectManifest(ProjectManifest.CurrentFormat, "icicle.script:Src/Game.cs", "Assets", "Src",
+            Settings: new JsonObject { ["lang"] = "zh" });
+        File.WriteAllText(Path.Combine(source, "project.icicle"), ProjectManifestCodec.ToToml(manifest));
+        async Task<string> Copy(string name)
+        {
+            var target = Path.Combine(root, name);
+            await ProjectTemplateCopier.CopyProjectTemplateAsync(Path.Combine(root, "templates"), "example", target);
+            var saved = ProjectManifestCodec.FromToml(File.ReadAllText(Path.Combine(target, "project.icicle")));
+            Assert.Equal("zh", saved.Settings!["lang"]!.GetValue<string>());
+            var id = saved.Settings["storageId"]?.GetValue<string>();
+            Assert.True(Guid.TryParseExact(id, "N", out _));
+            Assert.Equal(id, ProjectManifestCodec.FromToml(ProjectManifestCodec.ToToml(saved)).Settings!["storageId"]!.GetValue<string>());
+            return id!;
+        }
+        Assert.NotEqual(await Copy("one"), await Copy("two"));
+        Assert.Null(manifest.Settings!["storageId"]);
+    }
+
+    [Fact]
     public async Task WriteWholeAsyncCreatesMissingParentsAndWritesAtomicallyUnderConcurrency()
     {
         var dir = CreateTempDir("icicle-io-fs-");
@@ -74,6 +97,26 @@ public sealed class IoTests : IDisposable
 
         await Assert.ThrowsAnyAsync<Exception>(() => AtomicFile.WriteWholeAsync(targetAsDir, "payload"u8.ToArray()));
         Assert.Equal(["occupied"], new DirectoryInfo(dir).GetFileSystemInfos().Select(f => f.Name).ToArray());
+    }
+
+    [Fact]
+    public async Task CancelledStreamWriteLeavesTheOriginalFileAndCleansStaging()
+    {
+        var dir = CreateTempDir();
+        var file = Path.Combine(dir, "content.icpak");
+        await File.WriteAllTextAsync(file, "previous");
+        using var cts = new CancellationTokenSource();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => AtomicFile.WriteStreamAsync(
+            file, async (stream, ct) =>
+            {
+                await stream.WriteAsync("next"u8.ToArray(), ct);
+                cts.Cancel();
+                return 4;
+            }, cancellationToken: cts.Token));
+
+        Assert.Equal("previous", await File.ReadAllTextAsync(file));
+        Assert.Equal([file], Directory.GetFiles(dir));
     }
 
     [Fact]
@@ -693,6 +736,10 @@ public sealed class IoTests : IDisposable
         Assert.Equal(utf8Payload, seen[^1].Body);
         Assert.DoesNotContain('\uFFFD', seen[^1].Body);
 
+        var largestLimit = await LocalInspectionHttp.HandleAsync(
+            Req("POST", "/__icicle/rpc", body: new MemoryStream("{}"u8.ToArray())), handler, maxBodyBytes: int.MaxValue);
+        Assert.Equal(200, largestLimit.StatusCode);
+
         // Request bodies exceeding maxBodyBytes are rejected with 413 without calling the handler.
         Assert.Equal(16 * 1024 * 1024, LocalInspectionHttp.DefaultMaxRequestBodyBytes);
         var seenCount = seen.Count;
@@ -772,6 +819,29 @@ public sealed class IoTests : IDisposable
         Assert.Equal(1, Volatile.Read(ref nextCalls));
 
         await serverTask;
+    }
+
+    [Fact]
+    public async Task EndpointCleanupUsesOnlySuccessfullyPublishedUrls()
+    {
+        var root = CreateTempDir();
+        var file = Path.Combine(root, EndpointFile.EndpointFileName);
+        const string oldUrl = "http://127.0.0.1:4100";
+        const string newUrl = "http://127.0.0.1:4101";
+        await using var owner = EndpointFileHandle.Create(root);
+        await owner.WriteAsync(oldUrl, ["edit"]);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            owner.WriteAsync(newUrl, ["main"], new CancellationToken(true)));
+        await owner.CloseAsync();
+        Assert.False(File.Exists(file));
+
+        await using var other = EndpointFileHandle.Create(root);
+        await other.WriteAsync(newUrl, ["edit"]);
+        await using var cancelled = EndpointFileHandle.Create(root);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            cancelled.WriteAsync(newUrl, ["main"], new CancellationToken(true)));
+        await cancelled.CloseAsync();
+        Assert.Equal(newUrl, await EndpointFileHandle.EndpointUrlAsync("auto", root));
     }
 
     [Fact]
@@ -968,6 +1038,12 @@ public sealed class IoTests : IDisposable
 
         var vsCodeSettings = await File.ReadAllTextAsync(Path.Combine(destParticles, ".vscode", "settings.json"));
         Assert.Contains("\"*.animgraph\": \"toml\"", vsCodeSettings, StringComparison.Ordinal);
+
+        foreach (var extension in new[] { "tilemap", "tileset", "locale", "logic", "terrain" })
+        {
+            Assert.Contains($"*.{extension} text eol=lf linguist-language=TOML\n", gitattributes, StringComparison.Ordinal);
+            Assert.Contains($"\"*.{extension}\": \"toml\"", vsCodeSettings, StringComparison.Ordinal);
+        }
 
         var gitignore = await File.ReadAllTextAsync(Path.Combine(destParticles, ".gitignore"));
         Assert.Contains(".icicle/\n", gitignore, StringComparison.Ordinal);

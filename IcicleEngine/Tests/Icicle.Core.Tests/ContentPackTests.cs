@@ -408,6 +408,28 @@ public sealed class ContentPackTests
     }
 
     [Fact]
+    public void SelectiveDeltaRestrictsAssetsChunksIdsAndTombstonesToTheSameFiles()
+    {
+        var selection = Assert.Single(ContentPackPatch.ParseAssetSelectors(["Assets/Keep/"], "Src"));
+        var result = ContentPackPatch.ComputeDelta(new ContentPackDeltaInput
+        {
+            BuildTimestamp = 2,
+            AssetFilter = selection.MatchesKey,
+            BaseManifest = new AssetManifest(AssetManifest.CurrentFormat,
+                new Dictionary<string, string> { ["Assets/Keep/old"] = "old", ["Assets/Other/old"] = "old" },
+                new Dictionary<string, string>()),
+            CurrentAssets = new Dictionary<string, byte[]> { ["Assets/Keep/a"] = [1], ["Assets/Other/b"] = [2] },
+            CurrentIds = new Dictionary<string, string> { ["Assets/Keep/a"] = "a100000001", ["Assets/Other/b"] = "b100000001" },
+            CurrentChunks = new Dictionary<string, byte[]> { ["Assets/Keep/a#0"] = [3], ["Assets/Other/b#0"] = [4] },
+        });
+        Assert.Equal(["Assets/Keep/a"], result.WriteRequest.Assets.Keys);
+        Assert.Equal(["Assets/Keep/a"], result.WriteRequest.Ids!.Keys);
+        Assert.Equal(["Assets/Keep/a#0"], result.WriteRequest.Chunks!.Keys);
+        Assert.Equal(["Assets/Keep/old"], result.WriteRequest.Deleted);
+        Assert.Equal(1, result.AddedAssets);
+    }
+
+    [Fact]
     public async Task ContentPackPatchValidatesNamesSelectorsAndComputesSubAssetDeltaInProcess()
     {
         Assert.True(ContentPackPatch.IsSafeBundleName("MyGame-1.0"));
@@ -418,6 +440,8 @@ public sealed class ContentPackTests
         Assert.False(ContentPackPatch.IsSafeBundleName("a/b"));
         Assert.False(ContentPackPatch.IsSafeBundleName("a:b"));
         Assert.False(ContentPackPatch.IsSafeBundleName("a*b"));
+        Assert.False(ContentPackPatch.IsSafeBundleName("game\0name"));
+        Assert.False(ContentPackPatch.IsSafeBundleName("game\nname"));
 
         Assert.Throws<IcicleError>(() => ContentPackPatch.ParseAssetSelectors(["Src/Game.cs"], "Src"));
         Assert.Throws<IcicleError>(() => ContentPackPatch.ParseAssetSelectors(["Src/helper.txt"], "Src"));

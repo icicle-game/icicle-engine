@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
+using Icicle.Editor.I18n;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 
@@ -16,6 +18,8 @@ namespace Icicle.Generators;
 [Generator(LanguageNames.CSharp)]
 public sealed class I18nCatalogGenerator : IIncrementalGenerator
 {
+    private static readonly Regex PlaceholderRegex = new(MessagePlaceholders.Pattern, RegexOptions.CultureInvariant);
+
     private static readonly DiagnosticDescriptor MissingTranslation = new(
         id: "ICICLE003",
         title: "Missing i18n translation key",
@@ -202,45 +206,8 @@ public sealed class I18nCatalogGenerator : IIncrementalGenerator
         return sb.ToString();
     }
 
-    private static string[] ExtractPlaceholders(string template)
-    {
-        HashSet<string>? set = null;
-        for (var i = 0; i < template.Length; i++)
-        {
-            var ch = template[i];
-            if (ch == '{')
-            {
-                if (i + 1 < template.Length && template[i + 1] == '{')
-                {
-                    i++;
-                    continue;
-                }
-                var end = template.IndexOf('}', i + 1);
-                if (end < 0) break;
-                var nameEnd = i + 1;
-                while (nameEnd < end && template[nameEnd] != ',' && template[nameEnd] != ':')
-                    nameEnd++;
-                if (nameEnd > i + 1)
-                {
-                    var name = template.Substring(i + 1, nameEnd - (i + 1));
-                    (set ??= new HashSet<string>(StringComparer.Ordinal)).Add(name);
-                }
-                i = end;
-            }
-            else if (ch == '}' && i + 1 < template.Length && template[i + 1] == '}')
-            {
-                i++;
-            }
-        }
-
-        if (set is null || set.Count == 0)
-            return Array.Empty<string>();
-
-        var arr = new string[set.Count];
-        set.CopyTo(arr);
-        Array.Sort(arr, StringComparer.Ordinal);
-        return arr;
-    }
+    private static string[] ExtractPlaceholders(string template) =>
+        MessagePlaceholders.Names(PlaceholderRegex.Matches(template));
 
     private static bool SequenceEqual(string[] a, string[] b)
     {
@@ -275,7 +242,7 @@ public sealed class I18nCatalogGenerator : IIncrementalGenerator
         if (json.Length > 0 && json[0] == '\uFEFF')
             pos = 1;
         SkipWhitespace(json, ref pos);
-        if (!ParseObject(json, ref pos, string.Empty, entries, out error))
+        if (!ParseObject(json, ref pos, null, entries, out error))
             return false;
         SkipWhitespace(json, ref pos);
         if (pos != json.Length)
@@ -289,7 +256,7 @@ public sealed class I18nCatalogGenerator : IIncrementalGenerator
     private static bool ParseObject(
         string json,
         ref int pos,
-        string prefix,
+        string? section,
         List<(string Key, string Value)> entries,
         out string error)
     {
@@ -320,22 +287,21 @@ public sealed class I18nCatalogGenerator : IIncrementalGenerator
             }
             pos++;
             SkipWhitespace(json, ref pos);
-            var fullKey = prefix.Length == 0 ? key : prefix + "." + key;
-            if (pos < json.Length && json[pos] == '{')
+            if (section is null)
             {
-                if (!ParseObject(json, ref pos, fullKey, entries, out error))
+                if (!ParseObject(json, ref pos, key, entries, out error))
                     return false;
-            }
-            else if (pos < json.Length && json[pos] == '"')
-            {
-                if (!ParseString(json, ref pos, out var value, out error))
-                    return false;
-                entries.Add((fullKey, value));
             }
             else
             {
-                error = $"expected string or object value for '{fullKey}' at index {pos}";
-                return false;
+                if (pos >= json.Length || json[pos] != '"')
+                {
+                    error = $"expected string value for '{section}.{key}' at index {pos}";
+                    return false;
+                }
+                if (!ParseString(json, ref pos, out var value, out error))
+                    return false;
+                entries.Add(($"{section}.{key}", value));
             }
 
             SkipWhitespace(json, ref pos);

@@ -3,6 +3,37 @@ using System.Runtime.CompilerServices;
 
 namespace Icicle.Core;
 
+/// <summary>Per-App game time controls. Changes take effect at the next Step boundary.</summary>
+public sealed class GameClock
+{
+    private double _scale = 1;
+    public double Scale
+    {
+        get => _scale;
+        set
+        {
+            if (!double.IsFinite(value) || value < 0) throw new ArgumentOutOfRangeException(nameof(value));
+            _scale = value;
+        }
+    }
+
+    public bool Paused { get; set; }
+    public bool Stopped { get; private set; }
+    public double UnscaledDelta { get; private set; }
+    public double UnscaledElapsed { get; private set; }
+
+    internal double Advance(double delta)
+    {
+        var stopped = Paused || Scale == 0;
+        var scaled = stopped ? 0 : delta * Scale;
+        if (scaled > float.MaxValue) throw new ArgumentOutOfRangeException(nameof(delta));
+        UnscaledDelta = delta;
+        UnscaledElapsed += delta;
+        Stopped = stopped;
+        return scaled;
+    }
+}
+
 /// <summary>Core built-in ECS Resource definitions.</summary>
 public static class CoreResources
 {
@@ -32,6 +63,7 @@ public static class CoreResources
             ("s", FieldSchema.Array(FieldSchema.U32, 8))),
         state: true);
 
+    public static ResourceDefinition Clock { get; } = ResourceDefinition.DefineObject<GameClock>("icicle.GameClock", state: false);
     public static ResourceDefinition StepNumber => Core.StepNumber.Resource;
     public static ResourceDefinition Assets => AssetStore.Resource;
     public static ResourceDefinition ScreenMessages => ScreenState.Resource;

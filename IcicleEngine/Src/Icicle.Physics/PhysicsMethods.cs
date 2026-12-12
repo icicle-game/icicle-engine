@@ -11,13 +11,6 @@ public static class PhysicsMethods
 {
     private static readonly JsonObject NumberArraySchema = JsonSchemaValidator.ArraySchema(JsonSchemaValidator.NumberSchema());
     private static readonly JsonObject DimSchema = JsonSchemaValidator.EnumSchema("3d", "2d");
-    private static readonly JsonObject EntityRefSchema = new()
-    {
-        ["anyOf"] = new JsonArray(
-            new JsonObject { ["type"] = "integer", ["minimum"] = 0 },
-            new JsonObject { ["type"] = "string" }),
-    };
-
     private static JsonObject ShapeSchema => JsonSchemaValidator.ObjectSchema(
         new Dictionary<string, JsonObject>
         {
@@ -41,7 +34,7 @@ public static class PhysicsMethods
     private static JsonObject HitSchema => JsonSchemaValidator.ObjectSchema(
         new Dictionary<string, JsonObject>
         {
-            ["entity"] = JsonSchemaValidator.IntegerSchema(0),
+            ["entity"] = FieldSchema.EntityRef.JsonSchema,
             ["distance"] = JsonSchemaValidator.NumberSchema(),
             ["point"] = NumberArraySchema,
             ["normal"] = NumberArraySchema,
@@ -58,14 +51,14 @@ public static class PhysicsMethods
     private static JsonObject EntitiesResultSchema => JsonSchemaValidator.ObjectSchema(
         new Dictionary<string, JsonObject>
         {
-            ["entities"] = JsonSchemaValidator.ArraySchema(JsonSchemaValidator.IntegerSchema(0)),
+            ["entities"] = JsonSchemaValidator.ArraySchema(FieldSchema.EntityRef.JsonSchema),
         },
         required: ["entities"]);
 
     private static JsonObject BodyResultSchema => JsonSchemaValidator.ObjectSchema(
         new Dictionary<string, JsonObject>
         {
-            ["entity"] = JsonSchemaValidator.IntegerSchema(0),
+            ["entity"] = FieldSchema.EntityRef.JsonSchema,
             ["handle"] = JsonSchemaValidator.IntegerSchema(0),
             ["sleeping"] = JsonSchemaValidator.BoolSchema(),
             ["mass"] = JsonSchemaValidator.NumberSchema(),
@@ -285,7 +278,7 @@ public static class PhysicsMethods
 
     private static JsonObject HitToJson(in QueryHit h) => new()
     {
-        ["entity"] = h.Entity.Raw,
+        ["entity"] = ValueCodec.EncodeEntityId(h.Entity),
         ["distance"] = (double)h.Distance,
         ["point"] = FloatArray(h.Point.X, h.Point.Y, h.Point.Z),
         ["normal"] = FloatArray(h.Normal.X, h.Normal.Y, h.Normal.Z),
@@ -293,7 +286,7 @@ public static class PhysicsMethods
 
     private static JsonObject Hit2DToJson(in QueryHit2D h) => new()
     {
-        ["entity"] = h.Entity.Raw,
+        ["entity"] = ValueCodec.EncodeEntityId(h.Entity),
         ["distance"] = (double)h.Distance,
         ["point"] = FloatArray(h.Point.X, h.Point.Y),
         ["normal"] = FloatArray(h.Normal.X, h.Normal.Y),
@@ -301,7 +294,7 @@ public static class PhysicsMethods
 
     private static JsonObject BodyToJson(in PhysicsBodyInfo b) => new()
     {
-        ["entity"] = b.Entity.Raw,
+        ["entity"] = ValueCodec.EncodeEntityId(b.Entity),
         ["handle"] = b.Handle,
         ["sleeping"] = b.Sleeping,
         ["mass"] = (double)b.Mass,
@@ -314,7 +307,7 @@ public static class PhysicsMethods
     private static JsonArray EntitiesToJson(ReadOnlySpan<Entity> entities)
     {
         var arr = new JsonArray();
-        foreach (var e in entities) arr.Add((JsonNode?)JsonValue.Create(e.Raw));
+        foreach (var e in entities) arr.Add((JsonNode?)ValueCodec.EncodeEntityId(e));
         return arr;
     }
 
@@ -334,7 +327,7 @@ public static class PhysicsMethods
                 ["maxDistance"] = JsonSchemaValidator.NumberSchema(),
                 ["all"] = JsonSchemaValidator.BoolSchema(),
                 ["mask"] = JsonSchemaValidator.IntegerSchema(0),
-                ["exclude"] = JsonSchemaValidator.ArraySchema(EntityRefSchema),
+                ["exclude"] = JsonSchemaValidator.ArraySchema(ValueCodec.EntityRefSchema),
             },
             required: ["origin", "direction", "maxDistance"]),
         HitsResultSchema,
@@ -387,7 +380,7 @@ public static class PhysicsMethods
                 ["direction"] = NumberArraySchema,
                 ["maxDistance"] = JsonSchemaValidator.NumberSchema(),
                 ["mask"] = JsonSchemaValidator.IntegerSchema(0),
-                ["exclude"] = JsonSchemaValidator.ArraySchema(EntityRefSchema),
+                ["exclude"] = JsonSchemaValidator.ArraySchema(ValueCodec.EntityRefSchema),
             },
             required: ["shape", "pose", "direction", "maxDistance"]),
         HitsResultSchema,
@@ -429,7 +422,7 @@ public static class PhysicsMethods
                 ["shape"] = ShapeSchema,
                 ["pose"] = PoseSchema,
                 ["mask"] = JsonSchemaValidator.IntegerSchema(0),
-                ["exclude"] = JsonSchemaValidator.ArraySchema(EntityRefSchema),
+                ["exclude"] = JsonSchemaValidator.ArraySchema(ValueCodec.EntityRefSchema),
             },
             required: ["shape", "pose"]),
         EntitiesResultSchema,
@@ -465,7 +458,7 @@ public static class PhysicsMethods
                 ["dim"] = DimSchema,
                 ["point"] = NumberArraySchema,
                 ["mask"] = JsonSchemaValidator.IntegerSchema(0),
-                ["exclude"] = JsonSchemaValidator.ArraySchema(EntityRefSchema),
+                ["exclude"] = JsonSchemaValidator.ArraySchema(ValueCodec.EntityRefSchema),
             },
             required: ["point"]),
         EntitiesResultSchema,
@@ -484,7 +477,7 @@ public static class PhysicsMethods
         "Describes an Entity's RigidBody as held by the Physics World: handle, sleep, mass, pose, and velocity.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(
-            new Dictionary<string, JsonObject> { ["entity"] = EntityRefSchema },
+            new Dictionary<string, JsonObject> { ["entity"] = ValueCodec.EntityRefSchema },
             required: ["entity"]),
         BodyResultSchema,
         static (p, ctx) =>

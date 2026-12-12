@@ -893,6 +893,44 @@ public sealed class ExtractHotPathGpuTests
         };
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RefusedTextureKeepsItsHandleOnMagentaEvenAfterLayerReuse(bool reload)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        await using var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new TestGpuHost(gpu)));
+        await app.StartAsync();
+        var residency = app.World.GetObjectResource<AssetResidency>(AssetResidency.Resource)!;
+        var renderer = app.World.GetObjectResource<Renderer>(Renderer.Resource)!;
+        renderer.Pages.Budgets = new Dictionary<string, ulong> { ["wrap/rgba8unorm-srgb/512"] = 0 };
+        var table = renderer.Textures;
+        uint[] Slot(uint h) => table.Words.Slice((int)h * TextureTable.WordsPerEntry, TextureTable.WordsPerEntry).ToArray();
+        static BakedTexture Wrap(int size) => SolidTexture(0, 0, 0) with
+        {
+            Usage = TextureUsage.Wrap, Width = size, Height = size, SourceSize = (size, size),
+            Levels = [new byte[size * size * 4]],
+        };
+
+        const string reference = "icicle.texture:test/a.tex";
+        var handle = app.Assets.Create(reference, Wrap(reload ? 256 : 512));
+        app.Step(1.0 / 60.0);
+        var texture = residency.TextureHandleOf(handle);
+        if (reload)
+        {
+            var original = Slot(texture);
+            app.Assets.Replace(reference, Wrap(512));
+            var other = app.Assets.Create("icicle.texture:test/b.tex", Wrap(256));
+            app.Step(1.0 / 60.0);
+            Assert.Equal(original, Slot(residency.TextureHandleOf(other)));
+        }
+        Assert.Equal("refused", residency.Report().Assets.Single(a => a.Asset == reference).Placement);
+        Assert.Equal(AssetState.Ready, app.Assets.GetInfo(handle)!.State);
+        Assert.Equal(texture, residency.TextureHandleOf(handle));
+        table.Place("expected", renderer.Pages.Magenta);
+        Assert.Equal(Slot(table.HandleOf("expected")), Slot(texture));
+    }
+
     [Fact]
     public async Task AssetResidencyTextureHandleOfCachesZeroAllocAndInvalidatesOnReleaseAndReplace()
     {

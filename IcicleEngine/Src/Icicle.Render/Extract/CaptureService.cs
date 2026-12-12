@@ -545,7 +545,7 @@ fn picked(position: vec4f) -> u32 {
                 return empty;
             }
 
-            var res = new JsonObject { ["entity"] = hit.Value.Entity.Raw };
+            var res = new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(hit.Value.Entity) };
             if (hit.Value.SceneId is not null) res["sceneId"] = hit.Value.SceneId;
             if (depth > 0f && viewIdx >= 0 && viewIdx < views.Count)
                 res["point"] = RenderJson.Floats(Unproject(views[viewIdx], x, y, depth));
@@ -619,7 +619,7 @@ fn picked(position: vec4f) -> u32 {
             var arr = new JsonArray();
             foreach (var entry in byEntity.Values.OrderByDescending(static e => e.Pixels).ThenBy(static e => e.FirstSeen))
             {
-                var item = new JsonObject { ["entity"] = entry.Entity.Raw };
+                var item = new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(entry.Entity) };
                 if (entry.SceneId is not null) item["sceneId"] = entry.SceneId;
                 arr.Add((JsonNode?)item);
             }

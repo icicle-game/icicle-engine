@@ -45,6 +45,9 @@ rm -rf "$stage"
 mkdir -p "$stage"
 
 dotnet publish "$ROOT/Src/Icicle.Cli/Icicle.Cli.csproj" -c Release -r "$RID" --self-contained true -p:Version="$VERSION" -o "$stage"
+for f in System.Text.Json.SourceGeneration.dll Icicle.Generators.dll LICENSES/dotnet-LICENSE.txt LICENSES/dotnet-ThirdPartyNotices.txt; do
+  [[ -f "$stage/$f" ]] || { echo "error: missing compiler dependency or notice $f" >&2; exit 1; }
+done
 # Debug symbols stay out of the bundle.
 find "$stage" -maxdepth 1 \( -name '*.pdb' -o -name '*.dbg' \) -delete
 

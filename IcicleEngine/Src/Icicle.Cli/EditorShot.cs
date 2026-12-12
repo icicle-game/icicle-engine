@@ -720,7 +720,7 @@ public static class EditorShot
             },
             ["play-viewport"] = async (editor, main, play, ct) =>
             {
-                await SelectLastEntityAsync(editor, main, play, ct).ConfigureAwait(false);
+                await SelectEntityAsync(editor, main, required: false, ct).ConfigureAwait(false);
                 await RunCommandAsync(editor, "play.toggle", null, ct).ConfigureAwait(false);
                 await RunCommandAsync(editor, "play.pause", null, ct).ConfigureAwait(false);
                 for (var i = 0; i < 40; i++)
@@ -736,7 +736,10 @@ public static class EditorShot
         return map.ToFrozenDictionary(StringComparer.Ordinal);
     }
 
-    private static async Task SelectLastEntityAsync(ProtocolClient editor, ProtocolClient main, ProtocolClient _, CancellationToken ct)
+    private static Task SelectLastEntityAsync(ProtocolClient editor, ProtocolClient main, ProtocolClient _, CancellationToken ct) =>
+        SelectEntityAsync(editor, main, required: true, ct);
+
+    private static async Task SelectEntityAsync(ProtocolClient editor, ProtocolClient main, bool required, CancellationToken ct)
     {
         var saved = await main.CallAsync("scene.save", new JsonObject(), ct).ConfigureAwait(false) as JsonObject;
         var entities = saved?["scene"]?["entities"] as JsonArray;
@@ -754,6 +757,7 @@ public static class EditorShot
         }
         if (picked is null)
         {
+            if (!required) return;
             throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
                 "The \"selected\" state needs a start Scene with an Entity that has a Scene Id.");

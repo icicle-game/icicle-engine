@@ -17,7 +17,7 @@ public static class BoundsMethod
             ["required"] = RenderJson.Strings("entities"),
             ["properties"] = new JsonObject
             {
-                ["entities"] = new JsonObject { ["type"] = "array", ["items"] = RenderJson.EntityRefSchema() },
+                ["entities"] = new JsonObject { ["type"] = "array", ["items"] = ValueCodec.EntityRefSchema },
             },
             ["additionalProperties"] = false,
         },
@@ -49,7 +49,7 @@ public static class BoundsMethod
 
             for (var i = 0; i < entArr.Count; i++)
             {
-                var entity = RenderJson.ResolveEntity(world, entArr[i], $"entities[{i}]");
+                var entity = ValueCodec.ResolveEntity(world, entArr[i], $"entities[{i}]");
                 var gRec = world.Get(entity, CoreComponents.GlobalTransform);
                 if (gRec is null) continue;
 

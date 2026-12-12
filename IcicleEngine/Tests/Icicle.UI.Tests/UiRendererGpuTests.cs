@@ -1201,6 +1201,25 @@ public sealed class UiRendererGpuTests
     }
 
     [Fact]
+    public async Task UiUsesUnscaledTimeDuringSlowMotionAndPause()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestUiGpuHost(gpu, new HostInputQueue());
+        await using var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default, HostInputPlugin.Instance, UiPlugin.Plugin], Host: host));
+        await app.StartAsync();
+        var runtime = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;
+        app.Step(0);
+        var start = runtime.Clock();
+        app.Clock.Scale = 0.25;
+        app.Step(0.4);
+        Assert.Equal(400, runtime.Clock() - start, 3);
+        app.Clock.Paused = true;
+        app.Step(5);
+        Assert.Equal(5400, runtime.Clock() - start, 3);
+    }
+
+    [Fact]
     public async Task UiPluginRendersHudOver3dHandlesScaledInputAndWorldSurfaceRaycastAndRpcs()
     {
         const int width = 128;

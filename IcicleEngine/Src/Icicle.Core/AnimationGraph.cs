@@ -1955,13 +1955,6 @@ public static class AnimationGraphRuntime
             modes[0], modes[1], modes[2], modes[3]);
     }
 
-    private static JsonObject EntityRefSchema => new()
-    {
-        ["anyOf"] = new JsonArray(
-            new JsonObject { ["type"] = "integer", ["minimum"] = 0 },
-            new JsonObject { ["type"] = "string" }),
-    };
-
     private static JsonObject ParamValueSchema => new()
     {
         ["anyOf"] = new JsonArray(
@@ -1976,7 +1969,7 @@ public static class AnimationGraphRuntime
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
             {
-                ["entity"] = EntityRefSchema,
+                ["entity"] = ValueCodec.EntityRefSchema,
                 ["name"] = JsonSchemaValidator.StringSchema(),
                 ["value"] = ParamValueSchema,
             },
@@ -2039,7 +2032,7 @@ public static class AnimationGraphRuntime
 
             return new JsonObject
             {
-                ["entity"] = e.Raw,
+                ["entity"] = ValueCodec.EncodeEntityId(e),
                 ["name"] = paramName,
                 ["type"] = paramDef.Type.ToWireName(),
                 ["value"] = paramDef.Type == AnimationParameterType.Float
@@ -2053,7 +2046,7 @@ public static class AnimationGraphRuntime
         "Inspects the resolved active state, transition progress, and named parameters of an Entity's icicle.AnimationController.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(
-            new Dictionary<string, JsonObject> { ["entity"] = EntityRefSchema },
+            new Dictionary<string, JsonObject> { ["entity"] = ValueCodec.EntityRefSchema },
             required: ["entity"]),
         JsonSchemaValidator.OpenObjectSchema(),
         static (p, ctx) =>
@@ -2095,7 +2088,7 @@ public static class AnimationGraphRuntime
 
             var result = new JsonObject
             {
-                ["entity"] = e.Raw,
+                ["entity"] = ValueCodec.EncodeEntityId(e),
                 ["graph"] = graphRef is not null ? JsonValue.Create(graphRef) : null,
                 ["ready"] = graph is not null,
                 ["enabled"] = ctrl.Enabled != 0u,

@@ -153,8 +153,10 @@ public sealed class TextLayout
         return j;
     }
 
-    private int LineOf(int index)
+    /// <summary>Returns the caret's line, preferring the following line at a soft wrap, or -1 if no lines are visible.</summary>
+    public int LineOf(int index)
     {
+        if (_lineStates.Length == 0) return -1;
         var l = 0;
         while (l + 1 < _lineStates.Length && _lineStates[l + 1].Start <= index)
             l++;
@@ -456,9 +458,10 @@ public static class TextLayoutEngine
             fit = -1;
         }
 
-        var truncated = lines.Count > limit;
-        if (truncated)
+        var omittedLines = lines.Count > limit;
+        if (omittedLines)
             lines.RemoveRange(limit, lines.Count - limit);
+        var truncated = omittedLines;
 
         int SpanAtOrZero(int index) => n == 0 ? 0 : spanAt[Math.Clamp(index, 0, n - 1)];
 
@@ -471,7 +474,7 @@ public static class TextLayoutEngine
         {
             var line = lines[i];
             var over = maxWidth is not null && RangeWidth(line.Start, line.VisibleEnd) > maxWidth.Value + Epsilon;
-            var last = truncated && i == lines.Count - 1;
+            var last = omittedLines && i == lines.Count - 1;
             if (!over && !last)
                 continue;
 

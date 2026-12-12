@@ -497,6 +497,25 @@ public sealed class UiTreeTests
     }
 
     [Fact]
+    public void StaticMenuBuildsWithTheNewLogicalSizeOnTheFirstPaintAfterResize()
+    {
+        using var atlas = new GlyphAtlas(Engine);
+        var list = new UiInstanceList();
+        var sizes = new List<(double, double)>();
+        UiTree tree = null!;
+        tree = new UiTree(_ =>
+        {
+            sizes.Add((tree.Width, tree.Height));
+            return new UiNode { Key = "menu" };
+        }, 960, 540);
+        tree.Paint(list, new UiPaintTarget(960, 540, 1, atlas));
+        var smaller = new UiPaintTarget(1448, 856, 2, atlas);
+        tree.Paint(list, smaller);
+        tree.Paint(list, smaller);
+        Assert.Equal([(960d, 540d), (724d, 428d)], sizes);
+    }
+
+    [Fact]
     public void SharedAtlasKeepsPagesOfCachedPaintsAndRetriesDroppedGlyphsNextFrame()
     {
         static UiTree Label(string text) => new(new UiNode

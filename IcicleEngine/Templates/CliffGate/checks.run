@@ -1,0 +1,111 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 2
+call = "cliff.status"
+[steps.expect]
+position = 0
+score = 0
+open = false
+patches = 49
+rebuilt = 49
+
+[[steps]]
+frame = 3
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowLeft", phase = "down" }, { kind = "key", code = "ArrowLeft", phase = "up" }]
+
+[[steps]]
+frame = 5
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowLeft", phase = "down" }, { kind = "key", code = "ArrowLeft", phase = "up" }]
+
+[[steps]]
+frame = 6
+call = "cliff.status"
+[steps.expect]
+position = -1
+score = 1
+open = false
+patches = 49
+
+[[steps]]
+frame = 7
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 8
+call = "cliff.status"
+[steps.expect]
+position = 0
+score = 1
+open = false
+patches = 49
+
+[[steps]]
+frame = 9
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 11
+call = "cliff.status"
+[steps.expect]
+position = 1
+score = 2
+open = true
+patches = 49
+
+[[steps]]
+frame = 12
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Space", phase = "down" }, { kind = "key", code = "Space", phase = "up" }]
+
+[[steps]]
+frame = 15
+call = "cliff.status"
+[steps.expect]
+position = 1
+score = 2
+open = true
+patches = 49
+rebuilt = 4
+
+[[steps]]
+frame = 20
+call = "scene.load"
+[steps.params]
+path = "Assets/Valley.scene"
+mode = "replace"
+
+[[steps]]
+frame = 23
+call = "cliff.status"
+[steps.expect]
+position = 0
+score = 0
+open = false
+patches = 49
+rebuilt = 49
+
+[[steps]]
+frame = 16
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Space", phase = "down" }, { kind = "key", code = "Space", phase = "up" }]
+
+[[steps]]
+frame = 19
+call = "cliff.status"
+[steps.expect]
+position = 1
+score = 2
+open = true
+patches = 49
+rebuilt = 4

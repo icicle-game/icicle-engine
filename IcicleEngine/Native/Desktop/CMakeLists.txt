@@ -12,6 +12,30 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 include(FetchContent)
 
+FetchContent_Declare(
+  miniaudio
+  GIT_REPOSITORY https://github.com/mackron/miniaudio.git
+  # v0.11.26 (includes WAV BEXT metadata bounds fix); its extras/stb_vorbis.c (v1.22) decodes Ogg Vorbis
+  GIT_TAG 877ea4a7c2601c7b0f2a44e83dfac42e6470fea6
+)
+FetchContent_Populate(miniaudio)
+
+if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS" OR ICICLE_MOBILE_AUDIO_ONLY)
+  if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    add_library(icicle_mobile_audio STATIC Src/audio_miniaudio.cpp)
+    set_source_files_properties(Src/audio_miniaudio.cpp PROPERTIES LANGUAGE OBJCXX)
+  else()
+    add_library(icicle_mobile_audio SHARED Src/audio_miniaudio.cpp)
+    target_link_libraries(icicle_mobile_audio PRIVATE m dl)
+    if(ANDROID)
+      target_link_libraries(icicle_mobile_audio PRIVATE log)
+    endif()
+  endif()
+  target_include_directories(icicle_mobile_audio PRIVATE "${miniaudio_SOURCE_DIR}")
+  target_compile_definitions(icicle_mobile_audio PRIVATE ICICLE_MOBILE_AUDIO)
+  return()
+endif()
+
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -29,14 +53,6 @@ FetchContent_Declare(
   GIT_TAG 7b6aead9fb88b3623e3b3725ebb42670cbe4c579
 )
 FetchContent_MakeAvailable(glfw)
-
-FetchContent_Declare(
-  miniaudio
-  GIT_REPOSITORY https://github.com/mackron/miniaudio.git
-  # v0.11.26 (includes WAV BEXT metadata bounds fix); its extras/stb_vorbis.c (v1.22) decodes Ogg Vorbis
-  GIT_TAG 877ea4a7c2601c7b0f2a44e83dfac42e6470fea6
-)
-FetchContent_Populate(miniaudio)
 
 # Patch GLFW 3.4 X11 for single-XIC inline IME preedit (XIMPreeditCallbacks + XNSpotLocation),
 # FocusIn/FocusOut active gating, Xutf8ResetIC on deactivate/blur, commit routing, and filtered key drop.
@@ -507,6 +523,7 @@ endif()
 
 set(ICICLE_DESKTOP_SOURCES
   Src/ffi_api.cpp
+  Src/restart.cpp
   Src/audio_miniaudio.cpp
   Src/window_glfw.cpp
   Src/vulkan_probe.cpp

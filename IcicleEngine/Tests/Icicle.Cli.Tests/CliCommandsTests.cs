@@ -452,6 +452,33 @@ public sealed class CliCommandsTests : IDisposable
     }
 
     [Fact]
+    public async Task DesktopRecordingReplaysTimeSeedAndDetectsChangedSource()
+    {
+        var source = WriteCounterGame("RecordGame.cs");
+        var path = Path.Combine(_tempRoot, "record.run");
+        var (record, info, err) = await ExecAsync(["desktop", source, "--headless", "--adapter", "software",
+            "--frames", "4", "--dt", "0.02", "--seed", "123", "--record", path], options: PureEcsOptions());
+        Assert.True(record == 0, info + err);
+        var text = await File.ReadAllTextAsync(path);
+        Assert.DoesNotContain(_tempRoot, text);
+        var recorded = Icicle.Core.Protocol.RunScriptCodec.Read(text).Recording!;
+        Assert.Equal(4, recorded.Deltas.Count);
+        Assert.All(recorded.Deltas, value => Assert.Equal(.02, value));
+        Assert.NotEmpty(recorded.Build);
+        var (replay, output, errors) = await ExecAsync(["run", source, "--script", path, "--executor", "parallel", "--threads", "2"],
+            options: PureEcsOptions());
+        Assert.True(replay == 0, output + errors);
+        var result = JsonNode.Parse(output)!;
+        Assert.Equal(4, result["frames"]!.GetValue<int>());
+        Assert.Equal(123, result["seed"]!.GetValue<int>());
+        Assert.Equal(recorded.Hashes[^1], result["worldHash"]!.GetValue<string>());
+        await File.AppendAllTextAsync(source, "\n// New build\n");
+        var (changed, badOutput, _) = await ExecAsync(["run", source, "--script", path], options: PureEcsOptions());
+        Assert.NotEqual(0, changed);
+        Assert.Contains("recording.build", badOutput);
+    }
+
+    [Fact]
     public async Task DesktopCommandRunsHeadlessAndRejectsUnavailableExplicitUpscaler()
     {
         var gameFile = WriteCounterGame("DeskGame.cs");

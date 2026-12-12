@@ -26,6 +26,8 @@ public sealed record RunDesktopAppOptions
 {
     public DesktopAppHostOptions Host { get; init; } = new();
     public int? MaxFrames { get; init; }
+    public bool StopOnFailure { get; init; }
+    public string? RecordPath { get; init; }
     public UpscaleQuality? UpscaleQuality { get; init; }
     public double? UpscaleSharpness { get; init; }
     public HttpServeOptions? Http { get; init; }
@@ -42,7 +44,8 @@ public sealed record RunDesktopAppResult(
     string UpscalerPreference,
     DesktopUpscalerDiagnostic UpscalerDiagnostic,
     DesktopUpscalerProbeSummary Probe,
-    string? Url = null);
+    string? Url = null,
+    string? FailureCode = null);
 
 /// <summary>An App Host bound to one native GLFW window with routed input, miniaudio, and shared WindowTextures.</summary>
 public sealed class DesktopAppHost : IAsyncDisposable
@@ -212,6 +215,7 @@ public sealed class DesktopAppHost : IAsyncDisposable
                     FontFallback = cp => fontFallback(cp),
                     Audio = audio,
                     Storage = storage,
+                    ProjectStorage = static id => new NativeStorage(appName: $"project-{id}"),
                     Upscaler = upscaler,
                     PresentationTargets = string.Equals(appId, presenter, StringComparison.Ordinal)
                         ? presenterTargets
@@ -371,6 +375,28 @@ public sealed class DesktopAppHost : IAsyncDisposable
 /// <summary>Desktop frame loop driver executing <c>PollGpu -> Route(Drain) -> Tick -> Flush(fixedDt)</c>.</summary>
 public static class DesktopDriver
 {
+    /// <summary>Called after tearing down a failed published game. Restart only on explicit confirmation.</summary>
+    public static int ReportFailure(string[] arguments, string? failureCode = null)
+    {
+        var code = failureCode ?? "ICICLE-START";
+        Console.Error.WriteLine(code);
+        if (Array.IndexOf(arguments, "--headless") >= 0 || Environment.ProcessPath is not { } executable)
+            return 1;
+        try
+        {
+            if (DesktopNativeBindings.icicle_desktop_offer_restart(code) == 0) return 1;
+            var start = new ProcessStartInfo(executable) { UseShellExecute = false };
+            foreach (var argument in arguments) start.ArgumentList.Add(argument);
+            using var restarted = Process.Start(start);
+            return restarted is null ? 1 : 0;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException
+            or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return 1;
+        }
+    }
+
     public static async Task<RunDesktopAppResult> RunAsync(
         RunDesktopAppOptions options,
         CancellationToken cancellationToken = default)
@@ -434,6 +460,10 @@ public static class DesktopDriver
             }
 
             using var wakeOnCancel = cancellationToken.Register(running.Thread.Wake);
+            var recorder = options.RecordPath is not null && running.AppHost.TryGetApp("main") is { } target
+                ? GameplayRecordingFile.Begin(target, hostOpts.App) : null;
+            var monitored = options.StopOnFailure ? running.AppHost.TryGetApp("main") : null;
+            string? failure = null;
             var startTicks = Stopwatch.GetTimestamp();
             var frames = 0;
             while (!cancellationToken.IsCancellationRequested && !running.Window.CloseRequested)
@@ -448,6 +478,7 @@ public static class DesktopDriver
                 await running.Thread.InvokeAsync(() =>
                     running.Frame(Stopwatch.GetElapsedTime(startTicks).TotalMilliseconds)).ConfigureAwait(false);
                 frames++;
+                if (monitored is not null && (failure = AppDriver.GetFailureCode(monitored)) is not null) break;
 
                 // A frame bound counts frames, so the loop never idles on demand: on-demand Apps step every frame.
                 var bounded = options.MaxFrames.HasValue;
@@ -467,9 +498,11 @@ public static class DesktopDriver
             }
 
             await running.Window.FlushAsync().ConfigureAwait(false);
+            if (recorder is not null)
+                await GameplayRecordingFile.WriteAsync(recorder, options.RecordPath!).ConfigureAwait(false);
             var summary = running.Window.Presentation;
             return new RunDesktopAppResult(
-                Ok: true,
+                Ok: failure is null,
                 Host: "desktop",
                 Adapter: adapter,
                 Frames: frames,
@@ -478,7 +511,8 @@ public static class DesktopDriver
                 UpscalerPreference: pref,
                 UpscalerDiagnostic: diag,
                 Probe: probe,
-                Url: server?.Url);
+                Url: server?.Url,
+                FailureCode: failure);
         }
         finally
         {

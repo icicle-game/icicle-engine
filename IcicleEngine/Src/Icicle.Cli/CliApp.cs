@@ -67,7 +67,7 @@ public static class CliApp
         new("schema", "<Game.cs | projectDir> [flags]", "Prints a Game's Registry, Scene, and RPC schemas.", Launch.SchemaFlags, SchemaCommandAsync),
         new("diff", "<a.json | dirA> <b.json | dirB>", "Names the first frame two --hash-every Run Results or run output directories part at.", null, DiffCommandAsync),
         new("bake", "[projectDir] [flags]", "Bakes a Project's Assets for release.", Launch.BakeFlags, BakeCommandAsync),
-        new("publish", "[projectDir] [flags]", "Publishes a Project as a standalone desktop bundle or a static web bundle.", Launch.PublishFlags, PublishCommandAsync),
+        new("publish", "[projectDir] [flags]", "Publishes a desktop or web bundle, or exports an Android or iOS project.", Launch.PublishFlags, PublishCommandAsync),
         new("patch", "[projectDir] [flags]", "Generates an incremental merged .icpak patch against a base release.", Launch.PatchFlags, PatchCommandAsync),
         new("preview", "[dir] [flags]", "Serves a published Web bundle over HTTP with COOP/COEP headers for SharedArrayBuffer.", Launch.PreviewFlags, PreviewCommandAsync),
         new("ids", "[projectDir] [--list | --check | --fix]", "Gives each file of a Project an Asset Id, and refers by it where a file refers by path.", Launch.IdsFlags, IdsCommandAsync),
@@ -587,9 +587,13 @@ public static class CliApp
         {
             "desktop" => PublishTarget.Desktop,
             "web" => PublishTarget.Web,
-            _ => throw Launch.UsageError($"Unknown publish target \"{targetText}\"; use desktop or web."),
+            "android" => PublishTarget.Android,
+            "ios" => PublishTarget.Ios,
+            _ => throw Launch.UsageError($"Unknown publish target \"{targetText}\"; use desktop or web for bundles, android or ios for native projects."),
         };
 
+        if (target is PublishTarget.Android or PublishTarget.Ios && bag.GetString("profile") is not null)
+            throw Launch.UsageError("Mobile targets export a native project. Omit --profile.");
         var profileText = Launch.OneOf("profile", bag.GetString("profile"), ["aot", "split"]);
         var profile = profileText switch
         {
@@ -598,14 +602,6 @@ public static class CliApp
             _ => throw Launch.UsageError($"Unknown publish profile \"{profileText}\"; use aot or split."),
         };
         var rid = bag.GetString("rid");
-
-        if (target == PublishTarget.Web)
-        {
-            if (profile != PublishProfile.Aot)
-                throw Launch.UsageError("Web publishing only supports full AOT mode (--profile aot).");
-            if (rid is not null)
-                throw Launch.UsageError("--rid is only valid for desktop bundles.");
-        }
 
         var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
         var outDir = bag.GetString("out") ?? Path.Combine(dir, "release");
@@ -786,6 +782,8 @@ public static class CliApp
         var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
         {
             MaxFrames = parsed.Window.MaxFrames,
+            RecordPath = parsed.RecordPath,
+            StopOnFailure = parsed.RecordPath is not null,
             UpscaleQuality = parsed.Window.UpscaleQuality,
             UpscaleSharpness = parsed.Window.UpscaleSharpness,
             Http = parsed.Http,
@@ -807,7 +805,7 @@ public static class CliApp
         }, ct).ConfigureAwait(false);
 
         await io.Stdout.WriteLineAsync(JsonUtil.ToCompactJson(DesktopResultToJson(result))).ConfigureAwait(false);
-        return 0;
+        return result.Ok ? 0 : 1;
     }
 
     private static async Task<int> EditorCommandAsync(

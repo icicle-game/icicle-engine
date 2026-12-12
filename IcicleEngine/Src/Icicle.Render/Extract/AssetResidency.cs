@@ -269,6 +269,8 @@ public sealed class AssetResidency : IDisposable
         }
         catch (ArgumentOutOfRangeException ex)
         {
+            if (kind == RenderAssets.Texture.Id)
+                RemoveTexture(handle, reference, released: false);
             _placements[handle] = new AssetPlacementRecord(reference, kind, "refused", ex.Message);
             log?.Warn($"Asset \"{reference}\" refused by residency budget: {ex.Message}");
         }
@@ -443,7 +445,7 @@ public static class AssetResidencyPlugin
         },
         run: static ctx =>
         {
-            var residency = ctx.World.GetObjectResource<AssetResidency>(AssetResidency.Resource);
+            var residency = RenderPlugin.SessionResource<AssetResidency>(ctx.World, AssetResidency.Resource);
             if (residency is null) return;
             List<AssetResidencyEvent>? list = null;
             foreach (var msg in ctx.MessagesReader("events").Read())

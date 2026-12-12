@@ -175,7 +175,7 @@ public sealed record UpscalerEvaluateRequest(
 
 public sealed record UpscalerEvaluateResult(bool Ok, bool Executed, string Reason);
 
-/// <summary>High-level interface wrapping the 38 <c>icicle_desktop_*</c> native addon exports.</summary>
+/// <summary>High-level interface wrapping the <c>icicle_desktop_*</c> native addon exports.</summary>
 public interface IDesktopNativeAddon
 {
     void SetEnv(string name, string? value);
@@ -335,7 +335,7 @@ public struct IcicleDesktopEvent
     public double Dy;
 }
 
-/// <summary><c>[LibraryImport]</c> bindings for all 38 <c>icicle_desktop_*</c> C ABI exports.</summary>
+/// <summary><c>[LibraryImport]</c> bindings for all 39 <c>icicle_desktop_*</c> C ABI exports.</summary>
 public static unsafe partial class DesktopNativeBindings
 {
     public const string LibraryName = "icicle_desktop";
@@ -344,10 +344,11 @@ public static unsafe partial class DesktopNativeBindings
     private static readonly Lock LoadGate = new();
     private static nint _loadedHandle;
 
-    /// <summary>All 38 native C ABI symbol names exported by <c>libicicle_desktop</c>.</summary>
+    /// <summary>All 39 native C ABI symbol names exported by <c>libicicle_desktop</c>.</summary>
     public static IReadOnlyList<string> ExportedSymbols { get; } =
     [
-        // General / Probe (6)
+        // General / Probe (7)
+        "icicle_desktop_offer_restart",
         "icicle_desktop_set_env",
         "icicle_desktop_last_error",
         "icicle_desktop_last_reason",
@@ -451,7 +452,10 @@ public static unsafe partial class DesktopNativeBindings
         }
     }
 
-    // --- General / Probe (6) ---
+    // --- General / Probe (7) ---
+
+    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial int icicle_desktop_offer_restart(string code);
 
     [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
     public static partial void icicle_desktop_set_env(string name, string? value);

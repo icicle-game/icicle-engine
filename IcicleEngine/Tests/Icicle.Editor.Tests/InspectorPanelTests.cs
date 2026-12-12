@@ -1748,6 +1748,56 @@ public sealed class InspectorPanelTests
     }
 
     [Fact]
+    public async Task LogicInspectorStepsTheGraphWithoutWritingToTheAsset()
+    {
+        const string path = "Assets/Door.logic";
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        int writes = 0;
+        rpc.Handler = (_, method, _) =>
+        {
+            if (method == "asset.write") writes++;
+            return Task.FromResult<JsonNode?>(method == "asset.read"
+                ? new JsonObject { ["json"] = LogicGraph.ScoringGate(2).ToJson() } : new JsonObject());
+        };
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        UiSurface? surface = null;
+        var panel = new InspectorPanel(new InspectorPanelOptions(
+            Main: main, Assets: new AssetCatalogue(main), World: () => main,
+            Selection: () => sel.Current, Asset: () => path,
+            Fields: new EditorFields(new FieldsOptions(() => { }, () => surface)),
+            Menus: new CorePanelTestHarness.StubMenuController(), Surface: () => surface,
+            Rebuild: () => { }, Now: () => 0.0));
+        var (tree, surf) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Inspector);
+        surface = surf;
+        panel.Frame();
+        var deadline = Environment.TickCount64 + 2000;
+        do
+        {
+            CorePanelTestHarness.BuildTwoFrames(tree);
+            if (tree.FindKey("logic-step") is not null) break;
+            await Task.Delay(10);
+        } while (Environment.TickCount64 < deadline);
+        string Read() => tree.FindKey("logic-state")!.Node.Text!.PlainText;
+        void Click(string key)
+        {
+            var n = tree.FindKey(key);
+            Assert.NotNull(n);
+            n.Node.OnClick!(new UiPointerEvent(key, key, null, 0, 0, 0, InputModifier.None, 1, () => { }, _ => { }));
+            CorePanelTestHarness.BuildTwoFrames(tree);
+        }
+        Click("logic-step");
+        Assert.Contains("1", Read());
+        Click("logic-step");
+        Assert.Contains("1", Read());
+        Click("logic-step");
+        Assert.Contains("2", Read());
+        Click("logic-reset");
+        Assert.Contains("0", Read());
+        Assert.Equal(0, writes);
+    }
+
+    [Fact]
     public async Task InspectorPanelDisplaysEnvMapThumbnailPreviewForHdrAssets()
     {
         var samplePngB64 = Convert.ToBase64String(CorePanelTestHarness.EncodeRgbaPng(4, 2, new byte[4 * 2 * 4]));

@@ -107,8 +107,7 @@ public sealed partial class EndpointFileHandle : IAsyncDisposable
         {
             if (_closed)
                 return Task.CompletedTask;
-            _currentUrl = url;
-            var run = RunWriteAsync(_queue, bytes, cancellationToken);
+            var run = RunWriteAsync(_queue, url, bytes, cancellationToken);
             if (_onError is { } onError)
             {
                 _queue = CatchToHandlerAsync(run, onError);
@@ -125,17 +124,20 @@ public sealed partial class EndpointFileHandle : IAsyncDisposable
     /// </summary>
     public async Task CloseAsync(CancellationToken cancellationToken = default)
     {
-        string? ours;
         Task pending;
         lock (_sync)
         {
-            ours = _currentUrl;
-            _currentUrl = null;
             _closed = true;
             pending = _queue;
         }
 
         await pending.ConfigureAwait(false);
+        string? ours;
+        lock (_sync)
+        {
+            ours = _currentUrl;
+            _currentUrl = null;
+        }
         if (ours is null)
             return;
 
@@ -164,7 +166,7 @@ public sealed partial class EndpointFileHandle : IAsyncDisposable
 
     public ValueTask DisposeAsync() => new(CloseAsync());
 
-    private async Task RunWriteAsync(Task previous, byte[] bytes, CancellationToken cancellationToken)
+    private async Task RunWriteAsync(Task previous, string url, byte[] bytes, CancellationToken cancellationToken)
     {
         await previous.ConfigureAwait(false);
         lock (_sync)
@@ -173,6 +175,7 @@ public sealed partial class EndpointFileHandle : IAsyncDisposable
                 return;
         }
         await _fs.WriteAsync(EndpointFile.EndpointFileName, bytes, cancellationToken).ConfigureAwait(false);
+        lock (_sync) _currentUrl = url;
     }
 
     private static async Task CatchToHandlerAsync(Task task, Action<Exception> onError)

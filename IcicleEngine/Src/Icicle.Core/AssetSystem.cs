@@ -1003,7 +1003,6 @@ public sealed partial class AssetStore : IDisposable
         public bool Previewed { get; set; }
         public bool PendingRelease { get; set; }
         public int GenerationBeforeRelease { get; set; }
-        public bool HasPendingLoad { get; set; }
         public PendingCommit? QueuedCommit { get; set; }
     }
 
@@ -1195,7 +1194,31 @@ public sealed partial class AssetStore : IDisposable
             if (!collected.ContainsKey(existingPath)) changes.Add((existingPath, null));
         }
         foreach (var (path, id) in collected) changes.Add((path, id));
-        Index.Set(changes);
+        lock (_gate)
+        {
+            Index.Set(changes);
+            // A file can acquire its first Asset Id after a path-based request.
+            foreach (var slot in _byHandle.Values)
+            {
+                if (slot.Path.StartsWith('#')) continue;
+                var (file, sub) = AssetReference.SplitName(slot.Path);
+                if (AssetId.IsValid(file) || Index.IdOf(file) is not { } id) continue;
+                var path = id + sub;
+                if (_byRef.TryGetValue($"{slot.Kind}:{path}", out var prior))
+                {
+                    // A missing Id can have a failed request before the file acquires that Id.
+                    if (prior.Data is not null || prior.PendingRelease ||
+                        (prior.State != AssetState.Failed &&
+                         (prior.QueuedCommit?.Error is null || prior.QueuedCommit.Generation != prior.Generation))) continue;
+                    prior.Generation++;
+                    _byHandle.Remove(prior.Handle);
+                    Volatile.Write(ref _slots[prior.Handle], slot);
+                }
+                _byRef.Remove(slot.Ref);
+                slot.Path = path;
+                _byRef[slot.Ref] = slot;
+            }
+        }
     }
 
     public async Task SaveSeenCacheAsync(CancellationToken cancellationToken = default)
@@ -1291,37 +1314,11 @@ public sealed partial class AssetStore : IDisposable
 
         lock (_gate)
         {
-            if (_byRef.TryGetValue(canonical, out var existing))
+            if (FindSlotLocked(canonical, kind, path) is { } existing)
             {
-                if (existing.PendingRelease)
-                {
-                    // Revoke deferred release and preserve current/pending state.
-                    existing.PendingRelease = false;
-                    existing.Generation = existing.GenerationBeforeRelease;
-                    _commitQueue.RemoveAll(c => c.Kind == PendingKind.Release && ReferenceEquals(c.Slot, existing));
-                    return existing.Handle;
-                }
-                if (existing.State is AssetState.Loading or AssetState.Ready)
-                    return existing.Handle;
-                // Re-load previously failed or released asset under the same handle.
-                existing.State = AssetState.Loading;
-                existing.Error = null;
-                existing.Generation++;
-                StartLoadLocked(existing);
+                if (existing.PendingRelease) ReacquireChainLocked(existing);
+                else if (existing.State is AssetState.Failed or AssetState.Released) RetryLocked(existing);
                 return existing.Handle;
-            }
-
-            // Also check if already loaded under the alternate path/id spelling.
-            var alternate = FindSlotByAlternateKeyLocked(kind, path);
-            if (alternate is not null)
-            {
-                if (alternate.PendingRelease)
-                {
-                    alternate.PendingRelease = false;
-                    alternate.Generation = alternate.GenerationBeforeRelease;
-                    _commitQueue.RemoveAll(c => c.Kind == PendingKind.Release && ReferenceEquals(c.Slot, alternate));
-                }
-                return alternate.Handle;
             }
 
             var slot = RegisterSlotLocked(kind, path);
@@ -1360,13 +1357,58 @@ public sealed partial class AssetStore : IDisposable
         return handle < (uint)slots.Length ? Volatile.Read(ref slots[handle]) : null;
     }
 
-    private AssetSlot? FindSlotByAlternateKeyLocked(string kind, string path)
+    private AssetSlot? FindSlotLocked(string canonical, string kind, string path)
     {
+        if (_byRef.TryGetValue(canonical, out var existing)) return existing;
         if (path.StartsWith('#')) return null;
         var (file, sub) = AssetReference.SplitName(path);
-        var altTarget = AssetId.IsValid(file) ? Index.PathOf(file) : Index.IdOf(file);
-        if (altTarget is null) return null;
-        return _byRef.GetValueOrDefault($"{kind}:{altTarget}{sub}");
+        var alternate = AssetId.IsValid(file) ? Index.PathOf(file) : Index.IdOf(file);
+        return alternate is null ? null : _byRef.GetValueOrDefault($"{kind}:{alternate}{sub}");
+    }
+
+    private void RetryLocked(AssetSlot slot)
+    {
+        slot.State = AssetState.Loading;
+        slot.Error = null;
+        slot.Generation++;
+        StartLoadLocked(slot);
+    }
+
+    // A cascade schedules releases for the dependencies too. Reclaim them before any can commit.
+    private void ReacquireChainLocked(AssetSlot root)
+    {
+        var pending = new Stack<AssetSlot>();
+        pending.Push(root);
+        while (pending.TryPop(out var slot))
+        {
+            if (!slot.PendingRelease) continue;
+            RevokeReleaseLocked(slot);
+            foreach (var dep in DependsOn(slot.Handle))
+                if (TryGetSlotLockFree(dep) is { PendingRelease: true } child) pending.Push(child);
+            if (slot.State == AssetState.Failed) RetryLocked(slot);
+        }
+    }
+
+    private void RevokeReleaseLocked(AssetSlot slot)
+    {
+        if (!slot.PendingRelease) return;
+        slot.PendingRelease = false;
+        slot.Generation = slot.GenerationBeforeRelease;
+        _commitQueue.RemoveAll(c => c.Kind == PendingKind.Release && ReferenceEquals(c.Slot, slot));
+    }
+
+    private AssetSlot BeginUpdateLocked(string canonical, string kind, string path)
+    {
+        var slot = FindSlotLocked(canonical, kind, path);
+        if (slot is null) return RegisterSlotLocked(kind, path);
+        if (slot.State is AssetState.Released or AssetState.Failed)
+        {
+            slot.State = AssetState.Loading;
+            slot.Error = null;
+        }
+        slot.PendingRelease = false;
+        slot.Generation++;
+        return slot;
     }
 
     /// <summary>Decodes a synchronous content-addressed inline asset without queueing a load.</summary>
@@ -1408,12 +1450,7 @@ public sealed partial class AssetStore : IDisposable
         {
             if (_byRef.TryGetValue(inline.Ref, out var existing) && existing.State != AssetState.Released)
             {
-                if (existing.PendingRelease)
-                {
-                    existing.PendingRelease = false;
-                    existing.Generation = existing.GenerationBeforeRelease;
-                    _commitQueue.RemoveAll(c => c.Kind == PendingKind.Release && ReferenceEquals(c.Slot, existing));
-                }
+                RevokeReleaseLocked(existing);
                 return existing.Handle;
             }
         }
@@ -1424,25 +1461,16 @@ public sealed partial class AssetStore : IDisposable
     public uint Create(string reference, object data, IEnumerable<uint>? dependencies = null)
     {
         ArgumentNullException.ThrowIfNull(data);
-        var (kindId, path) = AssetReference.Parse(reference);
-        var canonical = $"{kindId}:{path}";
+        var canonical = CanonicalRef(reference);
+        var (kindId, path) = AssetReference.Parse(canonical);
         var kind = FindKind(kindId);
         var encoded = kind?.Encode is not null ? kind.Encode(data) : null;
         var deps = dependencies is null ? new List<uint>() : [.. dependencies.Where(static h => h != 0u)];
 
         lock (_gate)
         {
-            if (!_byRef.TryGetValue(canonical, out var slot))
-            {
-                slot = RegisterSlotLocked(kindId, path);
-            }
-            else
-            {
-                slot.PendingRelease = false;
-                slot.Generation++;
-            }
+            var slot = BeginUpdateLocked(canonical, kindId, path);
             var commit = new PendingCommit(PendingKind.Load, slot, slot.Generation, data: data, deps: deps, encoded: encoded);
-            slot.HasPendingLoad = true;
             slot.QueuedCommit = commit;
             _commitQueue.Add(commit);
             return slot.Handle;
@@ -1463,15 +1491,7 @@ public sealed partial class AssetStore : IDisposable
 
         lock (_gate)
         {
-            if (!_byRef.TryGetValue(canonical, out var slot))
-            {
-                slot = RegisterSlotLocked(kind, path);
-            }
-            else
-            {
-                slot.PendingRelease = false;
-                slot.Generation++;
-            }
+            var slot = BeginUpdateLocked(canonical, kind, path);
             StartLoadLocked(slot);
             return slot.Handle;
         }
@@ -1494,15 +1514,7 @@ public sealed partial class AssetStore : IDisposable
         int gen;
         lock (_gate)
         {
-            if (!_byRef.TryGetValue(canonical, out slot!))
-            {
-                slot = RegisterSlotLocked(kindId, path);
-            }
-            else
-            {
-                slot.PendingRelease = false;
-                slot.Generation++;
-            }
+            slot = BeginUpdateLocked(canonical, kindId, path);
             gen = slot.Generation;
             var task = DecodeBytesIntoSlotAsync(slot, gen, kind, path, bytes, [], previewed: true);
             TrackInflightLocked(task);
@@ -1517,7 +1529,7 @@ public sealed partial class AssetStore : IDisposable
         var (kind, path) = AssetReference.Parse(canonical);
         lock (_gate)
         {
-            var slot = _byRef.GetValueOrDefault(canonical) ?? FindSlotByAlternateKeyLocked(kind, path);
+            var slot = FindSlotLocked(canonical, kind, path);
             if (slot is null || slot.State == AssetState.Released || slot.PendingRelease)
                 return false;
             slot.GenerationBeforeRelease = slot.Generation;
@@ -1553,6 +1565,9 @@ public sealed partial class AssetStore : IDisposable
         }
     }
 
+    // Installed only for a recorded Step. Decoding may finish earlier on the replay host.
+    internal IReadOnlyList<uint>? ReplayCommits { get; set; }
+
     /// <summary>Applies all completed loads and queued releases in request order, emitting <c>icicle.AssetEvent</c>.</summary>
     public int ApplyPending(MessageWriter? eventWriter = null)
     {
@@ -1560,8 +1575,23 @@ public sealed partial class AssetStore : IDisposable
         lock (_gate)
         {
             if (_commitQueue.Count == 0) return 0;
-            ready = [.. _commitQueue];
-            _commitQueue.Clear();
+            if (ReplayCommits is { } handles)
+            {
+                ready = new(handles.Count);
+                _commitQueue.RemoveAll(static c => c.Generation != c.Slot.Generation);
+                foreach (var handle in handles)
+                {
+                    int index = _commitQueue.FindIndex(c => c.Slot.Handle == handle);
+                    if (index < 0) continue;
+                    ready.Add(_commitQueue[index]);
+                    _commitQueue.RemoveAt(index);
+                }
+            }
+            else
+            {
+                ready = [.. _commitQueue];
+                _commitQueue.Clear();
+            }
         }
 
         var applied = 0;
@@ -1573,6 +1603,7 @@ public sealed partial class AssetStore : IDisposable
                 var slot = item.Slot;
                 if (item.Generation != slot.Generation) continue;
                 slot.AppliedGeneration = item.Generation;
+                slot.QueuedCommit = null;
                 if (item.Kind == PendingKind.Release)
                 {
                     slot.PendingRelease = false;
@@ -1588,8 +1619,6 @@ public sealed partial class AssetStore : IDisposable
                 }
                 else
                 {
-                    slot.HasPendingLoad = false;
-                    slot.QueuedCommit = null;
                     if (item.Error is not null)
                     {
                         slot.State = AssetState.Failed;
@@ -1632,7 +1661,7 @@ public sealed partial class AssetStore : IDisposable
         var (kind, path) = AssetReference.Parse(canonical);
         lock (_gate)
         {
-            var slot = _byRef.GetValueOrDefault(canonical) ?? FindSlotByAlternateKeyLocked(kind, path);
+            var slot = FindSlotLocked(canonical, kind, path);
             return slot?.Handle;
         }
     }
@@ -1671,14 +1700,14 @@ public sealed partial class AssetStore : IDisposable
 
     /// <summary>Thread-safe access to encoded asset payload written for kinds supplying <see cref="AssetKindDefinition.Encode"/>.</summary>
     public byte[]? GetEncodedBytes(uint handle) =>
-        handle != 0u && _encodedPages.TryGetValue(handle, out var bytes) ? bytes : null;
+        TryGetSlotLockFree(handle) is { } slot && _encodedPages.TryGetValue(slot.Handle, out var bytes) ? bytes : null;
 
     public AssetInfo? GetInfo(uint handle)
     {
         if (handle == 0u) return null;
         lock (_gate)
         {
-            return _byHandle.TryGetValue(handle, out var slot) ? MakeInfoLocked(slot) : null;
+            return TryGetSlotLockFree(handle) is { } slot ? MakeInfoLocked(slot) : null;
         }
     }
 
@@ -1701,7 +1730,7 @@ public sealed partial class AssetStore : IDisposable
     {
         lock (_gate)
         {
-            if (!_byHandle.TryGetValue(handle, out var slot)) return [];
+            if (TryGetSlotLockFree(handle) is not { } slot) return [];
             if (slot.QueuedCommit is { Kind: PendingKind.Load, Deps: { Count: > 0 } queuedDeps } &&
                 slot.QueuedCommit.Generation == slot.Generation)
             {
@@ -1755,7 +1784,7 @@ public sealed partial class AssetStore : IDisposable
             var canonical = CanonicalRef(baseRef);
             var (kind, path) = AssetReference.Parse(canonical);
             if (!string.Equals(kind, SceneComponents.SceneAssetKind.Id, StringComparison.Ordinal)) return 0u;
-            var baseSlot = _byRef.GetValueOrDefault(canonical) ?? FindSlotByAlternateKeyLocked(kind, path);
+            var baseSlot = FindSlotLocked(canonical, kind, path);
             return baseSlot?.Handle ?? 0u;
         }
         catch (ArgumentOutOfRangeException)
@@ -1773,7 +1802,7 @@ public sealed partial class AssetStore : IDisposable
         if (handle == 0u) return string.Empty;
         lock (_gate)
         {
-            if (!_byHandle.TryGetValue(handle, out var slot))
+            if (TryGetSlotLockFree(handle) is not { } slot)
                 return string.Empty;
             if (slot.Path.StartsWith('#') && slot.State == AssetState.Ready && slot.Data is not null)
             {
@@ -2028,6 +2057,7 @@ public sealed partial class AssetStore : IDisposable
                 return h;
             });
 
+        PendingCommit commit;
         try
         {
             var data = await kind.DecodeAsync(bytes, ctx).ConfigureAwait(false);
@@ -2040,21 +2070,14 @@ public sealed partial class AssetStore : IDisposable
                 }
             }
             var encoded = kind.Encode is not null ? kind.Encode(data) : null;
-            lock (_gate)
-            {
-                if (_disposed || slot.Generation != generation) return;
-                var commit = new PendingCommit(PendingKind.Load, slot, generation, data: data, warnings: warnings, deps: deps, previewed: previewed, encoded: encoded);
-                slot.HasPendingLoad = true;
-                slot.QueuedCommit = commit;
-                _commitQueue.Add(commit);
-            }
+            commit = new PendingCommit(PendingKind.Load, slot, generation, data: data, warnings: warnings, deps: deps, previewed: previewed, encoded: encoded);
         }
         catch (Exception ex)
         {
             EnqueueFailure(slot, generation, ex.Message, warnings);
             return;
         }
-        Wake();
+        EnqueueLoad(commit);
     }
 
     // The hook runs inside load tasks and watcher callbacks, where a throw would go unobserved.
@@ -2064,13 +2087,17 @@ public sealed partial class AssetStore : IDisposable
         catch (Exception ex) { _warn($"The asset wake hook failed: {ex.Message}"); }
     }
 
-    private void EnqueueFailure(AssetSlot slot, int generation, string error, List<string> warnings)
+    private void EnqueueFailure(AssetSlot slot, int generation, string error, List<string> warnings) =>
+        EnqueueLoad(new PendingCommit(PendingKind.Load, slot, generation, error: error, warnings: warnings));
+
+    private void EnqueueLoad(PendingCommit commit)
     {
         lock (_gate)
         {
-            if (_disposed || slot.Generation != generation) return;
-            var commit = new PendingCommit(PendingKind.Load, slot, generation, error: error, warnings: warnings);
-            slot.HasPendingLoad = true;
+            var slot = commit.Slot;
+            // A release may still be revoked before the next Step restores or discards this load.
+            var generation = slot.PendingRelease ? slot.GenerationBeforeRelease : slot.Generation;
+            if (_disposed || generation != commit.Generation) return;
             slot.QueuedCommit = commit;
             _commitQueue.Add(commit);
         }

@@ -1,0 +1,4 @@
+format = "icicle.project@2"
+game = "icicle.script:kt7f3m8v2c"
+assets = "Assets"
+code = "Src"

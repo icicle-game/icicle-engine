@@ -256,13 +256,10 @@ public sealed class WorldCache
         return builder.ToImmutable();
     }
 
-    internal static ulong ReadEntity(JsonNode? node)
-    {
-        if (node is JsonValue v && v.TryGetValue<ulong>(out var u)) return u;
-        if (JsonNodeHelpers.TryGetInt64(node, out var l) && l >= 0) return (ulong)l;
-        if (JsonNodeHelpers.TryGetDouble(node, out var d) && d >= 0) return (ulong)d;
-        return 0UL;
-    }
+    internal static ulong ReadEntity(JsonNode? node) =>
+        ValueCodec.TryDecodeEntityId(node, out var entity)
+            ? entity.Raw
+            : throw new InvalidDataException("Expected an Entity handle in the App response.");
 
     private static string? ReadString(JsonNode? node) =>
         JsonNodeHelpers.TryGetString(node, out var s) ? s : null;

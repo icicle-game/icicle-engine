@@ -1082,15 +1082,17 @@ public sealed class ViewportAndGamePanelTests
 
     private static (ViewportPanel Panel, EditorCommandRegistry Registry, UiTree Tree, UiSurface Surface) CreateViewportHarness(
         double width = 960,
-        double height = 600)
+        double height = 600,
+        CorePanelTestHarness.RecordingRpc? transport = null,
+        SelectionModel? selection = null)
     {
-        var rpc = new CorePanelTestHarness.RecordingRpc
+        var rpc = transport ?? new CorePanelTestHarness.RecordingRpc
         {
             Handler = (_, method, _) => Task.FromResult<JsonNode?>(method == "render.pick"
                 ? new JsonObject { ["stale"] = false }
                 : new JsonObject()),
         };
-        var sel = new SelectionModel();
+        var sel = selection ?? new SelectionModel();
         var feed = new CorePanelTestHarness.StubFeed();
         var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
         var game = new AppSession(new AppSessionOptions("play", rpc.Connect, sel, () => 0.0));
@@ -1110,6 +1112,28 @@ public sealed class ViewportAndGamePanelTests
         panel.Register(registry);
         (tree, surface) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Viewport, width, height);
         return (panel, registry, tree, surface);
+    }
+
+    [Fact]
+    public async Task MarqueeSelectsNamedAndHighGenerationEntitiesFromPickRecords()
+    {
+        var selection = new SelectionModel();
+        var rpc = new CorePanelTestHarness.RecordingRpc
+        {
+            Handler = (_, method, _) => Task.FromResult<JsonNode?>(method == "render.pick_rect"
+                ? JsonNode.Parse("""{"entities":[{"entity":0,"sceneId":"cube"},{"entity":"9007199254740993"}]}""")
+                : new JsonObject()),
+        };
+        var (_, _, tree, surface) = CreateViewportHarness(transport: rpc, selection: selection);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        var pic = tree.FindKey("viewport-picture-0")!;
+        var x = pic.X + pic.Width * 0.5;
+        var y = pic.Y + pic.Height * 0.5;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 0, x, y, 0, 1));
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, x + 30, y + 30, -1, 1));
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 0, x + 30, y + 30, 0, 0));
+        await WaitUntilAsync(() => selection.Ids.Count > 0);
+        Assert.Equal<string>(["cube", "#9007199254740993"], selection.Ids);
     }
 
     [Fact]

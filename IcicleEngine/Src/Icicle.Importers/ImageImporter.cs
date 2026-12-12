@@ -6,13 +6,13 @@ using Icicle.Render.Textures;
 namespace Icicle.Importers;
 
 /// <summary>
-/// Pure managed PNG/JPEG importer (<c>icicle.image</c> v5) producing <see cref="BakedTexture"/>
+/// Pure managed PNG/JPEG importer (<c>icicle.image</c>) producing <see cref="BakedTexture"/>
 /// assets with SizeTier wrap mip chains, optional GPU block compression, atlas textures, and optional sprite-sheet slices.
 /// </summary>
 public static class ImageImporter
 {
     public const string Id = "icicle.image";
-    public const int Version = 5;
+    public const int Version = 6;
 
     private static readonly char[] ForbiddenSliceNameChars = ['#', ':', '\\'];
 
@@ -181,9 +181,7 @@ public static class ImageImporter
         InvalidOperationException Invalid(string why) =>
             new($"Import Settings of \"{ctx.Path}\" are invalid: {why}.");
 
-        float pixelsPerUnit = (float)ImporterSettings.ReadNumber(s["pixelsPerUnit"]);
-        if (!float.IsFinite(pixelsPerUnit) || pixelsPerUnit <= 0f)
-            throw Invalid("pixelsPerUnit must be positive");
+        float pixelsPerUnit = ImporterSettings.PixelsPerUnit(ctx);
 
         byte[] sourceBytes = await ctx.ReadAsync(ctx.Path).ConfigureAwait(false);
         DecodedImage image = DecodeImage(ctx.Path, sourceBytes);
@@ -191,18 +189,7 @@ public static class ImageImporter
         int height = image.Height;
 
         TextureColorSpace colorSpace = BakedTextureCodec.ParseColorSpace(ImporterSettings.ReadString(s["colorSpace"]));
-        bool isSquarePow2 = width == height && width > 0 && (width & (width - 1)) == 0;
-        TextureUsage usage = s["usage"] is not null
-            ? BakedTextureCodec.ParseUsage(ImporterSettings.ReadString(s["usage"]))
-            : (isSquarePow2 ? TextureUsage.Wrap : TextureUsage.Atlas);
-        SamplerKind? explicitSampler = s["sampler"] is not null
-            ? SamplerKindExtensions.Parse(ImporterSettings.ReadString(s["sampler"]))
-            : null;
-        SamplerKind sampler = explicitSampler
-            ?? (usage == TextureUsage.Wrap ? SamplerKind.LinearRepeat : SamplerKind.LinearClamp);
-
-        var anchorArr = s["anchor"]!.AsArray();
-        var anchor = ((float)ImporterSettings.ReadNumber(anchorArr[0]), (float)ImporterSettings.ReadNumber(anchorArr[1]));
+        var (usage, sampler, anchor) = ImporterSettings.MainTexture(ctx, width, height, colorSpace);
         (int, int, int, int)? nineSlice = ImporterSettings.ReadNineSlice(s["nineSlice"]);
         GpuTextureFormat targetFormat = s["compression"] is not null
             ? ResolveCompressionFormat(ImporterSettings.ReadString(s["compression"]), colorSpace)
@@ -254,7 +241,7 @@ public static class ImageImporter
                     new DecodedImage(w, h, cropped),
                     colorSpace,
                     TextureUsage.Atlas,
-                    explicitSampler ?? SamplerKind.LinearClamp,
+                    s["sampler"] is null ? SamplerKind.LinearClamp : sampler,
                     pixelsPerUnit,
                     sliceAnchor,
                     sliceNine);

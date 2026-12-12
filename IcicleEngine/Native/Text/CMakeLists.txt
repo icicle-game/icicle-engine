@@ -55,7 +55,11 @@ set(FT_SOURCES
   "${FT_DIR}/src/smooth/smooth.c"
 )
 
-add_library(icicle_text SHARED
+set(ICICLE_LIBRARY_TYPE SHARED)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  set(ICICLE_LIBRARY_TYPE STATIC)
+endif()
+add_library(icicle_text ${ICICLE_LIBRARY_TYPE}
   ${FT_SOURCES}
   "${HB_DIR}/src/harfbuzz.cc"
   "${CMAKE_CURRENT_SOURCE_DIR}/IcicleText.c"

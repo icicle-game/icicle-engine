@@ -27,12 +27,14 @@ internal static class WgpuSType
     public const uint SurfaceSourceWindowsHwnd = 0x00000005;
     public const uint SurfaceSourceXlibWindow = 0x00000006;
     public const uint SurfaceSourceWaylandSurface = 0x00000007;
+    public const uint SurfaceSourceAndroidNativeWindow = 0x00000008;
     public const uint InstanceExtras = 0x00030004;
 }
 
 internal static class WgpuInstanceBackend
 {
     public const ulong Vulkan = 1UL << 0;
+    public const ulong Metal = 1UL << 2;
 }
 
 internal static class WgpuInstanceFlag
@@ -896,6 +898,13 @@ internal struct WgpuSurfaceSourceWindowsHwnd
     public WgpuChainedStruct Chain;
     public nint Hinstance;
     public nint Hwnd;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct WgpuSurfaceSourceAndroidNativeWindow
+{
+    public WgpuChainedStruct Chain;
+    public nint Window;
 }
 
 [StructLayout(LayoutKind.Sequential)]

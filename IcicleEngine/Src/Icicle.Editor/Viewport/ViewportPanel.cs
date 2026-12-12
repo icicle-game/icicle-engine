@@ -511,8 +511,7 @@ public sealed class ViewportPanel : IEditorPanel
             var stale = JsonNodeHelpers.TryGetBool(raw["stale"], out var st) && st;
             if (stale && attempt == 0) continue;
 
-            ulong? entity = raw["entity"] is { } en && en is not null ? ReadOptionalEntity(en) : null;
-            string? sceneId = JsonNodeHelpers.TryGetString(raw["sceneId"], out var sid) ? sid : null;
+            var (entity, sceneId) = ReadPickRecord(raw);
             Vec3D? point = ReadVec3(raw["point"]);
             return new ViewportPickResult(entity, sceneId, point, stale);
         }
@@ -2145,8 +2144,9 @@ public sealed class ViewportPanel : IEditorPanel
             {
                 foreach (var item in arr)
                 {
-                    var en = ReadOptionalEntity(item);
-                    if (en.HasValue) picked.Add(ResolveSelectionId(en.Value, null, drillIn: false));
+                    if (item is not JsonObject record) continue;
+                    var (entity, sceneId) = ReadPickRecord(record);
+                    if (entity.HasValue) picked.Add(ResolveSelectionId(entity.Value, sceneId, drillIn: false));
                 }
             }
             var distinct = picked.Distinct(StringComparer.Ordinal).ToList();
@@ -3121,13 +3121,11 @@ public sealed class ViewportPanel : IEditorPanel
     private static string FeedSignature(IStatusFeedSnapshot feed) =>
         $"{feed.Gpu?.Software}|{feed.Gpu?.Name}|{feed.MissingUpscaler}";
 
-    private static ulong? ReadOptionalEntity(JsonNode? node)
-    {
-        if (node is null) return null;
-        if (JsonNodeHelpers.TryGetInt64(node, out var l) && l >= 0) return (ulong)l;
-        if (JsonNodeHelpers.TryGetDouble(node, out var d) && d >= 0 && double.IsFinite(d)) return (ulong)d;
-        return null;
-    }
+    private static (ulong? Entity, string? SceneId) ReadPickRecord(JsonObject record) =>
+        (ReadOptionalEntity(record["entity"]), JsonNodeHelpers.TryGetString(record["sceneId"], out var sid) ? sid : null);
+
+    private static ulong? ReadOptionalEntity(JsonNode? node) =>
+        ValueCodec.TryDecodeEntityId(node, out var entity) ? entity.Raw : null;
 
     private static double[]? ReadDoubleList(JsonNode? node)
     {

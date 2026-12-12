@@ -13,7 +13,7 @@ namespace Icicle.WebGpu.Native;
 
 public static class NativeWebGpu
 {
-    /// <summary>Creates a native WebGPU entry backed by wgpu-native (Vulkan).</summary>
+    /// <summary>Creates a native WebGPU entry backed by wgpu-native (Vulkan or Metal).</summary>
     public static INativeGpu CreateNativeGpu(GpuAdapterPreference adapter = GpuAdapterPreference.Hardware) =>
         new NativeGpu(adapter == GpuAdapterPreference.Software);
 }
@@ -378,12 +378,15 @@ public sealed unsafe class NativeGpu : INativeGpu
     private readonly bool _defaultForceFallback;
     private nint _instance;
 
+    private static ulong PlatformBackend => OperatingSystem.IsIOS() || OperatingSystem.IsMacOS()
+        ? WgpuInstanceBackend.Metal : WgpuInstanceBackend.Vulkan;
+
     internal NativeGpu(bool forceFallback)
     {
         _defaultForceFallback = forceFallback;
         WgpuInstanceExtras extras = default;
         extras.Chain.SType = WgpuSType.InstanceExtras;
-        extras.Backends = WgpuInstanceBackend.Vulkan;
+        extras.Backends = PlatformBackend;
         extras.Flags = WgpuInstanceFlag.ValidationIndirectCall | WgpuInstanceFlag.DiscardHalLabels;
         WgpuInstanceDescriptor desc = default;
         desc.NextInChain = &extras.Chain;
@@ -403,7 +406,7 @@ public sealed unsafe class NativeGpu : INativeGpu
         var forceFallback = _defaultForceFallback || (options?.ForceFallbackAdapter ?? false);
         var powerPref = options?.PowerPreference ?? GpuPowerPreference.Default;
 
-        var enumOpts = new WgpuInstanceEnumerateAdapterOptions { Backends = WgpuInstanceBackend.Vulkan };
+        var enumOpts = new WgpuInstanceEnumerateAdapterOptions { Backends = PlatformBackend };
         var count = checked((int)wgpuInstanceEnumerateAdapters(inst, &enumOpts, null));
         if (count == 0)
             return Task.FromResult<IGpuAdapter?>(null);
@@ -505,7 +508,19 @@ public sealed unsafe class NativeGpu : INativeGpu
             desc.NextInChain = &src.Chain;
             surface = wgpuInstanceCreateSurface(inst, &desc);
         }
-        else if (OperatingSystem.IsMacOS())
+        else if (OperatingSystem.IsAndroid())
+        {
+            if (window.Kind != "android" || !TryParseNonZeroHex(window.WindowHandle, out var native))
+                throw new GpuException("createCanvasContext: expected an ANativeWindow with a non-zero hex handle");
+            var src = new WgpuSurfaceSourceAndroidNativeWindow
+            {
+                Chain = new WgpuChainedStruct { SType = WgpuSType.SurfaceSourceAndroidNativeWindow },
+                Window = (nint)native,
+            };
+            desc.NextInChain = &src.Chain;
+            surface = wgpuInstanceCreateSurface(inst, &desc);
+        }
+        else if (OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
         {
             if (window.Kind is not ("metal" or "cocoa") ||
                 !TryParseNonZeroHex(window.WindowHandle, out var layer))
@@ -555,7 +570,7 @@ public sealed unsafe class NativeGpu : INativeGpu
         }
 
         if (surface == 0)
-            throw new GpuException("createCanvasContext: failed to create Vulkan surface");
+            throw new GpuException("createCanvasContext: failed to create native GPU surface");
         return new NativeCanvasContext(surface);
     }
 
@@ -2015,17 +2030,13 @@ public sealed class NativeGpuBuffer : IGpuBuffer
     private readonly NativeGpuDevice _device;
     private readonly Lock _mapLock = new();
     private nint _handle;
-    private GpuMapMode _mapMode;
-    private ulong _mapOffset;
-    private ulong _mapSize;
-    private long _mapGen;
-    private bool _destroyed;
+    private BufferMapping _mapping;
     private List<NativeMappedMemory>? _mappedRanges;
 
     public string Label { get; set; }
     public ulong Size { get; }
     public GpuBufferUsage Usage { get; }
-    public GpuBufferMapState MapState { get; private set; }
+    public GpuBufferMapState MapState { get { lock (_mapLock) return _mapping.State; } }
 
     internal nint Handle => Volatile.Read(ref _handle);
 
@@ -2042,90 +2053,51 @@ public sealed class NativeGpuBuffer : IGpuBuffer
         Size = size;
         Usage = usage;
         Label = label;
-        if (mappedAtCreation)
-        {
-            MapState = GpuBufferMapState.Mapped;
-            _mapMode = GpuMapMode.Write;
-            _mapOffset = 0;
-            _mapSize = size;
-        }
-        else
-        {
-            MapState = GpuBufferMapState.Unmapped;
-        }
+        _mapping = new(size, mappedAtCreation);
     }
 
     ~NativeGpuBuffer() => ReleaseHandle();
 
     public async Task MapAsync(GpuMapMode mode, ulong offset = 0, ulong? size = null)
     {
-        if (mode is not (GpuMapMode.Read or GpuMapMode.Write))
-            throw new GpuException($"Invalid GpuMapMode ({mode}): must be Read or Write.");
-
         long gen;
-        ulong actualSize;
-        nint handle;
+        AsyncOpBox box;
         lock (_mapLock)
         {
-            if (_destroyed || _device.IsDestroyed || _handle == 0)
+            if (_device.IsDestroyed || _handle == 0)
                 throw new GpuAbortException("Buffer or device was destroyed.");
-            if (MapState != GpuBufferMapState.Unmapped)
-                throw new GpuException("Buffer is already mapped or pending.");
-
-            if (offset > Size)
-                throw new GpuException($"MapAsync offset ({offset}) exceeds buffer size ({Size}).");
-            actualSize = size ?? (Size - offset);
-            if (actualSize > Size - offset)
-                throw new GpuException($"MapAsync range ({offset}..+{actualSize}) exceeds buffer size ({Size}).");
-            gen = ++_mapGen;
-            MapState = GpuBufferMapState.Pending;
-            handle = _handle;
+            gen = _mapping.Begin(mode, offset, size);
+            try
+            {
+                box = _device.RentAsyncBox();
+                try { StartBufferMap(_handle, mode, offset, _mapping.Size, box); }
+                catch { _device.ReturnAsyncBox(box); throw; }
+            }
+            catch
+            {
+                _mapping.Cancel(gen);
+                throw;
+            }
         }
 
-        var box = _device.RentAsyncBox();
-        var handedToWait = false;
+        void Cancel()
+        {
+            lock (_mapLock) _mapping.Cancel(gen);
+        }
         try
         {
-            StartBufferMap(handle, mode, offset, actualSize, box);
-            handedToWait = true;
-            var res = await _device.WaitAsyncOp(box, () =>
+            var res = await _device.WaitAsyncOp(box, Cancel).ConfigureAwait(false);
+            if (!res.Ok)
             {
-                lock (_mapLock)
-                {
-                    if (_mapGen == gen && MapState == GpuBufferMapState.Pending)
-                        MapState = GpuBufferMapState.Unmapped;
-                }
-            }).ConfigureAwait(false);
-
-            lock (_mapLock)
-            {
-                if (_destroyed || _mapGen != gen)
-                    throw new GpuAbortException("Buffer was unmapped or destroyed before MapAsync resolved.");
-                if (!res.Ok)
-                {
-                    MapState = GpuBufferMapState.Unmapped;
-                    var msg = string.IsNullOrEmpty(res.Message) ? "buffer.mapAsync failed" : res.Message;
-                    if (res.Aborted) throw new GpuAbortException(msg);
-                    throw new GpuException(msg);
-                }
-                if (MapState != GpuBufferMapState.Pending)
-                    throw new GpuAbortException("Buffer was unmapped or destroyed before MapAsync resolved.");
-
-                MapState = GpuBufferMapState.Mapped;
-                _mapMode = mode;
-                _mapOffset = offset;
-                _mapSize = actualSize;
+                var msg = string.IsNullOrEmpty(res.Message) ? "buffer.mapAsync failed" : res.Message;
+                if (res.Aborted) throw new GpuAbortException(msg);
+                throw new GpuException(msg);
             }
+            lock (_mapLock) _mapping.Complete(gen);
         }
         catch
         {
-            if (!handedToWait)
-                _device.ReturnAsyncBox(box);
-            lock (_mapLock)
-            {
-                if (_mapGen == gen && MapState == GpuBufferMapState.Pending)
-                    MapState = GpuBufferMapState.Unmapped;
-            }
+            Cancel();
             throw;
         }
     }
@@ -2143,59 +2115,36 @@ public sealed class NativeGpuBuffer : IGpuBuffer
 
     public unsafe Span<byte> GetMappedRange(ulong offset = 0, ulong? size = null)
     {
-        var ptr = GetMappedPointer(offset, size, out var len);
-        return len == 0 ? Span<byte>.Empty : new Span<byte>(ptr, len);
+        lock (_mapLock)
+        {
+            var ptr = GetMappedPointer(offset, size, out var len);
+            return len == 0 ? Span<byte>.Empty : new Span<byte>(ptr, len);
+        }
     }
 
     public unsafe Memory<byte> GetMappedMemory(ulong offset = 0, ulong? size = null)
     {
-        var ptr = GetMappedPointer(offset, size, out var len);
-        if (len == 0) return Memory<byte>.Empty;
-        var manager = new NativeMappedMemory(ptr, len);
         lock (_mapLock)
         {
-            if (MapState != GpuBufferMapState.Mapped)
-                throw new GpuException("Buffer is not mapped.");
+            var ptr = GetMappedPointer(offset, size, out var len);
+            if (len == 0) return Memory<byte>.Empty;
+            var manager = new NativeMappedMemory(ptr, len);
             _mappedRanges ??= [];
             _mappedRanges.Add(manager);
+            return manager.Memory;
         }
-        return manager.Memory;
     }
 
     private unsafe void* GetMappedPointer(ulong offset, ulong? size, out int length)
     {
-        nint handle;
-        ulong actualSize;
-        bool isReadOnly;
-        lock (_mapLock)
-        {
-            if (MapState != GpuBufferMapState.Mapped)
-                throw new GpuException("Buffer is not mapped.");
-            if (offset < _mapOffset || offset - _mapOffset > _mapSize)
-                throw new GpuException($"Mapped range offset ({offset}) is outside mapped region ({_mapOffset}..+{_mapSize}).");
-            var avail = _mapSize - (offset - _mapOffset);
-            actualSize = size ?? avail;
-            if (actualSize > avail)
-                throw new GpuException($"Mapped range ({offset}..+{actualSize}) exceeds mapped region ({_mapOffset}..+{_mapSize}).");
-            if (actualSize == 0)
-            {
-                length = 0;
-                return null;
-            }
-            handle = _handle;
-            if (handle == 0)
-                throw new GpuException("Buffer has been disposed.");
-            isReadOnly = _mapMode == GpuMapMode.Read;
-        }
-
+        length = checked((int)_mapping.RangeSize(offset, size));
+        if (length == 0) return null;
         var off = checked((nuint)offset);
-        var len = checked((nuint)actualSize);
-        var raw = isReadOnly
-            ? wgpuBufferGetConstMappedRange(handle, off, len)
-            : wgpuBufferGetMappedRange(handle, off, len);
+        var raw = _mapping.Mode == GpuMapMode.Read
+            ? wgpuBufferGetConstMappedRange(_handle, off, (nuint)length)
+            : wgpuBufferGetMappedRange(_handle, off, (nuint)length);
         if (raw is null)
             throw new GpuException("getMappedRange returned null pointer.");
-        length = checked((int)actualSize);
         return raw;
     }
 
@@ -2203,14 +2152,11 @@ public sealed class NativeGpuBuffer : IGpuBuffer
     {
         lock (_mapLock)
         {
-            _mapGen++;
+            if (_mapping.State == GpuBufferMapState.Unmapped) return;
             InvalidateMappedRangesLocked();
-            if (_handle != 0 && MapState != GpuBufferMapState.Unmapped)
+            _mapping.Reset();
+            if (_handle != 0)
                 wgpuBufferUnmap(_handle);
-            MapState = GpuBufferMapState.Unmapped;
-            _mapMode = GpuMapMode.None;
-            _mapOffset = 0;
-            _mapSize = 0;
         }
     }
 
@@ -2218,10 +2164,9 @@ public sealed class NativeGpuBuffer : IGpuBuffer
     {
         lock (_mapLock)
         {
-            _destroyed = true;
-            _mapGen++;
+            if (_mapping.Destroyed) return;
             InvalidateMappedRangesLocked();
-            MapState = GpuBufferMapState.Unmapped;
+            _mapping.Reset(destroy: true);
             if (_handle != 0)
                 wgpuBufferDestroy(_handle);
         }

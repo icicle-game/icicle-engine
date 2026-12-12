@@ -139,7 +139,7 @@ public sealed record WorldDetail(IReadOnlyList<WorldEntityDetail> Entities, Json
             ents.Add((JsonNode?)new JsonObject
             {
                 ["id"] = e.Id,
-                ["entity"] = e.Entity.Raw,
+                ["entity"] = ValueCodec.EncodeEntityId(e.Entity),
                 ["hash"] = e.Hash,
                 ["components"] = e.Components.DeepClone(),
             });
@@ -168,7 +168,7 @@ public sealed record SceneInstanceState(Entity Entity, string State, string? Rea
     {
         var obj = new JsonObject
         {
-            ["entity"] = Entity.Raw,
+            ["entity"] = ValueCodec.EncodeEntityId(Entity),
             ["state"] = State,
         };
         if (Reason is not null) obj["reason"] = Reason;
@@ -214,6 +214,9 @@ public sealed class PreparedScenePlan(
 /// <summary>Built-in Scene Instance components and <c>icicle.scene</c> Asset Kind.</summary>
 public static class SceneComponents
 {
+    /// <summary>Omit this runtime-generated subtree from scene files. It remains part of the World Hash.</summary>
+    public static ComponentDefinition Generated { get; } = ComponentDefinition.DefineTag("icicle.Generated", derived: true);
+
     /// <summary>Spawns the referenced <c>icicle.scene</c> asset as a derived child subtree.</summary>
     public static ComponentDefinition SceneInstance { get; } = ComponentDefinition.Define(
         "icicle.SceneInstance",
@@ -734,7 +737,7 @@ public static class SceneCodec
     {
         ArgumentNullException.ThrowIfNull(world);
         var cov = WorldHasher.GetCoverage(world.Registry);
-        var (entities, _) = WorldHasher.CollectCovered(world);
+        var (entities, _) = WorldHasher.CollectCovered(world, saving: true);
         var positions = new Dictionary<Entity, int>(entities.Count);
         for (var i = 0; i < entities.Count; i++) positions[entities[i]] = i;
 
@@ -1036,7 +1039,8 @@ public static class SceneCodec
         JsonObject scene,
         SceneLoadMode mode,
         Entity? under,
-        bool replacingUnder)
+        bool replacingUnder,
+        bool localScope = false)
     {
         ArgumentNullException.ThrowIfNull(world);
         ArgumentNullException.ThrowIfNull(scene);
@@ -1052,7 +1056,7 @@ public static class SceneCodec
         if (!JsonSchemaValidator.TryGetString(scene["format"], out var fmt) || fmt != SceneDocument.CurrentFormat)
             throw new SceneError("format", $"must be \"{SceneDocument.CurrentFormat}\"");
 
-        string? prefix = string.Empty;
+        string? prefix = localScope ? null : string.Empty;
         if (under.HasValue)
         {
             prefix = world.TryLocate(under.Value, out var uArch, out _, out _) && uArch.Has(CoreComponents.SceneId)
@@ -1191,7 +1195,7 @@ public static class SceneCodec
         var topoOrder = ComputeTopologicalOrder(parentIdx);
 
         var resPlans = new List<PreparedResourcePlan>();
-        if (!under.HasValue && scene["resources"] is JsonObject resObj)
+        if (!localScope && !under.HasValue && scene["resources"] is JsonObject resObj)
         {
             foreach (var (rid, rawVal) in resObj)
             {
@@ -1258,36 +1262,6 @@ public static class SceneCodec
         return order;
     }
 
-    internal static Dictionary<string, object?> MaterializeRecord(
-        World world,
-        ComponentSchema schema,
-        Dictionary<string, object?> decoded,
-        string path,
-        Entity[]? spawned)
-    {
-        var final = new Dictionary<string, object?>(decoded.Count, StringComparer.Ordinal);
-        foreach (var (fname, rawVal) in decoded)
-        {
-            if (rawVal is null) continue;
-            var sf = schema.GetField(fname);
-            final[fname] = FieldSchema.MapLeaves(sf.Field, rawVal, (lf, leaf) =>
-            {
-                if (lf.IsEntity)
-                {
-                    var idx = (int)leaf;
-                    return idx >= 0 && spawned is not null ? spawned[idx] : Entity.None;
-                }
-                if (lf.AssetKind is { } ak)
-                {
-                    var node = ReferenceEquals(leaf, DBNull.Value) ? null : leaf as JsonNode;
-                    return ValueCodec.ResolveAssetLeaf(world, node, $"{path}.{fname}", ak, allowInline: true);
-                }
-                return leaf;
-            });
-        }
-        return final;
-    }
-
     public static IReadOnlyList<Entity> LoadScene(
         World world,
         SceneDocument scene,
@@ -1310,7 +1284,28 @@ public static class SceneCodec
         return MaterializeScenePlan(world, plan, mode);
     }
 
-    private static IReadOnlyList<Entity> MaterializeScenePlan(World world, PreparedScenePlan plan, SceneLoadMode mode)
+    // A level, like a Scene Instance, has local ids and leaves session resources alone.
+    // Its roots must stay roots for physics, controllers and cameras.
+    internal static IReadOnlyList<Entity> LoadLevel(World world, JsonObject scene)
+    {
+        var plan = PrepareScenePlan(world, scene, SceneLoadMode.Additive, null, replacingUnder: false, localScope: true);
+        var spawned = new Entity[plan.Count];
+        Array.Fill(spawned, Entity.None);
+        try
+        {
+            MaterializeScenePlan(world, plan, SceneLoadMode.Additive, spawned);
+            return Array.AsReadOnly(spawned);
+        }
+        catch
+        {
+            foreach (var entity in spawned)
+                if (world.Alive(entity)) world.Despawn(entity);
+            throw;
+        }
+    }
+
+    private static IReadOnlyList<Entity> MaterializeScenePlan(World world, PreparedScenePlan plan, SceneLoadMode mode,
+        Entity[]? spawned = null)
     {
         var under = plan.Under;
         // Phase 2: commit asset loads, then mutate World atomically.
@@ -1331,7 +1326,7 @@ public static class SceneCodec
             }
         }
 
-        var spawned = new Entity[plan.Count];
+        spawned ??= new Entity[plan.Count];
         for (var i = 0; i < plan.Count; i++)
         {
             var ep = plan.Entities[i];
@@ -1342,7 +1337,7 @@ public static class SceneCodec
                 var c = item.Component;
                 if (c.IsObject) inits.Add(c.Init(item.ObjectValue));
                 else if (c.IsTag) inits.Add(c.Init());
-                else inits.Add(c.Init(MaterializeRecord(world, c.Schema, item.Decoded!, $"entities[{i}].components.{c.Id}", null)));
+                else inits.Add(c.Init(ValueCodec.MaterializeRecord(world, c.Schema, item.Decoded!, $"entities[{i}].components.{c.Id}")));
             }
             spawned[i] = world.Spawn([.. inits]);
         }
@@ -1356,7 +1351,7 @@ public static class SceneCodec
                 var item = ep.Later[j];
                 var c = item.Component;
                 if (ReferenceEquals(c, CoreComponents.ChildOf)) hasChildOf = true;
-                var mat = MaterializeRecord(world, c.Schema, item.Decoded, $"entities[{i}].components.{c.Id}", spawned);
+                var mat = ValueCodec.MaterializeRecord(world, c.Schema, item.Decoded, $"entities[{i}].components.{c.Id}", spawned);
                 world.Insert(spawned[i], c, mat);
             }
             if (under.HasValue && !hasChildOf)
@@ -1386,7 +1381,7 @@ public static class SceneCodec
         {
             var r = rp.Resource;
             if (r.IsObject) world.InsertObjectResource(r, rp.ObjectValue);
-            else world.InsertResource(r, MaterializeRecord(world, r.Schema, rp.Decoded!, $"resources.{r.Id}", spawned));
+            else world.InsertResource(r, ValueCodec.MaterializeRecord(world, r.Schema, rp.Decoded!, $"resources.{r.Id}", spawned));
         }
 
         return spawned;

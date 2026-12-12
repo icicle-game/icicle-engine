@@ -268,7 +268,7 @@ public sealed record AssetReferrer(
         if (Resource is not null) return new JsonObject { ["resource"] = Resource, ["field"] = Field };
         var obj = new JsonObject
         {
-            ["entity"] = Entity!.Value.Raw,
+            ["entity"] = ValueCodec.EncodeEntityId(Entity!.Value),
             ["component"] = Component,
             ["field"] = Field,
         };

@@ -1,0 +1,7 @@
+{
+  "test": {
+    "format": "{x:N2}",
+    "braces": "{{x}}",
+    "repeated": "{value} {value} {name}"
+  }
+}

@@ -1,0 +1,106 @@
+using System.Numerics;
+using Icicle.Core;
+using Icicle.Physics.Jolt;
+
+namespace Icicle.Physics.Tests;
+
+public sealed class FollowCameraTests
+{
+    private static ComponentInit At(float x, float y, float z) =>
+        CoreComponents.Transform.Init(TransformData.Identity with { Translation = new(x, y, z) });
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(30)]
+    [InlineData(144)]
+    public void HalfTurnKeepsClearanceAndFollowsTheOrbit(int steps)
+    {
+        var rig = new FollowCamera();
+        var start = new CameraOrbit(4, HalfLife: .5f);
+        rig.Update(Vector3.Zero, start, .01);
+        for (int i = 0; i < steps; i++)
+        {
+            var pose = rig.Update(Vector3.Zero, start with { Yaw = MathF.PI }, .5 / steps);
+            Assert.Equal(4f, pose.Translation.Length(), .001f);
+        }
+        Assert.Equal(4f, Math.Abs(rig.Pose.Translation.X), .001f);
+        Assert.Equal(0f, rig.Pose.Translation.Z, .001f);
+    }
+
+    [Theory]
+    [InlineData(ExecutorMode.Single)]
+    [InlineData(ExecutorMode.Parallel)]
+    public async Task CameraRunsAfterPhysicsExcludesTargetAndKeepsClearanceInNarrowPassages(ExecutorMode executor)
+    {
+        var rig = new FollowCamera();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, JoltPhysicsPlugin.Instance,
+                new PluginDefinition("game.view", register: [rig.System("game.follow")])],
+            Host: new MultithreadedHost(coreBudget: 2), ExecutorMode: executor));
+        await app.StartAsync();
+        var w = app.World;
+        var camera = w.Spawn(At(0, 0, 0));
+        var player = w.Spawn(At(0, 0, 0), PhysicsComponents.RigidBody.Init(("kind", "static")),
+            PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", .5f)));
+        Entity Wall(float x, float z, float width, float depth) =>
+            w.Spawn(At(x, 0, z), PhysicsComponents.RigidBody.Init(("kind", "static")),
+                PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", new[] { width, 3f, depth })));
+        var wall = Wall(0, 2f, 3, .25f);
+        Wall(-.55f, 2, .25f, 4);
+        Wall(.55f, 2, .25f, 4);
+        rig.Follow(camera, player, new CameraOrbit(5, Radius: .2f, Clearance: .05f));
+        app.Step(1d / 60);
+        Assert.True(rig.Obstructed);
+        Assert.InRange(rig.Pose.Translation.Z, 1.47f, 1.53f);
+        var matrix = (float[])w.Get(camera, CoreComponents.GlobalTransform)!["matrix"]!;
+        Assert.Equal(rig.Pose.Translation.Z, matrix[11]);
+        var before = rig.Pose;
+        app.Clock.Paused = true;
+        w.Despawn(wall);
+        app.Step(3);
+        Assert.Equal(before, rig.Pose);
+        app.Clock.Paused = false;
+        app.Step(1d / 30);
+        Assert.False(rig.Obstructed);
+        Assert.InRange(rig.Pose.Translation.Z, 1.51f, 4.99f);
+        rig.Teleport();
+        app.Step(1d / 30);
+        Assert.Equal(5f, rig.Pose.Translation.Z, .001f);
+        var other = w.Spawn(At(.1f, 0, 0));
+        var previous = 0f;
+        for (var i = 0; i < 4; i++)
+        {
+            rig.Follow(camera, other, new CameraOrbit(5, Layers: 0));
+            app.Step(1d / 60);
+            Assert.InRange(rig.Pose.Translation.X, previous + .001f, .099f);
+            previous = rig.Pose.Translation.X;
+        }
+        w.Despawn(other);
+        app.Step(1d / 60);
+        Assert.False(rig.HasTarget);
+        Assert.Equal(5f, rig.Pose.Translation.Z, .001f);
+    }
+
+    [Theory]
+    [InlineData(30)]
+    [InlineData(60)]
+    [InlineData(144)]
+    public void OrbitAndSwitchUseElapsedTimeWithoutRestartingTransitions(int rate)
+    {
+        var rig = new FollowCamera();
+        var first = new CameraOrbit(4, HalfLife: .5f);
+        var initial = rig.Update(Vector3.Zero, first, 1d / rate);
+        Assert.Equal(new Vector3(0, 0, 4), initial.Translation);
+        for (int i = 0; i < rate; i++)
+            rig.Update(new Vector3(12, 0, 0), first, 1d / rate);
+        Assert.Equal(9f, rig.Pose.Translation.X, .001f);
+        var turned = first with { Yaw = MathF.PI / 2, Pitch = .35f };
+        rig.Teleport();
+        var rotated = rig.Update(Vector3.Zero, turned, 1d / rate);
+        Assert.True(rotated.Translation.X > 3 && rotated.Translation.Y > 1);
+        var q = new Quaternion(rotated.Rotation.X, rotated.Rotation.Y, rotated.Rotation.Z, rotated.Rotation.W);
+        Assert.True(Vector3.Distance(Vector3.Transform(-Vector3.UnitZ, q), -Vector3.Normalize(rotated.Translation)) < .0001f);
+        Assert.Equal(rotated, rig.Update(new Vector3(50, 0, 0), first, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => rig.Update(Vector3.Zero, first with { Radius = float.NaN }, 1));
+    }
+}

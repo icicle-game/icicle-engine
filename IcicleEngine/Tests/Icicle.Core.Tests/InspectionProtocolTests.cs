@@ -44,6 +44,36 @@ public sealed class InspectionProtocolTests
     }
 
     [Fact]
+    public async Task InputSendPreservesReleasesAndRejectsAmbiguousKeyPhases()
+    {
+        await using var app = CreateApp();
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        static JsonObject Key() => new() { ["code"] = "Space", ["kind"] = "key" };
+        var down = Key();
+        var up = Key();
+        up["down"] = false;
+        await client.CallAsync("input.send", new JsonObject { ["events"] = new JsonArray(down, up) });
+        app.Step(.01);
+        var frame = app.World.GetObjectResource<InputFrameStore>(HostInputPlugin.InputFrame)!;
+        Assert.Collection(frame.Events,
+            ev => Assert.Equal(KeyPhase.Down, Assert.IsType<KeyInputEvent>(ev).Phase),
+            ev => Assert.Equal(KeyPhase.Up, Assert.IsType<KeyInputEvent>(ev).Phase));
+
+        foreach (var invalid in new[] { "hold", "up" })
+        {
+            var key = Key();
+            key["phase"] = invalid;
+            key["down"] = true;
+            await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("input.send",
+                new JsonObject { ["events"] = new JsonArray(Key(), key) }));
+        }
+        app.Step(.01);
+        Assert.Empty(frame.Events);
+    }
+
+
+    [Fact]
     public async Task WriteCallRejectedBeforeItRunsAsksForNoFrame_AndOneThatRunsAsksForOne()
     {
         var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance], Mode: AppMode.Edit));
@@ -234,6 +264,14 @@ public sealed class InspectionProtocolTests
         var hi1 = app.World.Spawn(link.Init(("to", hi0)));
         Assert.Equal(9_007_199_254_740_992UL, hi0.Raw);
         Assert.Equal(9_007_199_254_740_993UL, hi1.Raw);
+
+        var detail = SceneCodec.GetWorldDetail(app.World).ToJson();
+        Assert.Contains(detail["entities"]!.AsArray(), item => item!["entity"]!.ToJsonString() == "\"9007199254740993\"");
+        var changes = new WorldChanges("1.0", [new StructuralChangeRecord("spawn", hi0, null, [])],
+            [new ChangedComponentsRecord(hi1, ["game.Link"])]).ToJson();
+        Assert.Equal("9007199254740992", changes["structural"]![0]!["entity"]!.GetValue<string>());
+        Assert.Equal("9007199254740993", changes["changed"]![0]!["entity"]!.GetValue<string>());
+        Assert.Equal("9007199254740993", new SceneInstanceState(hi1, "ready").ToJson()["entity"]!.GetValue<string>());
 
         // Both string and exact integer forms resolve distinctly.
         Assert.Equal(hi0, ValueCodec.ResolveEntity(app.World, JsonValue.Create("9007199254740992"), "entity"));

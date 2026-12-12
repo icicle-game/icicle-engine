@@ -190,6 +190,7 @@ public sealed class SelectionUndoDropTests
             ["op"] = "reparent",
             ["entity"] = "~0",
             ["parent"] = "root",
+            ["expect"] = new JsonObject { ["icicle.Name"] = "~0" },
         };
         var secondBatch = new JsonObject
         {
@@ -206,6 +207,7 @@ public sealed class SelectionUndoDropTests
         await stack.UndoAsync();
         Assert.Equal(2, appliedBatches[^1].Count);
         Assert.Equal("~1", appliedBatches[^1][1]["entity"]!.GetValue<string>());
+        Assert.Equal("~0", appliedBatches[^1][1]["expect"]!["icicle.Name"]!.GetValue<string>());
     }
 
     [Fact]
@@ -233,6 +235,33 @@ public sealed class SelectionUndoDropTests
         var taken = new HashSet<string>(StringComparer.Ordinal) { "crate", "crate-2" };
         Assert.Equal("crate-3", DropRecipes.UniqueSceneId("crate", taken.Contains));
         Assert.Equal("barrel", await DropRecipes.UniqueSceneIdAsync("barrel", id => Task.FromResult(taken.Contains(id))));
+    }
+
+    [Fact]
+    public async Task UndoingAllRetainedChangesReturnsToThePositionOfTheLastDroppedChange()
+    {
+        var stack = new UndoStack(Task.FromResult, new SelectionModel());
+        var initial = stack.Position;
+        void Change()
+        {
+            var gesture = stack.Begin(static _ => "Change");
+            gesture.Record(UndoWrite.FromInverse([new JsonObject { ["op"] = "despawn", ["entity"] = "e" }]));
+            gesture.End();
+        }
+
+        Change();
+        var saved = stack.Position;
+        for (var i = 0; i < UndoStack.MaxDepth; i++) Change();
+        while (stack.CanUndo) await stack.UndoAsync();
+        Assert.NotEqual(initial, stack.Position);
+        Assert.Equal(saved, stack.Position);
+
+        var file = stack.Begin(static _ => "Asset");
+        file.Record(UndoWrite.FromAction(new RecordingAction([], "mat")));
+        file.End();
+        Assert.Equal(saved, stack.Position);
+        stack.Clear();
+        Assert.Equal(initial, stack.Position);
     }
 
     [Fact]

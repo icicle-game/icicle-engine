@@ -34,6 +34,15 @@ public sealed class PhysicsRpcAndNavPluginTests
     private static float[] Vec3(float x, float y, float z) => [x, y, z];
 
     [Fact]
+    public void PhysicsQuerySchemasAcceptHighGenerationEntities()
+    {
+        var hits = JsonNode.Parse("""{"hits":[{"entity":"9007199254740993","distance":1,"point":[0,0,0],"normal":[0,1,0]}]}""");
+        var overlap = JsonNode.Parse("""{"entities":[0,"9007199254740993"]}""");
+        Assert.Null(JsonSchemaValidator.Validate(hits, PhysicsMethods.Raycast.ResultSchema));
+        Assert.Null(JsonSchemaValidator.Validate(overlap, PhysicsMethods.Overlap.ResultSchema));
+    }
+
+    [Fact]
     public async Task PhysicsRpcs_RaycastShapeCastOverlapPointBodyBodiesStatsDiscover_EndToEnd()
     {
         var (app, client) = await StartRpcAppAsync();
