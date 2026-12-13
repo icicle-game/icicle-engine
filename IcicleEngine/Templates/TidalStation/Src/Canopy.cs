@@ -5,7 +5,7 @@ using static System.MathF;
 
 internal static class Canopy
 {
-    // Four original tree silhouettes. Each bough splits into progressively finer drooping twigs.
+    // Three distant crowns and a close branch. Each bough splits into progressively finer drooping twigs.
     private const int Size = 1024;
     internal static void Upload(IGpuDevice device, IGpuTexture texture)
     {
@@ -32,22 +32,22 @@ internal static class Canopy
                 }
             }
         }
-        for (int index = 0; index < 4; index++)
+        for (int index = 0; index < 3; index++)
         {
             float lean = R(-30,30);
             Stroke(new(512+lean,1020),new(512,850),6,index,.64f);
             Stroke(new(512,850),new(512,24),3,index,.57f);
-            for (int tier = 0; tier < 34; tier++)
+            for (int tier = 0; tier < 26; tier++)
             {
-                float t = (tier+1)/34f;
+                float t = (tier+1)/26f;
                 float height = 11+830*t+R(-11,11);
-                float extent = (36+360*Pow(t,.84f))*R(.52f,1.12f);
-                for (int j = 0; j < 8; j++)
+                float extent = (12+398*Pow(t,.76f+index*.23f))*R(.56f,1.08f);
+                for (int j = 0; j < 5; j++)
                 {
                     float side = j%2==0 ? -1 : 1;
                     float scale = R(.32f,1);
                     var start = new Vector2(512,height+R(-11,11));
-                    var end = start + new Vector2(side * extent * scale, R(-12,96)*(.4f+t*.58f));
+                    var end = start + new Vector2(side * extent * scale, R(34,165)*(.4f+t*.58f));
                     var m = Vector2.Lerp(start,end,.54f) + new Vector2(0, R(0,25));
                     float tone = R(.45f,.91f);
                     Stroke(start,m,2.2f,index,tone);
@@ -62,10 +62,33 @@ internal static class Canopy
                         for (int s = 0; s < 7; s++)
                         {
                             var a = Vector2.Lerp(p,q,s*.16f);
-                            var b = a+new Vector2(side * R(-3,18),R(-10,15));
+                            var b = a+new Vector2(side * R(-3,18),R(0,17));
                             Stroke(a,b,1.22f,index,tone+R(-.14f,.08f));
                         }
                     }
+                }
+            }
+        }
+        Stroke(new(512,1008),new(512,14),9,3,.67f);
+        for (int j = 0; j < 58; j++)
+        {
+            float t = (j+1)/59f;
+            var stem = new Vector2(512,1000-962*t);
+            float sign = j%2 == 0 ? 1 : -1;
+            float span = R(216,468)*Pow(1-t,.58f);
+            var end = stem + new Vector2(sign*span,-span*R(.24f,.91f));
+            float tone = R(.54f,.94f);
+            Stroke(stem,end,6,3,tone);
+            for (int k = 0; k < 36; k++)
+            {
+                float b = k/36f;
+                var root = Vector2.Lerp(stem,end,b);
+                var twig = root + new Vector2(R(8,84)*sign,-R(19,146)) * (1.1f-.58f*b);
+                Stroke(root,twig,4,3,tone);
+                for (int l = 0; l < 12; l++)
+                {
+                    var start = Vector2.Lerp(root,twig,l/12f);
+                    Stroke(start,start+new Vector2(R(-19,19),R(-25,1)),2.6f,3,tone+R(-.18f,.06f));
                 }
             }
         }

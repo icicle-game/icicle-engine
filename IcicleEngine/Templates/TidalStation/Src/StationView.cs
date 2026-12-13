@@ -22,17 +22,20 @@ internal sealed class StationView(World world, IGpuDevice device) : IViewFeature
     }
 }
 
-internal sealed class StationRenderer : IDisposable
+internal sealed partial class StationRenderer : IDisposable
 {
     private const GpuTextureFormat Depth = Depth32Float;
     private readonly IGpuDevice _device;
     private readonly Stack<IDisposable> _resources = [];
     private readonly IGpuBuffer _vertices, _indices, _frame;
-    private readonly IGpuTexture _sun;
+    private readonly IGpuTexture _sun, _clearance;
     private readonly IGpuTextureView _noise, _trees;
     private readonly IGpuSampler _repeat, _compare;
     private readonly uint _count;
-    private readonly IGpuRenderPipeline _occluders, _gbuffer, _waterline, _light, _glow;
+    private readonly IGpuRenderPipeline _occluders, _underneath, _gbuffer, _waterline, _light, _glow, _resolve;
+    private readonly float[] _previous = new float[24];
+    private int _phase;
+    private Vector2 _jitter;
     private readonly Dictionary<GpuTextureFormat, IGpuRenderPipeline> _output = [];
     private readonly IGpuShaderModule _shader;
     private bool _ready;
@@ -54,13 +57,22 @@ internal sealed class StationRenderer : IDisposable
         try
         {
             var station = new Station();
+            var grid = station.BakeLighting();
+            _origin = new(grid.Origin.X, grid.Origin.Y, grid.Origin.Z);
+            _step = new(grid.Spacing.X, grid.Spacing.Y, grid.Spacing.Z);
+            _irradiance = UploadLighting(grid);
             _vertices = Upload(station.Vertices, GpuBufferUsage.Vertex);
             _indices = Upload(station.Indices, GpuBufferUsage.Index);
             _count = (uint)station.Indices.Count;
-            _frame = Keep(device.CreateBuffer(new() { Size = 128, Usage = GpuBufferUsage.Uniform | GpuBufferUsage.CopyDst }));
+            _frame = Keep(device.CreateBuffer(new() { Size = 208, Usage = GpuBufferUsage.Uniform | GpuBufferUsage.CopyDst }));
             _sun = Keep(device.CreateTexture(new()
             {
                 Label = "Station daylight", Format = Depth, Size = new(4096, 4096),
+                Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.TextureBinding,
+            }));
+            _clearance = Keep(device.CreateTexture(new()
+            {
+                Label = "Control room floor clearance", Format = Depth, Size = new(1536, 1536),
                 Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.TextureBinding,
             }));
             var map = Keep(device.CreateTexture(new()
@@ -91,9 +103,11 @@ internal sealed class StationRenderer : IDisposable
             if (diagnostics.IsCompletedSuccessfully)
                 foreach (var message in diagnostics.Result.Messages)
                     if (message.Type == GpuCompilationMessageType.Error) throw new InvalidOperationException(message.Message);
-            _occluders = Pipeline("sunVertex", null);
+            _occluders = Pipeline("sunVertex", "cutout");
+            _underneath = Pipeline("underneath", null);
             _waterline = Pipeline("mirror", "bank", Rgba16Float);
             _light = Pipeline("fullscreen", "lighting", Rgba16Float);
+            _resolve = Pipeline("fullscreen", "resolve", Rgba16Float);
             _glow = Pipeline("fullscreen", "bloom", Rgba16Float);
             _gbuffer = Pipeline("sceneVertex", "surface", Rgba8Unorm, Rgba16Float);
         }
@@ -166,7 +180,7 @@ internal sealed class StationRenderer : IDisposable
         if (!_output.TryGetValue(format, out var output))
             _output[format] = output = Pipeline("fullscreen", "develop", format);
         bool srgb = format is Rgba8UnormSrgb or Bgra8UnormSrgb;
-        Span<float> frame = stackalloc float[32];
+        Span<float> frame = stackalloc float[52];
         frame.Clear();
         for (int row = 0; row < 3; row++)
             for (int col = 0; col < 4; col++)
@@ -179,13 +193,36 @@ internal sealed class StationRenderer : IDisposable
         frame[20] = visitor.Time;
         frame[21] = srgb ? 1 : 0;
         frame[22] = visitor.Running;
+        frame[23] = visitor.Indirect ? 1 : 0;
+        _origin.CopyTo(frame[24..]);
+        _step.CopyTo(frame[28..]);
+        var history = graph.History("station.history", new GraphTextureDescriptor() { Format = Rgba16Float });
+        bool reset = !history.HasState || !frame[16..20].SequenceEqual(_previous.AsSpan(16,4))
+            || frame[22] != _previous[22] || frame[23] != _previous[23]
+            || Vector3.DistanceSquared(new(frame[12..]), new(_previous.AsSpan(12))) > 1
+            || Vector3.Dot(new(frame[8..]), new(_previous.AsSpan(8))) < .97f;
+        if (reset) _phase = 0;
+        ReadOnlySpan<Vector2> samples = [new(1,-3),new(-1,3),new(5,1),new(-3,-5),
+                                        new(-5,5),new(-7,-1),new(3,7),new(7,-7)];
+        var jitter = reset ? Vector2.Zero : samples[_phase++ & 7]/8;
+        frame[27] = reset ? 0 : 1;
+        frame[31] = _phase & 7;
+        _previous.AsSpan(0,16).CopyTo(frame[32..]);
+        jitter.CopyTo(frame[48..]);
+        _jitter.CopyTo(frame[50..]);
+        _jitter = jitter;
+        frame[..24].CopyTo(_previous);
         _device.Queue.WriteBuffer(_frame, 0, MemoryMarshal.AsBytes(frame));
 
         var shadow = graph.ImportTexture("station.sun", _sun);
+        var clearance = graph.ImportTexture("station.clearance", _clearance);
         if (!_ready)
         {
-            graph.RasterPass("tide.sun", new() { Depth = shadow }, (pass, _) =>
+            graph.RasterPass("tide.clearance", new() { Depth = clearance }, (pass, _) =>
+                Geometry(pass, _underneath));
+            graph.RasterPass("tide.sun", new() { Depth = shadow }, (pass, res) =>
             {
+                Bind(pass, res, _occluders, FromSampler(6, _repeat), FromTextureView(8, _trees));
                 Geometry(pass, _occluders);
                 _ready = true;
             });
@@ -210,21 +247,35 @@ internal sealed class StationRenderer : IDisposable
             Bind(pass, res, _gbuffer, FromBuffer(0, _frame), FromTextureView(5, _noise), FromTextureView(8, _trees), FromSampler(6, _repeat));
             Geometry(pass, _gbuffer);
         });
-        var hdr = graph.CreateTexture("station.hdr", new() { Format = Rgba16Float });
+        var current = graph.CreateTexture("station.hdr", new() { Format = Rgba16Float });
         graph.RasterPass("tide.lighting", new()
         {
-            Color = [hdr],
-            Reads = [Sample(depth), Sample(paint), Sample(normals), Sample(shadow), Sample(reflection)],
+            Color = [current],
+            Reads = [Sample(depth), Sample(paint), Sample(normals), Sample(shadow), Sample(clearance), Sample(reflection)],
         }, (pass, res) =>
         {
             GpuBindGroupEntry Source(uint binding, GraphTexture tex) =>
                 FromTextureView(binding, res.TrackTransient(res.Texture(tex).CreateView()));
             pass.SetPipeline(_light);
             Bind(pass, res, _light, FromBuffer(0, _frame), Source(1, depth), Source(2, paint), Source(3, normals), Source(4, shadow),
-                FromTextureView(5, _noise), FromSampler(6, _repeat), FromSampler(7, _compare), Source(9, reflection));
+                FromTextureView(5, _noise), FromSampler(6, _repeat), FromSampler(7, _compare), Source(9, reflection),
+                FromTextureView(12, _irradiance), Source(14, clearance));
             pass.Draw(3);
         });
 
+        var hdr = history.Current;
+        graph.RasterPass("tide.resolve", new()
+        {
+            Color = [hdr], Reads = [Sample(depth), Sample(paint), Sample(current), Sample(history.Previous)],
+        }, (pass, res) =>
+        {
+            GpuBindGroupEntry Source(uint binding, GraphTexture tex) =>
+                FromTextureView(binding, res.TrackTransient(res.Texture(tex).CreateView()));
+            pass.SetPipeline(_resolve);
+            Bind(pass, res, _resolve, FromBuffer(0, _frame), Source(1, depth), Source(2, paint),
+                FromSampler(6, _repeat), Source(10, current), Source(13, history.Previous));
+            pass.Draw(3);
+        });
         uint[] small = [Math.Max(1,view.Width/4), Math.Max(1,view.Height/4)];
         var glow = graph.CreateTexture("station.glow", new() { Size = small, Format = Rgba16Float });
         graph.RasterPass("tide.bloom", new() { Color = [glow], Reads = [Sample(hdr)] }, (pass, res) =>

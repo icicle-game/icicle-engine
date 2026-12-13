@@ -5,8 +5,10 @@ struct Frame {
     camera: mat4x4f,
     lens: vec4f,
     data: vec4f,
-    spare: vec4f,
-    weather: vec4f,
+    probeOrigin: vec4f,
+    probeStep: vec4f,
+    previous: mat4x4f,
+    jitter: vec4f,
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var depthMap: texture_depth_2d;
@@ -19,6 +21,33 @@ struct Frame {
 @group(0) @binding(8) var conifers: texture_2d<f32>;
 @group(0) @binding(9) var reflected: texture_2d<f32>;
 
+@group(0) @binding(12) var irradiance: texture_3d<f32>;
+
+@group(0) @binding(14) var clearance: texture_depth_2d;
+@vertex fn underneath(@location(0) p: vec3f) -> @builtin(position) vec4f {
+    return vec4f(p.x*.1, -(p.z+76.)*.1, 1.-(p.y-.0005)*.5,1);
+}
+fn floorShadow(p: vec3f) -> f32 {
+    let uv = (p.xz+vec2f(10,86))*.05;
+    let size = vec2f(textureDimensions(clearance));
+    var v = vec2f(1,0);
+    var total = 0.;
+    for (var i=0; i<32; i++) {
+        let f = f32(i)/32.;
+        let radius = .035*f+.64*f*f;
+        let d = textureLoad(clearance,vec2i((uv+radius*v*.05)*size),0);
+        let height = (1.-d)*2.;
+        total += (1.-smoothstep(.25,1.54,height)) * smoothstep(.36*radius,1.85*radius+.0001,height);
+        v = vec2f(v.x * -.73737 - v.y * .67549, v.x * .67549 + v.y * -.73737);
+    }
+    return 1.-.94*total/32.;
+}
+fn bouncedLight(p: vec3f, n: vec3f) -> vec3f {
+    let dim = vec3f(textureDimensions(irradiance));
+    let cell = clamp((p + n*.32 - frame.probeOrigin.xyz) / frame.probeStep.xyz, vec3f(0), dim-1.);
+    return textureSampleLevel(irradiance, loops, (cell+.5)/dim, 0.).rgb * frame.data.w;
+}
+
 const sun = vec3f(-.822, .429, .371);
 const sunRight = vec3f(.411, 0, .912);
 fn sunClip(p: vec3f) -> vec4f {
@@ -26,10 +55,6 @@ fn sunClip(p: vec3f) -> vec4f {
     let u = cross(sun, sunRight);
     return vec4f(dot(r,sunRight)/78, dot(r,u)/47, .5 + dot(r,sun)/245, 1);
 }
-@vertex fn sunVertex(@location(0) p: vec3f) -> @builtin(position) vec4f {
-    return sunClip(p);
-}
-
 struct Surface {
     @builtin(position) clip: vec4f,
     @location(0) normal: vec3f,
@@ -37,11 +62,22 @@ struct Surface {
     @location(3) height: f32,
     @location(2) @interpolate(flat) material: u32,
 }
+fn foliage(m: u32) -> bool { return m == 10u || m == 15u; }
+fn needles(i: Surface, lod: f32) -> f32 {
+    return textureSampleLevel(conifers,loops,i.normal.xy,clamp(lod,0.,6.))[u32(round(i.normal.z))];
+}
+@vertex fn sunVertex(@location(0) p: vec3f, @location(1) n: vec3f,
+                     @location(3) m: u32) -> Surface {
+    return Surface(sunClip(p),n,vec3f(0),p.y,m);
+}
+@fragment fn cutout(i: Surface) {
+    if i.material == 8u || (foliage(i.material) && needles(i,4.) < .34) { discard; }
+}
 fn project(p: vec3f) -> vec4f {
     let r = p - frame.camera[3].xyz;
     let d = -dot(frame.camera[2].xyz, r);
     let screen = frame.lens.xy * vec2f(dot(r,frame.camera[0].xyz), dot(r,frame.camera[1].xyz));
-    return vec4f(screen, .06, d);
+    return vec4f(screen + d*frame.jitter.xy/frame.lens.zw, .06, d);
 }
 fn pigment(rgb: u32) -> vec3f {
     return vec3f(f32(rgb>>16u), f32((rgb>>8u)&255u), f32(rgb&255u)) / 255;
@@ -52,25 +88,31 @@ fn pigment(rgb: u32) -> vec3f {
 }
 @fragment fn bank(i: Surface) -> @location(0) vec4f {
     if i.height <= -3.799 || i.material == 8u { discard; }
-    if i.material == 10u && textureSampleLevel(conifers,loops,i.normal.xy,3.)[u32(round(i.normal.z))] < .22 { discard; }
-    let l = .43 + max(dot(i.normal,sun),0.) * 1.9;
-    let fog = 1. - exp(-.00117 / i.clip.w);
+    var l = .34 + max(dot(i.normal,sun),0.) * 1.85;
+    if foliage(i.material) {
+        let cover = needles(i,select(3.9,5.,i.material==15u));
+        if cover < .31 { discard; }
+        l = cover*.56;
+    }
+    let fog = 1. - exp(-.00085 / i.clip.w);
     return vec4f(mix(i.color*i.color*l,vec3f(1.1,1.22,1.32),fog),1);
 }
 @vertex fn sceneVertex(@location(0) p: vec3f, @location(1) n: vec3f,
                        @location(2) rgb: u32, @location(3) m: u32) -> Surface {
-    return Surface(project(p),n,pigment(rgb),p.y,m);
+    let world = displace(p,m);
+    return Surface(project(world),n,pigment(rgb),world.y,m);
 }
 struct Properties {
     @location(0) color: vec4f,
     @location(1) normal: vec4f,
 }
 @fragment fn surface(i: Surface) -> Properties {
-    if i.material == 10u {
-        let alpha = textureSampleLevel(conifers,loops,i.normal.xy,clamp(log2(1./i.clip.w * .194),0.,5.))[u32(round(i.normal.z))];
-        if alpha < .227 { discard; }
-        let n = normalize(vec3f((i.normal.x - .5)*.85,alpha - .24,.23));
-        return Properties(vec4f(i.color*(alpha+.15),10./255.),vec4f(n,1));
+    if foliage(i.material) {
+        let footprint = select(187.,900.,i.material==15u) / (frame.lens.w*i.clip.w);
+        let alpha = needles(i,log2(footprint));
+        if alpha < .245 { discard; }
+        let n = normalize(vec3f((i.normal.x - .5)*1.6,alpha - .39,.19));
+        return Properties(vec4f(i.color*(.42+.63*alpha),10./255.),vec4f(n,1));
     }
     var spec = select(0.,.37,i.material==3u);
     if (i.material==1u || i.material==2u) && i.normal.y>.7 && abs(i.height)<.1 {
@@ -85,7 +127,7 @@ struct Properties {
 }
 
 fn viewRay(uv: vec2f) -> vec3f {
-    let r = (uv * vec2f(2,-2) - vec2f(1,-1)) / frame.lens.xy;
+    let r = (uv * vec2f(2,-2) - vec2f(1,-1)-frame.jitter.xy/frame.lens.zw) / frame.lens.xy;
     return frame.camera[0].xyz * r.x + frame.camera[1].xyz * r.y - frame.camera[2].xyz;
 }
 fn grain(q: vec2f, lod: f32) -> vec4f {
@@ -130,7 +172,7 @@ fn rand(v: vec2f) -> f32 {
 fn occlusion(p: vec3f, n: vec3f, xy: vec2f, dist: f32) -> f32 {
     let sz = frame.lens.zw;
     let scale = min(112., .78 * sz.y / max(.05,dist));
-    let angle = rand(xy) * 6.283;
+    let angle = rand(xy+frame.probeStep.w*7.) * 6.283;
     var v = vec2f(cos(angle),sin(angle));
     var occ = 0.;
     for (var i = 0; i < 18; i++) {
@@ -197,7 +239,7 @@ fn material(m: u32, rgb: vec3f, p: vec3f, n: vec3f, dist: f32) -> Material {
         bump = select(.16,.07,top);
         slope += sign(cell) * (1.-smoothstep(vec2f(0),vec2f(.025+aa),clearance)) * .93*seams;
         rough = .71 - .22*r;
-        if top && n.y > .8 && abs(p.y)<.11 {
+        if top && n.y > .8 && abs(p.y)<.11 && p.z > -68. {
             wet = smoothstep(.46,.65,r*.60+grain(p.xz*.055,lod).r*.40);
             col *= 1. - .47*wet;
             rough = mix(rough,.105,wet);
@@ -213,6 +255,12 @@ fn material(m: u32, rgb: vec3f, p: vec3f, n: vec3f, dist: f32) -> Material {
         metal = select(.13,.73,m==3u) * (1.-rust);
         if m == 5u { rough = .82; metal = .01; }
         bump = .046 + .2*rust;
+    } else if m == 14u {
+        let thread = cos(dot(uv, vec2f(1530,680))) * cos(dot(uv,vec2f(-710,1330)));
+        let weave = thread * (1.-smoothstep(.001,.003,dist/frame.lens.w));
+        col *= .78 + .39*c.a + .17*weave;
+        rough = .84;
+        bump = .13;
     } else if m == 9u {
         let rockUV = vec2f(.74*p.x+.56*p.z,.87*p.y-.16*p.x+.35*p.z);
         let ledge = grain(rockUV*.016, lod-3.);
@@ -222,6 +270,8 @@ fn material(m: u32, rgb: vec3f, p: vec3f, n: vec3f, dist: f32) -> Material {
         let moss = smoothstep(.37,.82, n.y*.56+a.r*.44);
         let ice = smoothstep(117.,188.,p.y+n.y*46.+(b.r-.5)*36.);
         col = mix(col*.6,vec3f(.095,.13,.066),moss);
+        let timber = (1.-smoothstep(36.,87.,p.y)) * smoothstep(.24,.58,n.y+.47*(face.r-.5));
+        col = mix(col,vec3f(.029,.049,.026)*(.69+.66*ledge.r),timber*.91);
         col = mix(col, vec3f(.86,.9,.98),ice);
         col *= .11 + .42*strata + .34*r + .18*face.r + .48*(ledge.r-.42);
         bump = .79;
@@ -253,35 +303,13 @@ fn brdf(mat: Material, l: vec3f, v: vec3f) -> vec3f {
 fn pool(mat: Material, v: vec3f, r: vec3f, watts: vec3f) -> vec3f {
     return brdf(mat,normalize(r),v) * watts / (1. + dot(r,r));
 }
-fn water(p: vec3f, dir: vec3f, dist: f32) -> vec3f {
-    let t = frame.data.x;
-    let uv = p.xz;
-    let lod = log2(max(1.,dist*.057));
-    let wave = (grain(uv*.027 + vec2f(.003,.005)*t,lod).gb-.5)*.45 +
-        (grain(uv.yx*.084 - vec2f(.011,.003)*t,lod+1.).gb-.5)*.26 +
-        (grain(uv*.29 + vec2f(.009,-.027)*t,lod+1.).gb-.5)*.09;
-    let n = normalize(vec3f(wave.x,1.,wave.y));
-    let r = reflect(dir,n);
-    let shade = visibility(p,n);
-    let fresnel = .036 + .864*pow(1.-max(0.,dot(n,-dir)),4.);
-    let light = vec3f(.022,.125,.148) * (.34 + shade*.66);
-    let clip = project(p);
-    let q = clip.xy/clip.w*vec2f(.5,-.5)+.5;
-    let offset = wave * vec2f(.14,.26);
-    let sampleUV = clamp(q+offset,vec2f(.002),vec2f(.998));
-    let object = textureSampleLevel(reflected,loops,sampleUV,0.);
-    let reflection = object.rgb + (1.-object.a)*sky(r)*.78;
-    let churn = (1.-smoothstep(0.,12.,abs(p.z+45.))) * (1.-smoothstep(0.,6.,abs(p.x+55.)-24.));
-    let foam = grain(p.xz*.107-vec2f(0,.08)*t,lod).r * churn;
-    return vec3f(.83,1.03,1.14)*smoothstep(.18,.76,foam) + mix(light,reflection,fresnel) + vec3f(5,3.7,2.2) * shade * pow(max(0.,dot(r,sun)),128.);
-}
 fn shafts(p: vec3f, xy: vec2f) -> vec3f {
     let eye = frame.camera[3].xyz;
     let d = distance(eye,p);
     let r = normalize(p-eye);
     let length = min(d,70.);
     let stride = length / 24.;
-    let start = rand(xy);
+    let start = rand(xy+frame.probeStep.w*7.);
     let phase = pow(max(0.,dot(r,sun)),4.);
     let base = vec3f(.017,.013,.008) * (1.+1.8*phase);
     var fog = vec3f(0.);
@@ -341,20 +369,26 @@ fn panel(p: vec3f, dist: f32) -> vec3f {
     let dist = distance(p,frame.camera[3].xyz);
     let raw = textureLoad(paintMap, xy, 0);
     let m = u32(round(raw.w*255.));
-    let n = normalize(textureLoad(normalMap, xy, 0).xyz);
+    let geom = textureLoad(normalMap, xy, 0);
+    let n = normalize(geom.xyz);
     let fog = 1. - exp(-.00059 * dist - .00066*max(dist-86.,0.));
     let mist = shafts(p,pixel.xy);
-    if m==8u { return vec4f(mix(water(p,dir,dist),atmosphere(dir),fog)+mist,1); }
+    if m==8u { return vec4f(mix(water(p,dir,dist,geom.z),atmosphere(dir),fog)+mist,1); }
     var mat = material(m,raw.rgb,p,n,dist);
     if m==10u {
         mat.roughness = 1.;
         mat.base *= vec3f(.83,1.,.95);
     }
     let inside = room(p);
-    let ao = occlusion(p,n,pixel.xy,.06/z);
+    var ao = occlusion(p,n,pixel.xy,.06/z);
+    if m==2u && abs(p.y)<.002 && p.z < -68. { ao *= floorShadow(p); }
     let direct = select(visibility(p,n),.67,m==10u);
     let v = -dir;
-    let ambient = mix(vec3f(.42,.55,.72),vec3f(.108,.159,.218),inside);
+    var ambient = vec3f(.42,.55,.72);
+    if inside > 0. {
+        let indirect = bouncedLight(p,n);
+        ambient = mix(ambient, vec3f(.026,.035,.048) + indirect*1.47, inside);
+    }
     var env = ambient * (.66 + .32*mat.n.y) * mat.base * (1.-mat.metal*.68);
     let reflection = reflect(dir,mat.n);
     let fresnel = pow(1.-clamp(dot(mat.n,v),0.,1.),5.);
@@ -382,8 +416,6 @@ fn panel(p: vec3f, dist: f32) -> vec3f {
                 let amber = vec3f(x,5.24,-10.-14.*row+1.);
                 lights += pool(mat,v,amber-p,vec3f(3.94,1.4,.21));
             }
-            let sunlight = (1.-smoothstep(1.,5.,abs(p.x-1.8))) * max(0.,1.-p.y/7.);
-            lights += mat.base * vec3f(.19,.114,.065)*sunlight*max(0.,1.-mat.n.y);
         } else if p.z > -68. {
             let lampZ = round((p.z+54.)/4.)*4.-54.;
             let lamp = vec3f(0.,3.73,lampZ);
@@ -397,20 +429,15 @@ fn panel(p: vec3f, dist: f32) -> vec3f {
             let screen = vec3f(2.*clamp(round((p.x+5.)/2.),0.,5.)-5.,1.66,-77.89);
             lights += pool(mat,v,screen-p,vec3f(.12,1.73,1.47));
             lights += pool(mat,v,vec3f(7.81*sign(p.x),3.82,p.z+.85)-p,vec3f(.42,1.45,2.11));
-            lights += mat.base*vec3f(.11,.138,.151);
         }
         color += lights*inside*ao;
     }
     if m==10u {
         let green = grain(p.xz*.008,2.).r;
-        color = mat.base * (.45+.92*max(0.,dot(mat.n,sun))) * vec3f(1.12,.9,1.13) * (.33+.78*green);
+        color = mat.base * (.47+.73*max(0.,dot(mat.n,sun))*visibility(p,n)) * vec3f(1.04,.92,.89) * (.34+.74*green);
     }
-    if m==13u {
-        let t = frame.data.x;
-        let q = p.xz*vec2f(.126,.033);
-        let f = grain(q-vec2f(0,t*.14),.96).r + grain(q*4.-vec2f(0,t*.47),1.45).r*.52;
-        color = mix(vec3f(.073,.22,.25),vec3f(1.74,1.91,2.26),smoothstep(.41,1.23,f));
-    }
+    if m==13u { color = waterfall(p,n,dir,dist); }
+    if m==14u { color += vec3f(.045,.059,.066) * fresnel * ao; }
     if m==6u { color = mat.base * 4.8; }
     if m==11u { color = panel(p,dist); }
     if m==12u {
@@ -419,5 +446,5 @@ fn panel(p: vec3f, dist: f32) -> vec3f {
     }
     return vec4f(mix(color,atmosphere(dir),fog*(1.-.79*inside))+mist,1);
 }
-""" + Film;
+""" + Water + Film;
 }

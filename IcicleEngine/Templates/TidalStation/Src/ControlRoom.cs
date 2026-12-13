@@ -111,7 +111,22 @@ internal sealed partial class Station
         {
             float x = -5+i*2;
             Box(x,.52f,-78,1.965f,1.04f,2.13f,Ocean);
-            Box(x,1.06f,-78,1.98f,.095f,2.33f,Nickel);
+            Box(x,1.06f,-78.027f,1.98f,.095f,2.27f,Nickel);
+            Pipe(new(x-.99f,1.06f,-76.893f),new(x+.99f,1.06f,-76.893f),.0475f,Nickel,24);
+            Box(x,.18f,-76.878f,1.81f,.093f,.035f,Iron);
+            for (int j = 0; j < 24; j++)
+                Box(x-.754f+j*.0655f,.31f,-76.888f,.039f,.085f,.012f,Rubber);
+            Box(x+.675f,.596f,-76.884f,.309f,.118f,.023f,Iron);
+            Text(new(x+.675f,.596f,-76.87f),X,Y,.061f,"CS  0"+(i+1),Nickel);
+            foreach (int side in new[] {-1,1})
+            {
+                for (int j=0; j<3; j++)
+                {
+                    var screw = new Vector3(x+side*.887f,.188f+j*.378f,-76.894f);
+                    Pipe(screw,screw+Z*.011f,.012f,Zinc,6);
+                }
+                Pipe(new(x+side*.918f,1.17f,-78.123f),new(x+side*.918f,2.197f,-78.123f),.019f,Zinc);
+            }
             Box(x,.56f,-76.93f,1.87f,.86f,.074f,Navy);
             Box(x,.83f,-76.88f,1.46f,.131f,.08f,Iron);
             Box(x,.83f,-76.835f,1.09f,.028f,.016f,Ice);
@@ -133,7 +148,15 @@ internal sealed partial class Station
             {
                 float a=x+.492f+j*.114f;
                 Box(a,1.136f,-77.487f,.086f,.059f,.17f,j==1?Bulb:Red);
-                Drum(a,-77.754f,1.105f,1.226f,.046f,Coal,12);
+                Drum(a,-77.754f,1.105f,1.124f,.054f,Zinc,24);
+                Drum(a,-77.754f,1.12f,1.226f,.04f,Coal,24);
+                Ring(new(a,1.213f,-77.754f),Y,.04f,.004f,Nickel,24,6);
+                for (int k=0; k<16; k++)
+                {
+                    float angle = k*Tau/16;
+                    var knob = new Vector3(a+.041f*Cos(angle),1.141f,-77.754f+.041f*Sin(angle));
+                    Pipe(knob,knob+Y*.062f,.004f,Iron,5,false);
+                }
                 Box(a,1.232f,-77.754f,.014f,.016f,.054f,White);
                 Box(a,1.145f,-77.1f,.083f,.072f,.094f,j%3==0?Green:Navy);
             }

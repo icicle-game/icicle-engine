@@ -75,13 +75,13 @@ internal sealed partial class Station
                 Join(k, k+1, k+steps+2, k+steps+1);
         }
 
-        for (int i = 0; i < 37000; i++)
+        for (int i = 0; i < 61700; i++)
         {
             float x = Rand(-325,325), z = Rand(-370,298);
             float y = Coast(x,z);
-            if (y < -2 || y > 83 || Field(x * .033f, z * .033f) < .24f || Abs(Coast(x+1,z)-y)>1.4f) continue;
-            float scale = Rand(2.85f,12.5f) * (1 - y * .004f);
-            Spruce(new(x,y-1,z), scale, Abs(x)+Abs(z) < 162);
+            if (y < -2 || y > 91 || Field(x * .033f, z * .033f) < .18f || Abs(Coast(x+1,z)-y)>1.4f) continue;
+            float scale = Rand(3.7f,13.8f) * (1 - y * .0056f);
+            Spruce(new(x,y-1,z), scale, Abs(x) < 97 && z is > -146 and < 89);
         }
         for (int i = 0; i < 940; i++)
         {
@@ -94,38 +94,69 @@ internal sealed partial class Station
 
     private void Spruce(Vector3 p, float h, bool near)
     {
-        uint m = (uint)_random.Next(4);
         float turn = Rand(0,Tau);
-        int sides = near ? 3 : 2;
-        float r = h * Rand(.215f,.35f);
-        for (int j = 0; j < sides; j++)
+        float radius = h*Rand(.113f,.21f);
+        uint color = _random.Next(5) switch
         {
-            float a = turn + PI*j/sides;
-            var dx = new Vector3(Cos(a),0,Sin(a))*r;
-            var dy = Vector3.UnitY*h;
-            uint k = (uint)Vertices.Count;
-            uint color = Rand() < .5f ? 0x293E2Au : 0x3B5136u;
-            Vertices.Add(new(p-dx, new(0,1,m), color,10));
-            Vertices.Add(new(p+dx, new(1,1,m), color,10));
-            Vertices.Add(new(p+dx+dy, new(1,0,m), color,10));
-            Vertices.Add(new(p-dx+dy, new(0,0,m), color,10));
-            Join(k,k+1,k+2,k+3);
+            0 => 0x496149, 1 => 0x698052, 2 => 0x586842, 3 => 0x486254, _ => 0x354B37,
+        };
+        Vector3 rise = Y*(h*.93f);
+        if (!near)
+        {
+            int m = _random.Next(3);
+            for (int j = 0; j < 2; j++)
+            {
+                float a = turn + PI*j*.5f;
+                var dx = new Vector3(Cos(a),0,Sin(a))*(radius*1.81f);
+                QuadTree(p-dx,p+dx,p+dx+rise,p-dx+rise,color,m);
+            }
+            return;
         }
+
+        var tip = p + rise + new Vector3(Rand(-.035f,.035f)*h,0,Rand(-.035f,.035f)*h);
+        Pipe(p,Vector3.Lerp(p,tip,.985f),h*.009f,0x05423428,6,false);
+        int branches = (int)(35+3.1f*h);
+        float baseHeight = Rand(.11f,.32f);
+        for (int j = 0; j < branches; j++)
+        {
+            float f = (j+Rand(.1f,.9f))/branches;
+            float a = turn + j*2.39996f + Rand(-.32f,.32f);
+            var r = new Vector3(Cos(a),0,Sin(a));
+            float length = radius*(.028f+Pow(1-f,.74f))*Rand(.57f,1.18f);
+            var center = Vector3.Lerp(p,tip,float.Lerp(baseHeight,1,f));
+            var end = center + r*length - Y*(length*Rand(.04f,.42f));
+            var width = (Vector3.Cross(Y,r)*.49f + Y*Rand(-.27f,.27f))*length;
+            var slope = Y*(length*.51f);
+            QuadTree(center-width,center+width,end+width,end-width,color,3);
+            QuadTree(center-slope,center+slope,end+slope,end-slope,color,3);
+        }
+    }
+
+    private void QuadTree(Vector3 a, Vector3 b, Vector3 c, Vector3 d, uint color, int mask)
+    {
+        uint k = (uint)Vertices.Count;
+        uint kind = mask == 3 ? 15u : 10u;
+        Vertices.Add(new(a,new(0,1,mask),color,kind));
+        Vertices.Add(new(b,new(1,1,mask),color,kind));
+        Vertices.Add(new(c,new(1,0,mask),color,kind));
+        Vertices.Add(new(d,new(0,0,mask),color,kind));
+        Join(k,k+1,k+2,k+3);
     }
 
     private void Rock(Vector3 p, Vector3 size)
     {
-        const int sides = 8;
+        const int sides = 10;
         uint start = (uint)Vertices.Count;
         float turn = Rand(0,Tau);
+        float pitch = Rand(-.58f,.48f);
         for (int i = 0; i <= 4; i++)
         {
             float y = i switch { 0 => -1, 1 => -.8f, 2 => -.05f, 3 => .8f, _ => 1 };
             for (int j = 0; j < sides; j++)
             {
                 float a = turn + j*Tau/sides;
-                float r = (i is 0 or 4 ? .02f : i == 2 ? 1 : .88f) * Rand(.72f,1.12f);
-                var v = new Vector3(r*Cos(a)+.19f*y, y+Rand(-.13f,.13f),r*Sin(a));
+                float r = (i is 0 or 4 ? .06f : i == 2 ? 1 : .84f) * Rand(.68f,1.14f);
+                var v = new Vector3(r*RoundProfile(Cos(a),.62f)+.23f*y, y+pitch*r*Cos(a)+Rand(-.18f,.18f), r*RoundProfile(Sin(a),.67f));
                 Add(p+v*size,Vector3.Normalize(v/size),Cliff);
                 if (i == 4) continue;
                 uint k = start + (uint)(i*sides+j), l = start + (uint)(i*sides+(j+1)%sides);

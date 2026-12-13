@@ -5,36 +5,6 @@ using static Finish;
 
 internal sealed partial class Station
 {
-    private void Seat(Vector3 p, float turn)
-    {
-        Vector3 u = X*Cos(turn)+Z*Sin(turn);
-        Vector3 v = Z*Cos(turn)-X*Sin(turn);
-        for (int j=0; j<5; j++)
-        {
-            var r = u*Cos(j*Tau/5)+v*Sin(j*Tau/5);
-            Beam(p+Y*.19f,p+r*.38f+Y*.124f,.054f,.048f,Zinc);
-            var point = p+Y*.063f+r*.392f;
-            var axis = Vector3.Cross(r,Y);
-            Pipe(point-axis*.044f,point+axis*.044f,.064f,Rubber);
-            Pipe(point-axis*.049f,point+axis*.049f,.022f,Zinc);
-        }
-        Pipe(p+Y*.134f,p+Y*.326f,.073f,Iron);
-        Pipe(p+Y*.166f,p+Y*.536f,.047f,Nickel);
-        Block(p+Y*.517f,u*.291f,Y*.059f,v*.28f,Navy);
-        Block(p+Y*.589f,u*.287f,Y*.038f,v*.272f,0x05333533);
-        for (int i=0; i<5; i++)
-            Block(p+Y*(.76f+.101f*i)+v*(.271f+.014f*i),u*(.254f-.007f*Abs(i-2)),Y*.049f,v*.048f,0x05242B2D);
-        var back = p+v*.346f+Y*.892f;
-        Block(back,u*.279f,(Y+.14f*v)*.337f,v*.027f,Navy);
-        Block(back+v*.049f,u*.096f,Y*.366f,v*.036f,Iron);
-        for (int j=-1;j<=1;j+=2)
-        {
-            var joint = p+u*(.309f*j)+v*.109f;
-            Pipe(joint+Y*.507f,joint+Y*.81f,.026f,Zinc);
-            Block(joint+Y*.81f-v*.096f,u*.038f,Y*.029f,v*.212f,Rubber);
-        }
-    }
-
     private void Operations()
     {
         Seat(Layout.Seats[0],.18f);

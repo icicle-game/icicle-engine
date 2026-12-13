@@ -61,14 +61,16 @@ internal sealed class Visitor(World world) : IDisposable
     private Vector3 _eye = Entrance;
     private float _yaw, _pitch = 0.11f, _stride, _height = Entrance.Y, _lift, _speed;
     private static readonly string[] Bookmarks =
-        ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8"];
+        ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9"];
     private bool _locked, _tour;
     private double _time, _tourTime;
+    public bool Indirect { get; private set; } = true;
     public uint Running { get; private set; } = 63;
     public float Time => (float)_time;
 
     public JsonObject Status() => new()
     {
+        ["gi"] = Indirect,
         ["tourClear"] = Tour.Clear(),
         ["ambience"] = _sounds.Layers,
         ["running"] = BitOperations.PopCount(Running),
@@ -101,6 +103,7 @@ internal sealed class Visitor(World world) : IDisposable
             _height = Entrance.Y;
             _speed = _lift = _stride = 0;
         }
+        if (_input.IsKeyJustPressed("KeyG")) Indirect = !Indirect;
         if (_input.IsKeyJustPressed("KeyT"))
         {
             _tour = !_tour;

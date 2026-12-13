@@ -39,7 +39,7 @@ internal sealed partial class Station
             var right = new Vector3(n.Z,0,-n.X);
             var p = center+3.2f*n;
             Block(p+Y*1.976f,.032f*right,.79f*Y,.09f*n,Iron);
-            Block(p+.108f*n+Y*1.976f,.023f*right,.79f*Y,.028f*n,body);
+            Block(p+.108f*n+Y*1.976f,.023f*right,.777f*Y,.028f*n,body);
             Block(center+2.62f*n+Y*3.885f,.039f*right,.18f*Y,.066f*n,Iron);
             var bolt = center+3.51f*n;
             Pipe(bolt+.53f*Y,bolt+.626f*Y,.053f,Zinc,6);

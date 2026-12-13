@@ -96,3 +96,40 @@ frame = 21
 call = "tide.status"
 [steps.expect]
 running = 6
+
+[[steps]]
+frame = 22
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Digit8", phase = "down" }, { kind = "key", code = "Digit8", phase = "up" }]
+
+[[steps]]
+frame = 24
+call = "tide.status"
+[steps.expect]
+zone = "causeway"
+
+[[steps]]
+frame = 25
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Digit9", phase = "down" }, { kind = "key", code = "Digit9", phase = "up" }]
+
+[[steps]]
+frame = 27
+call = "tide.status"
+[steps.expect]
+zone = "control"
+gi = true
+
+[[steps]]
+frame = 28
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyG", phase = "down" }, { kind = "key", code = "KeyG", phase = "up" }]
+
+[[steps]]
+frame = 30
+call = "tide.status"
+[steps.expect]
+gi = false

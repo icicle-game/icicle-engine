@@ -32,11 +32,11 @@ internal sealed partial class Station
         Box(0,4.28f,1.65f,2.27f,.05f,.21f,Bulb);
         Box(0,4.18f,.29f,5.12f,.47f,.46f,Iron);
         for (int i = 0; i < 6; i++)
-            Box(0,4.02f+i*.079f,.525f,5.12f,.049f,.06f,Zinc);
+            Box(0,4.02f+i*.079f,.525f,5.09f,.049f,.06f,Zinc);
         foreach (int side in new[] {-1,1})
         {
             Box(2.6f*side,2.23f,.41f,.33f,4.46f,.52f,Iron);
-            Box(2.63f*side,2.23f,.72f,.19f,4.46f,.11f,Yellow);
+            Box(2.63f*side,2.23f,.72f,.19f,4.42f,.11f,Yellow);
             Box(3.16f*side,2.25f,.52f,.62f,4.5f,.53f,Navy);
             Box(3.16f*side,2.73f,.79f,.39f,.28f,.16f,Coal);
             Box(3.16f*side,2.73f,.9f,.24f,.16f,.08f,Green);
@@ -72,7 +72,7 @@ internal sealed partial class Station
                 Box(11*side,7.07f+.146f*j,.56f,2.7f,.06f,.04f,Coal);
         }
         for (int i = 0; i <= 6; i++)
-            Box(0,6.76f+i*1.083f,.12f,28,.096f,.26f,Navy);
+            Box(0,6.76f+i*1.083f,.12f,27.9f,.096f,.26f,Navy);
         Railing(new(-13.6f,15.34f,-.25f),new(13.6f,15.34f,-.25f),Zinc);
         for (int i = -1; i <= 1; i++)
         {
@@ -112,7 +112,7 @@ internal sealed partial class Station
             float z = 9.4f + 5.67f*j;
             Box(0,-2.45f,z,8.67f,3.74f,.83f,Stone);
             Box(0,-.89f,z,10.74f,.58f,1.22f,Iron);
-            Box(0,.009f,z,6.87f,.014f,.18f,Iron);
+            Box(0,.009f,z,6.89f,.014f,.18f,Iron);
             Box(0,.017f,z,6.87f,.009f,.064f,Rubber);
             for (int k = 0; k < 20; k++)
             {

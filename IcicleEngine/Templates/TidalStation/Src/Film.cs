@@ -3,6 +3,40 @@ internal static partial class StationShader
     private const string Film = """
 @group(0) @binding(10) var hdr: texture_2d<f32>;
 @group(0) @binding(11) var glowMap: texture_2d<f32>;
+@group(0) @binding(13) var previousHdr: texture_2d<f32>;
+
+@fragment fn resolve(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
+    let xy = vec2i(pixel.xy);
+    let uv = pixel.xy/frame.lens.zw;
+    let now = textureLoad(hdr,xy,0).rgb;
+    let z = textureLoad(depthMap,xy,0);
+    let distanceZ = .06/max(z,.00004);
+    let fresh = vec4f(now,distanceZ);
+    if frame.probeOrigin.w < .5 || z <= 0. { return fresh; }
+    let p = frame.camera[3].xyz+viewRay(uv)*distanceZ-frame.previous[3].xyz;
+    let d = -dot(p,frame.previous[2].xyz);
+    let proj = vec2f(dot(p,frame.previous[0].xyz),dot(p,frame.previous[1].xyz));
+    let q = .5+vec2f(.5,-.5)*(frame.lens.xy*proj/d + frame.jitter.zw/frame.lens.zw);
+    if d < .06 || any(abs(q-.5) > .5-.5/frame.lens.zw) { return fresh; }
+    let old = textureSampleLevel(previousHdr,loops,q,0.);
+    let nearest = textureLoad(previousHdr,vec2i(q*frame.lens.zw),0).w;
+    if abs(nearest-d) > max(.037,.026*d) { return fresh; }
+    // Limit reprojected radiance to the local envelope to reject newly uncovered surfaces.
+    var low = now;
+    var high = now;
+    for (var i = 0; i < 4; i++) {
+        let step = array<vec2i,4>(vec2i(-1,0),vec2i(0,-1),vec2i(1,0),vec2i(0,1));
+        let tap = textureLoad(hdr,clamp(xy+step[i],vec2i(0),vec2i(frame.lens.zw)-1),0).rgb;
+        low = min(low,tap);
+        high = max(high,tap);
+    }
+    let m = u32(round(textureLoad(paintMap,xy,0).w*255.));
+    let dynamic = m==8u || m==13u || m==11u;
+    let weight = select(.83,.26,dynamic) * (1.-.76*smoothstep(.022,.19,abs(old.w-d)/d));
+    let margin = .003+.09*now;
+    return vec4f(mix(now,clamp(old.rgb,low-margin,high+margin),weight),distanceZ);
+}
+
 fn bound(uv: vec2f) -> vec2f {
     return clamp(uv, vec2f(.003), vec2f(.997));
 }

@@ -31,11 +31,11 @@ internal sealed partial class Station
                 Pipe(new(x-side*.49f,y,-.31f),new(x-side*.49f,y,-53.83f),.07f,j%2==0 ? Copper : Iron,10);
             }
             Box(11.86f*side,5.24f,-27,2.93f,.24f,53.5f,Navy);
-            Box(10.46f*side,5.27f,-27,.08f,.26f,53.5f,Yellow);
+            Box(10.46f*side,5.27f,-27,.08f,.26f,53.46f,Yellow);
             Railing(new(10.47f*side,5.36f,-.3f),new(10.47f*side,5.36f,-53.72f));
             Box(11.81f*side,9.24f,-27,.31f,.88f,53.46f,Iron);
-            Box(11.81f*side,9.65f,-27,.84f,.106f,53.46f,Zinc);
-            Box(11.81f*side,8.82f,-27,.84f,.106f,53.46f,Zinc);
+            Box(11.81f*side,9.65f,-27,.84f,.106f,53.41f,Zinc);
+            Box(11.81f*side,8.82f,-27,.84f,.106f,53.41f,Zinc);
             Box(11.81f*side,9.78f,-27,.093f,.164f,53.46f,Nickel);
             for (int j = 0; j < 9; j++)
             {
@@ -120,10 +120,10 @@ internal sealed partial class Station
         {
             float z = -17-14*i;
             Box(0,.011f,z,25,.013f,.46f,Coal);
-            Box(0,.018f,z+.19f,25,.015f,.058f,Zinc);
-            Box(0,.018f,z-.19f,25,.015f,.058f,Zinc);
+            Box(0,.023f,z+.19f,24.98f,.015f,.058f,Zinc);
+            Box(0,.023f,z-.19f,24.98f,.015f,.058f,Zinc);
             for (int j = -92; j<=92; j++)
-                Box(j*.134f,.02f,z,.066f,.012f,.39f,Iron);
+                Box(j*.134f,.02f,z,.066f,.012f,.318f,Iron);
         }
         Box(0,5.67f,-53.65f,9.18f,1.33f,.33f,Ocean);
         Text(new(0,5.64f,-53.46f),X,Y,.62f,"CONTROL ROOM",White);
