@@ -38,7 +38,8 @@ internal static partial class StationShader
 }
 
 fn bound(uv: vec2f) -> vec2f {
-    return clamp(uv, vec2f(.003), vec2f(.997));
+    let border = .5/frame.lens.zw;
+    return clamp(uv, border, 1.-border);
 }
 fn fetch(uv: vec2f) -> vec3f {
     return textureSampleLevel(hdr,loops,bound(uv),0.).rgb;
@@ -141,7 +142,26 @@ fn smoothEdges(uv: vec2f) -> vec3f {
     let film = tone(corrected);
     let gray = dot(film,vec3f(.28,.62,.1));
     let grade = mix(vec3f(gray),film,.9) * vec3f(1.026,.998,.982) + vec3f(.004,.009,.014);
-    let ldr = clamp(grade+vec3f(noise-.5)*.008,vec3f(.0),vec3f(1.));
+    var ldr = clamp(grade+vec3f(noise-.5)*.008,vec3f(.0),vec3f(1.));
+    let fps = frame.speeds[1].z;
+    let pt = pixel.xy / clamp(frame.lens.w / 950.,1.,1.7) - 12.;
+    if fps >= 0. && all(pt >= vec2f(0)) && all(pt < vec2f(110,31)) {
+        ldr = mix(ldr,vec3f(.005,.012,.019),.86);
+        if pt.x<2. { ldr = vec3f(.04,.9,.68); }
+        if pt.y>5. && pt.y<26. {
+            let y = 1905.+(pt.y-15.5)*3.6;
+            if pt.x>65. && pt.x<104. {
+                ldr += displayTexel(vec2f(1500.+(pt.x-65.)*3.6,y),1.6);
+            } else if pt.x>7. && pt.x<59. {
+                let pos = (pt.x-7.)/13.;
+                let place = vec4f(1000.,100.,10.,1.)[u32(pos)];
+                if fps>=place || place==1. {
+                    let digit = floor(fps/place)%10.;
+                    ldr += displayTexel(vec2f((digit+fract(pos))*48.,y),1.6);
+                }
+            }
+        }
+    }
     return vec4f(select(pow(ldr,vec3f(1./2.2)),ldr,frame.data.y>.5),1);
 }
 """;

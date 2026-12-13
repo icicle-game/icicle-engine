@@ -60,6 +60,7 @@ public static partial class GltfImporter
         ["type"] = "object",
         ["properties"] = new JsonObject
         {
+            ["streaming"] = new JsonObject { ["type"] = "boolean" },
             ["outlineNormals"] = new JsonObject { ["type"] = "boolean" },
             ["sdfResolution"] = new JsonObject
             {
@@ -329,6 +330,7 @@ public static partial class GltfImporter
         bool bakeOutlineNormals = ctx.Settings["outlineNormals"] is JsonValue onVal && onVal.TryGetValue<bool>(out bool onBool)
             ? onBool
             : isVrm;
+        bool streaming = ctx.Settings["streaming"]?.GetValue<bool>() ?? true;
         int? sdfResolution = ParseSdfResolution(ctx.Settings["sdfResolution"]);
 
         var renderers = new Dictionary<int, (string MeshRef, int MorphCount)>();
@@ -426,7 +428,7 @@ public static partial class GltfImporter
                 ? distinctSkins[0]
                 : nodesForMesh.Select(ni => doc.Nodes[ni].Skin).FirstOrDefault(static s => s.HasValue);
 
-            bool canStream = !isSkinned && targetCount == 0 && distinctSkins.Count == 0 && !primarySkin.HasValue;
+            bool canStream = streaming && !isSkinned && targetCount == 0 && distinctSkins.Count == 0 && !primarySkin.HasValue;
             ClusteredMesh clustered = ClusterDagBuilder.BakeMesh(
                 new MeshSource(streams.Positions, sourceSections, streams.Uvs, NormalsOnly(streams.Normals), hasColor ? streams.Colors : null),
                 new MeshBakeOptions(

@@ -95,6 +95,14 @@ public sealed class GltfImporterTests
         ImportResult res = await ImportGlbAsync(GltfDocumentTests.BuildGlb(json, bin), importToml: "sdfResolution = 0\n");
 
         BakedMesh grid = BakedMeshCodec.Decode(res.Assets["mesh/Grid"]);
+        if (bumpy)
+        {
+            var resident = await ImportGlbAsync(GltfDocumentTests.BuildGlb(json, bin), importToml: "sdfResolution = 0\nstreaming = false\n");
+            BakedMesh whole = BakedMeshCodec.Decode(resident.Assets["mesh/Grid"]);
+            Assert.Null(whole.Streaming);
+            int leaves = whole.BakedSections[0].LeafClusterCount!.Value;
+            Assert.Equal(2*n*n, Enumerable.Range(0, leaves).Sum(c => (int)whole.Clusters[c*4+3]));
+        }
         var section = grid.BakedSections[0];
         Assert.True(section.ClusterCount > section.LeafClusterCount, $"{section.ClusterCount} clusters, {section.LeafClusterCount} leaves");
     }

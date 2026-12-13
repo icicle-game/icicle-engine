@@ -371,15 +371,111 @@ public sealed class BenchAndStressTests : IDisposable
     [Fact]
     public async Task TidalStationRendersTheCauseway()
     {
+        // Match the visitor's starting camera, then exercise the same controls as the Scene viewport.
+        var script = Path.Combine(_tempRoot, "scene.run");
+        await File.WriteAllTextAsync(script, """
+            format = "icicle.run@1"
+            [[steps]]
+            frame = 2
+            call = "render.set_view_override"
+            [steps.params]
+            transform = { translation = [0.0, 1.68, 32.0], rotation = [0.0549723, 0.0, 0.0, 0.9984879] }
+            projection = { kind = "perspective", near = 0.06, far = 1800.0, fovY = 1.05 }
+            [[steps]]
+            frame = 3
+            call = "render.set_view_mode"
+            [steps.params]
+            mode = "triangles"
+            [[steps]]
+            frame = 4
+            call = "render.set_view_mode"
+            [steps.params]
+            mode = "clusters"
+            [[steps]]
+            frame = 5
+            call = "render.set_view_mode"
+            [steps.params]
+            mode = "lod"
+            [[steps]]
+            frame = 6
+            call = "render.set_view_mode"
+            [steps.params]
+            mode = "lit"
+            [[steps]]
+            frame = 7
+            call = "render.pick"
+            [steps.params]
+            x = 160
+            y = 160
+            [steps.expect]
+            sceneId = "Causeway"
+            [[steps]]
+            frame = 7
+            call = "world.mutate_components"
+            [steps.params]
+            entity = "Causeway"
+            components = { "icicle.Transform" = { translation = [-3.5, -6.0, -8.5] } }
+            [[steps]]
+            frame = 9
+            call = "render.add_window"
+            [steps.params]
+            window = "viewport"
+            width = 320
+            height = 180
+            [[steps]]
+            frame = 9
+            call = "render.set_view_override"
+            [steps.params]
+            window = "viewport"
+            transform = { translation = [0.0, 1.68, 32.0], rotation = [0.0549723, 0.0, 0.0, 0.9984879] }
+            projection = { kind = "perspective", near = 0.06, far = 1800.0, fovY = 1.05 }
+            [[steps]]
+            frame = 9
+            call = "render.set_enabled"
+            [steps.params]
+            window = "main"
+            enabled = false
+            [[steps]]
+            frame = 10
+            call = "render.view_info"
+            [steps.expect]
+            views = [{ path = "tide.scene", window = "viewport" }]
+            """);
         var (code, stdout, stderr) = await ExecAsync(["run", Path.Combine(RepoRoot(), "Templates/TidalStation"),
             "--adapter", "software", "--config", "icicle.render={\"width\":320,\"height\":180}",
-            "--frames", "1", "--shot", "1:causeway", "--out", _tempRoot]);
+            "--script", script, "--frames", "10", "--out", _tempRoot, "--shot", "1:causeway", "--shot", "2:scene",
+            "--shot", "3:triangles", "--shot", "4:clusters", "--shot", "5:lod", "--shot", "6:lit", "--shot", "8:moved"]);
         Assert.True(code == 0, stdout + stderr);
-        var shot = NativePng.Decode(await File.ReadAllBytesAsync(Path.Combine(_tempRoot, "causeway.png")));
-        var colors = new HashSet<int>();
-        for (int i = 0; i < shot.Data.Length; i += 4)
-            colors.Add(shot.Data[i] << 16 | shot.Data[i + 1] << 8 | shot.Data[i + 2]);
-        Assert.True(colors.Count > 500, $"Only {colors.Count} colors in the station frame.");
+        byte[] Image(string name) => NativePng.Decode(File.ReadAllBytes(Path.Combine(_tempRoot, name + ".png"))).Data;
+        static int Colors(byte[] data)
+        {
+            var colors = new HashSet<int>();
+            for (int i = 0; i < data.Length; i += 4)
+                colors.Add(data[i] << 16 | data[i + 1] << 8 | data[i + 2]);
+            return colors.Count;
+        }
+        static double Difference(byte[] a, byte[] b)
+        {
+            long total = 0;
+            for (int i = 0; i < a.Length; i++)
+                if (i % 4 != 3) total += Math.Abs(a[i] - b[i]);
+            return total / (a.Length * 0.75);
+        }
+        var game = Image("causeway");
+        Assert.True(Colors(game) > 500);
+        // Temporal jitter and moving water can change the image slightly between frames.
+        Assert.InRange(Difference(game, Image("scene")), 0, 8);
+        Assert.InRange(Difference(game, Image("lit")), 0, 8);
+        var triangles = Image("triangles");
+        var clusters = Image("clusters");
+        var lod = Image("lod");
+        Assert.True(Colors(triangles) > Colors(clusters));
+        Assert.True(Colors(clusters) > 100);
+        Assert.InRange(Colors(lod), 3, 7);
+        Assert.True(Difference(game, triangles) > 8);
+        Assert.True(Difference(triangles, clusters) > 8);
+        Assert.True(Difference(clusters, lod) > 8);
+        Assert.True(Difference(game, Image("moved")) > 12);
     }
 
     [Fact]

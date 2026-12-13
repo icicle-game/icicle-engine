@@ -16,7 +16,7 @@ internal sealed partial class Station
         for (int i = 0; i < Indices.Count; i += 3)
         {
             var a = Vertices[(int)Indices[i]];
-            if (a.Finish is 7 or 8 or 9 or 10 or 12 or 13 || a.Position.Z is < -86 or > 2 || MathF.Abs(a.Position.X)>16) continue;
+            if ((a.Finish & 255) is 7 or 8 or 9 or 10 or 12 or 13 or 15 || a.Position.Z is < -86 or > 2 || MathF.Abs(a.Position.X)>16) continue;
             var b = Vertices[(int)Indices[i+1]];
             var c = Vertices[(int)Indices[i+2]];
             float area2 = Vector3.Cross(b.Position-a.Position,c.Position-a.Position).LengthSquared();

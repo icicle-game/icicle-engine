@@ -5,6 +5,7 @@ using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Upscale;
+using Icicle.Render.VisibilityBuffer;
 
 namespace Icicle.Render.Extract;
 
@@ -36,6 +37,9 @@ public sealed class RenderViews
     private readonly Dictionary<string, ViewMode> _windowModes = new(StringComparer.Ordinal);
     private readonly Dictionary<Entity, ViewMode> _cameraModes = [];
     private readonly Dictionary<string, ViewMode> _resolvedModes = new(StringComparer.Ordinal);
+    private bool _inspectingVisibility;
+    private bool _editing;
+    private RenderPath? _sceneSource;
     private readonly HashSet<string> _overriddenIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, GridSettings> _grids = new(StringComparer.Ordinal);
     private readonly Dictionary<string, UpscalingSettings> _windowUpscaling = new(StringComparer.Ordinal);
@@ -97,10 +101,16 @@ public sealed class RenderViews
         throw IcicleError.UnknownName("Window", id, Windows.Keys, "window");
     }
 
-    public void Extract(World world)
+    public void Extract(World world) => Extract(world, false);
+
+    internal void Extract(World world, bool editing)
     {
         if (!Enabled) return;
-        _extracted = CameraComponents.ExtractViews(world, _targets);
+        _editing = editing;
+        var hidden = world.Registry.GetEntry(ResourceDefinition.Kind, VisibilityComponents.RenderHidden.Id) is null
+            ? null : world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
+        _inspectingVisibility = hidden is { Only: true } or { Entities.Count: > 0 };
+        _extracted = CameraComponents.ExtractViews(world, _targets, out _sceneSource);
 
         if (_cameraModes.Count > 0)
         {
@@ -294,7 +304,9 @@ public sealed class RenderViews
         }
 
         // Cameraless synthetic views for windows that have a ViewOverride without matching cameras.
-        var defaultPath = _targets.Paths.FirstOrDefault(p => p.Id == "icicle.forwardPlus");
+        var defaultPath = _sceneSource?.Options?.ContainsKey("scenePath") == true
+            ? _sceneSource
+            : _targets.Paths.FirstOrDefault(p => p.Id == ForwardPlusRenderer.PathId);
         if (defaultPath is not null)
         {
             foreach (var (winId, ov) in _overrides)
@@ -341,6 +353,8 @@ public sealed class RenderViews
             else if (v.Window is not null && _windowModes.TryGetValue(v.Window, out var wm))
                 mode = wm;
             if (mode != ViewMode.Lit) _resolvedModes[v.Id] = mode;
+            var path = ResolvePath(v, mode);
+            if (path != v.Path) v = v with { Path = path };
 
             UpscalingSettings? upSetting = null;
             if (v.Path.Id != "icicle.2d")
@@ -397,6 +411,25 @@ public sealed class RenderViews
         _views = next;
     }
 
+    private RenderPath ResolvePath(CameraView view, ViewMode mode)
+    {
+        var path = view.Path;
+        var scene = (_editing && view.Window is not null) || IsOverridden(view.Id);
+        if (path.Options is { } options && (scene || mode != ViewMode.Lit || _inspectingVisibility))
+        {
+            // Perspective Scene cameras can keep custom lighting alongside editor picking and overlays.
+            var useScene = scene && mode == ViewMode.Lit && !_inspectingVisibility &&
+                           view.Projection[15] == 0 && options.ContainsKey("scenePath");
+            if (options.TryGetValue(useScene ? "scenePath" : "inspectionPath", out var value) && value is string id)
+                path = _targets.Paths.FirstOrDefault(p => p.Id == id) ?? path;
+        }
+        // Forward+ doesn't rasterize per-pixel triangle IDs. Use the shared geometry pools
+        // for this view only, leaving the authored camera path and sibling views unchanged.
+        if (mode is ViewMode.Triangles or ViewMode.Clusters or ViewMode.Lod && path.Id == ForwardPlusRenderer.PathId)
+            return _targets.Paths.FirstOrDefault(p => p.Id == VisibilityBufferRenderer.PathId) ?? path;
+        return path;
+    }
+
     private static CameraView ApplyOverride(CameraView view, ResolvedViewOverride ov)
     {
         var (_, _, width, height) = view.Viewport;
@@ -431,7 +464,7 @@ public static class RenderViewsPlugin
         paramsMap: new() { ["world"] = SystemParam.World() },
         run: static ctx =>
         {
-            ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.Extract(ctx.World);
+            ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.Extract(ctx.World, ctx.IsEditMode);
         });
 
     public static SystemDefinition StepStartSystem { get; } = SystemDefinition.Define(

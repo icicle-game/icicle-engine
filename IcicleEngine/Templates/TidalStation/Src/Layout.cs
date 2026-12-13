@@ -21,6 +21,7 @@ internal static class Layout
         (new(1.4f, 1.68f, -21.4f), -.92f, .09f),
         (new(-2.75f, 1.68f, 22), 1.39f, .06f),
         (new(2.17f, 1.68f, -75.08f), -.99f, -.62f),
+        (new(-1.21f, 1.68f, -76.5f), 0, .027f),
     ];
 
     public static string Zone(Vector3 eye) => eye switch
@@ -100,7 +101,7 @@ internal static class Tour
         new(75, .16f, -63.57f, 6.46f, .11f),
         new(78, -.22f, -69.84f, 6.267f, .018f),
         new(81, -1.35f, -74.72f, 6.12f, -.066f),
-        new(84, -1.44f, -76.25f, 6.032f, -.11f),
+        new(84, -1.24f, -76.37f, 6.22f, .024f),
         new(86, -.08f, -76.13f, 5.67f, -.14f),
         new(88, 1.26f, -75.97f, 5.04f, -.32f),
         new(90, 2.13f, -75.14f, 5.24f, -.58f),

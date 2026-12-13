@@ -2,15 +2,31 @@ id = "ts8s1t2v3w"
 format = "icicle.scene@1"
 
 [components]
+"tide.Rotor" = 1
+"tide.Displays" = 1
+"tide.Footsteps" = 1
 "icicle.Camera" = 1
+"icicle.ChildOf" = 1
+"icicle.MeshRenderer" = 1
+"icicle.DirectionalLight" = 1
 "icicle.Projection" = 1
 "icicle.Transform" = 1
 
 [[entities]]
 id = "visitor"
 
+[entities.components."tide.Footsteps"]
+concrete = ["icicle.audio:tdsteps001", "icicle.audio:tdsteps002", "icicle.audio:tdsteps003", "icicle.audio:tdsteps004", "icicle.audio:tdsteps005", "icicle.audio:tdsteps006", "icicle.audio:tdsteps007", "icicle.audio:tdsteps008"]
+steel = ["icicle.audio:tdsteps101", "icicle.audio:tdsteps102", "icicle.audio:tdsteps103", "icicle.audio:tdsteps104", "icicle.audio:tdsteps105", "icicle.audio:tdsteps106", "icicle.audio:tdsteps107", "icicle.audio:tdsteps108"]
+
+[entities.components."tide.Displays"]
+atlas = "icicle.texture:tdmntr7s01"
+branches = "icicle.texture:tdneed1e01"
+rock = "icicle.texture:tdsch1st01"
+
 [entities.components."icicle.Camera"]
 path = "tide.station"
+clearColor = [0.44, 0.61, 0.79, 1.0]
 
 [entities.components."icicle.Projection"]
 kind = "perspective"
@@ -20,4 +36,2382 @@ far = 1800.0
 
 [entities.components."icicle.Transform"]
 translation = [0.0, 1.68, 32.0]
-rotation = [0.0, 0.0, 0.0, 1.0]
+rotation = [0.0549723, 0.0, 0.0, 0.9984879]
+
+[[entities]]
+id = "Afternoon"
+[entities.components."icicle.DirectionalLight"]
+color = [1.0, 0.92, 0.78]
+intensity = 2.8
+castShadows = 1
+
+[entities.components."icicle.Transform"]
+rotation = [-0.20, -0.53, -0.12, 0.815]
+
+[[entities]]
+id = "Valley"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "Mountains"
+
+[entities.components."icicle.ChildOf"]
+parent = "Valley"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n01#mesh/Mountains"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 209.500931, -20.0]
+
+[[entities]]
+id = "Shore"
+
+[entities.components."icicle.ChildOf"]
+parent = "Valley"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n01#mesh/Shore"
+
+[entities.components."icicle.Transform"]
+translation = [-0.538151, 7.796738, -10.907848]
+
+[[entities]]
+id = "Control"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "Chair01"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/Chair01"
+
+[entities.components."icicle.Transform"]
+translation = [-4.7878, 0.0, -75.7621]
+
+[[entities]]
+id = "Chair02"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/Chair02"
+
+[entities.components."icicle.Transform"]
+translation = [3.179525, 0.0, -75.708908]
+
+[[entities]]
+id = "Chair03"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/Chair03"
+
+[entities.components."icicle.Transform"]
+translation = [5.580994, 0.0, -74.110672]
+
+[[entities]]
+id = "Console01"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/Console01"
+
+[entities.components."icicle.Transform"]
+translation = [-5.0, 0.0, -77.994499]
+
+[[entities]]
+id = "Console02"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/Console02"
+
+[entities.components."icicle.Transform"]
+translation = [-3.0, 0.0, -77.994499]
+
+[[entities]]
+id = "Console03"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/Console03"
+
+[entities.components."icicle.Transform"]
+translation = [-1.0, 0.0, -77.994499]
+
+[[entities]]
+id = "Console04"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/Console04"
+
+[entities.components."icicle.Transform"]
+translation = [1.0, 0.0, -77.994499]
+
+[[entities]]
+id = "Console05"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/Console05"
+
+[entities.components."icicle.Transform"]
+translation = [3.0, 0.0, -77.994499]
+
+[[entities]]
+id = "Console06"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/Console06"
+
+[entities.components."icicle.Transform"]
+translation = [5.0, 0.0, -77.994499]
+
+[[entities]]
+id = "ConsoleHood1"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ConsoleHood1"
+
+[entities.components."icicle.Transform"]
+translation = [-5.21, 2.171, -78.033997]
+
+[[entities]]
+id = "ConsoleHood2"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ConsoleHood2"
+
+[entities.components."icicle.Transform"]
+translation = [-3.21, 2.171, -78.033997]
+
+[[entities]]
+id = "ConsoleHood3"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ConsoleHood3"
+
+[entities.components."icicle.Transform"]
+translation = [-1.21, 2.171, -78.033997]
+
+[[entities]]
+id = "ConsoleHood4"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ConsoleHood4"
+
+[entities.components."icicle.Transform"]
+translation = [0.79, 2.171, -78.033997]
+
+[[entities]]
+id = "ConsoleHood5"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ConsoleHood5"
+
+[entities.components."icicle.Transform"]
+translation = [2.79, 2.171, -78.033997]
+
+[[entities]]
+id = "ConsoleHood6"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ConsoleHood6"
+
+[entities.components."icicle.Transform"]
+translation = [4.79, 2.171, -78.033997]
+
+[[entities]]
+id = "ConsoleTray1"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ConsoleTray1"
+
+[entities.components."icicle.Transform"]
+translation = [-4.27, 1.122, -77.660004]
+
+[[entities]]
+id = "ConsoleTray2"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ConsoleTray2"
+
+[entities.components."icicle.Transform"]
+translation = [-2.27, 1.122, -77.660004]
+
+[[entities]]
+id = "ConsoleTray3"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ConsoleTray3"
+
+[entities.components."icicle.Transform"]
+translation = [-0.27, 1.122, -77.660004]
+
+[[entities]]
+id = "ConsoleTray4"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ConsoleTray4"
+
+[entities.components."icicle.Transform"]
+translation = [1.73, 1.122, -77.660004]
+
+[[entities]]
+id = "ConsoleTray5"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ConsoleTray5"
+
+[entities.components."icicle.Transform"]
+translation = [3.73, 1.122, -77.660004]
+
+[[entities]]
+id = "ConsoleTray6"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ConsoleTray6"
+
+[entities.components."icicle.Transform"]
+translation = [5.73, 1.122, -77.660004]
+
+[[entities]]
+id = "ConsoleWristRest1"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ConsoleWristRest1"
+
+[entities.components."icicle.Transform"]
+translation = [-5.21, 1.144, -77.069]
+
+[[entities]]
+id = "ConsoleWristRest2"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ConsoleWristRest2"
+
+[entities.components."icicle.Transform"]
+translation = [-3.21, 1.144, -77.069]
+
+[[entities]]
+id = "ConsoleWristRest3"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ConsoleWristRest3"
+
+[entities.components."icicle.Transform"]
+translation = [-1.21, 1.144, -77.069]
+
+[[entities]]
+id = "ConsoleWristRest4"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ConsoleWristRest4"
+
+[entities.components."icicle.Transform"]
+translation = [0.79, 1.144, -77.069]
+
+[[entities]]
+id = "ConsoleWristRest5"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ConsoleWristRest5"
+
+[entities.components."icicle.Transform"]
+translation = [2.79, 1.144, -77.069]
+
+[[entities]]
+id = "ConsoleWristRest6"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ConsoleWristRest6"
+
+[entities.components."icicle.Transform"]
+translation = [4.79, 1.144, -77.069]
+
+[[entities]]
+id = "ControlDeck"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ControlDeck"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.625, -69.275002]
+
+[[entities]]
+id = "ControlRoom"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/ControlRoom"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 3.2675, -83.639999]
+
+[[entities]]
+id = "DeskAccessories"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/DeskAccessories"
+
+[entities.components."icicle.Transform"]
+translation = [-0.04, 0.705698, -74.645004]
+
+[[entities]]
+id = "PanelLights"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/PanelLights"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 5.578, -76.0]
+
+[[entities]]
+id = "RacksEast"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/RacksEast"
+
+[entities.components."icicle.Transform"]
+translation = [6.21, 2.9325, -75.942505]
+
+[[entities]]
+id = "RacksWest"
+
+[entities.components."icicle.ChildOf"]
+parent = "Control"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n02#mesh/RacksWest"
+
+[entities.components."icicle.Transform"]
+translation = [-6.21, 2.9325, -75.942505]
+
+[[entities]]
+id = "Equipment"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "Cart01"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Cart01"
+
+[entities.components."icicle.Transform"]
+translation = [-8.62, 0.0, -47.644749]
+
+[[entities]]
+id = "Cart02"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Cart02"
+
+[entities.components."icicle.Transform"]
+translation = [5.22, 0.0, -16.904751]
+
+[[entities]]
+id = "Cart03"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Cart03"
+
+[entities.components."icicle.Transform"]
+translation = [-17.51, 0.0, -32.38475]
+
+[[entities]]
+id = "Guard01"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Guard01"
+
+[entities.components."icicle.Transform"]
+translation = [-3.910984, 1.996, -7.510984]
+
+[[entities]]
+id = "Guard02"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Guard02"
+
+[entities.components."icicle.Transform"]
+translation = [3.910984, 1.996, -7.510984]
+
+[[entities]]
+id = "Guard03"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Guard03"
+
+[entities.components."icicle.Transform"]
+translation = [-3.910984, 1.996, -21.510984]
+
+[[entities]]
+id = "Guard04"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Guard04"
+
+[entities.components."icicle.Transform"]
+translation = [3.910984, 1.996, -21.510984]
+
+[[entities]]
+id = "Guard05"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Guard05"
+
+[entities.components."icicle.Transform"]
+translation = [-3.910984, 1.996, -35.510983]
+
+[[entities]]
+id = "Guard06"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Guard06"
+
+[entities.components."icicle.Transform"]
+translation = [3.910984, 1.996, -35.510983]
+
+[[entities]]
+id = "Locker01"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Locker01"
+
+[entities.components."icicle.Transform"]
+translation = [4.39, 0.0, -53.152]
+
+[[entities]]
+id = "Locker02"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Locker02"
+
+[entities.components."icicle.Transform"]
+translation = [5.73, 0.0, -53.152]
+
+[[entities]]
+id = "Locker03"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Locker03"
+
+[entities.components."icicle.Transform"]
+translation = [7.07, 0.0, -53.152]
+
+[[entities]]
+id = "Locker04"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Locker04"
+
+[entities.components."icicle.Transform"]
+translation = [-6.97, 0.0, -53.152]
+
+[[entities]]
+id = "Locker05"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Locker05"
+
+[entities.components."icicle.Transform"]
+translation = [-5.63, 0.0, -53.152]
+
+[[entities]]
+id = "Locker06"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Locker06"
+
+[entities.components."icicle.Transform"]
+translation = [-4.29, 0.0, -53.152]
+
+[[entities]]
+id = "Rotor01"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Rotor01"
+
+[entities.components."icicle.Transform"]
+translation = [-3.910984, 1.996, -7.510984]
+
+[entities.components."tide.Rotor"]
+unit = 0
+axis = [0.7071067690849304, 0.0, 0.7071067690849304]
+
+[[entities]]
+id = "Rotor02"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Rotor02"
+
+[entities.components."icicle.Transform"]
+translation = [3.910984, 1.996, -7.510984]
+
+[entities.components."tide.Rotor"]
+unit = 1
+axis = [-0.7071067690849304, 0.0, 0.7071067690849304]
+
+[[entities]]
+id = "Rotor03"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Rotor03"
+
+[entities.components."icicle.Transform"]
+translation = [-3.910984, 1.996, -21.510984]
+
+[entities.components."tide.Rotor"]
+unit = 2
+axis = [0.7071067690849304, 0.0, 0.7071067690849304]
+
+[[entities]]
+id = "Rotor04"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Rotor04"
+
+[entities.components."icicle.Transform"]
+translation = [3.910984, 1.996, -21.510984]
+
+[entities.components."tide.Rotor"]
+unit = 3
+axis = [-0.7071067690849304, 0.0, 0.7071067690849304]
+
+[[entities]]
+id = "Rotor05"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Rotor05"
+
+[entities.components."icicle.Transform"]
+translation = [-3.910984, 1.996, -35.510983]
+
+[entities.components."tide.Rotor"]
+unit = 4
+axis = [0.7071067690849304, 0.0, 0.7071067690849304]
+
+[[entities]]
+id = "Rotor06"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Rotor06"
+
+[entities.components."icicle.Transform"]
+translation = [3.910984, 1.996, -35.510983]
+
+[entities.components."tide.Rotor"]
+unit = 5
+axis = [-0.7071067690849304, 0.0, 0.7071067690849304]
+
+[[entities]]
+id = "Turbine01"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Turbine01"
+
+[entities.components."icicle.Transform"]
+translation = [-8.26, 0.0, -10.0]
+
+[[entities]]
+id = "Turbine02"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Turbine02"
+
+[entities.components."icicle.Transform"]
+translation = [8.26, 0.0, -10.0]
+
+[[entities]]
+id = "Turbine03"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Turbine03"
+
+[entities.components."icicle.Transform"]
+translation = [-8.26, 0.0, -24.0]
+
+[[entities]]
+id = "Turbine04"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Turbine04"
+
+[entities.components."icicle.Transform"]
+translation = [8.26, 0.0, -24.0]
+
+[[entities]]
+id = "Turbine05"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Turbine05"
+
+[entities.components."icicle.Transform"]
+translation = [-8.26, 0.0, -38.0]
+
+[[entities]]
+id = "Turbine06"
+
+[entities.components."icicle.ChildOf"]
+parent = "Equipment"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n03#mesh/Turbine06"
+
+[entities.components."icicle.Transform"]
+translation = [8.26, 0.0, -38.0]
+
+[[entities]]
+id = "Hydraulics"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "Aqueduct"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/Aqueduct"
+
+[entities.components."icicle.Transform"]
+translation = [-45.0, 2.074375, -17.0]
+
+[[entities]]
+id = "Dam"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/Dam"
+
+[entities.components."icicle.Transform"]
+translation = [-81.365005, 4.22, -57.0825]
+
+[[entities]]
+id = "DamCap1"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/DamCap1"
+
+[entities.components."icicle.Transform"]
+translation = [-85.0, 15.174, -57.0]
+
+[[entities]]
+id = "DamCap2"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/DamCap2"
+
+[entities.components."icicle.Transform"]
+translation = [-75.0, 15.174, -57.0]
+
+[[entities]]
+id = "DamCap3"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/DamCap3"
+
+[entities.components."icicle.Transform"]
+translation = [-65.0, 15.174, -57.0]
+
+[[entities]]
+id = "DamCap4"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/DamCap4"
+
+[entities.components."icicle.Transform"]
+translation = [-55.0, 15.174, -57.0]
+
+[[entities]]
+id = "DamCap5"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/DamCap5"
+
+[entities.components."icicle.Transform"]
+translation = [-45.0, 15.174, -57.0]
+
+[[entities]]
+id = "DamCap6"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/DamCap6"
+
+[entities.components."icicle.Transform"]
+translation = [-35.0, 15.174, -57.0]
+
+[[entities]]
+id = "DamCap7"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/DamCap7"
+
+[entities.components."icicle.Transform"]
+translation = [-25.0, 15.174, -57.0]
+
+[[entities]]
+id = "Reservoir"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/Reservoir"
+
+[entities.components."icicle.Transform"]
+translation = [-9.0, -3.8, -16.0]
+
+[[entities]]
+id = "Sluice01"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/Sluice01"
+
+[entities.components."icicle.Transform"]
+translation = [-71.365005, 4.22, -57.0825]
+
+[[entities]]
+id = "Sluice02"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/Sluice02"
+
+[entities.components."icicle.Transform"]
+translation = [-61.364998, 4.22, -57.0825]
+
+[[entities]]
+id = "Sluice03"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/Sluice03"
+
+[entities.components."icicle.Transform"]
+translation = [-51.364998, 4.22, -57.0825]
+
+[[entities]]
+id = "Sluice04"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/Sluice04"
+
+[entities.components."icicle.Transform"]
+translation = [-41.364998, 4.22, -57.0825]
+
+[[entities]]
+id = "Sluice05"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/Sluice05"
+
+[entities.components."icicle.Transform"]
+translation = [-31.365, 4.22, -57.0825]
+
+[[entities]]
+id = "Sluice06"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/Sluice06"
+
+[entities.components."icicle.Transform"]
+translation = [-56.25, 4.22, -59.415001]
+
+[[entities]]
+id = "Spillway"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/Spillway"
+
+[entities.components."icicle.Transform"]
+translation = [-3.70125, -0.22, -27.106251]
+
+[[entities]]
+id = "Waterfall01"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/Waterfall01"
+
+[entities.components."icicle.Transform"]
+translation = [-80.0, -1.567618, -51.140396]
+
+[[entities]]
+id = "Waterfall02"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/Waterfall02"
+
+[entities.components."icicle.Transform"]
+translation = [-70.0, -1.564286, -51.082535]
+
+[[entities]]
+id = "Waterfall03"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/Waterfall03"
+
+[entities.components."icicle.Transform"]
+translation = [-60.0, -1.562592, -51.271057]
+
+[[entities]]
+id = "Waterfall04"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/Waterfall04"
+
+[entities.components."icicle.Transform"]
+translation = [-50.0, -1.57229, -50.983002]
+
+[[entities]]
+id = "Waterfall05"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/Waterfall05"
+
+[entities.components."icicle.Transform"]
+translation = [-40.0, -1.563442, -51.382706]
+
+[[entities]]
+id = "Waterfall06"
+
+[entities.components."icicle.ChildOf"]
+parent = "Hydraulics"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n04#mesh/Waterfall06"
+
+[entities.components."icicle.Transform"]
+translation = [-30.0, -1.560571, -50.919647]
+
+[[entities]]
+id = "Approach"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "Bridge"
+
+[entities.components."icicle.ChildOf"]
+parent = "Approach"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n05#mesh/Bridge"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.94, 23.20875]
+
+[[entities]]
+id = "BridgeBarrierEast1"
+
+[entities.components."icicle.ChildOf"]
+parent = "Approach"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n05#mesh/BridgeBarrierEast1"
+
+[entities.components."icicle.Transform"]
+translation = [3.2, 0.17, 5.43]
+
+[[entities]]
+id = "BridgeBarrierEast2"
+
+[entities.components."icicle.ChildOf"]
+parent = "Approach"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n05#mesh/BridgeBarrierEast2"
+
+[entities.components."icicle.Transform"]
+translation = [3.2, 0.17, 6.25]
+
+[[entities]]
+id = "BridgeBarrierEast3"
+
+[entities.components."icicle.ChildOf"]
+parent = "Approach"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n05#mesh/BridgeBarrierEast3"
+
+[entities.components."icicle.Transform"]
+translation = [3.2, 0.17, 7.07]
+
+[[entities]]
+id = "BridgeBarrierEast4"
+
+[entities.components."icicle.ChildOf"]
+parent = "Approach"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n05#mesh/BridgeBarrierEast4"
+
+[entities.components."icicle.Transform"]
+translation = [3.2, 0.17, 7.89]
+
+[[entities]]
+id = "BridgeBarrierWest1"
+
+[entities.components."icicle.ChildOf"]
+parent = "Approach"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n05#mesh/BridgeBarrierWest1"
+
+[entities.components."icicle.Transform"]
+translation = [-3.2, 0.17, 5.43]
+
+[[entities]]
+id = "BridgeBarrierWest2"
+
+[entities.components."icicle.ChildOf"]
+parent = "Approach"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n05#mesh/BridgeBarrierWest2"
+
+[entities.components."icicle.Transform"]
+translation = [-3.2, 0.17, 6.25]
+
+[[entities]]
+id = "BridgeBarrierWest3"
+
+[entities.components."icicle.ChildOf"]
+parent = "Approach"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n05#mesh/BridgeBarrierWest3"
+
+[entities.components."icicle.Transform"]
+translation = [-3.2, 0.17, 7.07]
+
+[[entities]]
+id = "BridgeBarrierWest4"
+
+[entities.components."icicle.ChildOf"]
+parent = "Approach"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n05#mesh/BridgeBarrierWest4"
+
+[entities.components."icicle.Transform"]
+translation = [-3.2, 0.17, 7.89]
+
+[[entities]]
+id = "Causeway"
+
+[entities.components."icicle.ChildOf"]
+parent = "Approach"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n05#mesh/Causeway"
+
+[entities.components."icicle.Transform"]
+translation = [-3.5, -0.3035, -8.5]
+
+[[entities]]
+id = "Entrance"
+
+[entities.components."icicle.ChildOf"]
+parent = "Approach"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n05#mesh/Entrance"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 12.42, -3.312]
+
+[[entities]]
+id = "PowerHouse"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "CeilingLights"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/CeilingLights"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 11.370501, -26.5]
+
+[[entities]]
+id = "EastWall"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/EastWall"
+
+[entities.components."icicle.Transform"]
+translation = [13.62, 7.349999, -27.0]
+
+[[entities]]
+id = "Gantry"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/Gantry"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 8.245, -26.5]
+
+[[entities]]
+id = "Grates"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/Grates"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 3.16975, -35.292503]
+
+[[entities]]
+id = "Hall"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/Hall"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 4.67, -27.0]
+
+[[entities]]
+id = "Mill"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/Mill"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 7.3245, -26.803396]
+
+[[entities]]
+id = "ServiceLensEast1"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceLensEast1"
+
+[entities.components."icicle.Transform"]
+translation = [12.821, 1.94, -5.73]
+
+[[entities]]
+id = "ServiceLensEast2"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceLensEast2"
+
+[entities.components."icicle.Transform"]
+translation = [12.821, 1.94, -12.18]
+
+[[entities]]
+id = "ServiceLensEast3"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceLensEast3"
+
+[entities.components."icicle.Transform"]
+translation = [12.821, 1.94, -18.629999]
+
+[[entities]]
+id = "ServiceLensEast4"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceLensEast4"
+
+[entities.components."icicle.Transform"]
+translation = [12.821, 1.94, -25.08]
+
+[[entities]]
+id = "ServiceLensEast5"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceLensEast5"
+
+[entities.components."icicle.Transform"]
+translation = [12.821, 1.94, -31.530001]
+
+[[entities]]
+id = "ServiceLensEast6"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceLensEast6"
+
+[entities.components."icicle.Transform"]
+translation = [12.821, 1.94, -37.98]
+
+[[entities]]
+id = "ServiceLensEast7"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceLensEast7"
+
+[entities.components."icicle.Transform"]
+translation = [12.821, 1.94, -44.43]
+
+[[entities]]
+id = "ServiceLensWest1"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceLensWest1"
+
+[entities.components."icicle.Transform"]
+translation = [-12.821, 1.94, -5.73]
+
+[[entities]]
+id = "ServiceLensWest2"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceLensWest2"
+
+[entities.components."icicle.Transform"]
+translation = [-12.821, 1.94, -12.18]
+
+[[entities]]
+id = "ServiceLensWest3"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceLensWest3"
+
+[entities.components."icicle.Transform"]
+translation = [-12.821, 1.94, -18.629999]
+
+[[entities]]
+id = "ServiceLensWest4"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceLensWest4"
+
+[entities.components."icicle.Transform"]
+translation = [-12.821, 1.94, -25.08]
+
+[[entities]]
+id = "ServiceLensWest5"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceLensWest5"
+
+[entities.components."icicle.Transform"]
+translation = [-12.821, 1.94, -31.530001]
+
+[[entities]]
+id = "ServiceLensWest6"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceLensWest6"
+
+[entities.components."icicle.Transform"]
+translation = [-12.821, 1.94, -37.98]
+
+[[entities]]
+id = "ServiceLensWest7"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceLensWest7"
+
+[entities.components."icicle.Transform"]
+translation = [-12.821, 1.94, -44.43]
+
+[[entities]]
+id = "ServiceTerminalEast1"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceTerminalEast1"
+
+[entities.components."icicle.Transform"]
+translation = [12.99, 1.63, -5.73]
+
+[[entities]]
+id = "ServiceTerminalEast2"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceTerminalEast2"
+
+[entities.components."icicle.Transform"]
+translation = [12.99, 1.63, -12.18]
+
+[[entities]]
+id = "ServiceTerminalEast3"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceTerminalEast3"
+
+[entities.components."icicle.Transform"]
+translation = [12.99, 1.63, -18.629999]
+
+[[entities]]
+id = "ServiceTerminalEast4"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceTerminalEast4"
+
+[entities.components."icicle.Transform"]
+translation = [12.99, 1.63, -25.08]
+
+[[entities]]
+id = "ServiceTerminalEast5"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceTerminalEast5"
+
+[entities.components."icicle.Transform"]
+translation = [12.99, 1.63, -31.530001]
+
+[[entities]]
+id = "ServiceTerminalEast6"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceTerminalEast6"
+
+[entities.components."icicle.Transform"]
+translation = [12.99, 1.63, -37.98]
+
+[[entities]]
+id = "ServiceTerminalEast7"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceTerminalEast7"
+
+[entities.components."icicle.Transform"]
+translation = [12.99, 1.63, -44.43]
+
+[[entities]]
+id = "ServiceTerminalWest1"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceTerminalWest1"
+
+[entities.components."icicle.Transform"]
+translation = [-12.99, 1.63, -5.73]
+
+[[entities]]
+id = "ServiceTerminalWest2"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceTerminalWest2"
+
+[entities.components."icicle.Transform"]
+translation = [-12.99, 1.63, -12.18]
+
+[[entities]]
+id = "ServiceTerminalWest3"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceTerminalWest3"
+
+[entities.components."icicle.Transform"]
+translation = [-12.99, 1.63, -18.629999]
+
+[[entities]]
+id = "ServiceTerminalWest4"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceTerminalWest4"
+
+[entities.components."icicle.Transform"]
+translation = [-12.99, 1.63, -25.08]
+
+[[entities]]
+id = "ServiceTerminalWest5"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceTerminalWest5"
+
+[entities.components."icicle.Transform"]
+translation = [-12.99, 1.63, -31.530001]
+
+[[entities]]
+id = "ServiceTerminalWest6"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceTerminalWest6"
+
+[entities.components."icicle.Transform"]
+translation = [-12.99, 1.63, -37.98]
+
+[[entities]]
+id = "ServiceTerminalWest7"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/ServiceTerminalWest7"
+
+[entities.components."icicle.Transform"]
+translation = [-12.99, 1.63, -44.43]
+
+[[entities]]
+id = "Trusses"
+
+[entities.components."icicle.ChildOf"]
+parent = "PowerHouse"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n06#mesh/Trusses"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 7.385, -27.0]
+
+[[entities]]
+id = "Walkways"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "Gallery"
+
+[entities.components."icicle.ChildOf"]
+parent = "Walkways"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n07#mesh/Gallery"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 2.0, -61.0]
+
+[[entities]]
+id = "Passage"
+
+[entities.components."icicle.ChildOf"]
+parent = "Walkways"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n07#mesh/Passage"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 2.96, -61.002499]
+
+[[entities]]
+id = "Forest"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "Woodland00"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland00"
+
+[entities.components."icicle.Transform"]
+translation = [-272.918182, 73.164047, 258.775055]
+
+[[entities]]
+id = "Woodland01"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland01"
+
+[entities.components."icicle.Transform"]
+translation = [-199.063629, 61.181419, 258.822327]
+
+[[entities]]
+id = "Woodland02"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland02"
+
+[entities.components."icicle.Transform"]
+translation = [-119.915176, 53.221622, 258.44696]
+
+[[entities]]
+id = "Woodland03"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland03"
+
+[entities.components."icicle.Transform"]
+translation = [-40.041714, 70.625961, 258.574829]
+
+[[entities]]
+id = "Woodland04"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland04"
+
+[entities.components."icicle.Transform"]
+translation = [38.475418, 73.369759, 259.02597]
+
+[[entities]]
+id = "Woodland05"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland05"
+
+[entities.components."icicle.Transform"]
+translation = [105.047714, 91.764008, 246.947754]
+
+[[entities]]
+id = "Woodland08"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland08"
+
+[entities.components."icicle.Transform"]
+translation = [-272.737671, 64.607658, 199.528076]
+
+[[entities]]
+id = "Woodland09"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland09"
+
+[entities.components."icicle.Transform"]
+translation = [-199.682709, 47.583359, 200.07074]
+
+[[entities]]
+id = "Woodland10"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland10"
+
+[entities.components."icicle.Transform"]
+translation = [-119.229187, 39.066044, 200.085495]
+
+[[entities]]
+id = "Woodland11"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland11"
+
+[entities.components."icicle.Transform"]
+translation = [-40.623676, 48.885971, 199.697296]
+
+[[entities]]
+id = "Woodland12"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland12"
+
+[entities.components."icicle.Transform"]
+translation = [40.022709, 49.465363, 199.791138]
+
+[[entities]]
+id = "Woodland13"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland13"
+
+[entities.components."icicle.Transform"]
+translation = [119.883636, 66.522568, 199.298187]
+
+[[entities]]
+id = "Woodland14"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland14"
+
+[entities.components."icicle.Transform"]
+translation = [163.212158, 95.972168, 185.638611]
+
+[[entities]]
+id = "Woodland16"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland16"
+
+[entities.components."icicle.Transform"]
+translation = [-271.982056, 45.887363, 120.352066]
+
+[[entities]]
+id = "Woodland17"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland17"
+
+[entities.components."icicle.Transform"]
+translation = [-200.213135, 35.027237, 119.977341]
+
+[[entities]]
+id = "Woodland18"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland18"
+
+[entities.components."icicle.Transform"]
+translation = [-120.121132, 24.293261, 119.294975]
+
+[[entities]]
+id = "Woodland19"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland19"
+
+[entities.components."icicle.Transform"]
+translation = [-41.853226, 14.390818, 120.171356]
+
+[[entities]]
+id = "Woodland20"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland20"
+
+[entities.components."icicle.Transform"]
+translation = [44.191208, 19.550659, 120.034912]
+
+[[entities]]
+id = "Woodland21"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland21"
+
+[entities.components."icicle.Transform"]
+translation = [119.774536, 59.291321, 119.876297]
+
+[[entities]]
+id = "Woodland22"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland22"
+
+[entities.components."icicle.Transform"]
+translation = [193.788559, 70.998505, 119.403748]
+
+[[entities]]
+id = "Woodland24"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland24"
+
+[entities.components."icicle.Transform"]
+translation = [-272.701904, 40.761955, 40.240761]
+
+[[entities]]
+id = "Woodland25"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland25"
+
+[entities.components."icicle.Transform"]
+translation = [-200.292938, 22.20998, 39.652061]
+
+[[entities]]
+id = "Woodland26"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland26"
+
+[entities.components."icicle.Transform"]
+translation = [-119.544067, 11.868831, 41.100544]
+
+[[entities]]
+id = "Woodland27"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland27"
+
+[entities.components."icicle.Transform"]
+translation = [-66.741714, 9.900436, 39.995979]
+
+[[entities]]
+id = "Woodland28"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland28"
+
+[entities.components."icicle.Transform"]
+translation = [66.356903, 12.77778, 39.903053]
+
+[[entities]]
+id = "Woodland29"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland29"
+
+[entities.components."icicle.Transform"]
+translation = [119.195129, 34.03455, 40.121067]
+
+[[entities]]
+id = "Woodland30"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland30"
+
+[entities.components."icicle.Transform"]
+translation = [194.040741, 56.465351, 40.30249]
+
+[[entities]]
+id = "Woodland31"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland31"
+
+[entities.components."icicle.Transform"]
+translation = [244.757843, 99.88118, 71.185898]
+
+[[entities]]
+id = "Woodland32"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland32"
+
+[entities.components."icicle.Transform"]
+translation = [-272.542786, 47.01062, -22.179182]
+
+[[entities]]
+id = "Woodland33"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland33"
+
+[entities.components."icicle.Transform"]
+translation = [-199.885452, 47.019482, -39.0023]
+
+[[entities]]
+id = "Woodland34"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland34"
+
+[entities.components."icicle.Transform"]
+translation = [-119.642487, 30.331722, -38.790718]
+
+[[entities]]
+id = "Woodland35"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland35"
+
+[entities.components."icicle.Transform"]
+translation = [-68.941299, 10.916407, -39.855911]
+
+[[entities]]
+id = "Woodland36"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland36"
+
+[entities.components."icicle.Transform"]
+translation = [67.870995, 9.609605, -39.608459]
+
+[[entities]]
+id = "Woodland37"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland37"
+
+[entities.components."icicle.Transform"]
+translation = [119.464188, 26.960884, -40.071037]
+
+[[entities]]
+id = "Woodland38"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland38"
+
+[entities.components."icicle.Transform"]
+translation = [199.635742, 54.64753, -40.554871]
+
+[[entities]]
+id = "Woodland39"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland39"
+
+[entities.components."icicle.Transform"]
+translation = [261.533661, 71.575233, -56.828041]
+
+[[entities]]
+id = "Woodland41"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland41"
+
+[entities.components."icicle.Transform"]
+translation = [-188.368225, 79.954163, -119.305832]
+
+[[entities]]
+id = "Woodland42"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland42"
+
+[entities.components."icicle.Transform"]
+translation = [-119.747841, 54.821114, -120.409012]
+
+[[entities]]
+id = "Woodland43"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland43"
+
+[entities.components."icicle.Transform"]
+translation = [-62.376221, 22.966404, -119.861893]
+
+[[entities]]
+id = "Woodland44"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland44"
+
+[entities.components."icicle.Transform"]
+translation = [62.574341, 20.721735, -118.421356]
+
+[[entities]]
+id = "Woodland45"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland45"
+
+[entities.components."icicle.Transform"]
+translation = [119.133728, 46.794487, -119.553482]
+
+[[entities]]
+id = "Woodland46"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland46"
+
+[entities.components."icicle.Transform"]
+translation = [199.419098, 61.810005, -120.385681]
+
+[[entities]]
+id = "Woodland47"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland47"
+
+[entities.components."icicle.Transform"]
+translation = [271.724884, 70.968765, -120.242081]
+
+[[entities]]
+id = "Woodland49"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland49"
+
+[entities.components."icicle.Transform"]
+translation = [-178.34877, 84.078751, -189.732559]
+
+[[entities]]
+id = "Woodland50"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland50"
+
+[entities.components."icicle.Transform"]
+translation = [-119.445061, 49.808983, -199.976837]
+
+[[entities]]
+id = "Woodland51"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland51"
+
+[entities.components."icicle.Transform"]
+translation = [-39.289787, 25.715843, -200.186584]
+
+[[entities]]
+id = "Woodland52"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland52"
+
+[entities.components."icicle.Transform"]
+translation = [39.649128, 36.365131, -201.085266]
+
+[[entities]]
+id = "Woodland53"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland53"
+
+[entities.components."icicle.Transform"]
+translation = [119.798294, 63.00407, -199.778992]
+
+[[entities]]
+id = "Woodland54"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland54"
+
+[entities.components."icicle.Transform"]
+translation = [200.052643, 74.32338, -183.264587]
+
+[[entities]]
+id = "Woodland55"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland55"
+
+[entities.components."icicle.Transform"]
+translation = [273.37027, 77.69458, -198.649673]
+
+[[entities]]
+id = "Woodland57"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland57"
+
+[entities.components."icicle.Transform"]
+translation = [-168.817352, 88.777863, -276.278503]
+
+[[entities]]
+id = "Woodland58"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland58"
+
+[entities.components."icicle.Transform"]
+translation = [-117.550934, 63.301666, -274.680115]
+
+[[entities]]
+id = "Woodland59"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland59"
+
+[entities.components."icicle.Transform"]
+translation = [-40.159683, 55.277794, -279.624268]
+
+[[entities]]
+id = "Woodland60"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland60"
+
+[entities.components."icicle.Transform"]
+translation = [40.039089, 44.810799, -280.67746]
+
+[[entities]]
+id = "Woodland61"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland61"
+
+[entities.components."icicle.Transform"]
+translation = [97.007217, 76.416428, -280.419159]
+
+[[entities]]
+id = "Woodland63"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland63"
+
+[entities.components."icicle.Transform"]
+translation = [300.726746, 77.046234, -247.575775]
+
+[[entities]]
+id = "Woodland67"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland67"
+
+[entities.components."icicle.Transform"]
+translation = [-38.841354, 68.31028, -322.362946]
+
+[[entities]]
+id = "Woodland68"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland68"
+
+[entities.components."icicle.Transform"]
+translation = [37.80085, 69.363167, -322.39447]
+
+[[entities]]
+id = "Woodland69"
+
+[entities.components."icicle.ChildOf"]
+parent = "Forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:tdstat1n08#mesh/Woodland69"
+
+[entities.components."icicle.Transform"]
+translation = [104.52243, 80.795609, -322.221466]

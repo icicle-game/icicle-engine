@@ -1,15 +1,27 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Render.Extract;
+using Icicle.Render.Pools;
+using Icicle.Render.Textures;
 using static Icicle.Gpu.GpuBindGroupEntry;
 using static Icicle.Gpu.GpuTextureFormat;
 
 internal sealed class StationView(World world, IGpuDevice device) : IViewFeature
 {
+    private bool _loaded;
+
+    private sealed class Cache : IDisposable
+    {
+        public StationRenderer? Renderer;
+        public void Dispose() => Renderer?.Dispose();
+    }
+
     public string Id => "tide.render";
     public IReadOnlyList<string>? Before => null;
     public IReadOnlyList<string>? After => null;
@@ -17,8 +29,29 @@ internal sealed class StationView(World world, IGpuDevice device) : IViewFeature
     public void Setup(IGraphBuilder graph, ViewContext view)
     {
         if (!CameraView.TryFromContext(view, out var camera) || camera is null) return;
-        var renderer = graph.PerView("plant", () => new StationRenderer(device));
-        renderer.Draw(graph, view, camera, Game.Player(world));
+        // A packaged Desktop game can present before the asynchronous content loads commit.
+        if (!_loaded)
+        {
+            var assets = world.GetObjectResource<AssetStore>(CoreResources.Assets)!;
+            bool pending = false;
+            void Check(ComponentDefinition component, string field) =>
+                world.Query(new QuerySpec([QueryTerm.Read(component)])).ForEach((_, row) =>
+                    pending |= assets.GetState((uint)row.Read(component)![field]!) == AssetState.Loading);
+            Check(Game.Displays, "atlas");
+            Check(Game.Displays, "rock");
+            Check(Game.Displays, "branches");
+            Check(MeshRendererComponents.MeshRenderer, "mesh");
+            if (pending) return;
+            _loaded = true;
+        }
+        var cache = graph.PerView("plant", static () => new Cache());
+        if (cache.Renderer is { } existing && camera.Path.Id == "tide.scene" && !existing.SyncScene(world))
+        {
+            existing.Dispose();
+            cache.Renderer = null;
+        }
+        cache.Renderer ??= new StationRenderer(device, new Station(world));
+        cache.Renderer.Draw(graph, view, camera, world, Game.Player(world));
     }
 }
 
@@ -28,13 +61,18 @@ internal sealed partial class StationRenderer : IDisposable
     private readonly IGpuDevice _device;
     private readonly Stack<IDisposable> _resources = [];
     private readonly IGpuBuffer _vertices, _indices, _frame;
-    private readonly IGpuTexture _sun, _clearance;
-    private readonly IGpuTextureView _noise, _trees;
+    private readonly IGpuTexture _sun, _valley, _clearance;
+    private readonly IGpuTextureView _noise, _atlas, _branches, _rock;
+    private const int FrameFloats = 60 + 6 * 124;
     private readonly IGpuSampler _repeat, _compare;
     private readonly uint _count;
-    private readonly IGpuRenderPipeline _occluders, _underneath, _gbuffer, _waterline, _light, _glow, _resolve;
+    private readonly Dictionary<Entity, (int Start, MeshData Mesh, float[] Matrix, bool Rotor)> _parts;
+    private readonly List<(Entity Entity, int Start, MeshData Mesh, Vertex[] Buffer)> _rotors;
+    private readonly IGpuRenderPipeline _occluders, _forest, _underneath, _gbuffer, _waterline, _light, _glow, _resolve;
     private readonly float[] _previous = new float[24];
-    private int _phase;
+    private int _phase, _frames;
+    private long _sampleStart;
+    private float _fps;
     private Vector2 _jitter;
     private readonly Dictionary<GpuTextureFormat, IGpuRenderPipeline> _output = [];
     private readonly IGpuShaderModule _shader;
@@ -51,20 +89,21 @@ internal sealed partial class StationRenderer : IDisposable
         while (_resources.TryPop(out var resource)) resource.Dispose();
     }
 
-    public StationRenderer(IGpuDevice device)
+    public StationRenderer(IGpuDevice device, Station station)
     {
         _device = device;
         try
         {
-            var station = new Station();
             var grid = station.BakeLighting();
             _origin = new(grid.Origin.X, grid.Origin.Y, grid.Origin.Z);
             _step = new(grid.Spacing.X, grid.Spacing.Y, grid.Spacing.Z);
             _irradiance = UploadLighting(grid);
             _vertices = Upload(station.Vertices, GpuBufferUsage.Vertex);
             _indices = Upload(station.Indices, GpuBufferUsage.Index);
+            _rotors = station.Rotors;
+            _parts = station.Parts;
             _count = (uint)station.Indices.Count;
-            _frame = Keep(device.CreateBuffer(new() { Size = 208, Usage = GpuBufferUsage.Uniform | GpuBufferUsage.CopyDst }));
+            _frame = Keep(device.CreateBuffer(new() { Size = FrameFloats * 4, Usage = GpuBufferUsage.Uniform | GpuBufferUsage.CopyDst }));
             _sun = Keep(device.CreateTexture(new()
             {
                 Label = "Station daylight", Format = Depth, Size = new(4096, 4096),
@@ -82,13 +121,14 @@ internal sealed partial class StationRenderer : IDisposable
             }));
             Weathering.Upload(device, map);
             _noise = Keep(map.CreateView());
-            var trees = Keep(device.CreateTexture(new()
+            _atlas = Upload(station.Atlas, "Control panels");
+            _rock = Upload(station.Rock, "Cliff grain");
+            _branches = Upload(station.Branches, "Boughs");
+            _valley = Keep(device.CreateTexture(new()
             {
-                Label = "Fir needles", Format = Rgba8Unorm, Size = new(1024, 1024), MipLevelCount = 11,
-                Usage = GpuTextureUsage.CopyDst | GpuTextureUsage.TextureBinding,
+                Label = "Valley daylight", Format = Depth, Size = new(4096, 4096),
+                Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.TextureBinding,
             }));
-            Canopy.Upload(device, trees);
-            _trees = Keep(trees.CreateView());
             _repeat = Keep(device.CreateSampler(new()
             {
                 AddressModeU = GpuAddressMode.Repeat, AddressModeV = GpuAddressMode.Repeat,
@@ -104,6 +144,7 @@ internal sealed partial class StationRenderer : IDisposable
                 foreach (var message in diagnostics.Result.Messages)
                     if (message.Type == GpuCompilationMessageType.Error) throw new InvalidOperationException(message.Message);
             _occluders = Pipeline("sunVertex", "cutout");
+            _forest = Pipeline("valleyVertex", "cutout");
             _underneath = Pipeline("underneath", null);
             _waterline = Pipeline("mirror", "bank", Rgba16Float);
             _light = Pipeline("fullscreen", "lighting", Rgba16Float);
@@ -116,6 +157,23 @@ internal sealed partial class StationRenderer : IDisposable
             Dispose();
             throw;
         }
+    }
+
+    private IGpuTextureView Upload(BakedTexture image, string label)
+    {
+        var panels = Keep(_device.CreateTexture(new()
+        {
+            Label = label, Format = image.EffectiveFormat,
+            Size = new((uint)image.Width, (uint)image.Height), MipLevelCount = (uint)image.Levels.Count,
+            Usage = GpuTextureUsage.CopyDst | GpuTextureUsage.TextureBinding,
+        }));
+        for (int i = 0; i < image.Levels.Count; i++)
+        {
+            uint w = (uint)Math.Max(1, image.Width >> i), h = (uint)Math.Max(1, image.Height >> i);
+            _device.Queue.WriteTexture(new() { Texture = panels, MipLevel = (uint)i }, image.Levels[i],
+                new() { BytesPerRow = w * 4 }, new(w, h));
+        }
+        return Keep(panels.CreateView());
     }
 
     private IGpuBuffer Upload<T>(List<T> data, GpuBufferUsage usage) where T : unmanaged
@@ -174,13 +232,54 @@ internal sealed partial class StationRenderer : IDisposable
         pass.SetBindGroup(0, group);
     }
 
-    public void Draw(IGraphBuilder graph, ViewContext view, CameraView camera, Visitor visitor)
+    // Only the Scene view needs to track arbitrary edits. Rebuild on membership or mesh changes.
+    public bool SyncScene(World world)
     {
+        var assets = world.GetObjectResource<AssetStore>(CoreResources.Assets)!;
+        var hidden = world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
+        int count = 0;
+        bool valid = true;
+        world.Query(Station.MeshQuery).ForEach((entity, row) =>
+        {
+            if (!valid || !VisibilityComponents.Drawn(
+                    row.GetField<string>(VisibilityComponents.InheritedVisibility, "state"), hidden, entity)) return;
+            count++;
+            if (!_parts.TryGetValue(entity, out var part) || part.Rotor != row.Has(Game.Rotor) ||
+                !ReferenceEquals(assets.GetData(row.GetField<uint>(MeshRendererComponents.MeshRenderer, "mesh")), part.Mesh))
+            {
+                valid = false;
+                return;
+            }
+            if (part.Rotor) return;
+            var matrix = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
+            if (part.Matrix.AsSpan().SequenceEqual(matrix)) return;
+            int size = part.Mesh.Positions.Length / 3;
+            var buffer = ArrayPool<Vertex>.Shared.Rent(size);
+            try
+            {
+                var vertices = buffer.AsSpan(0, size);
+                Station.Transform(part.Mesh, matrix, vertices);
+                _device.Queue.WriteBuffer(_vertices, (ulong)(part.Start * Marshal.SizeOf<Vertex>()), MemoryMarshal.AsBytes(vertices));
+                matrix.CopyTo(part.Matrix, 0);
+                _ready = false;
+            }
+            finally { ArrayPool<Vertex>.Shared.Return(buffer); }
+        });
+        return valid && count == _parts.Count;
+    }
+
+    public void Draw(IGraphBuilder graph, ViewContext view, CameraView camera, World world, Visitor visitor)
+    {
+        foreach (var (entity, start, mesh, buffer) in _rotors)
+        {
+            Station.Transform(mesh, VolumeMath.MatrixOf(world, entity), buffer);
+            _device.Queue.WriteBuffer(_vertices, (ulong)(start * Marshal.SizeOf<Vertex>()), MemoryMarshal.AsBytes(buffer.AsSpan()));
+        }
         var format = view.View.Target.Format;
         if (!_output.TryGetValue(format, out var output))
             _output[format] = output = Pipeline("fullscreen", "develop", format);
         bool srgb = format is Rgba8UnormSrgb or Bgra8UnormSrgb;
-        Span<float> frame = stackalloc float[52];
+        Span<float> frame = stackalloc float[FrameFloats];
         frame.Clear();
         for (int row = 0; row < 3; row++)
             for (int col = 0; col < 4; col++)
@@ -190,6 +289,22 @@ internal sealed partial class StationRenderer : IDisposable
         frame[17] = camera.Projection[5];
         frame[18] = view.Width;
         frame[19] = view.Height;
+        var now = Stopwatch.GetTimestamp();
+        if (_sampleStart == 0) _sampleStart = now;
+        else
+        {
+            _frames++;
+            double elapsed = Stopwatch.GetElapsedTime(_sampleStart, now).TotalSeconds;
+            if (elapsed >= .5)
+            {
+                _fps = (float)Math.Round(_frames / elapsed);
+                _frames = 0;
+                _sampleStart = now;
+            }
+        }
+        frame[58] = visitor.ShowFps ? Math.Min(9999, _fps) : -1;
+        visitor.Speeds.CopyTo(frame[52..]);
+        visitor.History.CopyTo(frame[60..]);
         frame[20] = visitor.Time;
         frame[21] = srgb ? 1 : 0;
         frame[22] = visitor.Running;
@@ -197,7 +312,7 @@ internal sealed partial class StationRenderer : IDisposable
         _origin.CopyTo(frame[24..]);
         _step.CopyTo(frame[28..]);
         var history = graph.History("station.history", new GraphTextureDescriptor() { Format = Rgba16Float });
-        bool reset = !history.HasState || !frame[16..20].SequenceEqual(_previous.AsSpan(16,4))
+        bool reset = !_ready || !history.HasState || !frame[16..20].SequenceEqual(_previous.AsSpan(16,4))
             || frame[22] != _previous[22] || frame[23] != _previous[23]
             || Vector3.DistanceSquared(new(frame[12..]), new(_previous.AsSpan(12))) > 1
             || Vector3.Dot(new(frame[8..]), new(_previous.AsSpan(8))) < .97f;
@@ -215,14 +330,20 @@ internal sealed partial class StationRenderer : IDisposable
         _device.Queue.WriteBuffer(_frame, 0, MemoryMarshal.AsBytes(frame));
 
         var shadow = graph.ImportTexture("station.sun", _sun);
+        var valley = graph.ImportTexture("station.valley", _valley);
         var clearance = graph.ImportTexture("station.clearance", _clearance);
         if (!_ready)
         {
             graph.RasterPass("tide.clearance", new() { Depth = clearance }, (pass, _) =>
                 Geometry(pass, _underneath));
+            graph.RasterPass("tide.valley", new() { Depth = valley }, (pass, res) =>
+            {
+                Bind(pass, res, _forest, FromSampler(6, _repeat), FromTextureView(16, _branches));
+                Geometry(pass, _forest);
+            });
             graph.RasterPass("tide.sun", new() { Depth = shadow }, (pass, res) =>
             {
-                Bind(pass, res, _occluders, FromSampler(6, _repeat), FromTextureView(8, _trees));
+                Bind(pass, res, _occluders, FromSampler(6, _repeat), FromTextureView(16, _branches));
                 Geometry(pass, _occluders);
                 _ready = true;
             });
@@ -232,9 +353,10 @@ internal sealed partial class StationRenderer : IDisposable
         var reflectZ = graph.CreateTexture("station.reflectZ", new() { Size = size, Format = Depth, ClearDepth = 0 });
         if (MathF.Abs(frame[12]) >= 13 || frame[14] > -.1f || frame[14] < -68)
         {
-            graph.RasterPass("tide.reflection", new() { Color = [reflection], Depth = reflectZ }, (pass, res) =>
+            graph.RasterPass("tide.reflection", new() { Color = [reflection], Depth = reflectZ, Reads = [Sample(valley)] }, (pass, res) =>
             {
-                Bind(pass, res, _waterline, FromBuffer(0, _frame), FromTextureView(8, _trees), FromSampler(6, _repeat));
+                Bind(pass, res, _waterline, FromBuffer(0, _frame), FromSampler(6, _repeat),
+                    FromTextureView(16, _branches), FromSampler(7, _compare), FromTextureView(8, res.TrackTransient(res.Texture(valley).CreateView())));
                 Geometry(pass, _waterline);
             });
         }
@@ -244,22 +366,22 @@ internal sealed partial class StationRenderer : IDisposable
         var normals = graph.CreateTexture("station.normal", new() { Format = Rgba16Float });
         graph.RasterPass("tide.geometry", new() { Color = [paint, normals], Depth = depth }, (pass, res) =>
         {
-            Bind(pass, res, _gbuffer, FromBuffer(0, _frame), FromTextureView(5, _noise), FromTextureView(8, _trees), FromSampler(6, _repeat));
+            Bind(pass, res, _gbuffer, FromBuffer(0, _frame), FromTextureView(16, _branches), FromTextureView(5, _noise), FromSampler(6, _repeat));
             Geometry(pass, _gbuffer);
         });
         var current = graph.CreateTexture("station.hdr", new() { Format = Rgba16Float });
         graph.RasterPass("tide.lighting", new()
         {
             Color = [current],
-            Reads = [Sample(depth), Sample(paint), Sample(normals), Sample(shadow), Sample(clearance), Sample(reflection)],
+            Reads = [Sample(depth), Sample(paint), Sample(normals), Sample(shadow), Sample(valley), Sample(clearance), Sample(reflection)],
         }, (pass, res) =>
         {
             GpuBindGroupEntry Source(uint binding, GraphTexture tex) =>
                 FromTextureView(binding, res.TrackTransient(res.Texture(tex).CreateView()));
             pass.SetPipeline(_light);
             Bind(pass, res, _light, FromBuffer(0, _frame), Source(1, depth), Source(2, paint), Source(3, normals), Source(4, shadow),
-                FromTextureView(5, _noise), FromSampler(6, _repeat), FromSampler(7, _compare), Source(9, reflection),
-                FromTextureView(12, _irradiance), Source(14, clearance));
+                FromTextureView(5, _noise), FromSampler(6, _repeat), FromSampler(7, _compare), Source(8, valley), Source(9, reflection),
+                FromTextureView(17, _rock), FromTextureView(15, _atlas), FromTextureView(12, _irradiance), Source(14, clearance));
             pass.Draw(3);
         });
 
@@ -294,7 +416,7 @@ internal sealed partial class StationRenderer : IDisposable
                 FromTextureView(binding, res.TrackTransient(res.Texture(tex).CreateView()));
             pass.SetPipeline(output);
             Bind(pass, res, output, FromBuffer(0, _frame), Source(1, depth), Source(2, paint), Source(3, normals),
-                FromSampler(6, _repeat), Source(10, hdr), Source(11, glow));
+                FromSampler(6, _repeat), Source(10, hdr), Source(11, glow), FromTextureView(15, _atlas));
             pass.Draw(3);
         });
     }

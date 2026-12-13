@@ -279,6 +279,23 @@ public static partial class Publish
             else
                 missing.Add(fileName);
         }
+        // Preserve the app-local VC++ runtime shipped beside the editor's MSVC-built libraries.
+        if (target.Platform == "win")
+        {
+            string[] runtime =
+            [
+                "vcruntime140.dll", "vcruntime140_1.dll", "vcruntime140_threads.dll",
+                "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
+                "msvcp140_codecvt_ids.dll", "concrt140.dll", "vccorlib140.dll",
+            ];
+            foreach (var file in runtime)
+            {
+                var path = searchDirs.Select(dir => Path.Combine(dir, file)).FirstOrDefault(File.Exists);
+                if (path is null) continue;
+                target.Check(path);
+                found.Add(new NamedArtifact(file, path));
+            }
+        }
         return (found, missing);
     }
 

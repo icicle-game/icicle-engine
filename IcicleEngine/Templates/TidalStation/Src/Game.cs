@@ -10,6 +10,14 @@ using Icicle.Render.Extract;
 
 public static class Game
 {
+    internal static readonly ComponentDefinition Footsteps = ComponentDefinition.Define("tide.Footsteps",
+        ComponentSchema.Create(("concrete", FieldSchema.Array(FieldSchema.AssetRef("icicle.audio"), 8)),
+            ("steel", FieldSchema.Array(FieldSchema.AssetRef("icicle.audio"), 8))));
+    internal static readonly ComponentDefinition Displays = ComponentDefinition.Define("tide.Displays",
+        ComponentSchema.Create(("atlas", FieldSchema.AssetRef("icicle.texture")),
+            ("rock", FieldSchema.AssetRef("icicle.texture")), ("branches", FieldSchema.AssetRef("icicle.texture"))));
+    internal static readonly ComponentDefinition Rotor = ComponentDefinition.Define("tide.Rotor",
+        ComponentSchema.Create(("unit", FieldSchema.U32), ("axis", FieldSchema.Vec3f)));
     private static readonly ResourceDefinition State = ResourceDefinition.DefineObject<Visitor>("tide.Visitor", state: false);
     internal static Visitor Player(World world) => world.GetObjectResource<Visitor>(State)!;
 
@@ -21,18 +29,36 @@ public static class Game
         ],
         register:
         [
-            State,
+            State, Rotor, Displays, Footsteps,
             new RenderFeatureEntry("tide.render", ctx => new StationView(ctx.World, ctx.Session.Device)),
-            new RenderPathEntry(new RenderPath("tide.station", ["tide.render"])),
+            new RenderPathEntry(new RenderPath("tide.station", ["tide.render"],
+                new System.Collections.Generic.Dictionary<string, object?>
+                {
+                    ["scenePath"] = "tide.scene", ["inspectionPath"] = "icicle.forwardPlus",
+                })),
+            new RenderPathEntry(new RenderPath("tide.scene",
+                ["icicle.cull", "icicle.prepass", "tide.render", "icicle.grid", "icicle.highlight", "icicle.debug_draw"])),
             SystemDefinition.Define("tide.walk", on: CoreSchedules.Update, pinned: true,
                 paramsMap: new()
                 {
                     ["world"] = SystemParam.World(),
+                    ["rotors"] = SystemParam.Query([QueryTerm.Read(Rotor), QueryTerm.Write(CoreComponents.Transform)]),
                     ["visitor"] = SystemParam.Query([QueryTerm.Write(CoreComponents.Transform)],
                         new QueryFilter(With: [CameraComponents.Camera])),
                 }, run: ctx =>
                 {
-                    var transform = Player(ctx.World).Step();
+                    var player = Player(ctx.World);
+                    var transform = player.Step();
+                    ctx.Query("rotors").ForEach((_, row) =>
+                    {
+                        var rotor = row.Read(Rotor)!;
+                        uint unit = (uint)rotor["unit"]!;
+                        if (unit >= player.Angles.Length) return;
+                        var axis = new Vector3((float[])rotor["axis"]!);
+                        var q = Quaternion.CreateFromAxisAngle(axis, player.Angles[unit]);
+                        var tx = row.Get(CoreComponents.Transform);
+                        row.Set(CoreComponents.Transform, tx with { Rotation = new(q.X, q.Y, q.Z, q.W) });
+                    });
                     ctx.Query("visitor").ForEach((_, row) => row.Set(CoreComponents.Transform, transform));
                 }),
             InspectionMethodDefinition.DefineSync("tide.status", "Inspect the visitor and the station.",
@@ -61,17 +87,31 @@ internal sealed class Visitor(World world) : IDisposable
     private Vector3 _eye = Entrance;
     private float _yaw, _pitch = 0.11f, _stride, _height = Entrance.Y, _lift, _speed;
     private static readonly string[] Bookmarks =
-        ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9"];
+        ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9", "Digit0"];
     private bool _locked, _tour;
     private double _time, _tourTime;
     public bool Indirect { get; private set; } = true;
+    internal readonly float[] Angles = new float[6];
+    internal readonly float[] Speeds = [1, 1, 1, 1, 1, 1];
+    // A minute of load history at two samples per second, one row per machine.
+    internal readonly float[] History = new float[6 * 124];
+    private int _coasting, _sample = -1;
+    private static float Load(int unit, float t) => .67f + .08f * MathF.Sin(.33f*t + unit*2.6f)
+        + .056f * MathF.Sin(1.7f*t + unit) + .032f * MathF.Sin(4.1f*t + unit*1.8f);
     public uint Running { get; private set; } = 63;
+    public bool ShowFps { get; private set; } =
+        world.GetObjectResource<AssetStore>(CoreResources.Assets)!.FindSource("Assets/Station.scene")?.Source.IsBaked == true;
+
     public float Time => (float)_time;
 
     public JsonObject Status() => new()
     {
         ["gi"] = Indirect,
+        ["coasting"] = _coasting,
         ["tourClear"] = Tour.Clear(),
+        ["fpsVisible"] = ShowFps,
+        ["footfalls"] = _sounds.Footfalls,
+        ["surface"] = _sounds.Surface,
         ["ambience"] = _sounds.Layers,
         ["running"] = BitOperations.PopCount(Running),
         ["zone"] = Layout.Zone(_eye), ["tour"] = _tour, ["atStart"] = Vector3.Distance(_eye, Entrance) < .001f,
@@ -95,17 +135,21 @@ internal sealed class Visitor(World world) : IDisposable
     {
         float dt = (float)Math.Clamp(_clock.UnscaledDelta, 0, .1);
         _time += dt;
+        bool reset = false;
         for (int i = 0; i < Bookmarks.Length; i++)
         {
             if (!_input.IsKeyJustPressed(Bookmarks[i]) && !(i == 0 && _input.IsKeyJustPressed("KeyR"))) continue;
             _tour = false;
+            reset = true;
             (_eye, _yaw, _pitch) = Layout.Views[i];
             _height = Entrance.Y;
             _speed = _lift = _stride = 0;
         }
+        if (_input.IsKeyJustPressed("F3")) ShowFps = !ShowFps;
         if (_input.IsKeyJustPressed("KeyG")) Indirect = !Indirect;
         if (_input.IsKeyJustPressed("KeyT"))
         {
+            reset = true;
             _tour = !_tour;
             _tourTime = 0;
             _speed = _lift = _stride = 0;
@@ -125,7 +169,28 @@ internal sealed class Visitor(World world) : IDisposable
             Walk(dt);
             if (_input.IsKeyJustPressed("KeyE")) SwitchUnit();
         }
-        _sounds.Update(_eye,dt,Running,true);
+        _coasting = 0;
+        for (int i = 0; i < Speeds.Length; i++)
+        {
+            bool on = (Running & (1u << i)) != 0;
+            Speeds[i] = Math.Clamp(Speeds[i] + (on ? .55f : -.32f) * dt, 0, 1);
+            if (!on && Speeds[i] > 0) _coasting++;
+            Angles[i] = (Angles[i] + dt * Speeds[i] * MathF.Tau * (1.6f + i * .09f)) % MathF.Tau;
+        }
+        int sample = (int)(_time * 2);
+        if (sample != _sample)
+        {
+            for (int i = 0; i < Speeds.Length; i++)
+            {
+                var row = History.AsSpan(i * 124, 121);
+                if (_sample < 0)
+                    for (int k = 0; k < 120; k++) row[k] = Load(i, (k - 120) * .5f);
+                else row[1..].CopyTo(row);
+                row[120] = Speeds[i] * Load(i, Time);
+            }
+            _sample = sample;
+        }
+        _sounds.Update(_eye, dt, Running, Speeds, _lift > 0, reset);
         var q = Quaternion.CreateFromYawPitchRoll(_yaw, _pitch, 0);
         return new TransformData(_eye, new(q.X, q.Y, q.Z, q.W), Vector3.One);
     }

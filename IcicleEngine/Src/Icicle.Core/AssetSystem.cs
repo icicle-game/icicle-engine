@@ -1024,6 +1024,7 @@ public sealed partial class AssetStore : IDisposable
     private AssetSlot?[] _slots = new AssetSlot?[64];
     private readonly List<PendingCommit> _commitQueue = [];
     private readonly HashSet<Task> _inflight = [];
+    private readonly Dictionary<string, Task<(ImportResult Result, bool Cached)>> _fileImports = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<uint, byte[]> _encodedPages = new();
     private uint _nextHandle = 1;
     private int _jobsImporting;
@@ -1492,7 +1493,7 @@ public sealed partial class AssetStore : IDisposable
         lock (_gate)
         {
             var slot = BeginUpdateLocked(canonical, kind, path);
-            StartLoadLocked(slot);
+            StartLoadLocked(slot, reload: true);
             return slot.Handle;
         }
     }
@@ -1934,10 +1935,10 @@ public sealed partial class AssetStore : IDisposable
             details);
     }
 
-    private void StartLoadLocked(AssetSlot slot)
+    private void StartLoadLocked(AssetSlot slot, bool reload = false)
     {
         var gen = slot.Generation;
-        var task = LoadSlotAsync(slot, gen);
+        var task = LoadSlotAsync(slot, gen, reload);
         TrackInflightLocked(task);
     }
 
@@ -1952,7 +1953,29 @@ public sealed partial class AssetStore : IDisposable
             TaskScheduler.Default);
     }
 
-    private async Task LoadSlotAsync(AssetSlot slot, int generation)
+    // Called before LoadSlotAsync's first await, while StartLoadLocked still owns _gate.
+    // Each sub-asset decodes and commits separately. Explicit reloads start a fresh import.
+    private Task<(ImportResult Result, bool Cached)> ImportFileLocked(string path, ImporterDefinition importer, bool reload)
+    {
+        if (reload) _fileImports.Remove(path);
+        if (_fileImports.TryGetValue(path, out var current) && !current.IsCompleted)
+            return current;
+
+        var task = ImportCache.ImportCachedAsync(path, importer, p => ReadFileAsync(p), _materialMappers,
+            k => FindKind(k)?.BakedVersion ?? 0, _hostFiles, _warn);
+        if (task.IsCompleted) return task;
+        _fileImports[path] = task;
+        _ = task.ContinueWith(completed =>
+        {
+            lock (_gate)
+            {
+                if (_fileImports.GetValueOrDefault(path) == completed) _fileImports.Remove(path);
+            }
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return task;
+    }
+
+    private async Task LoadSlotAsync(AssetSlot slot, int generation, bool reload)
     {
         var kind = FindKind(slot.Kind);
         if (kind is null)
@@ -1984,14 +2007,7 @@ public sealed partial class AssetStore : IDisposable
                 Interlocked.Increment(ref _jobsImporting);
                 try
                 {
-                    var (imported, _) = await ImportCache.ImportCachedAsync(
-                        filePath,
-                        importer,
-                        p => ReadFileAsync(p),
-                        _materialMappers,
-                        k => FindKind(k)?.BakedVersion ?? 0,
-                        _hostFiles,
-                        _warn).ConfigureAwait(false);
+                    var (imported, _) = await ImportFileLocked(filePath, importer, reload).ConfigureAwait(false);
                     warnings.AddRange(imported.Warnings);
                     if (!imported.Assets.TryGetValue(subName, out var subBytes))
                     {

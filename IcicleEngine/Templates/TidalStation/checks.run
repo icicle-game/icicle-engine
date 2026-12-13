@@ -84,6 +84,7 @@ call = "tide.status"
 [steps.expect]
 zone = "control"
 running = 5
+coasting = 1
 
 [[steps]]
 frame = 19
@@ -96,6 +97,7 @@ frame = 21
 call = "tide.status"
 [steps.expect]
 running = 6
+coasting = 0
 
 [[steps]]
 frame = 22
@@ -133,3 +135,122 @@ frame = 30
 call = "tide.status"
 [steps.expect]
 gi = false
+
+[[steps]]
+frame = 31
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Digit0", phase = "down" }, { kind = "key", code = "Digit0", phase = "up" }]
+
+[[steps]]
+frame = 33
+call = "tide.status"
+[steps.expect]
+zone = "control"
+z = -76.5
+
+[[steps]]
+frame = 34
+call = "render.set_view_mode"
+[steps.params]
+mode = "wireframe"
+
+[[steps]]
+frame = 36
+call = "render.view_info"
+[steps.expect]
+views = [{ path = "icicle.forwardPlus", mode = "wireframe" }]
+
+[[steps]]
+frame = 37
+call = "render.set_view_mode"
+[steps.params]
+mode = "lit"
+
+[[steps]]
+frame = 38
+call = "render.set_hidden"
+[steps.params]
+entities = ["Console03"]
+only = true
+
+[[steps]]
+frame = 40
+call = "render.view_info"
+[steps.expect]
+views = [{ path = "icicle.forwardPlus", mode = "lit" }]
+
+[[steps]]
+frame = 41
+call = "render.set_hidden"
+[steps.params]
+entities = []
+
+[[steps]]
+frame = 43
+call = "render.view_info"
+[steps.expect]
+views = [{ path = "tide.station", mode = "lit" }]
+
+[[steps]]
+frame = 44
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Digit4", phase = "down" }, { kind = "key", code = "Digit4", phase = "up" }, { kind = "key", code = "F3", phase = "down" }, { kind = "key", code = "F3", phase = "up" }]
+
+[[steps]]
+frame = 46
+call = "tide.status"
+[steps.expect]
+zone = "gallery"
+fpsVisible = true
+footfalls = 0
+
+[[steps]]
+frame = 47
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyW", phase = "down" }]
+
+[[steps]]
+frame = 67
+call = "tide.status"
+[steps.expect]
+footfalls = 1
+surface = "steel"
+
+[[steps]]
+frame = 67
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Space", phase = "down" }, { kind = "key", code = "Space", phase = "up" }]
+
+[[steps]]
+frame = 81
+call = "tide.status"
+[steps.expect]
+footfalls = 1
+
+[[steps]]
+frame = 82
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyW", phase = "up" }]
+
+[[steps]]
+frame = 125
+call = "tide.status"
+[steps.expect]
+footfalls = 2
+
+[[steps]]
+frame = 125
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "F3", phase = "down" }, { kind = "key", code = "F3", phase = "up" }]
+
+[[steps]]
+frame = 127
+call = "tide.status"
+[steps.expect]
+fpsVisible = false

@@ -258,21 +258,18 @@ public static class EditorShot
 
                     async Task SettleAsync()
                     {
+                        // Jobs reports active imports only. Wait for queued reads and cache hits
+                        // as well, then let the main and play worlds commit the results.
                         var sw = Stopwatch.StartNew();
                         while (HasApp(PanelCatalog.EditedApp))
                         {
-                            var jobs = await main.CallAsync("asset.jobs", new JsonObject(), cancellationToken).ConfigureAwait(false) as JsonObject;
+                            foreach (var id in new[] { PanelCatalog.EditedApp, PlaySession.PlayApp })
+                                if (appHost.TryGetApp(id) is { } app)
+                                    await app.Assets.SettledAsync(cancellationToken).ConfigureAwait(false);
                             var st = await editor.CallAsync("editor.state", new JsonObject(), cancellationToken).ConfigureAwait(false) as JsonObject;
-                            var importing = TryLong(jobs?["importing"], out var imp) ? imp : 0;
-                            var baking = TryLong(jobs?["baking"], out var bak) ? bak : 0;
-                            var sceneReady = appHost.Project is null || st?["scene"] is not null;
-                            if (importing + baking == 0 && sceneReady)
-                                break;
-                            if (sw.ElapsedMilliseconds > 30_000)
-                            {
-                                throw new TimeoutException(
-                                    $"Timed out waiting for editor-shot scene and asset jobs to settle (importing={importing}, baking={baking}, sceneReady={sceneReady}).");
-                            }
+                            if (appHost.Project is null || st?["scene"] is not null) break;
+                            if (sw.ElapsedMilliseconds > 120_000)
+                                throw new TimeoutException("Timed out waiting for editor-shot scene.");
                             await StepAsync(1).ConfigureAwait(false);
                             await Task.Delay(10, cancellationToken).ConfigureAwait(false);
                         }
@@ -894,17 +891,6 @@ public static class EditorShot
             return true;
         }
         value = string.Empty;
-        return false;
-    }
-
-    private static bool TryLong(JsonNode? node, out long value)
-    {
-        if (node is JsonValue jv && jv.TryGetValue<long>(out var l))
-        {
-            value = l;
-            return true;
-        }
-        value = 0;
         return false;
     }
 

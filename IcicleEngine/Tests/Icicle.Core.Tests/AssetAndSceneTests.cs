@@ -389,6 +389,39 @@ public sealed class AssetAndSceneTests
     }
 
     [Fact]
+    public async Task ConcurrentSubassetsShareOneImportWithoutReusingItOnReload()
+    {
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var mesh = AssetKindDefinition.DefineSync("game.mesh", static (bytes, _) => Encoding.UTF8.GetString(bytes));
+        var importer = new ImporterDefinition("game.glb", 1, [".glb"], ["game.mesh"],
+            importAsync: async ctx =>
+            {
+                var call = Interlocked.Increment(ref calls);
+                await resume.Task;
+                return new Dictionary<string, byte[]>
+                {
+                    ["A"] = Encoding.UTF8.GetBytes($"a{call}"),
+                    ["B"] = Encoding.UTF8.GetBytes($"b{call}"),
+                };
+            });
+        var src = MemoryAssetSource.FromText("game.src", new Dictionary<string, string> { ["assets/site.glb"] = "site" });
+        var plugin = new PluginDefinition("game.imp", register: [mesh, importer, src]);
+        await using var app = App.Create(new AppOptions(Plugins: [plugin]));
+        await app.StartAsync();
+        const string first = "game.mesh:assets/site.glb#A";
+        var a = app.Assets.Load(first);
+        var b = app.Assets.Load("game.mesh:assets/site.glb#B");
+        app.Assets.Reload(first);
+        resume.SetResult();
+        await app.Assets.SettledAsync();
+        app.Step(1d / 60);
+        Assert.Equal(2, calls);
+        Assert.Equal("a2", app.Assets.GetData<string>(a));
+        Assert.Equal("b1", app.Assets.GetData<string>(b));
+    }
+
+    [Fact]
     public async Task ImportCacheBakedSourceAndAssetAssignerAndExtractWorkEndToEnd()
     {
         var importCalls = 0;

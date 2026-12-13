@@ -608,6 +608,22 @@ public sealed class ProjectController
                     ]));
                 if (!pickedTarget) return (false, null);
 
+                var profile = "aot";
+                if (target == PublishTarget.Desktop)
+                {
+                    var (pickedProfile, choice) = await ctx.QuickPickAsync(new QuickPickSpec<string>(
+                        Placeholder: static m => m.Get(I18nKeys.CommandsPickPublishProfile),
+                        Items:
+                        [
+                            new("split", "split", static m => m.Get(I18nKeys.CommandsPublishSplit), IconName.Game,
+                                Keys: static m => m.Get(I18nKeys.CommandsPublishSplitHint)),
+                            new("aot", "aot", static m => m.Get(I18nKeys.CommandsPublishAot), IconName.Game,
+                                Keys: static m => m.Get(I18nKeys.CommandsPublishAotHint)),
+                        ]));
+                    if (!pickedProfile || choice is null) return (false, null);
+                    profile = choice;
+                }
+
                 var defaultName = Paths.BaseName(openPath) is { Length: > 0 } bn ? bn : DefaultProjectName;
                 var name = await ctx.InputBoxAsync(new InputBoxSpec(
                     Placeholder: static m => m.Get(I18nKeys.CommandsPublishName),
@@ -624,6 +640,7 @@ public sealed class ProjectController
                 return (true, new JsonObject
                 {
                     ["target"] = target.ToProtocolName(),
+                    ["profile"] = profile,
                     ["outDir"] = outDir,
                     ["name"] = name,
                 });

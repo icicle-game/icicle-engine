@@ -721,8 +721,25 @@ public sealed class SessionsAndAppearanceTests
         Assert.NotNull(patchCmd.Ask);
         var askCtx = registry.CreateContext(CommandSource.Menu, true);
 
-        // 1) diff mode picks base folder then output folder
         services.PickFirstWhenUnhandled = true;
+        services.OnInputBox = spec => spec.Value;
+        var publish = registry.Get("project.publish")!.Ask!;
+        var (desktopOk, desktopArgs) = await publish(askCtx);
+        Assert.True(desktopOk);
+        Assert.Equal("desktop", desktopArgs!["target"]!.GetValue<string>());
+        Assert.Equal("split", desktopArgs["profile"]?.GetValue<string>());
+        services.OnQuickPick = spec => spec is QuickPickSpec<string> modes
+            ? (true, modes.Items.Single(i => i.Id == "aot").Value) : (false, null);
+        var (_, nativeArgs) = await publish(askCtx);
+        Assert.Equal("aot", nativeArgs!["profile"]!.GetValue<string>());
+        services.OnQuickPick = spec => spec is QuickPickSpec<PublishTarget> targets
+            ? (true, targets.Items.Single(i => i.Id == "web").Value) : (false, null);
+        var (_, webArgs) = await publish(askCtx);
+        Assert.Equal("web", webArgs!["target"]!.GetValue<string>());
+        Assert.Equal("aot", webArgs["profile"]!.GetValue<string>());
+        services.OnInputBox = null;
+
+        // 1) diff mode picks base folder then output folder
         services.OnQuickPick = specObj => specObj is QuickPickSpec<string> modeSpec
             ? (true, modeSpec.Items.First(i => i.Id == "diff").Value)
             : (false, null);

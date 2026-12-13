@@ -1,120 +1,106 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
-using static System.MathF;
-using static System.Numerics.Vector3;
+using Icicle.Core;
+using Icicle.Render.Extract;
+using Icicle.Render.Pools;
+using Icicle.Render.Textures;
 
 internal readonly record struct Vertex(Vector3 Position, Vector3 Normal, uint Color, uint Finish);
 
-// The high byte selects a surface treatment. The remaining bytes hold the paint swatch in sRGB.
-internal static class Finish
-{
-    public const uint Stone = 0x018C8F89, Cement = 0x019EA197, Tile = 0x02B0ADA2, Asphalt = 0x02535E60;
-    public const uint Iron = 0x033E474A, Zinc = 0x03909C9B, Nickel = 0x03C4C5BB, Copper = 0x03B47041;
-    public const uint Red = 0x04A53822, Yellow = 0x04E6A22A, Ocean = 0x04235C62, White = 0x04E5DDC6;
-    public const uint Coal = 0x0422282A, Navy = 0x04374651, Rubber = 0x051E2121;
-    public const uint Bulb = 0x06FFBD77, Ice = 0x06BCF3FF, Green = 0x064AF3AD, Alarm = 0x06FF4824;
-    public const uint Glass = 0x074F676E, Water = 0x081D4346, Cliff = 0x097E7A71, Pine = 0x0A405B40;
-}
-
+// Build the static lighting and draw buffers from exactly the scene meshes used for picking.
 internal sealed partial class Station
 {
-    internal readonly List<Vertex> Vertices = new(131072);
-    internal readonly List<uint> Indices = new(200000);
-    private readonly Random _random = new(73021);
-    private float Rand(float low = 0, float high = 1) => low + _random.NextSingle() * (high - low);
+    internal readonly List<Vertex> Vertices = [];
+    internal readonly List<uint> Indices = [];
 
-    private void Add(Vector3 p, Vector3 n, uint color) =>
-        Vertices.Add(new(p, n, color & 0xFFFFFF, color >> 24));
+    internal readonly List<(Entity Entity, int Start, MeshData Mesh, Vertex[] Buffer)> Rotors = [];
+    internal readonly Dictionary<Entity, (int Start, MeshData Mesh, float[] Matrix, bool Rotor)> Parts = [];
+    internal static readonly QuerySpec MeshQuery = new([QueryTerm.Read(MeshRendererComponents.MeshRenderer),
+        QueryTerm.Read(VisibilityComponents.InheritedVisibility), QueryTerm.Read(CoreComponents.GlobalTransform)]);
 
-    private void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 normal, uint paint)
+    internal BakedTexture Atlas { get; }
+    internal BakedTexture Rock { get; }
+    internal BakedTexture Branches { get; }
+
+    internal Station(World world)
     {
-        uint i = (uint)Vertices.Count;
-        Add(a, normal, paint);
-        Add(b, normal, paint);
-        Add(c, normal, paint);
-        Add(d, normal, paint);
-        Join(i, i + 1, i + 2, i + 3);
-    }
-
-    private void Join(uint a, uint b, uint c, uint d)
-    {
-        Indices.Add(a); Indices.Add(b); Indices.Add(c);
-        Indices.Add(a); Indices.Add(c); Indices.Add(d);
-    }
-
-    private void Face(Vector3 p, Vector3 u, Vector3 v, uint paint) =>
-        Quad(p - u - v, p + u - v, p + u + v, p - u + v, Normalize(Cross(u, v)), paint);
-
-    private void Block(Vector3 p, Vector3 u, Vector3 v, Vector3 w, uint paint)
-    {
-        Face(p + w, u, v, paint); Face(p - w, -u, v, paint);
-        Face(p + u, v, w, paint); Face(p - u, -v, w, paint);
-        Face(p + v, w, u, paint); Face(p - v, -w, u, paint);
-    }
-
-    private void Box(float x, float y, float z, float w, float h, float d, uint paint) =>
-        Block(new(x, y, z), UnitX * (.5f * w), UnitY * (.5f * h), UnitZ * (.5f * d), paint);
-
-    private static Vector3 Across(Vector3 axis) => Normalize(Cross(Abs(axis.Y) > .98f ? UnitZ : UnitY, axis));
-
-    private void Beam(Vector3 a, Vector3 b, float width, float height, uint paint)
-    {
-        var axis = Normalize(b - a);
-        var u = Across(axis);
-        Block((a + b) * .5f, u * (width * .5f), Cross(axis, u) * (height * .5f), (b - a) * .5f, paint);
-    }
-
-    private void Pipe(Vector3 a, Vector3 b, float radius, uint paint, int sides = 12, bool caps = true)
-    {
-        var axis = Normalize(b - a);
-        var u = Across(axis);
-        var v = Cross(axis, u);
-        uint first = (uint)Vertices.Count;
-        for (int i = 0; i < sides; i++)
+        var assets = world.GetObjectResource<AssetStore>(CoreResources.Assets)!;
+        Dictionary<string,object?>? displays = null;
+        world.Query(new QuerySpec([QueryTerm.Read(Game.Displays)])).ForEach((_, row) =>
+            displays = row.Read(Game.Displays));
+        BakedTexture Map(string field) => assets.GetData((uint)displays![field]!) as BakedTexture
+            ?? throw new InvalidOperationException($"Missing station texture {field}.");
+        Atlas = Map("atlas");
+        Rock = Map("rock");
+        Branches = Map("branches");
+        var hidden = world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
+        var renderer = MeshRendererComponents.MeshRenderer;
+        var visibility = VisibilityComponents.InheritedVisibility;
+        world.Query(MeshQuery).ForEach((entity, row) =>
         {
-            float t = i * MathF.Tau / sides;
-            var n = u * Cos(t) + v * Sin(t);
-            var delta = radius * n;
-            Add(a + delta, n, paint); Add(b + delta, n, paint);
-            uint j = first + (uint)i * 2, k = i + 1 == sides ? first : j + 2;
-            Join(j, k, k + 1, j + 1);
-        }
-        if (!caps) return;
-        uint top = (uint)Vertices.Count;
-        for (int i = 0; i < sides; i++)
-        {
-            int j = (int)first + 2 * i;
-            Add(Vertices[j].Position, -axis, paint);
-            Add(Vertices[j + 1].Position, axis, paint);
-            if (i < 2) continue;
-            uint k = top + (uint)i * 2;
-            Indices.Add(top); Indices.Add(k); Indices.Add(k - 2);
-            Indices.Add(top + 1); Indices.Add(k - 1); Indices.Add(k + 1);
-        }
-    }
-
-    private void Drum(float x, float z, float bottom, float top, float radius, uint paint, int sides = 48) =>
-        Pipe(new(x, bottom, z), new(x, top, z), radius, paint, sides);
-
-    private void Ring(Vector3 center, Vector3 axis, float radius, float tube, uint paint, int segments = 48, int sides = 8)
-    {
-        var u = Across(axis);
-        var v = Cross(axis, u);
-        uint start = (uint)Vertices.Count;
-        for (int i = 0; i < segments; i++)
-        {
-            float angle = i * MathF.Tau / segments;
-            Vector3 r = u * Cos(angle) + v * Sin(angle);
-            for (int j = 0; j < sides; j++)
+            if (!VisibilityComponents.Drawn((string)row.Read(visibility)!["state"]!, hidden, entity)) return;
+            var handle = (uint)row.Read(renderer)!["mesh"]!;
+            if (assets.GetData(handle) is not MeshData mesh)
             {
-                float a = j * MathF.Tau / sides;
-                Vector3 n = r * Cos(a) + axis * Sin(a);
-                Add(center + r * radius + n * tube, n, paint);
-                uint p = start + (uint)(i * sides), q = i + 1 == segments ? start : p + (uint)sides;
-                uint k = (uint)((j + 1) % sides);
-                Join(p + (uint)j, q + (uint)j, q + k, p + k);
+                var info = assets.GetInfo(handle);
+                throw new InvalidOperationException($"Missing station mesh {handle} {info?.Ref} {info?.State} {info?.Error}");
             }
+            var matrix = VolumeMath.MatrixOf(world, entity);
+            var rotor = row.Has(Game.Rotor);
+            if (rotor) Rotors.Add((entity, Vertices.Count, mesh, new Vertex[mesh.Positions.Length / 3]));
+            Parts.Add(entity, (Vertices.Count, mesh, matrix, rotor));
+            Append(mesh, matrix);
+        });
+    }
+
+    private void Append(MeshData mesh, float[] m)
+    {
+        uint first = (uint)Vertices.Count;
+        var vertices = new Vertex[mesh.Positions.Length / 3];
+        Transform(mesh, m, vertices);
+        Vertices.AddRange(vertices);
+        foreach (var section in mesh.Sections)
+        {
+            int end = section.FirstCluster + (section.LeafClusterCount ?? section.ClusterCount);
+            for (int c = section.FirstCluster; c < end; c++)
+            {
+                int start = (int)mesh.Clusters[c * 4];
+                int triangles = (int)mesh.Clusters[c * 4 + 1];
+                int count = (int)mesh.Clusters[c * 4 + 3] * 3;
+                for (int i = 0; i < count; i++)
+                    Indices.Add(first + mesh.ClusterVertices[start + mesh.ClusterTriangles[triangles + i]]);
+            }
+        }
+    }
+    internal static void Transform(MeshData mesh, float[] m, Span<Vertex> vertices)
+    {
+        Matrix4x4 transform = new(m[0], m[4], m[8], 0, m[1], m[5], m[9], 0,
+            m[2], m[6], m[10], 0, m[3], m[7], m[11], 1);
+        if (!Matrix4x4.Invert(transform, out var inverse))
+        {
+            vertices.Clear();
+            return;
+        }
+        var normal = Matrix4x4.Transpose(inverse);
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            var p = new Vector3(mesh.Positions.AsSpan(i * 3, 3));
+            var n = new Vector3(mesh.Normals.AsSpan(i * 7, 3));
+            n = Vector3.Normalize(Vector3.TransformNormal(n, normal));
+            // ExportStation stores surface treatment and water depth (metres) in UV0.
+            float treatment = BitConverter.UInt32BitsToSingle(mesh.Attributes[i * 3]);
+            uint finish = (uint)treatment;
+            if (finish == 10)
+            {
+                // Carry the branch UV in the unused upper bits of the treatment word.
+                float v = BitConverter.UInt32BitsToSingle(mesh.Attributes[i * 3 + 1]);
+                finish |= (uint)MathF.Round((treatment - 10) * 8190) << 8 | (uint)MathF.Round(v * 4095) << 20;
+            }
+            if (finish == 8) n.Z = BitConverter.UInt32BitsToSingle(mesh.Attributes[i * 3 + 1]);
+            uint rgba = mesh.Attributes[i * 3 + 2];
+            uint rgb = ((rgba & 255) << 16) | (rgba & 0xff00) | ((rgba >> 16) & 255);
+            vertices[i] = new(Vector3.Transform(p, transform), n, rgb, finish);
         }
     }
 }

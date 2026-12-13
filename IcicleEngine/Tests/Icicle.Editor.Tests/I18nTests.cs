@@ -19,7 +19,7 @@ public sealed class I18nTests
         ("profiler", 13),
         ("dock", 36),
         ("menus", 10),
-        ("commands", 198),
+        ("commands", 203),
         ("descriptions", 220),
         ("settings", 54),
         ("palette", 7),

@@ -201,6 +201,15 @@ public sealed class SplitPublishTests : IDisposable
         Assert.Contains(rid, error.Message);
     }
 
+    [Fact]
+    public void WindowsPublishChecksBundledCppRuntimeAlongsideNativeLibraries()
+    {
+        var dir = MakeDirForRid("win-x64");
+        File.WriteAllBytes(Path.Combine(dir, "vcruntime140.dll"), [1, 2, 3]);
+        var error = Assert.Throws<IcicleError>(() => Publish.FindNativeLibraries(nativeBuildDir: dir, runtimeIdentifier: "win-x64"));
+        Assert.Contains("vcruntime140.dll", error.Message);
+    }
+
     private string MakeDirForRid(string rid) => Directory.CreateDirectory(Path.Combine(_tempRoot, rid)).FullName;
 
     [Fact]
