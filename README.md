@@ -1,8 +1,24 @@
 # Icicle Engine
 
-**A deterministic, WebGPU-native, AI-inspectable 3D & 2D game engine built on .NET 11 (C#) for both Native Desktop (Vulkan / `wgpu-native`, NativeAOT) and Web (`.NET 11 browser-wasm` + `navigator.gpu`).**
+**English** | [简体中文](README.zh-CN.md)
 
-Icicle Engine combines a pure managed data-oriented ECS core, GPU-driven WebGPU Forward+ and Visibility Buffer rendering, cross-platform bit-exact deterministic `JoltPhysics v5.7.0` (Native + SIMD128 WASM) and pure C# 2.5D NavMesh, pure C# glTF/GLB/VRM & image/SDF/ClusterDAG importers, cross-platform spatial audio, a self-hosted GPU Editor (`200` commands, `11` dockable panels, `en-US` / `zh-CN`), and a first-class JSON-RPC 2.0 Inspection Protocol & zero-dependency MCP server.
+**A deterministic, WebGPU-native, AI-inspectable 3D & 2D game engine built on .NET 11 (C#) for Native Desktop (Vulkan / `wgpu-native`, NativeAOT), Web (`.NET 11 browser-wasm` + `navigator.gpu`), and Mobile project exports (Android Vulkan / iOS Metal).**
+
+Icicle Engine combines a pure managed data-oriented ECS core, GPU-driven WebGPU Forward+ and Visibility Buffer rendering, cross-platform bit-exact deterministic `JoltPhysics v5.7.0` (Native + SIMD128 WASM) and pure C# 2.5D NavMesh, pure C# glTF/GLB/VRM & image/SDF/ClusterDAG importers, cross-platform spatial audio, a self-hosted GPU Editor (`12` dockable panels, `220` commands, `1,646` `en-US` / `zh-CN` i18n keys), and a first-class JSON-RPC 2.0 Inspection Protocol & zero-dependency MCP server.
+
+![Icicle Engine Editor — Tidal Station in Glacier dark theme](docs/images/editor-glacier-en.png)
+
+---
+
+## Self-Hosted GPU Editor
+
+The Editor (`Icicle.Editor`) is built on Icicle's retained GPU UI (`Icicle.UI`) and talks to the running engine strictly over JSON-RPC 2.0 with **zero direct dependency on `Icicle.Render`**. It ships with 4 WCAG-checked Oklch themes (`Glacier`, `Glacier Light`, `Basalt`, `Glacier Contrast`), a live Theme Editor, visual **VFX Graph** and **Animation Graph** editors, built-in `en-US` / `zh-CN` localization, and deterministic headless screenshots (`icicle editor-shot`).
+
+| Glacier Light Theme (`Tidal Station`) | Live Oklch Theme Editor & WCAG Audit (`Basalt`) |
+| :---: | :---: |
+| ![Glacier Light theme](docs/images/editor-glacier-light-en.png) | ![Basalt theme and live Oklch Theme Editor](docs/images/editor-theme-editor-en.png) |
+| **VFX Graph Editor (`Particles`)** | **Animation Graph Editor (`CharacterRig`)** |
+| ![VFX Graph visual node editor](docs/images/editor-vfx-graph-en.png) | ![Animation Graph state machine and blend tree editor](docs/images/editor-anim-graph-en.png) |
 
 ---
 
@@ -37,28 +53,33 @@ dotnet build IcicleEngine/IcicleEngine.slnx -c Release
 ICICLE_CHECK_BOUNDARIES=1 dotnet test IcicleEngine/IcicleEngine.slnx -v minimal
 ```
 
-### Playable projects
+### Playable Projects
 
-The [gameplay guide](docs/gameplay.md) covers the two sample games, save recovery, recording, new asset formats and native mobile project exports. Both templates include a deterministic `checks.run`.
+The [gameplay guide](docs/gameplay.md) covers the playable templates, save recovery, deterministic recording/replay, new asset formats, and native mobile project exports. Every playable template ships with a deterministic `checks.run`.
 
 ```bash
+# Tidal Station: first-person coastal hydroelectric plant with baked GI & temporal AA (press T for the 96-second tour)
+dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- new Station --template tidal-station
+dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Station --adapter hardware
+
+# Lantern Trail: two-level collection game with input recording & parallel replay
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Trail --template lantern-trail
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop Trail --record attempt.run
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Trail --script attempt.run --executor parallel --threads 2
+
+# Cliff Gate: terrain editing, pressure plates, and typed logic graph rules
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Pass --template cliff-gate
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Pass --script Pass/checks.run --shot 11:Open --shot 15:Raised --shot 19:Undo
 ```
 
-**Lantern Trail** uses the arrow keys or a gamepad to collect lights and reach the lighthouse. **Cliff Gate** opens after two visits to the pressure plates. Use Left and Right to move, and Space to toggle a terrain edit.
+- **[Tidal Station](IcicleEngine/Templates/TidalStation/README.md)**: explore the causeway, turbine hall, spillway, and control room in first person (`WASD` to move, `T` for the 96-second tour, `Esc`/`F1` for live graphics settings).
+- **Lantern Trail**: use arrow keys or a gamepad to collect lights and reach the lighthouse.
+- **Cliff Gate**: open the gate after two visits to the pressure plates (`Left`/`Right` to move, `Space` to toggle a terrain edit).
 
-### Create, Run, Edit, and Publish a Project
+### Create, Run, Edit, Benchmark, and Publish a Project
 
 ```bash
-# Explore Tidal Station in first person. Press T for the 96-second tour.
-dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- new Station --template tidal-station
-dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Station --adapter hardware
-
-# Create a new 3D project from a built-in template
+# Create a new 3D project from one of the 25 built-in templates
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- new my-game --template 3d
 
 # Open the self-hosted GPU Editor (omit dir for the Start Screen)
@@ -67,20 +88,25 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- editor my-game
 # Headless Editor over HTTP JSON-RPC (/__icicle/rpc/editor)
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- editor my-game --serve --http 127.0.0.1:0
 
+# Capture headless Editor screenshots across themes, locales, and UI states
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- editor-shot my-game --out shots --theme glacier,glacier-light --locale en-US,zh-CN
+
 # Run a project directly in a native desktop window
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop my-game
 
 # Run a headless deterministic script with GPU screenshots
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- run IcicleEngine/Templates/Showcase --script IcicleEngine/Templates/Showcase/checks.run
 
-# Run zero-dependency stress micro-benchmarks or extreme Project Templates (smoke|heavy|extreme)
+# Run zero-dependency stress micro-benchmarks (21 cases) or extreme Project Templates (smoke|heavy|extreme)
 dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- bench --suite all --tier extreme --markdown bench-micro.md
 dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- bench --templates all --tier extreme --adapter hardware --pass-timing --markdown bench-gpu.md
 
-# Publish a standalone Desktop bundle (full NativeAOT by default, or --profile split for joint asset + game DLL updates) or a full-AOT static Web bundle
+# Publish standalone Desktop (NativeAOT or Split), full-AOT Web, or export native Android / iOS projects
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --target desktop --profile aot
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --target desktop --profile split
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --target web
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --target android
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --target ios
 
 # Build an incremental diff or selective .icpak patch (64-bit UTC Unix ms build timestamp by default; code is packaged per .dll assembly)
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- patch my-game --base my-game/release/my-game-linux-x64 --out patches
@@ -106,7 +132,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 
 | Project | Role |
 | --- | --- |
-| `Icicle.Core` | 16B-aligned SoA ECS (`World`/`Archetype`/`Chunk`), Schedules, SIMD `Transform`, TOML 1.0, Assets, Scenes, Volumes, Animation/VRM, WL `WorldHash`, JSON-RPC 2.0 Inspection Protocol |
+| `Icicle.Core` | 16B-aligned SoA ECS (`World`/`Archetype`/`Chunk`), Schedules, SIMD `Transform`, TOML 1.0, Assets, Scenes, Volumes, Animation/VRM, Gameplay modules (`SceneTransition`, `SaveStore`, `LogicGraph`, `TileMap`, `Terrain`, `RollbackSession`, `GameLocale`), WL `WorldHash`, JSON-RPC 2.0 Inspection Protocol |
 | `Icicle.Generators` | AOT-safe Roslyn incremental source generators (`[IcicleComponent]`, strongly-typed Editor i18n) |
 | `Icicle.Gpu` | Platform-neutral WebGPU abstractions, `PipelineCache`, `RenderGraph` |
 | `Icicle.WebGpu.Native` | Zero-overhead `[LibraryImport]` direct P/Invoke backend for `libwgpu_native` (`wgpu-native`) |
@@ -118,7 +144,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Render` | Pure C# WESL linker, Forward+, Visibility Buffer & `GeometryStreamer`, 2D path, Deformer, Toon/VRM, GPU Particles/VFX, Global SDF + DDGI, Lightmap GI, Motion Vectors + TSR/WGSL-FSR/FSR1, 31+ RPCs |
 | `Icicle.Importers` | 100% pure C# PNG/JPEG codecs, Mipmaps, Mesh SDF baker, MikkTSpace, Meshoptimizer, ClusterDAG, glTF 2.0/GLB & VRM 0.x/1.0 importers |
 | `Icicle.UI` | Retained GPU UI: Oklch design tokens, 4 WCAG-checked themes, 135×5 icons, Flexbox layout, `UiTree`, `BuildBoundary`, `UiPortal`, `VirtualList`, Kawase backdrop blur, 2D HUD & 3D world panels |
-| `Icicle.Editor` | Pure-protocol self-hosted GPU Editor (`11` panels, `201` commands, `1,068` `en-US`/`zh-CN` i18n keys, `en-XA` pseudoloc, zero dependency on `Icicle.Render`) |
+| `Icicle.Editor` | Pure-protocol self-hosted GPU Editor (`12` panels, `220` commands, `1,646` `en-US`/`zh-CN` i18n keys, `en-XA` pseudoloc, zero dependency on `Icicle.Render`) |
 | `Icicle.IO` | Root-confined `RootFs`, atomic file writes, `AssetIdScanner`, preference store, loopback HTTP server, template copier |
 | `Icicle.Host.Native` | Headless `AppHost`, `HeadlessRunner`, HTTP/stdio RPC, offline `ProjectBaker` (`content/*.icpak`), `ContentPackStore` (header-only mount with CRC-32, unified `ContentPackIndex`, on-demand slice reads), `SplitGameLoader`, `ProjectIds`, Roslyn `.cs` hot-reload (excluded under `PublishAot=true`) |
 | `Icicle.Host.Desktop` | GLFW window, `miniaudio` audio, Vulkan upscaler probe/adapter, input focus router (`Shift+F1`), system font fallback |
@@ -127,4 +153,12 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Mcp` | Zero-dependency AOT-safe Model Context Protocol stdio service library backing `icicle mcp` |
 | `Icicle.WebRunner` | Standalone `Microsoft.NET.Sdk.WebAssembly` browser smoke/runner app (default Mono runtime) |
 
-See [GLOSSARY.md](GLOSSARY.md) for canonical engine terminology, [docs/conventions.md](docs/conventions.md) for coding conventions, [docs/adr/0076-dotnet11-dual-target-migration.md](docs/adr/0076-dotnet11-dual-target-migration.md), [docs/adr/0077-idiomatic-dotnet11-modernization.md](docs/adr/0077-idiomatic-dotnet11-modernization.md), and [docs/adr/0078-jolt-physics-dual-target-backend.md](docs/adr/0078-jolt-physics-dual-target-backend.md) for architecture decisions.
+---
+
+## Documentation
+
+- [GLOSSARY.md](GLOSSARY.md) — Canonical engine terminology
+- [docs/gameplay.md](docs/gameplay.md) — Playable templates, gameplay contracts, and desktop/web/mobile verification
+- [docs/conventions.md](docs/conventions.md) — Coding conventions and architecture boundaries
+- [docs/benchmarks/baseline-2026-12-05.md](docs/benchmarks/baseline-2026-12-05.md) & [docs/benchmarks/optimization-2026-12-05.md](docs/benchmarks/optimization-2026-12-05.md) — Stress benchmark baselines & optimization comparisons
+- Architecture decisions: [0076 — .NET 11 Dual-Target Migration](docs/adr/0076-dotnet11-dual-target-migration.md), [0077 — Idiomatic .NET 11 Modernization](docs/adr/0077-idiomatic-dotnet11-modernization.md), [0078 — Jolt Physics Dual-Target Backend](docs/adr/0078-jolt-physics-dual-target-backend.md)
