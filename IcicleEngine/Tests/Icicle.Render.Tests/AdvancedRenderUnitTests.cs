@@ -332,6 +332,34 @@ public sealed class AdvancedRenderUnitTests
     }
 
     [Fact]
+    public void ProbeBudgetAllowsDenseIndirectLightInLongRoomsWithoutBakingAtlases()
+    {
+        var input = new LightmapBakeInput
+        {
+            Instances = [new()
+            {
+                Id = 1,
+                Mesh = Primitives.CreatePlane(14, 52),
+                World = [1,0,0,0, 0,1,0,0, 0,0,1,0],
+                Albedo = (.85f, .12f, .04f),
+                ReceiveLightmap = false,
+            }],
+            ImportanceVolumes = [new([-5,.25f,-20, 5,4.25f,20], 1, 1)],
+            DirectionalLights = [new((0,1,0), (3,3,3), true)],
+            SkyColor = (0,0,0), GroundColor = (0,0,0),
+            Settings = new() { Samples = 8 },
+        };
+        Assert.InRange(LightmapBaker.Bake(input).Stats.ProbeCount, 8, LightmapBaker.MaxProbes);
+        var dense = LightmapBaker.Bake(input with { Settings = input.Settings with { ProbeBudget = 2500 } });
+        Assert.Empty(dense.Atlases);
+        Assert.Equal((11,5,41), dense.Probes!.Dims);
+        var center = LightmapBaker.SampleProbeGrid(dense.Probes, (0,1,0)).Irradiance;
+        Assert.True(center.R > .2f && center.R > 5*center.G && center.G > center.B);
+        var small = LightmapBaker.Bake(input with { Settings = input.Settings with { ProbeBudget = 64 } });
+        Assert.InRange(small.Stats.ProbeCount, 8, 64);
+    }
+
+    [Fact]
     public void LightmapBakerProducesBitwiseIdenticalRgbmAcrossRepeatedBakesAndInterpolatesProbes()
     {
         var (r0, g0, b0, a0) = LightmapUv.EncodeRgbm(0f, 0f, 0f);

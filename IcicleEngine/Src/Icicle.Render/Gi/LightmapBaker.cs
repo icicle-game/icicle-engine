@@ -58,6 +58,8 @@ public sealed record LightmapBakeSettings
     public int Bounces { get; init; } = 2;
     public bool BakeDirect { get; init; }
     public float ProbeSpacing { get; init; } = 2f;
+    /// <summary>Limit on the volumetric grid, clamped to 8 through 65536 probes per bake.</summary>
+    public int ProbeBudget { get; init; } = LightmapBaker.MaxProbes;
     public float MaxRange { get; init; } = LightmapUv.DefaultRgbMMax;
     public bool Denoise { get; init; } = true;
 }
@@ -1467,10 +1469,12 @@ public static class LightmapBaker
         if (double.IsFinite(pMinX) && allTris.Count > 0)
         {
             double extX = Math.Max(0.1, pMaxX - pMinX), extY = Math.Max(0.1, pMaxY - pMinY), extZ = Math.Max(0.1, pMaxZ - pMinZ);
-            var nx = Math.Max(2, (int)Math.Round(extX / spacingTarget, MidpointRounding.AwayFromZero) + 1);
-            var ny = Math.Max(2, (int)Math.Round(extY / spacingTarget, MidpointRounding.AwayFromZero) + 1);
-            var nz = Math.Max(2, (int)Math.Round(extZ / spacingTarget, MidpointRounding.AwayFromZero) + 1);
-            while (nx * ny * nz > MaxProbes)
+            int budget = Math.Clamp(s.ProbeBudget, 8, 65536);
+            // Each of the other axes needs at least two samples for trilinear interpolation.
+            int Count(double extent) =>
+                (int)Math.Clamp(Math.Round(extent / spacingTarget, MidpointRounding.AwayFromZero) + 1, 2, budget / 4);
+            int nx = Count(extX), ny = Count(extY), nz = Count(extZ);
+            while ((long)nx * ny * nz > budget)
             {
                 if (nx >= ny && nx >= nz && nx > 2) nx--;
                 else if (ny >= nz && ny > 2) ny--;
