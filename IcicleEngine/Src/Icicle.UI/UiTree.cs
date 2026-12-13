@@ -1,6 +1,7 @@
-using System.Collections.ObjectModel;
+using System.Collections;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Gpu;
@@ -695,15 +696,20 @@ public static class UiNodeHelpers
     public static bool InRoundedBox(LaidOutUiNode entry, double px, double py, double slop)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        var x = entry.X - slop;
-        var y = entry.Y - slop;
-        var w = entry.Width + slop * 2.0;
-        var h = entry.Height + slop * 2.0;
+        return InRoundedBox(entry.Rect, entry.Node, px, py, slop);
+    }
+
+    internal static bool InRoundedBox(LayoutRect rect, UiNode node, double px, double py, double slop)
+    {
+        var x = rect.X - slop;
+        var y = rect.Y - slop;
+        var w = rect.Width + slop * 2.0;
+        var h = rect.Height + slop * 2.0;
         if (px < x || py < y || px >= x + w || py >= y + h)
         {
             return false;
         }
-        if (entry.Node.Style?.Radius is not { } rad || rad.IsZero)
+        if (node.Style?.Radius is not { } rad || rad.IsZero)
         {
             return true;
         }
@@ -888,8 +894,64 @@ public sealed class UiTree
 
     private sealed record DragPreviewRecord(UiNode Node, (double X, double Y) At);
     private sealed record TooltipRecord(string Anchor, bool Closing, UiTooltip? Cut);
-    private readonly record struct ScrollbarDraw(LaidOutUiNode Entry, int Axis, double Opacity, bool Hovered);
+    private record struct LayoutRow(
+        Mounted Mount, ComputedLayout ScrollBox, int Parent, UiLayer Layer, double Opacity, LayoutRect? ClipRect)
+    {
+        public UiNode Node => Mount.Ui;
+        public string Id => Mount.Id;
+        public LayoutRect Rect => new(ScrollBox.X, ScrollBox.Y, ScrollBox.Width, ScrollBox.Height);
+        public LaidOutUiNode? Snapshot;
+    }
+
+    // Paint reads the computed boxes directly. Materialize immutable nodes only for public queries and input.
+    private sealed class LayoutView(List<LayoutRow> rows) : IReadOnlyList<LaidOutUiNode>
+    {
+        public int Count => rows.Count;
+
+        public LaidOutUiNode this[int index]
+        {
+            get
+            {
+                ref var row = ref CollectionsMarshal.AsSpan(rows)[index];
+                var box = row.ScrollBox;
+                return row.Snapshot ??= new LaidOutUiNode
+                {
+                    Node = row.Node,
+                    Id = row.Id,
+                    Key = row.Mount.Key,
+                    Parent = row.Parent < 0 ? null : this[row.Parent],
+                    Layer = row.Layer,
+                    X = box.X,
+                    Y = box.Y,
+                    Width = box.Width,
+                    Height = box.Height,
+                    ContentX = box.ContentX,
+                    ContentY = box.ContentY,
+                    ContentWidth = box.ContentWidth,
+                    ContentHeight = box.ContentHeight,
+                    ScrollWidth = box.ScrollWidth,
+                    ScrollHeight = box.ScrollHeight,
+                    ClipRect = row.ClipRect,
+                    EffectiveOpacity = row.Opacity,
+                    TreeOrder = index,
+                    ScrollBox = box,
+                };
+            }
+        }
+
+        public IEnumerator<LaidOutUiNode> GetEnumerator()
+        {
+            for (var i = 0; i < Count; i++) yield return this[i];
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private readonly record struct ScrollbarDraw(int Index, int Axis, double Opacity, bool Hovered);
     private readonly record struct ClipState(int Index, UiClip? Clip);
+    private readonly record struct PaintParent(
+        int Index, ComputedLayout Placed, UiStyle Style,
+        double Opacity, UiColor Color, double Dx, double Dy, ClipState Clip);
 
     private sealed class BuildContext(UiTree owner) : IUiBuildContext
     {
@@ -908,15 +970,9 @@ public sealed class UiTree
     private readonly Stack<List<string>> _memoNesting = new();
     private readonly List<ScrollbarDraw> _scrollbarScratch = [];
     private readonly List<Action> _paintOutlines = [];
-    private readonly List<LaidOutUiNode> _paintOpen = [];
+    private readonly Stack<PaintParent> _paintOpen = [];
     private readonly Stack<List<ScrollbarDraw>> _barBucketPool = new();
-    private readonly Dictionary<LaidOutUiNode, double> _paintOpacities = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<LaidOutUiNode, UiColor> _paintColors = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<LaidOutUiNode, UiStyle> _paintResolved = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<LaidOutUiNode, LaidOutUiNode> _paintPlaced = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<LaidOutUiNode, (double Dx, double Dy)> _paintOffsets = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<LaidOutUiNode, ClipState> _paintChildClips = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<LaidOutUiNode, List<ScrollbarDraw>> _paintBarsOf = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<int, List<ScrollbarDraw>> _paintBarsOf = [];
     private ConditionalWeakTable<UiNode, MountRecord> _mounts = new();
     private Dictionary<string, MemoEntryBase> _memo = new(StringComparer.Ordinal);
     private Dictionary<string, MemoEntryBase> _memoNext = new(StringComparer.Ordinal);
@@ -924,11 +980,25 @@ public sealed class UiTree
     private bool _checkingBoundary;
     private readonly HashSet<string> _presentScratch = new(StringComparer.Ordinal);
     private readonly List<Mounted> _portalsScratch = [];
-    private List<LaidOutUiNode> _paintList = [];
-    private List<LaidOutUiNode> _paintListBack = [];
+    private List<LayoutRow> _paintList = [];
+    private List<LayoutRow> _paintListBack = [];
     private IReadOnlyList<LaidOutUiNode> _paintListView = Array.Empty<LaidOutUiNode>();
-    private Dictionary<string, LaidOutUiNode> _byId = new(StringComparer.Ordinal);
-    private Dictionary<string, LaidOutUiNode> _byIdBack = new(StringComparer.Ordinal);
+    private Dictionary<string, int> _byId = new(StringComparer.Ordinal);
+    private Dictionary<string, int> _byIdBack = new(StringComparer.Ordinal);
+
+    // Most display-only trees never look up an id. Portals and virtual lists need an index during layout.
+    private Dictionary<string, int> LayoutIndex
+    {
+        get
+        {
+            if (_byId.Count == 0 && _paintList.Count > 0)
+            {
+                _byId.EnsureCapacity(_paintList.Count);
+                for (var i = 0; i < _paintList.Count; i++) _byId[_paintList[i].Id] = i;
+            }
+            return _byId;
+        }
+    }
     private readonly List<(string Id, double ViewWidth, double ViewHeight, double PadH)> _virtualSizes = [];
     private MountsKey _mountsFor;
     private bool _hasMountsFor;
@@ -982,6 +1052,14 @@ public sealed class UiTree
 
     public double Scale => SystemScale * _ownScale;
     public IReadOnlyList<LaidOutUiNode> PaintList => _paintListView;
+    internal UiNode NodeAt(int index) => _paintList[index].Node;
+
+    internal bool ContainsPoint(int index, double x, double y)
+    {
+        var row = _paintList[index];
+        return (row.ClipRect is not { } clip || UiNodeHelpers.PointInRect(x, y, clip))
+            && UiNodeHelpers.InRoundedBox(row.Rect, row.Node, x, y, row.Node.HitSlop ?? 0.0);
+    }
     public int ModalFloor => _modalFloor;
     public TextEngine? TextEngine => _engine;
 
@@ -1368,12 +1446,12 @@ public sealed class UiTree
     {
         var state = State.TryGet<UiScrollState>(id, "scroll", out var s) ? (UiScrollState?)s : null;
         var (x, y) = UiScroll.ScrollAt(state, Time);
-        return _byId.TryGetValue(id, out var entry) ? UiScroll.ClampScroll(entry.ScrollBox, x, y) : (x, y);
+        return FindLayout(id) is { } entry ? UiScroll.ClampScroll(entry.ScrollBox, x, y) : (x, y);
     }
 
     public void ScrollTo(string id, double x, double y, bool smooth = false)
     {
-        if (!_byId.TryGetValue(id, out var entry))
+        if (FindLayout(id) is not { } entry)
         {
             return;
         }
@@ -1393,7 +1471,7 @@ public sealed class UiTree
 
     public void ScrollIntoView(string id, UiScrollAlign align = UiScrollAlign.Nearest)
     {
-        if (!_byId.TryGetValue(id, out var entry))
+        if (FindLayout(id) is not { } entry)
         {
             return;
         }
@@ -1515,7 +1593,7 @@ public sealed class UiTree
 
     public void ScrollToIndex(string id, int index)
     {
-        if (!_byId.TryGetValue(id, out var entry) || entry.Node.Virtual is not { } v)
+        if (FindLayout(id) is not { } entry || entry.Node.Virtual is not { } v)
         {
             return;
         }
@@ -1579,7 +1657,7 @@ public sealed class UiTree
                         }
                     };
                 }
-                var page = (at < from ? -1.0 : 1.0) * (axis == 1 ? box.Height : box.Width);
+                var page = (at < from ? -1.0 : 1.0) * (axis == 1 ? box.ScrollBox.Height : box.ScrollBox.Width);
                 ScrollBy(box.Id, axis == 0 ? page : 0.0, axis == 1 ? page : 0.0, ScrollT95 > 0.0);
                 return static (_, _) => { };
             }
@@ -1588,18 +1666,18 @@ public sealed class UiTree
     }
 
     public LaidOutUiNode? FindLayout(string id) =>
-        _byId.TryGetValue(id, out var entry) ? entry : null;
+        LayoutIndex.TryGetValue(id, out var index) ? _paintListView[index] : null;
 
     public UiNode? FindNode(string id) =>
-        _byId.TryGetValue(id, out var entry) ? entry.Node : null;
+        LayoutIndex.TryGetValue(id, out var index) ? NodeAt(index) : null;
 
     public LaidOutUiNode? FindKey(string key)
     {
         for (var i = 0; i < _paintList.Count; i++)
         {
-            if (string.Equals(_paintList[i].Key, key, StringComparison.Ordinal))
+            if (string.Equals(_paintList[i].Mount.Key, key, StringComparison.Ordinal))
             {
-                return _paintList[i];
+                return _paintListView[i];
             }
         }
         return null;
@@ -1645,7 +1723,7 @@ public sealed class UiTree
         }
 
         var input = surface?.State;
-        var focused = input?.FocusedId is { } fid && _byId.TryGetValue(fid, out var fe) ? fe : null;
+        var focused = input?.FocusedId is { } fid ? FindLayout(fid) : null;
 
         // Resolve image sources every frame so cached uploads stay alive and replaced window textures invalidate paint.
         var headerKey = new PaintHeaderKey(
@@ -1670,7 +1748,7 @@ public sealed class UiTree
         for (var i = 0; i < bars.Count; i++)
         {
             var bar = bars[i];
-            _currentBars.Add(new ScrollbarKey(bar.Entry.Id, bar.Axis, bar.Opacity, bar.Hovered));
+            _currentBars.Add(new ScrollbarKey(_paintList[bar.Index].Id, bar.Axis, bar.Opacity, bar.Hovered));
         }
         if (!animating && _hasPainted && !_paintDroppedGlyphs && ReferenceEquals(_paintedList, list) &&
             _paintedHeader.Equals(headerKey) &&
@@ -1689,7 +1767,15 @@ public sealed class UiTree
             list.Rect(new DeviceRect(0.0, 0.0, dw, dh), Radii.Zero, clear);
         }
         var dropped = atlas.Dropped;
-        PaintInto(list, s, atlas, surface, images, bars);
+        list.Viewport = (dw, dh);
+        try
+        {
+            PaintInto(list, s, atlas, surface, images, bars);
+        }
+        finally
+        {
+            list.Viewport = null;
+        }
         // Glyphs the full atlas dropped are retried by repainting next frame, asked for once so a full atlas does not spin.
         var retried = _paintDroppedGlyphs;
         _paintDroppedGlyphs = atlas.Dropped != dropped;
@@ -1708,7 +1794,7 @@ public sealed class UiTree
 
     private IReadOnlyList<UiNode> VirtualRows(UiNode node, UiVirtual v, string id)
     {
-        _byId.TryGetValue(id, out var last);
+        var last = FindLayout(id);
         var pad = Icicle.UI.Layout.ResolveEdges(node.Style?.Padding);
         var padH = pad.Left + pad.Right;
         var viewW = Math.Max(0.0, (last?.Width ?? 0.0) - padH);
@@ -1830,17 +1916,14 @@ public sealed class UiTree
                 && last.Hidden == hidden
                 && !last.Dynamic)
             {
-                Visit(last.Mounted);
                 for (var i = 0; i < last.Portals.Length; i++)
                 {
-                    Visit(last.Portals[i]);
                     portals.Add(last.Portals[i]);
                 }
                 return last.Mounted;
             }
             var firstPortal = portals.Count;
             var dynamicBefore = dynamic;
-            present.Add(id);
             var childrenHidden = hidden || node.Visible == false;
             if (node.Virtual is not null)
             {
@@ -1967,6 +2050,13 @@ public sealed class UiTree
             }
         }
 
+        // State survives hidden nodes, so only walk the mounted tree when something needs sweeping.
+        if (State.HasEntries || portals.Count != 0 || _portalOpened.Count != 0 || _dismissed.Count != 0)
+        {
+            Visit(baseMounted);
+            foreach (var portal in portals) Visit(portal);
+        }
+
         for (var i = 0; i < portals.Count; i++)
         {
             var pid = portals[i].Id;
@@ -1993,15 +2083,17 @@ public sealed class UiTree
         // Double-buffered so the prior PaintList snapshot and _byId remain intact until Collect succeeds.
         var flat = _paintListBack;
         flat.Clear();
+        flat.EnsureCapacity(_paintList.Count);
         var byId = _byIdBack;
         byId.Clear();
+        var indexDuringLayout = portals.Count != 0 || _virtualSizes.Count != 0;
         var modalFloor = 0;
         var animating = false;
 
         void Collect(
             Mounted m,
             ComputedLayout box,
-            LaidOutUiNode? parent,
+            int parent,
             UiLayer layer,
             double parentOpacity,
             double dx = 0.0,
@@ -2037,30 +2129,9 @@ public sealed class UiTree
                     ClipRect = ownClip,
                     Children = box.Children,
                 };
-            var entry = new LaidOutUiNode
-            {
-                Node = m.Ui,
-                Id = m.Id,
-                Key = m.Key,
-                Parent = parent,
-                Layer = layer,
-                X = x,
-                Y = y,
-                Width = box.Width,
-                Height = box.Height,
-                ContentX = box.ContentX - dx,
-                ContentY = box.ContentY - dy,
-                ContentWidth = box.ContentWidth,
-                ContentHeight = box.ContentHeight,
-                ScrollWidth = box.ScrollWidth,
-                ScrollHeight = box.ScrollHeight,
-                ClipRect = ownClip,
-                EffectiveOpacity = opacity,
-                TreeOrder = flat.Count,
-                ScrollBox = scrollBox,
-            };
-            flat.Add(entry);
-            byId[m.Id] = entry;
+            var index = flat.Count;
+            flat.Add(new LayoutRow(m, scrollBox, parent, layer, opacity, ownClip));
+            if (indexDuringLayout) byId[m.Id] = index;
             var sx = 0.0;
             var sy = 0.0;
             if (overflow == OverflowMode.Scroll)
@@ -2075,11 +2146,11 @@ public sealed class UiTree
             }
             for (var i = 0; i < m.Children.Count && i < box.Children.Count; i++)
             {
-                Collect(m.Children[i], box.Children[i], entry, layer, opacity, dx + sx, dy + sy, ownClip);
+                Collect(m.Children[i], box.Children[i], index, layer, opacity, dx + sx, dy + sy, ownClip);
             }
         }
 
-        Collect(baseMounted, Icicle.UI.Layout.ComputeLayout(baseMounted.LayoutNode, Width, Height), null, UiLayer.Base, 1.0);
+        Collect(baseMounted, Icicle.UI.Layout.ComputeLayout(baseMounted.LayoutNode, Width, Height), -1, UiLayer.Base, 1.0);
 
         List<Action>? dismissals = null;
         var vw = Width;
@@ -2117,7 +2188,7 @@ public sealed class UiTree
                 LayoutRect? anchorRect;
                 if (anchor.To.IsNode)
                 {
-                    anchorRect = byId.TryGetValue(anchor.To.NodeId!, out var found) ? found.Rect : null;
+                    anchorRect = byId.TryGetValue(anchor.To.NodeId!, out var found) ? flat[found].Rect : null;
                 }
                 else
                 {
@@ -2171,13 +2242,13 @@ public sealed class UiTree
             {
                 modalFloor = flat.Count;
             }
-            Collect(portal, box, null, spec.Layer, 1.0);
+            Collect(portal, box, -1, spec.Layer, 1.0);
         }
 
         (_paintList, _paintListBack) = (flat, _paintList);
         (_byId, _byIdBack) = (byId, _byId);
         // Fresh wrapper identity preserves ReferenceEquals change detection (e.g. UiSurface.Update) without reallocating backing lists.
-        _paintListView = new ReadOnlyCollection<LaidOutUiNode>(flat);
+        _paintListView = new LayoutView(flat);
         _modalFloor = modalFloor;
         _layoutKey = new LayoutKey(
             _root,
@@ -2198,7 +2269,9 @@ public sealed class UiTree
         for (var i = 0; i < _virtualSizes.Count; i++)
         {
             var (id, viewW, viewH, padH) = _virtualSizes[i];
-            if (byId.TryGetValue(id, out var box) && (Math.Max(0.0, box.Width - padH) != viewW || box.Height != viewH))
+            if (!byId.TryGetValue(id, out var index)) continue;
+            var box = flat[index].ScrollBox;
+            if (Math.Max(0.0, box.Width - padH) != viewW || box.Height != viewH)
             {
                 resized = true;
                 break;
@@ -2248,11 +2321,11 @@ public sealed class UiTree
             }
             if (ry > 0.0)
             {
-                bars.Add(new ScrollbarDraw(entry, 1, opacity, UiScroll.OnScrollbar(entry.ScrollBox, 1, px, py)));
+                bars.Add(new ScrollbarDraw(i, 1, opacity, UiScroll.OnScrollbar(entry.ScrollBox, 1, px, py)));
             }
             if (rx > 0.0)
             {
-                bars.Add(new ScrollbarDraw(entry, 0, opacity, UiScroll.OnScrollbar(entry.ScrollBox, 0, px, py)));
+                bars.Add(new ScrollbarDraw(i, 0, opacity, UiScroll.OnScrollbar(entry.ScrollBox, 0, px, py)));
             }
         }
         return bars;
@@ -2268,12 +2341,6 @@ public sealed class UiTree
     {
         var input = surface?.State;
         var outlines = _paintOutlines;
-        var opacities = _paintOpacities;
-        var colors = _paintColors;
-        var resolved = _paintResolved;
-        var placed = _paintPlaced;
-        var offsets = _paintOffsets;
-        var childClips = _paintChildClips;
         var barsOf = _paintBarsOf;
         var open = _paintOpen;
         var hoverLambda = Motion.Tokens.Hover.Lambda;
@@ -2282,7 +2349,7 @@ public sealed class UiTree
 
         try
         {
-        double? LambdaOf(LaidOutUiNode entry)
+        double? LambdaOf(in LayoutRow entry)
         {
             var mode = entry.Node.Transition ?? (UiNodeHelpers.IsInteractive(entry.Node) ? UiTransitionMode.Auto : UiTransitionMode.None);
             if (mode == UiTransitionMode.None)
@@ -2292,12 +2359,8 @@ public sealed class UiTree
             return string.Equals(input?.ActiveId, entry.Id, StringComparison.Ordinal) ? pressLambda : hoverLambda;
         }
 
-        UiStyle StyleOf(LaidOutUiNode entry)
+        UiStyle StyleOf(in LayoutRow entry, double? transition)
         {
-            if (resolved.TryGetValue(entry, out var known))
-            {
-                return known;
-            }
             var style = entry.Node.Style ?? UiStyle.Empty;
             if (entry.Node.Variants is { } v && input is not null && entry.Node.States?.Disabled != true)
             {
@@ -2310,7 +2373,7 @@ public sealed class UiTree
                     style = style.WithPaint(v.FocusVisible);
                 }
             }
-            if (LambdaOf(entry) is { } lambda)
+            if (transition is { } lambda)
             {
                 var ring = Motion.DampColor(entry.Id, "outline", style.Outline?.Color, lambda);
                 UiFill? bg = style.Background;
@@ -2375,27 +2438,13 @@ public sealed class UiTree
                     };
                 }
             }
-            resolved[entry] = style;
             return style;
         }
 
-        ClipState ClipOf(LaidOutUiNode? entry)
+        ClipState ChildClip(ComputedLayout at, UiStyle style, UiTextInput? field, ClipState outer)
         {
-            if (entry is null)
-            {
-                return new ClipState(0, null);
-            }
-            if (childClips.TryGetValue(entry, out var known))
-            {
-                return known;
-            }
-            var outer = ClipOf(entry.Parent);
-            var own = outer;
-            var style = StyleOf(entry);
-            var field = entry.Node.TextInput;
             if (style.Overflow is OverflowMode.Clip or OverflowMode.Scroll || (field is not null && !field.Multiline))
             {
-                var at = placed.GetValueOrDefault(entry, entry);
                 var rect = UiPaint.SnapRect(at.X, at.Y, at.Width, at.Height, s);
                 var bw = SnapSides(style.Border?.Widths, s);
                 var radii = UiPaint.FitRadii(ScaleRadii(style.Radius, s), rect.Width, rect.Height);
@@ -2408,39 +2457,38 @@ public sealed class UiTree
                     outer.Clip,
                     new DeviceRect(rect.X + bw.Left, rect.Y + bw.Top, rect.Width - bw.Left - bw.Right, rect.Height - bw.Top - bw.Bottom),
                     inner);
-                own = new ClipState(list.Clip(clip), clip);
+                return new ClipState(list.Clip(clip), clip);
             }
-            childClips[entry] = own;
-            return own;
+            return outer;
         }
 
         for (var i = 0; i < bars.Count; i++)
         {
             var bar = bars[i];
-            if (!barsOf.TryGetValue(bar.Entry, out var bucket))
+            if (!barsOf.TryGetValue(bar.Index, out var bucket))
             {
                 bucket = _barBucketPool.Count > 0 ? _barBucketPool.Pop() : [];
-                barsOf[bar.Entry] = bucket;
+                barsOf[bar.Index] = bucket;
             }
             bucket.Add(bar);
         }
 
-        void PaintBars(LaidOutUiNode box)
+        void PaintBars(in PaintParent parent)
         {
-            var opacity = opacities.GetValueOrDefault(box, 1.0);
-            if (opacity <= 0.0)
+            var opacity = parent.Opacity;
+            if (opacity <= 0.0 || !barsOf.TryGetValue(parent.Index, out var bucket))
             {
                 return;
             }
-            var baseColor = StyleOf(box).ScrollbarColor ?? DefaultScrollbarColor;
-            var clip = ClipOf(box).Index;
-            var targetBox = placed.GetValueOrDefault(box, box);
-            foreach (var bar in barsOf[box])
+            var baseColor = parent.Style.ScrollbarColor ?? DefaultScrollbarColor;
+            var clip = parent.Clip.Index;
+            var targetBox = parent.Placed;
+            foreach (var bar in bucket)
             {
                 var width = bar.Hovered ? ScrollbarMetrics.HoverThumb : ScrollbarMetrics.Thumb;
-                var posPair = ScrollPosition(box.Id);
+                var posPair = ScrollPosition(_paintList[parent.Index].Id);
                 var pos = bar.Axis == 1 ? posPair.Y : posPair.X;
-                var thumb = UiScroll.ScrollThumb(targetBox.ScrollBox, bar.Axis, pos, width);
+                var thumb = UiScroll.ScrollThumb(targetBox, bar.Axis, pos, width);
                 if (thumb is not { } th)
                 {
                     continue;
@@ -2454,48 +2502,34 @@ public sealed class UiTree
             }
         }
 
-        static bool Within(LaidOutUiNode item, LaidOutUiNode box)
-        {
-            for (var p = item.Parent; p is not null; p = p.Parent)
-            {
-                if (ReferenceEquals(p, box))
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        void CloseUntil(LaidOutUiNode? item)
-        {
-            while (open.Count > 0 && !(item is not null && Within(item, open[^1])))
-            {
-                var box = open[^1];
-                open.RemoveAt(open.Count - 1);
-                PaintBars(box);
-            }
-        }
-
+        // Layout emits each subtree in preorder. Only its ancestors still supply inherited paint state.
         var currentLayer = UiLayer.Base;
         for (var i = 0; i < _paintList.Count; i++)
         {
-            var item = _paintList[i];
-            CloseUntil(item);
-            if (item.Layer != currentLayer)
+            var row = _paintList[i];
+            var item = row.ScrollBox;
+            PaintParent parent;
+            while (open.TryPeek(out parent) && parent.Index != row.Parent)
             {
-                CloseUntil(null);
-                FlushOutlines(outlines);
-                currentLayer = item.Layer;
+                open.Pop();
+                if (bars.Count != 0) PaintBars(parent);
             }
-            var own = StyleOf(item);
-            var opacity = (item.Parent is null ? 1.0 : opacities.GetValueOrDefault(item.Parent, 1.0)) * (own.Opacity ?? 1.0);
-            var (dx, dy) = item.Parent is not null ? offsets.GetValueOrDefault(item.Parent) : (0.0, 0.0);
+            if (row.Layer != currentLayer)
+            {
+                FlushOutlines(outlines);
+                currentLayer = row.Layer;
+            }
+            var lambda = LambdaOf(row);
+            var own = StyleOf(row, lambda);
+            var opacity = (row.Parent < 0 ? 1.0 : parent.Opacity) * (own.Opacity ?? 1.0);
+            var dx = parent.Dx;
+            var dy = parent.Dy;
             var width = item.Width;
             var height = item.Height;
-            var node = item.Node;
+            var node = row.Node;
             if (node.Presence is { } presenceMode)
             {
-                var shown = Motion.Presence(item.Id).Value;
+                var shown = Motion.Presence(row.Id).Value;
                 opacity *= shown;
                 if (presenceMode == UiPresenceMode.FadeSlide)
                 {
@@ -2510,71 +2544,55 @@ public sealed class UiTree
             if (node.LayoutTransition)
             {
                 var eps = 0.01 / s;
-                dx += Motion.Spring(item.Id, "x", item.X, layoutSpring, eps) - item.X;
-                dy += Motion.Spring(item.Id, "y", item.Y, layoutSpring, eps) - item.Y;
-                width = Motion.Spring(item.Id, "width", width, layoutSpring, eps);
-                height = Motion.Spring(item.Id, "height", height, layoutSpring, eps);
+                dx += Motion.Spring(row.Id, "x", item.X, layoutSpring, eps) - item.X;
+                dy += Motion.Spring(row.Id, "y", item.Y, layoutSpring, eps) - item.Y;
+                width = Motion.Spring(row.Id, "width", width, layoutSpring, eps);
+                height = Motion.Spring(row.Id, "height", height, layoutSpring, eps);
             }
-            offsets[item] = (dx, dy);
             var moved = dx == 0.0 && dy == 0.0 && width == item.Width && height == item.Height
                 ? item
-                : item with
+                : new ComputedLayout
                 {
+                    Node = item.Node,
                     X = item.X + dx,
                     Y = item.Y + dy,
                     Width = width,
                     Height = height,
                     ContentX = item.ContentX + dx,
                     ContentY = item.ContentY + dy,
-                    ScrollBox = new ComputedLayout
-                    {
-                        Node = item.ScrollBox.Node,
-                        X = item.X + dx,
-                        Y = item.Y + dy,
-                        Width = width,
-                        Height = height,
-                        ContentX = item.ContentX + dx,
-                        ContentY = item.ContentY + dy,
-                        ContentWidth = item.ContentWidth,
-                        ContentHeight = item.ContentHeight,
-                        ScrollWidth = item.ScrollWidth,
-                        ScrollHeight = item.ScrollHeight,
-                        ClipRect = item.ClipRect,
-                        Children = item.ScrollBox.Children,
-                    },
+                    ContentWidth = item.ContentWidth,
+                    ContentHeight = item.ContentHeight,
+                    ScrollWidth = item.ScrollWidth,
+                    ScrollHeight = item.ScrollHeight,
+                    ClipRect = row.ClipRect,
+                    Children = item.Children,
                 };
-            placed[item] = moved;
-            opacities[item] = opacity;
-            var inherited = own.Color ?? (item.Parent is null ? UiColor.White : colors.GetValueOrDefault(item.Parent, UiColor.White));
-            var lambda = LambdaOf(item);
+            var inherited = own.Color ?? (row.Parent < 0 ? UiColor.White : parent.Color);
             var color = lambda.HasValue
-                ? Motion.DampColor(item.Id, "color", inherited, lambda.Value) ?? inherited
+                ? Motion.DampColor(row.Id, "color", inherited, lambda.Value) ?? inherited
                 : inherited;
-            colors[item] = color;
+            var keep = (i + 1 < _paintList.Count && _paintList[i + 1].Parent == i)
+                || (bars.Count != 0 && barsOf.ContainsKey(i));
+            var clip = opacity > 0.0 && (keep || node.TextInput is not null)
+                ? ChildClip(moved, own, node.TextInput, parent.Clip) : parent.Clip;
             if (opacity > 0.0)
             {
-                var parentClip = ClipOf(item.Parent).Index;
-                var textClip = node.TextInput is not null ? ClipOf(item).Index : parentClip;
-                PaintNode(list, atlas, surface, images, input, s, moved, own, color, opacity, parentClip, textClip, outlines);
+                var parentClip = parent.Clip.Index;
+                var textClip = node.TextInput is not null ? clip.Index : parentClip;
+                PaintNode(list, atlas, surface, images, input, s, i, moved, own, color, opacity, parentClip, textClip, outlines);
             }
-            if (barsOf.ContainsKey(item))
+            if (keep)
             {
-                open.Add(item);
+                open.Push(new PaintParent(i, moved, own, opacity, color, dx, dy, clip));
             }
         }
-        CloseUntil(null);
+        while (open.TryPop(out var remaining)) PaintBars(remaining);
         FlushOutlines(outlines);
         }
         finally
         {
             outlines.Clear();
             open.Clear();
-            opacities.Clear();
-            colors.Clear();
-            resolved.Clear();
-            placed.Clear();
-            offsets.Clear();
-            childClips.Clear();
             foreach (var bucket in barsOf.Values)
             {
                 bucket.Clear();
@@ -2592,7 +2610,8 @@ public sealed class UiTree
         IUiImageResolver? images,
         UiInputState? input,
         double s,
-        LaidOutUiNode item,
+        int index,
+        ComputedLayout item,
         UiStyle style,
         UiColor effectiveColor,
         double opacity,
@@ -2600,10 +2619,11 @@ public sealed class UiTree
         int textClip,
         List<Action> outlines)
     {
-        var node = item.Node;
+        var row = _paintList[index];
+        var node = row.Node;
         var box = UiPaint.SnapRect(item.X, item.Y, item.Width, item.Height, s);
         var radii = UiPaint.FitRadii(ScaleRadii(style.Radius, s), box.Width, box.Height);
-        var focused = string.Equals(input?.FocusedId, item.Id, StringComparison.Ordinal);
+        var focused = string.Equals(input?.FocusedId, row.Id, StringComparison.Ordinal);
 
         var background = style.Background;
         var borderWidths = SnapSides(style.Border?.Widths, s);
@@ -2748,7 +2768,7 @@ public sealed class UiTree
 
         if (node.Text is not null || node.TextInput is not null)
         {
-            PaintText(list, atlas, surface, input, s, item, effectiveColor, textClip, opacity, focused);
+            PaintText(list, atlas, surface, input, s, index, item, effectiveColor, textClip, opacity, focused);
         }
     }
 
@@ -2777,16 +2797,18 @@ public sealed class UiTree
         UiSurface? surface,
         UiInputState? input,
         double s,
-        LaidOutUiNode item,
+        int index,
+        ComputedLayout item,
         UiColor baseColor,
         int clip,
         double opacity,
         bool focused)
     {
-        var node = item.Node;
+        var row = _paintList[index];
+        var node = row.Node;
         var edit = node.TextInput;
         var raw = edit is not null
-            ? surface is not null ? surface.DisplayTextFor(item) : edit.Value
+            ? surface is not null ? surface.DisplayTextFor(_paintListView[index]) : edit.Value
             : node.Text!.PlainText;
         var shown = raw.Length > 0 ? raw : edit?.Placeholder ?? string.Empty;
         var placeholder = raw.Length == 0 && shown.Length > 0;
@@ -2798,7 +2820,7 @@ public sealed class UiTree
                 : node.Text!;
 
         double? width = edit is not null && !edit.Multiline ? null : item.ContentWidth;
-        var left = item.ContentX - (edit is not null && focused ? TextScroll(this, item.Id) : 0.0);
+        var left = item.ContentX - (edit is not null && focused ? TextScroll(this, row.Id) : 0.0);
         var laid = UiText.LayoutUiText(atlas.Engine, MakeText(shown), width, Locale);
         var top = laid.LineCount == 1
             ? item.ContentY + Math.Max(0.0, (item.ContentHeight - laid.Height) * 0.5)

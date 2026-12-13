@@ -483,6 +483,76 @@ public sealed class UiSurfaceTests
 
     // --- Strict keyboard dispatch order, standalone Alt, overlay dismiss/cutoff, modal Tab trap ---
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReturningFromSubmenuKeepsTheParentMenusPanel(bool replaceChild)
+    {
+        static UiNode Menu(string key) => new()
+        {
+            Key = key, Role = UiRole.Menu, Portal = new UiPortal(UiLayer.Overlay),
+            Children = [new UiNode { Key = "item", Role = UiRole.MenuItem, Focusable = true }],
+        };
+
+        var showChild = true;
+        var tree = new UiTree(_ => new UiNode
+        {
+            Key = "root", Panel = "editor",
+            Children = showChild ? [Menu("main"), Menu("child")] : [Menu("main")],
+        }, 300, 200);
+        tree.Layout();
+        var surface = new UiSurface(tree);
+        surface.Focus("root/main/item", UiInputModality.Pointer);
+        surface.Focus("root/child/item", UiInputModality.Pointer);
+        Assert.Equal("root/child/item", surface.State.FocusedId);
+        if (replaceChild)
+        {
+            showChild = false;
+            tree.Invalidate();
+            tree.Layout();
+        }
+        surface.Focus("root/main/item", UiInputModality.Pointer);
+        if (replaceChild)
+        {
+            showChild = true;
+            tree.Invalidate();
+            tree.Layout();
+        }
+        Assert.Equal("root/main/item", surface.State.FocusedId);
+        Assert.Equal("editor", surface.FocusedPanel());
+    }
+
+    [Fact]
+    public void ClosingAMenuRestoresFocusWhenTheOpeningRowWasReplaced()
+    {
+        var row = "old";
+        var showMenu = true;
+        var tree = new UiTree(_ => new UiNode
+        {
+            Key = "root",
+            Children =
+            [
+                new UiNode { Key = row, Role = UiRole.Button, Focusable = true },
+                ..(showMenu ? new[] { new UiNode { Key = "menu", Portal = new UiPortal(UiLayer.Overlay), Focusable = true } } : []),
+            ],
+        }, 300, 200);
+        tree.Layout();
+        var surface = new UiSurface(tree);
+        surface.Focus("root/old");
+        row = "replacement";
+        tree.Invalidate();
+        tree.Layout();
+        surface.Focus("root/menu");
+        surface.Update();
+        Assert.Equal("root/menu", surface.State.FocusedId);
+
+        showMenu = false;
+        tree.Invalidate();
+        tree.Layout();
+        surface.Update();
+        Assert.Equal("root/replacement", surface.State.FocusedId);
+    }
+
     [Fact]
     public void KeyboardDispatchFollowsStrictOrderAndOverlayDismissRules()
     {

@@ -457,6 +457,13 @@ public sealed class UiInstanceList
     /// <summary>Glyph atlas pages sampled by the glyph instances in this list.</summary>
     internal HashSet<int> GlyphPages => _glyphPages;
 
+    // A tree knows the device viewport while it paints. Standalone lists are unbounded.
+    internal (double Width, double Height)? Viewport { get; set; }
+
+    private bool OutsideViewport(in DeviceRect box) =>
+        Viewport is { } bounds && (box.X >= bounds.Width || box.Y >= bounds.Height ||
+            box.X + box.Width <= 0 || box.Y + box.Height <= 0);
+
     public ReadOnlySpan<float> Instances => _instances.AsSpan(0, Count * FloatsPerInstance);
     public ReadOnlySpan<byte> InstanceBytesSpan => MemoryMarshal.AsBytes(Instances);
     public ReadOnlySpan<float> Clips => ClipList.Values;
@@ -482,6 +489,7 @@ public sealed class UiInstanceList
         int clip = 0,
         UiBorder? border = null)
     {
+        if (OutsideViewport(box)) return;
         var gradient = fill.Gradient;
         uint flags = gradient is null
             ? 0u
@@ -513,6 +521,7 @@ public sealed class UiInstanceList
 
     public void Glyph(DeviceRect box, Sides uv, UiColor color, int clip = 0, int page = 0)
     {
+        if (OutsideViewport(box)) return;
         var i = Push(UiPrimitive.Glyph, 0u, clip, null);
         SetSlot(i, 0, box.X, box.Y, box.Width, box.Height);
         SetColor(i, 2, color);

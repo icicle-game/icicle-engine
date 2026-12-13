@@ -497,6 +497,45 @@ public sealed class UiTreeTests
     }
 
     [Fact]
+    public void PaintCullsOffscreenQuadsButKeepsOverflowingChildrenAndPartialGlyphs()
+    {
+        using var atlas = new GlyphAtlas(Engine);
+        var list = new UiInstanceList();
+        var tile = new UiStyle
+        {
+            Position = PositionMode.Absolute, Left = 120, Top = 0, Width = 60, Height = 24,
+            Background = UiColor.White,
+        };
+        var tree = new UiTree(new UiNode
+        {
+            Key = "root",
+            Children = [new UiNode
+            {
+                Key = "offscreen", Style = tile,
+                Text = new UiText("Hidden", new TextStyle("ui", 12, 16)),
+                Children = [new UiNode
+                {
+                    Key = "edge", Style = tile with { Left = -25 },
+                    Text = new UiText("MMMM", new TextStyle("ui", 16, 20)),
+                }],
+            }],
+        }, 100, 30);
+        var target = new UiPaintTarget(200, 60, 2, atlas);
+        tree.Paint(list, target);
+        Assert.Equal(3, tree.PaintList.Count);
+        Assert.Equal(120, tree.FindLayout("root/offscreen")!.X);
+        Assert.Equal(2, list.Count);
+        Assert.Equal(190, list.Instances[0]);
+        var glyph = list.Instances[UiInstanceList.FloatsPerInstance..];
+        Assert.True(glyph[0] < 200 && glyph[0] + glyph[2] > 200);
+
+        list.Rect(new DeviceRect(250, 0, 20, 20), Radii.Zero, UiColor.White);
+        Assert.Equal(3, list.Count);
+        tree.Paint(list, target with { Width = 400 });
+        Assert.Equal(12, list.Count);
+    }
+
+    [Fact]
     public void StaticMenuBuildsWithTheNewLogicalSizeOnTheFirstPaintAfterResize()
     {
         using var atlas = new GlyphAtlas(Engine);
@@ -724,6 +763,87 @@ public sealed class UiTreeTests
         var mutated = styleA with { Width = 240 };
         Assert.NotSame(layout1, mutated.ToLayoutStyle());
         Assert.Equal(DimensionValue.Px(240), mutated.ToLayoutStyle().Width);
+    }
+
+    [Fact]
+    public void LayoutWithoutLookupsDefersTheIndexAndKeepsHiddenState()
+    {
+        var children = Enumerable.Range(0, 2048).Select(i => new UiNode { Key = $"n{i}" }).ToArray();
+        var tree = new UiTree(new UiNode { Key = "root", Children = children }, 400, 400);
+        tree.Layout();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var current = tree.Layout();
+        var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(bytes < 512 * 1024, $"Layout of 2048 mounted siblings allocated {bytes} bytes.");
+        Assert.Same(current[^1], tree.FindLayout("root/n2047"));
+        Assert.Same(current[^1].Node, tree.FindNode("root/n2047"));
+
+        var hidden = new UiNode { Key = "group", Visible = false, Children = children };
+        var group = new UiTree(new UiNode { Key = "root", Children = [hidden] }, 400, 400);
+        group.Layout();
+        group.State.Set("root/group/n2047", "draft", "hello");
+        group.Layout();
+        group.Layout();
+        Assert.Null(group.FindLayout("root/group/n2047"));
+        Assert.Equal("hello", group.State.Get<string>("root/group/n2047", "draft"));
+    }
+
+    [Fact]
+    public void RepaintingADynamicHeaderKeepsLayoutSnapshotsStableWithoutAllocatingEverySibling()
+    {
+        using var atlas = new GlyphAtlas(Engine);
+        var list = new UiInstanceList();
+        var width = 200;
+        var group = new UiNode
+        {
+            Key = "group",
+            Children = Enumerable.Range(0, 1024).Select(i => new UiNode { Key = $"n{i}", OnPointerMove = _ => { } }).ToArray(),
+        };
+        var tree = new UiTree(_ => new UiNode
+        {
+            Key = "root", Style = new UiStyle { Width = width, Height = 200 },
+            Children = [new UiNode { Key = "header", Name = width.ToString() }, group],
+        }, 400, 200);
+        var surface = new UiSurface(tree);
+        var target = new UiPaintTarget(400, 200, 1, atlas, Surface: surface);
+        void Frame()
+        {
+            width++;
+            tree.Invalidate();
+            tree.Paint(list, target);
+            surface.Update();
+            Assert.Null(surface.Pick(-1, -1));
+        }
+
+        Frame();
+        var old = tree.PaintList[^1];
+        Assert.Same(tree.PaintList[2], old.Parent);
+        Frame();
+        var bytes = Allocations.Measure(Frame);
+        var leaf = tree.FindLayout("root/group/n1023")!;
+        Assert.Same(tree.PaintList[^1], leaf);
+        Assert.Same(tree.FindKey("group"), leaf.Parent);
+        Assert.Equal(width, leaf.Parent!.Parent!.Width);
+        Assert.Equal(201, old.Parent!.Parent!.Width);
+        Assert.True(bytes < 32768, $"A small header update allocated {bytes} bytes.");
+    }
+
+    [Fact]
+    public void FirstPaintScratchDependsOnDepthInsteadOfSiblingCount()
+    {
+        using var atlas = new GlyphAtlas(Engine);
+        var target = new UiPaintTarget(400, 400, 1, atlas);
+        var children = Enumerable.Range(0, 2048).Select(_ => new UiNode()).ToArray();
+        var root = new UiNode { Key = "root", Children = children };
+        var list = new UiInstanceList();
+        var tree = new UiTree(root, 400, 400);
+        tree.Layout(Engine);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        tree.Paint(list, target);
+        var bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Empty(list.Batches);
+        Assert.True(bytes < 65536, $"First paint with 2048 empty siblings allocated {bytes} bytes.");
     }
 
     [Fact]

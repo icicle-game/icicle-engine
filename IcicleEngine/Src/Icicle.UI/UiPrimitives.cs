@@ -38,6 +38,8 @@ public sealed class UiStateStore
     private readonly Dictionary<string, Dictionary<string, object?>> _values = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _missing = new(StringComparer.Ordinal);
 
+    internal bool HasEntries => _values.Count != 0;
+
     public T? Get<T>(string id, string slot)
     {
         if (_values.TryGetValue(id, out var slots) && slots.TryGetValue(slot, out var raw) && raw is T typed)

@@ -715,8 +715,9 @@ public sealed class UiSurface
         var floor = Tree.ModalFloor;
         for (var i = list.Count - 1; i >= floor; i--)
         {
+            if (!predicate(Tree.NodeAt(i)) || !Tree.ContainsPoint(i, x, y)) continue;
             var entry = list[i];
-            if (predicate(entry.Node) && Reaches(entry, x, y))
+            if (Reaches(entry, x, y))
             {
                 return entry;
             }
@@ -726,8 +727,6 @@ public sealed class UiSurface
 
     private bool Reaches(LaidOutUiNode entry, double x, double y)
     {
-        if (entry.ClipRect is { } clip && !UiNodeHelpers.PointInRect(x, y, clip)) return false;
-        if (!UiNodeHelpers.InRoundedBox(entry, x, y, entry.Node.HitSlop ?? 0.0)) return false;
         for (var at = entry; at is not null; at = at.Parent)
         {
             if (at.Node.PointerEvents == UiPointerEvents.None || Tree.Motion.Leaving(at.Id)) return false;
@@ -1289,10 +1288,10 @@ public sealed class UiSurface
         var result = new List<LaidOutUiNode>();
         for (var i = 0; i < Tree.PaintList.Count; i++)
         {
+            if (Tree.NodeAt(i).Portal?.OnDismiss is null) continue;
             var e = Tree.PaintList[i];
             if (e.Parent is null
                 && e.Layer == UiLayer.Overlay
-                && e.Node.Portal?.OnDismiss is not null
                 && !Tree.Motion.Leaving(e.Id))
             {
                 result.Add(e);
@@ -1343,7 +1342,8 @@ public sealed class UiSurface
         var root = RootOf(entry);
         if (root.Layer == UiLayer.Base) return null;
         var opener = GetOpener(root.Id);
-        if (opener is not null && Tree.FindLayout(opener) is { } from)
+        // A removed opener's id can reappear in a newer layout above this portal.
+        if (opener is not null && Tree.FindLayout(opener) is { } from && from.TreeOrder < root.TreeOrder)
         {
             return PanelOf(from);
         }
@@ -1393,7 +1393,8 @@ public sealed class UiSurface
         if (next is not null)
         {
             var root = RootOf(next);
-            if (root.Layer != UiLayer.Base && from is not null && (prev is null || !ReferenceEquals(RootOf(prev), root)))
+            // Returning from a submenu must never make it the opener of its own parent.
+            if (root.Layer != UiLayer.Base && from is not null && (prev is null || prev.TreeOrder < root.TreeOrder))
             {
                 RecordOpenerIfAbsent(root.Id, from);
             }
@@ -1478,8 +1479,8 @@ public sealed class UiSurface
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < Tree.PaintList.Count; i++)
         {
+            if (!Tree.NodeAt(i).AutoFocus) continue;
             var e = Tree.PaintList[i];
-            if (!e.Node.AutoFocus) continue;
             seen.Add(e.Id);
             if (!_autoFocusSeen.Contains(e.Id))
             {

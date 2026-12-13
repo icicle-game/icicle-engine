@@ -71,9 +71,6 @@ public static class Game
     // TextEngine maps "ui" -> Inter + Noto Sans SC fallback, "mono" -> JetBrains Mono + Noto Sans SC fallback.
     private static readonly TextStyle TitleStyle = new("ui", 12.0, 15.0);
     private static readonly TextStyle MetricsStyle = new("mono", 10.0, 13.0);
-    private static readonly TextStyle CardLatinStyle = new("ui", 8.5, 10.0);
-    private static readonly TextStyle CardMonoStyle = new("mono", 8.0, 10.0);
-    private static readonly TextStyle CardCjkStyle = new("ui", 8.0, 10.0);
 
     private static readonly string[] CjkStates = ["行走", "奔跑", "舞蹈", "巡逻"];
 
@@ -120,8 +117,6 @@ public static class Game
         public uint BuiltTier = uint.MaxValue;
         public bool MemoEnabled = true;
         public uint FrameTick;
-        public int HudWidth = 640;
-        public int HudHeight = 360;
         public readonly int[] ChunkPulses = new int[MaxChunks];
         public UiTree? HudTree;
         public double? LastMs;
@@ -142,18 +137,25 @@ public static class Game
         return res;
     }
 
-    private static UiNode BuildChunk(int chunkIdx, int startCard, int cardCount, int pulse, int gridWidth)
+    private readonly record struct Grid(int Across, double ChunkWidth, double ChunkHeight, int Rows);
+
+    private static UiNode BuildChunk(int chunkIdx, int startCard, int cardCount, int pulse, Grid grid)
     {
-        const double cardW = 112.0;
-        const double cardH = 38.0;
-        const double gap = 4.0;
-        var cols = Math.Max(1, (int)Math.Floor((gridWidth - 8.0) / (cardW + gap)));
+        var pitchY = grid.ChunkHeight / grid.Rows;
+        var unit = Math.Clamp(Math.Floor(pitchY / 38 * 32), 1, 32) / 32;
+        var gap = 2 * unit;
+        var latin = new TextStyle("ui", 8.5 * unit, 10 * unit);
+        var mono = new TextStyle("mono", 8 * unit, 10 * unit);
+        var cjkStyle = new TextStyle("ui", 8 * unit, 10 * unit);
         var cards = new UiNode[cardCount];
         for (var i = 0; i < cardCount; i++)
         {
             var id = startCard + i;
-            var col = i % cols;
-            var row = i / cols;
+            // Distribute the remainder over the rows so even a partial chunk fills its area.
+            var row = i * grid.Rows / cardCount;
+            var first = (row * cardCount + grid.Rows - 1) / grid.Rows;
+            var end = ((row + 1) * cardCount + grid.Rows - 1) / grid.Rows;
+            var pitchX = grid.ChunkWidth / (end - first);
             var pct = 65 + ((id * 17 + pulse * 7) % 35);
             var cjk = CjkStates[(id + pulse) % CjkStates.Length];
             cards[i] = new UiNode
@@ -162,35 +164,35 @@ public static class Game
                 Style = new UiStyle
                 {
                     Position = PositionMode.Absolute,
-                    Left = DimensionValue.Px(col * (cardW + gap)),
-                    Top = DimensionValue.Px(row * (cardH + gap)),
-                    Width = DimensionValue.Px(cardW),
-                    Height = DimensionValue.Px(cardH),
-                    Radius = Radii.All(4),
-                    Padding = Edges.All(3),
+                    Left = (i - first) * pitchX,
+                    Top = row * pitchY,
+                    Width = pitchX - gap,
+                    Height = pitchY - gap,
+                    Radius = Radii.All(3 * unit),
+                    Padding = Edges.All(2 * unit),
                     Background = ((id + pulse) & 1) == 0 ? CardBgEven : CardBgOdd,
-                    Border = new UiBorder(1.0, CardBorder),
+                    Border = new UiBorder(unit, CardBorder),
                     FlexDirection = FlexDirection.Column,
-                    Gap = Gap.All(1),
+                    Gap = Gap.All(unit),
                 },
                 Children =
                 [
                     new UiNode
                     {
                         Key = $"card-l-{id}",
-                        Text = new UiText(string.Create(CultureInfo.InvariantCulture, $"UNIT-{id:D4}"), CardLatinStyle),
+                        Text = new UiText(string.Create(CultureInfo.InvariantCulture, $"UNIT-{id:D4}"), latin),
                         Style = new UiStyle { Color = TextLight },
                     },
                     new UiNode
                     {
                         Key = $"card-m-{id}",
-                        Text = new UiText(string.Create(CultureInfo.InvariantCulture, $"60J {pct:D2}%"), CardMonoStyle),
+                        Text = new UiText(string.Create(CultureInfo.InvariantCulture, $"60J {pct:D2}%"), mono),
                         Style = new UiStyle { Color = TextMono },
                     },
                     new UiNode
                     {
                         Key = $"card-c-{id}",
-                        Text = new UiText(cjk, CardCjkStyle),
+                        Text = new UiText(cjk, cjkStyle),
                         Style = new UiStyle { Color = TextCjk },
                     },
                 ],
@@ -203,21 +205,21 @@ public static class Game
             Style = new UiStyle
             {
                 Position = PositionMode.Absolute,
-                Left = DimensionValue.Px(0),
-                Top = DimensionValue.Px((chunkIdx % 2) * (cardH + gap)),
-                Width = DimensionValue.Px(gridWidth),
-                Height = DimensionValue.Px(cardH * 2.0 + gap),
+                Left = chunkIdx % grid.Across * grid.ChunkWidth,
+                Top = chunkIdx / grid.Across * grid.ChunkHeight,
+                Width = grid.ChunkWidth,
+                Height = grid.ChunkHeight,
             },
             Children = cards,
         };
     }
 
-    private static UiTree CreateHudTree(RuntimeState rt)
+    private static UiTree CreateHudTree(RuntimeState rt, int initialWidth, int initialHeight)
     {
         UiNode Build(IUiBuildContext ctx)
         {
-            var width = Math.Max(260, rt.HudWidth);
-            var height = Math.Max(160, rt.HudHeight);
+            var width = rt.HudTree!.Width;
+            var height = rt.HudTree.Height;
             if (rt.BuiltTier == uint.MaxValue)
             {
                 // Deferred until the first Update step spawns the active tier.
@@ -238,7 +240,19 @@ public static class Game
             var totalCards = ((int)spec.UiNodes - HeaderOverheadNodes - chunkCount) / NodesPerCard;
             var baseCards = totalCards / chunkCount;
             var extraCards = totalCards % chunkCount;
-            var gridWidth = width - 20;
+            var margin = Math.Min(8, Math.Min(width, height) * 0.02);
+            var gridWidth = width - 2 * margin;
+            var top = Math.Min(56, height * 0.30);
+            var headerHeight = Math.Clamp(height * 0.12, 20, 26);
+            var gridHeight = Math.Min(height * 0.43, height - top - headerHeight - 2 * margin);
+            var across = chunkCount == 2 ? 2 : width >= height ? 5 : 2;
+            var chunkW = gridWidth / across;
+            var chunkH = gridHeight / (chunkCount / across);
+            var capacity = (totalCards + chunkCount - 1) / chunkCount;
+            // The three lines and their padding fit in a 62 by 38 logical cell at full size.
+            var columns = Math.Max(1, (int)Math.Sqrt(capacity * chunkW / chunkH * 38 / 62));
+            var rows = (capacity + columns - 1) / columns;
+            var grid = new Grid(across, chunkW, chunkH, rows);
             var memoEnabled = rt.MemoEnabled;
 
             var chunks = new UiNode[chunkCount];
@@ -253,15 +267,16 @@ public static class Game
                 chunks[c] = memoEnabled
                     ? ctx.Memo(
                         $"chunk-{chunkIdx}",
-                        new object?[] { tier, chunkIdx, start, count, pulse, gridWidth },
-                        () => BuildChunk(chunkIdx, start, count, pulse, gridWidth))
-                    : BuildChunk(chunkIdx, start, count, pulse, gridWidth);
+                        new object?[] { tier, chunkIdx, start, count, pulse, grid },
+                        () => BuildChunk(chunkIdx, start, count, pulse, grid))
+                    : BuildChunk(chunkIdx, start, count, pulse, grid);
             }
 
-            var modeTag = memoEnabled ? "MEMO ON" : "FULL REBUILD";
-            var metrics = string.Create(
-                CultureInfo.InvariantCulture,
-                $"T{tier} {spec.Name.ToUpperInvariant()} | {spec.Rigs} RIGS / {spec.Rigs * JointsPerRig:N0}J | {spec.UiNodes:N0} UI | {modeTag} | F{rt.FrameTick}");
+            var compact = gridWidth < 680;
+            var modeTag = memoEnabled ? "MEMO ON" : "MEMO OFF";
+            var metrics = compact
+                ? string.Create(CultureInfo.InvariantCulture, $"{spec.Rigs} R | {spec.UiNodes:N0} UI | {modeTag} | F{rt.FrameTick}")
+                : string.Create(CultureInfo.InvariantCulture, $"T{tier} {spec.Name.ToUpperInvariant()} | {spec.Rigs} RIGS / {spec.Rigs * JointsPerRig:N0}J | {spec.UiNodes:N0} UI | {modeTag} | F{rt.FrameTick}");
 
             return new UiNode
             {
@@ -279,12 +294,12 @@ public static class Game
                         Style = new UiStyle
                         {
                             Position = PositionMode.Absolute,
-                            Left = DimensionValue.Px(10),
-                            Top = DimensionValue.Px(height - 134),
+                            Left = margin,
+                            Top = top + gridHeight + margin,
                             Width = DimensionValue.Px(gridWidth),
-                            Height = DimensionValue.Px(28),
+                            Height = headerHeight,
                             Radius = Radii.All(6),
-                            Padding = Edges.All(6),
+                            Padding = Edges.All(2),
                             Background = HeaderBg,
                             Border = new UiBorder(1.0, HeaderBorder),
                             FlexDirection = FlexDirection.Row,
@@ -296,7 +311,7 @@ public static class Game
                             new UiNode
                             {
                                 Key = "hud-title",
-                                Text = new UiText("ICICLE Telemetry Deck", TitleStyle),
+                                Text = new UiText(compact ? $"T{tier}" : "ICICLE Telemetry Deck", TitleStyle),
                                 Style = new UiStyle { Color = TextLight },
                             },
                             new UiNode
@@ -308,7 +323,7 @@ public static class Game
                             new UiNode
                             {
                                 Key = "hud-cjk-tag",
-                                Text = new UiText("骨骼与界面压测", TitleStyle),
+                                Text = new UiText(compact ? "压测" : "骨骼与界面压测", TitleStyle),
                                 Style = new UiStyle { Color = TextCjk },
                             },
                         ],
@@ -319,10 +334,10 @@ public static class Game
                         Style = new UiStyle
                         {
                             Position = PositionMode.Absolute,
-                            Left = DimensionValue.Px(10),
-                            Top = DimensionValue.Px(height - 100),
+                            Left = margin,
+                            Top = top,
                             Width = DimensionValue.Px(gridWidth),
-                            Height = DimensionValue.Px(90),
+                            Height = gridHeight,
                         },
                         Children = chunks,
                     },
@@ -330,7 +345,7 @@ public static class Game
             };
         }
 
-        return new UiTree(Build, rt.HudWidth, rt.HudHeight);
+        return new UiTree(Build, initialWidth, initialHeight);
     }
 
     private static readonly SystemDefinition InputSystem = SystemDefinition.Define(
@@ -403,26 +418,6 @@ public static class Game
             foreach (var _ in ctx.MessagesReader("toggles").Read())
             {
                 rt.MemoEnabled = !rt.MemoEnabled;
-            }
-
-            var views = ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource);
-            if (views is not null)
-            {
-                for (var i = 0; i < views.Views.Count; i++)
-                {
-                    var v = views.Views[i];
-                    if (v.Window == "main" && v.Path.Id == "icicle.forwardPlus")
-                    {
-                        var (_, _, dw, dh) = v.Viewport;
-                        if (dw > 0 && dh > 0 && (dw != rt.HudWidth || dh != rt.HudHeight))
-                        {
-                            rt.HudWidth = dw;
-                            rt.HudHeight = dh;
-                            rt.HudTree?.SetViewport(dw, dh);
-                        }
-                        break;
-                    }
-                }
             }
 
             var rigs = ctx.Query("rigs");
@@ -700,15 +695,13 @@ public static class Game
             var rt = new RuntimeState
             {
                 Now = () => ctx.Host.Now(),
-                HudWidth = hudW,
-                HudHeight = hudH,
             };
             w.InsertObjectResource(RuntimeRes, rt);
 
             var ui = w.GetObjectResource<UiRuntime>(UiRuntime.Resource);
             if (ui is not null)
             {
-                rt.HudTree = CreateHudTree(rt);
+                rt.HudTree = CreateHudTree(rt, hudW, hudH);
                 ui.SetWindowUi("main", rt.HudTree);
             }
         });

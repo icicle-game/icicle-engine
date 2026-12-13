@@ -1854,6 +1854,16 @@ public static class AnimationPlugin
             return;
         }
         var elem = field.Element;
+        if (elem.Kind == FieldKind.F32 && field.Kind == FieldKind.Vector)
+        {
+            for (var i = 0; i < values.Length; i++)
+            {
+                var itemWord = start + i;
+                var bits = FieldSchema.FloatToCanonicalBits(values[i]);
+                words[fieldBase + itemWord] = mask is not null ? bits ^ mask[itemWord] : bits;
+            }
+            return;
+        }
         for (var i = 0; i < values.Length; i++)
         {
             var itemWord = field.ItemWordOffset(start + i);
