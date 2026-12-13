@@ -100,6 +100,7 @@ public sealed class AdvancedRenderUnitTests
             ["p3"] = BakedMeshCodec.EncodePage(MakePage(10)),
         };
         var gpuDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rangeReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var streamer = new GeometryStreamer(
             session: null,
             store,
@@ -107,7 +108,10 @@ public sealed class AdvancedRenderUnitTests
             maxConcurrentLoads: 4,
             maxMountsPerFrame: 4,
             evictGraceFrames: 1,
-            onWorkReady: null,
+            onWorkReady: () =>
+            {
+                if (gpuDone.Task.IsCompleted) rangeReady.TrySetResult();
+            },
             waitForGpuWork: () => gpuDone.Task);
 
         var mesh = new GeometryMesh
@@ -164,7 +168,7 @@ public sealed class AdvancedRenderUnitTests
 
         // Complete GPU work so retired Page 2 frees its range, then next tick mounts Page 3.
         gpuDone.SetResult();
-        await Task.Delay(20);
+        await rangeReady.Task.WaitAsync(TimeSpan.FromSeconds(5));
         streamer.Tick(); // frame 6
         Assert.Contains(3, store.Mounted);
         Assert.Equal(3, streamer.Stats().Pages.Resident);
