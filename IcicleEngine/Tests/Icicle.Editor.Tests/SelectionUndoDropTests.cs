@@ -238,6 +238,23 @@ public sealed class SelectionUndoDropTests
     }
 
     [Fact]
+    public async Task ConcurrentFileCompletionsAllEnterUndoHistory()
+    {
+        var stack = new UndoStack(Task.FromResult, new SelectionModel());
+        var fileLog = new List<string>();
+        var groups = Enumerable.Range(0, 128).Select(i =>
+        {
+            var gesture = stack.Begin(static _ => "Asset");
+            gesture.Record(UndoWrite.FromAction(new RecordingAction(fileLog, i.ToString())));
+            return gesture;
+        }).ToArray();
+        Parallel.ForEach(groups, gesture => gesture.End());
+        Assert.Equal(groups.Length, stack.Depth);
+        while (stack.CanUndo) await stack.UndoAsync();
+        Assert.Equal(groups.Length, fileLog.Distinct().Count());
+    }
+
+    [Fact]
     public async Task UndoingAllRetainedChangesReturnsToThePositionOfTheLastDroppedChange()
     {
         var stack = new UndoStack(Task.FromResult, new SelectionModel());

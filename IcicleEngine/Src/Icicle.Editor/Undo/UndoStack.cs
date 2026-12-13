@@ -251,7 +251,7 @@ public sealed class UndoStack
             end: last =>
             {
                 fileGesture?.End(last);
-                if (handleRef is not null) _gestures.Remove(handleRef);
+                if (stop is not null && handleRef is not null) _gestures.Remove(handleRef);
                 if (state != GestureState.Open) return;
                 state = GestureState.Ending;
                 if (last is null)
@@ -268,7 +268,7 @@ public sealed class UndoStack
             },
             cancel: async () =>
             {
-                if (handleRef is not null) _gestures.Remove(handleRef);
+                if (stop is not null && handleRef is not null) _gestures.Remove(handleRef);
                 if (state is GestureState.Cancelled or GestureState.Closed) return;
                 state = GestureState.Cancelled;
 
@@ -466,6 +466,13 @@ public sealed class UndoStack
     });
 
     private void Push(OpenGroup group)
+    {
+        // Independent file saves can complete on different threads. Reading the
+        // previous position and appending or joining a group must be atomic.
+        lock (_undos) PushLocked(group);
+    }
+
+    private void PushLocked(OpenGroup group)
     {
         var ops = group.Writes.Ops;
         var actions = group.Writes.Actions;
