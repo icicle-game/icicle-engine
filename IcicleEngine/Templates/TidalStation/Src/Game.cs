@@ -106,6 +106,7 @@ internal sealed class Visitor(World world) : IAsyncDisposable
     {
         ["gi"] = Indirect,
         ["menu"] = Graphics.Open,
+        ["ecsPreference"] = Graphics.ThreadPreference,
         ["aa"] = Graphics.Antialiasing switch { 0 => "off", 1 => "spatial", _ => "temporal" },
         ["ao"] = Graphics.Enabled(Effect.Occlusion),
         ["reflections"] = Graphics.Enabled(Effect.Reflections),

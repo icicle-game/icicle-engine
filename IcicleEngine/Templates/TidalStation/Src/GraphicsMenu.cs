@@ -33,6 +33,16 @@ internal sealed class GraphicsMenu : IAsyncDisposable
     private readonly UiTree _tree;
     private readonly Effect _defaults;
     private readonly SaveStore<JsonObject> _store;
+    private readonly IHostStorage _storage;
+    private static readonly EcsSettings[] ThreadOptions =
+    [
+        new(), new(ExecutorMode.Single), new(ExecutorMode.Parallel, 2),
+        new(ExecutorMode.Parallel, 4), new(ExecutorMode.Parallel, 6), new(ExecutorMode.Parallel, 8),
+    ];
+    private EcsSettings _threads = new();
+    private static bool HasThreads => !OperatingSystem.IsBrowser() && !OperatingSystem.IsIOS();
+    private static int ThreadRow => Rows.Length + 1;
+    public string ThreadPreference => _threads.Workers?.ToString() ?? _threads.Mode.ToString().ToLowerInvariant();
     private Task _write = Task.CompletedTask;
     private bool _closing, _dirty, _saveFailed;
     private int _row;
@@ -54,7 +64,8 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         _defaults = Effect.Indirect | Effect.Occlusion | Effect.Reflections | Effect.Water | Effect.Shafts | Effect.Bloom;
         if (baked && !OperatingSystem.IsAndroid()) _defaults |= Effect.Fps;
         Effects = _defaults;
-        var player = new PlayerStorage(world.GetObjectResource<IHostStorage>(CoreResources.Storage) ?? new MemoryStorage());
+        _storage = world.GetObjectResource<IHostStorage>(CoreResources.Storage) ?? new MemoryStorage();
+        var player = new PlayerStorage(_storage);
         _store = new(player.Settings, "tidal", 1, value => value, node => node!.AsObject());
     }
 
@@ -62,6 +73,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
     {
         try
         {
+            if (HasThreads) _threads = await EcsSettings.LoadAsync(_storage);
             if ((await _store.LoadAsync("graphics"))?.Data is not { } data) return;
             int aa = data["aa"]!.GetValue<int>();
             int flags = data["effects"]!.GetValue<int>();
@@ -105,6 +117,13 @@ internal sealed class GraphicsMenu : IAsyncDisposable
 
     private void Change(int row, int step = 0)
     {
+        if (row == ThreadRow)
+        {
+            _row = row;
+            int index = Array.IndexOf(ThreadOptions, _threads);
+            SetThreads(ThreadOptions[(index + (step < 0 ? -1 : 1) + ThreadOptions.Length) % ThreadOptions.Length]);
+            return;
+        }
         if (row == 0)
         {
             SelectMode((Antialiasing + (step == 0 ? 1 : step) + Modes.Length) % Modes.Length);
@@ -117,10 +136,25 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         _tree.Invalidate();
     }
 
+    private void SetThreads(EcsSettings settings)
+    {
+        _threads = settings;
+        _tree.Invalidate();
+        _write = SaveThreadsAsync(_write, settings);
+    }
+
+    private async Task SaveThreadsAsync(Task previous, EcsSettings settings)
+    {
+        await previous;
+        try { await settings.SaveAsync(_storage); _saveFailed = false; }
+        catch (Exception) { _saveFailed = true; }
+    }
+
     private void Reset()
     {
         Antialiasing = 2;
         Effects = _defaults;
+        if (HasThreads) SetThreads(new());
         _dirty = true;
         _tree.Invalidate();
     }
@@ -160,7 +194,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         if (Press("KeyR")) Reset();
         if (Press("ArrowDown") || Press("ArrowUp"))
         {
-            int count = Rows.Length + 1;
+            int count = Rows.Length + (HasThreads ? 2 : 1);
             _row = (_row + (Press("ArrowUp") ? -1 : 1) + count) % count;
             _tree.Invalidate();
         }
@@ -183,6 +217,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
             (false, true) => (570, 286),
             _ => (456, 600),
         };
+        if (HasThreads) height += 44;
         double scale = Math.Min(mobile ? 1 : 1.6, Math.Min(w / (width+32), h / (height+48)));
         double margin = (w-width*scale)*.5;
         double left = Math.Round(mobile ? margin : Math.Min(w*.045, margin)), top = Math.Round((h-height*scale)*.5);
@@ -264,10 +299,27 @@ internal sealed class GraphicsMenu : IAsyncDisposable
             Box("knob"+i, x+col-(on ? 43 : 61), yy+(dy-19)/2, 16, 16, on ? ink : muted, radius: 8);
         }
 
+        if (HasThreads)
+        {
+            bool focused = _row == ThreadRow;
+            double yThread = y + (compact ? 4 : 8)*dy;
+            string label = _threads.Mode switch
+            {
+                ExecutorMode.Single => "单线程",
+                ExecutorMode.Parallel => $"{_threads.Workers} 个工作线程",
+                _ => "自动",
+            };
+            Box("threads", 12, yThread, width-24, 40, focused ? active : track, radius: 8,
+                click: () => Change(ThreadRow), name: "ECS 线程");
+            Box("threadsName", 24, yThread, width-162, 40, text: "ECS 线程 · 重启生效", size: 14,
+                color: focused ? accent : white, align: TextAlign.Start);
+            Box("threadsValue", width-158, yThread, 134, 40, text: label+"   ›", size: 14, color: accent, align: TextAlign.End);
+        }
         if (!compact)
         {
-            string hint = _row == 0 ? ModeHints[Antialiasing] : Rows[_row-1].Hint;
-            if (!mobile && _row > 0)
+            string hint = _row == ThreadRow ? "发布版下次启动时应用，启动参数和配置文件优先。" :
+                _row == 0 ? ModeHints[Antialiasing] : Rows[_row-1].Hint;
+            if (!mobile && _row > 0 && _row < ThreadRow)
                 hint += Rows[_row-1].Flag switch { Effect.Indirect => "   G", Effect.Fps => "   F3", _ => "" };
             Box("hint", 24, height-116, width-48, 36, text: _saveFailed ? "设置暂时无法保存" : hint,
                 size: mobile ? 12 : 14, color: muted, align: TextAlign.Start);

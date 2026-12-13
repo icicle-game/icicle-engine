@@ -764,6 +764,7 @@ public static partial class Publish
                     var title = {{safeTitle}};
                     var upscaler = "auto";
                     string? scene = null;
+                    string? executor = null, threads = null;
 
                     for (var i = 0; i < args.Length; i++)
                     {
@@ -771,8 +772,14 @@ public static partial class Publish
                         {
                             case "-h":
                             case "--help":
-                                Console.WriteLine($"{title}\nOptions: --headless --software --adapter <hardware|software> --frames <n> --dt <sec> --width <px> --height <px> --title <text> --upscaler <mode> --scene <path>");
+                                Console.WriteLine($"{title}\nOptions: --headless --software --adapter <hardware|software> --frames <n> --dt <sec> --width <px> --height <px> --title <text> --upscaler <mode> --scene <path> --executor auto|single|parallel --threads <n>");
                                 return 0;
+                            case "--executor":
+                                executor = ++i < args.Length ? args[i] : throw new ArgumentException("Missing --executor value.");
+                                break;
+                            case "--threads":
+                                threads = ++i < args.Length ? args[i] : throw new ArgumentException("Missing --threads value.");
+                                break;
                             case "--headless": headless = true; break;
                             case "--software": software = true; break;
                             case "--adapter" when i + 1 < args.Length:
@@ -811,13 +818,15 @@ public static partial class Publish
             {{fontReg}}        var bundleDir = AppContext.BaseDirectory;
             {{openAndLaunch}}
 
+                    var storage = DesktopAppHost.PlayerStorageFor(title, launch);
+                    var ecs = await PublishedEcs.ResolveAsync(bundleDir, storage, executor, threads, cts.Token).ConfigureAwait(false);
                     var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
                     {
                         StopOnFailure = true,
                         MaxFrames = maxFrames,
                         Host = new DesktopAppHostOptions
                         {
-                            App = launch,
+                            App = launch with { ExecutorMode = ecs.Mode, Threads = ecs.Workers },
                             FixedDt = fixedDt,
                             Upscaler = upscaler,
                             WatchCode = false,

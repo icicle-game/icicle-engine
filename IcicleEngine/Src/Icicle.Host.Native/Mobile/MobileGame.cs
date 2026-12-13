@@ -14,6 +14,7 @@ public sealed class MobileGame : IAsyncDisposable
     public MobileSurface Surface { get; } = new(OperatingSystem.IsAndroid() ? GpuTextureFormat.Rgba8Unorm : GpuTextureFormat.Bgra8Unorm);
     public App? App { get; private set; }
     public IHostAudio? Audio { get; set; }
+    public string? RuntimeDirectory { get; init; }
 
     private static INativeGpu Gpu => NativeGpuFactory.Create(GpuAdapterPreference.Hardware);
 
@@ -47,9 +48,13 @@ public sealed class MobileGame : IAsyncDisposable
         if (_bundle is not null) throw new InvalidOperationException("The mobile game has already started.");
         _bundle = await ContentPackStore.OpenPackBundleAsync(root, game, ct);
         var scene = await _bundle.ReadSceneAsync(cancellationToken: ct);
+        var backend = new NativeStorage(storage);
+        var settings = OperatingSystem.IsIOS() ? new EcsSettings(ExecutorMode.Single) :
+            await PublishedEcs.ResolveAsync(RuntimeDirectory ?? storage,
+                PlayerStorage.ForProject(backend, _bundle.Project.Manifest.StorageId), ct: ct);
         var host = new NativeHost(new()
         {
-            Name = "mobile", Root = root, Files = _bundle.HostFiles, Storage = new NativeStorage(storage),
+            Name = "mobile", Root = root, Files = _bundle.HostFiles, Storage = backend,
             Input = Lifecycle.Input, Audio = Audio, GpuDevice = GetDevice, GpuBackend = OperatingSystem.IsIOS() ? "metal" : "vulkan",
             PresentationTargets = new Dictionary<string, IPresentationTarget> { ["main"] = Surface },
         });
@@ -60,7 +65,7 @@ public sealed class MobileGame : IAsyncDisposable
             PluginRef.From(_bundle.AssetPlugin),
             .. extras,
             PluginRef.From(game),
-        ], Host: host, Mode: AppMode.Play, ExecutorMode: ExecutorMode.Single));
+        ], Host: host, Mode: AppMode.Play, ExecutorMode: settings.Mode, Workers: settings.Workers));
         await App.StartAsync(ct);
         if (scene is not null) SceneCodec.LoadScene(App.World, scene, SceneLoadMode.Replace);
         Lifecycle.Start(App);

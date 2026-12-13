@@ -17,7 +17,7 @@ namespace Icicle.Published;
 public sealed partial class MainActivity : Activity, ISurfaceHolderCallback, Choreographer.IFrameCallback, AudioManager.IOnAudioFocusChangeListener
 {
     private readonly CancellationTokenSource _shutdown = new();
-    private readonly MobileGame _game = new();
+    private MobileGame _game = null!;
     private GameView _view = null!;
     private nint _window;
     private bool _failed, _started, _pending;
@@ -34,6 +34,7 @@ public sealed partial class MainActivity : Activity, ISurfaceHolderCallback, Cho
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
+        _game = new MobileGame { RuntimeDirectory = GetExternalFilesDir(null)?.AbsolutePath };
         _view = new GameView(this, _game.Lifecycle.Input);
         _view.Holder!.AddCallback(this);
         _view.Holder.SetFormat(Format.Rgba8888);

@@ -54,6 +54,59 @@ public sealed class ContentPackStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task PublishedThreadsRespectPlayerFileAndLaunchOverrides()
+    {
+        var storage = new NativeStorage(_tempRoot);
+        Assert.Equal(new EcsSettings(), await PublishedEcs.ResolveAsync(_tempRoot, storage));
+        var saved = new EcsSettings(ExecutorMode.Parallel, 2);
+        await saved.SaveAsync(storage);
+        Assert.Equal(saved, await PublishedEcs.ResolveAsync(_tempRoot, new NativeStorage(_tempRoot)));
+        var path = Path.Combine(_tempRoot, "runtime.toml");
+        await File.WriteAllTextAsync(path, "[ecs]\nexecutor = \"single\"");
+        Assert.Equal(ExecutorMode.Single, (await PublishedEcs.ResolveAsync(_tempRoot, storage)).Mode);
+        Assert.Equal(new EcsSettings(ExecutorMode.Parallel, 4),
+            await PublishedEcs.ResolveAsync(_tempRoot, storage, threads: "4"));
+        Assert.Equal(new EcsSettings(), await PublishedEcs.ResolveAsync(_tempRoot, storage, executor: "auto"));
+        await File.WriteAllTextAsync(path, "executor = \"parallel\"\nworkers = 3");
+        Assert.Equal(new EcsSettings(ExecutorMode.Parallel, 3), await PublishedEcs.ResolveAsync(_tempRoot, storage));
+        File.Delete(path);
+        Assert.Equal(saved, await PublishedEcs.ResolveAsync(_tempRoot, storage));
+        await new EcsSettings().SaveAsync(storage);
+        Assert.Equal(new EcsSettings(), await PublishedEcs.ResolveAsync(_tempRoot, storage));
+        Assert.Equal(new EcsSettings(), EcsSettings.Parse("[ecs]\nexecutor = \"auto\"\nworkers = 0"));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () =>
+            await PublishedEcs.ResolveAsync(_tempRoot, storage, threads: "257"));
+        await Assert.ThrowsAsync<IcicleError>(async () =>
+            await PublishedEcs.ResolveAsync(_tempRoot, storage, threads: "0"));
+    }
+
+    [Fact]
+    public async Task PublishedThreadsReportUnreadableFileUnlessOverridden()
+    {
+        Directory.CreateDirectory(Path.Combine(_tempRoot, "runtime.toml"));
+        var storage = new MemoryStorage();
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
+            await PublishedEcs.ResolveAsync(_tempRoot, storage));
+        Assert.Equal(new EcsSettings(ExecutorMode.Single),
+            await PublishedEcs.ResolveAsync(_tempRoot, storage, executor: "single"));
+    }
+
+    [Theory]
+    [InlineData("executor = \"unknown\"")]
+    [InlineData("workers = -1")]
+    [InlineData("workers = 2147483647")]
+    [InlineData("workers = 1.5")]
+    [InlineData("workers = [4]")]
+    [InlineData("worker = 3")]
+    [InlineData("executor = \"single\"\nworkers = 2")]
+    public async Task PublishedThreadsRejectInvalidOverrides(string contents)
+    {
+        await File.WriteAllTextAsync(Path.Combine(_tempRoot, "runtime.toml"), contents);
+        await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await PublishedEcs.ResolveAsync(_tempRoot, new MemoryStorage()));
+    }
+
+    [Fact]
     public async Task MobileInstallerKeepsPreviousContentOnAbortedOrCorruptUpgrade()
     {
         const string pack = "content/base-4.icpak";
@@ -82,7 +135,16 @@ public sealed class ContentPackStoreTests : IDisposable
         {
             await game.StartAsync(root, Path.Combine(_tempRoot, "storage"), new PluginDefinition("test.empty"), [], default);
             Assert.NotNull(game.App);
+            Assert.Equal("parallel", game.App.ExecutorKind);
+            Assert.Equal(Math.Max(1, Environment.ProcessorCount - 2), game.App.Threads);
             Assert.Equal("old", Encoding.UTF8.GetString(await game.App.Host.Files!.ReadAsync("Assets/msg.txt")));
+            await new EcsSettings(ExecutorMode.Single).SaveAsync(game.App.World.GetObjectResource<IHostStorage>(CoreResources.Storage)!);
+            Assert.Equal("parallel", game.App.ExecutorKind);
+        }
+        await using (var next = new MobileGame())
+        {
+            await next.StartAsync(root, Path.Combine(_tempRoot, "storage"), new PluginDefinition("test.empty"), [], default);
+            Assert.Equal("single", next.App!.ExecutorKind);
         }
         data[^1] ^= 0xff;
         await Assert.ThrowsAsync<InvalidDataException>(() => MobileContent.InstallAsync(cache, pack, Open));

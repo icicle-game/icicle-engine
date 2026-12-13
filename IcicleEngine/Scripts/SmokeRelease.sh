@@ -41,5 +41,10 @@ for profile in split aot; do
   command -v cygpath > /dev/null && [[ -n "$entry" ]] && entry="$(cygpath -u "$entry")"
   [[ -n "$entry" && -f "$entry" ]] || { echo "error: publish --profile $profile reported no executable" >&2; exit 1; }
   step "$entry" --headless --frames 10
+  step "$entry" --headless --frames 2 --executor parallel --threads 2
+  if "$entry" --headless --frames 2 --threads 0; then
+    echo "error: $profile accepted an invalid worker count" >&2
+    exit 1
+  fi
 done
 echo "smoke ok: $(basename "$archive")"

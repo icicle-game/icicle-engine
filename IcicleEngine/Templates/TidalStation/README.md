@@ -35,6 +35,8 @@ Press **Esc** or **F1** to open the Chinese graphics panel. Click a setting or u
 
 Choose Off, Spatial or Temporal anti-aliasing. Temporal is the default and accumulates subpixel samples on a stable output grid. Spatial smooths the current frame only. The other controls toggle indirect light, ambient occlusion, screen-space reflections, reflected scenery in water, volumetric light, bloom and the FPS overlay. The FPS overlay appears during gameplay with the menu closed.
 
+In published desktop and Android builds, select **ECS 线程** to cycle through Auto, Single and 2, 4, 6 or 8 ECS workers. Restart the game to apply the saved preference. Desktop launch arguments such as `--executor parallel --threads 4` take precedence over `runtime.toml`, which takes precedence over the saved preference. Reset restores Auto.
+
 ## Run
 
 From a checkout, use the editor's **Tidal Station** template or the CLI.

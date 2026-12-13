@@ -87,6 +87,31 @@ python3 IcicleEngine/Scripts/SmokeLanternDesktop.py --out DesktopShots
 ICICLE_HEADED=1 ICICLE_RESIZE_CYCLES=16 node IcicleEngine/Scripts/SmokeLanternTrail.cjs http://127.0.0.1:8080 WebShots
 ```
 
+### 发布版的 ECS 工作线程
+
+用 v1.11.0 或更新版本重新发布一次游戏，即可在桌面 AOT、split 和 Android 上调整 ECS 线程。默认 `auto` 在宿主支持并行时使用 `max(1, 可用逻辑处理器数 - 2)` 个工作线程。线程数只控制 ECS 工作线程，系统之间的数据依赖仍决定哪些任务可以并行。
+
+每次启动从上到下选用第一个可用来源，整组选项一起生效，来源之间不合并。
+
+1. 桌面游戏的启动参数。运行 `./Trail --executor parallel --threads 4` 使用四个工作线程，`./Trail --executor single` 使用单线程。单次覆盖不会修改存档。这里的 `--threads` 取 1 到 256 的整数，与发布 Web 包时的布尔开关用途不同。
+2. `runtime.toml`。桌面放在游戏可执行文件旁，Android 放在应用的外部文件目录（通常为 `Android/data/<包名>/files/`）。删除文件即可恢复玩家设置。
+3. 游戏保存的玩家偏好。水电站的画面设置里可点击「ECS 线程」切换自动、单线程或 2、4、6、8 个工作线程。保存后完全退出游戏并重新启动。
+
+以下配置指定四个工作线程。可将 `executor` 改为 `"auto"`、`"single"` 或 `"parallel"`。`workers` 可省略或填 0 以使用默认数量。单线程模式请省略它或填 0。错误的配置会阻止启动，可修改或移除文件后重试。
+
+```toml
+[ecs]
+executor = "parallel"
+workers = 4
+```
+
+其他游戏也可从设置菜单直接保存偏好。把 `new EcsSettings(ExecutorMode.Parallel, 4)` 换成 `new EcsSettings()` 可清除偏好。
+
+```csharp
+var storage = world.GetObjectResource<IHostStorage>(CoreResources.Storage)!;
+await new EcsSettings(ExecutorMode.Parallel, 4).SaveAsync(storage);
+```
+
 ## 原生移动工程
 
 从源码检出目录执行。导出会复制游戏代码、清单和内容包，并引用本地引擎项目与原生库。移动端不支持桌面分包、跳过烘焙或 Web 的线程开关。更新应用时保持原有项目标识、应用 ID 和签名。构建产物放在独立目录，避免移动端的 Roslyn 排除设置污染开发用的 obj 目录。

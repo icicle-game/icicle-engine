@@ -53,6 +53,19 @@ public sealed class SplitPublishTests : IDisposable
     }
 
     [Fact]
+    public void PublishedDesktopLaunchersApplyRuntimeSettingsBeforeStarting()
+    {
+        foreach (var source in new[] { Publish.GenerateDesktopSplitProgram("demo"),
+            Publish.GenerateDesktopProgram("game", "demo"), Publish.GenerateDesktopProgram("game", "demo", includeImporters: true) })
+        {
+            Assert.Contains("case \"--executor\"", source);
+            Assert.Contains("case \"--threads\"", source);
+            Assert.Contains("PublishedEcs.ResolveAsync", source);
+            Assert.Contains("ExecutorMode = ecs.Mode, Threads = ecs.Workers", source);
+        }
+    }
+
+    [Fact]
     public void PublishedGamesUseTheProjectStorageIdAcrossHosts()
     {
         const string id = "abcdef1234567890abcdef1234567890";
