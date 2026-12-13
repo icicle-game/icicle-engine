@@ -44,6 +44,8 @@
   },
   "start": {
     "templateCliffGate": "山门",
+    "templateTidalStation": "潮汐站",
+    "templateHintTidalStation": "第一人称探索临海水电站，含机组大厅、控制室与自动导览",
     "templateHintCliffGate": "分块地形、局部笔刷与逻辑图控制的山门",
     "brand": "icicle",
     "newProject": "新建项目",

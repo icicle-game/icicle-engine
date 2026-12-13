@@ -1,5 +1,8 @@
 using System.Text.Json.Nodes;
 using Icicle.Cli.Bench;
+using Icicle.Core;
+using Icicle.Host.Native;
+using Icicle.UI;
 
 namespace Icicle.Cli.Tests;
 
@@ -288,6 +291,7 @@ public sealed class BenchAndStressTests : IDisposable
     [InlineData("pbr-env-probes", "Templates/PbrEnvProbes", "checks.run")]
     [InlineData("world-streaming", "Templates/WorldStreaming", "checks.run")]
     [InlineData("character-rig", "Templates/CharacterRig", "checks.run")]
+    [InlineData("tidal-station", "Templates/TidalStation", "checks.run", "--config", "icicle.render={\"width\":320,\"height\":180}")]
     [InlineData("crowd", "Templates/Crowd", "checks.run", "--seed", "7", "--shot", "10:start", "--shot", "120:end")]
     [InlineData("orrery", "Templates/Orrery", "checks.run", "--seed", "7", "--shot", "10:start", "--shot", "120:end")]
     [InlineData("showcase", "Templates/Showcase", "checks.run", "--seed", "7", "--frames", "120", "--shot", "1:start", "--shot", "120:end")]
@@ -362,6 +366,85 @@ public sealed class BenchAndStressTests : IDisposable
         var (code, stdout, stderr) = await ExecAsync(
             ["run", projectDir, "--script", scriptPath, "--adapter", "software"]);
         Assert.True(code == 0, $"{relDir} ignored ArrowDown from input.send (exit {code}):\nOUT: {stdout}\nERR: {stderr}");
+    }
+
+    [Fact]
+    public async Task TidalStationRendersTheCauseway()
+    {
+        var (code, stdout, stderr) = await ExecAsync(["run", Path.Combine(RepoRoot(), "Templates/TidalStation"),
+            "--adapter", "software", "--config", "icicle.render={\"width\":320,\"height\":180}",
+            "--frames", "1", "--shot", "1:causeway", "--out", _tempRoot]);
+        Assert.True(code == 0, stdout + stderr);
+        var shot = NativePng.Decode(await File.ReadAllBytesAsync(Path.Combine(_tempRoot, "causeway.png")));
+        var colors = new HashSet<int>();
+        for (int i = 0; i < shot.Data.Length; i += 4)
+            colors.Add(shot.Data[i] << 16 | shot.Data[i + 1] << 8 | shot.Data[i + 2]);
+        Assert.True(colors.Count > 500, $"Only {colors.Count} colors in the station frame.");
+    }
+
+    [Fact]
+    public async Task UiAnimationStressPaintsEveryCardAndLabelInsideTheViewport()
+    {
+        await using var started = await HeadlessRunner.StartHeadlessAppAsync(new RunOptions
+        {
+            GamePath = Path.Combine(RepoRoot(), "Templates/StressUiAnimation"),
+            ExtraPlugins = CliEnginePlugins.Default,
+        }, CancellationToken.None);
+        var app = started.App;
+        await app.Assets.SettledAsync();
+        var ui = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;
+        var surface = ui.WindowSurface("main")!;
+        var tree = surface.Tree;
+        var list = new UiInstanceList();
+
+        void Check(int nodes, int count, int width, int height, double scale = 1)
+        {
+            tree.Paint(list, new UiPaintTarget(width, height, scale, ui.Atlas, Surface: surface));
+            Assert.Equal(nodes, tree.PaintList.Count);
+            var cards = tree.PaintList.Where(e => e.Key.StartsWith("card-", StringComparison.Ordinal) && e.Node.Text is null).ToArray();
+            Assert.Equal(count, cards.Length);
+            foreach (var row in cards.GroupBy(e => Math.Round(e.Y, 4)))
+            {
+                double right = 0;
+                foreach (var card in row.OrderBy(e => e.X))
+                {
+                    Assert.True(card.X >= right - 0.001, $"{card.Id} overlaps the preceding card");
+                    right = card.X + card.Width;
+                }
+            }
+            foreach (var e in tree.PaintList)
+            {
+                Assert.True(tree.CutText(e) is null, $"{e.Id} is truncated at {width} x {height} at {scale}x");
+                Assert.True(e.X >= -0.001 && e.Y >= -0.001 && e.Width > 0 && e.Height > 0
+                    && e.X + e.Width <= width / scale + 0.001 && e.Y + e.Height <= height / scale + 0.001,
+                    $"{e.Id} {e.Rect} is outside {width} x {height} at {scale}x");
+            }
+            // Each card draws one box plus UNIT-0000, 60J 00% and a two-character CJK state.
+            Assert.True(list.Count >= count * (1 + 9 + 6 + 2), $"Only {list.Count} instances for {count} cards");
+        }
+
+        void Step(string? code = null)
+        {
+            if (code is not null)
+                ui.QueueInput([new KeyInputEvent("main", KeyPhase.Down, code, code), new KeyInputEvent("main", KeyPhase.Up, code, code)]);
+            app.Step(1.0 / 60);
+        }
+
+        Step();
+        Step("ArrowUp");
+        Step("ArrowUp");
+        Check(12000, 2996, 640, 360);
+        Check(12000, 2996, 1280, 720);
+        Check(12000, 2996, 1280, 720, 2);
+        Check(12000, 2996, 320, 180);
+        Step("KeyB");
+        Check(12000, 2996, 720, 1280);
+        Step("ArrowDown");
+        Check(4000, 996, 640, 360);
+        Step("ArrowDown");
+        Check(1000, 246, 640, 360);
+        Step("ArrowDown");
+        Check(64, 14, 640, 360);
     }
 
     [Fact]

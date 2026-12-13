@@ -33,6 +33,7 @@ public sealed class ExamplesAndTemplatesTests
         { "Templates/VirtualGeometry", "e832kyftpd" },
         { "Templates/WorldStreaming", "ws7m2k9p4a" },
         { "Templates/CharacterRig", "cr7m2k9p4a" },
+        { "Templates/TidalStation", "ts7m2k9p4a" },
     };
 
     private static string RepoRoot()

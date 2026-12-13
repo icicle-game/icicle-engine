@@ -1,0 +1,98 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 1
+call = "tide.status"
+[steps.expect]
+tour = false
+zone = "causeway"
+atStart = true
+
+[[steps]]
+frame = 2
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyW", phase = "down" }]
+
+[[steps]]
+frame = 4
+call = "tide.status"
+[steps.expect]
+tour = false
+atStart = false
+ambience = 4
+
+[[steps]]
+frame = 4
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyW", phase = "up" }, { kind = "key", code = "KeyT", phase = "down" }, { kind = "key", code = "KeyT", phase = "up" }]
+
+[[steps]]
+frame = 6
+call = "tide.status"
+[steps.expect]
+tour = true
+tourClear = true
+
+[[steps]]
+frame = 7
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyR", phase = "down" }, { kind = "key", code = "KeyR", phase = "up" }]
+
+[[steps]]
+frame = 9
+call = "tide.status"
+[steps.expect]
+tour = false
+atStart = true
+
+[[steps]]
+frame = 10
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Digit3", phase = "down" }, { kind = "key", code = "Digit3", phase = "up" }]
+
+[[steps]]
+frame = 12
+call = "tide.status"
+[steps.expect]
+zone = "hall"
+
+[[steps]]
+frame = 13
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Digit5", phase = "down" }, { kind = "key", code = "Digit5", phase = "up" }]
+
+[[steps]]
+frame = 15
+call = "tide.status"
+[steps.expect]
+zone = "control"
+
+[[steps]]
+frame = 16
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyE", phase = "down" }, { kind = "key", code = "KeyE", phase = "up" }]
+
+[[steps]]
+frame = 18
+call = "tide.status"
+[steps.expect]
+zone = "control"
+running = 5
+
+[[steps]]
+frame = 19
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyE", phase = "down" }, { kind = "key", code = "KeyE", phase = "up" }]
+
+[[steps]]
+frame = 21
+call = "tide.status"
+[steps.expect]
+running = 6

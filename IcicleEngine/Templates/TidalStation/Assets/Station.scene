@@ -1,0 +1,23 @@
+id = "ts8s1t2v3w"
+format = "icicle.scene@1"
+
+[components]
+"icicle.Camera" = 1
+"icicle.Projection" = 1
+"icicle.Transform" = 1
+
+[[entities]]
+id = "visitor"
+
+[entities.components."icicle.Camera"]
+path = "tide.station"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 1.05
+near = 0.06
+far = 1800.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.68, 32.0]
+rotation = [0.0, 0.0, 0.0, 1.0]

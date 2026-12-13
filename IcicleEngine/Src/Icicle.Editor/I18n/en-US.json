@@ -44,6 +44,8 @@
   },
   "start": {
     "templateCliffGate": "Cliff Gate",
+    "templateTidalStation": "Tidal Station",
+    "templateHintTidalStation": "Explore a coastal power station on foot or take a guided tour",
     "templateHintCliffGate": "A mountain pass with editable terrain and a gate controlled by a logic graph",
     "brand": "icicle",
     "newProject": "New Project",

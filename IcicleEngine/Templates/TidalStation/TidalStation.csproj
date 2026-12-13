@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Src/**/*.cs" />
+    <ProjectReference Include="../../Src/Icicle.Core/Icicle.Core.csproj" />
+    <ProjectReference Include="../../Src/Icicle.Gpu/Icicle.Gpu.csproj" />
+    <ProjectReference Include="../../Src/Icicle.Render/Icicle.Render.csproj" />
+    <ProjectReference Include="../../Src/Icicle.Audio/Icicle.Audio.csproj" />
+  </ItemGroup>
+</Project>

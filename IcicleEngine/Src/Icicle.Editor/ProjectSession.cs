@@ -173,6 +173,7 @@ public sealed class ProjectController
             ["ui-upscale"] = ("templateUiUpscale", "templateHintUiUpscale"),
             ["lantern-trail"] = ("templateLanternTrail", "templateHintLanternTrail"),
             ["cliff-gate"] = ("templateCliffGate", "templateHintCliffGate"),
+            ["tidal-station"] = ("templateTidalStation", "templateHintTidalStation"),
             ["world-streaming"] = ("templateWorldStreaming", "templateHintWorldStreaming"),
             ["character-rig"] = ("templateCharacterRig", "templateHintCharacterRig"),
             ["stress-ecs-geometry"] = ("templateStressEcsGeometry", "templateHintStressEcsGeometry"),

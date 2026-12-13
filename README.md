@@ -54,6 +54,10 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Pass --script Pass/check
 ### Create, Run, Edit, and Publish a Project
 
 ```bash
+# Explore Tidal Station in first person. Press T for the 96-second tour.
+dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- new Station --template tidal-station
+dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Station --adapter hardware
+
 # Create a new 3D project from a built-in template
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- new my-game --template 3d
 
