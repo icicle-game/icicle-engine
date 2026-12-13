@@ -139,22 +139,23 @@ internal sealed class Visitor(World world) : IAsyncDisposable
 
     private bool Move(float dt)
     {
-        if (Graphics.HandleInput(_input))
+        if (Graphics.HandleInput(_input, _frame, dt))
         {
             Lock(false);
             return false;
         }
+        var touch = Graphics.Touch;
         bool reset = false;
         for (int i = 0; i < Bookmarks.Length; i++)
         {
-            if (!_input.IsKeyJustPressed(Bookmarks[i]) && !(i == 0 && _input.IsKeyJustPressed("KeyR"))) continue;
+            if (touch.Bookmark != i && !_input.IsKeyJustPressed(Bookmarks[i]) && !(i == 0 && _input.IsKeyJustPressed("KeyR"))) continue;
             _tour = false;
             reset = true;
             (_eye, _yaw, _pitch) = Layout.Views[i];
             _height = Entrance.Y;
             _speed = _lift = _stride = 0;
         }
-        if (_input.IsKeyJustPressed("KeyT"))
+        if (_input.IsKeyJustPressed("KeyT") || touch.Tour)
         {
             reset = true;
             _tour = !_tour;
@@ -174,7 +175,13 @@ internal sealed class Visitor(World world) : IAsyncDisposable
         else
         {
             Walk(dt);
-            if (_input.IsKeyJustPressed("KeyE")) SwitchUnit();
+        }
+        bool use = _input.IsKeyJustPressed("KeyE") || touch.Use;
+        if (touch.Active || use)
+        {
+            int unit = _tour ? -1 : NearbyUnit();
+            if (unit >= 0 && use) Running ^= 1u << unit;
+            if (touch.Active) touch.Sync(_tour, unit, unit >= 0 && (Running & (1u << unit)) != 0);
         }
         return reset;
     }
@@ -210,7 +217,7 @@ internal sealed class Visitor(World world) : IAsyncDisposable
         return new TransformData(_eye, new(q.X, q.Y, q.Z, q.W), Vector3.One);
     }
 
-    private void SwitchUnit()
+    private int NearbyUnit()
     {
         int index = -1;
         if (_eye.Z is < -71 and > -81 && MathF.Abs(_eye.X) < 6.6f)
@@ -228,7 +235,7 @@ internal sealed class Visitor(World world) : IAsyncDisposable
                 }
             }
         }
-        if (index >= 0) Running ^= 1u << index;
+        return index;
     }
 
     private int Axis(string positive, string negative) =>
@@ -236,20 +243,24 @@ internal sealed class Visitor(World world) : IAsyncDisposable
 
     private void Walk(float dt)
     {
-        if (_locked || _input.IsMouseDown(2))
+        var touch = Graphics.Touch;
+        if (touch.Active) Lock(false);
+        else if (_locked || _input.IsMouseDown(2))
         {
             _yaw -= (float)_input.MouseDelta.Dx * .0024f;
             _pitch -= (float)_input.MouseDelta.Dy * .0024f;
         }
-        if (_input.IsMouseJustPressed(0)) Lock(true);
-        _yaw += Axis("ArrowLeft", "ArrowRight") * 1.6f * dt;
-        _pitch = Math.Clamp(_pitch + Axis("ArrowUp", "ArrowDown") * 1.4f * dt, -1.46f, 1.46f);
-        bool crouch = _input.IsKeyDown("ControlLeft");
-        float pace = crouch ? 1.65f : _input.IsKeyDown("ShiftLeft") ? 6.4f : 3.45f;
+        if (!touch.Active && _input.IsMouseJustPressed(0)) Lock(true);
+        _yaw += Axis("ArrowLeft", "ArrowRight") * 1.6f * dt - touch.Look.X;
+        _pitch = Math.Clamp(_pitch + Axis("ArrowUp", "ArrowDown") * 1.4f * dt - touch.Look.Y, -1.46f, 1.46f);
+        bool crouch = _input.IsKeyDown("ControlLeft") || touch.Crouch;
+        float pace = crouch ? 1.65f : _input.IsKeyDown("ShiftLeft") || touch.Stick.LengthSquared() > 1.5f ? 6.4f : 3.45f;
         var direction = new Vector3(Axis("KeyD", "KeyA"), 0, Axis("KeyS", "KeyW"));
+        if (touch.Stick.LengthSquared() > .02f) direction += new Vector3(touch.Stick.X, 0, touch.Stick.Y);
         if (direction != Vector3.Zero)
         {
-            Vector3 step = Vector3.Transform(Vector3.Normalize(direction), Quaternion.CreateFromAxisAngle(Vector3.UnitY, _yaw)) * pace * dt;
+            if (direction.LengthSquared() > 1) direction = Vector3.Normalize(direction);
+            Vector3 step = Vector3.Transform(direction, Quaternion.CreateFromAxisAngle(Vector3.UnitY, _yaw)) * pace * dt;
             var previous = _eye;
             int count = (int)(step.Length() / .11f) + 1;
             step /= count;
@@ -260,7 +271,7 @@ internal sealed class Visitor(World world) : IAsyncDisposable
             }
             _stride += Vector3.Distance(previous, _eye) * 3.8f;
         }
-        if (_input.IsKeyJustPressed("Space") && _lift == 0 && !crouch) _speed = 4.2f;
+        if ((_input.IsKeyJustPressed("Space") || touch.Jump) && _lift == 0 && !crouch) _speed = 4.2f;
         _speed -= dt * 12;
         _lift = Math.Max(0, _lift + _speed * dt);
         if (_lift == 0) _speed = 0;

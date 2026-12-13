@@ -292,6 +292,7 @@ public sealed class BenchAndStressTests : IDisposable
     [InlineData("world-streaming", "Templates/WorldStreaming", "checks.run")]
     [InlineData("character-rig", "Templates/CharacterRig", "checks.run")]
     [InlineData("tidal-station", "Templates/TidalStation", "checks.run", "--config", "icicle.render={\"width\":320,\"height\":180}")]
+    [InlineData("tidal-station", "Templates/TidalStation", "touch.run", "--config", "icicle.render={\"width\":320,\"height\":180}")]
     [InlineData("crowd", "Templates/Crowd", "checks.run", "--seed", "7", "--shot", "10:start", "--shot", "120:end")]
     [InlineData("orrery", "Templates/Orrery", "checks.run", "--seed", "7", "--shot", "10:start", "--shot", "120:end")]
     [InlineData("showcase", "Templates/Showcase", "checks.run", "--seed", "7", "--frames", "120", "--shot", "1:start", "--shot", "120:end")]

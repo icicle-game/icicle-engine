@@ -14,11 +14,20 @@ Explore a coastal hydroelectric plant in first person. Start on the causeway and
 | E | Toggle the nearest generator, or the channel in front of you in the control room |
 | T | Start the 96-second tour or return to free movement at the current position |
 | G | Toggle the indoor indirect light from the baked probe grid |
-| F3 | Toggle the frame rate at the upper left. It starts visible in packaged games |
+| F3 | Toggle the frame rate at the upper left. It starts visible in packaged games except on Android |
 | R | Return to the causeway |
 | 1 to 8 | Causeway, entrance, hall, gallery, control room, spillway, unit 04, reservoir |
 | 9 | Inspect the operator chair and console |
 | 0 | Read unit 03 at the control desk. Use E to stop and restart it |
+
+## Android touch controls
+
+Drag anywhere on the left half to move. Drag farther to run and lift your finger to stop. Swipe on the right half to look around, including while moving. Both portrait and landscape are supported.
+
+- Tap the jumping figure to jump. Tap the crouching figure to crouch and tap it again to stand.
+- Near a generator or at the control desk, tap **停止** or **启动** to switch the indicated unit off or on.
+- The top-right toolbar contains Home, Camera, Play and Settings. Home returns to the causeway. Camera cycles through ten viewpoints. Play starts the tour and changes to Stop so you can resume walking.
+- Tap the gear to adjust graphics or show the frame rate, then **返回游戏** to save and return.
 
 ## Graphics settings
 
@@ -34,6 +43,7 @@ From a checkout, use the editor's **Tidal Station** template or the CLI.
 dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- new Station --template tidal-station
 dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Station --adapter hardware
 dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- run Station --script Station/checks.run --adapter software --config 'icicle.render={"width":320,"height":180}'
+dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- run Station --script Station/touch.run --adapter software --config 'icicle.render={"width":320,"height":180}'
 ```
 
 The 96-second tour uses the same camera and sounds as free movement. The visitor starts on foot. Hold W to follow the center lane through the hall and cable gallery to the consoles. Each powered machine has an animated cooling fan. Cutting power changes the indicators, lets the fan coast down and changes the local sound mix. The six displays show simulated power, fan speed, flow and one minute of load history.

@@ -1,0 +1,197 @@
+format = "icicle.run@1"
+
+# First contact enables the overlay on the headless host. Coordinates use a 320 × 180 surface.
+
+[[steps]]
+frame = 1
+call = "input.send"
+[steps.params]
+events = [
+    { kind = "touch", phase = "start", touchId = 0, x = 50, y = 130 },
+    { kind = "touch", phase = "end", touchId = 0, x = 50, y = 130 },
+]
+
+# Sprint forward while the other finger flicks right and lifts between frames.
+
+[[steps]]
+frame = 3
+call = "input.send"
+[steps.params]
+events = [
+    { kind = "touch", phase = "start", touchId = 7, x = 50, y = 135 },
+    { kind = "touch", phase = "start", touchId = 8, x = 210, y = 82 },
+    { kind = "touch", phase = "move", touchId = 7, x = 50, y = 91 },
+    { kind = "touch", phase = "move", touchId = 8, x = 216, y = 82 },
+    { kind = "touch", phase = "end", touchId = 8, x = 255, y = 82 },
+]
+
+[[steps]]
+frame = 6
+call = "tide.status"
+[steps.expect]
+x = { "$gte" = 0.06 }
+z = { "$lte" = 31.8 }
+
+[[steps]]
+frame = 6
+call = "input.send"
+[steps.params]
+events = [
+    { kind = "touch", phase = "cancel", touchId = 7, x = 50, y = 91 },
+]
+
+[[steps]]
+frame = 7
+call = "input.send"
+[steps.params]
+events = [
+    { kind = "touch", phase = "start", touchId = 0, x = 287, y = 142 },
+    { kind = "touch", phase = "end", touchId = 0, x = 287, y = 142 },
+]
+
+[[steps]]
+frame = 10
+call = "tide.status"
+[steps.expect]
+y = { "$gte" = 1.78 }
+z = { "$gte" = 31.65 }
+
+[[steps]]
+frame = 10
+call = "input.send"
+[steps.params]
+events = [
+    { kind = "touch", phase = "start", touchId = 0, x = 210, y = 19 },
+    { kind = "touch", phase = "end", touchId = 0, x = 210, y = 19 },
+]
+
+[[steps]]
+frame = 12
+call = "tide.status"
+[steps.expect]
+atStart = true
+
+[[steps]]
+frame = 12
+call = "input.send"
+[steps.params]
+events = [
+    { kind = "touch", phase = "start", touchId = 0, x = 253, y = 156 },
+    { kind = "touch", phase = "end", touchId = 0, x = 253, y = 156 },
+]
+
+[[steps]]
+frame = 15
+call = "tide.status"
+[steps.expect]
+y = { "$lte" = 1.55 }
+
+# Tap just above the visible tour icon, inside its larger touch target.
+
+[[steps]]
+frame = 15
+call = "input.send"
+[steps.params]
+events = [
+    { kind = "touch", phase = "start", touchId = 0, x = 267, y = 6 },
+    { kind = "touch", phase = "end", touchId = 0, x = 267, y = 6 },
+]
+
+[[steps]]
+frame = 17
+call = "tide.status"
+[steps.expect]
+tour = true
+
+# Leave the tour and advance to the control room.
+
+[[steps]]
+frame = 17
+call = "input.send"
+[steps.params]
+events = [
+    { kind = "touch", phase = "start", touchId = 0, x = 238, y = 19 },
+    { kind = "touch", phase = "end", touchId = 0, x = 238, y = 19 },
+]
+
+[[steps]]
+frame = 19
+call = "input.send"
+[steps.params]
+events = [
+    { kind = "touch", phase = "start", touchId = 0, x = 238, y = 19 },
+    { kind = "touch", phase = "end", touchId = 0, x = 238, y = 19 },
+]
+
+[[steps]]
+frame = 21
+call = "input.send"
+[steps.params]
+events = [
+    { kind = "touch", phase = "start", touchId = 0, x = 238, y = 19 },
+    { kind = "touch", phase = "end", touchId = 0, x = 238, y = 19 },
+]
+
+[[steps]]
+frame = 23
+call = "input.send"
+[steps.params]
+events = [
+    { kind = "touch", phase = "start", touchId = 0, x = 238, y = 19 },
+    { kind = "touch", phase = "end", touchId = 0, x = 238, y = 19 },
+]
+
+[[steps]]
+frame = 25
+call = "tide.status"
+[steps.expect]
+tour = false
+zone = "control"
+
+[[steps]]
+frame = 25
+call = "input.send"
+[steps.params]
+events = [
+    { kind = "touch", phase = "start", touchId = 0, x = 278, y = 107 },
+    { kind = "touch", phase = "end", touchId = 0, x = 278, y = 107 },
+]
+
+[[steps]]
+frame = 27
+call = "tide.status"
+[steps.expect]
+running = 5
+coasting = 1
+
+[[steps]]
+frame = 27
+call = "input.send"
+[steps.params]
+events = [
+    { kind = "touch", phase = "start", touchId = 0, x = 296, y = 19 },
+    { kind = "touch", phase = "end", touchId = 0, x = 296, y = 19 },
+]
+
+[[steps]]
+frame = 29
+call = "tide.status"
+[steps.expect]
+menu = true
+
+# The Android host also sends the primary finger as a pointer for menu clicks.
+
+[[steps]]
+frame = 30
+call = "input.send"
+[steps.params]
+events = [
+    { kind = "pointer", phase = "down", button = 0, buttons = 1, x = 244, y = 145 },
+    { kind = "pointer", phase = "up", button = 0, buttons = 0, x = 244, y = 145 },
+]
+
+[[steps]]
+frame = 33
+call = "tide.status"
+[steps.expect]
+menu = false

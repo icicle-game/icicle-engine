@@ -16,13 +16,13 @@ internal sealed class GraphicsMenu : IAsyncDisposable
 {
     private static readonly (Effect Flag, string Name, string Hint)[] Rows =
     [
-        (Effect.Indirect, "间接光照", "用反弹光照亮室内暗部。   G"),
+        (Effect.Indirect, "间接光照", "用反弹光照亮室内暗部。"),
         (Effect.Occlusion, "环境光遮蔽", "增加物体接触处和缝隙的阴影。"),
         (Effect.Reflections, "屏幕空间反射", "在湿润路面和金属上反射周围景物。"),
         (Effect.Water, "水面倒影", "在水面上绘制岸边建筑和山林。"),
         (Effect.Shafts, "体积光", "显示穿过厂房窗户和水雾的光束。"),
         (Effect.Bloom, "辉光", "让亮部和仪表灯向周围柔和扩散。"),
-        (Effect.Fps, "显示帧率", "在屏幕左上角显示实时帧率。   F3"),
+        (Effect.Fps, "显示帧率", "在屏幕左上角显示实时帧率。"),
     ];
     private static readonly string[] Modes = ["关闭", "空间", "时域 TAA"];
     private static readonly string[] ModeHints =
@@ -38,6 +38,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
     private int _row;
 
     public bool Open { get; private set; }
+    public TouchControls Touch { get; }
     public int Antialiasing { get; private set; } = 2;
     public Effect Effects { get; private set; }
     public bool Enabled(Effect flag) => (Effects & flag) != 0;
@@ -47,10 +48,11 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         _world = world;
         _ui = world.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;
         _tree = new UiTree(Build, 1280, 720);
+        Touch = new TouchControls(_tree);
         var baked = world.GetObjectResource<AssetStore>(CoreResources.Assets)!
             .FindSource("Assets/Station.scene")?.Source.IsBaked == true;
         _defaults = Effect.Indirect | Effect.Occlusion | Effect.Reflections | Effect.Water | Effect.Shafts | Effect.Bloom;
-        if (baked) _defaults |= Effect.Fps;
+        if (baked && !OperatingSystem.IsAndroid()) _defaults |= Effect.Fps;
         Effects = _defaults;
         var player = new PlayerStorage(world.GetObjectResource<IHostStorage>(CoreResources.Storage) ?? new MemoryStorage());
         _store = new(player.Settings, "tidal", 1, value => value, node => node!.AsObject());
@@ -123,28 +125,31 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         _tree.Invalidate();
     }
 
-    public bool HandleInput(InputStateStore input)
+    public bool HandleInput(InputStateStore input, InputFrameStore frame, float dt)
     {
+        if (!Open) Touch.Read(frame, dt);
         bool Press(string code) => input.IsKeyJustPressed(code);
-        if (_closing || Press("F1") || Press("Escape"))
+        bool toggle = _closing || Press("F1") || Press("Escape") || (!Open && Touch.Settings);
+        if (toggle)
         {
             _closing = false;
             Open = !Open;
-            if (Open)
-            {
-                _row = 0;
-                _camera = _world.Spawn([.. UiPlugin.UiHudCamera(), CoreComponents.Transform.Init(TransformData.Identity)]);
-                _tree.Invalidate();
-                _ui.SetWindowUi("main", _tree);
-            }
-            else
-            {
-                _ui.RemoveWindowUi("main");
-                if (_world.Alive(_camera)) _world.Despawn(_camera);
-                Save();
-            }
-            return true;
+            Touch.Cancel();
+            _row = 0;
+            _tree.Invalidate();
+            if (!Open) Save();
         }
+        if ((Open || Touch.Active) && _ui.WindowSurface("main") is null)
+        {
+            _camera = _world.Spawn([.. UiPlugin.UiHudCamera(), CoreComponents.Transform.Init(TransformData.Identity)]);
+            _ui.SetWindowUi("main", _tree);
+        }
+        else if (toggle && !Open && !Touch.Active)
+        {
+            _ui.RemoveWindowUi("main");
+            if (_world.Alive(_camera)) _world.Despawn(_camera);
+        }
+        if (toggle) return true;
         if (Press("KeyG")) Change(1);
         if (Press("F3")) Change(Rows.Length);
         if (!Open)
@@ -167,12 +172,20 @@ internal sealed class GraphicsMenu : IAsyncDisposable
 
     private UiNode Build(IUiBuildContext context)
     {
+        if (!Open) return Touch.Build();
         var nodes = new List<UiNode>();
         double w = _tree.Width, h = _tree.Height;
-        bool compact = h < 460 && w > h;
-        double width = compact ? 570 : 456, height = compact ? 286 : 600;
-        double scale = Math.Min(1.6, Math.Min(w / (width+32), h / (height+48)));
-        double left = Math.Round(Math.Min(w*.045, (w-width*scale)*.5)), top = Math.Round((h-height*scale)*.5);
+        bool mobile = Touch.Active, compact = (mobile || h < 460) && w > h;
+        var (width, height) = (mobile, compact) switch
+        {
+            (true, true) => (540, 304),
+            (true, false) => (348, 548),
+            (false, true) => (570, 286),
+            _ => (456, 600),
+        };
+        double scale = Math.Min(mobile ? 1 : 1.6, Math.Min(w / (width+32), h / (height+48)));
+        double margin = (w-width*scale)*.5;
+        double left = Math.Round(mobile ? margin : Math.Min(w*.045, margin)), top = Math.Round((h-height*scale)*.5);
         var ink = new UiColor(.035, .076, .102, .97);
         var white = new UiColor(.93, .97, 1, 1);
         var muted = new UiColor(.65, .74, .78, 1);
@@ -204,17 +217,26 @@ internal sealed class GraphicsMenu : IAsyncDisposable
             });
         }
 
-        Box("panel", 0, 0, width, height, ink, radius: 14);
-        if (!compact)
+        Box("panel", 0, 0, width, height, ink, radius: mobile ? 20 : 14);
+        if (mobile)
+        {
+            Box("title", 24, 8, 128, 40, text: "画面设置", size: 19, align: TextAlign.Start);
+            Box("station", width-168, 8, 144, 40, text: "TIDAL STATION  /  07", size: 11, color: accent,
+                align: TextAlign.End, font: "mono");
+        }
+        else if (!compact)
         {
             for (int i = 0; i < 3; i++) Box("bar"+i, 26+i*6, 32-i*4, 3, 6+i*4, accent, radius: 1);
             Box("station", 54, 20, 250, 22, text: "TIDAL STATION   /   07", size: 12, color: accent, align: TextAlign.Start, font: "mono");
             Box("size", width-162, 20, 136, 22, text: $"{w:0} × {h:0}", size: 12, color: muted, align: TextAlign.End, font: "mono");
         }
-        Box("title", 24, compact ? 8 : 47, 180, 40, text: "画面设置", size: compact ? 22 : 26, align: TextAlign.Start);
-        Box("keys", width-282, compact ? 8 : 47, 258, 40, text: "上下选择   左右调整", size: 13, color: muted, align: TextAlign.End);
-        double y = compact ? 49 : 100;
-        double col = compact ? width / 2 : width, dy = compact ? 43 : 48;
+        if (!mobile)
+        {
+            Box("title", 24, compact ? 8 : 47, 180, 40, text: "画面设置", size: compact ? 22 : 26, align: TextAlign.Start);
+            Box("keys", width-282, compact ? 8 : 47, 258, 40, text: "上下选择   左右调整", size: 13, color: muted, align: TextAlign.End);
+        }
+        double y = mobile ? 52 : compact ? 49 : 100;
+        double col = compact ? width / 2 : width, dy = compact && !mobile ? 43 : 48;
         for (int i = 0; i <= Rows.Length; i++)
         {
             int index = i;
@@ -223,33 +245,36 @@ internal sealed class GraphicsMenu : IAsyncDisposable
             string title = i == 0 ? "抗锯齿" : Rows[i-1].Name;
             Box("row"+i, x+12, yy, col-24, dy-3, focused ? active : null, radius: 6, click: () => Change(index), name: title);
             if (focused) Box("mark", x+12, yy+9, 3, dy-21, accent, radius: 1);
-            Box("name"+i, x+24, yy, 160, dy-3, text: title, size: 16, color: focused ? accent : white, align: TextAlign.Start);
+            Box("name"+i, x+24, yy, 160, dy-3, text: title, size: mobile ? 14 : 16, color: focused ? accent : white, align: TextAlign.Start);
             if (i == 0)
             {
-                double cell = compact ? 57 : 76;
+                double cell = mobile ? 54 : compact ? 57 : 76;
                 for (int j = 0; j < Modes.Length; j++)
                 {
                     int mode = j;
                     bool selected = Antialiasing == j;
                     Box("aa"+j, col-20-cell*(3-j), yy+(dy-33)/2, cell-3, 30, selected ? accent : track,
-                        compact && mode == 2 ? "时域" : Modes[j], 14, selected ? ink : white, 4, () => SelectMode(mode));
+                        (compact || mobile) && mode == 2 ? "时域" : Modes[j], mobile ? 13 : 14, selected ? ink : white, mobile ? 9 : 4, () => SelectMode(mode));
                 }
                 continue;
             }
             bool on = Enabled(Rows[i-1].Flag);
-            Box("state"+i, x+col-112, yy, 38, dy-3, text: on ? "开启" : "关闭", size: 13, color: on ? accent : muted);
+            if (!mobile) Box("state"+i, x+col-112, yy, 38, dy-3, text: on ? "开启" : "关闭", size: 13, color: on ? accent : muted);
             Box("switch"+i, x+col-64, yy+(dy-25)/2, 40, 22, on ? accent : track, radius: 11);
             Box("knob"+i, x+col-(on ? 43 : 61), yy+(dy-19)/2, 16, 16, on ? ink : muted, radius: 8);
         }
 
         if (!compact)
         {
-            Box("hint", 24, 484, width-48, 36, text: _saveFailed ? "设置暂时无法保存" :
-                _row == 0 ? ModeHints[Antialiasing] : Rows[_row-1].Hint, size: 14, color: muted, align: TextAlign.Start);
-            Box("rule", 24, 524, width-48, 1, track);
+            string hint = _row == 0 ? ModeHints[Antialiasing] : Rows[_row-1].Hint;
+            if (!mobile && _row > 0)
+                hint += Rows[_row-1].Flag switch { Effect.Indirect => "   G", Effect.Fps => "   F3", _ => "" };
+            Box("hint", 24, height-116, width-48, 36, text: _saveFailed ? "设置暂时无法保存" : hint,
+                size: mobile ? 12 : 14, color: muted, align: TextAlign.Start);
+            Box("rule", 24, height-76, width-48, 1, track);
         }
-        Box("reset", 22, height-58, 142, 38, track, "恢复默认   R", 15, white, 6, Reset);
-        Box("close", width-190, height-58, 168, 38, accent, "返回游戏   Esc", 15, ink, 6, () => _closing = true);
+        Box("reset", 22, height-58, mobile ? 112 : 142, 38, track, mobile ? "恢复默认" : "恢复默认   R", 15, white, mobile ? 19 : 6, Reset);
+        Box("close", width-190, height-58, 168, 38, accent, mobile ? "返回游戏" : "返回游戏   Esc", 15, ink, mobile ? 19 : 6, () => _closing = true);
         return new UiNode { Key = "graphics", Children = nodes };
     }
 }
