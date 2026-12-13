@@ -1,0 +1,255 @@
+using System;
+using System.Collections.Generic;
+using System.Text.Json.Nodes;
+using System.Threading.Tasks;
+using Icicle.Core;
+using Icicle.Text;
+using Icicle.UI;
+
+[Flags]
+internal enum Effect
+{
+    Indirect = 1, Occlusion = 2, Reflections = 4, Water = 8, Shafts = 16, Bloom = 32, Fps = 64,
+}
+
+internal sealed class GraphicsMenu : IAsyncDisposable
+{
+    private static readonly (Effect Flag, string Name, string Hint)[] Rows =
+    [
+        (Effect.Indirect, "间接光照", "用反弹光照亮室内暗部。   G"),
+        (Effect.Occlusion, "环境光遮蔽", "增加物体接触处和缝隙的阴影。"),
+        (Effect.Reflections, "屏幕空间反射", "在湿润路面和金属上反射周围景物。"),
+        (Effect.Water, "水面倒影", "在水面上绘制岸边建筑和山林。"),
+        (Effect.Shafts, "体积光", "显示穿过厂房窗户和水雾的光束。"),
+        (Effect.Bloom, "辉光", "让亮部和仪表灯向周围柔和扩散。"),
+        (Effect.Fps, "显示帧率", "在屏幕左上角显示实时帧率。   F3"),
+    ];
+    private static readonly string[] Modes = ["关闭", "空间", "时域 TAA"];
+    private static readonly string[] ModeHints =
+        ["直接显示原始像素，边缘可能出现锯齿。", "仅平滑当前帧的边缘，适合快速运动。", "融合多帧细节，减少远处细线和植被的闪烁。"];
+    private readonly World _world;
+    private Entity _camera;
+    private readonly UiRuntime _ui;
+    private readonly UiTree _tree;
+    private readonly Effect _defaults;
+    private readonly SaveStore<JsonObject> _store;
+    private Task _write = Task.CompletedTask;
+    private bool _closing, _dirty, _saveFailed;
+    private int _row;
+
+    public bool Open { get; private set; }
+    public int Antialiasing { get; private set; } = 2;
+    public Effect Effects { get; private set; }
+    public bool Enabled(Effect flag) => (Effects & flag) != 0;
+
+    public GraphicsMenu(World world)
+    {
+        _world = world;
+        _ui = world.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;
+        _tree = new UiTree(Build, 1280, 720);
+        var baked = world.GetObjectResource<AssetStore>(CoreResources.Assets)!
+            .FindSource("Assets/Station.scene")?.Source.IsBaked == true;
+        _defaults = Effect.Indirect | Effect.Occlusion | Effect.Reflections | Effect.Water | Effect.Shafts | Effect.Bloom;
+        if (baked) _defaults |= Effect.Fps;
+        Effects = _defaults;
+        var player = new PlayerStorage(world.GetObjectResource<IHostStorage>(CoreResources.Storage) ?? new MemoryStorage());
+        _store = new(player.Settings, "tidal", 1, value => value, node => node!.AsObject());
+    }
+
+    public async ValueTask LoadAsync()
+    {
+        try
+        {
+            if ((await _store.LoadAsync("graphics"))?.Data is not { } data) return;
+            int aa = data["aa"]!.GetValue<int>();
+            int flags = data["effects"]!.GetValue<int>();
+            if (aa is >= 0 and <= 2 && flags is >= 0 and <= 127)
+                (Antialiasing, Effects) = (aa, (Effect)flags);
+        }
+        catch (Exception) { _saveFailed = true; }
+    }
+
+    private async Task WriteAsync(Task previous, JsonObject data)
+    {
+        await previous;
+        try
+        {
+            await _store.SaveAsync("graphics", data);
+            _saveFailed = false;
+        }
+        catch (Exception) { _saveFailed = true; }
+    }
+
+    private void Save()
+    {
+        if (!_dirty) return;
+        _dirty = false;
+        _write = WriteAsync(_write, new JsonObject { ["aa"] = Antialiasing, ["effects"] = (int)Effects });
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Save();
+        await _write;
+    }
+
+    private void SelectMode(int mode)
+    {
+        _row = 0;
+        Antialiasing = mode;
+        _dirty = true;
+        _tree.Invalidate();
+    }
+
+    private void Change(int row, int step = 0)
+    {
+        if (row == 0)
+        {
+            SelectMode((Antialiasing + (step == 0 ? 1 : step) + Modes.Length) % Modes.Length);
+            return;
+        }
+        _row = row;
+        var flag = Rows[row-1].Flag;
+        Effects = step switch { -1 => Effects & ~flag, 1 => Effects | flag, _ => Effects ^ flag };
+        _dirty = true;
+        _tree.Invalidate();
+    }
+
+    private void Reset()
+    {
+        Antialiasing = 2;
+        Effects = _defaults;
+        _dirty = true;
+        _tree.Invalidate();
+    }
+
+    public bool HandleInput(InputStateStore input)
+    {
+        bool Press(string code) => input.IsKeyJustPressed(code);
+        if (_closing || Press("F1") || Press("Escape"))
+        {
+            _closing = false;
+            Open = !Open;
+            if (Open)
+            {
+                _row = 0;
+                _camera = _world.Spawn([.. UiPlugin.UiHudCamera(), CoreComponents.Transform.Init(TransformData.Identity)]);
+                _tree.Invalidate();
+                _ui.SetWindowUi("main", _tree);
+            }
+            else
+            {
+                _ui.RemoveWindowUi("main");
+                if (_world.Alive(_camera)) _world.Despawn(_camera);
+                Save();
+            }
+            return true;
+        }
+        if (Press("KeyG")) Change(1);
+        if (Press("F3")) Change(Rows.Length);
+        if (!Open)
+        {
+            Save();
+            return false;
+        }
+        if (Press("KeyR")) Reset();
+        if (Press("ArrowDown") || Press("ArrowUp"))
+        {
+            int count = Rows.Length + 1;
+            _row = (_row + (Press("ArrowUp") ? -1 : 1) + count) % count;
+            _tree.Invalidate();
+        }
+        if (Press("ArrowLeft")) Change(_row, -1);
+        if (Press("ArrowRight")) Change(_row, 1);
+        if (Press("Enter") || Press("Space")) Change(_row);
+        return true;
+    }
+
+    private UiNode Build(IUiBuildContext context)
+    {
+        var nodes = new List<UiNode>();
+        double w = _tree.Width, h = _tree.Height;
+        bool compact = h < 460 && w > h;
+        double width = compact ? 570 : 456, height = compact ? 286 : 600;
+        double scale = Math.Min(1.6, Math.Min(w / (width+32), h / (height+48)));
+        double left = Math.Round(Math.Min(w*.045, (w-width*scale)*.5)), top = Math.Round((h-height*scale)*.5);
+        var ink = new UiColor(.035, .076, .102, .97);
+        var white = new UiColor(.93, .97, 1, 1);
+        var muted = new UiColor(.65, .74, .78, 1);
+        var accent = new UiColor(.36, .91, .79, 1);
+        var track = new UiColor(.13, .19, .22, 1);
+        var active = new UiColor(.10, .24, .25, 1);
+
+        void Box(string key, double x, double y, double dx, double dy, UiColor? fill = null,
+            string? text = null, double size = 16, UiColor? color = null, double radius = 0,
+            Action? click = null, string? name = null, TextAlign align = TextAlign.Center, string font = "ui")
+        {
+            nodes.Add(new UiNode
+            {
+                Key = key, Name = name ?? text, Role = click == null ? null : UiRole.Button,
+                PointerEvents = click == null ? UiPointerEvents.None : UiPointerEvents.Auto,
+                PrimaryButtonOnly = true, OnClick = click == null ? null : _ => click(),
+                Style = new UiStyle
+                {
+                    Position = PositionMode.Absolute, Left = DimensionValue.Px(left + x*scale),
+                    Top = DimensionValue.Px(top + y*scale), Width = DimensionValue.Px(dx*scale),
+                    Height = DimensionValue.Px(dy*scale), Background = fill, Color = color ?? white, Radius = radius*scale,
+                },
+                Variants = click == null ? null : new UiVariants
+                {
+                    Hover = new UiPaintStyle { Background = fill == accent ? white : new UiColor(.17,.33,.35,1) },
+                    Press = new UiPaintStyle { Background = muted },
+                },
+                Text = text == null ? null : new UiText(text, new TextStyle(font, size*scale, dy*scale, 600), Align: align),
+            });
+        }
+
+        Box("panel", 0, 0, width, height, ink, radius: 14);
+        if (!compact)
+        {
+            for (int i = 0; i < 3; i++) Box("bar"+i, 26+i*6, 32-i*4, 3, 6+i*4, accent, radius: 1);
+            Box("station", 54, 20, 250, 22, text: "TIDAL STATION   /   07", size: 12, color: accent, align: TextAlign.Start, font: "mono");
+            Box("size", width-162, 20, 136, 22, text: $"{w:0} × {h:0}", size: 12, color: muted, align: TextAlign.End, font: "mono");
+        }
+        Box("title", 24, compact ? 8 : 47, 180, 40, text: "画面设置", size: compact ? 22 : 26, align: TextAlign.Start);
+        Box("keys", width-282, compact ? 8 : 47, 258, 40, text: "上下选择   左右调整", size: 13, color: muted, align: TextAlign.End);
+        double y = compact ? 49 : 100;
+        double col = compact ? width / 2 : width, dy = compact ? 43 : 48;
+        for (int i = 0; i <= Rows.Length; i++)
+        {
+            int index = i;
+            double x = compact ? (i / 4)*col : 0, yy = y + (compact ? i%4 : i)*dy;
+            bool focused = i == _row;
+            string title = i == 0 ? "抗锯齿" : Rows[i-1].Name;
+            Box("row"+i, x+12, yy, col-24, dy-3, focused ? active : null, radius: 6, click: () => Change(index), name: title);
+            if (focused) Box("mark", x+12, yy+9, 3, dy-21, accent, radius: 1);
+            Box("name"+i, x+24, yy, 160, dy-3, text: title, size: 16, color: focused ? accent : white, align: TextAlign.Start);
+            if (i == 0)
+            {
+                double cell = compact ? 57 : 76;
+                for (int j = 0; j < Modes.Length; j++)
+                {
+                    int mode = j;
+                    bool selected = Antialiasing == j;
+                    Box("aa"+j, col-20-cell*(3-j), yy+(dy-33)/2, cell-3, 30, selected ? accent : track,
+                        compact && mode == 2 ? "时域" : Modes[j], 14, selected ? ink : white, 4, () => SelectMode(mode));
+                }
+                continue;
+            }
+            bool on = Enabled(Rows[i-1].Flag);
+            Box("state"+i, x+col-112, yy, 38, dy-3, text: on ? "开启" : "关闭", size: 13, color: on ? accent : muted);
+            Box("switch"+i, x+col-64, yy+(dy-25)/2, 40, 22, on ? accent : track, radius: 11);
+            Box("knob"+i, x+col-(on ? 43 : 61), yy+(dy-19)/2, 16, 16, on ? ink : muted, radius: 8);
+        }
+
+        if (!compact)
+        {
+            Box("hint", 24, 484, width-48, 36, text: _saveFailed ? "设置暂时无法保存" :
+                _row == 0 ? ModeHints[Antialiasing] : Rows[_row-1].Hint, size: 14, color: muted, align: TextAlign.Start);
+            Box("rule", 24, 524, width-48, 1, track);
+        }
+        Box("reset", 22, height-58, 142, 38, track, "恢复默认   R", 15, white, 6, Reset);
+        Box("close", width-190, height-58, 168, 38, accent, "返回游戏   Esc", 15, ink, 6, () => _closing = true);
+        return new UiNode { Key = "graphics", Children = nodes };
+    }
+}

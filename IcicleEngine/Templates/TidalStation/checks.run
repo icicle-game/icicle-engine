@@ -254,3 +254,69 @@ frame = 127
 call = "tide.status"
 [steps.expect]
 fpsVisible = false
+
+[[steps]]
+frame = 128
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "F1", phase = "down" }, { kind = "key", code = "F1", phase = "up" }]
+
+[[steps]]
+frame = 130
+call = "tide.status"
+[steps.expect]
+menu = true
+aa = "temporal"
+gi = false
+
+[[steps]]
+frame = 131
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowLeft", phase = "down" }, { kind = "key", code = "ArrowLeft", phase = "up" }, { kind = "key", code = "Digit5", phase = "down" }, { kind = "key", code = "Digit5", phase = "up" }]
+
+[[steps]]
+frame = 133
+call = "tide.status"
+[steps.expect]
+menu = true
+aa = "spatial"
+zone = "gallery"
+
+[[steps]]
+frame = 134
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowDown", phase = "down" }, { kind = "key", code = "ArrowDown", phase = "up" }]
+
+[[steps]]
+frame = 136
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Enter", phase = "down" }, { kind = "key", code = "Enter", phase = "up" }]
+
+[[steps]]
+frame = 138
+call = "tide.status"
+[steps.expect]
+gi = true
+
+[[steps]]
+frame = 139
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyR", phase = "down" }, { kind = "key", code = "KeyR", phase = "up" }]
+
+[[steps]]
+frame = 141
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Escape", phase = "down" }, { kind = "key", code = "Escape", phase = "up" }]
+
+[[steps]]
+frame = 143
+call = "tide.status"
+[steps.expect]
+menu = false
+aa = "temporal"
+gi = true

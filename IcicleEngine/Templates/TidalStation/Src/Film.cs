@@ -8,19 +8,24 @@ internal static partial class StationShader
 @fragment fn resolve(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
     let xy = vec2i(pixel.xy);
     let uv = pixel.xy/frame.lens.zw;
-    let now = textureLoad(hdr,xy,0).rgb;
+    // Only the raster inputs are jittered. History and the displayed image share fixed pixel centers.
+    let now = fetch(uv + jitterUv());
     let z = textureLoad(depthMap,xy,0);
     let distanceZ = .06/max(z,.00004);
     let fresh = vec4f(now,distanceZ);
-    if frame.probeOrigin.w < .5 || z <= 0. { return fresh; }
-    let p = frame.camera[3].xyz+viewRay(uv)*distanceZ-frame.previous[3].xyz;
+    if frame.probeOrigin.w < .5 { return fresh; }
+    let travel = select(vec3f(0),frame.camera[3].xyz-frame.previous[3].xyz,z>0.);
+    let p = travel + cameraRay(uv)*distanceZ;
     let d = -dot(p,frame.previous[2].xyz);
     let proj = vec2f(dot(p,frame.previous[0].xyz),dot(p,frame.previous[1].xyz));
-    let q = .5+vec2f(.5,-.5)*(frame.lens.xy*proj/d + frame.jitter.zw/frame.lens.zw);
-    if d < .06 || any(abs(q-.5) > .5-.5/frame.lens.zw) { return fresh; }
+    if d < .06 { return fresh; }
+    let q = .5+vec2f(.5,-.5)*frame.lens.xy*proj/d;
+    if any(abs(q-.5) > .5-.5/frame.lens.zw) { return fresh; }
     let old = textureSampleLevel(previousHdr,loops,q,0.);
     let nearest = textureLoad(previousHdr,vec2i(q*frame.lens.zw),0).w;
-    if abs(nearest-d) > max(.037,.026*d) { return fresh; }
+    // Subpixel coverage can alternate between a cable and the sky even with a fixed camera.
+    let motion = length((q-uv)*frame.lens.zw);
+    if motion > .5 && abs(nearest-d) > max(.037,.026*d) { return fresh; }
     // Limit reprojected radiance to the local envelope to reject newly uncovered surfaces.
     var low = now;
     var high = now;
@@ -32,7 +37,8 @@ internal static partial class StationShader
     }
     let m = u32(round(textureLoad(paintMap,xy,0).w*255.));
     let dynamic = m==8u || m==13u || m==11u;
-    let weight = select(.83,.26,dynamic) * (1.-.76*smoothstep(.022,.19,abs(old.w-d)/d));
+    let moving = smoothstep(.05,.5,motion);
+    let weight = select(mix(.91,.83,moving),.26,dynamic) * (1.-.76*moving*smoothstep(.022,.19,abs(old.w-d)/d));
     let margin = .003+.09*now;
     return vec4f(mix(now,clamp(old.rgb,low-margin,high+margin),weight),distanceZ);
 }
@@ -83,7 +89,7 @@ fn reflectedLight(p: vec3f, r: vec3f, jitter: f32) -> vec3f {
             }
             if abs(error) < .46 {
                 let fade = 1.-smoothstep(.34,.5,max(abs(hit.x-.5),abs(hit.y-.5)));
-                return min(vec3f(6), fetch(hit))*fade;
+                return min(vec3f(6), fetch(hit-jitterUv()))*fade;
             }
         }
         prev = travel;
@@ -125,9 +131,10 @@ fn smoothEdges(uv: vec2f) -> vec3f {
     let z = textureLoad(depthMap,xy,0);
     let mat = u32(round(textureLoad(paintMap,xy,0).a*255.));
     let n = textureLoad(normalMap,xy,0);
-    var color = smoothEdges(uv);
+    var color = fetch(uv);
+    if frame.aa > 0. { color = smoothEdges(uv); }
     let noise = rand(pixel.xy);
-    if z > .0016 && n.w>.08 && (mat == 1u || mat == 2u || mat == 3u) {
+    if (u32(frame.effects) & 4u) != 0u && z > .0016 && n.w>.08 && (mat == 1u || mat == 2u || mat == 3u) {
         let dir = viewRay(uv);
         let p = frame.camera[3].xyz + dir*(.06/z);
         let v = normalize(dir);
@@ -136,7 +143,7 @@ fn smoothEdges(uv: vec2f) -> vec3f {
         color += reflectedLight(p+n.xyz*.025,r,noise)*spec*n.w;
     }
     let indoor = room(frame.camera[3].xyz);
-    color += haze(uv) * mix(.064,.15,indoor);
+    if (u32(frame.effects) & 32u) != 0u { color += haze(uv) * mix(.064,.15,indoor); }
     let radius = uv - .5;
     let corrected = color * mix(.71,1.05,indoor) * (1.-.73*dot(radius,radius));
     let film = tone(corrected);

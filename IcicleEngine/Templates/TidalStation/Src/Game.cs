@@ -7,6 +7,7 @@ using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Render.Extract;
+using Icicle.UI;
 
 public static class Game
 {
@@ -25,7 +26,7 @@ public static class Game
         requires:
         [
             PluginRef.From(RenderPlugin.Plugin, new JsonObject { ["width"] = 1280, ["height"] = 720 }),
-            RenderPlugins.Default, InputPlugin.Instance, AudioPlugin.Instance,
+            RenderPlugins.Default, UiPlugin.Plugin, InputPlugin.Instance, AudioPlugin.Instance,
         ],
         register:
         [
@@ -44,7 +45,7 @@ public static class Game
                     ["world"] = SystemParam.World(),
                     ["rotors"] = SystemParam.Query([QueryTerm.Read(Rotor), QueryTerm.Write(CoreComponents.Transform)]),
                     ["visitor"] = SystemParam.Query([QueryTerm.Write(CoreComponents.Transform)],
-                        new QueryFilter(With: [CameraComponents.Camera])),
+                        new QueryFilter(With: [CameraComponents.Camera, Footsteps])),
                 }, run: ctx =>
                 {
                     var player = Player(ctx.World);
@@ -65,19 +66,16 @@ public static class Game
                 InspectionEffect.Read, JsonSchemaValidator.EmptyObjectSchema(), JsonSchemaValidator.OpenObjectSchema(),
                 (_, ctx) => Player(ctx.App.World).Status()),
         ],
-        start: (ctx, _, _) =>
+        start: async (ctx, _, _) =>
         {
-            ctx.World.InsertObjectResource(State, new Visitor(ctx.World));
-            return ValueTask.CompletedTask;
+            var player = new Visitor(ctx.World);
+            ctx.World.InsertObjectResource(State, player);
+            await player.Graphics.LoadAsync();
         },
-        dispose: (ctx, _) =>
-        {
-            Player(ctx.World)?.Dispose();
-            return ValueTask.CompletedTask;
-        });
+        dispose: (ctx, _) => Player(ctx.World).DisposeAsync());
 }
 
-internal sealed class Visitor(World world) : IDisposable
+internal sealed class Visitor(World world) : IAsyncDisposable
 {
     private static readonly Vector3 Entrance = new(0, 1.68f, 32);
     private readonly Soundscape _sounds = new(world);
@@ -90,7 +88,8 @@ internal sealed class Visitor(World world) : IDisposable
         ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9", "Digit0"];
     private bool _locked, _tour;
     private double _time, _tourTime;
-    public bool Indirect { get; private set; } = true;
+    public GraphicsMenu Graphics { get; } = new(world);
+    public bool Indirect => Graphics.Enabled(Effect.Indirect);
     internal readonly float[] Angles = new float[6];
     internal readonly float[] Speeds = [1, 1, 1, 1, 1, 1];
     // A minute of load history at two samples per second, one row per machine.
@@ -99,14 +98,20 @@ internal sealed class Visitor(World world) : IDisposable
     private static float Load(int unit, float t) => .67f + .08f * MathF.Sin(.33f*t + unit*2.6f)
         + .056f * MathF.Sin(1.7f*t + unit) + .032f * MathF.Sin(4.1f*t + unit*1.8f);
     public uint Running { get; private set; } = 63;
-    public bool ShowFps { get; private set; } =
-        world.GetObjectResource<AssetStore>(CoreResources.Assets)!.FindSource("Assets/Station.scene")?.Source.IsBaked == true;
+    public bool ShowFps => Graphics.Enabled(Effect.Fps);
 
     public float Time => (float)_time;
 
     public JsonObject Status() => new()
     {
         ["gi"] = Indirect,
+        ["menu"] = Graphics.Open,
+        ["aa"] = Graphics.Antialiasing switch { 0 => "off", 1 => "spatial", _ => "temporal" },
+        ["ao"] = Graphics.Enabled(Effect.Occlusion),
+        ["reflections"] = Graphics.Enabled(Effect.Reflections),
+        ["waterReflections"] = Graphics.Enabled(Effect.Water),
+        ["shafts"] = Graphics.Enabled(Effect.Shafts),
+        ["bloom"] = Graphics.Enabled(Effect.Bloom),
         ["coasting"] = _coasting,
         ["tourClear"] = Tour.Clear(),
         ["fpsVisible"] = ShowFps,
@@ -125,16 +130,20 @@ internal sealed class Visitor(World world) : IDisposable
         _frame.HostInput?.SetPointerLock("main", value);
     }
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
         Lock(false);
         _sounds.Dispose();
+        await Graphics.DisposeAsync();
     }
 
-    public TransformData Step()
+    private bool Move(float dt)
     {
-        float dt = (float)Math.Clamp(_clock.UnscaledDelta, 0, .1);
-        _time += dt;
+        if (Graphics.HandleInput(_input))
+        {
+            Lock(false);
+            return false;
+        }
         bool reset = false;
         for (int i = 0; i < Bookmarks.Length; i++)
         {
@@ -145,8 +154,6 @@ internal sealed class Visitor(World world) : IDisposable
             _height = Entrance.Y;
             _speed = _lift = _stride = 0;
         }
-        if (_input.IsKeyJustPressed("F3")) ShowFps = !ShowFps;
-        if (_input.IsKeyJustPressed("KeyG")) Indirect = !Indirect;
         if (_input.IsKeyJustPressed("KeyT"))
         {
             reset = true;
@@ -157,7 +164,7 @@ internal sealed class Visitor(World world) : IDisposable
             if (!_tour && !Layout.Walkable(_eye)) _eye = Entrance;
             Lock(false);
         }
-        if (!_frame.Focus().Focused || _input.IsKeyJustPressed("Escape")) Lock(false);
+        if (!_frame.Focus().Focused) Lock(false);
         if (_tour)
         {
             (_eye, _yaw, _pitch) = Tour.Sample((float)_tourTime);
@@ -169,6 +176,14 @@ internal sealed class Visitor(World world) : IDisposable
             Walk(dt);
             if (_input.IsKeyJustPressed("KeyE")) SwitchUnit();
         }
+        return reset;
+    }
+
+    public TransformData Step()
+    {
+        float dt = (float)Math.Clamp(_clock.UnscaledDelta, 0, .1);
+        _time += dt;
+        bool reset = Move(dt);
         _coasting = 0;
         for (int i = 0; i < Speeds.Length; i++)
         {

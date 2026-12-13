@@ -71,9 +71,10 @@ internal sealed partial class StationRenderer : IDisposable
     private readonly IGpuRenderPipeline _occluders, _forest, _underneath, _gbuffer, _waterline, _light, _glow, _resolve;
     private readonly float[] _previous = new float[24];
     private int _phase, _frames;
+    private Effect _previousEffects;
+    private int _previousAa;
     private long _sampleStart;
     private float _fps;
-    private Vector2 _jitter;
     private readonly Dictionary<GpuTextureFormat, IGpuRenderPipeline> _output = [];
     private readonly IGpuShaderModule _shader;
     private bool _ready;
@@ -302,7 +303,7 @@ internal sealed partial class StationRenderer : IDisposable
                 _sampleStart = now;
             }
         }
-        frame[58] = visitor.ShowFps ? Math.Min(9999, _fps) : -1;
+        frame[58] = visitor.ShowFps && !visitor.Graphics.Open ? Math.Min(9999, _fps) : -1;
         visitor.Speeds.CopyTo(frame[52..]);
         visitor.History.CopyTo(frame[60..]);
         frame[20] = visitor.Time;
@@ -312,21 +313,30 @@ internal sealed partial class StationRenderer : IDisposable
         _origin.CopyTo(frame[24..]);
         _step.CopyTo(frame[28..]);
         var history = graph.History("station.history", new GraphTextureDescriptor() { Format = Rgba16Float });
-        bool reset = !_ready || !history.HasState || !frame[16..20].SequenceEqual(_previous.AsSpan(16,4))
-            || frame[22] != _previous[22] || frame[23] != _previous[23]
+        var graphics = visitor.Graphics;
+        var effects = graphics.Effects & ~Effect.Fps;
+        bool reset = graphics.Antialiasing != 2 || _previousAa != graphics.Antialiasing || effects != _previousEffects
+            || !_ready || !history.HasState || !frame[16..20].SequenceEqual(_previous.AsSpan(16,4))
+            || frame[22] != _previous[22]
             || Vector3.DistanceSquared(new(frame[12..]), new(_previous.AsSpan(12))) > 1
             || Vector3.Dot(new(frame[8..]), new(_previous.AsSpan(8))) < .97f;
-        if (reset) _phase = 0;
         ReadOnlySpan<Vector2> samples = [new(1,-3),new(-1,3),new(5,1),new(-3,-5),
                                         new(-5,5),new(-7,-1),new(3,7),new(7,-7)];
-        var jitter = reset ? Vector2.Zero : samples[_phase++ & 7]/8;
+        var jitter = reset ? Vector2.Zero : samples[_phase]/8;
         frame[27] = reset ? 0 : 1;
-        frame[31] = _phase & 7;
+        frame[31] = reset ? 0 : _phase;
         _previous.AsSpan(0,16).CopyTo(frame[32..]);
         jitter.CopyTo(frame[48..]);
-        _jitter.CopyTo(frame[50..]);
-        _jitter = jitter;
-        frame[..24].CopyTo(_previous);
+        frame[50] = graphics.Antialiasing;
+        frame[51] = (int)effects;
+        // Picking and screenshots redraw the view without committing a new history texture.
+        if (graph.Advances)
+        {
+            _phase = reset ? 0 : (_phase + 1) % samples.Length;
+            _previousEffects = effects;
+            _previousAa = graphics.Antialiasing;
+            frame[..24].CopyTo(_previous);
+        }
         _device.Queue.WriteBuffer(_frame, 0, MemoryMarshal.AsBytes(frame));
 
         var shadow = graph.ImportTexture("station.sun", _sun);
@@ -351,7 +361,7 @@ internal sealed partial class StationRenderer : IDisposable
         uint[] size = [Math.Max(1,view.Width/2), Math.Max(1,view.Height/2)];
         var reflection = graph.CreateTexture("station.reflection", new() { Size = size, Format = Rgba16Float });
         var reflectZ = graph.CreateTexture("station.reflectZ", new() { Size = size, Format = Depth, ClearDepth = 0 });
-        if (MathF.Abs(frame[12]) >= 13 || frame[14] > -.1f || frame[14] < -68)
+        if (graphics.Enabled(Effect.Water) && (MathF.Abs(frame[12]) >= 13 || frame[14] > -.1f || frame[14] < -68))
         {
             graph.RasterPass("tide.reflection", new() { Color = [reflection], Depth = reflectZ, Reads = [Sample(valley)] }, (pass, res) =>
             {
@@ -400,7 +410,9 @@ internal sealed partial class StationRenderer : IDisposable
         });
         uint[] small = [Math.Max(1,view.Width/4), Math.Max(1,view.Height/4)];
         var glow = graph.CreateTexture("station.glow", new() { Size = small, Format = Rgba16Float });
-        graph.RasterPass("tide.bloom", new() { Color = [glow], Reads = [Sample(hdr)] }, (pass, res) =>
+        if (!graphics.Enabled(Effect.Bloom))
+            graph.RasterPass("tide.bloom.clear", new() { Color = [glow] }, (_, _) => { });
+        else graph.RasterPass("tide.bloom", new() { Color = [glow], Reads = [Sample(hdr)] }, (pass, res) =>
         {
             pass.SetPipeline(_glow);
             Bind(pass, res, _glow, FromBuffer(0, _frame), FromSampler(6, _repeat),

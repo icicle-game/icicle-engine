@@ -8,7 +8,9 @@ struct Frame {
     probeOrigin: vec4f,
     probeStep: vec4f,
     previous: mat4x4f,
-    jitter: vec4f,
+    jitter: vec2f,
+    aa: f32,
+    effects: f32,
     speeds: array<vec4f,2>,
     history: array<vec4f,186>,
 }
@@ -102,7 +104,7 @@ fn project(p: vec3f) -> vec4f {
     let r = p - frame.camera[3].xyz;
     let d = -dot(frame.camera[2].xyz, r);
     let screen = frame.lens.xy * vec2f(dot(r,frame.camera[0].xyz), dot(r,frame.camera[1].xyz));
-    return vec4f(screen + d*frame.jitter.xy/frame.lens.zw, .06, d);
+    return vec4f(screen + d*frame.jitter/frame.lens.zw, .06, d);
 }
 fn pigment(rgb: u32) -> vec3f {
     return vec3f(f32(rgb>>16u), f32((rgb>>8u)&255u), f32(rgb&255u)) / 255;
@@ -149,9 +151,15 @@ struct Properties {
     return vec4f(f32((i << 1u) & 2u) * 2 - 1, f32(i & 2u) * 2 - 1, 0, 1);
 }
 
-fn viewRay(uv: vec2f) -> vec3f {
-    let r = (uv * vec2f(2,-2) - vec2f(1,-1)-frame.jitter.xy/frame.lens.zw) / frame.lens.xy;
+fn jitterUv() -> vec2f {
+    return frame.jitter * vec2f(.5,-.5) / frame.lens.zw;
+}
+fn cameraRay(uv: vec2f) -> vec3f {
+    let r = (uv * vec2f(2,-2) - vec2f(1,-1)) / frame.lens.xy;
     return frame.camera[0].xyz * r.x + frame.camera[1].xyz * r.y - frame.camera[2].xyz;
+}
+fn viewRay(uv: vec2f) -> vec3f {
+    return cameraRay(uv - jitterUv());
 }
 fn grain(q: vec2f, lod: f32) -> vec4f {
     return textureSampleLevel(weatherMap, loops, q, max(0., lod));
@@ -346,6 +354,7 @@ fn pool(mat: Material, v: vec3f, r: vec3f, watts: vec3f) -> vec3f {
     return brdf(mat,normalize(r),v) * watts / (1. + dot(r,r));
 }
 fn shafts(p: vec3f, xy: vec2f) -> vec3f {
+    if (u32(frame.effects) & 16u) == 0u { return vec3f(0); }
     let eye = frame.camera[3].xyz;
     let d = distance(eye,p);
     let r = normalize(p-eye);
@@ -452,8 +461,11 @@ fn panel(p: vec3f, dist: f32) -> vec3f {
     }
     var mat = material(m,raw.rgb,p,n,dist);
     let inside = room(p);
-    var ao = occlusion(p,n,pixel.xy,.06/z);
-    if m==2u && abs(p.y)<.002 && p.z < -68. { ao *= floorShadow(p); }
+    var ao = 1.;
+    if (u32(frame.effects) & 2u) != 0u {
+        ao = occlusion(p,n,pixel.xy,.06/z);
+        if m==2u && abs(p.y)<.002 && p.z < -68. { ao *= floorShadow(p); }
+    }
     let direct = select(visibility(p,n),sunlight(p+n*.15),m==9u);
     let v = -dir;
     var ambient = vec3f(.42,.55,.72);

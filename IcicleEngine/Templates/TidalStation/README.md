@@ -8,7 +8,7 @@ Explore a coastal hydroelectric plant in first person. Start on the causeway and
 | --- | --- |
 | W A S D | Walk |
 | Left click, then move mouse | Capture the pointer and look around |
-| Escape | Release the pointer |
+| Escape or F1 | Release the pointer and open graphics settings, or return to the game |
 | Right drag or arrow keys | Look without capturing the pointer |
 | Left Shift, left Control, Space | Run, crouch, jump |
 | E | Toggle the nearest generator, or the channel in front of you in the control room |
@@ -19,6 +19,12 @@ Explore a coastal hydroelectric plant in first person. Start on the causeway and
 | 1 to 8 | Causeway, entrance, hall, gallery, control room, spillway, unit 04, reservoir |
 | 9 | Inspect the operator chair and console |
 | 0 | Read unit 03 at the control desk. Use E to stop and restart it |
+
+## Graphics settings
+
+Press **Esc** or **F1** to open the Chinese graphics panel. Click a setting or use Up and Down to select it, Left and Right to change it, and Enter or Space to toggle it. Press **R** in the panel to restore defaults. The camera stops while you adjust the live preview. Close the panel to save preferences in player storage. Click the scene to capture the pointer again.
+
+Choose Off, Spatial or Temporal anti-aliasing. Temporal is the default and accumulates subpixel samples on a stable output grid. Spatial smooths the current frame only. The other controls toggle indirect light, ambient occlusion, screen-space reflections, reflected scenery in water, volumetric light, bloom and the FPS overlay. The FPS overlay appears during gameplay with the menu closed.
 
 ## Run
 

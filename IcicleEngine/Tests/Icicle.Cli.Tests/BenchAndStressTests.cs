@@ -368,6 +368,35 @@ public sealed class BenchAndStressTests : IDisposable
         Assert.True(code == 0, $"{relDir} ignored ArrowDown from input.send (exit {code}):\nOUT: {stdout}\nERR: {stderr}");
     }
 
+    private static double Difference(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b)
+    {
+        long total = 0;
+        for (int i = 0; i < a.Length; i++)
+            if (i % 4 != 3) total += Math.Abs(a[i] - b[i]);
+        return total / (a.Length * 0.75);
+    }
+
+    [Fact]
+    public async Task TidalStationKeepsTheFacadeStableAtLowResolution()
+    {
+        // Warm up the temporal history, then watch the fixed facade and overhead cables for a full cycle.
+        string[] shots = [.. Enumerable.Range(13, 9).SelectMany(i => new[] { "--shot", $"{i}:frame{i}" })];
+        var (code, stdout, stderr) = await ExecAsync(["run", Path.Combine(RepoRoot(), "Templates/TidalStation"),
+            "--adapter", "software", "--config", "icicle.render={\"width\":320,\"height\":180}",
+            "--frames", "21", "--out", _tempRoot, .. shots]);
+        Assert.True(code == 0, stdout + stderr);
+
+        byte[] Frame(int i) => NativePng.Decode(File.ReadAllBytes(Path.Combine(_tempRoot, $"frame{i}.png"))).Data;
+        var previous = Frame(13);
+        for (int frame = 14; frame <= 21; frame++)
+        {
+            var current = Frame(frame);
+            int topHalf = current.Length / 2;
+            Assert.InRange(Difference(previous.AsSpan(0, topHalf), current.AsSpan(0, topHalf)), 0, 3);
+            previous = current;
+        }
+    }
+
     [Fact]
     public async Task TidalStationRendersTheCauseway()
     {
@@ -454,13 +483,6 @@ public sealed class BenchAndStressTests : IDisposable
                 colors.Add(data[i] << 16 | data[i + 1] << 8 | data[i + 2]);
             return colors.Count;
         }
-        static double Difference(byte[] a, byte[] b)
-        {
-            long total = 0;
-            for (int i = 0; i < a.Length; i++)
-                if (i % 4 != 3) total += Math.Abs(a[i] - b[i]);
-            return total / (a.Length * 0.75);
-        }
         var game = Image("causeway");
         Assert.True(Colors(game) > 500);
         // Temporal jitter and moving water can change the image slightly between frames.
@@ -475,7 +497,11 @@ public sealed class BenchAndStressTests : IDisposable
         Assert.True(Difference(game, triangles) > 8);
         Assert.True(Difference(triangles, clusters) > 8);
         Assert.True(Difference(clusters, lod) > 8);
-        Assert.True(Difference(game, Image("moved")) > 12);
+        // Moving the road changes the foreground while the facade stays in place.
+        var moved = Image("moved");
+        int foreground = game.Length * 2 / 3;
+        Assert.True(Difference(game.AsSpan(foreground), moved.AsSpan(foreground)) > 20);
+        Assert.InRange(Difference(game.AsSpan(0, game.Length / 2), moved.AsSpan(0, moved.Length / 2)), 0, 3);
     }
 
     [Fact]
