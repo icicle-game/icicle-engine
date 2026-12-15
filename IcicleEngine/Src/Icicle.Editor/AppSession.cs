@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -14,32 +15,25 @@ public sealed record AppSessionOptions(
     Func<double> Now,
     UndoStack? Files = null,
     Action<IReadOnlyList<string>, IReadOnlySet<string>?>? Changed = null,
-    Action<EntityIndex?, EntityIndex>? Indexed = null,
-    Action<Action>? Post = null);
+    Action<EntityIndex?, EntityIndex>? Indexed = null);
 
 /// <summary>
 /// Manages the JSON-RPC connection, <see cref="WorldCache"/>, incremental <see cref="EntityIndex"/>,
-/// <see cref="UndoStack"/>, render-state sync dedup, and replacement lifecycle for one hosted App id.
+/// <see cref="UndoStack"/>, render-state leases, and replacement lifecycle for one hosted App id.
 /// </summary>
 public sealed class AppSession
 {
     /// <summary>Milliseconds between cached <c>render.view_info</c> reads and frame stats polling.</summary>
     public const double StatsMs = 250.0;
 
-    private abstract class SyncSlot;
-
-    private sealed class TypedSyncSlot<TState>(TState value) : SyncSlot
-        where TState : struct, IEquatable<TState>
-    {
-        public TState Value = value;
-    }
-
     private readonly AppSessionOptions _options;
     private readonly List<Action> _replacedListeners = [];
     private readonly Dictionary<string, Task<JsonNode?>> _facts = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> _sent = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, SyncSlot> _typedSent = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, WindowLease> _windowLeases = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, LayerLease> _layerLeases = new(StringComparer.Ordinal);
+    private AppLease? _appLease;
     private readonly Dictionary<string, (double At, Task<JsonNode?> Answer)> _views = new(StringComparer.Ordinal);
+    private readonly List<AppPoll> _polls = [];
 
     private ProtocolClient? _client;
     private readonly HashSet<string> _passTimingHolders = new(StringComparer.Ordinal);
@@ -49,6 +43,9 @@ public sealed class AppSession
     public string Id => _options.Id;
     public WorldCache Cache { get; }
     public UndoStack Undo { get; }
+
+    /// <summary>This App's Step Profiles and GPU Frame Profiles, read with one cursor each for all telemetry readers.</summary>
+    public ProfileFeed Profiles { get; }
     public EntityIndex? LastIndex => _entities.Last;
     public long? ChangeVersion => EnsureClient().ChangeVersion;
 
@@ -57,7 +54,8 @@ public sealed class AppSession
         _options = options ?? throw new ArgumentNullException(nameof(options));
         Cache = new WorldCache(CallAsync, options.Changed, HandleReplaced, () => ChangeVersion);
         _entities = CreateReader();
-        Undo = new UndoStack(ApplyOpsAsync, options.Selection, options.Files, options.Post);
+        Undo = new UndoStack(ApplyOpsAsync, options.Selection, options.Files);
+        Profiles = new ProfileFeed(this);
     }
 
     /// <summary>Calls a JSON-RPC method on this App, converting <c>#&lt;n&gt;</c> entity selection refs to numeric ids.</summary>
@@ -103,58 +101,53 @@ public sealed class AppSession
         return read;
     }
 
-    /// <summary>Sends a state-sync call only when <paramref name="state"/> changed, avoiding <see cref="JsonObject"/> allocation on idle frames.</summary>
-    public void Sync<TState>(string key, string method, in TState state, Func<TState, JsonObject> buildParams)
-        where TState : struct, IEquatable<TState>
+    /// <summary>
+    /// A poll of this App named <paramref name="name"/>: <paramref name="read"/> runs at most every
+    /// <paramref name="interval"/> ms of its owner's ticks, one at a time, and <paramref name="apply"/> takes its answer
+    /// unless this App was replaced meanwhile.
+    /// </summary>
+    public AppPoll Poll<T>(string name, double interval, Func<Task<T>> read, Action<T> apply)
     {
-        ArgumentException.ThrowIfNullOrEmpty(key);
-        ArgumentException.ThrowIfNullOrEmpty(method);
-        ArgumentNullException.ThrowIfNull(buildParams);
-        if (_typedSent.TryGetValue(key, out var raw) && raw is TypedSyncSlot<TState> slot)
+        ArgumentNullException.ThrowIfNull(read);
+        ArgumentNullException.ThrowIfNull(apply);
+        var poll = new AppPoll(name, interval, async () =>
         {
-            if (slot.Value.Equals(state))
-                return;
-            slot.Value = state;
-        }
-        else
-        {
-            _typedSent[key] = new TypedSyncSlot<TState>(state);
-        }
-        _sent.Remove(key);
-        EditorAsync.Track(ForgetSentOnFailureAsync(key, state, CallAsync(method, buildParams(state))), $"sync:{method}");
+            var answer = await read();
+            return () => apply(answer);
+        });
+        _polls.Add(poll);
+        return poll;
     }
 
-    /// <summary>Records <paramref name="state"/> as already sent for <paramref name="key"/> without allocating JSON.</summary>
-    public void Assume<TState>(string key, in TState state)
-        where TState : struct, IEquatable<TState>
+    /// <summary>
+    /// The lease on <paramref name="window"/>'s render-side state for <paramref name="owner"/>; with <paramref name="add"/>
+    /// the lease adds the Window first. Throws when another owner holds that Window.
+    /// </summary>
+    public WindowLease LeaseWindow(string owner, string window, bool add = false)
     {
-        ArgumentException.ThrowIfNullOrEmpty(key);
-        if (_typedSent.TryGetValue(key, out var raw) && raw is TypedSyncSlot<TState> slot)
-            slot.Value = state;
-        else
-            _typedSent[key] = new TypedSyncSlot<TState>(state);
-        _sent.Remove(key);
+        if (!Held(_windowLeases, owner, window, "Window", out var lease))
+            _windowLeases.Add(window, lease = new WindowLease(this, owner, window, add));
+        else if (lease.Adds != add)
+            throw new ArgumentException($"Window \"{window}\" of App \"{Id}\" was leased with add {lease.Adds}.", nameof(add));
+        return lease;
     }
 
-    /// <summary>Sends a state-sync call only when <paramref name="parameters"/> changed since the last send for <paramref name="key"/>.</summary>
-    public void Sync(string key, string method, JsonObject parameters)
+    /// <summary>The lease on the Highlight or Debug Draw <paramref name="layer"/> for <paramref name="owner"/>. Throws when another owner holds it.</summary>
+    public LayerLease LeaseLayer(string owner, string layer)
     {
-        ArgumentException.ThrowIfNullOrEmpty(key);
-        ArgumentNullException.ThrowIfNull(parameters);
-        var text = JsonUtil.ToCompactJson(parameters);
-        if (_sent.TryGetValue(key, out var prev) && string.Equals(prev, text, StringComparison.Ordinal))
-            return;
-        _typedSent.Remove(key);
-        _sent[key] = text;
-        EditorAsync.Track(ForgetSentOnFailureAsync(key, text, CallAsync(method, parameters)), $"sync:{method}");
+        if (!Held(_layerLeases, owner, layer, "Layer", out var lease))
+            _layerLeases.Add(layer, lease = new LayerLease(this, owner, layer));
+        return lease;
     }
 
-    public void Assume(string key, JsonObject parameters)
+    /// <summary>The lease on this App's Render Hiding for <paramref name="owner"/>. Throws when another owner holds it.</summary>
+    public AppLease LeaseApp(string owner)
     {
-        ArgumentException.ThrowIfNullOrEmpty(key);
-        ArgumentNullException.ThrowIfNull(parameters);
-        _typedSent.Remove(key);
-        _sent[key] = JsonUtil.ToCompactJson(parameters);
+        ArgumentException.ThrowIfNullOrEmpty(owner);
+        _appLease ??= new AppLease(this, owner);
+        if (!string.Equals(_appLease.Owner, owner, StringComparison.Ordinal))
+            throw new InvalidOperationException($"App \"{Id}\" Render Hiding is held by \"{_appLease.Owner}\", so \"{owner}\" cannot lease it.");
+        return _appLease;
     }
 
     /// <summary>
@@ -181,15 +174,13 @@ public sealed class AppSession
         }
     }
 
-    public bool IsSynced(string key) => _typedSent.ContainsKey(key) || _sent.ContainsKey(key);
-
     public void OnReplaced(Action listener)
     {
         ArgumentNullException.ThrowIfNull(listener);
         _replacedListeners.Add(listener);
     }
 
-    /// <summary>Immediately clears undo, cache, facts, and sync state, notifying replacement listeners.</summary>
+    /// <summary>Immediately clears undo, cache, facts, and what the leases sent, notifying replacement listeners.</summary>
     public void Forget()
     {
         Undo.Clear();
@@ -238,10 +229,12 @@ public sealed class AppSession
     {
         _entities = CreateReader();
         _facts.Clear();
-        _sent.Clear();
-        _typedSent.Clear();
+        foreach (var lease in _windowLeases.Values) lease.Reset();
+        foreach (var lease in _layerLeases.Values) lease.Reset();
+        _appLease?.Reset();
         _views.Clear();
         _passTimingOn = false;
+        foreach (var poll in _polls) poll.Forget();
         foreach (var fn in _replacedListeners) fn();
     }
 
@@ -256,37 +249,26 @@ public sealed class AppSession
         }
     }
 
-    // Only a transient failure is worth resending; any other one would fail the same way on every frame.
-    private static bool IsTransient(Exception ex) => ex switch
+    /// <summary>
+    /// Whether <paramref name="ex"/> is worth sending again: a lost connection, a timeout, a busy App, I/O, or
+    /// cancellation. Any other failure would fail the same way on every frame.
+    /// </summary>
+    internal static bool IsTransient(Exception ex) => ex switch
     {
         IcicleError err => err.Code is IcicleErrorCodes.Disconnected or IcicleErrorCodes.Timeout or IcicleErrorCodes.Busy,
         IOException or TimeoutException or OperationCanceledException => true,
         _ => false,
     };
 
-    // A failed sync leaves the App without that state, so the next equal Sync must send it again.
-    private async Task ForgetSentOnFailureAsync<TState>(string key, TState state, Task<JsonNode?> call)
-        where TState : struct, IEquatable<TState>
+    private bool Held<TLease>(Dictionary<string, TLease> leases, string owner, string key, string kind, [MaybeNullWhen(false)] out TLease lease)
+        where TLease : RenderLease
     {
-        try { await call; }
-        catch (Exception ex)
-        {
-            if (IsTransient(ex) &&
-                _typedSent.TryGetValue(key, out var raw) && raw is TypedSyncSlot<TState> slot && slot.Value.Equals(state))
-                _typedSent.Remove(key);
-            throw;
-        }
-    }
-
-    private async Task ForgetSentOnFailureAsync(string key, string text, Task<JsonNode?> call)
-    {
-        try { await call; }
-        catch (Exception ex)
-        {
-            if (IsTransient(ex) && _sent.TryGetValue(key, out var cur) && ReferenceEquals(cur, text))
-                _sent.Remove(key);
-            throw;
-        }
+        ArgumentException.ThrowIfNullOrEmpty(owner);
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        if (!leases.TryGetValue(key, out lease)) return false;
+        if (!string.Equals(lease.Owner, owner, StringComparison.Ordinal))
+            throw new InvalidOperationException($"{kind} \"{key}\" of App \"{Id}\" is held by \"{lease.Owner}\", so \"{owner}\" cannot lease it.");
+        return true;
     }
 
     private static async Task EvictOnFailureAsync(

@@ -286,18 +286,16 @@ public static class EditorPlugin
                 Changed: RebuildShell,
                 Leaving: async () =>
                 {
-                    await CancelGesturesAsync().ConfigureAwait(false);
-                    await _code.CurrentAsync().ConfigureAwait(false);
+                    await CancelGesturesAsync();
+                    await _code.CurrentAsync();
                 },
-                Started: HandlePlayStarted,
-                Stopped: HandlePlayStopped,
                 Toast: AddToast));
+            _play.OnEntered(HandlePlayStarted);
+            _play.OnLeft(HandlePlayStopped);
 
             var statGroups = new StatGroups();
             _gameView = new GameViewPanel(new GameViewOptions(
-                Play: () => _play.State,
-                Main: _main,
-                Game: _game,
+                Play: _play,
                 Surface: () => _ui,
                 Rebuild: PanelRebuild(PanelIds.Game),
                 Visible: () => IsPanelVisible(PanelIds.Game),
@@ -355,7 +353,7 @@ public static class EditorPlugin
                 ThumbnailTexture: options.ThumbnailTexture));
 
             _drops = new Drops(new DropOptions(
-                Call: _main.CallAsync,
+                App: _main,
                 Assets: _assets,
                 Run: (id, args) => _registry.RunAsync(id, args, CommandSource.Drop, interactive: false),
                 Group: (label, body) => _registry.GroupAsync(
@@ -369,13 +367,11 @@ public static class EditorPlugin
                 Tokens: () => _tokens));
 
             _viewport = new ViewportPanel(new ViewportPanelOptions(
-                Main: _main,
-                Game: _game,
+                Play: _play,
                 Selection: _selection,
                 Surface: () => _ui,
                 Rebuild: rebuildViewport,
                 RequestFrame: RequestFrame,
-                Play: () => _play.State,
                 Feed: _feed,
                 Drop: i => _drops.Viewport(
                     i,
@@ -423,9 +419,8 @@ public static class EditorPlugin
             _timeline = new TimelinePanel(new TimelineOptions(
                 Main: _main,
                 Assets: _assets,
-                Game: _game,
+                Play: _play,
                 Selection: () => _selection.Current,
-                Playing: () => _play.State != PlayState.Stopped,
                 Surface: () => _ui,
                 Toast: AddToast,
                 Rebuild: PanelRebuild(PanelIds.Timeline),
@@ -478,8 +473,7 @@ public static class EditorPlugin
                 RefFromTextAsync: _assets.RefFromAsync,
                 AssetMenuEntries: (_, reference) => AssetReferenceMenu.Entries(_assets.ShownDetailed(reference), reference),
                 Selection: () => _selection.Current,
-                Playing: () => _play.State != PlayState.Stopped,
-                Game: _game,
+                Play: _play,
                 RelistAssets: _assets.RelistAsync,
                 AssetsDir: () => _assetBrowser.AssetsDir));
 
@@ -504,8 +498,7 @@ public static class EditorPlugin
                 Store: projectAnimGraph,
                 PickAssetAsync: (ctx, kind, current, anchor) => _assets.PickAsync(ctx, kind, current, anchor ?? string.Empty),
                 Selection: () => _selection.Current,
-                Playing: () => _play.State != PlayState.Stopped,
-                Game: _game,
+                Play: _play,
                 RelistAssets: _assets.RelistAsync,
                 AssetsDir: () => _assetBrowser.AssetsDir));
 
@@ -578,7 +571,7 @@ public static class EditorPlugin
 
             _selection.RegisterCommands(
                 _registry,
-                async () => (await CurrentWorld().IndexAsync().ConfigureAwait(false)).Selectable,
+                async () => (await CurrentWorld().IndexAsync()).Selectable,
                 () => _hierarchy.Shown());
 
             DndCommands.Register(_registry, new DndCommandOptions(
@@ -760,7 +753,7 @@ public static class EditorPlugin
                         },
                         required: ["id"]),
                     new JsonObject { ["type"] = "object" },
-                    async (p, _) => await HandleRunCommandAsync(p).ConfigureAwait(false)),
+                    async (p, _) => await HandleRunCommandAsync(p)),
             ],
             start: StartAsync,
             disposeSync: (_, _) =>
@@ -777,7 +770,7 @@ public static class EditorPlugin
                 Title: static m => m.Get(I18nKeys.CommandsProjectReveal),
                 Run: async (ctx, _) =>
                 {
-                    await ctx.CallAsync(PanelCatalog.EditedApp, "host.reveal", new JsonObject { ["path"] = string.Empty }).ConfigureAwait(false);
+                    await ctx.CallAsync(PanelCatalog.EditedApp, "host.reveal", new JsonObject { ["path"] = string.Empty });
                     return null;
                 })
             {
@@ -798,7 +791,7 @@ public static class EditorPlugin
                     {
                         ["path"] = string.Empty,
                         ["root"] = "themes",
-                    }).ConfigureAwait(false);
+                    });
                     return null;
                 })
             {
@@ -813,11 +806,11 @@ public static class EditorPlugin
                 Title: static m => m.Get(I18nKeys.CommandsAppQuit),
                 Run: async (_, _) =>
                 {
-                    await _main.CallAsync("host.window_control", new JsonObject { ["action"] = "close" }).ConfigureAwait(false);
+                    await _main.CallAsync("host.window_control", new JsonObject { ["action"] = "close" });
                     return null;
                 })
             {
-                Ask = async ctx => await _sceneSession.ConfirmAsync(ctx).ConfigureAwait(false)
+                Ask = async ctx => await _sceneSession.ConfirmAsync(ctx)
                     ? (true, new JsonObject())
                     : (false, null),
             });
@@ -827,13 +820,13 @@ public static class EditorPlugin
                 Title: static m => m.Get(I18nKeys.CommandsWindowToggleFullscreen),
                 Run: async (ctx, _) =>
                 {
-                    var win = await ctx.CallAsync(PanelCatalog.EditedApp, "host.window", new JsonObject()).ConfigureAwait(false) as JsonObject;
+                    var win = await ctx.CallAsync(PanelCatalog.EditedApp, "host.window", new JsonObject()) as JsonObject;
                     var isFullscreen = win is not null && JsonNodeHelpers.TryGetBool(win["fullscreen"], out var fs) && fs;
                     await ctx.CallAsync(PanelCatalog.EditedApp, "host.window_control", new JsonObject
                     {
                         ["action"] = isFullscreen ? "restore" : "fullscreen",
-                    }).ConfigureAwait(false);
-                    await ReadWindowAsync().ConfigureAwait(false);
+                    });
+                    await ReadWindowAsync();
                     return null;
                 })
             {
@@ -906,7 +899,7 @@ public static class EditorPlugin
                 Run: async (ctx, args) =>
                 {
                     var parameters = args is JsonObject obj ? (JsonObject)obj.DeepClone() : new JsonObject();
-                    var res = await ctx.CallAsync(PanelCatalog.EditedApp, "lightmap.bake", parameters).ConfigureAwait(false) as JsonObject
+                    var res = await ctx.CallAsync(PanelCatalog.EditedApp, "lightmap.bake", parameters) as JsonObject
                         ?? new JsonObject();
                     var entities = JsonNodeHelpers.TryGetInt64(res["bakedEntities"], out var be) ? be : 0;
                     var probes = JsonNodeHelpers.TryGetInt64(res["probeCount"], out var pc) ? pc : 0;
@@ -934,7 +927,7 @@ public static class EditorPlugin
                 Title: static m => m.Get(I18nKeys.CommandsLightmapClear),
                 Run: async (ctx, _) =>
                 {
-                    var res = await ctx.CallAsync(PanelCatalog.EditedApp, "lightmap.clear", new JsonObject()).ConfigureAwait(false) as JsonObject
+                    var res = await ctx.CallAsync(PanelCatalog.EditedApp, "lightmap.clear", new JsonObject()) as JsonObject
                         ?? new JsonObject();
                     ctx.Status(static m => m.Get(I18nKeys.CommandsLightmapCleared));
                     return res.DeepClone();
@@ -954,10 +947,10 @@ public static class EditorPlugin
             var settingsTask = ReadPrefsOrEmptyAsync(PreferenceFile.Settings);
             var historyTask = ReadPrefsOrEmptyAsync(PreferenceFile.History);
             var shortcutsTask = _shortcuts.LoadAsync();
-            await Task.WhenAll(settingsTask, historyTask, shortcutsTask).ConfigureAwait(false);
+            await Task.WhenAll(settingsTask, historyTask, shortcutsTask);
 
-            var settings = await settingsTask.ConfigureAwait(false);
-            var history = await historyTask.ConfigureAwait(false);
+            var settings = await settingsTask;
+            var history = await historyTask;
             if (history["palette"] is JsonObject paletteTable && paletteTable["recent"] is JsonArray ids)
             {
                 var recent = new List<string>(ids.Count);
@@ -977,7 +970,7 @@ public static class EditorPlugin
                 _appearance.LoadAsync(settings),
                 _dock.LoadAsync(),
                 _layouts.LoadAsync(),
-                NotifyPanelsOpenedAsync()).ConfigureAwait(false);
+                NotifyPanelsOpenedAsync());
 
             if (_options.Preferences is { } prefStore)
             {
@@ -1010,7 +1003,7 @@ public static class EditorPlugin
 
             _runtime = ctx.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)
                 ?? throw new InvalidOperationException("UiRuntime resource is not available.");
-            _ui = _runtime.SetWindowUi("main", tree);
+            _ui = _runtime.SetWindowUi("main", tree, new UiSurfaceOptions(HandlerContext: _pump.Context));
             _ui.KeyRouting = _shortcuts.ToKeyRouting();
 
             if (_options.NotAProject is not null)
@@ -1024,7 +1017,6 @@ public static class EditorPlugin
             _pump.RunBackground(ReadWindowAsync, "host.window");
             _pump.RunBackground(ReadHostAsync, "host.discover");
 
-            var polled = double.NegativeInfinity;
             ctx.OnStep(() =>
             {
                 _pump.Drain();
@@ -1034,18 +1026,15 @@ public static class EditorPlugin
                     if (!OnStart() && !_moving)
                     {
                         _pump.RunBackground(_main.Cache.PullAsync, "main.cache.pull");
-                        if (nowMs - polled >= AppSession.StatsMs)
-                        {
-                            polled = nowMs;
-                            _pump.RunBackground(_feed.PullAsync, "feed.pull");
-                            _pump.RunBackground(_assets.PullAsync, "assets.pull");
-                        }
+                        _feed.Frame(nowMs);
+                        _assets.Frame(nowMs);
                         _sceneSession.Frame(nowMs);
                         _code.Frame(nowMs);
                     }
 
                     _play.Frame(nowMs);
-                    if (_play.State != PlayState.Stopped)
+                    // The Play world is read only once the panels show the Play App, so its first read reaches them there.
+                    if (_play.Playing)
                         _pump.RunBackground(_game.Cache.PullAsync, "game.cache.pull");
                     if (_logPanel.Source == LogSource.Editor)
                         _pump.RunBackground(_self.Cache.PullAsync, "editor.cache.pull");
@@ -1114,8 +1103,7 @@ public static class EditorPlugin
                     if (from is not null)
                         HandleAppRenamed(session!, s => SelectionOps.WithRenamed(s, eid => EntityIndex.IdIn(eid, from, to), StringComparer.Ordinal));
                     Rebuild();
-                },
-                Post: _pump.Post));
+                }));
             session.OnReplaced(() =>
             {
                 _pump.RunBackground(CancelGesturesAsync, "gestures.cancel");
@@ -1238,7 +1226,7 @@ public static class EditorPlugin
                 && (layout.Maximized is null || layout.Maximized == group.Id);
         }
 
-        private AppSession CurrentWorld() => _play.State == PlayState.Stopped ? _main : _game;
+        private AppSession CurrentWorld() => _play.Shown;
         private bool OnStart() => _options.Projects is not null && _opened is null;
         private double Now() => _runtime?.Clock() ?? 0.0;
         private void RequestFrame() => _redraw?.Invoke();
@@ -1543,9 +1531,10 @@ public static class EditorPlugin
             await Task.WhenAll(
                 _viewport.CancelGrabAsync(),
                 _inspector.CancelGesturesAsync(),
+                _vfxGraph.CancelGesturesAsync(),
                 _animGraph.CancelGesturesAsync(),
                 _main.Undo.CancelAsync(),
-                _game.Undo.CancelAsync()).ConfigureAwait(false);
+                _game.Undo.CancelAsync());
         }
 
         private Task NotifyPanelsOpenedAsync()
@@ -1564,12 +1553,12 @@ public static class EditorPlugin
 
         private async Task MoveToAsync(Func<Task<OpenedProject?>> swap)
         {
-            await CancelGesturesAsync().ConfigureAwait(false);
+            await CancelGesturesAsync();
             _moving = true;
             OpenedProject? next;
             try
             {
-                next = await swap().ConfigureAwait(false);
+                next = await swap();
             }
             finally
             {
@@ -1586,15 +1575,15 @@ public static class EditorPlugin
             _assets.Reset();
             var loading = Task.WhenAll(_dock.LoadAsync(), NotifyPanelsOpenedAsync());
             _main.Forget();
-            await loading.ConfigureAwait(false);
-            await _sceneSession.StartAsync().ConfigureAwait(false);
+            await loading;
+            await _sceneSession.StartAsync();
             Rebuild();
         }
 
         private async Task<bool> SaveSettingAsync(string table, string key, JsonNode? value, PreferenceFile file)
         {
             if (_options.Preferences is null) return false;
-            var saved = await _options.Preferences.WriteSettingAsync(table, key, value, file).ConfigureAwait(false);
+            var saved = await _options.Preferences.WriteSettingAsync(table, key, value, file);
             if (!saved && !_toldNotSaved)
             {
                 _toldNotSaved = true;
@@ -1618,7 +1607,7 @@ public static class EditorPlugin
             RebuildShell();
         });
 
-        // Toasts and receipts also come from command continuations off the frame thread; those reach the shell through the pump.
+        // Toasts and receipts also come from editor.run_command continuations off the frame thread; those reach the shell through the pump.
         private void OnPump(Action write)
         {
             if (EditorTaskPump.Current == _pump) write();
@@ -1839,7 +1828,7 @@ public static class EditorPlugin
                 throw IcicleError.InvalidParams("id", "must be a string");
             var args = parameters.TryGetPropertyValue("args", out var rawArgs) ? rawArgs : null;
             var interactive = JsonNodeHelpers.TryGetBool(parameters["interactive"], out var iv) && iv;
-            var outcome = await _registry.RunAsync(id, args, CommandSource.Protocol, interactive).ConfigureAwait(false);
+            var outcome = await _registry.RunAsync(id, args, CommandSource.Protocol, interactive);
             if (!outcome.Ok)
             {
                 throw new IcicleError(
@@ -2013,7 +2002,7 @@ public static class EditorPlugin
 
             private async Task<string?> PickFolderAsync()
             {
-                var answer = await owner._main.CallAsync("host.pick_files", new JsonObject { ["folder"] = true }).ConfigureAwait(false) as JsonObject;
+                var answer = await owner._main.CallAsync("host.pick_files", new JsonObject { ["folder"] = true }) as JsonObject;
                 if (answer?["paths"] is JsonArray arr && arr.Count > 0 && JsonNodeHelpers.TryGetString(arr[0], out var first))
                     return first;
                 return null;
@@ -2167,7 +2156,7 @@ public static class EditorPlugin
                 Placeholder: static m => m.Get(I18nKeys.CommandsSearchLayouts),
                 Items: items,
                 ActiveId: ActiveId(),
-                Anchor: anchor)).ConfigureAwait(false);
+                Anchor: anchor));
             if (picked) action?.Invoke();
         }
 
@@ -2238,7 +2227,7 @@ public static class EditorPlugin
                     var (picked, chosen) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
                         Placeholder: static m => m.Get(I18nKeys.CommandsSearchLayouts),
                         Items: ApplyItems(),
-                        ActiveId: ActiveId())).ConfigureAwait(false);
+                        ActiveId: ActiveId()));
                     return picked && chosen is not null ? (true, chosen) : (false, null);
                 },
             });
@@ -2253,7 +2242,7 @@ public static class EditorPlugin
                     var layout = dock.Layout ?? throw new InvalidOperationException("The Dock has no Layout yet.");
                     if (preferences is not null)
                     {
-                        var written = await preferences.WriteSettingAsync("layouts", name, DockModel.ToDoc(layout), PreferenceFile.Layouts).ConfigureAwait(false);
+                        var written = await preferences.WriteSettingAsync("layouts", name, DockModel.ToDoc(layout), PreferenceFile.Layouts);
                         if (!written)
                             throw new InvalidOperationException("layouts.toml does not parse, so the layout was not saved to it.");
                     }
@@ -2275,7 +2264,7 @@ public static class EditorPlugin
                         Value: current.Kind == LayoutBaseKind.Named ? current.Id : null,
                         Validate: text => NamedLayouts.ValidateName(text) is null
                             ? static m => m.Get(I18nKeys.DockLayoutNameInvalid)
-                            : null)).ConfigureAwait(false);
+                            : null));
                     return name is null ? (false, null) : (true, new JsonObject { ["name"] = name });
                 },
             });
@@ -2297,7 +2286,7 @@ public static class EditorPlugin
                     var name = ((JsonObject)args!)["name"]!.GetValue<string>();
                     if (preferences is not null)
                     {
-                        var written = await preferences.WriteSettingAsync("layouts", name, null, PreferenceFile.Layouts).ConfigureAwait(false);
+                        var written = await preferences.WriteSettingAsync("layouts", name, null, PreferenceFile.Layouts);
                         if (!written)
                             throw new InvalidOperationException("layouts.toml does not parse, so the layout was not deleted from it.");
                     }
@@ -2326,7 +2315,7 @@ public static class EditorPlugin
                     }
                     var (picked, chosen) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
                         Placeholder: static m => m.Get(I18nKeys.DockSearchNamedLayouts),
-                        Items: items)).ConfigureAwait(false);
+                        Items: items));
                     return picked && chosen is not null ? (true, chosen) : (false, null);
                 },
             });

@@ -20,9 +20,8 @@ namespace Icicle.Editor.Timeline;
 public sealed record TimelineOptions(
     AppSession Main,
     IAssetCatalogue Assets,
-    AppSession Game,
+    PlaySession Play,
     Func<Selection<string>> Selection,
-    Func<bool> Playing,
     Func<UiSurface?> Surface,
     Action<EditorToast> Toast,
     Action Rebuild,
@@ -61,7 +60,6 @@ public sealed class TimelinePanel : IEditorPanel
         required: ["time"]);
 
     private abstract record TargetState;
-    private sealed record NoTarget : TargetState;
     private sealed record NoPlayerTarget(string Entity) : TargetState;
     private sealed record PlayerTarget(
         JsonNode Player,
@@ -99,10 +97,8 @@ public sealed class TimelinePanel : IEditorPanel
     private readonly AssetDocuments<ClipData> _documents;
     private readonly HashSet<int> _rows = [];
 
+    private readonly ActiveEntityFollow<TargetState> _follow;
     private EditorCommandRegistry? _registry;
-    private TargetState _target = new NoTarget();
-    private string _followed = string.Empty;
-    private int _resolving;
     private string? _clip;
     private AssetDocument<ClipData>? _document;
     private ClipData? _seen;
@@ -129,6 +125,13 @@ public sealed class TimelinePanel : IEditorPanel
     public TimelinePanel(TimelineOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _follow = new ActiveEntityFollow<TargetState>(new ActiveEntityFollowOptions<TargetState>(
+            "timeline",
+            options.Main,
+            options.Play,
+            options.Selection,
+            new LinkedTargetReader<TargetState>([PlayerComponent, InstanceComponent, ChildOfComponent], ReadTargetAsync),
+            Followed));
         _documents = new AssetDocuments<ClipData>(new AssetDocumentsOptions<ClipData>(
             Main: options.Main,
             Kind: ClipKind,
@@ -197,7 +200,8 @@ public sealed class TimelinePanel : IEditorPanel
 
     private bool IsEditable => _document is { Editable: true, HasFile: true };
     private double Duration => _document?.Doc?.Duration ?? 0.0;
-    private JsonNode? ActiveInstance => _target is PlayerTarget pt ? pt.Instance : null;
+    private TargetState? Target => _follow.Target;
+    private JsonNode? ActiveInstance => Target is PlayerTarget pt ? pt.Instance : null;
 
     private string PathOf(string reference) => _options.Assets.PathOf(reference) ?? string.Empty;
     private string NameOf(string reference) => _options.Assets.Shown(reference).Name;
@@ -376,72 +380,45 @@ public sealed class TimelinePanel : IEditorPanel
 
     // ---- Target & clip resolution ----
 
-    private async Task<TargetState> ReadTargetAsync(string active)
+    private async Task<TargetState?> ReadTargetAsync(AppSession app, string active)
     {
-        var app = _options.Playing() && SelectionIds.TryParseEntityNumber(active, out _)
-            ? _options.Game
-            : _options.Main;
-        JsonNode entity = JsonValue.Create(active)!;
-        JsonNode? player = null;
-        JsonNode? foundInstance = null;
-        var slots = new List<string>();
-        string? scene = null;
-
-        for (var depth = 0; depth < 64; depth++)
+        JsonObject? found;
+        try
         {
-            JsonObject? read;
-            try
-            {
-                read = await app.CallAsync("world.get_components", new JsonObject
-                {
-                    ["entity"] = entity.DeepClone(),
-                    ["components"] = JsonUtil.StringArray([PlayerComponent, InstanceComponent, ChildOfComponent]),
-                }) as JsonObject;
-            }
-            catch (Exception ex)
-            {
-                EditorAsync.ReportIfUnexpected("timeline.read", ex);
-                read = null;
-            }
-            if (read is null) break;
-
-            var entityRef = read["sceneId"] is JsonValue sv && JsonNodeHelpers.TryGetString(sv, out _)
-                ? sv.DeepClone()
-                : read["entity"]?.DeepClone() ?? entity.DeepClone();
-            var comps = read["components"] as JsonObject;
-            if (player is null && comps?[PlayerComponent] is JsonObject pObj)
-            {
-                player = entityRef;
-                if (pObj["clip"] is JsonArray clipArr)
-                {
-                    foreach (var item in clipArr)
-                    {
-                        if (JsonNodeHelpers.TryGetString(item, out var c) && c.Length > 0)
-                            slots.Add(c);
-                    }
-                }
-            }
-            if (foundInstance is null && comps?[InstanceComponent] is JsonObject iObj)
-            {
-                foundInstance = entityRef;
-                if (JsonNodeHelpers.TryGetString(iObj["scene"], out var sc))
-                    scene = sc;
-            }
-            var up = comps?[ChildOfComponent] as JsonObject;
-            if ((player is not null && foundInstance is not null) || !ValueCodec.TryDecodeEntityId(up?["parent"], out var parentId))
-                break;
-            entity = ValueCodec.EncodeEntityId(parentId);
+            found = await app.CallAsync("animation.find_player", new JsonObject { ["entity"] = active }) as JsonObject;
         }
+        catch (Exception ex)
+        {
+            EditorAsync.ReportIfUnexpected("timeline.read", ex);
+            found = null;
+        }
+        if (found?["player"] is not { } player) return new NoPlayerTarget(active);
 
-        if (player is null) return new NoPlayerTarget(active);
+        var slots = new List<string>();
+        if (found["slots"] is JsonArray slotArr)
+        {
+            foreach (var item in slotArr)
+            {
+                if (JsonNodeHelpers.TryGetString(item, out var c) && c.Length > 0)
+                    slots.Add(c);
+            }
+        }
         string? file = null;
-        if (!string.IsNullOrEmpty(scene))
+        if (JsonNodeHelpers.TryGetString(found["scene"], out var scene) && scene.Length > 0)
         {
             var f = Paths.FileOf(PathOf(scene));
             if (f.Length > 0) file = f;
         }
-        var slotArray = slots.ToImmutableArray();
-        return new PlayerTarget(player, foundInstance, slotArray, slotArray, file);
+        var clips = new List<string>(slots);
+        if (file is not null)
+        {
+            var seen = new HashSet<string>(slots, StringComparer.Ordinal);
+            foreach (var r in await ClipsOfFileAsync(file))
+            {
+                if (seen.Add(r)) clips.Add(r);
+            }
+        }
+        return new PlayerTarget(player.DeepClone(), found["sceneInstance"]?.DeepClone(), [.. slots], [.. clips], file);
     }
 
     private async Task<List<string>> ClipsOfFileAsync(string file)
@@ -472,14 +449,9 @@ public sealed class TimelinePanel : IEditorPanel
         return result;
     }
 
-    private async Task FollowAsync(string? active)
+    private void Followed(TargetState? previous, TargetState? next)
     {
-        var token = ++_resolving;
-        var next = active is null ? new NoTarget() : await ReadTargetAsync(active);
-        if (token != _resolving) return;
-
-        var beforeInstance = ActiveInstance;
-        _target = next;
+        var beforeInstance = previous is PlayerTarget before ? before.Instance : null;
         var file = next is PlayerTarget pt ? pt.File : null;
         var clips = next is PlayerTarget pt2 ? pt2.Clips : [];
 
@@ -495,21 +467,6 @@ public sealed class TimelinePanel : IEditorPanel
             if (_posed) EditorAsync.Track(EndPreviewAsync(), "timeline.end_preview");
             ShowClip(clips.Length > 0 ? clips[0] : null);
         }
-        Bump();
-
-        if (file is null) return;
-        var more = await ClipsOfFileAsync(file);
-        if (token != _resolving || _target is not PlayerTarget current) return;
-
-        var merged = new List<string>(current.Clips);
-        var seen = new HashSet<string>(current.Clips, StringComparer.Ordinal);
-        foreach (var r in more)
-        {
-            if (seen.Add(r)) merged.Add(r);
-        }
-        _target = current with { Clips = [.. merged] };
-        if (_clip is null && merged.Count > 0)
-            ShowClip(merged[0]);
         Bump();
     }
 
@@ -562,7 +519,7 @@ public sealed class TimelinePanel : IEditorPanel
     private async Task SendPoseAsync()
     {
         var entity = ActiveInstance;
-        if (!_poseDue || _posing || _reloading || _clip is null || entity is null || _options.Playing())
+        if (!_poseDue || _posing || _reloading || _clip is null || entity is null || _options.Play.Playing)
             return;
         _poseDue = false;
         _posing = true;
@@ -613,12 +570,12 @@ public sealed class TimelinePanel : IEditorPanel
 
     private async Task FollowPlayAsync()
     {
-        if (_following || _target is not PlayerTarget pt || _clip is null) return;
+        if (_following || Target is not PlayerTarget pt || _clip is null) return;
         var targetRef = _clip;
         _following = true;
         try
         {
-            var read = await _options.Game.CallAsync("world.get_components", new JsonObject
+            var read = await _options.Play.Game.CallAsync("world.get_components", new JsonObject
             {
                 ["entity"] = pt.Player.DeepClone(),
                 ["components"] = JsonUtil.StringArray([PlayerComponent]),
@@ -658,7 +615,7 @@ public sealed class TimelinePanel : IEditorPanel
 
     private void Seek(double to)
     {
-        if (_options.Playing()) return;
+        if (_options.Play.Playing) return;
         _time = Math.Clamp(to, 0.0, Duration);
         RequestPose();
         Bump();
@@ -1364,16 +1321,16 @@ public sealed class TimelinePanel : IEditorPanel
     {
         ArgumentNullException.ThrowIfNull(ctx);
         var msg = ctx.Messages;
-        var body = _target switch
+        var body = Target switch
         {
-            NoTarget => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineNoClip), msg.Get(I18nKeys.TimelineSelectHint)),
+            null => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineNoClip), msg.Get(I18nKeys.TimelineSelectHint)),
             NoPlayerTarget => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineNoPlayer), command: "timeline.add-player"),
             PlayerTarget pt when pt.Clips.IsEmpty => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineNoClips), command: "timeline.assign-clip"),
             _ when _document?.Error is not null => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineFailed)),
             _ when _document?.Doc is null => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineLoading)),
             _ => BuildTracks(ctx),
         };
-        var children = _target is PlayerTarget && _clip is not null
+        var children = Target is PlayerTarget && _clip is not null
             ? new[] { BuildToolbar(ctx), body }
             : new[] { body };
 
@@ -1394,25 +1351,14 @@ public sealed class TimelinePanel : IEditorPanel
     /// <summary>Resets target and preview state when a new project opens.</summary>
     public void Opened()
     {
-        _resolving++;
-        _target = new NoTarget();
-        _followed = string.Empty;
+        _follow.Opened();
         _posed = false;
         ShowClip(null);
         Bump();
     }
 
     /// <summary>Notifies the Timeline that components changed in <c>main</c> (null triggers full reread).</summary>
-    public void Changed(IReadOnlySet<string>? components)
-    {
-        if (components is null ||
-            components.Contains(PlayerComponent) ||
-            components.Contains(InstanceComponent) ||
-            components.Contains(ChildOfComponent))
-        {
-            _followed = string.Empty;
-        }
-    }
+    public void Changed(IReadOnlySet<string>? components) => _follow.Changed(components);
 
     /// <summary>Snapshot exposed via <c>editor.state</c>.</summary>
     public EditorTimelineState State() =>
@@ -1421,14 +1367,8 @@ public sealed class TimelinePanel : IEditorPanel
     /// <summary>Once per frame: resolves active target, refreshes document, advances preview playback, and dispatches pose RPCs.</summary>
     public void Frame(double dt)
     {
-        var active = _options.Selection().Active;
-        var isPlayMode = _options.Playing();
-        var key = string.Create(CultureInfo.InvariantCulture, $"{active}|{_options.Main.Undo.Position}|{isPlayMode}");
-        if (!string.Equals(key, _followed, StringComparison.Ordinal))
-        {
-            _followed = key;
-            EditorAsync.Track(FollowAsync(active), "timeline.follow");
-        }
+        var isPlayMode = _options.Play.Playing;
+        _follow.Frame();
 
         if (_gesture is not KeysGesture)
             _document?.Frame();
@@ -1490,7 +1430,7 @@ public sealed class TimelinePanel : IEditorPanel
     // ---- Command registration (18 commands) ----
 
     private Func<MessageCatalog, string>? NeedsStop() =>
-        _options.Playing() ? static m => m.Get(I18nKeys.CommandsAvailableWhileNotPlaying) : null;
+        _options.Play.Playing ? static m => m.Get(I18nKeys.CommandsAvailableWhileNotPlaying) : null;
 
     private Func<MessageCatalog, string>? NeedsClip() =>
         _document?.Doc is null ? static m => m.Get(I18nKeys.TimelineNoClipShown) : null;
@@ -1689,12 +1629,12 @@ public sealed class TimelinePanel : IEditorPanel
             })
         {
             ParamsSchema = ClipArgsSchema,
-            Enabled = _ => _target is PlayerTarget { Clips.IsEmpty: false }
+            Enabled = _ => Target is PlayerTarget { Clips.IsEmpty: false }
                 ? null
                 : static m => m.Get(I18nKeys.TimelineNoPlayerShown),
             Ask = async ctx =>
             {
-                var clips = _target is PlayerTarget pt ? (IReadOnlyList<string>)pt.Clips : [];
+                var clips = Target is PlayerTarget pt ? (IReadOnlyList<string>)pt.Clips : [];
                 var (picked, val) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
                     Placeholder: static m => m.Get(I18nKeys.CommandsSearchClips),
                     Items: ClipItems(clips),
@@ -1710,7 +1650,7 @@ public sealed class TimelinePanel : IEditorPanel
             {
                 var currentRef = _clip;
                 var data = _document?.Doc;
-                if (currentRef is null || data is null || _target is not PlayerTarget pt)
+                if (currentRef is null || data is null || Target is not PlayerTarget pt)
                     return null;
                 var path = PathOf(currentRef);
                 var hash = path.IndexOf('#', StringComparison.Ordinal);
@@ -1780,7 +1720,7 @@ public sealed class TimelinePanel : IEditorPanel
                     }
                 }
                 ShowClip(nextRef);
-                _followed = string.Empty;
+                _follow.Refresh();
                 Bump();
                 return new JsonObject { ["path"] = written };
             })
@@ -1795,17 +1735,17 @@ public sealed class TimelinePanel : IEditorPanel
             Title: static m => m.Get(I18nKeys.CommandsTimelineAddPlayer),
             Run: async (ctx, _) =>
             {
-                if (_target is not NoPlayerTarget npt) return null;
+                if (Target is not NoPlayerTarget npt) return null;
                 await ctx.CallAsync(_options.Main.Id, "world.insert_components", new JsonObject
                 {
                     ["entity"] = npt.Entity,
                     ["components"] = new JsonObject { [PlayerComponent] = new JsonObject() },
                 });
-                _followed = string.Empty;
+                _follow.Refresh();
                 return null;
             })
         {
-            Enabled = _ => NeedsStop() ?? (_target is NoPlayerTarget
+            Enabled = _ => NeedsStop() ?? (Target is NoPlayerTarget
                 ? null
                 : static m => m.Get(I18nKeys.TimelineHasPlayer)),
         });
@@ -1833,18 +1773,18 @@ public sealed class TimelinePanel : IEditorPanel
             Title: static m => m.Get(I18nKeys.CommandsTimelineAssignClip),
             Run: async (ctx, args) =>
             {
-                if (_target is not PlayerTarget pt) return null;
+                if (Target is not PlayerTarget pt) return null;
                 await ctx.CallAsync(_options.Main.Id, "animation.assign_clip", new JsonObject
                 {
                     ["entity"] = pt.Player.DeepClone(),
                     ["clip"] = ((JsonObject)args!)["clip"]!.DeepClone(),
                 });
-                _followed = string.Empty;
+                _follow.Refresh();
                 return null;
             })
         {
             ParamsSchema = ClipArgsSchema,
-            Enabled = _ => NeedsStop() ?? (_target is PlayerTarget
+            Enabled = _ => NeedsStop() ?? (Target is PlayerTarget
                 ? null
                 : static m => m.Get(I18nKeys.TimelineNoPlayerShown)),
             Ask = async ctx =>

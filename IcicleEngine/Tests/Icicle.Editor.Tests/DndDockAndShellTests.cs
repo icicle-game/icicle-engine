@@ -111,6 +111,30 @@ public sealed class DndDockAndShellTests
         public string? MissingUpscaler => null;
     }
 
+    private static AppSession Answering(Func<string, JsonNode?> answer) => new(new AppSessionOptions(
+        Id: "main",
+        Connect: _ => (request, _) =>
+        {
+            var parsed = JsonNode.Parse(request)!.AsObject();
+            var id = parsed["id"]?.DeepClone();
+            try
+            {
+                var result = answer(parsed["method"]!.GetValue<string>());
+                return Task.FromResult<string?>(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result }.ToJsonString());
+            }
+            catch (IcicleError err)
+            {
+                return Task.FromResult<string?>(new JsonObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = id,
+                    ["error"] = new JsonObject { ["code"] = -32000, ["message"] = err.Message, ["data"] = new JsonObject { ["kind"] = err.Code } },
+                }.ToJsonString());
+            }
+        },
+        Selection: new SelectionModel(),
+        Now: () => 0.0));
+
     private static DesignTokens DefaultTokens() =>
         DesignTokens.Resolve(UiThemes.BuiltinTheme(UiThemes.DefaultThemeId)!, Density.Default);
 
@@ -186,13 +210,13 @@ public sealed class DndDockAndShellTests
         var statuses = new List<string>();
 
         var drops = new Drops(new DropOptions(
-            Call: (method, _) => method == "host.import_files"
-                ? Task.FromResult<JsonNode?>(new JsonObject
+            App: Answering(method => method == "host.import_files"
+                ? new JsonObject
                 {
                     ["imported"] = new JsonArray((JsonNode)new JsonObject { ["path"] = "assets/hero.glb" }),
                     ["failed"] = new JsonArray((JsonNode)new JsonObject { ["source"] = "/tmp/bad.xyz", ["error"] = "unsupported" }),
-                })
-                : Task.FromResult<JsonNode?>(new JsonObject()),
+                }
+                : new JsonObject()),
             Assets: catalogue,
             Run: (_, _) => Task.FromResult(CommandOutcome.Success()),
             Group: (_, body) => body((_, _) => Task.FromResult(CommandOutcome.Success())),
@@ -208,7 +232,7 @@ public sealed class DndDockAndShellTests
 
         // Unsupported import emits error toast
         var unsupported = new Drops(new DropOptions(
-            Call: (_, _) => Task.FromException<JsonNode?>(new IcicleError(IcicleErrorCodes.MethodNotFound, "nope")),
+            App: Answering(_ => throw new IcicleError(IcicleErrorCodes.MethodNotFound, "nope")),
             Assets: catalogue,
             Run: (_, _) => Task.FromResult(CommandOutcome.Success()),
             Group: (_, _) => Task.CompletedTask,

@@ -32,6 +32,9 @@ public sealed class EditorTaskPump
     public int PendingContinuations => _continuations.Count;
     public int PendingFailures => _failures.Count;
 
+    /// <summary>The context whose posts run on the next <see cref="Drain"/>; awaits started under it resume there.</summary>
+    public SynchronizationContext Context => _syncContext;
+
     /// <summary>Runs <paramref name="work"/> synchronously under this pump's <see cref="SynchronizationContext"/>.</summary>
     public void RunScoped(Action work)
     {
@@ -199,22 +202,18 @@ public static class EditorAsync
     public static event Action<EditorAsyncFailure>? UnexpectedError;
 
     /// <summary>
-    /// Returns <see langword="true"/> for cancellation, I/O, permission, timeout, or expected RPC boundary
-    /// errors. Programming bugs such as <see cref="NullReferenceException"/> return <see langword="false"/>.
+    /// Returns <see langword="true"/> for every transient failure (<see cref="AppSession.IsTransient"/>) and for the
+    /// refusals an App or the file system gives the same way every time: a missing method or target, a wrong state,
+    /// a forbidden write, or denied file access. Programming bugs such as <see cref="NullReferenceException"/> return
+    /// <see langword="false"/>.
     /// </summary>
-    public static bool IsExpectedBoundaryError(Exception ex) => ex switch
+    public static bool IsExpectedBoundaryError(Exception ex) => AppSession.IsTransient(ex) || ex switch
     {
-        OperationCanceledException => true,
-        IcicleError err => err.Code is IcicleErrorCodes.Disconnected
-            or IcicleErrorCodes.Timeout
-            or IcicleErrorCodes.Busy
-            or IcicleErrorCodes.MethodNotFound
+        IcicleError err => err.Code is IcicleErrorCodes.MethodNotFound
             or IcicleErrorCodes.NotFound
             or IcicleErrorCodes.BadState
             or IcicleErrorCodes.Forbidden,
-        IOException => true,
         UnauthorizedAccessException => true,
-        TimeoutException => true,
         AggregateException agg => agg.Flatten().InnerExceptions.All(IsExpectedBoundaryError),
         _ => false,
     };

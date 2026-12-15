@@ -1,5 +1,3 @@
-using System.Text.Json.Nodes;
-
 namespace Icicle.Core;
 
 public enum SceneTransitionState { Empty, Loading, Active, Failed }
@@ -71,16 +69,14 @@ public sealed class SceneTransition(World world) : IDisposable
             TotalCount = handles.Count;
             if (ReadyCount < TotalCount) return;
 
-            var raw = _assets.GetData(_pending) switch
-            {
-                SceneDocument doc => doc.ToJson(),
-                JsonObject json => json,
-                _ => throw new SceneError("format", "decoded scene asset is invalid"),
-            };
-            var resolved = SceneCodec.ResolveSceneDocument(world, raw, _pending);
-            if (resolved.Status == SceneResolveStatus.NotReady) return;
+            var resolved = SceneSpawn.Resolve(world, _pending, null, owner: null);
+            if (resolved.Status == SceneSpawnStatus.NotReady) return;
 
-            candidate = SceneCodec.LoadLevel(world, resolved.Document!);
+            // Filled as Entities spawn, so a failure part-way retires exactly what was spawned.
+            var spawned = new Entity[resolved.Plan!.Count];
+            Array.Fill(spawned, Entity.None);
+            candidate = Array.AsReadOnly(spawned);
+            SceneSpawn.Materialize(world, resolved.Plan, spawned);
             if (accept is not null && !accept(candidate))
                 throw new SceneError("entities", "The level did not pass validation.");
             Retire(Entities);

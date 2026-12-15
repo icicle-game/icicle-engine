@@ -162,6 +162,17 @@ public sealed class HierarchyPanelTests
                         })]),
                         ["cursor"] = null,
                     });
+                case "world.hierarchy":
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["entities"] = new JsonArray([.. Enumerable.Range(1, count).Select(static i => (JsonNode)new JsonObject
+                        {
+                            ["entity"] = i,
+                            ["parent"] = null,
+                            ["sceneId"] = $"e{i}",
+                            ["components"] = new JsonArray("icicle.Transform"),
+                        })]),
+                    });
                 case "render.set_hidden":
                     hiddenSends++;
                     return Task.FromResult<JsonNode?>(new JsonObject());
