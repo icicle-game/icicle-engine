@@ -139,6 +139,38 @@ public sealed class ScenePathMapTests
         value = 3
         """;
 
+    // "door" points at a Scene that fails to load; "gate" carries Scene Overrides that are not a valid set.
+    private const string HolderToml = """
+        id = "pm10000009"
+        format = "icicle.scene@1"
+
+        [components]
+        "game.Armor" = 1
+        "icicle.SceneInstance" = 1
+        "icicle.SceneOverrides" = 1
+
+        [[entities]]
+        id = "wall"
+
+        [entities.components."game.Armor"]
+        value = 2
+
+        [[entities]]
+        id = "door"
+
+        [entities.components."icicle.SceneInstance"]
+        scene = "icicle.scene:assets/broken.scene"
+
+        [[entities]]
+        id = "gate"
+
+        [entities.components."icicle.SceneInstance"]
+        scene = "icicle.scene:assets/gun.scene"
+
+        [entities.components."icicle.SceneOverrides"]
+        entities = 5
+        """;
+
     private static readonly ComponentDefinition Armor = ComponentDefinition.Define(
         "game.Armor",
         ComponentSchema.Create(("value", FieldSchema.I32.Default(10))));
@@ -157,6 +189,8 @@ public sealed class ScenePathMapTests
                 ["assets/zone.scene"] = ZoneToml,
                 ["assets/outer.scene"] = OuterToml,
                 ["assets/variant.scene"] = VariantToml,
+                ["assets/holder.scene"] = HolderToml,
+                ["assets/broken.scene"] = "this is not a scene",
             });
             var registry = App.Assemble([new PluginDefinition("game.scenePaths", register: [Armor, src])]).Registry;
             World = new World(registry);
@@ -265,6 +299,18 @@ public sealed class ScenePathMapTests
         Assert.Equal(ScenePathSource.Variant, paths.Find("badge")!.Source);
         Assert.Equal(ScenePathSource.Base, paths.Find("sight")!.Source);
         Assert.Equal(ScenePathSource.NestedInstance, paths.Find("gun/mount")!.Source);
+    }
+
+    [Theory]
+    [InlineData("door/frame")]
+    [InlineData("gate/mount")]
+    public async Task APathThroughANestedSceneThatCannotBeResolvedIsAnErrorNotAMiss(string path)
+    {
+        using var f = new Fixture();
+        var paths = await f.MapAsync("holder.scene");
+
+        Assert.Equal(ScenePathSource.Base, paths.Find("wall")!.Source);
+        Assert.Throws<SceneError>(() => paths.Find(path));
     }
 
     [Theory]

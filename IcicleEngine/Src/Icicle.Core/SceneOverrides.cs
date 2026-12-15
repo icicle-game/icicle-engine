@@ -2019,13 +2019,8 @@ public static partial class SceneOverrides
     {
         var baseNested = paths.Find(ownerRelPath) is { InBase: true } found ? found : null;
         var innerOv = SceneOverrideSet.Empty;
-        if (baseNested is not null &&
-            baseNested.Components.TryGetPropertyValue(SceneComponents.SceneOverrides.Id, out var innerNode) &&
-            innerNode is JsonObject innerObj)
-        {
-            try { innerOv = SceneOverrideSet.FromJson(innerObj); }
-            catch { innerOv = SceneOverrideSet.Empty; }
-        }
+        if (baseNested is not null && baseNested.Components[SceneComponents.SceneOverrides.Id] is { } innerNode)
+            innerOv = SceneOverrideSet.FromJson(innerNode, $"{ownerRelPath}.{SceneComponents.SceneOverrides.Id}");
 
         var prefix = ownerRelPath + "/";
         var subEntities = new Dictionary<string, SceneEntityOverride>(StringComparer.Ordinal);

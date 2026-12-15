@@ -258,24 +258,16 @@ internal sealed class ScenePathMap
         {
             if (_entities is not null) return _entities;
             var entities = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
-            try
+            var (doc, variantOwn) = load();
+            _versions = ValueCodec.ValidateComponentVersions(doc["components"], "components", WorldHasher.GetCoverage(world.Registry).Components);
+            _variantOwn = variantOwn;
+            if (doc["entities"] is JsonArray items)
             {
-                var (doc, variantOwn) = load();
-                _versions = ValueCodec.ValidateComponentVersions(doc["components"], "components", WorldHasher.GetCoverage(world.Registry).Components);
-                _variantOwn = variantOwn;
-                if (doc["entities"] is JsonArray items)
+                foreach (var item in items)
                 {
-                    foreach (var item in items)
-                    {
-                        if (item is JsonObject eo && JsonSchemaValidator.TryGetString(eo["id"], out var id))
-                            entities.TryAdd(id, eo["components"] as JsonObject ?? []);
-                    }
+                    if (item is JsonObject eo && JsonSchemaValidator.TryGetString(eo["id"], out var id))
+                        entities.TryAdd(id, eo["components"] as JsonObject ?? []);
                 }
-            }
-            catch (SceneError)
-            {
-                // A Scene that cannot be resolved holds no paths.
-                entities.Clear();
             }
             return _entities = entities;
         }
@@ -301,13 +293,14 @@ internal sealed class ScenePathMap
         {
             if (_nested.TryGetValue(id, out nested!)) return true;
             var comps = Entities()[id];
-            if (depth >= SceneCodec.MaxVariantDepth ||
-                comps[SceneComponents.SceneInstance.Id] is not JsonObject si ||
+            if (comps[SceneComponents.SceneInstance.Id] is not JsonObject si ||
                 !JsonSchemaValidator.TryGetString(si["scene"], out var sceneRef) || sceneRef.Length == 0)
             {
                 return false;
             }
             var at = prefix + id;
+            if (depth >= SceneCodec.MaxVariantDepth)
+                throw new SceneError(at, $"nests Scene Instances deeper than {SceneCodec.MaxVariantDepth}");
             nested = new Level(world, () => LoadNested(sceneRef, comps, at), at + "/", [.. owners, at], depth + 1);
             _nested[id] = nested;
             return true;
@@ -316,13 +309,11 @@ internal sealed class ScenePathMap
         private (JsonObject Doc, IReadOnlySet<string>? VariantOwn) LoadNested(string sceneRef, JsonObject comps, string at)
         {
             var (doc, _) = Load(world, sceneRef, at);
-            SceneOverrideSet? own = null;
-            if (comps[SceneComponents.SceneOverrides.Id] is JsonObject ovObj)
+            if (comps[SceneComponents.SceneOverrides.Id] is { } ovNode &&
+                SceneOverrideSet.FromJson(ovNode, $"{at}.{SceneComponents.SceneOverrides.Id}") is { IsEmpty: false } own)
             {
-                try { own = SceneOverrideSet.FromJson(ovObj); }
-                catch (SceneError) { own = null; }
+                doc = SceneOverrides.ApplyToDocument(world, doc, own, path: $"{at}.{SceneComponents.SceneOverrides.Id}");
             }
-            if (own is { IsEmpty: false }) doc = SceneOverrides.ApplyToDocument(world, doc, own);
             return (doc, null);
         }
     }
