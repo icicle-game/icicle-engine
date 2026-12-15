@@ -6,7 +6,11 @@ namespace Icicle.Render.Extract;
 /// <summary>Context passed to a <see cref="RenderFeatureEntry"/> factory when building a <see cref="RenderGraph"/>.</summary>
 public sealed record RenderFeatureContext(GpuSession Session, World World, IHost? Host = null);
 
-/// <summary>Registry entry for <c>icicle.renderFeature</c>, wrapping either a ready <see cref="IRenderFeature"/> or a lazy factory.</summary>
+/// <summary>
+/// Registry entry for <c>icicle.renderFeature</c>, wrapping either a ready <see cref="IRenderFeature"/> or a lazy factory.
+/// A feature the factory builds belongs to the graph it is built for: if it is <see cref="IDisposable"/>, it is disposed
+/// when that graph's GPU Session ends.
+/// </summary>
 public sealed class RenderFeatureEntry : IDefinedEntry
 {
     public static readonly RegistryKind<RenderFeatureEntry> RegistryKind = new(
@@ -19,6 +23,9 @@ public sealed class RenderFeatureEntry : IDefinedEntry
 
     public string Id { get; }
     public IRegistryKind Kind => RegistryKind;
+
+    /// <summary>Whether <see cref="Resolve"/> builds a new feature, rather than handing out a registered one or a resource's.</summary>
+    internal bool Builds { get; private init; }
 
     public RenderFeatureEntry(IRenderFeature instance, Anchors? anchors = null)
     {
@@ -35,6 +42,7 @@ public sealed class RenderFeatureEntry : IDefinedEntry
         Id = id;
         _factory = factory;
         _anchors = anchors;
+        Builds = true;
     }
 
     public IRenderFeature Resolve(RenderFeatureContext ctx) =>
@@ -71,7 +79,7 @@ public sealed class RenderFeatureEntry : IDefinedEntry
                     if (f.Id == id) return f;
                 }
                 throw new InvalidOperationException($"Resource \"{resource.Id}\" does not provide Render Feature \"{id}\".");
-            });
+            }) { Builds = false };
         }
         return result;
     }

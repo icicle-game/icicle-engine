@@ -1077,6 +1077,8 @@ public static partial class RenderPlugin
                     foreach (var entry in features)
                     {
                         var resolved = entry.Value.Resolve(fctx);
+                        if (entry.Value.Builds && resolved is IDisposable built)
+                            session.OnDispose(built.Dispose);
                         var before = new List<string>();
                         if (resolved.Before is not null) before.AddRange(resolved.Before);
                         if (entry.Before is not null) before.AddRange(entry.Before);

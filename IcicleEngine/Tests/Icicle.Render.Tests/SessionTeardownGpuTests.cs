@@ -149,6 +149,60 @@ public sealed class SessionTeardownGpuTests
         }
     }
 
+    private sealed class CountingFeature(string id) : IFrameFeature, IDisposable
+    {
+        public int Disposed;
+        public string Id => id;
+        public IReadOnlyList<string>? Before => null;
+        public IReadOnlyList<string>? After => null;
+        public void Setup(IGraphBuilder graph) { }
+        public void Dispose() => Disposed++;
+    }
+
+    [Fact]
+    public async Task AFeatureItsFactoryBuiltGoesWithItsSessionWhileARegisteredInstanceStays()
+    {
+        var built = new List<CountingFeature>();
+        var instance = new CountingFeature("test.instance");
+        var features = new PluginDefinition(
+            "test.features",
+            requires: [RenderPlugins.Default],
+            register:
+            [
+                RenderFeatureEntry.Define("test.factory", _ =>
+                {
+                    var feature = new CountingFeature("test.factory");
+                    built.Add(feature);
+                    return feature;
+                }),
+                RenderFeatureEntry.Define(instance),
+            ]);
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu);
+        var app = App.Create(new AppOptions(Plugins: [features], Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            Populate(app, "icicle.forwardPlus");
+            app.Step(1.0 / 60.0);
+            var first = Assert.Single(built);
+
+            host.CurrentDevice!.TriggerLost();
+            app.Step(1.0 / 60.0);
+            Assert.Equal(1, first.Disposed);
+
+            await RebuildAsync(app);
+            Assert.Equal(2, built.Count);
+            Assert.Equal((1, 0, 0), (first.Disposed, built[1].Disposed, instance.Disposed));
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+        Assert.Equal((1, 1, 0), (built[0].Disposed, built[1].Disposed, instance.Disposed));
+    }
+
     [Fact]
     public async Task AVfxPreviewCarriesOverToTheNextSession()
     {
