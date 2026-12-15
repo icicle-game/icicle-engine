@@ -57,8 +57,8 @@ public sealed record PublishedGameOptions
 
 /// <summary>
 /// The launch of a published Game, shared by its desktop and mobile entries: opens the bundle (loading the Game from the
-/// Content Packs when none is linked in), reads the start Scene, and picks the executor from the launch flags, else
-/// <c>runtime.toml</c>, else the player's saved <see cref="EcsSettings"/>. Disposing it releases the bundle.
+/// Content Packs when none is linked in), reads the start Scene, and picks the executor (<see cref="ResolveEcsAsync"/>).
+/// Disposing it releases the bundle.
 /// </summary>
 public sealed class PublishedGame : IDisposable
 {
@@ -144,12 +144,15 @@ public sealed class PublishedGame : IDisposable
         }
     }
 
-    /// <summary>The launch flags' executor, else <c>runtime.toml</c> in <paramref name="settingsDir"/>, else the one saved in <paramref name="player"/>.</summary>
+    /// <summary>
+    /// The platform's fixed settings (<see cref="EcsSettings.PlatformFixed"/>), else the launch flags' executor, else
+    /// <c>runtime.toml</c> in <paramref name="settingsDir"/>, else the settings saved in <paramref name="player"/>.
+    /// </summary>
     public static async ValueTask<EcsSettings> ResolveEcsAsync(EcsSettings? launch, string settingsDir, IHostStorage player,
         CancellationToken ct = default)
     {
-        if (launch is not null)
-            return launch;
+        if ((EcsSettings.PlatformFixed ?? launch) is { } settings)
+            return settings;
         string path = Path.Combine(settingsDir, "runtime.toml");
         try
         {

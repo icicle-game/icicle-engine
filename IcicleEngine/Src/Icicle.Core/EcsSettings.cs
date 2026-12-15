@@ -21,6 +21,13 @@ public sealed record EcsSettings
         Workers = workers;
     }
 
+    /// <summary>
+    /// The settings a published Game on this platform starts with, whatever the player saved: Single on iOS and Auto in the
+    /// browser. <see langword="null"/> where it starts with the player's saved settings.
+    /// </summary>
+    public static EcsSettings? PlatformFixed { get; } =
+        OperatingSystem.IsIOS() ? new(ExecutorMode.Single) : OperatingSystem.IsBrowser() ? new() : null;
+
     public ValueTask SaveAsync(IHostStorage storage, CancellationToken ct = default)
     {
         var settings = new PlayerStorage(storage).Settings;
