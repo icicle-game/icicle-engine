@@ -205,7 +205,7 @@ public sealed class AnimGraphTests
     }
 
     [Fact]
-    public void AnimGraphModelBidirectionalTransitionCurvesSeparateAndPerLayerStorePreservesRecentAndRenames()
+    public void AnimGraphModelBidirectionalTransitionCurvesSeparateAndPerLayerLayoutRoundTripsAndRenames()
     {
         var graph = AnimGraphModel.DefaultGraph("icicle.animationClip:anims/a.anim");
         (graph, _) = AnimGraphModel.WithAddedState(graph, 0, "run");
@@ -233,34 +233,27 @@ public sealed class AnimGraphTests
         Assert.Equal(0, AnimGraphModel.TransitionAt(curves, curves[0].MidPoint, 8.0));
         Assert.Equal(1, AnimGraphModel.TransitionAt(curves, curves[1].MidPoint, 8.0));
 
-        // Per-layer layout store round-trip + asset/state/layer renames preserve Recent without corruption.
-        var store = new AnimGraphStoreData(
-            new Dictionary<string, Dictionary<string, Dictionary<string, AnimVec2>>>(StringComparer.Ordinal)
-            {
-                ["assets/hero.animgraph"] = new(StringComparer.Ordinal)
-                {
-                    ["base"] = new(StringComparer.Ordinal) { ["idle"] = new(12.0, 34.0), ["run"] = new(300.0, 50.0) },
-                    ["upper"] = new(StringComparer.Ordinal) { ["aim"] = new(80.0, 120.0) },
-                },
-            },
-            ["assets/other.animgraph", "assets/hero.animgraph"]);
+        // One asset's per-layer layout round-trips through its stored table, and state/layer renames move places.
+        var layout = new AnimGraphLayout();
+        layout.Places["base"] = new(StringComparer.Ordinal) { ["idle"] = new(12.0, 34.0), ["run"] = new(300.0, 50.0) };
+        layout.Places["upper"] = new(StringComparer.Ordinal) { ["aim"] = new(80.0, 120.0) };
+        layout.Places["empty"] = new(StringComparer.Ordinal);
+        layout.Views["base"] = new AnimView(1.0, 2.0, 1.5);
 
-        var toml = AnimGraphModel.EmitStore(store);
-        var loaded = AnimGraphModel.ParseStore(toml);
-        Assert.Equal(["assets/other.animgraph", "assets/hero.animgraph"], loaded.Recent);
-        Assert.Equal(new AnimVec2(12.0, 34.0), loaded.Places["assets/hero.animgraph"]["base"]["idle"]);
-        Assert.Equal(new AnimVec2(80.0, 120.0), loaded.Places["assets/hero.animgraph"]["upper"]["aim"]);
+        var table = AnimGraphModel.WriteLayout(layout);
+        Assert.Equal(["base", "upper"], table.Select(static kv => kv.Key));
+        var loaded = AnimGraphModel.ReadLayout(TomlCodec.Parse(TomlCodec.Emit(new JsonObject { ["assets/hero.animgraph"] = table }))["assets/hero.animgraph"] as JsonObject);
+        Assert.Equal(new AnimVec2(12.0, 34.0), loaded.Places["base"]["idle"]);
+        Assert.Equal(new AnimVec2(80.0, 120.0), loaded.Places["upper"]["aim"]);
+        Assert.Empty(loaded.Views);
 
-        AnimGraphModel.RenameStatePlace(loaded, "assets/hero.animgraph", "base", "idle", "stand");
-        Assert.False(loaded.Places["assets/hero.animgraph"]["base"].ContainsKey("idle"));
-        Assert.Equal(new AnimVec2(12.0, 34.0), loaded.Places["assets/hero.animgraph"]["base"]["stand"]);
+        AnimGraphModel.RenameStatePlace(loaded, "base", "idle", "stand");
+        Assert.False(loaded.Places["base"].ContainsKey("idle"));
+        Assert.Equal(new AnimVec2(12.0, 34.0), loaded.Places["base"]["stand"]);
 
-        AnimGraphModel.RenameLayerPlaces(loaded, "assets/hero.animgraph", "upper", "arms");
-        Assert.Equal(new AnimVec2(80.0, 120.0), loaded.Places["assets/hero.animgraph"]["arms"]["aim"]);
-
-        AnimGraphModel.RenameAssetPlaces(loaded, "assets/hero.animgraph", "assets/other.animgraph");
-        Assert.Equal(["assets/other.animgraph"], loaded.Recent);
-        Assert.Equal(new AnimVec2(12.0, 34.0), loaded.Places["assets/other.animgraph"]["base"]["stand"]);
+        AnimGraphModel.RenameLayerPlaces(loaded, "upper", "arms");
+        Assert.Equal(new AnimVec2(80.0, 120.0), loaded.Places["arms"]["aim"]);
+        Assert.False(loaded.Places.ContainsKey("upper"));
     }
 
     [Fact]
@@ -318,8 +311,8 @@ public sealed class AnimGraphTests
         })).Ok);
         harness.PumpFrames(2);
         Assert.Equal(new AnimVec2(410.0, 180.0), harness.Panel.GetNodePosition("run"));
-        var persisted = AnimGraphModel.ParseStore(harness.Store.Text);
-        Assert.Equal(new AnimVec2(410.0, 180.0), persisted.Places["anims/hero.animgraph"]["base"]["run"]);
+        var persisted = harness.Store.Text;
+        Assert.Equal(new AnimVec2(410.0, 180.0), StoredLayout(persisted, "anims/hero.animgraph").Places["base"]["run"]);
 
         // Frame all command passes boundary checks.
         Assert.True((await harness.Registry.RunAsync("animgraph.frame-all")).Ok);
@@ -360,7 +353,7 @@ public sealed class AnimGraphTests
     }
 
     [Fact]
-    public async Task AnimGraphPanelSelectionSyncAutoLinksControllerAndPreservesManualOpen()
+    public async Task AnimGraphPanelFollowsTheGraphOfTheActiveEntitysController()
     {
         var hero = AnimGraphModel.DefaultGraph("icicle.animationClip:anims/idle.anim");
         var other = AnimGraphModel.DefaultGraph("icicle.animationClip:anims/walk.anim");
@@ -382,16 +375,12 @@ public sealed class AnimGraphTests
         await harness.WaitUntilAsync(() => harness.Panel.State().Path == "anims/hero.animgraph" && harness.Tree.FindKey("node:idle") is not null);
         harness.PumpFrames(2);
 
-        // Selecting an unrelated entity keeps the currently open graph intact.
+        // With another graph open by hand, the toolbar offers the selected entity's graph.
         harness.Selection.Set(SelectionOps.Of(["crate"], "crate", StringComparer.Ordinal));
-        harness.PumpFrames(3);
-        Assert.Equal("anims/hero.animgraph", harness.Panel.State().Path);
-
-        // Manually opening another graph switches to manual mode; selecting hero again does NOT clobber it.
         Assert.True((await harness.Registry.RunAsync("animgraph.open", new JsonObject { ["path"] = "anims/other.animgraph" })).Ok);
         await harness.WaitUntilAsync(() => harness.Panel.State().Path == "anims/other.animgraph" && harness.Tree.FindKey("node:sprint") is not null);
         harness.Selection.Set(SelectionOps.Of(["hero"], "hero", StringComparer.Ordinal));
-        harness.PumpFrames(3);
+        await harness.WaitUntilAsync(() => harness.Tree.FindKey("entity-graph") is not null);
         Assert.Equal("anims/other.animgraph", harness.Panel.State().Path);
     }
 
@@ -405,7 +394,6 @@ public sealed class AnimGraphTests
         (graph, _) = AnimGraphModel.WithAddedParameter(graph, "jump", AnimationParameterType.Trigger, 0f);
         (graph, _) = AnimGraphModel.WithAddedTransition(graph, 0, "idle", "run", 0.25f);
 
-        var playing = false;
         var nowMs = 0.0;
         var setParamCalls = new List<(string Name, JsonNode? Value)>();
         var runtimeState = new JsonObject
@@ -440,7 +428,6 @@ public sealed class AnimGraphTests
             {
                 ["hero"] = "icicle.animationGraph:anims/hero.animgraph",
             },
-            isPlaying: () => playing,
             now: () => nowMs,
             onRpc: (method, p) =>
             {
@@ -460,8 +447,8 @@ public sealed class AnimGraphTests
         harness.PumpFrames(2);
 
         // Enter Play Mode -> polls animation.controller_state and renders transition progress bar & live trigger.
-        playing = true;
         nowMs = 100.0;
+        await harness.Play.ToggleAsync(nowMs);
         await harness.WaitUntilAsync(() =>
         {
             nowMs += 100.0;
@@ -488,8 +475,8 @@ public sealed class AnimGraphTests
         harness.PumpFrames(2);
 
         // Exit Play Mode cleanly.
-        playing = false;
         nowMs += 200.0;
+        await harness.Play.ToggleAsync(nowMs);
         harness.PumpFrames(2);
         Assert.Null(harness.Tree.FindKey("trigger:jump"));
     }
@@ -556,9 +543,9 @@ public sealed class AnimGraphTests
         // Renamed state must keep its canvas position, stay selected, and update the persisted store.
         Assert.Equal(new AnimVec2(410.0, 180.0), harness.Panel.GetNodePosition("sprint"));
         Assert.NotNull(harness.Tree.FindKey("ag/state/0/sprint/name"));
-        var storeAfterRename = AnimGraphModel.ParseStore(harness.Store.Text);
-        Assert.Equal(new AnimVec2(410.0, 180.0), storeAfterRename.Places["anims/hero.animgraph"]["base"]["sprint"]);
-        Assert.False(storeAfterRename.Places["anims/hero.animgraph"]["base"].ContainsKey("run"));
+        var storeAfterRename = harness.Store.Text;
+        Assert.Equal(new AnimVec2(410.0, 180.0), StoredLayout(storeAfterRename, "anims/hero.animgraph").Places["base"]["sprint"]);
+        Assert.False(StoredLayout(storeAfterRename, "anims/hero.animgraph").Places["base"].ContainsKey("run"));
 
         // Undo must restore both state name and its moved canvas position & selection!
         await harness.Main.Undo.UndoAsync();
@@ -566,9 +553,9 @@ public sealed class AnimGraphTests
         Assert.Contains(harness.Graph("anims/hero.animgraph").States, s => s.Name == "run");
         Assert.Equal(new AnimVec2(410.0, 180.0), harness.Panel.GetNodePosition("run"));
         Assert.NotNull(harness.Tree.FindKey("ag/state/0/run/name"));
-        var storeAfterUndo = AnimGraphModel.ParseStore(harness.Store.Text);
-        Assert.Equal(new AnimVec2(410.0, 180.0), storeAfterUndo.Places["anims/hero.animgraph"]["base"]["run"]);
-        Assert.False(storeAfterUndo.Places["anims/hero.animgraph"]["base"].ContainsKey("sprint"));
+        var storeAfterUndo = harness.Store.Text;
+        Assert.Equal(new AnimVec2(410.0, 180.0), StoredLayout(storeAfterUndo, "anims/hero.animgraph").Places["base"]["run"]);
+        Assert.False(StoredLayout(storeAfterUndo, "anims/hero.animgraph").Places["base"].ContainsKey("sprint"));
 
         // Redo must re-apply both state name and its moved canvas position & selection!
         await harness.Main.Undo.RedoAsync();
@@ -604,8 +591,8 @@ public sealed class AnimGraphTests
         harness.PumpFrames(2);
         Assert.Equal(origLayerName, harness.Graph("anims/hero.animgraph").Layers[0].Name);
         Assert.Equal(new AnimVec2(520.0, 260.0), harness.Panel.GetNodePosition(layerState));
-        var storeAfterLayerUndo = AnimGraphModel.ParseStore(harness.Store.Text);
-        Assert.Equal(new AnimVec2(520.0, 260.0), storeAfterLayerUndo.Places["anims/hero.animgraph"][origLayerName][layerState]);
+        var storeAfterLayerUndo = harness.Store.Text;
+        Assert.Equal(new AnimVec2(520.0, 260.0), StoredLayout(storeAfterLayerUndo, "anims/hero.animgraph").Places[origLayerName][layerState]);
 
         await harness.Main.Undo.RedoAsync();
         harness.PumpFrames(2);
@@ -620,7 +607,6 @@ public sealed class AnimGraphTests
         (graph, _) = AnimGraphModel.WithAddedState(graph, 0, "run");
         (graph, _) = AnimGraphModel.WithAddedTransition(graph, 0, "idle", "run", 0.25f);
 
-        var playing = true;
         var nowMs = 0.0;
         var runtimeState = new JsonObject
         {
@@ -649,11 +635,11 @@ public sealed class AnimGraphTests
             {
                 ["hero"] = "icicle.animationGraph:anims/hero.animgraph",
             },
-            isPlaying: () => playing,
             now: () => nowMs,
             onRpc: (method, _) => method == "animation.controller_state"
                 ? (true, runtimeState.DeepClone())
                 : (false, null));
+        await harness.Play.ToggleAsync();
 
         await harness.Panel.OpenedAsync();
         harness.Selection.Set(SelectionOps.Of(["hero"], "hero", StringComparer.Ordinal));
@@ -710,9 +696,9 @@ public sealed class AnimGraphTests
         harness.PumpFrames(2);
 
         // Places must still be under "run" (NOT renamed to "sprint"), and NO orphan Undo entry pushed.
-        var store = AnimGraphModel.ParseStore(harness.Store.Text);
-        Assert.True(store.Places["anims/hero.animgraph"]["base"].ContainsKey("run"));
-        Assert.False(store.Places["anims/hero.animgraph"]["base"].ContainsKey("sprint"));
+        var store = harness.Store.Text;
+        Assert.True(StoredLayout(store, "anims/hero.animgraph").Places["base"].ContainsKey("run"));
+        Assert.False(StoredLayout(store, "anims/hero.animgraph").Places["base"].ContainsKey("sprint"));
         Assert.Equal(undoDepthBefore, harness.Main.Undo.Position);
     }
 
@@ -774,10 +760,9 @@ public sealed class AnimGraphTests
 
         // Graph B's selection ("dash") and places must remain untouched; Graph A's places moved to "sprint".
         Assert.Equal("dash", harness.Panel.Selection.Active);
-        var store = AnimGraphModel.ParseStore(harness.Store.Text);
-        Assert.Equal(new AnimVec2(450.0, 210.0), store.Places["anims/a.animgraph"]["base"]["sprint"]);
-        Assert.False(store.Places.TryGetValue("anims/b.animgraph", out var bLayers) &&
-                     bLayers.TryGetValue("base", out var bStates) &&
+        var store = harness.Store.Text;
+        Assert.Equal(new AnimVec2(450.0, 210.0), StoredLayout(store, "anims/a.animgraph").Places["base"]["sprint"]);
+        Assert.False(StoredLayout(store, "anims/b.animgraph").Places.TryGetValue("base", out var bStates) &&
                      bStates.ContainsKey("sprint"));
     }
 
@@ -838,38 +823,15 @@ public sealed class AnimGraphTests
     }
 
     [Fact]
-    public async Task AnimGraphPanelDiscardsStaleRuntimePollAndStaleOpenedStoreRead()
+    public async Task AnimGraphPanelDiscardsAStaleRuntimePoll()
     {
         var graph = AnimGraphModel.DefaultGraph("icicle.animationClip:anims/idle.anim");
         (graph, _) = AnimGraphModel.WithAddedState(graph, 0, "run");
 
-        var playing = true;
         var nowMs = 0.0;
         var stalePollStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseStalePoll = new TaskCompletionSource<JsonNode?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var pollCount = 0;
-
-        var storeAStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseStoreA = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var readCall = 0;
-        var store = new ControlledAnimLayoutStore(async () =>
-        {
-            var call = Interlocked.Increment(ref readCall);
-            if (call == 1)
-            {
-                storeAStarted.TrySetResult();
-                return await releaseStoreA.Task;
-            }
-            return AnimGraphModel.EmitStore(new AnimGraphStoreData(
-                new Dictionary<string, Dictionary<string, Dictionary<string, AnimVec2>>>(StringComparer.Ordinal)
-                {
-                    ["anims/hero.animgraph"] = new(StringComparer.Ordinal)
-                    {
-                        ["base"] = new(StringComparer.Ordinal) { ["idle"] = new(777.0, 333.0) },
-                    },
-                },
-                []));
-        });
 
         var harness = CreateHarness(
             initialGraphs: new Dictionary<string, AnimationGraphData>(StringComparer.Ordinal)
@@ -881,9 +843,7 @@ public sealed class AnimGraphTests
                 ["heroA"] = "icicle.animationGraph:anims/hero.animgraph",
                 ["heroB"] = "icicle.animationGraph:anims/hero.animgraph",
             },
-            isPlaying: () => playing,
             now: () => nowMs,
-            storeOverride: store,
             onRpcAsync: async (method, p, next) =>
             {
                 if (method == "animation.controller_state")
@@ -906,31 +866,13 @@ public sealed class AnimGraphTests
                 }
                 return await next();
             });
+        await harness.Play.ToggleAsync();
 
-        // Race 1: Project A's OpenedAsync store read completes AFTER Project B's OpenedAsync.
-        var openA = harness.Panel.OpenedAsync();
-        await storeAStarted.Task;
-        var openB = harness.Panel.OpenedAsync();
-        await openB;
-
-        // Now complete Project A's stale read with conflicting coordinates (111, 222).
-        releaseStoreA.SetResult(AnimGraphModel.EmitStore(new AnimGraphStoreData(
-            new Dictionary<string, Dictionary<string, Dictionary<string, AnimVec2>>>(StringComparer.Ordinal)
-            {
-                ["anims/hero.animgraph"] = new(StringComparer.Ordinal)
-                {
-                    ["base"] = new(StringComparer.Ordinal) { ["idle"] = new(111.0, 222.0) },
-                },
-            },
-            [])));
-        await openA;
-
+        await harness.Panel.OpenedAsync();
         Assert.True((await harness.Registry.RunAsync("animgraph.open", new JsonObject { ["path"] = "anims/hero.animgraph" })).Ok);
         await harness.WaitUntilAsync(() => harness.Tree.FindKey("node:idle") is not null);
-        // Project B's (777, 333) must win over Project A's stale (111, 222)!
-        Assert.Equal(new AnimVec2(777.0, 333.0), harness.Panel.GetNodePosition("idle"));
 
-        // Race 2: Start runtime poll on heroA, switch selection to heroB before heroA's poll resolves.
+        // Start runtime poll on heroA, switch selection to heroB before heroA's poll resolves.
         harness.Selection.Set(SelectionOps.Of(["heroA"], "heroA", StringComparer.Ordinal));
         await harness.WaitUntilAsync(() => stalePollStarted.Task.IsCompleted);
 
@@ -1124,42 +1066,25 @@ public sealed class AnimGraphTests
     }
 
     [Fact]
-    public async Task AnimGraphPanelOpenedPreservesLayoutStoreWhenFrameFollowRunsWhileReading()
+    public async Task AnimGraphPanelOpenedListsRecentGraphsAndRestoresStoredPlaces()
     {
         var graph = AnimGraphModel.DefaultGraph("icicle.animationClip:anims/idle.anim");
-        var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseRead = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var store = new ControlledAnimLayoutStore(async () =>
+        var layout = new AnimGraphLayout();
+        layout.Places["base"] = new(StringComparer.Ordinal) { ["idle"] = new(615.0, 245.0) };
+        var stored = TomlCodec.Emit(new JsonObject
         {
-            readStarted.TrySetResult();
-            return await releaseRead.Task;
+            ["recent"] = JsonUtil.StringArray(["anims/hero.animgraph"]),
+            ["anims/hero.animgraph"] = AnimGraphModel.WriteLayout(layout),
         });
-
         var harness = CreateHarness(
             initialGraphs: new Dictionary<string, AnimationGraphData>(StringComparer.Ordinal)
             {
                 ["anims/hero.animgraph"] = graph,
             },
-            storeOverride: store);
+            storeOverride: new ControlledAnimLayoutStore(() => Task.FromResult<string?>(stored)));
 
-        var openTask = harness.Panel.OpenedAsync();
-        await readStarted.Task;
-
-        // Run Frame while Store.ReadAsync is still pending so FollowAsync runs and increments _resolving.
+        await harness.Panel.OpenedAsync();
         harness.PumpFrames(2);
-
-        releaseRead.SetResult(AnimGraphModel.EmitStore(new AnimGraphStoreData(
-            new Dictionary<string, Dictionary<string, Dictionary<string, AnimVec2>>>(StringComparer.Ordinal)
-            {
-                ["anims/hero.animgraph"] = new(StringComparer.Ordinal)
-                {
-                    ["base"] = new(StringComparer.Ordinal) { ["idle"] = new(615.0, 245.0) },
-                },
-            },
-            ["anims/hero.animgraph"])));
-        await openTask;
-        harness.PumpFrames(2);
-
         Assert.NotNull(harness.Tree.FindKey("recent:anims/hero.animgraph"));
 
         Assert.True((await harness.Registry.RunAsync("animgraph.open", new JsonObject { ["path"] = "anims/hero.animgraph" })).Ok);
@@ -1251,9 +1176,9 @@ public sealed class AnimGraphTests
 
         // Both commits succeeded AND "idle"'s canvas place was cleanly renamed to "stand".
         Assert.Equal(new AnimVec2(410.0, 180.0), harness.Panel.GetNodePosition("stand"));
-        var persisted = AnimGraphModel.ParseStore(harness.Store.Text);
-        Assert.Equal(new AnimVec2(410.0, 180.0), persisted.Places["anims/hero.animgraph"]["base"]["stand"]);
-        Assert.False(persisted.Places["anims/hero.animgraph"]["base"].ContainsKey("idle"));
+        var persisted = harness.Store.Text;
+        Assert.Equal(new AnimVec2(410.0, 180.0), StoredLayout(persisted, "anims/hero.animgraph").Places["base"]["stand"]);
+        Assert.False(StoredLayout(persisted, "anims/hero.animgraph").Places["base"].ContainsKey("idle"));
 
         // Also verify overlapping add-state commands both return non-null state payloads.
         var addRunTask = harness.Registry.RunAsync("animgraph.add-state", new JsonObject { ["name"] = "run", ["kind"] = "clip" });
@@ -1386,6 +1311,9 @@ public sealed class AnimGraphTests
         return null;
     }
 
+    private static AnimGraphLayout StoredLayout(string? storeText, string path) =>
+        AnimGraphModel.ReadLayout(TomlCodec.Parse(storeText!)[path] as JsonObject);
+
     private sealed class ControlledAnimLayoutStore(Func<Task<string?>> readAsync) : ILayoutStore
     {
         public string? Text { get; private set; }
@@ -1406,6 +1334,7 @@ public sealed class AnimGraphTests
         public required UiTree Tree { get; init; }
         public required MemoryAnimLayoutStore Store { get; init; }
         public required Dictionary<string, JsonObject> Docs { get; init; }
+        public required CorePanelTestHarness.PlayDriver Play { get; init; }
         public required List<EditorToast> Toasts { get; init; }
 
         public AnimationGraphData Graph(string path) => AnimGraphModel.FromJson(Docs[path], path);
@@ -1517,7 +1446,6 @@ public sealed class AnimGraphTests
     private static AnimGraphHarness CreateHarness(
         Dictionary<string, AnimationGraphData> initialGraphs,
         Dictionary<string, string>? entityControllers = null,
-        Func<bool>? isPlaying = null,
         Func<double>? now = null,
         Func<string, JsonObject?, (bool Handled, JsonNode? Result)>? onRpc = null,
         Func<string, JsonObject?, Func<Task<JsonNode?>>, Task<JsonNode?>>? onRpcAsync = null,
@@ -1631,6 +1559,7 @@ public sealed class AnimGraphTests
 
         var store = new MemoryAnimLayoutStore();
         var activeStore = storeOverride ?? store;
+        var play = new CorePanelTestHarness.PlayDriver(main, main);
         var services = new AnimTestServices(selection, main);
         var registry = new EditorCommandRegistry(() => services, () => main.Undo);
         registry.Register(new EditorCommand(
@@ -1653,8 +1582,7 @@ public sealed class AnimGraphTests
             Now: now ?? (() => 0.0),
             Store: activeStore,
             Selection: () => selection.Current,
-            Playing: isPlaying,
-            Game: main,
+            Play: play.Session,
             PickAssetAsync: pickAsset));
         panel.Register(registry);
 
@@ -1686,6 +1614,7 @@ public sealed class AnimGraphTests
             Tree = tree,
             Store = store,
             Docs = docs,
+            Play = play,
             Toasts = services.Toasts,
         };
     }

@@ -76,6 +76,7 @@ public sealed class App : IAsyncDisposable
         items.Add(CoreResources.Assets);
         items.Add(CoreResources.RedrawRequest);
         items.Add(CoreResources.ScreenMessages);
+        items.Add(LaunchPolicy.Resource);
         items.Add(CoreComponents.ChildOf);
         items.Add(CoreComponents.SceneId);
         items.Add(SceneComponents.SceneInstance);
@@ -123,6 +124,9 @@ public sealed class App : IAsyncDisposable
     private Task? _disposingTask;
     private bool _stepping;
     private readonly Lock _stepGate = new();
+    private readonly Lock _callGate = new();
+    private int _calls;
+    private TaskCompletionSource? _callsEnded;
     private bool _ranStartup;
     private Dictionary<string, double> _scheduleMs = new(StringComparer.Ordinal);
     private Dictionary<string, double> _scheduleMsScratch = new(StringComparer.Ordinal);
@@ -203,6 +207,28 @@ public sealed class App : IAsyncDisposable
             ObjectDisposedException.ThrowIf(IsDisposed, this);
             action();
         }
+    }
+
+    /// <summary>Counts running Inspection call code, so <see cref="DisposeAsync"/> releases the World only after <see cref="EndCall"/>; false once disposal began.</summary>
+    internal bool BeginCall()
+    {
+        lock (_callGate)
+        {
+            if (IsDisposed) return false;
+            _calls++;
+            return true;
+        }
+    }
+
+    internal void EndCall()
+    {
+        TaskCompletionSource? ended;
+        lock (_callGate)
+        {
+            if (--_calls != 0) return;
+            ended = _callsEnded;
+        }
+        ended?.SetResult();
     }
 
     public void OnStep(Action listener)
@@ -337,6 +363,11 @@ public sealed class App : IAsyncDisposable
                 finalChoice);
 
             var threads = useParallel ? workers : 1;
+            world.InsertObjectResource(LaunchPolicy.Resource, new LaunchPolicy(
+                EcsPreference: EcsSettings.PlatformFixed is null,
+                Executor: executor.Kind,
+                Workers: threads,
+                Baked: assets.Sources.Count > 0 && assets.Sources.All(static s => s.IsBaked)));
             created = new App(
                 mode, host, threads, assembled.Resolution.Plugins,
                 assembled.Registry, world, assets, assembled.Schedules, assembled.ScheduleReport,
@@ -639,13 +670,22 @@ public sealed class App : IAsyncDisposable
         {
             // Waits for a running Step, Redraw or BetweenSteps action, whichever thread runs it.
             lock (_stepGate) _state = LifecycleState.Disposed;
-            _disposingTask = DisposeCoreAsync();
+            // Inspection call code running at this point ends before anything is released.
+            Task callsEnded;
+            lock (_callGate)
+            {
+                callsEnded = _calls == 0
+                    ? Task.CompletedTask
+                    : (_callsEnded ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            }
+            _disposingTask = DisposeCoreAsync(callsEnded);
         }
         return new ValueTask(_disposingTask);
     }
 
-    private async Task DisposeCoreAsync()
+    private async Task DisposeCoreAsync(Task callsEnded)
     {
+        await callsEnded.ConfigureAwait(false);
         if (_startingTask is not null)
         {
             try { await _startingTask.ConfigureAwait(false); }

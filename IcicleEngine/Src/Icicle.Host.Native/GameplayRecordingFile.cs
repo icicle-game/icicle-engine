@@ -11,7 +11,7 @@ public static class GameplayRecordingFile
 {
     public static GameplayRecorder Begin(App app, AppLaunchInputs launch)
     {
-        var source = Identify(launch.GamePath, launch.AssetsDir, launch.Baked);
+        var source = Identify(launch.GamePath, launch.AssetsDir, launch.Baked == true);
         var scene = launch.ScenePath ?? source.Scene;
         if (Path.IsPathRooted(scene))
             scene = Path.GetRelativePath(source.Root, scene).Replace('\\', '/');
@@ -25,7 +25,8 @@ public static class GameplayRecordingFile
 
     internal static RunOptions Apply(RunOptions options, RunRecording recording)
     {
-        var current = Identify(options.GamePath, options.AssetsDir, options.Baked == true);
+        var launch = options.Launch;
+        var current = Identify(launch.GamePath, launch.AssetsDir, launch.Baked == true);
         if (recording.Build.Length != 0 && recording.Build != current.Build)
             throw new IcicleError(IcicleErrorCodes.InvalidScript, "Recording build differs from this game.", path: "recording.build");
         if (recording.Content.Length != 0 && recording.Content != current.Content)
@@ -35,8 +36,7 @@ public static class GameplayRecordingFile
         else scene = AssetPath.Normalize(scene);
         return options with
         {
-            Seed = recording.Seed,
-            ScenePath = scene.Length == 0 ? options.ScenePath : scene,
+            Launch = launch with { Seed = recording.Seed, ScenePath = scene.Length == 0 ? launch.ScenePath : scene },
             Frames = options.Frames ?? recording.Deltas.Count,
         };
     }

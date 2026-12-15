@@ -21,6 +21,13 @@ public sealed record EcsSettings
         Workers = workers;
     }
 
+    /// <summary>
+    /// The settings a published Game on this platform starts with, whatever the player saved: Single on iOS and Auto in the
+    /// browser. <see langword="null"/> where it starts with the player's saved settings.
+    /// </summary>
+    public static EcsSettings? PlatformFixed { get; } =
+        OperatingSystem.IsIOS() ? new(ExecutorMode.Single) : OperatingSystem.IsBrowser() ? new() : null;
+
     public ValueTask SaveAsync(IHostStorage storage, CancellationToken ct = default)
     {
         var settings = new PlayerStorage(storage).Settings;
@@ -58,4 +65,15 @@ public sealed record EcsSettings
             throw new InvalidDataException("workers must be an integer from 0 to 256, or 0 in single mode.");
         return new(mode, count == 0 ? null : (int)count);
     }
+}
+
+/// <summary>
+/// How this App was launched, given to its Game read-only: whether published Games on this platform start with the
+/// player's saved <see cref="EcsSettings"/>, the Executor (<c>single</c> or <c>parallel</c>) and Workers the App runs,
+/// and whether all of its assets come from Content Packs.
+/// </summary>
+public sealed record LaunchPolicy(bool EcsPreference, string Executor, int Workers, bool Baked)
+{
+    public static ResourceDefinition Resource { get; } =
+        ResourceDefinition.DefineObject<LaunchPolicy>("icicle.LaunchPolicy", state: false);
 }

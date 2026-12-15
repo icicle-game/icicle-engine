@@ -219,18 +219,39 @@ public sealed class InspectionServer
             opts.ReadOnly,
             async () =>
             {
-                // Only a call that ran can have changed anything; one rejected for read-only or bad params did not.
+                // The App releases its World only after the call's running code, epilogue included, has ended.
+                var counted = _app.BeginCall();
                 try
                 {
-                    return await def.InvokeAsync(parameters, new InspectionContext(_app, conn)).ConfigureAwait(false);
+                    var running = def.InvokeAsync(parameters, new InspectionContext(_app, conn));
+                    if (running.IsCompleted) return await running.ConfigureAwait(false);
+                    // A suspended call may wait for a Step of this App, which a disposing App never runs.
+                    if (counted) _app.EndCall();
+                    counted = false;
+                    try
+                    {
+                        return await running.ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        counted = _app.BeginCall();
+                    }
                 }
                 finally
                 {
-                    if (effect != InspectionEffect.Read)
+                    try
                     {
-                        Interlocked.Increment(ref _changeVersion);
-                        PollSubscriptions(_app);
-                        _app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+                        // Only a call that ran can have changed anything; one rejected for read-only or bad params did not.
+                        if (effect != InspectionEffect.Read)
+                        {
+                            Interlocked.Increment(ref _changeVersion);
+                            PollSubscriptions(_app);
+                            _app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+                        }
+                    }
+                    finally
+                    {
+                        if (counted) _app.EndCall();
                     }
                 }
             }).ConfigureAwait(false);

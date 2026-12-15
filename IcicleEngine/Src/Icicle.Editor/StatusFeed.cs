@@ -39,9 +39,8 @@ public sealed partial class StatusFeed : IStatusFeedSnapshot
 
     private readonly AppSession _app;
     private readonly Action? _onChange;
+    private readonly AppPoll _poll;
     private long _cursor;
-    private int _era;
-    private Task? _pulling;
 
     public int Errors { get; private set; }
     public int Warnings { get; private set; }
@@ -57,9 +56,9 @@ public sealed partial class StatusFeed : IStatusFeedSnapshot
     {
         _app = app ?? throw new ArgumentNullException(nameof(app));
         _onChange = onChange;
+        _poll = app.Poll("status_feed.poll", AppSession.StatsMs, ReadAsync, Apply);
         _app.OnReplaced(() =>
         {
-            _era++;
             _cursor = 0;
             Errors = 0;
             Warnings = 0;
@@ -67,25 +66,11 @@ public sealed partial class StatusFeed : IStatusFeedSnapshot
         });
     }
 
-    public Task PullAsync()
-    {
-        if (_pulling is { IsCompleted: false }) return _pulling;
-        var currentEra = _era;
-        var task = ReadAsync();
-        if (task.IsCompleted) return task;
-        var tracked = ClearAfterAsync(task, currentEra);
-        if (!tracked.IsCompleted && _era == currentEra) _pulling = tracked;
-        return tracked;
-    }
+    /// <summary>Once per frame: reads the metrics at most every <see cref="AppSession.StatsMs"/>.</summary>
+    public void Frame(double now) => _poll.Tick(now);
 
-    private async Task ClearAfterAsync(Task task, int at)
-    {
-        try { await task; }
-        finally
-        {
-            if (_era == at) _pulling = null;
-        }
-    }
+    /// <summary>Joins the read in flight, or reads the metrics now.</summary>
+    public Task PullAsync() => _poll.PullAsync();
 
     /// <summary>Formats a GPU adapter description/device slug into a short human-readable product name.</summary>
     public static string FormatAdapterName(string? description, string? device, string? vendor, bool fallback)
@@ -111,20 +96,23 @@ public sealed partial class StatusFeed : IStatusFeedSnapshot
         return string.Join(' ', words);
     }
 
-    private async Task ReadAsync()
-    {
-        var before = SnapshotSignature();
-        var at = _era;
+    private sealed record Metrics(JsonNode? Log, JsonNode? Jobs, JsonNode? Frame, JsonNode? Views, JsonNode? Device);
 
+    private async Task<Metrics> ReadAsync()
+    {
         var logTask = _app.CallAsync("log.read", new JsonObject { ["since"] = _cursor, ["level"] = "warn" });
         var jobsTask = TryCallAsync(() => _app.CallAsync("asset.jobs"));
         var frameTask = TryCallAsync(() => _app.CallAsync("render.frame_stats"));
         var viewsTask = TryCallAsync(() => _app.CallAsync("render.view_info"));
         var deviceTask = TryCallAsync(() => _app.OnceAsync("render.device_info"));
         await Task.WhenAll(logTask, jobsTask, frameTask, viewsTask, deviceTask);
-        if (at != _era) return;
+        return new Metrics(logTask.Result, jobsTask.Result, frameTask.Result, viewsTask.Result, deviceTask.Result);
+    }
 
-        if (logTask.Result is JsonObject logObj)
+    private void Apply(Metrics read)
+    {
+        var before = SnapshotSignature();
+        if (read.Log is JsonObject logObj)
         {
             if (JsonNodeHelpers.TryGetInt64(logObj["cursor"], out var cur)) _cursor = cur;
             if (logObj["records"] is JsonArray recs)
@@ -144,7 +132,7 @@ public sealed partial class StatusFeed : IStatusFeedSnapshot
             }
         }
 
-        if (jobsTask.Result is JsonObject jobsObj)
+        if (read.Jobs is JsonObject jobsObj)
         {
             var importing = JsonNodeHelpers.TryGetInt64(jobsObj["importing"], out var imp) ? (int)imp : 0;
             var baking = JsonNodeHelpers.TryGetInt64(jobsObj["baking"], out var bak) ? (int)bak : 0;
@@ -157,10 +145,10 @@ public sealed partial class StatusFeed : IStatusFeedSnapshot
             Jobs = null;
         }
 
-        var frameObj = frameTask.Result as JsonObject;
+        var frameObj = read.Frame as JsonObject;
         Fps = frameObj is not null && JsonNodeHelpers.TryGetDouble(frameObj["completedFps"], out var fps) ? fps : null;
 
-        if (deviceTask.Result is JsonObject devObj && devObj["adapter"] is JsonObject adapter)
+        if (read.Device is JsonObject devObj && devObj["adapter"] is JsonObject adapter)
         {
             var fallback = JsonNodeHelpers.TryGetBool(adapter["fallback"], out var fb) && fb;
             var desc = JsonNodeHelpers.TryGetString(adapter["description"], out var d) ? d : null;
@@ -178,7 +166,7 @@ public sealed partial class StatusFeed : IStatusFeedSnapshot
 
         JsonObject? mainView = null;
         JsonObject? mainWin = null;
-        if (viewsTask.Result is JsonObject viewsObj)
+        if (read.Views is JsonObject viewsObj)
         {
             if (viewsObj["views"] is JsonArray viewsArr)
             {

@@ -1265,6 +1265,9 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Equal(80f, (float)app.World.Get(hull, health)!["hp"]!);
         Assert.Equal(200f, (float)app.World.Get(hull, health)!["maxHp"]!);
         Assert.Equal(15, (int)app.World.Get(hull, armor)!["value"]!);
+        Assert.Equal(
+            """[{"op":"insert","entity":""" + hull.Raw + ""","components":{"game.Health":{"hp":40,"maxHp":200}},"restore":true}]""",
+            JsonUtil.ToCompactJson(revField["inverse"]));
 
         // Undo field revert via returned inverse -> hp goes back to 40!
         await client.ApplyWorldOpsAsync(revField["inverse"]!.AsArray().DeepClone().AsArray());
@@ -1282,6 +1285,7 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Null(app.World.Get(hull, armor));
 
         // 3. Revert ALL overrides -> wing restored, hull reset, SceneOverrides removed, exact baseHash!
+        var priorAll = app.World.GetObject<SceneOverrideSet>(inst, SceneComponents.SceneOverrides)!;
         var revAll = (JsonObject)(await client.CallAsync("scene.instance_revert_override", new JsonObject
         {
             ["entity"] = inst.Raw,
@@ -1293,6 +1297,10 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Equal(80f, (float)app.World.Get(hullReset, health)!["hp"]!);
         Assert.Equal(120f, (float)app.World.Get(hullReset, health)!["maxHp"]!);
         Assert.Equal(baseHash, (await client.WorldHashAsync())!["hash"]!.GetValue<string>());
+
+        Assert.Equal(
+            """[{"op":"insert","entity":""" + inst.Raw + ""","components":{"icicle.SceneOverrides":""" + JsonUtil.ToCompactJson(priorAll.ToJson()) + """},"restore":true}]""",
+            JsonUtil.ToCompactJson(revAll["inverse"]));
 
         // Undo revert-all restores wing removal & hull health override!
         await client.ApplyWorldOpsAsync(revAll["inverse"]!.AsArray().DeepClone().AsArray());
@@ -1463,7 +1471,6 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
 
         var propHandle = app.Assets.Load("icicle.scene:assets/prop.scene");
         await app.Assets.SettledAsync();
@@ -1480,15 +1487,12 @@ public sealed class SceneOverridesAndVariantsTests
         app.Step(1.0 / 60.0);
         Assert.Empty(app.World.Children(nested));
 
-        Task<JsonNode?> AddDuplicateHull(Entity instance) => client.CallAsync("scene.instance_set_override", new JsonObject
-        {
-            ["entity"] = instance.Raw,
-            ["addEntity"] = new JsonObject { ["id"] = "hull", ["components"] = new JsonObject() },
-        });
+        void AddDuplicateHull(Entity instance) =>
+            SceneOverrides.SetStructural(app.World, instance, new SceneOverrides.StructuralEdit(AddEntity: new SceneAddedEntity("hull")));
 
         // The nested instance never spawns, but overrides its Scene cannot take are refused the same way.
-        var expected = await Assert.ThrowsAsync<IcicleError>(() => AddDuplicateHull(outer));
-        var refused = await Assert.ThrowsAsync<IcicleError>(() => AddDuplicateHull(nested));
+        var expected = Assert.Throws<IcicleError>(() => AddDuplicateHull(outer));
+        var refused = Assert.Throws<IcicleError>(() => AddDuplicateHull(nested));
         Assert.Equal(IcicleErrorCodes.InvalidParams, refused.Code);
         Assert.Equal(expected.Message, refused.Message);
         Assert.Null(app.World.GetObject<SceneOverrideSet>(nested, SceneComponents.SceneOverrides));
@@ -1729,20 +1733,13 @@ public sealed class SceneOverridesAndVariantsTests
         var hullBefore = app.World.FindBySceneId("inst/hull")!.Value;
         Assert.Equal(80f, (float)app.World.Get(hullBefore, health)!["hp"]!);
 
-        // 1. Applying a colliding added entity via scene.instance_set_override fails in PrepareScenePlan:
+        // 1. Adding a colliding added entity fails in PrepareScenePlan:
         //    existing spawned subtree AND SceneOverrides must remain 100% intact!
-        var setErr = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("scene.instance_set_override", new JsonObject
-        {
-            ["entity"] = inst.Raw,
-            ["addEntity"] = new JsonObject
+        var setErr = Assert.Throws<IcicleError>(() => SceneOverrides.SetStructural(app.World, inst, new SceneOverrides.StructuralEdit(
+            AddEntity: new SceneAddedEntity("clash", components: new JsonObject
             {
-                ["id"] = "clash",
-                ["components"] = new JsonObject
-                {
-                    ["game.Health"] = new JsonObject { ["hp"] = 50.0, ["maxHp"] = 100.0 },
-                },
-            },
-        }));
+                ["game.Health"] = new JsonObject { ["hp"] = 50.0, ["maxHp"] = 100.0 },
+            }))));
         Assert.Equal(IcicleErrorCodes.InvalidParams, setErr.Code);
         Assert.True(app.World.Alive(hullBefore));
         Assert.True(app.World.Alive(unrelated));
@@ -2092,32 +2089,18 @@ public sealed class SceneOverridesAndVariantsTests
 
         // 2. Add child "badge" under Variant's own entity "emblem" and grandchild "pin" under "badge",
         //    AND remove inherited base entity "hull" (ancestor of own entity "hull_tag" and target of "watcher").
-        _ = await client.CallAsync("scene.instance_set_override", new JsonObject
-        {
-            ["entity"] = varInst.Raw,
-            ["removeEntity"] = "hull",
-            ["addedEntities"] = new JsonArray(
-                new JsonObject
-                {
-                    ["id"] = "pin",
-                    ["parent"] = "badge",
-                    ["components"] = new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 11 } },
-                },
-                new JsonObject
-                {
-                    ["id"] = "badge",
-                    ["parent"] = "emblem",
-                    ["components"] = new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 9 } },
-                }),
-        });
+        _ = SceneOverrides.SetStructural(app.World, varInst, new SceneOverrides.StructuralEdit(
+            RemoveEntity: "hull",
+            AddedEntities:
+            [
+                new SceneAddedEntity("pin", "badge", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 11 } }),
+                new SceneAddedEntity("badge", "emblem", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 9 } }),
+            ]));
 
         // 3. Apply all overrides to the Variant source file.
-        var applyRes = (JsonObject)(await client.CallAsync("scene.instance_apply_to_source", new JsonObject
-        {
-            ["entity"] = varInst.Raw,
-        }))!;
-        Assert.True(applyRes["applied"]!.GetValue<bool>());
-        Assert.False(applyRes["hasOverrides"]!.GetValue<bool>());
+        var applyRes = await SceneOverrides.ApplyToSourceAsync(app.World, app.Assets, varInst, null, null, CancellationToken.None);
+        Assert.True(applyRes.Applied);
+        Assert.False(applyRes.HasOverrides);
 
         // Spawn a fresh instance from the saved & reloaded Variant file and verify all 3 behaviors!
         var varInst2 = app.World.Spawn(
@@ -2223,7 +2206,6 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
 
         var aHandle = app.Assets.Load("icicle.scene:assets/a.scene");
         var bHandle = app.Assets.Load("icicle.scene:assets/b.scene");
@@ -2239,18 +2221,11 @@ public sealed class SceneOverridesAndVariantsTests
         app.Step(1.0 / 60.0);
         Assert.Equal("ready", SceneCodec.GetSceneInstanceState(app.World, instA)!.State);
 
-        _ = await client.CallAsync("scene.instance_set_override", new JsonObject
-        {
-            ["entity"] = instA.Raw,
-            ["addEntity"] = new JsonObject
+        _ = SceneOverrides.SetStructural(app.World, instA, new SceneOverrides.StructuralEdit(
+            AddEntity: new SceneAddedEntity("nest_b", components: new JsonObject
             {
-                ["id"] = "nest_b",
-                ["components"] = new JsonObject
-                {
-                    ["icicle.SceneInstance"] = new JsonObject { ["scene"] = "icicle.scene:assets/b.scene" },
-                },
-            },
-        });
+                ["icicle.SceneInstance"] = new JsonObject { ["scene"] = "icicle.scene:assets/b.scene" },
+            })));
         var nestB = app.World.FindBySceneId("inst_a/nest_b")!.Value;
         Assert.Empty(app.World.Children(nestB));
         Assert.Equal("unavailable", SceneCodec.GetSceneInstanceState(app.World, nestB)!.State);
@@ -2766,31 +2741,19 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Equal(8, (int)app.World.Get(app.World.FindBySceneId("root/zone/shop/sight")!.Value, armor)!["value"]!);
 
         // (c) Reverting `zone/shop/counter` transitively extracts BOTH `mount` and `sight` without throwing `missing entity "mount"`!
-        var revertRes = (JsonObject)(await client.CallAsync("scene.instance_revert_override", new JsonObject
-        {
-            ["entity"] = root.Raw,
-            ["target"] = "zone/shop/counter",
-        }))!;
-        Assert.True(revertRes["reverted"]!.GetValue<bool>());
-        Assert.False(revertRes["hasOverrides"]!.GetValue<bool>());
+        var revertRes = SceneOverrides.Revert(app.World, root, "zone/shop/counter", null, null);
+        Assert.True(revertRes.Changed);
+        Assert.False(!revertRes.Overrides.IsEmpty);
         Assert.Null(app.World.FindBySceneId("root/zone/shop/mount"));
         Assert.Null(app.World.FindBySceneId("root/zone/shop/sight"));
         Assert.Equal(50f, (float)app.World.Get(app.World.FindBySceneId("root/zone/shop/counter")!.Value, health)!["hp"]!);
 
         // Also test reverting `zone/shop` directly on a fresh override set containing mount -> sight!
-        await client.CallAsync("scene.instance_set_override", new JsonObject
-        {
-            ["entity"] = root.Raw,
-            ["overrides"] = initialOv.ToJson(),
-        });
+        SceneOverrides.SetStructural(app.World, root, new SceneOverrides.StructuralEdit(Overrides: initialOv));
         Assert.NotNull(app.World.FindBySceneId("root/zone/shop/sight"));
-        var revertShop = (JsonObject)(await client.CallAsync("scene.instance_revert_override", new JsonObject
-        {
-            ["entity"] = root.Raw,
-            ["target"] = "zone/shop",
-        }))!;
-        Assert.True(revertShop["reverted"]!.GetValue<bool>());
-        Assert.False(revertShop["hasOverrides"]!.GetValue<bool>());
+        var revertShop = SceneOverrides.Revert(app.World, root, "zone/shop", null, null);
+        Assert.True(revertShop.Changed);
+        Assert.False(!revertShop.Overrides.IsEmpty);
         Assert.Null(app.World.FindBySceneId("root/zone/shop/mount"));
         Assert.Null(app.World.FindBySceneId("root/zone/shop/sight"));
     }
@@ -2927,7 +2890,6 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
 
         var innerAHandle = app.Assets.Load("icicle.scene:assets/inner_a.scene");
         _ = app.Assets.Load("icicle.scene:assets/inner_b.scene");
@@ -2935,7 +2897,7 @@ public sealed class SceneOverridesAndVariantsTests
         await app.Assets.SettledAsync();
         app.Step(1.0 / 60.0);
 
-        // Part A1: Failed SceneInstance (spawn == 0u) recovers immediately via scene.instance_revert_override.
+        // Part A1: Failed SceneInstance (spawn == 0u) recovers immediately on Revert.
         var badOv = new SceneOverrideSet(
             entities: new Dictionary<string, SceneEntityOverride>
             {
@@ -2949,12 +2911,12 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Equal(0u, (uint)app.World.Get(failed1, SceneComponents.SpawnedScene)!["spawn"]!);
         Assert.Equal("unavailable", SceneCodec.GetSceneInstanceState(app.World, failed1)!.State);
 
-        await client.CallAsync("scene.instance_revert_override", new JsonObject { ["entity"] = failed1.Raw });
+        SceneOverrides.Revert(app.World, failed1, null, null, null);
         Assert.NotEqual(0u, (uint)app.World.Get(failed1, SceneComponents.SpawnedScene)!["spawn"]!);
         Assert.Equal("ready", SceneCodec.GetSceneInstanceState(app.World, failed1)!.State);
         Assert.NotNull(app.World.FindBySceneId("failed_1/unit"));
 
-        // Part A2: Failed SceneInstance (spawn == 0u) recovers immediately via scene.instance_set_override.
+        // Part A2: Failed SceneInstance (spawn == 0u) recovers immediately on SetStructural.
         var failed2 = app.World.Spawn(
             CoreComponents.SceneId.Init("failed_2"),
             SceneComponents.SceneInstance.Init(("scene", innerAHandle)),
@@ -2969,16 +2931,12 @@ public sealed class SceneOverridesAndVariantsTests
                 ["unit"] = new SceneEntityOverride(
                     set: new Dictionary<string, JsonNode?> { ["game.Health"] = new JsonObject { ["hp"] = 77.0 } }),
             });
-        await client.CallAsync("scene.instance_set_override", new JsonObject
-        {
-            ["entity"] = failed2.Raw,
-            ["overrides"] = goodFixOv.ToJson(),
-        });
+        SceneOverrides.SetStructural(app.World, failed2, new SceneOverrides.StructuralEdit(Overrides: goodFixOv));
         Assert.NotEqual(0u, (uint)app.World.Get(failed2, SceneComponents.SpawnedScene)!["spawn"]!);
         Assert.Equal("ready", SceneCodec.GetSceneInstanceState(app.World, failed2)!.State);
         Assert.Equal(77f, (float)app.World.Get(app.World.FindBySceneId("failed_2/unit")!.Value, health)!["hp"]!);
 
-        // Part B1: Nested TryRespawnSceneInstance failure in scene.instance_set_override rolls back BOTH overrides AND live world!
+        // Part B1: Nested TryRespawnSceneInstance failure in SetStructural rolls back BOTH overrides AND live world!
         var outerValidOv = new SceneOverrideSet(
             versions: new Dictionary<string, int> { ["game.Health"] = 1 },
             entities: new Dictionary<string, SceneEntityOverride>
@@ -2999,11 +2957,7 @@ public sealed class SceneOverridesAndVariantsTests
             {
                 ["child/unit"] = new SceneEntityOverride(remove: ["game.Base"]),
             });
-        var setErr = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("scene.instance_set_override", new JsonObject
-        {
-            ["entity"] = outerInst.Raw,
-            ["overrides"] = invalidNestedOv.ToJson(),
-        }));
+        var setErr = Assert.Throws<IcicleError>(() => SceneOverrides.SetStructural(app.World, outerInst, new SceneOverrides.StructuralEdit(Overrides: invalidNestedOv)));
         Assert.Equal(IcicleErrorCodes.InvalidParams, setErr.Code);
 
         // Live world must NOT be half-replaced: outer_rb/child/unit must still exist with hp = 88!
@@ -3012,7 +2966,7 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Equal(88f, (float)app.World.Get(rolledBackUnit.Value, health)!["hp"]!);
         Assert.Equal(outerValidOv.ContentHash, app.World.GetObject<SceneOverrideSet>(outerInst, SceneComponents.SceneOverrides)!.ContentHash);
 
-        // Part B2: Nested TryRespawnSceneInstance failure in scene.instance_revert_override rolls back BOTH overrides AND live world!
+        // Part B2: Nested TryRespawnSceneInstance failure in Revert rolls back BOTH overrides AND live world!
         var swapToInnerBOv = new SceneOverrideSet(
             versions: new Dictionary<string, int> { ["icicle.SceneInstance"] = 1 },
             entities: new Dictionary<string, SceneEntityOverride>
@@ -3024,11 +2978,7 @@ public sealed class SceneOverridesAndVariantsTests
                     }),
                 ["child/unit"] = new SceneEntityOverride(remove: ["game.Base"]),
             });
-        await client.CallAsync("scene.instance_set_override", new JsonObject
-        {
-            ["entity"] = outerInst.Raw,
-            ["overrides"] = swapToInnerBOv.ToJson(),
-        });
+        SceneOverrides.SetStructural(app.World, outerInst, new SceneOverrides.StructuralEdit(Overrides: swapToInnerBOv));
         var swapPriorHash = app.World.GetObject<SceneOverrideSet>(outerInst, SceneComponents.SceneOverrides)!.ContentHash;
         var unitB = app.World.FindBySceneId("outer_rb/child/unit")!.Value;
         Assert.Equal(12, (int)app.World.Get(unitB, armor)!["value"]!);
@@ -3036,12 +2986,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         // Reverting only child's SceneInstance switches back to inner_a (which has game.Health requiring game.Base)
         // while keeping child/unit's remove=["game.Base"], causing nested TryRespawnSceneInstance to fail -> must roll back cleanly!
-        var revErr = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("scene.instance_revert_override", new JsonObject
-        {
-            ["entity"] = outerInst.Raw,
-            ["target"] = "child",
-            ["component"] = "icicle.SceneInstance",
-        }));
+        var revErr = Assert.Throws<IcicleError>(() => SceneOverrides.Revert(app.World, outerInst, "child", "icicle.SceneInstance", null));
         Assert.Equal(IcicleErrorCodes.InvalidParams, revErr.Code);
 
         var restoredUnitB = app.World.FindBySceneId("outer_rb/child/unit");
@@ -3049,6 +2994,105 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Equal(12, (int)app.World.Get(restoredUnitB.Value, armor)!["value"]!);
         Assert.Null(app.World.Get(restoredUnitB.Value, reqBase));
         Assert.Equal(swapPriorHash, app.World.GetObject<SceneOverrideSet>(outerInst, SceneComponents.SceneOverrides)!.ContentHash);
+    }
+
+    [Theory]
+    [InlineData("w")]
+    [InlineData(null)]
+    public async Task StructuralEditThatCannotRespawnTheInstanceAsBeforeReportsBothErrors(string? removeEntity)
+    {
+        var (reqBase, health, armor, _, _, _, _, _) = MakeTestComponents();
+
+        const string innerArmored = """
+            id = "r800000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Base" = 1
+            "game.Armor" = 1
+
+            [[entities]]
+            id = "unit"
+            [entities.components."game.Base"]
+            flag = 1
+            [entities.components."game.Armor"]
+            value = 12
+            """;
+
+        // Health requires Base, so the instance's "remove Base" override no longer applies to this version.
+        const string innerHealthy = """
+            id = "r800000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+
+            [[entities]]
+            id = "unit"
+            [entities.components."game.Health"]
+            hp = 60.0
+            """;
+
+        const string outerToml = """
+            id = "r800000002"
+            format = "icicle.scene@1"
+
+            [components]
+            "icicle.SceneInstance" = 1
+            "game.Armor" = 1
+
+            [[entities]]
+            id = "child"
+            [entities.components."icicle.SceneInstance"]
+            scene = "icicle.scene:assets/inner.scene"
+
+            [[entities]]
+            id = "w"
+            [entities.components."game.Armor"]
+            value = 1
+            """;
+
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/inner.scene"] = innerArmored,
+            ["assets/outer.scene"] = outerToml,
+        });
+        var plugin = new PluginDefinition("game.restore_fails", requires: [InspectionPlugin.Instance], register: [reqBase, health, armor, src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var outerHandle = app.Assets.Load("icicle.scene:assets/outer.scene");
+        _ = app.Assets.Load("icicle.scene:assets/inner.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        var prior = new SceneOverrideSet(
+            entities: new Dictionary<string, SceneEntityOverride> { ["child/unit"] = new SceneEntityOverride(remove: ["game.Base"]) });
+        var outer = app.World.Spawn(
+            CoreComponents.SceneId.Init("outer"),
+            SceneComponents.SceneInstance.Init(("scene", outerHandle)),
+            SceneComponents.SceneOverrides.Init(prior));
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+        Assert.Equal(12, (int)app.World.Get(app.World.FindBySceneId("outer/child/unit")!.Value, armor)!["value"]!);
+        var spawnedBefore = app.World.Get(outer, SceneComponents.SpawnedScene)!;
+
+        // The nested Scene changes under the instance before it respawns.
+        src.SetText("assets/inner.scene", innerHealthy);
+        app.Assets.Reload("icicle.scene:assets/inner.scene");
+        await app.Assets.SettledAsync();
+        app.Assets.ApplyPending();
+
+        // Removing an added Entity that does not exist leaves the overrides as they were, yet still respawns.
+        var edit = removeEntity is not null
+            ? new SceneOverrides.StructuralEdit(RemoveEntity: removeEntity)
+            : new SceneOverrides.StructuralEdit(RemoveAddedEntity: "none");
+        var error = Assert.Throws<IcicleError>(() => SceneOverrides.SetStructural(app.World, outer, edit));
+
+        Assert.Equal(IcicleErrorCodes.BadState, error.Code);
+        Assert.Contains("could not respawn", error.Message, StringComparison.Ordinal);
+        Assert.Equal(prior.ContentHash, app.World.GetObject<SceneOverrideSet>(outer, SceneComponents.SceneOverrides)!.ContentHash);
+        Assert.Equal(spawnedBefore, app.World.Get(outer, SceneComponents.SpawnedScene)!);
     }
 
     [Fact]
@@ -3104,12 +3148,9 @@ public sealed class SceneOverridesAndVariantsTests
                 ["components"] = new JsonObject { ["game.Health"] = new JsonObject { ["hp"] = 35.0 } },
             }));
 
-        var applied = (JsonObject)(await client.CallAsync("scene.instance_apply_to_source", new JsonObject
-        {
-            ["entity"] = instA.Raw,
-        }))!;
-        Assert.True(applied["applied"]!.GetValue<bool>());
-        Assert.False(applied["hasOverrides"]!.GetValue<bool>());
+        var applied = await SceneOverrides.ApplyToSourceAsync(app.World, app.Assets, instA, null, null, CancellationToken.None);
+        Assert.True(applied.Applied);
+        Assert.False(applied.HasOverrides);
 
         // Immediate follow-up edit BEFORE the next Step() must diff against the NEW base (hp=35),
         // so mutating maxHp=200 records ONLY maxHp and NEVER a phantom hp=35 override!
@@ -3190,13 +3231,8 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Equal(7f, ((float[])app.World.Get(node, CoreComponents.Transform)!["translation"]!)[0]);
 
         // Reverting icicle.Transform while override-added icicle.Volume remains must reset Transform to defaults (NOT throw RequiredBy!).
-        var rev = (JsonObject)(await client.CallAsync("scene.instance_revert_override", new JsonObject
-        {
-            ["entity"] = inst.Raw,
-            ["target"] = "node",
-            ["component"] = "icicle.Transform",
-        }))!;
-        Assert.True(rev["reverted"]!.GetValue<bool>());
+        var rev = SceneOverrides.Revert(app.World, inst, "node", "icicle.Transform", null);
+        Assert.True(rev.Changed);
         Assert.NotNull(app.World.Get(node, VolumeComponents.Volume));
         var tf = app.World.Get(node, CoreComponents.Transform);
         Assert.NotNull(tf);
@@ -3240,7 +3276,6 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
 
         var sceneHandle = app.Assets.Load("icicle.scene:assets/base.scene");
         await app.Assets.SettledAsync();
@@ -3266,10 +3301,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         // Reverting all overrides fails when restoring beta (out-of-bounds base hp=99999).
         // Atomicity requires alpha to remain at hp=80 and inst's SceneOverrides to remain intact!
-        var err = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("scene.instance_revert_override", new JsonObject
-        {
-            ["entity"] = inst.Raw,
-        }));
+        var err = Assert.Throws<IcicleError>(() => SceneOverrides.Revert(app.World, inst, null, null, null));
         Assert.Equal(IcicleErrorCodes.InvalidParams, err.Code);
         Assert.Equal(80f, (float)app.World.Get(alpha, health)!["hp"]!);
         Assert.Equal(90f, (float)app.World.Get(beta, health)!["hp"]!);
@@ -3592,11 +3624,8 @@ public sealed class SceneOverridesAndVariantsTests
                 },
             }));
 
-        var applied = (JsonObject)(await client.CallAsync("scene.instance_apply_to_source", new JsonObject
-        {
-            ["entity"] = varInst.Raw,
-        }))!;
-        Assert.True(applied["applied"]!.GetValue<bool>());
+        var applied = await SceneOverrides.ApplyToSourceAsync(app.World, app.Assets, varInst, null, null, CancellationToken.None);
+        Assert.True(applied.Applied);
         Assert.True(src.TryGetText("assets/variant.scene", out var savedVariantToml));
         var savedVariantDoc = SceneCodec.ParseRaw(savedVariantToml);
         var savedExtra = savedVariantDoc["entities"]!.AsArray()
@@ -3691,11 +3720,8 @@ public sealed class SceneOverridesAndVariantsTests
                 },
             }));
 
-        var applied = (JsonObject)(await client.CallAsync("scene.instance_apply_to_source", new JsonObject
-        {
-            ["entity"] = varInst.Raw,
-        }))!;
-        Assert.True(applied["applied"]!.GetValue<bool>());
+        var applied = await SceneOverrides.ApplyToSourceAsync(app.World, app.Assets, varInst, null, null, CancellationToken.None);
+        Assert.True(applied.Applied);
 
         Assert.True(src.TryGetText("assets/variant.scene", out var savedVariantToml));
         var savedDoc = SceneCodec.ParseRaw(savedVariantToml);
@@ -3765,7 +3791,6 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
 
         var soldierHandle = app.Assets.Load("icicle.scene:assets/soldier.scene");
         await app.Assets.SettledAsync();
@@ -3797,13 +3822,9 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Equal(9, (int)app.World.Get(app.World.FindBySceneId("root/gun/dot")!.Value, armor)!["value"]!);
 
         // 1. Reverting root entity `sight` must NOT extract unrelated folded `gun/sight` or its child `gun/dot`!
-        var revertRootSight = (JsonObject)(await client.CallAsync("scene.instance_revert_override", new JsonObject
-        {
-            ["entity"] = root.Raw,
-            ["target"] = "sight",
-        }))!;
-        Assert.True(revertRootSight["reverted"]!.GetValue<bool>());
-        Assert.True(revertRootSight["hasOverrides"]!.GetValue<bool>());
+        var revertRootSight = SceneOverrides.Revert(app.World, root, "sight", null, null);
+        Assert.True(revertRootSight.Changed);
+        Assert.True(!revertRootSight.Overrides.IsEmpty);
         Assert.Equal(50f, (float)app.World.Get(app.World.FindBySceneId("root/sight")!.Value, health)!["hp"]!);
         Assert.NotNull(app.World.FindBySceneId("root/gun/sight"));
         Assert.NotNull(app.World.FindBySceneId("root/gun/dot"));
@@ -3818,13 +3839,9 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.True(validNestedDot.IsAddedEntity);
 
         // 3. Reverting `gun/sight` extracts BOTH `gun/sight` and its child `gun/dot` cleanly!
-        var revertNestedSight = (JsonObject)(await client.CallAsync("scene.instance_revert_override", new JsonObject
-        {
-            ["entity"] = root.Raw,
-            ["target"] = "gun/sight",
-        }))!;
-        Assert.True(revertNestedSight["reverted"]!.GetValue<bool>());
-        Assert.False(revertNestedSight["hasOverrides"]!.GetValue<bool>());
+        var revertNestedSight = SceneOverrides.Revert(app.World, root, "gun/sight", null, null);
+        Assert.True(revertNestedSight.Changed);
+        Assert.False(!revertNestedSight.Overrides.IsEmpty);
         Assert.Null(app.World.FindBySceneId("root/gun/sight"));
         Assert.Null(app.World.FindBySceneId("root/gun/dot"));
     }
@@ -3928,12 +3945,8 @@ public sealed class SceneOverridesAndVariantsTests
                 new SceneAddedEntity("sight", "gun/mount", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 4 } }),
                 new SceneAddedEntity("cap", "gun", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 2 } }),
             ]);
-        await client.CallAsync("scene.instance_set_override", new JsonObject
-        {
-            ["entity"] = vinst.Raw,
-            ["overrides"] = addOv.ToJson(),
-        });
-        await client.CallAsync("scene.instance_apply_to_source", new JsonObject { ["entity"] = vinst.Raw });
+        SceneOverrides.SetStructural(app.World, vinst, new SceneOverrides.StructuralEdit(Overrides: addOv));
+        await SceneOverrides.ApplyToSourceAsync(app.World, app.Assets, vinst, null, null, CancellationToken.None);
         app.Assets.Reload("icicle.scene:assets/variant.scene");
         await app.Assets.SettledAsync();
         app.Step(1.0 / 60.0);
@@ -3965,7 +3978,7 @@ public sealed class SceneOverridesAndVariantsTests
                 ["entity"] = rootSight.Raw,
                 ["components"] = new JsonObject { ["game.Health"] = new JsonObject { ["hp"] = 77.0 } },
             }));
-        await client.CallAsync("scene.instance_apply_to_source", new JsonObject { ["entity"] = vinst.Raw });
+        await SceneOverrides.ApplyToSourceAsync(app.World, app.Assets, vinst, null, null, CancellationToken.None);
 
         Assert.True(src.TryGetText("assets/variant.scene", out var savedAfterEdit));
         var savedEditOv = SceneOverrideSet.FromJson(SceneCodec.ParseRaw(savedAfterEdit)["overrides"]);
@@ -3986,12 +3999,8 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Equal(77f, (float)app.World.Get(rootSight, health)!["hp"]!);
 
         // Follow-up removal of both folded added entities, then apply to Variant source!
-        await client.CallAsync("scene.instance_set_override", new JsonObject
-        {
-            ["entity"] = vinst.Raw,
-            ["overrides"] = new SceneOverrideSet(removedEntities: ["gun/sight", "gun/cap"]).ToJson(),
-        });
-        await client.CallAsync("scene.instance_apply_to_source", new JsonObject { ["entity"] = vinst.Raw });
+        SceneOverrides.SetStructural(app.World, vinst, new SceneOverrides.StructuralEdit(Overrides: new SceneOverrideSet(removedEntities: ["gun/sight", "gun/cap"])));
+        await SceneOverrides.ApplyToSourceAsync(app.World, app.Assets, vinst, null, null, CancellationToken.None);
 
         Assert.True(src.TryGetText("assets/variant.scene", out var savedAfterRemove));
         var savedRemoveOv = SceneOverrideSet.FromJson(SceneCodec.ParseRaw(savedAfterRemove)["overrides"]);

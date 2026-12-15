@@ -161,15 +161,6 @@ public static class IkRuntime
             words[baseWord + FkEnabledOff] = (v.Enabled ? 1u : 0u) ^ FkEnabledMask;
         });
 
-    private static readonly int TxRotOff = CoreComponents.Transform.Schema.GetField("rotation").WordOffset;
-    private static readonly uint TxRotWMask = CoreComponents.Transform.Schema.GetField("rotation").Field.Mask![3];
-    private static readonly int TxScaleOff = CoreComponents.Transform.Schema.GetField("scale").WordOffset;
-    private static readonly uint TxScaleXMask = CoreComponents.Transform.Schema.GetField("scale").Field.Mask![0];
-    private static readonly uint TxScaleYMask = CoreComponents.Transform.Schema.GetField("scale").Field.Mask![1];
-    private static readonly uint TxScaleZMask = CoreComponents.Transform.Schema.GetField("scale").Field.Mask![2];
-    private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.GetField("matrix").WordOffset;
-    private static readonly int ChildOfParentOff = CoreComponents.ChildOf.Schema.GetField("parent").WordOffset;
-
     private readonly record struct TwoBoneWork(int Depth, Entity Owner, TwoBoneIkData Data);
     private readonly record struct FabrikWork(int Depth, Entity Owner, FabrikIkData Data);
 
@@ -190,58 +181,18 @@ public static class IkRuntime
         words[offset + 1] = (uint)(e.Raw >> 32);
     }
 
-    private static Entity? ParentOf(Entity e, Query parents, ref RowLocation loc)
-    {
-        if (!parents.Locate(e, ref loc) || loc.Chunk is null) return null;
-        var slot = loc.Chunk.Archetype.ChildOfSlot;
-        if (slot < 0) return null;
-        var col = loc.Chunk.GetColumn(slot);
-        var p = ReadEntity(col.Words, loc.Row * col.StrideWords + ChildOfParentOff);
-        return p.IsNone ? null : p;
-    }
-
-    private static int HierarchyDepth(Entity e, Query parents, ref RowLocation loc)
+    private static int HierarchyDepth(Entity e, Query parents)
     {
         var depth = 0;
         var cur = e;
         while (depth < 64)
         {
-            var p = ParentOf(cur, parents, ref loc);
+            var p = JointPose.ParentOf(parents, cur);
             if (!p.HasValue) break;
             cur = p.Value;
             depth++;
         }
         return depth;
-    }
-
-    private static bool TryCopyGlobalMatrix(Query globals, Entity e, ref RowLocation loc, Span<float> dst)
-    {
-        if (e.IsNone || !globals.Locate(e, ref loc) || loc.Chunk is null) return false;
-        var gSlot = loc.Chunk.Archetype.GlobalTransformSlot;
-        if (gSlot < 0) return false;
-        var gCol = loc.Chunk.GetColumn(gSlot);
-        gCol.Floats.Slice(loc.Row * gCol.StrideWords + GtMatrixOff, 12).CopyTo(dst);
-        return true;
-    }
-
-    private static bool TryGetWorldPosition(Query globals, Entity e, ref RowLocation loc, out Vector3 pos)
-    {
-        if (e.IsNone || !globals.Locate(e, ref loc) || loc.Chunk is null)
-        {
-            pos = default;
-            return false;
-        }
-        var gSlot = loc.Chunk.Archetype.GlobalTransformSlot;
-        if (gSlot < 0)
-        {
-            pos = default;
-            return false;
-        }
-        var gCol = loc.Chunk.GetColumn(gSlot);
-        var b = loc.Row * gCol.StrideWords + GtMatrixOff;
-        var m = gCol.Floats;
-        pos = new Vector3(m[b + 3], m[b + 7], m[b + 11]);
-        return true;
     }
 
     private static Vector3 DeterministicOrthogonal(Vector3 unitDir)
@@ -281,13 +232,8 @@ public static class IkRuntime
         Entity joint,
         in Vector4 worldDeltaQ,
         float weight,
-        Query nodes,
+        in JointPose pose,
         Query globals,
-        Query parents,
-        IHierarchy hierarchy,
-        ref RowLocation nLoc,
-        ref RowLocation gLoc,
-        ref RowLocation pLoc,
         Span<float> curMat,
         Span<float> rotMat,
         Span<float> parentMat,
@@ -295,15 +241,7 @@ public static class IkRuntime
         Span<float> targetRotSpan,
         Span<float> slerpOut)
     {
-        if (!nodes.Locate(joint, ref nLoc) || nLoc.Chunk is null) return;
-        var chunk = nLoc.Chunk;
-        var tSlot = chunk.Archetype.TransformSlot;
-        var gSlot = chunk.Archetype.GlobalTransformSlot;
-        if (tSlot < 0 || gSlot < 0) return;
-
-        var tCol = chunk.GetColumn(tSlot);
-        var gCol = chunk.GetColumn(gSlot);
-        gCol.Floats.Slice(nLoc.Row * gCol.StrideWords + GtMatrixOff, 12).CopyTo(curMat);
+        if (!pose.TryGetLocal(joint, out var local) || !JointPose.TryGetGlobal(globals, joint, curMat)) return;
 
         double qx = worldDeltaQ.X, qy = worldDeltaQ.Y, qz = worldDeltaQ.Z, qw = worldDeltaQ.W;
         double xx = qx * qx, yy = qy * qy, zz = qz * qz;
@@ -326,165 +264,30 @@ public static class IkRuntime
         rotMat[7] = curMat[7];
         rotMat[11] = curMat[11];
 
-        var parentEnt = ParentOf(joint, parents, ref pLoc);
-        var hasParent = parentEnt.HasValue && TryCopyGlobalMatrix(globals, parentEnt.Value, ref gLoc, parentMat);
-        var tWords = tCol.Words;
-        var rowBase = nLoc.Row * tCol.StrideWords;
-        var scaleBase = rowBase + TxScaleOff;
-        var scaleX = BitConverter.UInt32BitsToSingle(tWords[scaleBase] ^ TxScaleXMask);
-        var scaleY = BitConverter.UInt32BitsToSingle(tWords[scaleBase + 1] ^ TxScaleYMask);
-        var scaleZ = BitConverter.UInt32BitsToSingle(tWords[scaleBase + 2] ^ TxScaleZMask);
-        if (!TryDecomposeLocalRotationWithScaleSigns(
-                rotMat,
-                hasParent ? parentMat : ReadOnlySpan<float>.Empty,
-                scaleX, scaleY, scaleZ,
-                out var targetRot))
-            return;
+        // Transform.scale stays untouched, so the decomposition keeps its signs.
+        var hasParent = pose.TryGetParentGlobal(joint, parentMat);
+        var decomposed = TransformMath.TransformUnder(
+            rotMat,
+            hasParent ? parentMat : ReadOnlySpan<float>.Empty,
+            scaleSigns: local.Scale);
+        if (!decomposed.HasValue) return;
 
-        var rotBase = rowBase + TxRotOff;
+        var targetRot = decomposed.Value.Rotation;
         if (weight < 1f)
         {
-            origRotSpan[0] = BitConverter.UInt32BitsToSingle(tWords[rotBase]);
-            origRotSpan[1] = BitConverter.UInt32BitsToSingle(tWords[rotBase + 1]);
-            origRotSpan[2] = BitConverter.UInt32BitsToSingle(tWords[rotBase + 2]);
-            origRotSpan[3] = BitConverter.UInt32BitsToSingle(tWords[rotBase + 3] ^ TxRotWMask);
+            origRotSpan[0] = local.Rotation.X;
+            origRotSpan[1] = local.Rotation.Y;
+            origRotSpan[2] = local.Rotation.Z;
+            origRotSpan[3] = local.Rotation.W;
             targetRotSpan[0] = targetRot.X;
             targetRotSpan[1] = targetRot.Y;
             targetRotSpan[2] = targetRot.Z;
             targetRotSpan[3] = targetRot.W;
             AnimationCodec.Slerp(origRotSpan, targetRotSpan, weight, slerpOut);
-            tWords[rotBase] = FieldSchema.FloatToCanonicalBits(slerpOut[0]);
-            tWords[rotBase + 1] = FieldSchema.FloatToCanonicalBits(slerpOut[1]);
-            tWords[rotBase + 2] = FieldSchema.FloatToCanonicalBits(slerpOut[2]);
-            tWords[rotBase + 3] = FieldSchema.FloatToCanonicalBits(slerpOut[3]) ^ TxRotWMask;
-        }
-        else
-        {
-            tWords[rotBase] = FieldSchema.FloatToCanonicalBits(targetRot.X);
-            tWords[rotBase + 1] = FieldSchema.FloatToCanonicalBits(targetRot.Y);
-            tWords[rotBase + 2] = FieldSchema.FloatToCanonicalBits(targetRot.Z);
-            tWords[rotBase + 3] = FieldSchema.FloatToCanonicalBits(targetRot.W) ^ TxRotWMask;
+            targetRot = new Vector4(slerpOut[0], slerpOut[1], slerpOut[2], slerpOut[3]);
         }
 
-        TransformMath.PlaceSubtree(joint, nodes, hierarchy, hasParent ? parentMat : ReadOnlySpan<float>.Empty);
-    }
-
-    private static bool TryDecomposeLocalRotationWithScaleSigns(
-        ReadOnlySpan<float> world,
-        ReadOnlySpan<float> parent,
-        float scaleX,
-        float scaleY,
-        float scaleZ,
-        out Vector4 rotation)
-    {
-        double m00 = world[0], m01 = world[1], m02 = world[2];
-        double m10 = world[4], m11 = world[5], m12 = world[6];
-        double m20 = world[8], m21 = world[9], m22 = world[10];
-
-        if (!parent.IsEmpty)
-        {
-            double a = parent[0], b = parent[1], c = parent[2];
-            double e = parent[4], f = parent[5], g = parent[6];
-            double h = parent[8], i = parent[9], j = parent[10];
-            var dp = a * (f * j - g * i) - b * (e * j - g * h) + c * (e * i - f * h);
-            if (!(Math.Abs(dp) >= 1e-12))
-            {
-                rotation = default;
-                return false;
-            }
-
-            double inv00 = (f * j - g * i) / dp, inv01 = (c * i - b * j) / dp, inv02 = (b * g - c * f) / dp;
-            double inv10 = (g * h - e * j) / dp, inv11 = (a * j - c * h) / dp, inv12 = (c * e - a * g) / dp;
-            double inv20 = (e * i - f * h) / dp, inv21 = (b * h - a * i) / dp, inv22 = (a * f - b * e) / dp;
-
-            double l00 = inv00 * m00 + inv01 * m10 + inv02 * m20;
-            double l01 = inv00 * m01 + inv01 * m11 + inv02 * m21;
-            double l02 = inv00 * m02 + inv01 * m12 + inv02 * m22;
-            double l10 = inv10 * m00 + inv11 * m10 + inv12 * m20;
-            double l11 = inv10 * m01 + inv11 * m11 + inv12 * m21;
-            double l12 = inv10 * m02 + inv11 * m12 + inv12 * m22;
-            double l20 = inv20 * m00 + inv21 * m10 + inv22 * m20;
-            double l21 = inv20 * m01 + inv21 * m11 + inv22 * m21;
-            double l22 = inv20 * m02 + inv21 * m12 + inv22 * m22;
-            m00 = l00; m01 = l01; m02 = l02;
-            m10 = l10; m11 = l11; m12 = l12;
-            m20 = l20; m21 = l21; m22 = l22;
-        }
-
-        var d = m00 * (m11 * m22 - m12 * m21) - m01 * (m10 * m22 - m12 * m20) + m02 * (m10 * m21 - m11 * m20);
-        if (!(Math.Abs(d) >= 1e-12))
-        {
-            rotation = default;
-            return false;
-        }
-
-        var lenX = Math.Sqrt(m00 * m00 + m10 * m10 + m20 * m20);
-        var lenY = Math.Sqrt(m01 * m01 + m11 * m11 + m21 * m21);
-        var lenZ = Math.Sqrt(m02 * m02 + m12 * m12 + m22 * m22);
-        if (!(lenX >= 1e-12 && lenY >= 1e-12 && lenZ >= 1e-12))
-        {
-            rotation = default;
-            return false;
-        }
-
-        // Preserve existing local scale signs because ApplyWorldDeltaRotation leaves Transform.scale untouched.
-        var sgnX = scaleX < 0f ? -1.0 : 1.0;
-        var sgnY = scaleY < 0f ? -1.0 : 1.0;
-        var sgnZ = scaleZ < 0f ? -1.0 : 1.0;
-        if (d * sgnX * sgnY * sgnZ < 0.0) sgnX = -sgnX;
-
-        var sx = lenX * sgnX;
-        var sy = lenY * sgnY;
-        var sz = lenZ * sgnZ;
-
-        double r00 = m00 / sx, r10 = m10 / sx, r20 = m20 / sx;
-        double r01 = m01 / sy, r11 = m11 / sy, r21 = m21 / sy;
-        double r02 = m02 / sz, r12 = m12 / sz, r22 = m22 / sz;
-
-        double qx, qy, qz, qw;
-        var trace = r00 + r11 + r22;
-        if (trace > 0.0)
-        {
-            var s = Math.Sqrt(trace + 1.0) * 2.0;
-            qx = (r21 - r12) / s;
-            qy = (r02 - r20) / s;
-            qz = (r10 - r01) / s;
-            qw = s * 0.25;
-        }
-        else if (r00 > r11 && r00 > r22)
-        {
-            var s = Math.Sqrt(1.0 + r00 - r11 - r22) * 2.0;
-            qx = s * 0.25;
-            qy = (r01 + r10) / s;
-            qz = (r02 + r20) / s;
-            qw = (r21 - r12) / s;
-        }
-        else if (r11 > r22)
-        {
-            var s = Math.Sqrt(1.0 + r11 - r00 - r22) * 2.0;
-            qx = (r01 + r10) / s;
-            qy = s * 0.25;
-            qz = (r12 + r21) / s;
-            qw = (r02 - r20) / s;
-        }
-        else
-        {
-            var s = Math.Sqrt(1.0 + r22 - r00 - r11) * 2.0;
-            qx = (r02 + r20) / s;
-            qy = (r12 + r21) / s;
-            qz = s * 0.25;
-            qw = (r10 - r01) / s;
-        }
-
-        var norm = Math.Sqrt(qx * qx + qy * qy + qz * qz + qw * qw) * (qw < 0.0 ? -1.0 : 1.0);
-        if (!(Math.Abs(norm) >= 1e-12))
-        {
-            rotation = default;
-            return false;
-        }
-
-        rotation = new Vector4((float)(qx / norm), (float)(qy / norm), (float)(qz / norm), (float)(qw / norm));
-        return true;
+        pose.Rotate(joint, targetRot);
     }
 
     internal static SystemDefinition CreateTwoBoneIkSystem() => SystemDefinition.Define(
@@ -509,7 +312,6 @@ public static class IkRuntime
             var hier = ctx.Hierarchy;
             var work = t_twoBoneWork ??= [];
             work.Clear();
-            var pLoc = new RowLocation();
 
             ctx.Query("iks").ForEachChunk((chunk, from, to) =>
             {
@@ -520,7 +322,7 @@ public static class IkRuntime
                     var d = col.Get<TwoBoneIkData>(row);
                     if (!d.Enabled || !float.IsFinite(d.Weight) || d.Weight <= 0f || d.RootJoint.IsNone || d.MidJoint.IsNone || d.EndJoint.IsNone)
                         continue;
-                    var depth = HierarchyDepth(d.RootJoint, parents, ref pLoc);
+                    var depth = HierarchyDepth(d.RootJoint, parents);
                     work.Add(new TwoBoneWork(depth, entities[row], d));
                 }
             });
@@ -532,8 +334,7 @@ public static class IkRuntime
                 return cmp != 0 ? cmp : a.Owner.Raw.CompareTo(b.Owner.Raw);
             });
 
-            var nLoc = new RowLocation();
-            var gLoc = new RowLocation();
+            var pose = new JointPose(nodes, globals, parents, hier);
             Span<float> curMat = stackalloc float[12];
             Span<float> rotMat = stackalloc float[12];
             Span<float> parentMat = stackalloc float[12];
@@ -548,19 +349,19 @@ public static class IkRuntime
                 var weight = Math.Clamp(d.Weight, 0f, 1f);
                 if (weight <= 0f) continue;
 
-                if (!TryGetWorldPosition(globals, d.RootJoint, ref gLoc, out var pRoot) ||
-                    !TryGetWorldPosition(globals, d.MidJoint, ref gLoc, out var pMid) ||
-                    !TryGetWorldPosition(globals, d.EndJoint, ref gLoc, out var pEnd))
+                if (!JointPose.TryGetWorldPosition(globals, d.RootJoint, out var pRoot) ||
+                    !JointPose.TryGetWorldPosition(globals, d.MidJoint, out var pMid) ||
+                    !JointPose.TryGetWorldPosition(globals, d.EndJoint, out var pEnd))
                     continue;
                 if (!IsFinite(in pRoot) || !IsFinite(in pMid) || !IsFinite(in pEnd))
                     continue;
 
-                var target = !d.TargetEntity.IsNone && TryGetWorldPosition(globals, d.TargetEntity, ref gLoc, out var tEntPos)
+                var target = !d.TargetEntity.IsNone && JointPose.TryGetWorldPosition(globals, d.TargetEntity, out var tEntPos)
                     ? tEntPos
                     : d.TargetPos;
                 if (!IsFinite(in target)) continue;
 
-                var pole = !d.PoleEntity.IsNone && TryGetWorldPosition(globals, d.PoleEntity, ref gLoc, out var pEntPos)
+                var pole = !d.PoleEntity.IsNone && JointPose.TryGetWorldPosition(globals, d.PoleEntity, out var pEntPos)
                     ? pEntPos
                     : d.PolePos;
 
@@ -635,12 +436,11 @@ public static class IkRuntime
                 var qRootDelta = FromToRotation(curDirA, desiredDirA, planeNormal);
                 ApplyWorldDeltaRotation(
                     d.RootJoint, in qRootDelta, weight,
-                    nodes, globals, parents, hier,
-                    ref nLoc, ref gLoc, ref pLoc,
+                    pose, globals,
                     curMat, rotMat, parentMat, origRot, targetRot, slerpOut);
 
-                if (!TryGetWorldPosition(globals, d.MidJoint, ref gLoc, out var updatedMid) ||
-                    !TryGetWorldPosition(globals, d.EndJoint, ref gLoc, out var updatedEnd))
+                if (!JointPose.TryGetWorldPosition(globals, d.MidJoint, out var updatedMid) ||
+                    !JointPose.TryGetWorldPosition(globals, d.EndJoint, out var updatedEnd))
                     continue;
 
                 var curVecB = updatedEnd - updatedMid;
@@ -650,8 +450,7 @@ public static class IkRuntime
                 var qMidDelta = FromToRotation(curDirB, desiredDirB, planeNormal);
                 ApplyWorldDeltaRotation(
                     d.MidJoint, in qMidDelta, weight,
-                    nodes, globals, parents, hier,
-                    ref nLoc, ref gLoc, ref pLoc,
+                    pose, globals,
                     curMat, rotMat, parentMat, origRot, targetRot, slerpOut);
             }
         });
@@ -678,7 +477,6 @@ public static class IkRuntime
             var hier = ctx.Hierarchy;
             var work = t_fabrikWork ??= [];
             work.Clear();
-            var pLoc = new RowLocation();
 
             ctx.Query("iks").ForEachChunk((chunk, from, to) =>
             {
@@ -692,11 +490,11 @@ public static class IkRuntime
                     var chainRoot = d.EndJoint;
                     for (var b = 0; b < bones; b++)
                     {
-                        var p = ParentOf(chainRoot, parents, ref pLoc);
+                        var p = JointPose.ParentOf(parents, chainRoot);
                         if (!p.HasValue) break;
                         chainRoot = p.Value;
                     }
-                    var depth = HierarchyDepth(chainRoot, parents, ref pLoc);
+                    var depth = HierarchyDepth(chainRoot, parents);
                     work.Add(new FabrikWork(depth, entities[row], d));
                 }
             });
@@ -708,8 +506,7 @@ public static class IkRuntime
                 return cmp != 0 ? cmp : a.Owner.Raw.CompareTo(b.Owner.Raw);
             });
 
-            var nLoc = new RowLocation();
-            var gLoc = new RowLocation();
+            var pose = new JointPose(nodes, globals, parents, hier);
             Span<Entity> chain = stackalloc Entity[MaxFabrikChainLength + 1];
             Span<Vector3> pos = stackalloc Vector3[MaxFabrikChainLength + 1];
             Span<float> lengths = stackalloc float[MaxFabrikChainLength];
@@ -732,10 +529,10 @@ public static class IkRuntime
                 var cur = d.EndJoint;
                 while (revCount <= wantBones)
                 {
-                    if (!TryGetWorldPosition(globals, cur, ref gLoc, out _)) break;
+                    if (!JointPose.TryGetWorldPosition(globals, cur, out _)) break;
                     chain[revCount++] = cur;
                     if (revCount > wantBones) break;
-                    var p = ParentOf(cur, parents, ref pLoc);
+                    var p = JointPose.ParentOf(parents, cur);
                     if (!p.HasValue) break;
                     cur = p.Value;
                 }
@@ -752,7 +549,7 @@ public static class IkRuntime
                 var valid = true;
                 for (var j = 0; j < jointCount; j++)
                 {
-                    if (!TryGetWorldPosition(globals, chain[j], ref gLoc, out pos[j]) || !IsFinite(in pos[j]))
+                    if (!JointPose.TryGetWorldPosition(globals, chain[j], out pos[j]) || !IsFinite(in pos[j]))
                     {
                         valid = false;
                         break;
@@ -770,7 +567,7 @@ public static class IkRuntime
                 }
                 if (!valid || !float.IsFinite(totalLength)) continue;
 
-                var target = !d.TargetEntity.IsNone && TryGetWorldPosition(globals, d.TargetEntity, ref gLoc, out var tEntPos)
+                var target = !d.TargetEntity.IsNone && JointPose.TryGetWorldPosition(globals, d.TargetEntity, out var tEntPos)
                     ? tEntPos
                     : d.TargetPos;
                 if (!IsFinite(in target)) continue;
@@ -840,8 +637,8 @@ public static class IkRuntime
                 // Apply top-down local rotations with PlaceSubtree to preserve exact bone lengths and subtree consistency.
                 for (var b = 0; b < boneCount; b++)
                 {
-                    if (!TryGetWorldPosition(globals, chain[b], ref gLoc, out var curA) ||
-                        !TryGetWorldPosition(globals, chain[b + 1], ref gLoc, out var curB))
+                    if (!JointPose.TryGetWorldPosition(globals, chain[b], out var curA) ||
+                        !JointPose.TryGetWorldPosition(globals, chain[b + 1], out var curB))
                         break;
                     var curVec = curB - curA;
                     var desVec = pos[b + 1] - pos[b];
@@ -853,8 +650,7 @@ public static class IkRuntime
                     var qDelta = FromToRotation(curDir, desDir, fallbackAxis);
                     ApplyWorldDeltaRotation(
                         chain[b], in qDelta, weight,
-                        nodes, globals, parents, hier,
-                        ref nLoc, ref gLoc, ref pLoc,
+                        pose, globals,
                         curMat, rotMat, parentMat, origRot, targetRot, slerpOut);
                 }
             }

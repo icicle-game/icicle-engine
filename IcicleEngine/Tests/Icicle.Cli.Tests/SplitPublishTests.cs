@@ -72,27 +72,19 @@ public sealed class SplitPublishTests : IDisposable
     }
 
     [Fact]
-    public void PublishedDesktopLaunchersApplyRuntimeSettingsBeforeStarting()
+    public void PublishedProgramsOnlyNameTheGameItsPluginsAndTitle()
     {
-        foreach (var source in new[] { Publish.GenerateDesktopSplitProgram("demo"),
-            Publish.GenerateDesktopProgram("game", "demo"), Publish.GenerateDesktopProgram("game", "demo", includeImporters: true) })
-        {
-            Assert.Contains("case \"--executor\"", source);
-            Assert.Contains("case \"--threads\"", source);
-            Assert.Contains("PublishedEcs.ResolveAsync", source);
-            Assert.Contains("ExecutorMode = ecs.Mode, Threads = ecs.Workers", source);
-        }
-    }
-
-    [Fact]
-    public void PublishedGamesUseTheProjectStorageIdAcrossHosts()
-    {
-        const string id = "abcdef1234567890abcdef1234567890";
-        Assert.Contains("StorageId = split.Project.Manifest.StorageId", Publish.GenerateDesktopSplitProgram("demo"));
-        Assert.Contains("StorageId = bundle.Project.Manifest.StorageId", Publish.GenerateDesktopProgram("game", "demo"));
-        Assert.Contains("StorageId = bundled.Project.Manifest.StorageId", Publish.GenerateDesktopProgram("game", "demo", includeImporters: true));
-        Assert.Contains($"StoragePlugin.ForProject(\"{id}\")", Publish.GenerateWebProgram("game", storageId: id));
-        Assert.Contains("StoragePlugin.Instance", Publish.GenerateWebProgram("game"));
+        Assert.Contains("PublishedDesktopGame.RunAsync(args, \"demo\", null,", Publish.GenerateDesktopSplitProgram("demo"));
+        var aot = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "demo", features: new PublishFeatures(Physics: true));
+        Assert.Contains("PublishedDesktopGame.RunAsync(args, \"demo\", static () => global::Demo.Game.CreatePlugin(),", aot);
+        Assert.Contains("JoltPhysicsPlugin.Instance,", aot);
+        Assert.DoesNotContain("AudioPlugin", aot);
+        Assert.DoesNotContain("baked: false", aot);
+        Assert.Contains("baked: false", Publish.GenerateDesktopProgram("game", "demo", includeImporters: true));
+        var web = Publish.GenerateWebProgram("global::Demo.Game.CreatePlugin()", features: new PublishFeatures(Physics: true));
+        Assert.Contains("[JSExport]", web);
+        Assert.Contains("PublishedWebGame.BootAsync(bridgeUrl, null, rootUrl, global::Demo.Game.CreatePlugin(),", web);
+        Assert.Contains("BrowserJoltBridge.LoadAsync(bridgeUrl, joltWasmUrl)", web);
     }
 
     [Fact]
@@ -123,17 +115,6 @@ public sealed class SplitPublishTests : IDisposable
         Assert.DoesNotContain("MyGame.Game", hostDefault);
         Assert.DoesNotContain("Shared.csproj", hostDefault);
         Assert.DoesNotContain("UseInterpreter", hostDefault);
-
-        var splitProg = Publish.GenerateDesktopSplitProgram("MyGame");
-        Assert.DoesNotContain("--patch-dir", splitProg);
-        Assert.Contains("ContentPackStore.OpenSplitBundleAsync(bundleDir, cts.Token)", splitProg);
-        Assert.Contains("Files = split.HostFiles", splitProg);
-        Assert.Contains("Mounts = []", splitProg);
-        Assert.Contains("Baked = true", splitProg);
-        Assert.Contains("PluginRef.From(split.AssetPlugin)", splitProg);
-        Assert.Contains("split.ReadSceneAsync", splitProg);
-        Assert.Contains("SceneDocument = sceneDoc", splitProg);
-        Assert.DoesNotContain("icicle.split.health", splitProg);
 
         var aotWithRefs = Publish.GenerateDesktopCsproj("MyGame", repo, codeDir, sources, userProjectRefs: userRefs);
         Assert.Contains("<PublishAot>true</PublishAot>", aotWithRefs);

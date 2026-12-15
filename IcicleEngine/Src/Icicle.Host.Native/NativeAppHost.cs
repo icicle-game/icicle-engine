@@ -22,6 +22,8 @@ public sealed record LentHostOptions
     public Func<uint, Task<HostFontFile?>>? FontFallback { get; init; }
     public INativeUpscaler? Upscaler { get; init; }
     public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets { get; init; }
+    /// <summary>The graphics API the host reports; Vulkan when left out.</summary>
+    public string? GpuBackend { get; init; }
 }
 
 /// <summary>Optional native window callbacks backing <c>host.window</c>, <c>host.window_control</c>, and <c>host.set_input_focus</c>.</summary>
@@ -50,8 +52,8 @@ public sealed record AppLaunchInputs
     public string? AssetsDir { get; init; }
     /// <summary>Explicit asset mounts (when not derived from a Project manifest).</summary>
     public IReadOnlyList<AssetMount>? Mounts { get; init; }
-    /// <summary>Whether mounts represent baked assets.</summary>
-    public bool Baked { get; init; }
+    /// <summary>Packaged content choice: <see langword="null"/> uses a Project's <c>*.icpak</c> packs when it has some and no <see cref="AssetsDir"/> is given, <see langword="true"/> requires them, <see langword="false"/> uses loose assets.</summary>
+    public bool? Baked { get; init; }
     /// <summary>Project or working root directory for <see cref="IHost.Files"/>.</summary>
     public string? Root { get; init; }
     /// <summary>Optional custom <see cref="IHostFiles"/> (e.g. <see cref="ContentPackHostFiles"/> backed by the merged pack index).</summary>
@@ -62,8 +64,8 @@ public sealed record AppLaunchInputs
     public IReadOnlyList<string>? Without { get; init; }
     /// <summary>Per-plugin configuration objects keyed by plugin name (<see cref="Seed"/> overrides <c>icicle.app.seed</c>).</summary>
     public IReadOnlyDictionary<string, JsonObject>? Configure { get; init; }
-    /// <summary>Executor mode.</summary>
-    public ExecutorMode ExecutorMode { get; init; } = ExecutorMode.Single;
+    /// <summary>Executor mode; left out, Parallel for more than one <see cref="Threads"/>, else Single.</summary>
+    public ExecutorMode? ExecutorMode { get; init; }
     /// <summary>Optional Task Pool worker count forwarded to <see cref="AppOptions.Workers"/>.</summary>
     public int? Threads { get; init; }
     /// <summary>Deterministic RNG seed for <c>icicle.app</c>.</summary>
@@ -124,24 +126,11 @@ public sealed class NativeAppHost : IAsyncDisposable
     private const int StartWaitMs = 5000;
     private const int DefaultFrameMs = 16;
 
-    private sealed class LaunchState(
-        AppLaunchInputs resolved,
-        OpenedProject? project,
-        string? startScenePath,
-        string? codeRoot,
-        string? entryScriptPath,
-        string gameLabel,
-        ContentPackSet? packSet = null) : IDisposable
+    private sealed class LaunchState(OpenedLaunch opened) : IDisposable
     {
-        public AppLaunchInputs Resolved { get; } = resolved;
-        public OpenedProject? Project { get; } = project;
-        public string? StartScenePath { get; } = startScenePath;
-        public string? CodeRoot { get; } = codeRoot;
-        public string? EntryScriptPath { get; } = entryScriptPath;
-        public string GameLabel { get; } = gameLabel;
-        public ContentPackSet? PackSet { get; } = packSet;
+        public OpenedLaunch Opened { get; } = opened;
         public int CurrentRevision;
-        public void Dispose() => PackSet?.Dispose();
+        public void Dispose() => Opened.Dispose();
     }
 
     private sealed class Entry(
@@ -221,7 +210,7 @@ public sealed class NativeAppHost : IAsyncDisposable
 
     public OpenedProject? Project
     {
-        get { lock (_gate) return _current.Project; }
+        get { lock (_gate) return _current.Opened.Project; }
     }
 
     public WindowTextures WindowTextures { get; }
@@ -234,21 +223,19 @@ public sealed class NativeAppHost : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         var opts = options ?? new NativeAppHostOptions();
-        var keptBase = opts.Launch with { GamePath = null, GamePlugin = null, GameFactory = null, ScenePath = null, SceneDocument = null, Mounts = null, Files = null, Baked = false };
-        var initial = await ResolveLaunchAsync(opts.Launch, cancellationToken).ConfigureAwait(false);
+        var keptBase = opts.Launch with { GamePath = null, GamePlugin = null, GameFactory = null, ScenePath = null, SceneDocument = null, Mounts = null, Files = null, Baked = null };
+        var initial = new LaunchState(await OpenedLaunch.OpenAsync(opts.Launch, cancellationToken).ConfigureAwait(false));
         var host = new NativeAppHost(opts, keptBase, initial);
         try
         {
-            if (HasGame(initial.Resolved))
+            if (initial.Opened.HasGame)
             {
                 await host.CreateAsync(new CreateAppRequest
                 {
                     AppId = "main",
-                    Mode = initial.Resolved.Mode,
-                    ScenePath = initial.StartScenePath,
-                    SceneDocument = initial.Resolved.SceneDocument,
+                    ScenePath = initial.Opened.StartScenePath,
+                    SceneDocument = initial.Opened.SceneDocument,
                     Paused = opts.Paused,
-                    ExecutorMode = initial.Resolved.ExecutorMode,
                 }, cancellationToken).ConfigureAwait(false);
             }
 
@@ -388,7 +375,7 @@ public sealed class NativeAppHost : IAsyncDisposable
         ArgumentException.ThrowIfNullOrEmpty(dir);
         var full = Path.GetFullPath(dir);
         string? before;
-        lock (_gate) before = _current.Project?.Root;
+        lock (_gate) before = _current.Opened.Project?.Root;
         try
         {
             await OpenCoreAsync(full, cancellationToken).ConfigureAwait(false);
@@ -396,7 +383,7 @@ public sealed class NativeAppHost : IAsyncDisposable
         catch
         {
             string? nowRoot;
-            lock (_gate) nowRoot = _current.Project?.Root;
+            lock (_gate) nowRoot = _current.Opened.Project?.Root;
             if (!string.Equals(nowRoot, before, StringComparison.Ordinal))
             {
                 try
@@ -544,7 +531,7 @@ public sealed class NativeAppHost : IAsyncDisposable
 
         _options.BeforeDeviceDestroy?.Invoke();
 
-        await NativeProjectLaunch.DestroyLentDeviceAsync(lent).ConfigureAwait(false);
+        await OpenedLaunch.DestroyLentDeviceAsync(lent).ConfigureAwait(false);
     }
 
     public ValueTask DisposeAsync() => new(CloseAsync());
@@ -553,11 +540,7 @@ public sealed class NativeAppHost : IAsyncDisposable
     {
         lock (_gate)
         {
-            if (_gpuDeviceProvider is null)
-            {
-                var gpu = _current.Resolved.Gpu ?? NativeGpuFactory.Create(_current.Resolved.GpuAdapter);
-                _gpuDeviceProvider = SharedGpuDevice.Create(gpu);
-            }
+            _gpuDeviceProvider ??= SharedGpuDevice.Create(_keptBase.Gpu ?? NativeGpuFactory.Create(_keptBase.GpuAdapter));
             var task = _gpuDeviceProvider();
             _lentDevice = task;
             return task;
@@ -611,7 +594,7 @@ public sealed class NativeAppHost : IAsyncDisposable
             if (_table.ContainsKey(request.AppId) || !_starting.Add(request.AppId))
                 throw IcicleError.Conflict("appId", $"App \"{request.AppId}\" already exists");
             launch = _current;
-            if (!HasGame(launch.Resolved))
+            if (!launch.Opened.HasGame)
             {
                 _starting.Remove(request.AppId);
                 throw NoProjectError();
@@ -635,7 +618,6 @@ public sealed class NativeAppHost : IAsyncDisposable
             var entry = await BuildAndStartAppAsync(
                 launch,
                 request,
-                isEditor: false,
                 explicitPlugin: null,
                 generation: 1,
                 revision: revision,
@@ -652,9 +634,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                     }
                     else if (request.ScenePath is not null)
                     {
-                        var sceneDoc = await NativeProjectLaunch.ReadSceneAsync(
-                            app, launch.Resolved.Baked, launch.Project, launch.Resolved.Root, request.ScenePath, request.ScenePath, ct).ConfigureAwait(false);
-                        SceneCodec.LoadScene(app.World, sceneDoc, SceneLoadMode.Replace);
+                        await launch.Opened.LoadSceneAsync(app, request.ScenePath, request.ScenePath, ct).ConfigureAwait(false);
                     }
                 },
                 checkBeforeCommit: () =>
@@ -701,7 +681,6 @@ public sealed class NativeAppHost : IAsyncDisposable
             await BuildAndStartAppAsync(
                 launch,
                 request,
-                isEditor: true,
                 explicitPlugin: editorPlugin,
                 generation: 1,
                 revision: 0,
@@ -773,7 +752,6 @@ public sealed class NativeAppHost : IAsyncDisposable
             next = await BuildAndStartAppAsync(
                 launch,
                 asked,
-                isEditor: false,
                 explicitPlugin: null,
                 generation: old.Generation + 1,
                 revision: revision,
@@ -829,7 +807,6 @@ public sealed class NativeAppHost : IAsyncDisposable
     private async Task<Entry> BuildAndStartAppAsync(
         LaunchState launch,
         CreateAppRequest request,
-        bool isEditor,
         IPlugin? explicitPlugin,
         int generation,
         int revision,
@@ -837,103 +814,26 @@ public sealed class NativeAppHost : IAsyncDisposable
         Action checkBeforeCommit,
         CancellationToken ct)
     {
+        var isEditor = explicitPlugin is not null;
         LoadedGameRevision? loadedRev = null;
         App? app = null;
         AppDriver? driver = null;
         var committed = false;
         try
         {
-            IPlugin plugin;
-            if (explicitPlugin is not null)
+            var lent = _options.Lend?.Invoke(request.AppId) ?? new LentHostOptions();
+            (app, loadedRev) = await launch.Opened.StartAppAsync(new AppStart
             {
-                plugin = explicitPlugin;
-            }
-            else if (launch.Resolved.GameFactory is not null)
-            {
-                plugin = launch.Resolved.GameFactory(revision);
-            }
-            else if (launch.Resolved.GamePlugin is not null)
-            {
-                plugin = launch.Resolved.GamePlugin;
-            }
-            else if (launch.CodeRoot is not null)
-            {
-                loadedRev = GameLoader.LoadFromSource(launch.CodeRoot, launch.EntryScriptPath, revision, _revisions);
-                plugin = loadedRev.Plugin;
-            }
-            else
-            {
-                throw NoProjectError();
-            }
-
-            var mode = isEditor ? AppMode.Play : (request.Mode ?? launch.Resolved.Mode);
-            var executorMode = isEditor ? ExecutorMode.Single : (request.ExecutorMode ?? launch.Resolved.ExecutorMode);
-            var assignIds = !_options.ReadOnly && !isEditor && !launch.Resolved.Baked && mode == AppMode.Edit;
-            var lent = _options.Lend?.Invoke(request.AppId);
-
-            var nativeHost = new NativeHost(new NativeHostOptions
-            {
-                Name = lent?.Name ?? "native",
-                Root = launch.Resolved.Root,
-                Files = isEditor
-                    ? null
-                    : NativeProjectLaunch.ResolveHostFiles(
-                        launch.Resolved.Baked,
-                        launch.PackSet,
-                        launch.Resolved.Mounts,
-                        launch.Resolved.Without,
-                        launch.Resolved.Files),
-                AssignIds = assignIds,
-                Input = lent?.Input,
-                Audio = lent?.Audio,
-                Storage = (launch.Project?.Manifest.StorageId ?? launch.Resolved.StorageId) is { } storageId
-                    && lent?.ProjectStorage is { } projectStorage ? projectStorage(storageId) : lent?.Storage,
-                FontFallback = lent?.FontFallback,
-                Upscaler = lent?.Upscaler,
                 GpuDevice = GetSharedGpuDeviceAsync,
-                PresentationTargets = lent?.PresentationTargets ?? WindowTextures.PresentationTargets(request.AppId),
-            });
-
-            var plugins = new List<PluginRef>
-            {
-                InspectionPlugin.Instance,
-                StoragePlugin.Instance,
-            };
-            if (!isEditor && NativeProjectLaunch.TryCreateAssetPlugin(
-                    launch.Resolved.Baked,
-                    launch.PackSet,
-                    launch.Resolved.Mounts,
-                    launch.Resolved.Without,
-                    ownsPackSet: false,
-                    out _) is { } assetPlugin)
-            {
-                plugins.Add(assetPlugin);
-            }
-            plugins.Add(PluginRef.From(plugin));
-            if (!isEditor && launch.Resolved.ExtraPlugins is { Count: > 0 } extras)
-                plugins.AddRange(extras);
-
-            if (!isEditor && launch.Resolved.Threads is <= 0)
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, "--threads must be at least 1.");
-
-            var configure = HeadlessRunner.MergeAppConfigure(
-                isEditor ? null : launch.Resolved.Configure,
-                launch.Resolved.Seed);
-            IHost appHostInstance = launch.Resolved.WrapHost?.Invoke(nativeHost) ?? nativeHost;
-
-            app = App.Create(new AppOptions(
-                plugins,
-                Host: appHostInstance,
-                ExecutorMode: executorMode,
-                Workers: isEditor ? null : launch.Resolved.Threads,
-                Without: isEditor ? null : launch.Resolved.Without,
-                Configure: configure,
-                Mode: mode));
-
-            loadedRev?.LogWarnings(app);
-            await app.StartAsync(ct).ConfigureAwait(false);
-            if (adoptAsync is not null)
-                await adoptAsync(app).ConfigureAwait(false);
+                Editor = explicitPlugin,
+                Mode = request.Mode,
+                ExecutorMode = request.ExecutorMode,
+                Revision = revision,
+                Revisions = _revisions,
+                AssignIds = !_options.ReadOnly,
+                Lent = lent with { PresentationTargets = lent.PresentationTargets ?? WindowTextures.PresentationTargets(request.AppId) },
+                Adopt = adoptAsync,
+            }, ct).ConfigureAwait(false);
 
             var startPaused = request.Paused ?? false;
             var code = new LoadedCode(revision > 0 ? revision : null);
@@ -958,7 +858,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 new DriveOptions(
                     Paused: startPaused,
                     FixedDt: _options.FixedDt,
-                    OnDemand: isEditor || mode == AppMode.Edit,
+                    OnDemand: isEditor || app.Mode == AppMode.Edit,
                     OnPausedChange: (isPaused, reason) =>
                     {
                         if (entry is null) return;
@@ -972,7 +872,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 app,
                 request,
                 isEditor,
-                isEditor ? plugin.Name : launch.GameLabel,
+                isEditor ? explicitPlugin!.Name : launch.Opened.GameLabel,
                 generation,
                 code,
                 loadedRev,
@@ -1012,8 +912,8 @@ public sealed class NativeAppHost : IAsyncDisposable
     private async Task OpenCoreAsync(string? dir, CancellationToken ct)
     {
         var nextInputs = dir is null ? _keptBase : _keptBase with { GamePath = dir };
-        var next = await ResolveLaunchAsync(nextInputs, ct).ConfigureAwait(false);
-        if (dir is not null && next.Project is null)
+        var next = new LaunchState(await OpenedLaunch.OpenAsync(nextInputs, ct).ConfigureAwait(false));
+        if (dir is not null && next.Opened.Project is null)
         {
             next.Dispose();
             throw new IcicleError(
@@ -1050,10 +950,8 @@ public sealed class NativeAppHost : IAsyncDisposable
             await CreateAsync(new CreateAppRequest
             {
                 AppId = "main",
-                Mode = next.Resolved.Mode,
-                ScenePath = next.StartScenePath,
+                ScenePath = next.Opened.StartScenePath,
                 Paused = _options.Paused,
-                ExecutorMode = next.Resolved.ExecutorMode,
             }, ct).ConfigureAwait(false);
         }
 
@@ -1147,8 +1045,8 @@ public sealed class NativeAppHost : IAsyncDisposable
         {
             lock (_gate)
             {
-                if (_current.Project is not null) return _current.Project;
-                if (!HasGame(_current.Resolved)) throw NoProjectError();
+                if (_current.Opened.Project is not null) return _current.Opened.Project;
+                if (!_current.Opened.HasGame) throw NoProjectError();
                 throw new IcicleError(
                     IcicleErrorCodes.BadState,
                     "The App was served from a Game, not a Project.",
@@ -1216,7 +1114,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 {
                     LaunchState launch;
                     lock (_gate) launch = _current;
-                    if (!NativeProjectLaunch.SceneExists(launch.Resolved.Baked, launch.PackSet, launch.Project, launch.Resolved.Root, scene))
+                    if (!launch.Opened.SceneExists(scene))
                         throw IcicleError.UnknownName("Scene", scene, [], "scene");
                 }
 
@@ -1336,60 +1234,6 @@ public sealed class NativeAppHost : IAsyncDisposable
         });
     }
 
-    private static async Task<LaunchState> ResolveLaunchAsync(AppLaunchInputs inputs, CancellationToken ct)
-    {
-        if (!string.IsNullOrEmpty(inputs.GamePath))
-        {
-            var opened = await NativeProjectLaunch.OpenAsync(
-                inputs.GamePath,
-                useBaked: inputs.Baked || inputs.AssetsDir is null,
-                requireBaked: inputs.Baked,
-                inputs.AssetsDir,
-                inputs.Mounts,
-                inputs.ScenePath,
-                needGamePath: inputs.GamePlugin is null && inputs.GameFactory is null,
-                ct).ConfigureAwait(false);
-            if (opened is not null)
-            {
-                var project = opened.Project;
-                var entryFull = opened.GameRel is null ? null : Path.Combine(project.Root, opened.GameRel);
-                var codeRoot = Path.Combine(project.Root, project.Manifest.CodeDir);
-                var resolved = inputs with
-                {
-                    Mounts = opened.Mounts,
-                    Baked = project.Baked,
-                    Root = inputs.Root ?? project.Root,
-                    ScenePath = opened.StartScenePath,
-                };
-                return new LaunchState(
-                    resolved,
-                    project,
-                    opened.StartScenePath,
-                    codeRoot,
-                    entryFull,
-                    inputs.GamePlugin?.Name ?? opened.GameRel ?? project.Manifest.Game,
-                    opened.PackSet);
-            }
-
-            var fullFile = Path.GetFullPath(inputs.GamePath);
-            var label = Path.GetFileName(fullFile);
-            var root = inputs.Root ?? Path.GetDirectoryName(fullFile);
-            return new LaunchState(
-                inputs with { Root = root },
-                project: null,
-                startScenePath: inputs.ScenePath is null ? null : Path.GetFullPath(inputs.ScenePath, root ?? "."),
-                codeRoot: fullFile,
-                entryScriptPath: fullFile,
-                gameLabel: label);
-        }
-
-        var directLabel = inputs.GamePlugin?.Name ?? "game";
-        var directScene = inputs.ScenePath is null
-            ? null
-            : (inputs.Baked ? inputs.ScenePath : Path.GetFullPath(inputs.ScenePath, inputs.Root ?? "."));
-        return new LaunchState(inputs, null, directScene, null, null, directLabel);
-    }
-
     private static async Task<List<JsonObject>> ReadExtraWindowsAsync(App app, CancellationToken ct)
     {
         var extra = new List<JsonObject>();
@@ -1416,9 +1260,6 @@ public sealed class NativeAppHost : IAsyncDisposable
         }
         return extra;
     }
-
-    private static bool HasGame(AppLaunchInputs inputs) =>
-        !string.IsNullOrEmpty(inputs.GamePath) || inputs.GamePlugin is not null || inputs.GameFactory is not null;
 
     private static HostAppInfo ToInfo(Entry e) =>
         new(

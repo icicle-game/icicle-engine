@@ -289,15 +289,13 @@ public static class EditorPlugin
                     await CancelGesturesAsync();
                     await _code.CurrentAsync();
                 },
-                Started: HandlePlayStarted,
-                Stopped: HandlePlayStopped,
                 Toast: AddToast));
+            _play.OnEntered(HandlePlayStarted);
+            _play.OnLeft(HandlePlayStopped);
 
             var statGroups = new StatGroups();
             _gameView = new GameViewPanel(new GameViewOptions(
-                Play: () => _play.State,
-                Main: _main,
-                Game: _game,
+                Play: _play,
                 Surface: () => _ui,
                 Rebuild: PanelRebuild(PanelIds.Game),
                 Visible: () => IsPanelVisible(PanelIds.Game),
@@ -355,7 +353,7 @@ public static class EditorPlugin
                 ThumbnailTexture: options.ThumbnailTexture));
 
             _drops = new Drops(new DropOptions(
-                Call: _main.CallAsync,
+                App: _main,
                 Assets: _assets,
                 Run: (id, args) => _registry.RunAsync(id, args, CommandSource.Drop, interactive: false),
                 Group: (label, body) => _registry.GroupAsync(
@@ -369,13 +367,11 @@ public static class EditorPlugin
                 Tokens: () => _tokens));
 
             _viewport = new ViewportPanel(new ViewportPanelOptions(
-                Main: _main,
-                Game: _game,
+                Play: _play,
                 Selection: _selection,
                 Surface: () => _ui,
                 Rebuild: rebuildViewport,
                 RequestFrame: RequestFrame,
-                Play: () => _play.State,
                 Feed: _feed,
                 Drop: i => _drops.Viewport(
                     i,
@@ -423,9 +419,8 @@ public static class EditorPlugin
             _timeline = new TimelinePanel(new TimelineOptions(
                 Main: _main,
                 Assets: _assets,
-                Game: _game,
+                Play: _play,
                 Selection: () => _selection.Current,
-                Playing: () => _play.State != PlayState.Stopped,
                 Surface: () => _ui,
                 Toast: AddToast,
                 Rebuild: PanelRebuild(PanelIds.Timeline),
@@ -478,8 +473,7 @@ public static class EditorPlugin
                 RefFromTextAsync: _assets.RefFromAsync,
                 AssetMenuEntries: (_, reference) => AssetReferenceMenu.Entries(_assets.ShownDetailed(reference), reference),
                 Selection: () => _selection.Current,
-                Playing: () => _play.State != PlayState.Stopped,
-                Game: _game,
+                Play: _play,
                 RelistAssets: _assets.RelistAsync,
                 AssetsDir: () => _assetBrowser.AssetsDir));
 
@@ -504,8 +498,7 @@ public static class EditorPlugin
                 Store: projectAnimGraph,
                 PickAssetAsync: (ctx, kind, current, anchor) => _assets.PickAsync(ctx, kind, current, anchor ?? string.Empty),
                 Selection: () => _selection.Current,
-                Playing: () => _play.State != PlayState.Stopped,
-                Game: _game,
+                Play: _play,
                 RelistAssets: _assets.RelistAsync,
                 AssetsDir: () => _assetBrowser.AssetsDir));
 
@@ -1024,7 +1017,6 @@ public static class EditorPlugin
             _pump.RunBackground(ReadWindowAsync, "host.window");
             _pump.RunBackground(ReadHostAsync, "host.discover");
 
-            var polled = double.NegativeInfinity;
             ctx.OnStep(() =>
             {
                 _pump.Drain();
@@ -1034,18 +1026,15 @@ public static class EditorPlugin
                     if (!OnStart() && !_moving)
                     {
                         _pump.RunBackground(_main.Cache.PullAsync, "main.cache.pull");
-                        if (nowMs - polled >= AppSession.StatsMs)
-                        {
-                            polled = nowMs;
-                            _pump.RunBackground(_feed.PullAsync, "feed.pull");
-                            _pump.RunBackground(_assets.PullAsync, "assets.pull");
-                        }
+                        _feed.Frame(nowMs);
+                        _assets.Frame(nowMs);
                         _sceneSession.Frame(nowMs);
                         _code.Frame(nowMs);
                     }
 
                     _play.Frame(nowMs);
-                    if (_play.State != PlayState.Stopped)
+                    // The Play world is read only once the panels show the Play App, so its first read reaches them there.
+                    if (_play.Playing)
                         _pump.RunBackground(_game.Cache.PullAsync, "game.cache.pull");
                     if (_logPanel.Source == LogSource.Editor)
                         _pump.RunBackground(_self.Cache.PullAsync, "editor.cache.pull");
@@ -1237,7 +1226,7 @@ public static class EditorPlugin
                 && (layout.Maximized is null || layout.Maximized == group.Id);
         }
 
-        private AppSession CurrentWorld() => _play.State == PlayState.Stopped ? _main : _game;
+        private AppSession CurrentWorld() => _play.Shown;
         private bool OnStart() => _options.Projects is not null && _opened is null;
         private double Now() => _runtime?.Clock() ?? 0.0;
         private void RequestFrame() => _redraw?.Invoke();
@@ -1542,6 +1531,7 @@ public static class EditorPlugin
             await Task.WhenAll(
                 _viewport.CancelGrabAsync(),
                 _inspector.CancelGesturesAsync(),
+                _vfxGraph.CancelGesturesAsync(),
                 _animGraph.CancelGesturesAsync(),
                 _main.Undo.CancelAsync(),
                 _game.Undo.CancelAsync());

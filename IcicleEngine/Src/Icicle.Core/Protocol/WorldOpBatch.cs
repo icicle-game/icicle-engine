@@ -14,9 +14,13 @@ public sealed class WorldOpBatch
     private readonly World _world;
     private readonly List<List<JsonObject>> _inverses = [];
     private readonly HashSet<Entity> _created = [];
-    private Dictionary<Entity, (bool HadOverrides, SceneOverrideSet? Overrides, bool HadSpawned, uint SpawnScene, uint SpawnSeq, uint SpawnOvHash)>? _touchedInstances;
+    private readonly SceneOverrides.EditSnapshot _instances;
 
-    internal WorldOpBatch(World world) => _world = world;
+    internal WorldOpBatch(World world)
+    {
+        _world = world;
+        _instances = new SceneOverrides.EditSnapshot(world);
+    }
 
     /// <summary>Decodes JSON World Ops into steps, executes them atomically, and returns results, exact inverse ops and the cursor.</summary>
     public static JsonObject Apply(World world, JsonArray ops)
@@ -336,8 +340,8 @@ public sealed class WorldOpBatch
         }
 
         var inverse = RestoreComponents(_world, entity, writes.Select(static w => w.Component));
-        if (member.HasValue) SnapshotMemberOwners(member.Value);
-        else if (directOverridesTouched) SnapshotInstance(entity);
+        if (member.HasValue) _instances.CaptureOwners(member.Value);
+        else if (directOverridesTouched) _instances.CaptureInstance(entity);
         _inverses.Add(inverse);
 
         foreach (var (c, value) in writes)
@@ -349,7 +353,7 @@ public sealed class WorldOpBatch
         }
 
         if (member.HasValue)
-            SceneOverrides.RecordDerivedComponentOverrides(_world, member.Value, entity, [.. writes.Select(static w => w.Component)], $"{path}.components");
+            SceneOverrides.RecordMemberEdit(_world, member.Value, entity, [.. writes.Select(static w => w.Component)], $"{path}.components");
         else if (directOverridesTouched)
             RespawnIfSceneInstance(entity);
     }
@@ -381,18 +385,18 @@ public sealed class WorldOpBatch
         if (member.HasValue)
         {
             SceneOverrides.ValidateDerivedRemoveRequired(_world, entity, toRemove, $"{path}.components");
-            SnapshotMemberOwners(member.Value);
+            _instances.CaptureOwners(member.Value);
         }
         else if (directOverridesRemoved)
         {
-            SnapshotInstance(entity);
+            _instances.CaptureInstance(entity);
         }
 
         _inverses.Add(RestoreComponents(_world, entity, toRemove));
         foreach (var c in toRemove) _world.Remove(entity, c);
 
         if (member.HasValue && toRemove.Count > 0)
-            SceneOverrides.RecordDerivedComponentOverrides(_world, member.Value, entity, toRemove, $"{path}.components");
+            SceneOverrides.RecordMemberEdit(_world, member.Value, entity, toRemove, $"{path}.components");
         else if (directOverridesRemoved)
             RespawnIfSceneInstance(entity);
     }
@@ -485,21 +489,7 @@ public sealed class WorldOpBatch
             try { _ = Apply(_world, Commit()); }
             catch (Exception ex) { undoFailure = ex; }
         }
-        foreach (var (inst, snap) in _touchedInstances ?? [])
-        {
-            if (!_world.Alive(inst)) continue;
-            if (snap.HadOverrides && snap.Overrides is not null)
-                _world.Insert(inst, SceneComponents.SceneOverrides.Init(snap.Overrides));
-            else
-                _world.Remove(inst, SceneComponents.SceneOverrides);
-            if (snap.HadSpawned)
-            {
-                _world.Insert(inst, SceneComponents.SpawnedScene.Init(
-                    ("scene", snap.SpawnScene),
-                    ("spawn", snap.SpawnSeq),
-                    ("overrideHash", snap.SpawnOvHash)));
-            }
-        }
+        if (_instances.Restore() is { } notRestored) undoFailure ??= notRestored;
         if (undoFailure is not null)
         {
             throw new IcicleError(
@@ -557,34 +547,6 @@ public sealed class WorldOpBatch
                     throw IcicleError.InvalidParams(path, "reparenting forms a hierarchy cycle");
                 cur = ValueCodec.TryGetParent(_world, cur.Value);
             }
-        }
-    }
-
-    private void SnapshotInstance(Entity inst)
-    {
-        if (!_world.Alive(inst)) return;
-        _touchedInstances ??= [];
-        if (_touchedInstances.ContainsKey(inst)) return;
-        var hadOv = _world.TryLocate(inst, out var ia, out _, out _) && ia.Has(SceneComponents.SceneOverrides);
-        var ov = hadOv ? _world.GetObject<SceneOverrideSet>(inst, SceneComponents.SceneOverrides) : null;
-        var sp = _world.Get(inst, SceneComponents.SpawnedScene);
-        _touchedInstances[inst] = (
-            hadOv,
-            ov,
-            sp is not null,
-            sp is not null ? (uint)sp["scene"]! : 0u,
-            sp is not null ? (uint)sp["spawn"]! : 0u,
-            sp is not null ? (uint)sp["overrideHash"]! : 0u);
-    }
-
-    private void SnapshotMemberOwners(SceneMemberRecord member)
-    {
-        SnapshotInstance(member.RootOwner);
-        var cur = member.DirectOwner;
-        while (cur != member.RootOwner && _world.Alive(cur) && SceneInstanceLedger.TryGet(_world, cur, out var rec))
-        {
-            SnapshotInstance(cur);
-            cur = rec.DirectOwner;
         }
     }
 

@@ -620,11 +620,9 @@ public static partial class Publish
         return usings.ToString();
     }
 
-    private static string BuildExtraPluginLines(PublishFeatures feat, string indent, string? leadingLine = null)
+    private static string BuildExtraPluginLines(PublishFeatures feat, string indent)
     {
         var sb = new StringBuilder();
-        if (leadingLine is not null)
-            sb.Append(indent).Append(leadingLine).Append('\n');
         sb.Append(indent).Append("RenderPlugins.Default,\n");
         if (feat.Audio) sb.Append(indent).Append("AudioPlugin.Instance,\n");
         if (feat.Physics)
@@ -637,39 +635,13 @@ public static partial class Publish
         return sb.ToString();
     }
 
-    /// <summary>Generates the desktop split-mode entry point that loads customer assemblies and assets through <see cref="ContentPackStore"/>.</summary>
+    /// <summary>Generates the desktop split-mode entry point, whose Game comes from the Content Packs' assemblies.</summary>
     public static string GenerateDesktopSplitProgram(
         string appTitle,
-        PublishFeatures? features = null)
-    {
-        var feat = features ?? PublishFeatures.All(importers: false);
-        var extraLines = BuildExtraPluginLines(feat, "            ", "PluginRef.From(split.AssetPlugin),");
-        var openAndLaunch = $$"""
-                    using var split = await ContentPackStore.OpenSplitBundleAsync(bundleDir, cts.Token).ConfigureAwait(false);
+        PublishFeatures? features = null) =>
+        RenderDesktopProgram(appTitle, features ?? PublishFeatures.All(importers: false), "null");
 
-                    var sceneDoc = await split.ReadSceneAsync(scene, cts.Token).ConfigureAwait(false);
-                    IReadOnlyList<PluginRef> extras =
-                    [
-            {{extraLines}}        ];
-
-                    var launch = new AppLaunchInputs
-                    {
-                        GamePlugin = split.Game,
-                        Mounts = [],
-                        Baked = true,
-                        Root = split.Project.Root,
-                        StorageId = split.Project.Manifest.StorageId,
-                        Files = split.HostFiles,
-                        SceneDocument = sceneDoc,
-                        Mode = AppMode.Play,
-                        GpuAdapter = software ? GpuAdapterPreference.Software : GpuAdapterPreference.Hardware,
-                        ExtraPlugins = extras,
-                    };
-            """;
-        return RenderDesktopProgram(appTitle, feat, openAndLaunch);
-    }
-
-    /// <summary>Generates the static Desktop entry point supporting both windowed and <c>--headless</c> runs.</summary>
+    /// <summary>Generates the static Desktop entry point; a bundle with importers ships loose assets instead of Content Packs.</summary>
     public static string GenerateDesktopProgram(
         string gameExpr,
         string appTitle,
@@ -679,167 +651,28 @@ public static partial class Publish
         var feat = features ?? PublishFeatures.All(includeImporters);
         if (includeImporters && !feat.Importers)
             feat = feat with { Importers = true };
-
-        var baked = !feat.Importers;
-        var extraLines = BuildExtraPluginLines(feat, "            ", baked ? "PluginRef.From(bundle.AssetPlugin)," : null);
-        var openAndLaunch = baked
-            ? $$"""
-                    var game = {{gameExpr}};
-                    using var bundle = await ContentPackStore.OpenPackBundleAsync(bundleDir, game, cts.Token).ConfigureAwait(false);
-                    var sceneDoc = await bundle.ReadSceneAsync(scene, cts.Token).ConfigureAwait(false);
-                    IReadOnlyList<PluginRef> extras =
-                    [
-            {{extraLines}}        ];
-
-                    var launch = new AppLaunchInputs
-                    {
-                        GamePlugin = bundle.Game,
-                        Mounts = [],
-                        Baked = true,
-                        Root = bundle.Project.Root,
-                        StorageId = bundle.Project.Manifest.StorageId,
-                        Files = bundle.HostFiles,
-                        SceneDocument = sceneDoc,
-                        Mode = AppMode.Play,
-                        GpuAdapter = software ? GpuAdapterPreference.Software : GpuAdapterPreference.Hardware,
-                        ExtraPlugins = extras,
-                    };
-            """
-            : $$"""
-                    var game = {{gameExpr}};
-                    var bundled = await GameLoader.OpenBundledProjectAsync(bundleDir, game, baked: false, cancellationToken: cts.Token).ConfigureAwait(false);
-                    IReadOnlyList<PluginRef> extras =
-                    [
-            {{extraLines}}        ];
-
-                    var launch = new AppLaunchInputs
-                    {
-                        GamePlugin = bundled.Game,
-                        Mounts = bundled.Mounts,
-                        Baked = bundled.Project.Baked,
-                        Root = bundled.Project.Root,
-                        StorageId = bundled.Project.Manifest.StorageId,
-                        ScenePath = scene is null ? bundled.StartSceneFile : GameLoader.SceneFileOf(bundled.Project, scene),
-                        Mode = AppMode.Play,
-                        GpuAdapter = software ? GpuAdapterPreference.Software : GpuAdapterPreference.Hardware,
-                        ExtraPlugins = extras,
-                    };
-            """;
-        return RenderDesktopProgram(appTitle, feat, openAndLaunch);
+        return RenderDesktopProgram(appTitle, feat, $"static () => {gameExpr}");
     }
 
-    private static string RenderDesktopProgram(string appTitle, PublishFeatures feat, string openAndLaunch)
+    private static string RenderDesktopProgram(string appTitle, PublishFeatures feat, string gameFactory)
     {
-        var usings = BuildFeatureUsings(feat);
         var fontReg = feat.Fonts && !feat.Ui ? "        BuiltInFonts.Register();\n" : string.Empty;
-        var safeTitle = JsonUtil.ToCompactJson(JsonValue.Create(appTitle));
+        var title = JsonUtil.ToCompactJson(JsonValue.Create(appTitle));
+        var baked = feat.Importers ? ", baked: false" : string.Empty;
         return $$"""
-            using System.Globalization;
-            using System.Runtime.InteropServices;
-            {{usings}}using Icicle.Core;
-            using Icicle.Gpu;
+            {{BuildFeatureUsings(feat)}}using Icicle.Core;
             using Icicle.Host.Desktop;
-            using Icicle.Host.Native;
             using Icicle.Render.Extract;
 
             namespace Icicle.Published;
 
             public static class Program
             {
-                public static async Task<int> Main(string[] args)
+                public static Task<int> Main(string[] args)
                 {
-                    try { return await RunGameAsync(args).ConfigureAwait(false); }
-                    catch (OperationCanceledException) { return 0; }
-                    catch (Exception) { return DesktopDriver.ReportFailure(args); }
-                }
-
-                private static async Task<int> RunGameAsync(string[] args)
-                {
-                    var headless = false;
-                    var software = false;
-                    int? maxFrames = null;
-                    double? fixedDt = null;
-                    var width = 1280;
-                    var height = 720;
-                    var title = {{safeTitle}};
-                    var upscaler = "auto";
-                    string? scene = null;
-                    string? executor = null, threads = null;
-
-                    for (var i = 0; i < args.Length; i++)
-                    {
-                        switch (args[i])
-                        {
-                            case "-h":
-                            case "--help":
-                                Console.WriteLine($"{title}\nOptions: --headless --software --adapter <hardware|software> --frames <n> --dt <sec> --width <px> --height <px> --title <text> --upscaler <mode> --scene <path> --executor auto|single|parallel --threads <n>");
-                                return 0;
-                            case "--executor":
-                                executor = ++i < args.Length ? args[i] : throw new ArgumentException("Missing --executor value.");
-                                break;
-                            case "--threads":
-                                threads = ++i < args.Length ? args[i] : throw new ArgumentException("Missing --threads value.");
-                                break;
-                            case "--headless": headless = true; break;
-                            case "--software": software = true; break;
-                            case "--adapter" when i + 1 < args.Length:
-                                software = string.Equals(args[++i], "software", StringComparison.Ordinal);
-                                break;
-                            case "--frames" when i + 1 < args.Length && int.TryParse(args[++i], NumberStyles.None, CultureInfo.InvariantCulture, out var f):
-                                maxFrames = f;
-                                break;
-                            case "--dt" when i + 1 < args.Length && double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d > 0:
-                                fixedDt = d;
-                                break;
-                            case "--width" when i + 1 < args.Length && int.TryParse(args[++i], NumberStyles.None, CultureInfo.InvariantCulture, out var w) && w > 0:
-                                width = w;
-                                break;
-                            case "--height" when i + 1 < args.Length && int.TryParse(args[++i], NumberStyles.None, CultureInfo.InvariantCulture, out var h) && h > 0:
-                                height = h;
-                                break;
-                            case "--title" when i + 1 < args.Length:
-                                title = args[++i];
-                                break;
-                            case "--upscaler" when i + 1 < args.Length:
-                                upscaler = args[++i];
-                                break;
-                            case "--scene" when i + 1 < args.Length:
-                                scene = args[++i];
-                                break;
-                        }
-                    }
-
-                    using var cts = new CancellationTokenSource();
-                    Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
-                    using var sigTerm = OperatingSystem.IsWindows()
-                        ? null
-                        : PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; cts.Cancel(); });
-
-            {{fontReg}}        var bundleDir = AppContext.BaseDirectory;
-            {{openAndLaunch}}
-
-                    var storage = DesktopAppHost.PlayerStorageFor(title, launch);
-                    var ecs = await PublishedEcs.ResolveAsync(bundleDir, storage, executor, threads, cts.Token).ConfigureAwait(false);
-                    var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
-                    {
-                        StopOnFailure = true,
-                        MaxFrames = maxFrames,
-                        Host = new DesktopAppHostOptions
-                        {
-                            App = launch with { ExecutorMode = ecs.Mode, Threads = ecs.Workers },
-                            FixedDt = fixedDt,
-                            Upscaler = upscaler,
-                            WatchCode = false,
-                            Window = new DesktopWindowOptions
-                            {
-                                Title = title,
-                                Width = width,
-                                Height = height,
-                                Headless = headless,
-                            },
-                        },
-                    }, cts.Token).ConfigureAwait(false);
-                    return result.Ok ? 0 : DesktopDriver.ReportFailure(args, result.FailureCode);
+            {{fontReg}}        return PublishedDesktopGame.RunAsync(args, {{title}}, {{gameFactory}},
+                    [
+            {{BuildExtraPluginLines(feat, "            ")}}        ]{{baked}});
                 }
             }
             """;
@@ -926,51 +759,33 @@ public static partial class Publish
         sb.AppendLine($"    <ProjectReference Include=\"{EscapeXml(path)}\" />");
     }
 
-    /// <summary>Generates the browser WebAssembly boot class exported via <c>[JSExport]</c>.</summary>
+    /// <summary>Generates the browser WebAssembly boot class exported via <c>[JSExport]</c> for <c>main.js</c> and <c>worker.js</c>.</summary>
     public static string GenerateWebProgram(
         string gameExpr,
-        string assetsDir = "assets",
-        string codeDir = "src",
-        string? startSceneRel = null,
         bool includeImporters = false,
-        PublishFeatures? features = null,
-        string? storageId = null)
+        PublishFeatures? features = null)
     {
         var feat = features ?? PublishFeatures.All(includeImporters);
         if (includeImporters && !feat.Importers)
             feat = feat with { Importers = true };
 
-        var usings = BuildFeatureUsings(feat);
-        var pluginLines = BuildExtraPluginLines(feat, "                    ");
-
         var includeText = feat.Ui || feat.Fonts;
         var includeJolt = feat.Physics;
-        var textUsing = includeText ? "using Icicle.Text;\n" : string.Empty;
         var paramList = new List<string>(4) { "string bridgeUrl" };
         if (includeText) paramList.Add("string textWasmUrl");
         if (includeJolt) paramList.Add("string joltWasmUrl");
         paramList.Add("string rootUrl");
-        var bootParams = string.Join(", ", paramList);
-        var textInit = includeText
-            ? "        var textBackend = await BrowserTextBackend.LoadAsync(bridge, textWasmUrl).ConfigureAwait(false);\n        TextEngine.RegisterDefaultBackendFactory(() => Task.FromResult<ITextRasterBackend>(textBackend));\n"
-            : string.Empty;
         var joltInit = includeJolt
-            ? "        var joltBridge = await BrowserJoltBridge.LoadAsync(bridgeUrl, joltWasmUrl).ConfigureAwait(false);\n        JoltPhysicsBackend.RegisterDefaultBridge(joltBridge);\n"
+            ? "        JoltPhysicsBackend.RegisterDefaultBridge(await BrowserJoltBridge.LoadAsync(bridgeUrl, joltWasmUrl).ConfigureAwait(false));\n"
             : string.Empty;
         var fontReg = feat.Fonts && !feat.Ui ? "        BuiltInFonts.Register();\n" : string.Empty;
-        var storage = storageId is null ? "StoragePlugin.Instance" : $"StoragePlugin.ForProject({JsonUtil.ToCompactJson(JsonValue.Create(storageId))})";
-        var assetsLit = JsonUtil.ToCompactJson(JsonValue.Create(assetsDir));
-        var codeLit = JsonUtil.ToCompactJson(JsonValue.Create(codeDir));
-        var sceneLit = startSceneRel is null ? "null" : JsonUtil.ToCompactJson(JsonValue.Create(startSceneRel));
         return $$"""
             using System.Runtime.InteropServices.JavaScript;
             using System.Runtime.Versioning;
-            using System.Text;
-            {{usings}}using Icicle.Core;
-            using Icicle.Core.Protocol;
+            {{BuildFeatureUsings(feat)}}using Icicle.Core;
             using Icicle.Host.Browser;
             using Icicle.Render.Extract;
-            {{textUsing}}
+
             namespace Icicle.Published.Web;
 
             public static class Program
@@ -981,49 +796,12 @@ public static partial class Publish
             [SupportedOSPlatform("browser")]
             public static partial class WebBoot
             {
-                private static BrowserAppHost? s_host;
-
                 [JSExport]
-                public static async Task BootAsync({{bootParams}})
+                public static async Task BootAsync({{string.Join(", ", paramList)}})
                 {
-                    var bridge = await BrowserInterop.CreateBridgeAsync(bridgeUrl).ConfigureAwait(false);
-            {{textInit}}{{joltInit}}{{fontReg}}        var content = await BrowserContentAssets.LoadAsync(bridge, rootUrl).ConfigureAwait(false);
-                    var game = {{gameExpr}};
-                    var host = new BrowserAppHost(bridge);
-                    s_host = host;
-
-                    var startScene = (string?){{sceneLit}};
-                    await host.MountAsync(new BrowserAppMountOptions(
-                        "main",
-                        (browserHost, mode, exec) => App.Create(new AppOptions(
-                        [
-                            InspectionPlugin.Instance,
-                            {{storage}},
-                            content.CreatePlugin({{assetsLit}}, {{codeLit}}),
-            {{pluginLines}}                PluginRef.From(game),
-                        ],
-                        Host: new BrowserRenderHostAdapter(browserHost),
-                        Mode: mode,
-                        ExecutorMode: exec,
-                        Profile: false)),
-                        Mode: AppMode.Play,
-                        ExecutorMode: ExecutorMode.Auto,
-                        CanvasSelector: "#icicle-canvas",
-                        Paused: startScene is not null,
-                        Inspect: false,
-                        Files: content.CreateHostFiles(),
-                        OnFailure: BrowserInterop.ReportFailure)).ConfigureAwait(false);
-
-                    var app = host.TryGetApp("main");
-                    if (app is not null && startScene is not null)
-                    {
-                        var bytes = await app.Assets.ReadFileAsync(startScene).ConfigureAwait(false);
-                        var raw = await ProjectManifestCodec.ReadSceneRawAsync(
-                            startScene,
-                            () => Task.FromResult(Encoding.UTF8.GetString(bytes))).ConfigureAwait(false);
-                        SceneCodec.LoadScene(app.World, raw, SceneLoadMode.Replace);
-                        host.Resume("main");
-                    }
+            {{joltInit}}{{fontReg}}        await PublishedWebGame.BootAsync(bridgeUrl, {{(includeText ? "textWasmUrl" : "null")}}, rootUrl, {{gameExpr}},
+                    [
+            {{BuildExtraPluginLines(feat, "            ")}}        ]).ConfigureAwait(false);
                 }
             }
             """;
@@ -1663,7 +1441,8 @@ public static partial class Publish
         var userRefs = prepared.UserProjectRefs;
         var features = prepared.Features;
         var gameExpr = DiscoverGameEntryExpression(sources, prepared.EntryFull);
-        var startScene = await stage.Opened.GetStartScenePathAsync().ConfigureAwait(false);
+        // The page resolves the start Scene when it boots; resolving it here fails the publish instead.
+        _ = await stage.Opened.GetStartScenePathAsync().ConfigureAwait(false);
 
         var csprojPath = Path.Combine(tempDir, $"{stage.Name}.csproj");
         var programPath = Path.Combine(tempDir, "Program.cs");
@@ -1726,7 +1505,7 @@ public static partial class Publish
             ct).ConfigureAwait(false);
         await File.WriteAllTextAsync(
             programPath,
-            GenerateWebProgram(gameExpr, stage.Opened.Manifest.AssetsDir, stage.Opened.Manifest.CodeDir, startScene, includeImporters: !stage.ShouldBake, features, stage.Opened.Manifest.StorageId),
+            GenerateWebProgram(gameExpr, includeImporters: !stage.ShouldBake, features),
             Utf8NoBom,
             ct).ConfigureAwait(false);
 

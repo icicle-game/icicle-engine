@@ -26,8 +26,7 @@ public sealed class GameCode
     public const string FailedToastKey = "rebuild";
 
     private readonly GameCodeOptions _options;
-    private double _polled = double.NegativeInfinity;
-    private bool _polling;
+    private readonly AppPoll _poll;
     private string? _tried;
     private Task _building = Task.CompletedTask;
 
@@ -37,16 +36,11 @@ public sealed class GameCode
     public GameCode(GameCodeOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _poll = options.Main.Poll("game_code.poll", AppSession.StatsMs, FindMainAppAsync, Follow);
     }
 
     /// <summary>Once per Editor frame: polls <c>host.apps</c> and triggers hot-rebuild on unseen code changes.</summary>
-    public void Frame(double now)
-    {
-        if (_polling || now - _polled < AppSession.StatsMs) return;
-        _polled = now;
-        _polling = true;
-        EditorAsync.Track(PollAsync(), "game_code.poll");
-    }
+    public void Frame(double now) => _poll.Tick(now);
 
     /// <summary>Resolves once <c>main</c> runs current code, reports failure, or exceeds <see cref="GameCodeOptions.BuildWaitMs"/>.</summary>
     public async Task CurrentAsync()
@@ -77,16 +71,10 @@ public sealed class GameCode
         });
     }
 
-    private async Task PollAsync()
-    {
-        try { await FollowAsync(); }
-        catch (Exception ex) { EditorAsync.ReportIfUnexpected("game_code.poll", ex); }
-        finally { _polling = false; }
-    }
+    private async Task FollowAsync() => Follow(await FindMainAppAsync());
 
-    private async Task FollowAsync()
+    private void Follow(JsonObject? app)
     {
-        var app = await FindMainAppAsync();
         var change = ChangeTagOf(app);
         if (change is null || string.Equals(change, _tried, StringComparison.Ordinal) || !_options.Ready())
             return;

@@ -37,7 +37,7 @@ public sealed class LaunchTests : IDisposable
             "--baked",
         ];
 
-        var run = Launch.ParseRun(appArgs).Options;
+        var run = Launch.ParseRun(appArgs).Options.Launch;
         var serve = Launch.ParseServe(appArgs).App;
         var desktop = Launch.ParseDesktop(appArgs).App;
         var editor = (await Launch.ParseEditorAsync(appArgs, _tempRoot)).App;
@@ -74,7 +74,7 @@ public sealed class LaunchTests : IDisposable
     [Fact]
     public void ConfigureAliasMatchesConfigAndThreadsPicksParallel()
     {
-        var parsed = Launch.ParseRun(["Game.cs", "--configure", """game={"k":9}""", "--threads", "4"]).Options;
+        var parsed = Launch.ParseRun(["Game.cs", "--configure", """game={"k":9}""", "--threads", "4"]).Options.Launch;
         Assert.Equal(9, parsed.Configure!["game"]["k"]!.GetValue<int>());
         Assert.Equal(ExecutorMode.Parallel, parsed.ExecutorMode);
         Assert.Equal(4, parsed.Threads);
@@ -224,6 +224,7 @@ public sealed class LaunchTests : IDisposable
     [InlineData(new[] { "g", "--tolerance", "1" }, "--tolerance")]
     [InlineData(new[] { "g", "--hash-every", "0" }, "--hash-every")]
     [InlineData(new[] { "g", "--threads", "0" }, "--threads")]
+    [InlineData(new[] { "g", "--threads", "257" }, "--threads must be from 1 to 256")]
     [InlineData(new[] { "g", "--executor", "./mod.dll#Run" }, "--executor must be one of auto, single, parallel")]
     [InlineData(new[] { "g", "--config", "bad" }, "--config")]
     public void BadRunFlagsThrowInvalidInput(string[] args, string expectedSubstring)
