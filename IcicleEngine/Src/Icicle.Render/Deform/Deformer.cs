@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Icicle.Core;
 using Icicle.Gpu;
@@ -39,15 +38,6 @@ public sealed class Deformer : IDeformerPlacer, IDisposable
 {
     public const int JobWords = 22;
     public const uint None = 0xFFFF_FFFFu;
-    private static readonly ConditionalWeakTable<InstancePool, Func<int, bool>> TransparentMaterialPredicates = new();
-
-    internal static void RegisterTransparentMaterialPredicate(InstancePool instances, Func<int, bool> isTransparentMaterial)
-    {
-        ArgumentNullException.ThrowIfNull(instances);
-        ArgumentNullException.ThrowIfNull(isTransparentMaterial);
-        TransparentMaterialPredicates.AddOrUpdate(instances, isTransparentMaterial);
-    }
-
     private const uint FlagInitPrev = 1u;
     private const uint FlagSavePrev = 2u;
 
@@ -587,7 +577,7 @@ var<workgroup> hi: array<vec3f, 64>;
     {
         dst.Clear();
         if (_jobs == 0u || !_prevPositions.IsAllocated) return;
-        TransparentMaterialPredicates.TryGetValue(_instances, out var isTransparentMaterial);
+        var isTransparentMaterial = _instances.IsTransparentMaterial;
         var instWords = isTransparentMaterial is not null ? _instances.Words : default;
         for (var i = 0; i < (int)_jobs; i++)
         {

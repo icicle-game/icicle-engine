@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
 using Icicle.Render.Extract;
@@ -359,17 +358,21 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
         }
     }
 
-    private static readonly ConditionalWeakTable<GpuSession, IGpuSampler> SamplerBySession = new();
+    private sealed class LinearSamplerHolder(IGpuSampler sampler) : IDisposable
+    {
+        public IGpuSampler Sampler { get; } = sampler;
+        public void Dispose() => Sampler.Dispose();
+    }
 
     private static IGpuSampler LinearSampler(GpuSession session) =>
-        SamplerBySession.GetValue(session, static s => s.Device.CreateSampler(new GpuSamplerDescriptor
+        session.Shared(static s => new LinearSamplerHolder(s.Device.CreateSampler(new GpuSamplerDescriptor
         {
             Label = "icicle.post.linear",
             MagFilter = GpuFilterMode.Linear,
             MinFilter = GpuFilterMode.Linear,
             AddressModeU = GpuAddressMode.ClampToEdge,
             AddressModeV = GpuAddressMode.ClampToEdge,
-        }));
+        }))).Sampler;
 
     private static float TonemapIndex(TonemapOperator op) => op switch
     {

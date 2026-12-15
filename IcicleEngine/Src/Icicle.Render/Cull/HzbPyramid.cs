@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using Icicle.Gpu;
 using Icicle.Render.Shaders;
 
@@ -53,26 +54,33 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
 }
 """;
 
+    // Entries are disposed when their texture goes (GPU Session resource scope) or with the builder, whichever is first.
     private sealed class HzbEntry(IGpuTextureView mip0View, IGpuBindGroup[] reduceGroups) : IDisposable
     {
+        private int _disposed;
         public readonly IGpuTextureView Mip0View = mip0View;
-        public readonly Dictionary<IGpuTexture, Mip0Group> Mip0Groups = new(ReferenceEqualityComparer.Instance);
+        public readonly ConditionalWeakTable<IGpuTexture, Mip0Group> Mip0Groups = new();
         public readonly IGpuBindGroup[] ReduceGroups = reduceGroups;
 
         public void Dispose()
         {
-            foreach (var g in Mip0Groups.Values) g.Dispose();
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            foreach (var (_, g) in Mip0Groups) g.Dispose();
             foreach (var g in ReduceGroups) g.Dispose();
             Mip0View.Dispose();
         }
     }
 
-    private sealed record Mip0Group(IGpuTextureView DepthView, IGpuBindGroup Group) : IDisposable
+    private sealed class Mip0Group(IGpuTextureView depthView, IGpuBindGroup group) : IDisposable
     {
+        private int _disposed;
+        public IGpuBindGroup Group { get; } = group;
+
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             Group.Dispose();
-            DepthView.Dispose();
+            depthView.Dispose();
         }
     }
 
@@ -83,7 +91,7 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
     private readonly IGpuPipelineLayout _reducePipelineLayout;
     private readonly CachedPipeline<IGpuComputePipeline> _mip0Pipeline;
     private readonly CachedPipeline<IGpuComputePipeline> _reducePipeline;
-    private readonly Dictionary<IGpuTexture, HzbEntry> _hzbCache = new(ReferenceEqualityComparer.Instance);
+    private readonly ConditionalWeakTable<IGpuTexture, HzbEntry> _hzbCache = new();
 
     public static HzbDimensions ComputeDimensions(uint width, uint height)
     {
@@ -165,13 +173,12 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
         var h0 = dstHzb.Height;
         if (!_hzbCache.TryGetValue(dstHzb, out var cached))
         {
-            DropDestroyed();
             cached = BuildEntry(dstHzb);
             _hzbCache.Add(dstHzb, cached);
+            _session.DisposeWith(dstHzb, cached);
         }
         if (!cached.Mip0Groups.TryGetValue(srcDepth, out var mip0Group))
         {
-            DropDestroyed();
             var depthView = srcDepth.CreateView(new GpuTextureViewDescriptor { BaseMipLevel = 0, MipLevelCount = 1 });
             mip0Group = new Mip0Group(depthView, _session.Device.CreateBindGroup(new GpuBindGroupDescriptor
             {
@@ -183,6 +190,7 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
                 ],
             }));
             cached.Mip0Groups.Add(srcDepth, mip0Group);
+            _session.DisposeWith(srcDepth, mip0Group);
         }
 
         pass.SetPipeline(_mip0Pipeline.Pipeline);
@@ -198,26 +206,6 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
             var mh = Math.Max(1u, h0 >> m);
             pass.SetBindGroup(0, cached.ReduceGroups[i]);
             pass.DispatchWorkgroups((mw + 7u) / 8u, (mh + 7u) / 8u);
-        }
-    }
-
-    // Graph-pooled textures are destroyed on resize; their views and bind groups would otherwise stay alive (on Web, forever).
-    private void DropDestroyed()
-    {
-        foreach (var (dst, entry) in _hzbCache)
-        {
-            if (!_session.IsLive(dst))
-            {
-                entry.Dispose();
-                _hzbCache.Remove(dst);
-                continue;
-            }
-            foreach (var (src, group) in entry.Mip0Groups)
-            {
-                if (_session.IsLive(src)) continue;
-                group.Dispose();
-                entry.Mip0Groups.Remove(src);
-            }
         }
     }
 
@@ -252,7 +240,7 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
 
     public void Dispose()
     {
-        foreach (var entry in _hzbCache.Values) entry.Dispose();
+        foreach (var (_, entry) in _hzbCache) entry.Dispose();
         _hzbCache.Clear();
         _mip0PipelineLayout.Dispose();
         _reducePipelineLayout.Dispose();
