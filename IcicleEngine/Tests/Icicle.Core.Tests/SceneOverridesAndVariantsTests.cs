@@ -4150,6 +4150,32 @@ public sealed class SceneOverridesAndVariantsTests
     }
 
     [Fact]
+    public async Task AnEditWhoseUndoFailsTooIsReportedOnce()
+    {
+        // Finding "lamp" walks past "knob", whose place behind the broken "door" cannot be resolved, so recording any edit
+        // of "lamp" fails, and so does recording the undo.
+        var (app, root) = await SpawnBrokenDoorHolderAsync(new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+            addedEntities:
+            [
+                new SceneAddedEntity("knob", "door/frame", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 3 } }),
+                new SceneAddedEntity("lamp", "gun/mount", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 4 } }),
+            ]));
+        await using var _ = app;
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var lamp = app.World.FindBySceneId("root/gun/lamp")!.Value;
+
+        var error = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(new JsonArray(new JsonObject
+        {
+            ["op"] = "mutate",
+            ["entity"] = lamp.Raw,
+            ["components"] = new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 9 } },
+        })));
+        Assert.Equal(IcicleErrorCodes.BadState, error.Code);
+        Assert.Contains("broken.scene", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task AnInstanceWhoseOverridesFoldIntoALoadingNestedSceneWaitsThenMergesIntoItsAddedEntity()
     {
         var (reqBase, health, armor, _, _, _, _, _) = MakeTestComponents();

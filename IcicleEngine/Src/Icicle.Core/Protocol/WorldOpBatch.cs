@@ -23,7 +23,9 @@ public sealed class WorldOpBatch
     }
 
     /// <summary>Decodes JSON World Ops into steps, executes them atomically, and returns results, exact inverse ops and the cursor.</summary>
-    public static JsonObject Apply(World world, JsonArray ops)
+    public static JsonObject Apply(World world, JsonArray ops) => Apply(world, ops, undoing: false);
+
+    private static JsonObject Apply(World world, JsonArray ops, bool undoing)
     {
         var compById = CoreInspectionMethods.ComponentMap(world);
         var resById = CoreInspectionMethods.ResourceMap(world);
@@ -272,7 +274,8 @@ public sealed class WorldOpBatch
         }
         catch (Exception ex)
         {
-            batch.Rollback(ex);
+            // An undo that fails is reported by the batch it undoes; undoing it in turn would never end.
+            if (!undoing) batch.Rollback(ex);
             throw;
         }
 
@@ -486,7 +489,7 @@ public sealed class WorldOpBatch
         Exception? undoFailure = null;
         if (_inverses.Count > 0)
         {
-            try { _ = Apply(_world, Commit()); }
+            try { _ = Apply(_world, Commit(), undoing: true); }
             catch (Exception ex) { undoFailure = ex; }
         }
         if (_instances.Restore() is { } notRestored) undoFailure ??= notRestored;
