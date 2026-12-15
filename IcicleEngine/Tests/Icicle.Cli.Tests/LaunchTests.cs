@@ -37,7 +37,7 @@ public sealed class LaunchTests : IDisposable
             "--baked",
         ];
 
-        var run = Launch.ParseRun(appArgs).Options;
+        var run = Launch.ParseRun(appArgs).Options.Launch;
         var serve = Launch.ParseServe(appArgs).App;
         var desktop = Launch.ParseDesktop(appArgs).App;
         var editor = (await Launch.ParseEditorAsync(appArgs, _tempRoot)).App;
@@ -74,7 +74,7 @@ public sealed class LaunchTests : IDisposable
     [Fact]
     public void ConfigureAliasMatchesConfigAndThreadsPicksParallel()
     {
-        var parsed = Launch.ParseRun(["Game.cs", "--configure", """game={"k":9}""", "--threads", "4"]).Options;
+        var parsed = Launch.ParseRun(["Game.cs", "--configure", """game={"k":9}""", "--threads", "4"]).Options.Launch;
         Assert.Equal(9, parsed.Configure!["game"]["k"]!.GetValue<int>());
         Assert.Equal(ExecutorMode.Parallel, parsed.ExecutorMode);
         Assert.Equal(4, parsed.Threads);

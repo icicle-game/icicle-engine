@@ -896,7 +896,7 @@ public static class BenchRunner
         foreach (var (id, path) in projectTargets)
         {
             ct.ThrowIfCancellationRequested();
-            var runOpts = new RunOptions
+            var launch = new AppLaunchInputs
             {
                 GamePath = path,
                 ScenePath = appFlags.ScenePath,
@@ -909,7 +909,6 @@ public static class BenchRunner
                 Seed = seed,
                 GpuAdapter = adapter,
                 Baked = appFlags.Baked ? true : null,
-                Dt = dt,
                 ExtraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default,
                 WrapHost = opts.WrapHost,
                 Gpu = opts.Gpu,
@@ -917,7 +916,8 @@ public static class BenchRunner
 
             var (caseRes, devInfo) = await RunProjectAsync(
                 id,
-                runOpts,
+                launch,
+                dt,
                 tier,
                 warmup ?? defaultWarmup,
                 frames ?? defaultFrames,
@@ -1051,7 +1051,8 @@ public static class BenchRunner
 
     private static async Task<(BenchCaseResult Result, (string? Vendor, string? Device, string? Tier)? DeviceInfo)> RunProjectAsync(
         string id,
-        RunOptions runOpts,
+        AppLaunchInputs launch,
+        double dt,
         BenchTier tier,
         int warmup,
         int frames,
@@ -1059,7 +1060,7 @@ public static class BenchRunner
         bool gpuSync,
         CancellationToken ct)
     {
-        await using var started = await HeadlessRunner.StartHeadlessAppAsync(runOpts, ct).ConfigureAwait(false);
+        await using var started = await OpenedLaunch.StartAsync(launch, ct).ConfigureAwait(false);
         var app = started.App;
         {
             var client = new ProtocolClient(
@@ -1092,7 +1093,7 @@ public static class BenchRunner
             {
                 ct.ThrowIfCancellationRequested();
                 await app.Assets.SettledAsync().ConfigureAwait(false);
-                app.Step(runOpts.Dt);
+                app.Step(dt);
                 if (w == 0 && hasRender)
                     await TryCallAsync(client, "render.ready", null, ct).ConfigureAwait(false);
             }
@@ -1115,7 +1116,7 @@ public static class BenchRunner
             {
                 ct.ThrowIfCancellationRequested();
                 var t0 = Stopwatch.GetTimestamp();
-                app.Step(runOpts.Dt);
+                app.Step(dt);
                 if (gpuSync && hasRender)
                     await DrainGpuQueueAsync(app, throwOnError: true).ConfigureAwait(false);
                 var t1 = Stopwatch.GetTimestamp();

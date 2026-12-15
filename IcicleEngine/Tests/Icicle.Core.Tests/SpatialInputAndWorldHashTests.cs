@@ -41,7 +41,7 @@ public sealed class SpatialInputAndWorldHashTests
     }
 
     [Fact]
-    public void TransformMathHandles2DQuaternionShepperdDecomposeMirroringAndSingular()
+    public void TransformMathHandles2DQuaternionShepperdDecomposeAndSingular()
     {
         var t2d = TransformMath.Transform2D(3f, 4f, MathF.PI / 2f, 2f, 5f);
         Assert.Equal(3f, t2d.Translation.X);
@@ -85,15 +85,57 @@ public sealed class SpatialInputAndWorldHashTests
             }
         }
 
-        // Mirroring matrix gets negative scale.X.
-        var mirrored = TransformMath.GlobalMatrix(new TransformData(Vector3.Zero, new Vector4(0, 0, 0, 1), new Vector3(-2, 3, 4)));
-        var decompMirror = TransformMath.TransformUnder(mirrored);
-        Assert.True(decompMirror.HasValue);
-        Assert.True(decompMirror.Value.Scale.X < 0f);
-
         // Singular matrix returns None.
         var zero = new float[12];
         Assert.True(TransformMath.TransformUnder(zero).IsNone);
+    }
+
+    [Theory]
+    [InlineData(-2f, 3f, 4f, -1f, 1f, 1f, -2f, -2f, 3f, 4f)]
+    [InlineData(2f, -3f, 4f, 1f, -1f, 1f, -2f, 2f, -3f, 4f)]
+    [InlineData(2f, 3f, -4f, 1f, 1f, -1f, -2f, 2f, 3f, -4f)]
+    [InlineData(-2f, -3f, -4f, -1f, -1f, -1f, -2f, -2f, -3f, -4f)]
+    [InlineData(2f, 3f, 4f, 1f, -1f, 1f, 2f, -2f, -3f, 4f)]
+    public void TransformUnderPutsReflectionOnXByDefaultOrKeepsGivenScaleSignsFlippingX(
+        float sx, float sy, float sz,
+        float signX, float signY, float signZ,
+        float defaultX,
+        float keptX, float keptY, float keptZ)
+    {
+        var parent = TransformMath.GlobalMatrix(new TransformData(
+            new Vector3(10, -2, 5),
+            Vector4.Normalize(new Vector4(0.1f, 0.2f, 0.3f, 0.9f)),
+            new Vector3(2, 3, 4)));
+        var local = new TransformData(
+            new Vector3(-1.5f, 2.5f, 0.75f),
+            Vector4.Normalize(new Vector4(0.2f, -0.5f, 0.3f, 0.7f)),
+            new Vector3(sx, sy, sz));
+        var world = TransformMath.GlobalMatrix(local, parent);
+
+        void AssertDecomposes(Optional<TransformData> decomposed, Vector3 scale)
+        {
+            Assert.True(decomposed.HasValue);
+            Assert.InRange(Vector3.Distance(decomposed.Value.Scale, scale), 0f, 1e-4f);
+            var recomposed = TransformMath.GlobalMatrix(decomposed.Value, parent);
+            for (var i = 0; i < 12; i++)
+                Assert.InRange(MathF.Abs(world[i] - recomposed[i]), 0f, 1e-3f);
+        }
+
+        AssertDecomposes(TransformMath.TransformUnder(world, parent), new Vector3(defaultX, 3f, 4f));
+        AssertDecomposes(
+            TransformMath.TransformUnder(world, parent, scaleSigns: new Vector3(signX, signY, signZ)),
+            new Vector3(keptX, keptY, keptZ));
+    }
+
+    [Fact]
+    public void TransformUnderKeepingScaleSignsRejectsTinyAxesAndInfiniteBases()
+    {
+        float[] tinyAxis = [1e-13f, 0f, 0f, 0f, 0f, 1e7f, 0f, 0f, 0f, 0f, 1e7f, 0f];
+        Assert.True(TransformMath.TransformUnder(tinyAxis).HasValue);
+        Assert.True(TransformMath.TransformUnder(tinyAxis, scaleSigns: Vector3.One).IsNone);
+
+        float[] infiniteAxis = [float.PositiveInfinity, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f];
+        Assert.True(TransformMath.TransformUnder(infiniteAxis, scaleSigns: Vector3.One).IsNone);
     }
 
     [Fact]
