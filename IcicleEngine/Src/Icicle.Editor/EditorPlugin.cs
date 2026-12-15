@@ -1017,7 +1017,6 @@ public static class EditorPlugin
             _pump.RunBackground(ReadWindowAsync, "host.window");
             _pump.RunBackground(ReadHostAsync, "host.discover");
 
-            var polled = double.NegativeInfinity;
             ctx.OnStep(() =>
             {
                 _pump.Drain();
@@ -1027,12 +1026,8 @@ public static class EditorPlugin
                     if (!OnStart() && !_moving)
                     {
                         _pump.RunBackground(_main.Cache.PullAsync, "main.cache.pull");
-                        if (nowMs - polled >= AppSession.StatsMs)
-                        {
-                            polled = nowMs;
-                            _pump.RunBackground(_feed.PullAsync, "feed.pull");
-                            _pump.RunBackground(_assets.PullAsync, "assets.pull");
-                        }
+                        _feed.Frame(nowMs);
+                        _assets.Frame(nowMs);
                         _sceneSession.Frame(nowMs);
                         _code.Frame(nowMs);
                     }

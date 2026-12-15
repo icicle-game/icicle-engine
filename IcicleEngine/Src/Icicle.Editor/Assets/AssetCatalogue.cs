@@ -43,13 +43,15 @@ public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
     private Dictionary<string, string> _pathsById = new(StringComparer.Ordinal);
     private Dictionary<string, int> _stems = new(StringComparer.Ordinal);
     private Dictionary<string, int> _names = new(StringComparer.Ordinal);
+    private readonly AppPoll _poll;
     private long? _cursor;
-    private Task? _pulling;
+    // Guards relists, which never join a read in flight: a relist started before a project switch must not apply after it.
     private int _era;
 
     public AssetCatalogue(AppSession main)
     {
         _main = main ?? throw new ArgumentNullException(nameof(main));
+        _poll = main.Poll("assets.pull", AppSession.StatsMs, ReadAsync, Apply);
         _main.OnReplaced(Forget);
     }
 
@@ -388,16 +390,11 @@ public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
         _listeners.Add(listener);
     }
 
-    public Task PullAsync()
-    {
-        if (_pulling is { IsCompleted: false }) return _pulling;
-        var currentEra = _era;
-        var task = ReadAsync(currentEra);
-        if (task.IsCompleted) return task;
-        var tracked = ClearWhenDoneAsync(task, currentEra);
-        if (!tracked.IsCompleted && _era == currentEra) _pulling = tracked;
-        return tracked;
-    }
+    /// <summary>Once per frame: reads asset changes at most every <see cref="AppSession.StatsMs"/>.</summary>
+    public void Frame(double now) => _poll.Tick(now);
+
+    /// <summary>Joins the read in flight, or reads asset changes now.</summary>
+    public Task PullAsync() => _poll.PullAsync();
 
     public async Task RelistAsync()
     {
@@ -422,19 +419,12 @@ public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
     {
         _era++;
         _cursor = null;
-        _pulling = null;
+        _poll.Forget();
     }
 
-    private async Task ClearWhenDoneAsync(Task task, int at)
-    {
-        try { await task; }
-        finally
-        {
-            if (_era == at) _pulling = null;
-        }
-    }
+    private sealed record Changes(JsonNode? Kinds, JsonNode? Importers, JsonObject? Changed, IReadOnlyList<string> Paths, JsonObject? List);
 
-    private async Task ReadAsync(int at)
+    private async Task<Changes> ReadAsync()
     {
         var kindsTask = _main.OnceAsync("asset.kinds");
         var importersTask = _main.OnceAsync("asset.importers");
@@ -447,14 +437,17 @@ public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
         var changedPaths = ReadStrings(changesObj?["paths"]);
         var due = !_cursor.HasValue || changedPaths.Count > 0;
         var listObj = due ? await _main.CallAsync("asset.list") as JsonObject : null;
-        if (at != _era) return;
+        return new Changes(kindsTask.Result, importersTask.Result, changesObj, changedPaths, listObj);
+    }
 
-        _kinds = ParseClaims((kindsTask.Result as JsonObject)?["kinds"], isImporter: false);
-        _importers = ParseClaims((importersTask.Result as JsonObject)?["importers"], isImporter: true);
-        if (JsonNodeHelpers.TryGetInt64(changesObj?["cursor"], out var cur))
+    private void Apply(Changes read)
+    {
+        _kinds = ParseClaims((read.Kinds as JsonObject)?["kinds"], isImporter: false);
+        _importers = ParseClaims((read.Importers as JsonObject)?["importers"], isImporter: true);
+        if (JsonNodeHelpers.TryGetInt64(read.Changed?["cursor"], out var cur))
             _cursor = cur;
-        if (listObj is not null)
-            ApplyList(listObj, changedPaths);
+        if (read.List is not null)
+            ApplyList(read.List, read.Paths);
     }
 
     private void ApplyList(JsonObject listObj, IReadOnlyList<string> changed)

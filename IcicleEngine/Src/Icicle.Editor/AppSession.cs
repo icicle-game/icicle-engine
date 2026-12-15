@@ -33,6 +33,7 @@ public sealed class AppSession
     private readonly Dictionary<string, LayerLease> _layerLeases = new(StringComparer.Ordinal);
     private AppLease? _appLease;
     private readonly Dictionary<string, (double At, Task<JsonNode?> Answer)> _views = new(StringComparer.Ordinal);
+    private readonly List<AppPoll> _polls = [];
 
     private ProtocolClient? _client;
     private readonly HashSet<string> _passTimingHolders = new(StringComparer.Ordinal);
@@ -94,6 +95,24 @@ public sealed class AppSession
         _facts[method] = read;
         EditorAsync.Track(EvictFactOnFailureAsync(method, read), $"app.once.evict:{method}");
         return read;
+    }
+
+    /// <summary>
+    /// A poll of this App named <paramref name="name"/>: <paramref name="read"/> runs at most every
+    /// <paramref name="interval"/> ms of its owner's ticks, one at a time, and <paramref name="apply"/> takes its answer
+    /// unless this App was replaced meanwhile.
+    /// </summary>
+    public AppPoll Poll<T>(string name, double interval, Func<Task<T>> read, Action<T> apply)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        ArgumentNullException.ThrowIfNull(apply);
+        var poll = new AppPoll(name, interval, async () =>
+        {
+            var answer = await read();
+            return () => apply(answer);
+        });
+        _polls.Add(poll);
+        return poll;
     }
 
     /// <summary>
@@ -211,6 +230,7 @@ public sealed class AppSession
         _appLease?.Reset();
         _views.Clear();
         _passTimingOn = false;
+        foreach (var poll in _polls) poll.Forget();
         foreach (var fn in _replacedListeners) fn();
     }
 

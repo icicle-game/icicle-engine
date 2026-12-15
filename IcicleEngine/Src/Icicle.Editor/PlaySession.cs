@@ -55,9 +55,7 @@ public sealed class PlaySession
     private PlayState _state = PlayState.Stopped;
     private PlayClock _clock;
     private bool _busy;
-    private double _polled = double.NegativeInfinity;
-    private bool _polling;
-    private int _generation;
+    private readonly AppPoll _clockPoll;
 
     public PlayState State => _state;
     public bool FocusGameView => _focusGameView;
@@ -93,6 +91,7 @@ public sealed class PlaySession
     public PlaySession(PlaySessionOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _clockPoll = options.Game.Poll("play.poll_clock", ClockMs, ReadClockAsync, ApplyClock);
     }
 
     public void Configure(JsonObject settings)
@@ -126,11 +125,7 @@ public sealed class PlaySession
         }
         if (told) _options.Changed();
 
-        if (_state == PlayState.Stopped || _busy || _polling || now - _polled < ClockMs) return;
-        _polled = now;
-        _polling = true;
-        var asked = _state;
-        EditorAsync.Track(PollClockAsync(asked, _generation), "play.poll_clock");
+        if (_state != PlayState.Stopped && !_busy) _clockPoll.Tick(now);
     }
 
     public void Register(EditorCommandRegistry registry)
@@ -165,9 +160,9 @@ public sealed class PlaySession
                 {
                     _busy = false;
                 }
-                _generation++;
+                // A clock read from an earlier Play must neither set this Play's clock nor stop it.
+                _clockPoll.Forget();
                 _clock = default;
-                _polled = double.NegativeInfinity;
                 SetState(PlayState.Running);
                 return null;
             })
@@ -256,33 +251,42 @@ public sealed class PlaySession
         }
     }
 
-    private async Task PollClockAsync(PlayState asked, int generation)
+    private sealed record ClockRead(PlayState Asked, JsonObject? Info, Exception? Error);
+
+    // Any failure, transient ones included, ends this Play, so the read hands it to ApplyClock instead of throwing.
+    private async Task<ClockRead> ReadClockAsync()
     {
+        var asked = _state;
         try
         {
-            var info = await _options.Game.CallAsync("app.info", new JsonObject()) as JsonObject;
-            if (_state != asked || _busy || generation != _generation || info is null) return;
-            var paused = JsonNodeHelpers.TryGetBool(info["paused"], out var p) && p;
-            SetState(paused ? PlayState.Paused : PlayState.Running);
-            var time = JsonNodeHelpers.TryGetDouble(info["time"], out var tm) ? tm : _clock.Time;
-            var frame = JsonNodeHelpers.TryGetInt64(info["frame"], out var fr) ? fr : _clock.Frame;
-            var next = new PlayClock(time, frame);
-            if (next != _clock)
-            {
-                _clock = next;
-                _options.Changed();
-            }
+            return new ClockRead(asked, await _options.Game.CallAsync("app.info", new JsonObject()) as JsonObject, null);
         }
         catch (Exception ex)
         {
-            EditorAsync.ReportIfUnexpected("play.poll_clock", ex);
-            if (_busy || _state == PlayState.Stopped || generation != _generation) return;
-            _options.Toast?.Invoke(new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.CommandsPlayLost), Detail: ex.Message));
-            await StopAsync();
+            return new ClockRead(asked, null, ex);
         }
-        finally
+    }
+
+    private void ApplyClock(ClockRead read)
+    {
+        if (read.Error is { } ex)
         {
-            _polling = false;
+            EditorAsync.ReportIfUnexpected("play.poll_clock", ex);
+            if (_busy || _state == PlayState.Stopped) return;
+            _options.Toast?.Invoke(new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.CommandsPlayLost), Detail: ex.Message));
+            EditorAsync.Track(StopAsync(), "play.poll_clock");
+            return;
+        }
+        if (_state != read.Asked || _busy || read.Info is not { } info) return;
+        var paused = JsonNodeHelpers.TryGetBool(info["paused"], out var p) && p;
+        SetState(paused ? PlayState.Paused : PlayState.Running);
+        var time = JsonNodeHelpers.TryGetDouble(info["time"], out var tm) ? tm : _clock.Time;
+        var frame = JsonNodeHelpers.TryGetInt64(info["frame"], out var fr) ? fr : _clock.Frame;
+        var next = new PlayClock(time, frame);
+        if (next != _clock)
+        {
+            _clock = next;
+            _options.Changed();
         }
     }
 
