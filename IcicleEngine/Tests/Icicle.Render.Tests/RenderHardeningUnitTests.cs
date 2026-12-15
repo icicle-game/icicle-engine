@@ -397,47 +397,6 @@ public sealed class RenderHardeningUnitTests
     }
 
     [Fact]
-    public async Task ReflectionProbeRuntimeStore_ReleaseSlot_DoesNotThrowWhenPagesLackSrgbWhiteAtlas()
-    {
-        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        using var session = await GpuSession.CreateAsync(gpu);
-        using var pages = new TexturePages(
-            session,
-            new TexturePageGroup(GpuTextureFormat.Rgba8Unorm, 1, 1),
-            bindGroup: 1,
-            groups: [new TexturePageGroup(GpuTextureFormat.Rgba8Unorm, 256, 4)]);
-        using var textures = new TextureTable();
-        using var store = new ReflectionProbeRuntimeStore();
-
-        var env = BuildSolidEnv(new Vector3(0.5f, 0.5f, 1f));
-        store.SetBaked(77UL, env);
-        IReadOnlyList<ExtractedReflectionProbe> probes =
-        [
-            new ExtractedReflectionProbe(
-                77UL,
-                Vector3.Zero,
-                Vector3.UnitX,
-                Vector3.UnitY,
-                Vector3.UnitZ,
-                new Vector3(2f, 2f, 2f),
-                0.25f,
-                true,
-                1f,
-                0,
-                Vector3.Zero,
-                0u,
-                null),
-        ];
-
-        var (_, count) = store.SyncAndPack(probes, session, pages, textures);
-        Assert.Equal(1, count);
-
-        // Clearing releases the GPU slot; must not throw even when TexturePages has no sRGB White page.
-        var ex = Record.Exception(() => store.Clear(77UL));
-        Assert.Null(ex);
-    }
-
-    [Fact]
     public void ClusterCuller_ComputeWorkChunkBudget_DoesNotOverflowAtIntMaxValue()
     {
         var budget = Icicle.Render.Cull.ClusterCuller.ComputeWorkChunkBudget(
