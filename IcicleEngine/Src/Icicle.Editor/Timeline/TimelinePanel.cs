@@ -381,67 +381,35 @@ public sealed class TimelinePanel : IEditorPanel
         var app = _options.Playing() && SelectionIds.TryParseEntityNumber(active, out _)
             ? _options.Game
             : _options.Main;
-        JsonNode entity = JsonValue.Create(active)!;
-        JsonNode? player = null;
-        JsonNode? foundInstance = null;
-        var slots = new List<string>();
-        string? scene = null;
-
-        for (var depth = 0; depth < 64; depth++)
+        JsonObject? found;
+        try
         {
-            JsonObject? read;
-            try
-            {
-                read = await app.CallAsync("world.get_components", new JsonObject
-                {
-                    ["entity"] = entity.DeepClone(),
-                    ["components"] = JsonUtil.StringArray([PlayerComponent, InstanceComponent, ChildOfComponent]),
-                }) as JsonObject;
-            }
-            catch (Exception ex)
-            {
-                EditorAsync.ReportIfUnexpected("timeline.read", ex);
-                read = null;
-            }
-            if (read is null) break;
-
-            var entityRef = read["sceneId"] is JsonValue sv && JsonNodeHelpers.TryGetString(sv, out _)
-                ? sv.DeepClone()
-                : read["entity"]?.DeepClone() ?? entity.DeepClone();
-            var comps = read["components"] as JsonObject;
-            if (player is null && comps?[PlayerComponent] is JsonObject pObj)
-            {
-                player = entityRef;
-                if (pObj["clip"] is JsonArray clipArr)
-                {
-                    foreach (var item in clipArr)
-                    {
-                        if (JsonNodeHelpers.TryGetString(item, out var c) && c.Length > 0)
-                            slots.Add(c);
-                    }
-                }
-            }
-            if (foundInstance is null && comps?[InstanceComponent] is JsonObject iObj)
-            {
-                foundInstance = entityRef;
-                if (JsonNodeHelpers.TryGetString(iObj["scene"], out var sc))
-                    scene = sc;
-            }
-            var up = comps?[ChildOfComponent] as JsonObject;
-            if ((player is not null && foundInstance is not null) || !ValueCodec.TryDecodeEntityId(up?["parent"], out var parentId))
-                break;
-            entity = ValueCodec.EncodeEntityId(parentId);
+            found = await app.CallAsync("animation.find_player", new JsonObject { ["entity"] = active }) as JsonObject;
         }
+        catch (Exception ex)
+        {
+            EditorAsync.ReportIfUnexpected("timeline.read", ex);
+            found = null;
+        }
+        if (found?["player"] is not { } player) return new NoPlayerTarget(active);
 
-        if (player is null) return new NoPlayerTarget(active);
+        var slots = new List<string>();
+        if (found["slots"] is JsonArray slotArr)
+        {
+            foreach (var item in slotArr)
+            {
+                if (JsonNodeHelpers.TryGetString(item, out var c) && c.Length > 0)
+                    slots.Add(c);
+            }
+        }
         string? file = null;
-        if (!string.IsNullOrEmpty(scene))
+        if (JsonNodeHelpers.TryGetString(found["scene"], out var scene) && scene.Length > 0)
         {
             var f = Paths.FileOf(PathOf(scene));
             if (f.Length > 0) file = f;
         }
         var slotArray = slots.ToImmutableArray();
-        return new PlayerTarget(player, foundInstance, slotArray, slotArray, file);
+        return new PlayerTarget(player.DeepClone(), found["sceneInstance"]?.DeepClone(), slotArray, slotArray, file);
     }
 
     private async Task<List<string>> ClipsOfFileAsync(string file)
