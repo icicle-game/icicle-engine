@@ -270,4 +270,120 @@ public sealed class AnimationSlotsTests
             ["clip"] = HitRef,
         }));
     }
+
+    [Fact]
+    public async Task FindPlayerReturnsThePlayerBindSystemBindsAndTheNearestSceneInstanceInsideNestedInstances()
+    {
+        var tipTag = ComponentDefinition.DefineTag("game.Tip");
+        var source = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["anims/hit.anim"] = AnimationCodec.ToToml(new AnimationClipData(
+                [new AnimationChannelData(AnimationCodec.TargetId("Part"), "translation", [0f, 1f], [0f, 0f, 0f, 1f, 0f, 0f])],
+                Duration: 1f)),
+            // A rig whose Player sits two ChildOf hops above the tip.
+            ["assets/rig.scene"] = """
+                id = "rig1234567"
+                format = "icicle.scene@1"
+
+                [components]
+                "icicle.AnimationPlayer" = 1
+                "icicle.AnimationTarget" = 1
+                "icicle.ChildOf" = 1
+                "game.Tip" = 1
+
+                [[entities]]
+                id = "rig"
+
+                [entities.components."icicle.AnimationPlayer"]
+                clip = ["icicle.animationClip:anims/hit.anim", "", "", ""]
+                weight = [1.0, 0.0, 0.0, 0.0]
+
+                [[entities]]
+                id = "hand"
+
+                [entities.components."icicle.ChildOf"]
+                parent = "rig"
+
+                [[entities]]
+                id = "tip"
+
+                [entities.components."icicle.ChildOf"]
+                parent = "hand"
+
+                [entities.components."icicle.AnimationTarget"]
+                id = 1
+
+                [entities.components."game.Tip"]
+                """,
+            // A stage with its own Player that holds the rig as a nested Scene Instance.
+            ["assets/stage.scene"] = """
+                id = "stage12345"
+                format = "icicle.scene@1"
+
+                [components]
+                "icicle.AnimationPlayer" = 1
+                "icicle.ChildOf" = 1
+                "icicle.SceneInstance" = 1
+
+                [[entities]]
+                id = "stage"
+
+                [entities.components."icicle.AnimationPlayer"]
+
+                [[entities]]
+                id = "nested"
+
+                [entities.components."icicle.ChildOf"]
+                parent = "stage"
+
+                [entities.components."icicle.SceneInstance"]
+                scene = "icicle.scene:assets/rig.scene"
+                """,
+        });
+        await using var app = App.Create(new AppOptions(Plugins:
+        [
+            TransformPlugin.Instance,
+            AnimationPlugin.Instance,
+            InspectionPlugin.Instance,
+            new PluginDefinition("game.rig", register: [tipTag, source]),
+        ]));
+        await app.StartAsync();
+        var stage = app.Assets.Load("icicle.scene:assets/stage.scene");
+        var rig = app.Assets.Load("icicle.scene:assets/rig.scene");
+        app.Assets.Load(HitRef);
+        await app.Assets.SettledAsync();
+        app.World.Spawn(CoreComponents.SceneId.Init("level"), SceneComponents.SceneInstance.Init(("scene", stage)));
+        for (var i = 0; i < 3; i++) app.Step(0.0);
+
+        var tip = app.World.Archetypes.Where(a => a.Has(tipTag)).SelectMany(a => a.Chunks).SelectMany(c => c.Entities.ToArray()).Single();
+        var bound = (Entity)app.World.Get(tip, AnimationComponents.AnimationTarget)!["player"]!;
+        Assert.False(bound.IsNone);
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        async Task<JsonObject> FindAsync(JsonNode entity) =>
+            (JsonObject)(await client.CallAsync("animation.find_player", new JsonObject { ["entity"] = entity }))!;
+        Entity Resolve(JsonNode? entityRef) => ValueCodec.ResolveEntity(app.World, entityRef, "ref");
+
+        // From the tip: the rig's Player (the one BindSystem bound) and the nested rig instance, not the stage's.
+        var fromTip = await FindAsync(ValueCodec.EncodeEntityId(tip));
+        Assert.Equal(bound, Resolve(fromTip["player"]));
+        Assert.Equal([HitRef], fromTip["slots"]!.AsArray().Select(n => n!.GetValue<string>()));
+        Assert.Equal(rig, app.Assets.Lookup(fromTip["scene"]!.GetValue<string>()));
+        var nested = Resolve(fromTip["sceneInstance"]);
+        Assert.True(ValueCodec.IsSceneInstance(app.World, nested));
+
+        // From the nested instance itself: it is its own Scene Instance, and the stage's Player drives it.
+        var fromNested = await FindAsync(fromTip["sceneInstance"]!.DeepClone());
+        Assert.Equal(nested, Resolve(fromNested["sceneInstance"]));
+        var stagePlayer = Resolve(fromNested["player"]);
+        Assert.NotEqual(bound, stagePlayer);
+        Assert.True(app.World.Get(stagePlayer, AnimationComponents.AnimationPlayer) is not null);
+        Assert.Empty(fromNested["slots"]!.AsArray());
+
+        // From the level root: no Player above it.
+        var fromLevel = await FindAsync("level");
+        Assert.Null(fromLevel["player"]);
+        Assert.Empty(fromLevel["slots"]!.AsArray());
+        Assert.Equal("level", fromLevel["sceneInstance"]!.GetValue<string>());
+        Assert.Equal(stage, app.Assets.Lookup(fromLevel["scene"]!.GetValue<string>()));
+    }
 }

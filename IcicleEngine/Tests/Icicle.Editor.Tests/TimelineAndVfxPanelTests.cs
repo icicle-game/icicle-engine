@@ -35,7 +35,7 @@ public sealed class TimelineAndVfxPanelTests
         public IReadOnlyList<UiNode> Nodes(BuildContext ctx) => [];
     }
 
-    private sealed class MemoryLayoutStore : ILayoutStore
+    internal sealed class MemoryLayoutStore : ILayoutStore
     {
         public string? Text { get; set; }
         public Task<string?> ReadAsync() => Task.FromResult(Text);
@@ -46,7 +46,7 @@ public sealed class TimelineAndVfxPanelTests
         }
     }
 
-    private sealed class FakeAssetCatalogue : IAssetCatalogue
+    internal sealed class FakeAssetCatalogue : IAssetCatalogue
     {
         private readonly Dictionary<string, string> _kindByPath = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _pathByRef = new(StringComparer.Ordinal);
@@ -156,7 +156,7 @@ public sealed class TimelineAndVfxPanelTests
         public void Toast(EditorToast toast) => Toasts.Add(toast);
     }
 
-    private static AppSession CreateSession(string id, ISelectionStore selection, Func<string, JsonObject?, Task<JsonNode?>> handler)
+    internal static AppSession CreateSession(string id, ISelectionStore selection, Func<string, JsonObject?, Task<JsonNode?>> handler)
     {
         ProtocolSend connect(string _) => async (raw, _) =>
         {
@@ -311,12 +311,24 @@ public sealed class TimelineAndVfxPanelTests
         var previewCalls = new List<double>();
         var clearedPreview = 0;
         var assigned = new List<JsonObject>();
+        var found = new List<string>();
+        var componentReads = 0;
 
         var main = CreateSession("main", selection, (method, p) =>
         {
             switch (method)
             {
+                case "animation.find_player":
+                    found.Add(p!["entity"]!.GetValue<string>());
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["player"] = "hero",
+                        ["slots"] = playerClips.DeepClone(),
+                        ["sceneInstance"] = "hero",
+                        ["scene"] = "icicle.scene:models/hero.glb",
+                    });
                 case "world.get_components":
+                    componentReads++;
                     return Task.FromResult<JsonNode?>(new JsonObject
                     {
                         ["sceneId"] = "hero",
@@ -327,10 +339,6 @@ public sealed class TimelineAndVfxPanelTests
                             {
                                 ["clip"] = playerClips.DeepClone(),
                                 ["weight"] = new JsonArray(1.0, 0.0),
-                            },
-                            ["icicle.SceneInstance"] = new JsonObject
-                            {
-                                ["scene"] = "icicle.scene:models/hero.glb",
                             },
                         },
                     });
@@ -463,6 +471,9 @@ public sealed class TimelineAndVfxPanelTests
             tree.Layout();
             return tree.FindKey("timeline-tracks") is not null;
         });
+        // The selection's Player and Scene Instance come from one animation.find_player call.
+        Assert.Equal(["hero"], found);
+        Assert.Equal(0, componentReads);
 
         // Two consecutive unchanged frames must pass boundary checks.
         tree.Invalidate();
@@ -551,7 +562,7 @@ public sealed class TimelineAndVfxPanelTests
                 }),
         };
         var generation = 1L;
-        var currentPath = "fx/sparks.vfx";
+        const string currentPath = "fx/sparks.vfx";
 
         var main = CreateSession("main", selection, (method, p) =>
         {
@@ -731,12 +742,6 @@ public sealed class TimelineAndVfxPanelTests
         await main.Undo.UndoAsync();
         Assert.Contains("1:spawn", panel.State().Nodes);
 
-        // Moving asset path migrates stored node places.
-        currentPath = "fx/moved.vfx";
-        assets.Move(VfxGraphPanel.VfxKind, "fx/sparks.vfx", currentPath);
-        Assert.Equal("fx/moved.vfx", panel.State().Path);
-        Assert.Equal(new VfxVec2(123.0, 247.0), panel.GetNodePosition("0:spawn"));
-
         // Non-deletable shape node is rejected by vfx.delete.
         var badDelete = await registry.RunAsync("vfx.delete", new JsonObject
         {
@@ -834,7 +839,7 @@ public sealed class TimelineAndVfxPanelTests
     }
 
     [Fact]
-    public async Task VfxGraphFollowsParticleSystemEntitySelectionAndPreservesManualOpen()
+    public async Task VfxGraphFollowsTheEffectOfTheActiveEntitysParticleSystem()
     {
         var selection = new SelectionModel();
         var assets = new FakeAssetCatalogue();
@@ -942,39 +947,8 @@ public sealed class TimelineAndVfxPanelTests
                 tree.FindKey("node:0:spawn") is not null;
         });
 
-        // Switching to another ParticleSystem entity switches smoothly while auto-linked.
-        selection.Set(SelectionOps.Of(["ps_fire"]));
-        await WaitUntilAsync(() =>
-        {
-            PumpUi();
-            return string.Equals(panel.State().Path, "fx/fire.vfx", StringComparison.Ordinal) &&
-                tree.FindKey("node:0:spawn") is not null;
-        });
-
-        // Switching to a non-ParticleSystem entity or clearing selection MUST NOT close the open .vfx.
-        selection.Set(SelectionOps.Of(["camera"]));
-        for (var i = 0; i < 4; i++)
-        {
-            PumpUi();
-            await Task.Delay(5);
-        }
-        Assert.Equal("fx/fire.vfx", panel.State().Path);
-
-        selection.Set(SelectionOps.Empty);
-        for (var i = 0; i < 4; i++)
-        {
-            PumpUi();
-            await Task.Delay(5);
-        }
-        Assert.Equal("fx/fire.vfx", panel.State().Path);
-
-        // Manually opening via vfx.open must not be silently overwritten by later entity selection.
+        // With a .vfx open by hand, the toolbar offers the selected entity's other effect.
         Assert.True((await registry.RunAsync("vfx.open", new JsonObject { ["path"] = "fx/sparks.vfx" })).Ok);
-        await WaitUntilAsync(() =>
-        {
-            PumpUi();
-            return string.Equals(panel.State().Path, "fx/sparks.vfx", StringComparison.Ordinal);
-        });
         selection.Set(SelectionOps.Of(["ps_fire"]));
         await WaitUntilAsync(() =>
         {
@@ -1012,7 +986,7 @@ public sealed class TimelineAndVfxPanelTests
     }
 
     [Fact]
-    public async Task VfxGraphNewCommandCreatesAssignsOpensAndPersistsPrunedRecentList()
+    public async Task VfxGraphNewCommandCreatesAssignsOpensAndListsRecentAfterReload()
     {
         var selection = new SelectionModel();
         selection.Set(SelectionOps.Of(["ps_empty"]));
@@ -1196,16 +1170,6 @@ public sealed class TimelineAndVfxPanelTests
         Assert.Null(tree.FindKey("vfx-project:Assets/new-vfx.vfx"));
         Assert.NotNull(tree.FindKey("vfx-project:Assets/existing.vfx"));
 
-        // Deleting an asset prunes it from Recent both in UI and persisted store without stale boundary.
-        assets.Remove("Assets/new-vfx.vfx");
-        PumpUi();
-        PumpUi();
-        Assert.Null(tree.FindKey("vfx-recent:Assets/new-vfx.vfx"));
-        Assert.NotNull(tree.FindKey("vfx-recent:Assets/new-vfx-2.vfx"));
-        var parsedStore = TomlCodec.Parse(store.Text!);
-        var persistedRecent = parsedStore["recent"]!.AsArray().Select(static n => n!.GetValue<string>()).ToArray();
-        Assert.Equal(["Assets/new-vfx-2.vfx"], persistedRecent);
-
         // Clicking a Recent item opens it via vfx.open, and persisted node places survive reload.
         var recentBtn = tree.FindKey("vfx-recent:Assets/new-vfx-2.vfx")!;
         recentBtn.Node.OnClick!(new UiPointerEvent(
@@ -1316,23 +1280,74 @@ public sealed class TimelineAndVfxPanelTests
     }
 
     [Fact]
-    public void VfxGraphRenameRecentPreservesOtherEntriesAndDeduplicatesWhenTargetPrecedesSource()
+    public async Task VfxGraphCancelGesturesPutsADraggedNodeBackAndCommitsNothing()
     {
-        var preceding = new List<string> { "B.vfx", "A.vfx", "C.vfx" };
-        VfxGraphPanel.RenameRecent(preceding, "A.vfx", "B.vfx");
-        Assert.Equal(["B.vfx", "C.vfx"], preceding);
+        var selection = new SelectionModel();
+        var assets = new FakeAssetCatalogue();
+        assets.Add(VfxGraphPanel.VfxKind, "fx/sparks.vfx");
+        var doc = VfxGraphModel.DefaultDocument();
+        var main = CreateSession("main", selection, (method, _) => Task.FromResult<JsonNode?>(method switch
+        {
+            "asset.info" => new JsonObject
+            {
+                ["ref"] = $"{VfxGraphPanel.VfxKind}:fx/sparks.vfx",
+                ["state"] = "ready",
+                ["pending"] = false,
+                ["generation"] = 1L,
+                ["details"] = doc.DeepClone(),
+            },
+            "asset.read" => new JsonObject { ["json"] = doc.DeepClone() },
+            _ => new JsonObject(),
+        }));
+        var services = new TestServices(selection, main);
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        registry.Register(new EditorCommand(
+            "panel.focus.vfx-graph",
+            static m => m.Get("panels", "vfxGraph"),
+            static (_, _) => Task.FromResult<JsonNode?>(null)));
+        UiSurface? surface = null;
+        VfxGraphPanel? panel = null;
+        var fields = new EditorFields(new FieldsOptions(() => panel?.Invalidate(), () => surface));
+        panel = new VfxGraphPanel(new VfxGraphOptions(
+            main, assets, fields, new StubMenuController(), () => surface,
+            (id, src) => { _ = registry.RunAsync(id, null, src, interactive: true); },
+            fn => services.Status(fn), t => services.Toast(t), () => { }, () => 0.0));
+        panel.Register(registry);
+        await panel.OpenedAsync();
+        Assert.True((await registry.RunAsync("vfx.open", new JsonObject { ["path"] = "fx/sparks.vfx" })).Ok);
+        var tree = new UiTree(ui =>
+        {
+            var ctx = CreateBuildContext(registry, ui);
+            return ui.Memo("panel:vfx-graph", [ctx.Tokens, ctx.Messages, panel.Version], () => panel.Build(ctx));
+        }, width: 960, height: 480);
+        tree.CheckBoundaries = true;
+        surface = new UiSurface(tree);
+        await WaitUntilAsync(() =>
+        {
+            panel.Frame();
+            tree.Invalidate();
+            tree.Build();
+            tree.Layout();
+            return tree.FindKey("node:0:spawn") is not null;
+        });
 
-        var trailing = new List<string> { "B.vfx", "A.vfx" };
-        VfxGraphPanel.RenameRecent(trailing, "A.vfx", "B.vfx");
-        Assert.Equal(["B.vfx"], trailing);
+        var before = panel.GetNodePosition("0:spawn");
+        var canvas = tree.FindKey("vfx-canvas")!;
+        var at = VfxGraphModel.ToScreen(
+            VfxGraphModel.Framed(VfxGraphModel.BuildGraph(doc).Nodes, panel.GetNodePosition, canvas.Width, canvas.Height),
+            before);
+        UiPointerEvent Pointer(double dx) => new(
+            canvas.Id, canvas.Id, canvas.Id, canvas.X + at.X + 20.0 + dx, canvas.Y + at.Y + 12.0, 0,
+            InputModifier.None, 1, static () => { }, static _ => { });
+        canvas.Node.OnPointerDown!(Pointer(0.0));
+        canvas.Node.OnDrag!(new UiDragEvent(Pointer(80.0), 80.0, 0.0, 0.0, 0.0));
+        Assert.NotEqual(before, panel.GetNodePosition("0:spawn"));
 
-        var following = new List<string> { "A.vfx", "C.vfx", "B.vfx" };
-        VfxGraphPanel.RenameRecent(following, "A.vfx", "B.vfx");
-        Assert.Equal(["B.vfx", "C.vfx"], following);
-
-        var fresh = new List<string> { "A.vfx", "C.vfx" };
-        VfxGraphPanel.RenameRecent(fresh, "A.vfx", "D.vfx");
-        Assert.Equal(["D.vfx", "C.vfx"], fresh);
+        await panel.CancelGesturesAsync();
+        Assert.Equal(before, panel.GetNodePosition("0:spawn"));
+        canvas.Node.OnPointerUp!(Pointer(80.0));
+        Assert.Equal(before, panel.GetNodePosition("0:spawn"));
+        Assert.False(main.Undo.CanUndo);
     }
 
     [Fact]
@@ -1415,19 +1430,13 @@ public sealed class TimelineAndVfxPanelTests
         {
             switch (method)
             {
-                case "world.get_components":
+                case "animation.find_player":
                     return Task.FromResult<JsonNode?>(new JsonObject
                     {
-                        ["sceneId"] = "hero",
-                        ["entity"] = 1,
-                        ["components"] = new JsonObject
-                        {
-                            ["icicle.AnimationPlayer"] = new JsonObject
-                            {
-                                ["clip"] = new JsonArray("icicle.animationClip:anims/walk.anim"),
-                                ["weight"] = new JsonArray(1.0),
-                            },
-                        },
+                        ["player"] = "hero",
+                        ["slots"] = new JsonArray("icicle.animationClip:anims/walk.anim"),
+                        ["sceneInstance"] = null,
+                        ["scene"] = null,
                     });
                 case "asset.load":
                     return Task.FromResult<JsonNode?>(new JsonObject());

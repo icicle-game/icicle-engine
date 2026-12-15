@@ -1531,6 +1531,7 @@ public static class EditorPlugin
             await Task.WhenAll(
                 _viewport.CancelGrabAsync(),
                 _inspector.CancelGesturesAsync(),
+                _vfxGraph.CancelGesturesAsync(),
                 _animGraph.CancelGesturesAsync(),
                 _main.Undo.CancelAsync(),
                 _game.Undo.CancelAsync());
