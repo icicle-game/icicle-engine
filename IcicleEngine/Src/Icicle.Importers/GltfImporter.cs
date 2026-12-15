@@ -148,19 +148,11 @@ public static partial class GltfImporter
 
         string RefOf(string kind, string name) => $"{kind}:{ctx.Path}#{name}";
 
-        var matOverrides = ctx.Settings["materials"] as JsonObject;
-        string MaterialRef(string name)
-        {
-            string shortName = name["material/".Length..];
-            if (matOverrides is not null &&
-                matOverrides[shortName] is JsonValue v &&
-                v.TryGetValue<string>(out string? remapped) &&
-                remapped.Length > 0)
-            {
-                return remapped;
-            }
-            return RefOf("icicle.material", name);
-        }
+        var matOverrides = ctx.Values.Object("materials");
+        string MaterialRef(string name) =>
+            matOverrides?.String(name["material/".Length..]) is { Length: > 0 } remapped
+                ? remapped
+                : RefOf("icicle.material", name);
 
         var assets = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         var requestedTextures = new Dictionary<(int Index, string ColorSpace), string>();
@@ -327,11 +319,9 @@ public static partial class GltfImporter
                 meshNodes[mi].Add(node.Index);
         }
 
-        bool bakeOutlineNormals = ctx.Settings["outlineNormals"] is JsonValue onVal && onVal.TryGetValue<bool>(out bool onBool)
-            ? onBool
-            : isVrm;
-        bool streaming = ctx.Settings["streaming"]?.GetValue<bool>() ?? true;
-        int? sdfResolution = ParseSdfResolution(ctx.Settings["sdfResolution"]);
+        bool bakeOutlineNormals = ctx.Values.Bool("outlineNormals") ?? isVrm;
+        bool streaming = ctx.Values.Bool("streaming") ?? true;
+        int? sdfResolution = ctx.Values.Integer("sdfResolution");
 
         var renderers = new Dictionary<int, (string MeshRef, int MorphCount)>();
         for (int mi = 0; mi < doc.Meshes.Count; mi++)
@@ -1438,17 +1428,6 @@ public static partial class GltfImporter
 
     private static JsonArray ShortestVec4(Vector4 v) =>
         new(ValueCodec.ShortestF32(v.X), ValueCodec.ShortestF32(v.Y), ValueCodec.ShortestF32(v.Z), ValueCodec.ShortestF32(v.W));
-
-    private static int? ParseSdfResolution(JsonNode? node)
-    {
-        if (node is null) return null;
-        if (node is JsonValue v)
-        {
-            if (v.TryGetValue<string>(out string? s) && s == "auto") return null;
-            if (TryGetInt(v, out int r)) return r;
-        }
-        return null;
-    }
 
     private static bool TryGetInt(JsonNode? node, out int value)
     {

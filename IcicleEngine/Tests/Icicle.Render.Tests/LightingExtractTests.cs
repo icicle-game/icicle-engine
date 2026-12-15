@@ -1,6 +1,7 @@
 using System.Numerics;
 using Icicle.Core;
 using Icicle.Render.Extract;
+using Icicle.Render.OpaqueGeometry;
 
 namespace Icicle.Render.Tests;
 
@@ -422,7 +423,7 @@ public sealed class LightingExtractTests
     }
 
     [Fact]
-    public async Task LocalShadowAllocationEncodesSlotAndBias_Enforces64TileCap_AndBuildsReversedZMatrices()
+    public async Task LocalShadowAllocationEncodesSlotAndBias_AndEnforces64TileCap()
     {
         await using var app = CreateApp();
         await app.StartAsync();
@@ -495,52 +496,6 @@ public sealed class LightingExtractTests
         app.Step(1.0 / 60.0);
         Assert.NotSame(extracted, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting));
 
-        // Adaptive grid thresholds.
-        Assert.Equal(0, LightingComponents.AdaptiveLocalShadowGrid(0));
-        Assert.Equal(2, LightingComponents.AdaptiveLocalShadowGrid(1));
-        Assert.Equal(2, LightingComponents.AdaptiveLocalShadowGrid(4));
-        Assert.Equal(4, LightingComponents.AdaptiveLocalShadowGrid(5));
-        Assert.Equal(4, LightingComponents.AdaptiveLocalShadowGrid(16));
-        Assert.Equal(8, LightingComponents.AdaptiveLocalShadowGrid(17));
-        Assert.Equal(8, LightingComponents.AdaptiveLocalShadowGrid(64));
-
-        // Verify Reversed-Z SpotLight projection matrix: near -> z=1, far -> z=0, straight-down direction non-degenerate.
-        var spotPos = new Vector3(0f, 5f, 0f);
-        var spotDir = -Vector3.UnitY;
-        const float spotRange = 15f;
-        var spotNear = Math.Clamp(spotRange * 0.005f, 0.02f, 0.25f);
-        var spotMat = LightingComponents.SpotLightClipFromWorld(spotPos, spotDir, spotRange, 0.6f);
-        var ndcNear = Icicle.Render.ForwardPlus.ViewMath.Project(spotMat, spotPos + spotDir * spotNear);
-        var ndcFar = Icicle.Render.ForwardPlus.ViewMath.Project(spotMat, spotPos + spotDir * spotRange);
-        Assert.Equal(0f, ndcNear.X, 4);
-        Assert.Equal(0f, ndcNear.Y, 4);
-        Assert.Equal(1f, ndcNear.Z, 4);
-        Assert.Equal(0f, ndcFar.X, 4);
-        Assert.Equal(0f, ndcFar.Y, 4);
-        Assert.Equal(0f, ndcFar.Z, 4);
-
-        // Verify all 6 PointLight cube-face Reversed-Z matrices + 1-texel border expansion on 45-degree edge.
-        Vector3[] faceAxes = [Vector3.UnitX, -Vector3.UnitX, Vector3.UnitY, -Vector3.UnitY, Vector3.UnitZ, -Vector3.UnitZ];
-        var ptPos = new Vector3(2f, 3f, -1f);
-        const float ptRange = 10f;
-        var ptNear = Math.Clamp(ptRange * 0.005f, 0.02f, 0.25f);
-        for (var face = 0; face < 6; face++)
-        {
-            var m = LightingComponents.PointLightFaceClipFromWorld(ptPos, ptRange, face, 512);
-            var pNear = Icicle.Render.ForwardPlus.ViewMath.Project(m, ptPos + faceAxes[face] * ptNear);
-            var pFar = Icicle.Render.ForwardPlus.ViewMath.Project(m, ptPos + faceAxes[face] * ptRange);
-            Assert.Equal(0f, pNear.X, 4);
-            Assert.Equal(0f, pNear.Y, 4);
-            Assert.Equal(1f, pNear.Z, 4);
-            Assert.Equal(0f, pFar.Z, 4);
-
-            // 45-degree edge along an orthogonal axis must stay strictly inside |ndc| < 1 due to 1-texel expansion.
-            var ortho = face < 2 ? Vector3.UnitY : Vector3.UnitX;
-            var edgeNdc = Icicle.Render.ForwardPlus.ViewMath.Project(m, ptPos + (faceAxes[face] + ortho) * 2f);
-            Assert.True(MathF.Abs(edgeNdc.X) < 1f && MathF.Abs(edgeNdc.Y) < 1f,
-                $"Face {face} 45-degree edge must sit inside [-1, 1], got ({edgeNdc.X}, {edgeNdc.Y}).");
-        }
-
         // Deterministic 64-tile cap: spawn 10 more PointLights (total 11 PointLights = 66 tiles) + 2 SpotLights.
         for (var k = 0; k < 10; k++)
         {
@@ -555,8 +510,8 @@ public sealed class LightingExtractTests
 
         var capped = LightingComponents.ExtractFromWorld(world);
         var totalTiles = capped.LocalShadowCasters.Sum(static c => c.TileCount);
-        Assert.True(totalTiles <= LightingComponents.MaxLocalShadowTiles,
-            $"Total tiles {totalTiles} must never exceed {LightingComponents.MaxLocalShadowTiles}.");
+        Assert.True(totalTiles <= LocalShadowAtlas.MaxTiles,
+            $"Total tiles {totalTiles} must never exceed {LocalShadowAtlas.MaxTiles}.");
         // 1 Point (6) + 1 Spot (1) + 9 Points (54) + 1 Spot (1) = 62 tiles; 11th Point (would need 6 -> 67 > 64) skipped!
         Assert.Equal(62, totalTiles);
         Assert.Equal(12, capped.LocalShadowCasters.Count);

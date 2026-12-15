@@ -52,8 +52,8 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
             : _options.ConfigDir;
         var roots = _options.TemplateRoots ?? CliProjectSession.DefaultTemplateRoots(_options.RepoRoot);
         var templates = target.UseSession
-            ? CliProjectSession.StartTemplates(roots, _options.OfferedTemplates)
-            : Array.Empty<string>();
+            ? CliProjectSession.StartTemplates(roots)
+            : [];
         var allowReveal = launch.Window is not null;
         var systemFiles = SystemFiles.Create();
 
