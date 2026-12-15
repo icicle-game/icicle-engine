@@ -510,6 +510,51 @@ public sealed partial class EditorPluginTests
         }
     }
 
+    [Fact]
+    public async Task APasteWhoseClipboardAnswersOnAnotherThreadInsertsOnlyInTheEditorsNextStep()
+    {
+        var clipboard = new TaskCompletionSource<string>();
+        var (app, send) = await StartEditorAsync(
+            project: "/fake/project",
+            projects: new FakeProjectSession(),
+            host: new MultithreadedHost(coreBudget: 1, input: new GatedClipboard(clipboard.Task)));
+        await using (app)
+        {
+            StepAndLayout(app, 3);
+            var surface = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!.WindowSurface("main")!;
+            await KeyAsync(send, "KeyK", "k");
+            StepAndLayout(app, 2);
+            var field = surface.State.FocusedId;
+            Assert.NotNull(field);
+            string Shown() => surface.DisplayTextFor(surface.Tree.FindLayout(field)!);
+            await KeyAsync(send, "KeyV", "v");
+            StepAndLayout(app, 1);
+            Assert.Equal(string.Empty, Shown());
+            surface.Tree.Build();
+
+            AnswerOnAnotherThread(() => clipboard.SetResult("cube"));
+            Assert.Equal(string.Empty, Shown());
+            Assert.False(surface.Tree.Build(), "the pasted text invalidated the Editor UI outside a Step");
+
+            StepAndLayout(app, 1);
+            Assert.Equal("cube", Shown());
+        }
+    }
+
+    private static Task<JsonNode?> KeyAsync(ProtocolSend send, string code, string key) =>
+        RpcAsync(send, EditorRpcMethods.Input, new JsonObject
+        {
+            ["events"] = new JsonArray(
+                (JsonNode)new JsonObject { ["kind"] = "key", ["phase"] = "down", ["code"] = code, ["key"] = key, ["modifiers"] = new JsonArray("ctrl") },
+                (JsonNode)new JsonObject { ["kind"] = "key", ["phase"] = "up", ["code"] = code, ["key"] = key, ["modifiers"] = new JsonArray("ctrl") }),
+        });
+
+    private sealed class GatedClipboard(Task<string> text) : IHostInput
+    {
+        public IReadOnlyList<HostInputEvent> Drain() => [];
+        public Task<string> ReadClipboardAsync(CancellationToken cancellationToken = default) => text;
+    }
+
     private sealed class CountedRedraws : IRedrawRequest
     {
         private int _count;

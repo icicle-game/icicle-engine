@@ -136,27 +136,11 @@ public sealed class UiSurface
                 insert(owner._clipboard);
                 return;
             }
-            var task = owner.PasteAsync();
-            if (task.IsCompletedSuccessfully)
-            {
-                insert(task.Result);
-            }
-            else
-            {
-                _ = task.ContinueWith(
-                    static (t, state) =>
-                    {
-                        if (t.IsCompletedSuccessfully)
-                        {
-                            ((Action<string>)state!)(t.Result);
-                        }
-                    },
-                    insert,
-                    CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
-            }
+            _ = InsertAsync(owner.PasteAsync(), insert);
         }
+
+        // Paste runs inside Dispatch, so awaiting the read inserts under HandlerContext when one is set.
+        private static async Task InsertAsync(Task<string> text, Action<string> insert) => insert(await text);
 
         public void SetIme(HostImeState? state) => owner._host?.SetImeState(owner.WindowId, state);
     }
