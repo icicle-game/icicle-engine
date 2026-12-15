@@ -266,9 +266,9 @@ public sealed class WorldOpBatch
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
-            batch.Rollback();
+            batch.Rollback(ex);
             throw;
         }
 
@@ -473,16 +473,19 @@ public sealed class WorldOpBatch
     /// <summary>Returns the inverse ops that undo every executed step, in replay order.</summary>
     internal JsonArray Commit() => new([.. Combine(_inverses.AsEnumerable().Reverse())]);
 
-    /// <summary>Undoes every executed step and restores the snapshotted Scene Instances.</summary>
-    internal void Rollback()
+    /// <summary>
+    /// Undoes every executed step after <paramref name="failure"/> and restores the snapshotted Scene Instances.
+    /// Throws <see cref="IcicleErrorCodes.BadState"/> when the undo itself fails, because the World then keeps part of the batch.
+    /// </summary>
+    internal void Rollback(Exception failure)
     {
+        Exception? undoFailure = null;
         if (_inverses.Count > 0)
         {
             try { _ = Apply(_world, Commit()); }
-            catch { /* best-effort rollback */ }
+            catch (Exception ex) { undoFailure = ex; }
         }
-        if (_touchedInstances is null) return;
-        foreach (var (inst, snap) in _touchedInstances)
+        foreach (var (inst, snap) in _touchedInstances ?? [])
         {
             if (!_world.Alive(inst)) continue;
             if (snap.HadOverrides && snap.Overrides is not null)
@@ -496,6 +499,13 @@ public sealed class WorldOpBatch
                     ("spawn", snap.SpawnSeq),
                     ("overrideHash", snap.SpawnOvHash)));
             }
+        }
+        if (undoFailure is not null)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.BadState,
+                $"The World Op Batch failed ({failure.Message}) and could not be rolled back ({undoFailure.Message}); the World keeps part of the batch.",
+                innerException: undoFailure);
         }
     }
 
