@@ -640,7 +640,6 @@ public static class ReflectionProbeBaker
                         {
                             throw state.LostError();
                         }
-                        if (state.HasGraph) state.Snapshot ??= state.Graph.Snapshot();
 
                         var cv = new CameraView
                         {
@@ -653,7 +652,7 @@ public static class ReflectionProbeBaker
                             Transform = transform,
                             ClearColor = [0f, 0f, 0f, 1f],
                         };
-                        state.Graph.Render([cv.ToRenderView(new GpuColor(0, 0, 0, 1))], new RenderFrameOptions { Advances = false, RetainPool = true });
+                        state.Graph.Capture([cv.ToRenderView(new GpuColor(0, 0, 0, 1))]);
                     })).ConfigureAwait(false);
 
                     if (state.IsDown ||
@@ -900,7 +899,6 @@ public static class ReflectionProbeBaker
                             return;
                         }
 
-                        if (state.HasGraph) state.Snapshot ??= state.Graph.Snapshot();
                         var target = _targets[_targetIndex];
                         var cv = new CameraView
                         {
@@ -913,7 +911,7 @@ public static class ReflectionProbeBaker
                             Transform = CubemapFaceTransform(target.WorldCapturePosition, _faceIndex),
                             ClearColor = [0f, 0f, 0f, 1f],
                         };
-                        state.Graph.Render([cv.ToRenderView(new GpuColor(0, 0, 0, 1))], new RenderFrameOptions { Advances = false, RetainPool = true });
+                        state.Graph.Capture([cv.ToRenderView(new GpuColor(0, 0, 0, 1))]);
                         var rb = state.Session.ReadTextureAsync(_faceTex);
                         _readback = rb;
                         if (!rb.IsCompleted)

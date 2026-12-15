@@ -190,7 +190,6 @@ fn picked(position: vec4f) -> u32 {
                 var target = LastTarget(state, window);
                 var rv = app.World.GetObjectResource<RenderViews>(RenderViews.Resource);
                 var views = rv?.Views ?? [];
-                if (state.HasGraph) state.Snapshot ??= state.Graph.Snapshot();
 
                 var copy = state.Session.CreateTexture(new GpuTextureDescriptor
                 {
@@ -228,7 +227,7 @@ fn picked(position: vec4f) -> u32 {
                     toRender.Add(new RenderView("pick", pickPath, pk.Into, new GpuColor(0, 0, 0, 0)));
                 }
 
-                state.Graph.Render(toRender, new RenderFrameOptions { Advances = false, RetainPool = true });
+                state.Graph.Capture(toRender);
                 if (messages)
                     state.ScreenOverlay?.Draw([(window, copy, rendered)]);
             })).ConfigureAwait(false);
