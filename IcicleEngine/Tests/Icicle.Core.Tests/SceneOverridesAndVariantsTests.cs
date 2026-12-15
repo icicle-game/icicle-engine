@@ -2996,8 +2996,10 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Equal(swapPriorHash, app.World.GetObject<SceneOverrideSet>(outerInst, SceneComponents.SceneOverrides)!.ContentHash);
     }
 
-    [Fact]
-    public async Task StructuralEditThatCannotRespawnTheInstanceAsBeforeReportsBothErrors()
+    [Theory]
+    [InlineData("w")]
+    [InlineData(null)]
+    public async Task StructuralEditThatCannotRespawnTheInstanceAsBeforeReportsBothErrors(string? removeEntity)
     {
         var (reqBase, health, armor, _, _, _, _, _) = MakeTestComponents();
 
@@ -3081,8 +3083,11 @@ public sealed class SceneOverridesAndVariantsTests
         await app.Assets.SettledAsync();
         app.Assets.ApplyPending();
 
-        var error = Assert.Throws<IcicleError>(() =>
-            SceneOverrides.SetStructural(app.World, outer, new SceneOverrides.StructuralEdit(RemoveEntity: "w")));
+        // Removing an added Entity that does not exist leaves the overrides as they were, yet still respawns.
+        var edit = removeEntity is not null
+            ? new SceneOverrides.StructuralEdit(RemoveEntity: removeEntity)
+            : new SceneOverrides.StructuralEdit(RemoveAddedEntity: "none");
+        var error = Assert.Throws<IcicleError>(() => SceneOverrides.SetStructural(app.World, outer, edit));
 
         Assert.Equal(IcicleErrorCodes.BadState, error.Code);
         Assert.Contains("could not respawn", error.Message, StringComparison.Ordinal);

@@ -435,7 +435,7 @@ public static partial class SceneOverrides
         }
         catch (Exception ex)
         {
-            RollBack(snapshot, ex);
+            RollBack(snapshot, ex, respawning: true);
             throw;
         }
     }
@@ -444,9 +444,9 @@ public static partial class SceneOverrides
     /// Restores <paramref name="snapshot"/> after <paramref name="failure"/> and throws the error to report: a SceneError
     /// as invalid params, or <see cref="IcicleErrorCodes.BadState"/> with both messages when the restore failed too.
     /// </summary>
-    private static void RollBack(EditSnapshot snapshot, Exception failure)
+    private static void RollBack(EditSnapshot snapshot, Exception failure, bool respawning = false)
     {
-        if (snapshot.Restore() is { } notRestored)
+        if (snapshot.Restore(respawning) is { } notRestored)
         {
             throw new IcicleError(
                 IcicleErrorCodes.BadState,
@@ -459,8 +459,8 @@ public static partial class SceneOverrides
     /// <summary>
     /// What a Scene Instance edit may change, captured before it changes: member Component values, and each touched
     /// Scene Instance owner's <c>icicle.SceneOverrides</c> and <c>icicle.SpawnedScene</c>. <see cref="Restore"/> puts all
-    /// of it back; an owner whose subtree the edit respawned from other overrides is respawned from the restored ones,
-    /// or emptied when it had no spawn.
+    /// of it back; an owner whose subtree the edit replaced is respawned from the restored overrides, or emptied when it
+    /// had no spawn.
     /// </summary>
     internal sealed class EditSnapshot(World world)
     {
@@ -500,9 +500,10 @@ public static partial class SceneOverrides
 
         /// <summary>
         /// Puts every captured value back on the Entities still alive. Returns the error of a subtree that could not be
-        /// respawned from its restored overrides; every other value is restored regardless.
+        /// respawned from its restored overrides; every other value is restored regardless. <paramref name="respawning"/>
+        /// says the failure interrupted a respawn, so a replaced subtree is respawned even from overrides that hash the same.
         /// </summary>
-        internal Exception? Restore()
+        internal Exception? Restore(bool respawning = false)
         {
             Exception? notRestored = null;
             for (var i = _members.Count - 1; i >= 0; i--) Put(_members[i]);
@@ -513,9 +514,9 @@ public static partial class SceneOverrides
                 Put(overrides);
                 var live = world.Get(instance, SceneComponents.SpawnedScene);
                 var restoredHash = (overrides.Raw as SceneOverrideSet)?.ContentHash ?? 0u;
-                if (live is not null && (uint)live["spawn"]! != SpawnOf(spawned) && (uint)live["overrideHash"]! != restoredHash)
+                if (live is not null && (uint)live["spawn"]! != SpawnOf(spawned) && (respawning || (uint)live["overrideHash"]! != restoredHash))
                 {
-                    // The edit respawned the subtree from other overrides.
+                    // The edit replaced the subtree, and it is either half spawned or spawned from other overrides.
                     if (SpawnOf(spawned) != 0u)
                     {
                         try { SceneCodec.TryRespawnSceneInstance(world, instance, allowInitialSpawn: true); }
