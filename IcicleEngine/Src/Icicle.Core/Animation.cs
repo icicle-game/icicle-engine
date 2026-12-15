@@ -3135,7 +3135,7 @@ public static class AnimationPlugin
                 var group = AnimationSlots.Player(world, pe);
                 for (var s = 0; s < AnimationSlots.Count; s++)
                 {
-                    if (ValueCodec.RefOf(world, group.Clip(s)) is { Length: > 0 } clip) slots.Add(clip);
+                    if (ValueCodec.RefOf(world, group.Clip(s)) is { Length: > 0 } clip) slots.Add((JsonNode?)JsonValue.Create(clip));
                 }
             }
             var instance = NearestWith(world, e, SceneComponents.SceneInstance);
