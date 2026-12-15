@@ -209,6 +209,21 @@ public sealed class EnvMapCacheTests
         Assert.Equal(1, cache.UploadCount);
         cache.Resolve(sky1, lighting);
         Assert.Equal(3, cache.BakeCount);
+
+        // Under a one-layer budget a failed swap has already freed the old map, so its sky bakes again.
+        using var tightPages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
+        tightPages.Budgets = new Dictionary<string, ulong>(StringComparer.Ordinal)
+        {
+            ["wrap/rgba8unorm/256"] = new TexturePageGroup(GpuTextureFormat.Rgba8Unorm, 256, 1, TextureUsage.Wrap).LayerBytes(),
+        };
+        using var tightTextures = new TextureTable(tightPages.White);
+        using var tight = new EnvMapCache(tightPages, tightTextures);
+        tight.Resolve(sky1, lighting);
+        device.FailWriteTexture = true;
+        Assert.Throws<InvalidOperationException>(() => tight.Resolve(sky2, lighting));
+        device.FailWriteTexture = false;
+        tight.Resolve(sky1, lighting);
+        Assert.Equal(2, tight.BakeCount);
     }
 
     private static BakedEnvMap MakeQuickBakedEnvMap()
