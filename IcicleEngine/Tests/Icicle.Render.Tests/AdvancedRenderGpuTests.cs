@@ -570,9 +570,19 @@ public sealed class AdvancedRenderGpuTests
             var shot = (JsonObject?)await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "lm.png" });
             Assert.False(shot!["likelyBlank"]!.GetValue<bool>());
 
+            var renderer = app.World.GetObjectResource<Renderer>(Renderer.Resource)!;
+            var atlasHandle = app.World.GetObjectResource<LightmapRuntimeStore>(LightmapPlugin.RuntimeResource)!.HandleOf(0);
+            Assert.NotEqual(0u, atlasHandle);
+
             var cleared = (JsonObject?)await CallRpcAsync(app, "lightmap.clear");
             Assert.True(cleared!["cleared"]!.GetValue<bool>());
             Assert.Equal(2, cleared["clearedEntities"]!.GetValue<int>());
+
+            // The cleared atlas's Texture Handle falls back to white instead of pointing at its freed Texture Page.
+            var table = renderer.Textures;
+            uint[] Slot(uint h) => table.Words.Slice((int)h * TextureTable.WordsPerEntry, TextureTable.WordsPerEntry).ToArray();
+            table.Place("expected", renderer.Pages.White);
+            Assert.Equal(Slot(table.HandleOf("expected")), Slot(atlasHandle));
 
             var after = (JsonObject?)await CallRpcAsync(app, "lightmap.stats");
             Assert.Equal(0, after!["atlasCount"]!.GetValue<int>());

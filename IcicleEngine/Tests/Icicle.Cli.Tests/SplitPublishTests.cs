@@ -35,6 +35,25 @@ public sealed class SplitPublishTests : IDisposable
     }
 
     [Theory]
+    [InlineData("app-web")]
+    [InlineData("Game-linux-x64")]
+    public void PublishStageRecognizesEveryLeftoverNameItGenerates(string release)
+    {
+        Assert.True(PublishStage.IsLeftover(PublishStage.StagingName(release)));
+        Assert.True(PublishStage.IsLeftover(PublishStage.PreviousName(release)));
+    }
+
+    [Theory]
+    [InlineData(".app-web.staging-0123456789abcdef0123456789abcdef", true)]
+    [InlineData(".Other-desktop.previous-fedcba9876543210fedcba9876543210", true)]
+    [InlineData(".env.staging-eu", false)]
+    [InlineData(".app-web.staging-0123456789abcdef0123456789abcde", false)]
+    [InlineData(".app-web.backup-0123456789abcdef0123456789abcdef", false)]
+    [InlineData("app-web.staging-0123456789abcdef0123456789abcdef", false)]
+    public void PublishStageRecognizesLeftoverNamesOnDiskButNotLookalikeUserFiles(string name, bool leftover) =>
+        Assert.Equal(leftover, PublishStage.IsLeftover(name));
+
+    [Theory]
     [InlineData("   ")]
     [InlineData(".")]
     [InlineData("..")]

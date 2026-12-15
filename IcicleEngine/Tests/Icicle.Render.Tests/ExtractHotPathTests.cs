@@ -932,6 +932,33 @@ public sealed class ExtractHotPathGpuTests
     }
 
     [Fact]
+    public async Task TextureOverItsSizeTierBudgetIsDowngradedOneTierAndReportsBothSizes()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        await using var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new TestGpuHost(gpu)));
+        await app.StartAsync();
+        var residency = app.World.GetObjectResource<AssetResidency>(AssetResidency.Resource)!;
+        var renderer = app.World.GetObjectResource<Renderer>(Renderer.Resource)!;
+        renderer.Pages.Budgets = new Dictionary<string, ulong> { ["wrap/rgba8unorm-srgb/512"] = 0 };
+        int Used256() => renderer.Pages.Stats().Single(s => s.Key == "wrap/rgba8unorm-srgb/256").Layers.Used;
+
+        const string reference = "icicle.texture:test/big.tex";
+        app.Assets.Create(reference, SolidTexture(0, 0, 0) with
+        {
+            Usage = TextureUsage.Wrap, Width = 512, Height = 512, SourceSize = (512, 512),
+            Levels = [new byte[512 * 512 * 4], new byte[256 * 256 * 4]],
+        });
+        app.Step(1.0 / 60.0);
+
+        var record = residency.Report().Assets.Single(a => a.Asset == reference);
+        Assert.Equal("downgraded", record.Placement);
+        Assert.Equal(512, record.FromSize);
+        Assert.Equal(256, record.ToSize);
+        Assert.Contains("Residency Budget", record.Reason);
+        Assert.Equal(1, Used256());
+    }
+
+    [Fact]
     public async Task AssetResidencyTextureHandleOfCachesZeroAllocAndInvalidatesOnReleaseAndReplace()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);

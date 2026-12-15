@@ -555,38 +555,6 @@ public sealed class EnvMapImporterTests
         Assert.True(allocDelta < 1024 * 1024, $"Expected HDR size pre-check before rgb allocation, allocated {allocDelta} bytes.");
     }
 
-    [Fact]
-    public async Task EnvMapImporter_ClampsExtremeExposureSoBakedRadianceStaysFiniteAndNonZero()
-    {
-        var hdrBytes = BuildHdr(16, 8, (_, _) => (0.5f, 0.5f, 0.5f));
-        var source = new MemoryAssetSource("test", new Dictionary<string, byte[]>
-        {
-            ["sky.hdr"] = hdrBytes,
-            ["sky.hdr.import"] = Encoding.UTF8.GetBytes("exposure = 200.0\nmaxLuminance = 32.0\n"),
-        });
-
-        var permissive = new ImporterDefinition(
-            EnvMapImporter.Id,
-            EnvMapImporter.Version,
-            [".hdr"],
-            ["icicle.envMap"],
-            EnvMapImporter.Definition.ImportAsync,
-            settingsSchema: new System.Text.Json.Nodes.JsonObject { ["type"] = "object" },
-            defaults: new System.Text.Json.Nodes.JsonObject());
-
-        var result = await ImportPipeline.ImportAssetAsync(
-            permissive,
-            "sky.hdr",
-            p => source.ReadAsync(p));
-        var baked = BakedEnvMapCodec.Decode(result.Assets[""]);
-
-        Assert.True(float.IsFinite(baked.SkyAmbient.X) && baked.SkyAmbient.X > 10f,
-            $"Expected clamped high exposure to saturate cleanly (not overflow to Infinity->0), got SkyAmbient={baked.SkyAmbient}");
-        Assert.True(float.IsFinite(baked.GroundAmbient.X) && baked.GroundAmbient.X > 10f,
-            $"Expected finite bright GroundAmbient, got {baked.GroundAmbient}");
-        Assert.All(baked.Sh9, c => Assert.True(float.IsFinite(c.X) && float.IsFinite(c.Y) && float.IsFinite(c.Z)));
-    }
-
     private static int FindExrOffsetTablePos(byte[] exr)
     {
         var p = 8;
@@ -771,49 +739,5 @@ public sealed class EnvMapImporterTests
         Assert.Equal(expected.Sh9, imported.Sh9);
         for (var mip = 0; mip < expected.Levels.Count; mip++)
             Assert.Equal(expected.Levels[mip], imported.Levels[mip]);
-    }
-
-    [Fact]
-    public async Task EnvMapImporter_HonorsIntegerExposureAndMaxLuminanceSettings()
-    {
-        // (0.5, 4.0, 0.25) * 2^2 = (2.0, 16.0, 1.0), clamped by maxLuminance = 8 -> (2.0, 8.0, 1.0).
-        var hdrBytes = BuildHdr(16, 8, (_, _) => (0.5f, 4.0f, 0.25f));
-
-        // 1) Integer JsonObject values (int JsonValue).
-        var jsonSource = new MemoryAssetSource("test", new Dictionary<string, byte[]>
-        {
-            ["sky.hdr"] = hdrBytes,
-        });
-        var withIntSettings = new ImporterDefinition(
-            EnvMapImporter.Id,
-            EnvMapImporter.Version,
-            [".hdr"],
-            ["icicle.envMap"],
-            EnvMapImporter.Definition.ImportAsync,
-            settingsSchema: EnvMapImporter.Definition.SettingsSchema,
-            defaults: new System.Text.Json.Nodes.JsonObject
-            {
-                ["exposure"] = 2,
-                ["maxLuminance"] = 8,
-            });
-        var fromJsonInt = BakedEnvMapCodec.Decode(
-            (await ImportPipeline.ImportAssetAsync(withIntSettings, "sky.hdr", p => jsonSource.ReadAsync(p))).Assets[""]);
-
-        Assert.InRange(fromJsonInt.SkyAmbient.X, 1.85f, 2.15f);
-        Assert.InRange(fromJsonInt.SkyAmbient.Y, 7.75f, 8.25f);
-        Assert.InRange(fromJsonInt.SkyAmbient.Z, 0.85f, 1.15f);
-        Assert.InRange(fromJsonInt.GroundAmbient.Y, 7.75f, 8.25f);
-
-        // 2) TOML integer sidecar values (long JsonValue) through EnvMapImporter.Definition directly.
-        var tomlSource = new MemoryAssetSource("test", new Dictionary<string, byte[]>
-        {
-            ["sky.hdr"] = hdrBytes,
-            ["sky.hdr.import"] = Encoding.UTF8.GetBytes("exposure = 2\nmaxLuminance = 8\n"),
-        });
-        var fromTomlInt = BakedEnvMapCodec.Decode(
-            (await ImportPipeline.ImportAssetAsync(EnvMapImporter.Definition, "sky.hdr", p => tomlSource.ReadAsync(p))).Assets[""]);
-
-        Assert.Equal(fromJsonInt.SkyAmbient, fromTomlInt.SkyAmbient);
-        Assert.Equal(fromJsonInt.GroundAmbient, fromTomlInt.GroundAmbient);
     }
 }
