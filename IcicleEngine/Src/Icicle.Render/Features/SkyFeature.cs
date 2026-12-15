@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
 using Icicle.Render.Extract;
@@ -142,7 +141,7 @@ fn sky_eval_analytic(mode: u32, dir: vec3f) -> vec4f {
         GpuBlendFactor.One,
         GpuBlendFactor.OneMinusSrcAlpha);
 
-    internal sealed class HdriSkyResources(
+    private sealed class HdriSkyResources(
         IGpuBindGroupLayout group0Layout,
         IGpuPipelineLayout pipeLayout,
         CachedPipeline<IGpuRenderPipeline> pipeline) : IDisposable
@@ -158,33 +157,6 @@ fn sky_eval_analytic(mode: u32, dir: vec3f) -> vec4f {
             PipeLayout.Dispose();
             Group0Layout.Dispose();
         }
-    }
-
-    private static readonly Lock HdriCacheLock = new();
-    private static readonly ConditionalWeakTable<TexturePages, HdriSkyResources> HdriCache = new();
-
-    internal static HdriSkyResources? GetHdriResources(GpuSession session, TexturePages pages)
-    {
-        if (session.IsDisposed) return null;
-        if (HdriCache.TryGetValue(pages, out var existing))
-            return existing;
-
-        HdriSkyResources created;
-        lock (HdriCacheLock)
-        {
-            if (HdriCache.TryGetValue(pages, out existing))
-                return existing;
-            if (session.IsDisposed)
-                return null;
-            created = CreateHdriResources(session, pages);
-            HdriCache.Add(pages, created);
-        }
-        session.OnDispose(() =>
-        {
-            lock (HdriCacheLock) HdriCache.Remove(pages);
-            created.Dispose();
-        });
-        return session.IsDisposed ? null : created;
     }
 
     private static HdriSkyResources CreateHdriResources(GpuSession session, TexturePages pages)
@@ -340,8 +312,7 @@ fn sky_eval_analytic(mode: u32, dir: vec3f) -> vec4f {
                 if (useHdriPipeline && renderer is not null)
                 {
                     var pages = renderer.Pages;
-                    var res = GetHdriResources(session, pages);
-                    if (res is null) return;
+                    var res = session.Shared(s => CreateHdriResources(s, pages));
                     var tableBuf = graph.TryPublished<GraphBuffer>(PublishedResources.TexturePages)
                         ?? graph.ImportBuffer("icicle.sky.textureTable", renderer.Textures.Upload(session));
                     var depthTex = depth.Value;

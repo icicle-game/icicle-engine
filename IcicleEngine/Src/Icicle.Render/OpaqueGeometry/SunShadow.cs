@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using Icicle.Gpu;
 using Icicle.Render.Extract;
 
@@ -11,9 +10,21 @@ public sealed class SunShadow : IDisposable
     public const int LocalShadowTileBytes = 80;
     public const int LocalShadowUniformBytes = 16 + MaxLocalShadowTiles * LocalShadowTileBytes;
 
-    private static readonly ConditionalWeakTable<GpuSession, IGpuBuffer> DummyLights = new();
-    private static readonly ConditionalWeakTable<GpuSession, IGpuBuffer> DummyLocalShadows = new();
     private static readonly byte[] EmptyLocalShadowsBuffer = new byte[LocalShadowUniformBytes];
+
+    private sealed class Fallbacks(IGpuBuffer lights, IGpuBuffer localShadows) : IDisposable
+    {
+        public IGpuBuffer Lights { get; } = lights;
+        public IGpuBuffer LocalShadows { get; } = localShadows;
+
+        public void Dispose()
+        {
+            Lights.Destroy();
+            Lights.Dispose();
+            LocalShadows.Destroy();
+            LocalShadows.Dispose();
+        }
+    }
 
     private readonly IGpuDevice _device;
     private readonly IGpuSampler _sampler;
@@ -27,28 +38,26 @@ public sealed class SunShadow : IDisposable
     {
         _device = session.Device;
         _sampler = CreateShadowSampler(session);
-        _fallbackLights = DummyLights.GetValue(session, static s =>
+        var fallbacks = session.Shared(static s =>
         {
-            var buf = s.CreateBuffer(new GpuBufferDescriptor
+            var lights = s.CreateBuffer(new GpuBufferDescriptor
             {
                 Label = "icicle.lights.dummy",
                 Size = (ulong)SceneLightingResources.EmptyLightsBuffer.Length,
                 Usage = GpuBufferUsage.Storage | GpuBufferUsage.CopyDst,
             });
-            s.Device.Queue.WriteBuffer(buf, 0, SceneLightingResources.EmptyLightsBuffer);
-            return buf;
-        });
-        _fallbackLocalShadows = DummyLocalShadows.GetValue(session, static s =>
-        {
-            var buf = s.CreateBuffer(new GpuBufferDescriptor
+            s.Device.Queue.WriteBuffer(lights, 0, SceneLightingResources.EmptyLightsBuffer);
+            var localShadows = s.CreateBuffer(new GpuBufferDescriptor
             {
                 Label = "icicle.localShadows.dummy",
                 Size = LocalShadowUniformBytes,
                 Usage = GpuBufferUsage.Uniform | GpuBufferUsage.CopyDst,
             });
-            s.Device.Queue.WriteBuffer(buf, 0, EmptyLocalShadowsBuffer);
-            return buf;
+            s.Device.Queue.WriteBuffer(localShadows, 0, EmptyLocalShadowsBuffer);
+            return new Fallbacks(lights, localShadows);
         });
+        _fallbackLights = fallbacks.Lights;
+        _fallbackLocalShadows = fallbacks.LocalShadows;
         Layout = _device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
         {
             Label = label,
