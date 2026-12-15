@@ -296,6 +296,83 @@ public sealed class DndDockAndShellTests
     }
 
     [Fact]
+    public async Task ADropMarkerLeftBehindIsClearedAgainAfterATransientFailure()
+    {
+        var clears = 0;
+        var app = new AppSession(new AppSessionOptions(
+            Id: "main",
+            Connect: _ => (request, _) =>
+            {
+                var parsed = JsonNode.Parse(request)!.AsObject();
+                var id = parsed["id"]?.DeepClone();
+                var isClear = parsed["method"]!.GetValue<string>() == "render.debug_draw" && parsed["params"]?["shapes"] is JsonArray { Count: 0 };
+                if (isClear && Interlocked.Increment(ref clears) == 1)
+                {
+                    return Task.FromResult<string?>(new JsonObject
+                    {
+                        ["jsonrpc"] = "2.0",
+                        ["id"] = id,
+                        ["error"] = new JsonObject { ["code"] = -32000, ["message"] = "stepping", ["data"] = new JsonObject { ["kind"] = IcicleErrorCodes.Busy } },
+                    }.ToJsonString());
+                }
+                return Task.FromResult<string?>(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = new JsonObject() }.ToJsonString());
+            },
+            Selection: new SelectionModel(),
+            Now: () => 0.0));
+        UiSurface? surface = null;
+        var drops = new Drops(new DropOptions(
+            App: app,
+            Assets: new StubCatalogue(),
+            Run: (_, _) => Task.FromResult(CommandOutcome.Success()),
+            Group: (_, _) => Task.CompletedTask,
+            Status: _ => { },
+            Toast: _ => { },
+            Folder: () => "assets",
+            Surface: () => surface,
+            Tokens: DefaultTokens));
+        var tree = new UiTree(new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = 300, Height = 200 },
+            Children =
+            [
+                new UiNode
+                {
+                    Key = "src",
+                    Style = new UiStyle { Position = PositionMode.Absolute, Left = 10, Top = 10, Width = 40, Height = 40, Background = UiColor.White },
+                    Drag = new UiDrag(() => DragPayloads.Assets(["hero.glb"], ["icicle.mesh"], "hero.glb")),
+                },
+                new UiNode
+                {
+                    Key = "viewport-cell-0",
+                    Style = new UiStyle { Position = PositionMode.Absolute, Left = 100, Top = 0, Width = 100, Height = 100, Background = UiColor.White },
+                    Drop = drops.Viewport(0, (_, _) => Task.FromResult((0.0, 0.0, 0.0)), () => { }),
+                },
+            ],
+        }, 300, 200);
+        tree.Layout();
+        surface = new UiSurface(tree);
+        void Frame() => drops.Frame(
+            _ => "main",
+            (_, _, _) => Task.FromResult((1.0, 2.0, 3.0)),
+            (_, _, _) => Task.FromResult<ViewportDropHit?>(null));
+        PointerInputEvent Ptr(PointerPhase phase, double x, double y, int buttons) => new("main", phase, 0, x, y, 0, buttons, InputModifier.None, null, null);
+
+        surface.Dispatch(Ptr(PointerPhase.Down, 20, 20, 1));
+        surface.Dispatch(Ptr(PointerPhase.Move, 150, 50, 1));
+        Frame();
+        await Task.Delay(10);
+        surface.Dispatch(Ptr(PointerPhase.Move, 250, 150, 1));
+        for (var i = 0; i < 5; i++)
+        {
+            Frame();
+            await Task.Delay(10);
+        }
+
+        Assert.Equal(2, Volatile.Read(ref clears));
+    }
+
+    [Fact]
     public async Task DockViewEnforcesBuildBoundariesDebouncesSaveAndTracksArrangement()
     {
         var panels = MakePanels(out var panelMap);

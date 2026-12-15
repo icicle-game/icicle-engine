@@ -51,6 +51,7 @@ public sealed class Drops
     private bool _picked;
     private ulong? _refused;
     private Marker? _marker;
+    private readonly HashSet<string> _markedLayers = new(StringComparer.Ordinal);
     private string _markedAt = string.Empty;
     private bool _marking;
 
@@ -202,17 +203,14 @@ public sealed class Drops
         var layer = _over is not null && _over.Material is null
             ? $"editor.drop:{window(_over.Cell)}"
             : null;
-        if (_marker is { } marked)
+        if (_marker is { } marked && !string.Equals(marked.Layer, layer, StringComparison.Ordinal))
+            _marker = null;
+        if (_marker is { } shown) DrawMarker(shown);
+        // Clearing every other marked layer each frame sends nothing once its clear went through, and sends it again after a transient failure.
+        foreach (var stale in _markedLayers)
         {
-            if (string.Equals(marked.Layer, layer, StringComparison.Ordinal))
-            {
-                DrawMarker(marked);
-            }
-            else
-            {
-                _options.App.LeaseLayer(Owner, marked.Layer).Clear();
-                _marker = null;
-            }
+            if (!string.Equals(stale, _marker?.Layer, StringComparison.Ordinal))
+                _options.App.LeaseLayer(Owner, stale).Clear();
         }
         if (_over is null || layer is null || _marking) return;
         var sig = HoverSig(_over);
@@ -365,7 +363,9 @@ public sealed class Drops
         }
     }
 
-    private void DrawMarker(Marker marker) =>
+    private void DrawMarker(Marker marker)
+    {
+        _markedLayers.Add(marker.Layer);
         _options.App.LeaseLayer(Owner, marker.Layer).Draw(marker.Windows, marker.Shape, static k =>
         {
             JsonObject Axis(double dx, double dy, double dz) => new()
@@ -391,6 +391,7 @@ public sealed class Drops
                     ["width"] = 2,
                 });
         });
+    }
 
     private static string HoverSig(HoverState h) =>
         string.Create(CultureInfo.InvariantCulture, $"{h.Cell}|{h.X:R}|{h.Y:R}|{h.Material}");
