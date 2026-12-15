@@ -4054,6 +4054,101 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.DoesNotContain("icicle.SceneOverrides", actualMixed);
     }
 
+    /// <summary>
+    /// Spawns "root", an instance of a holder whose "gun" is a healthy Scene and whose "door" is a Scene that fails to load,
+    /// with <paramref name="overrides"/>, and lets every load settle.
+    /// </summary>
+    private static async Task<(App App, Entity Root)> SpawnBrokenDoorHolderAsync(SceneOverrideSet overrides)
+    {
+        var (reqBase, health, armor, _, _, _, _, _) = MakeTestComponents();
+
+        const string gunToml = """
+            id = "bk00000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Armor" = 1
+
+            [[entities]]
+            id = "mount"
+
+            [entities.components."game.Armor"]
+            value = 1
+            """;
+
+        const string holderToml = """
+            id = "bk00000002"
+            format = "icicle.scene@1"
+
+            [components]
+            "icicle.SceneInstance" = 1
+
+            [[entities]]
+            id = "gun"
+
+            [entities.components."icicle.SceneInstance"]
+            scene = "icicle.scene:assets/gun.scene"
+
+            [[entities]]
+            id = "door"
+
+            [entities.components."icicle.SceneInstance"]
+            scene = "icicle.scene:assets/broken.scene"
+            """;
+
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/gun.scene"] = gunToml,
+            ["assets/holder.scene"] = holderToml,
+            ["assets/broken.scene"] = "this is not a scene",
+        });
+        var plugin = new PluginDefinition("game.broken_nested", requires: [InspectionPlugin.Instance], register: [reqBase, health, armor, src]);
+
+        var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var holder = app.Assets.Load("icicle.scene:assets/holder.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        var root = app.World.Spawn(
+            CoreComponents.SceneId.Init("root"),
+            SceneComponents.SceneInstance.Init(("scene", holder)),
+            SceneComponents.SceneOverrides.Init(overrides));
+        app.Step(1.0 / 60.0);
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+        Assert.Equal(AssetState.Failed, app.Assets.GetState(new AssetHandle(app.Assets.Lookup("icicle.scene:assets/broken.scene")!.Value)));
+        return (app, root);
+    }
+
+    [Fact]
+    public async Task AnOverridePathThroughABrokenNestedSceneIsReportedWhileOtherMembersStayEditable()
+    {
+        var (app, root) = await SpawnBrokenDoorHolderAsync(new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+            addedEntities: [new SceneAddedEntity("knob", "door/frame", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 3 } })]));
+        await using var _ = app;
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var mount = app.World.FindBySceneId("root/gun/mount")!.Value;
+
+        // A member of the healthy "gun" records its edit; the added Entity under "door" does not get in the way.
+        await client.ApplyWorldOpsAsync(new JsonArray(new JsonObject
+        {
+            ["op"] = "mutate",
+            ["entity"] = mount.Raw,
+            ["components"] = new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 9 } },
+        }));
+        Assert.True(app.World.GetObject<SceneOverrideSet>(root, SceneComponents.SceneOverrides)!.Entities.ContainsKey("gun/mount"));
+
+        // Whether "door/frame" exists cannot be known, so inspecting reports the broken Scene instead of calling it stale.
+        SceneOverrides.SetStructural(app.World, root, new SceneOverrides.StructuralEdit(Overrides: new SceneOverrideSet(removedEntities: ["door/frame"])));
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+        var error = Assert.Throws<IcicleError>(() => SceneOverrides.Inspect(app.World, root));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, error.Code);
+        Assert.Contains("broken.scene", error.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task AnInstanceWhoseOverridesFoldIntoALoadingNestedSceneWaitsThenMergesIntoItsAddedEntity()
     {

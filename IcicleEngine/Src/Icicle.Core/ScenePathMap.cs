@@ -48,7 +48,8 @@ internal sealed class ScenePathMap
     private readonly Level? _top;
     private readonly SceneOverrideSet _overrides;
     private readonly Dictionary<string, ScenePath?> _found = new(StringComparer.Ordinal);
-    private ScenePath[]? _added;
+    private ScenePath?[]? _added;
+    private string?[]? _anchors;
     private HashSet<string>? _madeInstances;
 
     /// <summary>A map holding exactly <paramref name="paths"/>; added Entities are the rows with an <see cref="ScenePath.AddedIndex"/>.</summary>
@@ -101,10 +102,10 @@ internal sealed class ScenePathMap
         var found = _top?.Resolve(path, MadeInstances).Path;
         if (found is null)
         {
-            foreach (var added in AddedPaths())
+            for (var i = 0; i < AddedCount; i++)
             {
-                if (!string.Equals(added.Path, path, StringComparison.Ordinal)) continue;
-                found = added;
+                if (!string.Equals(Added(i).Path, path, StringComparison.Ordinal)) continue;
+                found = Added(i);
                 break;
             }
         }
@@ -116,8 +117,14 @@ internal sealed class ScenePathMap
     internal IReadOnlyList<string> OwnersOf(string path) =>
         _top is not null ? _top.Resolve(path, MadeInstances).Owners : Find(path)?.Owners ?? [];
 
-    /// <summary>Where added Entity <paramref name="index"/> of the overrides lands.</summary>
-    internal ScenePath Added(int index) => AddedPaths()[index];
+    /// <summary>Where added Entity <paramref name="index"/> of the overrides lands; only its own parent chain is resolved.</summary>
+    internal ScenePath Added(int index)
+    {
+        _added ??= new ScenePath?[_overrides.AddedEntities.Count];
+        return _added[index] ??= Land(index);
+    }
+
+    private int AddedCount => _added?.Length ?? _overrides.AddedEntities.Count;
 
     /// <summary>The local ids of <paramref name="owners"/>: each owner's path without its parent owner's path.</summary>
     internal static List<string> LocalIds(IReadOnlyList<string> owners)
@@ -145,28 +152,22 @@ internal sealed class ScenePathMap
         return false;
     }
 
-    private ScenePath[] AddedPaths()
+    private ScenePath Land(int index)
     {
-        if (_added is not null) return _added;
-        var added = _overrides.AddedEntities;
-        var (_, anchors) = SceneOverrides.ComputeAddedEntityAnchors(added);
-        var result = new ScenePath[added.Count];
-        for (var i = 0; i < added.Count; i++)
+        var added = _overrides.AddedEntities[index];
+        _anchors ??= SceneOverrides.ComputeAddedEntityAnchors(_overrides.AddedEntities).AnchorParents;
+        IReadOnlyList<string> owners = [];
+        if (_anchors[index] is { } anchor && _top is not null)
         {
-            IReadOnlyList<string> owners = [];
-            if (anchors[i] is { } anchor && _top is not null)
-            {
-                var (anchorOwners, anchorPath) = _top.Resolve(anchor, MadeInstances);
-                owners = (anchorPath is not null && _top.IsInstance(anchorPath.Components)) || MadeInstances.Contains(anchor)
-                    ? [.. anchorOwners, anchor]
-                    : anchorOwners;
-            }
-            var path = owners.Count == 0
-                ? added[i].Id
-                : $"{owners[^1]}/{SceneOverrides.StripOwnerChainPrefixes(added[i].Id, LocalIds(owners))}";
-            result[i] = new ScenePath(path, ScenePathSource.AddedEntity, owners, i) { Components = (JsonObject)added[i].Components.DeepClone() };
+            var (anchorOwners, anchorPath) = _top.Resolve(anchor, MadeInstances);
+            owners = (anchorPath is not null && _top.IsInstance(anchorPath.Components)) || MadeInstances.Contains(anchor)
+                ? [.. anchorOwners, anchor]
+                : anchorOwners;
         }
-        return _added = result;
+        var path = owners.Count == 0
+            ? added.Id
+            : $"{owners[^1]}/{SceneOverrides.StripOwnerChainPrefixes(added.Id, LocalIds(owners))}";
+        return new ScenePath(path, ScenePathSource.AddedEntity, owners, index) { Components = (JsonObject)added.Components.DeepClone() };
     }
 
     // Entities of the Scene that the overrides themselves turn into Scene Instances; paths below them belong to them.

@@ -1823,7 +1823,7 @@ public static partial class SceneOverrides
         var rootOwner = member.RootOwner;
         var relPath = member.RelativePath;
         var paths = ScenePathMap.Of(world, rootOwner);
-        var baseEntity = paths.Find(relPath);
+        var baseEntity = Resolving(() => paths.Find(relPath));
         var currentRootOv = world.GetObject<SceneOverrideSet>(rootOwner, SceneComponents.SceneOverrides) ?? SceneOverrideSet.Empty;
         var assets = AssetStore.Of(world);
         var compById = BuildComponentMap(world.Registry);
@@ -1989,7 +1989,7 @@ public static partial class SceneOverrides
         while (curOwner != rootOwner && world.Alive(curOwner) && SceneInstanceLedger.TryGet(world, curOwner, out var ownerRec))
         {
             if (!synced.Add(curOwner)) break;
-            var slice = ExtractNestedSlice(world, paths, ownerRec.RelativePath, nextRootOv);
+            var slice = Resolving(() => ExtractNestedSlice(world, paths, ownerRec.RelativePath, nextRootOv));
             if (slice.IsEmpty) world.Remove(curOwner, SceneComponents.SceneOverrides);
             else world.Insert(curOwner, SceneComponents.SceneOverrides.Init(slice));
             SceneSpawn.KeepSpawn(world, curOwner);
@@ -2024,10 +2024,12 @@ public static partial class SceneOverrides
         var subAdded = new List<SceneAddedEntity>();
         if (rootOv.AddedEntities.Count > 0)
         {
-            var (indexById, _) = ComputeAddedEntityAnchors(rootOv.AddedEntities);
+            var (indexById, anchors) = ComputeAddedEntityAnchors(rootOv.AddedEntities);
             var ownerLocalIds = ScenePathMap.LocalIds([.. paths.OwnersOf(ownerRelPath), ownerRelPath]);
             for (var i = 0; i < rootOv.AddedEntities.Count; i++)
             {
+                // A path inside the owner starts with the owner's path, so only those anchors are resolved.
+                if (anchors[i] is not { } anchor || !(anchor == ownerRelPath || anchor.StartsWith(prefix, StringComparison.Ordinal))) continue;
                 if (!paths.Added(i).Owners.Contains(ownerRelPath, StringComparer.Ordinal)) continue;
 
                 var added = rootOv.AddedEntities[i];

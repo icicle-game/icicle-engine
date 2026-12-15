@@ -53,7 +53,7 @@ public static partial class SceneOverrides
         var ov = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides);
         if (ov is not { IsEmpty: false }) return new Inspection(instance, scene, SceneOverrideSet.Empty, []);
         ov = Canonicalize(world, ov, "overrides");
-        return new Inspection(instance, scene, ov, ov.IsEmpty ? [] : FindStaleTargets(world, instance, ov));
+        return new Inspection(instance, scene, ov, ov.IsEmpty ? [] : Resolving(() => FindStaleTargets(world, instance, ov)));
     }
 
     /// <summary>
@@ -74,7 +74,7 @@ public static partial class SceneOverrides
         if (priorOv is null || priorOv.IsEmpty) return new EditResult(instance, false, SceneOverrideSet.Empty, []);
 
         var paths = ScenePathMap.Of(world, instance);
-        var (extracted, remaining) = SplitOverrides(priorOv, target, component, field, paths);
+        var (extracted, remaining) = Resolving(() => SplitOverrides(priorOv, target, component, field, paths));
         if (extracted.IsEmpty) return new EditResult(instance, false, priorOv, []);
 
         var inPlace = InPlaceTargets(world, instance, extracted);
@@ -89,7 +89,7 @@ public static partial class SceneOverrides
         var plan = new List<(Entity Entity, SceneMemberRecord Rec, List<ComponentDefinition> Comps, ScenePath? BaseEnt, SceneEntityOverride? RemOv)>();
         foreach (var (relPath, targetEnt, rec, exOv) in inPlace)
         {
-            var baseEnt = paths.Find(relPath);
+            var baseEnt = Resolving(() => paths.Find(relPath));
             var inBase = baseEnt is { InBase: true };
             var remOv = remaining.Entities.GetValueOrDefault(relPath);
             var affectedIds = new SortedSet<string>(StringComparer.Ordinal);
@@ -221,23 +221,14 @@ public static partial class SceneOverrides
         if (priorOv is null || priorOv.IsEmpty) return new SourceApply(instance, filePath, info.Ref, false, false);
 
         var paths = ScenePathMap.Of(world, instance);
-        var (toApply, remaining) = SplitOverrides(priorOv, target, component, field: null, paths);
+        var (toApply, remaining) = Resolving(() => SplitOverrides(priorOv, target, component, field: null, paths));
         if (toApply.IsEmpty) return new SourceApply(instance, filePath, info.Ref, false, true);
 
         var sourceBytes = await assets.ReadFileAsync(filePath, cancellationToken).ConfigureAwait(false);
         var sourceText = Encoding.UTF8.GetString(sourceBytes);
         var existingId = AssetId.AssetIdOf(sourceText);
 
-        JsonObject updatedSourceDoc;
-        try
-        {
-            var sourceDoc = SceneCodec.ParseRaw(sourceText);
-            updatedSourceDoc = ApplyToSourceDocument(world, sourceDoc, toApply, paths.WithOverrides(toApply));
-        }
-        catch (SceneError ex)
-        {
-            throw ex.ToInvalidParams();
-        }
+        var updatedSourceDoc = Resolving(() => ApplyToSourceDocument(world, SceneCodec.ParseRaw(sourceText), toApply, paths.WithOverrides(toApply)));
 
         var toml = SceneCodec.SceneText(updatedSourceDoc, world.Registry);
         if (existingId is not null) toml = AssetId.WithAssetId(toml, existingId);
@@ -457,7 +448,21 @@ public static partial class SceneOverrides
                 innerException: notRestored);
         }
         if (failure is SceneError scene) throw scene.ToInvalidParams();
+        if (failure is SceneNotReadyException notReady) throw NotReady(notReady);
     }
+
+    /// <summary>
+    /// Runs <paramref name="lookup"/> for an edit, reporting a Scene it cannot resolve through as invalid params and one
+    /// that is still loading as bad state.
+    /// </summary>
+    private static T Resolving<T>(Func<T> lookup)
+    {
+        try { return lookup(); }
+        catch (SceneError ex) { throw ex.ToInvalidParams(); }
+        catch (SceneNotReadyException ex) { throw NotReady(ex); }
+    }
+
+    private static IcicleError NotReady(SceneNotReadyException ex) => new(IcicleErrorCodes.BadState, ex.Message, innerException: ex);
 
     /// <summary>
     /// What a Scene Instance edit may change, captured before it changes: member Component values, and each touched
