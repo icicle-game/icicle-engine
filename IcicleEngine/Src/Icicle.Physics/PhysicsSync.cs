@@ -28,8 +28,11 @@ internal sealed class TrackedBody
     public RigidBodyKind Kind;
     public BodyFingerprint Fingerprint;
     public BodyDynamicProperties LastDynamic;
-    // Last [tx, ty, tz, qx, qy, qz, qw, vx, vy, vz, wx, wy, wz] synchronized with the backend.
-    public readonly float[] Last = new float[13];
+    // Pose last synchronized with the backend; only TeleportLedger reads or writes it.
+    public Vector3 LastTranslation;
+    public Vector4 LastRotation;
+    // Last [vx, vy, vz, wx, wy, wz] synchronized with the backend.
+    public readonly float[] LastVelocity = new float[6];
 }
 
 internal sealed class PhysicsSyncState
@@ -42,9 +45,7 @@ internal sealed class PhysicsSyncState
     public Dictionary<Entity, string> RefusedBodies { get; } = [];
     public Dictionary<Entity, string> RefusedCharacters { get; } = [];
     public HashSet<Entity> PendingJoints { get; } = [];
-    public HashSet<Entity> Teleported { get; } = [];
-    // Teleports the current step applied; Record restarts interpolation for them.
-    public HashSet<Entity> StepTeleported { get; } = [];
+    public TeleportLedger Teleports { get; } = new();
     public Dictionary<Entity, BodyDynamicProperties> VolumeOverrides { get; } = [];
     public bool HadVolumeOverrides { get; set; }
     public Dictionary<Entity, (Vector3 Acceleration, float Drag)> CharacterVolumeForces { get; } = [];
@@ -191,15 +192,11 @@ public static class PhysicsStep
         SameBits(a.X, last[off]) && SameBits(a.Y, last[off + 1]) && SameBits(a.Z, last[off + 2]);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool SameVec4(Vector4 a, float[] last, int off) =>
-        SameBits(a.X, last[off]) && SameBits(a.Y, last[off + 1]) && SameBits(a.Z, last[off + 2]) && SameBits(a.W, last[off + 3]);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool SameVec3(Vector3 a, Vector3 b) =>
+    internal static bool SameVec3(Vector3 a, Vector3 b) =>
         SameBits(a.X, b.X) && SameBits(a.Y, b.Y) && SameBits(a.Z, b.Z);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool SameVec4(Vector4 a, Vector4 b) =>
+    internal static bool SameVec4(Vector4 a, Vector4 b) =>
         SameBits(a.X, b.X) && SameBits(a.Y, b.Y) && SameBits(a.Z, b.Z) && SameBits(a.W, b.W);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -241,7 +238,7 @@ public static class PhysicsStep
             world.Insert(entity, CoreComponents.Transform.Init(
                 ("translation", new[] { translation.X, translation.Y, translation.Z })));
         }
-        world.GetObjectResource<PhysicsSyncState>(PhysicsResources.SyncState)?.Teleported.Add(entity);
+        world.GetObjectResource<PhysicsSyncState>(PhysicsResources.SyncState)?.Teleports.Request(entity);
     }
 
     internal static IPhysicsWorld? EnsureWorld(World world, PhysicsSyncState state)
@@ -270,15 +267,13 @@ public static class PhysicsStep
         return new Quaternion(0f, 0f, MathF.Sin(half), MathF.Cos(half));
     }
 
-    private static bool SameBits(float a, float b) =>
+    internal static bool SameBits(float a, float b) =>
         BitConverter.SingleToInt32Bits(a) == BitConverter.SingleToInt32Bits(b);
 
-    private static void StoreLast(float[] last, float[] tr, float[] rot, Vector3 lin, Vector3 ang)
+    private static void StoreLastVelocity(float[] last, Vector3 lin, Vector3 ang)
     {
-        last[0] = tr[0]; last[1] = tr[1]; last[2] = tr[2];
-        last[3] = rot[0]; last[4] = rot[1]; last[5] = rot[2]; last[6] = rot[3];
-        last[7] = lin.X; last[8] = lin.Y; last[9] = lin.Z;
-        last[10] = ang.X; last[11] = ang.Y; last[12] = ang.Z;
+        last[0] = lin.X; last[1] = lin.Y; last[2] = lin.Z;
+        last[3] = ang.X; last[4] = ang.Y; last[5] = ang.Z;
     }
 
     private static Vector3 ToVec3(float[] a) => new(a[0], a[1], a[2]);
@@ -740,7 +735,10 @@ public static class PhysicsStep
                         Fingerprint = now.Fingerprint,
                         LastDynamic = desc.Dynamic,
                     };
-                    StoreLast(tracked.Last, now.RawTranslation, now.RawRotation, desc.LinearVelocity, desc.AngularVelocity);
+                    TeleportLedger.WroteBody(tracked,
+                        new Vector3(now.RawTranslation[0], now.RawTranslation[1], now.RawTranslation[2]),
+                        new Vector4(now.RawRotation[0], now.RawRotation[1], now.RawRotation[2], now.RawRotation[3]));
+                    StoreLastVelocity(tracked.LastVelocity, desc.LinearVelocity, desc.AngularVelocity);
                     s.Bodies[entity] = tracked;
                     if (desc.Kind == RigidBodyKind.Kinematic) s.Kinematics.Add(entity);
                     WriteHandle(handles, entity, handle, ref loc);
@@ -799,15 +797,12 @@ public static class PhysicsStep
                         var entity = entities[row];
                         if (!s.Bodies.TryGetValue(entity, out var tracked) || tracked.Kind == RigidBodyKind.Kinematic) continue;
                         ReadTransformPose(words, floats, row * stride, out var tr, out var rot);
-                        if (SameVec3(tr, tracked.Last, 0) && SameVec4(rot, tracked.Last, 3)) continue;
-                        tracked.Last[0] = tr.X; tracked.Last[1] = tr.Y; tracked.Last[2] = tr.Z;
-                        tracked.Last[3] = rot.X; tracked.Last[4] = rot.Y; tracked.Last[5] = rot.Z; tracked.Last[6] = rot.W;
+                        if (!s.Teleports.BodyMoved(entity, tracked, tr, rot)) continue;
                         var pos = tracked.IsPlanar ? new Vector3(tr.X, tr.Y, 0f) : tr;
                         var quat = tracked.IsPlanar
                             ? AboutZ(TransformMath.Angle2D(in rot))
                             : NormalizeOrIdentity(new Quaternion(rot.X, rot.Y, rot.Z, rot.W));
                         pw.SetBodyPose(entity, pos, quat, activate: tracked.Kind == RigidBodyKind.Dynamic);
-                        s.Teleported.Add(entity);
                         if (tracked.Kind == RigidBodyKind.Static) bodiesChanged = true;
                     }
                 });
@@ -829,9 +824,8 @@ public static class PhysicsStep
                     var b = row * stride;
                     var lin = new Vector3(floats[b + VelLinOff], floats[b + VelLinOff + 1], floats[b + VelLinOff + 2]);
                     var ang = new Vector3(floats[b + VelAngOff], floats[b + VelAngOff + 1], floats[b + VelAngOff + 2]);
-                    if (SameVec3(lin, tracked.Last, 7) && SameVec3(ang, tracked.Last, 10)) continue;
-                    tracked.Last[7] = lin.X; tracked.Last[8] = lin.Y; tracked.Last[9] = lin.Z;
-                    tracked.Last[10] = ang.X; tracked.Last[11] = ang.Y; tracked.Last[12] = ang.Z;
+                    if (SameVec3(lin, tracked.LastVelocity, 0) && SameVec3(ang, tracked.LastVelocity, 3)) continue;
+                    StoreLastVelocity(tracked.LastVelocity, lin, ang);
                     pw.SetBodyVelocity(e, lin, ang);
                 }
             });
@@ -848,9 +842,8 @@ public static class PhysicsStep
                     var b = row * stride;
                     var lin = new Vector3(floats[b + Vel2LinOff], floats[b + Vel2LinOff + 1], 0f);
                     var ang = new Vector3(0f, 0f, floats[b + Vel2AngOff]);
-                    if (SameVec3(lin, tracked.Last, 7) && SameVec3(ang, tracked.Last, 10)) continue;
-                    tracked.Last[7] = lin.X; tracked.Last[8] = lin.Y; tracked.Last[9] = 0f;
-                    tracked.Last[10] = 0f; tracked.Last[11] = 0f; tracked.Last[12] = ang.Z;
+                    if (SameVec3(lin, tracked.LastVelocity, 0) && SameVec3(ang, tracked.LastVelocity, 3)) continue;
+                    StoreLastVelocity(tracked.LastVelocity, lin, ang);
                     pw.SetBodyVelocity(e, lin, ang);
                 }
             });
@@ -950,7 +943,7 @@ public static class PhysicsStep
                     var q = tracked.IsPlanar
                         ? AboutZ(TransformMath.Angle2D(in rot))
                         : NormalizeOrIdentity(new Quaternion(rot.X, rot.Y, rot.Z, rot.W));
-                    if (s.Teleported.Contains(e))
+                    if (s.Teleports.IsRequested(e))
                     {
                         pw.SetBodyPose(e, pos, q, activate: true);
                         pw.SetBodyVelocity(e, Vector3.Zero, Vector3.Zero);
@@ -959,8 +952,7 @@ public static class PhysicsStep
                     {
                         pw.MoveKinematic(e, pos, q, dt);
                     }
-                    tracked.Last[0] = tr.X; tracked.Last[1] = tr.Y; tracked.Last[2] = tr.Z;
-                    tracked.Last[3] = rot.X; tracked.Last[4] = rot.Y; tracked.Last[5] = rot.Z; tracked.Last[6] = rot.W;
+                    TeleportLedger.WroteBody(tracked, tr, rot);
                 }
             }
 
@@ -1002,6 +994,7 @@ public static class PhysicsStep
                     if (!chars3d.Has(ce) && !chars2d.Has(ce))
                     {
                         pw.RemoveCharacter(ce);
+                        s.Teleports.ForgetCharacter(ce);
                         s.RefusedCharacters.Remove(ce);
                     }
                 }
@@ -1011,10 +1004,7 @@ public static class PhysicsStep
             chars3d.ForEachChunk((chunk, from, to) => PrepareCharacters(ctx.Logger, s, pw, chunk, from, to, false));
             chars2d.ForEachChunk((chunk, from, to) => PrepareCharacters(ctx.Logger, s, pw, chunk, from, to, true));
 
-            // Hand this step's teleports to Record here, so they are consumed even when Record is disabled.
-            s.StepTeleported.Clear();
-            s.StepTeleported.UnionWith(s.Teleported);
-            s.Teleported.Clear();
+            s.Teleports.EndPrepare();
         });
 
     private static void PrepareCharacters(ISystemLogger log, PhysicsSyncState s, IPhysicsWorld pw, Chunk chunk, int from, int to, bool planar)
@@ -1033,6 +1023,7 @@ public static class PhysicsStep
             if (isChild)
             {
                 pw.RemoveCharacter(e);
+                s.Teleports.ForgetCharacter(e);
                 WarnOnce(log, s.RefusedCharacters, e, planar
                     ? "A CharacterController2D must be a root Entity; it gets no character in the Physics World."
                     : "A CharacterController must be a root Entity; it gets no character in the Physics World.");
@@ -1048,7 +1039,7 @@ public static class PhysicsStep
                 : new Vector3(mv[cm + CmVelOff], mv[cm + CmVelOff + 1], mv[cm + CmVelOff + 2]);
             var flags = (CharacterMoveFlags)cmCol.Words[cm + (planar ? Cm2FlagsOff : CmFlagsOff)];
             var desc = ReadCharacterDesc(planar, ccCol.Words, row * ccCol.StrideWords);
-            if ((flags & CharacterMoveFlags.Teleport) != 0) s.Teleported.Add(e);
+            if (s.Teleports.CharacterTeleports(e, tr, planar, (flags & CharacterMoveFlags.Teleport) != 0)) flags |= CharacterMoveFlags.Teleport;
             s.CharacterVolumeForces.TryGetValue(e, out var volume);
             pw.UpsertCharacter(e, in desc, tr);
             pw.PrepareCharacter(e, new CharacterStepInput(
@@ -1143,6 +1134,7 @@ public static class PhysicsStep
             var chars2d = ctx.Query("chars2d");
             foreach (var cr in s.CharacterResults)
             {
+                s.Teleports.WroteCharacter(cr.Entity, cr.Position);
                 if (cr.IsPlanar)
                 {
                     if (!chars2d.Locate(cr.Entity, ref loc) || loc.Chunk is null) continue;
@@ -1272,13 +1264,11 @@ public static class PhysicsStep
                             var nqw = qLen > 1e-8f ? qw / qLen : 1f;
                             WriteTransformTranslation(tfCol.Words, tb, snap.Position.X, snap.Position.Y, tr.Z);
                             WriteTransformRotation(tfCol.Words, tb, 0f, 0f, nqz, nqw);
-                            tracked.Last[0] = snap.Position.X; tracked.Last[1] = snap.Position.Y; tracked.Last[2] = tr.Z;
-                            tracked.Last[3] = 0f; tracked.Last[4] = 0f; tracked.Last[5] = nqz; tracked.Last[6] = nqw;
+                            TeleportLedger.WroteBody(tracked, new Vector3(snap.Position.X, snap.Position.Y, tr.Z), new Vector4(0f, 0f, nqz, nqw));
                         }
                         else
                         {
-                            tracked.Last[0] = tr.X; tracked.Last[1] = tr.Y; tracked.Last[2] = tr.Z;
-                            tracked.Last[3] = rot.X; tracked.Last[4] = rot.Y; tracked.Last[5] = rot.Z; tracked.Last[6] = rot.W;
+                            TeleportLedger.WroteBody(tracked, tr, rot);
                         }
                     }
                     if (c.TryGetColumn(PhysicsComponents.Velocity2D, out var vCol))
@@ -1287,8 +1277,9 @@ public static class PhysicsStep
                         WriteVec2(vCol.Words, vb + Vel2LinOff, snap.LinearVelocity.X, snap.LinearVelocity.Y);
                         vCol.Words[vb + Vel2AngOff] = FieldSchema.FloatToCanonicalBits(snap.AngularVelocity.Z);
                     }
-                    tracked.Last[7] = snap.LinearVelocity.X; tracked.Last[8] = snap.LinearVelocity.Y; tracked.Last[9] = 0f;
-                    tracked.Last[10] = 0f; tracked.Last[11] = 0f; tracked.Last[12] = snap.AngularVelocity.Z;
+                    StoreLastVelocity(tracked.LastVelocity,
+                        new Vector3(snap.LinearVelocity.X, snap.LinearVelocity.Y, 0f),
+                        new Vector3(0f, 0f, snap.AngularVelocity.Z));
                 }
                 else
                 {
@@ -1300,8 +1291,7 @@ public static class PhysicsStep
                         var tb = r * tfCol.StrideWords;
                         WriteTransformTranslation(tfCol.Words, tb, snap.Position.X, snap.Position.Y, snap.Position.Z);
                         WriteTransformRotation(tfCol.Words, tb, snap.Rotation.X, snap.Rotation.Y, snap.Rotation.Z, snap.Rotation.W);
-                        tracked.Last[0] = snap.Position.X; tracked.Last[1] = snap.Position.Y; tracked.Last[2] = snap.Position.Z;
-                        tracked.Last[3] = snap.Rotation.X; tracked.Last[4] = snap.Rotation.Y; tracked.Last[5] = snap.Rotation.Z; tracked.Last[6] = snap.Rotation.W;
+                        TeleportLedger.WroteBody(tracked, snap.Position, new Vector4(snap.Rotation.X, snap.Rotation.Y, snap.Rotation.Z, snap.Rotation.W));
                     }
                     if (c.TryGetColumn(PhysicsComponents.Velocity, out var vCol))
                     {
@@ -1309,8 +1299,7 @@ public static class PhysicsStep
                         WriteVec3(vCol.Words, vb + VelLinOff, snap.LinearVelocity);
                         WriteVec3(vCol.Words, vb + VelAngOff, snap.AngularVelocity);
                     }
-                    tracked.Last[7] = snap.LinearVelocity.X; tracked.Last[8] = snap.LinearVelocity.Y; tracked.Last[9] = snap.LinearVelocity.Z;
-                    tracked.Last[10] = snap.AngularVelocity.X; tracked.Last[11] = snap.AngularVelocity.Y; tracked.Last[12] = snap.AngularVelocity.Z;
+                    StoreLastVelocity(tracked.LastVelocity, snap.LinearVelocity, snap.AngularVelocity);
                 }
             }
         });
@@ -1385,7 +1374,7 @@ public static class PhysicsStep
                         if (atRest && atStep) continue;
 
                         // A teleport starts interpolation at the new pose instead of sweeping from the old one.
-                        var restart = (pRot.X == 0f && pRot.Y == 0f && pRot.Z == 0f && pRot.W == 0f) || s.StepTeleported.Contains(entities[row]);
+                        var restart = (pRot.X == 0f && pRot.Y == 0f && pRot.Z == 0f && pRot.W == 0f) || s.Teleports.TeleportedThisStep(entities[row]);
                         var nextPrevTr = restart ? tTr : pTr;
                         var nextPrevRot = restart ? tRot : pRot;
 

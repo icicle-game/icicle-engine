@@ -45,12 +45,11 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         uint LayerMembership,
         uint LayerFilter);
 
-    private sealed class CharacterEntry(uint handle, bool isPlanar, CharacterStructuralKey key, Vector3 lastWrittenPos)
+    private sealed class CharacterEntry(uint handle, bool isPlanar, CharacterStructuralKey key)
     {
         public readonly uint Handle = handle;
         public readonly bool IsPlanar = isPlanar;
         public readonly CharacterStructuralKey Key = key;
-        public Vector3 LastWrittenPos = lastWrittenPos;
     }
 
     private readonly IJoltBridge _bridge;
@@ -419,7 +418,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
 
         var ch = _bridge.CharacterCreate(_world, in ijDesc, effPos.X, effPos.Y, effPos.Z);
         if (ch == 0u || ch == JoltAbi.InvalidHandle) return;
-        _characters[entity] = new CharacterEntry(ch, desc.IsPlanar, key, effPos);
+        _characters[entity] = new CharacterEntry(ch, desc.IsPlanar, key);
     }
 
     public void RemoveCharacter(Entity entity)
@@ -434,15 +433,6 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         if (!_characters.TryGetValue(entity, out var entry)) return;
 
         var effPos = entry.IsPlanar ? new Vector3(input.Position.X, input.Position.Y, 0f) : input.Position;
-        var flags = input.Flags;
-        if ((flags & CharacterMoveFlags.Teleport) == 0 && IsFinite(effPos) &&
-            (Bits(effPos.X) != Bits(entry.LastWrittenPos.X) ||
-             Bits(effPos.Y) != Bits(entry.LastWrittenPos.Y) ||
-             (!entry.IsPlanar && Bits(effPos.Z) != Bits(entry.LastWrittenPos.Z))))
-        {
-            flags |= CharacterMoveFlags.Teleport;
-        }
-
         var ijInput = new IjCharacterInput
         {
             PositionX = effPos.X,
@@ -451,7 +441,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
             DesiredVelX = input.DesiredVelocity.X,
             DesiredVelY = input.DesiredVelocity.Y,
             DesiredVelZ = entry.IsPlanar ? 0f : input.DesiredVelocity.Z,
-            Flags = (uint)flags,
+            Flags = (uint)input.Flags,
             StepUpHeight = input.StepUpHeight,
             StickToFloorDistance = input.StickToFloorDistance,
             GravityScale = input.GravityScale,
@@ -514,8 +504,6 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
             var entity = new Entity(r.EntityRaw);
             var isPlanar = r.IsPlanar != 0u;
             var pos = new Vector3(r.PositionX, r.PositionY, isPlanar ? 0f : r.PositionZ);
-            if (_characters.TryGetValue(entity, out var entry))
-                entry.LastWrittenPos = pos;
 
             destination.Add(new CharacterStepResult(
                 entity,
