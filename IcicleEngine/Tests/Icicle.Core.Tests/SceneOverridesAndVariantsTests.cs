@@ -1701,8 +1701,13 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Single(app.World.Children(inst));
     }
 
-    [Fact]
-    public async Task WorldApplyAndComponentSnippetPasteRollbackAtomicallyWhenOverrideRecordingFails()
+    private sealed record InstanceFixture(App App, Entity Normal, Entity Instance, Entity Hull, Entity Wing) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => App.DisposeAsync();
+    }
+
+    // "normal" sits outside any Scene Instance; "inst" instantiates a prefab whose members are "inst/hull" and "inst/wing".
+    private static async Task<InstanceFixture> StartInstanceFixtureAsync()
     {
         var (reqBase, health, armor, tag, render, link, _, _) = MakeTestComponents();
         var opaqueKind = AssetKindDefinition.DefineSync("game.opaque", static (b, _) => System.Text.Encoding.UTF8.GetString(b), extensions: [".opaque"]);
@@ -1742,16 +1747,14 @@ public sealed class SceneOverridesAndVariantsTests
             requires: [InspectionPlugin.Instance],
             register: [reqBase, health, armor, tag, render, link, opaqueKind, opaqueHolder, src]);
 
-        await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
+        var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
-
         var prefabHandle = app.Assets.Load("icicle.scene:assets/prefab.scene");
-        var anonOpaque = app.Assets.Create("game.opaque:#secret", "blob");
+        app.Assets.Create("game.opaque:#secret", "blob");
         await app.Assets.SettledAsync();
         app.Step(1.0 / 60.0);
 
-        var outsider = app.World.Spawn(CoreComponents.SceneId.Init("outsider"));
+        app.World.Spawn(CoreComponents.SceneId.Init("outsider"));
         var normal = app.World.Spawn(
             CoreComponents.SceneId.Init("normal"),
             health.Init(("hp", 50f), ("maxHp", 100f)));
@@ -1759,91 +1762,151 @@ public sealed class SceneOverridesAndVariantsTests
             CoreComponents.SceneId.Init("inst"),
             SceneComponents.SceneInstance.Init(("scene", prefabHandle)));
         app.Step(1.0 / 60.0);
+        return new InstanceFixture(app, normal, inst, app.World.FindBySceneId("inst/hull")!.Value, app.World.FindBySceneId("inst/wing")!.Value);
+    }
 
-        var hull = app.World.FindBySceneId("inst/hull")!.Value;
-        var wing = app.World.FindBySceneId("inst/wing")!.Value;
-        var hashBefore = WorldHasher.Compute(app.World).Hash;
+    // Writes the same whole Component value through world.apply inserts or one pasted Component Snippet.
+    private static async Task<IcicleError> RejectWriteAsync(App app, bool paste, Entity[] targets, string component, string field, string value)
+    {
+        if (paste)
+        {
+            var snippet = $"""
+                format = "icicle.components@1"
+                [versions]
+                "{component}" = 1
+                [components."{component}"]
+                {field} = "{value}"
+                """;
+            return Assert.Throws<IcicleError>(() => ComponentSnippet.Paste(app.World, targets, snippet));
+        }
+        var ops = new JsonArray();
+        foreach (var target in targets)
+        {
+            ops.Add((JsonNode?)new JsonObject
+            {
+                ["op"] = "insert",
+                ["entity"] = target.Raw,
+                ["components"] = new JsonObject { [component] = new JsonObject { [field] = value } },
+            });
+        }
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        return await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(ops));
+    }
 
-        // 1. world.apply mutate writing external EntityRef onto derived entity must roll back BOTH entities.
-        var mutErr = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(new JsonArray(
+    [Theory]
+    [InlineData(false, "game.Link", "target", "outsider")]
+    [InlineData(true, "game.Link", "target", "outsider")]
+    [InlineData(false, "game.OpaqueHolder", "asset", "game.opaque:#secret")]
+    [InlineData(true, "game.OpaqueHolder", "asset", "game.opaque:#secret")]
+    public async Task OverrideRecordingFailureOnALaterTargetRollsBackEveryTarget(bool paste, string component, string field, string value)
+    {
+        await using var f = await StartInstanceFixtureAsync();
+        var world = f.App.World;
+        var hashBefore = WorldHasher.Compute(world).Hash;
+
+        // The normal Entity is written first; the Scene Instance member then cannot record the value as a Scene Override.
+        var error = await RejectWriteAsync(f.App, paste, [f.Normal, f.Hull], component, field, value);
+
+        Assert.Equal(IcicleErrorCodes.InvalidParams, error.Code);
+        Assert.DoesNotContain(world.LocateOrThrow(f.Normal).Archetype.Components, c => c.Id == component);
+        Assert.Null(world.GetObject<SceneOverrideSet>(f.Instance, SceneComponents.SceneOverrides));
+        Assert.Equal(hashBefore, WorldHasher.Compute(world).Hash);
+    }
+
+    [Fact]
+    public async Task FailedMutateOfAMemberRollsBackTheEarlierMutate()
+    {
+        await using var f = await StartInstanceFixtureAsync();
+        var world = f.App.World;
+        var client = new ProtocolClient(f.App.Inspection!.CreateHandler());
+        var hashBefore = WorldHasher.Compute(world).Hash;
+
+        var error = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(new JsonArray(
             new JsonObject
             {
                 ["op"] = "mutate",
-                ["entity"] = normal.Raw,
+                ["entity"] = f.Normal.Raw,
                 ["components"] = new JsonObject { ["game.Health"] = new JsonObject { ["hp"] = 99.0 } },
             },
             new JsonObject
             {
                 ["op"] = "mutate",
-                ["entity"] = hull.Raw,
-                ["components"] = new JsonObject { ["game.Link"] = new JsonObject { ["target"] = outsider.Raw } },
+                ["entity"] = f.Hull.Raw,
+                ["components"] = new JsonObject { ["game.Link"] = new JsonObject { ["target"] = "outsider" } },
             })));
-        Assert.Equal(IcicleErrorCodes.InvalidParams, mutErr.Code);
-        Assert.Equal(50f, (float)app.World.Get(normal, health)!["hp"]!);
-        Assert.Equal(Entity.None, (Entity)app.World.Get(hull, link)!["target"]!);
-        Assert.Null(app.World.GetObject<SceneOverrideSet>(inst, SceneComponents.SceneOverrides));
-        Assert.Equal(hashBefore, WorldHasher.Compute(app.World).Hash);
 
-        // 2. world.apply insert writing external EntityRef onto derived entity must roll back the inserted component.
-        var insErr = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(new JsonArray(
-            new JsonObject
-            {
-                ["op"] = "insert",
-                ["entity"] = wing.Raw,
-                ["components"] = new JsonObject { ["game.Link"] = new JsonObject { ["target"] = outsider.Raw } },
-            })));
-        Assert.Equal(IcicleErrorCodes.InvalidParams, insErr.Code);
-        Assert.Null(app.World.Get(wing, link));
-        Assert.Null(app.World.GetObject<SceneOverrideSet>(inst, SceneComponents.SceneOverrides));
-        Assert.Equal(hashBefore, WorldHasher.Compute(app.World).Hash);
+        Assert.Equal(IcicleErrorCodes.InvalidParams, error.Code);
+        Assert.Null(world.GetObject<SceneOverrideSet>(f.Instance, SceneComponents.SceneOverrides));
+        Assert.Equal(hashBefore, WorldHasher.Compute(world).Hash);
+    }
 
-        // 3. ComponentSnippet.Paste with external EntityRef onto [normal, hull] must fail before mutating ANY target.
-        const string badRefSnippet = """
-            format = "icicle.components@1"
+    [Fact]
+    public async Task PastingAnInstanceRootCopyAppliesItsOverridesAndUndoRestoresTheWorld()
+    {
+        await using var f = await StartInstanceFixtureAsync();
+        var world = f.App.World;
+        var client = new ProtocolClient(f.App.Inspection!.CreateHandler());
+        var health = SceneOverrides.BuildComponentMap(world.Registry)["game.Health"];
+        await client.ApplyWorldOpsAsync(new JsonArray(new JsonObject
+        {
+            ["op"] = "mutate",
+            ["entity"] = f.Hull.Raw,
+            ["components"] = new JsonObject { ["game.Health"] = new JsonObject { ["hp"] = 7.0 } },
+        }));
+        var other = world.Spawn(
+            CoreComponents.SceneId.Init("other"),
+            SceneComponents.SceneInstance.Init(("scene", world.Get(f.Instance, SceneComponents.SceneInstance)!["scene"])));
+        var plain = world.Spawn(CoreComponents.SceneId.Init("plain"));
+        f.App.Step(1.0 / 60.0);
+        var hashBefore = WorldHasher.Compute(world).Hash;
 
-            [versions]
-            "game.Health" = 1
-            "game.Link" = 1
+        var copied = ComponentSnippet.Copy(world, f.Instance).Text;
 
-            [components."game.Health"]
-            hp = 12.0
-            maxHp = 100.0
+        // A spawned instance respawns at once with the pasted overrides.
+        var pasted = ComponentSnippet.Paste(world, [other], copied);
+        Assert.Equal(7f, (float)world.Get(world.FindBySceneId("other/hull")!.Value, health)!["hp"]!);
+        await client.ApplyWorldOpsAsync(pasted.Inverse);
+        Assert.Equal(hashBefore, WorldHasher.Compute(world).Hash);
 
-            [components."game.Link"]
-            target = "outsider"
-            """;
-        var pasteRefErr = Assert.Throws<IcicleError>(() => ComponentSnippet.Paste(app.World, [normal, hull], badRefSnippet));
-        Assert.Equal(IcicleErrorCodes.InvalidParams, pasteRefErr.Code);
-        Assert.Equal(50f, (float)app.World.Get(normal, health)!["hp"]!);
-        Assert.Equal(80f, (float)app.World.Get(hull, health)!["hp"]!);
-        Assert.Equal(Entity.None, (Entity)app.World.Get(hull, link)!["target"]!);
-        Assert.Null(app.World.GetObject<SceneOverrideSet>(inst, SceneComponents.SceneOverrides));
-        Assert.Equal(hashBefore, WorldHasher.Compute(app.World).Hash);
+        // A plain Entity becomes an instance and spawns its subtree with the overrides on the next Step.
+        ComponentSnippet.Paste(world, [plain], copied);
+        f.App.Step(1.0 / 60.0);
+        Assert.Equal(7f, (float)world.Get(world.FindBySceneId("plain/hull")!.Value, health)!["hp"]!);
+    }
 
-        // 4. ComponentSnippet.Paste with anonymous non-inlineable asset onto [normal, hull] must fail before mutating ANY target.
-        Assert.Equal(AssetState.Ready, app.Assets.GetState(new AssetHandle(anonOpaque)));
-        const string badAssetSnippet = """
-            format = "icicle.components@1"
+    [Theory]
+    [InlineData("member parent", false)]
+    [InlineData("member parent", true)]
+    [InlineData("parent inside instance", false)]
+    [InlineData("parent inside instance", true)]
+    [InlineData("cycle", false)]
+    [InlineData("cycle", true)]
+    [InlineData("member without stable path", false)]
+    [InlineData("member without stable path", true)]
+    public async Task ApplyAndPasteRejectUnwritableTargetsAlike(string rule, bool paste)
+    {
+        await using var f = await StartInstanceFixtureAsync();
+        var world = f.App.World;
+        world.Spawn(CoreComponents.SceneId.Init("kid"), CoreComponents.ChildOf.Init(("parent", f.Normal)));
+        var stray = world.Spawn(CoreComponents.ChildOf.Init(("parent", f.Hull)));
+        var hashBefore = WorldHasher.Compute(world).Hash;
 
-            [versions]
-            "game.Health" = 1
-            "game.OpaqueHolder" = 1
+        var (target, component, field, value, code, message) = rule switch
+        {
+            "member parent" => (f.Hull, "icicle.ChildOf", "parent", "normal", IcicleErrorCodes.Forbidden,
+                "Cannot modify \"icicle.ChildOf\" on an Entity inside a Scene Instance subtree."),
+            "parent inside instance" => (f.Normal, "icicle.ChildOf", "parent", "inst", IcicleErrorCodes.Forbidden,
+                $"Cannot parent Entity {f.Normal} inside a Scene Instance subtree."),
+            "cycle" => (f.Normal, "icicle.ChildOf", "parent", "kid", IcicleErrorCodes.InvalidParams,
+                "reparenting forms a hierarchy cycle"),
+            _ => (stray, "game.Link", "target", "", IcicleErrorCodes.InvalidParams,
+                $"Entity {stray} inside a Scene Instance has no stable Scene Id path and cannot record overrides"),
+        };
+        var error = await RejectWriteAsync(f.App, paste, [target], component, field, value);
 
-            [components."game.Health"]
-            hp = 15.0
-            maxHp = 100.0
-
-            [components."game.OpaqueHolder"]
-            asset = "game.opaque:#secret"
-            """;
-        var pasteAssetErr = Assert.Throws<IcicleError>(() => ComponentSnippet.Paste(app.World, [normal, hull], badAssetSnippet));
-        Assert.Equal(IcicleErrorCodes.InvalidParams, pasteAssetErr.Code);
-        Assert.Equal(50f, (float)app.World.Get(normal, health)!["hp"]!);
-        Assert.Null(app.World.Get(normal, opaqueHolder));
-        Assert.Equal(80f, (float)app.World.Get(hull, health)!["hp"]!);
-        Assert.Null(app.World.Get(hull, opaqueHolder));
-        Assert.Null(app.World.GetObject<SceneOverrideSet>(inst, SceneComponents.SceneOverrides));
-        Assert.Equal(hashBefore, WorldHasher.Compute(app.World).Hash);
+        Assert.Equal(code, error.Code);
+        Assert.Contains(message, error.Message);
+        Assert.Equal(hashBefore, WorldHasher.Compute(world).Hash);
     }
 
     [Fact]

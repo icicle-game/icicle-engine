@@ -1166,7 +1166,7 @@ public static class WorldStreamingPlugin
                     [WorldStreamingComponents.SubScene.Id] = new JsonObject { ["pin"] = pin },
                 },
             };
-            var applied = CoreInspectionMethods.ApplyWorldOps(world, new JsonArray((JsonNode?)op));
+            var applied = WorldOpBatch.Apply(world, new JsonArray((JsonNode?)op));
             world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
 
             var stateRec = world.Get(e, WorldStreamingComponents.SubSceneState);

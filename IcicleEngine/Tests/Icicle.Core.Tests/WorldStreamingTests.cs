@@ -1139,7 +1139,7 @@ public sealed class WorldStreamingTests
         Assert.Equal(origPos, (float[])app.World.Get(child, CoreComponents.Transform)!["translation"]!);
         Assert.Null(app.World.GetObject<SceneOverrideSet>(zone, SceneComponents.SceneOverrides));
 
-        // 2. ComponentSnippet.Paste onto a SubScene derived child must fail with Forbidden.
+        // 2. ComponentSnippet.Paste onto a SubScene derived child must fail with the same Forbidden error.
         const string snippet = """
             format = "icicle.components@1"
 
@@ -1151,6 +1151,7 @@ public sealed class WorldStreamingTests
             """;
         var pasteErr = Assert.Throws<IcicleError>(() => ComponentSnippet.Paste(app.World, [child], snippet));
         Assert.Equal(IcicleErrorCodes.Forbidden, pasteErr.Code);
+        Assert.Equal(applyErr.Message, pasteErr.Message);
         Assert.Equal(origPos, (float[])app.World.Get(child, CoreComponents.Transform)!["translation"]!);
         Assert.Null(app.World.GetObject<SceneOverrideSet>(zone, SceneComponents.SceneOverrides));
 
