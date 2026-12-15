@@ -266,12 +266,12 @@ internal static class SceneSpawn
     private static bool IsSceneInstance(World world, Entity e) =>
         world.TryLocate(e, out var arch, out _, out _) && arch.Has(SceneComponents.SceneInstance);
 
-    internal static (Entity RootOwner, string RelPrefix) MemberScope(World world, Entity owner) =>
+    private static (Entity RootOwner, string RelPrefix) MemberScope(World world, Entity owner) =>
         SceneInstanceLedger.TryGet(world, owner, out var rec)
             ? (rec.RootOwner, rec.RelativePath + "/")
             : (owner, string.Empty);
 
-    internal static Entity Spawn(World world, PreparedEntityPlan ep, int index, List<ComponentInit> inits)
+    private static Entity Spawn(World world, PreparedEntityPlan ep, int index, List<ComponentInit> inits)
     {
         inits.Clear();
         for (var j = 0; j < ep.Now.Count; j++)
@@ -286,7 +286,7 @@ internal static class SceneSpawn
     }
 
     /// <summary>Inserts every Entity's cross-Entity components; unless already <paramref name="parented"/>, a root goes under the plan's owner.</summary>
-    internal static void SetReferences(World world, PreparedScenePlan plan, Entity[] spawned, bool parented)
+    private static void SetReferences(World world, PreparedScenePlan plan, Entity[] spawned, bool parented)
     {
         for (var i = 0; i < plan.Count; i++)
         {
@@ -306,7 +306,7 @@ internal static class SceneSpawn
         }
     }
 
-    internal static void RequestStepFor(World world, IReadOnlyList<Entity> spawned, bool subScenes)
+    private static void RequestStepFor(World world, IReadOnlyList<Entity> spawned, bool subScenes)
     {
         foreach (var e in spawned)
         {
@@ -316,58 +316,58 @@ internal static class SceneSpawn
             return;
         }
     }
-}
-
-/// <summary>
-/// A Scene plan under a Sub-Scene spawned a few Entities per Step, parent before child: each Entity is parented and recorded
-/// in the <see cref="SceneInstanceLedger"/> as it spawns; cross-Entity references are set once every Entity exists.
-/// </summary>
-internal sealed class SceneSpawnJob
-{
-    private readonly Entity[] _spawned;
-    private readonly Entity _owner;
-    private readonly Entity _rootOwner;
-    private readonly string _relPrefix;
-    private readonly List<ComponentInit> _inits = [];
-
-    internal SceneSpawnJob(World world, PreparedScenePlan plan)
-    {
-        Plan = plan;
-        _spawned = new Entity[plan.Count];
-        _owner = plan.Under ?? throw new ArgumentException("A staged spawn needs an owner.", nameof(plan));
-        (_rootOwner, _relPrefix) = SceneSpawn.MemberScope(world, _owner);
-    }
-
-    public PreparedScenePlan Plan { get; }
-    public int SpawnedCount { get; private set; }
-
-    /// <summary>Spawns the next Entity; false once every Entity exists. <paramref name="parent"/> is the owner for a root.</summary>
-    public bool SpawnNext(World world, out Entity entity, out Entity parent)
-    {
-        if (SpawnedCount >= Plan.Count)
-        {
-            entity = parent = Entity.None;
-            return false;
-        }
-        var i = Plan.TopologicalOrder[SpawnedCount++];
-        var ep = Plan.Entities[i];
-        entity = SceneSpawn.Spawn(world, ep, i, _inits);
-        _spawned[i] = entity;
-        parent = ep.ParentIndex < 0 ? _owner : _spawned[ep.ParentIndex];
-        world.Insert(entity, CoreComponents.ChildOf.Init(("parent", parent)));
-        SceneInstanceLedger.For(world).Set(entity, new SceneMemberRecord(_owner, _rootOwner, _relPrefix + ep.LocalId, ep.LocalId));
-        return true;
-    }
 
     /// <summary>
-    /// Once every Entity exists, sets cross-Entity references and returns true. A nested Scene Instance or Sub-Scene waits
-    /// for the next Step, so an on-demand App is asked for one.
+    /// A Scene plan under a Sub-Scene spawned a few Entities per Step, parent before child: each Entity is parented and recorded
+    /// in the <see cref="SceneInstanceLedger"/> as it spawns; cross-Entity references are set once every Entity exists.
     /// </summary>
-    public bool Finish(World world)
+    internal sealed class Job
     {
-        if (SpawnedCount < Plan.Count) return false;
-        SceneSpawn.SetReferences(world, Plan, _spawned, parented: true);
-        SceneSpawn.RequestStepFor(world, _spawned, subScenes: true);
-        return true;
+        private readonly PreparedScenePlan _plan;
+        private readonly Entity[] _spawned;
+        private readonly Entity _owner;
+        private readonly Entity _rootOwner;
+        private readonly string _relPrefix;
+        private readonly List<ComponentInit> _inits = [];
+
+        internal Job(World world, PreparedScenePlan plan)
+        {
+            _plan = plan;
+            _spawned = new Entity[plan.Count];
+            _owner = plan.Under ?? throw new ArgumentException("A staged spawn needs an owner.", nameof(plan));
+            (_rootOwner, _relPrefix) = MemberScope(world, _owner);
+        }
+
+        public int SpawnedCount { get; private set; }
+
+        /// <summary>Spawns the next Entity; false once every Entity exists. <paramref name="parent"/> is the owner for a root.</summary>
+        public bool SpawnNext(World world, out Entity entity, out Entity parent)
+        {
+            if (SpawnedCount >= _plan.Count)
+            {
+                entity = parent = Entity.None;
+                return false;
+            }
+            var i = _plan.TopologicalOrder[SpawnedCount++];
+            var ep = _plan.Entities[i];
+            entity = Spawn(world, ep, i, _inits);
+            _spawned[i] = entity;
+            parent = ep.ParentIndex < 0 ? _owner : _spawned[ep.ParentIndex];
+            world.Insert(entity, CoreComponents.ChildOf.Init(("parent", parent)));
+            SceneInstanceLedger.For(world).Set(entity, new SceneMemberRecord(_owner, _rootOwner, _relPrefix + ep.LocalId, ep.LocalId));
+            return true;
+        }
+
+        /// <summary>
+        /// Once every Entity exists, sets cross-Entity references and returns true. A nested Scene Instance or Sub-Scene waits
+        /// for the next Step, so an on-demand App is asked for one.
+        /// </summary>
+        public bool Finish(World world)
+        {
+            if (SpawnedCount < _plan.Count) return false;
+            SetReferences(world, _plan, _spawned, parented: true);
+            RequestStepFor(world, _spawned, subScenes: true);
+            return true;
+        }
     }
 }

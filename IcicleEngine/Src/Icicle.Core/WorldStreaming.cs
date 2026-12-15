@@ -74,7 +74,7 @@ internal sealed class TrackedSubScene
     public bool CascadeRelease { get; set; } = true;
     public bool PendingReload { get; set; }
     public IReadOnlySet<uint>? VariantChainHandles { get; set; }
-    public SceneSpawnJob? SpawnJob { get; set; }
+    public SceneSpawn.Job? SpawnJob { get; set; }
     public StagedDespawnJob? DespawnJob { get; set; }
     public uint SpawnedEntities { get; set; }
     public uint TotalEntities { get; set; }
@@ -835,7 +835,7 @@ public static class WorldStreamingPlugin
                     if (resolved.Status == SceneSpawnStatus.AncestorInVariantChain)
                         throw new SceneError("base", $"Sub-Scene {c.Entity} cannot spawn {info.Ref}: its Variant chain contains an ancestor Scene");
 
-                    t.SpawnJob = new SceneSpawnJob(world, resolved.Plan!);
+                    t.SpawnJob = new SceneSpawn.Job(world, resolved.Plan!);
                     t.State = "spawning";
                     t.SpawnedEntities = 0u;
                     t.TotalEntities = (uint)resolved.Plan!.Count;
