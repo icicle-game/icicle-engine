@@ -1322,7 +1322,7 @@ public static class LightingPlugin
                 LightingComponents.ExtractFromWorld(ctx.World));
             var renderer = ctx.World.GetObjectResource<Renderer>(Renderer.Resource);
             if (renderer is not null)
-                await renderer.OnSession(r => store.AttachSession(r.Session, r.Pages, r.Textures)).ConfigureAwait(false);
+                await renderer.OnSession(r => store.AttachSession(r.Session, r.Pages)).ConfigureAwait(false);
         },
         dispose: static (ctx, _) =>
         {

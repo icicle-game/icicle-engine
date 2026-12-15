@@ -20,7 +20,7 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
     public static ResourceDefinition Resource { get; } =
         ResourceDefinition.DefineObject<ReflectionProbeRuntimeStore>("icicle.ReflectionProbeRuntime", state: false);
 
-    private readonly record struct GpuSlot(int KeyIndex, string Key, TextureTableEntry Entry, uint Handle);
+    private readonly record struct GpuSlot(int KeyIndex, TexturePlacement Placement);
 
     private readonly object _gate = new();
     private readonly Dictionary<ulong, BakedEnvMap> _bakedByEntity = [];
@@ -29,7 +29,6 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
 
     private GpuSession? _attachedSession;
     private TexturePages? _attachedPages;
-    private TextureTable? _attachedTextures;
     private int _bakedVersion;
     private long _mutationVersion;
     private IReadOnlyList<ExtractedReflectionProbe>? _cachedProbes;
@@ -71,7 +70,7 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
     }
 
     /// <summary>Detaches stale slot mappings when switching to a new <see cref="GpuSession"/> (old pages are already disposed).</summary>
-    public void AttachSession(GpuSession session, TexturePages pages, TextureTable textures)
+    public void AttachSession(GpuSession session, TexturePages pages)
     {
         lock (_gate)
         {
@@ -80,7 +79,6 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
             ResetFreeKeys();
             _attachedSession = session;
             _attachedPages = pages;
-            _attachedTextures = textures;
             InvalidatePackCacheLocked();
         }
     }
@@ -205,7 +203,6 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
                 ResetFreeKeys();
                 _attachedSession = session;
                 _attachedPages = pages;
-                _attachedTextures = textures;
                 InvalidatePackCacheLocked();
             }
 
@@ -248,21 +245,13 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
             {
                 if (_gpuSlots.ContainsKey(env)) continue;
                 if (_freeKeyIndices.Count == 0) continue;
-                var entry = pages.Add(env.ToBakedTexture());
                 var keyIndex = _freeKeyIndices.Peek();
-                var key = $"icicle.reflProbe:{keyIndex}";
-                try
-                {
-                    textures.Place(key, entry);
-                    var handle = textures.HandleOf(key);
-                    _freeKeyIndices.Pop();
-                    _gpuSlots[env] = new GpuSlot(keyIndex, key, entry, handle);
-                }
-                catch
-                {
-                    pages.Remove(entry);
-                    throw;
-                }
+                var placement = new TexturePlacement(pages, textures, $"icicle.reflProbe:{keyIndex}");
+                var placed = placement.Replace(env.ToBakedTexture());
+                if (!placed.Placed)
+                    throw new InvalidOperationException($"A reflection probe environment map has no room in its Texture Page Group: {placed.Reason}");
+                _freeKeyIndices.Pop();
+                _gpuSlots[env] = new GpuSlot(keyIndex, placement);
             }
 
             var ordered = new ExtractedReflectionProbe[activeProbes.Count];
@@ -271,9 +260,9 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
             for (var i = 0; i < activeProbes.Count; i++)
             {
                 var (p, env) = activeProbes[i];
-                if (!_gpuSlots.TryGetValue(env, out var slot) || slot.Handle == 0u) continue;
+                if (!_gpuSlots.TryGetValue(env, out var slot) || slot.Placement.Handle == 0u) continue;
                 ordered[outCount] = p;
-                handles[outCount] = (slot.Handle, env.MaxRoughnessMip);
+                handles[outCount] = (slot.Placement.Handle, env.MaxRoughnessMip);
                 outCount++;
             }
 
@@ -417,7 +406,6 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
         ResetFreeKeys();
         _attachedSession = null;
         _attachedPages = null;
-        _attachedTextures = null;
         InvalidatePackCacheLocked();
     }
 
@@ -431,9 +419,7 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
         }
         if (!_gpuSlots.Remove(env, out var slot)) return;
         _freeKeyIndices.Push(slot.KeyIndex);
-        _attachedPages!.Remove(slot.Entry);
-        if (_attachedPages.TryGetWhite(out var white) && white is not null)
-            _attachedTextures?.Place(slot.Key, white);
+        slot.Placement.Release(TexturePlaceholder.White);
     }
 
     private void ReleaseUnusedSlotsLocked(HashSet<BakedEnvMap>? needed)
@@ -480,7 +466,6 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
             _bakedByEntity.Clear();
             _attachedSession = null;
             _attachedPages = null;
-            _attachedTextures = null;
         }
     }
 }

@@ -34,7 +34,7 @@ public sealed class AssetResidency : IDisposable
     private readonly TextureTable _textures;
     private readonly Dictionary<uint, ResidentMesh> _meshes = [];
     private readonly Dictionary<uint, string[]> _unresolvedMeshMaterials = [];
-    private readonly Dictionary<uint, TextureTableEntry> _residentTextures = [];
+    private readonly Dictionary<uint, TexturePlacement> _residentTextures = [];
     private readonly Dictionary<uint, uint> _textureHandles = [];
     private readonly Dictionary<uint, MaterialData> _residentMaterials = [];
     private readonly Dictionary<MaterialTable, Dictionary<uint, int>> _materialTables = [];
@@ -85,16 +85,7 @@ public sealed class AssetResidency : IDisposable
             pages.Budgets = texBudgets;
         }
 
-        pages.OnRepack = moves =>
-        {
-            textures.Move(moves);
-            var keys = _residentTextures.Keys.ToArray();
-            foreach (var handle in keys)
-            {
-                if (moves.TryGetValue(_residentTextures[handle], out var moved))
-                    _residentTextures[handle] = moved;
-            }
-        };
+        pages.OnRepack = textures.Move;
 
         // Upload any already-ready assets on session creation / rebuild after device loss.
         SyncExisting();
@@ -261,6 +252,8 @@ public sealed class AssetResidency : IDisposable
                 var rec = PlaceTexture(handle, reference, bakedTex);
                 if (rec.Placement == "downgraded")
                     log?.Warn($"Texture \"{reference}\" downgraded from {rec.FromSize} to {rec.ToSize}: {rec.Reason}");
+                else if (rec.Placement == "refused")
+                    log?.Warn($"Asset \"{reference}\" refused by residency budget: {rec.Reason}");
             }
             else if (kind == RenderAssets.Material.Id && data is MaterialData mat)
             {
@@ -269,8 +262,6 @@ public sealed class AssetResidency : IDisposable
         }
         catch (ArgumentOutOfRangeException ex)
         {
-            if (kind == RenderAssets.Texture.Id)
-                RemoveTexture(handle, reference, released: false);
             _placements[handle] = new AssetPlacementRecord(reference, kind, "refused", ex.Message);
             log?.Warn($"Asset \"{reference}\" refused by residency budget: {ex.Message}");
         }
@@ -312,48 +303,29 @@ public sealed class AssetResidency : IDisposable
 
     private AssetPlacementRecord PlaceTexture(uint handle, string reference, BakedTexture baked)
     {
+        // Free the old Texture first so a reload reuses its room instead of growing its Texture Page Group.
         if (_residentTextures.Remove(handle, out var prev))
-            _pages.Remove(prev);
+            prev.Release(TexturePlaceholder.White);
 
-        var candidate = baked;
-        string? firstReason = null;
-        TextureTableEntry placed;
-        while (true)
+        var placement = new TexturePlacement(_pages, _textures, reference);
+        var placed = placement.Replace(baked, downgrade: true);
+        if (!placed.Placed)
         {
-            try
-            {
-                placed = _pages.Add(candidate);
-                break;
-            }
-            catch (ArgumentOutOfRangeException ex)
-            {
-                firstReason ??= ex.Message;
-                if (candidate.Usage != TextureUsage.Wrap || candidate.Levels.Count < 2)
-                    throw;
-                candidate = candidate with
-                {
-                    Width = Math.Max(1, candidate.Width >> 1),
-                    Height = Math.Max(1, candidate.Height >> 1),
-                    Levels = candidate.Levels.Skip(1).ToArray(),
-                };
-            }
+            RemoveTexture(handle, reference, released: false);
+            return _placements[handle] = new AssetPlacementRecord(reference, RenderAssets.Texture.Id, "refused", placed.Reason);
         }
 
-        _textures.Place(reference, placed);
-        _textureHandles[handle] = _textures.HandleOf(reference);
-        _residentTextures[handle] = placed;
-        var record = firstReason is null
+        _textureHandles[handle] = placement.Handle;
+        _residentTextures[handle] = placement;
+        return _placements[handle] = placed.Reason is null
             ? new AssetPlacementRecord(reference, RenderAssets.Texture.Id, "resident")
-            : new AssetPlacementRecord(reference, RenderAssets.Texture.Id, "downgraded", firstReason, baked.Width, candidate.Width);
-        _placements[handle] = record;
-        return record;
+            : new AssetPlacementRecord(reference, RenderAssets.Texture.Id, "downgraded", placed.Reason, baked.Width, placed.Width);
     }
 
     private void RemoveTexture(uint handle, string reference, bool released)
     {
-        if (_residentTextures.Remove(handle, out var old))
-            _pages.Remove(old);
-        _textures.Place(reference, released ? _pages.White : _pages.Magenta);
+        var placement = _residentTextures.Remove(handle, out var old) ? old : new TexturePlacement(_pages, _textures, reference);
+        placement.Release(released ? TexturePlaceholder.White : TexturePlaceholder.Magenta);
         _textureHandles.Remove(handle);
     }
 
