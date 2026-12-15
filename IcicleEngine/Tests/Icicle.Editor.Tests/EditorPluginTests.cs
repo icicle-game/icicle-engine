@@ -414,7 +414,8 @@ public sealed partial class EditorPluginTests
 
             // The call asks for the frame that runs it and applies its receipt.
             var cleared = RpcAsync(RawSend(app), EditorRpcMethods.RunCommand, new JsonObject { ["id"] = "lightmap.clear" });
-            await RunUntilAsync(() => cleared.IsCompleted, 1000);
+            await RunUntilAsync(() => cleared.IsCompleted, 3000);
+            Assert.True(cleared.IsCompleted, "lightmap.clear did not answer in the driver's frames");
             await cleared;
             Assert.Equal("Cleared lightmaps.", (await RpcAsync(send, EditorRpcMethods.State))!["status"]!.GetValue<string>());
             // Nothing but the receipt's own expiry asks for the frame that clears it.
@@ -455,8 +456,13 @@ public sealed partial class EditorPluginTests
             Assert.Equal(0, waiting["undo"]!["depth"]!.GetValue<int>());
             Assert.False(surface.Tree.Build(), "the created entity invalidated the Editor UI outside a Step");
 
-            StepAndLayout(app, 1);
-            var sceneId = (await created)!["result"]!["sceneId"]!.GetValue<string>();
+            // The reply may reach the pump through a pool thread, so it can take more than one Step.
+            for (var i = 0; i < 20 && !created.IsCompleted; i++)
+            {
+                StepAndLayout(app, 1);
+                await Task.WhenAny(created, Task.Delay(50));
+            }
+            var sceneId = (await created.WaitAsync(TimeSpan.FromSeconds(1)))!["result"]!["sceneId"]!.GetValue<string>();
             var done = (await RpcAsync(raw, EditorRpcMethods.State))!;
             Assert.Equal([sceneId], done["selection"]!["entities"]!.AsArray().Select(static n => n!.GetValue<string>()));
             Assert.Equal(1, done["undo"]!["depth"]!.GetValue<int>());
@@ -651,6 +657,7 @@ public sealed partial class EditorPluginTests
                 ["args"] = new JsonObject { ["visible"] = false },
             });
             await RunUntilAsync(() => hidden.IsCompleted && GridSent(false), 3000);
+            Assert.True(hidden.IsCompleted, "viewport.toggle-grid did not answer in the driver's frames");
             await hidden;
             Assert.True(GridSent(false));
             driver.Stop();
@@ -701,12 +708,12 @@ public sealed partial class EditorPluginTests
         ProtocolSend send = async (msg, ct) =>
         {
             var reply = raw(msg, ct);
-            while (!reply.IsCompleted)
+            for (var i = 0; i < 500 && !reply.IsCompleted; i++)
             {
                 StepAndLayout(app, 1);
                 await Task.WhenAny(reply, Task.Delay(20, ct));
             }
-            return await reply;
+            return await reply.WaitAsync(TimeSpan.FromSeconds(1), ct);
         };
         return (app, send);
     }
