@@ -1833,7 +1833,7 @@ public static partial class Publish
         {
             ct.ThrowIfCancellationRequested();
             if (CopyExcluded.Contains(entry.Name)) continue;
-            if (IsPublishLeftover(entry.Name)) continue;
+            if (PublishStage.IsLeftover(entry.Name)) continue;
             if (PublishStage.ContainsPath(entry.FullName, destRoot) || PublishStage.ContainsPath(entry.FullName, outputDir)) continue;
             var target = Path.Combine(destRoot, entry.Name);
             if (entry is DirectoryInfo)
@@ -1841,16 +1841,6 @@ public static partial class Publish
             else if (entry is FileInfo)
                 File.Copy(entry.FullName, target, overwrite: true);
         }
-    }
-
-    // Staging and previous-release dirs of any interrupted publish into the Project, whatever its bundle name:
-    // PublishStage names them ".<name>.staging-<guid N>" and ".<name>.previous-<guid N>".
-    private static bool IsPublishLeftover(string name)
-    {
-        if (name.Length <= 33 || name[0] != '.' || !Guid.TryParseExact(name.AsSpan(name.Length - 32), "N", out _))
-            return false;
-        var head = name.AsSpan(1, name.Length - 33);
-        return head.EndsWith(".staging-", PublishStage.PathCmp) || head.EndsWith(".previous-", PublishStage.PathCmp);
     }
 
     private static void CopyDirectoryRecursive(string sourceDir, string destDir, CancellationToken ct, bool excludePdb = false)
