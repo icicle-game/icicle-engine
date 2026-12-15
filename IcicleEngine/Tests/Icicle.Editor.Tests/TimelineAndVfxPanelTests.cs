@@ -310,6 +310,7 @@ public sealed class TimelineAndVfxPanelTests
         var playerClips = new JsonArray("icicle.animationClip:anims/walk.anim", "icicle.animationClip:models/hero.glb#run");
         var previewCalls = new List<double>();
         var clearedPreview = 0;
+        var assigned = new List<JsonObject>();
 
         var main = CreateSession("main", selection, (method, p) =>
         {
@@ -395,10 +396,21 @@ public sealed class TimelineAndVfxPanelTests
                 case "animation.clear_preview":
                     clearedPreview++;
                     return Task.FromResult<JsonNode?>(new JsonObject());
-                case "world.mutate_components":
-                    var mutated = p!["components"]!["icicle.AnimationPlayer"]!["clip"] as JsonArray;
-                    if (mutated is not null) playerClips = (JsonArray)mutated.DeepClone();
-                    return Task.FromResult<JsonNode?>(new JsonObject { ["inverse"] = new JsonArray() });
+                case "animation.assign_clip":
+                    assigned.Add((JsonObject)p!.DeepClone());
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["slot"] = 2,
+                        ["inverse"] = new JsonArray(new JsonObject
+                        {
+                            ["op"] = "mutate",
+                            ["entity"] = "hero",
+                            ["components"] = new JsonObject
+                            {
+                                ["icicle.AnimationPlayer"] = new JsonObject { ["clip"] = new JsonObject { ["2"] = "" } },
+                            },
+                        }),
+                    });
                 default:
                     return Task.FromResult<JsonNode?>(new JsonObject());
             }
@@ -503,6 +515,17 @@ public sealed class TimelineAndVfxPanelTests
         Assert.Equal("models/hero-run.anim", made.Result!.AsObject()["path"]!.GetValue<string>());
         Assert.True(files.ContainsKey("models/hero-run.anim"));
         Assert.True(clearedPreview > 0);
+
+        // Assigning a clip is one animation.assign_clip call whose inverse lands on the Undo stack.
+        var depth = main.Undo.Depth;
+        Assert.True((await registry.RunAsync("timeline.assign-clip", new JsonObject
+        {
+            ["clip"] = "icicle.animationClip:models/hero.glb#run",
+        })).Ok);
+        var call = Assert.Single(assigned);
+        Assert.Equal("icicle.animationClip:models/hero.glb#run", call["clip"]!.GetValue<string>());
+        Assert.NotNull(call["entity"]);
+        Assert.Equal(depth + 1, main.Undo.Depth);
     }
 
     [Fact]

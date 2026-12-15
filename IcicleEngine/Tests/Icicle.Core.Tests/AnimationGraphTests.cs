@@ -533,9 +533,8 @@ public sealed class AnimationGraphTests
         // BlendTree-to-BlendTree crossfade at speed = 0.5 (locomotion=5.0 -> crouchTree=60.0) over 1.0s.
         SetParams(0.5f, 1f);
         app.Step(0.5);
-        var player = app.World.Get(root, AnimationComponents.AnimationPlayer)!;
-        var weights = AnimationCodec.ToFloatArray(player["weight"]!);
-        Assert.Equal(1f, weights[0] + weights[1] + weights[2] + weights[3], 4);
+        var player = AnimationSlots.Player(app.World, root);
+        Assert.Equal(1f, player.Weight(0) + player.Weight(1) + player.Weight(2) + player.Weight(3), 4);
         Assert.Equal(32.5f, (float)app.World.Get(part, levelComp)!["value"]!, 2);
 
         // Complete transition => crouchTree (60.0).
@@ -628,23 +627,23 @@ public sealed class AnimationGraphTests
 
         // Origin (0,0): top-4 are the 4 cardinal clips with equal 0.25 weights => 25.0.
         app.Step(0.05);
-        var weights = AnimationCodec.ToFloatArray(app.World.Get(root, AnimationComponents.AnimationPlayer)!["weight"]!);
-        Assert.Equal(1f, weights.Sum(), 4);
+        var player = AnimationSlots.Player(app.World, root);
+        Assert.Equal(1f, player.Weight(0) + player.Weight(1) + player.Weight(2) + player.Weight(3), 4);
         Assert.Equal(25f, (float)app.World.Get(part, levelComp)!["value"]!, 2);
 
         // Exact child (1,0): single slot with weight 1.0 => 20.0.
         SetXY(1f, 0f);
         app.Step(0.05);
-        weights = AnimationCodec.ToFloatArray(app.World.Get(root, AnimationComponents.AnimationPlayer)!["weight"]!);
-        Assert.Equal(1f, weights[0], 4);
-        Assert.Equal(0f, weights[1], 4);
+        player = AnimationSlots.Player(app.World, root);
+        Assert.Equal(1f, player.Weight(0), 4);
+        Assert.Equal(0f, player.Weight(1), 4);
         Assert.Equal(20f, (float)app.World.Get(part, levelComp)!["value"]!, 2);
 
         // NE quadrant (0.5, 0.5): distSq = [0.5, 0.5, 2.5, 2.5, 4.5] => top-4 inv-distSq normalized => 88/4.8 = 18.3333.
         SetXY(0.5f, 0.5f);
         app.Step(0.05);
-        weights = AnimationCodec.ToFloatArray(app.World.Get(root, AnimationComponents.AnimationPlayer)!["weight"]!);
-        Assert.Equal(1f, weights.Sum(), 4);
+        player = AnimationSlots.Player(app.World, root);
+        Assert.Equal(1f, player.Weight(0) + player.Weight(1) + player.Weight(2) + player.Weight(3), 4);
         Assert.Equal(88f / 4.8f, (float)app.World.Get(part, levelComp)!["value"]!, 2);
     }
 
@@ -1594,11 +1593,12 @@ public sealed class AnimationGraphTests
         Assert.Equal(0f, ((float[])app.World.Get(arm, CoreComponents.Transform)!["translation"]!)[0], 3);
         Assert.Equal(1f, ((float[])app.World.Get(head, CoreComponents.Transform)!["translation"]!)[0], 3);
 
-        var layers = app.World.Get(root, AnimationComponents.AnimationLayers)!;
-        var layerWeights = AnimationCodec.ToFloatArray(layers["layerWeight"]!);
-        var layerClips = AnimationCodec.ToUIntArray(layers["clip"]!);
-        Assert.All(layerWeights, w => Assert.Equal(0f, w, 4));
-        Assert.All(layerClips, c => Assert.Equal(0u, c));
+        var layers = AnimationSlots.Layers(app.World, root);
+        for (var l = 0; l < AnimationComponents.MaxOverlayLayers; l++)
+        {
+            Assert.Equal(0f, layers.Weight(l), 4);
+            for (var s = 0; s < AnimationSlots.Count; s++) Assert.Equal(0u, layers.Slots(l).Clip(s));
+        }
 
         var (first, end) = app.World.Messages.Live(AnimationComponents.AnimationEvent);
         var fired = app.World.Messages.Read(AnimationComponents.AnimationEvent, Math.Max(first, evCursor), end).ToList();
@@ -1691,11 +1691,10 @@ public sealed class AnimationGraphTests
         // Each player must hold only ONE active slot with merged weight 1.0!
         foreach (var ent in new[] { e1, e2 })
         {
-            var player = app.World.Get(ent, AnimationComponents.AnimationPlayer)!;
-            var clips = AnimationCodec.ToUIntArray(player["clip"]!);
-            var weights = AnimationCodec.ToFloatArray(player["weight"]!);
-            Assert.Equal(1, clips.Count(c => c != 0u));
-            Assert.Equal(1f, weights[0], 3);
+            var player = AnimationSlots.Player(app.World, ent);
+            Assert.NotEqual(0u, player.Clip(0));
+            for (var s = 1; s < AnimationSlots.Count; s++) Assert.Equal(0u, player.Clip(s));
+            Assert.Equal(1f, player.Weight(0), 3);
         }
 
         // Each entity must emit "step" ONCE, never twice!
@@ -1759,7 +1758,7 @@ public sealed class AnimationGraphTests
             AnimationComponents.AnimationController.Init(("graph", gh)));
 
         app.Step(0.01);
-        Assert.Equal(1.0f, AnimationCodec.ToFloatArray(app.World.Get(ent, AnimationComponents.AnimationPlayer)!["speed"]!)[0], 3);
+        Assert.Equal(1.0f, AnimationSlots.Player(app.World, ent).Speed(0), 3);
 
         // Trigger 1.0s transition slow(1.0) -> fast(2.0).
         var ctrl = app.World.Get(ent, AnimationComponents.AnimationController)!;
@@ -1767,16 +1766,16 @@ public sealed class AnimationGraphTests
         app.World.Insert(ent, AnimationComponents.AnimationController, ctrl);
 
         app.Step(0.25);
-        Assert.Equal(1.25f, AnimationCodec.ToFloatArray(app.World.Get(ent, AnimationComponents.AnimationPlayer)!["speed"]!)[0], 3);
+        Assert.Equal(1.25f, AnimationSlots.Player(app.World, ent).Speed(0), 3);
 
         app.Step(0.25);
-        Assert.Equal(1.50f, AnimationCodec.ToFloatArray(app.World.Get(ent, AnimationComponents.AnimationPlayer)!["speed"]!)[0], 3);
+        Assert.Equal(1.50f, AnimationSlots.Player(app.World, ent).Speed(0), 3);
 
         app.Step(0.25);
-        Assert.Equal(1.75f, AnimationCodec.ToFloatArray(app.World.Get(ent, AnimationComponents.AnimationPlayer)!["speed"]!)[0], 3);
+        Assert.Equal(1.75f, AnimationSlots.Player(app.World, ent).Speed(0), 3);
 
         app.Step(0.30);
-        Assert.Equal(2.00f, AnimationCodec.ToFloatArray(app.World.Get(ent, AnimationComponents.AnimationPlayer)!["speed"]!)[0], 3);
+        Assert.Equal(2.00f, AnimationSlots.Player(app.World, ent).Speed(0), 3);
     }
 
     [Fact]
