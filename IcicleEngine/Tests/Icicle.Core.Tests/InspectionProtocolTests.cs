@@ -144,7 +144,32 @@ public sealed class InspectionProtocolTests
     }
 
     [Fact]
-    public async Task DisposeDoesNotWaitForASuspendedInspectionCall_WhichThenFailsOnTheReleasedWorld()
+    public async Task AnInspectionCallStartedAfterDisposalBeganFailsWithBadStateWithoutRunning()
+    {
+        var runs = 0;
+        var method = InspectionMethodDefinition.DefineSync(
+            "test.counted",
+            "Counts its runs.",
+            InspectionEffect.Control,
+            JsonSchemaValidator.EmptyObjectSchema(),
+            JsonSchemaValidator.OpenObjectSchema(),
+            (_, _) =>
+            {
+                runs++;
+                return new JsonObject();
+            });
+        var app = CreateApp(extra: new PluginDefinition("test.count", register: [method]));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        await app.DisposeAsync();
+
+        var err = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("test.counted"));
+        Assert.Equal(IcicleErrorCodes.BadState, err.Code);
+        Assert.Equal(0, runs);
+    }
+
+    [Fact]
+    public async Task DisposeDoesNotWaitForASuspendedInspectionCall_WhichFailsWithBadStateWhenItResumes()
     {
         var resume = new TaskCompletionSource<JsonNode?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var suspended = InspectionMethodDefinition.DefineAsync(
@@ -169,7 +194,7 @@ public sealed class InspectionProtocolTests
         }
 
         var err = await Assert.ThrowsAsync<IcicleError>(() => call);
-        Assert.Equal(IcicleErrorCodes.MethodFailed, err.Code);
+        Assert.Equal(IcicleErrorCodes.BadState, err.Code);
     }
 
     [Fact]

@@ -219,43 +219,54 @@ public sealed class InspectionServer
             opts.ReadOnly,
             async () =>
             {
-                // The App releases its World only after the call's running code, epilogue included, has ended.
-                var counted = _app.BeginCall();
+                // The App releases its World only after counted call code has ended: the handler until it first
+                // suspends, and the epilogue. Once disposal began, neither the handler nor the epilogue runs.
+                if (!_app.BeginCall()) throw Disposing($"\"{def.Id}\" did not run");
+                var counted = true;
                 try
                 {
                     var running = def.InvokeAsync(parameters, new InspectionContext(_app, conn));
                     if (running.IsCompleted) return await running.ConfigureAwait(false);
-                    // A suspended call may wait for a Step of this App, which a disposing App never runs.
-                    if (counted) _app.EndCall();
+                    // A suspended call may wait for a Step of this App (an Editor command waits for the task pump
+                    // that only the Editor App's Step drains), which a disposing App never runs.
+                    _app.EndCall();
                     counted = false;
+                    JsonNode? result;
                     try
                     {
-                        return await running.ConfigureAwait(false);
+                        result = await running.ConfigureAwait(false);
                     }
                     finally
                     {
                         counted = _app.BeginCall();
                     }
+                    return counted ? result : throw Disposing($"\"{def.Id}\" resumed after that, so its result was dropped");
                 }
                 finally
                 {
-                    try
+                    if (counted)
                     {
-                        // Only a call that ran can have changed anything; one rejected for read-only or bad params did not.
-                        if (effect != InspectionEffect.Read)
+                        try
                         {
-                            Interlocked.Increment(ref _changeVersion);
-                            PollSubscriptions(_app);
-                            _app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+                            // Only a call that ran can have changed anything; one rejected for read-only or bad params did not.
+                            if (effect != InspectionEffect.Read)
+                            {
+                                Interlocked.Increment(ref _changeVersion);
+                                PollSubscriptions(_app);
+                                _app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+                            }
                         }
-                    }
-                    finally
-                    {
-                        if (counted) _app.EndCall();
+                        finally
+                        {
+                            _app.EndCall();
+                        }
                     }
                 }
             }).ConfigureAwait(false);
     }
+
+    private static IcicleError Disposing(string what) =>
+        new(IcicleErrorCodes.BadState, $"The App is being disposed; {what}.");
 
     public Task<string?> HandleMessageAsync(string message, InspectionServeOptions? options = null) =>
         CreateHandler(options)(message, options?.CancellationToken ?? default);
