@@ -456,8 +456,7 @@ public sealed partial class EditorPluginTests
     [Fact]
     public async Task AViewportClickWhosePickAnswersOnAnotherThreadSelectsOnlyInTheEditorsNextStep()
     {
-        var pick = new TaskCompletionSource<JsonObject>();
-        var mainHost = new FakeMainHost { RenderPickGate = pick };
+        var mainHost = new FakeMainHost { HoldPicks = true };
         var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), mainHost: mainHost);
         await using (app)
         {
@@ -471,7 +470,7 @@ public sealed partial class EditorPluginTests
             surface.Tree.Build();
 
             var asked = redraw.Count;
-            AnswerOnAnotherThread(() => pick.SetResult(new JsonObject { ["entity"] = 1, ["sceneId"] = "cube" }));
+            AnswerOnAnotherThread(() => mainHost.AnswerPicks(new JsonObject { ["entity"] = 1, ["sceneId"] = "cube" }));
             Assert.True(redraw.Count > asked, "the pick's answer asked for no frame to apply it");
             Assert.Empty((await RpcAsync(send, EditorRpcMethods.State))!["selection"]!["entities"]!.AsArray());
             Assert.False(surface.Tree.Build(), "the pick's answer invalidated the Editor UI outside a Step");
@@ -725,8 +724,17 @@ public sealed partial class EditorPluginTests
 
         public System.Collections.Concurrent.ConcurrentQueue<JsonObject> MainCalls { get; } = new();
 
-        /// <summary>When set, render.pick answers with this record once it completes.</summary>
-        public TaskCompletionSource<JsonObject>? RenderPickGate { get; set; }
+        private readonly System.Collections.Concurrent.ConcurrentQueue<TaskCompletionSource<JsonObject>> _heldPicks = new();
+
+        /// <summary>When set, every render.pick waits until <see cref="AnswerPicks"/> answers it.</summary>
+        public bool HoldPicks { get; init; }
+
+        /// <summary>Answers every held render.pick with <paramref name="record"/>, completing each reply on the calling thread.</summary>
+        public void AnswerPicks(JsonObject record)
+        {
+            while (_heldPicks.TryDequeue(out var held))
+                held.SetResult((JsonObject)record.DeepClone());
+        }
 
         /// <summary>When set, host.apps lists main with this build error and host.rebuild_app fails; an empty one rebuilds fine.</summary>
         public string? RebuildError { get; set; }
@@ -736,11 +744,14 @@ public sealed partial class EditorPluginTests
             var call = JsonNode.Parse(raw)!.AsObject();
             MainCalls.Enqueue(call);
             var method = call["method"]!.GetValue<string>();
-            if (RenderPickGate is { } renderPick && method == "render.pick")
+            if (HoldPicks && method == "render.pick")
             {
-                // A real transport answers on its own thread. Resuming on the caller's pump instead would bounce
-                // ProtocolClient's ConfigureAwait(false) continuation through the ThreadPool, a Step late at random.
-                var record = await renderPick.Task.ConfigureAwait(false);
+                // Like a real transport, each reply completes on the answering thread: one completion per call, since
+                // a task's second awaiter runs on the ThreadPool, and no resuming on the calling Editor pump, since
+                // ProtocolClient's ConfigureAwait(false) continuation would then hop through the ThreadPool too.
+                var held = new TaskCompletionSource<JsonObject>();
+                _heldPicks.Enqueue(held);
+                var record = await held.Task.ConfigureAwait(false);
                 return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = call["id"]?.DeepClone(), ["result"] = record.DeepClone() }.ToJsonString();
             }
             if (RebuildError is { } buildError && method is "host.apps" or "host.rebuild_app")
