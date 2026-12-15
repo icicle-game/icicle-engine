@@ -50,8 +50,8 @@ public sealed class MobileGame : IAsyncDisposable
         var scene = await _bundle.ReadSceneAsync(cancellationToken: ct);
         var backend = new NativeStorage(storage);
         var settings = OperatingSystem.IsIOS() ? new EcsSettings(ExecutorMode.Single) :
-            await PublishedEcs.ResolveAsync(RuntimeDirectory ?? storage,
-                PlayerStorage.ForProject(backend, _bundle.Project.Manifest.StorageId), ct: ct);
+            await PublishedGame.ResolveEcsAsync(null, RuntimeDirectory ?? storage,
+                PlayerStorage.ForProject(backend, _bundle.Project.Manifest.StorageId), ct);
         var host = new NativeHost(new()
         {
             Name = "mobile", Root = root, Files = _bundle.HostFiles, Storage = backend,

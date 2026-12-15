@@ -901,6 +901,52 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
+    public async Task PublishedWebGameLoadsItsStartSceneBeforeTheFirstFrameAndScopesPlayerStorage()
+    {
+        const string storageId = "0123456789abcdef0123456789abcdef";
+        using var ms = new MemoryStream();
+        await ContentPack.WriteAsync(ms, new ContentPackWriteRequest
+        {
+            BuildTimestamp = 1,
+            Assets = new Dictionary<string, byte[]>
+            {
+                ["Assets/Main.scene"] = "format = \"icicle.scene@1\"\nid = \"sc00000001\"\n\n[[entities]]\nid = \"hero\"\n"u8.ToArray(),
+            },
+            Ids = new Dictionary<string, string> { ["Assets/Main.scene"] = "sc00000001" },
+        });
+        var bridge = new FakeBrowserBridge();
+        bridge.HttpResponses["https://cdn.test/game/content/packs.json"] =
+            new BrowserFetchResult(200, "OK", "application/json", Encoding.UTF8.GetBytes(ContentPack.FormatPackIndex(["base-1.icpak"])));
+        bridge.HttpResponses["https://cdn.test/game/content/base-1.icpak"] =
+            new BrowserFetchResult(200, "OK", "application/octet-stream", ms.ToArray());
+        bridge.HttpResponses["https://cdn.test/game/project.icicle"] = new BrowserFetchResult(200, "OK", "text/plain", Encoding.UTF8.GetBytes($"""
+            format = "icicle.project@2"
+            game = "icicle.script:Src/Game.cs"
+            startScene = "icicle.scene:sc00000001"
+            assets = "Assets"
+            code = "Src"
+
+            [settings]
+            storageId = "{storageId}"
+            """));
+        World? world = null;
+        var entitiesAtFirstFrame = -1;
+        bridge.OnRequestFrame = () =>
+        {
+            if (entitiesAtFirstFrame < 0) entitiesAtFirstFrame = world?.AliveEntityCount ?? 0;
+        };
+        var game = new PluginDefinition("test.game", startSync: (ctx, _) => world = ctx.World);
+
+        await using var host = await PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", game, [], onFailure: _ => { });
+
+        Assert.Equal(1, entitiesAtFirstFrame);
+        var app = host.TryGetApp("main")!;
+        Assert.Equal("running", Assert.Single(host.ListApps()).Status);
+        await app.World.GetObjectResource<IHostStorage>(CoreResources.Storage)!.SetAsync("slot", "1");
+        Assert.Equal("1", bridge.Store[$"project/{storageId}/slot"]);
+    }
+
+    [Fact]
     public async Task BrowserAppHostRoutesHostMethodsRelayFramesPacingAndRebuild()
     {
         var bridge = new FakeBrowserBridge();
