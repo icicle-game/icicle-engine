@@ -446,7 +446,7 @@ public sealed class DndDockAndShellTests
         Assert.True(shortPath.Length * 7.0 <= 140.0);
 
         var start = StartScreenView.Build(ctx, new StartScreenViewModel(
-            Templates: [new("3d", "3D", "Empty 3D scene")],
+            Templates: [new("3d", "3D", "Empty 3D scene", IconName.Mesh)],
             Template: "3d",
             Name: "my-game",
             Location: "~/games",
