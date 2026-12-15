@@ -303,6 +303,48 @@ public sealed class AnimationEventTests
     }
 
     [Fact]
+    public async Task OverlayLayerEmitsAnimationEventsWithLayerIndexAndHonorsLayerWeight()
+    {
+        var targetId = AnimationCodec.TargetId("Arm");
+        var clip = new AnimationClipData(
+            [new AnimationChannelData(targetId, "translation", [0f, 1f], [0f, 0f, 0f, 1f, 0f, 0f])],
+            Duration: 1f,
+            Events: [new AnimationEventData(0.25f, "slash.hit", "sword", 10f)]);
+
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/slash.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(clip)),
+        });
+
+        await using var app = CreateApp(mem);
+        await app.StartAsync();
+        var h = app.Assets.Load($"{AnimationCodec.ClipKind.Id}:anims/slash.anim");
+        await app.Assets.SettledAsync();
+
+        var root = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationPlayer.Init());
+
+        long cursor = 0;
+
+        // Zero layer weight suppresses events even while time advances.
+        AnimationCodec.PlayLayer(app.World, root, layer: 0, h, slot: 1, mode: "once", speed: 1f, weight: 1f, layerWeight: 0f);
+        app.Step(0.5);
+        Assert.Empty(DrainEvents(app.World, ref cursor));
+
+        // Positive layer weight emits event with layer == 1 (1-based overlay index) and slot == 1.
+        AnimationCodec.PlayLayer(app.World, root, layer: 0, h, slot: 1, mode: "once", speed: 1f, weight: 1f, layerWeight: 0.75f);
+        app.Step(0.5);
+        var evs = DrainEvents(app.World, ref cursor);
+        Assert.Single(evs);
+        Assert.Equal("slash.hit", (string)evs[0]["name"]!);
+        Assert.Equal("sword", (string)evs[0]["payload"]!);
+        Assert.Equal(10f, (float)evs[0]["value"]!, 4);
+        Assert.Equal(1u, (uint)evs[0]["layer"]!);
+        Assert.Equal(1u, (uint)evs[0]["slot"]!);
+    }
+
+    [Fact]
     public async Task ReverseLoopTinyStepFromZeroNeverBurstsInteriorEventsOrDoubleFiresBoundary()
     {
         var targetId = AnimationCodec.TargetId("Part");
