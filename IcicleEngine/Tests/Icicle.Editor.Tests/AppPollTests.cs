@@ -1,5 +1,7 @@
+using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Editor.Selection;
+using Icicle.Editor.Viewport;
 
 namespace Icicle.Editor.Tests;
 
@@ -86,5 +88,64 @@ public sealed class AppPollTests
         next = null;
         pump.RunScoped(() => poll.Tick(500.0));
         Assert.Equal([1], applied);
+    }
+
+    [Fact]
+    public void ProfileReadersShareOneCursorAndEachReadAsksForWhatAnyReaderAskedSinceTheLastOne()
+    {
+        var rpc = new CorePanelTestHarness.RecordingRpc
+        {
+            Handler = (_, method, _) => Task.FromResult<JsonNode?>(method switch
+            {
+                "perf.profiles" => new JsonObject { ["cursor"] = 7, ["profiles"] = new JsonArray(new JsonObject { ["step"] = 6 }) },
+                "render.gpu_profiles" => new JsonObject { ["cursor"] = 3, ["profiles"] = new JsonArray(), ["gpuUnavailable"] = "unsupported" },
+                _ => new JsonObject(),
+            }),
+        };
+        var app = new AppSession(new AppSessionOptions("main", rpc.Connect, new SelectionModel(), () => 0.0));
+        var first = new List<ProfileBatch>();
+        var second = new List<ProfileBatch>();
+        app.Profiles.OnRead(first.Add);
+        app.Profiles.OnRead(second.Add);
+
+        app.Profiles.Tick(0.0, spans: false, gpu: false);
+        app.Profiles.Tick(0.0, spans: true, gpu: true);
+        app.Profiles.Tick(AppSession.StatsMs, spans: false, gpu: false);
+        app.Forget();
+        app.Profiles.Tick(AppSession.StatsMs + 1.0, spans: false, gpu: false);
+
+        var reads = rpc.Calls.Where(c => c.Method == "perf.profiles").Select(c => c.Params!).ToList();
+        Assert.Equal(3, reads.Count);
+        Assert.False(reads[0]["spans"]!.GetValue<bool>());
+        Assert.Null(reads[0]["since"]);
+        Assert.True(reads[1]["spans"]!.GetValue<bool>());
+        Assert.Equal(7, reads[1]["since"]!.GetValue<long>());
+        Assert.Null(reads[2]["since"]);
+        Assert.Single(rpc.Calls, c => c.Method == "render.gpu_profiles");
+        Assert.Empty(rpc.Rejected);
+
+        Assert.Equal(3, first.Count);
+        Assert.Equal(first, second);
+        Assert.Null(first[0].Gpu);
+        Assert.True(first[1].Spans);
+        Assert.True(first[1].GpuUnsupported);
+        Assert.Equal(6, first[1].Cpu![0]!["step"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public void AStatsOverlayReadsOnlyWhileShown()
+    {
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        var app = new AppSession(new AppSessionOptions("main", rpc.Connect, new SelectionModel(), () => 0.0));
+        var overlay = new FrameStatsOverlay(app, "viewport.stats", new StatGroups(), () => { });
+
+        overlay.Frame(0.0, shown: true);
+        Assert.Contains(rpc.Calls, c => c.Method == "perf.profiles");
+        Assert.Contains(rpc.Calls, c => c.Method == "render.frame_stats");
+
+        rpc.Calls.Clear();
+        overlay.Frame(1000.0, shown: false);
+        overlay.Frame(2000.0, shown: false);
+        Assert.Empty(rpc.Calls);
     }
 }

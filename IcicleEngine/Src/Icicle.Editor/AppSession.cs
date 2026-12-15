@@ -43,6 +43,9 @@ public sealed class AppSession
     public string Id => _options.Id;
     public WorldCache Cache { get; }
     public UndoStack Undo { get; }
+
+    /// <summary>This App's Step Profiles and GPU Frame Profiles, read with one cursor each for all telemetry readers.</summary>
+    public ProfileFeed Profiles { get; }
     public EntityIndex? LastIndex => _entities.Last;
     public long? ChangeVersion => EnsureClient().ChangeVersion;
 
@@ -52,6 +55,7 @@ public sealed class AppSession
         Cache = new WorldCache(CallAsync, options.Changed, HandleReplaced, () => ChangeVersion);
         _entities = CreateReader();
         Undo = new UndoStack(ApplyOpsAsync, options.Selection, options.Files);
+        Profiles = new ProfileFeed(this);
     }
 
     /// <summary>Calls a JSON-RPC method on this App, converting <c>#&lt;n&gt;</c> entity selection refs to numeric ids.</summary>
