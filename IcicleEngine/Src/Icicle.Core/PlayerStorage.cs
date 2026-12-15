@@ -17,14 +17,25 @@ public sealed class PlayerStorage
     public IHostStorage Saves { get; }
     public IHostStorage Settings { get; }
 
-    /// <summary>Keep the original key space for projects created before storage IDs.</summary>
+    /// <summary>
+    /// The storage a Project's Game sees on a host that keeps one store for every Project (mobile, Web): its keys under
+    /// <c>project/&lt;storage ID&gt;/</c>. A Project without a storage ID keeps the original key space.
+    /// </summary>
     public static IHostStorage ForProject(IHostStorage backend, string? storageId)
     {
         ArgumentNullException.ThrowIfNull(backend);
         if (storageId is null) return backend;
+        return new Scope(backend, $"project/{Checked(storageId)}/");
+    }
+
+    /// <summary>The name of a Project's own store on a host that keeps one store per Project (desktop): <c>project-&lt;storage ID&gt;</c>.</summary>
+    public static string StoreName(string storageId) => "project-" + Checked(storageId);
+
+    private static string Checked(string storageId)
+    {
         if (!Guid.TryParseExact(storageId, "N", out var id) || id == Guid.Empty || id.ToString("N") != storageId)
             throw new ArgumentException("Invalid project storage ID.", nameof(storageId));
-        return new Scope(backend, $"project/{storageId}/");
+        return storageId;
     }
 
     private sealed class Scope(IHostStorage backend, string scope) : IHostStorage

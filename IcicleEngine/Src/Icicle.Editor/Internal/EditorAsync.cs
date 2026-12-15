@@ -32,6 +32,9 @@ public sealed class EditorTaskPump
     public int PendingContinuations => _continuations.Count;
     public int PendingFailures => _failures.Count;
 
+    /// <summary>The context whose posts run on the next <see cref="Drain"/>; awaits started under it resume there.</summary>
+    public SynchronizationContext Context => _syncContext;
+
     /// <summary>Runs <paramref name="work"/> synchronously under this pump's <see cref="SynchronizationContext"/>.</summary>
     public void RunScoped(Action work)
     {
@@ -85,6 +88,31 @@ public sealed class EditorTaskPump
         ArgumentNullException.ThrowIfNull(callback);
         _continuations.Enqueue(callback);
         _requestFrame?.Invoke();
+    }
+
+    /// <summary>
+    /// Starts <paramref name="work"/> on the next <see cref="Drain"/>, so it and its awaits run on the Editor's thread.
+    /// The returned task completes with its outcome; its continuations never run inline on the Editor's thread.
+    /// </summary>
+    public Task<T> RunAsync<T>(Func<Task<T>> work)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+        var outcome = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Post(() => _ = ForwardAsync(work, outcome));
+        return outcome.Task;
+    }
+
+    // Never faults: every outcome of the work goes to its caller.
+    private static async Task ForwardAsync<T>(Func<Task<T>> work, TaskCompletionSource<T> outcome)
+    {
+        try
+        {
+            outcome.TrySetResult(await work());
+        }
+        catch (Exception ex)
+        {
+            outcome.TrySetException(ex);
+        }
     }
 
     /// <summary>Executes queued async continuations and flushes captured failures on the Editor frame thread.</summary>
@@ -199,22 +227,18 @@ public static class EditorAsync
     public static event Action<EditorAsyncFailure>? UnexpectedError;
 
     /// <summary>
-    /// Returns <see langword="true"/> for cancellation, I/O, permission, timeout, or expected RPC boundary
-    /// errors. Programming bugs such as <see cref="NullReferenceException"/> return <see langword="false"/>.
+    /// Returns <see langword="true"/> for every transient failure (<see cref="AppSession.IsTransient"/>) and for the
+    /// refusals an App or the file system gives the same way every time: a missing method or target, a wrong state,
+    /// a forbidden write, or denied file access. Programming bugs such as <see cref="NullReferenceException"/> return
+    /// <see langword="false"/>.
     /// </summary>
-    public static bool IsExpectedBoundaryError(Exception ex) => ex switch
+    public static bool IsExpectedBoundaryError(Exception ex) => AppSession.IsTransient(ex) || ex switch
     {
-        OperationCanceledException => true,
-        IcicleError err => err.Code is IcicleErrorCodes.Disconnected
-            or IcicleErrorCodes.Timeout
-            or IcicleErrorCodes.Busy
-            or IcicleErrorCodes.MethodNotFound
+        IcicleError err => err.Code is IcicleErrorCodes.MethodNotFound
             or IcicleErrorCodes.NotFound
             or IcicleErrorCodes.BadState
             or IcicleErrorCodes.Forbidden,
-        IOException => true,
         UnauthorizedAccessException => true,
-        TimeoutException => true,
         AggregateException agg => agg.Flatten().InnerExceptions.All(IsExpectedBoundaryError),
         _ => false,
     };

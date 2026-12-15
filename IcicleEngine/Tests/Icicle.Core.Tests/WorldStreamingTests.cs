@@ -1175,6 +1175,10 @@ public sealed class WorldStreamingTests
             Assert.Equal(IcicleErrorCodes.Forbidden, srcErr.Code);
         }
         Assert.Null(app.World.GetObject<SceneOverrideSet>(zone, SceneComponents.SceneOverrides));
+
+        // A Sub-Scene member is refused by the same gate as world.apply.
+        var memberErr = Assert.Throws<IcicleError>(() => SceneOverrides.Inspect(app.World, child));
+        Assert.Equal(applyErr.Message, memberErr.Message);
     }
 
     [Fact]

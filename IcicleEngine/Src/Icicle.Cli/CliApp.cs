@@ -280,7 +280,7 @@ public static class CliApp
             io.EffectiveStdin,
             io.Stdout,
             parsed.ReadOnly,
-            ct).ConfigureAwait(false);
+            cancellationToken: ct).ConfigureAwait(false);
         return 0;
     }
 

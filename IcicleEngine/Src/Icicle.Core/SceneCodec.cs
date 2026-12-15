@@ -467,20 +467,6 @@ public static class SceneCodec
         }
     }
 
-    /// <summary>Updates only <c>overrideHash</c> on an existing <c>icicle.SpawnedScene</c> so steady-state stepping does not respawn.</summary>
-    internal static void SyncSpawnedOverrideHash(World world, Entity instance, uint overrideHash)
-    {
-        if (!world.Alive(instance)) return;
-        var prev = world.Get(instance, SceneComponents.SpawnedScene);
-        if (prev is null) return;
-        var sceneHandle = (uint)prev["scene"]!;
-        var spawnSeq = (uint)prev["spawn"]!;
-        world.Insert(instance, SceneComponents.SpawnedScene.Init(
-            ("scene", sceneHandle),
-            ("spawn", spawnSeq),
-            ("overrideHash", overrideHash)));
-    }
-
     /// <summary>
     /// Synchronously validates and respawns an already-spawned ready <see cref="SceneComponents.SceneInstance"/>
     /// (plus any already-ready nested Scene Instances) after structural <c>icicle.SceneOverrides</c> edits.
@@ -661,7 +647,8 @@ public static class SceneCodec
 
     /// <summary>
     /// Deterministically resolves a Scene or Scene Variant (<c>base</c> + <c>overrides</c> + extra <c>entities</c>/<c>resources</c>)
-    /// with cycle detection and depth bounding. Returns <see cref="SceneResolveStatus.NotReady"/> when any ancestor <c>base</c> is still loading.
+    /// with cycle detection and depth bounding. Returns <see cref="SceneResolveStatus.NotReady"/> when any ancestor <c>base</c> is still
+    /// loading, or a nested Scene its <c>overrides</c> fold into is.
     /// </summary>
     public static ResolvedSceneDocument ResolveSceneDocument(World world, JsonObject raw, uint? selfHandle = null)
     {
@@ -751,7 +738,10 @@ public static class SceneCodec
         {
             var ov = SceneOverrideSet.FromJson(ovNode, "overrides");
             if (!ov.IsEmpty)
-                merged = SceneOverrides.ApplyToDocument(world, merged, ov, staleTargets, "overrides");
+            {
+                try { merged = SceneOverrides.ApplyToDocument(world, merged, ov, staleTargets, "overrides"); }
+                catch (SceneNotReadyException ex) { return new ResolvedSceneDocument(SceneResolveStatus.NotReady, Reason: ex.Message); }
+            }
         }
 
         MergeVariantExtras(world, merged, doc);

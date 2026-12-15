@@ -420,6 +420,100 @@ public sealed class EditorCliTests : IDisposable
     }
 
     [Fact]
+    public async Task AnHttpClientThatPausedTheServedEditorGetsEditorRunCommandRepliesWithoutStepping()
+    {
+        var projectDir = CreateMinimalProject("serve-paused-proj");
+        var configDir = Path.Combine(_tempRoot, "cfg-paused");
+        Directory.CreateDirectory(configDir);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var stderr = new SignalLineWriter();
+        var urlTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        stderr.LineWritten += line =>
+        {
+            if (line.StartsWith('{') && JsonNode.Parse(line)?["url"]?.GetValue<string>() is { Length: > 0 } url)
+                urlTcs.TrySetResult(url);
+        };
+        var runTask = CliApp.RunAsync(
+            ["editor", projectDir, "--serve", "--http", "127.0.0.1:0", "--adapter", "software"],
+            new CliIo(new StringWriter(), stderr),
+            new CliAppOptions { ConfigDir = configDir },
+            cts.Token);
+        if (await Task.WhenAny(urlTcs.Task, runTask) == runTask)
+            Assert.Fail($"icicle editor --serve exited early ({await runTask}): {stderr.Dump()}");
+        var editor = new ProtocolClient(HttpRpcClient.ConnectHttp($"{(await urlTcs.Task).TrimEnd('/')}/editor"));
+
+        await editor.CallAsync("app.pause", new JsonObject(), cts.Token);
+        var frame = (await editor.CallAsync("app.info", new JsonObject(), cts.Token))!["frame"]!.GetValue<uint>();
+        // Every reply arrives without a Step, and no call meets the Editor in the middle of a frame.
+        foreach (var theme in new[] { "basalt", "glacier-light", "glacier", "basalt" })
+        {
+            await editor.CallAsync("editor.run_command", new JsonObject
+            {
+                ["id"] = "view.theme",
+                ["args"] = new JsonObject { ["theme"] = theme, ["persist"] = false },
+            }, cts.Token);
+            var state = (await editor.CallAsync("editor.state", new JsonObject(), cts.Token))!;
+            Assert.Equal(theme, state["theme"]!["active"]!.GetValue<string>());
+            var info = (await editor.CallAsync("app.info", new JsonObject(), cts.Token))!;
+            Assert.True(info["paused"]!.GetValue<bool>());
+            Assert.Equal(frame, info["frame"]!.GetValue<uint>());
+        }
+
+        await cts.CancelAsync();
+        Assert.Equal(0, await runTask);
+    }
+
+    [Fact]
+    public async Task AStdioClientOfAHeadlessEditorWithoutHttpSeesThePausedMainRedrawAfterAWriteWithoutStepping()
+    {
+        var projectDir = CreateMinimalProject("serve-stdio-proj");
+        var configDir = Path.Combine(_tempRoot, "cfg-stdio");
+        Directory.CreateDirectory(configDir);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var stdin = new LineFeed();
+        var stdout = new SignalLineWriter();
+        var replies = new ConcurrentDictionary<string, TaskCompletionSource<string?>>();
+        stdout.LineWritten += line =>
+        {
+            if (JsonNode.Parse(line)?["id"]?.ToJsonString() is { } id && replies.TryRemove(id, out var reply))
+                reply.TrySetResult(line);
+        };
+        // icicle editor --serve always serves HTTP; a launch without it serves main over standard input and output.
+        var launch = await Launch.ParseEditorAsync([projectDir, "--serve", "--adapter", "software"], configDir, cts.Token);
+        var runTask = new DefaultEditorCommandRunner(new CliAppOptions { ConfigDir = configDir })
+            .RunEditorAsync(launch with { Http = null }, new CliIo(stdout, new StringWriter(), stdin), cts.Token);
+        var main = new ProtocolClient((message, ct) =>
+        {
+            var reply = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            ct.Register(() => reply.TrySetCanceled(ct));
+            replies[JsonNode.Parse(message)!["id"]!.ToJsonString()] = reply;
+            stdin.Send(message);
+            return reply.Task;
+        });
+
+        await main.CallAsync("world.apply", new JsonObject
+        {
+            ["ops"] = new JsonArray(new JsonObject
+            {
+                ["op"] = "spawn",
+                ["sceneId"] = "spawned",
+                ["components"] = new JsonObject { ["icicle.Transform"] = new JsonObject() },
+            }),
+        }, cts.Token);
+        // The write asks the paused main for a Redraw, and the runner's App Thread runs it without app.step.
+        JsonNode? pick = new JsonObject { ["stale"] = true };
+        for (var i = 0; i < 200 && pick?["stale"] is not null; i++)
+        {
+            pick = await main.CallAsync("render.pick", new JsonObject { ["x"] = 0, ["y"] = 0 }, cts.Token);
+            if (pick?["stale"] is not null) await Task.Delay(50, cts.Token);
+        }
+        Assert.Null(pick?["stale"]);
+
+        stdin.End();
+        Assert.Equal(0, await runTask);
+    }
+
+    [Fact]
     public async Task EditorServeReadOnlyStartsAndEnforcesInitialCodeDirOnPatch()
     {
         var projectDir = CreateMinimalProject("serve-ro-proj");
@@ -672,6 +766,19 @@ public sealed class EditorCliTests : IDisposable
                 diff++;
         }
         return diff;
+    }
+
+    // Standard input that waits for each line, like a client's pipe.
+    private sealed class LineFeed : TextReader
+    {
+        private readonly System.Threading.Channels.Channel<string> _lines = System.Threading.Channels.Channel.CreateUnbounded<string>();
+
+        public void Send(string line) => _lines.Writer.TryWrite(line);
+
+        public void End() => _lines.Writer.TryComplete();
+
+        public override async ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken) =>
+            await _lines.Reader.WaitToReadAsync(cancellationToken) && _lines.Reader.TryRead(out var line) ? line : null;
     }
 
     private sealed class SignalLineWriter : TextWriter

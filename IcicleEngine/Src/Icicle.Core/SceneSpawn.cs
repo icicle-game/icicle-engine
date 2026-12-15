@@ -10,7 +10,7 @@ internal enum SceneSpawnStatus
 {
     /// <summary>The plan is ready to materialize.</summary>
     Ready,
-    /// <summary>A Scene Variant base is still loading.</summary>
+    /// <summary>A Scene Variant base, or a nested Scene the overrides fold into, is still loading.</summary>
     NotReady,
     /// <summary>The owner is inside an instance of this Scene, or of a Scene Variant built on it.</summary>
     InsideSameScene,
@@ -68,9 +68,17 @@ internal static class SceneSpawn
         if (owner is { } a && HasAncestorIn(world, a, chain))
             return new SceneSpawnResolution(SceneSpawnStatus.AncestorInVariantChain, VariantChain: chain);
 
-        var doc = overrides is { IsEmpty: false }
-            ? SceneOverrides.ApplyToDocument(world, resolved.Document!, overrides)
-            : resolved.Document!;
+        JsonObject doc;
+        try
+        {
+            doc = overrides is { IsEmpty: false }
+                ? SceneOverrides.ApplyToDocument(world, resolved.Document!, overrides)
+                : resolved.Document!;
+        }
+        catch (SceneNotReadyException)
+        {
+            return new SceneSpawnResolution(SceneSpawnStatus.NotReady);
+        }
         var plan = owner is { } under
             ? SceneCodec.PrepareScenePlan(world, doc, SceneLoadMode.Additive, under, replacingUnder: IsSceneInstance(world, under))
             : SceneCodec.PrepareScenePlan(world, doc, SceneLoadMode.Additive, null, replacingUnder: false, localScope: true);
@@ -123,6 +131,17 @@ internal static class SceneSpawn
         // needs no request: World Streaming's update runs later in the Step that spawn systems and Update code run in.
         RequestStepFor(world, spawned, subScenes: false);
         return spawned;
+    }
+
+    /// <summary>
+    /// Records that the spawn of Scene Instance <paramref name="instance"/> already shows its current Scene Overrides, which an
+    /// edit wrote together with the subtree, so no respawn follows. An instance without a spawn record is left alone.
+    /// </summary>
+    internal static void KeepSpawn(World world, Entity instance)
+    {
+        if (!world.Alive(instance) || world.Get(instance, SceneComponents.SpawnedScene) is not { } prev) return;
+        var overrideHash = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides)?.ContentHash ?? 0u;
+        world.Insert(instance, SceneComponents.SpawnedScene.Init(("scene", (uint)prev["scene"]!), ("spawn", (uint)prev["spawn"]!), ("overrideHash", overrideHash)));
     }
 
     /// <summary>Records that Scene Instance <paramref name="instance"/> has no spawn of its current Scene and overrides, so it waits until either changes.</summary>

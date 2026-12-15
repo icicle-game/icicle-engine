@@ -40,7 +40,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         new(ExecutorMode.Parallel, 4), new(ExecutorMode.Parallel, 6), new(ExecutorMode.Parallel, 8),
     ];
     private EcsSettings _threads = new();
-    private static bool HasThreads => !OperatingSystem.IsBrowser() && !OperatingSystem.IsIOS();
+    private readonly bool _hasThreads;
     private static int ThreadRow => Rows.Length + 1;
     public string ThreadPreference => _threads.Workers?.ToString() ?? _threads.Mode.ToString().ToLowerInvariant();
     private Task _write = Task.CompletedTask;
@@ -64,6 +64,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         _defaults = Effect.Indirect | Effect.Occlusion | Effect.Reflections | Effect.Water | Effect.Shafts | Effect.Bloom;
         if (baked && !OperatingSystem.IsAndroid()) _defaults |= Effect.Fps;
         Effects = _defaults;
+        _hasThreads = world.GetObjectResource<LaunchPolicy>(LaunchPolicy.Resource)?.EcsPreference == true;
         _storage = world.GetObjectResource<IHostStorage>(CoreResources.Storage) ?? new MemoryStorage();
         var player = new PlayerStorage(_storage);
         _store = new(player.Settings, "tidal", 1, value => value, node => node!.AsObject());
@@ -73,7 +74,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
     {
         try
         {
-            if (HasThreads) _threads = await EcsSettings.LoadAsync(_storage);
+            if (_hasThreads) _threads = await EcsSettings.LoadAsync(_storage);
             if ((await _store.LoadAsync("graphics"))?.Data is not { } data) return;
             int aa = data["aa"]!.GetValue<int>();
             int flags = data["effects"]!.GetValue<int>();
@@ -154,7 +155,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
     {
         Antialiasing = 2;
         Effects = _defaults;
-        if (HasThreads) SetThreads(new());
+        if (_hasThreads) SetThreads(new());
         _dirty = true;
         _tree.Invalidate();
     }
@@ -194,7 +195,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         if (Press("KeyR")) Reset();
         if (Press("ArrowDown") || Press("ArrowUp"))
         {
-            int count = Rows.Length + (HasThreads ? 2 : 1);
+            int count = Rows.Length + (_hasThreads ? 2 : 1);
             _row = (_row + (Press("ArrowUp") ? -1 : 1) + count) % count;
             _tree.Invalidate();
         }
@@ -217,7 +218,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
             (false, true) => (570, 286),
             _ => (456, 600),
         };
-        if (HasThreads) height += 44;
+        if (_hasThreads) height += 44;
         double scale = Math.Min(mobile ? 1 : 1.6, Math.Min(w / (width+32), h / (height+48)));
         double margin = (w-width*scale)*.5;
         double left = Math.Round(mobile ? margin : Math.Min(w*.045, margin)), top = Math.Round((h-height*scale)*.5);
@@ -299,7 +300,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
             Box("knob"+i, x+col-(on ? 43 : 61), yy+(dy-19)/2, 16, 16, on ? ink : muted, radius: 8);
         }
 
-        if (HasThreads)
+        if (_hasThreads)
         {
             bool focused = _row == ThreadRow;
             double yThread = y + (compact ? 4 : 8)*dy;

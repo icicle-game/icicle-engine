@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Icicle.Core;
@@ -12,7 +13,7 @@ namespace Icicle.Editor.Dnd;
 public readonly record struct ViewportDropHit(ulong Entity, bool Derived);
 
 public sealed record DropOptions(
-    AppCall Call,
+    AppSession App,
     IAssetCatalogue Assets,
     DropRunCommand Run,
     DropRunGroup Group,
@@ -25,22 +26,31 @@ public sealed record DropOptions(
 /// <summary>
 /// Handles OS file drops (<c>host.import_files</c>), placeable asset drops onto viewport cells
 /// with 3D debug-draw markers, and material drops onto non-derived <c>icicle.MeshRenderer</c> entities.
+/// Its outline and markers are leases on <see cref="DropOptions.App"/>, so a replaced App gets them again.
 /// </summary>
 public sealed class Drops
 {
     public const double MarkerRadius = 0.25;
 
+    private const string Owner = "drops";
+
     private sealed record HoverState(int Cell, double X, double Y, string? Material);
+
+    private sealed record Marker(string Layer, ImmutableArray<string> Windows, MarkerKey Shape);
+
+    private readonly record struct MarkerKey(double X, double Y, double Z, UiColor Color);
 
     private readonly DropOptions _options;
     private HoverState? _over;
     private (int Cell, ulong Entity)? _target;
     private string _targetAt = string.Empty;
-    private string _outlined = string.Empty;
+    private (int Cell, ulong Entity)? _outlined;
+    private ImmutableArray<string> _outlineWindows = [];
+    private ulong[] _outlineEntities = [];
     private bool _targeting;
     private bool _picked;
     private ulong? _refused;
-    private string? _markedLayer;
+    private Marker? _marker;
     private string _markedAt = string.Empty;
     private bool _marking;
 
@@ -64,7 +74,7 @@ public sealed class Drops
         JsonObject? answer;
         try
         {
-            answer = await _options.Call("host.import_files", new JsonObject
+            answer = await _options.App.CallAsync("host.import_files", new JsonObject
             {
                 ["paths"] = JsonUtil.StringArray(paths),
                 ["folder"] = folder ?? _options.Folder(),
@@ -192,15 +202,21 @@ public sealed class Drops
         var layer = _over is not null && _over.Material is null
             ? $"editor.drop:{window(_over.Cell)}"
             : null;
-        if (_markedLayer is not null && !string.Equals(_markedLayer, layer, StringComparison.Ordinal))
+        if (_marker is { } marked)
         {
-            var old = _markedLayer;
-            _markedLayer = null;
-            EditorAsync.Track(_options.Call("render.debug_draw", new JsonObject { ["layer"] = old, ["shapes"] = null }), "dnd.clear_marker");
+            if (string.Equals(marked.Layer, layer, StringComparison.Ordinal))
+            {
+                DrawMarker(marked);
+            }
+            else
+            {
+                _options.App.LeaseLayer(Owner, marked.Layer).Clear();
+                _marker = null;
+            }
         }
         if (_over is null || layer is null || _marking) return;
         var sig = HoverSig(_over);
-        if (string.Equals(_markedLayer, layer, StringComparison.Ordinal) && string.Equals(_markedAt, sig, StringComparison.Ordinal))
+        if (_marker is not null && string.Equals(_markedAt, sig, StringComparison.Ordinal))
             return;
 
         _marking = true;
@@ -268,25 +284,14 @@ public sealed class Drops
             EditorAsync.Track(PickMaterialTargetAsync(cell, x, y, hit), "dnd.pick_target");
         }
 
-        var win = _target is { } t ? window(t.Cell) : null;
-        var sig = _target is { } tg ? string.Create(CultureInfo.InvariantCulture, $"{tg.Entity}|{win}") : string.Empty;
-        if (string.Equals(sig, _outlined, StringComparison.Ordinal)) return;
-        _outlined = sig;
-
-        var hoverColor = _options.Tokens()?.Color.Viewport.Hover ?? UiColor.White;
-        var lin = ColorMath.LinearColor(hoverColor);
-        var entities = new JsonArray();
-        if (_target is { } cur) entities.Add((JsonNode?)JsonValue.Create(cur.Entity));
-        var windows = new JsonArray();
-        if (win is not null) windows.Add((JsonNode?)JsonValue.Create(win));
-        EditorAsync.Track(_options.Call("render.set_highlight", new JsonObject
+        if (_target != _outlined)
         {
-            ["entities"] = entities,
-            ["layer"] = "drop",
-            ["order"] = 3,
-            ["color"] = ColorArray(lin),
-            ["windows"] = windows,
-        }), "dnd.highlight");
+            _outlined = _target;
+            _outlineWindows = _target is { } t ? [window(t.Cell)] : [];
+            _outlineEntities = _target is { } e ? [e.Entity] : [];
+        }
+        var hoverColor = _options.Tokens()?.Color.Viewport.Hover ?? UiColor.White;
+        _options.App.LeaseLayer(Owner, "drop").Highlight(_outlineWindows, _outlineEntities, 3, hoverColor);
     }
 
     private async Task PickMaterialTargetAsync(int cell, double x, double y, Func<int, double, double, Task<ViewportDropHit?>> hit)
@@ -308,7 +313,7 @@ public sealed class Drops
                 else
                 {
                     _refused = null;
-                    var read = await _options.Call("world.get_components", new JsonObject
+                    var read = await _options.App.CallAsync("world.get_components", new JsonObject
                     {
                         ["entity"] = found.Entity,
                         ["components"] = new JsonArray((JsonNode?)JsonValue.Create("icicle.MeshRenderer")),
@@ -344,40 +349,14 @@ public sealed class Drops
         {
             var (px, py, pz) = await point(cell, x, y);
             var col = _options.Tokens()?.Color.Viewport.Hover ?? UiColor.White;
-            JsonObject Axis(double dx, double dy, double dz) => new()
-            {
-                ["kind"] = "polyline",
-                ["points"] = new JsonArray(
-                    (JsonNode)Vec3Array(px - dx * MarkerRadius, py - dy * MarkerRadius, pz - dz * MarkerRadius),
-                    (JsonNode)Vec3Array(px + dx * MarkerRadius, py + dy * MarkerRadius, pz + dz * MarkerRadius)),
-                ["color"] = ColorArray(col),
-                ["width"] = 2,
-            };
-            var shapes = new JsonArray(
-                (JsonNode)Axis(1, 0, 0),
-                (JsonNode)Axis(0, 1, 0),
-                (JsonNode)Axis(0, 0, 1),
-                (JsonNode)new JsonObject
-                {
-                    ["kind"] = "arc",
-                    ["center"] = Vec3Array(px, py, pz),
-                    ["x"] = Vec3Array(MarkerRadius, 0, 0),
-                    ["y"] = Vec3Array(0, 0, MarkerRadius),
-                    ["color"] = ColorArray(col),
-                    ["width"] = 2,
-                });
-            await _options.Call("render.debug_draw", new JsonObject
-            {
-                ["layer"] = layer,
-                ["shapes"] = shapes,
-                ["windows"] = new JsonArray((JsonNode?)JsonValue.Create(window(cell))),
-            });
-            _markedLayer = layer;
+            var marker = new Marker(layer, [window(cell)], new MarkerKey(px, py, pz, col));
+            _marker = marker;
             _markedAt = sig;
+            DrawMarker(marker);
         }
         catch (Exception ex)
         {
-            // Ignore transient debug draw errors.
+            // Ignore transient pick errors; the next frame picks again.
             EditorAsync.ReportIfUnexpected("dnd.draw_marker", ex);
         }
         finally
@@ -385,6 +364,33 @@ public sealed class Drops
             _marking = false;
         }
     }
+
+    private void DrawMarker(Marker marker) =>
+        _options.App.LeaseLayer(Owner, marker.Layer).Draw(marker.Windows, marker.Shape, static k =>
+        {
+            JsonObject Axis(double dx, double dy, double dz) => new()
+            {
+                ["kind"] = "polyline",
+                ["points"] = new JsonArray(
+                    (JsonNode)Vec3Array(k.X - dx * MarkerRadius, k.Y - dy * MarkerRadius, k.Z - dz * MarkerRadius),
+                    (JsonNode)Vec3Array(k.X + dx * MarkerRadius, k.Y + dy * MarkerRadius, k.Z + dz * MarkerRadius)),
+                ["color"] = ColorArray(k.Color),
+                ["width"] = 2,
+            };
+            return new JsonArray(
+                (JsonNode)Axis(1, 0, 0),
+                (JsonNode)Axis(0, 1, 0),
+                (JsonNode)Axis(0, 0, 1),
+                (JsonNode)new JsonObject
+                {
+                    ["kind"] = "arc",
+                    ["center"] = Vec3Array(k.X, k.Y, k.Z),
+                    ["x"] = Vec3Array(MarkerRadius, 0, 0),
+                    ["y"] = Vec3Array(0, 0, MarkerRadius),
+                    ["color"] = ColorArray(k.Color),
+                    ["width"] = 2,
+                });
+        });
 
     private static string HoverSig(HoverState h) =>
         string.Create(CultureInfo.InvariantCulture, $"{h.Cell}|{h.X:R}|{h.Y:R}|{h.Material}");

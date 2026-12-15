@@ -35,14 +35,13 @@ public sealed record ProfilerOptions(
     IReadOnlyList<AppSession>? Sessions = null);
 
 /// <summary>
-/// The Profiler Panel: polls CPU Step Profiles (<c>perf.profiles</c>) and GPU Frame Profiles
-/// (<c>render.gpu_profiles</c>), maintains a 120-frame sorted ring buffer, renders a threshold-colored
+/// The Profiler Panel: while open and recording it reads the shown App's CPU Step Profiles and GPU Frame Profiles
+/// through that App's <see cref="ProfileFeed"/>, maintains a 120-frame sorted ring buffer, renders a threshold-colored
 /// frame-time bar chart, and breaks down the selected step by CPU Schedule and GPU Render Pass.
 /// </summary>
 public sealed class ProfilerPanel : IEditorPanel
 {
     public const int MaxFrames = 120;
-    public const double PollIntervalMs = 150.0;
 
     private static readonly JsonObject ToggleRecordSchema = JsonSchemaValidator.ObjectSchema(
         new Dictionary<string, JsonObject> { ["recording"] = JsonSchemaValidator.BoolSchema() });
@@ -61,11 +60,7 @@ public sealed class ProfilerPanel : IEditorPanel
     private bool _recording = true;
     private bool _passTiming;
     private bool _gpuUnavailable;
-    private long? _cpuCursor;
-    private long? _gpuCursor;
     private AppSession? _lastApp;
-    private double _lastPollMs = -PollIntervalMs;
-    private bool _inFlight;
     private int? _selectedStep;
     private int _era;
     private int _version;
@@ -94,8 +89,6 @@ public sealed class ProfilerPanel : IEditorPanel
         _era++;
         _frames.Clear();
         _byStep.Clear();
-        _cpuCursor = null;
-        _gpuCursor = null;
         _selectedStep = null;
     }
 
@@ -111,6 +104,7 @@ public sealed class ProfilerPanel : IEditorPanel
                 Bump();
             }
         });
+        session.Profiles.OnRead(batch => Read(session, batch));
     }
 
     private void InsertSorted(ProfilerFrame frame)
@@ -232,69 +226,19 @@ public sealed class ProfilerPanel : IEditorPanel
         return builder.ToImmutable();
     }
 
-    private static async Task<JsonObject?> SafeCallAsync(AppSession app, string method, JsonObject parameters)
+    private void Read(AppSession app, ProfileBatch batch)
     {
-        try
+        if (!ReferenceEquals(app, _lastApp) || !_recording || !_options.IsOpen()) return;
+        // Held as profiles arrive, so a failing send is not retried every frame.
+        if (_passTiming)
+            EditorAsync.Track(app.HoldPassTimingAsync("profiler", true), "profiler.pass_timing");
+        var flagsChanged = false;
+        if (batch.Gpu is not null && batch.GpuUnsupported != _gpuUnavailable)
         {
-            return await app.CallAsync(method, parameters) as JsonObject;
+            _gpuUnavailable = batch.GpuUnsupported;
+            flagsChanged = true;
         }
-        catch (Exception ex)
-        {
-            EditorAsync.ReportIfUnexpected("profiler.read", ex);
-            return null;
-        }
-    }
-
-    private async Task PollAsync()
-    {
-        if (_inFlight || !_recording) return;
-        var app = _options.World();
-        EnsureSubscribed(app);
-        if (!ReferenceEquals(app, _lastApp))
-        {
-            _lastApp = app;
-            Reset();
-        }
-        var at = _era;
-        _inFlight = true;
-        try
-        {
-            var cpuParams = new JsonObject { ["limit"] = MaxFrames };
-            if (_cpuCursor.HasValue) cpuParams["since"] = _cpuCursor.Value;
-            var gpuParams = new JsonObject { ["limit"] = MaxFrames };
-            if (_gpuCursor.HasValue) gpuParams["since"] = _gpuCursor.Value;
-
-            if (_passTiming)
-                EditorAsync.Track(app.HoldPassTimingAsync("profiler", true), "profiler.pass_timing");
-            var cpuTask = SafeCallAsync(app, "perf.profiles", cpuParams);
-            var gpuTask = SafeCallAsync(app, "render.gpu_profiles", gpuParams);
-            await Task.WhenAll(cpuTask, gpuTask);
-            if (at != _era) return;
-
-            var cpuRes = cpuTask.Result;
-            var gpuRes = gpuTask.Result;
-            if (cpuRes is not null && JsonNodeHelpers.TryGetInt64(cpuRes["cursor"], out var cc))
-                _cpuCursor = cc;
-            var flagsChanged = false;
-            if (gpuRes is not null)
-            {
-                if (JsonNodeHelpers.TryGetInt64(gpuRes["cursor"], out var gc))
-                    _gpuCursor = gc;
-                var unavail = JsonNodeHelpers.TryGetString(gpuRes["gpuUnavailable"], out var gu) &&
-                    string.Equals(gu, "unsupported", StringComparison.Ordinal);
-                if (unavail != _gpuUnavailable)
-                {
-                    _gpuUnavailable = unavail;
-                    flagsChanged = true;
-                }
-            }
-            var merged = MergeEntries(cpuRes?["profiles"] as JsonArray, gpuRes?["profiles"] as JsonArray);
-            if (merged || flagsChanged) Bump();
-        }
-        finally
-        {
-            _inFlight = false;
-        }
+        if (MergeEntries(batch.Cpu, batch.Gpu) || flagsChanged) Bump();
     }
 
     private async Task SetPassTimingAsync(bool next)
@@ -326,18 +270,22 @@ public sealed class ProfilerPanel : IEditorPanel
     {
         Reset();
         _lastApp = null;
-        _lastPollMs = -PollIntervalMs;
         Bump();
     }
 
-    /// <summary>Once per frame: triggers throttled profile polling when open and recording.</summary>
+    /// <summary>Once per frame: reads the shown App's profiles while open and recording.</summary>
     public void Frame(double dt, double nowMs)
     {
         _ = dt;
         if (!_options.IsOpen() || !_recording) return;
-        if (nowMs - _lastPollMs < PollIntervalMs) return;
-        _lastPollMs = nowMs;
-        EditorAsync.Track(PollAsync(), "profiler.poll");
+        var app = _options.World();
+        EnsureSubscribed(app);
+        if (!ReferenceEquals(app, _lastApp))
+        {
+            _lastApp = app;
+            Reset();
+        }
+        app.Profiles.Tick(nowMs, spans: false, gpu: true);
     }
 
     /// <summary>Snapshot exposed via <c>editor.state</c>.</summary>

@@ -286,7 +286,8 @@ public sealed class UiRuntime : IDisposable
                 WindowId: windowId,
                 Now: Clock,
                 SeparateOutput: options?.SeparateOutput,
-                PublishOverlay: options?.PublishOverlay ?? false));
+                PublishOverlay: options?.PublishOverlay ?? false,
+                HandlerContext: options?.HandlerContext));
         RemoveWindowUi(windowId);
         _windowSurfaces[windowId] = surface;
         return surface;

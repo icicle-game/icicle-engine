@@ -31,8 +31,7 @@ public sealed class WorldCache
     private int _structure;
     private readonly List<LogRecord> _log = [];
     private long _logStart;
-    private Task? _pulling;
-    private int _era;
+    private readonly AppPoll _pull;
 
     public WorldCache(
         AppCall call,
@@ -44,6 +43,7 @@ public sealed class WorldCache
         _onChange = onChange;
         _onReplaced = onReplaced;
         _changeVersion = changeVersion;
+        _pull = new AppPoll("world.pull", 0.0, ReadAsync);
     }
 
     public string? Instance => _instance;
@@ -51,7 +51,7 @@ public sealed class WorldCache
     public bool HasHierarchy => _hasHierarchy;
     /// <summary>The last <c>world.hierarchy</c> reply that <see cref="Hierarchy"/> was read from.</summary>
     internal JsonObject? HierarchyRead => _hierarchyRead;
-    internal Task? ActivePull => _pulling is { IsCompleted: false } p ? p : null;
+    internal Task? ActivePull => _pull.InFlight;
     public int Structure => _structure;
     public IReadOnlyList<LogRecord> Log => _log;
     public long LogStart => _logStart;
@@ -62,37 +62,17 @@ public sealed class WorldCache
     /// <summary>Pulls deltas, bypassing version-stamp idle gating when <paramref name="force"/> is <see langword="true"/>.</summary>
     public Task PullAsync(bool force)
     {
-        if (_pulling is { IsCompleted: false }) return _pulling;
-        var versionBefore = _changeVersion?.Invoke();
-        if (!force && _cursor is not null && versionBefore.HasValue && _pulledVersion == versionBefore.Value)
+        if (_pull.InFlight is { } pulling) return pulling;
+        var version = _changeVersion?.Invoke();
+        if (!force && _cursor is not null && version.HasValue && _pulledVersion == version.Value)
             return Task.CompletedTask;
-        var currentEra = _era;
-        var task = _cursor is null
-            ? ReadAllAsync(currentEra, versionBefore)
-            : FollowAsync(_cursor, currentEra, versionBefore);
-        if (task.IsCompleted) return task;
-        var tracked = ClearWhenDoneAsync(task, currentEra);
-        if (!tracked.IsCompleted && _era == currentEra) _pulling = tracked;
-        return tracked;
-    }
-
-    private async Task ClearWhenDoneAsync(Task task, int at)
-    {
-        try
-        {
-            await task;
-        }
-        finally
-        {
-            if (_era == at) _pulling = null;
-        }
+        return _pull.PullAsync();
     }
 
     /// <summary>Clears cached state and invalidates any in-flight pull.</summary>
     public void Forget()
     {
-        _era++;
-        _pulling = null;
+        _pull.Forget();
         _instance = null;
         _cursor = null;
         _hierarchy = [];
@@ -104,54 +84,57 @@ public sealed class WorldCache
         _logStart = 0;
     }
 
-    private async Task ReadAllAsync(int at, long? versionBefore)
+    // Reads the full world when uninitialized, else the deltas since the cursor; returns what applies them.
+    private Task<Action> ReadAsync()
+    {
+        var versionBefore = _changeVersion?.Invoke();
+        return _cursor is null ? ReadAllAsync(versionBefore) : FollowAsync(_cursor, versionBefore);
+    }
+
+    private async Task<Action> ReadAllAsync(long? versionBefore)
     {
         var infoTask = _call("app.info", null);
         var changesTask = _call("world.changes", new JsonObject());
         var orderTask = _call("world.hierarchy", null);
         var logTask = _call("log.read", new JsonObject());
         await Task.WhenAll(infoTask, changesTask, orderTask, logTask);
-        if (at != _era) return;
 
         var info = infoTask.Result as JsonObject;
         var changes = changesTask.Result as JsonObject;
         var order = orderTask.Result as JsonObject;
         var logRead = logTask.Result as JsonObject;
-
-        var nextInstance = ReadString(info?["instance"]);
-        var replaced = _instance is not null && !string.Equals(nextInstance, _instance, StringComparison.Ordinal);
-        _instance = nextInstance;
-        _cursor = ReadString(changes?["cursor"]);
-        _hierarchy = ReadHierarchyOrder(order);
-        _hierarchyRead = order;
-        _hasHierarchy = true;
-        _pulledVersion = versionBefore;
-        _structure++;
-        _log.Clear();
-        _logStart = 0;
-        AppendLogs(logRead);
-        if (replaced) _onReplaced?.Invoke();
-        _onChange?.Invoke([], null);
+        return () =>
+        {
+            var nextInstance = ReadString(info?["instance"]);
+            var replaced = _instance is not null && !string.Equals(nextInstance, _instance, StringComparison.Ordinal);
+            _instance = nextInstance;
+            _cursor = ReadString(changes?["cursor"]);
+            _hierarchy = ReadHierarchyOrder(order);
+            _hierarchyRead = order;
+            _hasHierarchy = true;
+            _pulledVersion = versionBefore;
+            _structure++;
+            _log.Clear();
+            _logStart = 0;
+            AppendLogs(logRead);
+            if (replaced) _onReplaced?.Invoke();
+            _onChange?.Invoke([], null);
+        };
     }
 
-    private async Task FollowAsync(string since, int at, long? versionBefore)
+    private async Task<Action> FollowAsync(string since, long? versionBefore)
     {
         var infoTask = _call("app.info", null);
         var changesTask = SafeChangesAsync(since);
         var logTask = _call("log.read", new JsonObject { ["since"] = _logStart + _log.Count });
         await Task.WhenAll(infoTask, changesTask, logTask);
-        if (at != _era) return;
 
         var info = infoTask.Result as JsonObject;
         var changes = changesTask.Result;
         var nextInstance = ReadString(info?["instance"]);
         if (!string.Equals(nextInstance, _instance, StringComparison.Ordinal) || changes is null)
-        {
-            await ReadAllAsync(at, _changeVersion?.Invoke());
-            return;
-        }
+            return await ReadAllAsync(_changeVersion?.Invoke());
 
-        _cursor = ReadString(changes["cursor"]);
         var structural = changes["structural"] as JsonArray ?? [];
         var changed = changes["changed"] as JsonArray ?? [];
 
@@ -186,20 +169,24 @@ public sealed class WorldCache
             }
         }
 
-        if (structural.Count > 0 || moved)
+        var reordered = structural.Count > 0 || moved;
+        var orderObj = reordered ? await _call("world.hierarchy", null) as JsonObject : null;
+        return () =>
         {
-            var orderObj = await _call("world.hierarchy", null) as JsonObject;
-            if (at != _era) return;
-            _hierarchy = ReadHierarchyOrder(orderObj);
-            _hierarchyRead = orderObj;
-            _hasHierarchy = true;
-            _structure++;
-        }
+            _cursor = ReadString(changes["cursor"]);
+            if (reordered)
+            {
+                _hierarchy = ReadHierarchyOrder(orderObj);
+                _hierarchyRead = orderObj;
+                _hasHierarchy = true;
+                _structure++;
+            }
 
-        _pulledVersion = versionBefore;
-        var logged = AppendLogs(logTask.Result as JsonObject);
-        if (structural.Count > 0 || changed.Count > 0 || logged)
-            _onChange?.Invoke([.. gone], components);
+            _pulledVersion = versionBefore;
+            var logged = AppendLogs(logTask.Result as JsonObject);
+            if (structural.Count > 0 || changed.Count > 0 || logged)
+                _onChange?.Invoke([.. gone], components);
+        };
     }
 
     private async Task<JsonObject?> SafeChangesAsync(string since)
