@@ -11,12 +11,12 @@ namespace Icicle.Editor;
 /// </summary>
 /// <param name="Components">Components whose change in the Edit App makes the target read again.</param>
 /// <param name="ReadAsync">Reads the Active Entity in the App that shows it; <see langword="null"/> shows nothing.</param>
-/// <param name="Same">Whether two reads show the same thing (a changed read rebuilds the Panel).</param>
+/// <param name="Same">Whether two reads show the same thing; a <see cref="LinkedAssetSession{TTarget, TDoc, TLayout}"/> rebuilds only on a change.</param>
 /// <param name="Linked">The asset path a target links to, which a <see cref="LinkedAssetSession{TTarget, TDoc, TLayout}"/> opens.</param>
 public sealed record LinkedTargetReader<TTarget>(
     IReadOnlyCollection<string> Components,
     Func<AppSession, string, Task<TTarget?>> ReadAsync,
-    Func<TTarget, TTarget, bool> Same,
+    Func<TTarget, TTarget, bool>? Same = null,
     Func<TTarget, string?>? Linked = null)
     where TTarget : class;
 
@@ -259,7 +259,7 @@ public sealed class LinkedAssetSession<TTarget, TDoc, TLayout>
         }
         var same = previous is null || next is null
             ? previous is null && next is null
-            : _options.Reader.Same(previous, next);
+            : _options.Reader.Same?.Invoke(previous, next) ?? false;
         if (!same) _options.Rebuild();
     }
 
