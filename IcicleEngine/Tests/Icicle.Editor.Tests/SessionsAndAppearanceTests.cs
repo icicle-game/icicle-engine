@@ -340,6 +340,51 @@ public sealed class SessionsAndAppearanceTests
     }
 
     [Fact]
+    public void PlayStartsAndStopsOnTheThreadThatDrainsTheTaskPumpEvenWhenRepliesArriveElsewhere()
+    {
+        var selection = new SelectionModel();
+        AppSession MakeApp(string id) => new(new AppSessionOptions(
+            Id: id,
+            Connect: _ => (request, ct) => Task.Run(() => RpcHandler(static (_, _) => new JsonObject())(request, ct)),
+            Selection: selection,
+            Now: () => 0.0));
+        var changedOn = new List<int>();
+        var play = new PlaySession(new PlaySessionOptions(
+            Main: MakeApp("main"),
+            Game: MakeApp(PlaySession.PlayApp),
+            Save: static (_, _, _, _) => Task.FromResult(true),
+            Changed: () => changedOn.Add(Environment.CurrentManagedThreadId),
+            Leaving: static () => Task.CompletedTask));
+        var services = new StubServices(selection);
+        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection);
+        var registry = new EditorCommandRegistry(() => services, () => undo);
+        play.Register(registry);
+        var pump = new EditorTaskPump();
+        var frameThread = Environment.CurrentManagedThreadId;
+
+        CommandOutcome Run(string id)
+        {
+            var run = pump.RunAsync(() => registry.RunAsync(id));
+            var deadline = Environment.TickCount64 + 5000;
+            while (!run.IsCompleted)
+            {
+                pump.Drain();
+                if (Environment.TickCount64 >= deadline) throw new TimeoutException($"{id} did not finish.");
+                Thread.Sleep(1);
+            }
+            return run.Result;
+        }
+
+        Assert.True(Run("play.toggle").Ok);
+        Assert.Equal(PlayState.Running, play.State);
+        Assert.True(Run("play.toggle").Ok);
+        Assert.Equal(PlayState.Stopped, play.State);
+
+        Assert.NotEmpty(changedOn);
+        Assert.All(changedOn, thread => Assert.Equal(frameThread, thread));
+    }
+
+    [Fact]
     public async Task FailedPlayClockPollDisposesThePlayAppSoPlayCanStartAgain()
     {
         var calls = new List<string>();

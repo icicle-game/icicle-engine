@@ -48,7 +48,7 @@ public sealed class PlaySession
     private readonly PlaySessionOptions _options;
     private readonly List<Action> _entered = [];
     private readonly List<Action> _left = [];
-    // Play starts and stops wherever a command's continuation runs; true is entered, false is left.
+    // Play starts and stops in a command, on the frame thread like Frame; listeners hear of them at the next Frame. True is entered, false is left.
     private readonly Queue<bool> _transitions = new();
     private bool _playing;
     private bool _focusGameView = true;
@@ -112,13 +112,8 @@ public sealed class PlaySession
     public void Frame(double now)
     {
         var told = false;
-        while (true)
+        while (_transitions.TryDequeue(out var entered))
         {
-            bool entered;
-            lock (_transitions)
-            {
-                if (!_transitions.TryDequeue(out entered)) break;
-            }
             _playing = entered;
             told = true;
             foreach (var listener in entered ? _entered : _left) listener();
@@ -297,7 +292,7 @@ public sealed class PlaySession
         _state = next;
         if (prev == PlayState.Stopped || next == PlayState.Stopped)
         {
-            lock (_transitions) _transitions.Enqueue(next != PlayState.Stopped);
+            _transitions.Enqueue(next != PlayState.Stopped);
         }
         _options.Changed();
     }
