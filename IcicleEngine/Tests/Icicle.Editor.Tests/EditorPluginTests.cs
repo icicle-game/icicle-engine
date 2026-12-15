@@ -738,7 +738,9 @@ public sealed partial class EditorPluginTests
             var method = call["method"]!.GetValue<string>();
             if (RenderPickGate is { } renderPick && method == "render.pick")
             {
-                var record = await renderPick.Task;
+                // A real transport answers on its own thread. Resuming on the caller's pump instead would bounce
+                // ProtocolClient's ConfigureAwait(false) continuation through the ThreadPool, a Step late at random.
+                var record = await renderPick.Task.ConfigureAwait(false);
                 return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = call["id"]?.DeepClone(), ["result"] = record.DeepClone() }.ToJsonString();
             }
             if (RebuildError is { } buildError && method is "host.apps" or "host.rebuild_app")
@@ -896,7 +898,8 @@ public sealed partial class EditorPluginTests
         public async Task<OpenedProject> OpenAsync(string dir)
         {
             Interlocked.Increment(ref Opening);
-            if (OpenGate is { } gate) await gate.Task;
+            // Answers on the completing thread, as a real Project session does, not on the Editor pump that called it.
+            if (OpenGate is { } gate) await gate.Task.ConfigureAwait(false);
             return new OpenedProject(dir);
         }
 
