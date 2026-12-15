@@ -156,12 +156,16 @@ public sealed class LinkedAssetSessionTests
 
         await Follow("hero", "main:hero");
         await play.ToggleAsync();
+
+        // Play starting reads the same Active Entity again.
+        follow.Frame();
+        await WaitUntilAsync(() => { lock (reads) return reads.Count == 2; });
         await Follow("#3", "play:#3");
         await Follow("hero", "main:hero");
         await play.ToggleAsync();
         await Follow("#3", "main:#3");
         await Follow(null, null);
-        Assert.Equal(["main:hero", "play:#3", "main:hero", "main:#3"], reads);
+        Assert.Equal(["main:hero", "main:hero", "play:#3", "main:hero", "main:#3"], reads);
         Assert.Equal((":", "main:hero"), followed[0]);
         Assert.Equal(("main:#3", ":"), followed[^1]);
     }
