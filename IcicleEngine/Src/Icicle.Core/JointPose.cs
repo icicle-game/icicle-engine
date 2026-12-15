@@ -62,7 +62,7 @@ public readonly struct JointPose(Query nodes, Query globals, Query parents, IHie
     public bool TryGetParentGlobal(Entity entity, Span<float> matrix) =>
         ParentOf(parents, entity) is { } parent && TryGetGlobal(globals, parent, matrix);
 
-    /// <summary>Reads <paramref name="joint"/>'s local Transform.</summary>
+    /// <summary>Reads <paramref name="joint"/>'s local Transform; like a write, this marks its chunk changed.</summary>
     public bool TryGetLocal(Entity joint, out TransformData local)
     {
         var loc = new RowLocation();

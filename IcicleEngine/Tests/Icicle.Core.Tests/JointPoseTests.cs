@@ -36,10 +36,11 @@ public sealed class JointPoseTests
                 CoreComponents.ChildOf.Init(("parent", Lower)),
                 CoreComponents.Transform.Init(("translation", new[] { 0f, 0.8f, 0f })));
 
-            var nodes = World.Query(new QuerySpec([QueryTerm.Write(CoreComponents.Transform), QueryTerm.Write(CoreComponents.GlobalTransform)]));
-            TransformMath.PlaceSubtree(Parent, nodes, World);
+            var nodes = new QuerySpec([QueryTerm.Write(CoreComponents.Transform), QueryTerm.Write(CoreComponents.GlobalTransform)]);
+            TransformMath.PlaceSubtree(Parent, World.Query(nodes), World);
+            World.Tick = 1;
             Pose = new JointPose(
-                nodes,
+                World.Query(nodes),
                 World.Query(new QuerySpec([QueryTerm.Read(CoreComponents.GlobalTransform)])),
                 World.Query(new QuerySpec([QueryTerm.Read(CoreComponents.ChildOf)])),
                 World);
@@ -59,6 +60,10 @@ public sealed class JointPoseTests
                     Assert.InRange(MathF.Abs(expected[k] - actual[k]), 0f, 1e-5f);
             }
         }
+
+        public uint[] ChunkTicks(bool children) => World.Archetypes
+            .Single(a => a.Has(CoreComponents.Transform) && a.Has(CoreComponents.ChildOf) == children)
+            .Chunks[0].Ticks.ToArray();
 
         public void Dispose() => World.Dispose();
     }
@@ -87,6 +92,19 @@ public sealed class JointPoseTests
         Assert.Equal([q.X, q.Y, q.Z, q.W], rig.LocalRotation(rig.Lower));
         rig.AssertConsistent(rig.Upper, rig.Lower, rig.Tip);
         Assert.Equal(parentBefore, rig.Global(rig.Parent));
+    }
+
+    [Fact]
+    public void RotateMarksOnlyTheWrittenSubtreeChanged()
+    {
+        using var rig = new Rig();
+        var parentTicks = rig.ChunkTicks(children: false);
+        var childTicks = rig.ChunkTicks(children: true);
+
+        Assert.True(rig.Pose.Rotate(rig.Upper, Quat(Vector3.UnitX, 0.3f)));
+
+        Assert.NotEqual(childTicks, rig.ChunkTicks(children: true));
+        Assert.Equal(parentTicks, rig.ChunkTicks(children: false));
     }
 
     [Fact]
