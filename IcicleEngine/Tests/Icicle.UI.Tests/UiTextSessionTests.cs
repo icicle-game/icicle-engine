@@ -12,7 +12,7 @@ public sealed class UiTextSessionTests
     private static TextEngine Engine => SharedEngine.Value;
 
     private static (UiTree Tree, UiSurface Surface, FakeHostInput Host, List<string> Changes, List<string> Submits, Func<double> GetClock, Action<double> SetClock)
-        CreateField(string initial, bool multiline = false, double width = 200, double height = 30, bool? selectOnFocus = null, Action? onEscape = null)
+        CreateField(string initial, bool multiline = false, double width = 200, double height = 30, bool? selectOnFocus = null, Action? onEscape = null, Action<string>? onChange = null)
     {
         var clock = 0.0;
         var changes = new List<string>();
@@ -34,7 +34,7 @@ public sealed class UiTextSessionTests
                         Style = new TextStyle("ui", 12, 16),
                         Multiline = multiline,
                         SelectOnFocus = selectOnFocus,
-                        OnChange = changes.Add,
+                        OnChange = onChange ?? changes.Add,
                         OnSubmit = submits.Add,
                         OnEscape = onEscape,
                     },
@@ -48,6 +48,18 @@ public sealed class UiTextSessionTests
 
     private static KeyInputEvent KeyDown(string key, string code = "", InputModifier mods = InputModifier.None) =>
         new("main", KeyPhase.Down, code, key, Repeat: false, Modifiers: mods);
+
+    [Fact]
+    public void PastingWhatTheHostClipboardReturnsAtOnceLetsAFailingInsertReachDispatch()
+    {
+        var (_, surface, host, _, _, _, _) = CreateField("", onChange: _ => throw new InvalidOperationException("change failed"));
+        host.ClipboardValue = "pasted";
+        surface.Update(host);
+        surface.Focus("root/field", UiInputModality.Keyboard);
+
+        var error = Assert.Throws<InvalidOperationException>(() => surface.Dispatch(KeyDown("v", "KeyV", InputModifier.Control), host));
+        Assert.Equal("change failed", error.Message);
+    }
 
     [Fact]
     public void KeyboardFocusSelectsAllTypingReplacesAndUndoRedoMergesWithin1000Ms()

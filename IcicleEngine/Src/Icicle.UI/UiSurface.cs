@@ -136,7 +136,10 @@ public sealed class UiSurface
                 insert(owner._clipboard);
                 return;
             }
-            _ = InsertAsync(owner.PasteAsync(), insert);
+            var text = owner.PasteAsync();
+            // A read that has already finished inserts here, so a failing insert reaches Dispatch's caller.
+            if (text.IsCompletedSuccessfully) insert(text.Result);
+            else _ = InsertAsync(text, insert);
         }
 
         // Paste runs inside Dispatch, so awaiting the read inserts under HandlerContext when one is set.
