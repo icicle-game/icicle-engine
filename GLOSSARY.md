@@ -516,8 +516,16 @@ _Avoid_: Extension, Enhancement tier
 _Avoid_: Frame graph, Render node graph
 
 **Advancing Frame**:
-接着上一帧往下走的一帧：它写下的 history 由下一帧读取。每个 Step 最多一帧；截图、拾取和 Redraw 重画最后一个 Advancing Frame，读它读过的 history，什么都不留下。
+接着上一帧往下走的一帧：它写下的 history 由下一帧读取。每个 Step 最多一帧；Redraw 和画 World 的 Capture 重画最后一个 Advancing Frame，读它读过的 history，自己写的 history 一律丢弃。
 _Avoid_: Real frame, Committed frame
+
+**Window Frame**:
+画给 Window 呈现的一帧：一个 Advancing Frame，或一次 Redraw。Graph Snapshot 与 Frame Stats 记录的都是 Window Frame。
+_Avoid_: Main frame, Real frame
+
+**Capture**:
+Window Frame 之外、为读回而画的一次渲染，例如截图、拾取、反射探针的一个面和缩略图。它什么都不留下：Window Frame 的 Graph Snapshot 与 Frame Stats 都不变。
+_Avoid_: Offscreen render, Readback frame, Snapshot（留给 Graph Snapshot）
 
 **Pass**:
 Render Graph 里的一个 GPU 工作单元，类型为 raster、compute 或 copy 之一，并声明它读写的 Graph Resource。
@@ -560,11 +568,11 @@ _Avoid_: Render texture, Viewport texture, Shared texture, Frame stream
 _Avoid_: Frame capture, Graph dump, Debug view
 
 **Frame Stats**:
-渲染侧最近 1 秒窗口帧的统计，包括完成帧率、请求帧率、在途帧数和整帧 GPU 时间。取决于机器，不进 World Hash，也不进 Graph Snapshot。
+渲染侧最近 1 秒 Window Frame 的统计，包括完成帧率、请求帧率、在途帧数和整帧 GPU 时间。取决于机器，不进 World Hash，也不进 Graph Snapshot。
 _Avoid_: Perf counters（那是确定性计数）, Profile
 
 **GPU Frame Profile**:
-一个窗口帧的 GPU 计时：整帧 GPU 时间，开启逐 Pass 计时时还有每个 raster 和 compute Pass 的起点与耗时。按 Step Number 对应 Step Profile，比它晚到。取决于机器，不进 Graph Snapshot。
+一个 Window Frame 的 GPU 计时：整帧 GPU 时间，开启逐 Pass 计时时还有每个 raster 和 compute Pass 的起点与耗时。按 Step Number 对应 Step Profile，比它晚到。取决于机器，不进 Graph Snapshot。
 _Avoid_: Frame Stats（那是 1 秒窗口的统计）, GPU trace（Trace 指空间查询）
 
 ### GPU-driven 渲染

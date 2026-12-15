@@ -67,6 +67,24 @@ public static class PublishStage
 
     public static bool ContainsPath(string parent, string child) => RootFs.IsWithin(parent, child);
 
+    private const string StagingTag = ".staging-";
+    private const string PreviousTag = ".previous-";
+
+    /// <summary>A fresh name for the sibling directory that a publish of <paramref name="release"/> builds into.</summary>
+    public static string StagingName(string release) => $".{release}{StagingTag}{Guid.NewGuid():N}";
+
+    /// <summary>A fresh name for the sibling directory the old <paramref name="release"/> moves to while the new one swaps in.</summary>
+    public static string PreviousName(string release) => $".{release}{PreviousTag}{Guid.NewGuid():N}";
+
+    /// <summary>Whether <paramref name="name"/> is a <see cref="StagingName"/> or <see cref="PreviousName"/> of any release, as an interrupted publish leaves behind.</summary>
+    public static bool IsLeftover(string name)
+    {
+        if (name.Length <= 33 || name[0] != '.' || !Guid.TryParseExact(name.AsSpan(name.Length - 32), "N", out _))
+            return false;
+        var head = name.AsSpan(1, name.Length - 33);
+        return head.EndsWith(StagingTag, PathCmp) || head.EndsWith(PreviousTag, PathCmp);
+    }
+
     public static async Task<T> WithPublishTargetAsync<T>(
         PublishStageOptions options,
         Func<PublishStageContext, Task<T>> run,
@@ -99,7 +117,7 @@ public static class PublishStage
         }
 
         var hadOutRoot = Directory.Exists(outRoot);
-        var stagingDir = Path.Combine(outRoot, $".{name}-{options.Suffix}.staging-{Guid.NewGuid():N}");
+        var stagingDir = Path.Combine(outRoot, StagingName($"{name}-{options.Suffix}"));
         var stage = new PublishStageContext(
             projectDir, opened, name, outRoot, outputDir, stagingDir, options.Bake, options.GamePlugin, options.ExtraPlugins);
 
@@ -145,8 +163,7 @@ public static class PublishStage
             Directory.Move(stagingDir, outputDir);
             return;
         }
-        var previousDir = Path.Combine(
-            Path.GetDirectoryName(outputDir)!, $".{Path.GetFileName(outputDir)}.previous-{Guid.NewGuid():N}");
+        var previousDir = Path.Combine(Path.GetDirectoryName(outputDir)!, PreviousName(Path.GetFileName(outputDir)));
         Directory.Move(outputDir, previousDir);
         try
         {
