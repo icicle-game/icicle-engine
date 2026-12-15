@@ -1747,43 +1747,74 @@ public static class AnimationPlugin
                 var tWords = tCol.Words;
                 var tStride = tCol.StrideWords;
                 var entities = chunk.Entities;
-                var pLoc = new RowLocation();
+                var links = new QueryLinks(players, parents);
                 var lastValidPlayer = Entity.None;
 
                 for (var row = from; row < to; row++)
                 {
                     var pAt = row * tStride + TargetPlayerOff;
                     var curPlayer = new Entity((tWords[pAt] ^ TargetPlayerMask0) | ((ulong)(tWords[pAt + 1] ^ TargetPlayerMask1) << 32));
-                    if (!curPlayer.IsNone)
+                    if (!curPlayer.IsNone && curPlayer == lastValidPlayer) continue;
+                    var player = BindPlayer(ref links, entities[row], curPlayer);
+                    // With no Player at or above it, a target keeps what it holds.
+                    if (player.IsNone) continue;
+                    if (player != curPlayer)
                     {
-                        if (curPlayer == lastValidPlayer) continue;
-                        if (players.Has(curPlayer))
-                        {
-                            lastValidPlayer = curPlayer;
-                            continue;
-                        }
+                        tWords[pAt] = (uint)(player.Raw & 0xFFFF_FFFFUL) ^ TargetPlayerMask0;
+                        tWords[pAt + 1] = (uint)(player.Raw >> 32) ^ TargetPlayerMask1;
                     }
-
-                    var scan = entities[row];
-                    while (true)
-                    {
-                        if (players.Has(scan))
-                        {
-                            tWords[pAt] = (uint)(scan.Raw & 0xFFFF_FFFFUL) ^ TargetPlayerMask0;
-                            tWords[pAt + 1] = (uint)(scan.Raw >> 32) ^ TargetPlayerMask1;
-                            lastValidPlayer = scan;
-                            break;
-                        }
-                        if (!parents.Locate(scan, ref pLoc) || pLoc.Chunk is null) break;
-                        var pCol = pLoc.Chunk.GetColumn(pLoc.Chunk.Archetype.ChildOfSlot);
-                        var cAt = pLoc.Row * pCol.StrideWords + ChildOfParentOff;
-                        var next = new Entity(pCol.Words[cAt] | ((ulong)pCol.Words[cAt + 1] << 32));
-                        if (next.IsNone) break;
-                        scan = next;
-                    }
+                    lastValidPlayer = player;
                 }
             });
         });
+
+    /// <summary>How <see cref="BindPlayer"/> sees Players and ChildOf parents.</summary>
+    private interface IPlayerLinks
+    {
+        bool IsPlayer(Entity entity);
+
+        /// <summary>The ChildOf parent of <paramref name="entity"/>, or <see cref="Entity.None"/>.</summary>
+        Entity ParentOf(Entity entity);
+    }
+
+    /// <summary>
+    /// The Player an Animation Target binds to: <paramref name="bound"/>, the one it holds, while that is still a Player,
+    /// else the nearest of <paramref name="target"/> and its ChildOf ancestors that is one; <see cref="Entity.None"/> when none is.
+    /// </summary>
+    private static Entity BindPlayer<TLinks>(ref TLinks links, Entity target, Entity bound) where TLinks : struct, IPlayerLinks
+    {
+        if (!bound.IsNone && links.IsPlayer(bound)) return bound;
+        for (var scan = target; !scan.IsNone; scan = links.ParentOf(scan))
+        {
+            if (links.IsPlayer(scan)) return scan;
+        }
+        return Entity.None;
+    }
+
+    /// <summary>Players and parents as <see cref="BindSystem"/>'s queries see them.</summary>
+    private struct QueryLinks(Query players, Query parents) : IPlayerLinks
+    {
+        private RowLocation _at;
+
+        public readonly bool IsPlayer(Entity entity) => players.Has(entity);
+
+        public Entity ParentOf(Entity entity)
+        {
+            if (!parents.Locate(entity, ref _at) || _at.Chunk is null) return Entity.None;
+            var col = _at.Chunk.GetColumn(_at.Chunk.Archetype.ChildOfSlot);
+            var at = _at.Row * col.StrideWords + ChildOfParentOff;
+            return new Entity(col.Words[at] | ((ulong)col.Words[at + 1] << 32));
+        }
+    }
+
+    /// <summary>Players and parents as the World holds them, between Steps.</summary>
+    private readonly struct WorldLinks(World world) : IPlayerLinks
+    {
+        public bool IsPlayer(Entity entity) =>
+            world.TryLocate(entity, out var arch, out _, out _) && arch.Has(AnimationComponents.AnimationPlayer);
+
+        public Entity ParentOf(Entity entity) => ValueCodec.TryGetParent(world, entity) ?? Entity.None;
+    }
 
     public static SystemDefinition EnsureLayersSystem { get; } = AnimationGraphRuntime.CreateEnsureLayersSystem();
 
@@ -3115,7 +3146,7 @@ public static class AnimationPlugin
 
     public static InspectionMethodDefinition FindPlayerMethod { get; } = InspectionMethodDefinition.DefineSync(
         "animation.find_player",
-        "Finds the icicle.AnimationPlayer that drives an Entity (the nearest of it and its ChildOf ancestors carrying one, as Animation Targets bind) and the nearest icicle.SceneInstance at or above it. Returns player (null when none), its non-empty clip slots, sceneInstance (null when none) and that instance's scene; Entities are their Scene Id when they have one.",
+        "Finds the icicle.AnimationPlayer that drives an Entity (the one an Animation Target is bound to while it is still a Player, else the nearest of the Entity and its ChildOf ancestors carrying one, as Animation Targets bind) and the nearest icicle.SceneInstance at or above it. Returns player (null when none), its non-empty clip slots, sceneInstance (null when none) and that instance's scene; Entities are their Scene Id when they have one.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["entity"] = ValueCodec.EntityRefSchema },
@@ -3128,41 +3159,32 @@ public static class AnimationPlugin
             JsonNode? Ref(Entity? x) => x is not { } v ? null
                 : ValueCodec.SceneIdOf(world, v) is { } sid ? JsonValue.Create(sid) : ValueCodec.EncodeEntityId(v);
 
-            var player = NearestWith(world, e, AnimationComponents.AnimationPlayer);
+            var links = new WorldLinks(world);
+            var bound = world.Get(e, AnimationComponents.AnimationTarget)?["player"] is Entity held ? held : Entity.None;
+            var player = BindPlayer(ref links, e, bound);
             var slots = new JsonArray();
-            if (player is { } pe)
+            if (!player.IsNone)
             {
-                var group = AnimationSlots.Player(world, pe);
+                var group = AnimationSlots.Player(world, player);
                 for (var s = 0; s < AnimationSlots.Count; s++)
                 {
                     if (ValueCodec.RefOf(world, group.Clip(s)) is { Length: > 0 } clip) slots.Add((JsonNode?)JsonValue.Create(clip));
                 }
             }
-            var instance = NearestWith(world, e, SceneComponents.SceneInstance);
-            var scene = instance is { } ie && world.Get(ie, SceneComponents.SceneInstance)!["scene"] is uint handle
+            var instance = e;
+            while (!instance.IsNone && !(world.TryLocate(instance, out var arch, out _, out _) && arch.Has(SceneComponents.SceneInstance)))
+                instance = links.ParentOf(instance);
+            var scene = !instance.IsNone && world.Get(instance, SceneComponents.SceneInstance)!["scene"] is uint handle
                 ? ValueCodec.RefOf(world, handle)
                 : null;
             return new JsonObject
             {
-                ["player"] = Ref(player),
+                ["player"] = Ref(player.IsNone ? null : player),
                 ["slots"] = slots,
-                ["sceneInstance"] = Ref(instance),
+                ["sceneInstance"] = Ref(instance.IsNone ? null : instance),
                 ["scene"] = scene,
             };
         });
-
-    /// <summary>
-    /// The nearest of <paramref name="entity"/> and its ChildOf ancestors that has <paramref name="component"/>: the rule
-    /// <see cref="BindSystem"/> binds an Animation Target to its Player by.
-    /// </summary>
-    private static Entity? NearestWith(World world, Entity entity, ComponentDefinition component)
-    {
-        for (Entity? at = entity; at is { } cur; at = ValueCodec.TryGetParent(world, cur))
-        {
-            if (world.TryLocate(cur, out var arch, out _, out _) && arch.Has(component)) return cur;
-        }
-        return null;
-    }
 
     public static PluginDefinition Instance { get; } = new(
         "icicle.animation",

@@ -272,6 +272,29 @@ public sealed class AnimationSlotsTests
     }
 
     [Fact]
+    public async Task FindPlayerKeepsReportingTheBoundPlayerAfterATargetIsReparentedUnderAnotherPlayer()
+    {
+        var (app, _, _) = await StartAsync();
+        await using var _app = app;
+        var first = app.World.Spawn(CoreComponents.SceneId.Init("first"), CoreComponents.Transform.Init(), AnimationComponents.AnimationPlayer.Init());
+        var second = app.World.Spawn(CoreComponents.SceneId.Init("second"), CoreComponents.Transform.Init(), AnimationComponents.AnimationPlayer.Init());
+        var part = app.World.Spawn(
+            CoreComponents.SceneId.Init("part"),
+            CoreComponents.Transform.Init(),
+            CoreComponents.ChildOf.Init(("parent", first)),
+            AnimationComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("Part"))));
+        app.Step(0.0);
+        app.World.Insert(part, CoreComponents.ChildOf.Init(("parent", second)));
+        app.Step(0.0);
+        Assert.Equal(first, (Entity)app.World.Get(part, AnimationComponents.AnimationTarget)!["player"]!);
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var found = (JsonObject)(await client.CallAsync("animation.find_player", new JsonObject { ["entity"] = "part" }))!;
+
+        Assert.Equal("first", found["player"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task FindPlayerReturnsThePlayerBindSystemBindsAndTheNearestSceneInstanceInsideNestedInstances()
     {
         var tipTag = ComponentDefinition.DefineTag("game.Tip");
