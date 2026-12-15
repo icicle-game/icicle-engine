@@ -3103,7 +3103,7 @@ public static class AnimationPlugin
             var key = slot.ToString(CultureInfo.InvariantCulture);
             var patch = new JsonObject { ["clip"] = new JsonObject { [key] = p["clip"]!.DeepClone() } };
             if (needsWeight) patch["weight"] = new JsonObject { [key] = 1.0 };
-            var applied = CoreInspectionMethods.ApplyWorldOps(world, new JsonArray((JsonNode?)new JsonObject
+            var applied = WorldOpBatch.Apply(world, new JsonArray((JsonNode?)new JsonObject
             {
                 ["op"] = "mutate",
                 ["entity"] = p["entity"]!.DeepClone(),
