@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using Icicle.Gpu;
 
 namespace Icicle.Render.Gi;
@@ -10,7 +9,6 @@ public sealed record DdgiBindResources(
     IGpuBindGroup DummyGroup) : IDisposable
 {
     private int _disposed;
-    internal GpuSession? Session { get; init; }
     internal IGpuBuffer DummyDdgiUniforms { get; init; } = null!;
     internal IGpuBuffer DummyDdgiProbes { get; init; } = null!;
     internal IGpuBuffer DummySdfUniforms { get; init; } = null!;
@@ -31,30 +29,16 @@ public sealed record DdgiBindResources(
         DummyVolumeView.Dispose();
         Sampler.Dispose();
         Layout.Dispose();
-        if (Session is { } s)
+        foreach (var buf in (IGpuBuffer[])[DummyDdgiUniforms, DummyDdgiProbes, DummySdfUniforms, DummyReflectionProbes])
         {
-            DisposeBuffer(s, DummyDdgiUniforms);
-            DisposeBuffer(s, DummyDdgiProbes);
-            DisposeBuffer(s, DummySdfUniforms);
-            DisposeBuffer(s, DummyReflectionProbes);
-            DisposeTexture(s, DummyIrradTex);
-            DisposeTexture(s, DummyDistTex);
-            DisposeTexture(s, DummyVolumeTex);
+            buf.Destroy();
+            buf.Dispose();
         }
-    }
-
-    private static void DisposeBuffer(GpuSession session, IGpuBuffer? buf)
-    {
-        if (buf is null || !session.IsLive(buf)) return;
-        buf.Destroy();
-        buf.Dispose();
-    }
-
-    private static void DisposeTexture(GpuSession session, IGpuTexture? tex)
-    {
-        if (tex is null || !session.IsLive(tex)) return;
-        tex.Destroy();
-        tex.Dispose();
+        foreach (var tex in (IGpuTexture[])[DummyIrradTex, DummyDistTex, DummyVolumeTex])
+        {
+            tex.Destroy();
+            tex.Dispose();
+        }
     }
 }
 
@@ -73,32 +57,8 @@ public static class DdgiBinding
     public const int ReflectionProbeStrideBytes = 96;
     public const int ReflectionProbeUniformBytes = 16 + MaxReflectionProbes * ReflectionProbeStrideBytes;
 
-    private static readonly ConditionalWeakTable<GpuSession, DdgiBindResources> Cache = new();
-
-    /// <summary>Returns the session's cached <c>@group(3)</c> layout, sampler, and 1x1 dummy bind group (<c>cascade_count = 0</c>).</summary>
-    public static DdgiBindResources GetResources(GpuSession session)
-    {
-        if (Cache.TryGetValue(session, out var existing))
-            return existing;
-
-        var res = CreateResources(session);
-        if (session.IsDisposed)
-        {
-            res.Dispose();
-            return res;
-        }
-        if (!Cache.TryAdd(session, res))
-        {
-            res.Dispose();
-            return Cache.TryGetValue(session, out var winner) ? winner : res;
-        }
-        session.OnDispose(() =>
-        {
-            Cache.Remove(session);
-            res.Dispose();
-        });
-        return res;
-    }
+    /// <summary>Returns the session's shared <c>@group(3)</c> layout, sampler, and 1x1 dummy bind group (<c>cascade_count = 0</c>).</summary>
+    public static DdgiBindResources GetResources(GpuSession session) => session.Shared(CreateResources);
 
     /// <summary>Resolves published DDGI/Global SDF and local Reflection Probe graph handles, falling back to dummies for inactive subsystems.</summary>
     public static DdgiGraphBind GraphBinding(
@@ -291,7 +251,6 @@ public static class DdgiBinding
         });
         var res = new DdgiBindResources(layout, sampler, dummyGroup)
         {
-            Session = session,
             DummyDdgiUniforms = uniformBuf,
             DummyDdgiProbes = probeBuf,
             DummySdfUniforms = sdfUniformBuf,

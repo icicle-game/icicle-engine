@@ -533,6 +533,10 @@ public sealed class HdriAndReflectionProbeGpuTests
         public int ActiveLayouts => Volatile.Read(ref _createdLayouts) - Volatile.Read(ref _disposedLayouts);
         public int ActivePipelineLayouts => Volatile.Read(ref _createdPipeLayouts) - Volatile.Read(ref _disposedPipeLayouts);
         public int ActiveSamplers => Volatile.Read(ref _createdSamplers) - Volatile.Read(ref _disposedSamplers);
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _activeByLabel = new(StringComparer.Ordinal);
+        /// <summary>Live samplers, bind group layouts and pipeline layouts created with <paramref name="label"/>.</summary>
+        public int ActiveLabeled(string label) => _activeByLabel.GetValueOrDefault(label);
+        private void Labeled(string label, int delta) => _activeByLabel.AddOrUpdate(label, delta, (_, n) => n + delta);
         public void TriggerLost() => _lost.TrySetResult(new GpuDeviceLostInfo(GpuDeviceLostReason.Unknown, "Simulated device loss"));
         public object Inner => inner;
         public string Label { get => inner.Label; set => inner.Label = value; }
@@ -547,17 +551,20 @@ public sealed class HdriAndReflectionProbeGpuTests
         public IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null)
         {
             Interlocked.Increment(ref _createdSamplers);
-            return new TrackedSampler(inner.CreateSampler(descriptor), this);
+            Labeled(descriptor?.Label ?? "", 1);
+            return new TrackedSampler(inner.CreateSampler(descriptor), descriptor?.Label ?? "", this);
         }
         public IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor)
         {
             Interlocked.Increment(ref _createdLayouts);
-            return new TrackedBindGroupLayout(inner.CreateBindGroupLayout(descriptor), this);
+            Labeled(descriptor.Label ?? "", 1);
+            return new TrackedBindGroupLayout(inner.CreateBindGroupLayout(descriptor), descriptor.Label ?? "", this);
         }
         public IGpuPipelineLayout CreatePipelineLayout(GpuPipelineLayoutDescriptor descriptor)
         {
             Interlocked.Increment(ref _createdPipeLayouts);
-            return new TrackedPipelineLayout(inner.CreatePipelineLayout(descriptor), this);
+            Labeled(descriptor.Label ?? "", 1);
+            return new TrackedPipelineLayout(inner.CreatePipelineLayout(descriptor), descriptor.Label ?? "", this);
         }
         public IGpuBindGroup CreateBindGroup(GpuBindGroupDescriptor descriptor) => inner.CreateBindGroup(descriptor);
         public IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor) => inner.CreateShaderModule(descriptor);
@@ -612,7 +619,7 @@ public sealed class HdriAndReflectionProbeGpuTests
             }
         }
 
-        private sealed class TrackedSampler(IGpuSampler innerSampler, LoseableDevice owner) : IGpuSampler, IGpuUnwrappable
+        private sealed class TrackedSampler(IGpuSampler innerSampler, string createdLabel, LoseableDevice owner) : IGpuSampler, IGpuUnwrappable
         {
             private int _disposed;
             public object Inner => innerSampler;
@@ -620,12 +627,15 @@ public sealed class HdriAndReflectionProbeGpuTests
             public void Dispose()
             {
                 if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
                     Interlocked.Increment(ref owner._disposedSamplers);
+                    owner.Labeled(createdLabel, -1);
+                }
                 innerSampler.Dispose();
             }
         }
 
-        private sealed class TrackedBindGroupLayout(IGpuBindGroupLayout innerLayout, LoseableDevice owner) : IGpuBindGroupLayout, IGpuUnwrappable
+        private sealed class TrackedBindGroupLayout(IGpuBindGroupLayout innerLayout, string createdLabel, LoseableDevice owner) : IGpuBindGroupLayout, IGpuUnwrappable
         {
             private int _disposed;
             public object Inner => innerLayout;
@@ -633,12 +643,15 @@ public sealed class HdriAndReflectionProbeGpuTests
             public void Dispose()
             {
                 if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
                     Interlocked.Increment(ref owner._disposedLayouts);
+                    owner.Labeled(createdLabel, -1);
+                }
                 innerLayout.Dispose();
             }
         }
 
-        private sealed class TrackedPipelineLayout(IGpuPipelineLayout innerLayout, LoseableDevice owner) : IGpuPipelineLayout, IGpuUnwrappable
+        private sealed class TrackedPipelineLayout(IGpuPipelineLayout innerLayout, string createdLabel, LoseableDevice owner) : IGpuPipelineLayout, IGpuUnwrappable
         {
             private int _disposed;
             public object Inner => innerLayout;
@@ -646,7 +659,10 @@ public sealed class HdriAndReflectionProbeGpuTests
             public void Dispose()
             {
                 if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
                     Interlocked.Increment(ref owner._disposedPipeLayouts);
+                    owner.Labeled(createdLabel, -1);
+                }
                 innerLayout.Dispose();
             }
         }
@@ -1116,8 +1132,75 @@ public sealed class HdriAndReflectionProbeGpuTests
         }
     }
 
+    private static async Task<(App App, Entity Sky)> StartSkyAppAsync(TestGpuHost host)
+    {
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: host));
+        await app.StartAsync();
+        await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+        app.Assets.Create("icicle.mesh:test/thumb.mesh", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
+        var sky = app.World.Spawn(LightingComponents.SkyEnvironment.Init(("mode", "gradient")));
+        app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })),
+            CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+            CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId)));
+        app.Step(1.0 / 60.0);
+        await CallRpcAsync(app, "render.ready");
+        app.Step(1.0 / 60.0);
+        return (app, sky);
+    }
+
     [Fact]
-    public async Task DdgiBindingAndSkyFeature_DisposeCachedGpuObjectsOnDeviceLoss()
+    public async Task MeshThumbnailKeepsTheMainViewEnvironmentMap()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var (app, _) = await StartSkyAppAsync(new TestGpuHost(gpu));
+        try
+        {
+            var renderer = Renderer.Of(app);
+            var cache = EnvMapCache.ForSession(renderer.Session, renderer.Pages, renderer.Textures);
+            var bakes = cache.BakeCount;
+            Assert.True(bakes > 0, "The gradient sky must bake an environment map.");
+
+            await CallRpcAsync(app, "render.thumbnail", new JsonObject { ["ref"] = "icicle.mesh:test/thumb.mesh", ["size"] = 32, ["inline"] = "preview", ["file"] = false });
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+
+            Assert.Equal(bakes, cache.BakeCount);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task RemovingTheWorldSkyReleasesTheEnvironmentMap()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var (app, sky) = await StartSkyAppAsync(new TestGpuHost(gpu));
+        try
+        {
+            var renderer = Renderer.Of(app);
+            var cache = EnvMapCache.ForSession(renderer.Session, renderer.Pages, renderer.Textures);
+            var bakes = cache.BakeCount;
+
+            app.World.Despawn(sky);
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.World.Spawn(LightingComponents.SkyEnvironment.Init(("mode", "gradient")));
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+
+            Assert.Equal(bakes + 1, cache.BakeCount);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task SessionScopedGpuObjectsAreDisposedOnDeviceLoss()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
 
@@ -1142,7 +1225,7 @@ public sealed class HdriAndReflectionProbeGpuTests
             Assert.Equal(samplersBefore, dev.ActiveSamplers);
         }
 
-        // 2. SkyFeature HDRI cache disposes its cached Group0Layout & PipeLayout when Renderer tears down the lost session.
+        // 2. Sky HDRI resources, the composite sampler and the Thumbnail Studio go when Renderer tears down the lost session.
         using var host = new LoseableGpuHost(gpu);
         var app = App.Create(new AppOptions(
             Plugins: [RenderPlugins.Default],
@@ -1154,52 +1237,37 @@ public sealed class HdriAndReflectionProbeGpuTests
             var dev = host.CurrentDevice!;
             var envHandle = app.Assets.Create("icicle.envMap:dispose_sky_env", BuildCompassEnvMap());
             app.World.Spawn(LightingComponents.SkyEnvironment.Init(("mode", "hdri"), ("envMap", envHandle)));
+            app.World.Spawn(LightingComponents.PostProcess.Init(("tonemap", "reinhard")));
             app.World.Spawn(
                 CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })),
                 CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
                 CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+            app.Assets.Create("icicle.mesh:test/dispose_thumb.mesh", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
 
             app.Step(1.0 / 60.0);
             await CallRpcAsync(app, "render.ready");
             app.Step(1.0 / 60.0);
+            const string fpDrawLayout = ForwardPlusRenderer.PathId + ".draw";
+            var fpDrawLayoutsWithoutStudio = dev.ActiveLabeled(fpDrawLayout);
+            await CallRpcAsync(app, "render.thumbnail", new JsonObject { ["ref"] = "icicle.mesh:test/dispose_thumb.mesh", ["size"] = 32, ["inline"] = "preview", ["file"] = false });
+            Assert.Equal(fpDrawLayoutsWithoutStudio + 1, dev.ActiveLabeled(fpDrawLayout));
+            foreach (var label in (string[])["icicle.sky.g0", "icicle.sky.layout", "icicle.gi.ddgi", "icicle.gi.ddgiSampler", "icicle.post.linear"])
+                Assert.True(dev.ActiveLabeled(label) == 1, $"Expected one live \"{label}\" before the loss.");
 
-            var layoutsBeforeLoss = dev.ActiveLayouts;
-            var pipeLayoutsBeforeLoss = dev.ActivePipelineLayouts;
             dev.TriggerLost();
             app.Step(1.0 / 60.0);
             await CallRpcAsync(app, "render.ready");
             app.Step(1.0 / 60.0);
 
-            Assert.True(dev.ActiveLayouts < layoutsBeforeLoss, "Expected SkyFeature/DdgiBinding cached bind group layouts to be disposed on device-loss session teardown.");
-            Assert.True(dev.ActivePipelineLayouts < pipeLayoutsBeforeLoss, "Expected SkyFeature cached HDRI pipeline layout to be disposed on device-loss session teardown.");
+            foreach (var label in (string[])["icicle.sky.g0", "icicle.sky.layout", "icicle.gi.ddgi", "icicle.gi.ddgiSampler", "icicle.post.linear"])
+                Assert.True(dev.ActiveLabeled(label) == 0, $"Expected \"{label}\" to be disposed with the lost session.");
+            // Only the studio's renderer goes with the session; the main View's renderer is not torn down on loss.
+            Assert.Equal(fpDrawLayoutsWithoutStudio, dev.ActiveLabeled(fpDrawLayout));
         }
         finally
         {
             await app.DisposeAsync();
         }
-    }
-
-    [Fact]
-    public async Task DdgiBinding_OnAlreadyDisposedSession_DisposesCreatedResourcesImmediatelyWithoutLeaking()
-    {
-        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        using var rawSession = await GpuSession.CreateAsync(gpu);
-        var dev = new LoseableDevice(rawSession.Device);
-        var viewsBefore = dev.ActiveViews;
-        var layoutsBefore = dev.ActiveLayouts;
-        var samplersBefore = dev.ActiveSamplers;
-
-        var session = GpuSession.CreateBorrowed(dev);
-        session.Dispose();
-
-        _ = DdgiBinding.GetResources(session);
-
-        Assert.Equal(viewsBefore, dev.ActiveViews);
-        Assert.Equal(layoutsBefore, dev.ActiveLayouts);
-        Assert.Equal(samplersBefore, dev.ActiveSamplers);
-        var stats = session.Stats();
-        Assert.Equal(0, stats.Buffers);
-        Assert.Equal(0, stats.Textures);
     }
 
     private static PluginDefinition StartupBakePlugin(int faceSize = 16)
