@@ -400,7 +400,7 @@ Selection 是 Editor App 里按 SceneId 存的有序集合，最后选中的是 
   - 在已选中的项上无修饰按下：松开时没有拖动才替换为该项（这样才能拖动多选）。
   - 折叠父项时，选中的后代保持选中；过滤时，被滤掉的选中项保持选中，状态栏的计数照算。
 - **视口**：
-  - 单击：`render.pick`；命中的 Entity 若在某个 Scene Instance 的子树里，提升为那个 Scene Instance 的根（子树是派生内容，改了也会丢）；无修饰替换，Shift 加入（已在选择里则改成 Active），Ctrl 切换；点空处无修饰时清空。
+  - 单击：`render.pick`；命中的 Entity 若在某个 Scene Instance 的子树里，提升为那个 Scene Instance 的根（"改了也会丢"已不成立：子树成员的改动记入 Scene Overrides，见 ADR-0079）；无修饰替换，Shift 加入（已在选择里则改成 Active），Ctrl 切换；点空处无修饰时清空。
   - 框选：替换 / Shift 加入 / Ctrl 减去；只选可见的（矩形里至少有一个可见像素），经新的 `render.pick_rect`；Active 若仍在选择里就保持，否则取结果的第一个。框画在 Editor 界面里：1 px `accent.base` 边加 `accent.muted` 底。
   - 悬停预选：选择工具或指针不在 Gizmo 上时，每帧至多一次 `render.pick`，命中物画 `viewport.hover` 轮廓。
 - **同步**：Hierarchy 与 Viewport 读同一个 Selection。在视口里选中时，Hierarchy 展开 Active Entity 的祖先，若它不在可见范围就 `scrollIntoView(id, "center")`；在 Hierarchy 里选中时视口相机不动（要看就按 F）。视口里三种轮廓分三层下发（新的 `render.set_highlight` 图层）：`hover`（`viewport.hover`）、`selection`（`viewport.selection`）、`active`（`viewport.active`），后者压前者。
