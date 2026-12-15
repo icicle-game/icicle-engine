@@ -52,8 +52,7 @@ public sealed class LightmapRuntimeStore : IDisposable
         ResourceDefinition.DefineObject<LightmapRuntimeStore>("icicle.LightmapRuntime", state: false);
 
     private Renderer? _renderer;
-    private readonly List<TextureTableEntry> _entries = [];
-    private readonly List<uint> _handles = [];
+    private readonly List<TexturePlacement> _placements = [];
 
     public IReadOnlyList<BakedLightmapAtlas> Atlases { get; private set; } = [];
     public LightmapProbeGrid? Probes { get; private set; }
@@ -61,13 +60,12 @@ public sealed class LightmapRuntimeStore : IDisposable
     public int Version { get; private set; }
 
     public uint HandleOf(int atlasIndex) =>
-        (uint)atlasIndex < (uint)_handles.Count ? _handles[atlasIndex] : 0u;
+        (uint)atlasIndex < (uint)_placements.Count ? _placements[atlasIndex].Handle : 0u;
 
     public void AttachRenderer(Renderer renderer)
     {
         _renderer = renderer;
-        _entries.Clear();
-        _handles.Clear();
+        _placements.Clear();
         UploadTo(renderer);
         Version++;
     }
@@ -104,26 +102,21 @@ public sealed class LightmapRuntimeStore : IDisposable
 
     private void ReleaseGpu()
     {
-        var r = _renderer;
-        if (r is not null)
-        {
-            foreach (var entry in _entries) r.Pages.Remove(entry);
-        }
-        _entries.Clear();
-        _handles.Clear();
+        foreach (var placement in _placements) placement.Release(TexturePlaceholder.White);
+        _placements.Clear();
     }
 
     private void UploadTo(Renderer renderer)
     {
         for (var i = 0; i < Atlases.Count; i++)
         {
-            var entry = renderer.Pages.Add(Atlases[i].Texture);
-            var key = $"icicle.lightmap:atlas-{i}";
-            renderer.Textures.Place(key, entry);
-            _entries.Add(entry);
-            _handles.Add(renderer.Textures.HandleOf(key));
+            var placement = new TexturePlacement(renderer.Pages, renderer.Textures, $"icicle.lightmap:atlas-{i}");
+            var placed = placement.Replace(Atlases[i].Texture);
+            if (!placed.Placed)
+                throw new InvalidOperationException($"Lightmap atlas {i} has no room in its Texture Page Group: {placed.Reason}");
+            _placements.Add(placement);
         }
-        if (_entries.Count > 0)
+        if (_placements.Count > 0)
             renderer.Textures.Upload(renderer.Session);
     }
 }
