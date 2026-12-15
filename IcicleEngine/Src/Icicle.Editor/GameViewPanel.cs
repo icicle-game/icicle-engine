@@ -26,7 +26,6 @@ public sealed record GameViewOptions(
     PlaySession Play,
     Func<UiSurface?> Surface,
     Action Rebuild,
-    Func<bool>? Visible = null,
     StatGroups? Stats = null);
 
 /// <summary>
@@ -246,13 +245,14 @@ public sealed class GameViewPanel : IEditorPanel
     }
 
     /// <summary>Clears held input focus when a new Project opens.</summary>
-    public void Opened()
+    public Task OpenedAsync()
     {
         if (_inputToGame)
         {
             _inputToGame = false;
             Bump();
         }
+        return Task.CompletedTask;
     }
 
     /// <summary>Releases native input focus back to the Editor host.</summary>
@@ -265,8 +265,9 @@ public sealed class GameViewPanel : IEditorPanel
     }
 
     /// <summary>Tracks panel size, stops the Play App's <c>main</c> Window while the panel is hidden, syncs its size and screen layout, updates frame stats, and polls input release.</summary>
-    public void Frame(double dt, double now)
+    public void Frame(PanelFrame frame)
     {
+        var now = frame.Now;
         if (!_options.Play.Playing)
         {
             _stats.Hide();
@@ -287,7 +288,7 @@ public sealed class GameViewPanel : IEditorPanel
         }
 
         var window = _options.Play.Game.LeaseWindow(PanelIds.Game, "main");
-        window.Enable(_options.Visible?.Invoke() ?? true);
+        window.Enable(frame.Visible);
 
         var fitted = CurrentFit();
         if (area is not null && fitted.WindowWidth > 0 && fitted.WindowHeight > 0)
@@ -298,7 +299,7 @@ public sealed class GameViewPanel : IEditorPanel
             var ratio = (_options.Surface()?.Tree.Scale ?? 1.0) / _scale;
             var (top, right, bottom, left) = ScreenInsets(b.Tokens.Size.Toolbar, fitted);
             window.Screen(ratio, top, right, bottom, left);
-            _stats.Frame(now, _showStats && (_options.Visible?.Invoke() ?? true));
+            _stats.Frame(now, _showStats && frame.Visible);
         }
 
         if (!_inputToGame || now - _polled < FocusPollMs) return;
@@ -319,6 +320,9 @@ public sealed class GameViewPanel : IEditorPanel
 
     /// <summary>Returns the <c>editor.state.gameView</c> snapshot.</summary>
     public EditorGameViewState State() => new(_size, _scale, _showStats);
+
+    /// <inheritdoc />
+    public void State(JsonObject state) => state["gameView"] = State().ToJson();
 
     public void Register(EditorCommandRegistry commands)
     {

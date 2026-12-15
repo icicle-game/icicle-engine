@@ -25,10 +25,16 @@ public interface ILayoutStore
     Task WriteAsync(string text);
 }
 
-/// <summary>Content rendered inside a dock island for one Editor panel.</summary>
+/// <summary>What the shell tells every panel once a frame: the step's seconds, the Editor clock, whether its tab is shown, and the Play state.</summary>
+public readonly record struct PanelFrame(double Dt, double Now, bool Visible, PlayState Play);
+
+/// <summary>
+/// One Editor panel: the content rendered inside its dock island, and the lifecycle the shell delivers to
+/// every listed panel through <see cref="EditorPanels"/>. Every member but <see cref="Build"/> does nothing by default.
+/// </summary>
 public interface IEditorPanel
 {
-    /// <summary>Monotonic revision included in the panel's <c>BuildBoundary</c> memo dependencies.</summary>
+    /// <summary>The panel's one revision counter in its <c>BuildBoundary</c> memo dependencies; reading it changes nothing.</summary>
     int Version => 0;
 
     /// <summary>Builds the panel body node.</summary>
@@ -36,6 +42,27 @@ public interface IEditorPanel
 
     /// <summary>Optional panel-specific header actions displayed before the tab-strip controls.</summary>
     IReadOnlyList<UiNode>? Actions(BuildContext ctx) => null;
+
+    /// <summary>Registers the panel's Editor Commands.</summary>
+    void Register(EditorCommandRegistry registry) { }
+
+    /// <summary>Applies the user's <c>settings.toml</c>.</summary>
+    void Configure(JsonObject settings) { }
+
+    /// <summary>Resets per-Project state when a Project opens; its synchronous part runs before any panel's is awaited.</summary>
+    Task OpenedAsync() => Task.CompletedTask;
+
+    /// <summary>Once a frame, before the UI builds.</summary>
+    void Frame(PanelFrame frame) { }
+
+    /// <summary>The World of <paramref name="app"/> changed; <paramref name="components"/> is null when everything must be read again.</summary>
+    void WorldChanged(AppSession app, IReadOnlySet<string>? components) { }
+
+    /// <summary>Cancels a pointer or field gesture in progress, putting back what it changed.</summary>
+    Task CancelGesturesAsync() => Task.CompletedTask;
+
+    /// <summary>Adds the panel's part of the <c>editor.state</c> snapshot.</summary>
+    void State(JsonObject state) { }
 }
 
 /// <summary>Pairs a static <see cref="PanelSpec"/> with its live <see cref="IEditorPanel"/> content.</summary>
@@ -193,6 +220,17 @@ public sealed class DockView : IDisposable
         if (_layout is null || DockModel.GroupOf(_layout, panel) is null) return;
         Change(DockModel.Activate(_layout, panel));
         AskFocus(panel, UiInputModality.Pointer);
+    }
+
+    /// <summary>Whether <paramref name="panel"/> is the active tab of its group and no other group is maximized.</summary>
+    public bool Shows(string panel)
+    {
+        var layout = _layout;
+        if (layout is null) return false;
+        var group = DockModel.GroupOf(layout, panel);
+        return group is not null
+            && group.Active == panel
+            && (layout.Maximized is null || layout.Maximized == group.Id);
     }
 
     /// <summary>Applies <paramref name="next"/> (or builds preset <paramref name="to"/> for the current window size).</summary>

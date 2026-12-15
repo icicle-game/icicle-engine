@@ -992,7 +992,7 @@ public sealed class AnimGraphTests
         var deadline = Environment.TickCount64 + 3000;
         while (Environment.TickCount64 < deadline)
         {
-            harness.Panel.Frame();
+            harness.Panel.Frame(default);
             harness.Tree.Invalidate();
             harness.Tree.Build();
             if (harness.Tree.Root is not null && FindNode(harness.Tree.Root, "node:idle") is not null) break;
@@ -1344,7 +1344,7 @@ public sealed class AnimGraphTests
         {
             for (var i = 0; i < count; i++)
             {
-                Panel.Frame();
+                Panel.Frame(default);
                 Tree.Invalidate();
                 Tree.Build();
                 Tree.Layout();

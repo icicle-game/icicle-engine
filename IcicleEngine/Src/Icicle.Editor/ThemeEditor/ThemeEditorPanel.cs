@@ -195,7 +195,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
     }
 
     /// <summary>Drops the draft if the panel closed or another theme became active, toasting when unsaved.</summary>
-    public void Frame()
+    public void Frame(PanelFrame frame)
     {
         if (_draft is null) return;
         var sameTheme = string.Equals(_draft.Id, _host.Theme().Id, StringComparison.Ordinal);

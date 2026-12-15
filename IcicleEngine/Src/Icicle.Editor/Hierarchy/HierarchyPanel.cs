@@ -293,7 +293,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
         ];
     }
 
-    public void Frame()
+    public void Frame(PanelFrame frame)
     {
         var app = _options.World();
         EditorAsync.Track(app.IndexAsync(), "hierarchy.index");

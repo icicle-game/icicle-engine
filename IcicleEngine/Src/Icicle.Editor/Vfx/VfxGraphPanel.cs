@@ -477,8 +477,11 @@ public sealed class VfxGraphPanel : IEditorPanel
         _options.Rebuild();
     }
 
-    /// <summary>Notifies the VFX Graph that components changed in <c>main</c> (null triggers full reread).</summary>
-    public void Changed(IReadOnlySet<string>? components) => _session.Changed(components);
+    /// <summary>Follows component changes in <c>main</c> (null triggers full reread).</summary>
+    public void WorldChanged(AppSession app, IReadOnlySet<string>? components)
+    {
+        if (ReferenceEquals(app, _options.Main)) _session.Changed(components);
+    }
 
     /// <summary>Forgets the open asset and loads persisted node positions for the newly opened project.</summary>
     public Task OpenedAsync()
@@ -2146,7 +2149,7 @@ public sealed class VfxGraphPanel : IEditorPanel
     }
 
     /// <summary>Once per frame: tracks the active Particle System entity, refreshes the open document when idle, fits newly loaded assets, and redraws when resized.</summary>
-    public void Frame()
+    public void Frame(PanelFrame frame)
     {
         _session.Frame();
         if (_gesture is null) Open?.Frame();
@@ -2163,6 +2166,9 @@ public sealed class VfxGraphPanel : IEditorPanel
         Nodes: Open is { File: { } file }
             ? [.. VfxGraphModel.BuildGraph(file).Nodes.Select(static n => n.Id)]
             : []);
+
+    /// <inheritdoc />
+    public void State(JsonObject state) => state["vfx"] = State().ToJson();
 
     // ---- Command registration (8 commands) ----
 

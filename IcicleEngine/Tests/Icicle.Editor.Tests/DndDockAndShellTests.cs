@@ -50,6 +50,30 @@ public sealed class DndDockAndShellTests
     {
         public int BuildCount { get; private set; }
         public string Label { get; set; } = $"panel-{id}";
+        public List<string> Calls { get; } = [];
+        public Task Pending { get; set; } = Task.CompletedTask;
+
+        public void Register(EditorCommandRegistry registry) => Calls.Add("register");
+        public void Configure(JsonObject settings) => Calls.Add($"configure {settings.ToJsonString()}");
+
+        public Task OpenedAsync()
+        {
+            Calls.Add("opened");
+            return Pending;
+        }
+
+        public void Frame(PanelFrame frame) => Calls.Add(FormattableString.Invariant($"frame {frame.Dt} {frame.Now} {frame.Visible} {frame.Play}"));
+        public void WorldChanged(AppSession app, IReadOnlySet<string>? components) =>
+            Calls.Add($"world {app.Id} {(components is null ? "all" : string.Join(',', components))}");
+
+        public Task CancelGesturesAsync()
+        {
+            Calls.Add("cancel");
+            return Pending;
+        }
+
+        public void State(JsonObject state) => state[id] = Calls.Count;
+
         public UiNode Build(BuildContext ctx)
         {
             BuildCount++;
@@ -382,6 +406,51 @@ public sealed class DndDockAndShellTests
         {
             dock.Dispose();
         }
+    }
+
+    [Fact]
+    public async Task APanelJoinsEveryLifecycleEventByBeingListed()
+    {
+        // One panel the shell has never heard of, listed first and still opening, ahead of the twelve built-in ones.
+        var opening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var added = new CountingPanel("added") { Pending = opening.Task };
+        var addedSpec = new PanelSpec("added", "added", IconName.File, PanelHome.Center, Closable: true, MinWidth: 100, MinHeight: 100);
+        var listed = new[] { new DockPanel(addedSpec, added) }.Concat(MakePanels(out var builtIn)).ToArray();
+        var all = listed.Select(static p => (CountingPanel)p.Content).ToArray();
+        var panels = new EditorPanels(listed, id => id is "added" or PanelIds.Viewport);
+
+        var selection = new SelectionModel();
+        panels.Register(new EditorCommandRegistry(
+            () => new StubServices(selection),
+            () => new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection)));
+        panels.Configure(new JsonObject { ["grid"] = true });
+
+        // Every panel resets before the first one still loading is awaited.
+        var opened = panels.OpenedAsync();
+        Assert.False(opened.IsCompleted);
+        Assert.All(all, p => Assert.Equal("opened", p.Calls[^1]));
+        opening.SetResult();
+        await opened;
+
+        panels.Frame(0.5, 100.0, PlayState.Paused);
+        panels.WorldChanged(Answering(_ => null), new HashSet<string>(StringComparer.Ordinal) { "icicle.Transform" });
+        await panels.CancelGesturesAsync();
+        var state = new JsonObject();
+        panels.State(state);
+
+        string[] Expected(bool visible) =>
+        [
+            "register",
+            "configure {\"grid\":true}",
+            "opened",
+            $"frame 0.5 100 {visible} Paused",
+            "world main icicle.Transform",
+            "cancel",
+        ];
+        Assert.Equal(Expected(visible: true), added.Calls);
+        Assert.Equal(Expected(visible: true), builtIn[PanelIds.Viewport].Calls);
+        Assert.Equal(Expected(visible: false), builtIn[PanelIds.Console].Calls);
+        Assert.Equal(["added", .. PanelCatalog.All.Select(static s => s.Id)], state.Select(static kv => kv.Key).ToArray());
     }
 
     [Fact]

@@ -206,12 +206,12 @@ public sealed class HierarchyPanelTests
         {
             ["entities"] = new JsonArray([.. ids.Select(static id => (JsonNode?)JsonValue.Create(id))]),
         }, CommandSource.Protocol)).Ok);
-        for (var i = 0; i < 3; i++) panel.Frame();
+        for (var i = 0; i < 3; i++) panel.Frame(default);
         Assert.Equal(1, hiddenSends);
 
         var allocated = Allocations.Measure(() =>
         {
-            for (var i = 0; i < 100; i++) panel.Frame();
+            for (var i = 0; i < 100; i++) panel.Frame(default);
         });
 
         Assert.True(allocated < 64 * 1024, $"100 frames allocated {allocated} bytes");
@@ -337,7 +337,7 @@ public sealed class HierarchyPanelTests
 
         await panel.OpenedAsync();
         await main.CurrentAsync();
-        panel.Frame();
+        panel.Frame(default);
 
         var (tree, surf) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Hierarchy);
         surface = surf;
@@ -362,7 +362,7 @@ public sealed class HierarchyPanelTests
         {
             ["entities"] = new JsonArray("alpha"),
         }, CommandSource.Protocol)).Ok);
-        panel.Frame();
+        panel.Frame(default);
         Assert.NotEmpty(hiddenSent);
 
         // Create empty spawns entity
@@ -545,7 +545,7 @@ public sealed class HierarchyPanelTests
         await panel.OpenedAsync();
         await main.Cache.PullAsync(force: true);
         await main.IndexAsync();
-        panel.Frame();
+        panel.Frame(default);
 
         var (tree, surf) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Hierarchy);
         surface = surf;
@@ -561,7 +561,7 @@ public sealed class HierarchyPanelTests
         pendingOverrideChange = true;
         await main.Cache.PullAsync(force: true);
         await main.IndexAsync();
-        panel.Frame();
+        panel.Frame(default);
         CorePanelTestHarness.BuildTwoFrames(tree);
 
         var updatedRows = panel.CurrentRows();
@@ -573,7 +573,7 @@ public sealed class HierarchyPanelTests
         pendingOverrideChange = true;
         await main.Cache.PullAsync(force: true);
         await main.IndexAsync();
-        panel.Frame();
+        panel.Frame(default);
         CorePanelTestHarness.BuildTwoFrames(tree);
 
         Assert.False(panel.CurrentRows()[0].HasOverrides);

@@ -650,7 +650,7 @@ public sealed class ConsolePanel : IEditorPanel
     }
 
     /// <summary>Once a frame, before UI layout: settles list focus and keeps scrolled to the newest row while tail-following.</summary>
-    public void Frame()
+    public void Frame(PanelFrame frame)
     {
         SyncExternalChanges();
         _list.Frame();

@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
+using Icicle.Editor.Dock;
 using Icicle.Editor.Dnd;
 using Icicle.Editor.Fields;
 using Icicle.Editor.Hierarchy;
@@ -19,6 +20,8 @@ namespace Icicle.Editor.Tests;
 
 public sealed class ViewportAndGamePanelTests
 {
+    private static PanelFrame Shown(double dt, double now) => new(dt, now, Visible: true, PlayState.Stopped);
+
     private static double[] MakeWorldTransform(Vector3 translation, double yaw = 0.0, double pitch = 0.0, Vector3? scale = null)
     {
         var hy = yaw * 0.5;
@@ -223,7 +226,7 @@ public sealed class ViewportAndGamePanelTests
         CorePanelTestHarness.BuildTwoFrames(tree);
 
         // Read initial camera in Frame
-        panel.Frame(0.016, 100.0);
+        panel.Frame(Shown(0.016, 100.0));
         await Task.Delay(20);
         Assert.NotNull(panel.State().Viewports[0].Camera);
         Assert.Equal(["main", "viewport-2", "viewport-3", "viewport-4"], ViewportPanel.Windows.ToArray());
@@ -294,12 +297,12 @@ public sealed class ViewportAndGamePanelTests
         // SettingsSnapshot & Play transition
         Assert.Equal(2, panel.SettingsSnapshot().Viewports.Count);
         await play.ToggleAsync(400.0);
-        panel.Frame(0.016, 400.0);
+        panel.Frame(Shown(0.016, 400.0));
         Assert.Equal("play", panel.State().Viewports[0].App);
         CorePanelTestHarness.BuildTwoFrames(tree);
 
         await play.ToggleAsync(500.0);
-        panel.Frame(0.016, 500.0);
+        panel.Frame(Shown(0.016, 500.0));
         Assert.Equal("main", panel.State().Viewports[0].App);
         CorePanelTestHarness.BuildTwoFrames(tree);
     }
@@ -413,18 +416,18 @@ public sealed class ViewportAndGamePanelTests
 
         // Same-node modality transitions (Pointer -> Keyboard and Keyboard -> Pointer) reconcile in Frame().
         surface.Focus(moveBtn.Id, UiInputModality.Keyboard);
-        panel.Frame(0.016, 50.0);
+        panel.Frame(Shown(0.016, 50.0));
         CorePanelTestHarness.BuildTwoFrames(tree);
         Assert.Equal(cell0.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
 
         surface.Focus(moveBtn.Id, UiInputModality.Pointer);
-        panel.Frame(0.016, 66.0);
+        panel.Frame(Shown(0.016, 66.0));
         CorePanelTestHarness.BuildTwoFrames(tree);
         AssertTopLeftCollapsed(tree, 0);
 
         // Blurring keyboard focus retracts immediately.
         surface.Focus(moveBtn.Id, UiInputModality.Keyboard);
-        panel.Frame(0.016, 82.0);
+        panel.Frame(Shown(0.016, 82.0));
         CorePanelTestHarness.BuildTwoFrames(tree);
         surface.Focus(null, UiInputModality.Keyboard);
         CorePanelTestHarness.BuildTwoFrames(tree);
@@ -438,7 +441,7 @@ public sealed class ViewportAndGamePanelTests
 
         Assert.True((await registry.RunAsync("viewport.cells", new JsonObject { ["count"] = 2 }, CommandSource.Protocol)).Ok);
         CorePanelTestHarness.BuildTwoFrames(tree);
-        panel.Frame(0.016, 100.0);
+        panel.Frame(Shown(0.016, 100.0));
         CorePanelTestHarness.BuildTwoFrames(tree);
         Assert.Null(tree.FindKey("snapping"));
         AssertTopLeftCollapsed(tree, 0);
@@ -451,7 +454,7 @@ public sealed class ViewportAndGamePanelTests
 
         Assert.True((await registry.RunAsync("viewport.cells", new JsonObject { ["count"] = 1 }, CommandSource.Protocol)).Ok);
         CorePanelTestHarness.BuildTwoFrames(tree);
-        panel.Frame(0.016, 116.0);
+        panel.Frame(Shown(0.016, 116.0));
         CorePanelTestHarness.BuildTwoFrames(tree);
         Assert.Null(tree.FindKey("more"));
         AssertTopLeftCollapsed(tree, 0);
@@ -493,17 +496,17 @@ public sealed class ViewportAndGamePanelTests
         Assert.Equal(0, panel.FocusedCell);
         AssertTopLeftCollapsed(tree, 0);
 
-        // Opened() clears keyboard focus on UiSurface and bumps Version once (via MarkStale).
+        // OpenedAsync() clears keyboard focus on UiSurface and bumps Version once (via MarkStale).
         surface.Focus(tree.FindKey("tool-move")!.Id, UiInputModality.Keyboard);
         CorePanelTestHarness.BuildTwoFrames(tree);
         Assert.Equal(tree.FindKey("viewport-cell-0")!.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
 
         var versionBeforeOpen = panel.Version;
-        panel.Opened();
+        await panel.OpenedAsync();
         Assert.Equal(versionBeforeOpen + 1, panel.Version);
         Assert.Null(surface.State.FocusedId);
         CorePanelTestHarness.BuildTwoFrames(tree);
-        panel.Frame(0.016, 150.0);
+        panel.Frame(Shown(0.016, 150.0));
         CorePanelTestHarness.BuildTwoFrames(tree);
         AssertTopLeftCollapsed(tree, 0);
     }
@@ -530,10 +533,10 @@ public sealed class ViewportAndGamePanelTests
         {
             sel.Set(Enumerable.Range(1, selected).Select(static i => $"#{i}"), "#1");
             // Warm-up absorbs the one-time work a selection change triggers (gizmo target read, volume poll).
-            for (var i = 0; i < 100; i++) panel.Frame(0.0, 100.0);
+            for (var i = 0; i < 100; i++) panel.Frame(Shown(0.0, 100.0));
             return Allocations.Measure(() =>
             {
-                for (var i = 0; i < 100; i++) panel.Frame(0.0, 100.0);
+                for (var i = 0; i < 100; i++) panel.Frame(Shown(0.0, 100.0));
             });
         }
 
@@ -595,7 +598,7 @@ public sealed class ViewportAndGamePanelTests
         mounted = false;
         CorePanelTestHarness.BuildTwoFrames(tree);
         surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, 480.0, 300.0, 0, 0));
-        panel.Frame(0.016, 100.0);
+        panel.Frame(Shown(0.016, 100.0));
 
         mounted = true;
         CorePanelTestHarness.BuildTwoFrames(tree);
@@ -608,7 +611,7 @@ public sealed class ViewportAndGamePanelTests
 
         mounted = false;
         CorePanelTestHarness.BuildTwoFrames(tree);
-        panel.Frame(0.016, 132.0);
+        panel.Frame(Shown(0.016, 132.0));
 
         mounted = true;
         CorePanelTestHarness.BuildTwoFrames(tree);
@@ -712,7 +715,7 @@ public sealed class ViewportAndGamePanelTests
         CorePanelTestHarness.BuildTwoFrames(tree);
 
         // Prefers valid 3D view over icicle.2d and icicle.ui, normalizes (2,2,2) scale, recovers rotation, and mounts compass.
-        panel.Frame(0.016, 100.0);
+        panel.Frame(Shown(0.016, 100.0));
         await WaitUntilAsync(() => panel.State().Viewports[0].Camera is not null);
         var initial = panel.State().Viewports[0].Camera!;
         Assert.Equal("perspective", initial.Projection.Kind);
@@ -756,9 +759,9 @@ public sealed class ViewportAndGamePanelTests
         var speedBefore = afterLook.Speed;
         surface.Dispatch(new KeyInputEvent("main", KeyPhase.Down, "KeyW", "w"));
         requested = 0;
-        panel.Frame(0.0, 150.0);
+        panel.Frame(Shown(0.0, 150.0));
         Assert.True(requested > 0, "A held fly key must ask for the next frame even when this frame's dt is 0.");
-        panel.Frame(0.5, 200.0);
+        panel.Frame(Shown(0.5, 200.0));
         CorePanelTestHarness.BuildTwoFrames(tree);
         var afterFly = panel.State().Viewports[0].Camera!;
         var moved = Math.Sqrt(
@@ -823,7 +826,7 @@ public sealed class ViewportAndGamePanelTests
         // render.set_view_override carries valid payload AND invalidates AppSession's 250ms render.view_info cache immediately (same nowMs).
         lastOverride = null;
         var callsBeforeOverride = viewInfoCalls;
-        panel.Frame(0.016, 300.0);
+        panel.Frame(Shown(0.016, 300.0));
         await WaitUntilAsync(() => lastOverride is not null);
         Assert.Equal("main", lastOverride!["window"]!.GetValue<string>());
         var ov = lastOverride["override"]!.AsObject();
@@ -838,9 +841,9 @@ public sealed class ViewportAndGamePanelTests
         nowMs = 1000.0;
         panel.MarkStale();
         CorePanelTestHarness.BuildTwoFrames(tree);
-        panel.Frame(0.016, 1000.0);
+        panel.Frame(Shown(0.016, 1000.0));
         await WaitUntilAsync(() => panel.State().Viewports[0].Camera is not null);
-        panel.Frame(0.016, 1016.0);
+        panel.Frame(Shown(0.016, 1016.0));
         CorePanelTestHarness.BuildTwoFrames(tree);
         Assert.NotNull(panel.State().Viewports[1].Camera);
 
@@ -848,7 +851,7 @@ public sealed class ViewportAndGamePanelTests
         only2d = true;
         nowMs = 2000.0;
         panel.MarkStale();
-        panel.Frame(0.016, 2000.0);
+        panel.Frame(Shown(0.016, 2000.0));
         await WaitUntilAsync(() => panel.State().Viewports[0].Camera is not null);
         var ortho = panel.State().Viewports[0].Camera!;
         Assert.Equal("orthographic", ortho.Projection.Kind);
@@ -964,7 +967,7 @@ public sealed class ViewportAndGamePanelTests
             for (var i = 0; i < 200; i++)
             {
                 now += 300.0;
-                panel.Frame(0.016, now);
+                panel.Frame(Shown(0.016, now));
                 await Task.Delay(5);
                 CorePanelTestHarness.BuildTwoFrames(tree!);
                 if (tree!.FindKey(key) is { } found) return found;
@@ -994,7 +997,7 @@ public sealed class ViewportAndGamePanelTests
 
         Assert.True((await registry.RunAsync("viewport.stat-none", null, CommandSource.Protocol)).Ok);
         now += 300.0;
-        panel.Frame(0.016, now);
+        panel.Frame(Shown(0.016, now));
         await Task.Delay(5);
         CorePanelTestHarness.BuildTwoFrames(tree);
         Assert.Null(tree.FindKey("stats-tables"));
@@ -1056,7 +1059,7 @@ public sealed class ViewportAndGamePanelTests
         for (var i = 0; i < 200 && tree.FindKey("schedule-update") is null; i++)
         {
             now += 300.0;
-            panel.Frame(0.016, now);
+            panel.Frame(Shown(0.016, now));
             await Task.Delay(5);
             CorePanelTestHarness.BuildTwoFrames(tree);
         }
@@ -1176,11 +1179,11 @@ public sealed class ViewportAndGamePanelTests
         sel.Set(["#1"], "#1");
         for (var i = 0; i < 4; i++)
         {
-            panel.Frame(0.016, 100.0 + i * 1000.0);
+            panel.Frame(Shown(0.016, 100.0 + i * 1000.0));
             await Task.Delay(20);
         }
         Assert.True((await registry.RunAsync("viewport.toggle-grid", new JsonObject { ["visible"] = false }, CommandSource.Protocol)).Ok);
-        panel.Frame(0.016, 5000.0);
+        panel.Frame(Shown(0.016, 5000.0));
         await Task.Delay(20);
 
         Assert.Empty(rpc.Rejected);
@@ -1259,9 +1262,8 @@ public sealed class ViewportAndGamePanelTests
             Surface: () => surface,
             Rebuild: () => { },
             RequestFrame: () => { },
-            Feed: new CorePanelTestHarness.StubFeed(),
-            Visible: () => sceneShown));
-        var gameView = new GameViewPanel(new GameViewOptions(play.Session, () => null, () => { }, Visible: () => gameShown));
+            Feed: new CorePanelTestHarness.StubFeed()));
+        var gameView = new GameViewPanel(new GameViewOptions(play.Session, () => null, () => { }));
         var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
         var registry = new EditorCommandRegistry(() => services, () => main.Undo);
         panel.Register(registry);
@@ -1273,8 +1275,8 @@ public sealed class ViewportAndGamePanelTests
         {
             for (var i = 0; i < count; i++)
             {
-                panel.Frame(0.016, from + i * 100.0);
-                gameView.Frame(0.016, from + i * 100.0);
+                panel.Frame(new PanelFrame(0.016, from + i * 100.0, sceneShown, PlayState.Stopped));
+                gameView.Frame(new PanelFrame(0.016, from + i * 100.0, gameShown, PlayState.Stopped));
                 CorePanelTestHarness.BuildTwoFrames(tree);
                 await Task.Delay(20);
             }
@@ -1290,7 +1292,7 @@ public sealed class ViewportAndGamePanelTests
         // Play starts with the Game panel hidden, so the Play App's main has no view; the Play world's first read
         // marks the viewport stale only once it shows the Play App, and it falls back to the saved Edit camera.
         await play.ToggleAsync(1000.0);
-        gameView.Frame(0.016, 1000.0);
+        gameView.Frame(new PanelFrame(0.016, 1000.0, gameShown, PlayState.Stopped));
         panel.MarkStale();
         await FramesAsync(1000.0);
 
@@ -1338,7 +1340,7 @@ public sealed class ViewportAndGamePanelTests
         Assert.Single(rpc.Calls, static c => c.App == "play" && c.Method == "render.view_info");
 
         await play.ToggleAsync(9000.0);
-        panel.Frame(0.016, 9000.0);
+        panel.Frame(Shown(0.016, 9000.0));
         var stopped = panel.State();
         Assert.Equal(1, stopped.FocusedCell);
         Assert.Equal(["main", "viewport-2"], stopped.Viewports.Select(static v => v.Window));
@@ -1388,7 +1390,7 @@ public sealed class ViewportAndGamePanelTests
 
         // Stopped -> Running
         await play.ToggleAsync();
-        panel.Frame(0.016, 100.0);
+        panel.Frame(Shown(0.016, 100.0));
         CorePanelTestHarness.BuildTwoFrames(tree);
 
         // Commands
@@ -1413,7 +1415,7 @@ public sealed class ViewportAndGamePanelTests
 
         // Host focus polling clears InputToGame when host takes input back
         focusHeld = false;
-        panel.Frame(0.016, 500.0);
+        panel.Frame(Shown(0.016, 500.0));
         await Task.Delay(20);
         Assert.False(panel.InputToGame);
 
@@ -1462,10 +1464,10 @@ public sealed class ViewportAndGamePanelTests
         {
             CorePanelTestHarness.BuildTwoFrames(tree);
             now += 16.0;
-            panel.Frame(0.016, now);
+            panel.Frame(Shown(0.016, now));
             CorePanelTestHarness.BuildTwoFrames(tree);
             now += 16.0;
-            panel.Frame(0.016, now);
+            panel.Frame(Shown(0.016, now));
         }
 
         List<JsonObject> LayoutCalls() => rpc.Calls

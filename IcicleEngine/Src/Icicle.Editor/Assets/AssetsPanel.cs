@@ -165,6 +165,13 @@ public sealed partial class AssetsPanel : IEditorPanel
     public EditorAssetsState State() =>
         new(_folder, _view, _sort == AssetOrder.Type ? "type" : "name");
 
+    /// <inheritdoc />
+    public void State(JsonObject state)
+    {
+        state["assetSelection"] = JsonUtil.StringArray(Selected());
+        state["assets"] = State().ToJson();
+    }
+
     /// <summary>Resets panel state and restores persisted project layout preferences from <see cref="AssetsPanelOptions.Store"/>.</summary>
     public async Task OpenedAsync()
     {
@@ -223,7 +230,7 @@ public sealed partial class AssetsPanel : IEditorPanel
         Invalidate();
     }
 
-    public void Frame()
+    public void Frame(PanelFrame frame)
     {
         _list.Frame();
         var s = _options.Surface();

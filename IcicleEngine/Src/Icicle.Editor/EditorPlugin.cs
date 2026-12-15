@@ -128,12 +128,11 @@ public static class EditorPlugin
         private readonly EditorFields _sharedFields;
         private readonly FieldGalleryPanel _gallery;
         private readonly InspectorPanel _inspector;
-        private readonly TimelinePanel _timeline;
         private readonly ThemeEditorPanel _themeEditor;
         private readonly VfxGraphPanel _vfxGraph;
         private readonly AnimGraphPanel _animGraph;
-        private readonly ProfilerPanel _profiler;
         private readonly DockView _dock;
+        private readonly EditorPanels _panels;
         private readonly LayoutsController _layouts;
         private readonly ProjectController? _projects;
         private readonly MenuButtonHandlers _mainMenuButton;
@@ -298,7 +297,6 @@ public static class EditorPlugin
                 Play: _play,
                 Surface: () => _ui,
                 Rebuild: PanelRebuild(PanelIds.Game),
-                Visible: () => IsPanelVisible(PanelIds.Game),
                 Stats: statGroups));
 
             _logPanel = new ConsolePanel(new ConsoleOptions(
@@ -383,7 +381,6 @@ public static class EditorPlugin
                     }),
                 Preferences: options.Preferences,
                 PullFeed: () => _feed.PullAsync(),
-                Visible: () => IsPanelVisible(PanelIds.Viewport),
                 Stats: statGroups));
 
             var rebuildFields = PanelRebuild(PanelIds.Inspector, PanelIds.FieldGallery);
@@ -416,7 +413,7 @@ public static class EditorPlugin
                 SceneName: msg => _sceneSession.Name(msg),
                 ThumbnailTexture: options.ThumbnailTexture));
 
-            _timeline = new TimelinePanel(new TimelineOptions(
+            var timeline = new TimelinePanel(new TimelineOptions(
                 Main: _main,
                 Assets: _assets,
                 Play: _play,
@@ -502,27 +499,27 @@ public static class EditorPlugin
                 RelistAssets: _assets.RelistAsync,
                 AssetsDir: () => _assetBrowser.AssetsDir));
 
-            _profiler = new ProfilerPanel(new ProfilerOptions(
+            var profiler = new ProfilerPanel(new ProfilerOptions(
                 World: CurrentWorld,
-                IsOpen: () => IsPanelVisible(PanelIds.Profiler),
                 Rebuild: PanelRebuild(PanelIds.Profiler),
                 Sessions: [_main, _game]));
 
-            var panelMap = new Dictionary<string, IEditorPanel>(StringComparer.Ordinal)
-            {
-                [PanelIds.Console] = _logPanel,
-                [PanelIds.Hierarchy] = _hierarchy,
-                [PanelIds.Inspector] = _inspector,
-                [PanelIds.Assets] = _assetBrowser,
-                [PanelIds.VfxGraph] = _vfxGraph,
-                [PanelIds.AnimGraph] = _animGraph,
-                [PanelIds.Profiler] = _profiler,
-                [PanelIds.Viewport] = _viewport,
-                [PanelIds.Timeline] = _timeline,
-                [PanelIds.Game] = _gameView,
-                [PanelIds.ThemeEditor] = _themeEditor,
-                [PanelIds.FieldGallery] = _gallery,
-            };
+            // Dispatch order: the order panels register their Commands, frame, and answer lifecycle events in.
+            DockPanel[] listed =
+            [
+                new(PanelCatalog.Get(PanelIds.Console), _logPanel),
+                new(PanelCatalog.Get(PanelIds.Hierarchy), _hierarchy),
+                new(PanelCatalog.Get(PanelIds.Inspector), _inspector),
+                new(PanelCatalog.Get(PanelIds.Assets), _assetBrowser),
+                new(PanelCatalog.Get(PanelIds.VfxGraph), _vfxGraph),
+                new(PanelCatalog.Get(PanelIds.AnimGraph), _animGraph),
+                new(PanelCatalog.Get(PanelIds.Profiler), profiler),
+                new(PanelCatalog.Get(PanelIds.Viewport), _viewport),
+                new(PanelCatalog.Get(PanelIds.Timeline), timeline),
+                new(PanelCatalog.Get(PanelIds.Game), _gameView),
+                new(PanelCatalog.Get(PanelIds.ThemeEditor), _themeEditor),
+                new(PanelCatalog.Get(PanelIds.FieldGallery), _gallery),
+            ];
 
             var dockPanels = new List<DockPanel>(PanelCatalog.All.Length);
             foreach (var spec in PanelCatalog.All)
@@ -531,7 +528,7 @@ public static class EditorPlugin
                     spec,
                     new BoundaryPanel(
                         spec.Id,
-                        panelMap[spec.Id],
+                        listed.Single(p => p.Spec == spec).Content,
                         () => _ui,
                         () => _shared,
                         () => _own.GetValueOrDefault(spec.Id),
@@ -548,6 +545,7 @@ public static class EditorPlugin
                 Menus: _menus,
                 Store: () => _opened?.Layout));
             _dock.Register(_registry);
+            _panels = new EditorPanels(listed, _dock.Shows);
 
             _layouts = new LayoutsController(
                 _dock,
@@ -557,17 +555,7 @@ public static class EditorPlugin
                 (id, args) => _pump.TrackOnPump(_registry.RunAsync(id, args, CommandSource.Button, interactive: true), $"cmd:{id}"));
             _layouts.Register(_registry);
 
-            // Register commands for every panel (ViewportPanel already registers viewport.upscaling).
-            _logPanel.Register(_registry);
-            _hierarchy.Register(_registry);
-            _inspector.Register(_registry);
-            _assetBrowser.Register(_registry);
-            _vfxGraph.Register(_registry);
-            _animGraph.Register(_registry);
-            _profiler.Register(_registry);
-            _viewport.Register(_registry);
-            _timeline.Register(_registry);
-            _gameView.Register(_registry);
+            _panels.Register(_registry);
 
             _selection.RegisterCommands(
                 _registry,
@@ -621,18 +609,7 @@ public static class EditorPlugin
                             _menus.Frame();
                             if (OnStart()) return;
                             _dock.Frame(h => h - _chrome);
-                            var nowMs = Now();
-                            _logPanel.Frame();
-                            _hierarchy.Frame();
-                            _inspector.Frame();
-                            _assetBrowser.Frame();
-                            _vfxGraph.Frame();
-                            _animGraph.Frame();
-                            _profiler.Frame(dt, nowMs);
-                            _viewport.Frame(dt, nowMs);
-                            _timeline.Frame(dt);
-                            _gameView.Frame(dt, nowMs);
-                            _themeEditor.Frame();
+                            _panels.Frame(dt, Now(), _play.State);
                             // Drops write to the Edit App, so they name its Windows.
                             _drops.Frame(
                                 i => ViewportPanel.Windows[i],
@@ -694,7 +671,7 @@ public static class EditorPlugin
                     InspectionEffect.Read,
                     JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>()),
                     new JsonObject { ["type"] = "object" },
-                    (_, _) => BuildState().ToJson()),
+                    (_, _) => BuildState()),
                 InspectionMethodDefinition.DefineSync(
                     EditorRpcMethods.Commands,
                     "Lists the Editor Commands in registration order with en-US titles, descriptions, categories, effective shortcuts, when clauses, enabled states, and argument schemas.",
@@ -970,7 +947,7 @@ public static class EditorPlugin
                 _appearance.LoadAsync(settings),
                 _dock.LoadAsync(),
                 _layouts.LoadAsync(),
-                NotifyPanelsOpenedAsync());
+                _panels.OpenedAsync());
 
             if (_options.Preferences is { } prefStore)
             {
@@ -1116,20 +1093,12 @@ public static class EditorPlugin
 
         private void HandleAppChanged(AppSession app, IReadOnlyList<string> gone, IReadOnlySet<string>? components)
         {
-            if (ReferenceEquals(app, _main))
-            {
-                _timeline.Changed(components);
-                _vfxGraph.Changed(components);
-                _animGraph.Changed(components);
-            }
+            _panels.WorldChanged(app, components);
 
             if (ReferenceEquals(app, CurrentWorld()))
             {
                 _pump.RunBackground(app.IndexAsync, "world.index");
                 _selection.Prune(gone);
-                _inspector.MarkStale();
-                if (components is null) _viewport.MarkStale();
-                else _viewport.MarkWorldChanged();
             }
             else if (ReferenceEquals(app, _main))
             {
@@ -1215,16 +1184,6 @@ public static class EditorPlugin
         private Task<(double X, double Y, double Z)> ViewportDropPointAsync(int cell, double x, double y) => _viewport.DropPointAsync(cell, x, y);
         private Task ImportDroppedFilesAsync(IReadOnlyList<string> paths, string folder) => _drops.ImportFilesAsync(paths, folder);
         private bool IsThemeEditorOpen() => _dock.Layout is null || DockModel.GroupOf(_dock.Layout, PanelIds.ThemeEditor) is not null;
-
-        private bool IsPanelVisible(string panel)
-        {
-            var layout = _dock.Layout;
-            if (layout is null) return false;
-            var group = DockModel.GroupOf(layout, panel);
-            return group is not null
-                && group.Active == panel
-                && (layout.Maximized is null || layout.Maximized == group.Id);
-        }
 
         private AppSession CurrentWorld() => _play.Shown;
         private bool OnStart() => _options.Projects is not null && _opened is null;
@@ -1513,8 +1472,7 @@ public static class EditorPlugin
         private void Configure(JsonObject settings)
         {
             _play.Configure(settings);
-            _inspector.Configure(settings);
-            _viewport.Configure(settings);
+            _panels.Configure(settings);
         }
 
         private void CommitField()
@@ -1529,26 +1487,9 @@ public static class EditorPlugin
         {
             _ui?.CancelGesture();
             await Task.WhenAll(
-                _viewport.CancelGrabAsync(),
-                _inspector.CancelGesturesAsync(),
-                _vfxGraph.CancelGesturesAsync(),
-                _animGraph.CancelGesturesAsync(),
+                _panels.CancelGesturesAsync(),
                 _main.Undo.CancelAsync(),
                 _game.Undo.CancelAsync());
-        }
-
-        private Task NotifyPanelsOpenedAsync()
-        {
-            _inspector.Opened();
-            _viewport.Opened();
-            _gameView.Opened();
-            _profiler.Opened();
-            _timeline.Opened();
-            return Task.WhenAll(
-                _hierarchy.OpenedAsync(),
-                _assetBrowser.OpenedAsync(),
-                _vfxGraph.OpenedAsync(),
-                _animGraph.OpenedAsync());
         }
 
         private async Task MoveToAsync(Func<Task<OpenedProject?>> swap)
@@ -1573,7 +1514,7 @@ public static class EditorPlugin
             _selection.Set(SelectionOps.Empty);
             _mainSelection = SelectionOps.Empty;
             _assets.Reset();
-            var loading = Task.WhenAll(_dock.LoadAsync(), NotifyPanelsOpenedAsync());
+            var loading = Task.WhenAll(_dock.LoadAsync(), _panels.OpenedAsync());
             _main.Forget();
             await loading;
             await _sceneSession.StartAsync();
@@ -1665,11 +1606,10 @@ public static class EditorPlugin
         private Dictionary<string, ContextValue> ComputeContextKeys() =>
             ComputeContextSnapshot().ToDictionary();
 
-        private EditorState BuildState()
+        private JsonObject BuildState()
         {
             var en = MessageCatalog.EnUs;
             var (project, scene) = _sceneSession.State();
-            var vp = _viewport.State();
             var (locale, theme) = _appearance.State();
             var undo = _main.Undo;
 
@@ -1702,26 +1642,18 @@ public static class EditorPlugin
                 groups = builder.MoveToImmutable();
             }
 
-            return new EditorState(
+            var state = new EditorState(
                 Selection: new EditorSelectionState(_selection.Current.Ids, _selection.Current.Active),
                 Project: project,
                 RecentProjects: _projects?.State() ?? [],
                 Scene: scene,
                 Layout: _layouts.State(),
                 Play: _play.State.ToProtocolString(),
-                Tool: vp.Tool,
-                Space: vp.Space,
-                Pivot: vp.Pivot,
-                Snap: vp.Snap,
-                Show: vp.Show,
-                FocusedCell: vp.FocusedCell,
-                Viewports: vp.Viewports,
                 Locale: locale,
                 Theme: theme,
                 Focus: new EditorFocusState(
                     Panel: OpenedOverPanel() ?? _ui?.FocusedPanel(),
                     Popup: _palette.Popup ?? _menus.Popup ?? (_settings.IsOpen ? "modal" : null)),
-                AssetSelection: [.. _assetBrowser.Selected()],
                 Undo: new EditorUndoState(
                     CanUndo: undo.CanUndo,
                     CanRedo: undo.CanRedo,
@@ -1732,14 +1664,9 @@ public static class EditorPlugin
                 Context: ComputeContextKeys(),
                 Toasts: toasts.MoveToImmutable(),
                 DockGroups: groups,
-                InspectorLocked: _inspector.IsLocked,
-                RecoveryPending: _sceneSession.RecoveryPending,
-                Profiler: _profiler.State(),
-                Timeline: _timeline.State(),
-                Vfx: _vfxGraph.State(),
-                Assets: _assetBrowser.State(),
-                GameView: _gameView.State(),
-                AnimGraph: _animGraph.State());
+                RecoveryPending: _sceneSession.RecoveryPending).ToJson();
+            _panels.State(state);
+            return state;
         }
 
         private JsonArray BuildCommandsJson()

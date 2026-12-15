@@ -48,7 +48,6 @@ public sealed record ViewportPanelOptions(
     Func<int, UiDrop>? Drop = null,
     IUserPreferenceStore? Preferences = null,
     Func<Task>? PullFeed = null,
-    Func<bool>? Visible = null,
     StatGroups? Stats = null);
 
 /// <summary>
@@ -391,7 +390,7 @@ public sealed class ViewportPanel : IEditorPanel
     }
 
     /// <summary>Resets transient session state when another Project opens.</summary>
-    public void Opened()
+    public Task OpenedAsync()
     {
         _gesture = null;
         _hoveredEntity = null;
@@ -405,7 +404,19 @@ public sealed class ViewportPanel : IEditorPanel
         ClearTopLeftReveal();
         ClearTopLeftSurfaceFocus();
         MarkStale();
+        return Task.CompletedTask;
     }
+
+    /// <summary>Rereads cameras and overlays when the shown App's World changed (all of them when <paramref name="components"/> is null).</summary>
+    public void WorldChanged(AppSession app, IReadOnlySet<string>? components)
+    {
+        if (!ReferenceEquals(app, App)) return;
+        if (components is null) MarkStale();
+        else MarkWorldChanged();
+    }
+
+    /// <inheritdoc />
+    public Task CancelGesturesAsync() => CancelGrabAsync();
 
     /// <summary>Cancels any active gizmo drag, restoring original entity transforms via <see cref="IUndoGesture.CancelAsync"/>.</summary>
     public async Task CancelGrabAsync()
@@ -433,6 +444,21 @@ public sealed class ViewportPanel : IEditorPanel
     /// <summary>Context keys contributed to Editor When Clauses.</summary>
     public (bool Flying, string ViewportTool) ContextKeys() =>
         (_gesture?.Kind == GestureKind.Fly, _tool);
+
+    /// <inheritdoc />
+    public void State(JsonObject state)
+    {
+        var vp = State();
+        var viewports = new JsonArray();
+        foreach (var v in vp.Viewports) viewports.Add((JsonNode)v.ToJson());
+        state["tool"] = vp.Tool;
+        state["space"] = vp.Space;
+        state["pivot"] = vp.Pivot;
+        state["snap"] = vp.Snap.ToJson();
+        state["show"] = vp.Show.ToJson();
+        state["focusedCell"] = vp.FocusedCell;
+        state["viewports"] = viewports;
+    }
 
     /// <summary>Returns the full <c>editor.state</c> snapshot for the Viewport panel.</summary>
     public ViewportState State()
@@ -546,8 +572,9 @@ public sealed class ViewportPanel : IEditorPanel
     }
 
     /// <summary>Per-frame update: holds the shown App's Window, layer and highlight leases (split windows, sizes, cameras, grid, view mode, gizmos, volumes) and runs WASD fly and frame stats.</summary>
-    public void Frame(double dt, double now)
+    public void Frame(PanelFrame frame)
     {
+        var (dt, now) = (frame.Dt, frame.Now);
         var changed = false;
         var feedSig = FeedSignature(_options.Feed);
         if (!string.Equals(feedSig, _lastFeedSignature, StringComparison.Ordinal))
@@ -560,7 +587,7 @@ public sealed class ViewportPanel : IEditorPanel
         if (UpdateFold()) changed = true;
         if (changed) Bump();
 
-        SyncSplitWindows();
+        SyncSplitWindows(frame.Visible);
 
         var s = _options.Surface();
         var dpr = s?.Tree.Scale ?? 1.0;
@@ -622,7 +649,7 @@ public sealed class ViewportPanel : IEditorPanel
         SyncHighlights();
         SyncGizmos(now, dpr);
         SyncVolumes();
-        SyncStats(now);
+        SyncStats(now, frame.Visible);
     }
 
     public UiNode Build(BuildContext ctx)
@@ -2557,13 +2584,13 @@ public sealed class ViewportPanel : IEditorPanel
     private static bool SameSelection(Selection<string> a, Selection<string>? b) =>
         ReferenceEquals(a, b) || a.SequenceEquals(b, StringComparer.Ordinal);
 
-    private void SyncStats(double now)
+    private void SyncStats(double now, bool visible)
     {
         var overlay = StatsOverlay;
         var other = IsPlaying ? _mainStats : _gameStats;
         other.Hide();
 
-        overlay.Frame(now, _show.Stats && (_options.Visible?.Invoke() ?? true));
+        overlay.Frame(now, _show.Stats && visible);
         // The tables fit the focused cell's last laid-out size; rebuild when it changes.
         var size = PictureOf(_focused) is { } r ? (r.Width, r.Height) : (0.0, 0.0);
         if (_show.Stats && size != _statsSize)
@@ -2573,11 +2600,11 @@ public sealed class ViewportPanel : IEditorPanel
         }
     }
 
-    private void SyncSplitWindows()
+    private void SyncSplitWindows(bool visible)
     {
         if (IsPlaying)
         {
-            WindowLeaseOf(0).Enable(_options.Visible?.Invoke() ?? true);
+            WindowLeaseOf(0).Enable(visible);
             return;
         }
         // A split Window the Edit App never added stays absent until its cell is shown.

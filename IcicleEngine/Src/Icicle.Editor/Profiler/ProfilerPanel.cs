@@ -30,7 +30,6 @@ public sealed record ProfilerFrame(
 
 public sealed record ProfilerOptions(
     Func<AppSession> World,
-    Func<bool> IsOpen,
     Action Rebuild,
     IReadOnlyList<AppSession>? Sessions = null);
 
@@ -58,6 +57,7 @@ public sealed class ProfilerPanel : IEditorPanel
     private readonly ConditionalWeakTable<AppSession, object> _subscribed = new();
 
     private bool _recording = true;
+    private bool _shown;
     private bool _passTiming;
     private bool _gpuUnavailable;
     private AppSession? _lastApp;
@@ -228,7 +228,7 @@ public sealed class ProfilerPanel : IEditorPanel
 
     private void Read(AppSession app, ProfileBatch batch)
     {
-        if (!ReferenceEquals(app, _lastApp) || !_recording || !_options.IsOpen()) return;
+        if (!ReferenceEquals(app, _lastApp) || !_recording || !_shown) return;
         // Held as profiles arrive, so a failing send is not retried every frame.
         if (_passTiming)
             EditorAsync.Track(app.HoldPassTimingAsync("profiler", true), "profiler.pass_timing");
@@ -266,18 +266,20 @@ public sealed class ProfilerPanel : IEditorPanel
         tokens.Color.Accent.Base;
 
     /// <summary>Resets recorded history when a new project opens.</summary>
-    public void Opened()
+    public Task OpenedAsync()
     {
         Reset();
         _lastApp = null;
         Bump();
+        return Task.CompletedTask;
     }
 
-    /// <summary>Once per frame: reads the shown App's profiles while open and recording.</summary>
-    public void Frame(double dt, double nowMs)
+    /// <summary>Once per frame: reads the shown App's profiles while its tab is shown and recording; profiles arriving while it was hidden at the last frame are dropped.</summary>
+    public void Frame(PanelFrame frame)
     {
-        _ = dt;
-        if (!_options.IsOpen() || !_recording) return;
+        _shown = frame.Visible;
+        if (!_shown || !_recording) return;
+        var nowMs = frame.Now;
         var app = _options.World();
         EnsureSubscribed(app);
         if (!ReferenceEquals(app, _lastApp))
@@ -291,6 +293,9 @@ public sealed class ProfilerPanel : IEditorPanel
     /// <summary>Snapshot exposed via <c>editor.state</c>.</summary>
     public EditorProfilerState State() =>
         new(_recording, _passTiming, _frames.Count, _selectedStep);
+
+    /// <inheritdoc />
+    public void State(JsonObject state) => state["profiler"] = State().ToJson();
 
     /// <inheritdoc />
     public IReadOnlyList<UiNode> Actions(BuildContext ctx)

@@ -404,10 +404,8 @@ public sealed class ConsoleAndProfilerTests
             }
         }, out var replaceSession);
 
-        var open = true;
         var panel = new ProfilerPanel(new ProfilerOptions(
             World: () => session,
-            IsOpen: () => open,
             Rebuild: () => { },
             Sessions: [session]));
 
@@ -422,7 +420,7 @@ public sealed class ConsoleAndProfilerTests
         Assert.Equal("profiler-empty", emptyBuild.Key);
 
         // Trigger poll and wait briefly for async RPC completion.
-        panel.Frame(0.016, 0.0);
+        panel.Frame(new PanelFrame(0.016, 0.0, Visible: true, PlayState.Stopped));
         await WaitUntilAsync(() => panel.State().Frames == 3);
 
         var st = panel.State();
@@ -502,11 +500,11 @@ public sealed class ConsoleAndProfilerTests
             _ => Task.FromResult<JsonNode?>(new JsonObject()),
         }, out _);
 
-        var panel = new ProfilerPanel(new ProfilerOptions(() => session, () => true, () => { }));
+        var panel = new ProfilerPanel(new ProfilerOptions(() => session, () => { }));
         var (registry, _, _) = CreateCommands();
         panel.Register(registry);
 
-        panel.Frame(0.016, 0.0);
+        panel.Frame(new PanelFrame(0.016, 0.0, Visible: true, PlayState.Stopped));
         await WaitUntilAsync(() => panel.State().Frames == ProfilerPanel.MaxFrames);
 
         // Oldest steps (1..15) were evicted.

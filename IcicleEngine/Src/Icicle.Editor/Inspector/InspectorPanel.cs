@@ -287,14 +287,24 @@ public sealed partial class InspectorPanel : IEditorPanel
         Invalidate();
     }
 
-    public void Opened()
+    public Task OpenedAsync()
     {
         _locked = null;
         _mainLock = null;
         _nameDraft = null;
         _stale = true;
         Invalidate();
+        return Task.CompletedTask;
     }
+
+    /// <summary>Rereads the inspected values when the inspected App's World changed.</summary>
+    public void WorldChanged(AppSession app, IReadOnlySet<string>? components)
+    {
+        if (ReferenceEquals(app, _options.World())) MarkStale();
+    }
+
+    /// <inheritdoc />
+    public void State(JsonObject state) => state["inspectorLocked"] = IsLocked;
 
     public void Configure(JsonObject settings)
     {
@@ -318,7 +328,7 @@ public sealed partial class InspectorPanel : IEditorPanel
         Invalidate();
     }
 
-    public void Frame()
+    public void Frame(PanelFrame frame)
     {
         var world = _options.World();
         if (!ReferenceEquals(world, _inspectedApp))

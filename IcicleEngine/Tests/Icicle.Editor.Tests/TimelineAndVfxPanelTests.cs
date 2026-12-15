@@ -462,10 +462,10 @@ public sealed class TimelineAndVfxPanelTests
         surface = new UiSurface(tree);
 
         // Resolve target and load walk.anim.
-        panel.Frame(0.0);
+        panel.Frame(default);
         await WaitUntilAsync(() =>
         {
-            panel.Frame(0.0);
+            panel.Frame(default);
             tree.Invalidate();
             tree.Build();
             tree.Layout();
@@ -500,7 +500,7 @@ public sealed class TimelineAndVfxPanelTests
         // Playback loops past duration.
         Assert.True((await registry.RunAsync("timeline.toggle-playback")).Ok);
         Assert.True(panel.State().Playing);
-        panel.Frame(0.9);
+        panel.Frame(default(PanelFrame) with { Dt = 0.9 });
         Assert.True(panel.State().Time is >= 0.0 and < 1.0);
         Assert.True((await registry.RunAsync("timeline.toggle-loop")).Ok);
         Assert.False(panel.State().Loop);
@@ -515,7 +515,7 @@ public sealed class TimelineAndVfxPanelTests
         })).Ok);
         await WaitUntilAsync(() =>
         {
-            panel.Frame(0.0);
+            panel.Frame(default);
             var ctx = registry.CreateContext(CommandSource.Button, interactive: false);
             return registry.Get("timeline.make-editable")!.Enabled!(ctx) is null;
         });
@@ -642,7 +642,7 @@ public sealed class TimelineAndVfxPanelTests
 
         await WaitUntilAsync(() =>
         {
-            panel.Frame();
+            panel.Frame(default);
             tree.Invalidate();
             tree.Build();
             tree.Layout();
@@ -650,7 +650,7 @@ public sealed class TimelineAndVfxPanelTests
         });
 
         // Two consecutive unchanged frames pass boundary memoization check.
-        panel.Frame();
+        panel.Frame(default);
         tree.Invalidate();
         tree.Build();
         tree.Layout();
@@ -803,7 +803,7 @@ public sealed class TimelineAndVfxPanelTests
         surface = new UiSurface(tree);
 
         // Initial empty state with zero project assets.
-        panel.Frame();
+        panel.Frame(default);
         tree.Invalidate();
         tree.Build();
         tree.Layout();
@@ -815,7 +815,7 @@ public sealed class TimelineAndVfxPanelTests
         assets.Add(VfxGraphPanel.VfxKind, "fx/fire.vfx", "v987654321");
         assets.NotifyChanged();
 
-        panel.Frame();
+        panel.Frame(default);
         tree.Invalidate();
         tree.Build();
         tree.Layout();
@@ -833,7 +833,7 @@ public sealed class TimelineAndVfxPanelTests
             sparksBtn.Id, sparksBtn.Id, sparksBtn.Id, 0, 0, 0, InputModifier.None, 1, static () => { }, static _ => { }));
         await WaitUntilAsync(() =>
         {
-            panel.Frame();
+            panel.Frame(default);
             return string.Equals(panel.State().Path, "fx/sparks.vfx", StringComparison.Ordinal);
         });
     }
@@ -921,7 +921,7 @@ public sealed class TimelineAndVfxPanelTests
 
         void PumpUi()
         {
-            panel.Frame();
+            panel.Frame(default);
             tree.Invalidate();
             tree.Build();
             tree.Layout();
@@ -977,7 +977,7 @@ public sealed class TimelineAndVfxPanelTests
                 string.Equals(tree.FindKey("message")?.Node.Text?.Text, MessageCatalog.EnUs.Get(I18nKeys.VfxNoEffectAssigned), StringComparison.Ordinal);
         });
         effectsByEntity["ps_empty"] = "icicle.vfx:v123456789";
-        panel.Changed(new HashSet<string>(StringComparer.Ordinal) { "icicle.ParticleSystem" });
+        panel.WorldChanged(main, new HashSet<string>(StringComparer.Ordinal) { "icicle.ParticleSystem" });
         await WaitUntilAsync(() =>
         {
             PumpUi();
@@ -1097,7 +1097,7 @@ public sealed class TimelineAndVfxPanelTests
 
         void PumpUi()
         {
-            panel.Frame();
+            panel.Frame(default);
             tree.Invalidate();
             tree.Build();
             tree.Layout();
@@ -1132,7 +1132,7 @@ public sealed class TimelineAndVfxPanelTests
         });
 
         // Second vfx.new picks unique suffix and leaves already-assigned entity effect untouched.
-        panel.Changed(new HashSet<string>(StringComparer.Ordinal) { "icicle.ParticleSystem" });
+        panel.WorldChanged(main, new HashSet<string>(StringComparer.Ordinal) { "icicle.ParticleSystem" });
         for (var i = 0; i < 4; i++)
         {
             PumpUi();
@@ -1238,7 +1238,7 @@ public sealed class TimelineAndVfxPanelTests
 
         void PumpUi()
         {
-            panel.Frame();
+            panel.Frame(default);
             tree.Invalidate();
             tree.Build();
             tree.Layout();
@@ -1324,7 +1324,7 @@ public sealed class TimelineAndVfxPanelTests
         surface = new UiSurface(tree);
         await WaitUntilAsync(() =>
         {
-            panel.Frame();
+            panel.Frame(default);
             tree.Invalidate();
             tree.Build();
             tree.Layout();
@@ -1363,7 +1363,7 @@ public sealed class TimelineAndVfxPanelTests
         var fields = new EditorFields(new FieldsOptions(() => { }, () => null));
 
         new Console.ConsolePanel(new Console.ConsoleOptions(_ => main.Cache, () => false, () => null, menus, () => { }, () => { })).Register(registry);
-        new Profiler.ProfilerPanel(new Profiler.ProfilerOptions(() => main, () => false, () => { })).Register(registry);
+        new Profiler.ProfilerPanel(new Profiler.ProfilerOptions(() => main, () => { })).Register(registry);
         new TimelinePanel(new TimelineOptions(main, assets, CorePanelTestHarness.Play(main, game), () => selection.Current, () => null, _ => { }, () => { }, () => { })).Register(registry);
         new VfxGraphPanel(new VfxGraphOptions(main, assets, fields, menus, () => null, (_, _) => { }, _ => { }, _ => { }, () => { }, () => 0.0)).Register(registry);
         new AnimGraphPanel(new AnimGraphOptions(main, assets, fields, menus, () => null, (_, _) => { }, _ => { }, () => { }, () => 0.0)).Register(registry);
@@ -1489,7 +1489,7 @@ public sealed class TimelineAndVfxPanelTests
 
         await WaitUntilAsync(() =>
         {
-            panel.Frame(0.0);
+            panel.Frame(default);
             return panel.State().Clip is not null;
         });
 
@@ -1497,7 +1497,7 @@ public sealed class TimelineAndVfxPanelTests
         await registry.RunAsync("timeline.seek", new JsonObject { ["time"] = 0.5 });
         await WaitUntilAsync(() =>
         {
-            panel.Frame(0.0);
+            panel.Frame(default);
             return registry.Get("timeline.add-key")!.Enabled!(registry.CreateContext(CommandSource.Protocol, false)) is null;
         });
 

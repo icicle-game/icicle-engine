@@ -442,11 +442,11 @@ public sealed class InspectorPanelTests
 
         sel.Set(Enumerable.Range(0, 10_000).Select(static i => $"#{i}"), "#0");
         await panel.RefreshAsync();
-        for (var i = 0; i < 3; i++) panel.Frame();
+        for (var i = 0; i < 3; i++) panel.Frame(default);
 
         var allocated = Allocations.Measure(() =>
         {
-            for (var i = 0; i < 100; i++) panel.Frame();
+            for (var i = 0; i < 100; i++) panel.Frame(default);
         });
 
         Assert.True(allocated < 64 * 1024, $"100 frames allocated {allocated} bytes");
@@ -883,9 +883,9 @@ public sealed class InspectorPanelTests
         // 5. Material params & renderState group localize in zh-CN.
         sel.Clear();
         selectedAsset = "assets/wood.material";
-        panel.Frame();
+        panel.Frame(default);
         await Task.Delay(50);
-        panel.Frame();
+        panel.Frame(default);
         var zhMat = panel.Build(Ctx(MessageCatalog.ZhCn));
         var baseColorRow = FindNodeByKey(zhMat, "assets/wood.material/params/baseColorFactor")!;
         Assert.Equal("基础颜色", FindNodeByKey(baseColorRow, "text")!.Text!.PlainText);
@@ -1250,7 +1250,7 @@ public sealed class InspectorPanelTests
         // 5. Derived entity in Play Mode stays read-only.
         currentWorld = game;
         sel.Set(["prop/lamp"], "prop/lamp");
-        panel.Frame();
+        panel.Frame(default);
         await panel.RefreshAsync();
         CorePanelTestHarness.BuildTwoFrames(tree);
         var playPl = FindNodeByKey(tree.FindKey("card-icicle.PointLight")!.Node, "icicle.PointLight/intensity")!;
@@ -1770,7 +1770,7 @@ public sealed class InspectorPanelTests
             Rebuild: () => { }, Now: () => 0.0));
         var (tree, surf) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Inspector);
         surface = surf;
-        panel.Frame();
+        panel.Frame(default);
         var deadline = Environment.TickCount64 + 2000;
         do
         {

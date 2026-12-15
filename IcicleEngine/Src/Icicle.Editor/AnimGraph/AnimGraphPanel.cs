@@ -349,8 +349,11 @@ public sealed class AnimGraphPanel : IEditorPanel
         _options.Rebuild();
     }
 
-    /// <summary>Notifies the panel that components changed in <c>main</c> (null triggers full reread).</summary>
-    public void Changed(IReadOnlySet<string>? components) => _session.Changed(components);
+    /// <summary>Follows component changes in <c>main</c> (null triggers full reread).</summary>
+    public void WorldChanged(AppSession app, IReadOnlySet<string>? components)
+    {
+        if (ReferenceEquals(app, _options.Main)) _session.Changed(components);
+    }
 
     /// <summary>Resets open state and loads persisted per-layer node positions for the newly opened project.</summary>
     public Task OpenedAsync()
@@ -365,7 +368,7 @@ public sealed class AnimGraphPanel : IEditorPanel
         return _session.OpenedAsync();
     }
 
-    public void Frame()
+    public void Frame(PanelFrame frame)
     {
         Open?.Frame();
         _session.Frame();
@@ -383,6 +386,9 @@ public sealed class AnimGraphPanel : IEditorPanel
 
     public EditorAnimGraphState State() =>
         new(Open?.Path, _activeLayer, [.. _selection.Ids], _selectedTransition);
+
+    /// <inheritdoc />
+    public void State(JsonObject state) => state["animGraph"] = State().ToJson();
 
     public AnimVec2 GetNodePosition(string stateName)
     {

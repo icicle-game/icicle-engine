@@ -1349,24 +1349,32 @@ public sealed class TimelinePanel : IEditorPanel
     }
 
     /// <summary>Resets target and preview state when a new project opens.</summary>
-    public void Opened()
+    public Task OpenedAsync()
     {
         _follow.Opened();
         _posed = false;
         ShowClip(null);
         Bump();
+        return Task.CompletedTask;
     }
 
-    /// <summary>Notifies the Timeline that components changed in <c>main</c> (null triggers full reread).</summary>
-    public void Changed(IReadOnlySet<string>? components) => _follow.Changed(components);
+    /// <summary>Follows component changes in <c>main</c> (null triggers full reread).</summary>
+    public void WorldChanged(AppSession app, IReadOnlySet<string>? components)
+    {
+        if (ReferenceEquals(app, _options.Main)) _follow.Changed(components);
+    }
 
     /// <summary>Snapshot exposed via <c>editor.state</c>.</summary>
     public EditorTimelineState State() =>
         new(_clip, _time, _playing, _loop);
 
+    /// <inheritdoc />
+    public void State(JsonObject state) => state["timeline"] = State().ToJson();
+
     /// <summary>Once per frame: resolves active target, refreshes document, advances preview playback, and dispatches pose RPCs.</summary>
-    public void Frame(double dt)
+    public void Frame(PanelFrame frame)
     {
+        var dt = frame.Dt;
         var isPlayMode = _options.Play.Playing;
         _follow.Frame();
 

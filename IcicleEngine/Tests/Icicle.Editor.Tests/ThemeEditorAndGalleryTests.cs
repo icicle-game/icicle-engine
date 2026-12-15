@@ -132,7 +132,7 @@ public sealed class ThemeEditorAndGalleryTests
         darkRadio!.OnClick!(ClickEvent("dark"));
         Assert.True(panel.Unsaved);
         isOpen = false;
-        panel.Frame();
+        panel.Frame(default);
         Assert.False(panel.Unsaved);
         Assert.Single(toasts);
         Assert.Equal(ToastKind.Info, toasts[0].Kind);

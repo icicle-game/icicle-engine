@@ -378,7 +378,7 @@ public sealed record EditorGameViewState(string Size, double Scale, bool ShowSta
     };
 }
 
-/// <summary>Snapshot returned by <c>editor.state</c>; all text fields remain fixed in <c>en-US</c>.</summary>
+/// <summary>The shell's part of the <c>editor.state</c> snapshot, which each panel completes; all text fields remain fixed in <c>en-US</c>.</summary>
 public sealed record EditorState(
     EditorSelectionState Selection,
     EditorProjectState? Project,
@@ -386,38 +386,20 @@ public sealed record EditorState(
     EditorSceneState? Scene,
     EditorLayoutState Layout,
     string Play,
-    string Tool,
-    string Space,
-    string Pivot,
-    EditorSnapState Snap,
-    EditorShowState Show,
-    int FocusedCell,
-    ImmutableArray<EditorViewportState> Viewports,
     EditorLocaleState Locale,
     EditorThemeState Theme,
     EditorFocusState Focus,
-    ImmutableArray<string> AssetSelection,
     EditorUndoState Undo,
     string? Status,
     IReadOnlyDictionary<string, ContextValue> Context,
     ImmutableArray<EditorToastState> Toasts,
     ImmutableArray<EditorDockGroupState> DockGroups,
-    bool InspectorLocked,
-    bool RecoveryPending,
-    EditorProfilerState Profiler,
-    EditorTimelineState Timeline,
-    EditorVfxState Vfx,
-    EditorAssetsState Assets,
-    EditorGameViewState GameView,
-    EditorAnimGraphState? AnimGraph = null)
+    bool RecoveryPending)
 {
     public JsonObject ToJson()
     {
         var recent = new JsonArray();
         foreach (var r in RecentProjects) recent.Add((JsonNode)r.ToJson());
-
-        var viewports = new JsonArray();
-        foreach (var v in Viewports) viewports.Add((JsonNode)v.ToJson());
 
         var ctxObj = new JsonObject();
         foreach (var (k, v) in Context)
@@ -445,30 +427,15 @@ public sealed record EditorState(
             ["scene"] = Scene?.ToJson(),
             ["layout"] = Layout.ToJson(),
             ["play"] = Play,
-            ["tool"] = Tool,
-            ["space"] = Space,
-            ["pivot"] = Pivot,
-            ["snap"] = Snap.ToJson(),
-            ["show"] = Show.ToJson(),
-            ["focusedCell"] = FocusedCell,
-            ["viewports"] = viewports,
             ["locale"] = Locale.ToJson(),
             ["theme"] = Theme.ToJson(),
             ["focus"] = Focus.ToJson(),
-            ["assetSelection"] = JsonUtil.StringArray(AssetSelection),
             ["undo"] = Undo.ToJson(),
             ["status"] = Status,
             ["context"] = ctxObj,
             ["toasts"] = toasts,
             ["dockGroups"] = groups,
-            ["inspectorLocked"] = InspectorLocked,
             ["recoveryPending"] = RecoveryPending,
-            ["profiler"] = Profiler.ToJson(),
-            ["timeline"] = Timeline.ToJson(),
-            ["vfx"] = Vfx.ToJson(),
-            ["animGraph"] = AnimGraph?.ToJson(),
-            ["assets"] = Assets.ToJson(),
-            ["gameView"] = GameView.ToJson(),
         };
     }
 }
