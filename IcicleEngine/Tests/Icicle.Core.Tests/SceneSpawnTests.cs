@@ -172,6 +172,22 @@ public sealed class SceneSpawnTests
     }
 
     [Fact]
+    public async Task ResolveFailsClosedWhenAnAncestorSceneHasAMalformedBase()
+    {
+        using var f = new Fixture();
+        var inner = await f.LoadAsync("icicle.scene:assets/inner.scene");
+        var broken = f.Assets.Create("icicle.scene:assets/broken.scene", JsonNode.Parse("""
+            { "format": "icicle.scene@1", "base": "no-kind-here" }
+            """)!.AsObject());
+        f.Assets.ApplyPending();
+        var outer = f.Instance(broken);
+        var nested = f.Instance(inner, parent: outer);
+
+        var error = Assert.Throws<SceneError>(() => SceneSpawn.Resolve(f.World, inner, null, nested));
+        Assert.Equal("base", error.Path);
+    }
+
+    [Fact]
     public async Task ResolveRefusesAVariantWhoseBaseIsAnAncestorScene()
     {
         using var f = new Fixture();

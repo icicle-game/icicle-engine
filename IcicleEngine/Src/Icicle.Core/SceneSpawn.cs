@@ -177,8 +177,18 @@ internal static class SceneSpawn
             added = false;
             foreach (var scene in scenes)
             {
-                if (renewed.Contains(scene.Handle) || BaseOf(assets, scene.Handle) is not { } baseHandle || !renewed.Contains(baseHandle))
+                if (renewed.Contains(scene.Handle)) continue;
+                uint? baseHandle;
+                try
+                {
+                    baseHandle = BaseOf(assets, scene.Handle);
+                }
+                catch (SceneError)
+                {
+                    // A malformed base renews nothing; spawning that Scene Variant reports the error.
                     continue;
+                }
+                if (baseHandle is not { } b || !renewed.Contains(b)) continue;
                 renewed.Add(scene.Handle);
                 added = true;
             }
@@ -255,7 +265,10 @@ internal static class SceneSpawn
         return false;
     }
 
-    /// <summary>The tracked handle of Ready Scene <paramref name="scene"/>'s Variant base, or null.</summary>
+    /// <summary>
+    /// The tracked handle of Ready Scene <paramref name="scene"/>'s Variant base, or null.
+    /// Throws <see cref="SceneError"/> when its <c>base</c> is not an Asset Reference.
+    /// </summary>
     private static uint? BaseOf(AssetStore assets, uint scene)
     {
         var baseRef = assets.GetData(scene) switch
@@ -265,16 +278,17 @@ internal static class SceneSpawn
             _ => null,
         };
         if (string.IsNullOrEmpty(baseRef)) return null;
+        string kind;
         try
         {
-            var (kind, _) = AssetReference.Parse(baseRef);
-            if (!string.Equals(kind, SceneComponents.SceneAssetKind.Id, StringComparison.Ordinal)) return null;
-            return assets.Lookup(baseRef) is { } handle and not 0u ? handle : null;
+            (kind, _) = AssetReference.Parse(baseRef);
         }
-        catch (ArgumentOutOfRangeException)
+        catch (ArgumentOutOfRangeException ex)
         {
-            return null;
+            throw new SceneError("base", ex.Message);
         }
+        if (!string.Equals(kind, SceneComponents.SceneAssetKind.Id, StringComparison.Ordinal)) return null;
+        return assets.Lookup(baseRef) is { } handle and not 0u ? handle : null;
     }
 
     private static WorldStreamingRuntime? StreamingOf(World world) =>
