@@ -172,6 +172,7 @@ public sealed class OpaqueGeometry : IDisposable
     private int _primaryTotal;
     private int _transparentTotal;
     private bool _basesDirty = true;
+    private bool _resolvedSky;
 
     public MaterialTable Materials { get; }
     public IGpuPipelineLayout RasterLayout { get; }
@@ -649,10 +650,13 @@ public sealed class OpaqueGeometry : IDisposable
             (envHandle, envMaxMip, envIntensity) = _envCache.Resolve(sky, lighting);
             if (sky.Mode == SkyMode.Hdri && sky.ResolvedEnvMap is not null)
                 (envRotSin, envRotCos) = MathF.SinCos(sky.EnvRotation);
+            _resolvedSky = true;
         }
-        else
+        else if (_resolvedSky)
         {
+            // The cache is shared by the session; only a frame whose Sky went away releases it, never one that has none (a studio).
             _envCache.Release();
+            _resolvedSky = false;
         }
         var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;
         var uniforms = graph.UploadBuffer(

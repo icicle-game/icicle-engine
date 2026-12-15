@@ -1116,6 +1116,73 @@ public sealed class HdriAndReflectionProbeGpuTests
         }
     }
 
+    private static async Task<(App App, Entity Sky)> StartSkyAppAsync(TestGpuHost host)
+    {
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: host));
+        await app.StartAsync();
+        await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+        app.Assets.Create("icicle.mesh:test/thumb.mesh", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
+        var sky = app.World.Spawn(LightingComponents.SkyEnvironment.Init(("mode", "gradient")));
+        app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })),
+            CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+            CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId)));
+        app.Step(1.0 / 60.0);
+        await CallRpcAsync(app, "render.ready");
+        app.Step(1.0 / 60.0);
+        return (app, sky);
+    }
+
+    [Fact]
+    public async Task MeshThumbnailKeepsTheMainViewEnvironmentMap()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var (app, _) = await StartSkyAppAsync(new TestGpuHost(gpu));
+        try
+        {
+            var renderer = Renderer.Of(app);
+            var cache = EnvMapCache.ForSession(renderer.Session, renderer.Pages, renderer.Textures);
+            var bakes = cache.BakeCount;
+            Assert.True(bakes > 0, "The gradient sky must bake an environment map.");
+
+            await CallRpcAsync(app, "render.thumbnail", new JsonObject { ["ref"] = "icicle.mesh:test/thumb.mesh", ["size"] = 32, ["inline"] = "preview", ["file"] = false });
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+
+            Assert.Equal(bakes, cache.BakeCount);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task RemovingTheWorldSkyReleasesTheEnvironmentMap()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var (app, sky) = await StartSkyAppAsync(new TestGpuHost(gpu));
+        try
+        {
+            var renderer = Renderer.Of(app);
+            var cache = EnvMapCache.ForSession(renderer.Session, renderer.Pages, renderer.Textures);
+            var bakes = cache.BakeCount;
+
+            app.World.Despawn(sky);
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.World.Spawn(LightingComponents.SkyEnvironment.Init(("mode", "gradient")));
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+
+            Assert.Equal(bakes + 1, cache.BakeCount);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
     [Fact]
     public async Task DdgiBindingAndSkyFeature_DisposeCachedGpuObjectsOnDeviceLoss()
     {
