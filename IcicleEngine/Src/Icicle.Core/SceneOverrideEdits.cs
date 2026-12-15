@@ -262,17 +262,61 @@ public static partial class SceneOverrides
     /// </summary>
     private static (Entity Instance, SceneMemberRecord? Member) RequireInstance(World world, Entity entity, string path)
     {
-        if (SceneInstanceLedger.TryGet(world, entity, out var member))
-        {
-            if (!HasSceneInstanceOwnerChain(world, member))
-                throw new IcicleError(IcicleErrorCodes.Forbidden, $"Entity {entity} belongs to a Sub-Scene subtree and does not support Scene Overrides.", path: path);
+        if (OverridableMember(world, entity, path) is { } member)
             return (member.RootOwner, member);
-        }
         if (world.TryLocate(entity, out var arch, out _, out _) && arch.Has(SceneComponents.SceneInstance))
             return (entity, null);
         if (ValueCodec.IsSceneInstance(world, entity))
             throw new IcicleError(IcicleErrorCodes.Forbidden, $"Entity {entity} is a Sub-Scene and does not support Scene Overrides.", path: path);
         throw IcicleError.InvalidParams(path, $"Entity {entity} is neither a Scene Instance nor inside a Scene Instance subtree");
+    }
+
+    /// <summary>
+    /// Returns the ledger record of <paramref name="target"/> when it is a Scene Instance member whose edits can be
+    /// recorded as Scene Overrides, or <see langword="null"/> when it is outside every Scene Instance.
+    /// Throws for Sub-Scene members and for members without a stable Scene Id path.
+    /// </summary>
+    internal static SceneMemberRecord? RequireDerivedMember(World world, Entity target, string path)
+    {
+        if (!ValueCodec.IsInsideSceneInstance(world, target)) return null;
+        var member = OverridableMember(world, target, path);
+        if (member is null || !IsValidRelativePath(member.Value.RelativePath))
+        {
+            throw IcicleError.InvalidParams(
+                path,
+                $"Entity {target} inside a Scene Instance has no stable Scene Id path and cannot record overrides");
+        }
+        return member;
+    }
+
+    /// <summary>
+    /// The ledger record of <paramref name="entity"/>, or null when it has none. Throws Forbidden when an owner up its
+    /// chain is not a Scene Instance (a Sub-Scene subtree has no Scene Overrides).
+    /// </summary>
+    private static SceneMemberRecord? OverridableMember(World world, Entity entity, string path)
+    {
+        if (!SceneInstanceLedger.TryGet(world, entity, out var member)) return null;
+        if (!HasSceneInstanceOwnerChain(world, member))
+            throw new IcicleError(IcicleErrorCodes.Forbidden, $"Cannot edit Entity {entity} inside a Sub-Scene subtree.", path: path);
+        return member;
+    }
+
+    /// <summary>Returns true iff every owner along <paramref name="member"/>'s ledger chain carries <c>icicle.SceneInstance</c> (excluding <c>icicle.SubScene</c>).</summary>
+    private static bool HasSceneInstanceOwnerChain(World world, SceneMemberRecord member)
+    {
+        static bool HasSi(World w, Entity e) =>
+            w.Alive(e) && w.TryLocate(e, out var a, out _, out _) && a.Has(SceneComponents.SceneInstance);
+
+        if (!HasSi(world, member.RootOwner)) return false;
+        var cur = member.DirectOwner;
+        var guard = 0;
+        while (cur != member.RootOwner && guard++ < 64)
+        {
+            if (!HasSi(world, cur)) return false;
+            if (!SceneInstanceLedger.TryGet(world, cur, out var parentRec)) return false;
+            cur = parentRec.DirectOwner;
+        }
+        return cur == member.RootOwner;
     }
 
     private static uint SceneOf(World world, Entity instance) =>

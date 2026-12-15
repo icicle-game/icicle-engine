@@ -1119,49 +1119,6 @@ public static partial class SceneOverrides
         ReferenceEquals(c, SceneComponents.SceneInstance) ||
         ValueCodec.RequiredBy(c).Any(static r => ReferenceEquals(r, SceneComponents.SceneInstance));
 
-    /// <summary>Returns true iff every owner along <paramref name="member"/>'s ledger chain carries <c>icicle.SceneInstance</c> (excluding <c>icicle.SubScene</c>).</summary>
-    private static bool HasSceneInstanceOwnerChain(World world, SceneMemberRecord member)
-    {
-        static bool HasSi(World w, Entity e) =>
-            w.Alive(e) && w.TryLocate(e, out var a, out _, out _) && a.Has(SceneComponents.SceneInstance);
-
-        if (!HasSi(world, member.RootOwner)) return false;
-        var cur = member.DirectOwner;
-        var guard = 0;
-        while (cur != member.RootOwner && guard++ < 64)
-        {
-            if (!HasSi(world, cur)) return false;
-            if (!SceneInstanceLedger.TryGet(world, cur, out var parentRec)) return false;
-            cur = parentRec.DirectOwner;
-        }
-        return cur == member.RootOwner;
-    }
-
-    /// <summary>
-    /// Returns the ledger record of <paramref name="target"/> when it is a Scene Instance member whose edits can be
-    /// recorded as Scene Overrides, or <see langword="null"/> when it is outside every Scene Instance.
-    /// Throws for Sub-Scene members and for members without a stable Scene Id path.
-    /// </summary>
-    internal static SceneMemberRecord? RequireDerivedMember(World world, Entity target, string path)
-    {
-        if (!ValueCodec.IsInsideSceneInstance(world, target)) return null;
-        if (!SceneInstanceLedger.TryGet(world, target, out var member))
-        {
-            throw IcicleError.InvalidParams(
-                path,
-                $"Entity {target} inside a Scene Instance has no stable Scene Id path and cannot record overrides");
-        }
-        if (!HasSceneInstanceOwnerChain(world, member))
-            throw new IcicleError(IcicleErrorCodes.Forbidden, $"Cannot edit Entity {target} inside a Sub-Scene subtree.", path: path);
-        if (!IsValidRelativePath(member.RelativePath))
-        {
-            throw IcicleError.InvalidParams(
-                path,
-                $"Entity {target} inside a Scene Instance has no stable Scene Id path and cannot record overrides");
-        }
-        return member;
-    }
-
     /// <summary>
     /// Validates and applies <paramref name="overrides"/> onto a cloned copy of <paramref name="baseDoc"/>,
     /// returning a resolved <c>icicle.scene@1</c> <see cref="JsonObject"/> ready for <see cref="SceneCodec.LoadScene"/>.
