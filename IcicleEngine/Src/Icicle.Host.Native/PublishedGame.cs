@@ -24,9 +24,10 @@ public sealed record PublishedGameFlags(
                 throw CliFlagParser.UsageError("--threads needs the auto or parallel executor, not single.");
             ecs = new EcsSettings(mode, threads);
         }
-        var adapter = bag.GetBool("software")
-            ? GpuAdapterPreference.Software
-            : CliFlagParser.ParseAdapter(bag.GetString("adapter")) ?? GpuAdapterPreference.Hardware;
+        var named = CliFlagParser.ParseAdapter(bag.GetString("adapter"));
+        if (bag.GetBool("software") && named is GpuAdapterPreference.Hardware)
+            throw CliFlagParser.UsageError("--software asks for the software adapter, not --adapter hardware.");
+        var adapter = bag.GetBool("software") ? GpuAdapterPreference.Software : named ?? GpuAdapterPreference.Hardware;
         return new PublishedGameFlags(bag.GetString("scene"), ecs, adapter);
     }
 }

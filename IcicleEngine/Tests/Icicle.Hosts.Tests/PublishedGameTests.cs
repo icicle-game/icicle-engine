@@ -77,6 +77,7 @@ public sealed class PublishedGameTests : IDisposable
     [InlineData("--upscaler", "bogus")]
     [InlineData("--threads", "257")]
     [InlineData("--executor", "single", "--threads", "2")]
+    [InlineData("--software", "--adapter", "hardware")]
     [InlineData("stray")]
     public async Task PublishedDesktopGameRefusesUnknownFlagsAndBadValuesBeforeOpeningItsBundle(params string[] args)
     {
