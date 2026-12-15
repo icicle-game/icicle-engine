@@ -1,4 +1,3 @@
-using System.Collections.Frozen;
 using System.Globalization;
 using Icicle.Editor.Controls;
 using Icicle.Editor.I18n;
@@ -14,7 +13,7 @@ public enum StartProblemLocation
     List,
 }
 
-public sealed record StartTemplateItem(string Id, string Name, string? Hint = null);
+public sealed record StartTemplateItem(string Id, string Name, string Hint, IconName Icon);
 
 public sealed record StartRecentItem(string Path, string Shown, string Name, string When, bool Exists);
 
@@ -53,36 +52,6 @@ public static class StartScreenView
     private const double TemplateGap = 4.0;
     private const double RecentRowHeight = 40.0;
     private const double LabelWidth = 64.0;
-
-    private static readonly FrozenDictionary<string, IconName> TemplateIcons =
-        new Dictionary<string, IconName>(StringComparer.Ordinal)
-        {
-            ["3d"] = IconName.Mesh,
-            ["2d"] = IconName.Sprite,
-            ["virtual-geometry"] = IconName.Model,
-            ["realtime-gi"] = IconName.LightDirectional,
-            ["particles"] = IconName.Vfx,
-            ["glass-and-shadows"] = IconName.LightSpot,
-            ["pbr-env-probes"] = IconName.Material,
-            ["showcase"] = IconName.Scene,
-            ["crowd"] = IconName.Avatar,
-            ["orrery"] = IconName.Orbit,
-            ["swarm"] = IconName.ForceField,
-            ["physics-pile"] = IconName.RigidBody,
-            ["hello"] = IconName.Game,
-            ["ui-upscale"] = IconName.Viewport,
-            ["lantern-trail"] = IconName.Scene,
-            ["cliff-gate"] = IconName.Scene,
-            ["tidal-station"] = IconName.Scene,
-            ["world-streaming"] = IconName.Scene,
-            ["character-rig"] = IconName.Skeleton,
-            ["stress-ecs-geometry"] = IconName.Model,
-            ["stress-particles"] = IconName.Vfx,
-            ["stress-physics"] = IconName.RigidBody,
-            ["stress-sprites"] = IconName.Sprite,
-            ["stress-gi-lighting"] = IconName.LightDirectional,
-            ["stress-ui-animation"] = IconName.Avatar,
-        }.ToFrozenDictionary(StringComparer.Ordinal);
 
     /// <summary>Shortens <paramref name="text"/> in its middle with <c>…</c> to fit inside <paramref name="maxWidth"/>, keeping slightly more tail.</summary>
     public static string MiddleEllipsis(string text, double maxWidth, Func<string, double> measure)
@@ -197,14 +166,11 @@ public static class StartScreenView
         var templateCards = view.Templates.Select(tpl =>
         {
             var picked = string.Equals(tpl.Id, view.Template, StringComparison.Ordinal);
-            var textKids = new List<UiNode>(2)
-            {
+            UiNode[] textKids =
+            [
                 Label("name", tpl.Name, t.Type.BodyStrong, t.Color.Text.Primary),
-            };
-            if (tpl.Hint is not null)
-            {
-                textKids.Add(Label("hint", tpl.Hint, t.Type.Caption, picked ? t.Color.Text.Secondary : t.Color.Text.Tertiary));
-            }
+                Label("hint", tpl.Hint, t.Type.Caption, picked ? t.Color.Text.Secondary : t.Color.Text.Tertiary),
+            ];
             return new UiNode
             {
                 Key = tpl.Id,
@@ -232,7 +198,7 @@ public static class StartScreenView
                 },
                 Children =
                 [
-                    EditorControls.IconNode("icon", TemplateIcons.TryGetValue(tpl.Id, out var ic) ? ic : IconName.Folder, 20),
+                    EditorControls.IconNode("icon", tpl.Icon, 20),
                     new UiNode
                     {
                         Key = "text",

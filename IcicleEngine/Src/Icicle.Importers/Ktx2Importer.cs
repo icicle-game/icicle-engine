@@ -56,7 +56,6 @@ public static class Ktx2Importer
 
     private static async Task<IReadOnlyDictionary<string, byte[]>> ImportAsync(ImportContext ctx)
     {
-        JsonObject s = ctx.Settings;
         float pixelsPerUnit = ImporterSettings.PixelsPerUnit(ctx);
 
         byte[] sourceBytes = await ctx.ReadAsync(ctx.Path).ConfigureAwait(false);
@@ -72,7 +71,7 @@ public static class Ktx2Importer
 
         TextureColorSpace colorSpace = ktx.Format.IsSrgb() ? TextureColorSpace.Srgb : TextureColorSpace.Linear;
         var (usage, sampler, anchor) = ImporterSettings.MainTexture(ctx, ktx.Width, ktx.Height, colorSpace);
-        (int, int, int, int)? nineSlice = ImporterSettings.ReadNineSlice(s["nineSlice"]);
+        (int, int, int, int)? nineSlice = ImporterSettings.NineSlice(ctx.Values);
 
         int outWidth;
         int outHeight;

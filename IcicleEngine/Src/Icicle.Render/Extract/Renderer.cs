@@ -262,7 +262,6 @@ internal sealed class RendererState : IDisposable
     public Dictionary<string, RenderPath> Paths { get; }
     public WindowManager Windows { get; }
     public IReadOnlyList<string> Features { get; }
-    public GraphSnapshot? Snapshot { get; set; }
     public ScreenOverlay? ScreenOverlay { get; set; }
     public Func<bool>? IsStale { get; set; }
     public Dictionary<string, ScreenLayout> ScreenLayouts { get; }
@@ -271,7 +270,6 @@ internal sealed class RendererState : IDisposable
 
     public bool IsDown => Rebuilding || Failed is not null;
     public RenderGraph Graph => _graph ??= _createGraph();
-    public bool HasGraph => _graph is not null;
 
     public RendererState(
         GpuSession session,
