@@ -924,7 +924,7 @@ public sealed partial class EditorPluginTests
 
     private sealed class FakeProjectSession : IProjectSession
     {
-        public IReadOnlyList<string> Templates { get; } = ["3d", "2d"];
+        public IReadOnlyList<ProjectTemplate> Templates { get; } = [new("3d", "mesh"), new("2d", "sprite")];
         public string Home => "/fake";
         public Task<OpenedProject> OpenAsync(string dir) => Task.FromResult(new OpenedProject(dir));
         public Task<string?> CreateAsync(NewProject project) => Task.FromResult<string?>(Path.Combine(project.Location, project.Name));
