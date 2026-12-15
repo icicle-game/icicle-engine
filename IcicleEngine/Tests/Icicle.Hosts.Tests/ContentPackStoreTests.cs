@@ -74,7 +74,7 @@ public sealed class ContentPackStoreTests : IDisposable
         await new EcsSettings().SaveAsync(storage);
         Assert.Equal(new EcsSettings(), await PublishedEcs.ResolveAsync(_tempRoot, storage));
         Assert.Equal(new EcsSettings(), EcsSettings.Parse("[ecs]\nexecutor = \"auto\"\nworkers = 0"));
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () =>
+        await Assert.ThrowsAsync<IcicleError>(async () =>
             await PublishedEcs.ResolveAsync(_tempRoot, storage, threads: "257"));
         await Assert.ThrowsAsync<IcicleError>(async () =>
             await PublishedEcs.ResolveAsync(_tempRoot, storage, threads: "0"));
