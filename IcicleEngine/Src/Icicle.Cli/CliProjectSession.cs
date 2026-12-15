@@ -31,7 +31,7 @@ public sealed class CliProjectSession : IProjectSession
     public CliProjectSession(
         NativeAppHost host,
         IReadOnlyList<string> templateRoots,
-        IReadOnlyList<string> templates,
+        IReadOnlyList<ProjectTemplate> templates,
         string? home = null,
         bool allowReveal = true,
         ISystemFiles? systemFiles = null,
@@ -48,7 +48,7 @@ public sealed class CliProjectSession : IProjectSession
         _cliOptions = cliOptions;
     }
 
-    public IReadOnlyList<string> Templates { get; }
+    public IReadOnlyList<ProjectTemplate> Templates { get; }
     public string Home { get; }
     public bool SupportsPublish => true;
     public bool SupportsPatch => true;
@@ -78,15 +78,12 @@ public sealed class CliProjectSession : IProjectSession
         return [];
     }
 
-    /// <summary>Filters <paramref name="offered"/> to templates actually discovered under <paramref name="roots"/>, preserving display order.</summary>
-    public static IReadOnlyList<string> StartTemplates(
-        IReadOnlyList<string> roots,
-        IReadOnlyList<string>? offered = null)
+    /// <summary>Filters <see cref="Launch.ProjectTemplates"/> to templates actually discovered under <paramref name="roots"/>, preserving display order.</summary>
+    public static IReadOnlyList<ProjectTemplate> StartTemplates(IReadOnlyList<string> roots)
     {
         ArgumentNullException.ThrowIfNull(roots);
         var discovered = ProjectTemplateCopier.ListProjectTemplates(roots);
-        var list = offered ?? Launch.ProjectTemplates;
-        return list.Where(t => discovered.Contains(t, StringComparer.Ordinal)).ToArray();
+        return Launch.ProjectTemplates.Where(t => discovered.Contains(t.Slug, StringComparer.Ordinal)).ToArray();
     }
 
     /// <summary>Binds a project's per-project Editor files under <c>&lt;root&gt;/.icicle/editor/</c>.</summary>
