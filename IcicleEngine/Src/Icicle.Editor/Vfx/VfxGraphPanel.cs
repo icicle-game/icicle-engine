@@ -376,7 +376,8 @@ public sealed class VfxGraphPanel : IEditorPanel
     private VfxVec2? _placeAt;
     private DesignTokens? _tokens;
     private EditorCommandRegistry? _registry;
-    private string _drawnFor = string.Empty;
+    // The canvas size Build draws for, as the last frame read it; Build never reads the tree itself.
+    private (double Width, double Height) _canvas;
     private int _version;
 
     public VfxGraphPanel(VfxGraphOptions options)
@@ -513,9 +514,6 @@ public sealed class VfxGraphPanel : IEditorPanel
     }
 
     private LaidOutUiNode? CanvasBox() => _options.Surface()?.Tree.FindKey(CanvasKey);
-
-    private static string SizeOf(LaidOutUiNode? c) =>
-        c is null ? "0x0" : string.Create(CultureInfo.InvariantCulture, $"{c.Width}x{c.Height}");
 
     private Dictionary<string, VfxVec2> PlacesOf(string path) => _session.LayoutOf(path).Places;
 
@@ -952,10 +950,7 @@ public sealed class VfxGraphPanel : IEditorPanel
         var t = ctx.Tokens;
         var msg = ctx.Messages;
         var v = CurrentView();
-        var c = CanvasBox();
-        var width = c?.Width ?? 0.0;
-        var height = c?.Height ?? 0.0;
-        _drawnFor = SizeOf(c);
+        var (width, height) = _canvas;
 
         var graph = VfxGraphModel.BuildGraph(doc);
         var allEmitters = VfxGraphModel.EmittersOf(doc);
@@ -2147,8 +2142,11 @@ public sealed class VfxGraphPanel : IEditorPanel
         var c = CanvasBox();
         if (Open?.Doc is not null && _session.LayoutOf(Open.Path).View is null && c is not null && c.Width > 0.0)
             FrameAll();
-        if (c is not null && !string.Equals(SizeOf(c), _drawnFor, StringComparison.Ordinal))
+        if (c is not null && (c.Width, c.Height) != _canvas)
+        {
+            _canvas = (c.Width, c.Height);
             Bump();
+        }
     }
 
     /// <summary>Snapshot exposed via <c>editor.state</c>.</summary>

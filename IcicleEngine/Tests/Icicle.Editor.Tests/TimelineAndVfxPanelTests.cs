@@ -731,6 +731,10 @@ public sealed class TimelineAndVfxPanelTests
         tree.Build();
         tree.Layout();
         Assert.NotNull(tree.FindKey("vfx-node"));
+        // The sidebar narrowed the canvas; a build before the next frame still draws the grid for the canvas it reads.
+        tree.Invalidate();
+        tree.Build();
+        tree.Layout();
 
         // Delete emitter 1 and undo restores it.
         Assert.True((await registry.RunAsync("vfx.delete", new JsonObject

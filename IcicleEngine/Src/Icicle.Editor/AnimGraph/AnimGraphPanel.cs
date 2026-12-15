@@ -233,7 +233,8 @@ public sealed class AnimGraphPanel : IEditorPanel
     private GestureState? _gesture;
     private DesignTokens? _tokens;
     private EditorCommandRegistry? _registry;
-    private string _drawnFor = SizeOf(null);
+    // The canvas size Build draws for, as the last frame read it; Build never reads the tree itself.
+    private (double Width, double Height) _canvas;
     private RuntimeSnapshot? _runtime;
     private bool _pollingRuntime;
     private double _lastPollMs = double.NegativeInfinity;
@@ -364,8 +365,11 @@ public sealed class AnimGraphPanel : IEditorPanel
         Open?.Frame();
         _session.Frame();
         var c = CanvasBox();
-        if (c is not null && !string.Equals(SizeOf(c), _drawnFor, StringComparison.Ordinal))
+        if (c is not null && (c.Width, c.Height) != _canvas)
+        {
+            _canvas = (c.Width, c.Height);
             Bump();
+        }
 
         if (IsPlaying && Target is ControllerTarget ct && !_pollingRuntime)
         {
@@ -558,8 +562,6 @@ public sealed class AnimGraphPanel : IEditorPanel
 
     private LaidOutUiNode? CanvasBox() => _options.Surface()?.Tree.FindKey(CanvasKey);
 
-    private static string SizeOf(LaidOutUiNode? c) =>
-        c is null ? "0x0" : string.Create(CultureInfo.InvariantCulture, $"{c.Width}x{c.Height}");
 
     private AnimVec2 LocalPoint(double x, double y)
     {
@@ -834,9 +836,6 @@ public sealed class AnimGraphPanel : IEditorPanel
         var t = ctx.Tokens;
         var msg = ctx.Messages;
 
-        var c = CanvasBox();
-        _drawnFor = SizeOf(c);
-
         if (Open is null)
             return BuildEmpty(ctx);
 
@@ -883,9 +882,9 @@ public sealed class AnimGraphPanel : IEditorPanel
 
         ClampUiSelection(graph);
         var layer = _activeLayer;
-        var hasMeasuredCanvas = c is { Width: > 0, Height: > 0 };
-        var width = hasMeasuredCanvas ? c!.Width : 640.0;
-        var height = hasMeasuredCanvas ? c!.Height : 360.0;
+        var hasMeasuredCanvas = _canvas is { Width: > 0, Height: > 0 };
+        var width = hasMeasuredCanvas ? _canvas.Width : 640.0;
+        var height = hasMeasuredCanvas ? _canvas.Height : 360.0;
 
         var canvasColumn = new UiNode
         {

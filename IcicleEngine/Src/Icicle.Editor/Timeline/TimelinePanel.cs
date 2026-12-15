@@ -116,7 +116,8 @@ public sealed class TimelinePanel : IEditorPanel
     private bool _checking;
     private bool _following;
     private int _version;
-    private (double LaneX, double LaneWidth, double BodyX, double BodyY) _laidOut;
+    // The ruler's lane and the body's corner as the last frame read them; Build never reads the tree for them.
+    private (LaneBounds? Lane, (double X, double Y)? Body) _laidOut;
 
     public TimelinePanel(TimelineOptions options)
     {
@@ -1187,10 +1188,9 @@ public sealed class TimelinePanel : IEditorPanel
         var msg = ctx.Messages;
         var s = _options.Surface();
         var focused = string.Equals(s?.FocusedPanel(), PanelIds.Timeline, StringComparison.Ordinal);
-        var lane = LaneOrigin();
+        var (lane, bodyBox) = _laidOut;
         var width = lane?.Width ?? 0.0;
         var count = _document?.Doc?.Channels.Length ?? 0;
-        var bodyBox = s?.Tree.FindKey(BodyKey);
 
         var list = UiTree.VirtualList(
             key: TracksKey,
@@ -1230,7 +1230,7 @@ public sealed class TimelinePanel : IEditorPanel
             list,
         };
 
-        if (_view is { } v && bodyBox is not null && lane is not null)
+        if (_view is { } v && bodyBox is { } corner && lane is not null)
         {
             children.Add(new UiNode
             {
@@ -1239,7 +1239,7 @@ public sealed class TimelinePanel : IEditorPanel
                 Style = new UiStyle
                 {
                     Position = PositionMode.Absolute,
-                    Left = lane.X - bodyBox.X + Math.Round(TimelineTime.TimeToX(v, _time)),
+                    Left = lane.X - corner.X + Math.Round(TimelineTime.TimeToX(v, _time)),
                     Top = 0.0,
                     Width = t.Stroke.Hairline,
                     Height = DimensionValue.Percent(100),
@@ -1248,7 +1248,7 @@ public sealed class TimelinePanel : IEditorPanel
             });
         }
 
-        if (_gesture is BoxGesture box && bodyBox is not null)
+        if (_gesture is BoxGesture box && bodyBox is { } at)
         {
             children.Add(new UiNode
             {
@@ -1257,8 +1257,8 @@ public sealed class TimelinePanel : IEditorPanel
                 Style = new UiStyle
                 {
                     Position = PositionMode.Absolute,
-                    Left = Math.Min(box.X, box.ToX) - bodyBox.X,
-                    Top = Math.Min(box.Y, box.ToY) - bodyBox.Y,
+                    Left = Math.Min(box.X, box.ToX) - at.X,
+                    Top = Math.Min(box.Y, box.ToY) - at.Y,
                     Width = Math.Abs(box.ToX - box.X),
                     Height = Math.Abs(box.ToY - box.Y),
                     Background = t.Color.Accent.Muted,
@@ -1343,10 +1343,9 @@ public sealed class TimelinePanel : IEditorPanel
     public void Frame(PanelFrame frame)
     {
         var dt = frame.Dt;
-        // Build places keys along the ruler's lane and the marquee by the body's corner, both read from the last layout.
         var lane = LaneOrigin();
         var body = _options.Surface()?.Tree.FindKey(BodyKey);
-        var laidOut = (lane?.X ?? 0.0, lane?.Width ?? 0.0, body?.X ?? 0.0, body?.Y ?? 0.0);
+        (LaneBounds?, (double, double)?) laidOut = (lane, body is null ? null : (body.X, body.Y));
         if (laidOut != _laidOut)
         {
             _laidOut = laidOut;
