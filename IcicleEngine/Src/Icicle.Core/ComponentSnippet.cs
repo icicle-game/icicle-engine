@@ -175,7 +175,6 @@ public static class ComponentSnippet
 
             var prepared = new List<(ComponentDefinition Comp, object?[] PerTarget)>(ids.Length);
             Entity? childOfParent = null;
-            var hasChildOf = false;
 
             foreach (var cid in ids)
             {
@@ -217,68 +216,13 @@ public static class ComponentSnippet
                         lazyCanonical);
                     if (ReferenceEquals(c, CoreComponents.ChildOf))
                     {
-                        hasChildOf = true;
                         childOfParent = decoded.TryGetValue("parent", out var pr) && pr is Entity pe ? pe : Entity.None;
                     }
                     prepared.Add((c, [decoded]));
                 }
             }
 
-            // Protect SceneInstance subtrees and cycles before writing.
-            if (hasChildOf)
-            {
-                for (var t = 0; t < targets.Count; t++)
-                {
-                    var target = targets[t];
-                    if (ValueCodec.IsInsideSceneInstance(world, target))
-                        throw new IcicleError(IcicleErrorCodes.Forbidden, $"Cannot reparent Entity {target} inside a Scene Instance subtree.", path: $"entities[{t}]");
-                    if (childOfParent.HasValue && !childOfParent.Value.IsNone)
-                    {
-                        if (ValueCodec.IsSceneInstance(world, childOfParent.Value) || ValueCodec.IsInsideSceneInstance(world, childOfParent.Value))
-                            throw new IcicleError(IcicleErrorCodes.Forbidden, $"Cannot parent Entity {target} under a Scene Instance.", path: $"entities[{t}]");
-                        var cur = (Entity?)childOfParent.Value;
-                        while (cur.HasValue && world.Alive(cur.Value))
-                        {
-                            if (cur.Value == target)
-                                throw new SceneError("text.components.icicle.ChildOf.parent", "forms a cycle");
-                            cur = ValueCodec.TryGetParent(world, cur.Value);
-                        }
-                    }
-                }
-            }
-
-            // Validate derived SceneInstance targets before writing.
-            for (var t = 0; t < targets.Count; t++)
-            {
-                var target = targets[t];
-                if (!ValueCodec.IsInsideSceneInstance(world, target)) continue;
-                if (!SceneInstanceLedger.TryGet(world, target, out var member))
-                {
-                    throw IcicleError.InvalidParams(
-                        $"entities[{t}]",
-                        $"Entity {target} inside a Scene Instance has no stable Scene Id path and cannot record overrides");
-                }
-                if (!SceneOverrides.HasSceneInstanceOwnerChain(world, member))
-                {
-                    throw new IcicleError(
-                        IcicleErrorCodes.Forbidden,
-                        $"Cannot paste Components onto Entity {target} inside a Sub-Scene subtree.",
-                        path: $"entities[{t}]");
-                }
-                if (!SceneOverrides.IsValidRelativePath(member.RelativePath))
-                {
-                    throw IcicleError.InvalidParams(
-                        $"entities[{t}]",
-                        $"Entity {target} inside a Scene Instance has no stable Scene Id path and cannot record overrides");
-                }
-                foreach (var (c, _) in prepared)
-                {
-                    if (SceneOverrides.IsForbiddenComponent(c))
-                        throw new IcicleError(IcicleErrorCodes.Forbidden, $"Cannot paste \"{c.Id}\" onto Entity {target} inside a Scene Instance subtree.", path: $"entities[{t}]");
-                }
-            }
-
-            var toRoot = hasChildOf && (!childOfParent.HasValue || childOfParent.Value.IsNone);
+            var toRoot = childOfParent is { IsNone: true };
 
             // Commit asset handles and write full component values (clearing omitted fields to defaults).
             for (var i = 0; i < prepared.Count; i++)
