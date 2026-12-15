@@ -230,7 +230,7 @@ public sealed class TexturePlacementTests
     }
 
     [Fact]
-    public void Release_ToWhiteWithoutAnSrgbAtlasGroup_FreesTheTextureWithoutThrowing()
+    public void Release_ToWhiteWithoutAnSrgbAtlasGroup_ThrowsAndKeepsTheTexturePlaced()
     {
         using var device = new FaultingGpuDevice();
         using var session = GpuSession.CreateBorrowed(device);
@@ -238,11 +238,14 @@ public sealed class TexturePlacementTests
         using var table = new TextureTable();
         var placement = new TexturePlacement(pages, table, "test:key");
         placement.Replace(Wrap(4));
+        var handle = placement.Handle;
+        var slot = Slot(table, handle);
 
-        placement.Release(TexturePlaceholder.White);
+        Assert.Throws<ArgumentOutOfRangeException>(() => placement.Release(TexturePlaceholder.White));
 
-        Assert.Equal(0u, placement.Handle);
-        Assert.Equal(0, Used(pages, Wrap4));
+        Assert.Equal(handle, placement.Handle);
+        Assert.Equal(slot, Slot(table, handle));
+        Assert.Equal(1, Used(pages, Wrap4));
     }
 
     [Fact]

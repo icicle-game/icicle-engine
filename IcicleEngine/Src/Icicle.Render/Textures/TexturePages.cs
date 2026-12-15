@@ -271,41 +271,6 @@ public sealed class TexturePages : IDisposable
     /// <summary>Unbudgeted 1x1 white placeholder packed in the sRGB atlas.</summary>
     public TextureTableEntry White => _white ??= AddInternal(Solid([255, 255, 255, 255]), budgeted: false);
 
-    internal bool TryGetWhite(out TextureTableEntry? white)
-    {
-        if (_white is not null)
-        {
-            white = _white;
-            return true;
-        }
-        if (!HasSrgbAtlasGroup())
-        {
-            white = null;
-            return false;
-        }
-        try
-        {
-            white = White;
-            return true;
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            white = null;
-            return false;
-        }
-    }
-
-    private bool HasSrgbAtlasGroup()
-    {
-        for (var i = 0; i < _pages.Length; i++)
-        {
-            var cfg = _pages[i].Config;
-            if (cfg.Usage == TextureUsage.Atlas && cfg.Format.IsSrgb())
-                return true;
-        }
-        return false;
-    }
-
     /// <summary>Unbudgeted 1x1 magenta placeholder packed in the sRGB atlas.</summary>
     public TextureTableEntry Magenta => _magenta ??= AddInternal(Solid([255, 0, 255, 255]), budgeted: false);
 

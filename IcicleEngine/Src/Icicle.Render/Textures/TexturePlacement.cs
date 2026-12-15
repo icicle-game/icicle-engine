@@ -79,18 +79,24 @@ public sealed class TexturePlacement(TexturePages pages, TextureTable table, str
         return new TexturePlacementResult(true, candidate.Width, firstReason);
     }
 
-    /// <summary>Frees the placed Texture, if any, and points the key at <paramref name="placeholder"/>.</summary>
+    /// <summary>
+    /// Frees the placed Texture, if any, and points the key at <paramref name="placeholder"/>. Throws, changing nothing,
+    /// when the placeholder cannot be made.
+    /// </summary>
     public void Release(TexturePlaceholder placeholder)
     {
+        if (!pages.IsLive)
+        {
+            _entry = null;
+            Handle = 0u;
+            return;
+        }
+        var fallback = placeholder == TexturePlaceholder.Magenta ? pages.Magenta : pages.White;
         var entry = _entry;
         _entry = null;
         Handle = 0u;
-        if (!pages.IsLive) return;
         if (entry is not null) pages.Remove(entry);
-        var fallback = placeholder == TexturePlaceholder.Magenta ? pages.Magenta
-            : pages.TryGetWhite(out var white) ? white
-            : null;
-        if (fallback is not null) table.Place(Key, fallback);
+        table.Place(Key, fallback);
     }
 
     /// <summary>Follows the placed entry when a repack of its atlas moved it.</summary>
