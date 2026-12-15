@@ -181,7 +181,7 @@ internal static class SceneSpawn
                 return true;
             if (streaming is not null &&
                 streaming.Tracked.TryGetValue(cur.Value, out var parentSub) &&
-                parentSub.State is "loading" or "spawning" or "loaded" or "unloading")
+                parentSub.IsActive)
             {
                 if (Extends(assets, parentSub.SceneHandle, scene)) return true;
                 if (parentSub.VariantChainHandles is { } chain && chain.Contains(scene)) return true;
@@ -206,7 +206,7 @@ internal static class SceneSpawn
             }
             if (streaming is not null &&
                 streaming.Tracked.TryGetValue(cur.Value, out var parentSub) &&
-                parentSub.State is "loading" or "spawning" or "loaded" or "unloading" &&
+                parentSub.IsActive &&
                 parentSub.SceneHandle != 0u &&
                 chain.Contains(parentSub.SceneHandle))
             {
