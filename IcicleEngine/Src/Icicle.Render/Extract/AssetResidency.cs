@@ -309,7 +309,10 @@ public sealed class AssetResidency : IDisposable
     {
         // Free the old Texture first so a reload reuses its room instead of growing its Texture Page Group.
         if (_residentTextures.Remove(handle, out var prev))
+        {
+            prev.Key = reference;
             prev.Release(TexturePlaceholder.White);
+        }
 
         var placement = new TexturePlacement(_pages, _textures, reference);
         var placed = placement.Replace(baked, downgrade: true);
@@ -329,6 +332,7 @@ public sealed class AssetResidency : IDisposable
     private void RemoveTexture(uint handle, string reference, bool released)
     {
         var placement = _residentTextures.Remove(handle, out var old) ? old : new TexturePlacement(_pages, _textures, reference);
+        placement.Key = reference;
         placement.Release(released ? TexturePlaceholder.White : TexturePlaceholder.Magenta);
         _textureHandles.Remove(handle);
     }

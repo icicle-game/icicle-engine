@@ -2,7 +2,7 @@ using Icicle.Gpu;
 
 namespace Icicle.Render.Tests;
 
-/// <summary>Headless device whose texture uploads and creations can be made to throw, and whose loss can be triggered.</summary>
+/// <summary>Headless device whose texture uploads and creations can be made to throw, and whose loss can be triggered; buffers are stubs.</summary>
 internal sealed class FaultingGpuDevice : IGpuDevice, IGpuQueue
 {
     private readonly TaskCompletionSource<GpuDeviceLostInfo> _lost = new();
@@ -30,7 +30,7 @@ internal sealed class FaultingGpuDevice : IGpuDevice, IGpuQueue
     public IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null) => new StubSampler();
     public IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor) => new StubBindGroupLayout();
     public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null) => new StubCommandEncoder();
-    public IGpuBuffer CreateBuffer(GpuBufferDescriptor descriptor) => throw new NotSupportedException();
+    public IGpuBuffer CreateBuffer(GpuBufferDescriptor descriptor) => new StubBuffer(descriptor);
     public IGpuPipelineLayout CreatePipelineLayout(GpuPipelineLayoutDescriptor descriptor) => throw new NotSupportedException();
     public IGpuBindGroup CreateBindGroup(GpuBindGroupDescriptor descriptor) => throw new NotSupportedException();
     public IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor) => throw new NotSupportedException();
@@ -57,6 +57,20 @@ internal sealed class FaultingGpuDevice : IGpuDevice, IGpuQueue
         public GpuTextureFormat Format => d.Format;
         public GpuTextureUsage Usage => d.Usage;
         public IGpuTextureView CreateView(GpuTextureViewDescriptor? descriptor = null) => this;
+        public void Destroy() { }
+        public void Dispose() { }
+    }
+
+    private sealed class StubBuffer(GpuBufferDescriptor d) : IGpuBuffer
+    {
+        public string Label { get; set; } = d.Label;
+        public ulong Size => d.Size;
+        public GpuBufferUsage Usage => d.Usage;
+        public GpuBufferMapState MapState => GpuBufferMapState.Unmapped;
+        public Task MapAsync(GpuMapMode mode, ulong offset = 0, ulong? size = null) => throw new NotSupportedException();
+        public Span<byte> GetMappedRange(ulong offset = 0, ulong? size = null) => throw new NotSupportedException();
+        public Memory<byte> GetMappedMemory(ulong offset = 0, ulong? size = null) => throw new NotSupportedException();
+        public void Unmap() { }
         public void Destroy() { }
         public void Dispose() { }
     }

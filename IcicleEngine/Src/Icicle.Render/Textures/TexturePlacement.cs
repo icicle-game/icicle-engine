@@ -20,6 +20,9 @@ public sealed class TexturePlacement(TexturePages pages, TextureTable table, str
 {
     private TextureTableEntry? _entry;
 
+    /// <summary>The Texture Table key; when its asset is renamed, the owner moves it so the old key is left to whoever holds it now.</summary>
+    public string Key { get; set; } = key;
+
     /// <summary>The key's Texture Handle while a Texture is placed; 0 otherwise.</summary>
     public uint Handle { get; private set; }
 
@@ -62,7 +65,7 @@ public sealed class TexturePlacement(TexturePages pages, TextureTable table, str
         }
         try
         {
-            table.Place(key, next);
+            table.Place(Key, next);
         }
         catch
         {
@@ -71,7 +74,7 @@ public sealed class TexturePlacement(TexturePages pages, TextureTable table, str
         }
         var old = _entry;
         _entry = next;
-        Handle = table.HandleOf(key);
+        Handle = table.HandleOf(Key);
         if (old is not null) pages.Remove(old);
         return new TexturePlacementResult(true, candidate.Width, firstReason);
     }
@@ -87,7 +90,7 @@ public sealed class TexturePlacement(TexturePages pages, TextureTable table, str
         var fallback = placeholder == TexturePlaceholder.Magenta ? pages.Magenta
             : pages.TryGetWhite(out var white) ? white
             : null;
-        if (fallback is not null) table.Place(key, fallback);
+        if (fallback is not null) table.Place(Key, fallback);
     }
 
     /// <summary>Follows the placed entry when a repack of its atlas moved it.</summary>
