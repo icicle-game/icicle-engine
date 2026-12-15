@@ -15,15 +15,23 @@ public sealed class WorldOpBatch
     private readonly List<List<JsonObject>> _inverses = [];
     private readonly HashSet<Entity> _created = [];
     private readonly SceneOverrides.EditSnapshot _instances;
+    private readonly bool _undoing;
 
-    internal WorldOpBatch(World world)
+    /// <param name="undoing">
+    /// The batch undoes another one. It records no member edits, because the batch it undoes puts back the overrides of
+    /// every owner it touched, and it does not roll back on failure, because that batch reports the failure.
+    /// </param>
+    internal WorldOpBatch(World world, bool undoing = false)
     {
         _world = world;
         _instances = new SceneOverrides.EditSnapshot(world);
+        _undoing = undoing;
     }
 
     /// <summary>Decodes JSON World Ops into steps, executes them atomically, and returns results, exact inverse ops and the cursor.</summary>
-    public static JsonObject Apply(World world, JsonArray ops)
+    public static JsonObject Apply(World world, JsonArray ops) => Apply(world, ops, undoing: false);
+
+    private static JsonObject Apply(World world, JsonArray ops, bool undoing)
     {
         var compById = CoreInspectionMethods.ComponentMap(world);
         var resById = CoreInspectionMethods.ResourceMap(world);
@@ -38,7 +46,7 @@ public sealed class WorldOpBatch
                 throw IcicleError.InvalidParams($"ops[{i}].op", $"unknown op \"{kind}\"");
         }
 
-        var batch = new WorldOpBatch(world);
+        var batch = new WorldOpBatch(world, undoing);
         var spawnedByOp = new Dictionary<int, Entity>();
         var results = new JsonArray();
 
@@ -272,7 +280,7 @@ public sealed class WorldOpBatch
         }
         catch (Exception ex)
         {
-            batch.Rollback(ex);
+            if (!undoing) batch.Rollback(ex);
             throw;
         }
 
@@ -353,7 +361,9 @@ public sealed class WorldOpBatch
         }
 
         if (member.HasValue)
-            SceneOverrides.RecordMemberEdit(_world, member.Value, entity, [.. writes.Select(static w => w.Component)], $"{path}.components");
+        {
+            if (!_undoing) SceneOverrides.RecordMemberEdit(_world, member.Value, entity, [.. writes.Select(static w => w.Component)], $"{path}.components");
+        }
         else if (directOverridesTouched)
             RespawnIfSceneInstance(entity);
     }
@@ -396,7 +406,9 @@ public sealed class WorldOpBatch
         foreach (var c in toRemove) _world.Remove(entity, c);
 
         if (member.HasValue && toRemove.Count > 0)
-            SceneOverrides.RecordMemberEdit(_world, member.Value, entity, toRemove, $"{path}.components");
+        {
+            if (!_undoing) SceneOverrides.RecordMemberEdit(_world, member.Value, entity, toRemove, $"{path}.components");
+        }
         else if (directOverridesRemoved)
             RespawnIfSceneInstance(entity);
     }
@@ -486,7 +498,7 @@ public sealed class WorldOpBatch
         Exception? undoFailure = null;
         if (_inverses.Count > 0)
         {
-            try { _ = Apply(_world, Commit()); }
+            try { _ = Apply(_world, Commit(), undoing: true); }
             catch (Exception ex) { undoFailure = ex; }
         }
         if (_instances.Restore() is { } notRestored) undoFailure ??= notRestored;

@@ -339,10 +339,20 @@ public static class AssetReferrers
             {
                 if (ReferenceEquals(c, SceneComponents.SceneOverrides))
                 {
-                    if (world.GetObject<SceneOverrideSet>(e, SceneComponents.SceneOverrides) is { IsEmpty: false } ov)
+                    if (world.GetObject<SceneOverrideSet>(e, SceneComponents.SceneOverrides) is { IsEmpty: false } ov &&
+                        AssetStore.Of(world) is { } store)
                     {
-                        SceneOverrides.CollectAssetHandles(world, ov, (h, fieldPath) =>
-                            Add(h, new AssetReferrer(Entity: e, SceneId: sceneId, Component: c.Id, Field: fieldPath)));
+                        SceneOverrides.WalkAssetLeaves(ov, SceneOverrides.BuildComponentMap(world.Registry), strict: false, "overrides", (field, value, fieldPath) =>
+                        {
+                            if (field.AssetKind is { } ak &&
+                                Protocol.JsonSchemaValidator.TryGetString(value, out var s) &&
+                                s.StartsWith(ak + ":", StringComparison.Ordinal) &&
+                                store.Lookup(s) is uint h && h != 0u)
+                            {
+                                Add(h, new AssetReferrer(Entity: e, SceneId: sceneId, Component: c.Id, Field: fieldPath));
+                            }
+                            return null;
+                        });
                     }
                     continue;
                 }

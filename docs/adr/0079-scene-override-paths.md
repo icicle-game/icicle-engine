@@ -1,0 +1,58 @@
+# Scene Overrides 的路径：精确 Entity id 优先，否则取最长的 Scene Instance 前缀；附加 Entity 落在它父链终点所在的最内层实例；查不到即 stale，解析失败即报错
+
+本 ADR 取代三处否认覆盖的说法：
+
+- ADR-0031 Considered Options 里"那就是 Prefab 覆盖了，范围太大"；
+- ADR-0041 里"覆盖有意不做"；
+- ADR-0066 视口单击一条里的理由"子树是派生内容，改了也会丢"。
+
+Scene Overrides 已经实现：Scene Instance 根上的 `icicle.SceneOverrides`，以及 Scene Variant 的 `overrides`。经 `world.apply` 或组件片段粘贴改子树成员时，最小差量记入根的 Scene Overrides，改动不会丢。视口单击仍提升到实例根，这条交互不变。
+
+下面的规则大多记录已有行为。"解析失败即报错"一节和等待加载中的嵌套 Scene 是本 ADR 带来的改变：以前这两种情况的错误被吞掉，按猜出的路径或 stale 处理。
+
+**路径。** 路径是相对 Scene Instance 的 Scene Id 路径，用 `/` 连接。Scene Id 本身可以含 `/`，所以不能按 `/` 切段来解析。
+
+**解析。**
+- 先找 Scene 里 id 完全相同的 Entity。
+- 找不到时，取最长的、指向 Scene Instance 的前缀，把 `/` 之后的部分放到那个嵌套实例的 Scene 里，按同一规则继续解析。
+- 例如 `zone` 和 `zone/shop` 都是实例时，`zone/shop/counter` 属于 `zone/shop`。
+- 一个 Entity 被这个实例自己的 Scene Overrides 加上 `icicle.SceneInstance` 后，它下面的路径也归它，但里面的内容不属于 base。
+
+**定义与来源。**
+- 路径的定义来自 Scene 本身（先解析 Variant 链），再叠加沿途每个嵌套实例自己写的 Scene Overrides。实例自己的 Scene Overrides 不算在内。
+- 定义有四种来源：
+  - base：Scene 的 Entity，Variant 继承来的也算；
+  - Variant：Scene Variant 自己声明的 Entity；
+  - 嵌套实例：嵌套 Scene Instance 里的 Entity；
+  - 附加：Scene Overrides 加进来的 Entity。
+- 把 Scene Variant 实例上的改动写回源文件时，按路径的最外层 Entity 是不是 Variant 自己的来分：自己的直接写进 `entities`，继承来的并入 `overrides`。
+
+**附加 Entity 落在哪里。**
+- 从附加 Entity 沿 `parent` 往上走，链上可以经过同一集合里的其他附加 Entity；遇到的第一个非附加 Entity 叫锚。
+- 锚本身是嵌套实例，或在嵌套实例里时，附加 Entity 折叠进最内层的那个实例。它的路径是：该实例的路径，加 `/`，再加 id 依次去掉每层实例 id 前缀后剩下的部分。
+  - 所以 `{id = "sight", parent = "gun/mount"}` 和 `{id = "gun/sight", parent = "gun/mount"}` 都落在 `gun/sight`。
+- 锚不在任何实例里时，路径就是 id。
+
+**外层改内层的附加 Entity。**
+- 外层的 `entities` 和 `removedEntities` 只在内层附加 Entity 落下的那一个路径上命中它。这里的外层可以是外层实例的 Scene Overrides，也可以是 Scene Variant 实例。
+- 命中后，改写并入它的组件；移除则把它和挂在它下面的附加 Entity 一起去掉。
+
+**查不到即 stale。**
+- 没有命中任何定义的路径不会被删掉，留在 Scene Overrides 里。
+- 它由 `scene.instance_overrides` 的 `staleTargets` 报告，生成时跳过。
+- 实例自己的 Scene 尚未就绪时，它没有任何路径。
+
+**撤销与写回的范围。** `scene.instance_revert_override` 和 `scene.instance_apply_to_source` 只处理 target 本身及其以下的条目。`entities`、`removedEntities` 的键和附加 Entity 的锚按路径字符串前缀判断，附加 Entity 另按它的落点判断。所以 `zone` 和 `zone/shop` 都是实例时，对 `zone` 的操作也会带上 `zone/shop` 的条目；改成按实例归属判断还需要另做决定。
+
+**解析失败即报错。**
+- 以下情况报 `SceneError`，不当作 stale：路径经过的嵌套 Scene 加载失败或已释放、Variant 链或组件表非法、嵌套的 Scene Overrides 不是合法集合、嵌套深度超过 Variant 深度上限。编辑入口（查看 overrides、撤销、写回源文件、结构编辑、`world.apply` 改成员）把它报成 invalid params。
+- 路径经过的嵌套 Scene 还在加载时，编辑报 bad state。
+- 折叠需要某个嵌套 Scene 来确定附加 Entity 落在哪，而它还在加载时，实例等它就绪后再生成（`NotReady`）。
+
+`ScenePathMap` 实现以上规则。它只读 Scene 文档，不读已生成的 Entity。嵌套 Scene 用到时才解析，附加 Entity 查到时才确定落点，所以一个落在坏 Scene 里的附加 Entity 不会挡住对其他嵌套实例里 base Entity 的编辑。Entity 与路径的对应仍由 Scene Instance ledger 负责。
+
+## Considered Options
+
+- **为附加 Entity 生成一串候选路径去匹配**（旧做法）：拒绝。含 `/` 的 Scene Id 与嵌套实例写起来一样，猜会命中错的 Entity；嵌套 Scene 未加载时还会悄悄换一种结果。
+- **从已生成的 Entity（ledger）推路径**：拒绝。未生成的实例、Scene Variant 和尚未加载的嵌套 Scene 里都没有 Entity。嵌套实例生成后，它自己写的 Scene Overrides 已与外层合并，拿不到 base 定义。
+- **生成实例时为它存一张完整的路径表**：拒绝。嵌套 Scene 重新加载时只重新生成嵌套实例，外层存的表会过期；而且每次生成都要解析全部嵌套 Scene。现在的做法是编辑时按文档建表，嵌套 Scene 用到才解析。

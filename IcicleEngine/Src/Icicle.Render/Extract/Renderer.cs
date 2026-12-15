@@ -158,15 +158,18 @@ public sealed class Renderer
 
     private static readonly ConditionalWeakTable<Renderer, RendererState> States = new();
 
+    private readonly World _world;
     private readonly Func<SessionSetup, Task> _addSetup;
 
     internal Renderer(
+        World world,
         GpuSession session,
         TexturePages pages,
         TextureTable textures,
         RendererState state,
         Func<SessionSetup, Task> addSetup)
     {
+        _world = world;
         Session = session;
         Pages = pages;
         Textures = textures;
@@ -182,7 +185,10 @@ public sealed class Renderer
     public bool Rebuilding => StateOf(this).Rebuilding;
     public int Frames => StateOf(this).Frames;
 
-    /// <summary>Registers a setup callback, runs it now on this session, and replays it on every device-loss rebuild.</summary>
+    /// <summary>
+    /// Registers a setup callback, runs it now on this session, and replays it on every device-loss rebuild. What it builds
+    /// belongs to the session it runs on: register it with <see cref="Own{T}"/> or <see cref="GpuSession.OnDispose"/>.
+    /// </summary>
     public Task OnSession(SessionSetup setup) => _addSetup(setup);
 
     /// <summary>Registers a synchronous setup callback.</summary>
@@ -191,6 +197,24 @@ public sealed class Renderer
         setup(r);
         return ValueTask.CompletedTask;
     });
+
+    /// <summary>
+    /// Puts <paramref name="value"/> in World resource <paramref name="resource"/> for this GPU Session. When the session ends
+    /// (device loss, handled on the frame thread, or App dispose), the resource is cleared and the value disposed if it is
+    /// <see cref="IDisposable"/>, in reverse order with the session's other objects (<see cref="GpuSession.OnDispose"/>,
+    /// <see cref="GpuSession.Shared{T}"/>) and before its device goes.
+    /// </summary>
+    public T Own<T>(ResourceDefinition resource, T value) where T : class
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        _world.InsertObjectResource(resource, value);
+        Session.OnDispose(() =>
+        {
+            _world.InsertObjectResource<T?>(resource, null);
+            (value as IDisposable)?.Dispose();
+        });
+        return value;
+    }
 
     internal static RendererState StateOf(Renderer renderer) =>
         States.TryGetValue(renderer, out var state)
@@ -357,8 +381,6 @@ internal sealed class RendererState : IDisposable
         ThumbnailTextures.Dispose();
         Windows.DisposeOwnTextures();
         _graph?.Dispose();
-        Textures.Dispose();
-        Pages.Dispose();
         Session.Dispose();
     }
 }

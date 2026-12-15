@@ -22,6 +22,8 @@ public sealed record LentHostOptions
     public Func<uint, Task<HostFontFile?>>? FontFallback { get; init; }
     public INativeUpscaler? Upscaler { get; init; }
     public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets { get; init; }
+    /// <summary>The graphics API the host reports; Vulkan when left out.</summary>
+    public string? GpuBackend { get; init; }
 }
 
 /// <summary>Optional native window callbacks backing <c>host.window</c>, <c>host.window_control</c>, and <c>host.set_input_focus</c>.</summary>

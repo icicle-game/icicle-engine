@@ -273,7 +273,7 @@ public static class EditorPlugin
                 CancelGestures: CancelGesturesAsync,
                 Status: SetStatus,
                 Toast: AddToast,
-                Dismiss: key => OnPump(() => _feedback.DismissByKey(key))));
+                Dismiss: _feedback.DismissByKey));
             _code.Register(_registry);
 
             _play = new PlaySession(new PlaySessionOptions(
@@ -1507,26 +1507,19 @@ public static class EditorPlugin
             return saved;
         }
 
-        private void AddToast(EditorToast given) => OnPump(() =>
+        private void AddToast(EditorToast given)
         {
             _feedback.Toast(given);
             _toLog.Add(given);
             RebuildShell();
-        });
+        }
 
-        private void SetStatus(Func<MessageCatalog, string> receipt) => OnPump(() =>
+        private void SetStatus(Func<MessageCatalog, string> receipt)
         {
             _feedback.Status(receipt);
             _receiptId++;
             _receiptAt = Now();
             RebuildShell();
-        });
-
-        // Toasts and receipts also come from editor.run_command continuations off the frame thread; those reach the shell through the pump.
-        private void OnPump(Action write)
-        {
-            if (EditorTaskPump.Current == _pump) write();
-            else _pump.Post(write);
         }
 
         private IReadOnlyList<MenuEntry> MainMenuEntries() =>
@@ -1729,7 +1722,7 @@ public static class EditorPlugin
                 throw IcicleError.InvalidParams("id", "must be a string");
             var args = parameters.TryGetPropertyValue("args", out var rawArgs) ? rawArgs : null;
             var interactive = JsonNodeHelpers.TryGetBool(parameters["interactive"], out var iv) && iv;
-            var outcome = await _registry.RunAsync(id, args, CommandSource.Protocol, interactive);
+            var outcome = await _pump.RunAsync(() => _registry.RunAsync(id, args, CommandSource.Protocol, interactive));
             if (!outcome.Ok)
             {
                 throw new IcicleError(

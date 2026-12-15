@@ -302,7 +302,15 @@ public static class SceneComponents
                 catch { /* Validation reports invalid references when the scene is actually resolved. */ }
             }
 
-            Icicle.Core.SceneOverrides.PreloadAssets(raw["overrides"] as JsonObject, comps, PreloadField);
+            // A Variant's overrides are shaped like an icicle.SceneOverrides value; an invalid set fails when it is spawned.
+            void PreloadOverrides(JsonNode? overrides) =>
+                Icicle.Core.SceneOverrides.WalkAssetLeaves(comps, SceneOverrides.Id, overrides, strict: false, "overrides", (f, v, _) =>
+                {
+                    PreloadField(f, v);
+                    return null;
+                });
+
+            PreloadOverrides(raw["overrides"]);
 
             if (raw["entities"] is JsonArray eArr)
             {
@@ -313,7 +321,7 @@ public static class SceneComponents
                     {
                         if (string.Equals(cid, SceneOverrides.Id, StringComparison.Ordinal) && cval is JsonObject ovObj)
                         {
-                            Icicle.Core.SceneOverrides.PreloadAssets(ovObj, comps, PreloadField);
+                            PreloadOverrides(ovObj);
                             continue;
                         }
                         if (!comps.TryGetValue(cid, out var c) || c.IsObject || cval is not JsonObject fobj) continue;
@@ -465,20 +473,6 @@ public static class SceneCodec
             if (!world.Alive(child)) continue;
             world.Despawn(child);
         }
-    }
-
-    /// <summary>Updates only <c>overrideHash</c> on an existing <c>icicle.SpawnedScene</c> so steady-state stepping does not respawn.</summary>
-    internal static void SyncSpawnedOverrideHash(World world, Entity instance, uint overrideHash)
-    {
-        if (!world.Alive(instance)) return;
-        var prev = world.Get(instance, SceneComponents.SpawnedScene);
-        if (prev is null) return;
-        var sceneHandle = (uint)prev["scene"]!;
-        var spawnSeq = (uint)prev["spawn"]!;
-        world.Insert(instance, SceneComponents.SpawnedScene.Init(
-            ("scene", sceneHandle),
-            ("spawn", spawnSeq),
-            ("overrideHash", overrideHash)));
     }
 
     /// <summary>
@@ -661,7 +655,8 @@ public static class SceneCodec
 
     /// <summary>
     /// Deterministically resolves a Scene or Scene Variant (<c>base</c> + <c>overrides</c> + extra <c>entities</c>/<c>resources</c>)
-    /// with cycle detection and depth bounding. Returns <see cref="SceneResolveStatus.NotReady"/> when any ancestor <c>base</c> is still loading.
+    /// with cycle detection and depth bounding. Returns <see cref="SceneResolveStatus.NotReady"/> when any ancestor <c>base</c> is still
+    /// loading, or a nested Scene its <c>overrides</c> fold into is.
     /// </summary>
     public static ResolvedSceneDocument ResolveSceneDocument(World world, JsonObject raw, uint? selfHandle = null)
     {
@@ -751,7 +746,10 @@ public static class SceneCodec
         {
             var ov = SceneOverrideSet.FromJson(ovNode, "overrides");
             if (!ov.IsEmpty)
-                merged = SceneOverrides.ApplyToDocument(world, merged, ov, staleTargets, "overrides");
+            {
+                try { merged = SceneOverrides.ApplyToDocument(world, merged, ov, staleTargets, "overrides"); }
+                catch (SceneNotReadyException ex) { return new ResolvedSceneDocument(SceneResolveStatus.NotReady, Reason: ex.Message); }
+            }
         }
 
         MergeVariantExtras(world, merged, doc);

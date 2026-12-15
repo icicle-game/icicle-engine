@@ -7,6 +7,7 @@ using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.OpaqueGeometry;
 using Icicle.Render.Pools;
+using Icicle.Tests;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Render.Tests;
@@ -73,7 +74,7 @@ public sealed class CaptureGpuTests
     public async Task ACaptureCalledOffTheSteppingThreadDrawsOnlyBetweenSteps(string capture, bool addsGeometry)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        using var host = new HdriAndReflectionProbeGpuTests.LoseableGpuHost(gpu);
+        using var host = new LoseableGpuHost(gpu);
         var hold = false;
         using var entered = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
@@ -125,7 +126,7 @@ public sealed class CaptureGpuTests
     public async Task ACaptureWhoseDeviceIsLostMidDrawFailsBusy(string capture)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        using var host = new HdriAndReflectionProbeGpuTests.LoseableGpuHost(gpu);
+        using var host = new LoseableGpuHost(gpu);
         var (app, _) = await StartSceneAsync(host);
         try
         {
@@ -150,7 +151,7 @@ public sealed class CaptureGpuTests
     public async Task ACaptureLeavesTheGraphSnapshotOfTheLastFrameAsItWas(string capture)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        using var host = new HdriAndReflectionProbeGpuTests.LoseableGpuHost(gpu);
+        using var host = new LoseableGpuHost(gpu);
         var (app, _) = await StartSceneAsync(host);
         try
         {
@@ -175,7 +176,7 @@ public sealed class CaptureGpuTests
     public async Task APickBetweenOtherCapturesHitsWhatTheLastFrameDrew()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        using var host = new HdriAndReflectionProbeGpuTests.LoseableGpuHost(gpu);
+        using var host = new LoseableGpuHost(gpu);
         var (app, cube) = await StartSceneAsync(host);
         try
         {

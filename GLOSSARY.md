@@ -506,7 +506,7 @@ Host 自己创建并借给它所有 App 的 GPU Session 的那一个 `GPUDevice`
 _Avoid_: Global device, Editor device, Common GPU
 
 **Session Setup**:
-Plugin 登记的、从 GPU Session 造出渲染侧状态的一步；每个新 GPU Session 都按登记顺序把全部 Session Setup 重跑一遍，设备丢失后的整套重建就是这样完成的。
+Plugin 登记的、从 GPU Session 造出渲染侧状态的一步；每个新 GPU Session 都按登记顺序把全部 Session Setup 重跑一遍，设备丢失后的整套重建就是这样完成的。它造出的状态归这个 GPU Session 所有：session 结束时（设备丢失或 App 释放）按逆序释放，先于 device。
 _Avoid_: Device-lost handler, Reinit hook
 
 **Capability Tier**:

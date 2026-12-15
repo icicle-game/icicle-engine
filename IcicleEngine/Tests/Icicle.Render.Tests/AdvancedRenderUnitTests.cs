@@ -176,6 +176,63 @@ public sealed class AdvancedRenderUnitTests
     }
 
     [Fact]
+    public async Task GeometryStreamerIgnoresGpuWorkThatFinishesAfterTheSessionEnds()
+    {
+        // Budget fits one 10-vertex leaf page: loading Page 2 evicts Page 1, whose range waits on submitted GPU work.
+        var store = new FakePageStore(maxVertices: 10);
+        var chunks = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            ["p1"] = BakedMeshCodec.EncodePage(MakePage(10)),
+            ["p2"] = BakedMeshCodec.EncodePage(MakePage(10)),
+        };
+        var gpuDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var notified = 0;
+        var streamer = new GeometryStreamer(
+            session: null,
+            store,
+            (_, chunkId) => Task.FromResult(chunks[chunkId]),
+            evictGraceFrames: 1,
+            onWorkReady: () => Interlocked.Increment(ref notified),
+            waitForGpuWork: () => gpuDone.Task);
+        streamer.RegisterMesh(1, new GeometryMesh
+        {
+            VertexBase = 0,
+            StaticVertexBase = 0,
+            VertexCount = 3,
+            Bounds = [0, 0, 0, 1],
+            Aabb = [-1, -1, -1, 1, 1, 1],
+            Sections = [new GeometryMeshSection(0, 3, 2)],
+            FirstCluster = 0,
+            PageBase = 0,
+            PageCount = 3,
+            Streaming = new BakedMeshStreaming(
+            [
+                new BakedMeshPageMeta { Section = 0, ClusterOffset = 0, ClusterCount = 1, VertexCount = 3, Deps = [], ChunkId = "" },
+                new BakedMeshPageMeta { Section = 0, ClusterOffset = 1, ClusterCount = 1, VertexCount = 10, Deps = [0], ChunkId = "p1" },
+                new BakedMeshPageMeta { Section = 0, ClusterOffset = 2, ClusterCount = 1, VertexCount = 10, Deps = [0], ChunkId = "p2" },
+            ]),
+        });
+        streamer.ProcessFeedback([0x80000000u, 100u, 0u], submittedFrame: 1);
+        await Task.Delay(30);
+        streamer.Tick();
+        streamer.Tick();
+        streamer.Tick();
+        streamer.ProcessFeedback([0x80000000u, 0u, 100u], submittedFrame: 3);
+        await Task.Delay(30);
+        streamer.Tick();
+        Assert.Equal([1], store.UnmountedOrder);
+
+        streamer.Dispose();
+        var before = Volatile.Read(ref notified);
+        gpuDone.SetResult();
+        await Task.Delay(50);
+        streamer.Tick();
+
+        Assert.Equal(before, Volatile.Read(ref notified));
+        Assert.Empty(store.ReleasedVertices);
+    }
+
+    [Fact]
     public async Task GeometryStreamerDropsDependentRequestsWhenAncestorLoadFails()
     {
         var store = new FakePageStore(maxVertices: 40);

@@ -984,6 +984,7 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
     private readonly CachedPipeline<IGpuComputePipeline> _fallbackApplyPipe;
     private readonly Dictionary<int, IGpuBuffer> _jfaStepBuffers = [];
     private readonly IGpuSampler _sdfSampler;
+    private readonly IGpuPipelineLayout[] _pipeLayouts;
     private readonly IGpuSampler _ddgiSampler;
     private readonly IGpuBuffer _uniformBuffer;
     private readonly GrowableBuffer _lightsBuffer;
@@ -1094,6 +1095,7 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
         var updatePipeLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_updateLayout] });
         var relocatePipeLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_relocateLayout] });
         var fallbackPipeLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_fallbackLayout] });
+        _pipeLayouts = [tracePipeLayout, updatePipeLayout, relocatePipeLayout, fallbackPipeLayout];
 
         ShaderSource Link(string root, IReadOnlyDictionary<string, int>? constants = null) =>
             libraries.Link(root, tier, device.Features, null, constants);
@@ -1563,6 +1565,8 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
         _uniformBuffer.Destroy();
         _uniformBuffer.Dispose();
         _lightsBuffer.Dispose();
+        _sdfSampler.Dispose();
+        foreach (var layout in _pipeLayouts) layout.Dispose();
         _traceLayout.Dispose();
         _updateLayout.Dispose();
         _relocateLayout.Dispose();

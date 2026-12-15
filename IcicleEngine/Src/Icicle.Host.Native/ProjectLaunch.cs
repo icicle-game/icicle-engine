@@ -323,6 +323,7 @@ public sealed class OpenedLaunch : IDisposable
                 FontFallback = lent?.FontFallback,
                 Upscaler = lent?.Upscaler,
                 GpuDevice = start.GpuDevice,
+                GpuBackend = lent?.GpuBackend ?? "vulkan",
                 PresentationTargets = lent?.PresentationTargets,
             });
 
@@ -424,7 +425,8 @@ public sealed class OpenedLaunch : IDisposable
 
     private string SceneBaseRoot => Project?.Root ?? Root ?? Directory.GetCurrentDirectory();
 
-    private Task LoadStartSceneAsync(App app, string? askedPath, CancellationToken ct)
+    /// <summary>Loads the request's Scene document, else its start Scene, into a started App.</summary>
+    internal Task LoadStartSceneAsync(App app, string? askedPath, CancellationToken ct)
     {
         if (_request.SceneDocument is not null)
         {

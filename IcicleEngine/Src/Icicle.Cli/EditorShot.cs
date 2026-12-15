@@ -783,11 +783,18 @@ public static class EditorShot
         await editor.CallAsync("app.step", new JsonObject { ["frames"] = 12, ["dt"] = 1.0 / 60.0 }, ct).ConfigureAwait(false);
     }
 
-    private static Task<JsonNode?> RunCommandAsync(ProtocolClient editor, string id, JsonObject? args, CancellationToken ct)
+    // The shot steps the paused Editor by hand, and the Editor runs a command in its next Step.
+    private static async Task<JsonNode?> RunCommandAsync(ProtocolClient editor, string id, JsonObject? args, CancellationToken ct)
     {
         var p = new JsonObject { ["id"] = id };
         if (args is not null) p["args"] = args;
-        return editor.CallAsync("editor.run_command", p, ct);
+        var run = editor.CallAsync("editor.run_command", p, ct);
+        while (!run.IsCompleted)
+        {
+            await editor.CallAsync("app.step", new JsonObject(), ct).ConfigureAwait(false);
+            await Task.WhenAny(run, Task.Delay(10, ct)).ConfigureAwait(false);
+        }
+        return await run.ConfigureAwait(false);
     }
 
     private static Task<JsonNode?> SendInputAsync(ProtocolClient editor, IReadOnlyList<JsonObject> events, CancellationToken ct)

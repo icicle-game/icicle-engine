@@ -412,9 +412,11 @@ public sealed partial class EditorPluginTests
             await RunUntilAsync(static () => false, 1000);
             Assert.InRange(Steps() - settled, 0, 3);
 
-            await RunCmdAsync(send, "lightmap.clear");
-            // The call asked for the frame that applies its receipt.
-            await RunUntilAsync(static () => false, 100);
+            // The call asks for the frame that runs it and applies its receipt.
+            var cleared = RpcAsync(RawSend(app), EditorRpcMethods.RunCommand, new JsonObject { ["id"] = "lightmap.clear" });
+            await RunUntilAsync(() => cleared.IsCompleted, 3000);
+            Assert.True(cleared.IsCompleted, "lightmap.clear did not answer in the driver's frames");
+            await cleared;
             Assert.Equal("Cleared lightmaps.", (await RpcAsync(send, EditorRpcMethods.State))!["status"]!.GetValue<string>());
             // Nothing but the receipt's own expiry asks for the frame that clears it.
             var status = (string?)"Cleared lightmaps.";
@@ -429,28 +431,55 @@ public sealed partial class EditorPluginTests
     }
 
     [Fact]
-    public async Task ARebuildFailedToastIsGoneWhenALaterRebuildSucceedsBeforeTheNextStep()
+    public async Task ARunCommandWhoseWriteAnswersOnAnotherThreadSelectsAndRecordsUndoOnlyInTheEditorsNextStep()
     {
-        var mainHost = new FakeMainHost { RebuildError = "Game.cs(3,1): error CS1002: ; expected" };
-        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), mainHost: mainHost);
+        var apply = new TaskCompletionSource();
+        var mainHost = new FakeMainHost { WorldApplyGate = apply };
+        var (app, _) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), mainHost: mainHost);
         await using (app)
         {
             StepAndLayout(app, 3);
-            // Both rebuilds finish off the frame thread, so their toast and dismiss reach the shell together on the next Step.
-            await Task.Run(async () =>
-            {
-                try { await RunCmdAsync(send, "project.rebuild"); }
-                catch (IcicleError) { }
-            });
-            Assert.Contains(mainHost.MainCalls, static c => c["method"]!.GetValue<string>() == "host.rebuild_app");
-            mainHost.RebuildError = string.Empty;
-            await Task.Run(() => RunCmdAsync(send, "project.rebuild"));
+            var surface = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!.WindowSurface("main")!;
+            var raw = RawSend(app);
+            bool Applying() => mainHost.MainCalls.Any(static c => c["method"]!.GetValue<string>() == "world.apply");
+            var created = RpcAsync(raw, EditorRpcMethods.RunCommand, new JsonObject { ["id"] = "entity.create-empty" });
             StepAndLayout(app, 1);
+            await WaitForAsync(() => !Applying());
+            Assert.True(Applying());
+            surface.Tree.Build();
 
-            var state = (await RpcAsync(send, EditorRpcMethods.State))!;
-            Assert.Equal("Rebuilt the Game with its changed code", state["status"]?.GetValue<string>());
-            Assert.Empty(state["toasts"]!.AsArray());
+            AnswerOnAnotherThread(apply.SetResult);
+            await Task.WhenAny(created, Task.Delay(200));
+            Assert.False(created.IsCompleted, "the command finished outside a Step");
+            var waiting = (await RpcAsync(raw, EditorRpcMethods.State))!;
+            Assert.Empty(waiting["selection"]!["entities"]!.AsArray());
+            Assert.Equal(0, waiting["undo"]!["depth"]!.GetValue<int>());
+            Assert.False(surface.Tree.Build(), "the created entity invalidated the Editor UI outside a Step");
+
+            // The reply may reach the pump through a pool thread, so it can take more than one Step.
+            for (var i = 0; i < 20 && !created.IsCompleted; i++)
+            {
+                StepAndLayout(app, 1);
+                await Task.WhenAny(created, Task.Delay(50));
+            }
+            var sceneId = (await created.WaitAsync(TimeSpan.FromSeconds(1)))!["result"]!["sceneId"]!.GetValue<string>();
+            var done = (await RpcAsync(raw, EditorRpcMethods.State))!;
+            Assert.Equal([sceneId], done["selection"]!["entities"]!.AsArray().Select(static n => n!.GetValue<string>()));
+            Assert.Equal(1, done["undo"]!["depth"]!.GetValue<int>());
         }
+    }
+
+    // A send without the stepping helper: editor.run_command answers only once something steps the Editor.
+    private static ProtocolSend RawSend(App app)
+    {
+        var server = new InspectionServer(app);
+        return (msg, _) => server.HandleMessageAsync(msg);
+    }
+
+    private static async Task WaitForAsync(Func<bool> pending)
+    {
+        for (var i = 0; i < 100 && pending(); i++)
+            await Task.Delay(10);
     }
 
     [Fact]
@@ -621,8 +650,14 @@ public sealed partial class EditorPluginTests
             Assert.True(GridSent(true));
             await RunUntilAsync(static () => false, 1500);
 
-            await RunCmdAsync(send, "viewport.toggle-grid", new JsonObject { ["visible"] = false });
-            await RunUntilAsync(() => GridSent(false), 3000);
+            var hidden = RpcAsync(RawSend(app), EditorRpcMethods.RunCommand, new JsonObject
+            {
+                ["id"] = "viewport.toggle-grid",
+                ["args"] = new JsonObject { ["visible"] = false },
+            });
+            await RunUntilAsync(() => hidden.IsCompleted && GridSent(false), 3000);
+            Assert.True(hidden.IsCompleted, "viewport.toggle-grid did not answer in the driver's frames");
+            await hidden;
             Assert.True(GridSent(false));
             driver.Stop();
         }
@@ -667,8 +702,18 @@ public sealed partial class EditorPluginTests
         // No GPU host is attached in unit tests, so disable render view extraction while stepping the Editor App.
         var renderViews = app.World.GetObjectResource<Icicle.Render.Extract.RenderViews>(Icicle.Render.Extract.RenderViews.Resource);
         if (renderViews is not null) renderViews.Enabled = false;
-        var server = new InspectionServer(app);
-        ProtocolSend send = (msg, _) => server.HandleMessageAsync(msg);
+        var raw = RawSend(app);
+        // editor.run_command runs in the Editor's next Step, and nothing else steps this App, so a pending call steps it.
+        ProtocolSend send = async (msg, ct) =>
+        {
+            var reply = raw(msg, ct);
+            for (var i = 0; i < 500 && !reply.IsCompleted; i++)
+            {
+                StepAndLayout(app, 1);
+                await Task.WhenAny(reply, Task.Delay(20, ct));
+            }
+            return await reply.WaitAsync(TimeSpan.FromSeconds(1), ct);
+        };
         return (app, send);
     }
 
@@ -736,8 +781,8 @@ public sealed partial class EditorPluginTests
                 held.SetResult((JsonObject)record.DeepClone());
         }
 
-        /// <summary>When set, host.apps lists main with this build error and host.rebuild_app fails; an empty one rebuilds fine.</summary>
-        public string? RebuildError { get; set; }
+        /// <summary>When set, world.apply answers only once this completes.</summary>
+        public TaskCompletionSource? WorldApplyGate { get; set; }
 
         public async Task<string?> Send(string raw, CancellationToken ct = default)
         {
@@ -754,13 +799,8 @@ public sealed partial class EditorPluginTests
                 var record = await held.Task.ConfigureAwait(false);
                 return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = call["id"]?.DeepClone(), ["result"] = record.DeepClone() }.ToJsonString();
             }
-            if (RebuildError is { } buildError && method is "host.apps" or "host.rebuild_app")
-            {
-                if (method == "host.rebuild_app" && buildError.Length > 0)
-                    return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = call["id"]?.DeepClone(), ["error"] = new JsonObject { ["code"] = -32004, ["message"] = "The build failed.", ["data"] = new JsonObject { ["kind"] = IcicleErrorCodes.BadState } } }.ToJsonString();
-                JsonNode apps = new JsonArray(new JsonObject { ["appId"] = "main", ["lastError"] = buildError.Length > 0 ? buildError : null });
-                return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = call["id"]?.DeepClone(), ["result"] = method == "host.apps" ? apps : new JsonObject() }.ToJsonString();
-            }
+            if (WorldApplyGate is { } applyGate && method == "world.apply")
+                await applyGate.Task;
             return await HandleAsync(raw);
         }
 

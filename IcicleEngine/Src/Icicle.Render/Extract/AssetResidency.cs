@@ -421,7 +421,7 @@ public static class AssetResidencyPlugin
         },
         run: static ctx =>
         {
-            var residency = RenderPlugin.SessionResource<AssetResidency>(ctx.World, AssetResidency.Resource);
+            var residency = ctx.World.GetObjectResource<AssetResidency>(AssetResidency.Resource);
             if (residency is null) return;
             List<AssetResidencyEvent>? list = null;
             foreach (var msg in ctx.MessagesReader("events").Read())
@@ -562,8 +562,7 @@ public static class AssetResidencyPlugin
             }
             await renderer.OnSession(r =>
             {
-                ctx.World.GetObjectResource<AssetResidency>(AssetResidency.Resource)?.Dispose();
-                var res = new AssetResidency(
+                r.Own(AssetResidency.Resource, new AssetResidency(
                     r.Session,
                     assets,
                     r.Pages,
@@ -573,8 +572,7 @@ public static class AssetResidencyPlugin
                     {
                         ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.InputsChanged();
                         ctx.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
-                    });
-                ctx.World.InsertObjectResource(AssetResidency.Resource, res);
+                    }));
             }).ConfigureAwait(false);
         });
 }
