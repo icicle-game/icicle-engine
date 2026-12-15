@@ -5,9 +5,10 @@ using Icicle.Core.Protocol;
 namespace Icicle.Core;
 
 /// <summary>
-/// The World-level edits of a Scene Instance's Scene Overrides: <see cref="Inspect"/>, <see cref="Revert"/>,
-/// <see cref="SetStructural"/>, <see cref="ApplyToSourceAsync"/>, and <see cref="RecordMemberEdit"/> for the World Op
-/// Batch executor. Each takes the instance root or any member, is atomic, and returns the Component values that undo it.
+/// The World-level operations on a Scene Instance's Scene Overrides. <see cref="Inspect"/>, <see cref="Revert"/>,
+/// <see cref="SetStructural"/> and <see cref="ApplyToSourceAsync"/> take the instance root or any member;
+/// <see cref="RecordMemberEdit"/> records what the World Op Batch executor wrote to a member. Revert and SetStructural
+/// are atomic and return the Component values that undo them.
 /// </summary>
 public static partial class SceneOverrides
 {
@@ -47,7 +48,7 @@ public static partial class SceneOverrides
     /// <summary>The Scene Overrides of the Scene Instance covering <paramref name="entity"/>, with stale targets.</summary>
     internal static Inspection Inspect(World world, Entity entity)
     {
-        var (instance, _) = RequireInstance(world, entity, "entity");
+        var (instance, _) = RequireInstance(world, entity);
         var scene = SceneOf(world, instance);
         var ov = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides);
         if (ov is not { IsEmpty: false }) return new Inspection(instance, scene, SceneOverrideSet.Empty, []);
@@ -62,7 +63,7 @@ public static partial class SceneOverrides
     /// </summary>
     internal static EditResult Revert(World world, Entity entity, string? target, string? component, string? field)
     {
-        var (instance, member) = RequireInstance(world, entity, "entity");
+        var (instance, member) = RequireInstance(world, entity);
         target ??= member?.RelativePath;
         if (field is not null && component is null)
             throw IcicleError.InvalidParams("field", "requires \"component\"");
@@ -143,7 +144,7 @@ public static partial class SceneOverrides
     /// </summary>
     internal static EditResult SetStructural(World world, Entity entity, StructuralEdit edit)
     {
-        var (instance, _) = RequireInstance(world, entity, "entity");
+        var (instance, _) = RequireInstance(world, entity);
         if (edit.IsEmpty)
             throw IcicleError.InvalidParams("", "specify at least one override edit parameter");
 
@@ -180,12 +181,12 @@ public static partial class SceneOverrides
     /// Merges the overrides matching <paramref name="target"/> (default: the member <paramref name="entity"/> is) and
     /// <paramref name="component"/> into the instance's writable source <c>.scene</c> file, keeping its Asset Id and folding
     /// into <c>overrides</c> for a Scene Variant. The reloaded Scene is committed before the applied overrides are cleared,
-    /// so the instance never respawns with them applied twice.
+    /// so edits made before the next Step diff against the new Scene.
     /// </summary>
     internal static async Task<SourceApply> ApplyToSourceAsync(
         World world, AssetStore assets, Entity entity, string? target, string? component, CancellationToken cancellationToken)
     {
-        var (instance, member) = RequireInstance(world, entity, "entity");
+        var (instance, member) = RequireInstance(world, entity);
         target ??= member?.RelativePath;
         if (component is not null && target is null)
             throw IcicleError.InvalidParams("component", "requires \"target\" or a derived member \"entity\"");
@@ -259,8 +260,9 @@ public static partial class SceneOverrides
     /// The Scene Instance whose Scene Overrides cover <paramref name="entity"/>: its root owner when it is a member,
     /// else <paramref name="entity"/> itself when it is a Scene Instance. Sub-Scenes and their subtrees have none.
     /// </summary>
-    private static (Entity Instance, SceneMemberRecord? Member) RequireInstance(World world, Entity entity, string path)
+    private static (Entity Instance, SceneMemberRecord? Member) RequireInstance(World world, Entity entity)
     {
+        const string path = "entity";
         if (OverridableMember(world, entity, path) is { } member)
             return (member.RootOwner, member);
         if (world.TryLocate(entity, out var arch, out _, out _) && arch.Has(SceneComponents.SceneInstance))
