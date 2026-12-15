@@ -94,12 +94,22 @@ public sealed class InspectionProtocolTests
         }
     }
 
-    [Fact]
-    public async Task DisposeReleasesTheWorldOnlyAfterAnInspectionCallRunningOnAnotherThreadEnds()
+    private sealed class HoldingRedraw(Action hold) : IRedrawRequest
     {
-        using var inCall = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
-        var held = InspectionMethodDefinition.DefineSync(
+        public void Request() => hold();
+    }
+
+    [Fact]
+    public async Task DisposeReleasesTheWorldOnlyAfterARunningInspectionCallAndItsEpilogueEnd()
+    {
+        using var held = new SemaphoreSlim(0);
+        using var release = new SemaphoreSlim(0);
+        void Hold()
+        {
+            held.Release();
+            release.Wait(TimeSpan.FromSeconds(10));
+        }
+        var method = InspectionMethodDefinition.DefineSync(
             "test.held",
             "Holds until released, then reads the World.",
             InspectionEffect.Control,
@@ -107,23 +117,59 @@ public sealed class InspectionProtocolTests
             JsonSchemaValidator.OpenObjectSchema(),
             (_, ctx) =>
             {
-                inCall.Set();
-                release.Wait(TimeSpan.FromSeconds(10));
+                Hold();
                 return new JsonObject { ["frame"] = (uint)ctx.App.World.GetResource(CoreResources.Time)["frame"]! };
             });
-        var app = CreateApp(extra: new PluginDefinition("test.hold", register: [held]));
+        var app = CreateApp(extra: new PluginDefinition("test.hold", register: [method]));
         await app.StartAsync();
+        // The epilogue's redraw request is the second hold.
+        app.World.InsertObjectResource<IRedrawRequest>(CoreResources.RedrawRequest, new HoldingRedraw(Hold));
         var client = new ProtocolClient(app.Inspection!.CreateHandler());
 
         var call = Task.Run(() => client.CallAsync("test.held"));
-        Assert.True(inCall.Wait(TimeSpan.FromSeconds(10)));
+        Assert.True(await held.WaitAsync(TimeSpan.FromSeconds(10)));
         var disposing = app.DisposeAsync().AsTask();
-        var first = await Task.WhenAny(disposing, Task.Delay(300));
-        release.Set();
+        async Task<bool> DisposedWhileHeld()
+        {
+            var first = await Task.WhenAny(disposing, Task.Delay(300));
+            release.Release();
+            return ReferenceEquals(first, disposing);
+        }
 
-        Assert.NotSame(disposing, first);
+        Assert.False(await DisposedWhileHeld());
+        Assert.True(await held.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.False(await DisposedWhileHeld());
         await call.WaitAsync(TimeSpan.FromSeconds(10));
         await disposing.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task DisposeDoesNotWaitForASuspendedInspectionCall_WhichThenFailsOnTheReleasedWorld()
+    {
+        var resume = new TaskCompletionSource<JsonNode?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var suspended = InspectionMethodDefinition.DefineAsync(
+            "test.suspended",
+            "Waits for the test, like a call waiting for a Step of its own App.",
+            InspectionEffect.Control,
+            JsonSchemaValidator.EmptyObjectSchema(),
+            JsonSchemaValidator.OpenObjectSchema(),
+            async (_, _) => await resume.Task);
+        var app = CreateApp(extra: new PluginDefinition("test.suspend", register: [suspended]));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var call = client.CallAsync("test.suspended");
+        try
+        {
+            await app.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            resume.SetResult(new JsonObject());
+        }
+
+        var err = await Assert.ThrowsAsync<IcicleError>(() => call);
+        Assert.Equal(IcicleErrorCodes.MethodFailed, err.Code);
     }
 
     [Fact]

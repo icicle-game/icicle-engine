@@ -208,7 +208,7 @@ public sealed class App : IAsyncDisposable
         }
     }
 
-    /// <summary>Counts a running Inspection call, so <see cref="DisposeAsync"/> releases the World only after <see cref="EndCall"/>; false once disposal began.</summary>
+    /// <summary>Counts running Inspection call code, so <see cref="DisposeAsync"/> releases the World only after <see cref="EndCall"/>; false once disposal began.</summary>
     internal bool BeginCall()
     {
         lock (_callGate)
@@ -664,13 +664,13 @@ public sealed class App : IAsyncDisposable
         {
             // Waits for a running Step, Redraw or BetweenSteps action, whichever thread runs it.
             lock (_stepGate) _state = LifecycleState.Disposed;
-            // Inspection calls that began before this point end before anything is released.
+            // Inspection call code running at this point ends before anything is released.
             Task callsEnded;
             lock (_callGate)
             {
                 callsEnded = _calls == 0
                     ? Task.CompletedTask
-                    : (_callsEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+                    : (_callsEnded ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
             }
             _disposingTask = DisposeCoreAsync(callsEnded);
         }

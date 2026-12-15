@@ -210,26 +210,38 @@ public sealed class InspectionServer
             throw IcicleError.UnknownMethod(method, _methods.Keys);
 
         var effect = InspectionEffectExtensions.CallEffect(def.Effect, def.WriteParams, parameters);
-        // The App releases its World only after this call, its epilogue included, has ended.
-        var counted = _app.BeginCall();
-        try
-        {
-            return await RunMethodAsync(
-                def.Id,
-                def.Effect,
-                def.WriteParams,
-                def.ParamsSchema,
-                parameters,
-                opts.ReadOnly,
-                async () =>
+        return await RunMethodAsync(
+            def.Id,
+            def.Effect,
+            def.WriteParams,
+            def.ParamsSchema,
+            parameters,
+            opts.ReadOnly,
+            async () =>
+            {
+                // The App releases its World only after the call's running code, epilogue included, has ended.
+                var counted = _app.BeginCall();
+                try
                 {
-                    // Only a call that ran can have changed anything; one rejected for read-only or bad params did not.
+                    var running = def.InvokeAsync(parameters, new InspectionContext(_app, conn));
+                    if (running.IsCompleted) return await running.ConfigureAwait(false);
+                    // A suspended call may wait for a Step of this App, which a disposing App never runs.
+                    if (counted) _app.EndCall();
+                    counted = false;
                     try
                     {
-                        return await def.InvokeAsync(parameters, new InspectionContext(_app, conn)).ConfigureAwait(false);
+                        return await running.ConfigureAwait(false);
                     }
                     finally
                     {
+                        counted = _app.BeginCall();
+                    }
+                }
+                finally
+                {
+                    try
+                    {
+                        // Only a call that ran can have changed anything; one rejected for read-only or bad params did not.
                         if (effect != InspectionEffect.Read)
                         {
                             Interlocked.Increment(ref _changeVersion);
@@ -237,12 +249,12 @@ public sealed class InspectionServer
                             _app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
                         }
                     }
-                }).ConfigureAwait(false);
-        }
-        finally
-        {
-            if (counted) _app.EndCall();
-        }
+                    finally
+                    {
+                        if (counted) _app.EndCall();
+                    }
+                }
+            }).ConfigureAwait(false);
     }
 
     public Task<string?> HandleMessageAsync(string message, InspectionServeOptions? options = null) =>
