@@ -10,7 +10,7 @@ namespace Icicle.Editor;
 /// The adapter a Panel gives its <see cref="ActiveEntityFollow{TTarget}"/>: what it reads off the Active Entity.
 /// </summary>
 /// <param name="Components">Components whose change in the Edit App makes the target read again.</param>
-/// <param name="ReadAsync">Reads the Active Entity in the App that shows it; <see langword="null"/> shows nothing.</param>
+/// <param name="ReadAsync">Reads the Active Entity in the App that shows it; <see langword="null"/> shows nothing. Throws when the read fails.</param>
 /// <param name="Same">Whether two reads show the same thing; a <see cref="LinkedAssetSession{TTarget, TDoc, TLayout}"/> rebuilds only on a change.</param>
 /// <param name="Linked">The asset path a target links to, which a <see cref="LinkedAssetSession{TTarget, TDoc, TLayout}"/> opens.</param>
 public sealed record LinkedTargetReader<TTarget>(
@@ -35,7 +35,8 @@ public sealed record ActiveEntityFollowOptions<TTarget>(
 /// <summary>
 /// Keeps a Panel's target in step with the Active Entity: reads it again when the Active Entity, the Edit App's
 /// undo position or Play changes, when one of the reader's components changes, or on <see cref="Refresh"/>, and
-/// drops any read that answers after a newer one started.
+/// drops any read that answers after a newer one started. A failed read is never shown: a transient failure keeps the
+/// target and reads again on the next <see cref="Frame"/>; any other failure drops the target and is reported.
 /// </summary>
 public sealed class ActiveEntityFollow<TTarget> where TTarget : class
 {
@@ -87,9 +88,26 @@ public sealed class ActiveEntityFollow<TTarget> where TTarget : class
     private async Task FollowAsync(string? active)
     {
         var token = ++Generation;
-        var next = active is null
-            ? null
-            : await _options.Reader.ReadAsync(_options.Play?.AppOf(active) ?? _options.Main, active);
+        TTarget? next;
+        try
+        {
+            next = active is null
+                ? null
+                : await _options.Reader.ReadAsync(_options.Play?.AppOf(active) ?? _options.Main, active);
+        }
+        catch (Exception ex)
+        {
+            if (token != Generation) return;
+            if (AppSession.IsTransient(ex))
+            {
+                Refresh();
+                return;
+            }
+            var shown = Target;
+            Target = null;
+            _options.Followed(shown, null);
+            throw;
+        }
         if (token != Generation) return;
         var previous = Target;
         Target = next;

@@ -415,20 +415,11 @@ public sealed class AnimGraphPanel : IEditorPanel
 
     private async Task<TargetState?> ReadTargetAsync(AppSession app, string id)
     {
-        JsonObject? res;
-        try
+        var res = await app.CallAsync("world.get_components", new JsonObject
         {
-            res = await app.CallAsync("world.get_components", new JsonObject
-            {
-                ["entity"] = JsonValue.Create(id),
-                ["components"] = JsonUtil.StringArray([ControllerComponent]),
-            }) as JsonObject;
-        }
-        catch (Exception ex)
-        {
-            EditorAsync.ReportIfUnexpected("animgraph.read_target", ex);
-            return new NonControllerTarget(id);
-        }
+            ["entity"] = JsonValue.Create(id),
+            ["components"] = JsonUtil.StringArray([ControllerComponent]),
+        }) as JsonObject;
 
         var comps = res?["components"] as JsonObject;
         if (comps is null || comps[ControllerComponent] is not JsonObject ctrl)

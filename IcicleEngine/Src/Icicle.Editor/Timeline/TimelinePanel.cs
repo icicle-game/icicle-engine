@@ -356,16 +356,7 @@ public sealed class TimelinePanel : IEditorPanel
 
     private async Task<TargetState?> ReadTargetAsync(AppSession app, string active)
     {
-        JsonObject? found;
-        try
-        {
-            found = await app.CallAsync("animation.find_player", new JsonObject { ["entity"] = active }) as JsonObject;
-        }
-        catch (Exception ex)
-        {
-            EditorAsync.ReportIfUnexpected("timeline.read", ex);
-            found = null;
-        }
+        var found = await app.CallAsync("animation.find_player", new JsonObject { ["entity"] = active }) as JsonObject;
         if (found?["player"] is not { } player) return new NoPlayerTarget(active);
 
         var slots = new List<string>();

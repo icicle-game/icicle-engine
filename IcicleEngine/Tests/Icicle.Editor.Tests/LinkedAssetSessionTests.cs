@@ -171,6 +171,65 @@ public sealed class LinkedAssetSessionTests
     }
 
     [Fact]
+    public async Task AFailedReadIsNeverShown_ATransientOneIsReadAgainAndAnotherIsReported()
+    {
+        var selection = new SelectionModel();
+        var main = TimelineAndVfxPanelTests.CreateSession("main", selection, static (_, _) => Task.FromResult<JsonNode?>(new JsonObject()));
+        var reads = new List<string>();
+        var busyOnce = true;
+        var follow = new ActiveEntityFollow<Linked>(new ActiveEntityFollowOptions<Linked>(
+            "failingfollow", main, null, () => selection.Current,
+            new LinkedTargetReader<Linked>([LinkComponent], (_, id) =>
+            {
+                lock (reads) reads.Add(id);
+                if (id == "busy" && busyOnce)
+                {
+                    busyOnce = false;
+                    return Task.FromException<Linked?>(new IcicleError(IcicleErrorCodes.Busy, "stepping"));
+                }
+                return id == "broken"
+                    ? Task.FromException<Linked?>(new IcicleError(IcicleErrorCodes.MethodFailed, "read failed"))
+                    : Task.FromResult<Linked?>(new Linked(id, "main", null));
+            }),
+            static (_, _) => { }));
+        var reported = new List<string>();
+        void OnError(EditorAsyncFailure failure)
+        {
+            if (failure.Context == "failingfollow.follow")
+                lock (reported) reported.Add(failure.Exception.Message);
+        }
+
+        async Task Follow(string id, Func<bool> until)
+        {
+            selection.Set(SelectionOps.Of([id], id, StringComparer.Ordinal));
+            var deadline = Environment.TickCount64 + 2000;
+            while (!until())
+            {
+                follow.Frame();
+                if (Environment.TickCount64 >= deadline) throw new TimeoutException($"Did not follow {id}.");
+                await Task.Delay(2);
+            }
+        }
+
+        EditorAsync.UnexpectedError += OnError;
+        try
+        {
+            await Follow("hero", () => follow.Target?.Entity == "hero");
+            await Follow("busy", () => follow.Target?.Entity == "busy");
+            await Follow("broken", () => follow.Target is null && reported.Count == 1);
+            follow.Frame();
+            follow.Frame();
+
+            lock (reads) Assert.Equal(["hero", "busy", "busy", "broken"], reads);
+            Assert.Equal(["read failed"], reported);
+        }
+        finally
+        {
+            EditorAsync.UnexpectedError -= OnError;
+        }
+    }
+
+    [Fact]
     public async Task DropsAReadThatAnswersAfterANewerOneStarted()
     {
         var selection = new SelectionModel();

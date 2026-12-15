@@ -580,20 +580,11 @@ public sealed class VfxGraphPanel : IEditorPanel
 
     private async Task<TargetState?> ReadTargetAsync(AppSession app, string active)
     {
-        JsonObject? read;
-        try
+        var read = await app.CallAsync("world.get_components", new JsonObject
         {
-            read = await app.CallAsync("world.get_components", new JsonObject
-            {
-                ["entity"] = JsonValue.Create(active),
-                ["components"] = JsonUtil.StringArray([ParticleSystemComponent]),
-            }) as JsonObject;
-        }
-        catch (Exception ex)
-        {
-            EditorAsync.ReportIfUnexpected("vfx.read_target", ex);
-            return null;
-        }
+            ["entity"] = JsonValue.Create(active),
+            ["components"] = JsonUtil.StringArray([ParticleSystemComponent]),
+        }) as JsonObject;
         if (read is null) return null;
 
         var comps = read["components"] as JsonObject;
