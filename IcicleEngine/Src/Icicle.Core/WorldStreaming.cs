@@ -57,36 +57,185 @@ public static class WorldStreamingResources
         ResourceDefinition.DefineObject<WorldStreamingRuntime>("icicle.WorldStreamingRuntime", state: false);
 }
 
-internal sealed class StagedDespawnJob(List<Entity> leafFirstEntities, uint releaseHandle, bool cascadeRelease)
+internal sealed class StagedDespawnJob(List<Entity> leafFirstEntities)
 {
     /// <summary>Entities collected in BFS order; popped from the tail so deepest leaves despawn first.</summary>
     public List<Entity> BfsEntities { get; } = leafFirstEntities;
     public int RemainingIndex { get; set; } = leafFirstEntities.Count - 1;
-    public uint ReleaseHandle { get; } = releaseHandle;
-    public bool CascadeRelease { get; set; } = cascadeRelease;
 }
 
-internal sealed class TrackedSubScene
+/// <summary>Where a Sub-Scene is in World Streaming; <see cref="SubSceneLifecycle.WireName"/> gives its <c>icicle.SubSceneState</c> string.</summary>
+internal enum SubScenePhase
 {
-    public string State { get; set; } = "unloaded";
-    public string CanonicalSceneRef { get; set; } = string.Empty;
-    public uint SceneHandle { get; set; }
-    public bool CascadeRelease { get; set; } = true;
-    public bool PendingReload { get; set; }
-    public IReadOnlySet<uint>? VariantChainHandles { get; set; }
-    public SceneSpawn.Job? SpawnJob { get; set; }
-    public StagedDespawnJob? DespawnJob { get; set; }
+    Unloaded,
+    Loading,
+    Spawning,
+    Loaded,
+    Unloading,
+    Failed,
+}
+
+/// <summary>
+/// One Sub-Scene's streaming lifecycle. The phase changes only through the named transitions, and each transition sets
+/// every field that goes with its new phase; a transition called from any other phase throws. Outside World Streaming a
+/// Sub-Scene matters only while <see cref="IsActive"/>, through the Scene handles it holds.
+/// </summary>
+internal sealed class SubSceneLifecycle
+{
+    public SubScenePhase Phase { get; private set; }
+    public string CanonicalSceneRef { get; private set; } = string.Empty;
+    public uint SceneHandle { get; private set; }
+    public bool CascadeRelease { get; private set; } = true;
+    /// <summary>The Scene was unloaded for a hot reload and loads again once unloaded, without being released.</summary>
+    public bool PendingReload { get; private set; }
+    public IReadOnlySet<uint>? VariantChainHandles { get; private set; }
+    public SceneSpawn.Job? SpawnJob { get; private set; }
+    public StagedDespawnJob? DespawnJob { get; private set; }
+    /// <summary>Entities spawned so far while spawning or loaded, or left to despawn while unloading.</summary>
     public uint SpawnedEntities { get; set; }
-    public uint TotalEntities { get; set; }
+    public uint TotalEntities { get; private set; }
+    public string? Error { get; private set; }
     public double LastDistance { get; set; } = double.PositiveInfinity;
-    public string? Error { get; set; }
 
     public bool HasSyncedState { get; set; }
-    public string SyncedState { get; set; } = string.Empty;
+    public SubScenePhase SyncedPhase { get; set; }
     public uint SyncedHandle { get; set; }
     public uint SyncedSpawned { get; set; }
     public uint SyncedTotal { get; set; }
     public float SyncedDistance { get; set; } = float.NaN;
+
+    /// <summary>Loading, spawning, loaded or unloading: the Sub-Scene holds its Scene and is the Scene of the Entities under it.</summary>
+    public bool IsActive => Phase is SubScenePhase.Loading or SubScenePhase.Spawning or SubScenePhase.Loaded or SubScenePhase.Unloading;
+
+    /// <summary>The Scene handles an active Sub-Scene keeps resident: its Scene, then the Scene Variant chain it resolved.</summary>
+    public IEnumerable<uint> HeldHandles
+    {
+        get
+        {
+            if (!IsActive) yield break;
+            if (SceneHandle != 0u) yield return SceneHandle;
+            if (VariantChainHandles is null) yield break;
+            foreach (var h in VariantChainHandles)
+            {
+                if (h != 0u && h != SceneHandle) yield return h;
+            }
+        }
+    }
+
+    public bool Holds(uint handle) => handle != 0u && IsActive && HeldHandles.Contains(handle);
+
+    /// <summary>The Scene handle to cascade-release if the Sub-Scene ended now, or 0: none while a reload keeps it or cascadeRelease is off.</summary>
+    public uint ReleaseHandle => !PendingReload && CascadeRelease ? SceneHandle : 0u;
+
+    public static string WireName(SubScenePhase phase) => phase switch
+    {
+        SubScenePhase.Unloaded => "unloaded",
+        SubScenePhase.Loading => "loading",
+        SubScenePhase.Spawning => "spawning",
+        SubScenePhase.Loaded => "loaded",
+        SubScenePhase.Unloading => "unloading",
+        SubScenePhase.Failed => "failed",
+        _ => throw new ArgumentOutOfRangeException(nameof(phase)),
+    };
+
+    /// <summary>unloaded → loading: records the request for <paramref name="sceneRef"/>, whose asset is <paramref name="handle"/>.</summary>
+    public void BeginLoad(string sceneRef, uint handle, bool cascadeRelease)
+    {
+        if (Phase != SubScenePhase.Unloaded) throw Refused(nameof(BeginLoad));
+        Phase = SubScenePhase.Loading;
+        CanonicalSceneRef = sceneRef;
+        SceneHandle = handle;
+        CascadeRelease = cascadeRelease;
+        PendingReload = false;
+        VariantChainHandles = null;
+        Error = null;
+        SpawnedEntities = 0u;
+        TotalEntities = 0u;
+    }
+
+    /// <summary>loading → spawning: <paramref name="job"/> spawns the resolved Scene within the per-Step budget.</summary>
+    public void Promote(SceneSpawn.Job job, IReadOnlySet<uint>? variantChain, int totalEntities)
+    {
+        if (Phase != SubScenePhase.Loading) throw Refused(nameof(Promote));
+        Phase = SubScenePhase.Spawning;
+        SpawnJob = job;
+        VariantChainHandles = variantChain;
+        SpawnedEntities = 0u;
+        TotalEntities = (uint)totalEntities;
+        Error = null;
+    }
+
+    /// <summary>spawning → loaded once every Entity exists.</summary>
+    public void CompleteSpawn()
+    {
+        if (Phase != SubScenePhase.Spawning) throw Refused(nameof(CompleteSpawn));
+        Phase = SubScenePhase.Loaded;
+        SpawnJob = null;
+    }
+
+    /// <summary>
+    /// loading, spawning, loaded or unloading → unloading: despawns <paramref name="subtree"/> leaf-first within the per-Step
+    /// budget; from unloading it goes on with Entities that appeared meanwhile. <paramref name="reload"/> keeps the Scene for a
+    /// hot reload. With nothing to despawn it is <see cref="Reset"/> at once and returns the Scene handle to cascade-release.
+    /// </summary>
+    public uint BeginUnload(List<Entity> subtree, bool reload)
+    {
+        if (Phase is not (SubScenePhase.Loading or SubScenePhase.Spawning or SubScenePhase.Loaded or SubScenePhase.Unloading))
+            throw Refused(nameof(BeginUnload));
+        if (subtree.Count == 0) return Reset(reload);
+        Phase = SubScenePhase.Unloading;
+        PendingReload = reload;
+        SpawnJob = null;
+        DespawnJob = new StagedDespawnJob(subtree);
+        SpawnedEntities = (uint)subtree.Count;
+        return 0u;
+    }
+
+    /// <summary>unloading → loading: the Scene is still Ready, so the despawned Sub-Scene spawns it again without a release.</summary>
+    public void CancelUnload()
+    {
+        if (Phase != SubScenePhase.Unloading) throw Refused(nameof(CancelUnload));
+        Phase = SubScenePhase.Loading;
+        DespawnJob = null;
+        SpawnedEntities = 0u;
+        TotalEntities = 0u;
+    }
+
+    /// <summary>
+    /// Any phase → unloaded, holding nothing. <paramref name="reload"/> keeps the Scene for a hot reload, so it loads again
+    /// next; otherwise returns the Scene handle to cascade-release (see <see cref="ReleaseHandle"/>).
+    /// </summary>
+    public uint Reset(bool reload)
+    {
+        PendingReload = reload;
+        var release = ReleaseHandle;
+        Phase = SubScenePhase.Unloaded;
+        CanonicalSceneRef = string.Empty;
+        SceneHandle = 0u;
+        VariantChainHandles = null;
+        SpawnJob = null;
+        DespawnJob = null;
+        SpawnedEntities = 0u;
+        TotalEntities = 0u;
+        Error = null;
+        return release;
+    }
+
+    /// <summary>loading or spawning → failed with <paramref name="error"/>; the Scene handle stays until <see cref="Reset"/> releases it.</summary>
+    public void Fail(string error)
+    {
+        if (Phase is not (SubScenePhase.Loading or SubScenePhase.Spawning)) throw Refused(nameof(Fail));
+        Phase = SubScenePhase.Failed;
+        SpawnJob = null;
+        SpawnedEntities = 0u;
+        Error = error;
+    }
+
+    /// <summary>A pending hot reload is abandoned, so an unload in flight now releases the Scene like any other.</summary>
+    public void DropReload() => PendingReload = false;
+
+    private InvalidOperationException Refused(string transition) =>
+        new($"A Sub-Scene cannot {transition} while {WireName(Phase)}.");
 }
 
 /// <summary>Non-state runtime state and reusable scratch buffers for <see cref="WorldStreamingPlugin"/>.</summary>
@@ -112,9 +261,9 @@ public sealed class WorldStreamingRuntime
         double MinDistance,
         bool WantsLoad,
         bool WantsUnload,
-        TrackedSubScene Tracked);
+        SubSceneLifecycle Tracked);
 
-    internal Dictionary<Entity, TrackedSubScene> Tracked { get; } = [];
+    internal Dictionary<Entity, SubSceneLifecycle> Tracked { get; } = [];
     internal List<SourceSnapshot> SourcesScratch { get; } = [];
     internal List<SubSceneCandidate> CandidatesScratch { get; } = [];
     internal List<Entity> StaleKeysScratch { get; } = [];
@@ -381,11 +530,7 @@ public static class WorldStreamingPlugin
             var heldByTracked = false;
             foreach (var (otherEnt, other) in runtime.Tracked)
             {
-                if (!world.Alive(otherEnt)) continue;
-                if (other.State is not ("loading" or "spawning" or "loaded" or "unloading")) continue;
-                if (other.SceneHandle == handle ||
-                    other.DespawnJob?.ReleaseHandle == handle ||
-                    (other.VariantChainHandles is { } chain && chain.Contains(handle)))
+                if (world.Alive(otherEnt) && other.Holds(handle))
                 {
                     heldByTracked = true;
                     break;
@@ -411,12 +556,12 @@ public static class WorldStreamingPlugin
     private static float FiniteDistanceForPod(double d) =>
         double.IsFinite(d) ? (float)d : (d < 0.0 ? 0f : float.MaxValue);
 
-    private static void SyncSubSceneState(World world, Entity e, TrackedSubScene tracked)
+    private static void SyncSubSceneState(World world, Entity e, SubSceneLifecycle tracked)
     {
         var podDist = FiniteDistanceForPod(tracked.LastDistance);
         var hasComp = world.TryLocate(e, out var arch, out _, out _) && arch.Has(WorldStreamingComponents.SubSceneState);
         if (hasComp && tracked.HasSyncedState &&
-            string.Equals(tracked.SyncedState, tracked.State, StringComparison.Ordinal) &&
+            tracked.SyncedPhase == tracked.Phase &&
             tracked.SyncedHandle == tracked.SceneHandle &&
             tracked.SyncedSpawned == tracked.SpawnedEntities &&
             tracked.SyncedTotal == tracked.TotalEntities &&
@@ -425,13 +570,13 @@ public static class WorldStreamingPlugin
             return;
         }
         world.Insert(e, WorldStreamingComponents.SubSceneState.Init(
-            ("state", tracked.State),
+            ("state", SubSceneLifecycle.WireName(tracked.Phase)),
             ("sceneHandle", tracked.SceneHandle),
             ("spawnedEntities", tracked.SpawnedEntities),
             ("totalEntities", tracked.TotalEntities),
             ("distance", podDist)));
         tracked.HasSyncedState = true;
-        tracked.SyncedState = tracked.State;
+        tracked.SyncedPhase = tracked.Phase;
         tracked.SyncedHandle = tracked.SceneHandle;
         tracked.SyncedSpawned = tracked.SpawnedEntities;
         tracked.SyncedTotal = tracked.TotalEntities;
@@ -482,23 +627,15 @@ public static class WorldStreamingPlugin
 
                 foreach (var (e, tracked) in runtime.Tracked)
                 {
-                    if (!world.Alive(e))
+                    if (world.Alive(e))
                     {
-                        stale.Add(e);
-                        var relHandle = tracked.DespawnJob?.ReleaseHandle ?? tracked.SceneHandle;
-                        var relCascade = tracked.DespawnJob?.CascadeRelease ?? tracked.CascadeRelease;
-                        if (relHandle != 0u && relCascade) releases.Add(relHandle);
-                    }
-                    else if (!(world.TryLocate(e, out var arch, out _, out _) && arch.Has(WorldStreamingComponents.SubScene)))
-                    {
-                        stale.Add(e);
+                        if (world.TryLocate(e, out var arch, out _, out _) && arch.Has(WorldStreamingComponents.SubScene)) continue;
                         DespawnSubtreeLeafFirstImmediate(world, e);
                         if (world.TryLocate(e, out var a2, out _, out _) && a2.Has(WorldStreamingComponents.SubSceneState))
                             world.Remove(e, WorldStreamingComponents.SubSceneState);
-                        var relHandle = tracked.DespawnJob?.ReleaseHandle ?? tracked.SceneHandle;
-                        var relCascade = tracked.DespawnJob?.CascadeRelease ?? tracked.CascadeRelease;
-                        if (relHandle != 0u && relCascade) releases.Add(relHandle);
                     }
+                    stale.Add(e);
+                    releases.Add(tracked.ReleaseHandle);
                 }
 
                 for (var i = 0; i < stale.Count; i++)
@@ -592,7 +729,7 @@ public static class WorldStreamingPlugin
 
                         if (!runtime.Tracked.TryGetValue(e, out var tracked))
                         {
-                            tracked = new TrackedSubScene();
+                            tracked = new SubSceneLifecycle();
                             runtime.Tracked[e] = tracked;
                         }
                         tracked.LastDistance = minDist;
@@ -615,9 +752,10 @@ public static class WorldStreamingPlugin
                 var t = c.Tracked;
                 var sc = !string.IsNullOrEmpty(t.CanonicalSceneRef) &&
                     !string.Equals(t.CanonicalSceneRef, c.CanonicalSceneRef, StringComparison.Ordinal);
-                var sr = t.State is "loaded" or "spawning" && t.SceneHandle != 0u && renewed is not null && renewed.Contains(t.SceneHandle);
-                if (t.State == "unloading" ||
-                    ((t.State is "loaded" or "spawning" or "loading") && (c.WantsUnload || sc)) ||
+                var sr = (t.Phase is SubScenePhase.Loaded or SubScenePhase.Spawning) &&
+                    t.SceneHandle != 0u && renewed is not null && renewed.Contains(t.SceneHandle);
+                if (t.Phase == SubScenePhase.Unloading ||
+                    ((t.Phase is SubScenePhase.Loaded or SubScenePhase.Spawning or SubScenePhase.Loading) && (c.WantsUnload || sc)) ||
                     sr)
                 {
                     (unloadingOwners ??= []).Add(c.Entity);
@@ -634,7 +772,6 @@ public static class WorldStreamingPlugin
                         if (unloadingOwners.Contains(cur.Value))
                         {
                             candidates[i] = c with { WantsLoad = false, WantsUnload = true };
-                            c.Tracked.SpawnJob = null;
                             break;
                         }
                         cur = ValueCodec.TryGetParent(world, cur.Value);
@@ -653,81 +790,34 @@ public static class WorldStreamingPlugin
                 var sceneChanged = !string.IsNullOrEmpty(t.CanonicalSceneRef) &&
                     !string.Equals(t.CanonicalSceneRef, c.CanonicalSceneRef, StringComparison.Ordinal);
                 var sceneReloaded = t.SceneHandle != 0u && renewed is not null && renewed.Contains(t.SceneHandle);
+                // The Sub-Scene no longer wants its current Scene: out of range, or its scene ref changed or was cleared.
+                var abandon = c.WantsUnload || sceneChanged || string.IsNullOrEmpty(c.CanonicalSceneRef);
+                var reload = sceneReloaded && !abandon;
 
-                if (t.PendingReload && (c.WantsUnload || sceneChanged || string.IsNullOrEmpty(c.CanonicalSceneRef)))
-                {
-                    t.PendingReload = false;
-                    if (t.DespawnJob is not null && t.CascadeRelease)
-                        t.DespawnJob.CascadeRelease = true;
-                }
+                if (t.PendingReload && abandon) t.DropReload();
 
                 // Cancel unload smoothly if source re-entered <= loadRadius for the same scene (not during a budgeted hot-reload unload).
-                if (t.State == "unloading" && c.WantsLoad && !sceneChanged && !t.PendingReload)
+                if (t.Phase == SubScenePhase.Unloading && c.WantsLoad && !sceneChanged && !t.PendingReload)
                 {
-                    var keepHandle = t.DespawnJob?.ReleaseHandle ?? t.SceneHandle;
-                    t.DespawnJob = null;
                     DespawnSubtreeLeafFirstImmediate(world, c.Entity);
-                    t.SpawnedEntities = 0u;
-                    t.TotalEntities = 0u;
-                    if (keepHandle != 0u && assets.GetState(new AssetHandle(keepHandle)) == AssetState.Ready)
-                    {
-                        t.SceneHandle = keepHandle;
-                        t.State = "loading"; // Phase B immediately prepares & starts spawning without releasing assets!
-                    }
+                    if (t.SceneHandle != 0u && assets.GetState(new AssetHandle(t.SceneHandle)) == AssetState.Ready)
+                        t.CancelUnload(); // Phase 5 immediately prepares & starts spawning without releasing assets!
                     else
-                    {
-                        t.SceneHandle = 0u;
-                        t.CanonicalSceneRef = string.Empty;
-                        t.VariantChainHandles = null;
-                        t.State = "unloaded";
-                    }
+                        t.Reset(reload: false);
                     continue;
                 }
 
                 // Clear failed state when moving out of range, changing scene ref, or hot-reloading the failed scene so retry is clean.
-                if (t.State == "failed" && (c.WantsUnload || sceneChanged || sceneReloaded || string.IsNullOrEmpty(c.CanonicalSceneRef)))
+                if (t.Phase == SubScenePhase.Failed && (abandon || sceneReloaded))
                 {
-                    var oldHandle = t.SceneHandle;
-                    var oldCascade = (c.WantsUnload || sceneChanged || string.IsNullOrEmpty(c.CanonicalSceneRef)) && t.CascadeRelease;
-                    t.State = "unloaded";
-                    t.SceneHandle = 0u;
-                    t.CanonicalSceneRef = string.Empty;
-                    t.VariantChainHandles = null;
-                    t.Error = null;
-                    t.SpawnedEntities = 0u;
-                    t.TotalEntities = 0u;
-                    t.PendingReload = sceneReloaded && !c.WantsUnload && !sceneChanged && !string.IsNullOrEmpty(c.CanonicalSceneRef);
-                    if (oldHandle != 0u && oldCascade) phase4Releases.Add(oldHandle);
+                    phase4Releases.Add(t.Reset(reload));
                     continue;
                 }
 
-                var triggerUnload =
-                    ((t.State is "loaded" or "spawning" or "loading") && (c.WantsUnload || sceneChanged)) ||
-                    ((t.State is "loaded" or "spawning") && sceneReloaded);
-                if (triggerUnload)
+                if (((t.Phase is SubScenePhase.Loaded or SubScenePhase.Spawning or SubScenePhase.Loading) && abandon) ||
+                    ((t.Phase is SubScenePhase.Loaded or SubScenePhase.Spawning) && sceneReloaded))
                 {
-                    t.SpawnJob = null;
-                    t.PendingReload = sceneReloaded && !c.WantsUnload && !sceneChanged && !string.IsNullOrEmpty(c.CanonicalSceneRef);
-                    var oldHandle = t.SceneHandle;
-                    var oldCascade = (c.WantsUnload || sceneChanged) && t.CascadeRelease;
-                    var bfs = CollectSubtreeBfs(world, c.Entity);
-                    if (bfs.Count > 0)
-                    {
-                        t.DespawnJob = new StagedDespawnJob(bfs, oldHandle, oldCascade);
-                        t.State = "unloading";
-                        t.SpawnedEntities = (uint)bfs.Count;
-                    }
-                    else
-                    {
-                        t.State = "unloaded";
-                        t.SceneHandle = 0u;
-                        t.CanonicalSceneRef = string.Empty;
-                        t.VariantChainHandles = null;
-                        t.SpawnedEntities = 0u;
-                        t.TotalEntities = 0u;
-                        t.Error = null;
-                        if (oldHandle != 0u && oldCascade) phase4Releases.Add(oldHandle);
-                    }
+                    phase4Releases.Add(t.BeginUnload(CollectSubtreeBfs(world, c.Entity), reload));
                 }
             }
 
@@ -737,7 +827,7 @@ public static class WorldStreamingPlugin
                 var c = candidates[i];
                 if (!world.Alive(c.Entity)) continue;
                 var t = c.Tracked;
-                if (t.State != "unloading" || t.DespawnJob is not { } job) continue;
+                if (t.Phase != SubScenePhase.Unloading || t.DespawnJob is not { } job) continue;
 
                 while (despawnBudget > 0 && job.RemainingIndex >= 0)
                 {
@@ -749,32 +839,9 @@ public static class WorldStreamingPlugin
 
                 // Re-check in case external gameplay spawned extra children during unload.
                 if (job.RemainingIndex < 0)
-                {
-                    var leftover = CollectSubtreeBfs(world, c.Entity);
-                    if (leftover.Count > 0)
-                    {
-                        t.DespawnJob = new StagedDespawnJob(leftover, job.ReleaseHandle, job.CascadeRelease);
-                        t.SpawnedEntities = (uint)leftover.Count;
-                    }
-                    else
-                    {
-                        var relHandle = job.ReleaseHandle;
-                        var relCascade = job.CascadeRelease;
-                        t.DespawnJob = null;
-                        t.State = "unloaded";
-                        t.SceneHandle = 0u;
-                        t.CanonicalSceneRef = string.Empty;
-                        t.VariantChainHandles = null;
-                        t.SpawnedEntities = 0u;
-                        t.TotalEntities = 0u;
-                        t.Error = null;
-                        if (relHandle != 0u && relCascade) phase4Releases.Add(relHandle);
-                    }
-                }
+                    phase4Releases.Add(t.BeginUnload(CollectSubtreeBfs(world, c.Entity), t.PendingReload));
                 else
-                {
                     t.SpawnedEntities = (uint)(job.RemainingIndex + 1);
-                }
             }
 
             // Reclaim tracked records & assets for any nested SubScenes despawned by an unloading ancestor in Phase 4.
@@ -782,12 +849,7 @@ public static class WorldStreamingPlugin
             {
                 var c = candidates[i];
                 if (world.Alive(c.Entity)) continue;
-                var t = c.Tracked;
-                if (!runtime.Tracked.Remove(c.Entity)) continue;
-                var relHandle = t.DespawnJob?.ReleaseHandle ?? t.SceneHandle;
-                var relCascade = t.DespawnJob?.CascadeRelease ?? t.CascadeRelease;
-                if (relHandle != 0u && relCascade)
-                    phase4Releases.Add(relHandle);
+                if (runtime.Tracked.Remove(c.Entity)) phase4Releases.Add(c.Tracked.ReleaseHandle);
             }
 
             TrySafeCascadeReleaseBatch(world, assets, runtime, phase4Releases);
@@ -798,28 +860,23 @@ public static class WorldStreamingPlugin
                 var c = candidates[i];
                 if (!world.Alive(c.Entity)) continue;
                 var t = c.Tracked;
-                if (t.State != "loading") continue;
+                if (t.Phase != SubScenePhase.Loading) continue;
                 var handle = t.SceneHandle;
                 var info = handle != 0u ? assets.GetInfo(handle) : null;
                 if (info is null)
                 {
-                    t.State = "failed";
-                    t.Error = $"Scene handle {handle} is unknown.";
+                    t.Fail($"Scene handle {handle} is unknown.");
                     continue;
                 }
                 if (info.State == AssetState.Failed)
                 {
-                    t.State = "failed";
-                    t.Error = $"Scene {info.Ref} failed: {info.Error}";
+                    t.Fail($"Scene {info.Ref} failed: {info.Error}");
                     ctx.Logger.Error($"Sub-Scene {c.Entity} failed to load {info.Ref}: {info.Error}");
                     continue;
                 }
                 if (info.State == AssetState.Released)
                 {
-                    t.State = "unloaded";
-                    t.SceneHandle = 0u;
-                    t.CanonicalSceneRef = string.Empty;
-                    t.VariantChainHandles = null;
+                    t.Reset(reload: false); // Already released: nothing left to release.
                     continue;
                 }
                 if (info.State != AssetState.Ready) continue;
@@ -828,24 +885,16 @@ public static class WorldStreamingPlugin
                 {
                     var resolved = SceneSpawn.Resolve(world, handle, null, c.Entity);
                     if (resolved.Status == SceneSpawnStatus.NotReady) continue;
-
-                    t.VariantChainHandles = resolved.VariantChain;
                     if (resolved.Status == SceneSpawnStatus.InsideSameScene)
                         throw new SceneError("scene", $"Sub-Scene {c.Entity} cannot spawn {info.Ref}: it is inside an ancestor of the same Scene");
                     if (resolved.Status == SceneSpawnStatus.AncestorInVariantChain)
                         throw new SceneError("base", $"Sub-Scene {c.Entity} cannot spawn {info.Ref}: its Variant chain contains an ancestor Scene");
 
-                    t.SpawnJob = new SceneSpawn.Job(world, resolved.Plan!);
-                    t.State = "spawning";
-                    t.SpawnedEntities = 0u;
-                    t.TotalEntities = (uint)resolved.Plan!.Count;
-                    t.Error = null;
+                    t.Promote(new SceneSpawn.Job(world, resolved.Plan!), resolved.VariantChain, resolved.Plan!.Count);
                 }
                 catch (Exception ex)
                 {
-                    t.SpawnJob = null;
-                    t.State = "failed";
-                    t.Error = ex.Message;
+                    t.Fail(ex.Message);
                     ctx.Logger.Error($"Sub-Scene {c.Entity} cannot spawn {info.Ref}: {ex.Message}");
                 }
             }
@@ -854,7 +903,7 @@ public static class WorldStreamingPlugin
             var inFlightLoads = 0u;
             for (var i = 0; i < candidates.Count; i++)
             {
-                if (world.Alive(candidates[i].Entity) && candidates[i].Tracked.State == "loading") inFlightLoads++;
+                if (world.Alive(candidates[i].Entity) && candidates[i].Tracked.Phase == SubScenePhase.Loading) inFlightLoads++;
             }
 
             for (var i = 0; i < candidates.Count; i++)
@@ -863,53 +912,30 @@ public static class WorldStreamingPlugin
                 if (!world.Alive(c.Entity)) continue;
                 var t = c.Tracked;
                 var shouldLoad = c.WantsLoad || (t.PendingReload && !c.WantsUnload);
-                if (t.State != "unloaded" || !shouldLoad || string.IsNullOrEmpty(c.CanonicalSceneRef))
+                if (t.Phase != SubScenePhase.Unloaded || !shouldLoad || string.IsNullOrEmpty(c.CanonicalSceneRef))
                     continue;
                 if (inFlightLoads >= maxConcurrentLoads) break;
 
-                t.PendingReload = false;
                 try
                 {
+                    // A Scene already loaded inside an ancestor of the same Scene fails without another load request.
                     var existingHandle = assets.Lookup(c.CanonicalSceneRef);
-                    if (existingHandle.HasValue && SceneSpawn.IsInsideSameScene(world, c.Entity, existingHandle.Value))
+                    var inside = existingHandle.HasValue && SceneSpawn.IsInsideSameScene(world, c.Entity, existingHandle.Value);
+                    var handle = inside ? existingHandle.GetValueOrDefault() : assets.Load(c.CanonicalSceneRef);
+                    inside = inside || SceneSpawn.IsInsideSameScene(world, c.Entity, handle);
+                    t.BeginLoad(c.CanonicalSceneRef, handle, c.CascadeRelease);
+                    if (inside)
                     {
-                        t.State = "failed";
-                        t.SceneHandle = existingHandle.Value;
-                        t.CanonicalSceneRef = c.CanonicalSceneRef;
-                        t.CascadeRelease = c.CascadeRelease;
-                        t.Error = $"Sub-Scene {c.Entity} cannot load {c.CanonicalSceneRef}: it is inside an ancestor of the same Scene.";
-                        ctx.Logger.Error(t.Error);
+                        t.Fail($"Sub-Scene {c.Entity} cannot load {c.CanonicalSceneRef}: it is inside an ancestor of the same Scene.");
+                        ctx.Logger.Error(t.Error!);
                         continue;
                     }
-
-                    var handle = assets.Load(c.CanonicalSceneRef);
-                    if (SceneSpawn.IsInsideSameScene(world, c.Entity, handle))
-                    {
-                        t.State = "failed";
-                        t.SceneHandle = handle;
-                        t.CanonicalSceneRef = c.CanonicalSceneRef;
-                        t.CascadeRelease = c.CascadeRelease;
-                        t.Error = $"Sub-Scene {c.Entity} cannot load {c.CanonicalSceneRef}: it is inside an ancestor of the same Scene.";
-                        ctx.Logger.Error(t.Error);
-                        continue;
-                    }
-
-                    t.CanonicalSceneRef = c.CanonicalSceneRef;
-                    t.SceneHandle = handle;
-                    t.CascadeRelease = c.CascadeRelease;
-                    t.VariantChainHandles = null;
-                    t.Error = null;
-                    t.SpawnedEntities = 0u;
-                    t.TotalEntities = 0u;
-                    t.State = "loading";
                     inFlightLoads++;
                 }
                 catch (Exception ex)
                 {
-                    t.State = "failed";
-                    t.CanonicalSceneRef = c.CanonicalSceneRef;
-                    t.CascadeRelease = c.CascadeRelease;
-                    t.Error = ex.Message;
+                    t.BeginLoad(c.CanonicalSceneRef, 0u, c.CascadeRelease);
+                    t.Fail(ex.Message);
                     ctx.Logger.Error($"Sub-Scene {c.Entity} failed to request {c.CanonicalSceneRef}: {ex.Message}");
                 }
             }
@@ -926,7 +952,7 @@ public static class WorldStreamingPlugin
                 var c = candidates[i];
                 if (!world.Alive(c.Entity)) continue;
                 var t = c.Tracked;
-                if (t.State != "spawning" || t.SpawnJob is not { } job) continue;
+                if (t.Phase != SubScenePhase.Spawning || t.SpawnJob is not { } job) continue;
 
                 var hasSubMat = false;
 
@@ -964,19 +990,12 @@ public static class WorldStreamingPlugin
                     }
 
                     t.SpawnedEntities = (uint)job.SpawnedCount;
-                    if (job.Finish(world))
-                    {
-                        t.SpawnJob = null;
-                        t.State = "loaded";
-                    }
+                    if (job.Finish(world)) t.CompleteSpawn();
                 }
                 catch (Exception ex)
                 {
-                    t.SpawnJob = null;
                     if (world.Alive(c.Entity)) DespawnSubtreeLeafFirstImmediate(world, c.Entity);
-                    t.SpawnedEntities = 0u;
-                    t.State = "failed";
-                    t.Error = ex.Message;
+                    t.Fail(ex.Message);
                     ctx.Logger.Error($"Sub-Scene {c.Entity} failed during staged spawn: {ex.Message}");
                 }
             }
@@ -990,8 +1009,8 @@ public static class WorldStreamingPlugin
                 var c = candidates[i];
                 if (!world.Alive(c.Entity)) continue;
                 var t = c.Tracked;
-                if (t.State is "spawning" or "unloading" ||
-                    (t.State == "loading" && t.SceneHandle != 0u && assets.GetState(new AssetHandle(t.SceneHandle)) == AssetState.Ready))
+                if (t.Phase is SubScenePhase.Spawning or SubScenePhase.Unloading ||
+                    (t.Phase == SubScenePhase.Loading && t.SceneHandle != 0u && assets.GetState(new AssetHandle(t.SceneHandle)) == AssetState.Ready))
                 {
                     needRedraw = true;
                 }
@@ -1068,10 +1087,10 @@ public static class WorldStreamingPlugin
                 var subRec = world.Get(e, WorldStreamingComponents.SubScene);
                 if (subRec is null) continue;
                 var stateRec = world.Get(e, WorldStreamingComponents.SubSceneState);
-                TrackedSubScene? tracked = null;
+                SubSceneLifecycle? tracked = null;
                 runtime?.Tracked.TryGetValue(e, out tracked);
 
-                var state = stateRec is not null ? (string)stateRec["state"]! : (tracked?.State ?? "unloaded");
+                var state = stateRec is not null ? (string)stateRec["state"]! : SubSceneLifecycle.WireName(tracked?.Phase ?? SubScenePhase.Unloaded);
                 var sceneHandle = stateRec is not null ? (uint)stateRec["sceneHandle"]! : (tracked?.SceneHandle ?? 0u);
                 var spawned = stateRec is not null ? (uint)stateRec["spawnedEntities"]! : (tracked?.SpawnedEntities ?? 0u);
                 var total = stateRec is not null ? (uint)stateRec["totalEntities"]! : (tracked?.TotalEntities ?? 0u);
