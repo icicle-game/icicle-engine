@@ -1370,8 +1370,7 @@ public sealed class NativeHostTests : IDisposable
         var saveFile = Path.Combine(work, "final.scene");
         var okRun = await HeadlessRunner.RunHeadlessAsync(new RunOptions
         {
-            GamePlugin = plugin,
-            Root = work,
+            Launch = new AppLaunchInputs { GamePlugin = plugin, Root = work },
             Frames = 2,
             Shots = [new ShotRequest(1, "s1")],
             GoldenDir = goldenDir,
@@ -1388,8 +1387,7 @@ public sealed class NativeHostTests : IDisposable
         // Exit code 1: expectHash mismatch.
         var failExpect = await HeadlessRunner.RunHeadlessAsync(new RunOptions
         {
-            GamePlugin = plugin,
-            Root = work,
+            Launch = new AppLaunchInputs { GamePlugin = plugin, Root = work },
             Frames = 1,
             ExpectHash = "0000000000000000",
         });
@@ -1401,8 +1399,7 @@ public sealed class NativeHostTests : IDisposable
         await File.WriteAllTextAsync(badScript, "format = \"wrong@99\"\nsteps = []\n");
         var badInput = await HeadlessRunner.RunHeadlessAsync(new RunOptions
         {
-            GamePlugin = plugin,
-            Root = work,
+            Launch = new AppLaunchInputs { GamePlugin = plugin, Root = work },
             ScriptPath = badScript,
         });
         Assert.Equal(2, badInput.ExitCode);
@@ -1413,14 +1410,14 @@ public sealed class NativeHostTests : IDisposable
             build: (app, _) => app.AddSystems(CoreSchedules.Update, [
                 SystemDefinition.Define("test.boom", _ => throw new InvalidOperationException("kaboom")),
             ]));
-        var runtimeErr = await HeadlessRunner.RunHeadlessAsync(new RunOptions { GamePlugin = crashPlugin, Frames = 1 });
+        var runtimeErr = await HeadlessRunner.RunHeadlessAsync(new RunOptions { Launch = new AppLaunchInputs { GamePlugin = crashPlugin }, Frames = 1 });
         Assert.Equal(3, runtimeErr.ExitCode);
 
         // Exit code 4: icicle.gpu error.
         var gpuErrPlugin = new PluginDefinition(
             "test.gpuerr",
             startSync: (_, _) => throw new IcicleError(IcicleErrorCodes.Gpu, "no vulkan"));
-        var gpuErr = await HeadlessRunner.RunHeadlessAsync(new RunOptions { GamePlugin = gpuErrPlugin, Frames = 1 });
+        var gpuErr = await HeadlessRunner.RunHeadlessAsync(new RunOptions { Launch = new AppLaunchInputs { GamePlugin = gpuErrPlugin }, Frames = 1 });
         Assert.Equal(4, gpuErr.ExitCode);
 
         // DiffRuns detects exact diverging frame when seed/script differs.
@@ -1446,8 +1443,8 @@ public sealed class NativeHostTests : IDisposable
                 }),
             }),
         ]);
-        var runA = await HeadlessRunner.RunHeadlessAsync(new RunOptions { GamePlugin = plugin, Frames = 2, HashEvery = 1, Script = scriptA });
-        var runB = await HeadlessRunner.RunHeadlessAsync(new RunOptions { GamePlugin = plugin, Frames = 2, HashEvery = 1, Script = scriptB });
+        var runA = await HeadlessRunner.RunHeadlessAsync(new RunOptions { Launch = new AppLaunchInputs { GamePlugin = plugin }, Frames = 2, HashEvery = 1, Script = scriptA });
+        var runB = await HeadlessRunner.RunHeadlessAsync(new RunOptions { Launch = new AppLaunchInputs { GamePlugin = plugin }, Frames = 2, HashEvery = 1, Script = scriptB });
         var diff = await HeadlessRunner.DiffRunsAsync(runA, runB);
         Assert.Equal(1, diff.Frame);
         Assert.NotNull(diff.Differences);

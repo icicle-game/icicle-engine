@@ -963,7 +963,7 @@ public sealed class AnimGraphTests
     }
 
     [Fact]
-    public async Task AnimGraphDefaultsBoolConditionToEqTrueAndNormalizesTriggerAndBoolOperators()
+    public async Task AnimGraphAddsBoolConditionAsEqTrueAndRefitsConditionsWhenParamTypeChanges()
     {
         var graph = new AnimationGraphData(
             DefaultState: "idle",
@@ -983,21 +983,18 @@ public sealed class AnimGraphTests
                 new("idle", "walk", 0.2f),
             ]);
 
-        // Model sanitization: Float -> Trigger forces Set/1f; Trigger -> Bool normalizes Set -> Eq.
-        var withTriggerGt = AnimGraphModel.WithUpdatedTransition(
+        // Editing a transition, or changing a parameter's type, re-fits the conditions that test it.
+        var withBoolGt = AnimGraphModel.WithUpdatedTransition(
             graph, 0, 0,
-            new AnimationTransitionData("idle", "walk", 0.2f, null, [new("jump", AnimationConditionOp.Gt, 0f)]));
-        Assert.Equal(AnimationConditionOp.Set, withTriggerGt.Transitions[0].Conditions[0].Op);
-        Assert.Equal(1f, withTriggerGt.Transitions[0].Conditions[0].Value);
+            new AnimationTransitionData("idle", "walk", 0.2f, null, [new("grounded", AnimationConditionOp.Gt, 0.5f)]));
+        Assert.Equal(new AnimationConditionData("grounded", AnimationConditionOp.Eq, 1f), withBoolGt.Transitions[0].Conditions[0]);
 
-        var withBoolSet = AnimGraphModel.WithUpdatedTransition(
-            graph, 0, 0,
-            new AnimationTransitionData("idle", "walk", 0.2f, null, [new("grounded", AnimationConditionOp.Set, 1f)]));
-        Assert.Equal(AnimationConditionOp.Eq, withBoolSet.Transitions[0].Conditions[0].Op);
-
-        // Parameter type change Trigger -> Bool also normalizes Set -> Eq.
+        var withJump = graph with
+        {
+            Transitions = [new("idle", "walk", 0.2f, null, [new("jump", AnimationConditionOp.Set, 1f)])],
+        };
         var triggerToBool = AnimGraphModel.WithUpdatedParameter(
-            withTriggerGt,
+            withJump,
             "jump",
             new AnimationParameterData("jump", AnimationParameterType.Bool, 0f));
         Assert.Equal(AnimationConditionOp.Eq, triggerToBool.Transitions[0].Conditions[0].Op);
@@ -1319,55 +1316,48 @@ public sealed class AnimGraphTests
     }
 
     [Fact]
-    public void AnimGraphModelNormalizesOrderOperatorsToEqWhenParamChangesToBool()
+    public async Task AnimGraphClipFieldReportsAReferenceToAnotherKindAndWritesNothing()
     {
-        var graph = new AnimationGraphData(
-            DefaultState: "idle",
-            Parameters:
-            [
-                new("speed", AnimationParameterType.Float, 0.5f),
-                new("grounded", AnimationParameterType.Bool, 1f),
-            ],
-            States:
-            [
-                new("idle", AnimationStateKind.Clip, Clip: "icicle.animationClip:anims/idle.anim"),
-                new("run", AnimationStateKind.Clip, Clip: "icicle.animationClip:anims/run.anim"),
-            ],
-            Transitions:
-            [
-                new("idle", "run", 0.2f, null,
-                [
-                    new("speed", AnimationConditionOp.Gt, 0.5f),
-                    new("speed", AnimationConditionOp.Gte, 0.5f),
-                    new("speed", AnimationConditionOp.Lt, 0.5f),
-                    new("speed", AnimationConditionOp.Lte, 0f),
-                    new("speed", AnimationConditionOp.Eq, 1f),
-                    new("speed", AnimationConditionOp.Neq, 0f),
-                ]),
-            ]);
+        var writes = 0;
+        var harness = CreateHarness(
+            initialGraphs: new Dictionary<string, AnimationGraphData>(StringComparer.Ordinal)
+            {
+                ["anims/hero.animgraph"] = AnimGraphModel.DefaultGraph("icicle.animationClip:anims/idle.anim"),
+            },
+            onRpc: (method, _) =>
+            {
+                if (method == "asset.write") writes++;
+                return (false, null);
+            },
+            pickAsset: static (_, _, _, _) => Task.FromResult<(bool, string?)>((true, "icicle.texture:hero.png")));
 
-        var converted = AnimGraphModel.WithUpdatedParameter(
-            graph,
-            "speed",
-            new AnimationParameterData("speed", AnimationParameterType.Bool, 1f));
+        await harness.Panel.OpenedAsync();
+        Assert.True((await harness.Registry.RunAsync("animgraph.open", new JsonObject { ["path"] = "anims/hero.animgraph" })).Ok);
+        await harness.WaitUntilAsync(() => harness.Tree.FindKey("node:idle") is not null);
+        Assert.True((await harness.Registry.RunAsync("animgraph.add-state", new JsonObject { ["name"] = "run", ["kind"] = "clip" })).Ok);
+        await harness.WaitUntilAsync(() => harness.Tree.FindKey("ag/state/0/run/clip") is not null);
+        var before = harness.Docs["anims/hero.animgraph"].DeepClone();
+        var (writesBefore, undoBefore) = (writes, harness.Main.Undo.Position);
 
-        var conds = converted.Transitions[0].Conditions;
-        Assert.Equal(AnimationConditionOp.Eq, conds[0].Op);
-        Assert.Equal(1f, conds[0].Value);
-        Assert.Equal(AnimationConditionOp.Eq, conds[1].Op);
-        Assert.Equal(AnimationConditionOp.Eq, conds[2].Op);
-        Assert.Equal(AnimationConditionOp.Eq, conds[3].Op);
-        Assert.Equal(0f, conds[3].Value);
-        Assert.Equal(AnimationConditionOp.Eq, conds[4].Op);
-        Assert.Equal(AnimationConditionOp.Neq, conds[5].Op);
+        FindNode(harness.Tree.FindKey("ag/state/0/run/clip")!.Node, "asset")!.OnClick!(
+            new UiPointerEvent("asset", "asset", null, 0, 0, 0, InputModifier.None, 1, () => { }, _ => { }));
+        await harness.WaitUntilAsync(() => harness.Toasts.Count > 0);
 
-        var switchedParam = AnimGraphModel.WithUpdatedTransition(
-            graph,
-            0,
-            0,
-            new AnimationTransitionData("idle", "run", 0.2f, null, [new("grounded", AnimationConditionOp.Gt, 0.5f)]));
-        Assert.Equal(AnimationConditionOp.Eq, switchedParam.Transitions[0].Conditions[0].Op);
-        Assert.Equal(1f, switchedParam.Transitions[0].Conditions[0].Value);
+        var toast = Assert.Single(harness.Toasts);
+        Assert.Equal(ToastKind.Error, toast.Kind);
+        Assert.Contains("icicle.animationClip", toast.Detail, StringComparison.Ordinal);
+
+        // The add-state command's clip argument goes through the same rule and fails as a command.
+        Assert.False((await harness.Registry.RunAsync("animgraph.add-state", new JsonObject
+        {
+            ["name"] = "hit",
+            ["clip"] = "icicle.texture:hero.png",
+        })).Ok);
+
+        harness.PumpFrames(2);
+        Assert.Equal(writesBefore, writes);
+        Assert.Equal(undoBefore, harness.Main.Undo.Position);
+        Assert.True(JsonNode.DeepEquals(before, harness.Docs["anims/hero.animgraph"]));
     }
 
     private static UiNode? FindNode(UiNode root, string key)
@@ -1416,6 +1406,7 @@ public sealed class AnimGraphTests
         public required UiTree Tree { get; init; }
         public required MemoryAnimLayoutStore Store { get; init; }
         public required Dictionary<string, JsonObject> Docs { get; init; }
+        public required List<EditorToast> Toasts { get; init; }
 
         public AnimationGraphData Graph(string path) => AnimGraphModel.FromJson(Docs[path], path);
         public bool HasGraph(string path) => Docs.ContainsKey(path);
@@ -1519,7 +1510,8 @@ public sealed class AnimGraphTests
             Task.FromResult<(bool, T?)>((false, default));
         public Task<string?> InputBoxAsync(InputBoxSpec spec) => Task.FromResult<string?>(null);
         public void Status(Func<MessageCatalog, string> receipt) { }
-        public void Toast(EditorToast toast) { }
+        public List<EditorToast> Toasts { get; } = [];
+        public void Toast(EditorToast toast) => Toasts.Add(toast);
     }
 
     private static AnimGraphHarness CreateHarness(
@@ -1532,7 +1524,8 @@ public sealed class AnimGraphTests
         ILayoutStore? storeOverride = null,
         Action? onRebuild = null,
         double treeWidth = 1024,
-        double treeHeight = 520)
+        double treeHeight = 520,
+        Func<CommandContext, string, string?, string?, Task<(bool Picked, string? Ref)>>? pickAsset = null)
     {
         var docs = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
         var generations = new Dictionary<string, long>(StringComparer.Ordinal);
@@ -1661,7 +1654,8 @@ public sealed class AnimGraphTests
             Store: activeStore,
             Selection: () => selection.Current,
             Playing: isPlaying,
-            Game: main));
+            Game: main,
+            PickAssetAsync: pickAsset));
         panel.Register(registry);
 
         var tokens = DesignTokens.Resolve(UiThemes.BuiltinTheme(UiThemes.DefaultThemeId)!);
@@ -1692,6 +1686,7 @@ public sealed class AnimGraphTests
             Tree = tree,
             Store = store,
             Docs = docs,
+            Toasts = services.Toasts,
         };
     }
 }
