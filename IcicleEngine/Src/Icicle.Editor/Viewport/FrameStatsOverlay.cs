@@ -79,36 +79,6 @@ public sealed class FrameStatsOverlay
     /// <summary>Bumped whenever what <see cref="BuildCorner"/> or <see cref="BuildTables"/> return may change.</summary>
     public int Version { get; private set; }
 
-    /// <summary>Builds <c>render.set_screen_layout</c> parameters inset clear of viewport toolbars and compass.</summary>
-    public static JsonObject ScreenLayout(DesignTokens tokens, double scale, string window, double bottom = 0.0)
-    {
-        ArgumentNullException.ThrowIfNull(tokens);
-        var top = ChromeInset + tokens.Size.Toolbar + ChromeInset;
-        var inset = new JsonObject { ["top"] = top };
-        if (bottom > 0.0) inset["bottom"] = bottom + 2.0 * ChromeInset;
-        return new JsonObject
-        {
-            ["window"] = window,
-            ["scale"] = scale,
-            ["inset"] = inset,
-        };
-    }
-
-    /// <summary>Builds <c>render.set_screen_layout</c> parameters with explicit logical edge insets.</summary>
-    public static JsonObject ScreenLayout(double scale, string window, double top, double right, double bottom, double left) =>
-        new()
-        {
-            ["window"] = window,
-            ["scale"] = scale,
-            ["inset"] = new JsonObject
-            {
-                ["top"] = top,
-                ["right"] = right,
-                ["bottom"] = bottom,
-                ["left"] = left,
-            },
-        };
-
     /// <summary>Once per frame: polls while <paramref name="shown"/>, and holds GPU pass timing while the <c>gpu</c> table is shown.</summary>
     public void Frame(double now, bool shown)
     {

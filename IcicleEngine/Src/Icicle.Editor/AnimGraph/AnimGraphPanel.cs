@@ -31,8 +31,7 @@ public sealed record AnimGraphOptions(
     ILayoutStore? Store = null,
     Func<CommandContext, string, string?, string?, Task<(bool Picked, string? Ref)>>? PickAssetAsync = null,
     Func<Selection<string>>? Selection = null,
-    Func<bool>? Playing = null,
-    AppSession? Game = null,
+    PlaySession? Play = null,
     Func<Task>? RelistAssets = null,
     Func<string?>? AssetsDir = null);
 
@@ -245,7 +244,6 @@ public sealed class AnimGraphPanel : IEditorPanel
     private DesignTokens? _tokens;
     private EditorCommandRegistry? _registry;
     private string _drawnFor = SizeOf(null);
-    private bool _playing;
     private RuntimeSnapshot? _runtime;
     private bool _pollingRuntime;
     private double _lastPollMs = double.NegativeInfinity;
@@ -254,7 +252,8 @@ public sealed class AnimGraphPanel : IEditorPanel
     public AnimGraphPanel(AnimGraphOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
-        _playing = options.Playing?.Invoke() ?? false;
+        options.Play?.OnEntered(PlayChanged);
+        options.Play?.OnLeft(PlayChanged);
         _gestures = new FieldGestures(
             options.Now,
             () => _tokens?.Motion.Delay.KeyBurst ?? KeyBurstTracker.DefaultWindowMs);
@@ -316,15 +315,6 @@ public sealed class AnimGraphPanel : IEditorPanel
     {
         get
         {
-            var isPlaying = _options.Playing?.Invoke() ?? false;
-            if (isPlaying != _playing)
-            {
-                _playing = isPlaying;
-                if (!isPlaying)
-                    _runtime = null;
-                _lastPollMs = double.NegativeInfinity;
-                _version++;
-            }
             var c = CanvasBox();
             if (!string.Equals(SizeOf(c), _drawnFor, StringComparison.Ordinal))
                 _version++;
@@ -408,24 +398,14 @@ public sealed class AnimGraphPanel : IEditorPanel
         _open?.Frame();
 
         var active = _options.Selection?.Invoke().Active;
-        var playing = _options.Playing?.Invoke() ?? false;
-        if (playing != _playing)
-        {
-            _playing = playing;
-            if (!playing)
-                _runtime = null;
-            _lastPollMs = double.NegativeInfinity;
-            Bump();
-        }
-
-        var key = $"{(playing ? "1" : "0")}:{active ?? string.Empty}";
+        var key = $"{(IsPlaying ? "1" : "0")}:{active ?? string.Empty}";
         if (!string.Equals(key, _followed, StringComparison.Ordinal))
         {
             _followed = key;
             EditorAsync.Track(FollowAsync(active), "animgraph.follow");
         }
 
-        if (_playing && _target is ControllerTarget ct && !_pollingRuntime)
+        if (IsPlaying && _target is ControllerTarget ct && !_pollingRuntime)
         {
             var now = _options.Now();
             if (_runtime is null || now - _lastPollMs >= RuntimePollIntervalMs)
@@ -448,16 +428,21 @@ public sealed class AnimGraphPanel : IEditorPanel
 
     // ---- Target & Play Mode polling ----
 
-    private AppSession ActiveSession() =>
-        _playing && _options.Game is not null ? _options.Game : _options.Main;
+    private bool IsPlaying => _options.Play?.Playing ?? false;
+
+    private AppSession ActiveSession() => _options.Play?.Shown ?? _options.Main;
+
+    private void PlayChanged()
+    {
+        if (!IsPlaying)
+            _runtime = null;
+        _lastPollMs = double.NegativeInfinity;
+        Bump();
+    }
 
     private async Task<TargetState> ReadTargetAsync(string id)
     {
-        var app = (_options.Playing?.Invoke() ?? false) &&
-            _options.Game is not null &&
-            SelectionIds.TryParseEntityNumber(id, out _)
-            ? _options.Game
-            : _options.Main;
+        var app = _options.Play?.AppOf(id) ?? _options.Main;
 
         JsonObject? res;
         try
@@ -539,7 +524,7 @@ public sealed class AnimGraphPanel : IEditorPanel
             var res = await ActiveSession().CallAsync(
                 "animation.controller_state",
                 new JsonObject { ["entity"] = target.Entity.DeepClone() }) as JsonObject;
-            if (gen != _resolving || !_playing || !SameTarget(_target, target)) return;
+            if (gen != _resolving || !IsPlaying || !SameTarget(_target, target)) return;
             var next = ParseRuntimeSnapshot(res);
             if ((next is null && _runtime is not null) || (next is not null && !next.ContentEquals(_runtime)))
             {
@@ -607,7 +592,7 @@ public sealed class AnimGraphPanel : IEditorPanel
 
     private async Task SetRuntimeParameterAsync(string paramName, JsonNode value)
     {
-        if (!_playing || _target is not ControllerTarget ct) return;
+        if (!IsPlaying || _target is not ControllerTarget ct) return;
         var gen = _resolving;
         try
         {
@@ -617,7 +602,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                 ["name"] = paramName,
                 ["value"] = value.DeepClone(),
             });
-            if (gen != _resolving || !_playing || !SameTarget(_target, ct)) return;
+            if (gen != _resolving || !IsPlaying || !SameTarget(_target, ct)) return;
             _lastPollMs = double.NegativeInfinity;
             if (!_pollingRuntime)
                 await PollRuntimeAsync(ct);
@@ -1180,7 +1165,7 @@ public sealed class AnimGraphPanel : IEditorPanel
             });
         }
 
-        if (_playing)
+        if (IsPlaying)
         {
             tabs.Add(new UiNode
             {
@@ -1288,7 +1273,7 @@ public sealed class AnimGraphPanel : IEditorPanel
         var transitions = AnimGraphModel.TransitionsOf(graph, layer);
         var defaultState = AnimGraphModel.DefaultStateOf(graph, layer);
         var hasAny = AnimGraphModel.HasAnyStateTransitions(transitions);
-        var layerRuntime = _playing ? _runtime?.LayerAt(layer) : null;
+        var layerRuntime = IsPlaying ? _runtime?.LayerAt(layer) : null;
 
         var strokes = BuildGrid(t, v, width, height);
         var curves = AnimGraphModel.BuildTransitionCurves(states, transitions, id => PositionOf(graph, layer, id), v);
@@ -2520,7 +2505,7 @@ public sealed class AnimGraphPanel : IEditorPanel
         var t = ctx.Tokens;
         var msg = ctx.Messages;
         var fields = _options.Fields;
-        var liveControls = _playing && _target is ControllerTarget;
+        var liveControls = IsPlaying && _target is ControllerTarget;
 
         var rows = new List<UiNode>
         {

@@ -431,6 +431,10 @@ _Avoid_: View, Window, Split, Pane
 Editor 中预览和编辑 Animation Clip 的 Panel：选择 Clip、拖动或播放时间、每个 Channel 一条轨道显示关键帧；移动、删除、添加 `.anim` 文件里的关键帧（每次手势一个 Undo Group）；Edit Mode 下播放头驱动 Pose Preview，Play 时播放头跟随 Play App 的 Animation Player，`.anim` 文件仍可编辑（资产是文件，不属于被 Play 的 World），写 Edit App 的 World 的操作（加 Animation Player、指定 Clip、转为可编辑）要等停止。
 _Avoid_: Dopesheet（那只是其中一部分）, Sequencer, Animation window
 
+**Render State Lease**:
+Editor 里一个持有者（某个 Panel 或拖放）对某个 App 的一份渲染侧状态的独占持有，按范围分三种：Window lease 管一个 Window 的存在、启停、尺寸、View Override、View Mode、Ground Grid 与 Screen Message 的版面；layer lease 管一个 Highlight 或 Debug Draw 图层和它画在哪些 Window 上；App lease 管整个 App 的 Render Hiding。同一份状态只能有一个持有者；App 被替换后，持有者的状态会重新送到新的 App。
+_Avoid_: Sync, Sync key, Render state cache
+
 **Game View**:
 Editor 中显示 Play App 主画面的 Panel，按所选的尺寸（自由、宽高比或固定分辨率）和缩放呈现；它不点选，焦点在它上面时按键留给游戏。
 _Avoid_: Game window, Game panel, Play view

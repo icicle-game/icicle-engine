@@ -405,7 +405,6 @@ public sealed class AnimGraphTests
         (graph, _) = AnimGraphModel.WithAddedParameter(graph, "jump", AnimationParameterType.Trigger, 0f);
         (graph, _) = AnimGraphModel.WithAddedTransition(graph, 0, "idle", "run", 0.25f);
 
-        var playing = false;
         var nowMs = 0.0;
         var setParamCalls = new List<(string Name, JsonNode? Value)>();
         var runtimeState = new JsonObject
@@ -440,7 +439,6 @@ public sealed class AnimGraphTests
             {
                 ["hero"] = "icicle.animationGraph:anims/hero.animgraph",
             },
-            isPlaying: () => playing,
             now: () => nowMs,
             onRpc: (method, p) =>
             {
@@ -460,8 +458,8 @@ public sealed class AnimGraphTests
         harness.PumpFrames(2);
 
         // Enter Play Mode -> polls animation.controller_state and renders transition progress bar & live trigger.
-        playing = true;
         nowMs = 100.0;
+        await harness.Play.ToggleAsync(nowMs);
         await harness.WaitUntilAsync(() =>
         {
             nowMs += 100.0;
@@ -488,8 +486,8 @@ public sealed class AnimGraphTests
         harness.PumpFrames(2);
 
         // Exit Play Mode cleanly.
-        playing = false;
         nowMs += 200.0;
+        await harness.Play.ToggleAsync(nowMs);
         harness.PumpFrames(2);
         Assert.Null(harness.Tree.FindKey("trigger:jump"));
     }
@@ -620,7 +618,6 @@ public sealed class AnimGraphTests
         (graph, _) = AnimGraphModel.WithAddedState(graph, 0, "run");
         (graph, _) = AnimGraphModel.WithAddedTransition(graph, 0, "idle", "run", 0.25f);
 
-        var playing = true;
         var nowMs = 0.0;
         var runtimeState = new JsonObject
         {
@@ -649,11 +646,11 @@ public sealed class AnimGraphTests
             {
                 ["hero"] = "icicle.animationGraph:anims/hero.animgraph",
             },
-            isPlaying: () => playing,
             now: () => nowMs,
             onRpc: (method, _) => method == "animation.controller_state"
                 ? (true, runtimeState.DeepClone())
                 : (false, null));
+        await harness.Play.ToggleAsync();
 
         await harness.Panel.OpenedAsync();
         harness.Selection.Set(SelectionOps.Of(["hero"], "hero", StringComparer.Ordinal));
@@ -843,7 +840,6 @@ public sealed class AnimGraphTests
         var graph = AnimGraphModel.DefaultGraph("icicle.animationClip:anims/idle.anim");
         (graph, _) = AnimGraphModel.WithAddedState(graph, 0, "run");
 
-        var playing = true;
         var nowMs = 0.0;
         var stalePollStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseStalePoll = new TaskCompletionSource<JsonNode?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -881,7 +877,6 @@ public sealed class AnimGraphTests
                 ["heroA"] = "icicle.animationGraph:anims/hero.animgraph",
                 ["heroB"] = "icicle.animationGraph:anims/hero.animgraph",
             },
-            isPlaying: () => playing,
             now: () => nowMs,
             storeOverride: store,
             onRpcAsync: async (method, p, next) =>
@@ -906,6 +901,7 @@ public sealed class AnimGraphTests
                 }
                 return await next();
             });
+        await harness.Play.ToggleAsync();
 
         // Race 1: Project A's OpenedAsync store read completes AFTER Project B's OpenedAsync.
         var openA = harness.Panel.OpenedAsync();
@@ -1416,6 +1412,7 @@ public sealed class AnimGraphTests
         public required UiTree Tree { get; init; }
         public required MemoryAnimLayoutStore Store { get; init; }
         public required Dictionary<string, JsonObject> Docs { get; init; }
+        public required CorePanelTestHarness.PlayDriver Play { get; init; }
 
         public AnimationGraphData Graph(string path) => AnimGraphModel.FromJson(Docs[path], path);
         public bool HasGraph(string path) => Docs.ContainsKey(path);
@@ -1525,7 +1522,6 @@ public sealed class AnimGraphTests
     private static AnimGraphHarness CreateHarness(
         Dictionary<string, AnimationGraphData> initialGraphs,
         Dictionary<string, string>? entityControllers = null,
-        Func<bool>? isPlaying = null,
         Func<double>? now = null,
         Func<string, JsonObject?, (bool Handled, JsonNode? Result)>? onRpc = null,
         Func<string, JsonObject?, Func<Task<JsonNode?>>, Task<JsonNode?>>? onRpcAsync = null,
@@ -1638,6 +1634,7 @@ public sealed class AnimGraphTests
 
         var store = new MemoryAnimLayoutStore();
         var activeStore = storeOverride ?? store;
+        var play = new CorePanelTestHarness.PlayDriver(main, main);
         var services = new AnimTestServices(selection, main);
         var registry = new EditorCommandRegistry(() => services, () => main.Undo);
         registry.Register(new EditorCommand(
@@ -1660,8 +1657,7 @@ public sealed class AnimGraphTests
             Now: now ?? (() => 0.0),
             Store: activeStore,
             Selection: () => selection.Current,
-            Playing: isPlaying,
-            Game: main));
+            Play: play.Session));
         panel.Register(registry);
 
         var tokens = DesignTokens.Resolve(UiThemes.BuiltinTheme(UiThemes.DefaultThemeId)!);
@@ -1692,6 +1688,7 @@ public sealed class AnimGraphTests
             Tree = tree,
             Store = store,
             Docs = docs,
+            Play = play,
         };
     }
 }

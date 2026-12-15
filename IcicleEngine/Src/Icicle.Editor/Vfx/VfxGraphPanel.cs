@@ -34,8 +34,7 @@ public sealed record VfxGraphOptions(
     Func<string, string, Task<string?>>? RefFromTextAsync = null,
     Func<ShownAsset, string, IReadOnlyList<MenuEntry>>? AssetMenuEntries = null,
     Func<Selection<string>>? Selection = null,
-    Func<bool>? Playing = null,
-    AppSession? Game = null,
+    PlaySession? Play = null,
     Func<Task>? RelistAssets = null,
     Func<string?>? AssetsDir = null);
 
@@ -384,13 +383,13 @@ public sealed class VfxGraphPanel : IEditorPanel
     private DesignTokens? _tokens;
     private EditorCommandRegistry? _registry;
     private string _drawnFor = string.Empty;
-    private bool _playing;
     private int _version;
 
     public VfxGraphPanel(VfxGraphOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
-        _playing = options.Playing?.Invoke() ?? false;
+        options.Play?.OnEntered(Bump);
+        options.Play?.OnLeft(Bump);
         _gestures = new FieldGestures(
             options.Now,
             () => _tokens?.Motion.Delay.KeyBurst ?? KeyBurstTracker.DefaultWindowMs);
@@ -451,12 +450,6 @@ public sealed class VfxGraphPanel : IEditorPanel
     {
         get
         {
-            var isPlaying = _options.Playing?.Invoke() ?? false;
-            if (isPlaying != _playing)
-            {
-                _playing = isPlaying;
-                _version++;
-            }
             var c = CanvasBox();
             if (c is not null && !string.Equals(SizeOf(c), _drawnFor, StringComparison.Ordinal))
                 _version++;
@@ -466,6 +459,8 @@ public sealed class VfxGraphPanel : IEditorPanel
 
     /// <summary>Marks the panel's build boundary dirty when owned <see cref="EditorFields"/> updates inline text.</summary>
     public void Invalidate() => _version++;
+
+    private bool IsPlaying => _options.Play?.Playing ?? false;
 
     private void Bump()
     {
@@ -704,11 +699,7 @@ public sealed class VfxGraphPanel : IEditorPanel
 
     private async Task<TargetState> ReadTargetAsync(string active)
     {
-        var app = (_options.Playing?.Invoke() ?? false) &&
-            _options.Game is not null &&
-            SelectionIds.TryParseEntityNumber(active, out _)
-            ? _options.Game
-            : _options.Main;
+        var app = _options.Play?.AppOf(active) ?? _options.Main;
 
         JsonObject? read;
         try
@@ -2136,7 +2127,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             .ToList();
 
         var unassignedEntity = _target is ParticleTarget { EffectPath: null };
-        var canAssign = unassignedEntity && !_playing;
+        var canAssign = unassignedEntity && !IsPlaying;
         var prompt = unassignedEntity
             ? msg.Get(I18nKeys.VfxNoEffectAssigned)
             : msg.Get(I18nKeys.VfxNoAsset);
@@ -2301,16 +2292,10 @@ public sealed class VfxGraphPanel : IEditorPanel
     /// <summary>Once per frame: tracks the active Particle System entity, refreshes the open document when idle, fits newly loaded assets, and redraws when resized.</summary>
     public void Frame()
     {
-        var isPlaying = _options.Playing?.Invoke() ?? false;
-        if (isPlaying != _playing)
-        {
-            _playing = isPlaying;
-            Bump();
-        }
         if (_options.Selection is not null)
         {
             var active = _options.Selection().Active;
-            var key = string.Create(CultureInfo.InvariantCulture, $"{active}|{_options.Main.Undo.Position}|{isPlaying}");
+            var key = string.Create(CultureInfo.InvariantCulture, $"{active}|{_options.Main.Undo.Position}|{IsPlaying}");
             if (!string.Equals(key, _followed, StringComparison.Ordinal))
             {
                 _followed = key;
@@ -2418,7 +2403,7 @@ public sealed class VfxGraphPanel : IEditorPanel
                 if (_options.RelistAssets is not null) await _options.RelistAssets();
                 else await _options.Assets.PullAsync();
 
-                if (_target is ParticleTarget { EffectPath: null } pt && !(_options.Playing?.Invoke() ?? false))
+                if (_target is ParticleTarget { EffectPath: null } pt && !IsPlaying)
                 {
                     var effectRef = _options.Assets.RefOf(VfxKind, written) ?? $"{VfxKind}:{written}";
                     await ctx.CallAsync(_options.Main.Id, "world.apply", new JsonObject

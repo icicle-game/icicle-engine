@@ -71,6 +71,24 @@ public sealed record EditorCamera(
     double Far,
     double Speed);
 
+/// <summary>The part of an <see cref="EditorCamera"/> a View Override carries: everything except navigation speed.</summary>
+internal readonly record struct CameraKey(
+    Vec3D Position,
+    double Yaw,
+    double Pitch,
+    double Distance,
+    CameraProjection Projection,
+    double FovY,
+    double Near,
+    double Far)
+{
+    public static CameraKey From(EditorCamera c) =>
+        new(c.Position, c.Yaw, c.Pitch, c.Distance, c.Projection, c.FovY, c.Near, c.Far);
+
+    public EditorCamera ToCamera() =>
+        new(Position, Yaw, Pitch, Distance, Projection, FovY, Near, Far, CameraMath.DefaultSpeed);
+}
+
 /// <summary>Pure math operations for <see cref="EditorCamera"/>.</summary>
 public static class CameraMath
 {

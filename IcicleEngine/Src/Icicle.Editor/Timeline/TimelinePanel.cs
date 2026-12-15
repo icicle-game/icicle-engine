@@ -20,9 +20,8 @@ namespace Icicle.Editor.Timeline;
 public sealed record TimelineOptions(
     AppSession Main,
     IAssetCatalogue Assets,
-    AppSession Game,
+    PlaySession Play,
     Func<Selection<string>> Selection,
-    Func<bool> Playing,
     Func<UiSurface?> Surface,
     Action<EditorToast> Toast,
     Action Rebuild,
@@ -378,9 +377,7 @@ public sealed class TimelinePanel : IEditorPanel
 
     private async Task<TargetState> ReadTargetAsync(string active)
     {
-        var app = _options.Playing() && SelectionIds.TryParseEntityNumber(active, out _)
-            ? _options.Game
-            : _options.Main;
+        var app = _options.Play.AppOf(active);
         JsonNode entity = JsonValue.Create(active)!;
         JsonNode? player = null;
         JsonNode? foundInstance = null;
@@ -562,7 +559,7 @@ public sealed class TimelinePanel : IEditorPanel
     private async Task SendPoseAsync()
     {
         var entity = ActiveInstance;
-        if (!_poseDue || _posing || _reloading || _clip is null || entity is null || _options.Playing())
+        if (!_poseDue || _posing || _reloading || _clip is null || entity is null || _options.Play.Playing)
             return;
         _poseDue = false;
         _posing = true;
@@ -618,7 +615,7 @@ public sealed class TimelinePanel : IEditorPanel
         _following = true;
         try
         {
-            var read = await _options.Game.CallAsync("world.get_components", new JsonObject
+            var read = await _options.Play.Game.CallAsync("world.get_components", new JsonObject
             {
                 ["entity"] = pt.Player.DeepClone(),
                 ["components"] = JsonUtil.StringArray([PlayerComponent]),
@@ -658,7 +655,7 @@ public sealed class TimelinePanel : IEditorPanel
 
     private void Seek(double to)
     {
-        if (_options.Playing()) return;
+        if (_options.Play.Playing) return;
         _time = Math.Clamp(to, 0.0, Duration);
         RequestPose();
         Bump();
@@ -1422,7 +1419,7 @@ public sealed class TimelinePanel : IEditorPanel
     public void Frame(double dt)
     {
         var active = _options.Selection().Active;
-        var isPlayMode = _options.Playing();
+        var isPlayMode = _options.Play.Playing;
         var key = string.Create(CultureInfo.InvariantCulture, $"{active}|{_options.Main.Undo.Position}|{isPlayMode}");
         if (!string.Equals(key, _followed, StringComparison.Ordinal))
         {
@@ -1490,7 +1487,7 @@ public sealed class TimelinePanel : IEditorPanel
     // ---- Command registration (18 commands) ----
 
     private Func<MessageCatalog, string>? NeedsStop() =>
-        _options.Playing() ? static m => m.Get(I18nKeys.CommandsAvailableWhileNotPlaying) : null;
+        _options.Play.Playing ? static m => m.Get(I18nKeys.CommandsAvailableWhileNotPlaying) : null;
 
     private Func<MessageCatalog, string>? NeedsClip() =>
         _document?.Doc is null ? static m => m.Get(I18nKeys.TimelineNoClipShown) : null;

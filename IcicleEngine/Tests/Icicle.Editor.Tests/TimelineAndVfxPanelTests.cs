@@ -411,9 +411,8 @@ public sealed class TimelineAndVfxPanelTests
         var panel = new TimelinePanel(new TimelineOptions(
             Main: main,
             Assets: assets,
-            Game: game,
+            Play: CorePanelTestHarness.Play(main, game),
             Selection: () => selection.Current,
-            Playing: () => false,
             Surface: () => surface,
             Toast: _ => { },
             Rebuild: () => { },
@@ -880,8 +879,7 @@ public sealed class TimelineAndVfxPanelTests
             Rebuild: () => { },
             Now: () => 0.0,
             Selection: () => selection.Current,
-            Playing: () => false,
-            Game: game));
+            Play: CorePanelTestHarness.Play(main, game)));
         panel.Register(registry);
         await panel.OpenedAsync();
 
@@ -1087,7 +1085,6 @@ public sealed class TimelineAndVfxPanelTests
             Now: () => 0.0,
             Store: store,
             Selection: () => selection.Current,
-            Playing: () => false,
             RelistAssets: () => { assets.NotifyChanged(); return Task.CompletedTask; },
             AssetsDir: () => "Assets"));
         panel.Register(registry);
@@ -1204,7 +1201,6 @@ public sealed class TimelineAndVfxPanelTests
         var selection = new SelectionModel();
         selection.Set(SelectionOps.Of(["ps_empty"]));
         var assets = new FakeAssetCatalogue();
-        var playing = false;
 
         var main = CreateSession("main", selection, (method, p) =>
         {
@@ -1223,6 +1219,7 @@ public sealed class TimelineAndVfxPanelTests
             return Task.FromResult<JsonNode?>(new JsonObject());
         });
 
+        var play = new CorePanelTestHarness.PlayDriver(main, main);
         var services = new TestServices(selection, main);
         var registry = new EditorCommandRegistry(() => services, () => main.Undo);
         UiSurface? surface = null;
@@ -1240,7 +1237,7 @@ public sealed class TimelineAndVfxPanelTests
             Rebuild: () => { },
             Now: () => 0.0,
             Selection: () => selection.Current,
-            Playing: () => playing));
+            Play: play.Session));
         panel.Register(registry);
         await panel.OpenedAsync();
 
@@ -1270,7 +1267,7 @@ public sealed class TimelineAndVfxPanelTests
         });
 
         // Toggling Playing false -> true updates button label to "New VFX" without stale BuildBoundary.
-        playing = true;
+        await play.ToggleAsync();
         for (var i = 0; i < 4; i++)
         {
             PumpUi();
@@ -1279,7 +1276,7 @@ public sealed class TimelineAndVfxPanelTests
         Assert.Equal(MessageCatalog.EnUs.Get(I18nKeys.VfxNew), tree.FindKey("vfx.new")!.Node.Name);
 
         // Toggling Playing true -> false updates button label back to "New & Assign VFX" without stale BuildBoundary.
-        playing = false;
+        await play.ToggleAsync();
         for (var i = 0; i < 4; i++)
         {
             PumpUi();
@@ -1288,7 +1285,7 @@ public sealed class TimelineAndVfxPanelTests
         Assert.Equal(MessageCatalog.EnUs.Get(I18nKeys.VfxNewAndAssign), tree.FindKey("vfx.new")!.Node.Name);
 
         // Toggling Playing before Frame() also updates Version cleanly when UiTree rebuilds first.
-        playing = true;
+        await play.ToggleAsync();
         tree.Invalidate();
         tree.Build();
         tree.Layout();
@@ -1329,7 +1326,7 @@ public sealed class TimelineAndVfxPanelTests
 
         new Console.ConsolePanel(new Console.ConsoleOptions(_ => main.Cache, () => false, () => null, menus, () => { }, () => { })).Register(registry);
         new Profiler.ProfilerPanel(new Profiler.ProfilerOptions(() => main, () => false, () => { })).Register(registry);
-        new TimelinePanel(new TimelineOptions(main, assets, game, () => selection.Current, () => false, () => null, _ => { }, () => { }, () => { })).Register(registry);
+        new TimelinePanel(new TimelineOptions(main, assets, CorePanelTestHarness.Play(main, game), () => selection.Current, () => null, _ => { }, () => { }, () => { })).Register(registry);
         new VfxGraphPanel(new VfxGraphOptions(main, assets, fields, menus, () => null, (_, _) => { }, _ => { }, _ => { }, () => { }, () => 0.0)).Register(registry);
         new AnimGraphPanel(new AnimGraphOptions(main, assets, fields, menus, () => null, (_, _) => { }, _ => { }, () => { }, () => 0.0)).Register(registry);
 
@@ -1450,9 +1447,8 @@ public sealed class TimelineAndVfxPanelTests
         var panel = new TimelinePanel(new TimelineOptions(
             Main: main,
             Assets: assets,
-            Game: game,
+            Play: CorePanelTestHarness.Play(main, game),
             Selection: () => selection.Current,
-            Playing: () => false,
             Surface: () => null,
             Toast: _ => { },
             Rebuild: () => { },

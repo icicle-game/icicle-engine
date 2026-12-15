@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Icicle.Core.Protocol;
 using Icicle.Editor.Commands;
 using Icicle.Editor.I18n;
+using Icicle.Editor.Selection;
 using Icicle.UI.Icons;
 
 namespace Icicle.Editor;
@@ -31,13 +32,13 @@ public sealed record PlaySessionOptions(
     Func<string, string, JsonNode?, PreferenceFile, Task<bool>> Save,
     Action Changed,
     Func<Task> Leaving,
-    Action? Started = null,
-    Action? Stopped = null,
     Action<EditorToast>? Toast = null);
 
 /// <summary>
 /// Manages the Play session (<see cref="PlayApp"/>): spawns via <c>host.create_app</c>, pauses/resumes/steps,
 /// polls simulated time at 100 ms, and tears down via <c>host.dispose_app</c>, also when a clock poll fails.
+/// It routes the Editor to an App: <see cref="Shown"/> and <see cref="AppOf"/> change only when <see cref="Frame"/>
+/// tells the <see cref="OnEntered"/> and <see cref="OnLeft"/> listeners, on the frame thread and in order.
 /// </summary>
 public sealed class PlaySession
 {
@@ -45,6 +46,11 @@ public sealed class PlaySession
     private const double ClockMs = 100.0;
 
     private readonly PlaySessionOptions _options;
+    private readonly List<Action> _entered = [];
+    private readonly List<Action> _left = [];
+    // Play starts and stops wherever a command's continuation runs; true is entered, false is left.
+    private readonly Queue<bool> _transitions = new();
+    private bool _playing;
     private bool _focusGameView = true;
     private PlayState _state = PlayState.Stopped;
     private PlayClock _clock;
@@ -56,6 +62,33 @@ public sealed class PlaySession
     public PlayState State => _state;
     public bool FocusGameView => _focusGameView;
     public PlayClock Clock => _clock;
+
+    public AppSession Main => _options.Main;
+    public AppSession Game => _options.Game;
+
+    /// <summary>Whether the Editor shows the Play App: from the <see cref="OnEntered"/> listeners until the <see cref="OnLeft"/> ones.</summary>
+    public bool Playing => _playing;
+
+    /// <summary>The App the Editor shows: the Edit App, or the Play App while <see cref="Playing"/>.</summary>
+    public AppSession Shown => _playing ? _options.Game : _options.Main;
+
+    /// <summary>The App a Selection id names: a numbered <c>#n</c> id names a Play App Entity while <see cref="Playing"/>, any other id an Edit App one.</summary>
+    public AppSession AppOf(string selectionId) =>
+        _playing && SelectionIds.TryParseEntityNumber(selectionId, out _) ? _options.Game : _options.Main;
+
+    /// <summary>Runs <paramref name="listener"/> on the frame thread once <see cref="Shown"/> is the Play App.</summary>
+    public void OnEntered(Action listener)
+    {
+        ArgumentNullException.ThrowIfNull(listener);
+        _entered.Add(listener);
+    }
+
+    /// <summary>Runs <paramref name="listener"/> on the frame thread once <see cref="Shown"/> is the Edit App again.</summary>
+    public void OnLeft(Action listener)
+    {
+        ArgumentNullException.ThrowIfNull(listener);
+        _left.Add(listener);
+    }
 
     public PlaySession(PlaySessionOptions options)
     {
@@ -76,8 +109,23 @@ public sealed class PlaySession
         }
     }
 
+    /// <summary>Once per frame on the frame thread: tells the listeners every Play start and stop since the last frame, then polls the clock.</summary>
     public void Frame(double now)
     {
+        var told = false;
+        while (true)
+        {
+            bool entered;
+            lock (_transitions)
+            {
+                if (!_transitions.TryDequeue(out entered)) break;
+            }
+            _playing = entered;
+            told = true;
+            foreach (var listener in entered ? _entered : _left) listener();
+        }
+        if (told) _options.Changed();
+
         if (_state == PlayState.Stopped || _busy || _polling || now - _polled < ClockMs) return;
         _polled = now;
         _polling = true;
@@ -243,8 +291,10 @@ public sealed class PlaySession
         if (next == _state) return;
         var prev = _state;
         _state = next;
-        if (prev == PlayState.Stopped) _options.Started?.Invoke();
-        if (next == PlayState.Stopped) _options.Stopped?.Invoke();
+        if (prev == PlayState.Stopped || next == PlayState.Stopped)
+        {
+            lock (_transitions) _transitions.Enqueue(next != PlayState.Stopped);
+        }
         _options.Changed();
     }
 }
