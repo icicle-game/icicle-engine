@@ -248,7 +248,6 @@ public static class ComponentSnippet
             }
 
             // Validate derived SceneInstance targets before writing.
-            var derivedMembers = new SceneMemberRecord?[targets.Count];
             for (var t = 0; t < targets.Count; t++)
             {
                 var target = targets[t];
@@ -277,7 +276,6 @@ public static class ComponentSnippet
                     if (SceneOverrides.IsForbiddenComponent(c))
                         throw new IcicleError(IcicleErrorCodes.Forbidden, $"Cannot paste \"{c.Id}\" onto Entity {target} inside a Scene Instance subtree.", path: $"entities[{t}]");
                 }
-                derivedMembers[t] = member;
             }
 
             var toRoot = hasChildOf && (!childOfParent.HasValue || childOfParent.Value.IsNone);
@@ -293,44 +291,25 @@ public static class ComponentSnippet
                 vals[0] = full;
             }
 
-            // Pre-validate derived override serializability (relative EntityRefs & inlineable assets) before mutating any target.
-            for (var t = 0; t < targets.Count; t++)
+            var batch = new WorldOpBatch(world);
+            try
             {
-                if (derivedMembers[t] is not { } member) continue;
-                foreach (var (c, vals) in prepared)
+                for (var t = 0; t < targets.Count; t++)
                 {
-                    if (ReferenceEquals(c, CoreComponents.ChildOf) && toRoot) continue;
-                    if (SceneOverrides.IsForbiddenComponent(c) || c.IsTag) continue;
-                    _ = SceneOverrides.EncodeComponentForSceneOverrideAdd(
-                        world,
-                        c,
-                        c.IsObject ? vals[t] : vals[0],
-                        member.DirectOwner,
-                        $"entities[{t}].{c.Id}");
+                    var writes = prepared
+                        .Where(p => !(toRoot && ReferenceEquals(p.Comp, CoreComponents.ChildOf)))
+                        .Select(p => (p.Comp, p.Comp.IsObject ? p.PerTarget[t] : p.PerTarget[0]))
+                        .ToArray();
+                    batch.Write(targets[t], writes, restore: false, $"entities[{t}]");
+                    if (toRoot) batch.Remove(targets[t], [CoreComponents.ChildOf], $"entities[{t}]");
                 }
+                return new PastedSnippet(ids, unresolved, batch.Commit());
             }
-
-            var pastedComps = prepared.Select(static x => x.Comp).ToArray();
-            var values = pastedComps.Where(static c => !ReferenceEquals(c, CoreComponents.ChildOf)).ToArray();
-            var inverses = targets.Select(target => WorldOpBatch.RestoreComponents(world, target, values)).ToArray();
-            for (var t = 0; t < targets.Count; t++)
+            catch (Exception ex)
             {
-                var target = targets[t];
-                // Earlier targets can be this target's siblings. Capture each move in the order it runs.
-                if (hasChildOf) inverses[t].Add(WorldOpBatch.RestorePosition(world, target));
-                foreach (var (c, vals) in prepared)
-                {
-                    if (ReferenceEquals(c, CoreComponents.ChildOf) && toRoot) continue;
-                    world.Insert(target, c, c.IsObject ? vals[t] : vals[0]);
-                }
-                if (toRoot) world.Remove(target, CoreComponents.ChildOf);
-                if (derivedMembers[t] is { } member)
-                {
-                    SceneOverrides.RecordDerivedComponentOverrides(world, member, target, pastedComps, $"entities[{t}]");
-                }
+                batch.Rollback(ex);
+                throw;
             }
-
-            return new PastedSnippet(ids, unresolved, new JsonArray([.. inverses.Reverse().SelectMany(static ops => ops)]));
         }
         catch (SceneError ex)
         {
