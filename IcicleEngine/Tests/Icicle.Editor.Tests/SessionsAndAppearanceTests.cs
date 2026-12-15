@@ -145,7 +145,7 @@ public sealed class SessionsAndAppearanceTests
 
     private sealed class StubProjectSession : IProjectSession
     {
-        public IReadOnlyList<string> Templates { get; } = ["3d", "2d", "particles"];
+        public IReadOnlyList<ProjectTemplate> Templates { get; init; } = [new("3d", "mesh"), new("2d", "sprite"), new("particles", "vfx")];
         public string Home => "/home/dev";
         public bool SupportsPublish { get; set; } = true;
         public bool SupportsPatch { get; set; } = true;
@@ -571,6 +571,45 @@ public sealed class SessionsAndAppearanceTests
         Assert.Equal(ToastKind.Error, toast.Kind);
         Assert.Equal(MessageCatalog.EnUs.Get(I18nKeys.SettingsRecentUnreadable), toast.Text(MessageCatalog.EnUs));
         Assert.Equal(error.Message, toast.Detail);
+    }
+
+    [Fact]
+    public void StartScreenShowsEachOfferedTemplateWithItsLocalizedNameHintAndIcon()
+    {
+        var session = new StubProjectSession { Templates = [new("world-streaming", "orbit"), new("3d", "mesh")] };
+        var controller = new ProjectController(new StubProjectsHost(session, null));
+
+        var ui = controller.Build(MakeBuildContext());
+
+        var streaming = FindKey(ui, "world-streaming")!;
+        Assert.Equal("World Streaming", streaming.Name);
+        Assert.Equal("Scene Overrides, Scene Variants and budgeted Sub-Scene streaming", FindKey(streaming, "hint")!.Text!.Text);
+        Assert.Equal(UiIcons.Icon(IconName.Orbit, 20), FindKey(streaming, "icon")!.Icon);
+        var cube = FindKey(ui, "3d")!;
+        Assert.Equal("3D", cube.Name);
+        Assert.Equal("Lit scene, camera, cube", FindKey(cube, "hint")!.Text!.Text);
+        Assert.Equal(UiIcons.Icon(IconName.Mesh, 20), FindKey(cube, "icon")!.Icon);
+    }
+
+    [Fact]
+    public void StartScreenRefusesATemplateWithoutMessagesOrWithAnUnknownIcon()
+    {
+        var unnamed = new ProjectController(new StubProjectsHost(new StubProjectSession { Templates = [new("no-such-template", "mesh")] }, null));
+        Assert.Throws<KeyNotFoundException>(() => unnamed.Build(MakeBuildContext()));
+
+        var iconless = new ProjectController(new StubProjectsHost(new StubProjectSession { Templates = [new("3d", "no-such-icon")] }, null));
+        var error = Assert.Throws<InvalidOperationException>(() => iconless.Build(MakeBuildContext()));
+        Assert.Contains("no-such-icon", error.Message, StringComparison.Ordinal);
+    }
+
+    private static UiNode? FindKey(UiNode node, string key)
+    {
+        if (string.Equals(node.Key, key, StringComparison.Ordinal)) return node;
+        foreach (var child in node.Children ?? [])
+        {
+            if (FindKey(child, key) is { } found) return found;
+        }
+        return null;
     }
 
     [Fact]
