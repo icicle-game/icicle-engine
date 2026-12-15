@@ -55,7 +55,7 @@ public sealed record McpAppInputs
             Mode = Mode ?? AppMode.Play,
             Without = Without,
             Configure = Configure,
-            ExecutorMode = ExecutorMode ?? (Threads is > 1 ? Core.ExecutorMode.Parallel : Core.ExecutorMode.Single),
+            ExecutorMode = ExecutorMode,
             Threads = Threads,
             Seed = Seed ?? 0,
             GpuAdapter = GpuAdapter ?? GpuAdapterPreference.Software,
@@ -844,24 +844,11 @@ public sealed partial class McpServer
 
         var runOptions = new RunOptions
         {
-            GamePath = _options.Project,
-            GamePlugin = app.GamePlugin,
-            ScenePath = scene,
-            AssetsDir = app.AssetsDir,
-            Root = _root,
+            Launch = app.ToLaunchInputs(_options.Project) with { ScenePath = scene, Root = _root, Seed = seed, Mode = mode },
             Script = script,
             Frames = frames,
-            Seed = seed,
             Dt = dt,
             ReadOnly = _options.ReadOnly,
-            Mode = mode,
-            Without = app.Without,
-            Configure = app.Configure,
-            ExecutorMode = app.ExecutorMode ?? (app.Threads is > 1 ? ExecutorMode.Parallel : ExecutorMode.Single),
-            Threads = app.Threads,
-            GpuAdapter = app.GpuAdapter ?? GpuAdapterPreference.Software,
-            Gpu = app.Gpu,
-            ExtraPlugins = McpAppInputs.DefaultPluginsFor(app.GamePlugin, _options.Project),
         };
 
         var result = await HeadlessRunner.RunHeadlessAsync(runOptions, ct).ConfigureAwait(false);

@@ -144,11 +144,8 @@ public static class VrmPlugin
     private static readonly int ExprWeightsOff = VrmComponents.Expressions.Schema.GetField("weights").WordOffset;
     private static readonly int MorphWeightsOff = AnimationComponents.MorphWeights.Schema.GetField("weights").WordOffset;
     private static readonly int TargetIdOff = AnimationComponents.AnimationTarget.Schema.GetField("id").WordOffset;
-    private static readonly int ChildOfParentOff = CoreComponents.ChildOf.Schema.GetField("parent").WordOffset;
     private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.GetField("matrix").WordOffset;
     private static readonly int TxTransOff = CoreComponents.Transform.Schema.GetField("translation").WordOffset;
-    private static readonly int TxRotOff = CoreComponents.Transform.Schema.GetField("rotation").WordOffset;
-    private static readonly uint TxRotWMask = CoreComponents.Transform.Schema.GetField("rotation").Field.Mask![3];
     private static readonly int LookAtModeOff = VrmComponents.LookAt.Schema.GetField("mode").WordOffset;
     private static readonly int LookAtTargetOff = VrmComponents.LookAt.Schema.GetField("target").WordOffset;
     private static readonly int LookAtPointOff = VrmComponents.LookAt.Schema.GetField("point").WordOffset;
@@ -600,36 +597,10 @@ public static class VrmPlugin
         words[at + 2] = FieldSchema.FloatToCanonicalBits(v.Z);
     }
 
-    private static void WriteRotation(Span<uint> words, int at, Vector4 q)
-    {
-        words[at] = FieldSchema.FloatToCanonicalBits(q.X);
-        words[at + 1] = FieldSchema.FloatToCanonicalBits(q.Y);
-        words[at + 2] = FieldSchema.FloatToCanonicalBits(q.Z);
-        words[at + 3] = FieldSchema.FloatToCanonicalBits(q.W) ^ TxRotWMask;
-    }
-
-    private static bool TryCopyGlobalMatrix(Query globals, Entity entity, ref RowLocation loc, Span<float> dst)
-    {
-        if (!globals.Locate(entity, ref loc) || loc.Chunk is null ||
-            !loc.Chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gCol))
-            return false;
-        gCol.Floats.Slice(loc.Row * gCol.StrideWords + GtMatrixOff, 12).CopyTo(dst);
-        return true;
-    }
-
-    private static Entity? ParentOf(Entity e, Query parents, ref RowLocation loc)
-    {
-        if (!parents.Locate(e, ref loc) || loc.Chunk is null ||
-            !loc.Chunk.TryGetColumn(CoreComponents.ChildOf, out var pCol))
-            return null;
-        var p = ReadEntity(pCol.Words, loc.Row * pCol.StrideWords + ChildOfParentOff);
-        return p.IsNone ? null : p;
-    }
-
     private sealed record Segment(Entity Head, Entity Tail, List<Entity> Between);
 
     private static (List<Segment> Segments, (Entity Joint, Entity Target)? Invalid) CollectSegments(
-        Entity root, Query joints, Query parents, ref RowLocation jLoc, ref RowLocation pLoc)
+        Entity root, Query joints, Query parents, ref RowLocation jLoc)
     {
         var segments = new List<Segment>();
         var visited = new HashSet<Entity>();
@@ -641,12 +612,12 @@ public static class VrmPlugin
                 return (segments, null);
             var tail = ReadEntity(jCol.Words, jLoc.Row * jCol.StrideWords + JointNextOff);
             var between = new List<Entity>();
-            var node = ParentOf(tail, parents, ref pLoc);
+            var node = JointPose.ParentOf(parents, tail);
             while (node != head)
             {
                 if (!node.HasValue) return (segments, (head, tail));
                 between.Add(node.Value);
-                node = ParentOf(node.Value, parents, ref pLoc);
+                node = JointPose.ParentOf(parents, node.Value);
             }
             between.Reverse();
             segments.Add(new Segment(head, tail, between));
@@ -777,10 +748,8 @@ public static class VrmPlugin
             var hier = ctx.Hierarchy;
             var world = hier as World;
             var scratch = t_exprScratch ??= new ExprScratch();
+            var pose = new JointPose(nodes, globals, parents, hier);
             var tLoc = new RowLocation();
-            var gLoc = new RowLocation();
-            var nLoc = new RowLocation();
-            var pLoc = new RowLocation();
 
             ctx.Query("roots").ForEachChunk((chunk, from, to) =>
             {
@@ -798,7 +767,6 @@ public static class VrmPlugin
                 var exprStride = exprCol.StrideWords;
                 var entities = chunk.Entities;
                 Span<float> headMat = stackalloc float[12];
-                Span<float> parentMat = stackalloc float[12];
 
                 for (var row = from; row < to; row++)
                 {
@@ -815,7 +783,7 @@ public static class VrmPlugin
                     byId.Clear();
                     IndexTargetsInto(entities[row], hier, world, targets, ref tLoc, byId);
                     if (!data.Humanoid.TryGetValue("head", out var headId) || !byId.TryGetValue(headId, out var headEntity)) continue;
-                    if (!TryCopyGlobalMatrix(globals, headEntity, ref gLoc, headMat)) continue;
+                    if (!JointPose.TryGetGlobal(globals, headEntity, headMat)) continue;
 
                     Vector3 point;
                     if (mode == LookAtModePoint)
@@ -825,13 +793,8 @@ public static class VrmPlugin
                     }
                     else
                     {
-                        var tgt = ReadEntity(lookWords, lb + LookAtTargetOff);
-                        if (!globals.Locate(tgt, ref gLoc) || gLoc.Chunk is null ||
-                            !gLoc.Chunk.TryGetColumn(CoreComponents.GlobalTransform, out var tgCol))
+                        if (!JointPose.TryGetWorldPosition(globals, ReadEntity(lookWords, lb + LookAtTargetOff), out point))
                             continue;
-                        var tb = gLoc.Row * tgCol.StrideWords + GtMatrixOff;
-                        var tm = tgCol.Floats;
-                        point = new Vector3(tm[tb + 3], tm[tb + 7], tm[tb + 11]);
                     }
 
                     var headRest = data.LookAtRest?.Head ?? new Vector4(0f, 0f, 0f, 1f);
@@ -867,12 +830,9 @@ public static class VrmPlugin
                             ? MapRange(pitch, data.LookAt.VerticalDown)
                             : -MapRange(pitch, data.LookAt.VerticalUp);
 
-                        void AimEye(string bone, bool isLeft, VrmEyeRest? eyeRest, Span<float> pBuf)
+                        void AimEye(string bone, bool isLeft, VrmEyeRest? eyeRest)
                         {
                             if (!data.Humanoid.TryGetValue(bone, out var eyeId) || !byId.TryGetValue(eyeId, out var eyeEntity)) return;
-                            if (!nodes.Locate(eyeEntity, ref nLoc) || nLoc.Chunk is null ||
-                                !nLoc.Chunk.TryGetColumn(CoreComponents.Transform, out var eyeTfCol))
-                                return;
                             var hRange = (isLeft ? yaw > 0 : yaw < 0) ? data.LookAt.HorizontalOuter : data.LookAt.HorizontalInner;
                             var yawOut = Math.Sign(yaw) * MapRange(yaw, hRange);
                             var delta = YawPitch(yawOut, pitchOut);
@@ -886,14 +846,11 @@ public static class VrmPlugin
                             {
                                 rot = delta;
                             }
-                            WriteRotation(eyeTfCol.Words, nLoc.Row * eyeTfCol.StrideWords + TxRotOff, rot);
-                            var pEnt = ParentOf(eyeEntity, parents, ref pLoc);
-                            var hasParent = pEnt.HasValue && TryCopyGlobalMatrix(globals, pEnt.Value, ref gLoc, pBuf);
-                            TransformMath.PlaceSubtree(eyeEntity, nodes, hier, hasParent ? pBuf : ReadOnlySpan<float>.Empty);
+                            pose.Rotate(eyeEntity, rot);
                         }
 
-                        AimEye("leftEye", isLeft: true, data.LookAtRest?.LeftEye, parentMat);
-                        AimEye("rightEye", isLeft: false, data.LookAtRest?.RightEye, parentMat);
+                        AimEye("leftEye", isLeft: true, data.LookAtRest?.LeftEye);
+                        AimEye("rightEye", isLeft: false, data.LookAtRest?.RightEye);
                     }
                 }
             });
@@ -960,7 +917,6 @@ public static class VrmPlugin
             var owner = new Dictionary<Entity, Entity>();
             var found = new List<(Entity Chain, Entity Root, Entity? Joint, Entity? Target, uint Status)>();
             var jLoc = new RowLocation();
-            var pLoc = new RowLocation();
             var cLoc = new RowLocation();
 
             chains.ForEachChunk((chunk, from, to) =>
@@ -974,7 +930,7 @@ public static class VrmPlugin
                 {
                     var e = entities[row];
                     var root = ReadEntity(cWords, row * cStride + ChainRootOff);
-                    var (segments, invalid) = CollectSegments(root, joints, parents, ref jLoc, ref pLoc);
+                    var (segments, invalid) = CollectSegments(root, joints, parents, ref jLoc);
                     Entity? dup = null;
                     foreach (var seg in segments)
                     {
@@ -998,7 +954,7 @@ public static class VrmPlugin
             {
                 var f = found[i];
                 if (f.Status == ChainStatusDuplicate) continue;
-                var anc = ParentOf(f.Root, parents, ref pLoc);
+                var anc = JointPose.ParentOf(parents, f.Root);
                 while (anc.HasValue)
                 {
                     if (owner.TryGetValue(anc.Value, out var other) && other != f.Chain)
@@ -1006,7 +962,7 @@ public static class VrmPlugin
                         found[i] = f with { Joint = anc.Value, Status = ChainStatusNested };
                         break;
                     }
-                    anc = ParentOf(anc.Value, parents, ref pLoc);
+                    anc = JointPose.ParentOf(parents, anc.Value);
                 }
             }
 
@@ -1112,8 +1068,7 @@ public static class VrmPlugin
             var hLoc = new RowLocation();
             var tLoc = new RowLocation();
             var mLoc = new RowLocation();
-            var gLoc = new RowLocation();
-            var pLoc = new RowLocation();
+            var pose = new JointPose(nodes, globals, parents, hier);
             var shapes = new List<(Vector3 From, Vector3 To, float Radius)>();
 
             ctx.Query("chains").ForEachChunk((chunk, from, to) =>
@@ -1145,11 +1100,10 @@ public static class VrmPlugin
                         }
                     }
 
-                    var hasCenter = space == ChainSpaceCenter && TryCopyGlobalMatrix(globals, centerEnt, ref gLoc, centerMat);
-                    var rootParent = ParentOf(root, parents, ref pLoc);
-                    var hasTop = rootParent.HasValue && TryCopyGlobalMatrix(globals, rootParent.Value, ref gLoc, topMat);
+                    var hasCenter = space == ChainSpaceCenter && JointPose.TryGetGlobal(globals, centerEnt, centerMat);
+                    var hasTop = pose.TryGetParentGlobal(root, topMat);
 
-                    var (segments, _) = CollectSegments(root, joints, parents, ref jLoc, ref pLoc);
+                    var (segments, _) = CollectSegments(root, joints, parents, ref jLoc);
                     var work = new List<JointWork>(segments.Count);
 
                     foreach (var seg in segments)
@@ -1290,15 +1244,10 @@ public static class VrmPlugin
                                 WriteVec3(jWords, jb + JointPrevTailOff, p);
                             }
                         }
-                        if (nodes.Locate(x.Head, ref hLoc) && hLoc.Chunk is not null &&
-                            hLoc.Chunk.TryGetColumn(CoreComponents.Transform, out var nTfCol))
-                        {
-                            WriteRotation(nTfCol.Words, hLoc.Row * nTfCol.StrideWords + TxRotOff, x.Rotation);
-                        }
+                        pose.SetRotation(x.Head, x.Rotation);
                     }
 
-                    if (work.Count > 0)
-                        TransformMath.PlaceSubtree(root, nodes, hier, hasTop ? topMat : ReadOnlySpan<float>.Empty);
+                    if (work.Count > 0) pose.Place(root);
                 }
             });
         });

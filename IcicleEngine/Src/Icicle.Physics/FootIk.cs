@@ -44,9 +44,6 @@ public static class FootIk
     private static readonly int EnabledOff = FootIkSchema.GetField("enabled").WordOffset;
     private static readonly uint EnabledMask = FootIkSchema.GetField("enabled").Field.Mask![0];
 
-    private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.GetField("matrix").WordOffset;
-    private static readonly int ChildOfParentOff = CoreComponents.ChildOf.Schema.GetField("parent").WordOffset;
-
     [ThreadStatic]
     private static List<Entity>? t_exclude;
 
@@ -89,8 +86,6 @@ public static class FootIk
             if (!ctx.TryResource<IPhysicsQueries>("queries", out var queries)) return;
             var globals = ctx.Query("globals");
             var parents = ctx.Query("parents");
-            var gLoc = new RowLocation();
-            var pLoc = new RowLocation();
             var exclude = t_exclude ??= new List<Entity>(16);
 
             ctx.Query("feet").ForEachChunk((chunk, from, to) =>
@@ -106,19 +101,12 @@ public static class FootIk
                     if (!foot.Enabled) continue;
 
                     var ik = ikCol.Get<TwoBoneIkData>(row);
-                    if (ik.EndJoint.IsNone ||
-                        !globals.Locate(ik.EndJoint, ref gLoc) ||
-                        gLoc.Chunk is null ||
-                        !gLoc.Chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gCol))
+                    if (!JointPose.TryGetWorldPosition(globals, ik.EndJoint, out var footPos))
                     {
                         var cleared = ik with { Weight = 0f };
                         ikCol.Set(row, in cleared);
                         continue;
                     }
-
-                    var b = gLoc.Row * gCol.StrideWords + GtMatrixOff;
-                    var m = gCol.Floats;
-                    var footPos = new Vector3(m[b + 3], m[b + 7], m[b + 11]);
 
                     if (!IsFinite(in footPos) ||
                         !float.IsFinite(foot.RayOriginOffset) ||
@@ -135,10 +123,10 @@ public static class FootIk
                     var origin = footPos + Vector3.UnitY * MathF.Max(0f, foot.RayOriginOffset);
                     var maxDist = MathF.Max(0.01f, foot.RayDistance);
                     exclude.Clear();
-                    AddWithAncestors(exclude, entities[row], parents, ref pLoc);
-                    AddWithAncestors(exclude, ik.RootJoint, parents, ref pLoc);
-                    AddWithAncestors(exclude, ik.MidJoint, parents, ref pLoc);
-                    AddWithAncestors(exclude, ik.EndJoint, parents, ref pLoc);
+                    AddWithAncestors(exclude, entities[row], parents);
+                    AddWithAncestors(exclude, ik.RootJoint, parents);
+                    AddWithAncestors(exclude, ik.MidJoint, parents);
+                    AddWithAncestors(exclude, ik.EndJoint, parents);
                     var filter = new PhysicsQueryFilter(foot.LayerMask, exclude, IncludeSensors: false);
                     var hit = queries.Raycast(origin, -Vector3.UnitY, maxDist, filter);
 
@@ -162,20 +150,15 @@ public static class FootIk
             });
         });
 
-    private static void AddWithAncestors(List<Entity> exclude, Entity start, Query parents, ref RowLocation pLoc)
+    private static void AddWithAncestors(List<Entity> exclude, Entity start, Query parents)
     {
         var cur = start;
         for (var depth = 0; depth < 64 && !cur.IsNone; depth++)
         {
             if (exclude.Contains(cur)) break;
             exclude.Add(cur);
-            if (!parents.Locate(cur, ref pLoc) ||
-                pLoc.Chunk is null ||
-                !pLoc.Chunk.TryGetColumn(CoreComponents.ChildOf, out var col))
-                break;
-            var off = pLoc.Row * col.StrideWords + ChildOfParentOff;
-            var words = col.Words;
-            cur = new Entity(words[off] | ((ulong)words[off + 1] << 32));
+            if (JointPose.ParentOf(parents, cur) is not { } parent) break;
+            cur = parent;
         }
     }
 
