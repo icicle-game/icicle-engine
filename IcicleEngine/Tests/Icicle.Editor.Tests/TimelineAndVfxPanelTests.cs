@@ -35,7 +35,7 @@ public sealed class TimelineAndVfxPanelTests
         public IReadOnlyList<UiNode> Nodes(BuildContext ctx) => [];
     }
 
-    private sealed class MemoryLayoutStore : ILayoutStore
+    internal sealed class MemoryLayoutStore : ILayoutStore
     {
         public string? Text { get; set; }
         public Task<string?> ReadAsync() => Task.FromResult(Text);
@@ -46,7 +46,7 @@ public sealed class TimelineAndVfxPanelTests
         }
     }
 
-    private sealed class FakeAssetCatalogue : IAssetCatalogue
+    internal sealed class FakeAssetCatalogue : IAssetCatalogue
     {
         private readonly Dictionary<string, string> _kindByPath = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _pathByRef = new(StringComparer.Ordinal);
@@ -156,7 +156,7 @@ public sealed class TimelineAndVfxPanelTests
         public void Toast(EditorToast toast) => Toasts.Add(toast);
     }
 
-    private static AppSession CreateSession(string id, ISelectionStore selection, Func<string, JsonObject?, Task<JsonNode?>> handler)
+    internal static AppSession CreateSession(string id, ISelectionStore selection, Func<string, JsonObject?, Task<JsonNode?>> handler)
     {
         ProtocolSend connect(string _) => async (raw, _) =>
         {
@@ -562,7 +562,7 @@ public sealed class TimelineAndVfxPanelTests
                 }),
         };
         var generation = 1L;
-        var currentPath = "fx/sparks.vfx";
+        const string currentPath = "fx/sparks.vfx";
 
         var main = CreateSession("main", selection, (method, p) =>
         {
@@ -742,12 +742,6 @@ public sealed class TimelineAndVfxPanelTests
         await main.Undo.UndoAsync();
         Assert.Contains("1:spawn", panel.State().Nodes);
 
-        // Moving asset path migrates stored node places.
-        currentPath = "fx/moved.vfx";
-        assets.Move(VfxGraphPanel.VfxKind, "fx/sparks.vfx", currentPath);
-        Assert.Equal("fx/moved.vfx", panel.State().Path);
-        Assert.Equal(new VfxVec2(123.0, 247.0), panel.GetNodePosition("0:spawn"));
-
         // Non-deletable shape node is rejected by vfx.delete.
         var badDelete = await registry.RunAsync("vfx.delete", new JsonObject
         {
@@ -845,7 +839,7 @@ public sealed class TimelineAndVfxPanelTests
     }
 
     [Fact]
-    public async Task VfxGraphFollowsParticleSystemEntitySelectionAndPreservesManualOpen()
+    public async Task VfxGraphFollowsTheEffectOfTheActiveEntitysParticleSystem()
     {
         var selection = new SelectionModel();
         var assets = new FakeAssetCatalogue();
@@ -953,39 +947,8 @@ public sealed class TimelineAndVfxPanelTests
                 tree.FindKey("node:0:spawn") is not null;
         });
 
-        // Switching to another ParticleSystem entity switches smoothly while auto-linked.
-        selection.Set(SelectionOps.Of(["ps_fire"]));
-        await WaitUntilAsync(() =>
-        {
-            PumpUi();
-            return string.Equals(panel.State().Path, "fx/fire.vfx", StringComparison.Ordinal) &&
-                tree.FindKey("node:0:spawn") is not null;
-        });
-
-        // Switching to a non-ParticleSystem entity or clearing selection MUST NOT close the open .vfx.
-        selection.Set(SelectionOps.Of(["camera"]));
-        for (var i = 0; i < 4; i++)
-        {
-            PumpUi();
-            await Task.Delay(5);
-        }
-        Assert.Equal("fx/fire.vfx", panel.State().Path);
-
-        selection.Set(SelectionOps.Empty);
-        for (var i = 0; i < 4; i++)
-        {
-            PumpUi();
-            await Task.Delay(5);
-        }
-        Assert.Equal("fx/fire.vfx", panel.State().Path);
-
-        // Manually opening via vfx.open must not be silently overwritten by later entity selection.
+        // With a .vfx open by hand, the toolbar offers the selected entity's other effect.
         Assert.True((await registry.RunAsync("vfx.open", new JsonObject { ["path"] = "fx/sparks.vfx" })).Ok);
-        await WaitUntilAsync(() =>
-        {
-            PumpUi();
-            return string.Equals(panel.State().Path, "fx/sparks.vfx", StringComparison.Ordinal);
-        });
         selection.Set(SelectionOps.Of(["ps_fire"]));
         await WaitUntilAsync(() =>
         {
@@ -1023,7 +986,7 @@ public sealed class TimelineAndVfxPanelTests
     }
 
     [Fact]
-    public async Task VfxGraphNewCommandCreatesAssignsOpensAndPersistsPrunedRecentList()
+    public async Task VfxGraphNewCommandCreatesAssignsOpensAndListsRecentAfterReload()
     {
         var selection = new SelectionModel();
         selection.Set(SelectionOps.Of(["ps_empty"]));
@@ -1207,16 +1170,6 @@ public sealed class TimelineAndVfxPanelTests
         Assert.Null(tree.FindKey("vfx-project:Assets/new-vfx.vfx"));
         Assert.NotNull(tree.FindKey("vfx-project:Assets/existing.vfx"));
 
-        // Deleting an asset prunes it from Recent both in UI and persisted store without stale boundary.
-        assets.Remove("Assets/new-vfx.vfx");
-        PumpUi();
-        PumpUi();
-        Assert.Null(tree.FindKey("vfx-recent:Assets/new-vfx.vfx"));
-        Assert.NotNull(tree.FindKey("vfx-recent:Assets/new-vfx-2.vfx"));
-        var parsedStore = TomlCodec.Parse(store.Text!);
-        var persistedRecent = parsedStore["recent"]!.AsArray().Select(static n => n!.GetValue<string>()).ToArray();
-        Assert.Equal(["Assets/new-vfx-2.vfx"], persistedRecent);
-
         // Clicking a Recent item opens it via vfx.open, and persisted node places survive reload.
         var recentBtn = tree.FindKey("vfx-recent:Assets/new-vfx-2.vfx")!;
         recentBtn.Node.OnClick!(new UiPointerEvent(
@@ -1395,26 +1348,6 @@ public sealed class TimelineAndVfxPanelTests
         canvas.Node.OnPointerUp!(Pointer(80.0));
         Assert.Equal(before, panel.GetNodePosition("0:spawn"));
         Assert.False(main.Undo.CanUndo);
-    }
-
-    [Fact]
-    public void VfxGraphRenameRecentPreservesOtherEntriesAndDeduplicatesWhenTargetPrecedesSource()
-    {
-        var preceding = new List<string> { "B.vfx", "A.vfx", "C.vfx" };
-        VfxGraphPanel.RenameRecent(preceding, "A.vfx", "B.vfx");
-        Assert.Equal(["B.vfx", "C.vfx"], preceding);
-
-        var trailing = new List<string> { "B.vfx", "A.vfx" };
-        VfxGraphPanel.RenameRecent(trailing, "A.vfx", "B.vfx");
-        Assert.Equal(["B.vfx"], trailing);
-
-        var following = new List<string> { "A.vfx", "C.vfx", "B.vfx" };
-        VfxGraphPanel.RenameRecent(following, "A.vfx", "B.vfx");
-        Assert.Equal(["B.vfx", "C.vfx"], following);
-
-        var fresh = new List<string> { "A.vfx", "C.vfx" };
-        VfxGraphPanel.RenameRecent(fresh, "A.vfx", "D.vfx");
-        Assert.Equal(["D.vfx", "C.vfx"], fresh);
     }
 
     [Fact]

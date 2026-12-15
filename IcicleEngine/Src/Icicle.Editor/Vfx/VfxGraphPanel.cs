@@ -53,7 +53,6 @@ public sealed class VfxGraphPanel : IEditorPanel
     private const double WireHitPx = 5.0;
     private const double SidebarWidth = 288.0;
     private const int MaxCurveStops = 8;
-    private const int MaxRecent = 6;
     private const int MaxProjectAssets = 8;
 
     private enum ParamKind
@@ -94,7 +93,6 @@ public sealed class VfxGraphPanel : IEditorPanel
     private sealed record ScreenCurve(string Id, VfxWire Wire, VfxVec2[] Points);
 
     private abstract record TargetState;
-    private sealed record NoTarget : TargetState;
     private sealed record NonParticleTarget(string Entity) : TargetState;
     private sealed record ParticleTarget(JsonNode Entity, string? EffectRef, string? EffectPath) : TargetState;
 
@@ -122,6 +120,12 @@ public sealed class VfxGraphPanel : IEditorPanel
         public VfxPinInfo From { get; } = from;
         public int? Detach { get; } = detach;
         public VfxVec2 At { get; set; } = at;
+    }
+
+    private sealed class Layout
+    {
+        public Dictionary<string, VfxVec2> Places { get; set; } = new(StringComparer.Ordinal);
+        public VfxView? View { get; set; }
     }
 
     private sealed class DelegateUndoAction(Func<Task> undo, Func<Task> redo) : IUndoAction
@@ -362,18 +366,8 @@ public sealed class VfxGraphPanel : IEditorPanel
         required: ["emitter"]);
 
     private readonly VfxGraphOptions _options;
-    private readonly AssetDocuments<JsonObject> _documents;
+    private readonly LinkedAssetSession<TargetState, JsonObject, Layout> _session;
     private readonly FieldGestures _gestures;
-    private readonly Dictionary<string, VfxView> _views = new(StringComparer.Ordinal);
-    private Dictionary<string, Dictionary<string, VfxVec2>> _places = new(StringComparer.Ordinal);
-    private List<string> _recent = [];
-
-    private AssetDocument<JsonObject>? _open;
-    private string? _openRef;
-    private bool _autoLinked;
-    private TargetState _target = new NoTarget();
-    private string _followed = string.Empty;
-    private int _resolving;
     private Selection<string> _selection = Selection<string>.Empty;
     private string? _selectedWire;
     private GestureState? _gesture;
@@ -394,7 +388,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             options.Now,
             () => _tokens?.Motion.Delay.KeyBurst ?? KeyBurstTracker.DefaultWindowMs);
 
-        _documents = new AssetDocuments<JsonObject>(new AssetDocumentsOptions<JsonObject>(
+        var documents = new AssetDocuments<JsonObject>(new AssetDocumentsOptions<JsonObject>(
             Main: options.Main,
             Kind: VfxKind,
             Extension: AssetSuffixes.Vfx,
@@ -415,34 +409,30 @@ public sealed class VfxGraphPanel : IEditorPanel
             Toast: options.Toast,
             Rebuild: Bump));
 
-        options.Assets.OnChanged(() =>
-        {
-            _followed = string.Empty;
-            var save = false;
-            if (_open is not null)
+        _session = new LinkedAssetSession<TargetState, JsonObject, Layout>(new LinkedAssetSessionOptions<TargetState, JsonObject, Layout>(
+            Name: "vfx",
+            Kind: VfxKind,
+            Main: options.Main,
+            Play: options.Play,
+            Selection: options.Selection,
+            Assets: options.Assets,
+            Documents: documents,
+            Reader: new LinkedTargetReader<TargetState>(
+                [ParticleSystemComponent],
+                ReadTargetAsync,
+                SameTarget,
+                static t => (t as ParticleTarget)?.EffectPath),
+            ReadLayout: ReadLayout,
+            WriteLayout: WriteLayout,
+            Store: options.Store,
+            Switching: () =>
             {
-                _documents.Changed([Paths.FileOf(_open.Path)]);
-                var path = _openRef is null ? null : _options.Assets.PathOf(_openRef);
-                if (path is not null)
-                {
-                    if (!string.Equals(path, _open.Path, StringComparison.Ordinal) &&
-                        _options.Assets.AssetOf(path) is not null)
-                    {
-                        var oldPath = _open.Path;
-                        if (_views.TryGetValue(oldPath, out var existingView))
-                            _views[path] = existingView;
-                        _places[path] = new Dictionary<string, VfxVec2>(PlacesOf(oldPath), StringComparer.Ordinal);
-                        RenameRecent(_recent, oldPath, path);
-                        save = true;
-                        _open = _documents.At(path);
-                    }
-                    _openRef = _options.Assets.RefOf(VfxKind, path) ?? $"{VfxKind}:{path}";
-                }
-            }
-            if (PruneRecent()) save = true;
-            if (save) SavePlaces();
-            Bump();
-        });
+                EditorAsync.Track(_gestures.CancelAsync(), "vfx.cancel_gestures");
+                _selection = Selection<string>.Empty;
+                _selectedWire = null;
+                _gesture = null;
+            },
+            Rebuild: Bump));
     }
 
     /// <inheritdoc />
@@ -469,9 +459,9 @@ public sealed class VfxGraphPanel : IEditorPanel
 
     private void DropGesture()
     {
-        if (_gesture is MoveGesture mg && _open is not null)
+        if (_gesture is MoveGesture mg && Open is not null)
         {
-            var map = PlacesOf(_open.Path);
+            var map = PlacesOf(Open.Path);
             foreach (var (id, p) in mg.Starts) map[id] = p;
         }
         if (_gesture is null) return;
@@ -488,135 +478,44 @@ public sealed class VfxGraphPanel : IEditorPanel
     }
 
     /// <summary>Notifies the VFX Graph that components changed in <c>main</c> (null triggers full reread).</summary>
-    public void Changed(IReadOnlySet<string>? components)
-    {
-        if (components is null || components.Contains(ParticleSystemComponent))
-            _followed = string.Empty;
-    }
+    public void Changed(IReadOnlySet<string>? components) => _session.Changed(components);
 
     /// <summary>Forgets the open asset and loads persisted node positions for the newly opened project.</summary>
-    public async Task OpenedAsync()
+    public Task OpenedAsync()
     {
         EditorAsync.Track(_gestures.CancelAsync(), "vfx.cancel_gestures");
-        _resolving++;
-        _followed = string.Empty;
-        _target = new NoTarget();
-        _open = null;
-        _openRef = null;
-        _autoLinked = false;
-        _views.Clear();
         _selection = Selection<string>.Empty;
         _selectedWire = null;
         _gesture = null;
         _hoverPin = null;
-        string? text = null;
-        if (_options.Store is not null)
+        return _session.OpenedAsync();
+    }
+
+    private AssetDocument<JsonObject>? Open => _session.Open;
+
+    private TargetState? Target => _session.Target;
+
+    private static Layout ReadLayout(JsonObject? table)
+    {
+        var layout = new Layout();
+        foreach (var (nodeId, coords) in table ?? [])
         {
-            try { text = await _options.Store.ReadAsync(); }
-            catch (Exception ex)
+            if (coords is JsonArray ca && ca.Count >= 2 &&
+                JsonNodeHelpers.TryGetDouble(ca[0], out var x) &&
+                JsonNodeHelpers.TryGetDouble(ca[1], out var y))
             {
-                EditorAsync.ReportIfUnexpectedParseOrIo("vfx.load_places", ex);
-                text = null;
+                layout.Places[nodeId] = new VfxVec2(x, y);
             }
         }
-        (_places, _recent) = ParseStore(text);
-        Bump();
+        return layout;
     }
 
-    private static (Dictionary<string, Dictionary<string, VfxVec2>> Places, List<string> Recent) ParseStore(string? text)
+    private static JsonObject WriteLayout(Layout layout)
     {
-        var places = new Dictionary<string, Dictionary<string, VfxVec2>>(StringComparer.Ordinal);
-        var recent = new List<string>();
-        if (string.IsNullOrWhiteSpace(text)) return (places, recent);
-        try
-        {
-            var root = TomlCodec.Parse(text);
-            if (root["recent"] is JsonArray recentArr)
-            {
-                var seen = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var item in recentArr)
-                {
-                    if (JsonNodeHelpers.TryGetString(item, out var p) && p.Length > 0 && seen.Add(p))
-                    {
-                        recent.Add(p);
-                        if (recent.Count >= MaxRecent) break;
-                    }
-                }
-            }
-            foreach (var (assetPath, nodeMap) in root)
-            {
-                if (nodeMap is not JsonObject mo) continue;
-                var map = new Dictionary<string, VfxVec2>(StringComparer.Ordinal);
-                foreach (var (nodeId, coords) in mo)
-                {
-                    if (coords is JsonArray ca && ca.Count >= 2 &&
-                        JsonNodeHelpers.TryGetDouble(ca[0], out var x) &&
-                        JsonNodeHelpers.TryGetDouble(ca[1], out var y))
-                    {
-                        map[nodeId] = new VfxVec2(x, y);
-                    }
-                }
-                places[assetPath] = map;
-            }
-        }
-        catch (Exception ex)
-        {
-            EditorAsync.ReportIfUnexpectedParseOrIo("vfx.parse_places", ex);
-            return (new Dictionary<string, Dictionary<string, VfxVec2>>(StringComparer.Ordinal), []);
-        }
-        return (places, recent);
-    }
-
-    private string EmitPlacesToml()
-    {
-        var root = new JsonObject();
-        if (_recent.Count > 0)
-            root["recent"] = JsonUtil.StringArray(_recent);
-        foreach (var (assetPath, map) in _places)
-        {
-            var mo = new JsonObject();
-            foreach (var (nodeId, vec) in map)
-                mo[nodeId] = MakeDoubleArray(vec.X, vec.Y);
-            root[assetPath] = mo;
-        }
-        return TomlCodec.Emit(root);
-    }
-
-    private void RecordRecent(string path)
-    {
-        if (string.IsNullOrWhiteSpace(path)) return;
-        _recent.RemoveAll(p => string.Equals(p, path, StringComparison.Ordinal));
-        _recent.Insert(0, path);
-        if (_recent.Count > MaxRecent)
-            _recent.RemoveRange(MaxRecent, _recent.Count - MaxRecent);
-        SavePlaces();
-    }
-
-    internal static void RenameRecent(List<string> recent, string oldPath, string newPath)
-    {
-        var idx = recent.FindIndex(p => string.Equals(p, oldPath, StringComparison.Ordinal));
-        if (idx < 0) return;
-        recent[idx] = newPath;
-        for (var i = recent.Count - 1; i >= 0; i--)
-        {
-            if (i != idx && string.Equals(recent[i], newPath, StringComparison.Ordinal))
-                recent.RemoveAt(i);
-        }
-    }
-
-    private bool PruneRecent()
-    {
-        if (_recent.Count == 0) return false;
-        var existing = new HashSet<string>(ProjectVfxPaths(), StringComparer.Ordinal);
-        var before = _recent.Count;
-        _recent.RemoveAll(p => !existing.Contains(p) || _options.Assets.AssetOf(p) is null);
-        return _recent.Count != before;
-    }
-
-    private void SavePlaces()
-    {
-        if (_options.Store is null) return;
-        EditorAsync.Track(_options.Store.WriteAsync(EmitPlacesToml()), "vfx.save_places");
+        var table = new JsonObject();
+        foreach (var (nodeId, vec) in layout.Places)
+            table[nodeId] = MakeDoubleArray(vec.X, vec.Y);
+        return table;
     }
 
     private LaidOutUiNode? CanvasBox() => _options.Surface()?.Tree.FindKey(CanvasKey);
@@ -624,27 +523,19 @@ public sealed class VfxGraphPanel : IEditorPanel
     private static string SizeOf(LaidOutUiNode? c) =>
         c is null ? "0x0" : string.Create(CultureInfo.InvariantCulture, $"{c.Width}x{c.Height}");
 
-    private Dictionary<string, VfxVec2> PlacesOf(string path)
-    {
-        if (!_places.TryGetValue(path, out var map))
-        {
-            map = new Dictionary<string, VfxVec2>(StringComparer.Ordinal);
-            _places[path] = map;
-        }
-        return map;
-    }
+    private Dictionary<string, VfxVec2> PlacesOf(string path) => _session.LayoutOf(path).Places;
 
     private VfxVec2 PositionOf(string id) =>
-        _open is not null && _places.TryGetValue(_open.Path, out var map) && map.TryGetValue(id, out var pos)
+        Open is not null && PlacesOf(Open.Path).TryGetValue(id, out var pos)
             ? pos
             : VfxGraphModel.AutoPosition(id);
 
     private VfxView CurrentView() =>
-        _open is not null && _views.TryGetValue(_open.Path, out var v) ? v : new VfxView(24.0, 48.0, 1.0);
+        Open is not null && _session.LayoutOf(Open.Path).View is { } v ? v : new VfxView(24.0, 48.0, 1.0);
 
     private void SetView(VfxView next)
     {
-        if (_open is not null) _views[_open.Path] = next;
+        if (Open is not null) _session.LayoutOf(Open.Path).View = next;
         Bump();
     }
 
@@ -656,15 +547,15 @@ public sealed class VfxGraphPanel : IEditorPanel
 
     private void ShowPlaces(string path, IReadOnlyDictionary<string, VfxVec2> to)
     {
-        _places[path] = new Dictionary<string, VfxVec2>(to, StringComparer.Ordinal);
-        SavePlaces();
+        _session.LayoutOf(path).Places = new Dictionary<string, VfxVec2>(to, StringComparer.Ordinal);
+        _session.Save();
         Bump();
     }
 
     private async Task CommitMovedAsync(JsonObject next, Dictionary<string, VfxVec2> after, IUndoRecorder group)
     {
-        if (_open is null) return;
-        var doc = _open;
+        if (Open is null) return;
+        var doc = Open;
         var path = doc.Path;
         var before = new Dictionary<string, VfxVec2>(PlacesOf(path), StringComparer.Ordinal);
         ShowPlaces(path, after);
@@ -683,31 +574,10 @@ public sealed class VfxGraphPanel : IEditorPanel
     }
 
     /// <summary>Loads or refreshes <paramref name="path"/> in the VFX Graph panel.</summary>
-    public void Load(string path) => LoadCore(path, autoLinked: false);
-
-    private void LoadCore(string path, bool autoLinked)
-    {
-        ArgumentNullException.ThrowIfNull(path);
-        _documents.Changed([path]);
-        if (_open is not null && string.Equals(_open.Path, path, StringComparison.Ordinal))
-        {
-            if (!autoLinked) _autoLinked = false;
-            return;
-        }
-        EditorAsync.Track(_gestures.CancelAsync(), "vfx.cancel_gestures");
-        _open = _documents.At(path);
-        _openRef = _options.Assets.RefOf(VfxKind, path) ?? $"{VfxKind}:{path}";
-        _autoLinked = autoLinked;
-        _selection = Selection<string>.Empty;
-        _selectedWire = null;
-        _gesture = null;
-        RecordRecent(path);
-        Bump();
-    }
+    public void Load(string path) => _session.Load(path);
 
     private static bool SameTarget(TargetState a, TargetState b) => (a, b) switch
     {
-        (NoTarget, NoTarget) => true,
         (NonParticleTarget na, NonParticleTarget nb) => string.Equals(na.Entity, nb.Entity, StringComparison.Ordinal),
         (ParticleTarget pa, ParticleTarget pb) =>
             JsonNode.DeepEquals(pa.Entity, pb.Entity) &&
@@ -716,10 +586,8 @@ public sealed class VfxGraphPanel : IEditorPanel
         _ => false,
     };
 
-    private async Task<TargetState> ReadTargetAsync(string active)
+    private async Task<TargetState?> ReadTargetAsync(AppSession app, string active)
     {
-        var app = _options.Play?.AppOf(active) ?? _options.Main;
-
         JsonObject? read;
         try
         {
@@ -732,9 +600,9 @@ public sealed class VfxGraphPanel : IEditorPanel
         catch (Exception ex)
         {
             EditorAsync.ReportIfUnexpected("vfx.read_target", ex);
-            return new NoTarget();
+            return null;
         }
-        if (read is null) return new NoTarget();
+        if (read is null) return null;
 
         var comps = read["components"] as JsonObject;
         if (comps?[ParticleSystemComponent] is not JsonObject psObj)
@@ -761,27 +629,6 @@ public sealed class VfxGraphPanel : IEditorPanel
         return new ParticleTarget(entityRef, effectRef, effectPath);
     }
 
-    private async Task FollowAsync(string? active)
-    {
-        var token = ++_resolving;
-        var next = active is null ? new NoTarget() : await ReadTargetAsync(active);
-        if (token != _resolving) return;
-
-        var changed = !SameTarget(_target, next);
-        _target = next;
-
-        if (next is ParticleTarget { EffectPath: { } effectPath } && (_open is null || _autoLinked))
-        {
-            if (_open is null || !string.Equals(_open.Path, effectPath, StringComparison.Ordinal))
-            {
-                LoadCore(effectPath, autoLinked: true);
-                return;
-            }
-        }
-
-        if (changed) Bump();
-    }
-
     /// <summary>Returns the currently selected node ids.</summary>
     public Selection<string> Selection => _selection;
 
@@ -795,7 +642,7 @@ public sealed class VfxGraphPanel : IEditorPanel
         UndoLabel label,
         FieldEdit<T> edit)
     {
-        if (_open is not { HasFile: true } doc) return Task.CompletedTask;
+        if (Open is not { HasFile: true } doc) return Task.CompletedTask;
         var target = new DocFieldTarget<T>(key, label, _options.Main.Undo, start, set, doc);
         return _gestures.EditAsync(target, edit);
     }
@@ -1204,7 +1051,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             });
         }
 
-        var path = _open?.Path ?? string.Empty;
+        var path = Open?.Path ?? string.Empty;
         var name = _options.Assets.NameOf(path);
         var assetId = _options.Assets.IdOf(path);
         var tipData = assetId is not null ? new[] { path, assetId } : new[] { path };
@@ -1249,7 +1096,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             ]),
         };
 
-        if (_target is ParticleTarget { EffectPath: { } entityPath } &&
+        if (Target is ParticleTarget { EffectPath: { } entityPath } &&
             !string.Equals(entityPath, path, StringComparison.Ordinal))
         {
             var entityVfxName = _options.Assets.NameOf(entityPath);
@@ -1410,8 +1257,8 @@ public sealed class VfxGraphPanel : IEditorPanel
                 : SelectionOps.Clicked(_selection, node.Id, e.Modifiers, StringComparer.Ordinal);
             var starts = new Dictionary<string, VfxVec2>(_selection.Ids.Length, StringComparer.Ordinal);
             foreach (var id in _selection.Ids) starts[id] = PositionOf(id);
-            var before = _open is not null
-                ? new Dictionary<string, VfxVec2>(PlacesOf(_open.Path), StringComparer.Ordinal)
+            var before = Open is not null
+                ? new Dictionary<string, VfxVec2>(PlacesOf(Open.Path), StringComparer.Ordinal)
                 : new Dictionary<string, VfxVec2>(StringComparer.Ordinal);
             _gesture = new MoveGesture(gp, starts, before);
             Bump();
@@ -1435,7 +1282,7 @@ public sealed class VfxGraphPanel : IEditorPanel
 
     private void HandleDrag(UiDragEvent e)
     {
-        if (_gesture is null || _open is null) return;
+        if (_gesture is null || Open is null) return;
         var p = LocalPoint(e.X, e.Y);
         _pointer = p;
         var v = CurrentView();
@@ -1446,7 +1293,7 @@ public sealed class VfxGraphPanel : IEditorPanel
                 return;
             case MoveGesture mg:
                 var gp = VfxGraphModel.ToGraph(v, p);
-                var map = PlacesOf(_open.Path);
+                var map = PlacesOf(Open.Path);
                 foreach (var (id, startPos) in mg.Starts)
                     map[id] = new VfxVec2(Math.Round(startPos.X + gp.X - mg.Start.X), Math.Round(startPos.Y + gp.Y - mg.Start.Y));
                 mg.Moved = true;
@@ -1470,9 +1317,9 @@ public sealed class VfxGraphPanel : IEditorPanel
         var v = CurrentView();
         var graph = VfxGraphModel.BuildGraph(doc);
 
-        if (g is MoveGesture { Moved: true } mg && _open is not null)
+        if (g is MoveGesture { Moved: true } mg && Open is not null)
         {
-            var path = _open.Path;
+            var path = Open.Path;
             var after = new Dictionary<string, VfxVec2>(PlacesOf(path), StringComparer.Ordinal);
             ShowPlaces(path, after);
             EditorAsync.Track(_options.Main.Undo.GroupAsync(
@@ -1501,7 +1348,7 @@ public sealed class VfxGraphPanel : IEditorPanel
                 _selectedWire = null;
             }
         }
-        else if (g is ConnectGesture cg && _open is not null)
+        else if (g is ConnectGesture cg && Open is not null)
         {
             var target = VfxGraphModel.PinAt(graph.Nodes, PositionOf, VfxGraphModel.ToGraph(v, cg.At), PinHitPx / v.Zoom);
             var back = cg.Detach is { } det &&
@@ -1519,7 +1366,7 @@ public sealed class VfxGraphPanel : IEditorPanel
                 }
                 else
                 {
-                    var openDoc = _open;
+                    var openDoc = Open;
                     var connectedDoc = VfxGraphModel.Connect(baseDoc, cg.From, target);
                     EditorAsync.Track(_options.Main.Undo.GroupAsync(
                         static m => m.Get(I18nKeys.VfxConnect),
@@ -1528,7 +1375,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             }
             else if (target is null && cg.Detach is { } dIdx2)
             {
-                var openDoc = _open;
+                var openDoc = Open;
                 var disconnectedDoc = VfxGraphModel.Disconnect(doc, dIdx2);
                 EditorAsync.Track(_options.Main.Undo.GroupAsync(
                     static m => m.Get(I18nKeys.VfxDisconnect),
@@ -1542,7 +1389,7 @@ public sealed class VfxGraphPanel : IEditorPanel
 
     private JsonArray ItemsOf(int emitterIndex, string[] path)
     {
-        var file = _open?.File;
+        var file = Open?.File;
         if (file is null) return [];
         var emitters = VfxGraphModel.EmittersOf(file);
         if (emitterIndex < 0 || emitterIndex >= emitters.Length) return [];
@@ -1551,7 +1398,7 @@ public sealed class VfxGraphPanel : IEditorPanel
 
     private JsonNode? ReadSlot(FieldSlot slot)
     {
-        var file = _open?.File;
+        var file = Open?.File;
         if (file is null) return slot.Param.Fallback?.Invoke();
         JsonNode? from;
         if (slot.List is { } listRef)
@@ -1590,7 +1437,7 @@ public sealed class VfxGraphPanel : IEditorPanel
 
     private JsonObject WriteSlot(FieldSlot slot, JsonNode? value)
     {
-        var doc = _open?.File ?? new JsonObject();
+        var doc = Open?.File ?? new JsonObject();
         if (slot.List is not { } listRef)
             return VfxGraphModel.WithParam(doc, slot.EmitterIndex, slot.Param.Path, value);
 
@@ -1850,7 +1697,7 @@ public sealed class VfxGraphPanel : IEditorPanel
 
         void WriteList(UndoLabel label, JsonArray next)
         {
-            if (_open is not { HasFile: true } openDoc) return;
+            if (Open is not { HasFile: true } openDoc) return;
             var updated = VfxGraphModel.WithParam(openDoc.File!, slot.EmitterIndex, param.Path, next);
             EditorAsync.Track(_options.Main.Undo.GroupAsync(label, group => openDoc.CommitAsync(updated, group)), "vfx.edit_list");
         }
@@ -2126,9 +1973,8 @@ public sealed class VfxGraphPanel : IEditorPanel
         var msg = ctx.Messages;
         var allProjectPaths = ProjectVfxPaths();
         var existingSet = new HashSet<string>(allProjectPaths, StringComparer.Ordinal);
-        var recentPaths = _recent
+        var recentPaths = _session.Recent
             .Where(p => existingSet.Contains(p) && _options.Assets.AssetOf(p) is not null)
-            .Take(MaxRecent)
             .ToList();
         var recentSet = new HashSet<string>(recentPaths, StringComparer.Ordinal);
         var projectPaths = allProjectPaths
@@ -2136,7 +1982,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             .Take(MaxProjectAssets)
             .ToList();
 
-        var unassignedEntity = _target is ParticleTarget { EffectPath: null };
+        var unassignedEntity = Target is ParticleTarget { EffectPath: null };
         var canAssign = unassignedEntity && !IsPlaying;
         var prompt = unassignedEntity
             ? msg.Get(I18nKeys.VfxNoEffectAssigned)
@@ -2238,7 +2084,7 @@ public sealed class VfxGraphPanel : IEditorPanel
     private void FrameAll()
     {
         var c = CanvasBox();
-        var doc = _open?.Doc;
+        var doc = Open?.Doc;
         if (c is null || doc is null) return;
         SetView(VfxGraphModel.Framed(VfxGraphModel.BuildGraph(doc).Nodes, PositionOf, c.Width, c.Height));
     }
@@ -2247,8 +2093,8 @@ public sealed class VfxGraphPanel : IEditorPanel
     {
         var to = _placeAt;
         _placeAt = null;
-        var shown = _open is not null
-            ? new Dictionary<string, VfxVec2>(PlacesOf(_open.Path), StringComparer.Ordinal)
+        var shown = Open is not null
+            ? new Dictionary<string, VfxVec2>(PlacesOf(Open.Path), StringComparer.Ordinal)
             : new Dictionary<string, VfxVec2>(StringComparer.Ordinal);
         if (to is not { } target) return shown;
 
@@ -2272,12 +2118,12 @@ public sealed class VfxGraphPanel : IEditorPanel
         ArgumentNullException.ThrowIfNull(ctx);
         _tokens = ctx.Tokens;
         var msg = ctx.Messages;
-        if (_open is null)
+        if (Open is null)
             return BuildStartEmpty(ctx);
-        var name = _options.Assets.NameOf(_open.Path);
-        if (_open.Error is not null)
-            return BuildEmpty(ctx, msg.Format(I18nKeys.VfxCantOpen, ("name", name)), showOpenLink: true, detail: _open.Error);
-        if (_open.Doc is not { } doc)
+        var name = _options.Assets.NameOf(Open.Path);
+        if (Open.Error is not null)
+            return BuildEmpty(ctx, msg.Format(I18nKeys.VfxCantOpen, ("name", name)), showOpenLink: true, detail: Open.Error);
+        if (Open.Doc is not { } doc)
             return BuildEmpty(ctx, msg.Format(I18nKeys.VfxOpening, ("name", name)), showOpenLink: false);
 
         var side = BuildSidebar(ctx, doc);
@@ -2302,19 +2148,10 @@ public sealed class VfxGraphPanel : IEditorPanel
     /// <summary>Once per frame: tracks the active Particle System entity, refreshes the open document when idle, fits newly loaded assets, and redraws when resized.</summary>
     public void Frame()
     {
-        if (_options.Selection is not null)
-        {
-            var active = _options.Selection().Active;
-            var key = string.Create(CultureInfo.InvariantCulture, $"{active}|{_options.Main.Undo.Position}|{IsPlaying}");
-            if (!string.Equals(key, _followed, StringComparison.Ordinal))
-            {
-                _followed = key;
-                EditorAsync.Track(FollowAsync(active), "vfx.follow");
-            }
-        }
-        if (_gesture is null) _open?.Frame();
+        _session.Frame();
+        if (_gesture is null) Open?.Frame();
         var c = CanvasBox();
-        if (_open?.Doc is not null && !_views.ContainsKey(_open.Path) && c is not null && c.Width > 0.0)
+        if (Open?.Doc is not null && _session.LayoutOf(Open.Path).View is null && c is not null && c.Width > 0.0)
             FrameAll();
         if (c is not null && !string.Equals(SizeOf(c), _drawnFor, StringComparison.Ordinal))
             Bump();
@@ -2322,15 +2159,15 @@ public sealed class VfxGraphPanel : IEditorPanel
 
     /// <summary>Snapshot exposed via <c>editor.state</c>.</summary>
     public EditorVfxState State() => new(
-        Path: _open?.Path,
-        Nodes: _open is { File: { } file }
+        Path: Open?.Path,
+        Nodes: Open is { File: { } file }
             ? [.. VfxGraphModel.BuildGraph(file).Nodes.Select(static n => n.Id)]
             : []);
 
     // ---- Command registration (8 commands) ----
 
     private Func<MessageCatalog, string>? NeedsDoc() =>
-        _open is { HasFile: true } ? null : static m => m.Get(I18nKeys.VfxRequiresAsset);
+        Open is { HasFile: true } ? null : static m => m.Get(I18nKeys.VfxRequiresAsset);
 
     private static bool IsErrorCode(Exception ex, string code) =>
         ex is IcicleError ie && string.Equals(ie.Code, code, StringComparison.Ordinal);
@@ -2361,7 +2198,7 @@ public sealed class VfxGraphPanel : IEditorPanel
                 var (picked, val) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
                     Placeholder: static m => m.Get(I18nKeys.VfxSearchAssets),
                     Items: _options.Assets.Items(VfxKind),
-                    ActiveId: _open?.Path));
+                    ActiveId: Open?.Path));
                 return picked && val is not null ? (true, (JsonNode)val) : (false, null);
             },
         });
@@ -2413,7 +2250,7 @@ public sealed class VfxGraphPanel : IEditorPanel
                 if (_options.RelistAssets is not null) await _options.RelistAssets();
                 else await _options.Assets.PullAsync();
 
-                if (_target is ParticleTarget { EffectPath: null } pt && !IsPlaying)
+                if (Target is ParticleTarget { EffectPath: null } pt && !IsPlaying)
                 {
                     var effectRef = _options.Assets.RefOf(VfxKind, written) ?? $"{VfxKind}:{written}";
                     await ctx.CallAsync(_options.Main.Id, "world.apply", new JsonObject
@@ -2431,7 +2268,7 @@ public sealed class VfxGraphPanel : IEditorPanel
                             },
                         }),
                     });
-                    _followed = string.Empty;
+                    _session.Refresh();
                 }
 
                 if (commands.Get($"panel.focus.{PanelIds.VfxGraph}") is not null)
@@ -2449,7 +2286,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             Title: static m => m.Get(I18nKeys.VfxAddNode),
             Run: async (ctx, args) =>
             {
-                if (_open is not { File: { } doc }) return null;
+                if (Open is not { File: { } doc }) return null;
                 var obj = (JsonObject)args!;
                 var kind = obj["node"]!.GetValue<string>();
                 var emitterIdx = JsonNodeHelpers.TryGetInt64(obj["emitter"], out var ei) ? (int)ei : 0;
@@ -2471,7 +2308,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             Enabled = _ => NeedsDoc(),
             Ask = async ctx =>
             {
-                var doc = _open?.File ?? new JsonObject();
+                var doc = Open?.File ?? new JsonObject();
                 var emitters = VfxGraphModel.EmittersOf(doc);
                 var nodes = VfxGraphModel.BuildGraph(doc).Nodes;
                 var items = new List<QuickPickItem<JsonObject>>
@@ -2509,7 +2346,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             Title: static m => m.Get(I18nKeys.VfxDelete),
             Run: async (ctx, args) =>
             {
-                if (_open is not { File: { } doc } openDoc) return null;
+                if (Open is not { File: { } doc } openDoc) return null;
                 var nodesArg = (args as JsonObject)?["nodes"] as JsonArray;
                 if (nodesArg is null && _selectedWire is not null && _selectedWire.EndsWith(":spawn.trigger", StringComparison.Ordinal))
                 {
@@ -2576,7 +2413,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             Title: static m => m.Get(I18nKeys.VfxMoveNodes),
             Run: (_, args) =>
             {
-                if (_open is not { File: { } doc } openDoc) return Task.FromResult<JsonNode?>(null);
+                if (Open is not { File: { } doc } openDoc) return Task.FromResult<JsonNode?>(null);
                 var obj = (JsonObject)args!;
                 var nodeId = obj["node"]!.GetValue<string>();
                 var x = ReadDouble(obj["x"]);
@@ -2601,7 +2438,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             Title: static m => m.Get(I18nKeys.VfxConnect),
             Run: async (ctx, args) =>
             {
-                if (_open is not { File: { } doc } openDoc) return null;
+                if (Open is not { File: { } doc } openDoc) return null;
                 var obj = (JsonObject)args!;
                 var fromId = obj["from"]!.GetValue<string>();
                 var toId = obj["to"]!.GetValue<string>();
@@ -2631,7 +2468,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             Title: static m => m.Get(I18nKeys.VfxDisconnect),
             Run: async (ctx, args) =>
             {
-                if (_open is not { File: { } doc } openDoc) return null;
+                if (Open is not { File: { } doc } openDoc) return null;
                 var emitterIdx = JsonNodeHelpers.TryGetInt64(((JsonObject)args!)["emitter"], out var ei) ? (int)ei : -1;
                 var emitters = VfxGraphModel.EmittersOf(doc);
                 if (emitterIdx < 0 || emitterIdx >= emitters.Length)
