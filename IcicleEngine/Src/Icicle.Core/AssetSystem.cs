@@ -1749,56 +1749,6 @@ public sealed partial class AssetStore : IDisposable
         }
     }
 
-    /// <summary>Expands <paramref name="renewed"/> along the reverse Scene Variant <c>base</c> inheritance closure of <c>icicle.scene</c> assets.</summary>
-    internal void ExpandSceneDependents(HashSet<uint> renewed)
-    {
-        if (renewed.Count == 0) return;
-        lock (_gate)
-        {
-            var added = true;
-            while (added)
-            {
-                added = false;
-                foreach (var slot in _byHandle.Values)
-                {
-                    if (!string.Equals(slot.Kind, SceneComponents.SceneAssetKind.Id, StringComparison.Ordinal)) continue;
-                    if (renewed.Contains(slot.Handle)) continue;
-                    var baseHandle = TryGetVariantBaseHandleLocked(slot);
-                    if (baseHandle == 0u || !renewed.Contains(baseHandle)) continue;
-                    renewed.Add(slot.Handle);
-                    added = true;
-                }
-            }
-        }
-    }
-
-    private uint TryGetVariantBaseHandleLocked(AssetSlot slot)
-    {
-        if (slot.State != AssetState.Ready || slot.Data is null) return 0u;
-        string? baseRef = null;
-        if (slot.Data is JsonObject raw)
-        {
-            if (JsonSchemaValidator.TryGetString(raw["base"], out var b) && b.Length > 0) baseRef = b;
-        }
-        else if (slot.Data is SceneDocument doc && !string.IsNullOrEmpty(doc.Base))
-        {
-            baseRef = doc.Base;
-        }
-        if (baseRef is null) return 0u;
-        try
-        {
-            var canonical = CanonicalRef(baseRef);
-            var (kind, path) = AssetReference.Parse(canonical);
-            if (!string.Equals(kind, SceneComponents.SceneAssetKind.Id, StringComparison.Ordinal)) return 0u;
-            var baseSlot = FindSlotLocked(canonical, kind, path);
-            return baseSlot?.Handle ?? 0u;
-        }
-        catch (ArgumentOutOfRangeException)
-        {
-            return 0u;
-        }
-    }
-
     /// <summary>
     /// Resolves a non-zero Asset handle to the canonical string hashed by <see cref="WorldHasher"/>
     /// (inline compact JSON for anonymous inlineable assets, otherwise canonical ref string).

@@ -1434,6 +1434,67 @@ public sealed class SceneOverridesAndVariantsTests
     }
 
     [Fact]
+    public async Task SetOverrideOnAnInstanceInsideItsOwnSceneStillRejectsOverridesTheSceneCannotTake()
+    {
+        var (reqBase, health, _, _, _, _, _, _) = MakeTestComponents();
+
+        const string propToml = """
+            id = "f100000009"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+
+            [[entities]]
+            id = "hull"
+
+            [entities.components."game.Health"]
+            hp = 80.0
+            """;
+
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/prop.scene"] = propToml,
+        });
+        var plugin = new PluginDefinition(
+            "game.rpc_set_cycle",
+            requires: [InspectionPlugin.Instance],
+            register: [reqBase, health, src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var propHandle = app.Assets.Load("icicle.scene:assets/prop.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        var outer = app.World.Spawn(
+            CoreComponents.SceneId.Init("outer"),
+            SceneComponents.SceneInstance.Init(("scene", propHandle)));
+        app.Step(1.0 / 60.0);
+        var nested = app.World.Spawn(
+            CoreComponents.SceneId.Init("nested"),
+            SceneComponents.SceneInstance.Init(("scene", propHandle)),
+            CoreComponents.ChildOf.Init(("parent", outer)));
+        app.Step(1.0 / 60.0);
+        Assert.Empty(app.World.Children(nested));
+
+        Task<JsonNode?> AddDuplicateHull(Entity instance) => client.CallAsync("scene.instance_set_override", new JsonObject
+        {
+            ["entity"] = instance.Raw,
+            ["addEntity"] = new JsonObject { ["id"] = "hull", ["components"] = new JsonObject() },
+        });
+
+        // The nested instance never spawns, but overrides its Scene cannot take are refused the same way.
+        var expected = await Assert.ThrowsAsync<IcicleError>(() => AddDuplicateHull(outer));
+        var refused = await Assert.ThrowsAsync<IcicleError>(() => AddDuplicateHull(nested));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, refused.Code);
+        Assert.Equal(expected.Message, refused.Message);
+        Assert.Null(app.World.GetObject<SceneOverrideSet>(nested, SceneComponents.SceneOverrides));
+    }
+
+    [Fact]
     public async Task SceneInstanceApplyToSourceWritesTomlPreservingAssetIdFoldsIntoVariantAndFailsClosedOnReadOnly()
     {
         var (reqBase, health, armor, tag, render, link, _, _) = MakeTestComponents();
@@ -2470,189 +2531,6 @@ public sealed class SceneOverridesAndVariantsTests
             }));
         var afterOv = app.World.GetObject<SceneOverrideSet>(root, SceneComponents.SceneOverrides)!;
         Assert.False(afterOv.Entities.ContainsKey("zone/shop/counter"));
-    }
-
-    [Fact]
-    public async Task MaterialOrNestedChildReloadDoesNotRespawnOuterSceneInstanceWhileVariantBaseReloadDoes()
-    {
-        var (reqBase, health, armor, _, render, _, _, _) = MakeTestComponents();
-        var matKind = AssetKindDefinition.DefineSync(
-            "game.material",
-            static (bytes, _) =>
-            {
-                var text = Encoding.UTF8.GetString(bytes).TrimStart();
-                return text.StartsWith('{')
-                    ? JsonNode.Parse(text)!.AsObject()
-                    : TomlParser.Parse(AssetId.WithoutAssetId(text));
-            },
-            extensions: [".material"],
-            inline: static (obj, _) => (JsonObject)obj.DeepClone(),
-            author: static (json, _) => Encoding.UTF8.GetBytes(JsonUtil.ToCompactJson(json)));
-
-        const string innerTomlV1 = """
-            id = "e100000001"
-            format = "icicle.scene@1"
-
-            [components]
-            "game.Armor" = 1
-
-            [[entities]]
-            id = "prop"
-
-            [entities.components."game.Armor"]
-            value = 10
-            """;
-
-        const string innerTomlV2 = """
-            id = "e100000001"
-            format = "icicle.scene@1"
-
-            [components]
-            "game.Armor" = 1
-
-            [[entities]]
-            id = "prop"
-
-            [entities.components."game.Armor"]
-            value = 25
-            """;
-
-        const string baseTomlV1 = """
-            id = "e100000002"
-            format = "icicle.scene@1"
-
-            [components]
-            "game.Health" = 1
-            "game.Render" = 1
-            "icicle.SceneInstance" = 1
-
-            [[entities]]
-            id = "body"
-
-            [entities.components."game.Health"]
-            hp = 60.0
-
-            [entities.components."game.Render"]
-            mat = "game.material:assets/paint.material"
-
-            [[entities]]
-            id = "sub"
-
-            [entities.components."icicle.SceneInstance"]
-            scene = "icicle.scene:assets/inner.scene"
-            """;
-
-        const string baseTomlV2 = """
-            id = "e100000002"
-            format = "icicle.scene@1"
-
-            [components]
-            "game.Health" = 1
-            "game.Render" = 1
-            "icicle.SceneInstance" = 1
-
-            [[entities]]
-            id = "body"
-
-            [entities.components."game.Health"]
-            hp = 95.0
-
-            [entities.components."game.Render"]
-            mat = "game.material:assets/paint.material"
-
-            [[entities]]
-            id = "sub"
-
-            [entities.components."icicle.SceneInstance"]
-            scene = "icicle.scene:assets/inner.scene"
-            """;
-
-        const string variantToml = """
-            id = "e100000003"
-            format = "icicle.scene@1"
-            base = "icicle.scene:assets/base.scene"
-
-            [overrides.versions]
-            "game.Armor" = 1
-
-            [overrides.entities.body.add."game.Armor"]
-            value = 3
-            """;
-
-        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
-        {
-            ["assets/paint.material"] = """{"color": "blue"}""",
-            ["assets/inner.scene"] = innerTomlV1,
-            ["assets/base.scene"] = baseTomlV1,
-            ["assets/variant.scene"] = variantToml,
-        });
-        var plugin = new PluginDefinition(
-            "game.expanddep",
-            requires: [InspectionPlugin.Instance],
-            register: [matKind, reqBase, health, armor, render, src]);
-
-        await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
-        await app.StartAsync();
-
-        var baseHandle = app.Assets.Load("icicle.scene:assets/base.scene");
-        var varHandle = app.Assets.Load("icicle.scene:assets/variant.scene");
-        await app.Assets.SettledAsync();
-        app.Step(1.0 / 60.0);
-
-        var outerInst = app.World.Spawn(
-            CoreComponents.SceneId.Init("outer"),
-            SceneComponents.SceneInstance.Init(("scene", baseHandle)));
-        var varInst = app.World.Spawn(
-            CoreComponents.SceneId.Init("var"),
-            SceneComponents.SceneInstance.Init(("scene", varHandle)));
-        app.Step(1.0 / 60.0);
-        app.Step(1.0 / 60.0);
-
-        var outerBody = app.World.FindBySceneId("outer/body")!.Value;
-        var outerSub = app.World.FindBySceneId("outer/sub")!.Value;
-        var varBody = app.World.FindBySceneId("var/body")!.Value;
-        Assert.Equal(60f, (float)app.World.Get(outerBody, health)!["hp"]!);
-        Assert.Equal(10, (int)app.World.Get(app.World.FindBySceneId("outer/sub/prop")!.Value, armor)!["value"]!);
-        Assert.Equal(60f, (float)app.World.Get(varBody, health)!["hp"]!);
-
-        // Reloading and previewing a referenced material must NOT respawn outer or variant SceneInstances.
-        app.Assets.Reload("game.material:assets/paint.material");
-        await app.Assets.SettledAsync();
-        app.Step(1.0 / 60.0);
-        Assert.True(app.World.Alive(outerBody));
-        Assert.Equal(outerBody, app.World.FindBySceneId("outer/body")!.Value);
-        Assert.True(app.World.Alive(varBody));
-        Assert.Equal(varBody, app.World.FindBySceneId("var/body")!.Value);
-
-        app.Assets.PreviewJson("game.material:assets/paint.material", new JsonObject { ["color"] = "red" });
-        await app.Assets.SettledAsync();
-        app.Step(1.0 / 60.0);
-        Assert.True(app.World.Alive(outerBody));
-        Assert.Equal(outerBody, app.World.FindBySceneId("outer/body")!.Value);
-        Assert.True(app.World.Alive(varBody));
-        Assert.Equal(varBody, app.World.FindBySceneId("var/body")!.Value);
-
-        // Reloading a nested child .scene refreshes only the nested instance, NOT the outer SceneInstance.
-        await app.Assets.WriteFileAsync("assets/inner.scene", Encoding.UTF8.GetBytes(innerTomlV2));
-        app.Assets.Reload("icicle.scene:assets/inner.scene");
-        await app.Assets.SettledAsync();
-        app.Step(1.0 / 60.0);
-        Assert.True(app.World.Alive(outerBody));
-        Assert.Equal(outerBody, app.World.FindBySceneId("outer/body")!.Value);
-        Assert.True(app.World.Alive(outerSub));
-        Assert.Equal(outerSub, app.World.FindBySceneId("outer/sub")!.Value);
-        Assert.Equal(25, (int)app.World.Get(app.World.FindBySceneId("outer/sub/prop")!.Value, armor)!["value"]!);
-
-        // Reloading a Variant's base .scene MUST still refresh the derived Variant SceneInstance.
-        await app.Assets.WriteFileAsync("assets/base.scene", Encoding.UTF8.GetBytes(baseTomlV2));
-        app.Assets.Reload("icicle.scene:assets/base.scene");
-        await app.Assets.SettledAsync();
-        app.Step(1.0 / 60.0);
-        var refreshedVarBody = app.World.FindBySceneId("var/body")!.Value;
-        Assert.Equal(95f, (float)app.World.Get(refreshedVarBody, health)!["hp"]!);
-        Assert.Equal(3, (int)app.World.Get(refreshedVarBody, armor)!["value"]!);
-        _ = outerInst;
-        _ = varInst;
     }
 
     [Fact]

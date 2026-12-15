@@ -1969,8 +1969,7 @@ public static class SceneOverrides
         int depth)
     {
         if (depth > SceneCodec.MaxVariantDepth) return false;
-        var sceneData = assets.GetData(sceneHandle);
-        var raw = sceneData as JsonObject ?? (sceneData as SceneDocument)?.ToJson();
+        var raw = SceneSpawn.Document(assets, sceneHandle);
         if (raw is null) return false;
 
         ResolvedSceneDocument resolved;
@@ -2162,8 +2161,7 @@ public static class SceneOverrides
         if (depth > SceneCodec.MaxVariantDepth)
             return new ResolvedBaseEntity(false, null, new HashSet<string>(StringComparer.Ordinal));
 
-        var sceneData = assets.GetData(sceneHandle);
-        var raw = sceneData as JsonObject ?? (sceneData as SceneDocument)?.ToJson();
+        var raw = SceneSpawn.Document(assets, sceneHandle);
         if (raw is null) return new ResolvedBaseEntity(false, null, new HashSet<string>(StringComparer.Ordinal));
 
         ResolvedSceneDocument resolved;
