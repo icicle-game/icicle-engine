@@ -3113,6 +3113,57 @@ public static class AnimationPlugin
             return applied;
         });
 
+    public static InspectionMethodDefinition FindPlayerMethod { get; } = InspectionMethodDefinition.DefineSync(
+        "animation.find_player",
+        "Finds the icicle.AnimationPlayer that drives an Entity (the nearest of it and its ChildOf ancestors carrying one, as Animation Targets bind) and the nearest icicle.SceneInstance at or above it. Returns player (null when none), its non-empty clip slots, sceneInstance (null when none) and that instance's scene; Entities are their Scene Id when they have one.",
+        InspectionEffect.Read,
+        JsonSchemaValidator.ObjectSchema(
+            new Dictionary<string, JsonObject> { ["entity"] = ValueCodec.EntityRefSchema },
+            required: ["entity"]),
+        JsonSchemaValidator.OpenObjectSchema(),
+        static (p, ctx) =>
+        {
+            var world = ctx.App.World;
+            var e = ValueCodec.ResolveEntity(world, p["entity"], "entity");
+            JsonNode? Ref(Entity? x) => x is not { } v ? null
+                : ValueCodec.SceneIdOf(world, v) is { } sid ? JsonValue.Create(sid) : ValueCodec.EncodeEntityId(v);
+
+            var player = NearestWith(world, e, AnimationComponents.AnimationPlayer);
+            var slots = new JsonArray();
+            if (player is { } pe)
+            {
+                var group = AnimationSlots.Player(world, pe);
+                for (var s = 0; s < AnimationSlots.Count; s++)
+                {
+                    if (ValueCodec.RefOf(world, group.Clip(s)) is { Length: > 0 } clip) slots.Add(clip);
+                }
+            }
+            var instance = NearestWith(world, e, SceneComponents.SceneInstance);
+            var scene = instance is { } ie && world.Get(ie, SceneComponents.SceneInstance)!["scene"] is uint handle
+                ? ValueCodec.RefOf(world, handle)
+                : null;
+            return new JsonObject
+            {
+                ["player"] = Ref(player),
+                ["slots"] = slots,
+                ["sceneInstance"] = Ref(instance),
+                ["scene"] = scene,
+            };
+        });
+
+    /// <summary>
+    /// The nearest of <paramref name="entity"/> and its ChildOf ancestors that has <paramref name="component"/>: the rule
+    /// <see cref="BindSystem"/> binds an Animation Target to its Player by.
+    /// </summary>
+    private static Entity? NearestWith(World world, Entity entity, ComponentDefinition component)
+    {
+        for (Entity? at = entity; at is { } cur; at = ValueCodec.TryGetParent(world, cur))
+        {
+            if (world.TryLocate(cur, out var arch, out _, out _) && arch.Has(component)) return cur;
+        }
+        return null;
+    }
+
     public static PluginDefinition Instance { get; } = new(
         "icicle.animation",
         requires: [TransformPlugin.Instance],
@@ -3147,6 +3198,7 @@ public static class AnimationPlugin
             ClipChannelsMethod,
             ClipKeysMethod,
             AssignClipMethod,
+            FindPlayerMethod,
             AnimationGraphRuntime.ControllerSetParamMethod,
             AnimationGraphRuntime.ControllerStateMethod,
         ],
