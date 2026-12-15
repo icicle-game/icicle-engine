@@ -12,8 +12,10 @@ using Icicle.Render.OpaqueGeometry;
 namespace Icicle.Render.Extract;
 
 /// <summary>
-/// Offscreen capture, PNG screenshot encoding, single-pixel <c>render.pick</c> (with Reversed-Z world unprojection),
-/// and box <c>render.pick_rect</c> sorted by descending pixel coverage.
+/// The one way to draw outside the window frames: screenshots, picks and probe faces draw between Steps,
+/// once their pipelines settled, on a render side checked live, and read back from it. Also PNG screenshot encoding,
+/// single-pixel <c>render.pick</c> (with Reversed-Z world unprojection), and box <c>render.pick_rect</c> sorted by
+/// descending pixel coverage.
 /// </summary>
 public static class CaptureService
 {
@@ -136,6 +138,70 @@ fn picked(position: vec4f) -> u32 {
         }
     }
 
+    /// <summary>
+    /// Whether <paramref name="state"/> is still the live render side of <paramref name="world"/>: not rebuilding or failed,
+    /// its device not lost, and not replaced by a rebuild.
+    /// </summary>
+    internal static bool IsLive(World world, RendererState state) =>
+        !state.IsDown &&
+        !state.Session.Device.Lost.IsCompleted &&
+        world.GetObjectResource<Renderer>(Renderer.Resource) is { } renderer &&
+        ReferenceEquals(Renderer.StateOf(renderer), state);
+
+    private static void ThrowIfLost(App app, RendererState state)
+    {
+        if (!IsLive(app.World, state)) throw state.LostError();
+    }
+
+    /// <summary>
+    /// Runs <paramref name="draw"/> between Steps, up to 3 times until every pipeline it used had settled before it began.
+    /// Each run first throws <see cref="RendererState.LostError"/> unless <paramref name="state"/> is still live.
+    /// </summary>
+    internal static Task DrawAsync(App app, RendererState state, Action draw) =>
+        RenderSettledAsync(state.Session, () => app.BetweenSteps(() =>
+        {
+            ThrowIfLost(app, state);
+            draw();
+        }));
+
+    /// <summary>Reads <paramref name="texture"/> back, or throws <see cref="RendererState.LostError"/> once <paramref name="state"/> or the texture is gone.</summary>
+    internal static Task<byte[]> ReadBackAsync(App app, RendererState state, IGpuTexture texture, GpuTextureRegion? region = null)
+    {
+        ThrowIfLost(app, state);
+        if (!state.Session.IsLive(texture)) throw state.LostError();
+        return state.Session.ReadTextureAsync(texture, region);
+    }
+
+    /// <summary>
+    /// Captures the Views <paramref name="views"/> builds around a fresh texture made from <paramref name="target"/>
+    /// (<see cref="RenderGraph.Capture"/>), reads the texture back and frees it.
+    /// </summary>
+    internal static async Task<byte[]> CaptureAsync(
+        App app,
+        RendererState state,
+        GpuTextureDescriptor target,
+        Func<IGpuTexture, IReadOnlyList<RenderView>> views)
+    {
+        IGpuTexture? texture = null;
+        try
+        {
+            await DrawAsync(app, state, () =>
+            {
+                texture ??= state.Session.CreateTexture(target);
+                state.Graph.Capture(views(texture));
+            }).ConfigureAwait(false);
+            return await ReadBackAsync(app, state, texture!).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (texture is not null && state.Session.IsLive(texture))
+            {
+                texture.Destroy();
+                texture.Dispose();
+            }
+        }
+    }
+
     internal static string OwnedPath(string root, string name, string param)
     {
         if (string.IsNullOrEmpty(name) || name.StartsWith('/') || name.StartsWith('\\') || name.Contains("..", StringComparison.Ordinal))
@@ -182,8 +248,7 @@ fn picked(position: vec4f) -> u32 {
 
         try
         {
-            // Inspection calls can run off the stepping thread, and the draw shares the Render Graph and pools with Steps.
-            await RenderSettledAsync(state.Session, () => app.BetweenSteps(() =>
+            await DrawAsync(app, state, () =>
             {
                 texture?.Destroy();
                 texture?.Dispose();
@@ -230,7 +295,7 @@ fn picked(position: vec4f) -> u32 {
                 state.Graph.Capture(toRender);
                 if (messages)
                     state.ScreenOverlay?.Draw([(window, copy, rendered)]);
-            })).ConfigureAwait(false);
+            }).ConfigureAwait(false);
 
             return await read(texture!).ConfigureAwait(false);
         }
@@ -280,7 +345,7 @@ fn picked(position: vec4f) -> u32 {
                 app,
                 state,
                 window,
-                _ => state.Session.ReadTextureAsync(into),
+                _ => ReadBackAsync(app, state, into),
                 picking: (into, BuildPick)).ConfigureAwait(false);
             return (bytes, pickedViews);
         }
@@ -418,7 +483,7 @@ fn picked(position: vec4f) -> u32 {
                     var tex = view is not null && view.Window is null ? view.Target : capture;
                     var vp = view?.Viewport ?? (0, 0, (int)capture.Width, (int)capture.Height);
                     var region = new GpuTextureRegion((uint)vp.X, (uint)vp.Y, (uint)vp.Width, (uint)vp.Height);
-                    var data = await state.Session.ReadTextureAsync(tex, region).ConfigureAwait(false);
+                    var data = await ReadBackAsync(app, state, tex, region).ConfigureAwait(false);
                     return new RgbaImage(vp.Width, vp.Height, data);
                 },
                 messages: messages).ConfigureAwait(false);

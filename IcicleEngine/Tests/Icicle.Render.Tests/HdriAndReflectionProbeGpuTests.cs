@@ -517,7 +517,7 @@ public sealed class HdriAndReflectionProbeGpuTests
         }
     }
 
-    private sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrappable
+    internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrappable
     {
         private readonly TaskCompletionSource<GpuDeviceLostInfo> _lost = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _createdViews;
@@ -668,7 +668,7 @@ public sealed class HdriAndReflectionProbeGpuTests
         }
     }
 
-    private sealed class LoseableGpuHost(IGpu gpu) : IRenderHost, IDisposable
+    internal sealed class LoseableGpuHost(IGpu gpu) : IRenderHost, IDisposable
     {
         private readonly List<GpuSession> _ownedSessions = [];
         public LoseableDevice? CurrentDevice { get; private set; }
@@ -918,7 +918,7 @@ public sealed class HdriAndReflectionProbeGpuTests
     }
 
     [Fact]
-    public async Task ReflectionProbeBaker_PreservesSnapshot_DoesNotSetGlobalSuppress_RejectsAssetProbe_AndPrunesDeadEntities()
+    public async Task ReflectionProbeBaker_DoesNotSetGlobalSuppress_RejectsAssetProbe_AndPrunesDeadEntities()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new LoseableGpuHost(gpu);
@@ -958,12 +958,7 @@ public sealed class HdriAndReflectionProbeGpuTests
                 CallRpcAsync(app, "render.bake_reflection_probes", new JsonObject { ["entity"] = (long)assetProbe.Raw, ["faceSize"] = 32 }));
             Assert.Equal(IcicleErrorCodes.InvalidParams, err.Code);
 
-            // 2. Capture main snapshot before baking; observe store.SuppressProbes during bake.
-            var snapBefore = (JsonObject?)await CallRpcAsync(app, "render.graph_snapshot");
-            Assert.NotNull(snapBefore);
-            var viewsBefore = snapBefore["views"]!.ToJsonString();
-            var passesBefore = snapBefore["passes"]!.ToJsonString();
-
+            // 2. Observe store.SuppressProbes during bake.
             var store = app.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)!;
             var sawGlobalSuppress = false;
             host.CurrentDevice!.OnCreateCommandEncoder = () =>
@@ -982,61 +977,11 @@ public sealed class HdriAndReflectionProbeGpuTests
             }
             Assert.False(sawGlobalSuppress, "BakeAsync must suppress reflection probes per capture view, not via global store.SuppressProbes across awaits.");
 
-            // 3. render.graph_snapshot must still reflect the main frame, NOT the last cubemap face capture!
-            var snapAfter = (JsonObject?)await CallRpcAsync(app, "render.graph_snapshot");
-            Assert.NotNull(snapAfter);
-            Assert.Equal(viewsBefore, snapAfter["views"]!.ToJsonString());
-            Assert.Equal(passesBefore, snapAfter["passes"]!.ToJsonString());
-            var afterViews = snapAfter["views"]!.AsArray().Select(v => v!["id"]!.GetValue<string>()).ToArray();
-            Assert.DoesNotContain(afterViews, id => id.StartsWith("icicle.probeCapture", StringComparison.Ordinal));
-
-            // 4. Despawning the baked probe must prune its entry from ReflectionProbeRuntimeStore on next Extract/step.
+            // 3. Despawning the baked probe must prune its entry from ReflectionProbeRuntimeStore on next Extract/step.
             Assert.Equal(1, store.BakedCount);
             app.World.Despawn(sceneProbe);
             app.Step(1.0 / 60.0);
             Assert.Equal(0, store.BakedCount);
-        }
-        finally
-        {
-            await app.DisposeAsync();
-        }
-    }
-
-    [Fact]
-    public async Task ReflectionProbeBaker_DeviceLossMidBake_FailsCleanlyWithLostError()
-    {
-        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        using var host = new LoseableGpuHost(gpu);
-        var app = App.Create(new AppOptions(
-            Plugins: [RenderPlugins.Default],
-            Host: host));
-        await app.StartAsync();
-        try
-        {
-            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
-            app.World.Spawn(
-                CoreComponents.Transform.Init(),
-                LightingComponents.ReflectionProbe.Init(("halfExtents", new[] { 4f, 4f, 4f })));
-            app.World.Spawn(
-                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3.0f })),
-                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 100f)),
-                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
-
-            app.Step(1.0 / 60.0);
-            await CallRpcAsync(app, "render.ready");
-            app.Step(1.0 / 60.0);
-
-            var encoders = 0;
-            var dev = host.CurrentDevice!;
-            dev.OnCreateCommandEncoder = () =>
-            {
-                if (Interlocked.Increment(ref encoders) == 2)
-                    dev.TriggerLost();
-            };
-
-            var ex = await Assert.ThrowsAsync<IcicleError>(() =>
-                ReflectionProbeBaker.BakeAsync(app, faceSize: 32));
-            Assert.Equal(IcicleErrorCodes.Busy, ex.Code);
         }
         finally
         {
