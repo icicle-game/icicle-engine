@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Numerics;
-using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Gpu;
@@ -22,31 +21,44 @@ public static class ThumbnailStudio
 {
     public const string PendingErrorCode = "icicle.thumbnail_pending";
 
-    private sealed class Studio3d
+    private sealed class Studio3d : IDisposable
     {
         public required RenderGraph Graph { get; init; }
+        public required ForwardPlusRenderer Renderer { get; init; }
         public required RenderViews Views { get; init; }
         public required InstancePool Instances { get; init; }
         public required RenderPath Path { get; init; }
         public required Func<uint, int?> SlotOf { get; init; }
         public GeometryMesh? Sphere { get; set; }
+
+        public void Dispose()
+        {
+            Graph.Dispose();
+            Renderer.Dispose();
+            Instances.Dispose();
+        }
     }
 
-    private sealed class Studio2d
+    private sealed class Studio2d : IDisposable
     {
         public required RenderGraph Graph { get; init; }
+        public required Path2dRenderer Renderer { get; init; }
         public required RenderViews Views { get; init; }
         public required SpritePool Pool { get; init; }
         public required RenderPath Path { get; init; }
         public required Func<uint, int?> SlotOf { get; init; }
+
+        public void Dispose()
+        {
+            Graph.Dispose();
+            Renderer.Dispose();
+            Pool.Dispose();
+        }
     }
 
     private sealed record MeshDrawItem(GeometryMesh Mesh, uint[] Slots, float[] World);
     private sealed record Shot(IReadOnlyList<MeshDrawItem> Draws, float[] Center, float Radius, float[] Box, bool Round = false);
     private sealed record SpriteDrawItem(SpriteData Sprite, float[] World, SortKeyValue Key);
-
-    private static readonly ConditionalWeakTable<AssetResidency, Studio3d> Studios3d = new();
-    private static readonly ConditionalWeakTable<AssetResidency, Studio2d> Studios2d = new();
 
     private const float FovY = MathF.PI / 6f;
     private static readonly float[] Identity = [1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f];
@@ -87,11 +99,10 @@ public static class ThumbnailStudio
         return (renderer, residency);
     }
 
-    // Studios are keyed by residency, which a rebuilt GPU Session replaces, so a new Session gets a new studio.
+    // A studio belongs to the GPU Session and draws from its residency: RequireLive refuses while a rebuilt Session's residency is not in yet.
     private static Studio3d GetStudio3d(App app, Renderer renderer, AssetResidency residency) =>
-        Studios3d.GetValue(residency, _ =>
+        renderer.Session.Shared(session =>
         {
-            var session = renderer.Session;
             var instances = new InstancePool(session);
             var views = new RenderViews();
             var models = app.Registry.GetEntries(ShadingModelDefinition.RegistryKind).Select(static e => e.Value).ToArray();
@@ -114,6 +125,7 @@ public static class ThumbnailStudio
             return new Studio3d
             {
                 Graph = graph,
+                Renderer = fp,
                 Views = views,
                 Instances = instances,
                 Path = fp.Path with { Id = "icicle.thumbnail", Features = featureIds },
@@ -122,9 +134,8 @@ public static class ThumbnailStudio
         });
 
     private static Studio2d GetStudio2d(App app, Renderer renderer, AssetResidency residency) =>
-        Studios2d.GetValue(residency, _ =>
+        renderer.Session.Shared(session =>
         {
-            var session = renderer.Session;
             var pool = new SpritePool();
             var views = new RenderViews();
             var models = app.Registry.GetEntries(ShadingModelDefinition.RegistryKind).Select(static e => e.Value).ToArray();
@@ -145,6 +156,7 @@ public static class ThumbnailStudio
             return new Studio2d
             {
                 Graph = new RenderGraph(session, new RenderGraphOptions { Features = features }),
+                Renderer = flat,
                 Views = views,
                 Pool = pool,
                 Path = new RenderPath("icicle.thumbnail2d", ["icicle.sprite.cull", "icicle.transparent2d", "icicle.tonemap"]),
