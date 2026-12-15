@@ -4019,10 +4019,7 @@ public sealed class SceneOverridesAndVariantsTests
                     }),
             });
 
-        var expectedEmpty = JsonUtil.ToCompactJson(SceneOverrides.Canonicalize(app.World, onlyEmptyNested).ToJson());
-        var actualEmpty = JsonUtil.ToCompactJson(SceneOverrides.ToCanonicalJsonForHash(onlyEmptyNested, app.Assets));
-        Assert.Equal("{}", expectedEmpty);
-        Assert.Equal(expectedEmpty, actualEmpty);
+        Assert.Equal("{}", JsonUtil.ToCompactJson(SceneOverrides.ToCanonicalJsonForHash(onlyEmptyNested, app.Assets)));
 
         // Case 2: Real Health override alongside an empty nested SceneOverrides set entry.
         var mixed = new SceneOverrideSet(
@@ -4048,10 +4045,9 @@ public sealed class SceneOverridesAndVariantsTests
                     }),
             });
 
-        var expectedMixed = JsonUtil.ToCompactJson(SceneOverrides.Canonicalize(app.World, mixed).ToJson());
-        var actualMixed = JsonUtil.ToCompactJson(SceneOverrides.ToCanonicalJsonForHash(mixed, app.Assets));
-        Assert.Equal(expectedMixed, actualMixed);
-        Assert.DoesNotContain("icicle.SceneOverrides", actualMixed);
+        Assert.Equal(
+            """{"versions":{"game.Health":1},"entities":{"body":{"set":{"game.Health":{"hp":42}}}}}""",
+            JsonUtil.ToCompactJson(SceneOverrides.ToCanonicalJsonForHash(mixed, app.Assets)));
     }
 
     /// <summary>
