@@ -14,8 +14,7 @@ public sealed record AppSessionOptions(
     Func<double> Now,
     UndoStack? Files = null,
     Action<IReadOnlyList<string>, IReadOnlySet<string>?>? Changed = null,
-    Action<EntityIndex?, EntityIndex>? Indexed = null,
-    Action<Action>? Post = null);
+    Action<EntityIndex?, EntityIndex>? Indexed = null);
 
 /// <summary>
 /// Manages the JSON-RPC connection, <see cref="WorldCache"/>, incremental <see cref="EntityIndex"/>,
@@ -57,7 +56,7 @@ public sealed class AppSession
         _options = options ?? throw new ArgumentNullException(nameof(options));
         Cache = new WorldCache(CallAsync, options.Changed, HandleReplaced, () => ChangeVersion);
         _entities = CreateReader();
-        Undo = new UndoStack(ApplyOpsAsync, options.Selection, options.Files, options.Post);
+        Undo = new UndoStack(ApplyOpsAsync, options.Selection, options.Files);
     }
 
     /// <summary>Calls a JSON-RPC method on this App, converting <c>#&lt;n&gt;</c> entity selection refs to numeric ids.</summary>

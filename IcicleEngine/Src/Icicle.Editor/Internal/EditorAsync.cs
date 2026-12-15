@@ -32,6 +32,9 @@ public sealed class EditorTaskPump
     public int PendingContinuations => _continuations.Count;
     public int PendingFailures => _failures.Count;
 
+    /// <summary>The context whose posts run on the next <see cref="Drain"/>; awaits started under it resume there.</summary>
+    public SynchronizationContext Context => _syncContext;
+
     /// <summary>Runs <paramref name="work"/> synchronously under this pump's <see cref="SynchronizationContext"/>.</summary>
     public void RunScoped(Action work)
     {

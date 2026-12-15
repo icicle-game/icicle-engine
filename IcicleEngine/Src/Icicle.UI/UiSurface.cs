@@ -51,11 +51,16 @@ public sealed record UiKeyRouting(
     Func<string, string, UiKeyEvent, bool>? Panel = null,
     Func<string, UiKeyEvent, bool>? Global = null);
 
+/// <param name="HandlerContext">
+/// Context that input dispatch and per-frame timers run handlers under, so the awaits those handlers start resume
+/// on it; <see langword="null"/> leaves the caller's context in place.
+/// </param>
 public sealed record UiSurfaceOptions(
     string WindowId = "main",
     Func<double>? Now = null,
     IGpuTexture? SeparateOutput = null,
-    bool PublishOverlay = false);
+    bool PublishOverlay = false,
+    SynchronizationContext? HandlerContext = null);
 
 /// <summary>
 /// Complete UI input state machine paired with a <see cref="UiTree"/>: rounded-box picking, bubbling,
@@ -159,6 +164,7 @@ public sealed class UiSurface
     private static long s_focusMoves;
 
     private readonly Func<double> _now;
+    private readonly SynchronizationContext? _handlerContext;
     private readonly SurfaceTextHost _textHost;
     private readonly HashSet<string> _pressedKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _panelFocus = new(StringComparer.Ordinal);
@@ -222,6 +228,7 @@ public sealed class UiSurface
         SeparateOutput = opts.SeparateOutput;
         PublishOverlay = opts.PublishOverlay;
         _now = opts.Now ?? (static () => 0.0);
+        _handlerContext = opts.HandlerContext;
         _textHost = new SurfaceTextHost(this);
     }
 
@@ -411,6 +418,45 @@ public sealed class UiSurface
     public bool Dispatch(HostInputEvent ev, IHostInput? hostInput = null)
     {
         ArgumentNullException.ThrowIfNull(ev);
+        var prev = EnterHandlerContext();
+        try
+        {
+            return DispatchCore(ev, hostInput);
+        }
+        finally
+        {
+            LeaveHandlerContext(prev);
+        }
+    }
+
+    /// <summary>Advances per-frame timers (safe triangle grace, hover intents, tooltips, caret blink, drag auto-scroll).</summary>
+    public bool Update(IHostInput? hostInput = null)
+    {
+        var prev = EnterHandlerContext();
+        try
+        {
+            return UpdateCore(hostInput);
+        }
+        finally
+        {
+            LeaveHandlerContext(prev);
+        }
+    }
+
+    private SynchronizationContext? EnterHandlerContext()
+    {
+        var prev = SynchronizationContext.Current;
+        if (_handlerContext is not null) SynchronizationContext.SetSynchronizationContext(_handlerContext);
+        return prev;
+    }
+
+    private void LeaveHandlerContext(SynchronizationContext? prev)
+    {
+        if (_handlerContext is not null) SynchronizationContext.SetSynchronizationContext(prev);
+    }
+
+    private bool DispatchCore(HostInputEvent ev, IHostInput? hostInput)
+    {
         Tree.Build();
         Bind(hostInput);
         FollowCapture();
@@ -437,8 +483,7 @@ public sealed class UiSurface
         }
     }
 
-    /// <summary>Advances per-frame timers (safe triangle grace, hover intents, tooltips, caret blink, drag auto-scroll).</summary>
-    public bool Update(IHostInput? hostInput = null)
+    private bool UpdateCore(IHostInput? hostInput)
     {
         Bind(hostInput);
         FollowCapture();
