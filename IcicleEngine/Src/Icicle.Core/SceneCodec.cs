@@ -661,7 +661,8 @@ public static class SceneCodec
 
     /// <summary>
     /// Deterministically resolves a Scene or Scene Variant (<c>base</c> + <c>overrides</c> + extra <c>entities</c>/<c>resources</c>)
-    /// with cycle detection and depth bounding. Returns <see cref="SceneResolveStatus.NotReady"/> when any ancestor <c>base</c> is still loading.
+    /// with cycle detection and depth bounding. Returns <see cref="SceneResolveStatus.NotReady"/> when any ancestor <c>base</c> is still
+    /// loading, or a nested Scene its <c>overrides</c> fold into is.
     /// </summary>
     public static ResolvedSceneDocument ResolveSceneDocument(World world, JsonObject raw, uint? selfHandle = null)
     {
@@ -751,7 +752,10 @@ public static class SceneCodec
         {
             var ov = SceneOverrideSet.FromJson(ovNode, "overrides");
             if (!ov.IsEmpty)
-                merged = SceneOverrides.ApplyToDocument(world, merged, ov, staleTargets, "overrides");
+            {
+                try { merged = SceneOverrides.ApplyToDocument(world, merged, ov, staleTargets, "overrides"); }
+                catch (SceneNotReadyException ex) { return new ResolvedSceneDocument(SceneResolveStatus.NotReady, Reason: ex.Message); }
+            }
         }
 
         MergeVariantExtras(world, merged, doc);

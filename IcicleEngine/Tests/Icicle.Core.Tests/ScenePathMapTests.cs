@@ -267,6 +267,33 @@ public sealed class ScenePathMapTests
         Assert.Equal(ScenePathSource.NestedInstance, paths.Find("gun/mount")!.Source);
     }
 
+    [Theory]
+    [InlineData("gun/mount", "gun/sight")]
+    [InlineData("arm/gun", "arm/gun/sight")]
+    [InlineData("group/mount", "sight")]
+    public void OuterOverridesReachAnInnerAddedEntityAtThePathItLandsAt(string parent, string landsAt)
+    {
+        var registry = App.Assemble([new PluginDefinition("game.scenePaths", register: [Armor])]).Registry;
+        var inner = WithAdded(Added("sight", parent));
+        var innerPaths = new ScenePathMap([new ScenePath(landsAt, ScenePathSource.AddedEntity, [], AddedIndex: 0)]);
+        SceneOverrideSet SetArmor(string path) => new(
+            versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+            entities: new Dictionary<string, SceneEntityOverride>
+            {
+                [path] = new SceneEntityOverride(set: new Dictionary<string, JsonNode?> { ["game.Armor"] = new JsonObject { ["value"] = 33 } }),
+            });
+
+        var edited = SceneOverrides.Merge(registry, inner, SetArmor(landsAt), innerPaths);
+        Assert.Empty(edited.Entities);
+        Assert.Equal(33, Assert.Single(edited.AddedEntities).Components["game.Armor"]!["value"]!.GetValue<int>());
+
+        Assert.True(SceneOverrides.Merge(registry, inner, new SceneOverrideSet(removedEntities: [landsAt]), innerPaths).IsEmpty);
+
+        var elsewhere = SceneOverrides.Merge(registry, inner, SetArmor($"{parent}/sight/x"), innerPaths);
+        Assert.Equal([$"{parent}/sight/x"], elsewhere.Entities.Keys);
+        Assert.Equal(7, Assert.Single(elsewhere.AddedEntities).Components["game.Armor"]!["value"]!.GetValue<int>());
+    }
+
     [Fact]
     public void RevertingAPathTakesTheAddedEntitiesAtOrBelowItAndNoOthers()
     {

@@ -272,7 +272,7 @@ internal sealed class ScenePathMap
                     }
                 }
             }
-            catch (Exception ex) when (ex is SceneError or SceneNotReadyException)
+            catch (SceneError)
             {
                 // A Scene that cannot be resolved holds no paths.
                 entities.Clear();

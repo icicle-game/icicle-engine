@@ -10,7 +10,7 @@ internal enum SceneSpawnStatus
 {
     /// <summary>The plan is ready to materialize.</summary>
     Ready,
-    /// <summary>A Scene Variant base is still loading.</summary>
+    /// <summary>A Scene Variant base, or a nested Scene the overrides fold into, is still loading.</summary>
     NotReady,
     /// <summary>The owner is inside an instance of this Scene, or of a Scene Variant built on it.</summary>
     InsideSameScene,
@@ -68,9 +68,17 @@ internal static class SceneSpawn
         if (owner is { } a && HasAncestorIn(world, a, chain))
             return new SceneSpawnResolution(SceneSpawnStatus.AncestorInVariantChain, VariantChain: chain);
 
-        var doc = overrides is { IsEmpty: false }
-            ? SceneOverrides.ApplyToDocument(world, resolved.Document!, overrides)
-            : resolved.Document!;
+        JsonObject doc;
+        try
+        {
+            doc = overrides is { IsEmpty: false }
+                ? SceneOverrides.ApplyToDocument(world, resolved.Document!, overrides)
+                : resolved.Document!;
+        }
+        catch (SceneNotReadyException)
+        {
+            return new SceneSpawnResolution(SceneSpawnStatus.NotReady);
+        }
         var plan = owner is { } under
             ? SceneCodec.PrepareScenePlan(world, doc, SceneLoadMode.Additive, under, replacingUnder: IsSceneInstance(world, under))
             : SceneCodec.PrepareScenePlan(world, doc, SceneLoadMode.Additive, null, replacingUnder: false, localScope: true);
