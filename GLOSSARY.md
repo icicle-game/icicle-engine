@@ -516,8 +516,16 @@ _Avoid_: Extension, Enhancement tier
 _Avoid_: Frame graph, Render node graph
 
 **Advancing Frame**:
-接着上一帧往下走的一帧：它写下的 history 由下一帧读取。每个 Step 最多一帧；截图、拾取和 Redraw 重画最后一个 Advancing Frame，读它读过的 history，什么都不留下。
+接着上一帧往下走的一帧：它写下的 history 由下一帧读取。每个 Step 最多一帧；Redraw 和画 World 的 Capture 重画最后一个 Advancing Frame，读它读过的 history，自己写的 history 一律丢弃。
 _Avoid_: Real frame, Committed frame
+
+**Window Frame**:
+画给 Window 呈现的一帧：一个 Advancing Frame，或一次 Redraw。Graph Snapshot 与 Frame Stats 记录的都是 Window Frame。
+_Avoid_: Main frame, Real frame
+
+**Capture**:
+Window Frame 之外、为读回而画的一次渲染，例如截图、拾取、反射探针的一个面和缩略图。它什么都不留下：Window Frame 的 Graph Snapshot 与 Frame Stats 都不变。
+_Avoid_: Offscreen render, Readback frame, Snapshot（留给 Graph Snapshot）
 
 **Pass**:
 Render Graph 里的一个 GPU 工作单元，类型为 raster、compute 或 copy 之一，并声明它读写的 Graph Resource。
