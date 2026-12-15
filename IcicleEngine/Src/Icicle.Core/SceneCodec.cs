@@ -403,7 +403,8 @@ public static class SceneCodec
                         var spawnedHandle = hasSpawned ? ss.Words[row * ss.StrideWords + SpawnedSceneSceneWord] : 0u;
                         var spawnedOverrideHash = hasSpawned ? ss.Words[row * ss.StrideWords + SpawnedSceneOverrideHashWord] : 0u;
                         var currentOverrideHash = ovCol is not null && ovCol[row] is SceneOverrideSet ov ? ov.ContentHash : 0u;
-                        if (spawnedHandle == sceneHandle && spawnedOverrideHash == currentOverrideHash && renewed?.Contains(sceneHandle) != true) continue;
+                        var retry = renewed is not null && hasSpawned && sceneHandle != 0u && ss.Words[row * ss.StrideWords + SpawnedSceneSpawnWord] == 0u;
+                        if (spawnedHandle == sceneHandle && spawnedOverrideHash == currentOverrideHash && renewed?.Contains(sceneHandle) != true && !retry) continue;
                         if (sceneHandle != 0u && assets.GetState(new AssetHandle(sceneHandle)) != AssetState.Ready) continue;
                         (instances ??= []).Add(chunk.Entities[row]);
                     }
@@ -424,8 +425,10 @@ public static class SceneCodec
                 var currentOverrideHash = ov?.ContentHash ?? 0u;
                 var info = sceneHandle != 0u ? assets.GetInfo(sceneHandle) : null;
                 var ready = sceneHandle != 0u && info?.State == AssetState.Ready;
+                // An instance that could not spawn tries again whenever a Scene loads or reloads, since its Scene may nest that one.
+                var retry = renewed is not null && prev is not null && sceneHandle != 0u && (uint)prev["spawn"]! == 0u;
 
-                if ((spawnedHandle == sceneHandle && prevOverrideHash == currentOverrideHash && renewed?.Contains(sceneHandle) != true) ||
+                if ((spawnedHandle == sceneHandle && prevOverrideHash == currentOverrideHash && renewed?.Contains(sceneHandle) != true && !retry) ||
                     (sceneHandle != 0u && !ready))
                 {
                     continue;
@@ -465,6 +468,7 @@ public static class SceneCodec
     private static readonly int SceneInstanceSceneWord = SceneComponents.SceneInstance.Schema.GetField("scene").WordOffset;
     private static readonly int SpawnedSceneSceneWord = SceneComponents.SpawnedScene.Schema.GetField("scene").WordOffset;
     private static readonly int SpawnedSceneOverrideHashWord = SceneComponents.SpawnedScene.Schema.GetField("overrideHash").WordOffset;
+    private static readonly int SpawnedSceneSpawnWord = SceneComponents.SpawnedScene.Schema.GetField("spawn").WordOffset;
 
     internal static void DespawnChildren(World world, Entity parent)
     {

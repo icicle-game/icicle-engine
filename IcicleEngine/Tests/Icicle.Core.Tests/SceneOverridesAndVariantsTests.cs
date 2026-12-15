@@ -4197,6 +4197,99 @@ public sealed class SceneOverridesAndVariantsTests
     }
 
     [Fact]
+    public async Task AnInstanceThatCouldNotSpawnThroughABrokenNestedSceneSpawnsOnceThatSceneIsRepaired()
+    {
+        var (reqBase, _, armor, _, _, _, _, _) = MakeTestComponents();
+
+        const string gunToml = """
+            id = "rp00000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Armor" = 1
+
+            [[entities]]
+            id = "mount"
+
+            [entities.components."game.Armor"]
+            value = 1
+            """;
+        const string armToml = """
+            id = "rp00000002"
+            format = "icicle.scene@1"
+
+            [components]
+            "icicle.SceneInstance" = 1
+
+            [[entities]]
+            id = "gun"
+
+            [entities.components."icicle.SceneInstance"]
+            scene = "icicle.scene:assets/gun.scene"
+            """;
+        // "rig" adds "sight" under its "gun/mount"; where that lands depends on arm.scene.
+        var rigOverrides = new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+            addedEntities: [new SceneAddedEntity("sight", "gun/mount", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 4 } })]);
+        var hostJson = new JsonObject
+        {
+            ["format"] = "icicle.scene@1",
+            ["components"] = new JsonObject { ["icicle.SceneInstance"] = 1, ["icicle.SceneOverrides"] = 1 },
+            ["entities"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "rig",
+                ["components"] = new JsonObject
+                {
+                    ["icicle.SceneInstance"] = new JsonObject { ["scene"] = "icicle.scene:assets/arm.scene" },
+                    ["icicle.SceneOverrides"] = rigOverrides.ToJson(),
+                },
+            }),
+        };
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/gun.scene"] = gunToml,
+            ["assets/arm.scene"] = "this is not a scene",
+            ["assets/host.scene"] = hostJson.ToJsonString(),
+        });
+        var plugin = new PluginDefinition("game.repaired_nested", register: [reqBase, armor, src]);
+        await using var app = App.Create(new AppOptions(Plugins: [plugin]));
+        await app.StartAsync();
+        var host = app.Assets.Load("icicle.scene:assets/host.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        // The edit of "rig/gun/sight" merges into rig's added Entity, which needs arm.scene, and arm.scene is broken.
+        var root = app.World.Spawn(
+            CoreComponents.SceneId.Init("root"),
+            SceneComponents.SceneInstance.Init(("scene", host)),
+            SceneComponents.SceneOverrides.Init(new SceneOverrideSet(
+                versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+                entities: new Dictionary<string, SceneEntityOverride>
+                {
+                    ["rig/gun/sight"] = new(set: new Dictionary<string, JsonNode?> { ["game.Armor"] = new JsonObject { ["value"] = 27 } }),
+                })));
+        for (var i = 0; i < 4; i++)
+        {
+            app.Step(1.0 / 60.0);
+            await app.Assets.SettledAsync();
+        }
+        Assert.Equal(AssetState.Failed, app.Assets.GetState(new AssetHandle(app.Assets.Lookup("icicle.scene:assets/arm.scene")!.Value)));
+        Assert.Empty(app.World.Children(root));
+
+        src.SetText("assets/arm.scene", armToml);
+        app.Assets.Reload("icicle.scene:assets/arm.scene");
+        for (var i = 0; i < 6; i++)
+        {
+            await app.Assets.SettledAsync();
+            app.Step(1.0 / 60.0);
+        }
+
+        var sight = app.World.FindBySceneId("root/rig/gun/sight");
+        Assert.True(sight.HasValue, "root/rig/gun/sight did not spawn after arm.scene was repaired");
+        Assert.Equal(27, (int)app.World.Get(sight.Value, armor)!["value"]!);
+    }
+
+    [Fact]
     public async Task AnInstanceWhoseOverridesFoldIntoALoadingNestedSceneWaitsThenMergesIntoItsAddedEntity()
     {
         var (reqBase, health, armor, _, _, _, _, _) = MakeTestComponents();
