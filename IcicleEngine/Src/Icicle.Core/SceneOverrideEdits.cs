@@ -73,7 +73,8 @@ public static partial class SceneOverrides
         var priorOv = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides);
         if (priorOv is null || priorOv.IsEmpty) return new EditResult(instance, false, SceneOverrideSet.Empty, []);
 
-        var (extracted, remaining) = SplitOverrides(priorOv, target, component, field, world, instance);
+        var paths = ScenePathMap.Of(world, instance);
+        var (extracted, remaining) = SplitOverrides(priorOv, target, component, field, paths);
         if (extracted.IsEmpty) return new EditResult(instance, false, priorOv, []);
 
         var inPlace = InPlaceTargets(world, instance, extracted);
@@ -85,10 +86,11 @@ public static partial class SceneOverrides
 
         // Plan every target and check RequiredBy constraints before changing anything.
         var compById = BuildComponentMap(world.Registry);
-        var plan = new List<(Entity Entity, SceneMemberRecord Rec, List<ComponentDefinition> Comps, ResolvedBaseEntity BaseEnt, SceneEntityOverride? RemOv)>();
+        var plan = new List<(Entity Entity, SceneMemberRecord Rec, List<ComponentDefinition> Comps, ScenePath? BaseEnt, SceneEntityOverride? RemOv)>();
         foreach (var (relPath, targetEnt, rec, exOv) in inPlace)
         {
-            var baseEnt = ResolveBaseEntityInInstance(world, instance, relPath);
+            var baseEnt = paths.Find(relPath);
+            var inBase = baseEnt is { InBase: true };
             var remOv = remaining.Entities.GetValueOrDefault(relPath);
             var affectedIds = new SortedSet<string>(StringComparer.Ordinal);
             foreach (var k in exOv.Set.Keys) affectedIds.Add(k);
@@ -105,9 +107,9 @@ public static partial class SceneOverrides
                     (remOv.Add.ContainsKey(cid) || IsImplicitlyRequiredByAdd(compById, remOv, cid));
                 var willRemove =
                     (remOv is not null && remOv.Remove.Contains(cid, StringComparer.Ordinal)) ||
-                    (!baseEnt.Found && !keptByRemAdd) ||
-                    (baseEnt.Found &&
-                     !(baseEnt.Components?.ContainsKey(cid) == true || baseEnt.ImplicitRequired.Contains(cid)) &&
+                    (!inBase && !keptByRemAdd) ||
+                    (inBase &&
+                     !(baseEnt!.Components.ContainsKey(cid) || baseEnt.ImplicitRequired.Contains(cid)) &&
                      !keptByRemAdd);
                 if (willRemove) removing.Add(c);
             }
@@ -128,7 +130,7 @@ public static partial class SceneOverrides
                     RestoreDerivedComponentInPlace(world, targetEnt, rec, c, baseEnt, remOv, $"entities.{rec.RelativePath}.{c.Id}");
                 touchedMembers.Add(rec);
             }
-            ApplyUpdatedOverrideSetToRoot(world, instance, touchedMembers, remaining);
+            ApplyUpdatedOverrideSetToRoot(world, paths, instance, touchedMembers, remaining);
         }
         catch (Exception ex)
         {
@@ -218,7 +220,8 @@ public static partial class SceneOverrides
         var priorOv = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides);
         if (priorOv is null || priorOv.IsEmpty) return new SourceApply(instance, filePath, info.Ref, false, false);
 
-        var (toApply, remaining) = SplitOverrides(priorOv, target, component, field: null, world, instance);
+        var paths = ScenePathMap.Of(world, instance);
+        var (toApply, remaining) = SplitOverrides(priorOv, target, component, field: null, paths);
         if (toApply.IsEmpty) return new SourceApply(instance, filePath, info.Ref, false, true);
 
         var sourceBytes = await assets.ReadFileAsync(filePath, cancellationToken).ConfigureAwait(false);
@@ -229,7 +232,7 @@ public static partial class SceneOverrides
         try
         {
             var sourceDoc = SceneCodec.ParseRaw(sourceText);
-            updatedSourceDoc = ApplyToSourceDocument(world, sourceDoc, toApply);
+            updatedSourceDoc = ApplyToSourceDocument(world, sourceDoc, toApply, paths.WithOverrides(toApply));
         }
         catch (SceneError ex)
         {
@@ -391,7 +394,7 @@ public static partial class SceneOverrides
             var sh = SceneOf(world, instance);
             if (sh != 0u && assets?.GetState(new AssetHandle(sh)) == AssetState.Ready && !removed.Contains(removeEntity))
             {
-                if (!ResolveBaseEntityInInstance(world, instance, removeEntity).Found)
+                if (ScenePathMap.Of(world, instance).Find(removeEntity) is not { InBase: true })
                     throw new SceneError("removeEntity", $"target \"{removeEntity}\" does not exist in this Scene Instance");
             }
             removed.Add(removeEntity);

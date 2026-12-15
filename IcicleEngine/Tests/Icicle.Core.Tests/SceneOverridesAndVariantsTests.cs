@@ -3831,14 +3831,7 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Equal(7, (int)app.World.Get(app.World.FindBySceneId("root/gun/sight")!.Value, armor)!["value"]!);
         Assert.Equal(9, (int)app.World.Get(app.World.FindBySceneId("root/gun/dot")!.Value, armor)!["value"]!);
 
-        // 2. ResolveBaseEntityInInstance for non-existent root `dot` must NOT false-match folded `gun/dot`!
-        var staleDot = SceneOverrides.ResolveBaseEntityInInstance(app.World, root, "dot");
-        Assert.False(staleDot.Found);
-        Assert.False(staleDot.IsAddedEntity);
-        var validNestedDot = SceneOverrides.ResolveBaseEntityInInstance(app.World, root, "gun/dot");
-        Assert.True(validNestedDot.IsAddedEntity);
-
-        // 3. Reverting `gun/sight` extracts BOTH `gun/sight` and its child `gun/dot` cleanly!
+        // 2. Reverting `gun/sight` extracts BOTH `gun/sight` and its child `gun/dot` cleanly!
         var revertNestedSight = SceneOverrides.Revert(app.World, root, "gun/sight", null, null);
         Assert.True(revertNestedSight.Changed);
         Assert.False(!revertNestedSight.Overrides.IsEmpty);
