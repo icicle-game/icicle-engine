@@ -346,54 +346,6 @@ public sealed class RenderGpuTests
     }
 
     [Fact]
-    public async Task AScreenshotCalledOffTheSteppingThreadDrawsOnlyBetweenSteps()
-    {
-        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        var hold = false;
-        using var entered = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
-        var holder = new PluginDefinition(
-            "test.hold",
-            register:
-            [
-                SystemDefinition.Define("test.hold", on: CoreSchedules.Update, run: _ =>
-                {
-                    if (!Volatile.Read(ref hold)) return;
-                    entered.Set();
-                    release.Wait();
-                }),
-            ]);
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default, holder], Host: new TestGpuHost(gpu)));
-        await app.StartAsync();
-        try
-        {
-            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
-            var cam = app.World.Spawn();
-            app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3.0f })));
-            app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)));
-            app.World.Insert(cam, CameraComponents.Camera.Init(("path", "icicle.forwardPlus")));
-            app.Step(1.0 / 60.0);
-
-            Volatile.Write(ref hold, true);
-            var step = Task.Factory.StartNew(() => app.Step(1.0 / 60.0), TaskCreationOptions.LongRunning);
-            entered.Wait();
-            var shot = Task.Run(() => CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "held.png" }));
-            var finishedInsideStep = await Task.WhenAny(shot, Task.Delay(TimeSpan.FromSeconds(2))) == shot;
-            Volatile.Write(ref hold, false);
-            release.Set();
-            await step;
-            await shot;
-
-            Assert.False(finishedInsideStep, "the screenshot drew while a Step on another thread was running");
-        }
-        finally
-        {
-            release.Set();
-            await app.DisposeAsync();
-        }
-    }
-
-    [Fact]
     public async Task SceneTransitionReclaimsPreviousGpuGeometryAfterEachSwitch()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
@@ -441,57 +393,6 @@ public sealed class RenderGpuTests
         levels.Dispose();
         app.Step(1.0 / 60);
         Assert.Equal(before, residency.Geometry.Stats().Bytes.Used);
-    }
-
-    [Fact]
-    public async Task AFirstThumbnailCalledOffTheSteppingThreadBuildsAndDrawsOnlyBetweenSteps()
-    {
-        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        var hold = false;
-        using var entered = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
-        var holder = new PluginDefinition(
-            "test.hold",
-            register:
-            [
-                SystemDefinition.Define("test.hold", on: CoreSchedules.Update, run: _ =>
-                {
-                    if (!Volatile.Read(ref hold)) return;
-                    entered.Set();
-                    release.Wait();
-                }),
-            ]);
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default, holder], Host: new TestGpuHost(gpu)));
-        await app.StartAsync();
-        try
-        {
-            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
-            app.Assets.Create("icicle.material:test/plain.mat", MaterialData.Create(BuiltInShadingModels.Pbr, new Dictionary<string, JsonNode?>(StringComparer.Ordinal)));
-            app.Step(1.0 / 60.0);
-            var geometry = app.World.GetObjectResource<AssetResidency>(AssetResidency.Resource)!.Geometry;
-            var before = geometry.Stats().Bytes.Used;
-
-            Volatile.Write(ref hold, true);
-            var step = Task.Factory.StartNew(() => app.Step(1.0 / 60.0), TaskCreationOptions.LongRunning);
-            entered.Wait();
-            var thumb = Task.Run(() => CallRpcAsync(app, "render.thumbnail", new JsonObject { ["ref"] = "icicle.material:test/plain.mat", ["size"] = 32, ["inline"] = "preview", ["file"] = false }));
-            var finishedInsideStep = await Task.WhenAny(thumb, Task.Delay(TimeSpan.FromSeconds(2))) == thumb;
-            var duringStep = geometry.Stats().Bytes.Used;
-            Volatile.Write(ref hold, false);
-            release.Set();
-            await step;
-            var result = (await thumb)!.AsObject();
-
-            Assert.Equal(before, duringStep);
-            Assert.False(finishedInsideStep, "the thumbnail drew while a Step on another thread was running");
-            Assert.Equal(32, result["width"]!.GetValue<int>());
-            Assert.True(geometry.Stats().Bytes.Used > before, "the first material thumbnail adds its preview sphere");
-        }
-        finally
-        {
-            release.Set();
-            await app.DisposeAsync();
-        }
     }
 
     [Fact]

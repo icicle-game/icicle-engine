@@ -151,7 +151,7 @@ public static class EditorShot
 
         var cliOpts = options.CliOptions;
         var templateRoots = cliOpts?.TemplateRoots ?? CliProjectSession.DefaultTemplateRoots(cliOpts?.RepoRoot);
-        var templates = CliProjectSession.StartTemplates(templateRoots, cliOpts?.OfferedTemplates);
+        var templates = CliProjectSession.StartTemplates(templateRoots);
         var locales = options.Locales is { Count: > 0 } l ? l : [EditorLocales.EnUs];
         var runs = ExpandRuns(options);
         var results = new List<EditorShotResult>();

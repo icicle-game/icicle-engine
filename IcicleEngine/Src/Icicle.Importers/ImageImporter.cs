@@ -177,7 +177,7 @@ public static class ImageImporter
 
     private static async Task<IReadOnlyDictionary<string, byte[]>> ImportAsync(ImportContext ctx)
     {
-        JsonObject s = ctx.Settings;
+        ImportSettings s = ctx.Values;
         InvalidOperationException Invalid(string why) =>
             new($"Import Settings of \"{ctx.Path}\" are invalid: {why}.");
 
@@ -188,11 +188,11 @@ public static class ImageImporter
         int width = image.Width;
         int height = image.Height;
 
-        TextureColorSpace colorSpace = BakedTextureCodec.ParseColorSpace(ImporterSettings.ReadString(s["colorSpace"]));
+        TextureColorSpace colorSpace = BakedTextureCodec.ParseColorSpace(s.String("colorSpace")!);
         var (usage, sampler, anchor) = ImporterSettings.MainTexture(ctx, width, height, colorSpace);
-        (int, int, int, int)? nineSlice = ImporterSettings.ReadNineSlice(s["nineSlice"]);
-        GpuTextureFormat targetFormat = s["compression"] is not null
-            ? ResolveCompressionFormat(ImporterSettings.ReadString(s["compression"]), colorSpace)
+        (int, int, int, int)? nineSlice = ImporterSettings.NineSlice(s);
+        GpuTextureFormat targetFormat = s.String("compression") is { } compression
+            ? ResolveCompressionFormat(compression, colorSpace)
             : GpuTextureFormat.Undefined;
 
         var assets = new Dictionary<string, byte[]>(StringComparer.Ordinal)
@@ -200,13 +200,13 @@ public static class ImageImporter
             [""] = BakeTexture(image, colorSpace, usage, sampler, pixelsPerUnit, anchor, nineSlice, targetFormat),
         };
 
-        if (s["slices"] is JsonArray slices)
+        if (s.Objects("slices") is { } slices)
         {
             for (int i = 0; i < slices.Count; i++)
             {
                 string at = $"slices[{i}]";
-                var slice = slices[i]!.AsObject();
-                string sliceName = ImporterSettings.ReadString(slice["name"]);
+                var slice = slices[i];
+                string sliceName = slice.String("name")!;
                 if (sliceName.IndexOfAny(ForbiddenSliceNameChars) >= 0)
                     throw Invalid($"{at}.name \"{sliceName}\" cannot hold \"#\", \":\" or \"\\\"");
 
@@ -214,11 +214,8 @@ public static class ImageImporter
                 if (assets.ContainsKey(assetName))
                     throw Invalid($"{at}.name \"{sliceName}\" is taken");
 
-                var rectArr = slice["rect"]!.AsArray();
-                double rx = ImporterSettings.ReadNumber(rectArr[0]);
-                double ry = ImporterSettings.ReadNumber(rectArr[1]);
-                double rw = ImporterSettings.ReadNumber(rectArr[2]);
-                double rh = ImporterSettings.ReadNumber(rectArr[3]);
+                double[] rect = slice.Numbers("rect")!;
+                double rx = rect[0], ry = rect[1], rw = rect[2], rh = rect[3];
                 bool allInt = IsWhole(rx) && IsWhole(ry) && IsWhole(rw) && IsWhole(rh);
                 int x = (int)rx, y = (int)ry, w = (int)rw, h = (int)rh;
                 if (!allInt || x < 0 || y < 0 || w <= 0 || h <= 0 || (long)x + w > width || (long)y + h > height)
@@ -232,16 +229,14 @@ public static class ImageImporter
                     Buffer.BlockCopy(image.Pixels, from, cropped, row * rowBytes, rowBytes);
                 }
 
-                (float, float)? sliceAnchor = slice["anchor"] is JsonArray sa
-                    ? ((float)ImporterSettings.ReadNumber(sa[0]), (float)ImporterSettings.ReadNumber(sa[1]))
-                    : null;
-                (int, int, int, int)? sliceNine = ImporterSettings.ReadNineSlice(slice["nineSlice"]);
+                (float, float)? sliceAnchor = slice.Numbers("anchor") is { } sa ? ((float)sa[0], (float)sa[1]) : null;
+                (int, int, int, int)? sliceNine = ImporterSettings.NineSlice(slice);
 
                 assets[assetName] = BakeTexture(
                     new DecodedImage(w, h, cropped),
                     colorSpace,
                     TextureUsage.Atlas,
-                    s["sampler"] is null ? SamplerKind.LinearClamp : sampler,
+                    s.String("sampler") is null ? SamplerKind.LinearClamp : sampler,
                     pixelsPerUnit,
                     sliceAnchor,
                     sliceNine);
