@@ -343,9 +343,13 @@ public sealed class SessionsAndAppearanceTests
     public void PlayStartsAndStopsOnTheThreadThatDrainsTheTaskPumpEvenWhenRepliesArriveElsewhere()
     {
         var selection = new SelectionModel();
+        var lost = false;
         AppSession MakeApp(string id) => new(new AppSessionOptions(
             Id: id,
-            Connect: _ => (request, ct) => Task.Run(() => RpcHandler(static (_, _) => new JsonObject())(request, ct)),
+            Connect: _ => (request, ct) => Task.Run(() => RpcHandler((method, _) =>
+                method == "app.info" && Volatile.Read(ref lost)
+                    ? throw new IcicleError(IcicleErrorCodes.Timeout, "app.info timed out")
+                    : new JsonObject())(request, ct)),
             Selection: selection,
             Now: () => 0.0));
         var changedOn = new List<int>();
@@ -379,6 +383,19 @@ public sealed class SessionsAndAppearanceTests
         Assert.Equal(PlayState.Running, play.State);
         Assert.True(Run("play.toggle").Ok);
         Assert.Equal(PlayState.Stopped, play.State);
+
+        // A failed clock poll stops Play from the frame, outside any command.
+        Assert.True(Run("play.toggle").Ok);
+        Volatile.Write(ref lost, true);
+        var now = 0.0;
+        var stopBy = Environment.TickCount64 + 5000;
+        while (play.State != PlayState.Stopped || play.Playing)
+        {
+            pump.RunScoped(() => play.Frame(now += 10_000));
+            pump.Drain();
+            if (Environment.TickCount64 >= stopBy) throw new TimeoutException("A failed clock poll did not stop Play.");
+            Thread.Sleep(1);
+        }
 
         Assert.NotEmpty(changedOn);
         Assert.All(changedOn, thread => Assert.Equal(frameThread, thread));
