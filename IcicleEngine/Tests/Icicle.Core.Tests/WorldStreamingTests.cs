@@ -1577,6 +1577,86 @@ public sealed class WorldStreamingTests
     }
 
     [Fact]
+    public async Task NestedSubSceneStreamsInTheStepItsSceneInstanceSpawnsButAStagedSpawnAsksForTheNextStep()
+    {
+        const string holderToml = """
+            id = "rd10000002"
+            format = "icicle.scene@1"
+
+            [components]
+            "icicle.Transform" = 1
+            "icicle.Volume" = 1
+            "icicle.SubScene" = 1
+
+            [[entities]]
+            id = "zone"
+
+            [entities.components."icicle.Transform"]
+            translation = [0.0, 0.0, 0.0]
+
+            [entities.components."icicle.Volume"]
+
+            [entities.components."icicle.SubScene"]
+            scene = "icicle.scene:rd10000001"
+            loadRadius = 100.0
+            unloadRadius = 120.0
+            """;
+
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["Assets/Zone.scene"] = MakeSimpleZoneScene("rd10000001", 2),
+            ["Assets/Holder.scene"] = holderToml,
+        });
+        var plugin = new PluginDefinition("game.nested_redraw", register: [src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [WorldStreamingPlugin.Instance, plugin]));
+        var redraw = new CountingRedraw();
+        app.World.InsertObjectResource<IRedrawRequest>(CoreResources.RedrawRequest, redraw);
+        await app.StartAsync();
+
+        _ = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            WorldStreamingComponents.StreamingSource.Init());
+        var holder = app.Assets.Load("icicle.scene:rd10000002");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        // A Scene Instance spawns in First, so World Streaming sees its nested Sub-Scene in the same Step.
+        _ = app.World.Spawn(
+            CoreComponents.SceneId.Init("inst"),
+            CoreComponents.Transform.Init(),
+            SceneComponents.SceneInstance.Init(("scene", holder)));
+        app.Step(1.0 / 60.0);
+        var instZone = app.World.FindBySceneId("inst/zone")!.Value;
+        Assert.Equal("loading", app.World.Get(instZone, WorldStreamingComponents.SubSceneState)!["state"]);
+        for (var i = 0; i < 4; i++)
+        {
+            await app.Assets.SettledAsync();
+            app.Step(1.0 / 60.0);
+        }
+        Assert.Equal("loaded", app.World.Get(instZone, WorldStreamingComponents.SubSceneState)!["state"]);
+
+        // World Streaming collects this Step's Sub-Scenes before its staged spawn, so a nested one waits a Step.
+        var sub = app.World.Spawn(
+            CoreComponents.SceneId.Init("sub"),
+            CoreComponents.Transform.Init(),
+            VolumeComponents.Volume.Init(),
+            WorldStreamingComponents.SubScene.Init(("scene", "icicle.scene:rd10000002"), ("loadRadius", 50f), ("unloadRadius", 65f)));
+        app.Step(1.0 / 60.0);
+        Assert.Equal("loading", app.World.Get(sub, WorldStreamingComponents.SubSceneState)!["state"]);
+
+        var redrawBefore = redraw.Count;
+        app.Step(1.0 / 60.0);
+        Assert.Equal("loaded", app.World.Get(sub, WorldStreamingComponents.SubSceneState)!["state"]);
+        var subZone = app.World.FindBySceneId("sub/zone")!.Value;
+        Assert.Null(app.World.Get(subZone, WorldStreamingComponents.SubSceneState));
+        Assert.True(redraw.Count > redrawBefore, "A staged spawn that makes a nested Sub-Scene must ask on-demand Apps for the Step that streams it.");
+
+        app.Step(1.0 / 60.0);
+        Assert.NotNull(app.World.Get(subZone, WorldStreamingComponents.SubSceneState));
+    }
+
+    [Fact]
     public async Task BudgetedUnloadOfOuterSubSceneContainingActiveOrSpawningInnerSubSceneSucceedsWithoutCrashOrLeak()
     {
         var innerToml = MakeSimpleZoneScene("nx10000001", 4);
