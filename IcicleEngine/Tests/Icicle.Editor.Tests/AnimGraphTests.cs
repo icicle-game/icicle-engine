@@ -1315,6 +1315,51 @@ public sealed class AnimGraphTests
         Assert.Null(harness.Graph("anims/hero.animgraph").Layers[0].Mask);
     }
 
+    [Fact]
+    public async Task AnimGraphClipFieldReportsAReferenceToAnotherKindAndWritesNothing()
+    {
+        var writes = 0;
+        var harness = CreateHarness(
+            initialGraphs: new Dictionary<string, AnimationGraphData>(StringComparer.Ordinal)
+            {
+                ["anims/hero.animgraph"] = AnimGraphModel.DefaultGraph("icicle.animationClip:anims/idle.anim"),
+            },
+            onRpc: (method, _) =>
+            {
+                if (method == "asset.write") writes++;
+                return (false, null);
+            },
+            pickAsset: static (_, _, _, _) => Task.FromResult<(bool, string?)>((true, "icicle.texture:hero.png")));
+
+        await harness.Panel.OpenedAsync();
+        Assert.True((await harness.Registry.RunAsync("animgraph.open", new JsonObject { ["path"] = "anims/hero.animgraph" })).Ok);
+        await harness.WaitUntilAsync(() => harness.Tree.FindKey("node:idle") is not null);
+        Assert.True((await harness.Registry.RunAsync("animgraph.add-state", new JsonObject { ["name"] = "run", ["kind"] = "clip" })).Ok);
+        await harness.WaitUntilAsync(() => harness.Tree.FindKey("ag/state/0/run/clip") is not null);
+        var before = harness.Docs["anims/hero.animgraph"].DeepClone();
+        var (writesBefore, undoBefore) = (writes, harness.Main.Undo.Position);
+
+        FindNode(harness.Tree.FindKey("ag/state/0/run/clip")!.Node, "asset")!.OnClick!(
+            new UiPointerEvent("asset", "asset", null, 0, 0, 0, InputModifier.None, 1, () => { }, _ => { }));
+        await harness.WaitUntilAsync(() => harness.Toasts.Count > 0);
+
+        var toast = Assert.Single(harness.Toasts);
+        Assert.Equal(ToastKind.Error, toast.Kind);
+        Assert.Contains("icicle.animationClip", toast.Detail, StringComparison.Ordinal);
+
+        // The add-state command's clip argument goes through the same rule and fails as a command.
+        Assert.False((await harness.Registry.RunAsync("animgraph.add-state", new JsonObject
+        {
+            ["name"] = "hit",
+            ["clip"] = "icicle.texture:hero.png",
+        })).Ok);
+
+        harness.PumpFrames(2);
+        Assert.Equal(writesBefore, writes);
+        Assert.Equal(undoBefore, harness.Main.Undo.Position);
+        Assert.True(JsonNode.DeepEquals(before, harness.Docs["anims/hero.animgraph"]));
+    }
+
     private static UiNode? FindNode(UiNode root, string key)
     {
         if (string.Equals(root.Key, key, StringComparison.Ordinal)) return root;
@@ -1361,6 +1406,7 @@ public sealed class AnimGraphTests
         public required UiTree Tree { get; init; }
         public required MemoryAnimLayoutStore Store { get; init; }
         public required Dictionary<string, JsonObject> Docs { get; init; }
+        public required List<EditorToast> Toasts { get; init; }
 
         public AnimationGraphData Graph(string path) => AnimGraphModel.FromJson(Docs[path], path);
         public bool HasGraph(string path) => Docs.ContainsKey(path);
@@ -1464,7 +1510,8 @@ public sealed class AnimGraphTests
             Task.FromResult<(bool, T?)>((false, default));
         public Task<string?> InputBoxAsync(InputBoxSpec spec) => Task.FromResult<string?>(null);
         public void Status(Func<MessageCatalog, string> receipt) { }
-        public void Toast(EditorToast toast) { }
+        public List<EditorToast> Toasts { get; } = [];
+        public void Toast(EditorToast toast) => Toasts.Add(toast);
     }
 
     private static AnimGraphHarness CreateHarness(
@@ -1477,7 +1524,8 @@ public sealed class AnimGraphTests
         ILayoutStore? storeOverride = null,
         Action? onRebuild = null,
         double treeWidth = 1024,
-        double treeHeight = 520)
+        double treeHeight = 520,
+        Func<CommandContext, string, string?, string?, Task<(bool Picked, string? Ref)>>? pickAsset = null)
     {
         var docs = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
         var generations = new Dictionary<string, long>(StringComparer.Ordinal);
@@ -1606,7 +1654,8 @@ public sealed class AnimGraphTests
             Store: activeStore,
             Selection: () => selection.Current,
             Playing: isPlaying,
-            Game: main));
+            Game: main,
+            PickAssetAsync: pickAsset));
         panel.Register(registry);
 
         var tokens = DesignTokens.Resolve(UiThemes.BuiltinTheme(UiThemes.DefaultThemeId)!);
@@ -1637,6 +1686,7 @@ public sealed class AnimGraphTests
             Tree = tree,
             Store = store,
             Docs = docs,
+            Toasts = services.Toasts,
         };
     }
 }

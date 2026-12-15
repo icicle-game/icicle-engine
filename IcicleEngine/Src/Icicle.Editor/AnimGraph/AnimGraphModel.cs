@@ -49,21 +49,14 @@ public static class AnimGraphModel
     public const double MaxZoom = 2.0;
     public const int MaxRecent = 6;
 
+    /// <summary>
+    /// Empty <paramref name="raw"/> takes <paramref name="fallback"/> (or <see cref="DefaultClipRef"/>); the result goes through
+    /// <see cref="AnimationGraphCodec.NormalizeClipRef"/>, so a reference it rejects throws.
+    /// </summary>
     public static string NormalizeClipRef(string? raw, string? fallback = null)
     {
         var candidate = string.IsNullOrWhiteSpace(raw) ? fallback : raw;
-        if (string.IsNullOrWhiteSpace(candidate))
-            return DefaultClipRef;
-        var trimmed = candidate.Trim();
-        if (trimmed.Contains(':', StringComparison.Ordinal))
-        {
-            var colon = trimmed.IndexOf(':', StringComparison.Ordinal);
-            var target = trimmed[(colon + 1)..].Trim();
-            if (target.Length == 0)
-                return string.IsNullOrWhiteSpace(fallback) ? DefaultClipRef : NormalizeClipRef(fallback);
-            return $"{ClipKind}:{target}";
-        }
-        return $"{ClipKind}:{trimmed}";
+        return AnimationGraphCodec.NormalizeClipRef(string.IsNullOrWhiteSpace(candidate) ? DefaultClipRef : candidate, "<animgraph>");
     }
 
     /// <summary>Returns a canonical minimal valid <c>icicle.animationGraph@1</c> document.</summary>
