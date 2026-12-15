@@ -421,23 +421,6 @@ public static class AnimationComponents
         ("weight", FieldSchema.Array(FieldSchema.F32, TotalOverlaySlots)),
         ("mode", FieldSchema.Array(FieldSchema.EnumOf("loop", "once"), TotalOverlaySlots)));
 
-    internal static readonly int AlStateIndexOff = AnimationLayersSchema.GetField("stateIndex").WordOffset;
-    internal static readonly uint[] AlStateIndexMask = AnimationLayersSchema.GetField("stateIndex").Field.Mask!;
-    internal static readonly int AlNextStateIndexOff = AnimationLayersSchema.GetField("nextStateIndex").WordOffset;
-    internal static readonly uint[] AlNextStateIndexMask = AnimationLayersSchema.GetField("nextStateIndex").Field.Mask!;
-    internal static readonly int AlStateTimeOff = AnimationLayersSchema.GetField("stateTime").WordOffset;
-    internal static readonly int AlTransTimeOff = AnimationLayersSchema.GetField("transitionTime").WordOffset;
-    internal static readonly int AlTransDurOff = AnimationLayersSchema.GetField("transitionDuration").WordOffset;
-    internal static readonly int AlLayerWeightOff = AnimationLayersSchema.GetField("layerWeight").WordOffset;
-    internal static readonly uint[] AlLayerWeightMask = AnimationLayersSchema.GetField("layerWeight").Field.Mask!;
-    internal static readonly int AlBlendModeOff = AnimationLayersSchema.GetField("blendMode").WordOffset;
-    internal static readonly int AlClipOff = AnimationLayersSchema.GetField("clip").WordOffset;
-    internal static readonly int AlTimeOff = AnimationLayersSchema.GetField("time").WordOffset;
-    internal static readonly int AlSpeedOff = AnimationLayersSchema.GetField("speed").WordOffset;
-    internal static readonly uint[] AlSpeedMask = AnimationLayersSchema.GetField("speed").Field.Mask!;
-    internal static readonly int AlWeightOff = AnimationLayersSchema.GetField("weight").WordOffset;
-    internal static readonly int AlModeOff = AnimationLayersSchema.GetField("mode").WordOffset;
-
     public static ComponentDefinition AnimationLayers { get; } = ComponentDefinition.Define(
         "icicle.AnimationLayers",
         AnimationLayersSchema);
@@ -1038,26 +1021,10 @@ public static partial class AnimationCodec
     /// <summary>Plays <paramref name="clipHandle"/> immediately on <paramref name="slot"/> (clearing other slots' weight only when requested).</summary>
     public static void Play(World world, Entity player, uint clipHandle, int slot = 0, string mode = "loop", float speed = 1f, float weight = 1f)
     {
-        var rec = world.Get(player, AnimationComponents.AnimationPlayer) ?? CreateDefaultPlayerRecord();
-        var clips = ToUIntArray(rec["clip"]!);
-        var times = ToFloatArray(rec["time"]!);
-        var speeds = ToFloatArray(rec["speed"]!);
-        var weights = ToFloatArray(rec["weight"]!);
-        var rates = ToFloatArray(rec["weightRate"]!);
-        var modes = ToStringArray(rec["mode"]!);
-        clips[slot] = clipHandle;
-        times[slot] = 0f;
-        speeds[slot] = speed;
-        weights[slot] = weight;
-        rates[slot] = 0f;
-        modes[slot] = mode;
-        world.Insert(player, AnimationComponents.AnimationPlayer.Init(
-            ("clip", BoxArray(clips)),
-            ("time", BoxArray(times)),
-            ("speed", BoxArray(speeds)),
-            ("weight", BoxArray(weights)),
-            ("weightRate", BoxArray(rates)),
-            ("mode", BoxArray(modes))));
+        Span<uint> row = stackalloc uint[AnimationComponents.AnimationPlayer.Schema.StrideWords];
+        AnimationSlots.CopyRow(world, player, AnimationComponents.AnimationPlayer, row);
+        AnimationSlots.Player(row, 0).Play(slot, clipHandle, mode, speed, weight);
+        world.SetRawWords(player, AnimationComponents.AnimationPlayer, row);
     }
 
     /// <summary>Plays <paramref name="clipHandle"/> directly on overlay <paramref name="layer"/> (<c>0..2</c>) and <paramref name="slot"/> (<c>0..3</c>).</summary>
@@ -1073,122 +1040,21 @@ public static partial class AnimationCodec
         float layerWeight = 1f,
         string blendMode = "override")
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(layer);
-        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(layer, AnimationComponents.MaxOverlayLayers);
-        ArgumentOutOfRangeException.ThrowIfNegative(slot);
-        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(slot, AnimationComponents.OverlaySlotsPerLayer);
-
-        var rec = world.Get(player, AnimationComponents.AnimationLayers) ?? CreateDefaultLayersRecord();
-        var layerWeights = ToFloatArray(rec["layerWeight"]!);
-        var blendModes = ToStringArray(rec["blendMode"]!);
-        var clips = ToUIntArray(rec["clip"]!);
-        var times = ToFloatArray(rec["time"]!);
-        var speeds = ToFloatArray(rec["speed"]!);
-        var weights = ToFloatArray(rec["weight"]!);
-        var modes = ToStringArray(rec["mode"]!);
-
-        var flat = layer * AnimationComponents.OverlaySlotsPerLayer + slot;
-        layerWeights[layer] = Math.Clamp(layerWeight, 0f, 1f);
-        blendModes[layer] = blendMode;
-        clips[flat] = clipHandle;
-        times[flat] = 0f;
-        speeds[flat] = speed;
-        weights[flat] = weight;
-        modes[flat] = mode;
-
-        world.Insert(player, AnimationComponents.AnimationLayers.Init(
-            ("stateIndex", rec["stateIndex"]),
-            ("nextStateIndex", rec["nextStateIndex"]),
-            ("stateTime", rec["stateTime"]),
-            ("transitionTime", rec["transitionTime"]),
-            ("transitionDuration", rec["transitionDuration"]),
-            ("layerWeight", BoxArray(layerWeights)),
-            ("blendMode", BoxArray(blendModes)),
-            ("clip", BoxArray(clips)),
-            ("time", BoxArray(times)),
-            ("speed", BoxArray(speeds)),
-            ("weight", BoxArray(weights)),
-            ("mode", BoxArray(modes))));
+        Span<uint> row = stackalloc uint[AnimationComponents.AnimationLayers.Schema.StrideWords];
+        AnimationSlots.CopyRow(world, player, AnimationComponents.AnimationLayers, row);
+        AnimationSlots.Layers(row, 0).Play(layer, slot, clipHandle, mode, speed, weight, layerWeight, blendMode);
+        world.SetRawWords(player, AnimationComponents.AnimationLayers, row);
     }
 
     /// <summary>Crossfades smoothly into <paramref name="clipHandle"/> over <paramref name="duration"/> seconds.</summary>
     public static int Crossfade(World world, Entity player, uint clipHandle, float duration, string mode = "loop", float speed = 1f)
     {
-        var rec = world.Get(player, AnimationComponents.AnimationPlayer) ?? CreateDefaultPlayerRecord();
-        var clips = ToUIntArray(rec["clip"]!);
-        var times = ToFloatArray(rec["time"]!);
-        var speeds = ToFloatArray(rec["speed"]!);
-        var weights = ToFloatArray(rec["weight"]!);
-        var rates = ToFloatArray(rec["weightRate"]!);
-        var modes = ToStringArray(rec["mode"]!);
-
-        var chosen = -1;
-        for (var i = 0; i < AnimationComponents.PlayerSlots; i++)
-        {
-            if (clips[i] == 0u) { chosen = i; break; }
-        }
-        if (chosen < 0)
-        {
-            chosen = 0;
-            for (var i = 1; i < AnimationComponents.PlayerSlots; i++)
-            {
-                if (weights[i] < weights[chosen]) chosen = i;
-            }
-        }
-
-        var rate = duration > 0f ? 1f / duration : 0f;
-        for (var i = 0; i < AnimationComponents.PlayerSlots; i++)
-        {
-            if (i == chosen) continue;
-            if (clips[i] != 0u)
-            {
-                if (duration <= 0f) { clips[i] = 0u; weights[i] = 0f; rates[i] = 0f; }
-                else rates[i] = -rate;
-            }
-        }
-
-        clips[chosen] = clipHandle;
-        times[chosen] = 0f;
-        speeds[chosen] = speed;
-        weights[chosen] = duration <= 0f ? 1f : 0f;
-        rates[chosen] = duration <= 0f ? 0f : rate;
-        modes[chosen] = mode;
-
-        world.Insert(player, AnimationComponents.AnimationPlayer.Init(
-            ("clip", BoxArray(clips)),
-            ("time", BoxArray(times)),
-            ("speed", BoxArray(speeds)),
-            ("weight", BoxArray(weights)),
-            ("weightRate", BoxArray(rates)),
-            ("mode", BoxArray(modes))));
+        Span<uint> row = stackalloc uint[AnimationComponents.AnimationPlayer.Schema.StrideWords];
+        AnimationSlots.CopyRow(world, player, AnimationComponents.AnimationPlayer, row);
+        var chosen = AnimationSlots.Player(row, 0).Crossfade(clipHandle, duration, mode, speed);
+        world.SetRawWords(player, AnimationComponents.AnimationPlayer, row);
         return chosen;
     }
-
-    internal static Dictionary<string, object?> CreateDefaultPlayerRecord() => new(StringComparer.Ordinal)
-    {
-        ["clip"] = new object[] { 0u, 0u, 0u, 0u },
-        ["time"] = new object[] { 0f, 0f, 0f, 0f },
-        ["speed"] = new object[] { 1f, 1f, 1f, 1f },
-        ["weight"] = new object[] { 0f, 0f, 0f, 0f },
-        ["weightRate"] = new object[] { 0f, 0f, 0f, 0f },
-        ["mode"] = new object[] { "loop", "loop", "loop", "loop" },
-    };
-
-    internal static Dictionary<string, object?> CreateDefaultLayersRecord() => new(StringComparer.Ordinal)
-    {
-        ["stateIndex"] = new object[] { -1, -1, -1 },
-        ["nextStateIndex"] = new object[] { -1, -1, -1 },
-        ["stateTime"] = new object[] { 0f, 0f, 0f },
-        ["transitionTime"] = new object[] { 0f, 0f, 0f },
-        ["transitionDuration"] = new object[] { 0f, 0f, 0f },
-        ["layerWeight"] = new object[] { 1f, 1f, 1f },
-        ["blendMode"] = new object[] { "override", "override", "override" },
-        ["clip"] = new object[] { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u },
-        ["time"] = new object[] { 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f },
-        ["speed"] = new object[] { 1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f },
-        ["weight"] = new object[] { 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f },
-        ["mode"] = new object[] { "loop", "loop", "loop", "loop", "loop", "loop", "loop", "loop", "loop", "loop", "loop", "loop" },
-    };
 
     internal static int[] ToIntArray(object raw)
     {
@@ -1196,15 +1062,6 @@ public static partial class AnimationCodec
         var list = (System.Collections.IList)raw;
         var res = new int[list.Count];
         for (var i = 0; i < list.Count; i++) res[i] = Convert.ToInt32(list[i]!, CultureInfo.InvariantCulture);
-        return res;
-    }
-
-    internal static uint[] ToUIntArray(object raw)
-    {
-        if (raw is uint[] ua) return (uint[])ua.Clone();
-        var list = (System.Collections.IList)raw;
-        var res = new uint[list.Count];
-        for (var i = 0; i < list.Count; i++) res[i] = (uint)list[i]!;
         return res;
     }
 
@@ -1554,14 +1411,6 @@ public static class AnimationPlugin
     private static readonly uint TargetPlayerMask1 = AnimationComponents.AnimationTarget.Schema.GetField("player").Field.Mask is { } pm ? pm[1] : 0u;
     private static readonly int TargetIdOff = AnimationComponents.AnimationTarget.Schema.GetField("id").WordOffset;
     private static readonly int ChildOfParentOff = CoreComponents.ChildOf.Schema.GetField("parent").WordOffset;
-
-    private static readonly int PlayerClipOff = AnimationComponents.AnimationPlayer.Schema.GetField("clip").WordOffset;
-    private static readonly int PlayerTimeOff = AnimationComponents.AnimationPlayer.Schema.GetField("time").WordOffset;
-    private static readonly int PlayerSpeedOff = AnimationComponents.AnimationPlayer.Schema.GetField("speed").WordOffset;
-    private static readonly uint[] PlayerSpeedMask = AnimationComponents.AnimationPlayer.Schema.GetField("speed").Field.Mask!;
-    private static readonly int PlayerWeightOff = AnimationComponents.AnimationPlayer.Schema.GetField("weight").WordOffset;
-    private static readonly int PlayerRateOff = AnimationComponents.AnimationPlayer.Schema.GetField("weightRate").WordOffset;
-    private static readonly int PlayerModeOff = AnimationComponents.AnimationPlayer.Schema.GetField("mode").WordOffset;
 
     private struct BlendEntry
     {
@@ -1972,121 +1821,20 @@ public static class AnimationPlugin
             ctx.Query("players").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(AnimationComponents.AnimationPlayer, out var col)) return;
-                var words = col.Words;
-                var floats = col.Floats;
-                var stride = col.StrideWords;
                 var entities = chunk.Entities;
-
                 for (var row = from; row < to; row++)
-                {
-                    var baseW = row * stride;
-                    var e = entities[row];
-
-                    for (var s = 0; s < AnimationComponents.PlayerSlots; s++)
-                    {
-                        var clipHandle = words[baseW + PlayerClipOff + s];
-                        if (clipHandle == 0u) continue;
-
-                        var rate = floats[baseW + PlayerRateOff + s];
-                        if (rate != 0f)
-                        {
-                            var nextW = floats[baseW + PlayerWeightOff + s] + rate * dt;
-                            if (nextW <= 0f && rate <= 0f)
-                            {
-                                words[baseW + PlayerClipOff + s] = 0u;
-                                words[baseW + PlayerTimeOff + s] = 0u;
-                                words[baseW + PlayerWeightOff + s] = 0u;
-                                words[baseW + PlayerRateOff + s] = 0u;
-                                continue;
-                            }
-                            if (nextW >= 1f && rate > 0f)
-                            {
-                                words[baseW + PlayerWeightOff + s] = FieldSchema.FloatToCanonicalBits(1f);
-                                words[baseW + PlayerRateOff + s] = 0u;
-                            }
-                            else
-                            {
-                                words[baseW + PlayerWeightOff + s] = FieldSchema.FloatToCanonicalBits(nextW);
-                            }
-                        }
-
-                        var clip = assets.GetData<AnimationClip>(clipHandle);
-                        if (clip is null) continue;
-                        var curWeight = floats[baseW + PlayerWeightOff + s];
-                        var curT = floats[baseW + PlayerTimeOff + s];
-                        var speed = BitConverter.UInt32BitsToSingle(words[baseW + PlayerSpeedOff + s] ^ PlayerSpeedMask[s]);
-                        var isLoop = words[baseW + PlayerModeOff + s] == 0u;
-                        var nextT = AdvanceClipSlot(
-                            clip,
-                            curT,
-                            speed,
-                            dt,
-                            isLoop,
-                            emitEvents: curWeight > 0f && float.IsFinite(curWeight),
-                            e,
-                            clipHandle,
-                            slot: (uint)s,
-                            layer: 0u,
-                            events,
-                            out var justFinished);
-                        if (justFinished)
-                            finished.Write(("player", e), ("slot", (uint)s));
-
-                        if (nextT != curT)
-                        {
-                            words[baseW + PlayerTimeOff + s] = FieldSchema.FloatToCanonicalBits(nextT);
-                        }
-                    }
-                }
+                    AnimationSlots.Player(col.Words, row * col.StrideWords).Advance(dt, assets, entities[row], events, finished);
             });
 
             ctx.Query("layers").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(AnimationComponents.AnimationLayers, out var col)) return;
-                var words = col.Words;
-                var floats = col.Floats;
-                var stride = col.StrideWords;
                 var entities = chunk.Entities;
-
                 for (var row = from; row < to; row++)
                 {
-                    var baseW = row * stride;
-                    var e = entities[row];
-
+                    var layers = AnimationSlots.Layers(col.Words, row * col.StrideWords);
                     for (var l = 0; l < AnimationComponents.MaxOverlayLayers; l++)
-                    {
-                        var lw = BitConverter.UInt32BitsToSingle(
-                            words[baseW + AnimationComponents.AlLayerWeightOff + l] ^ AnimationComponents.AlLayerWeightMask[l]);
-                        var slotStart = l * AnimationComponents.OverlaySlotsPerLayer;
-                        for (var s = 0; s < AnimationComponents.OverlaySlotsPerLayer; s++)
-                        {
-                            var idx = slotStart + s;
-                            var clipHandle = words[baseW + AnimationComponents.AlClipOff + idx];
-                            if (clipHandle == 0u) continue;
-                            var clip = assets.GetData<AnimationClip>(clipHandle);
-                            if (clip is null) continue;
-                            var sw = floats[baseW + AnimationComponents.AlWeightOff + idx];
-                            var curT = floats[baseW + AnimationComponents.AlTimeOff + idx];
-                            var speed = BitConverter.UInt32BitsToSingle(
-                                words[baseW + AnimationComponents.AlSpeedOff + idx] ^ AnimationComponents.AlSpeedMask[idx]);
-                            var isLoop = words[baseW + AnimationComponents.AlModeOff + idx] == 0u;
-                            var nextT = AdvanceClipSlot(
-                                clip,
-                                curT,
-                                speed,
-                                dt,
-                                isLoop,
-                                emitEvents: lw > 0f && float.IsFinite(lw) && sw > 0f && float.IsFinite(sw),
-                                e,
-                                clipHandle,
-                                slot: (uint)s,
-                                layer: (uint)(l + 1),
-                                events,
-                                out _);
-                            if (nextT != curT)
-                                words[baseW + AnimationComponents.AlTimeOff + idx] = FieldSchema.FloatToCanonicalBits(nextT);
-                        }
-                    }
+                        layers.Slots(l).Advance(dt, assets, entities[row], events, finished);
                 }
             });
         });
@@ -2925,19 +2673,15 @@ public static class AnimationPlugin
                                 pLoc.Chunk is not null &&
                                 pLoc.Chunk.TryGetColumn(AnimationComponents.AnimationPlayer, out var pCol))
                             {
-                                var pBase = pLoc.Row * pCol.StrideWords;
-                                var pWords = pCol.Words;
-                                var pFloats = pCol.Floats;
+                                var slots = AnimationSlots.Player(pCol.Words, pLoc.Row * pCol.StrideWords);
                                 for (var s = 0; s < AnimationComponents.PlayerSlots; s++)
                                 {
-                                    var chHandle = pWords[pBase + PlayerClipOff + s];
-                                    var w = pFloats[pBase + PlayerWeightOff + s];
-                                    if (chHandle == 0u || !(w > 0f) || !float.IsFinite(w)) continue;
-                                    var clip = assets.GetData<AnimationClip>(chHandle);
+                                    if (!slots.IsLive(s)) continue;
+                                    var clip = assets.GetData<AnimationClip>(slots.Clip(s));
                                     if (clip is null) continue;
                                     baseMaps[activeCount] = clip.GetResolvedChannels(component);
-                                    slotTimes[activeCount] = pFloats[pBase + PlayerTimeOff + s];
-                                    slotWeights[activeCount] = w;
+                                    slotTimes[activeCount] = slots.Time(s);
+                                    slotWeights[activeCount] = slots.Weight(s);
                                     activeCount++;
                                 }
                             }
@@ -2955,16 +2699,12 @@ public static class AnimationPlugin
                                     if (gh != 0u) graph = assets.GetData<AnimationGraph>(gh);
                                 }
 
-                                var lBase = lLoc.Row * lCol.StrideWords;
-                                var lWords = lCol.Words;
-                                var lFloats = lCol.Floats;
+                                var layers = AnimationSlots.Layers(lCol.Words, lLoc.Row * lCol.StrideWords);
                                 for (var l = 0; l < AnimationComponents.MaxOverlayLayers; l++)
                                 {
-                                    var rawLw = BitConverter.UInt32BitsToSingle(
-                                        lWords[lBase + AnimationComponents.AlLayerWeightOff + l] ^ AnimationComponents.AlLayerWeightMask[l]);
-                                    var lw = float.IsFinite(rawLw) ? Math.Clamp(rawLw, 0f, 1f) : 0f;
+                                    var lw = layers.Weight(l);
                                     layerWeights[l] = lw;
-                                    layerBlendModes[l] = lWords[lBase + AnimationComponents.AlBlendModeOff + l];
+                                    layerBlendModes[l] = layers.BlendMode(l);
                                     layerActiveCounts[l] = 0;
                                     if (!(lw > 0f)) continue;
 
@@ -2972,20 +2712,18 @@ public static class AnimationPlugin
                                         ? graph.OverlayLayers[l].Mask
                                         : null;
                                     var slotStart = l * AnimationComponents.OverlaySlotsPerLayer;
+                                    var slots = layers.Slots(l);
                                     var count = 0;
                                     for (var s = 0; s < AnimationComponents.OverlaySlotsPerLayer; s++)
                                     {
-                                        var idx = slotStart + s;
-                                        var chHandle = lWords[lBase + AnimationComponents.AlClipOff + idx];
-                                        var sw = lFloats[lBase + AnimationComponents.AlWeightOff + idx];
-                                        if (chHandle == 0u || !(sw > 0f) || !float.IsFinite(sw)) continue;
-                                        var clip = assets.GetData<AnimationClip>(chHandle);
+                                        if (!slots.IsLive(s)) continue;
+                                        var clip = assets.GetData<AnimationClip>(slots.Clip(s));
                                         if (clip is null) continue;
                                         var map = clip.GetResolvedChannels(component, mask);
                                         if (map.Count == 0) continue;
                                         layerMaps[slotStart + count] = map;
-                                        layerSlotTimes[slotStart + count] = lFloats[lBase + AnimationComponents.AlTimeOff + idx];
-                                        layerSlotWeights[slotStart + count] = sw;
+                                        layerSlotTimes[slotStart + count] = slots.Time(s);
+                                        layerSlotWeights[slotStart + count] = slots.Weight(s);
                                         count++;
                                     }
                                     layerActiveCounts[l] = count;
@@ -3343,6 +3081,38 @@ public static class AnimationPlugin
             return new JsonObject { ["duration"] = (double)clip.Duration, ["times"] = arr };
         });
 
+    public static InspectionMethodDefinition AssignClipMethod { get; } = InspectionMethodDefinition.DefineSync(
+        "animation.assign_clip",
+        "Assigns an Animation Clip to the first empty slot of an Entity's icicle.AnimationPlayer (slot 0 when none is empty), with weight 1 when that slot has none; returns the slot and inverse ops for undo.",
+        InspectionEffect.Write,
+        JsonSchemaValidator.ObjectSchema(
+            new Dictionary<string, JsonObject>
+            {
+                ["entity"] = ValueCodec.EntityRefSchema,
+                ["clip"] = JsonSchemaValidator.StringSchema(),
+            },
+            required: ["entity", "clip"]),
+        JsonSchemaValidator.OpenObjectSchema(),
+        static (p, ctx) =>
+        {
+            var world = ctx.App.World;
+            var e = ValueCodec.ResolveEntity(world, p["entity"], "entity");
+            if (!world.TryGet(e, AnimationComponents.AnimationPlayer, out _))
+                throw new IcicleError(IcicleErrorCodes.UnknownName, $"Entity {e.Raw} has no icicle.AnimationPlayer.");
+            var slot = AnimationSlots.Player(world, e).AssignSlot(out var needsWeight);
+            var key = slot.ToString(CultureInfo.InvariantCulture);
+            var patch = new JsonObject { ["clip"] = new JsonObject { [key] = p["clip"]!.DeepClone() } };
+            if (needsWeight) patch["weight"] = new JsonObject { [key] = 1.0 };
+            var applied = CoreInspectionMethods.ApplyWorldOps(world, new JsonArray((JsonNode?)new JsonObject
+            {
+                ["op"] = "mutate",
+                ["entity"] = p["entity"]!.DeepClone(),
+                ["components"] = new JsonObject { [AnimationComponents.AnimationPlayer.Id] = patch },
+            }));
+            applied["slot"] = slot;
+            return applied;
+        });
+
     public static PluginDefinition Instance { get; } = new(
         "icicle.animation",
         requires: [TransformPlugin.Instance],
@@ -3376,6 +3146,7 @@ public static class AnimationPlugin
             PreviewStateMethod,
             ClipChannelsMethod,
             ClipKeysMethod,
+            AssignClipMethod,
             AnimationGraphRuntime.ControllerSetParamMethod,
             AnimationGraphRuntime.ControllerStateMethod,
         ],

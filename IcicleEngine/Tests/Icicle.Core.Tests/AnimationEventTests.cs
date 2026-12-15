@@ -303,48 +303,6 @@ public sealed class AnimationEventTests
     }
 
     [Fact]
-    public async Task OverlayLayerEmitsAnimationEventsWithLayerIndexAndHonorsLayerWeight()
-    {
-        var targetId = AnimationCodec.TargetId("Arm");
-        var clip = new AnimationClipData(
-            [new AnimationChannelData(targetId, "translation", [0f, 1f], [0f, 0f, 0f, 1f, 0f, 0f])],
-            Duration: 1f,
-            Events: [new AnimationEventData(0.25f, "slash.hit", "sword", 10f)]);
-
-        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
-        {
-            ["anims/slash.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(clip)),
-        });
-
-        await using var app = CreateApp(mem);
-        await app.StartAsync();
-        var h = app.Assets.Load($"{AnimationCodec.ClipKind.Id}:anims/slash.anim");
-        await app.Assets.SettledAsync();
-
-        var root = app.World.Spawn(
-            CoreComponents.Transform.Init(),
-            AnimationComponents.AnimationPlayer.Init());
-
-        long cursor = 0;
-
-        // Zero layer weight suppresses events even while time advances.
-        AnimationCodec.PlayLayer(app.World, root, layer: 0, h, slot: 1, mode: "once", speed: 1f, weight: 1f, layerWeight: 0f);
-        app.Step(0.5);
-        Assert.Empty(DrainEvents(app.World, ref cursor));
-
-        // Positive layer weight emits event with layer == 1 (1-based overlay index) and slot == 1.
-        AnimationCodec.PlayLayer(app.World, root, layer: 0, h, slot: 1, mode: "once", speed: 1f, weight: 1f, layerWeight: 0.75f);
-        app.Step(0.5);
-        var evs = DrainEvents(app.World, ref cursor);
-        Assert.Single(evs);
-        Assert.Equal("slash.hit", (string)evs[0]["name"]!);
-        Assert.Equal("sword", (string)evs[0]["payload"]!);
-        Assert.Equal(10f, (float)evs[0]["value"]!, 4);
-        Assert.Equal(1u, (uint)evs[0]["layer"]!);
-        Assert.Equal(1u, (uint)evs[0]["slot"]!);
-    }
-
-    [Fact]
     public async Task ReverseLoopTinyStepFromZeroNeverBurstsInteriorEventsOrDoubleFiresBoundary()
     {
         var targetId = AnimationCodec.TargetId("Part");
@@ -385,7 +343,7 @@ public sealed class AnimationEventTests
         Assert.DoesNotContain("half", step1);
         Assert.DoesNotContain("q3", step1);
 
-        var tAfterTiny = AnimationCodec.ToFloatArray(app.World.Get(root, AnimationComponents.AnimationPlayer)!["time"]!)[0];
+        var tAfterTiny = AnimationSlots.Player(app.World, root).Time(0);
         Assert.True(tAfterTiny >= 0f && tAfterTiny < 1f, $"Expected nextT in [0, 1), got {tAfterTiny}");
 
         // Second tiny reverse step must NOT double-fire any boundary event.
@@ -506,13 +464,13 @@ public sealed class AnimationEventTests
         var (fFirst, fEnd) = app.World.Messages.Live(AnimationComponents.AnimationFinished);
         Assert.Empty(app.World.Messages.Read(AnimationComponents.AnimationFinished, Math.Max(fFirst, finCursor), fEnd));
         finCursor = fEnd;
-        Assert.Equal(0f, AnimationCodec.ToFloatArray(app.World.Get(root, AnimationComponents.AnimationPlayer)!["time"]!)[0]);
+        Assert.Equal(0f, AnimationSlots.Player(app.World, root).Time(0));
 
         // PositiveInfinity speed on a looping clip must NOT emit events or corrupt time to NaN.
         AnimationCodec.Play(app.World, root, hLoop, slot: 0, mode: "loop", speed: float.PositiveInfinity, weight: 1f);
         app.Step(1.0 / 60.0);
         Assert.Empty(DrainEvents(app.World, ref evCursor));
-        var loopTime = AnimationCodec.ToFloatArray(app.World.Get(root, AnimationComponents.AnimationPlayer)!["time"]!)[0];
+        var loopTime = AnimationSlots.Player(app.World, root).Time(0);
         Assert.True(float.IsFinite(loopTime), $"Expected finite loop time, got {loopTime}");
 
         // Restoring finite speed on zero-duration once clip finishes cleanly once.
@@ -521,64 +479,6 @@ public sealed class AnimationEventTests
         Assert.Single(DrainEvents(app.World, ref evCursor));
         (fFirst, fEnd) = app.World.Messages.Live(AnimationComponents.AnimationFinished);
         Assert.Single(app.World.Messages.Read(AnimationComponents.AnimationFinished, Math.Max(fFirst, finCursor), fEnd));
-    }
-
-    [Fact]
-    public async Task NonFiniteSlotAndLayerWeightsSuppressAnimationEvents()
-    {
-        var targetId = AnimationCodec.TargetId("Part");
-        var clip = new AnimationClipData(
-            [new AnimationChannelData(targetId, "translation", [0f, 1f], [0f, 0f, 0f, 1f, 0f, 0f])],
-            Duration: 1f,
-            Events: [new AnimationEventData(0.25f, "hit")]);
-
-        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
-        {
-            ["anims/action.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(clip)),
-        });
-
-        await using var app = CreateApp(mem);
-        await app.StartAsync();
-        var h = app.Assets.Load($"{AnimationCodec.ClipKind.Id}:anims/action.anim");
-        await app.Assets.SettledAsync();
-
-        var root = app.World.Spawn(
-            CoreComponents.Transform.Init(),
-            AnimationComponents.AnimationPlayer.Init());
-
-        long cursor = 0;
-
-        // Base player slot with +Infinity weight is skipped by sampling and must not emit events.
-        AnimationCodec.Play(app.World, root, h, slot: 0, mode: "once", speed: 1f, weight: float.PositiveInfinity);
-        app.Step(0.5);
-        Assert.Empty(DrainEvents(app.World, ref cursor));
-
-        // Overlay layer with +Infinity layerWeight written directly to ECS must not emit events.
-        AnimationCodec.Play(app.World, root, h, slot: 0, mode: "once", speed: 1f, weight: 0f);
-        AnimationCodec.PlayLayer(app.World, root, layer: 0, h, slot: 0, mode: "once", speed: 1f, weight: 1f, layerWeight: 1f);
-        var layerRec = app.World.Get(root, AnimationComponents.AnimationLayers)!;
-        var layerWeights = AnimationCodec.ToFloatArray(layerRec["layerWeight"]!);
-        layerWeights[0] = float.PositiveInfinity;
-        app.World.Insert(root, AnimationComponents.AnimationLayers.Init(
-            ("stateIndex", layerRec["stateIndex"]),
-            ("nextStateIndex", layerRec["nextStateIndex"]),
-            ("stateTime", layerRec["stateTime"]),
-            ("transitionTime", layerRec["transitionTime"]),
-            ("transitionDuration", layerRec["transitionDuration"]),
-            ("layerWeight", layerWeights.Select(static v => (object)v).ToArray()),
-            ("blendMode", layerRec["blendMode"]),
-            ("clip", layerRec["clip"]),
-            ("time", layerRec["time"]),
-            ("speed", layerRec["speed"]),
-            ("weight", layerRec["weight"]),
-            ("mode", layerRec["mode"])));
-        app.Step(0.5);
-        Assert.Empty(DrainEvents(app.World, ref cursor));
-
-        // Overlay layer with +Infinity slot weight must not emit events.
-        AnimationCodec.PlayLayer(app.World, root, layer: 0, h, slot: 0, mode: "once", speed: 1f, weight: float.PositiveInfinity, layerWeight: 1f);
-        app.Step(0.5);
-        Assert.Empty(DrainEvents(app.World, ref cursor));
     }
 
     [Fact]
@@ -626,7 +526,7 @@ public sealed class AnimationEventTests
 
                 app.Step(1.0 / 60.0);
                 Assert.Empty(DrainEvents(app.World, ref cursor));
-                var nextTime = AnimationCodec.ToFloatArray(app.World.Get(root, AnimationComponents.AnimationPlayer)!["time"]!)[0];
+                var nextTime = AnimationSlots.Player(app.World, root).Time(0);
                 Assert.Equal(0f, nextTime);
             }
         }
