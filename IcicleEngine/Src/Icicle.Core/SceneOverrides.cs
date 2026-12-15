@@ -2265,34 +2265,29 @@ public static partial class SceneOverrides
             var removedBaseIds = new HashSet<string>(inheritedRemoved, StringComparer.Ordinal);
             if (removedBaseIds.Count > 0 && doc.TryGetPropertyValue("base", out var baseRefNode) && baseRefNode is not null)
             {
-                try
+                var baseProbe = new JsonObject
                 {
-                    var baseProbe = new JsonObject
+                    ["format"] = SceneDocument.CurrentFormat,
+                    ["base"] = baseRefNode.DeepClone(),
+                };
+                var resolvedBase = SceneCodec.ResolveSceneDocument(world, baseProbe, selfHandle: null);
+                if (resolvedBase.Status == SceneResolveStatus.NotReady)
+                    throw new SceneNotReadyException(resolvedBase.Reason ?? "The source Scene Variant's base is still loading.");
+                if (resolvedBase.Document?["entities"] is JsonArray baseEnts)
+                {
+                    var baseParents = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var item in baseEnts)
                     {
-                        ["format"] = SceneDocument.CurrentFormat,
-                        ["base"] = baseRefNode.DeepClone(),
-                    };
-                    var resolvedBase = SceneCodec.ResolveSceneDocument(world, baseProbe, selfHandle: null);
-                    if (resolvedBase.Status == SceneResolveStatus.Ready && resolvedBase.Document?["entities"] is JsonArray baseEnts)
-                    {
-                        var baseParents = new Dictionary<string, string>(StringComparer.Ordinal);
-                        foreach (var item in baseEnts)
+                        if (item is JsonObject eo &&
+                            JsonSchemaValidator.TryGetString(eo["id"], out var bid) &&
+                            eo["components"] is JsonObject bc &&
+                            bc[CoreComponents.ChildOf.Id] is JsonObject co &&
+                            JsonSchemaValidator.TryGetString(co["parent"], out var bp) && bp.Length > 0)
                         {
-                            if (item is JsonObject eo &&
-                                JsonSchemaValidator.TryGetString(eo["id"], out var bid) &&
-                                eo["components"] is JsonObject bc &&
-                                bc[CoreComponents.ChildOf.Id] is JsonObject co &&
-                                JsonSchemaValidator.TryGetString(co["parent"], out var bp) && bp.Length > 0)
-                            {
-                                baseParents[bid] = bp;
-                            }
+                            baseParents[bid] = bp;
                         }
-                        ExpandRemovedDescendants(baseParents, removedBaseIds);
                     }
-                }
-                catch (SceneError)
-                {
-                    // Fall back to direct inheritedRemoved when base cannot be resolved here.
+                    ExpandRemovedDescendants(baseParents, removedBaseIds);
                 }
             }
 

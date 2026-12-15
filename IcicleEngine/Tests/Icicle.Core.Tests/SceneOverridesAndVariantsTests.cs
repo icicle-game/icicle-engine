@@ -2134,6 +2134,62 @@ public sealed class SceneOverridesAndVariantsTests
     }
 
     [Fact]
+    public async Task ApplyToSourceRemovingABaseEntityFailsClosedWhenTheSourceVariantBaseCannotBeResolved()
+    {
+        var (reqBase, health, armor, tag, render, link, _, _) = MakeTestComponents();
+        const string baseToml = """
+            id = "v410000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "icicle.ChildOf" = 1
+            "game.Health" = 1
+
+            [[entities]]
+            id = "hull"
+            [entities.components."game.Health"]
+            hp = 100.0
+            maxHp = 100.0
+
+            [[entities]]
+            id = "arm"
+            [entities.components."icicle.ChildOf"]
+            parent = "hull"
+            """;
+        const string variantToml = """
+            id = "v410000002"
+            format = "icicle.scene@1"
+            base = "icicle.scene:assets/base.scene"
+            """;
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/base.scene"] = baseToml,
+            ["assets/variant.scene"] = variantToml,
+        });
+        var plugin = new PluginDefinition(
+            "game.variant_apply_broken_base",
+            requires: [InspectionPlugin.Instance],
+            register: [reqBase, health, armor, tag, render, link, src]);
+        await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var varHandle = app.Assets.Load("icicle.scene:assets/variant.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+        var varInst = app.World.Spawn(CoreComponents.SceneId.Init("v1"), SceneComponents.SceneInstance.Init(("scene", varHandle)));
+        app.Step(1.0 / 60.0);
+        _ = SceneOverrides.SetStructural(app.World, varInst, new SceneOverrides.StructuralEdit(RemoveEntity: "hull"));
+
+        // The file on disk now names a base that is not an Asset Reference; the loaded Scene still has the old one.
+        var brokenToml = variantToml.Replace("icicle.scene:assets/base.scene", "no-kind-here", StringComparison.Ordinal);
+        src.SetText("assets/variant.scene", brokenToml);
+
+        var err = await Assert.ThrowsAsync<IcicleError>(() => SceneOverrides.ApplyToSourceAsync(app.World, app.Assets, varInst, null, null, CancellationToken.None));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, err.Code);
+        Assert.True(src.TryGetText("assets/variant.scene", out var onDisk));
+        Assert.Equal(brokenToml, onDisk);
+    }
+
+    [Fact]
     public async Task AncestorVariantChainCyclesFailClosedImmediatelyWithoutDuplicateLayerOrDeepExpansion()
     {
         var (reqBase, health, armor, tag, render, link, _, _) = MakeTestComponents();
