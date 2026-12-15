@@ -265,6 +265,9 @@ public sealed class TexturePages : IDisposable
 
     public IGpuTexture RenderTargetTexture => _renderTargets;
 
+    /// <summary>Whether this GPU Session still holds the pages: neither they nor its device are gone.</summary>
+    internal bool IsLive => _session.IsLive(_renderTargets) && !_session.Device.Lost.IsCompleted;
+
     /// <summary>Unbudgeted 1x1 white placeholder packed in the sRGB atlas.</summary>
     public TextureTableEntry White => _white ??= AddInternal(Solid([255, 255, 255, 255]), budgeted: false);
 
