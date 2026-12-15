@@ -128,6 +128,10 @@ public sealed class FrameStatsOverlay
             _window.AddGpu(gpu);
             _gpuUnsupported = batch.GpuUnsupported;
         }
+        // Profiles may land after the stats read, so the shown timings follow them too.
+        if (_last is null) return;
+        _last = _last with { Timings = _window.Read(), GpuUnsupported = _groups.Has(StatGroups.Gpu) && _gpuUnsupported };
+        Changed();
     }
 
     private sealed record Stats(JsonObject? Frame, JsonObject? Info, JsonObject? Counters, JsonObject? Memory);

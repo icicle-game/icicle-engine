@@ -1,7 +1,9 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Editor.Selection;
+using Icicle.Editor.I18n;
 using Icicle.Editor.Viewport;
+using Icicle.UI;
 
 namespace Icicle.Editor.Tests;
 
@@ -63,6 +65,26 @@ public sealed class AppPollTests
 
         stale.SetResult(1);
         pump.Drain();
+        Assert.Equal([2], applied);
+    }
+
+    [Fact]
+    public void APollForgottenWhileItsReadStartsIsNotLeftWaitingOnThatRead()
+    {
+        var app = App();
+        var stale = new TaskCompletionSource<int>();
+        var reads = 0;
+        var applied = new List<int>();
+        AppPoll? poll = null;
+        poll = app.Poll("test", 250.0, () =>
+        {
+            if (++reads > 1) return Task.FromResult(reads);
+            poll!.Forget();
+            return stale.Task;
+        }, applied.Add);
+
+        poll.Tick(0.0);
+        poll.Tick(1.0);
         Assert.Equal([2], applied);
     }
 
@@ -175,4 +197,55 @@ public sealed class AppPollTests
         Assert.Equal(transient, AppSession.IsTransient(error));
         Assert.Equal(expected, EditorAsync.IsExpectedBoundaryError(error));
     }
+
+    [Fact]
+    public void ProfilesThatArriveAfterTheOverlaysStatsStillReachItsTables()
+    {
+        var pump = new EditorTaskPump();
+        var profiles = new TaskCompletionSource<string?>();
+        JsonNode? profilesId = null;
+        var methods = new List<string>();
+        static string Reply(JsonNode? id, JsonNode result) =>
+            new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result }.ToJsonString();
+        var app = new AppSession(new AppSessionOptions("main", _ => (request, _) =>
+        {
+            var parsed = JsonNode.Parse(request)!.AsObject();
+            var method = parsed["method"]!.GetValue<string>();
+            methods.Add(method);
+            if (method != "perf.profiles") return Task.FromResult<string?>(Reply(parsed["id"]?.DeepClone(), new JsonObject()));
+            profilesId = parsed["id"]?.DeepClone();
+            return profiles.Task;
+        }, new SelectionModel(), () => 0.0));
+        var groups = new StatGroups();
+        groups.Set(StatGroups.Systems, true);
+        var overlay = new FrameStatsOverlay(app, "viewport.stats", groups, () => { });
+
+        pump.RunScoped(() => overlay.Frame(0.0, shown: true));
+        pump.Drain();
+        var built = overlay.Version;
+        // Answered on a thread of its own, as a real transport answers.
+        var answering = new Thread(() => profiles.SetResult(Reply(profilesId, new JsonObject
+        {
+            ["cursor"] = 1,
+            ["profiles"] = new JsonArray(new JsonObject
+            {
+                ["step"] = 1,
+                ["startMs"] = 0.0,
+                ["wallMs"] = 12.0,
+                ["schedules"] = new JsonArray(new JsonObject { ["schedule"] = "update", ["wallMs"] = 10.0 }),
+                ["spans"] = new JsonArray(),
+            }),
+        })));
+        answering.Start();
+        answering.Join();
+        pump.Drain();
+
+        Assert.True(overlay.Version > built);
+        var tables = overlay.BuildTables(CorePanelTestHarness.DefaultTokens(), MessageCatalog.EnUs, 600.0, 800.0);
+        Assert.True(Has(tables, "schedule-update"));
+        Assert.Single(methods, m => m == "render.frame_stats");
+    }
+
+    private static bool Has(UiNode? node, string key) =>
+        node is not null && (node.Key == key || (node.Children?.Any(child => Has(child, key)) ?? false));
 }

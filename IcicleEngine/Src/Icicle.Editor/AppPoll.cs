@@ -39,8 +39,10 @@ public sealed class AppPoll
     public Task PullAsync()
     {
         if (_reading is not null) return _reading;
-        var task = ReadAsync(_era);
-        if (!task.IsCompleted) _reading = task;
+        var era = _era;
+        var task = ReadAsync(era);
+        // A read forgotten while it started must not hold the place of the next one.
+        if (!task.IsCompleted && era == _era) _reading = task;
         return task;
     }
 
