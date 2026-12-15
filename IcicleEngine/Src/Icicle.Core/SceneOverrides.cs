@@ -2186,8 +2186,8 @@ public static partial class SceneOverrides
 
     /// <summary>
     /// Splits <paramref name="overrides"/> into the subset matching <paramref name="target"/>/<paramref name="component"/>/<paramref name="field"/>
-    /// and the remainder. Without a component, the subset is everything at <paramref name="target"/> or inside it, by <paramref name="paths"/>
-    /// (the instance's paths with <paramref name="overrides"/>), with the added Entities hanging below those.
+    /// and the remainder. Without a component, the subset is every entry at <paramref name="target"/> or below it, with the added Entities
+    /// that land there by <paramref name="paths"/> (the instance's paths with <paramref name="overrides"/>) or hang below those.
     /// </summary>
     internal static (SceneOverrideSet Extracted, SceneOverrideSet Remaining) SplitOverrides(
         SceneOverrideSet overrides,
@@ -2206,9 +2206,10 @@ public static partial class SceneOverrides
         var exAdded = new List<SceneAddedEntity>();
         var remAdded = new List<SceneAddedEntity>();
 
+        var targetPrefix = target + "/";
         bool MatchesTargetOrDescendant(string path) =>
             string.Equals(path, target, StringComparison.Ordinal) ||
-            paths.OwnersOf(path).Contains(target, StringComparer.Ordinal);
+            path.StartsWith(targetPrefix, StringComparison.Ordinal);
 
         if (component is null)
         {
@@ -2243,9 +2244,7 @@ public static partial class SceneOverrides
                         }
                         kids.Add(i);
                     }
-                    var landed = paths.Added(i);
-                    var matched = string.Equals(landed.Path, target, StringComparison.Ordinal) ||
-                                  landed.Owners.Contains(target, StringComparer.Ordinal) ||
+                    var matched = MatchesTargetOrDescendant(paths.Added(i).Path) ||
                                   (anchorParents[i] is { } anchor && MatchesTargetOrDescendant(anchor));
                     if (matched)
                     {
