@@ -887,7 +887,7 @@ public sealed partial class EditorPluginTests
 
     private sealed class FakeProjectSession : IProjectSession
     {
-        public IReadOnlyList<string> Templates { get; } = ["3d", "2d"];
+        public IReadOnlyList<ProjectTemplate> Templates { get; } = [new("3d", "mesh"), new("2d", "sprite")];
         public string Home => "/fake";
 
         /// <summary>When set, OpenAsync answers only once this completes.</summary>

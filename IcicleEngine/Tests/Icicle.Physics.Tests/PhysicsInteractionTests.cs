@@ -334,6 +334,77 @@ public sealed class PhysicsInteractionTests
     }
 
     [Fact]
+    public async Task Teleport_CharacterTransformWrittenDirectly_InterpolationStartsAtTheNewPosition()
+    {
+        await using var app = await StartAppAsync(interpolate: true);
+        var w = app.World;
+        w.InsertResource(PhysicsResources.Gravity, ("value", Vec3(0f, 0f, 0f)));
+        var hero = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
+            PhysicsComponents.CharacterController.Init(),
+            PhysicsComponents.CharacterMove.Init(("velocity", Vec3(6f, 0f, 0f))));
+        const double step = 1.0 / 60.0;
+        app.Step(step);
+        app.Step(step);
+
+        w.Insert(hero, CoreComponents.Transform.Init(("translation", Vec3(12f, 0f, 0f))));
+        app.Step(step);
+        app.Step(step * 0.5);
+
+        var gt = (float[])w.Get(hero, CoreComponents.GlobalTransform)!["matrix"]!;
+        Assert.InRange(gt[3], 11.999f, 12.101f);
+    }
+
+    [Fact]
+    public async Task Teleport_BodyAndCharacterInTheSameStep_BothStartInterpolationAtTheirNewPoses()
+    {
+        await using var app = await StartAppAsync(interpolate: true);
+        var w = app.World;
+        w.InsertResource(PhysicsResources.Gravity, ("value", Vec3(0f, 0f, 0f)));
+        var body = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
+            PhysicsComponents.RigidBody.Init(("kind", "dynamic"), ("linearDamping", 0f)),
+            PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", 0.5f)),
+            PhysicsComponents.Velocity.Init(("linear", Vec3(6f, 0f, 0f))));
+        var hero = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 5f))),
+            PhysicsComponents.CharacterController.Init(),
+            PhysicsComponents.CharacterMove.Init(("velocity", Vec3(6f, 0f, 0f))));
+        const double step = 1.0 / 60.0;
+        app.Step(step);
+        app.Step(step);
+
+        w.Insert(body, CoreComponents.Transform.Init(("translation", Vec3(12f, 0f, 0f))));
+        PhysicsStep.Teleport(w, hero, new Vector3(12f, 0f, 5f));
+        app.Step(step);
+        app.Step(step * 0.5);
+
+        Assert.InRange(((float[])w.Get(body, CoreComponents.GlobalTransform)!["matrix"]!)[3], 11.999f, 12.101f);
+        Assert.InRange(((float[])w.Get(hero, CoreComponents.GlobalTransform)!["matrix"]!)[3], 11.999f, 12.101f);
+    }
+
+    [Fact]
+    public async Task Teleport_Character2DDepthOnlyWrite_KeepsFalling()
+    {
+        await using var app = await StartAppAsync();
+        var w = app.World;
+        var hero = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 10f, 0f))),
+            PhysicsComponents.CharacterController2D.Init());
+        for (var i = 0; i < 10; i++) app.Step(1.0 / 60.0);
+        var tr = (float[])w.Get(hero, CoreComponents.Transform)!["translation"]!;
+        var fallBefore = ((float[])w.Get(hero, PhysicsComponents.CharacterState2D)!["velocity"]!)[1];
+
+        // 2D physics ignores depth, so a z-only write must not reset the fall like a teleport would.
+        w.Insert(hero, CoreComponents.Transform.Init(("translation", Vec3(tr[0], tr[1], -3f))));
+        app.Step(1.0 / 60.0);
+
+        var fallAfter = ((float[])w.Get(hero, PhysicsComponents.CharacterState2D)!["velocity"]!)[1];
+        Assert.True(fallAfter < fallBefore, $"Expected the fall to keep accelerating, got {fallBefore} then {fallAfter}.");
+        Assert.Equal(-3f, ((float[])w.Get(hero, CoreComponents.Transform)!["translation"]!)[2]);
+    }
+
+    [Fact]
     public async Task KinematicBody_PushesDynamicBodyOutOfTheWay()
     {
         await using var app = await StartAppAsync();
