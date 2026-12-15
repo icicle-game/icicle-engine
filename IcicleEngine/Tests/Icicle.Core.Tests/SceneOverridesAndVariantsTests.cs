@@ -4058,7 +4058,7 @@ public sealed class SceneOverridesAndVariantsTests
     /// Spawns "root", an instance of a holder whose "gun" is a healthy Scene and whose "door" is a Scene that fails to load,
     /// with <paramref name="overrides"/>, and lets every load settle.
     /// </summary>
-    private static async Task<(App App, Entity Root)> SpawnBrokenDoorHolderAsync(SceneOverrideSet overrides)
+    private static async Task<(App App, Entity Root, ComponentDefinition Armor)> SpawnBrokenDoorHolderAsync(SceneOverrideSet overrides)
     {
         var (reqBase, health, armor, _, _, _, _, _) = MakeTestComponents();
 
@@ -4118,13 +4118,13 @@ public sealed class SceneOverridesAndVariantsTests
         await app.Assets.SettledAsync();
         app.Step(1.0 / 60.0);
         Assert.Equal(AssetState.Failed, app.Assets.GetState(new AssetHandle(app.Assets.Lookup("icicle.scene:assets/broken.scene")!.Value)));
-        return (app, root);
+        return (app, root, armor);
     }
 
     [Fact]
     public async Task AnOverridePathThroughABrokenNestedSceneIsReportedWhileOtherMembersStayEditable()
     {
-        var (app, root) = await SpawnBrokenDoorHolderAsync(new SceneOverrideSet(
+        var (app, root, _) = await SpawnBrokenDoorHolderAsync(new SceneOverrideSet(
             versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
             addedEntities: [new SceneAddedEntity("knob", "door/frame", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 3 } })]));
         await using var _ = app;
@@ -4150,11 +4150,11 @@ public sealed class SceneOverridesAndVariantsTests
     }
 
     [Fact]
-    public async Task AnEditWhoseUndoFailsTooIsReportedOnce()
+    public async Task ABatchWhoseMemberEditCannotBeRecordedIsUndoneWhole()
     {
-        // Finding "lamp" walks past "knob", whose place behind the broken "door" cannot be resolved, so recording any edit
-        // of "lamp" fails, and so does recording the undo.
-        var (app, root) = await SpawnBrokenDoorHolderAsync(new SceneOverrideSet(
+        // Finding "lamp" walks past "knob", whose place behind the broken "door" cannot be resolved, so an edit of "lamp"
+        // cannot be recorded, and the whole batch is undone.
+        var (app, root, armor) = await SpawnBrokenDoorHolderAsync(new SceneOverrideSet(
             versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
             addedEntities:
             [
@@ -4163,16 +4163,29 @@ public sealed class SceneOverridesAndVariantsTests
             ]));
         await using var _ = app;
         var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var mount = app.World.FindBySceneId("root/gun/mount")!.Value;
         var lamp = app.World.FindBySceneId("root/gun/lamp")!.Value;
 
-        var error = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(new JsonArray(new JsonObject
-        {
-            ["op"] = "mutate",
-            ["entity"] = lamp.Raw,
-            ["components"] = new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 9 } },
-        })));
-        Assert.Equal(IcicleErrorCodes.BadState, error.Code);
+        var error = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(new JsonArray(
+            new JsonObject
+            {
+                ["op"] = "mutate",
+                ["entity"] = mount.Raw,
+                ["components"] = new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 9 } },
+            },
+            new JsonObject
+            {
+                ["op"] = "mutate",
+                ["entity"] = lamp.Raw,
+                ["components"] = new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 9 } },
+            })));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, error.Code);
         Assert.Contains("broken.scene", error.Message, StringComparison.Ordinal);
+        Assert.Equal(1, (int)app.World.Get(mount, armor)!["value"]!);
+        Assert.Equal(4, (int)app.World.Get(lamp, armor)!["value"]!);
+        var ov = app.World.GetObject<SceneOverrideSet>(root, SceneComponents.SceneOverrides)!;
+        Assert.Empty(ov.Entities);
+        Assert.Equal(["knob", "lamp"], ov.AddedEntities.Select(static a => a.Id));
     }
 
     [Fact]
