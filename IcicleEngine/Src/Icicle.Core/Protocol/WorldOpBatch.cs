@@ -489,7 +489,7 @@ public sealed class WorldOpBatch
             try { _ = Apply(_world, Commit()); }
             catch (Exception ex) { undoFailure = ex; }
         }
-        _instances.Restore();
+        if (_instances.Restore() is { } notRestored) undoFailure ??= notRestored;
         if (undoFailure is not null)
         {
             throw new IcicleError(

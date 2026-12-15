@@ -3052,6 +3052,100 @@ public sealed class SceneOverridesAndVariantsTests
     }
 
     [Fact]
+    public async Task StructuralEditThatCannotRespawnTheInstanceAsBeforeReportsBothErrors()
+    {
+        var (reqBase, health, armor, _, _, _, _, _) = MakeTestComponents();
+
+        const string innerArmored = """
+            id = "r800000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Base" = 1
+            "game.Armor" = 1
+
+            [[entities]]
+            id = "unit"
+            [entities.components."game.Base"]
+            flag = 1
+            [entities.components."game.Armor"]
+            value = 12
+            """;
+
+        // Health requires Base, so the instance's "remove Base" override no longer applies to this version.
+        const string innerHealthy = """
+            id = "r800000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+
+            [[entities]]
+            id = "unit"
+            [entities.components."game.Health"]
+            hp = 60.0
+            """;
+
+        const string outerToml = """
+            id = "r800000002"
+            format = "icicle.scene@1"
+
+            [components]
+            "icicle.SceneInstance" = 1
+            "game.Armor" = 1
+
+            [[entities]]
+            id = "child"
+            [entities.components."icicle.SceneInstance"]
+            scene = "icicle.scene:assets/inner.scene"
+
+            [[entities]]
+            id = "w"
+            [entities.components."game.Armor"]
+            value = 1
+            """;
+
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/inner.scene"] = innerArmored,
+            ["assets/outer.scene"] = outerToml,
+        });
+        var plugin = new PluginDefinition("game.restore_fails", requires: [InspectionPlugin.Instance], register: [reqBase, health, armor, src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var outerHandle = app.Assets.Load("icicle.scene:assets/outer.scene");
+        _ = app.Assets.Load("icicle.scene:assets/inner.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        var prior = new SceneOverrideSet(
+            entities: new Dictionary<string, SceneEntityOverride> { ["child/unit"] = new SceneEntityOverride(remove: ["game.Base"]) });
+        var outer = app.World.Spawn(
+            CoreComponents.SceneId.Init("outer"),
+            SceneComponents.SceneInstance.Init(("scene", outerHandle)),
+            SceneComponents.SceneOverrides.Init(prior));
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+        Assert.Equal(12, (int)app.World.Get(app.World.FindBySceneId("outer/child/unit")!.Value, armor)!["value"]!);
+        var spawnedBefore = app.World.Get(outer, SceneComponents.SpawnedScene)!;
+
+        // The nested Scene changes under the instance before it respawns.
+        src.SetText("assets/inner.scene", innerHealthy);
+        app.Assets.Reload("icicle.scene:assets/inner.scene");
+        await app.Assets.SettledAsync();
+        app.Assets.ApplyPending();
+
+        var error = Assert.Throws<IcicleError>(() =>
+            SceneOverrides.SetStructural(app.World, outer, new SceneOverrides.StructuralEdit(RemoveEntity: "w")));
+
+        Assert.Equal(IcicleErrorCodes.BadState, error.Code);
+        Assert.Contains("could not respawn", error.Message, StringComparison.Ordinal);
+        Assert.Equal(prior.ContentHash, app.World.GetObject<SceneOverrideSet>(outer, SceneComponents.SceneOverrides)!.ContentHash);
+        Assert.Equal(spawnedBefore, app.World.Get(outer, SceneComponents.SpawnedScene)!);
+    }
+
+    [Fact]
     public async Task ApplyToSourceCommitsReloadedSceneImmediatelyPreventingSameStepPhantomOverrides()
     {
         var (reqBase, health, _, _, _, _, _, _) = MakeTestComponents();

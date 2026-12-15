@@ -131,8 +131,7 @@ public static partial class SceneOverrides
         }
         catch (Exception ex)
         {
-            snapshot.Restore();
-            if (ex is SceneError scene) throw scene.ToInvalidParams();
+            RollBack(snapshot, ex);
             throw;
         }
         return new EditResult(instance, true, remaining, undo);
@@ -434,10 +433,25 @@ public static partial class SceneOverrides
         }
         catch (Exception ex)
         {
-            snapshot.Restore();
-            if (ex is SceneError scene) throw scene.ToInvalidParams();
+            RollBack(snapshot, ex);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Restores <paramref name="snapshot"/> after <paramref name="failure"/> and throws the error to report: a SceneError
+    /// as invalid params, or <see cref="IcicleErrorCodes.BadState"/> with both messages when the restore failed too.
+    /// </summary>
+    private static void RollBack(EditSnapshot snapshot, Exception failure)
+    {
+        if (snapshot.Restore() is { } notRestored)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.BadState,
+                $"The Scene Overrides edit failed ({failure.Message}) and could not respawn its Scene Instance as before ({notRestored.Message}).",
+                innerException: notRestored);
+        }
+        if (failure is SceneError scene) throw scene.ToInvalidParams();
     }
 
     /// <summary>
@@ -482,9 +496,13 @@ public static partial class SceneOverrides
             }
         }
 
-        /// <summary>Puts every captured value back on the Entities still alive.</summary>
-        internal void Restore()
+        /// <summary>
+        /// Puts every captured value back on the Entities still alive. Returns the error of a subtree that could not be
+        /// respawned from its restored overrides; every other value is restored regardless.
+        /// </summary>
+        internal Exception? Restore()
         {
+            Exception? notRestored = null;
             for (var i = _members.Count - 1; i >= 0; i--) Put(_members[i]);
             foreach (var (overrides, spawned) in _owners)
             {
@@ -499,7 +517,7 @@ public static partial class SceneOverrides
                     if (SpawnOf(spawned) != 0u)
                     {
                         try { SceneCodec.TryRespawnSceneInstance(world, instance, allowInitialSpawn: true); }
-                        catch (SceneError) { }
+                        catch (Exception ex) { notRestored ??= ex; }
                     }
                     else
                     {
@@ -508,6 +526,7 @@ public static partial class SceneOverrides
                 }
                 Put(spawned);
             }
+            return notRestored;
         }
 
         private static uint SpawnOf(PriorComponent spawned) =>
