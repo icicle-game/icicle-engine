@@ -86,29 +86,23 @@ public sealed class GpuSessionScopeTests
     }
 
     [Fact]
-    public void SharedOnADisposedSessionDisposesTheObjectAtOnce()
+    public void SharedOnADisposedSessionThrowsInsteadOfHandingBackOrCreatingAnObject()
     {
         var log = new List<string>();
         var session = GpuSession.CreateBorrowed(new FakeGpuDevice([]));
+        var before = session.Shared(_ => new First(new Derived("before", log)));
         session.Dispose();
         var creates = 0;
 
-        var shared = session.Shared(_ => { creates++; return new First(new Derived("late", log)); });
-        var again = session.Shared(_ => { creates++; return new First(new Derived("late", log)); });
+        Assert.Throws<ObjectDisposedException>(() => session.Shared(_ => { creates++; return new First(new Derived("late", log)); }));
+        Assert.Throws<ObjectDisposedException>(() => session.Shared(s =>
+        {
+            creates++;
+            return new OwnedBuffer(s.CreateBuffer(new GpuBufferDescriptor { Label = "dummy", Size = 16, Usage = GpuBufferUsage.Uniform }));
+        }));
 
-        Assert.Same(shared, again);
-        Assert.Equal(1, creates);
-        Assert.Equal(1, shared.Inner.Disposals);
-    }
-
-    [Fact]
-    public void SharedObjectsCreatingBuffersLeaveNoneBehindOnADisposedSession()
-    {
-        var session = GpuSession.CreateBorrowed(new FakeGpuDevice([]));
-        session.Dispose();
-
-        session.Shared(s => new OwnedBuffer(s.CreateBuffer(new GpuBufferDescriptor { Label = "dummy", Size = 16, Usage = GpuBufferUsage.Uniform })));
-
+        Assert.Equal(0, creates);
+        Assert.Equal(1, before.Inner.Disposals);
         Assert.Equal(0, session.Stats().Buffers);
     }
 

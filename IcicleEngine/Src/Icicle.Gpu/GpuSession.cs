@@ -290,8 +290,8 @@ public sealed class GpuSession : IDisposable
     /// <summary>
     /// Returns this session's one <typeparamref name="T"/>, calling <paramref name="create"/> the first time.
     /// Concurrent first calls create it once. Session-shared objects are disposed in reverse creation order,
-    /// together with <see cref="OnDispose"/> callbacks, before the device goes; on an already disposed
-    /// session the created object is disposed at once.
+    /// together with <see cref="OnDispose"/> callbacks, before the device goes. Throws
+    /// <see cref="ObjectDisposedException"/> once this session is disposed, so a disposed object is never handed out.
     /// </summary>
     public T Shared<T>(Func<GpuSession, T> create) where T : class, IDisposable
     {
@@ -299,17 +299,21 @@ public sealed class GpuSession : IDisposable
         SharedSlot? slot;
         lock (_trackLock)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (!_shared.TryGetValue(typeof(T), out slot))
                 _shared[typeof(T)] = slot = new SharedSlot();
         }
         lock (slot.Gate)
         {
-            if (slot.Value is T existing)
-                return existing;
-            var created = create(this);
-            slot.Value = created;
-            OnDispose(created.Dispose);
-            return created;
+            if (slot.Value is not T value)
+            {
+                value = create(this);
+                slot.Value = value;
+                // Disposes it at once when this session was disposed meanwhile.
+                OnDispose(value.Dispose);
+            }
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            return value;
         }
     }
 
