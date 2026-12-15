@@ -8,7 +8,7 @@
 
 Scene Overrides 已经实现：Scene Instance 根上的 `icicle.SceneOverrides`，以及 Scene Variant 的 `overrides`。经 `world.apply` 或组件片段粘贴改子树成员时，最小差量记入根的 Scene Overrides，改动不会丢。视口单击仍提升到实例根，这条交互不变。
 
-下面的规则记录的是现有行为，本 ADR 不改变行为。
+下面的规则大多记录已有行为。"解析失败即报错"一节和等待加载中的嵌套 Scene 是本 ADR 带来的改变：以前这两种情况的错误被吞掉，按猜出的路径或 stale 处理。
 
 **路径。** 路径是相对 Scene Instance 的 Scene Id 路径，用 `/` 连接。Scene Id 本身可以含 `/`，所以不能按 `/` 切段来解析。
 
@@ -42,11 +42,14 @@ Scene Overrides 已经实现：Scene Instance 根上的 `icicle.SceneOverrides`�
 - 它由 `scene.instance_overrides` 的 `staleTargets` 报告，生成时跳过。
 - 实例自己的 Scene 尚未就绪时，它没有任何路径。
 
+**撤销与写回的范围。** `scene.instance_revert_override` 和 `scene.instance_apply_to_source` 只处理 target 本身及其以下的条目。`entities`、`removedEntities` 的键和附加 Entity 的锚按路径字符串前缀判断，附加 Entity 另按它的落点判断。所以 `zone` 和 `zone/shop` 都是实例时，对 `zone` 的操作也会带上 `zone/shop` 的条目；改成按实例归属判断还需要另做决定。
+
 **解析失败即报错。**
-- 以下情况报 `SceneError`，不当作 stale：路径经过的嵌套 Scene 加载失败或已释放、Variant 链或组件表非法、嵌套的 Scene Overrides 不是合法集合、嵌套深度超过 Variant 深度上限。
+- 以下情况报 `SceneError`，不当作 stale：路径经过的嵌套 Scene 加载失败或已释放、Variant 链或组件表非法、嵌套的 Scene Overrides 不是合法集合、嵌套深度超过 Variant 深度上限。编辑入口（查看 overrides、撤销、写回源文件、结构编辑、`world.apply` 改成员）把它报成 invalid params。
+- 路径经过的嵌套 Scene 还在加载时，编辑报 bad state。
 - 折叠需要某个嵌套 Scene 来确定附加 Entity 落在哪，而它还在加载时，实例等它就绪后再生成（`NotReady`）。
 
-`ScenePathMap` 实现以上规则。它只读 Scene 文档，不读已生成的 Entity。Entity 与路径的对应仍由 Scene Instance ledger 负责。
+`ScenePathMap` 实现以上规则。它只读 Scene 文档，不读已生成的 Entity。嵌套 Scene 用到时才解析，附加 Entity 查到时才确定落点，所以一个落在坏 Scene 里的附加 Entity 不会挡住对其他嵌套实例里 base Entity 的编辑。Entity 与路径的对应仍由 Scene Instance ledger 负责。
 
 ## Considered Options
 
