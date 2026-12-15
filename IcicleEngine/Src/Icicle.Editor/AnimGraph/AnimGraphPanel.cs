@@ -1841,7 +1841,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                         msg.Get(I18nKeys.AnimGraphClip),
                         child.Clip,
                         () => TryGetBlendChild(layer, stateName, childIdx)?.Clip ?? child.Clip,
-                        nextClip => ReplaceBlendChild(layer, stateName, childIdx, c => c with { Clip = AnimGraphModel.NormalizeClipRef(nextClip, DefaultProjectClipRef()) })),
+                        nextClip => ReplaceBlendChild(layer, stateName, childIdx, c => c with { Clip = nextClip })),
                 };
                 if (state.Kind == AnimationStateKind.Blend1D)
                 {
@@ -2016,7 +2016,7 @@ public sealed class AnimGraphPanel : IEditorPanel
         string label,
         string? currentRef,
         Func<string?> start,
-        Func<string?, AnimationGraphData?> set)
+        Func<string, AnimationGraphData?> set)
     {
         var t = ctx.Tokens;
         var shown = string.IsNullOrWhiteSpace(currentRef) ? null : _options.Assets.Shown(currentRef);
@@ -2031,17 +2031,17 @@ public sealed class AnimGraphPanel : IEditorPanel
             OnPick: _ =>
             {
                 if (_options.PickAssetAsync is null || _registry is null) return;
-                EditorAsync.Track(PickClipAsync(start, set), "animgraph.pick_clip");
+                EditorAsync.Track(PickClipAsync(label, start, set), "animgraph.pick_clip");
             },
             OnEdit: e => EditorAsync.Track(EditFieldAsync(
                 key,
                 start,
-                v => set(AnimGraphModel.NormalizeClipRef(v, DefaultProjectClipRef())),
+                v => SetClip(label, v, set),
                 _ => label,
                 e), "animgraph.edit_clip")));
     }
 
-    private async Task PickClipAsync(Func<string?> start, Func<string?, AnimationGraphData?> set)
+    private async Task PickClipAsync(string label, Func<string?> start, Func<string, AnimationGraphData?> set)
     {
         if (_options.PickAssetAsync is null || _registry is null || _open is not { HasFile: true }) return;
         var (picked, assetRef) = await _options.PickAssetAsync(
@@ -2050,8 +2050,27 @@ public sealed class AnimGraphPanel : IEditorPanel
             start(),
             null);
         if (!picked || string.IsNullOrWhiteSpace(assetRef)) return;
-        if (set(AnimGraphModel.NormalizeClipRef(assetRef, DefaultProjectClipRef())) is { } next)
+        if (SetClip(label, assetRef, set) is { } next)
             await CommitGraphEditAsync(next, static m => m.Get(I18nKeys.AnimGraphClip));
+    }
+
+    /// <summary>Empty input takes the project's default clip; a reference the codec rejects is reported on the field and not written.</summary>
+    private AnimationGraphData? SetClip(string label, string? raw, Func<string, AnimationGraphData?> set)
+    {
+        string clip;
+        try
+        {
+            clip = AnimGraphModel.NormalizeClipRef(raw, DefaultProjectClipRef());
+        }
+        catch (Exception ex) when (ex is FormatException or ArgumentException)
+        {
+            _options.Toast(new EditorToast(
+                ToastKind.Error,
+                m => m.Format(I18nKeys.CommandsFailed, ("title", label)),
+                Detail: ex.Message));
+            return null;
+        }
+        return set(clip);
     }
 
     private UiNode BuildTransitionSidebar(
