@@ -173,6 +173,10 @@ public static partial class SceneOverrides
         {
             throw ex.ToInvalidParams();
         }
+        catch (SceneNotReadyException ex)
+        {
+            throw NotReady(ex);
+        }
 
         var hadPrior = priorOv is { IsEmpty: false };
         ApplyStructural(world, instance, candidate);

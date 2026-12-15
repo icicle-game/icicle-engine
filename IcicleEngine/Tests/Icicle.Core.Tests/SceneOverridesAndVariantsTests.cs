@@ -4267,6 +4267,9 @@ public sealed class SceneOverridesAndVariantsTests
         app.Step(1.0 / 60.0);
         Assert.Empty(app.World.Children(root));
         Assert.Equal("loading", SceneCodec.GetSceneInstanceState(app.World, root)!.State);
+        // An edit that has to look a path up inside arm.scene cannot run yet either.
+        var waiting = Assert.Throws<IcicleError>(() => SceneOverrides.SetStructural(app.World, root, new SceneOverrides.StructuralEdit(RemoveEntity: "rig/gun")));
+        Assert.Equal(IcicleErrorCodes.BadState, waiting.Code);
 
         gate.TrySetResult();
         await app.Assets.SettledAsync();
