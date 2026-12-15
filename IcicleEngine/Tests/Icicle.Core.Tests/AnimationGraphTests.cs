@@ -180,6 +180,82 @@ public sealed class AnimationGraphTests
         Assert.Throws<FormatException>(() => AnimationGraphCodec.FromToml(sb.ToString(), "too-many.animgraph"));
     }
 
+    [Theory]
+    [InlineData(AnimationParameterType.Trigger, AnimationConditionOp.Gt, 0f, AnimationConditionOp.Set, 1f)]
+    [InlineData(AnimationParameterType.Trigger, AnimationConditionOp.Eq, 0f, AnimationConditionOp.Set, 1f)]
+    [InlineData(AnimationParameterType.Bool, AnimationConditionOp.Eq, 1f, AnimationConditionOp.Eq, 1f)]
+    [InlineData(AnimationParameterType.Bool, AnimationConditionOp.Neq, 0f, AnimationConditionOp.Neq, 0f)]
+    [InlineData(AnimationParameterType.Bool, AnimationConditionOp.Gt, 0.5f, AnimationConditionOp.Eq, 1f)]
+    [InlineData(AnimationParameterType.Bool, AnimationConditionOp.Gte, 0.5f, AnimationConditionOp.Eq, 1f)]
+    [InlineData(AnimationParameterType.Bool, AnimationConditionOp.Lt, 0.5f, AnimationConditionOp.Eq, 1f)]
+    [InlineData(AnimationParameterType.Bool, AnimationConditionOp.Lte, 0f, AnimationConditionOp.Eq, 0f)]
+    [InlineData(AnimationParameterType.Bool, AnimationConditionOp.Set, 1f, AnimationConditionOp.Eq, 1f)]
+    [InlineData(AnimationParameterType.Float, AnimationConditionOp.Set, 1f, AnimationConditionOp.Gt, 1f)]
+    [InlineData(AnimationParameterType.Float, AnimationConditionOp.Lte, 0.25f, AnimationConditionOp.Lte, 0.25f)]
+    [InlineData(AnimationParameterType.Float, AnimationConditionOp.Gt, float.NaN, AnimationConditionOp.Gt, 0f)]
+    public void NormalizeConditionFitsOpAndValueToTheParameterType(
+        AnimationParameterType type, AnimationConditionOp op, float value, AnimationConditionOp expectedOp, float expectedValue)
+    {
+        var normalized = AnimationGraphCodec.NormalizeCondition(new AnimationConditionData("p", op, value), type);
+
+        Assert.Equal(new AnimationConditionData("p", expectedOp, expectedValue), normalized);
+    }
+
+    [Fact]
+    public void LoadingKeepsConditionsThatNormalizeConditionWouldRewrite()
+    {
+        var graph = AnimationGraphCodec.FromToml("""
+            format = "icicle.animationGraph@1"
+            defaultState = "idle"
+
+            [[parameters]]
+            name = "grounded"
+            type = "bool"
+
+            [[parameters]]
+            name = "jump"
+            type = "trigger"
+
+            [[states]]
+            name = "idle"
+            clip = "a.anim"
+
+            [[transitions]]
+            from = "idle"
+            to = "idle"
+            conditions = [{ param = "grounded", op = "gt", value = 0.5 }, { param = "jump", op = "eq", value = 0 }]
+            """, "loose.animgraph");
+
+        Assert.Equal(
+            [new AnimationConditionData("grounded", AnimationConditionOp.Gt, 1f), new AnimationConditionData("jump", AnimationConditionOp.Eq, 0f)],
+            graph.Transitions[0].Conditions);
+    }
+
+    [Theory]
+    [InlineData("anims/idle.anim", "icicle.animationClip:anims/idle.anim")]
+    [InlineData("  anims/idle.anim ", "icicle.animationClip:anims/idle.anim")]
+    [InlineData("icicle.animationClip:anims/idle.anim", "icicle.animationClip:anims/idle.anim")]
+    [InlineData("icicle.animationClip:models/hero.glb#run", "icicle.animationClip:models/hero.glb#run")]
+    public void NormalizeClipRefPrefixesBarePathsWithTheClipKind(string raw, string expected)
+    {
+        Assert.Equal(expected, AnimationGraphCodec.NormalizeClipRef(raw, "g.animgraph"));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("  ")]
+    [InlineData("icicle.texture:foo.png")]
+    public void NormalizeClipRefRejectsEmptyAndOtherKindReferences(string? raw)
+    {
+        Assert.Throws<FormatException>(() => AnimationGraphCodec.NormalizeClipRef(raw, "g.animgraph"));
+    }
+
+    [Fact]
+    public void NormalizeClipRefRejectsAClipReferenceWithoutATarget()
+    {
+        Assert.ThrowsAny<ArgumentException>(() => AnimationGraphCodec.NormalizeClipRef("icicle.animationClip:", "g.animgraph"));
+    }
+
     [Fact]
     public async Task AssetStoreLoadsAnimGraphAndPreloadsReferencedClips()
     {

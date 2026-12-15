@@ -1,4 +1,3 @@
-using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json.Nodes;
@@ -27,6 +26,27 @@ public sealed record OpenedProject(
 
 /// <summary>Parameters for creating a new project from <see cref="Template"/> at <c>&lt;Location&gt;/&lt;Name&gt;</c>.</summary>
 public sealed record NewProject(string Template, string Name, string Location);
+
+/// <summary>
+/// A Project Template the Start Screen offers: its slug and the kebab-case name of its icon.
+/// Its name and hint are the <c>start</c> messages <c>template&lt;Slug&gt;</c> and <c>templateHint&lt;Slug&gt;</c>,
+/// with the slug in PascalCase (<c>world-streaming</c> reads <c>templateWorldStreaming</c>).
+/// </summary>
+public sealed record ProjectTemplate(string Slug, string Icon)
+{
+    /// <summary>The localized template name; throws <see cref="KeyNotFoundException"/> when the message is missing.</summary>
+    public string Name(MessageCatalog messages) => messages.Get("start", "template" + PascalSlug);
+
+    /// <summary>The localized one-line hint; throws <see cref="KeyNotFoundException"/> when the message is missing.</summary>
+    public string Hint(MessageCatalog messages) => messages.Get("start", "templateHint" + PascalSlug);
+
+    /// <summary>The icon named by <see cref="Icon"/>; throws <see cref="InvalidOperationException"/> when no icon has that name.</summary>
+    public IconName IconName => IconCatalog.TryParse(Icon, out var icon)
+        ? icon
+        : throw new InvalidOperationException($"Project Template \"{Slug}\" names unknown icon \"{Icon}\".");
+
+    private string PascalSlug => string.Concat(Slug.Split('-').Select(part => part[..1].ToUpperInvariant() + part[1..]));
+}
 
 /// <summary>Standalone publish target platform.</summary>
 public enum PublishTarget
@@ -108,7 +128,7 @@ public sealed record BrowseResult(string? Parent, IReadOnlyList<string> Folders)
 /// <summary>Host-provided project lifecycle adapter replacing, creating, publishing, and closing the hosted <c>main</c> App.</summary>
 public interface IProjectSession
 {
-    IReadOnlyList<string> Templates { get; }
+    IReadOnlyList<ProjectTemplate> Templates { get; }
     string Home { get; }
     bool SupportsPublish => false;
     bool SupportsPatch => false;
@@ -154,36 +174,6 @@ public sealed class ProjectController
     public const string DefaultProjectName = "my-game";
     private const string NotAName = "must be a folder name, without slashes or other reserved characters";
 
-    private static readonly FrozenDictionary<string, (string NameKey, string HintKey)> ShippedTemplates =
-        new Dictionary<string, (string, string)>(StringComparer.Ordinal)
-        {
-            ["3d"] = ("template3d", "templateHint3d"),
-            ["2d"] = ("template2d", "templateHint2d"),
-            ["virtual-geometry"] = ("templateVirtualGeometry", "templateHintVirtualGeometry"),
-            ["realtime-gi"] = ("templateRealtimeGi", "templateHintRealtimeGi"),
-            ["particles"] = ("templateParticles", "templateHintParticles"),
-            ["glass-and-shadows"] = ("templateGlassAndShadows", "templateHintGlassAndShadows"),
-            ["pbr-env-probes"] = ("templatePbrEnvProbes", "templateHintPbrEnvProbes"),
-            ["showcase"] = ("templateShowcase", "templateHintShowcase"),
-            ["crowd"] = ("templateCrowd", "templateHintCrowd"),
-            ["orrery"] = ("templateOrrery", "templateHintOrrery"),
-            ["swarm"] = ("templateSwarm", "templateHintSwarm"),
-            ["physics-pile"] = ("templatePhysicsPile", "templateHintPhysicsPile"),
-            ["hello"] = ("templateHello", "templateHintHello"),
-            ["ui-upscale"] = ("templateUiUpscale", "templateHintUiUpscale"),
-            ["lantern-trail"] = ("templateLanternTrail", "templateHintLanternTrail"),
-            ["cliff-gate"] = ("templateCliffGate", "templateHintCliffGate"),
-            ["tidal-station"] = ("templateTidalStation", "templateHintTidalStation"),
-            ["world-streaming"] = ("templateWorldStreaming", "templateHintWorldStreaming"),
-            ["character-rig"] = ("templateCharacterRig", "templateHintCharacterRig"),
-            ["stress-ecs-geometry"] = ("templateStressEcsGeometry", "templateHintStressEcsGeometry"),
-            ["stress-particles"] = ("templateStressParticles", "templateHintStressParticles"),
-            ["stress-physics"] = ("templateStressPhysics", "templateHintStressPhysics"),
-            ["stress-sprites"] = ("templateStressSprites", "templateHintStressSprites"),
-            ["stress-gi-lighting"] = ("templateStressGiLighting", "templateHintStressGiLighting"),
-            ["stress-ui-animation"] = ("templateStressUiAnimation", "templateHintStressUiAnimation"),
-        }.ToFrozenDictionary(StringComparer.Ordinal);
-
     private sealed record RecentProject(string Path, string Opened);
     private sealed record FolderChoice(string? Use, string? Go);
 
@@ -203,7 +193,7 @@ public sealed class ProjectController
     public ProjectController(IProjectsHost host)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
-        _template = host.Session.Templates.Count > 0 ? host.Session.Templates[0] : "3d";
+        _template = host.Session.Templates.Count > 0 ? host.Session.Templates[0].Slug : "3d";
     }
 
     public bool IsPublishing => _publishing;
@@ -279,10 +269,11 @@ public sealed class ProjectController
     {
         ArgumentNullException.ThrowIfNull(ctx);
         var nowMs = Now().ToUnixTimeMilliseconds();
-        var templates = _host.Session.Templates.Select(id => new StartTemplateItem(
-            Id: id,
-            Name: TemplateName(ctx.Messages, id),
-            Hint: ShippedTemplates.TryGetValue(id, out var info) ? ctx.Messages.Get("start", info.HintKey) : null)).ToArray();
+        var templates = _host.Session.Templates.Select(t => new StartTemplateItem(
+            Id: t.Slug,
+            Name: t.Name(ctx.Messages),
+            Hint: t.Hint(ctx.Messages),
+            Icon: t.IconName)).ToArray();
 
         var recentItems = _recent.Select(p =>
         {
@@ -415,7 +406,7 @@ public sealed class ProjectController
                 ["required"] = JsonUtil.StringArray(["template", "name"]),
                 ["properties"] = new JsonObject
                 {
-                    ["template"] = new JsonObject { ["enum"] = JsonUtil.StringArray(_host.Session.Templates) },
+                    ["template"] = new JsonObject { ["enum"] = JsonUtil.StringArray(_host.Session.Templates.Select(t => t.Slug)) },
                     ["name"] = new JsonObject { ["type"] = "string" },
                     ["location"] = new JsonObject { ["type"] = "string" },
                 },
@@ -436,10 +427,10 @@ public sealed class ProjectController
                 var (pickedTpl, template) = await ctx.QuickPickAsync(new QuickPickSpec<string>(
                     Placeholder: static m => m.Get(I18nKeys.CommandsPickTemplate),
                     ActiveId: _template,
-                    Items: _host.Session.Templates.Select(id => new QuickPickItem<string>(
-                        Id: id,
-                        Value: id,
-                        Label: m => TemplateName(m, id))).ToArray()));
+                    Items: _host.Session.Templates.Select(t => new QuickPickItem<string>(
+                        Id: t.Slug,
+                        Value: t.Slug,
+                        Label: t.Name)).ToArray()));
                 if (!pickedTpl || template is null) return (false, null);
 
                 var name = await ctx.InputBoxAsync(new InputBoxSpec(
@@ -1083,7 +1074,4 @@ public sealed class ProjectController
         var idx = path.LastIndexOfAny(['/', '\\']);
         return idx <= 0 ? string.Empty : path[..idx];
     }
-
-    private static string TemplateName(MessageCatalog m, string id) =>
-        ShippedTemplates.TryGetValue(id, out var info) ? m.Get("start", info.NameKey) : id;
 }
