@@ -1813,6 +1813,67 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Equal(hashBefore, WorldHasher.Compute(world).Hash);
     }
 
+    [Fact]
+    public async Task FailedMutateOfAMemberRollsBackTheEarlierMutate()
+    {
+        await using var f = await StartInstanceFixtureAsync();
+        var world = f.App.World;
+        var client = new ProtocolClient(f.App.Inspection!.CreateHandler());
+        var hashBefore = WorldHasher.Compute(world).Hash;
+
+        var error = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(new JsonArray(
+            new JsonObject
+            {
+                ["op"] = "mutate",
+                ["entity"] = f.Normal.Raw,
+                ["components"] = new JsonObject { ["game.Health"] = new JsonObject { ["hp"] = 99.0 } },
+            },
+            new JsonObject
+            {
+                ["op"] = "mutate",
+                ["entity"] = f.Hull.Raw,
+                ["components"] = new JsonObject { ["game.Link"] = new JsonObject { ["target"] = "outsider" } },
+            })));
+
+        Assert.Equal(IcicleErrorCodes.InvalidParams, error.Code);
+        Assert.Null(world.GetObject<SceneOverrideSet>(f.Instance, SceneComponents.SceneOverrides));
+        Assert.Equal(hashBefore, WorldHasher.Compute(world).Hash);
+    }
+
+    [Fact]
+    public async Task PastingAnInstanceRootCopyAppliesItsOverridesAndUndoRestoresTheWorld()
+    {
+        await using var f = await StartInstanceFixtureAsync();
+        var world = f.App.World;
+        var client = new ProtocolClient(f.App.Inspection!.CreateHandler());
+        var health = SceneOverrides.BuildComponentMap(world.Registry)["game.Health"];
+        await client.ApplyWorldOpsAsync(new JsonArray(new JsonObject
+        {
+            ["op"] = "mutate",
+            ["entity"] = f.Hull.Raw,
+            ["components"] = new JsonObject { ["game.Health"] = new JsonObject { ["hp"] = 7.0 } },
+        }));
+        var other = world.Spawn(
+            CoreComponents.SceneId.Init("other"),
+            SceneComponents.SceneInstance.Init(("scene", world.Get(f.Instance, SceneComponents.SceneInstance)!["scene"])));
+        var plain = world.Spawn(CoreComponents.SceneId.Init("plain"));
+        f.App.Step(1.0 / 60.0);
+        var hashBefore = WorldHasher.Compute(world).Hash;
+
+        var copied = ComponentSnippet.Copy(world, f.Instance).Text;
+
+        // A spawned instance respawns at once with the pasted overrides.
+        var pasted = ComponentSnippet.Paste(world, [other], copied);
+        Assert.Equal(7f, (float)world.Get(world.FindBySceneId("other/hull")!.Value, health)!["hp"]!);
+        await client.ApplyWorldOpsAsync(pasted.Inverse);
+        Assert.Equal(hashBefore, WorldHasher.Compute(world).Hash);
+
+        // A plain Entity becomes an instance and spawns its subtree with the overrides on the next Step.
+        ComponentSnippet.Paste(world, [plain], copied);
+        f.App.Step(1.0 / 60.0);
+        Assert.Equal(7f, (float)world.Get(world.FindBySceneId("plain/hull")!.Value, health)!["hp"]!);
+    }
+
     [Theory]
     [InlineData("member parent", false)]
     [InlineData("member parent", true)]
