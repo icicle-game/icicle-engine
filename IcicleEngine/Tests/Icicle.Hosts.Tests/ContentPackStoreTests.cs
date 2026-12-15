@@ -490,6 +490,56 @@ public sealed class ContentPackStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task AppHostBakedFalseForcesLooseAssetsAndOpenedProjectsPickTheirPacks()
+    {
+        var proj = Path.Combine(_tempRoot, "baked-choice");
+        var contentDir = Path.Combine(proj, AssetManifest.ContentDirName);
+        Directory.CreateDirectory(Path.Combine(proj, "Assets"));
+        Directory.CreateDirectory(Path.Combine(proj, "Src"));
+        Directory.CreateDirectory(contentDir);
+        await File.WriteAllTextAsync(Path.Combine(proj, ProjectManifestCodec.FileName), """
+            format = "icicle.project@2"
+            game = "icicle.script:Src/Game.cs"
+            assets = "Assets"
+            code = "Src"
+            """);
+        await File.WriteAllTextAsync(Path.Combine(proj, "Src", "Game.cs"), """
+            using Icicle.Core;
+            public static class Game { public static IPlugin CreatePlugin() => new PluginDefinition("test.choice"); }
+            """);
+        await ContentPackStore.WritePackAtomicAsync(Path.Combine(contentDir, "base-1000.icpak"), new ContentPackWriteRequest
+        {
+            BuildTimestamp = 1000L,
+            Assets = new Dictionary<string, byte[]> { ["Assets/data.txt"] = "payload"u8.ToArray() },
+        });
+
+        async Task<bool> BakedWith(bool? baked)
+        {
+            await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+            {
+                WatchCode = false,
+                RequestFrame = static _ => { },
+                Launch = new AppLaunchInputs { GamePath = proj, GamePlugin = new PluginDefinition("test.noop"), Baked = baked },
+            });
+            return host.Project!.Baked;
+        }
+
+        Assert.True(await BakedWith(null));
+        Assert.True(await BakedWith(true));
+        Assert.False(await BakedWith(false));
+
+        // A Project opened later picks its own packs, whatever the first launch forced.
+        await using var appHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            WatchCode = false,
+            RequestFrame = static _ => { },
+            Launch = new AppLaunchInputs { Baked = false },
+        });
+        await appHost.OpenProjectAsync(proj);
+        Assert.True(appHost.Project!.Baked);
+    }
+
+    [Fact]
     public async Task UnifiedNativeLaunchEnforcesBakedWithoutPackagedScenesAndDestroysBorrowedGpu()
     {
         // 1. NativeAppHost with Baked = true rejects unbaked source-only Project before loading Game.

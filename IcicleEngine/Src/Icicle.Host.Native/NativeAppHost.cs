@@ -50,8 +50,8 @@ public sealed record AppLaunchInputs
     public string? AssetsDir { get; init; }
     /// <summary>Explicit asset mounts (when not derived from a Project manifest).</summary>
     public IReadOnlyList<AssetMount>? Mounts { get; init; }
-    /// <summary>Whether mounts represent baked assets.</summary>
-    public bool Baked { get; init; }
+    /// <summary>Packaged content choice: <see langword="null"/> uses a Project's <c>*.icpak</c> packs when it has some and no <see cref="AssetsDir"/> is given, <see langword="true"/> requires them, <see langword="false"/> uses loose assets.</summary>
+    public bool? Baked { get; init; }
     /// <summary>Project or working root directory for <see cref="IHost.Files"/>.</summary>
     public string? Root { get; init; }
     /// <summary>Optional custom <see cref="IHostFiles"/> (e.g. <see cref="ContentPackHostFiles"/> backed by the merged pack index).</summary>
@@ -234,7 +234,7 @@ public sealed class NativeAppHost : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         var opts = options ?? new NativeAppHostOptions();
-        var keptBase = opts.Launch with { GamePath = null, GamePlugin = null, GameFactory = null, ScenePath = null, SceneDocument = null, Mounts = null, Files = null, Baked = false };
+        var keptBase = opts.Launch with { GamePath = null, GamePlugin = null, GameFactory = null, ScenePath = null, SceneDocument = null, Mounts = null, Files = null, Baked = null };
         var initial = await ResolveLaunchAsync(opts.Launch, cancellationToken).ConfigureAwait(false);
         var host = new NativeAppHost(opts, keptBase, initial);
         try
@@ -653,7 +653,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                     else if (request.ScenePath is not null)
                     {
                         var sceneDoc = await NativeProjectLaunch.ReadSceneAsync(
-                            app, launch.Resolved.Baked, launch.Project, launch.Resolved.Root, request.ScenePath, request.ScenePath, ct).ConfigureAwait(false);
+                            app, launch.Resolved.Baked == true, launch.Project, launch.Resolved.Root, request.ScenePath, request.ScenePath, ct).ConfigureAwait(false);
                         SceneCodec.LoadScene(app.World, sceneDoc, SceneLoadMode.Replace);
                     }
                 },
@@ -868,7 +868,7 @@ public sealed class NativeAppHost : IAsyncDisposable
 
             var mode = isEditor ? AppMode.Play : (request.Mode ?? launch.Resolved.Mode);
             var executorMode = isEditor ? ExecutorMode.Single : (request.ExecutorMode ?? launch.Resolved.ExecutorMode);
-            var assignIds = !_options.ReadOnly && !isEditor && !launch.Resolved.Baked && mode == AppMode.Edit;
+            var assignIds = !_options.ReadOnly && !isEditor && launch.Resolved.Baked != true && mode == AppMode.Edit;
             var lent = _options.Lend?.Invoke(request.AppId);
 
             var nativeHost = new NativeHost(new NativeHostOptions
@@ -878,7 +878,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 Files = isEditor
                     ? null
                     : NativeProjectLaunch.ResolveHostFiles(
-                        launch.Resolved.Baked,
+                        launch.Resolved.Baked == true,
                         launch.PackSet,
                         launch.Resolved.Mounts,
                         launch.Resolved.Without,
@@ -900,7 +900,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 StoragePlugin.Instance,
             };
             if (!isEditor && NativeProjectLaunch.TryCreateAssetPlugin(
-                    launch.Resolved.Baked,
+                    launch.Resolved.Baked == true,
                     launch.PackSet,
                     launch.Resolved.Mounts,
                     launch.Resolved.Without,
@@ -1216,7 +1216,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 {
                     LaunchState launch;
                     lock (_gate) launch = _current;
-                    if (!NativeProjectLaunch.SceneExists(launch.Resolved.Baked, launch.PackSet, launch.Project, launch.Resolved.Root, scene))
+                    if (!NativeProjectLaunch.SceneExists(launch.Resolved.Baked == true, launch.PackSet, launch.Project, launch.Resolved.Root, scene))
                         throw IcicleError.UnknownName("Scene", scene, [], "scene");
                 }
 
@@ -1342,8 +1342,8 @@ public sealed class NativeAppHost : IAsyncDisposable
         {
             var opened = await NativeProjectLaunch.OpenAsync(
                 inputs.GamePath,
-                useBaked: inputs.Baked || inputs.AssetsDir is null,
-                requireBaked: inputs.Baked,
+                useBaked: inputs.Baked ?? inputs.AssetsDir is null,
+                requireBaked: inputs.Baked == true,
                 inputs.AssetsDir,
                 inputs.Mounts,
                 inputs.ScenePath,
@@ -1386,7 +1386,7 @@ public sealed class NativeAppHost : IAsyncDisposable
         var directLabel = inputs.GamePlugin?.Name ?? "game";
         var directScene = inputs.ScenePath is null
             ? null
-            : (inputs.Baked ? inputs.ScenePath : Path.GetFullPath(inputs.ScenePath, inputs.Root ?? "."));
+            : (inputs.Baked == true ? inputs.ScenePath : Path.GetFullPath(inputs.ScenePath, inputs.Root ?? "."));
         return new LaunchState(inputs, null, directScene, null, null, directLabel);
     }
 

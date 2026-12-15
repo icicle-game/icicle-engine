@@ -11,7 +11,7 @@ public static class GameplayRecordingFile
 {
     public static GameplayRecorder Begin(App app, AppLaunchInputs launch)
     {
-        var source = Identify(launch.GamePath, launch.AssetsDir, launch.Baked);
+        var source = Identify(launch.GamePath, launch.AssetsDir, launch.Baked == true);
         var scene = launch.ScenePath ?? source.Scene;
         if (Path.IsPathRooted(scene))
             scene = Path.GetRelativePath(source.Root, scene).Replace('\\', '/');

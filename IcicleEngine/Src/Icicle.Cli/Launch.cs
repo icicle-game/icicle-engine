@@ -34,7 +34,7 @@ public sealed record ParsedAppFlags(
             Threads = Threads,
             Seed = Seed ?? 0u,
             GpuAdapter = Adapter ?? defaultAdapter,
-            Baked = Baked,
+            Baked = Baked ? true : null,
         };
 }
 
