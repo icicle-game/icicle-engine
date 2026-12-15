@@ -1360,15 +1360,16 @@ public sealed class GpuCacheLifetimeTests
     }
 
     [Fact]
-    public async Task HzbBuilderDisposesBindGroupsOfDestroyedPyramidTextures()
+    public async Task BindGroupsBuiltOnATextureOrTableBufferGoWithIt()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var native = await GpuSession.CreateAsync(gpu);
         var device = new CountingDevice(native.Device);
         using var session = GpuSession.CreateBorrowed(device);
+
+        // HZB pyramid: its groups go with the pyramid texture, the mip-0 group also with the depth texture, the rest with the builder.
         var hzb = new Icicle.Render.Cull.HzbBuilder(session);
         await hzb.ReadyAsync();
-
         var dims = Icicle.Render.Cull.HzbBuilder.ComputeDimensions(64, 64);
         var depth = session.CreateTexture(new GpuTextureDescriptor
         {
@@ -1377,25 +1378,16 @@ public sealed class GpuCacheLifetimeTests
             Format = GpuTextureFormat.Depth32Float,
             Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.RenderAttachment,
         });
-        IGpuTexture? previous = null;
-        var liveAfterFirst = 0;
-        for (var frame = 0; frame < 10; frame++)
+        IGpuTexture Pyramid() => session.CreateTexture(new GpuTextureDescriptor
         {
-            var dst = session.CreateTexture(new GpuTextureDescriptor
-            {
-                Label = "hzb",
-                Size = new GpuExtent3D(dims.Width, dims.Height, 1),
-                MipLevelCount = dims.MipLevelCount,
-                Format = GpuTextureFormat.R32Float,
-                Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.StorageBinding,
-            });
-            if (previous is not null)
-            {
-                previous.Destroy();
-                previous.Dispose();
-            }
-            previous = dst;
-
+            Label = "hzb",
+            Size = new GpuExtent3D(dims.Width, dims.Height, 1),
+            MipLevelCount = dims.MipLevelCount,
+            Format = GpuTextureFormat.R32Float,
+            Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.StorageBinding,
+        });
+        void Encode(IGpuTexture dst)
+        {
             using var encoder = session.Device.CreateCommandEncoder();
             using (var pass = encoder.BeginComputePass())
             {
@@ -1404,67 +1396,40 @@ public sealed class GpuCacheLifetimeTests
             }
             using var cmd = encoder.Finish();
             session.Device.Queue.Submit([cmd]);
-            if (frame == 0) liveAfterFirst = device.LiveBindGroups;
         }
 
-        Assert.Equal((int)dims.MipLevelCount, liveAfterFirst);
-        Assert.InRange(device.LiveBindGroups, liveAfterFirst, 2 * liveAfterFirst);
+        var first = Pyramid();
+        Encode(first);
+        Assert.Equal((int)dims.MipLevelCount, device.LiveBindGroups);
+        first.Destroy();
+        Assert.Equal(0, device.LiveBindGroups);
+        Encode(Pyramid());
+        depth.Destroy();
+        Assert.Equal((int)dims.MipLevelCount - 1, device.LiveBindGroups);
         hzb.Dispose();
         Assert.Equal(0, device.LiveBindGroups);
         Assert.Equal(0, device.LivePipelineLayouts);
-    }
 
-    [Fact]
-    public async Task TexturePagesDisposesBindGroupsReplacedByPageGrowth()
-    {
-        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        using var native = await GpuSession.CreateAsync(gpu);
-        var device = new CountingDevice(native.Device);
-        using var session = GpuSession.CreateBorrowed(device);
+        // Texture pages: groups are rebuilt, not stacked, on page growth and go with their table buffer.
         var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
-        using var textures = new TextureTable(pages.White);
-        var table = textures.Upload(session);
-
+        IGpuBuffer Table() => session.CreateBuffer(new GpuBufferDescriptor
+        {
+            Label = "icicle.textures",
+            Size = 64,
+            Usage = GpuBufferUsage.Storage | GpuBufferUsage.CopyDst,
+        });
+        var table = Table();
         for (var images = 1; images <= 16; images *= 2)
         {
             pages.PlaceImages(Enumerable.Repeat((4u, 4u), images).ToArray());
             pages.GetBindGroup(table);
             pages.GetBindGroup(table, sampleRenderTargets: false);
         }
-
         Assert.Equal(2, device.LiveBindGroups);
+        table.Destroy();
+        Assert.Equal(0, device.LiveBindGroups);
+        pages.GetBindGroup(Table());
         pages.Dispose();
         Assert.Equal(0, device.LiveBindGroups);
-    }
-
-    [Fact]
-    public async Task TexturePagesDisposesBindGroupsOfReplacedTableBuffers()
-    {
-        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        using var native = await GpuSession.CreateAsync(gpu);
-        var device = new CountingDevice(native.Device);
-        using var session = GpuSession.CreateBorrowed(device);
-        var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
-        IGpuBuffer? table = null;
-
-        for (var i = 1; i <= 4; i++)
-        {
-            // A grown texture table replaces its buffer while the pages stay unchanged.
-            table?.Destroy();
-            table?.Dispose();
-            table = session.CreateBuffer(new GpuBufferDescriptor
-            {
-                Label = "icicle.textures",
-                Size = 64UL * (ulong)i,
-                Usage = GpuBufferUsage.Storage | GpuBufferUsage.CopyDst,
-            });
-            pages.GetBindGroup(table);
-        }
-
-        Assert.Equal(1, device.LiveBindGroups);
-        pages.Dispose();
-        Assert.Equal(0, device.LiveBindGroups);
-        table!.Destroy();
-        table.Dispose();
     }
 }
