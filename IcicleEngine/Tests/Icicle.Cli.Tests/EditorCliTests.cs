@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Editor;
+using Icicle.Editor.I18n;
 using Icicle.Host.Native;
 using Xunit.Abstractions;
 
@@ -173,6 +174,23 @@ public sealed class EditorCliTests : IDisposable
     }
 
     [Fact]
+    public void EveryOfferedProjectTemplateShipsWithNameHintAndIconInEveryPublishedLocale()
+    {
+        var shipped = Icicle.IO.ProjectTemplateCopier.ListProjectTemplates(Path.Combine(Publish.FindRepoRoot(AppContext.BaseDirectory)!, "Templates"));
+        Assert.NotEmpty(Launch.ProjectTemplates);
+        foreach (var template in Launch.ProjectTemplates)
+        {
+            Assert.Contains(template.Slug, shipped);
+            _ = template.IconName;
+            foreach (var messages in new[] { MessageCatalog.EnUs, MessageCatalog.ZhCn })
+            {
+                Assert.False(string.IsNullOrWhiteSpace(template.Name(messages)), template.Slug);
+                Assert.False(string.IsNullOrWhiteSpace(template.Hint(messages)), template.Slug);
+            }
+        }
+    }
+
+    [Fact]
     public async Task DefaultTemplateRootsDiscoversBundledTemplatesOutsideRepoAndCreatesProject()
     {
         var fakeBundle = Path.Combine(_tempRoot, "standalone-bundle");
@@ -183,7 +201,7 @@ public sealed class EditorCliTests : IDisposable
 
         var roots = CliProjectSession.DefaultTemplateRoots(repoRootOverride: null, baseDirectory: fakeBundle, probeRepoRoot: false);
         Assert.Equal([bundledTpl], roots);
-        Assert.Equal(["3d"], CliProjectSession.StartTemplates(roots));
+        Assert.Equal("3d", Assert.Single(CliProjectSession.StartTemplates(roots)).Slug);
         Assert.Empty(CliProjectSession.DefaultTemplateRoots(repoRootOverride: null, baseDirectory: Path.Combine(_tempRoot, "no-tpl"), probeRepoRoot: false));
 
         await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions

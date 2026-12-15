@@ -30,7 +30,6 @@ public sealed record CliAppOptions
 {
     public IEditorCommandRunner? EditorRunner { get; init; }
     public IReadOnlyList<string>? TemplateRoots { get; init; }
-    public IReadOnlyList<string>? OfferedTemplates { get; init; }
     public string? ConfigDir { get; init; }
     public string? RepoRoot { get; init; }
     public string? NativeBuildDir { get; init; }
@@ -735,10 +734,7 @@ public static class CliApp
 
         var template = bag.GetString("template", "3d")!;
         var roots = opts.TemplateRoots ?? CliProjectSession.DefaultTemplateRoots(opts.RepoRoot);
-        var offered = opts.OfferedTemplates ?? Launch.ProjectTemplates;
-
-        var discovered = ProjectTemplateCopier.ListProjectTemplates(roots);
-        var available = offered.Where(t => discovered.Contains(t, StringComparer.Ordinal)).ToArray();
+        var available = CliProjectSession.StartTemplates(roots).Select(t => t.Slug).ToArray();
         var canonical = ProjectTemplateCopier.ResolveTemplateSlug(roots, template);
 
         CopyProjectTemplateResult copied = canonical is not null && available.Contains(canonical, StringComparer.Ordinal)

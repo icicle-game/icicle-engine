@@ -116,14 +116,34 @@ public static partial class Launch
         "assets", "code", "prototype", "console-editor", "play-viewport", "stats",
     ];
 
-    public static IReadOnlyList<string> ProjectTemplates { get; } =
+    /// <summary>The Project Templates <c>new</c> and the Start Screen offer, in display order, each with its icon.</summary>
+    public static IReadOnlyList<Icicle.Editor.ProjectTemplate> ProjectTemplates { get; } =
     [
-        "3d", "2d", "virtual-geometry", "realtime-gi", "particles",
-        "glass-and-shadows", "pbr-env-probes",
-        "showcase", "crowd", "orrery", "swarm", "physics-pile", "hello", "ui-upscale",
-        "world-streaming", "character-rig", "lantern-trail", "cliff-gate", "tidal-station",
-        "stress-ecs-geometry", "stress-particles", "stress-physics",
-        "stress-sprites", "stress-gi-lighting", "stress-ui-animation",
+        new("3d", "mesh"),
+        new("2d", "sprite"),
+        new("virtual-geometry", "model"),
+        new("realtime-gi", "light-directional"),
+        new("particles", "vfx"),
+        new("glass-and-shadows", "light-spot"),
+        new("pbr-env-probes", "material"),
+        new("showcase", "scene"),
+        new("crowd", "avatar"),
+        new("orrery", "orbit"),
+        new("swarm", "force-field"),
+        new("physics-pile", "rigid-body"),
+        new("hello", "game"),
+        new("ui-upscale", "viewport"),
+        new("world-streaming", "scene"),
+        new("character-rig", "skeleton"),
+        new("lantern-trail", "scene"),
+        new("cliff-gate", "scene"),
+        new("tidal-station", "scene"),
+        new("stress-ecs-geometry", "model"),
+        new("stress-particles", "vfx"),
+        new("stress-physics", "rigid-body"),
+        new("stress-sprites", "sprite"),
+        new("stress-gi-lighting", "light-directional"),
+        new("stress-ui-animation", "avatar"),
     ];
 
     public static IReadOnlyList<FlagSpec> AppFlags { get; } =
@@ -296,7 +316,7 @@ public static partial class Launch
 
     public static IReadOnlyList<FlagSpec> NewFlags { get; } =
     [
-        new("template", $"{OrList(ProjectTemplates)}; 3d by default", "<name>"),
+        new("template", $"{OrList(ProjectTemplates.Select(t => t.Slug).ToArray())}; 3d by default", "<name>"),
     ];
 
     public static IReadOnlyList<FlagSpec> ThemeFlags { get; } =

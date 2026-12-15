@@ -32,20 +32,16 @@ public sealed class EnvMapCache : IDisposable
 
     private static readonly (float Xi1, float Xi2)[] Hammersley = BuildHammersley(GgxSampleCount);
 
-    private readonly TexturePages _pages;
-    private readonly TextureTable _textures;
+    private readonly TexturePlacement _placement;
     private EnvMapKey? _cachedKey;
     private BakedEnvMap? _cachedEnvMap;
-    private TextureTableEntry? _entry;
-    private uint _handle;
 
     public int BakeCount { get; private set; }
     public int UploadCount { get; private set; }
 
     public EnvMapCache(TexturePages pages, TextureTable textures)
     {
-        _pages = pages;
-        _textures = textures;
+        _placement = new TexturePlacement(pages, textures, EnvTextureKey);
     }
 
     /// <summary>Returns the session's shared <see cref="EnvMapCache"/>, auto-recreated on device loss.</summary>
@@ -138,73 +134,43 @@ public sealed class EnvMapCache : IDisposable
         }
 
         var key = ComputeKey(sky, lighting);
-        if (_cachedKey == key && _entry is not null && _handle != 0u)
-            return (_handle, MaxRoughnessMip, sky.AmbientIntensity);
+        if (_cachedKey == key && _placement.Handle != 0u)
+            return (_placement.Handle, MaxRoughnessMip, sky.AmbientIntensity);
 
         var baked = BakeSkyEnvMap(sky, ToVec3(lighting.SunDirection), ToVec3(lighting.SunColor));
-        ReplaceEntry(baked);
+        Place(baked);
         _cachedKey = key;
         _cachedEnvMap = null;
         BakeCount++;
-        return (_handle, MaxRoughnessMip, sky.AmbientIntensity);
+        return (_placement.Handle, MaxRoughnessMip, sky.AmbientIntensity);
     }
 
     /// <summary>Returns the cached GPU texture handle for a pre-baked <see cref="BakedEnvMap"/> without CPU re-baking.</summary>
     public (uint Handle, float MaxMip, float Intensity) ResolveBaked(BakedEnvMap envMap, float intensity)
     {
         ArgumentNullException.ThrowIfNull(envMap);
-        if (ReferenceEquals(_cachedEnvMap, envMap) && _entry is not null && _handle != 0u)
-            return (_handle, envMap.MaxRoughnessMip, intensity);
+        if (ReferenceEquals(_cachedEnvMap, envMap) && _placement.Handle != 0u)
+            return (_placement.Handle, envMap.MaxRoughnessMip, intensity);
 
-        var tex = envMap.ToBakedTexture();
-        ReplaceEntry(tex);
+        Place(envMap.ToBakedTexture());
         _cachedEnvMap = envMap;
         _cachedKey = null;
         UploadCount++;
-        return (_handle, envMap.MaxRoughnessMip, intensity);
+        return (_placement.Handle, envMap.MaxRoughnessMip, intensity);
     }
 
-    private void ReplaceEntry(BakedTexture tex)
+    private void Place(BakedTexture tex)
     {
-        TextureTableEntry next;
-        try
-        {
-            next = _pages.Add(tex);
-        }
-        catch (ArgumentOutOfRangeException) when (_entry is not null)
-        {
-            Release();
-            next = _pages.Add(tex);
-        }
-
-        var prev = _entry;
-        try
-        {
-            _textures.Place(EnvTextureKey, next);
-            _handle = _textures.HandleOf(EnvTextureKey);
-        }
-        catch
-        {
-            _pages.Remove(next);
-            throw;
-        }
-        _entry = next;
-        if (prev is not null)
-            _pages.Remove(prev);
+        var placed = _placement.Replace(tex);
+        if (!placed.Placed)
+            throw new ArgumentOutOfRangeException(null, placed.Reason);
     }
 
     public void Release()
     {
-        var entry = _entry;
-        _entry = null;
         _cachedKey = null;
         _cachedEnvMap = null;
-        _handle = 0u;
-        if (entry is null) return;
-
-        _pages.Remove(entry);
-        if (_pages.TryGetWhite(out var white) && white is not null)
-            _textures.Place(EnvTextureKey, white);
+        _placement.Release(TexturePlaceholder.White);
     }
 
     public void Dispose() => Release();
