@@ -1603,7 +1603,12 @@ public static class CoreInspectionMethods
                 var si = world.Get(instance, SceneComponents.SceneInstance);
                 var sceneHandle = si is not null ? (uint)si["scene"]! : 0u;
                 if (sceneHandle != 0u && assets is not null && assets.GetState(new AssetHandle(sceneHandle)) == AssetState.Ready && !candidate.IsEmpty)
-                    _ = SceneSpawn.Resolve(world, sceneHandle, candidate, instance);
+                {
+                    var resolved = SceneSpawn.Resolve(world, sceneHandle, candidate, instance);
+                    // An instance inside its own Scene never spawns, yet its overrides must still apply to that Scene.
+                    if (resolved.Status is SceneSpawnStatus.InsideSameScene or SceneSpawnStatus.AncestorInVariantChain)
+                        _ = SceneSpawn.Resolve(world, sceneHandle, candidate, owner: null);
+                }
             }
             catch (SceneError ex)
             {

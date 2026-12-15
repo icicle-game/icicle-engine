@@ -1434,6 +1434,67 @@ public sealed class SceneOverridesAndVariantsTests
     }
 
     [Fact]
+    public async Task SetOverrideOnAnInstanceInsideItsOwnSceneStillRejectsOverridesTheSceneCannotTake()
+    {
+        var (reqBase, health, _, _, _, _, _, _) = MakeTestComponents();
+
+        const string propToml = """
+            id = "f100000009"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+
+            [[entities]]
+            id = "hull"
+
+            [entities.components."game.Health"]
+            hp = 80.0
+            """;
+
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/prop.scene"] = propToml,
+        });
+        var plugin = new PluginDefinition(
+            "game.rpc_set_cycle",
+            requires: [InspectionPlugin.Instance],
+            register: [reqBase, health, src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var propHandle = app.Assets.Load("icicle.scene:assets/prop.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        var outer = app.World.Spawn(
+            CoreComponents.SceneId.Init("outer"),
+            SceneComponents.SceneInstance.Init(("scene", propHandle)));
+        app.Step(1.0 / 60.0);
+        var nested = app.World.Spawn(
+            CoreComponents.SceneId.Init("nested"),
+            SceneComponents.SceneInstance.Init(("scene", propHandle)),
+            CoreComponents.ChildOf.Init(("parent", outer)));
+        app.Step(1.0 / 60.0);
+        Assert.Empty(app.World.Children(nested));
+
+        Task<JsonNode?> AddDuplicateHull(Entity instance) => client.CallAsync("scene.instance_set_override", new JsonObject
+        {
+            ["entity"] = instance.Raw,
+            ["addEntity"] = new JsonObject { ["id"] = "hull", ["components"] = new JsonObject() },
+        });
+
+        // The nested instance never spawns, but overrides its Scene cannot take are refused the same way.
+        var expected = await Assert.ThrowsAsync<IcicleError>(() => AddDuplicateHull(outer));
+        var refused = await Assert.ThrowsAsync<IcicleError>(() => AddDuplicateHull(nested));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, refused.Code);
+        Assert.Equal(expected.Message, refused.Message);
+        Assert.Null(app.World.GetObject<SceneOverrideSet>(nested, SceneComponents.SceneOverrides));
+    }
+
+    [Fact]
     public async Task SceneInstanceApplyToSourceWritesTomlPreservingAssetIdFoldsIntoVariantAndFailsClosedOnReadOnly()
     {
         var (reqBase, health, armor, tag, render, link, _, _) = MakeTestComponents();
