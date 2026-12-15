@@ -1261,7 +1261,8 @@ public sealed class HdriAndReflectionProbeGpuTests
 
             foreach (var label in (string[])["icicle.sky.g0", "icicle.sky.layout", "icicle.gi.ddgi", "icicle.gi.ddgiSampler", "icicle.post.linear"])
                 Assert.True(dev.ActiveLabeled(label) == 0, $"Expected \"{label}\" to be disposed with the lost session.");
-            Assert.True(dev.ActiveLabeled(fpDrawLayout) <= fpDrawLayoutsWithoutStudio, "Expected the Thumbnail Studio's renderer to be disposed with the lost session.");
+            // Only the studio's renderer goes with the session; the main View's renderer is not torn down on loss.
+            Assert.Equal(fpDrawLayoutsWithoutStudio, dev.ActiveLabeled(fpDrawLayout));
         }
         finally
         {

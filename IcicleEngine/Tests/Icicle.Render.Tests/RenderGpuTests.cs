@@ -1367,7 +1367,7 @@ public sealed class GpuCacheLifetimeTests
         var device = new CountingDevice(native.Device);
         using var session = GpuSession.CreateBorrowed(device);
 
-        // HZB pyramid: its reduce and mip-0 groups go with the pyramid texture, the rest with the builder.
+        // HZB pyramid: its groups go with the pyramid texture, the mip-0 group also with the depth texture, the rest with the builder.
         var hzb = new Icicle.Render.Cull.HzbBuilder(session);
         await hzb.ReadyAsync();
         var dims = Icicle.Render.Cull.HzbBuilder.ComputeDimensions(64, 64);
@@ -1404,6 +1404,8 @@ public sealed class GpuCacheLifetimeTests
         first.Destroy();
         Assert.Equal(0, device.LiveBindGroups);
         Encode(Pyramid());
+        depth.Destroy();
+        Assert.Equal((int)dims.MipLevelCount - 1, device.LiveBindGroups);
         hzb.Dispose();
         Assert.Equal(0, device.LiveBindGroups);
         Assert.Equal(0, device.LivePipelineLayouts);
