@@ -417,7 +417,7 @@ public sealed class SceneInstanceLedger
 }
 
 /// <summary>Validation, canonicalization, merging, preloading, and application engine for <see cref="SceneOverrideSet"/>.</summary>
-public static class SceneOverrides
+public static partial class SceneOverrides
 {
     /// <summary>Returns whether <paramref name="path"/> is a valid stable relative <c>Scene Id</c> path (no <c>~&lt;n&gt;</c> transient segments).</summary>
     public static bool IsValidRelativePath(string? path)
@@ -492,7 +492,7 @@ public static class SceneOverrides
     }
 
     /// <summary>Produces a full default JSON representation of a POD Component (respecting XOR default masks).</summary>
-    internal static JsonObject EncodeDefaultComponent(World world, ComponentDefinition component)
+    private static JsonObject EncodeDefaultComponent(World world, ComponentDefinition component)
     {
         var obj = new JsonObject();
         if (component.IsObject || component.IsTag) return obj;
@@ -515,7 +515,7 @@ public static class SceneOverrides
     public static SceneOverrideSet Canonicalize(World world, SceneOverrideSet overrides, string path = "overrides") =>
         Canonicalize(world.Registry, AssetStore.Of(world), overrides, path);
 
-    internal static SceneOverrideSet Canonicalize(IRegistry registry, AssetStore? assets, SceneOverrideSet overrides, string path = "overrides")
+    private static SceneOverrideSet Canonicalize(IRegistry registry, AssetStore? assets, SceneOverrideSet overrides, string path = "overrides")
     {
         if (overrides.IsEmpty) return SceneOverrideSet.Empty;
         var compById = BuildComponentMap(registry);
@@ -786,7 +786,7 @@ public static class SceneOverrides
         return CanonicalCloneNonNull(value);
     }
 
-    internal static void ValidateSyntax(
+    private static void ValidateSyntax(
         IReadOnlyDictionary<string, ComponentDefinition> compById,
         SceneOverrideSet overrides,
         string path = "overrides")
@@ -865,7 +865,7 @@ public static class SceneOverrides
     public static SceneOverrideSet Merge(IRegistry registry, SceneOverrideSet inner, SceneOverrideSet outer) =>
         Merge(registry, inner, outer, innerEffectiveAddedPaths: null);
 
-    internal static SceneOverrideSet Merge(
+    private static SceneOverrideSet Merge(
         IRegistry registry,
         SceneOverrideSet inner,
         SceneOverrideSet outer,
@@ -1120,7 +1120,7 @@ public static class SceneOverrides
         ValueCodec.RequiredBy(c).Any(static r => ReferenceEquals(r, SceneComponents.SceneInstance));
 
     /// <summary>Returns true iff every owner along <paramref name="member"/>'s ledger chain carries <c>icicle.SceneInstance</c> (excluding <c>icicle.SubScene</c>).</summary>
-    internal static bool HasSceneInstanceOwnerChain(World world, SceneMemberRecord member)
+    private static bool HasSceneInstanceOwnerChain(World world, SceneMemberRecord member)
     {
         static bool HasSi(World w, Entity e) =>
             w.Alive(e) && w.TryLocate(e, out var a, out _, out _) && a.Has(SceneComponents.SceneInstance);
@@ -2226,7 +2226,7 @@ public static class SceneOverrides
         return new ResolvedBaseEntity(false, null, new HashSet<string>(StringComparer.Ordinal));
     }
 
-    internal static JsonObject MigrateEntityComponents(
+    private static JsonObject MigrateEntityComponents(
         JsonObject? rawComps,
         IReadOnlyDictionary<string, (ComponentDefinition Component, int Version)> compVers,
         out HashSet<string> implicitRequired)
@@ -2274,7 +2274,7 @@ public static class SceneOverrides
     /// updates <paramref name="member"/>.<see cref="SceneMemberRecord.RootOwner"/>'s <c>icicle.SceneOverrides</c>
     /// (removing it when empty), and synchronizes <c>icicle.SpawnedScene.overrideHash</c> so no respawn occurs.
     /// </summary>
-    internal static void RecordDerivedComponentOverrides(
+    internal static void RecordMemberEdit(
         World world,
         SceneMemberRecord member,
         Entity entity,
@@ -2417,14 +2417,14 @@ public static class SceneOverrides
         ApplyUpdatedOverrideSetToRoot(world, rootOwner, member, nextRootOv);
     }
 
-    internal static void ApplyUpdatedOverrideSetToRoot(World world, Entity rootOwner, SceneMemberRecord? member, SceneOverrideSet nextRootOv)
+    private static void ApplyUpdatedOverrideSetToRoot(World world, Entity rootOwner, SceneMemberRecord? member, SceneOverrideSet nextRootOv)
     {
         UpdateRootOverrides(world, rootOwner, nextRootOv);
         if (member.HasValue && member.Value.DirectOwner != rootOwner)
             SyncIntermediateOwners(world, rootOwner, member.Value.DirectOwner, nextRootOv, synced: null);
     }
 
-    internal static void ApplyUpdatedOverrideSetToRoot(
+    private static void ApplyUpdatedOverrideSetToRoot(
         World world,
         Entity rootOwner,
         IReadOnlyList<SceneMemberRecord> members,
@@ -2559,7 +2559,7 @@ public static class SceneOverrides
         return Merge(world.Registry, innerOv, outerSlice, innerEffPaths);
     }
 
-    internal static JsonObject BuildCanonicalFullBasePod(
+    private static JsonObject BuildCanonicalFullBasePod(
         World world,
         AssetStore? assets,
         IReadOnlyDictionary<string, ComponentDefinition> compById,
@@ -2577,7 +2577,7 @@ public static class SceneOverrides
         return canonical;
     }
 
-    internal static JsonObject EncodePodComponentFull(
+    private static JsonObject EncodePodComponentFull(
         World world,
         ComponentDefinition c,
         object? rawVal,
@@ -2601,7 +2601,7 @@ public static class SceneOverrides
         return obj;
     }
 
-    internal static JsonNode EncodeComponentForSceneOverrideAdd(
+    private static JsonNode EncodeComponentForSceneOverrideAdd(
         World world,
         ComponentDefinition c,
         object? rawVal,
@@ -2650,7 +2650,7 @@ public static class SceneOverrides
         throw IcicleError.InvalidParams(at, $"refers to anonymous Asset \"{info.Ref}\" which cannot be serialized in Scene Overrides");
     }
 
-    internal static JsonObject ComputeMinimalFieldDiff(ComponentDefinition c, JsonObject baseFull, JsonObject currentFull)
+    private static JsonObject ComputeMinimalFieldDiff(ComponentDefinition c, JsonObject baseFull, JsonObject currentFull)
     {
         var diff = new JsonObject();
         foreach (var sf in c.Schema.Fields)
@@ -2666,7 +2666,7 @@ public static class SceneOverrides
     }
 
     /// <summary>Returns sorted relative paths in <paramref name="overrides"/> that no longer match any base entity.</summary>
-    internal static List<string> FindStaleTargets(World world, Entity instance, SceneOverrideSet overrides)
+    private static List<string> FindStaleTargets(World world, Entity instance, SceneOverrideSet overrides)
     {
         var stale = new SortedSet<string>(StringComparer.Ordinal);
         if (overrides.IsEmpty) return [];
@@ -2687,7 +2687,7 @@ public static class SceneOverrides
     }
 
     /// <summary>Splits <paramref name="overrides"/> into the subset matching <paramref name="target"/>/<paramref name="component"/>/<paramref name="field"/> and the remainder.</summary>
-    internal static (SceneOverrideSet Extracted, SceneOverrideSet Remaining) SplitOverrides(
+    private static (SceneOverrideSet Extracted, SceneOverrideSet Remaining) SplitOverrides(
         SceneOverrideSet overrides,
         string? target,
         string? component,
@@ -2839,7 +2839,7 @@ public static class SceneOverrides
             new SceneOverrideSet(overrides.Versions, remEntities, remRemoved, remAdded));
     }
 
-    internal static bool IsImplicitlyRequiredByAdd(
+    private static bool IsImplicitlyRequiredByAdd(
         IReadOnlyDictionary<string, ComponentDefinition> compById,
         SceneEntityOverride? entityOv,
         string componentId)
@@ -2858,7 +2858,7 @@ public static class SceneOverrides
     }
 
     /// <summary>Restores <paramref name="c"/> on a live derived entity to match base + <paramref name="remainingEntityOv"/> in-place.</summary>
-    internal static void RestoreDerivedComponentInPlace(
+    private static void RestoreDerivedComponentInPlace(
         World world,
         Entity targetEntity,
         SceneMemberRecord member,
@@ -2957,7 +2957,7 @@ public static class SceneOverrides
     }
 
     /// <summary>Merges <paramref name="toApply"/> into a source <c>.scene</c> document (folding into <c>overrides</c> when the source is a Scene Variant).</summary>
-    internal static JsonObject ApplyToSourceDocument(World world, JsonObject sourceDoc, SceneOverrideSet toApply)
+    private static JsonObject ApplyToSourceDocument(World world, JsonObject sourceDoc, SceneOverrideSet toApply)
     {
         if (toApply.IsEmpty) return (JsonObject)sourceDoc.DeepClone();
 
