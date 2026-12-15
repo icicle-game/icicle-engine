@@ -22,13 +22,20 @@ public sealed class CaptureGpuTests
     }
 
     // A thumbnail of another size draws again instead of answering from its cache.
-    private static JsonObject CaptureParams(string method, int thumbnailSize = 32) => method switch
+    private static Task<JsonNode?> CaptureAsync(App app, string capture, int thumbnailSize = 32) => capture switch
     {
-        "render.screenshot" => new JsonObject { ["path"] = "capture.png" },
-        "render.pick" => new JsonObject { ["x"] = 16, ["y"] = 16 },
-        "render.thumbnail" => new JsonObject { ["ref"] = "icicle.material:capture/red.mat", ["size"] = thumbnailSize, ["inline"] = "preview", ["file"] = false },
-        "render.bake_reflection_probes" => new JsonObject { ["faceSize"] = 16 },
-        _ => throw new ArgumentOutOfRangeException(nameof(method)),
+        "screenshot" => CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "capture.png" }),
+        "pick" => CallRpcAsync(app, "render.pick", new JsonObject { ["x"] = 16, ["y"] = 16 }),
+        "thumbnail" => CallRpcAsync(app, "render.thumbnail", new JsonObject
+        {
+            ["ref"] = "icicle.material:capture/red.mat", ["size"] = thumbnailSize, ["inline"] = "preview", ["file"] = false,
+        }),
+        "shared thumbnail" => CallRpcAsync(app, "render.thumbnail", new JsonObject
+        {
+            ["ref"] = "icicle.material:capture/red.mat", ["size"] = thumbnailSize, ["skipPng"] = true, ["file"] = false,
+        }),
+        "probe bake" => CallRpcAsync(app, "render.bake_reflection_probes", new JsonObject { ["faceSize"] = 16 }),
+        _ => throw new ArgumentOutOfRangeException(nameof(capture)),
     };
 
     // A forward+ camera at z = 3 looking at a half-unit cube at the origin, with a scene-baked reflection probe.
@@ -60,10 +67,10 @@ public sealed class CaptureGpuTests
     }
 
     [Theory]
-    [InlineData("render.screenshot", false)]
-    [InlineData("render.thumbnail", true)]
-    [InlineData("render.bake_reflection_probes", false)]
-    public async Task ACaptureCalledOffTheSteppingThreadDrawsOnlyBetweenSteps(string method, bool addsGeometry)
+    [InlineData("screenshot", false)]
+    [InlineData("thumbnail", true)]
+    [InlineData("probe bake", false)]
+    public async Task ACaptureCalledOffTheSteppingThreadDrawsOnlyBetweenSteps(string capture, bool addsGeometry)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new HdriAndReflectionProbeGpuTests.LoseableGpuHost(gpu);
@@ -90,15 +97,15 @@ public sealed class CaptureGpuTests
             Volatile.Write(ref hold, true);
             var step = Task.Factory.StartNew(() => app.Step(1.0 / 60.0), TaskCreationOptions.LongRunning);
             entered.Wait();
-            var capture = Task.Run(() => CallRpcAsync(app, method, CaptureParams(method)));
-            var finishedInsideStep = await Task.WhenAny(capture, Task.Delay(TimeSpan.FromSeconds(2))) == capture;
+            var drawing = Task.Run(() => CaptureAsync(app, capture));
+            var finishedInsideStep = await Task.WhenAny(drawing, Task.Delay(TimeSpan.FromSeconds(2))) == drawing;
             var duringStep = geometry.Stats().Bytes.Used;
             Volatile.Write(ref hold, false);
             release.Set();
             await step;
-            await capture;
+            await drawing;
 
-            Assert.False(finishedInsideStep, $"{method} drew while a Step on another thread was running");
+            Assert.False(finishedInsideStep, $"the {capture} drew while a Step on another thread was running");
             Assert.Equal(before, duringStep);
             Assert.Equal(addsGeometry, geometry.Stats().Bytes.Used > before);
         }
@@ -110,11 +117,12 @@ public sealed class CaptureGpuTests
     }
 
     [Theory]
-    [InlineData("render.screenshot")]
-    [InlineData("render.pick")]
-    [InlineData("render.thumbnail")]
-    [InlineData("render.bake_reflection_probes")]
-    public async Task ACaptureWhoseDeviceIsLostMidDrawFailsBusy(string method)
+    [InlineData("screenshot")]
+    [InlineData("pick")]
+    [InlineData("thumbnail")]
+    [InlineData("shared thumbnail")]
+    [InlineData("probe bake")]
+    public async Task ACaptureWhoseDeviceIsLostMidDrawFailsBusy(string capture)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new HdriAndReflectionProbeGpuTests.LoseableGpuHost(gpu);
@@ -122,11 +130,11 @@ public sealed class CaptureGpuTests
         try
         {
             // A first capture settles its pipelines, so the second draws once and only the check after the draw sees the loss.
-            await CallRpcAsync(app, method, CaptureParams(method));
+            await CaptureAsync(app, capture);
             var device = host.CurrentDevice!;
             device.OnCreateCommandEncoder = device.TriggerLost;
 
-            var ex = await Assert.ThrowsAsync<IcicleError>(() => CallRpcAsync(app, method, CaptureParams(method, thumbnailSize: 48)));
+            var ex = await Assert.ThrowsAsync<IcicleError>(() => CaptureAsync(app, capture, thumbnailSize: 48));
             Assert.Equal(IcicleErrorCodes.Busy, ex.Code);
         }
         finally
@@ -136,10 +144,10 @@ public sealed class CaptureGpuTests
     }
 
     [Theory]
-    [InlineData("render.screenshot")]
-    [InlineData("render.pick")]
-    [InlineData("render.bake_reflection_probes")]
-    public async Task ACaptureLeavesTheGraphSnapshotOfTheLastFrameAsItWas(string method)
+    [InlineData("screenshot")]
+    [InlineData("pick")]
+    [InlineData("probe bake")]
+    public async Task ACaptureLeavesTheGraphSnapshotOfTheLastFrameAsItWas(string capture)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new HdriAndReflectionProbeGpuTests.LoseableGpuHost(gpu);
@@ -154,7 +162,7 @@ public sealed class CaptureGpuTests
             }
 
             var before = WithoutPipelines(await CallRpcAsync(app, "render.graph_snapshot"));
-            await CallRpcAsync(app, method, CaptureParams(method));
+            await CaptureAsync(app, capture);
             Assert.Equal(before, WithoutPipelines(await CallRpcAsync(app, "render.graph_snapshot")));
         }
         finally
@@ -173,13 +181,13 @@ public sealed class CaptureGpuTests
         {
             async Task AssertPickHitsCubeFrontAsync()
             {
-                var hit = (await CallRpcAsync(app, "render.pick", CaptureParams("render.pick")))!.AsObject();
+                var hit = (await CaptureAsync(app, "pick"))!.AsObject();
                 Assert.Equal(cube.Raw, hit["entity"]!.GetValue<ulong>());
                 Assert.InRange(hit["point"]![2]!.GetValue<double>(), 0.45, 0.55);
             }
 
-            await CallRpcAsync(app, "render.screenshot", CaptureParams("render.screenshot"));
-            await CallRpcAsync(app, "render.bake_reflection_probes", CaptureParams("render.bake_reflection_probes"));
+            await CaptureAsync(app, "screenshot");
+            await CaptureAsync(app, "probe bake");
             await AssertPickHitsCubeFrontAsync();
             app.Step(1.0 / 60.0);
             await AssertPickHitsCubeFrontAsync();

@@ -129,7 +129,7 @@ fn picked(position: vec4f) -> u32 {
 
     /// <summary>
     /// Runs <paramref name="draw"/> between Steps, up to 3 times until every pipeline it used had settled before it began.
-    /// Each run first throws <see cref="RendererState.LostError"/> unless <paramref name="state"/> is still live.
+    /// Each run throws <see cref="RendererState.LostError"/> unless <paramref name="state"/> is still live before and after the draw.
     /// </summary>
     internal static async Task DrawAsync(App app, RendererState state, Action draw)
     {
@@ -146,6 +146,7 @@ fn picked(position: vec4f) -> u32 {
             {
                 ThrowIfLost(app, state);
                 draw();
+                ThrowIfLost(app, state);
             });
             var needsRetry = false;
             foreach (var kv in pipelines.Entries())
