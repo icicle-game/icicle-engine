@@ -1,5 +1,4 @@
 using System.Collections.Frozen;
-using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -778,7 +777,7 @@ public static class CoreInspectionMethods
                     ["value"] = val?.DeepClone(),
                 });
             }
-            return ApplyWorldOps(ctx.App.World, ops);
+            return WorldOpBatch.Apply(ctx.App.World, ops);
         });
 
     private static InspectionMethodDefinition WorldChangesMethod => InspectionMethodDefinition.DefineSync(
@@ -888,7 +887,7 @@ public static class CoreInspectionMethods
             new Dictionary<string, JsonObject> { ["ops"] = new JsonObject { ["type"] = "array", ["items"] = Open } },
             required: ["ops"]),
         Open,
-        static (p, ctx) => ApplyWorldOps(ctx.App.World, (JsonArray)p["ops"]!));
+        static (p, ctx) => WorldOpBatch.Apply(ctx.App.World, (JsonArray)p["ops"]!));
 
     private static InspectionMethodDefinition WorldSpawnEntity => InspectionMethodDefinition.DefineSync(
         "world.spawn_entity",
@@ -905,7 +904,7 @@ public static class CoreInspectionMethods
             var op = new JsonObject { ["op"] = "spawn" };
             if (p.TryGetPropertyValue("sceneId", out var sid) && sid is not null) op["sceneId"] = sid.DeepClone();
             if (p.TryGetPropertyValue("components", out var comps) && comps is not null) op["components"] = comps.DeepClone();
-            var applied = ApplyWorldOps(ctx.App.World, new JsonArray((JsonNode?)op));
+            var applied = WorldOpBatch.Apply(ctx.App.World, new JsonArray((JsonNode?)op));
             return new JsonObject
             {
                 ["entity"] = applied["results"]![0]!["entity"]!.DeepClone(),
@@ -926,7 +925,7 @@ public static class CoreInspectionMethods
         {
             var op = new JsonObject { ["op"] = "despawn", ["entity"] = p["entity"]!.DeepClone() };
             if (p["expect"] is JsonObject exp) op["expect"] = exp.DeepClone();
-            return ApplyWorldOps(ctx.App.World, new JsonArray((JsonNode?)op));
+            return WorldOpBatch.Apply(ctx.App.World, new JsonArray((JsonNode?)op));
         });
 
     private static InspectionMethodDefinition WorldInsertComponents => InspectionMethodDefinition.DefineSync(
@@ -951,7 +950,7 @@ public static class CoreInspectionMethods
                 ["components"] = p["components"]!.DeepClone(),
             };
             if (p["expect"] is JsonObject exp) op["expect"] = exp.DeepClone();
-            return ApplyWorldOps(ctx.App.World, new JsonArray((JsonNode?)op));
+            return WorldOpBatch.Apply(ctx.App.World, new JsonArray((JsonNode?)op));
         });
 
     private static InspectionMethodDefinition WorldRemoveComponents => InspectionMethodDefinition.DefineSync(
@@ -976,7 +975,7 @@ public static class CoreInspectionMethods
                 ["components"] = p["components"]!.DeepClone(),
             };
             if (p["expect"] is JsonObject exp) op["expect"] = exp.DeepClone();
-            return ApplyWorldOps(ctx.App.World, new JsonArray((JsonNode?)op));
+            return WorldOpBatch.Apply(ctx.App.World, new JsonArray((JsonNode?)op));
         });
 
     private static InspectionMethodDefinition WorldMutateComponents => InspectionMethodDefinition.DefineSync(
@@ -1001,7 +1000,7 @@ public static class CoreInspectionMethods
                 ["components"] = p["components"]!.DeepClone(),
             };
             if (p["expect"] is JsonObject exp) op["expect"] = exp.DeepClone();
-            return ApplyWorldOps(ctx.App.World, new JsonArray((JsonNode?)op));
+            return WorldOpBatch.Apply(ctx.App.World, new JsonArray((JsonNode?)op));
         });
 
     private static InspectionMethodDefinition WorldReparentEntity => InspectionMethodDefinition.DefineSync(
@@ -1038,7 +1037,7 @@ public static class CoreInspectionMethods
             if (p.TryGetPropertyValue("before", out var bef)) op["before"] = bef?.DeepClone();
             if (p.TryGetPropertyValue("keepWorldTransform", out var kwt) && kwt is not null) op["keepWorldTransform"] = kwt.DeepClone();
             if (p["expect"] is JsonObject exp) op["expect"] = exp.DeepClone();
-            return ApplyWorldOps(ctx.App.World, new JsonArray((JsonNode?)op));
+            return WorldOpBatch.Apply(ctx.App.World, new JsonArray((JsonNode?)op));
         });
 
     private static InspectionMethodDefinition WorldDuplicate => InspectionMethodDefinition.DefineSync(
@@ -1059,7 +1058,7 @@ public static class CoreInspectionMethods
             var ops = WorldOpBatch.SpawnSubtree(w, subtree, restore: false);
             var arr = new JsonArray();
             foreach (var o in ops) arr.Add((JsonNode?)o);
-            var applied = ApplyWorldOps(w, arr);
+            var applied = WorldOpBatch.Apply(w, arr);
             return new JsonObject
             {
                 ["entity"] = applied["results"]![0]!["entity"]!.DeepClone(),
@@ -1067,532 +1066,6 @@ public static class CoreInspectionMethods
                 ["cursor"] = applied["cursor"]!.DeepClone(),
             };
         });
-
-    /// <summary>Executes <paramref name="ops"/> atomically and computes exact reversible <c>inverse</c> ops.</summary>
-    public static JsonObject ApplyWorldOps(World world, JsonArray ops)
-    {
-        var compById = ComponentMap(world);
-        var resById = ResourceMap(world);
-        var feed = ChangeFeed.For(world);
-
-        // Reject unknown operations before executing any writes.
-        for (var i = 0; i < ops.Count; i++)
-        {
-            if (ops[i] is not JsonObject opObj || !JsonSchemaValidator.TryGetString(opObj["op"], out var kind))
-                throw IcicleError.InvalidParams($"ops[{i}].op", "must be a valid WorldOp name");
-            if (kind is not ("spawn" or "despawn" or "insert" or "remove" or "mutate" or "reparent" or "set_resource"))
-                throw IcicleError.InvalidParams($"ops[{i}].op", $"unknown op \"{kind}\"");
-        }
-
-        var spawnedByOp = new Dictionary<int, Entity>();
-        var created = new HashSet<Entity>();
-        var results = new JsonArray();
-        var perOpInverses = new List<List<JsonObject>>(ops.Count);
-        Dictionary<Entity, (bool HadOverrides, SceneOverrideSet? Overrides, bool HadSpawned, uint SpawnScene, uint SpawnSeq, uint SpawnOvHash)>? touchedInstances = null;
-
-        void SnapshotInstance(Entity inst)
-        {
-            if (!world.Alive(inst)) return;
-            touchedInstances ??= [];
-            if (touchedInstances.ContainsKey(inst)) return;
-            var hadOv = world.TryLocate(inst, out var ia, out _, out _) && ia.Has(SceneComponents.SceneOverrides);
-            var ov = hadOv ? world.GetObject<SceneOverrideSet>(inst, SceneComponents.SceneOverrides) : null;
-            var sp = world.Get(inst, SceneComponents.SpawnedScene);
-            touchedInstances[inst] = (
-                hadOv,
-                ov,
-                sp is not null,
-                sp is not null ? (uint)sp["scene"]! : 0u,
-                sp is not null ? (uint)sp["spawn"]! : 0u,
-                sp is not null ? (uint)sp["overrideHash"]! : 0u);
-        }
-
-        void SnapshotMemberOwners(SceneMemberRecord member)
-        {
-            SnapshotInstance(member.RootOwner);
-            var cur = member.DirectOwner;
-            while (cur != member.RootOwner && world.Alive(cur) && SceneInstanceLedger.TryGet(world, cur, out var rec))
-            {
-                SnapshotInstance(cur);
-                cur = rec.DirectOwner;
-            }
-        }
-
-        SceneMemberRecord? RequireDerivedMember(Entity target, string entityPath)
-        {
-            if (!ValueCodec.IsInsideSceneInstance(world, target)) return null;
-            if (!SceneInstanceLedger.TryGet(world, target, out var member))
-            {
-                throw IcicleError.InvalidParams(
-                    entityPath,
-                    $"Entity {target} inside a Scene Instance has no stable Scene Id path and cannot record overrides");
-            }
-            if (!SceneOverrides.HasSceneInstanceOwnerChain(world, member))
-            {
-                throw new IcicleError(
-                    IcicleErrorCodes.Forbidden,
-                    $"Cannot edit Entity {target} inside a Sub-Scene subtree.",
-                    path: entityPath);
-            }
-            if (!SceneOverrides.IsValidRelativePath(member.RelativePath))
-            {
-                throw IcicleError.InvalidParams(
-                    entityPath,
-                    $"Entity {target} inside a Scene Instance has no stable Scene Id path and cannot record overrides");
-            }
-            return member;
-        }
-
-        void EnsureDerivedWritable(ComponentDefinition c, string path, bool restore)
-        {
-            if (ReferenceEquals(c, CoreComponents.ChildOf) || ReferenceEquals(c, CoreComponents.SceneId))
-                throw new IcicleError(IcicleErrorCodes.Forbidden, $"Cannot modify \"{c.Id}\" on an Entity inside a Scene Instance subtree.", path: path);
-            if (!restore && SceneOverrides.IsForbiddenComponent(c))
-                throw IcicleError.InvalidParams(path, $"Component \"{c.Id}\" cannot be overridden on a Scene Instance member");
-        }
-
-        Entity ResolveOpEntity(JsonNode? node, string path)
-        {
-            if (JsonSchemaValidator.TryGetString(node, out var s) && s.StartsWith('~') &&
-                int.TryParse(s.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var refIdx))
-            {
-                if (!spawnedByOp.TryGetValue(refIdx, out var spawned))
-                    throw IcicleError.InvalidParams(path, $"\"{s}\" does not refer to an earlier spawn op");
-                if (!world.Alive(spawned))
-                    throw new IcicleError(IcicleErrorCodes.NoEntity, $"Entity {spawned} is not alive.", path: path);
-                return spawned;
-            }
-            return ValueCodec.ResolveEntity(world, node, path);
-        }
-
-        object DecodeEntityField(JsonNode? raw, string at, bool restore)
-        {
-            if (raw is null || (JsonSchemaValidator.TryGetString(raw, out var empty) && empty.Length == 0))
-                return Entity.None;
-            if (ValueCodec.TryDecodeEntityId(raw, out var entity) &&
-                (!JsonSchemaValidator.TryGetString(raw, out var sid) ||
-                 (entity.Raw > Entity.MaxSafeJsonInteger && world.FindBySceneId(sid) is null)))
-                return restore && !world.Alive(entity) ? Entity.None : entity;
-            try { return ResolveOpEntity(raw, at); }
-            catch (IcicleError ex) when (restore && ex.Code == IcicleErrorCodes.NoEntity) { return Entity.None; }
-        }
-
-        void CheckExpect(Entity e, JsonObject? expect, string path, bool reattach)
-        {
-            if (expect is null) return;
-            foreach (var (cid, expVal) in expect)
-            {
-                if (!compById.TryGetValue(cid, out var c))
-                    throw IcicleError.UnknownName("Component", cid, compById.Keys, $"{path}.{cid}");
-                var has = world.TryLocate(e, out var a, out _, out _) && a.Has(c);
-                if (expVal is null)
-                {
-                    if (has) throw IcicleError.Conflict($"{path}.{cid}", "expected component to be absent");
-                    continue;
-                }
-                if (!has) throw IcicleError.Conflict($"{path}.{cid}", "expected component to be present");
-                var actual = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), static t => ValueCodec.EncodeEntityId(t));
-                if (!WorldOpBatch.MatchesExpected(world, c.Schema, expVal, actual, reattach))
-                    throw IcicleError.Conflict($"{path}.{cid}", "does not match expected value");
-            }
-        }
-
-        void EnsureCanReparent(Entity e, Entity? newParent, string path)
-        {
-            if (ValueCodec.IsInsideSceneInstance(world, e))
-                throw new IcicleError(IcicleErrorCodes.Forbidden, $"Cannot change parent of Entity {e} inside a Scene Instance subtree.", path: path);
-            if (newParent.HasValue && !newParent.Value.IsNone)
-            {
-                if (ValueCodec.IsSceneInstance(world, newParent.Value) || ValueCodec.IsInsideSceneInstance(world, newParent.Value))
-                    throw new IcicleError(IcicleErrorCodes.Forbidden, $"Cannot parent Entity {e} inside a Scene Instance subtree.", path: path);
-                var cur = newParent;
-                while (cur.HasValue && world.Alive(cur.Value))
-                {
-                    if (cur.Value == e)
-                        throw IcicleError.InvalidParams(path, "reparenting forms a hierarchy cycle");
-                    cur = ValueCodec.TryGetParent(world, cur.Value);
-                }
-            }
-        }
-
-        object? DecodeWrite(ComponentDefinition c, JsonNode? value, string path, bool restore, Entity? target)
-        {
-            var isParent = ReferenceEquals(c, CoreComponents.ChildOf);
-            var decoded = DecodeComponentForOp(world, c, value, path, (raw, at) =>
-                isParent ? ResolveOpEntity(raw, at) : DecodeEntityField(raw, at, restore));
-            if (isParent)
-            {
-                if (decoded is not Dictionary<string, object?> fields || !fields.TryGetValue("parent", out var p) || p is not Entity parent)
-                    throw IcicleError.InvalidParams($"{path}.parent", "must be a live Entity id or Scene Id");
-                if (target is { } entity) EnsureCanReparent(entity, parent, $"{path}.parent");
-                else if (ValueCodec.IsSceneInstance(world, parent) || ValueCodec.IsInsideSceneInstance(world, parent))
-                    throw new IcicleError(IcicleErrorCodes.Forbidden, $"Cannot spawn Entity inside Scene Instance {parent}.", path: $"{path}.parent");
-            }
-            if (ReferenceEquals(c, SceneComponents.SceneOverrides) && decoded is SceneOverrideSet overrides)
-            {
-                try { return SceneOverrides.Canonicalize(world, overrides, path); }
-                catch (SceneError ex) { throw ex.ToInvalidParams(); }
-            }
-            return decoded;
-        }
-
-        void Rollback()
-        {
-            if (perOpInverses.Count > 0)
-            {
-                var combined = CombineInverses(perOpInverses);
-                try { _ = ApplyWorldOps(world, combined); }
-                catch { /* best-effort rollback */ }
-            }
-            if (touchedInstances is not null)
-            {
-                foreach (var (inst, snap) in touchedInstances)
-                {
-                    if (!world.Alive(inst)) continue;
-                    if (snap.HadOverrides && snap.Overrides is not null)
-                        world.Insert(inst, SceneComponents.SceneOverrides.Init(snap.Overrides));
-                    else
-                        world.Remove(inst, SceneComponents.SceneOverrides);
-                    if (snap.HadSpawned)
-                    {
-                        world.Insert(inst, SceneComponents.SpawnedScene.Init(
-                            ("scene", snap.SpawnScene),
-                            ("spawn", snap.SpawnSeq),
-                            ("overrideHash", snap.SpawnOvHash)));
-                    }
-                }
-            }
-        }
-
-        try
-        {
-            for (var i = 0; i < ops.Count; i++)
-            {
-                var opObj = (JsonObject)ops[i]!;
-                var opKind = opObj["op"]!.GetValue<string>();
-                var opPath = $"ops[{i}]";
-                var restore = JsonSchemaValidator.TryGetBool(opObj["restore"], out var rFlag) && rFlag;
-
-                Entity e = default;
-                if (opKind is not ("spawn" or "set_resource"))
-                {
-                    var reattach = restore && opKind == "mutate";
-                    try { e = ResolveOpEntity(opObj["entity"], $"{opPath}.entity"); }
-                    catch (IcicleError ex) when (ex.Code == IcicleErrorCodes.NoEntity && (restore || opObj["expect"] is not null))
-                    {
-                        if (!reattach && opObj["expect"] is not null)
-                            throw IcicleError.Conflict($"{opPath}.expect", "expected entity to be present");
-                        results.Add(null);
-                        continue;
-                    }
-
-                    if (reattach && opObj["components"] is JsonObject components &&
-                        components.Any(pair => compById.TryGetValue(pair.Key, out var c) && !world.LocateOrThrow(e).Archetype.Has(c)))
-                    {
-                        results.Add(null);
-                        continue;
-                    }
-                    CheckExpect(e, opObj["expect"] as JsonObject, $"{opPath}.expect", reattach);
-                }
-
-                switch (opKind)
-                {
-                    case "spawn":
-                    {
-                        var inits = new List<ComponentInit>();
-                        if (JsonSchemaValidator.TryGetString(opObj["sceneId"], out var sid))
-                        {
-                            if (!ValueCodec.IsValidSceneId(sid))
-                                throw IcicleError.InvalidParams($"{opPath}.sceneId", "must match [A-Za-z0-9_.:/-]+");
-                            if (world.FindBySceneId(sid) is { } dup && world.Alive(dup))
-                                throw IcicleError.Conflict($"{opPath}.sceneId", $"already names Entity {dup}");
-                            inits.Add(CoreComponents.SceneId.Init(sid));
-                        }
-                        if (opObj["components"] is JsonObject cObj)
-                        {
-                            foreach (var (cid, cVal) in cObj)
-                            {
-                                var c = GetWritableComponent(compById, cid, $"{opPath}.components.{cid}", restore: true);
-                                var mat = DecodeWrite(c, cVal, $"{opPath}.components.{cid}", restore, null);
-                                if (mat is SceneOverrideSet { IsEmpty: true } && ReferenceEquals(c, SceneComponents.SceneOverrides)) continue;
-                                inits.Add(c.Init(mat));
-                            }
-                        }
-                        var spawned = world.Spawn([.. inits]);
-                        spawnedByOp[i] = spawned;
-                        results.Add((JsonNode?)new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(spawned) });
-                        // An earlier spawn's inverse will already remove its owned subtree.
-                        if (ValueCodec.TryGetParent(world, spawned) is not { } parent || !created.Contains(parent))
-                            perOpInverses.Add([new JsonObject { ["op"] = "despawn", ["entity"] = ValueCodec.EncodeEntityId(spawned), ["restore"] = true }]);
-                        created.Add(spawned);
-                        break;
-                    }
-
-                    case "despawn":
-                    {
-                        if (ValueCodec.IsInsideSceneInstance(world, e))
-                            throw new IcicleError(IcicleErrorCodes.Forbidden, $"Cannot despawn Entity {e} inside a Scene Instance subtree.", path: $"{opPath}.entity");
-                        var subtree = ValueCodec.CollectOwnedSubtree(world, e);
-                        var inv = WorldOpBatch.SpawnSubtree(world, subtree, restore: true);
-                        world.Despawn(e);
-                        results.Add((JsonNode?)new JsonObject { ["despawned"] = ValueCodec.EncodeEntityId(e) });
-                        perOpInverses.Add(inv);
-                        break;
-                    }
-
-                    case "insert":
-                    case "mutate":
-                    {
-                        var mutate = opKind == "mutate";
-                        var derivedMember = RequireDerivedMember(e, $"{opPath}.entity");
-                        if (opObj["components"] is not JsonObject cObj)
-                            throw IcicleError.InvalidParams($"{opPath}.components", "must be an object");
-
-                        var toWrite = new List<(ComponentDefinition Comp, object? Value)>(cObj.Count);
-                        var directOverridesTouched = false;
-
-                        foreach (var (cid, cVal) in cObj)
-                        {
-                            var path = $"{opPath}.components.{cid}";
-                            var c = GetWritableComponent(compById, cid, path, restore && !mutate);
-                            if (derivedMember.HasValue)
-                                EnsureDerivedWritable(c, path, restore && !mutate);
-                            var value = cVal;
-                            if (mutate)
-                            {
-                                if (!world.LocateOrThrow(e).Archetype.Has(c))
-                                    throw IcicleError.InvalidParams(path, $"Entity {e} does not have \"{cid}\"");
-                                var current = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), ValueCodec.EncodeEntityId);
-                                value = SceneOverrides.MergePatchWithIndexedArrays(current?.DeepClone(), cVal);
-                            }
-                            var mat = DecodeWrite(c, value, path, restore, e);
-                            if (ReferenceEquals(c, SceneComponents.SceneOverrides)) directOverridesTouched = true;
-
-                            toWrite.Add((c, mat));
-                        }
-
-                        var inv = WorldOpBatch.RestoreComponents(world, e, toWrite.Select(static x => x.Comp));
-
-                        if (derivedMember.HasValue) SnapshotMemberOwners(derivedMember.Value);
-                        else if (directOverridesTouched) SnapshotInstance(e);
-
-                        perOpInverses.Add(inv);
-                        foreach (var (c, val) in toWrite)
-                        {
-                            if (ReferenceEquals(c, SceneComponents.SceneOverrides) && val is SceneOverrideSet ovSet && ovSet.IsEmpty)
-                                world.Remove(e, SceneComponents.SceneOverrides);
-                            else
-                            {
-                                if (!mutate && !c.IsObject && val is Dictionary<string, object?> partial)
-                                    c.Schema.FillDefaults(partial);
-                                world.Insert(e, c, val);
-                            }
-                        }
-
-                        if (derivedMember.HasValue)
-                        {
-                            var touched = toWrite.Select(static x => x.Comp).ToArray();
-                            SceneOverrides.RecordDerivedComponentOverrides(world, derivedMember.Value, e, touched, $"{opPath}.components");
-                        }
-                        else if (directOverridesTouched && world.Get(e, SceneComponents.SceneInstance) is not null)
-                        {
-                            try { SceneCodec.TryRespawnSceneInstance(world, e); }
-                            catch (SceneError ex) { throw ex.ToInvalidParams(); }
-                        }
-
-                        results.Add((JsonNode?)new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(e) });
-                        break;
-                    }
-
-                    case "remove":
-                    {
-                        var derivedMember = RequireDerivedMember(e, $"{opPath}.entity");
-                        if (opObj["components"] is not JsonArray cArr)
-                            throw IcicleError.InvalidParams($"{opPath}.components", "must be an array");
-
-                        var (arch, _, _) = world.LocateOrThrow(e);
-                        var toRemove = new List<ComponentDefinition>(cArr.Count);
-                        var directOverridesRemoved = false;
-
-                        for (var k = 0; k < cArr.Count; k++)
-                        {
-                            var cid = cArr[k]!.GetValue<string>();
-                            var c = GetWritableComponent(compById, cid, $"{opPath}.components[{k}]", restore: true);
-                            if (ReferenceEquals(c, CoreComponents.ChildOf))
-                                EnsureCanReparent(e, null, $"{opPath}.components[{k}]");
-                            if (derivedMember.HasValue)
-                                EnsureDerivedWritable(c, $"{opPath}.components[{k}]", restore: false);
-                            if (arch.Has(c))
-                            {
-                                toRemove.Add(c);
-                                if (ReferenceEquals(c, SceneComponents.SceneOverrides))
-                                    directOverridesRemoved = true;
-                            }
-                        }
-
-                        if (derivedMember.HasValue)
-                        {
-                            SceneOverrides.ValidateDerivedRemoveRequired(world, e, toRemove, $"{opPath}.components");
-                            SnapshotMemberOwners(derivedMember.Value);
-                        }
-                        else if (directOverridesRemoved)
-                        {
-                            SnapshotInstance(e);
-                        }
-
-                        perOpInverses.Add(WorldOpBatch.RestoreComponents(world, e, toRemove));
-
-                        foreach (var c in toRemove) world.Remove(e, c);
-
-                        if (derivedMember.HasValue && toRemove.Count > 0)
-                        {
-                            SceneOverrides.RecordDerivedComponentOverrides(world, derivedMember.Value, e, toRemove, $"{opPath}.components");
-                        }
-                        else if (directOverridesRemoved && world.Get(e, SceneComponents.SceneInstance) is not null)
-                        {
-                            try { SceneCodec.TryRespawnSceneInstance(world, e); }
-                            catch (SceneError ex) { throw ex.ToInvalidParams(); }
-                        }
-                        results.Add((JsonNode?)new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(e) });
-                        break;
-                    }
-
-                    case "reparent":
-                    {
-                        Entity? newParent = opObj.TryGetPropertyValue("parent", out var pNode) && pNode is not null
-                            ? ResolveOpEntity(pNode, $"{opPath}.parent")
-                            : null;
-                        EnsureCanReparent(e, newParent, $"{opPath}.parent");
-                        Entity? before = null;
-                        if (opObj["before"] is { } bNode)
-                        {
-                            try { before = ResolveOpEntity(bNode, $"{opPath}.before"); }
-                            catch (IcicleError ex) when (restore && ex.Code == IcicleErrorCodes.NoEntity) { }
-                            if (before is { } sibling && (sibling == e || ValueCodec.TryGetParent(world, sibling) != newParent))
-                            {
-                                if (!restore || sibling == e)
-                                    throw IcicleError.InvalidParams($"{opPath}.before", $"Entity {sibling} is not a sibling at the destination.");
-                                before = null;
-                            }
-                        }
-
-                        var keepWorld = JsonSchemaValidator.TryGetBool(opObj["keepWorldTransform"], out var kw) && kw;
-                        var oldParent = ValueCodec.TryGetParent(world, e);
-                        var inv = new List<JsonObject> { WorldOpBatch.RestorePosition(world, e) };
-                        JsonNode? oldTransformJson = null;
-
-                        if (keepWorld && newParent != oldParent && world.Get(e, CoreComponents.Transform) is { } tfRec)
-                        {
-                            oldTransformJson = ValueCodec.EncodeComponent(world, CoreComponents.Transform, tfRec, static t => ValueCodec.EncodeEntityId(t));
-                            var worldMat = TransformMath.CurrentGlobalMatrix(world, e);
-                            var parentMat = newParent.HasValue ? TransformMath.CurrentGlobalMatrix(world, newParent.Value) : [];
-                            var local = TransformMath.TransformUnder(worldMat, parentMat);
-                            if (!local.HasValue)
-                                throw IcicleError.InvalidParams($"{opPath}.parent", "cannot preserve world transform under a singular transform");
-                            var ld = local.Value;
-                            world.Insert(e, CoreComponents.Transform.Init(
-                                ("translation", new[] { ld.Translation.X, ld.Translation.Y, ld.Translation.Z }),
-                                ("rotation", new[] { ld.Rotation.X, ld.Rotation.Y, ld.Rotation.Z, ld.Rotation.W }),
-                                ("scale", new[] { ld.Scale.X, ld.Scale.Y, ld.Scale.Z })));
-                        }
-
-                        if (newParent != oldParent)
-                        {
-                            if (newParent.HasValue)
-                                world.Insert(e, CoreComponents.ChildOf.Init(("parent", newParent.Value)));
-                            else
-                                world.Remove(e, CoreComponents.ChildOf);
-                        }
-
-                        if (opObj.ContainsKey("before"))
-                        {
-                            try { world.Reorder(e, before); }
-                            catch (InvalidOperationException ex) { throw IcicleError.InvalidParams($"{opPath}.before", ex.Message); }
-                        }
-
-                        if (oldTransformJson is not null)
-                        {
-                            inv.Add(new JsonObject
-                            {
-                                ["op"] = "insert",
-                                ["entity"] = ValueCodec.EncodeEntityId(e),
-                                ["components"] = new JsonObject { [CoreComponents.Transform.Id] = oldTransformJson },
-                                ["restore"] = true,
-                            });
-                        }
-                        results.Add((JsonNode?)new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(e) });
-                        if (newParent != oldParent || !created.Contains(e)) perOpInverses.Add(inv);
-                        break;
-                    }
-
-                    case "set_resource":
-                    {
-                        if (!JsonSchemaValidator.TryGetString(opObj["resource"], out var rid))
-                            throw IcicleError.InvalidParams($"{opPath}.resource", "must be a Resource id");
-                        if (!resById.TryGetValue(rid, out var r))
-                            throw IcicleError.UnknownName("Resource", rid, resById.Keys, $"{opPath}.resource");
-                        if (r.IsObject && r.Serializer is null)
-                            throw IcicleError.InvalidParams($"{opPath}.resource", $"Resource \"{rid}\" is not serializable");
-
-                        var priorVal = ValueCodec.EncodeResource(world, r, world.GetRawResource(r), static t => ValueCodec.EncodeEntityId(t));
-                        if (opObj.TryGetPropertyValue("expect", out var expNode) && expNode is not null)
-                        {
-                            if (!WorldOpBatch.MatchesExpected(world, r.Schema, expNode, priorVal, restore))
-                                throw IcicleError.Conflict($"{opPath}.expect", "does not match current resource value");
-                        }
-
-                        var rawVal = opObj["value"];
-                        if (r.IsObject)
-                        {
-                            world.InsertObjectResource(r, r.Serializer!.Load(rawVal));
-                        }
-                        else
-                        {
-                            try
-                            {
-                                var lazyCanonical = AssetStore.Of(world) is { } lazyAssets ? (Func<string, string>)lazyAssets.CanonicalRef : null;
-                                var decoded = ValueCodec.DecodeFields(
-                                    r.Schema,
-                                    rawVal,
-                                    $"{opPath}.value",
-                                    (rn, at) => DecodeEntityField(rn, at, restore),
-                                    (an, at, kind) => ValueCodec.ResolveAssetLeaf(world, an, at, kind, allowInline: true),
-                                    lazyCanonical);
-                                if (restore && decoded.Count < r.Schema.Fields.Count)
-                                {
-                                    var current = world.GetResource(r);
-                                    foreach (var (name, value) in current) decoded.TryAdd(name, value);
-                                }
-                                world.InsertResource(r, decoded);
-                            }
-                            catch (SceneError ex)
-                            {
-                                throw ex.ToInvalidParams();
-                            }
-                        }
-                        perOpInverses.Add([WorldOpBatch.RestoreResource(r, priorVal)]);
-                        results.Add((JsonNode?)new JsonObject { ["resource"] = rid });
-                        break;
-                    }
-                }
-            }
-        }
-        catch
-        {
-            Rollback();
-            throw;
-        }
-
-        return new JsonObject
-        {
-            ["results"] = results,
-            ["inverse"] = CombineInverses(perOpInverses),
-            ["cursor"] = feed.Cursor,
-        };
-    }
-
-    private static JsonArray CombineInverses(List<List<JsonObject>> perOp) =>
-        new([.. WorldOpBatch.Combine(perOp.AsEnumerable().Reverse())]);
 
     // -------------------------------------------------------------------------
     // scene.*
@@ -3091,43 +2564,6 @@ public static class CoreInspectionMethods
             list.Add(c);
         }
         return list;
-    }
-
-    private static ComponentDefinition GetWritableComponent(FrozenDictionary<string, ComponentDefinition> byId, string id, string path, bool restore)
-    {
-        if (!byId.TryGetValue(id, out var c))
-            throw IcicleError.UnknownName("Component", id, byId.Keys, path);
-        if (c.IsDerived && !restore)
-            throw IcicleError.InvalidParams(path, $"Component \"{id}\" is derived and cannot be written directly");
-        if (c.IsObject && c.Serializer is null)
-            throw IcicleError.InvalidParams(path, $"Object Component \"{id}\" has no serializer");
-        return c;
-    }
-
-    private static object? DecodeComponentForOp(
-        World world,
-        ComponentDefinition c,
-        JsonNode? raw,
-        string path,
-        Func<JsonNode?, string, object> entityOf)
-    {
-        if (c.IsObject) return c.Serializer!.Load(raw);
-        if (c.IsTag) return null;
-        try
-        {
-            var lazyCanonical = AssetStore.Of(world) is { } lazyAssets ? (Func<string, string>)lazyAssets.CanonicalRef : null;
-            return ValueCodec.DecodeFields(
-                c.Schema,
-                raw,
-                path,
-                entityOf,
-                (aNode, at, kind) => ValueCodec.ResolveAssetLeaf(world, aNode, at, kind, allowInline: true),
-                lazyCanonical);
-        }
-        catch (SceneError ex)
-        {
-            throw ex.ToInvalidParams();
-        }
     }
 
     private static JsonNode FormatEntityRef(World world, Entity target, bool useNames)
