@@ -30,7 +30,7 @@ public sealed record ParsedAppFlags(
             Mode = Mode ?? AppMode.Play,
             Without = Without,
             Configure = Configure,
-            ExecutorMode = ExecutorMode ?? (Threads is > 1 ? Core.ExecutorMode.Parallel : Core.ExecutorMode.Single),
+            ExecutorMode = ExecutorMode,
             Threads = Threads,
             Seed = Seed ?? 0u,
             GpuAdapter = Adapter ?? defaultAdapter,
@@ -528,17 +528,7 @@ public static partial class Launch
 
         var options = new RunOptions
         {
-            GamePath = game,
-            ScenePath = app.ScenePath,
-            AssetsDir = app.AssetsDir,
-            Mode = app.Mode ?? AppMode.Play,
-            Without = app.Without,
-            Configure = app.Configure,
-            ExecutorMode = app.ExecutorMode ?? (app.Threads is > 1 ? ExecutorMode.Parallel : ExecutorMode.Single),
-            Threads = app.Threads,
-            Seed = app.Seed ?? 0u,
-            GpuAdapter = app.Adapter ?? GpuAdapterPreference.Software,
-            Baked = app.Baked ? true : null,
+            Launch = app.ToLaunchInputs(game),
             Frames = WholeInt32("frames", bag.GetString("frames")),
             Dt = dt,
             ScriptPath = bag.GetString("script"),

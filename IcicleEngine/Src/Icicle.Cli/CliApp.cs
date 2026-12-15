@@ -210,9 +210,12 @@ public static class CliApp
 
             var runOpts = parsed.Options with
             {
-                ExtraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default,
-                WrapHost = opts.WrapHost,
-                Gpu = opts.Gpu,
+                Launch = parsed.Options.Launch with
+                {
+                    ExtraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default,
+                    WrapHost = opts.WrapHost,
+                    Gpu = opts.Gpu,
+                },
                 Log = logWriter ?? io.Stderr,
             };
 

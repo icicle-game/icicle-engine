@@ -508,11 +508,11 @@ public sealed class BenchAndStressTests : IDisposable
     [Fact]
     public async Task UiAnimationStressPaintsEveryCardAndLabelInsideTheViewport()
     {
-        await using var started = await HeadlessRunner.StartHeadlessAppAsync(new RunOptions
+        await using var started = await OpenedLaunch.StartAsync(new AppLaunchInputs
         {
             GamePath = Path.Combine(RepoRoot(), "Templates/StressUiAnimation"),
             ExtraPlugins = CliEnginePlugins.Default,
-        }, CancellationToken.None);
+        });
         var app = started.App;
         await app.Assets.SettledAsync();
         var ui = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;

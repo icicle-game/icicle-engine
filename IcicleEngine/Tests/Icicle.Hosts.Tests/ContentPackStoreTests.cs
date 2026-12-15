@@ -340,7 +340,7 @@ public sealed class ContentPackStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task HeadlessBakedGamePluginReadsMergedIndexThroughBothAssetStoreAndHostFiles()
+    public async Task BakedLaunchReadsMergedIndexThroughBothAssetStoreAndHostFiles()
     {
         var projDir = Path.Combine(_tempRoot, "baked-game");
         var contentDir = Path.Combine(projDir, AssetManifest.ContentDirName);
@@ -385,12 +385,12 @@ public sealed class ContentPackStoreTests : IDisposable
                 await Assert.ThrowsAsync<NotFoundError>(() => ctx.Host.Files!.ReadAsync("Assets/gone.txt", ct));
             });
 
-        await using var started = await HeadlessRunner.StartHeadlessAppAsync(new RunOptions
+        await using var started = await OpenedLaunch.StartAsync(new AppLaunchInputs
         {
             GamePath = projDir,
             GamePlugin = game,
             Baked = true,
-        }, CancellationToken.None);
+        });
         Assert.True(isPackHostFiles);
         Assert.Equal(["data.txt"], listed);
         Assert.Equal("new-value", fromHostFiles);
@@ -398,7 +398,7 @@ public sealed class ContentPackStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task HeadlessRunnerDisposesPackSetOnCanceledStartAndExcludedContentAndAppHostClearsKeptFiles()
+    public async Task LaunchDisposesPackSetOnCanceledStartAndExcludedContentAndAppHostClearsKeptFiles()
     {
         var projDir = Path.Combine(_tempRoot, "lifecycle-baked");
         var contentDir = Path.Combine(projDir, AssetManifest.ContentDirName);
@@ -418,7 +418,7 @@ public sealed class ContentPackStoreTests : IDisposable
         // 1. Canceled StartAsync before icicle.content starts must dispose packSet.
         using var cts = new CancellationTokenSource();
         IHostFiles? canceledFiles = null;
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => HeadlessRunner.StartHeadlessAppAsync(new RunOptions
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => OpenedLaunch.StartAsync(new AppLaunchInputs
         {
             GamePath = projDir,
             GamePlugin = new PluginDefinition("test.noop"),
@@ -435,14 +435,14 @@ public sealed class ContentPackStoreTests : IDisposable
 
         // 2. Excluding icicle.content via Without must not attach or leak ContentPackHostFiles or OS file handles.
         IHostFiles? excludedFiles = null;
-        await using (var excluded = await HeadlessRunner.StartHeadlessAppAsync(new RunOptions
+        await using (var excluded = await OpenedLaunch.StartAsync(new AppLaunchInputs
         {
             GamePath = projDir,
             GamePlugin = new PluginDefinition("test.noop"),
             Baked = true,
             Without = [ContentDirectoryPlugin.PluginName],
             WrapHost = h => { excludedFiles = h.Files; return h; },
-        }, CancellationToken.None))
+        }))
         {
             Assert.IsNotType<ContentPackHostFiles>(excludedFiles);
         }
@@ -490,7 +490,7 @@ public sealed class ContentPackStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task AppHostBakedFalseForcesLooseAssetsAndOpenedProjectsPickTheirPacks()
+    public async Task LaunchBakedFalseForcesLooseAssetsAndAppHostOpenedProjectsPickTheirPacks()
     {
         var proj = Path.Combine(_tempRoot, "baked-choice");
         var contentDir = Path.Combine(proj, AssetManifest.ContentDirName);
@@ -515,13 +515,15 @@ public sealed class ContentPackStoreTests : IDisposable
 
         async Task<bool> BakedWith(bool? baked)
         {
-            await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+            IHostFiles? files = null;
+            await using var started = await OpenedLaunch.StartAsync(new AppLaunchInputs
             {
-                WatchCode = false,
-                RequestFrame = static _ => { },
-                Launch = new AppLaunchInputs { GamePath = proj, GamePlugin = new PluginDefinition("test.noop"), Baked = baked },
+                GamePath = proj,
+                GamePlugin = new PluginDefinition("test.noop"),
+                Baked = baked,
+                WrapHost = h => { files = h.Files; return h; },
             });
-            return host.Project!.Baked;
+            return files is ContentPackHostFiles;
         }
 
         Assert.True(await BakedWith(null));
@@ -540,9 +542,9 @@ public sealed class ContentPackStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task UnifiedNativeLaunchEnforcesBakedWithoutPackagedScenesAndDestroysBorrowedGpu()
+    public async Task LaunchEnforcesBakedWithoutPackagedScenesAndDestroysBorrowedGpu()
     {
-        // 1. NativeAppHost with Baked = true rejects unbaked source-only Project before loading Game.
+        // 1. Baked = true rejects an unbaked source-only Project before loading the Game.
         var looseProj = Path.Combine(_tempRoot, "require-baked-loose");
         Directory.CreateDirectory(Path.Combine(looseProj, "Assets"));
         Directory.CreateDirectory(Path.Combine(looseProj, "Src"));
@@ -552,16 +554,11 @@ public sealed class ContentPackStoreTests : IDisposable
             assets = "Assets"
             code = "Src"
             """);
-        var bakedErr = await Assert.ThrowsAsync<IcicleError>(() => NativeAppHost.CreateAsync(new NativeAppHostOptions
+        var bakedErr = await Assert.ThrowsAsync<IcicleError>(() => OpenedLaunch.StartAsync(new AppLaunchInputs
         {
-            WatchCode = false,
-            RequestFrame = static _ => { },
-            Launch = new AppLaunchInputs
-            {
-                GamePath = looseProj,
-                GamePlugin = new PluginDefinition("test.noop"),
-                Baked = true,
-            },
+            GamePath = looseProj,
+            GamePlugin = new PluginDefinition("test.noop"),
+            Baked = true,
         }));
         Assert.Equal(IcicleErrorCodes.InvalidInput, bakedErr.Code);
         Assert.Contains(".icpak", bakedErr.Message, StringComparison.Ordinal);
@@ -594,28 +591,23 @@ public sealed class ContentPackStoreTests : IDisposable
             },
         });
 
-        // 3. NativeAppHost respects Without: ["icicle.content"] for Host.Files.
-        IHostFiles? excludedAppHostFiles = null;
-        await using (var excludedHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        // 3. Without: ["icicle.content"] leaves the pack files out of Host.Files.
+        IHostFiles? excludedLaunchFiles = null;
+        await using (var excludedLaunch = await OpenedLaunch.StartAsync(new AppLaunchInputs
         {
-            WatchCode = false,
-            RequestFrame = static _ => { },
-            Launch = new AppLaunchInputs
+            GamePath = bakedProj,
+            GamePlugin = new PluginDefinition("test.noop"),
+            SceneDocument = new System.Text.Json.Nodes.JsonObject
             {
-                GamePath = bakedProj,
-                GamePlugin = new PluginDefinition("test.noop"),
-                SceneDocument = new System.Text.Json.Nodes.JsonObject
-                {
-                    ["format"] = "icicle.scene@1",
-                    ["entities"] = new System.Text.Json.Nodes.JsonArray(),
-                },
-                Baked = true,
-                Without = [ContentDirectoryPlugin.PluginName],
-                WrapHost = h => { excludedAppHostFiles = h.Files; return h; },
+                ["format"] = "icicle.scene@1",
+                ["entities"] = new System.Text.Json.Nodes.JsonArray(),
             },
+            Baked = true,
+            Without = [ContentDirectoryPlugin.PluginName],
+            WrapHost = h => { excludedLaunchFiles = h.Files; return h; },
         }))
         {
-            Assert.IsNotType<ContentPackHostFiles>(excludedAppHostFiles);
+            Assert.IsNotType<ContentPackHostFiles>(excludedLaunchFiles);
         }
 
         // 4. NativeAppHost host.create_app resolves baked Scene from ContentPackIndex and rejects unknown Scene.
@@ -664,12 +656,12 @@ public sealed class ContentPackStoreTests : IDisposable
             }
         }
 
-        // 5. HeadlessRunner loads baked Scene given as absolute path (DiffRunsAsync replay shape) AND destroys borrowed IGpuDevice on disposal.
+        // 5. A baked Scene given as an absolute path (the run replay shape) loads, and the borrowed IGpuDevice is destroyed on disposal.
         var destroyed = 0;
         var lostTcs = new TaskCompletionSource<Icicle.Gpu.GpuDeviceLostInfo>();
         var fakeGpu = new NativeHostTests.FakeGpu(() => new NativeHostTests.FakeGpuDevice(lostTcs.Task, () => Interlocked.Increment(ref destroyed)));
         Func<Task<Icicle.Gpu.IGpuDevice>>? capturedFactory = null;
-        await using (var started = await HeadlessRunner.StartHeadlessAppAsync(new RunOptions
+        await using (var started = await OpenedLaunch.StartAsync(new AppLaunchInputs
         {
             GamePath = bakedProj,
             GamePlugin = new PluginDefinition("test.noop"),
@@ -677,7 +669,7 @@ public sealed class ContentPackStoreTests : IDisposable
             ScenePath = Path.Combine(bakedProj, "Assets", "extra.scene"),
             Gpu = fakeGpu,
             WrapHost = h => { capturedFactory = h.GpuDevice; return h; },
-        }, CancellationToken.None))
+        }))
         {
             Assert.NotNull(capturedFactory);
             _ = await capturedFactory!();
@@ -688,38 +680,35 @@ public sealed class ContentPackStoreTests : IDisposable
         // 6. AssetMounts.CreateNativeFiles returns RootFs directly (no shallow pass-through).
         Assert.IsType<Icicle.IO.RootFs>(AssetMounts.CreateNativeFiles(bakedProj));
 
-        // 7. NativeAppHost honors explicit Baked = true even when AssetsDir is also passed (consistent with HeadlessRunner).
-        await using (var bakedOverrideHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        // 7. An explicit Baked = true wins over an AssetsDir passed with it.
+        IHostFiles? overrideFiles = null;
+        await using (var bakedOverride = await OpenedLaunch.StartAsync(new AppLaunchInputs
         {
-            WatchCode = false,
-            RequestFrame = static _ => { },
-            Launch = new AppLaunchInputs
-            {
-                GamePath = bakedProj,
-                GamePlugin = new PluginDefinition("test.noop"),
-                AssetsDir = Path.Combine(bakedProj, "Assets"),
-                Baked = true,
-            },
+            GamePath = bakedProj,
+            GamePlugin = new PluginDefinition("test.noop"),
+            AssetsDir = Path.Combine(bakedProj, "Assets"),
+            Baked = true,
+            WrapHost = h => { overrideFiles = h.Files; return h; },
         }))
         {
-            Assert.True(bakedOverrideHost.Project!.Baked);
+            Assert.IsType<ContentPackHostFiles>(overrideFiles);
         }
 
-        // 8. StartHeadlessAppAsync still destroys borrowed IGpuDevice and preserves original abort error when app.DisposeAsync throws.
+        // 8. An aborted start destroys the borrowed IGpuDevice and keeps the start error when app.DisposeAsync throws.
         var abortDestroyed = 0;
         var abortGpu = new NativeHostTests.FakeGpu(() => new NativeHostTests.FakeGpuDevice(lostTcs.Task, () => Interlocked.Increment(ref abortDestroyed)));
         var badDisposePlugin = new PluginDefinition(
             "test.bad.dispose",
             start: async (ctx, _, _) => { _ = await ((Icicle.Render.IRenderHost)ctx.Host).SharedDeviceFactory!(); },
             dispose: static (_, _) => ValueTask.FromException(new InvalidOperationException("secondary dispose boom")));
-        var abortErr = await Assert.ThrowsAsync<IcicleError>(() => HeadlessRunner.StartHeadlessAppAsync(new RunOptions
+        var abortErr = await Assert.ThrowsAsync<IcicleError>(() => OpenedLaunch.StartAsync(new AppLaunchInputs
         {
             GamePath = bakedProj,
             GamePlugin = badDisposePlugin,
             Baked = true,
             ScenePath = "Assets/missing.scene",
             Gpu = abortGpu,
-        }, CancellationToken.None));
+        }));
         Assert.NotEqual("secondary dispose boom", abortErr.Message);
         Assert.Equal(1, Volatile.Read(ref abortDestroyed));
     }
