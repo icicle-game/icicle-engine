@@ -920,7 +920,7 @@ _Avoid_: Collision group, Physics layer, Category
 _Avoid_: Physics tick, Simulate, Physics update
 
 **Teleport**:
-gameplay 或 agent 对 dynamic Rigid Body 的 Transform 所做的直接改写；它在下一次 Physics Step 之前原样生效，不经过模拟。
+gameplay 或 agent 对 Rigid Body 或角色位姿所做的直接改写；它在下一次 Physics Step 之前原样生效，不经过模拟。kinematic Rigid Body 的 Transform 是移动目标，只有显式请求才算 Teleport。
 _Avoid_: Warp, Set position, Reset
 
 **Physics Query**:
