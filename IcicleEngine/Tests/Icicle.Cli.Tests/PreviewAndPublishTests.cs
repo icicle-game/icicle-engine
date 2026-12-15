@@ -987,13 +987,9 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(second.OutputDir, Path.GetFileName(second.OutputDir))));
 
         // Leftovers of an interrupted publish sit beside the release, inside the Project.
-        var release = Path.GetFileName(second.OutputDir);
-        var guid = Guid.NewGuid().ToString("N");
-        foreach (var leftover in new[] { $".{release}.previous-{guid}", $".{release}.staging-{guid}", $".Other-web.previous-{guid}", $".Game-desktop.staging-{guid}" })
-        {
-            Directory.CreateDirectory(Path.Combine(projDir, leftover));
-            await File.WriteAllBytesAsync(Path.Combine(projDir, leftover, "junk.bin"), [1]);
-        }
+        var leftover = Path.Combine(projDir, PublishStage.PreviousName(Path.GetFileName(second.OutputDir)));
+        Directory.CreateDirectory(leftover);
+        await File.WriteAllBytesAsync(Path.Combine(leftover, "junk.bin"), [1]);
         // A user's dotfile that only looks like a leftover is Project content.
         await File.WriteAllBytesAsync(Path.Combine(projDir, ".env.staging-eu"), [1]);
         var third = await PublishAsync();

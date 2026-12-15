@@ -1156,8 +1156,6 @@ public static class AnimationGraphCodec
 /// <summary>Deterministic state machine and BlendTree evaluator driving <c>icicle.AnimationPlayer</c>.</summary>
 public static class AnimationGraphRuntime
 {
-    internal readonly record struct DesiredSlot(uint ClipHandle, float Weight, float Speed, uint PlayerMode);
-
     internal static SystemDefinition CreateEnsureLayersSystem() => SystemDefinition.Define(
         AnimationPlugin.EnsureLayersSystemId,
         on: CoreSchedules.First,
@@ -1266,15 +1264,13 @@ public static class AnimationGraphRuntime
                         desired,
                         out var resetTimesOnSwitch);
 
-                    var player = pCol.Get<AnimationPlayerData>(row);
-                    var nextPlayer = ReconcilePlayer(player, desired[..desiredCount], resetTimesOnSwitch);
-                    pCol.Set(row, in nextPlayer);
+                    AnimationSlots.Player(pCol.Words, row * pCol.StrideWords).Reconcile(desired[..desiredCount], resetTimesOnSwitch);
 
                     if (layersQuery.Locate(entities[row], ref lLoc) &&
                         lLoc.Chunk is not null &&
                         lLoc.Chunk.TryGetColumn(AnimationComponents.AnimationLayers, out var lCol))
                     {
-                        StepOverlayLayers(graph, assets, p, dt, lCol.Words, lCol.Floats, lLoc.Row * lCol.StrideWords, ref consumedTriggers);
+                        StepOverlayLayers(graph, assets, p, dt, AnimationSlots.Layers(lCol.Words, lLoc.Row * lCol.StrideWords), ref consumedTriggers);
                     }
 
                     if (consumedTriggers != 0u)
@@ -1418,45 +1414,22 @@ public static class AnimationGraphRuntime
         AssetStore assets,
         ReadOnlySpan<float> p,
         float dt,
-        Span<uint> words,
-        Span<float> floats,
-        int baseW,
+        AnimationSlots.LayerRow layers,
         ref uint consumedTriggers)
     {
         Span<DesiredSlot> desired = stackalloc DesiredSlot[AnimationComponents.OverlaySlotsPerLayer];
-        Span<uint> prevClips = stackalloc uint[AnimationComponents.OverlaySlotsPerLayer];
-        Span<float> prevTimes = stackalloc float[AnimationComponents.OverlaySlotsPerLayer];
 
         var layerCount = Math.Min(graph.OverlayLayers.Count, AnimationComponents.MaxOverlayLayers);
         for (var l = 0; l < AnimationComponents.MaxOverlayLayers; l++)
         {
-            var slotStart = l * AnimationComponents.OverlaySlotsPerLayer;
             if (l >= layerCount)
             {
-                words[baseW + AnimationComponents.AlStateIndexOff + l] =
-                    unchecked((uint)-1) ^ AnimationComponents.AlStateIndexMask[l];
-                words[baseW + AnimationComponents.AlNextStateIndexOff + l] =
-                    unchecked((uint)-1) ^ AnimationComponents.AlNextStateIndexMask[l];
-                words[baseW + AnimationComponents.AlStateTimeOff + l] = 0u;
-                words[baseW + AnimationComponents.AlTransTimeOff + l] = 0u;
-                words[baseW + AnimationComponents.AlTransDurOff + l] = 0u;
-                words[baseW + AnimationComponents.AlLayerWeightOff + l] =
-                    FieldSchema.FloatToCanonicalBits(0f) ^ AnimationComponents.AlLayerWeightMask[l];
-                for (var s = 0; s < AnimationComponents.OverlaySlotsPerLayer; s++)
-                {
-                    words[baseW + AnimationComponents.AlClipOff + slotStart + s] = 0u;
-                    words[baseW + AnimationComponents.AlTimeOff + slotStart + s] = 0u;
-                    words[baseW + AnimationComponents.AlWeightOff + slotStart + s] = 0u;
-                }
+                layers.Clear(l);
                 continue;
             }
 
             var layerDef = graph.OverlayLayers[l];
-            var stateIdx = unchecked((int)(words[baseW + AnimationComponents.AlStateIndexOff + l] ^ AnimationComponents.AlStateIndexMask[l]));
-            var nextStateIdx = unchecked((int)(words[baseW + AnimationComponents.AlNextStateIndexOff + l] ^ AnimationComponents.AlNextStateIndexMask[l]));
-            var stateTime = floats[baseW + AnimationComponents.AlStateTimeOff + l];
-            var transTime = floats[baseW + AnimationComponents.AlTransTimeOff + l];
-            var transDur = floats[baseW + AnimationComponents.AlTransDurOff + l];
+            layers.ReadState(l, out var stateIdx, out var nextStateIdx, out var stateTime, out var transTime, out var transDur);
 
             var desiredCount = StepStateMachine(
                 layerDef.States,
@@ -1474,63 +1447,12 @@ public static class AnimationGraphRuntime
                 desired,
                 out var resetTimes);
 
-            words[baseW + AnimationComponents.AlStateIndexOff + l] =
-                unchecked((uint)stateIdx) ^ AnimationComponents.AlStateIndexMask[l];
-            words[baseW + AnimationComponents.AlNextStateIndexOff + l] =
-                unchecked((uint)nextStateIdx) ^ AnimationComponents.AlNextStateIndexMask[l];
-            words[baseW + AnimationComponents.AlStateTimeOff + l] = FieldSchema.FloatToCanonicalBits(stateTime);
-            words[baseW + AnimationComponents.AlTransTimeOff + l] = FieldSchema.FloatToCanonicalBits(transTime);
-            words[baseW + AnimationComponents.AlTransDurOff + l] = FieldSchema.FloatToCanonicalBits(transDur);
-
+            layers.WriteState(l, stateIdx, nextStateIdx, stateTime, transTime, transDur);
             var rawLw = layerDef.WeightParamIndex >= 0
                 ? p[layerDef.WeightParamIndex]
                 : layerDef.Weight;
-            var lw = float.IsFinite(rawLw) ? Math.Clamp(rawLw, 0f, 1f) : 0f;
-            words[baseW + AnimationComponents.AlLayerWeightOff + l] =
-                FieldSchema.FloatToCanonicalBits(lw) ^ AnimationComponents.AlLayerWeightMask[l];
-            words[baseW + AnimationComponents.AlBlendModeOff + l] = (uint)layerDef.BlendMode;
-
-            for (var s = 0; s < AnimationComponents.OverlaySlotsPerLayer; s++)
-            {
-                prevClips[s] = words[baseW + AnimationComponents.AlClipOff + slotStart + s];
-                prevTimes[s] = floats[baseW + AnimationComponents.AlTimeOff + slotStart + s];
-            }
-
-            for (var s = 0; s < AnimationComponents.OverlaySlotsPerLayer; s++)
-            {
-                var idx = slotStart + s;
-                if (s < desiredCount)
-                {
-                    var d = desired[s];
-                    var time = 0f;
-                    if (!resetTimes)
-                    {
-                        for (var prevIdx = 0; prevIdx < AnimationComponents.OverlaySlotsPerLayer; prevIdx++)
-                        {
-                            if (prevClips[prevIdx] == d.ClipHandle)
-                            {
-                                time = prevTimes[prevIdx];
-                                break;
-                            }
-                        }
-                    }
-                    words[baseW + AnimationComponents.AlClipOff + idx] = d.ClipHandle;
-                    words[baseW + AnimationComponents.AlTimeOff + idx] = FieldSchema.FloatToCanonicalBits(time);
-                    words[baseW + AnimationComponents.AlSpeedOff + idx] =
-                        FieldSchema.FloatToCanonicalBits(d.Speed) ^ AnimationComponents.AlSpeedMask[idx];
-                    words[baseW + AnimationComponents.AlWeightOff + idx] = FieldSchema.FloatToCanonicalBits(d.Weight);
-                    words[baseW + AnimationComponents.AlModeOff + idx] = d.PlayerMode;
-                }
-                else
-                {
-                    words[baseW + AnimationComponents.AlClipOff + idx] = 0u;
-                    words[baseW + AnimationComponents.AlTimeOff + idx] = 0u;
-                    words[baseW + AnimationComponents.AlSpeedOff + idx] =
-                        FieldSchema.FloatToCanonicalBits(1f) ^ AnimationComponents.AlSpeedMask[idx];
-                    words[baseW + AnimationComponents.AlWeightOff + idx] = 0u;
-                    words[baseW + AnimationComponents.AlModeOff + idx] = 0u;
-                }
-            }
+            layers.SetWeight(l, AnimationSlots.EffectiveLayerWeight(rawLw), (uint)layerDef.BlendMode);
+            layers.Slots(l).Reconcile(desired[..desiredCount], resetTimes);
         }
     }
 
@@ -1858,7 +1780,7 @@ public static class AnimationGraphRuntime
         var count = 0;
         static void AddOrMerge(DesiredSlot s, Span<DesiredSlot> dst, ref int n)
         {
-            if (s.ClipHandle == 0u || !(s.Weight > 0f) || !float.IsFinite(s.Weight)) return;
+            if (!AnimationSlots.IsLive(s.ClipHandle, s.Weight)) return;
             for (var i = 0; i < n; i++)
             {
                 if (dst[i].ClipHandle == s.ClipHandle)
@@ -1882,77 +1804,6 @@ public static class AnimationGraphRuntime
         for (var i = 0; i < fromSlots.Length; i++) AddOrMerge(fromSlots[i], output, ref count);
         for (var i = 0; i < toSlots.Length; i++) AddOrMerge(toSlots[i], output, ref count);
         return count;
-    }
-
-    private static AnimationPlayerData ReconcilePlayer(
-        in AnimationPlayerData prev,
-        ReadOnlySpan<DesiredSlot> desired,
-        bool resetTimes)
-    {
-        Span<uint> prevClips = [prev.Clip0, prev.Clip1, prev.Clip2, prev.Clip3];
-        Span<float> prevTimes = [prev.Time.X, prev.Time.Y, prev.Time.Z, prev.Time.W];
-
-        Span<uint> clips = stackalloc uint[4];
-        Span<float> times = stackalloc float[4];
-        Span<float> speeds = [1f, 1f, 1f, 1f];
-        Span<float> weights = stackalloc float[4];
-        Span<uint> modes = stackalloc uint[4];
-
-        var outCount = 0;
-        for (var i = 0; i < desired.Length; i++)
-        {
-            var d = desired[i];
-            if (d.ClipHandle == 0u || !(d.Weight > 0f) || !float.IsFinite(d.Weight)) continue;
-
-            var existing = -1;
-            for (var j = 0; j < outCount; j++)
-            {
-                if (clips[j] == d.ClipHandle)
-                {
-                    existing = j;
-                    break;
-                }
-            }
-
-            if (existing >= 0)
-            {
-                var prevW = weights[existing];
-                var newW = prevW + d.Weight;
-                speeds[existing] = newW > 0f ? (speeds[existing] * prevW + d.Speed * d.Weight) / newW : speeds[existing];
-                weights[existing] = newW;
-                if (d.Weight > prevW) modes[existing] = d.PlayerMode;
-                continue;
-            }
-
-            if (outCount >= 4) break;
-            clips[outCount] = d.ClipHandle;
-            speeds[outCount] = d.Speed;
-            weights[outCount] = d.Weight;
-            modes[outCount] = d.PlayerMode;
-
-            var time = 0f;
-            if (!resetTimes)
-            {
-                for (var prevIdx = 0; prevIdx < 4; prevIdx++)
-                {
-                    if (prevClips[prevIdx] == d.ClipHandle)
-                    {
-                        time = prevTimes[prevIdx];
-                        break;
-                    }
-                }
-            }
-            times[outCount] = time;
-            outCount++;
-        }
-
-        return new AnimationPlayerData(
-            clips[0], clips[1], clips[2], clips[3],
-            new Vector4(times[0], times[1], times[2], times[3]),
-            new Vector4(speeds[0], speeds[1], speeds[2], speeds[3]),
-            new Vector4(weights[0], weights[1], weights[2], weights[3]),
-            Vector4.Zero,
-            modes[0], modes[1], modes[2], modes[3]);
     }
 
     private static JsonObject ParamValueSchema => new()
