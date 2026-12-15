@@ -21,11 +21,12 @@ public sealed class CaptureGpuTests
         return await entry.Value.InvokeAsync(parameters ?? new JsonObject(), new InspectionContext(app, new InspectionConnection()));
     }
 
-    private static JsonObject CaptureParams(string method) => method switch
+    // A thumbnail of another size draws again instead of answering from its cache.
+    private static JsonObject CaptureParams(string method, int thumbnailSize = 32) => method switch
     {
         "render.screenshot" => new JsonObject { ["path"] = "capture.png" },
         "render.pick" => new JsonObject { ["x"] = 16, ["y"] = 16 },
-        "render.thumbnail" => new JsonObject { ["ref"] = "icicle.material:capture/red.mat", ["size"] = 32, ["inline"] = "preview", ["file"] = false },
+        "render.thumbnail" => new JsonObject { ["ref"] = "icicle.material:capture/red.mat", ["size"] = thumbnailSize, ["inline"] = "preview", ["file"] = false },
         "render.bake_reflection_probes" => new JsonObject { ["faceSize"] = 16 },
         _ => throw new ArgumentOutOfRangeException(nameof(method)),
     };
@@ -111,6 +112,7 @@ public sealed class CaptureGpuTests
     [Theory]
     [InlineData("render.screenshot")]
     [InlineData("render.pick")]
+    [InlineData("render.thumbnail")]
     [InlineData("render.bake_reflection_probes")]
     public async Task ACaptureWhoseDeviceIsLostMidDrawFailsBusy(string method)
     {
@@ -119,10 +121,12 @@ public sealed class CaptureGpuTests
         var (app, _) = await StartSceneAsync(host);
         try
         {
+            // A first capture settles its pipelines, so the second draws once and only the check after the draw sees the loss.
+            await CallRpcAsync(app, method, CaptureParams(method));
             var device = host.CurrentDevice!;
             device.OnCreateCommandEncoder = device.TriggerLost;
 
-            var ex = await Assert.ThrowsAsync<IcicleError>(() => CallRpcAsync(app, method, CaptureParams(method)));
+            var ex = await Assert.ThrowsAsync<IcicleError>(() => CallRpcAsync(app, method, CaptureParams(method, thumbnailSize: 48)));
             Assert.Equal(IcicleErrorCodes.Busy, ex.Code);
         }
         finally

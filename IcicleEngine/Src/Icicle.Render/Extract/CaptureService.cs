@@ -12,7 +12,7 @@ using Icicle.Render.OpaqueGeometry;
 namespace Icicle.Render.Extract;
 
 /// <summary>
-/// The one way to draw outside the window frames: screenshots, picks and probe faces draw between Steps,
+/// The one way to draw outside the window frames: screenshots, picks, probe faces and thumbnails draw between Steps,
 /// once their pipelines settled, on a render side checked live, and read back from it. Also PNG screenshot encoding,
 /// single-pixel <c>render.pick</c> (with Reversed-Z world unprojection), and box <c>render.pick_rect</c> sorted by
 /// descending pixel coverage.
@@ -112,32 +112,6 @@ fn picked(position: vec4f) -> u32 {
                 }
             });
 
-    /// <summary>Runs <paramref name="draw"/> up to 3 times until every pipeline it uses was settled before the draw began.</summary>
-    public static async Task RenderSettledAsync(GpuSession session, Action draw)
-    {
-        for (var attempt = 0; ; attempt++)
-        {
-            var settledBefore = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var kv in session.Pipelines.Entries())
-            {
-                if (kv.Value.Status != PipelineStatus.Pending)
-                    settledBefore.Add(kv.Key);
-            }
-            draw();
-            var needsRetry = false;
-            foreach (var kv in session.Pipelines.Entries())
-            {
-                if (kv.Value.Status == PipelineStatus.Pending || !settledBefore.Contains(kv.Key))
-                {
-                    needsRetry = true;
-                    break;
-                }
-            }
-            if (!needsRetry || attempt == 2) return;
-            await session.Pipelines.ReadyAsync().ConfigureAwait(false);
-        }
-    }
-
     /// <summary>
     /// Whether <paramref name="state"/> is still the live render side of <paramref name="world"/>: not rebuilding or failed,
     /// its device not lost, and not replaced by a rebuild.
@@ -157,12 +131,35 @@ fn picked(position: vec4f) -> u32 {
     /// Runs <paramref name="draw"/> between Steps, up to 3 times until every pipeline it used had settled before it began.
     /// Each run first throws <see cref="RendererState.LostError"/> unless <paramref name="state"/> is still live.
     /// </summary>
-    internal static Task DrawAsync(App app, RendererState state, Action draw) =>
-        RenderSettledAsync(state.Session, () => app.BetweenSteps(() =>
+    internal static async Task DrawAsync(App app, RendererState state, Action draw)
+    {
+        var pipelines = state.Session.Pipelines;
+        for (var attempt = 0; ; attempt++)
         {
-            ThrowIfLost(app, state);
-            draw();
-        }));
+            var settledBefore = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var kv in pipelines.Entries())
+            {
+                if (kv.Value.Status != PipelineStatus.Pending)
+                    settledBefore.Add(kv.Key);
+            }
+            app.BetweenSteps(() =>
+            {
+                ThrowIfLost(app, state);
+                draw();
+            });
+            var needsRetry = false;
+            foreach (var kv in pipelines.Entries())
+            {
+                if (kv.Value.Status == PipelineStatus.Pending || !settledBefore.Contains(kv.Key))
+                {
+                    needsRetry = true;
+                    break;
+                }
+            }
+            if (!needsRetry || attempt == 2) return;
+            await pipelines.ReadyAsync().ConfigureAwait(false);
+        }
+    }
 
     /// <summary>Reads <paramref name="texture"/> back, or throws <see cref="RendererState.LostError"/> once <paramref name="state"/> or the texture is gone.</summary>
     internal static Task<byte[]> ReadBackAsync(App app, RendererState state, IGpuTexture texture, GpuTextureRegion? region = null)
