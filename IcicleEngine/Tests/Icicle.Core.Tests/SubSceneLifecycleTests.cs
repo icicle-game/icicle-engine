@@ -64,6 +64,13 @@ public sealed class SubSceneLifecycleTests
         { "Fail", "Loaded", null },
         { "Fail", "Unloading", null },
         { "Fail", "Failed", null },
+        { "FailRequest", "Unloaded", "Failed" },
+        { "FailRequest", "Loading", null },
+        { "FailRequest", "Failed", null },
+        { "Progress", "Spawning", "Spawning" },
+        { "Progress", "Unloading", "Unloading" },
+        { "Progress", "Loading", null },
+        { "Progress", "Loaded", null },
     };
 
     [Theory]
@@ -82,6 +89,8 @@ public sealed class SubSceneLifecycleTests
             "CancelUnload" => t.CancelUnload,
             "Reset" => () => t.Reset(reload: false),
             "Fail" => () => t.Fail("boom"),
+            "FailRequest" => () => t.FailRequest(SceneRef, cascadeRelease: true, "boom"),
+            "Progress" => () => t.Progress(2u),
             _ => throw new ArgumentOutOfRangeException(nameof(transition)),
         };
 
@@ -154,7 +163,7 @@ public sealed class SubSceneLifecycleTests
         var (world, owner) = NewWorld();
         using var _ = world;
         var t = At(SubScenePhase.Spawning, world, owner);
-        t.SpawnedEntities = 3u;
+        t.Progress(3u);
 
         t.Fail("spawn broke");
 

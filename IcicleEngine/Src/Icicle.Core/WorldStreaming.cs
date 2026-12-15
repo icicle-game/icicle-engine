@@ -92,7 +92,7 @@ internal sealed class SubSceneLifecycle
     public SceneSpawn.Job? SpawnJob { get; private set; }
     public StagedDespawnJob? DespawnJob { get; private set; }
     /// <summary>Entities spawned so far while spawning or loaded, or left to despawn while unloading.</summary>
-    public uint SpawnedEntities { get; set; }
+    public uint SpawnedEntities { get; private set; }
     public uint TotalEntities { get; private set; }
     public string? Error { get; private set; }
     public double LastDistance { get; set; } = double.PositiveInfinity;
@@ -229,6 +229,21 @@ internal sealed class SubSceneLifecycle
         SpawnJob = null;
         SpawnedEntities = 0u;
         Error = error;
+    }
+
+    /// <summary>unloaded → failed: requesting <paramref name="sceneRef"/> failed with <paramref name="error"/>, so no Scene is held.</summary>
+    public void FailRequest(string sceneRef, bool cascadeRelease, string error)
+    {
+        if (Phase != SubScenePhase.Unloaded) throw Refused(nameof(FailRequest));
+        BeginLoad(sceneRef, 0u, cascadeRelease);
+        Fail(error);
+    }
+
+    /// <summary>While spawning or unloading: <paramref name="entities"/> spawned so far, or left to despawn.</summary>
+    public void Progress(uint entities)
+    {
+        if (Phase is not (SubScenePhase.Spawning or SubScenePhase.Unloading)) throw Refused(nameof(Progress));
+        SpawnedEntities = entities;
     }
 
     /// <summary>A pending hot reload is abandoned, so an unload in flight now releases the Scene like any other.</summary>
@@ -841,7 +856,7 @@ public static class WorldStreamingPlugin
                 if (job.RemainingIndex < 0)
                     phase4Releases.Add(t.BeginUnload(CollectSubtreeBfs(world, c.Entity), t.PendingReload));
                 else
-                    t.SpawnedEntities = (uint)(job.RemainingIndex + 1);
+                    t.Progress((uint)(job.RemainingIndex + 1));
             }
 
             // Reclaim tracked records & assets for any nested SubScenes despawned by an unloading ancestor in Phase 4.
@@ -934,8 +949,7 @@ public static class WorldStreamingPlugin
                 }
                 catch (Exception ex)
                 {
-                    t.BeginLoad(c.CanonicalSceneRef, 0u, c.CascadeRelease);
-                    t.Fail(ex.Message);
+                    t.FailRequest(c.CanonicalSceneRef, c.CascadeRelease, ex.Message);
                     ctx.Logger.Error($"Sub-Scene {c.Entity} failed to request {c.CanonicalSceneRef}: {ex.Message}");
                 }
             }
@@ -989,7 +1003,7 @@ public static class WorldStreamingPlugin
                         spawnBudget--;
                     }
 
-                    t.SpawnedEntities = (uint)job.SpawnedCount;
+                    t.Progress((uint)job.SpawnedCount);
                     if (job.Finish(world)) t.CompleteSpawn();
                 }
                 catch (Exception ex)
