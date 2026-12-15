@@ -758,6 +758,9 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
     private readonly IGpuBindGroupLayout _stageALayout;
     private readonly IGpuBindGroupLayout _pass1Layout;
     private readonly IGpuBindGroupLayout _pass2Layout;
+    private readonly IGpuPipelineLayout _stageAPipeLayout;
+    private readonly IGpuPipelineLayout _pass1PipeLayout;
+    private readonly IGpuPipelineLayout _pass2PipeLayout;
     private readonly CachedPipeline<IGpuComputePipeline> _resetPipe;
     private readonly CachedPipeline<IGpuComputePipeline> _instPipe;
     private readonly CachedPipeline<IGpuComputePipeline> _prep1Pipe;
@@ -821,7 +824,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
             Entries = [Uni(0), Ro(1), Ro(2), Ro(3), Ro(4), Rw(5), Rw(6), Rw(7), HzbTex(8)],
         });
 
-        var stageAPl = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_stageALayout] });
+        var stageAPl = _stageAPipeLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_stageALayout] });
         var stageAConst = new Dictionary<string, int>(StringComparer.Ordinal) { ["bases_group"] = 0, ["bases_binding"] = 2 };
         CachedPipeline<IGpuComputePipeline> StageAPipe(string entry) =>
             session.Pipelines.Compute(
@@ -840,6 +843,8 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         _prep1Pipe = StageAPipe("prepare_pass1");
         _prep2Pipe = StageAPipe("prepare_pass2");
 
+        _pass1PipeLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_pass1Layout] });
+        _pass2PipeLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_pass2Layout] });
         var pass1Const = new Dictionary<string, int>(StringComparer.Ordinal)
         {
             ["geometry_group"] = 0, ["geometry_binding"] = 1,
@@ -853,7 +858,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
                 new ComputePipelineState
                 {
                     Label = "icicle.clusterCull.pass1",
-                    Layout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_pass1Layout] }),
+                    Layout = _pass1PipeLayout,
                     Compute = new ComputeStageState { EntryPoint = "cull_clusters_pass1" },
                 }));
 
@@ -870,7 +875,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
                 new ComputePipelineState
                 {
                     Label = "icicle.clusterCull.pass2",
-                    Layout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_pass2Layout] }),
+                    Layout = _pass2PipeLayout,
                     Compute = new ComputeStageState { EntryPoint = "cull_clusters_pass2" },
                 }));
     }
@@ -1315,6 +1320,9 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
     public void Dispose()
     {
         _hzbBuilder.Dispose();
+        _stageAPipeLayout.Dispose();
+        _pass1PipeLayout.Dispose();
+        _pass2PipeLayout.Dispose();
         _stageALayout.Dispose();
         _pass1Layout.Dispose();
         _pass2Layout.Dispose();
