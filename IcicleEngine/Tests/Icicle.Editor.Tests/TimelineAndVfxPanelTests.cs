@@ -311,12 +311,24 @@ public sealed class TimelineAndVfxPanelTests
         var previewCalls = new List<double>();
         var clearedPreview = 0;
         var assigned = new List<JsonObject>();
+        var found = new List<string>();
+        var componentReads = 0;
 
         var main = CreateSession("main", selection, (method, p) =>
         {
             switch (method)
             {
+                case "animation.find_player":
+                    found.Add(p!["entity"]!.GetValue<string>());
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["player"] = "hero",
+                        ["slots"] = playerClips.DeepClone(),
+                        ["sceneInstance"] = "hero",
+                        ["scene"] = "icicle.scene:models/hero.glb",
+                    });
                 case "world.get_components":
+                    componentReads++;
                     return Task.FromResult<JsonNode?>(new JsonObject
                     {
                         ["sceneId"] = "hero",
@@ -327,10 +339,6 @@ public sealed class TimelineAndVfxPanelTests
                             {
                                 ["clip"] = playerClips.DeepClone(),
                                 ["weight"] = new JsonArray(1.0, 0.0),
-                            },
-                            ["icicle.SceneInstance"] = new JsonObject
-                            {
-                                ["scene"] = "icicle.scene:models/hero.glb",
                             },
                         },
                     });
@@ -464,6 +472,9 @@ public sealed class TimelineAndVfxPanelTests
             tree.Layout();
             return tree.FindKey("timeline-tracks") is not null;
         });
+        // The selection's Player and Scene Instance come from one animation.find_player call.
+        Assert.Equal(["hero"], found);
+        Assert.Equal(0, componentReads);
 
         // Two consecutive unchanged frames must pass boundary checks.
         tree.Invalidate();
@@ -1418,19 +1429,13 @@ public sealed class TimelineAndVfxPanelTests
         {
             switch (method)
             {
-                case "world.get_components":
+                case "animation.find_player":
                     return Task.FromResult<JsonNode?>(new JsonObject
                     {
-                        ["sceneId"] = "hero",
-                        ["entity"] = 1,
-                        ["components"] = new JsonObject
-                        {
-                            ["icicle.AnimationPlayer"] = new JsonObject
-                            {
-                                ["clip"] = new JsonArray("icicle.animationClip:anims/walk.anim"),
-                                ["weight"] = new JsonArray(1.0),
-                            },
-                        },
+                        ["player"] = "hero",
+                        ["slots"] = new JsonArray("icicle.animationClip:anims/walk.anim"),
+                        ["sceneInstance"] = null,
+                        ["scene"] = null,
                     });
                 case "asset.load":
                     return Task.FromResult<JsonNode?>(new JsonObject());

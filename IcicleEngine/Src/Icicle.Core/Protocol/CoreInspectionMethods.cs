@@ -1210,22 +1210,6 @@ public static class CoreInspectionMethods
             };
         });
 
-    private static (Entity Instance, SceneMemberRecord? Member) ResolveSceneInstanceOrMember(World world, JsonNode? entityNode, string path)
-    {
-        var ent = ValueCodec.ResolveEntity(world, entityNode, path);
-        if (SceneInstanceLedger.TryGet(world, ent, out var member))
-        {
-            if (!SceneOverrides.HasSceneInstanceOwnerChain(world, member))
-                throw new IcicleError(IcicleErrorCodes.Forbidden, $"Entity {ent} belongs to a Sub-Scene subtree and does not support Scene Overrides.", path: path);
-            return (member.RootOwner, member);
-        }
-        if (world.TryLocate(ent, out var arch, out _, out _) && arch.Has(SceneComponents.SceneInstance))
-            return (ent, null);
-        if (ValueCodec.IsSceneInstance(world, ent))
-            throw new IcicleError(IcicleErrorCodes.Forbidden, $"Entity {ent} is a Sub-Scene and does not support Scene Overrides.", path: path);
-        throw IcicleError.InvalidParams(path, $"Entity {ent} is neither a Scene Instance nor inside a Scene Instance subtree");
-    }
-
     private static InspectionMethodDefinition SceneInstanceOverridesMethod => InspectionMethodDefinition.DefineSync(
         "scene.instance_overrides",
         "Inspects recorded Scene Overrides and stale targets for a Scene Instance (accepts the instance root or any derived member).",
@@ -1237,26 +1221,18 @@ public static class CoreInspectionMethods
         static (p, ctx) =>
         {
             var world = ctx.App.World;
-            var (instance, _) = ResolveSceneInstanceOrMember(world, p["entity"], "entity");
-            var si = world.Get(instance, SceneComponents.SceneInstance);
-            var sceneHandle = si is not null ? (uint)si["scene"]! : 0u;
-            var sceneRef = sceneHandle != 0u ? ValueCodec.RefOf(world, sceneHandle) : null;
-            var sceneId = ValueCodec.SceneIdOf(world, instance);
-            var ov = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides);
-            if (ov is { IsEmpty: false })
-                ov = SceneOverrides.Canonicalize(world, ov, "overrides");
-            var hasOverrides = ov is { IsEmpty: false };
-            var stale = hasOverrides
-                ? SceneOverrides.FindStaleTargets(world, instance, ov!)
-                : [];
+            var view = SceneOverrides.Inspect(world, ValueCodec.ResolveEntity(world, p["entity"], "entity"));
+            var sceneRef = view.Scene != 0u ? ValueCodec.RefOf(world, view.Scene) : null;
+            var sceneId = ValueCodec.SceneIdOf(world, view.Instance);
+            var hasOverrides = !view.Overrides.IsEmpty;
             return new JsonObject
             {
-                ["instance"] = ValueCodec.EncodeEntityId(instance),
+                ["instance"] = ValueCodec.EncodeEntityId(view.Instance),
                 ["sceneId"] = sceneId is not null ? JsonValue.Create(sceneId) : null,
                 ["scene"] = sceneRef is not null ? JsonValue.Create(sceneRef) : null,
                 ["hasOverrides"] = hasOverrides,
-                ["overrides"] = hasOverrides ? ov!.ToJson() : new JsonObject(),
-                ["staleTargets"] = JsonUtil.StringArray(stale),
+                ["overrides"] = hasOverrides ? view.Overrides.ToJson() : new JsonObject(),
+                ["staleTargets"] = JsonUtil.StringArray(view.StaleTargets),
             };
         });
 
@@ -1277,200 +1253,19 @@ public static class CoreInspectionMethods
         static (p, ctx) =>
         {
             var world = ctx.App.World;
-            var (instance, member) = ResolveSceneInstanceOrMember(world, p["entity"], "entity");
-            var target = JsonSchemaValidator.TryGetString(p["target"], out var tStr) && tStr.Length > 0
-                ? tStr
-                : member?.RelativePath;
-            var component = JsonSchemaValidator.TryGetString(p["component"], out var cStr) && cStr.Length > 0 ? cStr : null;
-            var fieldName = JsonSchemaValidator.TryGetString(p["field"], out var fStr) && fStr.Length > 0 ? fStr : null;
-
-            if (fieldName is not null && component is null)
-                throw IcicleError.InvalidParams("field", "requires \"component\"");
-            if (component is not null && target is null)
-                throw IcicleError.InvalidParams("component", "requires \"target\" or a derived member \"entity\"");
-
-            var feed = ChangeFeed.For(world);
-            var priorOv = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides);
-            if (priorOv is null || priorOv.IsEmpty)
-            {
-                return new JsonObject
-                {
-                    ["instance"] = ValueCodec.EncodeEntityId(instance),
-                    ["reverted"] = false,
-                    ["hasOverrides"] = false,
-                    ["inverse"] = new JsonArray(),
-                    ["cursor"] = feed.Cursor,
-                };
-            }
-
-            var (extracted, remaining) = SceneOverrides.SplitOverrides(priorOv, target, component, fieldName, world, instance);
-            if (extracted.IsEmpty)
-            {
-                return new JsonObject
-                {
-                    ["instance"] = ValueCodec.EncodeEntityId(instance),
-                    ["reverted"] = false,
-                    ["hasOverrides"] = !priorOv.IsEmpty,
-                    ["inverse"] = new JsonArray(),
-                    ["cursor"] = feed.Cursor,
-                };
-            }
-
-            var isStructural = extracted.RemovedEntities.Count > 0 || extracted.AddedEntities.Count > 0;
-            var compById = ComponentMap(world);
-            var ledger = SceneInstanceLedger.For(world);
-
-            var canRevertInPlace = !isStructural && extracted.Entities.Count > 0;
-            var inPlaceTargets = new List<(string RelPath, Entity Entity, SceneMemberRecord Rec, SceneEntityOverride ExtractedOv)>();
-            if (canRevertInPlace)
-            {
-                foreach (var (relPath, exOv) in extracted.Entities)
-                {
-                    if (exOv.Set.ContainsKey(SceneComponents.SceneInstance.Id) ||
-                        exOv.Add.ContainsKey(SceneComponents.SceneInstance.Id) ||
-                        exOv.Remove.Contains(SceneComponents.SceneInstance.Id, StringComparer.Ordinal))
-                    {
-                        canRevertInPlace = false;
-                        break;
-                    }
-                    var foundEnt = ledger.FindMember(world, instance, relPath);
-                    if (!foundEnt.HasValue || !SceneInstanceLedger.TryGet(world, foundEnt.Value, out var rec))
-                    {
-                        canRevertInPlace = false;
-                        break;
-                    }
-                    inPlaceTargets.Add((relPath, foundEnt.Value, rec, exOv));
-                }
-            }
-
-            var inverse = new JsonArray();
-            if (canRevertInPlace)
-            {
-                // Snapshot prior derived values and validate RequiredBy constraints before mutating.
-                var plan = new List<(Entity Entity, SceneMemberRecord Rec, List<ComponentDefinition> Comps, SceneOverrides.ResolvedBaseEntity BaseEnt, SceneEntityOverride? RemOv)>();
-                foreach (var (relPath, targetEnt, rec, exOv) in inPlaceTargets)
-                {
-                    var baseEnt = SceneOverrides.ResolveBaseEntityInInstance(world, instance, relPath);
-                    var remOv = remaining.Entities.GetValueOrDefault(relPath);
-                    var affectedIds = new SortedSet<string>(StringComparer.Ordinal);
-                    foreach (var k in exOv.Set.Keys) affectedIds.Add(k);
-                    foreach (var k in exOv.Add.Keys) affectedIds.Add(k);
-                    foreach (var k in exOv.Remove) affectedIds.Add(k);
-
-                    var comps = new List<ComponentDefinition>(affectedIds.Count);
-                    var removing = new List<ComponentDefinition>();
-                    foreach (var cid in affectedIds)
-                    {
-                        if (!compById.TryGetValue(cid, out var c)) continue;
-                        comps.Add(c);
-                        var keptByRemAdd = remOv is not null &&
-                            (remOv.Add.ContainsKey(cid) || SceneOverrides.IsImplicitlyRequiredByAdd(compById, remOv, cid));
-                        var willRemove =
-                            (remOv is not null && remOv.Remove.Contains(cid, StringComparer.Ordinal)) ||
-                            (!baseEnt.Found && !keptByRemAdd) ||
-                            (baseEnt.Found &&
-                             !(baseEnt.Components?.ContainsKey(cid) == true || baseEnt.ImplicitRequired.Contains(cid)) &&
-                             !keptByRemAdd);
-                        if (willRemove) removing.Add(c);
-                    }
-                    SceneOverrides.ValidateDerivedRemoveRequired(world, targetEnt, removing, "component");
-                    plan.Add((targetEnt, rec, comps, baseEnt, remOv));
-                }
-
-                var rollback = new List<(Entity Entity, ComponentDefinition Comp, bool Had, object? Raw)>();
-                var touchedMembers = new List<SceneMemberRecord>(plan.Count);
-                try
-                {
-                    foreach (var (targetEnt, rec, comps, baseEnt, remOv) in plan)
-                    {
-                        var (arch, _, _) = world.LocateOrThrow(targetEnt);
-                        var priorPresent = new JsonObject();
-                        var priorAbsent = new List<string>();
-                        foreach (var c in comps)
-                        {
-                            var had = arch.Has(c);
-                            var raw = had ? world.GetRaw(targetEnt, c) : null;
-                            rollback.Add((targetEnt, c, had, raw));
-                            if (had)
-                            {
-                                if (ValueCodec.IsRestorable(c))
-                                    priorPresent[c.Id] = ValueCodec.EncodeComponent(world, c, raw, static t => ValueCodec.EncodeEntityId(t));
-                            }
-                            else
-                            {
-                                priorAbsent.Add(c.Id);
-                            }
-                        }
-
-                        foreach (var c in comps)
-                        {
-                            SceneOverrides.RestoreDerivedComponentInPlace(world, targetEnt, rec, c, baseEnt, remOv, $"entities.{rec.RelativePath}.{c.Id}");
-                        }
-
-                        if (priorAbsent.Count > 0)
-                        {
-                            inverse.Add((JsonNode?)new JsonObject
-                            {
-                                ["op"] = "remove",
-                                ["entity"] = ValueCodec.EncodeEntityId(targetEnt),
-                                ["components"] = JsonUtil.StringArray(priorAbsent),
-                            });
-                        }
-                        if (priorPresent.Count > 0)
-                        {
-                            inverse.Add((JsonNode?)new JsonObject
-                            {
-                                ["op"] = "insert",
-                                ["entity"] = ValueCodec.EncodeEntityId(targetEnt),
-                                ["components"] = priorPresent,
-                                ["restore"] = true,
-                            });
-                        }
-
-                        touchedMembers.Add(rec);
-                    }
-                }
-                catch (SceneError ex)
-                {
-                    for (var ri = rollback.Count - 1; ri >= 0; ri--)
-                    {
-                        var (ent, comp, had, raw) = rollback[ri];
-                        if (!world.Alive(ent)) continue;
-                        if (had)
-                        {
-                            if (comp.IsTag) world.Insert(ent, comp.Init());
-                            else world.Insert(ent, comp, raw);
-                        }
-                        else
-                        {
-                            world.Remove(ent, comp);
-                        }
-                    }
-                    throw ex.ToInvalidParams();
-                }
-
-                SceneOverrides.ApplyUpdatedOverrideSetToRoot(world, instance, touchedMembers, remaining);
-            }
-            else
-            {
-                inverse.Add((JsonNode?)new JsonObject
-                {
-                    ["op"] = "insert",
-                    ["entity"] = ValueCodec.EncodeEntityId(instance),
-                    ["components"] = new JsonObject { [SceneComponents.SceneOverrides.Id] = priorOv.ToJson() },
-                    ["restore"] = true,
-                });
-
-                ApplyStructuralOverridesWithRollback(world, instance, priorOv, remaining);
-            }
-
+            var edit = SceneOverrides.Revert(
+                world,
+                ValueCodec.ResolveEntity(world, p["entity"], "entity"),
+                NonEmptyString(p["target"]),
+                NonEmptyString(p["component"]),
+                NonEmptyString(p["field"]));
             return new JsonObject
             {
-                ["instance"] = ValueCodec.EncodeEntityId(instance),
-                ["reverted"] = true,
-                ["hasOverrides"] = !remaining.IsEmpty,
-                ["inverse"] = inverse,
-                ["cursor"] = feed.Cursor,
+                ["instance"] = ValueCodec.EncodeEntityId(edit.Instance),
+                ["reverted"] = edit.Changed,
+                ["hasOverrides"] = !edit.Overrides.IsEmpty,
+                ["inverse"] = EncodeUndo(world, edit.Undo),
+                ["cursor"] = ChangeFeed.For(world).Cursor,
             };
         });
 
@@ -1495,219 +1290,39 @@ public static class CoreInspectionMethods
         static (p, ctx) =>
         {
             var world = ctx.App.World;
-            var (instance, _) = ResolveSceneInstanceOrMember(world, p["entity"], "entity");
-
-            var hasRemove = JsonSchemaValidator.TryGetString(p["removeEntity"], out var removeEntity) && removeEntity.Length > 0;
-            var hasRestore = JsonSchemaValidator.TryGetString(p["restoreEntity"], out var restoreEntity) && restoreEntity.Length > 0;
-            var hasAdd = p["addEntity"] is JsonObject;
-            var hasRemoveAdded = JsonSchemaValidator.TryGetString(p["removeAddedEntity"], out var removeAddedEntity) && removeAddedEntity.Length > 0;
-            var hasRemovedList = p["removedEntities"] is JsonArray;
-            var hasAddedList = p["addedEntities"] is JsonArray;
-            var hasFullOverrides = p["overrides"] is JsonObject;
-
-            if (!hasRemove && !hasRestore && !hasAdd && !hasRemoveAdded && !hasRemovedList && !hasAddedList && !hasFullOverrides)
-                throw IcicleError.InvalidParams("", "specify at least one override edit parameter");
-
-            var priorOv = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides);
-            var baseOv = priorOv ?? SceneOverrideSet.Empty;
-            var compById = ComponentMap(world);
-            var assets = AssetStore.Of(world);
-
-            SceneOverrideSet candidate;
+            var entity = ValueCodec.ResolveEntity(world, p["entity"], "entity");
+            SceneOverrides.StructuralEdit structural;
             try
             {
-                if (hasFullOverrides)
-                {
-                    candidate = SceneOverrideSet.FromJson(p["overrides"], "overrides");
-                }
-                else
-                {
-                    var versions = new Dictionary<string, int>(baseOv.Versions, StringComparer.Ordinal);
-                    var entities = new Dictionary<string, SceneEntityOverride>(baseOv.Entities, StringComparer.Ordinal);
-                    var removed = new SortedSet<string>(baseOv.RemovedEntities, StringComparer.Ordinal);
-                    var added = new List<SceneAddedEntity>(baseOv.AddedEntities);
-
-                    if (hasRemovedList)
-                    {
-                        removed.Clear();
-                        var arr = (JsonArray)p["removedEntities"]!;
-                        for (var i = 0; i < arr.Count; i++)
-                        {
-                            if (!JsonSchemaValidator.TryGetString(arr[i], out var rp) || !SceneOverrides.IsValidRelativePath(rp))
-                                throw new SceneError($"removedEntities[{i}]", "must be a stable relative Scene Id path");
-                            removed.Add(rp);
-                        }
-                    }
-
-                    if (hasAddedList)
-                    {
-                        added.Clear();
-                        var arr = (JsonArray)p["addedEntities"]!;
-                        for (var i = 0; i < arr.Count; i++)
-                        {
-                            var ae = SceneAddedEntity.FromJson(arr[i], $"addedEntities[{i}]");
-                            foreach (var (cid, _) in ae.Components)
-                            {
-                                if (!versions.ContainsKey(cid) && compById.TryGetValue(cid, out var c))
-                                    versions[cid] = c.Version;
-                            }
-                            added.Add(ae);
-                        }
-                    }
-
-                    if (hasRemove)
-                    {
-                        if (!SceneOverrides.IsValidRelativePath(removeEntity))
-                            throw new SceneError("removeEntity", $"\"{removeEntity}\" must be a stable relative Scene Id path");
-                        // Verify target exists when base scene is ready.
-                        var siCheck = world.Get(instance, SceneComponents.SceneInstance);
-                        var sh = siCheck is not null ? (uint)siCheck["scene"]! : 0u;
-                        if (sh != 0u && assets?.GetState(new AssetHandle(sh)) == AssetState.Ready && !removed.Contains(removeEntity))
-                        {
-                            var found = SceneOverrides.ResolveBaseEntityInInstance(world, instance, removeEntity);
-                            if (!found.Found)
-                                throw new SceneError("removeEntity", $"target \"{removeEntity}\" does not exist in this Scene Instance");
-                        }
-                        removed.Add(removeEntity);
-                    }
-
-                    if (hasRestore)
-                    {
-                        if (!SceneOverrides.IsValidRelativePath(restoreEntity))
-                            throw new SceneError("restoreEntity", $"\"{restoreEntity}\" must be a stable relative Scene Id path");
-                        removed.Remove(restoreEntity);
-                    }
-
-                    if (hasRemoveAdded)
-                    {
-                        added.RemoveAll(a => string.Equals(a.Id, removeAddedEntity, StringComparison.Ordinal));
-                    }
-
-                    if (hasAdd)
-                    {
-                        var ae = SceneAddedEntity.FromJson(p["addEntity"], "addEntity");
-                        foreach (var (cid, _) in ae.Components)
-                        {
-                            if (!versions.ContainsKey(cid) && compById.TryGetValue(cid, out var c))
-                                versions[cid] = c.Version;
-                        }
-                        added.Add(ae);
-                    }
-
-                    candidate = new SceneOverrideSet(versions, entities, [.. removed], added);
-                }
-
-                candidate = SceneOverrides.Canonicalize(world, candidate, "overrides");
-
-                // Validate full application against resolved base scene BEFORE mutating world (fail closed!).
-                var si = world.Get(instance, SceneComponents.SceneInstance);
-                var sceneHandle = si is not null ? (uint)si["scene"]! : 0u;
-                if (sceneHandle != 0u && assets is not null && assets.GetState(new AssetHandle(sceneHandle)) == AssetState.Ready && !candidate.IsEmpty)
-                {
-                    var sceneData = assets.GetData(sceneHandle);
-                    var raw = sceneData as JsonObject ?? (sceneData as SceneDocument)?.ToJson();
-                    if (raw is not null)
-                    {
-                        var resolved = SceneCodec.ResolveSceneDocument(world, raw, selfHandle: sceneHandle);
-                        if (resolved.Status == SceneResolveStatus.Ready && resolved.Document is not null)
-                        {
-                            _ = SceneOverrides.ApplyToDocument(world, resolved.Document, candidate);
-                        }
-                    }
-                }
+                structural = p["overrides"] is JsonObject full
+                    ? new SceneOverrides.StructuralEdit(Overrides: SceneOverrideSet.FromJson(full, "overrides"))
+                    : new SceneOverrides.StructuralEdit(
+                        RemovedEntities: p["removedEntities"] is JsonArray removed
+                            ? [.. removed.Select(static n => JsonSchemaValidator.TryGetString(n, out var s) ? s : "")]
+                            : null,
+                        AddedEntities: p["addedEntities"] is JsonArray added
+                            ? [.. added.Select(static (n, i) => SceneAddedEntity.FromJson(n, $"addedEntities[{i}]"))]
+                            : null,
+                        RemoveEntity: NonEmptyString(p["removeEntity"]),
+                        RestoreEntity: NonEmptyString(p["restoreEntity"]),
+                        AddEntity: p["addEntity"] is JsonObject add ? SceneAddedEntity.FromJson(add, "addEntity") : null,
+                        RemoveAddedEntity: NonEmptyString(p["removeAddedEntity"]));
             }
             catch (SceneError ex)
             {
                 throw ex.ToInvalidParams();
             }
 
-            var inverse = new JsonArray();
-            if (priorOv is null || priorOv.IsEmpty)
-            {
-                inverse.Add((JsonNode?)new JsonObject
-                {
-                    ["op"] = "remove",
-                    ["entity"] = ValueCodec.EncodeEntityId(instance),
-                    ["components"] = JsonUtil.StringArray([SceneComponents.SceneOverrides.Id]),
-                });
-            }
-            else
-            {
-                inverse.Add((JsonNode?)new JsonObject
-                {
-                    ["op"] = "insert",
-                    ["entity"] = ValueCodec.EncodeEntityId(instance),
-                    ["components"] = new JsonObject { [SceneComponents.SceneOverrides.Id] = priorOv.ToJson() },
-                    ["restore"] = true,
-                });
-            }
-
-            ApplyStructuralOverridesWithRollback(world, instance, priorOv, candidate);
-
+            var edit = SceneOverrides.SetStructural(world, entity, structural);
             return new JsonObject
             {
-                ["instance"] = ValueCodec.EncodeEntityId(instance),
-                ["hasOverrides"] = !candidate.IsEmpty,
-                ["overrides"] = candidate.ToJson(),
-                ["inverse"] = inverse,
+                ["instance"] = ValueCodec.EncodeEntityId(edit.Instance),
+                ["hasOverrides"] = !edit.Overrides.IsEmpty,
+                ["overrides"] = edit.Overrides.ToJson(),
+                ["inverse"] = EncodeUndo(world, edit.Undo),
                 ["cursor"] = ChangeFeed.For(world).Cursor,
             };
         });
-
-    private static void ApplyStructuralOverridesWithRollback(
-        World world,
-        Entity instance,
-        SceneOverrideSet? priorOv,
-        SceneOverrideSet nextOv)
-    {
-        var prevSpawned = world.Get(instance, SceneComponents.SpawnedScene);
-        var prevSpawnSeq = prevSpawned is not null ? (uint)prevSpawned["spawn"]! : 0u;
-        var prevSceneHandle = prevSpawned is not null ? (uint)prevSpawned["scene"]! : 0u;
-
-        if (nextOv.IsEmpty)
-            world.Remove(instance, SceneComponents.SceneOverrides);
-        else
-            world.Insert(instance, SceneComponents.SceneOverrides.Init(nextOv));
-
-        try
-        {
-            if (!SceneCodec.TryRespawnSceneInstance(world, instance, allowInitialSpawn: prevSpawned is not null) &&
-                prevSpawnSeq != 0u)
-            {
-                SceneCodec.SyncSpawnedOverrideHash(world, instance, nextOv.ContentHash);
-            }
-        }
-        catch (SceneError ex)
-        {
-            if (priorOv is null || priorOv.IsEmpty) world.Remove(instance, SceneComponents.SceneOverrides);
-            else world.Insert(instance, SceneComponents.SceneOverrides.Init(priorOv));
-
-            // If outer DespawnChildren/MaterializeScenePlan already replaced children before a nested respawn threw,
-            // synchronously restore the live world back to priorOv so it is never left half-replaced.
-            var afterSpawned = world.Get(instance, SceneComponents.SpawnedScene);
-            var afterSpawnSeq = afterSpawned is not null ? (uint)afterSpawned["spawn"]! : 0u;
-            if (afterSpawnSeq != prevSpawnSeq)
-            {
-                if (prevSpawnSeq != 0u)
-                {
-                    try { SceneCodec.TryRespawnSceneInstance(world, instance, allowInitialSpawn: true); }
-                    catch (SceneError) { }
-                }
-                else
-                {
-                    SceneCodec.DespawnChildren(world, instance);
-                    if (prevSpawned is not null)
-                    {
-                        world.Insert(instance, SceneComponents.SpawnedScene.Init(
-                            ("scene", prevSceneHandle),
-                            ("spawn", 0u),
-                            ("overrideHash", priorOv?.ContentHash ?? 0u)));
-                    }
-                }
-            }
-            throw ex.ToInvalidParams();
-        }
-    }
 
     private static InspectionMethodDefinition SceneInstanceApplyToSourceMethod => InspectionMethodDefinition.DefineAsync(
         "scene.instance_apply_to_source",
@@ -1725,111 +1340,49 @@ public static class CoreInspectionMethods
         static async (p, ctx) =>
         {
             var world = ctx.App.World;
-            var assets = ctx.App.Assets;
-            var (instance, member) = ResolveSceneInstanceOrMember(world, p["entity"], "entity");
-            var target = JsonSchemaValidator.TryGetString(p["target"], out var tStr) && tStr.Length > 0
-                ? tStr
-                : member?.RelativePath;
-            var component = JsonSchemaValidator.TryGetString(p["component"], out var cStr) && cStr.Length > 0 ? cStr : null;
-            if (component is not null && target is null)
-                throw IcicleError.InvalidParams("component", "requires \"target\" or a derived member \"entity\"");
-
-            var si = world.Get(instance, SceneComponents.SceneInstance);
-            var sceneHandle = si is not null ? (uint)si["scene"]! : 0u;
-            if (sceneHandle == 0u)
-                throw new IcicleError(IcicleErrorCodes.BadState, $"Scene Instance {instance} has no Scene.");
-
-            var info = assets.GetInfo(sceneHandle)
-                ?? throw new IcicleError(IcicleErrorCodes.BadState, $"Scene handle {sceneHandle} is unknown.");
-            if (info.State != AssetState.Ready)
-                throw new IcicleError(IcicleErrorCodes.BadState, $"Scene \"{info.Ref}\" is not ready ({info.State.ToWireName()}).");
-
-            if (info.Path.StartsWith('#'))
-                throw new IcicleError(IcicleErrorCodes.Forbidden, $"Cannot apply overrides to anonymous Scene \"{info.Ref}\".", path: "entity");
-
-            var (fileTarget, subName) = AssetReference.SplitName(info.Path);
-            if (subName.Length > 0)
-                throw new IcicleError(IcicleErrorCodes.Forbidden, $"Cannot apply overrides to imported sub-asset Scene \"{info.Ref}\".", path: "entity");
-
-            string filePath;
-            try { filePath = assets.ResolveFilePath(fileTarget); }
-            catch (Exception ex) { throw new IcicleError(IcicleErrorCodes.BadState, ex.Message, path: "entity"); }
-
-            var foundSrc = assets.FindSource(filePath);
-            if (foundSrc is null || !foundSrc.Value.Source.CanWrite || foundSrc.Value.Source.IsBaked)
-                throw new IcicleError(IcicleErrorCodes.Forbidden, $"Source Scene \"{filePath}\" is read-only.", path: "entity");
-
-            var feed = ChangeFeed.For(world);
-            var priorOv = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides);
-            if (priorOv is null || priorOv.IsEmpty)
-            {
-                return new JsonObject
-                {
-                    ["instance"] = ValueCodec.EncodeEntityId(instance),
-                    ["path"] = filePath,
-                    ["ref"] = info.Ref,
-                    ["applied"] = false,
-                    ["hasOverrides"] = false,
-                    ["cursor"] = feed.Cursor,
-                };
-            }
-
-            var (toApply, remaining) = SceneOverrides.SplitOverrides(priorOv, target, component, field: null, world, instance);
-            if (toApply.IsEmpty)
-            {
-                return new JsonObject
-                {
-                    ["instance"] = ValueCodec.EncodeEntityId(instance),
-                    ["path"] = filePath,
-                    ["ref"] = info.Ref,
-                    ["applied"] = false,
-                    ["hasOverrides"] = !priorOv.IsEmpty,
-                    ["cursor"] = feed.Cursor,
-                };
-            }
-
-            var sourceBytes = await assets.ReadFileAsync(filePath, ctx.Connection.CancellationToken).ConfigureAwait(false);
-            var sourceText = Encoding.UTF8.GetString(sourceBytes);
-            var existingId = AssetId.AssetIdOf(sourceText);
-
-            JsonObject updatedSourceDoc;
-            try
-            {
-                var sourceDoc = SceneCodec.ParseRaw(sourceText);
-                updatedSourceDoc = SceneOverrides.ApplyToSourceDocument(world, sourceDoc, toApply);
-            }
-            catch (SceneError ex)
-            {
-                throw ex.ToInvalidParams();
-            }
-
-            var toml = SceneCodec.SceneText(updatedSourceDoc, ctx.App.Registry);
-            if (existingId is not null) toml = AssetId.WithAssetId(toml, existingId);
-            await assets.WriteFileAsync(filePath, Encoding.UTF8.GetBytes(toml), ctx.Connection.CancellationToken).ConfigureAwait(false);
-
-            assets.Reload(info.Ref);
-            await assets.SettledAsync(ctx.Connection.CancellationToken).ConfigureAwait(false);
-            var eventWriter = world.Registry.GetEntry(MessageDefinition.Kind, CoreMessages.AssetEvent.Id) is not null
-                ? new MessageWriter(world.Messages.Write, CoreMessages.AssetEvent)
-                : null;
-            assets.ApplyPending(eventWriter);
-
-            if (remaining.IsEmpty)
-                world.Remove(instance, SceneComponents.SceneOverrides);
-            else
-                world.Insert(instance, SceneComponents.SceneOverrides.Init(remaining));
-            SceneCodec.SyncSpawnedOverrideHash(world, instance, remaining.ContentHash);
-
+            var applied = await SceneOverrides.ApplyToSourceAsync(
+                world,
+                ctx.App.Assets,
+                ValueCodec.ResolveEntity(world, p["entity"], "entity"),
+                NonEmptyString(p["target"]),
+                NonEmptyString(p["component"]),
+                ctx.Connection.CancellationToken).ConfigureAwait(false);
             return new JsonObject
             {
-                ["instance"] = ValueCodec.EncodeEntityId(instance),
-                ["path"] = filePath,
-                ["ref"] = info.Ref,
-                ["applied"] = true,
-                ["hasOverrides"] = !remaining.IsEmpty,
-                ["cursor"] = feed.Cursor,
+                ["instance"] = ValueCodec.EncodeEntityId(applied.Instance),
+                ["path"] = applied.Path,
+                ["ref"] = applied.Ref,
+                ["applied"] = applied.Applied,
+                ["hasOverrides"] = applied.HasOverrides,
+                ["cursor"] = ChangeFeed.For(world).Cursor,
             };
         });
+
+    private static string? NonEmptyString(JsonNode? node) =>
+        JsonSchemaValidator.TryGetString(node, out var s) && s.Length > 0 ? s : null;
+
+    /// <summary>World Ops that put back <paramref name="undo"/>: per Entity, a remove of the absent Components, then a restore insert of the present ones.</summary>
+    private static JsonArray EncodeUndo(World world, IReadOnlyList<SceneOverrides.PriorComponent> undo)
+    {
+        var ops = new JsonArray();
+        for (var i = 0; i < undo.Count;)
+        {
+            var entity = undo[i].Entity;
+            var absent = new List<string>();
+            var present = new JsonObject();
+            for (; i < undo.Count && undo[i].Entity == entity; i++)
+            {
+                var (_, c, had, raw) = undo[i];
+                if (!had) absent.Add(c.Id);
+                else if (ValueCodec.IsRestorable(c)) present[c.Id] = ValueCodec.EncodeComponent(world, c, raw, static t => ValueCodec.EncodeEntityId(t));
+            }
+            if (absent.Count > 0)
+                ops.Add((JsonNode?)new JsonObject { ["op"] = "remove", ["entity"] = ValueCodec.EncodeEntityId(entity), ["components"] = JsonUtil.StringArray(absent) });
+            if (present.Count > 0)
+                ops.Add((JsonNode?)new JsonObject { ["op"] = "insert", ["entity"] = ValueCodec.EncodeEntityId(entity), ["components"] = present, ["restore"] = true });
+        }
+        return ops;
+    }
 
     // -------------------------------------------------------------------------
     // asset.*

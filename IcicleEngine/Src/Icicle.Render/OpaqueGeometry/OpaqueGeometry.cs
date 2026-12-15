@@ -156,10 +156,11 @@ public sealed class OpaqueGeometry : IDisposable
     private readonly List<ShadowCandidate> _tileSurviving = [];
     private readonly List<LocalShadowRun> _localShadowRuns = [];
     private readonly List<LocalShadowTilePlan> _localShadowPlans = [];
+    private readonly List<LocalShadowAtlas.Tile> _localShadowTiles = [];
     private readonly List<uint> _localShadowEntries = [];
     private IGpuBindGroupLayout? _localShadowDrawLayout;
     private IGpuPipelineLayout? _localShadowRasterLayout;
-    private float[] _localShadowUniformScratch = [];
+    private readonly float[] _localShadowUniforms = new float[LocalShadowAtlas.UniformBytes / 4];
     private float[] _localShadowViewsScratch = [];
     private ShaderSource? _errorColor;
     private int[] _drawOrder = [];
@@ -913,9 +914,8 @@ public sealed class OpaqueGeometry : IDisposable
     private void SetupShadow(IGraphBuilder graph, ViewContext context)
     {
         var casters = _frame.LocalShadowCasters;
-        var totalTiles = 0;
-        for (var i = 0; i < casters.Count; i++) totalTiles += casters[i].TileCount;
-        totalTiles = Math.Min(totalTiles, SunShadow.MaxLocalShadowTiles);
+        var uSpan = _localShadowUniforms.AsSpan();
+        var totalTiles = LocalShadowAtlas.Layout(casters, _shadowMapSize, uSpan, _localShadowTiles);
         var hasLocal = totalTiles > 0;
 
         var depth = graph.CreateTexture(PublishedResources.ShadowMap, new GraphTextureDescriptor
@@ -938,22 +938,6 @@ public sealed class OpaqueGeometry : IDisposable
             graph.Publish(PublishedResources.LocalShadows, graph.ImportBuffer(PublishedResources.LocalShadows, _sunShadow.FallbackLocalShadows));
             return;
         }
-
-        var gridDim = LightingComponents.AdaptiveLocalShadowGrid(totalTiles);
-        var tilePx = Math.Max(1, _shadowMapSize / gridDim);
-        var invAtlas = 1f / _shadowMapSize;
-        var invTilePx = 1f / tilePx;
-        var uSize = tilePx * invAtlas;
-
-        const int uniformFloats = SunShadow.LocalShadowUniformBytes / 4;
-        if (_localShadowUniformScratch.Length < uniformFloats)
-            _localShadowUniformScratch = new float[uniformFloats];
-        var uSpan = _localShadowUniformScratch.AsSpan(0, uniformFloats);
-        uSpan.Clear();
-        uSpan[0] = totalTiles;
-        uSpan[1] = invAtlas;
-        uSpan[2] = 1f;
-        uSpan[3] = invTilePx;
 
         const int viewStrideFloats = LocalShadowViewStride / 4;
         var neededViewFloats = totalTiles * viewStrideFloats;
@@ -999,112 +983,103 @@ public sealed class OpaqueGeometry : IDisposable
         Span<float> planes = stackalloc float[24];
         var time = _frame.Time;
 
-        for (var ci = 0; ci < casters.Count; ci++)
+        var lx = 0f;
+        var ly = 0f;
+        var lz = 0f;
+        var lastCaster = -1;
+        foreach (var tile in _localShadowTiles)
         {
-            var caster = casters[ci];
-            if (caster.TileBase >= SunShadow.MaxLocalShadowTiles) continue;
-
-            _casterCandidates.Clear();
-            var lx = caster.Position.X;
-            var ly = caster.Position.Y;
-            var lz = caster.Position.Z;
-            var lRange = caster.Range;
-            for (var i = 0; i < _shadowCandidates.Count; i++)
+            if (tile.Caster != lastCaster)
             {
-                var cand = _shadowCandidates[i];
-                if (!cand.IsDeformed && cand.Radius > 0f)
+                lastCaster = tile.Caster;
+                var caster = casters[tile.Caster];
+                _casterCandidates.Clear();
+                lx = caster.Position.X;
+                ly = caster.Position.Y;
+                lz = caster.Position.Z;
+                var lRange = caster.Range;
+                for (var i = 0; i < _shadowCandidates.Count; i++)
                 {
-                    var dx = cand.X - lx;
-                    var dy = cand.Y - ly;
-                    var dz = cand.Z - lz;
-                    var maxR = lRange + cand.Radius;
-                    if (dx * dx + dy * dy + dz * dz > maxR * maxR) continue;
-                }
-                _casterCandidates.Add(cand);
-            }
-
-            var faces = Math.Min(caster.TileCount, SunShadow.MaxLocalShadowTiles - caster.TileBase);
-            for (var f = 0; f < faces; f++)
-            {
-                var tileIdx = caster.TileBase + f;
-                var tx = (uint)((tileIdx % gridDim) * tilePx);
-                var ty = (uint)((tileIdx / gridDim) * tilePx);
-                var mat = caster.Kind == LightingComponents.KindPoint
-                    ? LightingComponents.PointLightFaceClipFromWorld(caster.Position, caster.Range, f, tilePx)
-                    : LightingComponents.SpotLightClipFromWorld(caster.Position, caster.Direction, caster.Range, caster.OuterAngle);
-
-                var uAt = 4 + tileIdx * 20;
-                mat.CopyTo(uSpan.Slice(uAt, 16));
-                uSpan[uAt + 16] = tx * invAtlas;
-                uSpan[uAt + 17] = ty * invAtlas;
-                uSpan[uAt + 18] = uSize;
-                uSpan[uAt + 19] = uSize;
-
-                var vAt = tileIdx * viewStrideFloats;
-                mat.CopyTo(vSpan.Slice(vAt + 32, 16));
-                vSpan[vAt + 48] = lx;
-                vSpan[vAt + 49] = ly;
-                vSpan[vAt + 50] = lz;
-                vSpan[vAt + 51] = 1f;
-                vSpan[vAt + 75] = BitConverter.UInt32BitsToSingle(1u);
-                vSpan[vAt + 76] = time;
-                vSpan[vAt + 77] = 1f;
-                vSpan[vAt + 78] = 1f;
-
-                if (_casterCandidates.Count == 0) continue;
-
-                ViewMath.FrustumPlanes(mat, planes);
-                _tileSurviving.Clear();
-                for (var i = 0; i < _casterCandidates.Count; i++)
-                {
-                    var cand = _casterCandidates[i];
+                    var cand = _shadowCandidates[i];
                     if (!cand.IsDeformed && cand.Radius > 0f)
                     {
-                        var inside = true;
-                        for (var k = 0; k < 6; k++)
-                        {
-                            var p = 4 * k;
-                            if (planes[p] * cand.X + planes[p + 1] * cand.Y + planes[p + 2] * cand.Z + planes[p + 3] < -cand.Radius)
-                            {
-                                inside = false;
-                                break;
-                            }
-                        }
-                        if (!inside) continue;
+                        var dx = cand.X - lx;
+                        var dy = cand.Y - ly;
+                        var dz = cand.Z - lz;
+                        var maxR = lRange + cand.Radius;
+                        if (dx * dx + dy * dy + dz * dz > maxR * maxR) continue;
                     }
-                    _tileSurviving.Add(cand);
+                    _casterCandidates.Add(cand);
                 }
-                if (_tileSurviving.Count == 0) continue;
-
-                if (_tileSurviving.Count > 1)
-                    _tileSurviving.Sort(static (a, b) => a.Bucket.CompareTo(b.Bucket));
-
-                var runStart = _localShadowRuns.Count;
-                for (var i = 0; i < _tileSurviving.Count; i++)
-                {
-                    var cand = _tileSurviving[i];
-                    var spec = specs[cand.Bucket];
-                    var pipe = LocalShadowPipelineOf(spec);
-                    var firstEntry = (uint)(_localShadowEntries.Count / 2);
-                    for (var c = 0u; c < cand.ClusterCount; c++)
-                    {
-                        _localShadowEntries.Add((uint)cand.Slot);
-                        _localShadowEntries.Add(cand.FirstCluster + c);
-                    }
-                    if (_localShadowRuns.Count > runStart && ReferenceEquals(_localShadowRuns[^1].Pipe, pipe))
-                    {
-                        var prev = _localShadowRuns[^1];
-                        _localShadowRuns[^1] = prev with { ClusterCount = prev.ClusterCount + cand.ClusterCount };
-                    }
-                    else
-                    {
-                        _localShadowRuns.Add(new LocalShadowRun(pipe, spec.Key, firstEntry, cand.ClusterCount));
-                    }
-                }
-                var runCount = _localShadowRuns.Count - runStart;
-                if (runCount > 0)
-                    _localShadowPlans.Add(new LocalShadowTilePlan(tx, ty, (uint)tilePx, (uint)(tileIdx * LocalShadowViewStride), runStart, runCount));
             }
+
+            var tileIdx = tile.Index;
+            var mat = tile.ClipFromWorld;
+
+            var vAt = tileIdx * viewStrideFloats;
+            mat.CopyTo(vSpan.Slice(vAt + 32, 16));
+            vSpan[vAt + 48] = lx;
+            vSpan[vAt + 49] = ly;
+            vSpan[vAt + 50] = lz;
+            vSpan[vAt + 51] = 1f;
+            vSpan[vAt + 75] = BitConverter.UInt32BitsToSingle(1u);
+            vSpan[vAt + 76] = time;
+            vSpan[vAt + 77] = 1f;
+            vSpan[vAt + 78] = 1f;
+
+            if (_casterCandidates.Count == 0) continue;
+
+            ViewMath.FrustumPlanes(mat, planes);
+            _tileSurviving.Clear();
+            for (var i = 0; i < _casterCandidates.Count; i++)
+            {
+                var cand = _casterCandidates[i];
+                if (!cand.IsDeformed && cand.Radius > 0f)
+                {
+                    var inside = true;
+                    for (var k = 0; k < 6; k++)
+                    {
+                        var p = 4 * k;
+                        if (planes[p] * cand.X + planes[p + 1] * cand.Y + planes[p + 2] * cand.Z + planes[p + 3] < -cand.Radius)
+                        {
+                            inside = false;
+                            break;
+                        }
+                    }
+                    if (!inside) continue;
+                }
+                _tileSurviving.Add(cand);
+            }
+            if (_tileSurviving.Count == 0) continue;
+
+            if (_tileSurviving.Count > 1)
+                _tileSurviving.Sort(static (a, b) => a.Bucket.CompareTo(b.Bucket));
+
+            var runStart = _localShadowRuns.Count;
+            for (var i = 0; i < _tileSurviving.Count; i++)
+            {
+                var cand = _tileSurviving[i];
+                var spec = specs[cand.Bucket];
+                var pipe = LocalShadowPipelineOf(spec);
+                var firstEntry = (uint)(_localShadowEntries.Count / 2);
+                for (var c = 0u; c < cand.ClusterCount; c++)
+                {
+                    _localShadowEntries.Add((uint)cand.Slot);
+                    _localShadowEntries.Add(cand.FirstCluster + c);
+                }
+                if (_localShadowRuns.Count > runStart && ReferenceEquals(_localShadowRuns[^1].Pipe, pipe))
+                {
+                    var prev = _localShadowRuns[^1];
+                    _localShadowRuns[^1] = prev with { ClusterCount = prev.ClusterCount + cand.ClusterCount };
+                }
+                else
+                {
+                    _localShadowRuns.Add(new LocalShadowRun(pipe, spec.Key, firstEntry, cand.ClusterCount));
+                }
+            }
+            var runCount = _localShadowRuns.Count - runStart;
+            if (runCount > 0)
+                _localShadowPlans.Add(new LocalShadowTilePlan(tile.X, tile.Y, tile.Size, (uint)(tileIdx * LocalShadowViewStride), runStart, runCount));
         }
 
         var localShadowsBuf = graph.UploadBuffer<float>(PublishedResources.LocalShadows, uSpan);
