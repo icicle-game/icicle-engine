@@ -82,6 +82,13 @@ public sealed class IcicleError : Exception
             path: path);
     }
 
+    /// <summary>An edit that failed and whose undo (<paramref name="undo"/>, after "could not") failed too: the World keeps part of the edit.</summary>
+    internal static IcicleError NotUndone(string edit, string undo, Exception failure, Exception undoFailure) =>
+        new(
+            IcicleErrorCodes.BadState,
+            $"{edit} failed ({failure.Message}) and could not {undo} ({undoFailure.Message}); the World keeps part of it.",
+            innerException: undoFailure);
+
     public static IcicleError Conflict(string path, string why) =>
         new(
             IcicleErrorCodes.Conflict,

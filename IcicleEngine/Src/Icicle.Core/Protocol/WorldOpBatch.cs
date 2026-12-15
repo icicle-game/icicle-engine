@@ -504,10 +504,7 @@ public sealed class WorldOpBatch
         if (_instances.Restore() is { } notRestored) undoFailure ??= notRestored;
         if (undoFailure is not null)
         {
-            throw new IcicleError(
-                IcicleErrorCodes.BadState,
-                $"The World Op Batch failed ({failure.Message}) and could not be rolled back ({undoFailure.Message}); the World keeps part of the batch.",
-                innerException: undoFailure);
+            throw IcicleError.NotUndone("The World Op Batch", "be rolled back", failure, undoFailure);
         }
     }
 

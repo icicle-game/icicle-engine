@@ -1648,8 +1648,7 @@ public static partial class SceneOverrides
             if (IsForbiddenComponent(c)) continue;
             var hasNow = hasArch && entityArch!.Has(c);
             var inBaseExplicit = baseEntity is { InBase: true } && baseEntity.Components.ContainsKey(c.Id);
-            var inBaseImplicit = baseEntity is { InBase: true } && baseEntity.ImplicitRequired.Contains(c.Id);
-            var inBase = inBaseExplicit || inBaseImplicit;
+            var inBase = baseEntity is { InBase: true } && baseEntity.Defines(c.Id);
 
             if (hasNow && inBase)
             {
@@ -2137,9 +2136,7 @@ public static partial class SceneOverrides
         var assets = AssetStore.Of(world);
         var compById = BuildComponentMap(world.Registry);
         var inBaseExplicit = baseEntity is { InBase: true } && baseEntity.Components.ContainsKey(c.Id);
-        var inBaseImplicit = baseEntity is { InBase: true } && baseEntity.ImplicitRequired.Contains(c.Id);
-        var inRemAddImplicit = IsImplicitlyRequiredByAdd(compById, remainingEntityOv, c.Id);
-        var inBase = inBaseExplicit || inBaseImplicit || inRemAddImplicit;
+        var inBase = (baseEntity is { InBase: true } && baseEntity.Defines(c.Id)) || IsImplicitlyRequiredByAdd(compById, remainingEntityOv, c.Id);
 
         var ledger = SceneInstanceLedger.For(world);
         object ResolveSceneEntity(JsonNode? raw, string at)

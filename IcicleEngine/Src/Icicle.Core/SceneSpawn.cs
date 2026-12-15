@@ -80,7 +80,7 @@ internal static class SceneSpawn
             return new SceneSpawnResolution(SceneSpawnStatus.NotReady);
         }
         var plan = owner is { } under
-            ? SceneCodec.PrepareScenePlan(world, doc, SceneLoadMode.Additive, under, replacingUnder: IsSceneInstance(world, under))
+            ? SceneCodec.PrepareScenePlan(world, doc, SceneLoadMode.Additive, under, replacingUnder: HasSceneInstanceComponent(world, under))
             : SceneCodec.PrepareScenePlan(world, doc, SceneLoadMode.Additive, null, replacingUnder: false, localScope: true);
         return new SceneSpawnResolution(SceneSpawnStatus.Ready, plan, chain);
     }
@@ -296,7 +296,7 @@ internal static class SceneSpawn
             ? world.GetObjectResource<WorldStreamingRuntime>(WorldStreamingResources.Runtime)
             : null;
 
-    private static bool IsSceneInstance(World world, Entity e) =>
+    private static bool HasSceneInstanceComponent(World world, Entity e) =>
         world.TryLocate(e, out var arch, out _, out _) && arch.Has(SceneComponents.SceneInstance);
 
     private static (Entity RootOwner, string RelPrefix) MemberScope(World world, Entity owner) =>

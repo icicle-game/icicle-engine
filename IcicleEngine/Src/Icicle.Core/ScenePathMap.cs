@@ -30,6 +30,9 @@ internal sealed record ScenePath(string Path, ScenePathSource Source, IReadOnlyL
 
     /// <summary>True for an Entity of the Scene, before the overrides add any.</summary>
     public bool InBase => Source != ScenePathSource.AddedEntity;
+
+    /// <summary>True when the definition holds the Component, listed or required without being listed.</summary>
+    public bool Defines(string componentId) => Components.ContainsKey(componentId) || ImplicitRequired.Contains(componentId);
 }
 
 /// <summary>

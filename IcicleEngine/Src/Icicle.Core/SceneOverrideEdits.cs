@@ -109,7 +109,7 @@ public static partial class SceneOverrides
                     (remOv is not null && remOv.Remove.Contains(cid, StringComparer.Ordinal)) ||
                     (!inBase && !keptByRemAdd) ||
                     (inBase &&
-                     !(baseEnt!.Components.ContainsKey(cid) || baseEnt.ImplicitRequired.Contains(cid)) &&
+                     !baseEnt!.Defines(cid) &&
                      !keptByRemAdd);
                 if (willRemove) removing.Add(c);
             }
@@ -446,10 +446,7 @@ public static partial class SceneOverrides
     {
         if (snapshot.Restore(respawning) is { } notRestored)
         {
-            throw new IcicleError(
-                IcicleErrorCodes.BadState,
-                $"The Scene Overrides edit failed ({failure.Message}) and could not respawn its Scene Instance as before ({notRestored.Message}).",
-                innerException: notRestored);
+            throw IcicleError.NotUndone("The Scene Overrides edit", "respawn its Scene Instance as before", failure, notRestored);
         }
         if (failure is SceneError scene) throw scene.ToInvalidParams();
         if (failure is SceneNotReadyException notReady) throw NotReady(notReady);
