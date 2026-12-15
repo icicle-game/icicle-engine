@@ -263,7 +263,7 @@ public sealed class BenchAndStressTests : IDisposable
     [InlineData("stress-ui-animation")]
     public async Task StressTemplateCanBeScaffoldedAndPassesSmokeChecksRun(string slug)
     {
-        Assert.Contains(slug, Launch.ProjectTemplates);
+        Assert.Contains(Launch.ProjectTemplates, t => t.Slug == slug);
 
         var destDir = Path.Combine(_tempRoot, slug);
         var (newCode, newOut, _) = await ExecAsync(["new", destDir, "--template", slug]);
@@ -301,7 +301,7 @@ public sealed class BenchAndStressTests : IDisposable
     [InlineData("physics-pile", "Templates/PhysicsPile", "checks.run", "--seed", "7", "--frames", "120", "--config", "icicle.render={\"width\":320,\"height\":180}", "--shot", "1:stacked", "--shot", "120:struck")]
     public async Task TemplateCanBeScaffoldedAndPassesItsRunScriptAndGoldenImages(string slug, string relDir, string script, params string[] flags)
     {
-        Assert.Contains(slug, Launch.ProjectTemplates);
+        Assert.Contains(Launch.ProjectTemplates, t => t.Slug == slug);
 
         var destDir = Path.Combine(_tempRoot, slug);
         var (newCode, newOut, _) = await ExecAsync(["new", destDir, "--template", slug]);
@@ -508,11 +508,11 @@ public sealed class BenchAndStressTests : IDisposable
     [Fact]
     public async Task UiAnimationStressPaintsEveryCardAndLabelInsideTheViewport()
     {
-        await using var started = await HeadlessRunner.StartHeadlessAppAsync(new RunOptions
+        await using var started = await OpenedLaunch.StartAsync(new AppLaunchInputs
         {
             GamePath = Path.Combine(RepoRoot(), "Templates/StressUiAnimation"),
             ExtraPlugins = CliEnginePlugins.Default,
-        }, CancellationToken.None);
+        });
         var app = started.App;
         await app.Assets.SettledAsync();
         var ui = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;

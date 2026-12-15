@@ -6,23 +6,14 @@ namespace Icicle.Render.OpaqueGeometry;
 /// <summary><c>@group(2)</c> bind group carrying the Reversed-Z shadow map array (Layer 0 sun, Layer 1 local atlas), comparison sampler, dynamic lights, and local shadow uniforms.</summary>
 public sealed class SunShadow : IDisposable
 {
-    public const int MaxLocalShadowTiles = LightingComponents.MaxLocalShadowTiles;
-    public const int LocalShadowTileBytes = 80;
-    public const int LocalShadowUniformBytes = 16 + MaxLocalShadowTiles * LocalShadowTileBytes;
-
-    private static readonly byte[] EmptyLocalShadowsBuffer = new byte[LocalShadowUniformBytes];
-
-    private sealed class Fallbacks(IGpuBuffer lights, IGpuBuffer localShadows) : IDisposable
+    private sealed class FallbackLights(IGpuBuffer lights) : IDisposable
     {
         public IGpuBuffer Lights { get; } = lights;
-        public IGpuBuffer LocalShadows { get; } = localShadows;
 
         public void Dispose()
         {
             Lights.Destroy();
             Lights.Dispose();
-            LocalShadows.Destroy();
-            LocalShadows.Dispose();
         }
     }
 
@@ -38,7 +29,7 @@ public sealed class SunShadow : IDisposable
     {
         _device = session.Device;
         _sampler = CreateShadowSampler(session);
-        var fallbacks = session.Shared(static s =>
+        _fallbackLights = session.Shared(static s =>
         {
             var lights = s.CreateBuffer(new GpuBufferDescriptor
             {
@@ -47,17 +38,9 @@ public sealed class SunShadow : IDisposable
                 Usage = GpuBufferUsage.Storage | GpuBufferUsage.CopyDst,
             });
             s.Device.Queue.WriteBuffer(lights, 0, SceneLightingResources.EmptyLightsBuffer);
-            var localShadows = s.CreateBuffer(new GpuBufferDescriptor
-            {
-                Label = "icicle.localShadows.dummy",
-                Size = LocalShadowUniformBytes,
-                Usage = GpuBufferUsage.Uniform | GpuBufferUsage.CopyDst,
-            });
-            s.Device.Queue.WriteBuffer(localShadows, 0, EmptyLocalShadowsBuffer);
-            return new Fallbacks(lights, localShadows);
-        });
-        _fallbackLights = fallbacks.Lights;
-        _fallbackLocalShadows = fallbacks.LocalShadows;
+            return new FallbackLights(lights);
+        }).Lights;
+        _fallbackLocalShadows = LocalShadowAtlas.EmptyUniforms(session);
         Layout = _device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
         {
             Label = label,

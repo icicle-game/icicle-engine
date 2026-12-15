@@ -63,7 +63,7 @@ fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
 }
 """;
 
-    private const string DrawLibWesl = """
+    private static readonly string DrawLibWesl = $$"""
 import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal, tangent, outline_direction, uv, uv1, color};
 import icicle_instance_pool::Instance;
 import icicle_view::{View, cascade_shadow};
@@ -85,16 +85,7 @@ struct LightBuffer {
   lights: array<GpuLight>,
 }
 
-struct LocalShadowTile {
-  clip_from_world: mat4x4f,
-  atlas_rect: vec4f,
-}
-
-struct LocalShadowUniforms {
-  info: vec4f,
-  tiles: array<LocalShadowTile, 64>,
-}
-
+{{LocalShadowAtlas.Wesl}}
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(2) var<storage, read> instances: array<Instance>;
 @group(0) @binding(4) var<storage, read> visible: array<vec2u>;
@@ -221,44 +212,8 @@ fn eval_dynamic_light(idx: u32, world_pos: vec3f, normal: vec3f) -> LightSample 
     atten *= cone * cone;
   }
   var shadow = 1.0;
-  let shadow_slot = bitcast<u32>(gl.spot_outer.y);
-  if (shadow_slot != 0u && atten > 0.0) {
-    let n_len_sq = dot(normal, normal);
-    let n = select(dir, normal * inverseSqrt(max(n_len_sq, 1e-12)), n_len_sq > 1e-12);
-    let bias_dir = select(dir, n, dot(n, dir) > 0.0);
-    let base_span = select(2.0, gl.spot_outer.w, gl.spot_outer.w > 0.0);
-    let span_scale = select(base_span, base_span * (1.0 + 2.0 * local_shadows.info.w), kind == light_point);
-    let world_bias = max(gl.spot_outer.z, 1.5 * dist * span_scale * local_shadows.info.w);
-    let biased_pos = world_pos + bias_dir * world_bias;
-    var tile_idx = shadow_slot - 1u;
-    if (kind == light_point) {
-      let v = biased_pos - gl.pos_range.xyz;
-      let av = abs(v);
-      var face = 0u;
-      if (av.x >= av.y && av.x >= av.z) {
-        face = select(1u, 0u, v.x >= 0.0);
-      } else if (av.y >= av.z) {
-        face = select(3u, 2u, v.y >= 0.0);
-      } else {
-        face = select(5u, 4u, v.z >= 0.0);
-      }
-      tile_idx += face;
-    }
-    let tile_count = u32(local_shadows.info.x + 0.5);
-    if (tile_idx < tile_count && tile_idx < 64u) {
-      let tile = local_shadows.tiles[tile_idx];
-      let clip = tile.clip_from_world * vec4f(biased_pos, 1.0);
-      if (clip.w > 0.0) {
-        let ndc = clip.xyz / clip.w;
-        let tile_uv = ndc.xy * vec2f(0.5, -0.5) + 0.5;
-        if (all(tile_uv >= vec2f(0.0)) && all(tile_uv <= vec2f(1.0)) && ndc.z > 0.0 && ndc.z <= 1.0) {
-          let half_texel = 0.5 * local_shadows.info.y;
-          let rect = tile.atlas_rect;
-          let uv = clamp(rect.xy + tile_uv * rect.zw, rect.xy + half_texel, rect.xy + rect.zw - half_texel);
-          shadow = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, 1, ndc.z);
-        }
-      }
-    }
+  if (atten > 0.0) {
+    shadow = local_shadow(gl, kind, world_pos, normal, dir, dist);
   }
   return LightSample(dir, gl.color_inner.rgb * atten, shadow, kind);
 }

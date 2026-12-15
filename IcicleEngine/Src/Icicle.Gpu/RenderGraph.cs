@@ -218,8 +218,6 @@ public sealed record RenderFrameOptions
     public FrameStatsCollector? Stats { get; init; }
     public int? Step { get; init; }
     public bool Advances { get; init; } = true;
-    /// <summary>When true, keeps unused pooled transients alive across interleaved offscreen renders (e.g. probe captures).</summary>
-    public bool RetainPool { get; init; }
 }
 
 public sealed record SnapshotAccess(
@@ -542,6 +540,7 @@ public sealed class RenderGraph : IDisposable
     private readonly Dictionary<string, int> _usedPool = new(StringComparer.Ordinal);
     private readonly List<IDisposable> _transients = [];
     private readonly List<PassCount> _passCounts = [];
+    private readonly List<PassCount> _capturePassCounts = [];
     private readonly List<string> _staleKeys = [];
     private readonly GraphBuilderImpl _builder;
     private readonly PassResourcesImpl _passResources = new();
@@ -553,6 +552,7 @@ public sealed class RenderGraph : IDisposable
     private int _uploadArenaUsed;
 
     private (FrameShape Shape, Compiled Plan)? _cache;
+    private (FrameShape Shape, Compiled Plan)? _captureCache;
     private Compiled? _lastCompiled;
     private int _lastPassCount = -1;
 
@@ -583,10 +583,13 @@ public sealed class RenderGraph : IDisposable
         }
     }
 
+    /// <summary>
+    /// Renders a window frame: an Advancing Frame, or a Redraw of the last one when <see cref="RenderFrameOptions.Advances"/> is false.
+    /// It replaces the Graph Snapshot and counts and frees pooled transients it did not use.
+    /// </summary>
     public void Render(IReadOnlyList<RenderView> views, RenderFrameOptions? options = null)
     {
         var advances = options?.Advances ?? true;
-        var retainPool = options?.RetainPool ?? false;
         if (advances)
         {
             foreach (var pair in _histories.Values)
@@ -602,19 +605,33 @@ public sealed class RenderGraph : IDisposable
         }
 
         var frame = Build(views, advances);
-        if (_cache is not { } cache || !FramesEqual(cache.Shape, frame))
-        {
-            var hash = ComputeFrameHash(frame);
-            cache = (CaptureShape(frame), Compile(frame, hash));
-            _cache = cache;
-        }
-
-        _lastCompiled = cache.Plan;
-        Execute(frame, cache.Plan, advances, retainPool, options);
+        _lastCompiled = Plan(ref _cache, frame);
+        Execute(frame, _lastCompiled, advances, window: true, options);
         _lastPassCount = frame.Passes.Count;
     }
 
-    /// <summary>Total draw calls recorded by the last rendered frame; the sum of its Graph Snapshot pass draws.</summary>
+    /// <summary>
+    /// Renders <paramref name="views"/> outside the window frames, such as a screenshot, a pick or a probe face. Like a Redraw it
+    /// reads the history of the last Advancing Frame and keeps none of its own writes; unlike one it leaves the window frames'
+    /// compiled plan, Graph Snapshot, counts and pooled transients as they were.
+    /// </summary>
+    public void Capture(IReadOnlyList<RenderView> views)
+    {
+        var frame = Build(views, advances: false);
+        Execute(frame, Plan(ref _captureCache, frame), advances: false, window: false, timing: null);
+    }
+
+    private Compiled Plan(ref (FrameShape Shape, Compiled Plan)? cache, FrameData frame)
+    {
+        if (cache is not { } hit || !FramesEqual(hit.Shape, frame))
+        {
+            hit = (CaptureShape(frame), Compile(frame, ComputeFrameHash(frame)));
+            cache = hit;
+        }
+        return hit.Plan;
+    }
+
+    /// <summary>Total draw calls recorded by the last window frame; the sum of its Graph Snapshot pass draws.</summary>
     public int DrawCount
     {
         get
@@ -625,7 +642,7 @@ public sealed class RenderGraph : IDisposable
         }
     }
 
-    /// <summary>Total compute dispatches recorded by the last rendered frame.</summary>
+    /// <summary>Total compute dispatches recorded by the last window frame.</summary>
     public int DispatchCount
     {
         get
@@ -636,7 +653,7 @@ public sealed class RenderGraph : IDisposable
         }
     }
 
-    /// <summary>Passes the last rendered frame recorded; culled passes are not counted.</summary>
+    /// <summary>Passes the last window frame recorded; culled passes are not counted.</summary>
     public int RecordedPassCount
     {
         get
@@ -1242,9 +1259,10 @@ public sealed class RenderGraph : IDisposable
         return pair.Objects[h.Previous ? pair.Flip : 1 - pair.Flip];
     }
 
-    private void Execute(FrameData frame, Compiled compiled, bool advances, bool retainPool, RenderFrameOptions? timing)
+    private void Execute(FrameData frame, Compiled compiled, bool advances, bool window, RenderFrameOptions? timing)
     {
         _usedPool.Clear();
+        var counts = window ? _passCounts : _capturePassCounts;
 
         var resCount = frame.Resources.Count;
         if (_frameObjects.Length < resCount)
@@ -1267,9 +1285,9 @@ public sealed class RenderGraph : IDisposable
         }
 
         var passCount = frame.Passes.Count;
-        while (_passCounts.Count < passCount) _passCounts.Add(new PassCount());
+        while (counts.Count < passCount) counts.Add(new PassCount());
         for (var i = 0; i < passCount; i++)
-            _passCounts[i].Reset();
+            counts[i].Reset();
 
         var encoder = _device.CreateCommandEncoder(new GpuCommandEncoderDescriptor { Label = "render graph" });
         var transients = _transients;
@@ -1290,7 +1308,7 @@ public sealed class RenderGraph : IDisposable
                     continue;
                 }
 
-                var count = _passCounts[i];
+                var count = counts[i];
                 _passResources.Reset(_device, p, frame.Resources, objects, count, transients, _validate);
 
                 if (p.Kind == PassKind.Copy)
@@ -1378,7 +1396,8 @@ public sealed class RenderGraph : IDisposable
             _countingCopy.Clear();
         }
 
-        if (!retainPool)
+        // A capture keeps the pooled transients the window frames use between captures.
+        if (window)
         {
             _staleKeys.Clear();
             foreach (var (key, list) in _pool)
@@ -1404,7 +1423,7 @@ public sealed class RenderGraph : IDisposable
 
         for (var i = 0; i < passCount; i++)
         {
-            if (!_passCounts[i].Recorded) continue;
+            if (!counts[i].Recorded) continue;
             var accesses = frame.Passes[i].Accesses;
             for (var a = 0; a < accesses.Count; a++)
             {

@@ -424,6 +424,7 @@ public sealed class ImportContext
     {
         Path = path;
         Settings = settings;
+        Values = new ImportSettings(settings);
         MaterialMappers = materialMappers;
         _read = read;
         _warn = warn;
@@ -432,6 +433,10 @@ public sealed class ImportContext
 
     public string Path { get; }
     public JsonObject Settings { get; }
+
+    /// <summary>Typed read of <see cref="Settings"/>, which Core validated against the Importer's settings schema.</summary>
+    public ImportSettings Values { get; }
+
     public IReadOnlyList<MaterialMapperDefinition> MaterialMappers { get; }
 
     public Task<byte[]> ReadAsync(string path) => _read(path);
