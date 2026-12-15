@@ -539,7 +539,7 @@ public static partial class SceneOverrides
     /// values. <paramref name="leaf"/> gets the leaf's path inside the set that holds it, such as
     /// <c>entities.body.set.game.Render.mat</c>. Strict: every set, nested ones included, must be valid, else
     /// <see cref="SceneError"/> at a path under <paramref name="path"/>. Lenient: no set is validated, and a nested value that is
-    /// not a set stays as written.
+    /// not a set, or a nested leaf that <paramref name="leaf"/> rejects as a malformed reference, stays as written.
     /// </summary>
     internal static SceneOverrideSet WalkAssetLeaves(
         SceneOverrideSet overrides,
@@ -608,6 +608,13 @@ public static partial class SceneOverrides
             {
                 try { nested = SceneOverrideSet.FromJson(nestedJson, nestedPath); }
                 catch (SceneError) { return CanonicalCloneNonNull(value); }
+                // A malformed reference inside a nested set stays as written, like a nested set that is not valid.
+                var outer = leaf;
+                leaf = (f, v, at) =>
+                {
+                    try { return outer(f, v, at); }
+                    catch (ArgumentOutOfRangeException) { return null; }
+                };
             }
             return WalkAssetLeaves(nested, compById, strict, nestedPath, leaf).ToJson();
         }

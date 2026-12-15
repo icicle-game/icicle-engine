@@ -216,6 +216,35 @@ public sealed class SceneOverrideAssetLeavesTests
     }
 
     [Fact]
+    public async Task ReferrersKeepAMalformedReferenceInsideANestedSetAsWritten()
+    {
+        var (plugin, _) = MakePlugin(PaintFiles());
+        await using var app = App.Create(new AppOptions(Plugins: [plugin]));
+        await app.StartAsync();
+        var paint = app.Assets.Load(Paint);
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        var set = new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Render"] = 1, ["icicle.SceneOverrides"] = 1 },
+            entities: new Dictionary<string, SceneEntityOverride>
+            {
+                ["body"] = new(
+                    set: new Dictionary<string, JsonNode?> { ["game.Render"] = Obj(("mat", Paint)) },
+                    add: new Dictionary<string, JsonNode?>
+                    {
+                        ["icicle.SceneOverrides"] = Obj(
+                            ("versions", Obj(("game.Render", 1))),
+                            ("entities", Obj(("sub", Obj(("set", Obj(("game.Render", Obj(("mat", "game.material:../escape")))))))))),
+                    }),
+            });
+        var holder = app.World.Spawn(CoreComponents.SceneId.Init("holder"), SceneComponents.SceneOverrides.Init(set));
+
+        var referrer = Assert.Single(AssetReferrers.GetReferrers(app.World, paint), r => r.Entity == holder);
+        Assert.Equal("entities.body.set.game.Render.mat", referrer.Field);
+    }
+
+    [Fact]
     public async Task LoadingASceneLoadsTheAssetsItsOverridesReferenceButNotLazyOnes()
     {
         var files = PaintFiles();
