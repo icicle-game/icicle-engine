@@ -30,24 +30,13 @@ public sealed record ParsedAppFlags(
             Mode = Mode ?? AppMode.Play,
             Without = Without,
             Configure = Configure,
-            ExecutorMode = ExecutorMode ?? (Threads is > 1 ? Core.ExecutorMode.Parallel : Core.ExecutorMode.Single),
+            ExecutorMode = ExecutorMode,
             Threads = Threads,
             Seed = Seed ?? 0u,
             GpuAdapter = Adapter ?? defaultAdapter,
-            Baked = Baked,
+            Baked = Baked ? true : null,
         };
 }
-
-public sealed record WindowLaunch(
-    bool Headless = false,
-    string? Upscaler = null,
-    UpscaleQuality? UpscaleQuality = null,
-    double? UpscaleSharpness = null,
-    int? MaxFrames = null,
-    double? FixedDt = null,
-    int? Width = null,
-    int? Height = null,
-    string? Title = null);
 
 public sealed record StudioLaunch(
     string? Theme = null,
@@ -96,17 +85,6 @@ public sealed record EditorShotLaunch(
 /// <summary>Parses and documents CLI flags shared across all <c>icicle</c> commands.</summary>
 public static partial class Launch
 {
-    public static IReadOnlyList<string> UpscalePreferences { get; } =
-    [
-        "auto", "none", "tsr", "wgsl-fsr1", "wgsl-fsr",
-        "dlss", "fsr3", "fsr4", "xess", "directsr", "metalfx",
-    ];
-
-    public static IReadOnlyList<string> UpscaleQualities { get; } =
-    [
-        "nativeAA", "ultraQuality", "quality", "balanced", "performance", "ultraPerformance",
-    ];
-
     public static IReadOnlyList<string> EditorShotStates { get; } =
     [
         "default", "selected", "hover", "tooltip", "focus", "palette", "console", "toast",
@@ -157,32 +135,19 @@ public static partial class Launch
     public static IReadOnlyList<FlagSpec> StartFlags { get; } =
     [
         .. AppFlags,
-        new("scene", "A Scene file from the Project root, or the working directory for a Game module; the start Scene by default", "<file>"),
+        LaunchFlags.Scene,
         new("assets", "The directory of the assets, from the working directory; the Project's by default", "<dir>"),
         new("baked", "Requires pre-packaged content/*.icpak archives", IsBoolean: true),
         new("seed", "The random seed; 0 by default", "<n>"),
-        new("executor", "auto, single or parallel", "auto|single|parallel"),
-        new("threads", "Task Pool Workers; more than 1 picks the Parallel Executor", "<n>"),
-        new("adapter", "The GPU; hardware by default in a native window, else software", "software|hardware"),
+        LaunchFlags.Executor,
+        LaunchFlags.Threads,
+        LaunchFlags.Adapter,
     ];
 
     public static IReadOnlyList<FlagSpec> HttpFlags { get; } =
     [
         new("http", "Serves the Inspection Protocol on this machine; port 15710 by default, 0 picks a free one", "[[host:]port]"),
         new("read-only", "Refuses write and control methods over the protocol", IsBoolean: true),
-    ];
-
-    public static IReadOnlyList<FlagSpec> WindowFlags { get; } =
-    [
-        new("headless", "Hides the native window", IsBoolean: true),
-        new("upscaler", OrList(UpscalePreferences), "<upscaler>"),
-        new("quality", OrList(UpscaleQualities), "<preset>"),
-        new("sharpness", "The upscaler's sharpening", "<0..1>"),
-        new("frames", "Closes after n frames", "<n>"),
-        new("dt", "Seconds per frame; real time by default", "<seconds>"),
-        new("width", "The window's width", "<pixels>"),
-        new("height", "The window's height", "<pixels>"),
-        new("title", "The window's title", "<text>"),
     ];
 
     public static IReadOnlyList<FlagSpec> StudioFlags { get; } =
@@ -221,7 +186,7 @@ public static partial class Launch
     public static IReadOnlyList<FlagSpec> DesktopFlags { get; } =
     [
         .. StartFlags,
-        .. WindowFlags,
+        .. LaunchFlags.Window,
         .. HttpFlags,
         new("record", "Records Play input, timing and World Hashes in a Run Script", "<file.run>"),
     ];
@@ -237,7 +202,7 @@ public static partial class Launch
     public static IReadOnlyList<FlagSpec> EditorFlags { get; } =
     [
         .. HeadlessEditorFlags,
-        .. WindowFlags,
+        .. LaunchFlags.Window,
         new("no-http", "Disables the local HTTP inspection endpoint in windowed mode", IsBoolean: true),
     ];
 
@@ -348,12 +313,7 @@ public static partial class Launch
 
     public static IcicleError UsageError(string message) => CliFlagParser.UsageError(message);
 
-    public static string OrList(IReadOnlyList<string> choices)
-    {
-        if (choices.Count == 0) return string.Empty;
-        if (choices.Count == 1) return choices[0];
-        return $"{string.Join(", ", choices.Take(choices.Count - 1))} or {choices[^1]}";
-    }
+    public static string OrList(IReadOnlyList<string> choices) => CliFlagParser.OrList(choices);
 
     public static string FormatFlagsUsage(IReadOnlyList<FlagSpec> flags) => CliFlagParser.FormatUsage(flags);
 
@@ -405,30 +365,10 @@ public static partial class Launch
 
     public static int? WholeInt32(string flag, string? text) => CliFlagParser.WholeInt32(flag, text);
 
-    public static double? PositiveSeconds(string flag, string? text)
-    {
-        if (text is null) return null;
-        var m = FractionRegex().Match(text);
-        if (!m.Success)
-            throw UsageError($"--{flag} must be a positive number or fraction, not \"{text}\".");
-        var a = double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
-        var b = m.Groups[2].Success ? double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) : 1.0;
-        var value = a / b;
-        if (!(value > 0.0 && double.IsFinite(value)))
-            throw UsageError($"--{flag} must be a positive number or fraction, not \"{text}\".");
-        return value;
-    }
+    public static double? PositiveSeconds(string flag, string? text) => CliFlagParser.PositiveSeconds(flag, text);
 
-    public static double NumberIn(string flag, string text, double min, double max)
-    {
-        if (string.IsNullOrWhiteSpace(text) ||
-            !double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
-            !(value >= min && value <= max))
-        {
-            throw UsageError($"--{flag} must be a number in [{min.ToString(CultureInfo.InvariantCulture)}, {max.ToString(CultureInfo.InvariantCulture)}], not \"{text}\".");
-        }
-        return value;
-    }
+    public static double NumberIn(string flag, string text, double min, double max) =>
+        CliFlagParser.NumberIn(flag, text, min, max);
 
     public static string? OneOf(string flag, string? text, IReadOnlyList<string> choices) =>
         CliFlagParser.OneOf(flag, text, choices);
@@ -503,35 +443,6 @@ public static partial class Launch
             Baked: bag.GetBool("baked"));
     }
 
-    public static WindowLaunch ParseWindowFlags(ParsedFlagBag bag)
-    {
-        var upscaler = OneOf("upscaler", bag.GetString("upscaler"), UpscalePreferences);
-        var qualityText = OneOf("quality", bag.GetString("quality"), UpscaleQualities);
-        UpscaleQuality? quality = qualityText switch
-        {
-            "nativeAA" => UpscaleQuality.NativeAA,
-            "ultraQuality" => UpscaleQuality.UltraQuality,
-            "quality" => UpscaleQuality.Quality,
-            "balanced" => UpscaleQuality.Balanced,
-            "performance" => UpscaleQuality.Performance,
-            "ultraPerformance" => UpscaleQuality.UltraPerformance,
-            _ => null,
-        };
-        var sharpnessText = bag.GetString("sharpness");
-        double? sharpness = sharpnessText is null ? null : NumberIn("sharpness", sharpnessText, 0.0, 1.0);
-
-        return new WindowLaunch(
-            Headless: bag.GetBool("headless"),
-            Upscaler: upscaler,
-            UpscaleQuality: quality,
-            UpscaleSharpness: sharpness,
-            MaxFrames: WholeInt32("frames", bag.GetString("frames")),
-            FixedDt: PositiveSeconds("dt", bag.GetString("dt")),
-            Width: WholeInt32("width", bag.GetString("width")),
-            Height: WholeInt32("height", bag.GetString("height")),
-            Title: bag.GetString("title"));
-    }
-
     public static ParsedRunCommand ParseRun(IReadOnlyList<string> args)
     {
         var bag = ParseArgs(args, RunFlags);
@@ -548,17 +459,7 @@ public static partial class Launch
 
         var options = new RunOptions
         {
-            GamePath = game,
-            ScenePath = app.ScenePath,
-            AssetsDir = app.AssetsDir,
-            Mode = app.Mode ?? AppMode.Play,
-            Without = app.Without,
-            Configure = app.Configure,
-            ExecutorMode = app.ExecutorMode ?? (app.Threads is > 1 ? ExecutorMode.Parallel : ExecutorMode.Single),
-            Threads = app.Threads,
-            Seed = app.Seed ?? 0u,
-            GpuAdapter = app.Adapter ?? GpuAdapterPreference.Software,
-            Baked = app.Baked ? true : null,
+            Launch = app.ToLaunchInputs(game),
             Frames = WholeInt32("frames", bag.GetString("frames")),
             Dt = dt,
             ScriptPath = bag.GetString("script"),
@@ -601,7 +502,7 @@ public static partial class Launch
         }
 
         var app = ParseAppFlags(bag).ToLaunchInputs(game, defaultAdapter: GpuAdapterPreference.Hardware);
-        var window = ParseWindowFlags(bag);
+        var window = LaunchFlags.ParseWindow(bag);
         var record = bag.GetString("record");
         if (record is not null && (!record.EndsWith(".run", StringComparison.OrdinalIgnoreCase) || app.Mode != AppMode.Play))
             throw UsageError("--record expects a .run path in play mode.");
@@ -617,7 +518,7 @@ public static partial class Launch
         var bag = ParseArgs(WithHttpDefault(args), isServe ? HeadlessEditorFlags : EditorFlags);
         var http = ParseHttp(bag);
         var readOnly = bag.GetBool("read-only");
-        var window = isServe ? null : ParseWindowFlags(bag);
+        var window = isServe ? null : LaunchFlags.ParseWindow(bag);
         var noHttp = !isServe && bag.GetBool("no-http");
         if (noHttp && http is not null)
             throw UsageError("Pick one of --http and --no-http.");
@@ -746,9 +647,6 @@ public static partial class Launch
         double? uiScale = uiScaleText is null ? null : ParseUiScale("ui-scale", uiScaleText);
         return new StudioLaunch(theme, density, locale, uiScale);
     }
-
-    [GeneratedRegex(@"^(\d*\.?\d+)(?:/(\d*\.?\d+))?$")]
-    private static partial Regex FractionRegex();
 
     [GeneratedRegex(@"^(\S*:)?\d+$")]
     private static partial Regex HttpArgLookaheadRegex();

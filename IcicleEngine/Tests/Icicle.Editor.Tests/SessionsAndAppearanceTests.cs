@@ -278,16 +278,15 @@ public sealed class SessionsAndAppearanceTests
         var main = MakeApp("main");
         var game = MakeApp(PlaySession.PlayApp);
         var saved = new List<(string Table, string Key, JsonNode? Value)>();
-        var started = 0;
-        var stopped = 0;
+        var told = new List<string>();
         var play = new PlaySession(new PlaySessionOptions(
             Main: main,
             Game: game,
             Save: (t, k, v, _) => { saved.Add((t, k, v)); return Task.FromResult(true); },
             Changed: () => { },
-            Leaving: () => Task.CompletedTask,
-            Started: () => started++,
-            Stopped: () => stopped++));
+            Leaving: () => Task.CompletedTask));
+        play.OnEntered(() => told.Add($"entered:{play.Shown.Id}:{play.AppOf("#7").Id}:{play.AppOf("hero").Id}"));
+        play.OnLeft(() => told.Add($"left:{play.Shown.Id}:{play.AppOf("#7").Id}"));
 
         var services = new StubServices(selection);
         var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection);
@@ -304,15 +303,19 @@ public sealed class SessionsAndAppearanceTests
         Assert.True(play.FocusGameView);
         Assert.Single(saved);
 
-        // Start
+        // Start: the Editor shows the Play App, and numbered ids name its Entities, only from the next frame.
         var startOut = await registry.RunAsync("play.toggle");
         Assert.True(startOut.Ok);
         Assert.Equal(PlayState.Running, play.State);
-        Assert.Equal(1, started);
+        Assert.Empty(told);
+        Assert.Same(main, play.Shown);
+        Assert.Same(main, play.AppOf("#7"));
         Assert.Contains(calls, c => c.Method == "host.create_app");
 
         // Clock poll at 100ms
         play.Frame(100.0);
+        Assert.Equal(["entered:play:play:main"], told);
+        Assert.True(play.Playing);
         await Task.Delay(20);
         Assert.Equal(1.5, play.Clock.Time, 3);
         Assert.Equal(42L, play.Clock.Frame);
@@ -326,8 +329,14 @@ public sealed class SessionsAndAppearanceTests
 
         Assert.True((await registry.RunAsync("play.toggle")).Ok);
         Assert.Equal(PlayState.Stopped, play.State);
-        Assert.Equal(1, stopped);
         Assert.Contains(calls, c => c.Method == "host.dispose_app");
+
+        // A stop and a start between two frames are both told, in order.
+        Assert.True((await registry.RunAsync("play.toggle")).Ok);
+        Assert.Single(told);
+        play.Frame(1000.0);
+        Assert.Equal(["entered:play:play:main", "left:main:main", "entered:play:play:main"], told);
+        Assert.Same(game, play.Shown);
     }
 
     [Fact]

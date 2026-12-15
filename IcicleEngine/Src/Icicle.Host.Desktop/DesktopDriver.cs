@@ -99,7 +99,7 @@ public sealed class DesktopAppHost : IAsyncDisposable
         return "icicle";
     }
 
-    private static NativeStorage ProjectStorage(string id) => new(appName: $"project-{id}");
+    private static NativeStorage ProjectStorage(string id) => new(appName: PlayerStorage.StoreName(id));
 
     public static NativeStorage PlayerStorageFor(string? title, AppLaunchInputs app) =>
         app.StorageId is { } id ? ProjectStorage(id) : new NativeStorage(appName: DefaultDesktopAppName(title, app));

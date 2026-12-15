@@ -23,9 +23,7 @@ public readonly record struct GameFitResult(
 
 /// <summary>Configuration options for <see cref="GameViewPanel"/>.</summary>
 public sealed record GameViewOptions(
-    Func<PlayState> Play,
-    AppSession Main,
-    AppSession Game,
+    PlaySession Play,
     Func<UiSurface?> Surface,
     Action Rebuild,
     Func<bool>? Visible = null,
@@ -56,7 +54,6 @@ public sealed class GameViewPanel : IEditorPanel
     private double _scale = 1.0;
     private bool _showStats;
     private bool _inputToGame;
-    private PlayState _lastPlay;
     private double _boxWidth;
     private double _boxHeight;
     private double _polled = double.NegativeInfinity;
@@ -72,9 +69,14 @@ public sealed class GameViewPanel : IEditorPanel
     public GameViewPanel(GameViewOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
-        _lastPlay = options.Play();
         _statGroups = options.Stats ?? new StatGroups();
-        _stats = new FrameStatsOverlay(options.Game, "game.stats", _statGroups, Bump);
+        _stats = new FrameStatsOverlay(options.Play.Game, "game.stats", _statGroups, Bump);
+        options.Play.OnEntered(Bump);
+        options.Play.OnLeft(() =>
+        {
+            _inputToGame = false;
+            Bump();
+        });
     }
 
     /// <summary>
@@ -111,9 +113,7 @@ public sealed class GameViewPanel : IEditorPanel
     public UiNode Build(BuildContext ctx)
     {
         ArgumentNullException.ThrowIfNull(ctx);
-        var state = _options.Play();
-        _lastPlay = state;
-        if (state == PlayState.Stopped) return BuildEmpty(ctx);
+        if (!_options.Play.Playing) return BuildEmpty(ctx);
 
         var t = ctx.Tokens;
         var m = ctx.Messages;
@@ -142,7 +142,7 @@ public sealed class GameViewPanel : IEditorPanel
                     Name = m.Get(I18nKeys.PanelsGame),
                     Focusable = true,
                     DefaultFocus = true,
-                    Image = new UiImage(UiImageSource.FromWindowTexture(_options.Game.Id, "main"), UiImageFit.Cover),
+                    Image = new UiImage(UiImageSource.FromWindowTexture(_options.Play.Game.Id, "main"), UiImageFit.Cover),
                     Style = new UiStyle
                     {
                         Position = PositionMode.Relative,
@@ -151,7 +151,7 @@ public sealed class GameViewPanel : IEditorPanel
                         FlexShrink = 0.0,
                         Radius = t.Size.Island.Radius,
                         Overflow = OverflowMode.Clip,
-                        Outline = ViewportPanel.PlayEdge(t, state),
+                        Outline = ViewportPanel.PlayEdge(t, _options.Play.State),
                     },
                     OnPointerDown = _ => HandInput(),
                     OnKeyDown = e =>
@@ -267,14 +267,10 @@ public sealed class GameViewPanel : IEditorPanel
     /// <summary>Tracks panel size, stops the Play App's <c>main</c> Window while the panel is hidden, syncs its size and screen layout, updates frame stats, and polls input release.</summary>
     public void Frame(double dt, double now)
     {
-        var play = _options.Play();
-        var playChanged = play != _lastPlay;
-        _lastPlay = play;
-
-        if (play == PlayState.Stopped)
+        if (!_options.Play.Playing)
         {
             _stats.Hide();
-            if (_inputToGame || playChanged)
+            if (_inputToGame)
             {
                 _inputToGame = false;
                 Bump();
@@ -282,42 +278,26 @@ public sealed class GameViewPanel : IEditorPanel
             return;
         }
 
-        var changed = playChanged;
         var area = _options.Surface()?.Tree.FindKey("game");
         if (area is not null && (area.Rect.Width != _boxWidth || area.Rect.Height != _boxHeight))
         {
             _boxWidth = area.Rect.Width;
             _boxHeight = area.Rect.Height;
-            changed = true;
+            Bump();
         }
-        if (changed) Bump();
 
-        var shownKey = new GameShownKey(_options.Visible?.Invoke() ?? true);
-        _options.Game.Sync("enabled:main", "render.set_enabled", in shownKey, static k => new JsonObject
-        {
-            ["window"] = "main",
-            ["enabled"] = k.Enabled,
-        });
+        var window = _options.Play.Game.LeaseWindow(PanelIds.Game, "main");
+        window.Enable(_options.Visible?.Invoke() ?? true);
 
         var fitted = CurrentFit();
         if (area is not null && fitted.WindowWidth > 0 && fitted.WindowHeight > 0)
-        {
-            var sizeKey = new GameSizeKey(fitted.WindowWidth, fitted.WindowHeight);
-            _options.Game.Sync("size:main", "render.set_window_size", in sizeKey, static k => new JsonObject
-            {
-                ["window"] = "main",
-                ["width"] = k.Width,
-                ["height"] = k.Height,
-            });
-        }
+            window.Size(fitted.WindowWidth, fitted.WindowHeight);
 
         if (_built is { } b)
         {
             var ratio = (_options.Surface()?.Tree.Scale ?? 1.0) / _scale;
             var (top, right, bottom, left) = ScreenInsets(b.Tokens.Size.Toolbar, fitted);
-            var screenKey = new GameScreenKey(ratio, top, right, bottom, left);
-            _options.Game.Sync("screen:main", "render.set_screen_layout", in screenKey,
-                static k => FrameStatsOverlay.ScreenLayout(k.Ratio, "main", k.Top, k.Right, k.Bottom, k.Left));
+            window.Screen(ratio, top, right, bottom, left);
             _stats.Frame(now, _showStats && (_options.Visible?.Invoke() ?? true));
         }
 
@@ -336,10 +316,6 @@ public sealed class GameViewPanel : IEditorPanel
         var bottom = Math.Max(FrameStatsOverlay.ChromeInset, cropY + FrameStatsOverlay.ChromeInset);
         return (top, side, bottom, side);
     }
-
-    private readonly record struct GameSizeKey(int Width, int Height);
-    private readonly record struct GameScreenKey(double Ratio, double Top, double Right, double Bottom, double Left);
-    private readonly record struct GameShownKey(bool Enabled);
 
     /// <summary>Returns the <c>editor.state.gameView</c> snapshot.</summary>
     public EditorGameViewState State() => new(_size, _scale, _showStats);
@@ -481,7 +457,7 @@ public sealed class GameViewPanel : IEditorPanel
     {
         var s = _options.Surface();
         var picture = s?.Tree.FindKey("game-picture");
-        if (s is null || picture is null || _inputToGame || _options.Play() == PlayState.Stopped) return;
+        if (s is null || picture is null || _inputToGame || !_options.Play.Playing) return;
         var k = s.Tree.Scale;
         var r = picture.Rect;
         var rect = new JsonObject
@@ -498,9 +474,9 @@ public sealed class GameViewPanel : IEditorPanel
     {
         try
         {
-            await _options.Main.CallAsync("host.set_input_focus", new JsonObject
+            await _options.Play.Main.CallAsync("host.set_input_focus", new JsonObject
             {
-                ["appId"] = _options.Game.Id,
+                ["appId"] = _options.Play.Game.Id,
                 ["window"] = "main",
                 ["rect"] = rect,
             });
@@ -519,7 +495,7 @@ public sealed class GameViewPanel : IEditorPanel
     {
         try
         {
-            await _options.Main.CallAsync("host.set_input_focus", new JsonObject
+            await _options.Play.Main.CallAsync("host.set_input_focus", new JsonObject
             {
                 ["appId"] = null,
             });
@@ -531,11 +507,11 @@ public sealed class GameViewPanel : IEditorPanel
     {
         try
         {
-            var res = await _options.Main.CallAsync("host.window", new JsonObject()) as JsonObject;
+            var res = await _options.Play.Main.CallAsync("host.window", new JsonObject()) as JsonObject;
             var appId = res?["inputFocus"] is JsonObject f && JsonNodeHelpers.TryGetString(f["appId"], out var id)
                 ? id
                 : null;
-            if (string.Equals(appId, _options.Game.Id, StringComparison.Ordinal)) return;
+            if (string.Equals(appId, _options.Play.Game.Id, StringComparison.Ordinal)) return;
             if (_inputToGame)
             {
                 _inputToGame = false;

@@ -9,9 +9,9 @@ using Icicle.UI.Tokens;
 namespace Icicle.Editor.Viewport;
 
 /// <summary>
-/// The stats over one App's view. While shown it polls at most four times a second
-/// (<c>render.frame_stats</c>, <c>app.info</c>, <c>perf.profiles</c>, and per shown group <c>render.gpu_profiles</c>,
-/// <c>perf.counters</c>, <c>perf.memory</c>) and builds the <c>unit</c> readout for the view's corner and the
+/// The stats over one App's view. While shown it polls at most four times a second (<c>render.frame_stats</c>,
+/// <c>app.info</c>, and per shown group <c>perf.counters</c>, <c>perf.memory</c>), reads Step and GPU Frame Profiles
+/// through the App's <see cref="ProfileFeed"/>, and builds the <c>unit</c> readout for the view's corner and the
 /// shown tables for its middle.
 /// </summary>
 public sealed class FrameStatsOverlay
@@ -44,13 +44,10 @@ public sealed class FrameStatsOverlay
     private readonly StatGroups _groups;
     private readonly Action _changed;
     private readonly PerfStatsWindow _window = new();
+    private readonly AppPoll _poll;
 
-    private double _lastPoll = double.NegativeInfinity;
-    private bool _reading;
     private bool _shown;
-    private int _turn;
-    private long? _cpuSince;
-    private long? _gpuSince;
+    private bool _gpuUnsupported;
     private Snapshot? _last;
 
     public FrameStatsOverlay(AppSession app, string owner, StatGroups groups, Action changed)
@@ -60,6 +57,8 @@ public sealed class FrameStatsOverlay
         _owner = owner;
         _groups = groups ?? throw new ArgumentNullException(nameof(groups));
         _changed = changed ?? throw new ArgumentNullException(nameof(changed));
+        _poll = app.Poll($"frame_stats.poll:{owner}", AppSession.StatsMs, ReadAsync, Apply);
+        _app.Profiles.OnRead(Add);
         _app.OnReplaced(() =>
         {
             Forget();
@@ -69,45 +68,14 @@ public sealed class FrameStatsOverlay
         {
             if (!_shown) return;
             // Steps read before a group turned on lack its data (spans, pass times): start the window afresh.
-            _turn++;
+            _poll.Forget();
             _window.Clear();
-            _lastPoll = double.NegativeInfinity;
             Changed();
         };
     }
 
     /// <summary>Bumped whenever what <see cref="BuildCorner"/> or <see cref="BuildTables"/> return may change.</summary>
     public int Version { get; private set; }
-
-    /// <summary>Builds <c>render.set_screen_layout</c> parameters inset clear of viewport toolbars and compass.</summary>
-    public static JsonObject ScreenLayout(DesignTokens tokens, double scale, string window, double bottom = 0.0)
-    {
-        ArgumentNullException.ThrowIfNull(tokens);
-        var top = ChromeInset + tokens.Size.Toolbar + ChromeInset;
-        var inset = new JsonObject { ["top"] = top };
-        if (bottom > 0.0) inset["bottom"] = bottom + 2.0 * ChromeInset;
-        return new JsonObject
-        {
-            ["window"] = window,
-            ["scale"] = scale,
-            ["inset"] = inset,
-        };
-    }
-
-    /// <summary>Builds <c>render.set_screen_layout</c> parameters with explicit logical edge insets.</summary>
-    public static JsonObject ScreenLayout(double scale, string window, double top, double right, double bottom, double left) =>
-        new()
-        {
-            ["window"] = window,
-            ["scale"] = scale,
-            ["inset"] = new JsonObject
-            {
-                ["top"] = top,
-                ["right"] = right,
-                ["bottom"] = bottom,
-                ["left"] = left,
-            },
-        };
 
     /// <summary>Once per frame: polls while <paramref name="shown"/>, and holds GPU pass timing while the <c>gpu</c> table is shown.</summary>
     public void Frame(double now, bool shown)
@@ -120,14 +88,10 @@ public sealed class FrameStatsOverlay
         if (!_shown)
         {
             _shown = true;
-            _lastPoll = double.NegativeInfinity;
             Changed();
         }
-        if (_reading || now - _lastPoll < AppSession.StatsMs) return;
-        _lastPoll = now;
-        EditorAsync.Track(_app.HoldPassTimingAsync(_owner, _groups.Has(StatGroups.Gpu)), "frame_stats.pass_timing");
-        _reading = true;
-        EditorAsync.Track(PollAsync(_turn), "frame_stats.poll");
+        _app.Profiles.Tick(now, spans: _groups.Has(StatGroups.Systems), gpu: _groups.Has(StatGroups.Gpu));
+        _poll.Tick(now);
     }
 
     public void Hide()
@@ -141,11 +105,9 @@ public sealed class FrameStatsOverlay
 
     private void Forget()
     {
-        _turn++;
-        _lastPoll = double.NegativeInfinity;
-        _cpuSince = null;
-        _gpuSince = null;
+        _poll.Forget();
         _window.Clear();
+        _gpuUnsupported = false;
         _last = null;
     }
 
@@ -155,57 +117,54 @@ public sealed class FrameStatsOverlay
         _changed();
     }
 
-    private async Task PollAsync(int mine)
+    private void Add(ProfileBatch batch)
     {
-        try
+        if (!_shown) return;
+        // Steps read without System spans would show no Systems, so they stay out while that table is shown.
+        if (batch.Cpu is { } cpu && (batch.Spans || !_groups.Has(StatGroups.Systems)))
+            _window.AddCpu(cpu);
+        if (batch.Gpu is { } gpu && _groups.Has(StatGroups.Gpu))
         {
-            var systems = _groups.Has(StatGroups.Systems);
-            // The App keeps the last 300 Steps; reading them all lets the first poll and fast Steps catch up at once.
-            var cpuParams = new JsonObject { ["limit"] = 300, ["spans"] = systems };
-            if (_cpuSince.HasValue) cpuParams["since"] = _cpuSince.Value;
-            var statsTask = TryCallAsync("render.frame_stats", null);
-            var infoTask = TryCallAsync("app.info", null);
-            var cpuTask = TryCallAsync("perf.profiles", cpuParams);
-            Task<JsonNode?>? gpuTask = null;
-            if (_groups.Has(StatGroups.Gpu))
-            {
-                var gpuParams = new JsonObject { ["limit"] = 120 };
-                if (_gpuSince.HasValue) gpuParams["since"] = _gpuSince.Value;
-                gpuTask = TryCallAsync("render.gpu_profiles", gpuParams);
-            }
-            var countersTask = _groups.Has(StatGroups.Counters) ? TryCallAsync("perf.counters", null) : null;
-            var memoryTask = _groups.Has(StatGroups.Memory) ? TryCallAsync("perf.memory", null) : null;
-            await Task.WhenAll(new[] { statsTask, infoTask, cpuTask, gpuTask, countersTask, memoryTask }.OfType<Task<JsonNode?>>());
-            if (mine != _turn) return;
+            _window.AddGpu(gpu);
+            _gpuUnsupported = batch.GpuUnsupported;
+        }
+        // Profiles may land after the stats read, so the shown timings follow them too.
+        if (_last is null) return;
+        _last = _last with { Timings = _window.Read(), GpuUnsupported = _groups.Has(StatGroups.Gpu) && _gpuUnsupported };
+        Changed();
+    }
 
-            if (cpuTask.Result is JsonObject cpu)
-            {
-                if (cpu["profiles"] is JsonArray profiles) _window.AddCpu(profiles);
-                if (JsonNodeHelpers.TryGetInt64(cpu["cursor"], out var c)) _cpuSince = c;
-            }
-            var gpuUnsupported = false;
-            if (gpuTask?.Result is JsonObject gpu)
-            {
-                if (gpu["profiles"] is JsonArray profiles) _window.AddGpu(profiles);
-                if (JsonNodeHelpers.TryGetInt64(gpu["cursor"], out var c)) _gpuSince = c;
-                gpuUnsupported = JsonNodeHelpers.TryGetString(gpu["gpuUnavailable"], out var why) && why == "unsupported";
-            }
-            var stats = statsTask.Result as JsonObject;
-            _last = new Snapshot(
-                JsonNodeHelpers.TryGetDouble(stats?["completedFps"], out var fps) ? fps : 0.0,
-                JsonNodeHelpers.TryGetDouble(stats?["gpuFrameMs"], out var gpuMs) ? gpuMs : null,
-                infoTask.Result is JsonObject info && JsonNodeHelpers.TryGetBool(info["paused"], out var p) && p,
-                _window.Read(),
-                gpuUnsupported,
-                countersTask?.Result?["counters"] as JsonObject,
-                memoryTask?.Result as JsonObject,
-                stats?["gpuMemory"] as JsonObject);
-            Changed();
-        }
-        finally
-        {
-            _reading = false;
-        }
+    private sealed record Stats(JsonObject? Frame, JsonObject? Info, JsonObject? Counters, JsonObject? Memory);
+
+    private async Task<Stats> ReadAsync()
+    {
+        // Held from the throttled read, so a failing send is not retried every frame.
+        EditorAsync.Track(_app.HoldPassTimingAsync(_owner, _groups.Has(StatGroups.Gpu)), "frame_stats.pass_timing");
+        var statsTask = TryCallAsync("render.frame_stats", null);
+        var infoTask = TryCallAsync("app.info", null);
+        var countersTask = _groups.Has(StatGroups.Counters) ? TryCallAsync("perf.counters", null) : Task.FromResult<JsonNode?>(null);
+        var memoryTask = _groups.Has(StatGroups.Memory) ? TryCallAsync("perf.memory", null) : Task.FromResult<JsonNode?>(null);
+        await Task.WhenAll(statsTask, infoTask, countersTask, memoryTask);
+        return new Stats(
+            statsTask.Result as JsonObject,
+            infoTask.Result as JsonObject,
+            countersTask.Result?["counters"] as JsonObject,
+            memoryTask.Result as JsonObject);
+    }
+
+    private void Apply(Stats read)
+    {
+        var stats = read.Frame;
+        _last = new Snapshot(
+            JsonNodeHelpers.TryGetDouble(stats?["completedFps"], out var fps) ? fps : 0.0,
+            JsonNodeHelpers.TryGetDouble(stats?["gpuFrameMs"], out var gpuMs) ? gpuMs : null,
+            read.Info is { } info && JsonNodeHelpers.TryGetBool(info["paused"], out var p) && p,
+            _window.Read(),
+            _groups.Has(StatGroups.Gpu) && _gpuUnsupported,
+            read.Counters,
+            read.Memory,
+            stats?["gpuMemory"] as JsonObject);
+        Changed();
     }
 
     private async Task<JsonNode?> TryCallAsync(string method, JsonObject? parameters)

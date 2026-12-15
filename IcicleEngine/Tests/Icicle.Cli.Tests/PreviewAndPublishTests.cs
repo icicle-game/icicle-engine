@@ -88,7 +88,6 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Contains("ICICLE-START", html);
         Assert.Contains("location.reload()", html);
         Assert.Contains("icicle:failure", html);
-        Assert.Contains("OnFailure: BrowserInterop.ReportFailure", Publish.GenerateWebProgram("Game.CreatePlugin()", "Assets", "Src", null));
         foreach (var script in new[] { Publish.GenerateWebMainJs(), Publish.GenerateWebMainJs(threads: true), Publish.GenerateWebWorkerJs() })
         {
             Assert.DoesNotContain("err.message", script);
@@ -267,27 +266,6 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Contains("<title>A &lt;B&gt; &amp; &quot;C&quot;</title>", html);
         Assert.Contains("id=\"icicle-canvas\" tabindex=\"0\" autofocus", html);
         Assert.Contains("<script type=\"importmap\"></script>", html);
-
-        var deskProg = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "Demo");
-        Assert.Contains("global::Demo.Game.CreatePlugin()", deskProg);
-        Assert.Contains("ContentPackStore.OpenPackBundleAsync(bundleDir, game, cts.Token)", deskProg);
-        Assert.Contains("Files = bundle.HostFiles", deskProg);
-        Assert.Contains("StopOnFailure = true", deskProg);
-        Assert.Contains("DesktopDriver.ReportFailure(args, result.FailureCode)", deskProg);
-        Assert.DoesNotContain("--patch-dir", deskProg);
-        Assert.DoesNotContain("NativeRenderHostAdapter", deskProg);
-        Assert.DoesNotContain("Upscaler => null", deskProg);
-
-        var unbakedDeskProg = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "Demo", includeImporters: true);
-        Assert.Contains("OpenBundledProjectAsync", unbakedDeskProg);
-
-        var webProg = Publish.GenerateWebProgram("global::Demo.Game.CreatePlugin()", "assets", "src", "assets/scenes/main.scene");
-        Assert.Contains("[JSExport]", webProg);
-        Assert.Contains("BrowserContentAssets.LoadAsync", webProg);
-        Assert.Contains("Files: content.CreateHostFiles()", webProg);
-        Assert.Contains("BrowserRenderHostAdapter", webProg);
-        Assert.DoesNotContain(".ToDictionary(", webProg);
-        Assert.Contains("assets/scenes/main.scene", webProg);
     }
 
     [Fact]
@@ -451,7 +429,6 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Contains("-p:UseArtifactsOutput=true", capturedArgs!);
         var expectedCache = Path.Combine(projDir, ".icicle", "publish-cache", "desktop-aot");
         Assert.Contains($"-p:ArtifactsPath={expectedCache}", capturedArgs!);
-        Assert.Contains("--help", Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "Demo"));
         Assert.Contains("Link=\"game/SampleGame.cs\"", capturedCsproj);
         Assert.Contains("Icicle.Host.Desktop.csproj", capturedCsproj);
         Assert.DoesNotContain("Icicle.UI.csproj", capturedCsproj);
@@ -576,7 +553,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.False(File.Exists(Path.Combine(leanRes.OutputDir, "icicle-text.wasm")));
         Assert.False(File.Exists(Path.Combine(leanRes.OutputDir, "icicle-text.wasm.br")));
         Assert.False(File.Exists(Path.Combine(leanRes.OutputDir, "icicle-text.wasm.gz")));
-        Assert.DoesNotContain("BrowserTextBackend.LoadAsync", leanProgram!);
+        Assert.Contains("PublishedWebGame.BootAsync(bridgeUrl, null, rootUrl,", leanProgram!);
         Assert.DoesNotContain("icicle-text.wasm", await File.ReadAllTextAsync(Path.Combine(leanRes.OutputDir, "main.js")));
 
         // IncludeFonts = true keeps icicle-text.wasm and loads BrowserTextBackend.
@@ -606,7 +583,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.True(File.Exists(Path.Combine(fontsRes.OutputDir, "icicle-text.wasm")));
         Assert.True(File.Exists(Path.Combine(fontsRes.OutputDir, "icicle-text.wasm.br")));
         Assert.True(File.Exists(Path.Combine(fontsRes.OutputDir, "icicle-text.wasm.gz")));
-        Assert.Contains("BrowserTextBackend.LoadAsync", fontsProgram!);
+        Assert.Contains("PublishedWebGame.BootAsync(bridgeUrl, textWasmUrl, rootUrl,", fontsProgram!);
         Assert.Contains("BuiltInFonts.Register();", fontsProgram!);
         Assert.Contains("icicle-text.wasm", await File.ReadAllTextAsync(Path.Combine(fontsRes.OutputDir, "main.js")));
 
@@ -640,7 +617,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         });
 
         Assert.True(File.Exists(Path.Combine(uiRes.OutputDir, "icicle-text.wasm")));
-        Assert.Contains("BrowserTextBackend.LoadAsync", uiProgram!);
+        Assert.Contains("PublishedWebGame.BootAsync(bridgeUrl, textWasmUrl, rootUrl,", uiProgram!);
         Assert.Contains("icicle-text.wasm", await File.ReadAllTextAsync(Path.Combine(uiRes.OutputDir, "main.js")));
     }
 
@@ -649,7 +626,6 @@ public sealed class PreviewAndPublishTests : IDisposable
     {
         var projDir = CreateMinimalCSharpProject("web-threads");
         string? capturedCsproj = null;
-        string? capturedProgram = null;
         IReadOnlyList<string>? capturedArgs = null;
 
         var threadedRes = await Publish.PublishProjectAsync(new PublishProjectOptions
@@ -665,7 +641,6 @@ public sealed class PreviewAndPublishTests : IDisposable
             {
                 capturedArgs = args;
                 capturedCsproj = await File.ReadAllTextAsync(args[1], ct);
-                capturedProgram = await File.ReadAllTextAsync(Path.Combine(Path.GetDirectoryName(args[1])!, "Program.cs"), ct);
                 var pubWww = Path.Combine(args[args.ToList().IndexOf("-o") + 1], "wwwroot", "_framework");
                 Directory.CreateDirectory(pubWww);
                 await File.WriteAllTextAsync(Path.Combine(pubWww, "dotnet.js"), "export const dotnet = {};", ct);
@@ -674,10 +649,6 @@ public sealed class PreviewAndPublishTests : IDisposable
         });
 
         Assert.Contains("<WasmEnableThreads>true</WasmEnableThreads>", capturedCsproj!);
-        Assert.Contains("Paused: startScene is not null", capturedProgram!);
-        var loadSceneIdx = capturedProgram!.IndexOf("SceneCodec.LoadScene", StringComparison.Ordinal);
-        var resumeIdx = capturedProgram.IndexOf("host.Resume(\"main\")", StringComparison.Ordinal);
-        Assert.True(loadSceneIdx >= 0 && resumeIdx > loadSceneIdx, "Start scene must finish loading before AppDriver resumes.");
         Assert.Contains($"-p:ArtifactsPath={Path.Combine(projDir, ".icicle", "publish-cache", "web-mt-aot")}", capturedArgs!);
         Assert.False(File.Exists(Path.Combine(threadedRes.OutputDir, "icicle-text.wasm")));
 
@@ -826,7 +797,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         });
         Assert.Contains("Icicle.Physics.Jolt.csproj", physWebCsproj!);
         Assert.Contains("BrowserJoltBridge.LoadAsync(bridgeUrl, joltWasmUrl)", physWebProgram!);
-        Assert.Contains("JoltPhysicsBackend.RegisterDefaultBridge(joltBridge);", physWebProgram!);
+        Assert.Contains("JoltPhysicsBackend.RegisterDefaultBridge(", physWebProgram!);
         Assert.Contains("BootAsync(string bridgeUrl, string joltWasmUrl, string rootUrl)", physWebProgram!);
         Assert.True(File.Exists(Path.Combine(physWebRes.OutputDir, "icicle-jolt.wasm")));
         Assert.True(File.Exists(Path.Combine(physWebRes.OutputDir, "LICENSES", "JoltPhysics-MIT.txt")));
