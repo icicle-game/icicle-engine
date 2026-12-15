@@ -553,6 +553,11 @@ public static class AnimationGraphCodec
         },
     };
 
+    /// <summary>
+    /// The clip reference <paramref name="raw"/> names, prefixed with the clip kind when bare. Throws
+    /// <see cref="FormatException"/> when it is empty or names another kind, and <see cref="ArgumentException"/>
+    /// when its Asset Path is malformed.
+    /// </summary>
     public static string NormalizeClipRef(string? raw, string path)
     {
         if (string.IsNullOrWhiteSpace(raw))
@@ -568,6 +573,34 @@ public static class AnimationGraphCodec
             return trimmed;
         }
         return $"{AnimationCodec.ClipKind.Id}:{trimmed}";
+    }
+
+    /// <summary>
+    /// The value a parameter of <paramref name="type"/> holds: Float keeps it, Bool and Trigger read nonzero as 1,
+    /// and a non-finite value reads as 0.
+    /// </summary>
+    public static float NormalizeParameterValue(AnimationParameterType type, float value)
+    {
+        if (!float.IsFinite(value)) return 0f;
+        return type == AnimationParameterType.Float ? value : (value != 0f ? 1f : 0f);
+    }
+
+    /// <summary>
+    /// <paramref name="condition"/> with an op that fits a parameter of <paramref name="type"/>: a Trigger tests Set 1,
+    /// a Bool keeps Eq or Neq (any other op becomes Eq), and a Float turns Set into Gt. The value goes through
+    /// <see cref="NormalizeParameterValue"/>. Loading a graph does not apply this.
+    /// </summary>
+    public static AnimationConditionData NormalizeCondition(AnimationConditionData condition, AnimationParameterType type)
+    {
+        ArgumentNullException.ThrowIfNull(condition);
+        var op = type switch
+        {
+            AnimationParameterType.Trigger => AnimationConditionOp.Set,
+            AnimationParameterType.Bool => condition.Op is AnimationConditionOp.Eq or AnimationConditionOp.Neq ? condition.Op : AnimationConditionOp.Eq,
+            _ => condition.Op == AnimationConditionOp.Set ? AnimationConditionOp.Gt : condition.Op,
+        };
+        var value = type == AnimationParameterType.Trigger ? 1f : NormalizeParameterValue(type, condition.Value);
+        return condition with { Op = op, Value = value };
     }
 
     public static AnimationGraphData FromToml(string text, string path = "<animgraph>")
@@ -1148,8 +1181,7 @@ public static class AnimationGraphCodec
         {
             return b ? 1f : 0f;
         }
-        var f = ParseFiniteFloat(node, path, fieldLabel);
-        return type == AnimationParameterType.Float ? f : (f != 0f ? 1f : 0f);
+        return NormalizeParameterValue(type, ParseFiniteFloat(node, path, fieldLabel));
     }
 }
 

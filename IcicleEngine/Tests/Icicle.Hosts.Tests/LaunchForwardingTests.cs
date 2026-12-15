@@ -20,8 +20,16 @@ public sealed class LaunchForwardingTests : IDisposable
             Directory.Delete(_tempRoot, recursive: true);
     }
 
-    [Fact]
-    public async Task NativeAppHostForwardsWithoutConfigureThreadsAndWrapHost()
+    [Theory]
+    [InlineData(null, 1, "single", 1)]
+    [InlineData(null, 3, "parallel", 3)]
+    [InlineData(ExecutorMode.Single, 3, "single", 1)]
+    [InlineData(ExecutorMode.Parallel, 1, "parallel", 1)]
+    public async Task LaunchForwardsTheRequestAndPicksTheExecutorByThreads(
+        ExecutorMode? executor,
+        int threads,
+        string expectedExecutor,
+        int expectedThreads)
     {
         var optionalBuilt = false;
         double configuredSpeed = -1;
@@ -37,39 +45,35 @@ public sealed class LaunchForwardingTests : IDisposable
                 seenHost = ctx.Host;
                 return ValueTask.CompletedTask;
             });
-        var group = new PluginGroup("game.bundle", [optional, main]);
-        var rootPlugin = new PluginDefinition("game.root", requires: [group]);
 
         var wrappedCount = 0;
-        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        await using var started = await OpenedLaunch.StartAsync(new AppLaunchInputs
         {
-            Paused = true,
-            WatchCode = false,
-            Launch = new AppLaunchInputs
+            GamePlugin = main,
+            ExtraPlugins = [optional],
+            Mode = AppMode.Edit,
+            Without = ["game.optional"],
+            Configure = new Dictionary<string, JsonObject>
             {
-                GamePlugin = rootPlugin,
-                Without = ["game.optional"],
-                Configure = new Dictionary<string, JsonObject>
-                {
-                    ["game.main"] = new JsonObject { ["speed"] = 4.5 },
-                    ["icicle.app"] = new JsonObject { ["fixedStep"] = 0.02, ["seed"] = 999 },
-                },
-                Seed = 77u,
-                ExecutorMode = ExecutorMode.Parallel,
-                Threads = 3,
-                WrapHost = native =>
-                {
-                    wrappedCount++;
-                    return new TaggedHost(native);
-                },
+                ["game.main"] = new JsonObject { ["speed"] = 4.5 },
+                ["icicle.app"] = new JsonObject { ["fixedStep"] = 0.02, ["seed"] = 999 },
+            },
+            Seed = 77u,
+            ExecutorMode = executor,
+            Threads = threads,
+            WrapHost = native =>
+            {
+                wrappedCount++;
+                return new TaggedHost(native);
             },
         });
 
-        var app = host.TryGetApp("main")!;
+        var app = started.App;
         Assert.False(optionalBuilt);
         Assert.Equal(4.5, configuredSpeed);
-        Assert.Equal(3, app.Threads);
-        Assert.Equal("parallel", app.ExecutorKind);
+        Assert.Equal(AppMode.Edit, app.Mode);
+        Assert.Equal(expectedThreads, app.Threads);
+        Assert.Equal(expectedExecutor, app.ExecutorKind);
         Assert.Equal(77u, Convert.ToUInt32(app.World.GetResource(CoreResources.Rng)!["state"]));
         Assert.Equal(0.02f, Convert.ToSingle(app.World.GetResource(CoreResources.FixedTime)!["step"]), 3);
         Assert.IsType<TaggedHost>(seenHost);
@@ -77,60 +81,15 @@ public sealed class LaunchForwardingTests : IDisposable
     }
 
     [Fact]
-    public async Task HeadlessRunnerForwardsModeWithoutConfigureThreadsAndRejectsBadThreads()
+    public async Task LaunchRejectsFewerThanOneThread()
     {
-        var ticks = 0;
-        var optionalBuilt = false;
-        var speed = 0;
-        var optional = new PluginDefinition("game.opt", build: (_, _) => optionalBuilt = true);
-        var tick = SystemDefinition.Define("game.tick", _ => ticks++);
-        var game = new PluginDefinition(
-            "game.sim",
-            defaults: new JsonObject { ["speed"] = 1 },
-            build: (b, cfg) =>
-            {
-                speed = cfg["speed"]!.GetValue<int>();
-                b.AddSystems(CoreSchedules.Update, [tick]);
-            });
-
-        var editRes = await HeadlessRunner.RunHeadlessAsync(new RunOptions
+        var err = await Assert.ThrowsAsync<IcicleError>(() => OpenedLaunch.StartAsync(new AppLaunchInputs
         {
-            GamePlugin = game,
-            ExtraPlugins = [optional],
-            Mode = AppMode.Edit,
-            Without = ["game.opt"],
-            Configure = new Dictionary<string, JsonObject>
-            {
-                ["game.sim"] = new JsonObject { ["speed"] = 9 },
-            },
-            ExecutorMode = ExecutorMode.Parallel,
-            Threads = 2,
-            Frames = 4,
-        });
-
-        Assert.True(editRes.Ok);
-        Assert.Equal(0, editRes.ExitCode);
-        Assert.Equal(0, ticks);
-        Assert.False(optionalBuilt);
-        Assert.Equal(9, speed);
-        Assert.Equal(2, editRes.Threads);
-
-        var playRes = await HeadlessRunner.RunHeadlessAsync(new RunOptions
-        {
-            GamePlugin = game,
-            Mode = AppMode.Play,
-            Frames = 3,
-        });
-        Assert.True(playRes.Ok);
-        Assert.Equal(3, ticks);
-
-        var badThreads = await HeadlessRunner.RunHeadlessAsync(new RunOptions
-        {
-            GamePlugin = game,
+            GamePlugin = new PluginDefinition("game.sim"),
             Threads = 0,
-        });
-        Assert.False(badThreads.Ok);
-        Assert.Equal(2, badThreads.ExitCode);
+        }));
+        Assert.Equal(IcicleErrorCodes.InvalidInput, err.Code);
+        Assert.Equal(2, HeadlessRunner.ExitCodeOf(err.Code));
     }
 
     [Fact]
@@ -165,15 +124,13 @@ public sealed class LaunchForwardingTests : IDisposable
 
         var runA = await HeadlessRunner.RunHeadlessAsync(new RunOptions
         {
-            GamePath = gamePath,
-            Seed = 1u,
+            Launch = new AppLaunchInputs { GamePath = gamePath, Seed = 1u },
             Frames = 4,
             HashEvery = 2,
         });
         var runB = await HeadlessRunner.RunHeadlessAsync(new RunOptions
         {
-            GamePath = gamePath,
-            Seed = 2u,
+            Launch = new AppLaunchInputs { GamePath = gamePath, Seed = 2u },
             Frames = 4,
             HashEvery = 2,
         });
@@ -193,6 +150,62 @@ public sealed class LaunchForwardingTests : IDisposable
         Assert.Equal(0, diff.Frame);
         Assert.NotNull(diff.Differences);
         Assert.NotEmpty(diff.Differences);
+    }
+
+    [Fact]
+    public async Task PluginOnlyLaunchWorksInTheWorkingDirectoryOneShotAndWithoutFilesInTheAppHost()
+    {
+        IHostFiles? oneShotFiles = null;
+        await using (var started = await OpenedLaunch.StartAsync(new AppLaunchInputs
+        {
+            GamePlugin = new PluginDefinition("game.only"),
+            WrapHost = h => { oneShotFiles = h.Files; return h; },
+        }))
+        {
+            Assert.Equal(Directory.GetCurrentDirectory(), started.Root);
+            Assert.NotNull(oneShotFiles);
+        }
+
+        var wrapped = false;
+        IHostFiles? hostFiles = null;
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            WatchCode = false,
+            RequestFrame = static _ => { },
+            Launch = new AppLaunchInputs
+            {
+                GamePlugin = new PluginDefinition("game.only"),
+                WrapHost = h => { wrapped = true; hostFiles = h.Files; return h; },
+            },
+        });
+        Assert.True(wrapped);
+        Assert.Null(hostFiles);
+    }
+
+    [Fact]
+    public async Task GameModuleSceneResolvesFromTheWorkingDirectoryOneShotAndFromItsFolderInTheAppHost()
+    {
+        var gameFile = Path.Combine(_tempRoot, "Beside.cs");
+        await File.WriteAllTextAsync(gameFile, "public static class Beside {}\n");
+        await File.WriteAllTextAsync(Path.Combine(_tempRoot, "beside.scene"), "format = \"icicle.scene@1\"\nentities = []\n");
+        var request = new AppLaunchInputs
+        {
+            GamePath = gameFile,
+            GamePlugin = new PluginDefinition("game.beside"),
+            ScenePath = "beside.scene",
+        };
+
+        var missing = await Assert.ThrowsAsync<IcicleError>(() => OpenedLaunch.StartAsync(request));
+        Assert.Equal(IcicleErrorCodes.UnknownName, missing.Code);
+        Assert.Contains("\"beside.scene\"", missing.Message, StringComparison.Ordinal);
+
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            WatchCode = false,
+            RequestFrame = static _ => { },
+            Launch = request,
+        });
+        Assert.NotNull(host.TryGetApp("main"));
     }
 
     [Fact]

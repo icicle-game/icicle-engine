@@ -1,25 +1,28 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Core.Protocol;
 using Icicle.Gpu;
 
 namespace Icicle.Host.Native;
 
-/// <summary>Owns a started headless <see cref="Core.App"/>, its optional Roslyn revision, and any borrowed shared <see cref="IGpuDevice"/>.</summary>
+/// <summary>Owns a started headless <see cref="Core.App"/>, its optional Roslyn revision, its <see cref="OpenedLaunch"/>, and the <see cref="IGpuDevice"/> it borrowed.</summary>
 public sealed class StartedHeadlessApp : IAsyncDisposable
 {
+    private readonly OpenedLaunch _launch;
     private readonly Func<Task<IGpuDevice>?> _takeLentDevice;
     private int _disposed;
 
     internal StartedHeadlessApp(
         App app,
         LoadedGameRevision? revision,
-        string root,
+        OpenedLaunch launch,
         Func<Task<IGpuDevice>?> takeLentDevice)
     {
         App = app;
         Revision = revision;
-        Root = root;
+        Root = launch.Root ?? Directory.GetCurrentDirectory();
+        _launch = launch;
         _takeLentDevice = takeLentDevice;
     }
 
@@ -44,7 +47,8 @@ public sealed class StartedHeadlessApp : IAsyncDisposable
         finally
         {
             Revision?.Unload();
-            await NativeProjectLaunch.DestroyLentDeviceAsync(_takeLentDevice()).ConfigureAwait(false);
+            _launch.Dispose();
+            await OpenedLaunch.DestroyLentDeviceAsync(_takeLentDevice()).ConfigureAwait(false);
         }
 
         if (appError is not null)
@@ -52,39 +56,182 @@ public sealed class StartedHeadlessApp : IAsyncDisposable
     }
 }
 
-internal sealed record OpenedProjectLaunch(
-    OpenedProject Project,
-    ContentPackSet? PackSet,
-    IReadOnlyList<AssetMount> Mounts,
-    string? StartScenePath,
-    string? GameRel) : IDisposable
+/// <summary>What an App Host adds to one App it starts from an <see cref="OpenedLaunch"/>.</summary>
+internal sealed record AppStart
 {
-    public void Dispose() => PackSet?.Dispose();
+    /// <summary>The GPU device the App's Native Host lends to its Plugins.</summary>
+    public required Func<Task<IGpuDevice>> GpuDevice { get; init; }
+
+    /// <summary>Starts a bare Editor App from this Plugin instead of the Game: Play mode, Single executor, no assets, extra Plugins, Without, Configure or workers.</summary>
+    public IPlugin? Editor { get; init; }
+
+    public AppMode? Mode { get; init; }
+
+    public ExecutorMode? ExecutorMode { get; init; }
+
+    /// <summary>The code revision a Game built from source, or from <see cref="AppLaunchInputs.GameFactory"/>, gets.</summary>
+    public int Revision { get; init; } = 1;
+
+    public CodeRevisionTracker? Revisions { get; init; }
+
+    /// <summary>Lets an Edit-mode Game App on loose assets assign Asset Ids.</summary>
+    public bool AssignIds { get; init; }
+
+    public LentHostOptions? Lent { get; init; }
+
+    /// <summary>Runs once the App has started; a failure aborts the start.</summary>
+    public Func<App, Task>? Adopt { get; init; }
 }
 
-/// <summary>Shared Project / Content Pack launch mechanics used by both <see cref="HeadlessRunner"/> and <see cref="NativeAppHost"/>.</summary>
-internal static class NativeProjectLaunch
+/// <summary>
+/// The Native launch module. Opens one <see cref="AppLaunchInputs"/> request (a Project on loose assets or its Content Packs,
+/// a standalone <c>.cs</c> Game module, or a Game Plugin) and starts Apps from it with the standard Plugin roots
+/// (Inspection, Storage, assets, Game, extras), the executor default, the request's Configure and Seed, and its host wrapper.
+/// It owns the Project's Content Pack set.
+/// </summary>
+public sealed class OpenedLaunch : IDisposable
 {
-    public static bool IsContentExcluded(IReadOnlyList<string>? without) =>
-        without is { Count: > 0 } list && list.Contains(ContentDirectoryPlugin.PluginName, StringComparer.Ordinal);
+    private readonly AppLaunchInputs _request;
+    private readonly ContentPackSet? _packSet;
+    private readonly IReadOnlyList<AssetMount>? _mounts;
+    private readonly string? _codeRoot;
+    private readonly string? _entryScript;
 
-    public static async Task<OpenedProjectLaunch?> OpenAsync(
-        string gamePath,
-        bool useBaked,
-        bool requireBaked,
-        string? assetsDir,
-        IReadOnlyList<AssetMount>? mountsOverride,
-        string? sceneOverride,
-        bool needGamePath,
-        CancellationToken ct)
+    private OpenedLaunch(
+        AppLaunchInputs request,
+        OpenedProject? project,
+        ContentPackSet? packSet,
+        string? root,
+        bool baked,
+        IReadOnlyList<AssetMount>? mounts,
+        string? startScenePath,
+        string? codeRoot,
+        string? entryScript,
+        string gameLabel)
     {
-        var opened = await GameLoader.OpenProjectWithPacksAsync(gamePath, baked: useBaked, ct).ConfigureAwait(false);
+        _request = request;
+        Project = project;
+        _packSet = packSet;
+        Root = root;
+        Baked = baked;
+        _mounts = mounts;
+        StartScenePath = startScenePath;
+        _codeRoot = codeRoot;
+        _entryScript = entryScript;
+        GameLabel = gameLabel;
+    }
+
+    internal OpenedProject? Project { get; }
+    internal string? Root { get; }
+    internal bool Baked { get; }
+    internal string? StartScenePath { get; }
+    internal string GameLabel { get; }
+    internal JsonObject? SceneDocument => _request.SceneDocument;
+
+    internal bool HasGame =>
+        !string.IsNullOrEmpty(_request.GamePath) || _request.GamePlugin is not null || _request.GameFactory is not null;
+
+    private bool ContentExcluded =>
+        _request.Without is { Count: > 0 } without && without.Contains(ContentDirectoryPlugin.PluginName, StringComparer.Ordinal);
+
+    /// <summary>The executor of an App that names none: the request's, else Parallel for more than one worker thread, else Single.</summary>
+    internal static ExecutorMode ExecutorModeOf(AppLaunchInputs request) =>
+        request.ExecutorMode ?? (request.Threads is > 1 ? ExecutorMode.Parallel : ExecutorMode.Single);
+
+    /// <summary>Opens <paramref name="request"/> and starts one App from it, with its start Scene and a GPU device of its own; the handle releases all of them.</summary>
+    public static async Task<StartedHeadlessApp> StartAsync(AppLaunchInputs request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var gpuGate = new Lock();
+        Func<Task<IGpuDevice>>? gpuProvider = null;
+        Task<IGpuDevice>? lentDevice = null;
+
+        Task<IGpuDevice>? TakeLentDevice()
+        {
+            lock (gpuGate)
+            {
+                var task = lentDevice;
+                lentDevice = null;
+                return task;
+            }
+        }
+
+        Task<IGpuDevice> GetGpuDeviceAsync()
+        {
+            lock (gpuGate)
+            {
+                gpuProvider ??= SharedGpuDevice.Create(request.Gpu ?? NativeGpuFactory.Create(request.GpuAdapter));
+                var task = gpuProvider();
+                lentDevice = task;
+                return task;
+            }
+        }
+
+        // A one-shot App works in the working directory: a Game Plugin's root, and a Game module's relative Scene.
+        var cwd = Directory.GetCurrentDirectory();
+        var oneShot = string.IsNullOrEmpty(request.GamePath)
+            ? request with { Root = request.Root ?? cwd }
+            : (!Directory.Exists(request.GamePath) && request.ScenePath is { } scene
+                ? request with { ScenePath = Path.GetFullPath(scene, request.Root ?? cwd) }
+                : request);
+
+        OpenedLaunch? launch = null;
+        try
+        {
+            launch = await OpenAsync(oneShot, cancellationToken).ConfigureAwait(false);
+            var opened = launch;
+            var (app, revision) = await launch.StartAppAsync(new AppStart
+            {
+                GpuDevice = GetGpuDeviceAsync,
+                Adopt = started => opened.LoadStartSceneAsync(started, request.ScenePath, cancellationToken),
+            }, cancellationToken).ConfigureAwait(false);
+            var handle = new StartedHeadlessApp(app, revision, launch, TakeLentDevice);
+            launch = null;
+            return handle;
+        }
+        catch
+        {
+            try { launch?.Dispose(); }
+            catch { /* Best-effort abort cleanup. */ }
+            await DestroyLentDeviceAsync(TakeLentDevice()).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>Resolves the Game source, Content Packs, mounts, root and start Scene of <paramref name="request"/>, and checks its worker count.</summary>
+    internal static async Task<OpenedLaunch> OpenAsync(AppLaunchInputs request, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Threads is <= 0)
+            throw new IcicleError(IcicleErrorCodes.InvalidInput, "--threads must be at least 1.");
+
+        if (string.IsNullOrEmpty(request.GamePath))
+        {
+            // A Game Plugin's Scene is an Asset Path when baked, else a file from the root or the working directory.
+            var baked = request.Baked == true;
+            var scene = request.ScenePath is null || baked
+                ? request.ScenePath
+                : Path.GetFullPath(request.ScenePath, request.Root ?? Directory.GetCurrentDirectory());
+            return new OpenedLaunch(
+                request, null, null, request.Root, baked, request.Mounts, scene,
+                codeRoot: null, entryScript: null, request.GamePlugin?.Name ?? "game");
+        }
+
+        var opened = await GameLoader.OpenProjectWithPacksAsync(
+            request.GamePath, baked: request.Baked ?? request.AssetsDir is null, ct).ConfigureAwait(false);
         if (opened is not { Project: var project, PackSet: var packSet })
-            return null;
+        {
+            var file = Path.GetFullPath(request.GamePath);
+            var root = request.Root ?? Path.GetDirectoryName(file);
+            return new OpenedLaunch(
+                request, null, null, root, baked: false, request.Mounts,
+                request.ScenePath is null ? null : Path.GetFullPath(request.ScenePath, root ?? Directory.GetCurrentDirectory()),
+                file, file, Path.GetFileName(file));
+        }
 
         try
         {
-            if (requireBaked && !project.Baked)
+            if (request.Baked == true && !project.Baked)
             {
                 throw new IcicleError(
                     IcicleErrorCodes.InvalidInput,
@@ -92,20 +239,28 @@ internal static class NativeProjectLaunch
                     hint: "Run `icicle bake` first or omit --baked.");
             }
 
-            var mounts = mountsOverride ?? (project.Baked
+            var mounts = request.Mounts ?? (project.Baked
                 ? AssetMounts.ContentMounts(project.Root, project.Manifest)
-                : AssetMounts.ProjectMounts(project.Root, project.Manifest, assetsDir is null ? null : Path.GetFullPath(assetsDir)));
-
-            var gameRel = needGamePath
+                : AssetMounts.ProjectMounts(project.Root, project.Manifest, request.AssetsDir is null ? null : Path.GetFullPath(request.AssetsDir)));
+            var gameRel = request.GamePlugin is null && request.GameFactory is null
                 ? await project.GetGamePathAsync().ConfigureAwait(false)
                 : null;
-
-            var startRel = sceneOverride ?? await project.GetStartScenePathAsync().ConfigureAwait(false);
+            var startRel = request.ScenePath ?? await project.GetStartScenePathAsync().ConfigureAwait(false);
             var startScene = startRel is null
                 ? null
                 : (project.Baked ? startRel : GameLoader.SceneFileOf(project, startRel));
 
-            return new OpenedProjectLaunch(project, packSet, mounts, startScene, gameRel);
+            return new OpenedLaunch(
+                request,
+                project,
+                packSet,
+                request.Root ?? project.Root,
+                project.Baked,
+                mounts,
+                startScene,
+                Path.Combine(project.Root, project.Manifest.CodeDir),
+                gameRel is null ? null : Path.Combine(project.Root, gameRel),
+                request.GamePlugin?.Name ?? gameRel ?? project.Manifest.Game);
         }
         catch
         {
@@ -114,106 +269,145 @@ internal static class NativeProjectLaunch
         }
     }
 
-    public static IHostFiles? ResolveHostFiles(
-        bool baked,
-        ContentPackSet? packSet,
-        IReadOnlyList<AssetMount>? mounts,
-        IReadOnlyList<string>? without,
-        IHostFiles? explicitFiles = null)
+    /// <summary>Builds and starts one App; an App that fails to start is disposed and its code revision unloaded.</summary>
+    internal async Task<(App App, LoadedGameRevision? Revision)> StartAppAsync(AppStart start, CancellationToken ct)
     {
-        if (explicitFiles is not null)
-            return explicitFiles;
-        return baked && packSet is not null && mounts is { Count: > 0 } && !IsContentExcluded(without)
-            ? packSet.CreateHostFiles()
-            : null;
-    }
-
-    public static PluginRef? TryCreateAssetPlugin(
-        bool baked,
-        ContentPackSet? packSet,
-        IReadOnlyList<AssetMount>? mounts,
-        IReadOnlyList<string>? without,
-        bool ownsPackSet,
-        out bool tookPackSet)
-    {
-        tookPackSet = false;
-        if (mounts is not { Count: > 0 })
-            return null;
-        if (!baked)
-            return AssetDirectoryPlugin.Create(mounts);
-        if (IsContentExcluded(without))
-            return new PluginDefinition(ContentDirectoryPlugin.PluginName);
-        if (packSet is not null)
+        ArgumentNullException.ThrowIfNull(start);
+        LoadedGameRevision? revision = null;
+        App? app = null;
+        try
         {
-            tookPackSet = ownsPackSet;
-            return ContentDirectoryPlugin.Create(packSet, mounts, ownsPackSet);
+            var game = start.Editor is null;
+            IPlugin plugin;
+            if (start.Editor is not null)
+            {
+                plugin = start.Editor;
+            }
+            else if (_request.GameFactory is not null)
+            {
+                plugin = _request.GameFactory(start.Revision);
+            }
+            else if (_request.GamePlugin is not null)
+            {
+                plugin = _request.GamePlugin;
+            }
+            else if (_codeRoot is not null)
+            {
+                if (Project is null && !File.Exists(_codeRoot))
+                {
+                    throw new IcicleError(
+                        IcicleErrorCodes.InvalidInput,
+                        $"Cannot load the Game \"{_request.GamePath}\": path does not exist.");
+                }
+                revision = GameLoader.LoadFromSource(_codeRoot, _entryScript, start.Revision, start.Revisions);
+                plugin = revision.Plugin;
+            }
+            else
+            {
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, "Name the Game plugin, source file, or Project directory to run.");
+            }
+
+            var mode = game ? start.Mode ?? _request.Mode : AppMode.Play;
+            var lent = start.Lent;
+            var host = new NativeHost(new NativeHostOptions
+            {
+                Name = lent?.Name ?? "native",
+                Root = Root,
+                Files = game ? HostFiles() : null,
+                AssignIds = start.AssignIds && game && !Baked && mode == AppMode.Edit,
+                Input = lent?.Input,
+                Audio = lent?.Audio,
+                Storage = (Project?.Manifest.StorageId ?? _request.StorageId) is { } storageId && lent?.ProjectStorage is { } projectStorage
+                    ? projectStorage(storageId)
+                    : lent?.Storage,
+                FontFallback = lent?.FontFallback,
+                Upscaler = lent?.Upscaler,
+                GpuDevice = start.GpuDevice,
+                PresentationTargets = lent?.PresentationTargets,
+            });
+
+            List<PluginRef> plugins = [InspectionPlugin.Instance, StoragePlugin.Instance];
+            if (game && AssetPlugin() is { } assets)
+                plugins.Add(assets);
+            plugins.Add(PluginRef.From(plugin));
+            if (game && _request.ExtraPlugins is { Count: > 0 } extras)
+                plugins.AddRange(extras);
+
+            app = App.Create(new AppOptions(
+                plugins,
+                Host: _request.WrapHost?.Invoke(host) ?? host,
+                ExecutorMode: game ? start.ExecutorMode ?? ExecutorModeOf(_request) : ExecutorMode.Single,
+                Workers: game ? _request.Threads : null,
+                Without: game ? _request.Without : null,
+                Configure: MergeConfigure(game ? _request.Configure : null, _request.Seed),
+                Mode: mode));
+            revision?.LogWarnings(app);
+            await app.StartAsync(ct).ConfigureAwait(false);
+            if (start.Adopt is not null)
+                await start.Adopt(app).ConfigureAwait(false);
+            return (app, revision);
         }
-        return ContentDirectoryPlugin.Create(mounts);
+        catch
+        {
+            if (app is not null)
+            {
+                try { await app.DisposeAsync().ConfigureAwait(false); }
+                catch { /* Keep the start error; the rest is released below. */ }
+            }
+            try { revision?.Unload(); }
+            catch { /* Best-effort abort cleanup. */ }
+            throw;
+        }
     }
 
-    public static string NormalizePackagedScenePath(string scenePath, string root)
+    internal bool SceneExists(string scenePath)
     {
-        var rel = Path.IsPathRooted(scenePath)
-            ? Path.GetRelativePath(root, scenePath).Replace('\\', '/')
-            : scenePath;
-        return AssetPath.Normalize(rel);
-    }
-
-    public static bool SceneExists(
-        bool baked,
-        ContentPackSet? packSet,
-        OpenedProject? project,
-        string? root,
-        string scenePath)
-    {
-        var baseRoot = project?.Root ?? root ?? ".";
-        if (baked && packSet is not null)
+        var baseRoot = SceneBaseRoot;
+        if (Baked && _packSet is not null)
         {
             var rel = Path.IsPathRooted(scenePath)
                 ? Path.GetRelativePath(baseRoot, scenePath).Replace('\\', '/')
                 : scenePath;
-            return AssetPath.TryNormalize(rel, out var norm) && packSet.Index.ContainsAsset(norm);
+            return AssetPath.TryNormalize(rel, out var norm) && _packSet.Index.ContainsAsset(norm);
         }
-        var full = project is not null
-            ? GameLoader.SceneFileOf(project, scenePath)
-            : Path.GetFullPath(scenePath, baseRoot);
-        return File.Exists(full);
+        return File.Exists(Path.GetFullPath(scenePath, baseRoot));
     }
 
-    public static Task<JsonObject> ReadSceneAsync(
-        App app,
-        bool baked,
-        OpenedProject? project,
-        string? root,
-        string scenePath,
-        string displayName,
-        CancellationToken ct)
+    /// <summary>Reads a Scene from the packs or the loose files and replaces <paramref name="app"/>'s World with it.</summary>
+    internal async Task LoadSceneAsync(App app, string scenePath, string displayName, CancellationToken ct)
     {
-        var baseRoot = project?.Root ?? root ?? ".";
-        if (baked)
+        var baseRoot = SceneBaseRoot;
+        JsonObject raw;
+        if (Baked)
         {
-            var norm = NormalizePackagedScenePath(scenePath, baseRoot);
-            return ProjectManifestCodec.ReadSceneRawAsync(
+            var rel = Path.IsPathRooted(scenePath)
+                ? Path.GetRelativePath(baseRoot, scenePath).Replace('\\', '/')
+                : scenePath;
+            var norm = AssetPath.Normalize(rel);
+            raw = await ProjectManifestCodec.ReadSceneRawAsync(
                 norm,
-                async () => Encoding.UTF8.GetString(await app.Assets.ReadFileAsync(norm, ct).ConfigureAwait(false)));
+                async () => Encoding.UTF8.GetString(await app.Assets.ReadFileAsync(norm, ct).ConfigureAwait(false))).ConfigureAwait(false);
         }
-
-        var full = project is not null
-            ? GameLoader.SceneFileOf(project, scenePath)
-            : Path.GetFullPath(scenePath, baseRoot);
-        return ProjectManifestCodec.ReadSceneRawAsync(
-            displayName,
-            async () =>
-            {
-                try { return await File.ReadAllTextAsync(full, Encoding.UTF8, ct).ConfigureAwait(false); }
-                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        else
+        {
+            var full = Path.GetFullPath(scenePath, baseRoot);
+            raw = await ProjectManifestCodec.ReadSceneRawAsync(
+                displayName,
+                async () =>
                 {
-                    throw new NotFoundError($"No scene \"{displayName}\".", ex);
-                }
-            });
+                    try { return await File.ReadAllTextAsync(full, Encoding.UTF8, ct).ConfigureAwait(false); }
+                    catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                    {
+                        throw new NotFoundError($"No scene \"{displayName}\".", ex);
+                    }
+                }).ConfigureAwait(false);
+        }
+        SceneCodec.LoadScene(app.World, raw, SceneLoadMode.Replace);
     }
 
-    public static async Task DestroyLentDeviceAsync(Task<IGpuDevice>? lent)
+    public void Dispose() => _packSet?.Dispose();
+
+    internal static async Task DestroyLentDeviceAsync(Task<IGpuDevice>? lent)
     {
         if (lent is null)
             return;
@@ -226,5 +420,54 @@ internal static class NativeProjectLaunch
         {
             // Ignore device loss or init failure on shutdown.
         }
+    }
+
+    private string SceneBaseRoot => Project?.Root ?? Root ?? Directory.GetCurrentDirectory();
+
+    private Task LoadStartSceneAsync(App app, string? askedPath, CancellationToken ct)
+    {
+        if (_request.SceneDocument is not null)
+        {
+            SceneCodec.LoadScene(app.World, _request.SceneDocument, SceneLoadMode.Replace);
+            return Task.CompletedTask;
+        }
+        return StartScenePath is null
+            ? Task.CompletedTask
+            : LoadSceneAsync(app, StartScenePath, askedPath ?? StartScenePath, ct);
+    }
+
+    private IHostFiles? HostFiles() =>
+        _request.Files ?? (Baked && _packSet is not null && _mounts is { Count: > 0 } && !ContentExcluded
+            ? _packSet.CreateHostFiles()
+            : null);
+
+    private PluginRef? AssetPlugin()
+    {
+        if (_mounts is not { Count: > 0 })
+            return null;
+        if (!Baked)
+            return AssetDirectoryPlugin.Create(_mounts);
+        if (ContentExcluded)
+            return new PluginDefinition(ContentDirectoryPlugin.PluginName);
+        return _packSet is not null
+            ? ContentDirectoryPlugin.Create(_packSet, _mounts, ownsPackSet: false)
+            : ContentDirectoryPlugin.Create(_mounts);
+    }
+
+    private static Dictionary<string, JsonObject> MergeConfigure(IReadOnlyDictionary<string, JsonObject>? configure, uint seed)
+    {
+        var merged = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+        if (configure is not null)
+        {
+            foreach (var (key, value) in configure)
+                merged[key] = (JsonObject)value.DeepClone();
+        }
+        if (!merged.TryGetValue("icicle.app", out var appCfg))
+        {
+            appCfg = new JsonObject();
+            merged["icicle.app"] = appCfg;
+        }
+        appCfg["seed"] = seed;
+        return merged;
     }
 }

@@ -59,15 +59,8 @@ public static class EnvMapImporter
 
     private static async Task<IReadOnlyDictionary<string, byte[]>> ImportAsync(ImportContext ctx)
     {
-        var s = ctx.Settings;
-        var ed = ImporterSettings.ReadNumber(s["exposure"]);
-        var exposure = double.IsFinite(ed)
-            ? (float)Math.Clamp(ed, -16.0, 16.0)
-            : 0f;
-        var md = ImporterSettings.ReadNumber(s["maxLuminance"]);
-        var maxLum = double.IsFinite(md) && md > 0
-            ? (float)Math.Clamp(md, 1.0, EnvMapCache.RgbMMaxRange)
-            : EnvMapCache.RgbMMaxRange;
+        var exposure = (float)ctx.Values.Number("exposure")!.Value;
+        var maxLum = (float)ctx.Values.Number("maxLuminance")!.Value;
 
         var sourceBytes = await ctx.ReadAsync(ctx.Path).ConfigureAwait(false);
         var hdr = DecodeHdr(ctx.Path, sourceBytes);
