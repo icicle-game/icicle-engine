@@ -11,12 +11,15 @@ public enum TexturePlaceholder
 public readonly record struct TexturePlacementResult(bool Placed, int Width, string? Reason);
 
 /// <summary>
-/// One Texture Table key and the Texture Page entry it points at. <see cref="Replace"/> places the new Texture before it
+/// One Texture Table key and the Texture Page entry placed under it. <see cref="Replace"/> places the new Texture before it
 /// frees the old one, and leaves the old one placed when placing the new one throws. <see cref="Release"/> frees the
 /// entry at most once and points the key at a placeholder; it changes nothing once the pages' GPU Session has ended.
+/// An atlas entry moves when its group is repacked: the owner forwards those moves to <see cref="Moved"/>.
 /// </summary>
 public sealed class TexturePlacement(TexturePages pages, TextureTable table, string key)
 {
+    private TextureTableEntry? _entry;
+
     /// <summary>The key's Texture Handle while a Texture is placed; 0 otherwise.</summary>
     public uint Handle { get; private set; }
 
@@ -41,7 +44,7 @@ public sealed class TexturePlacement(TexturePages pages, TextureTable table, str
             }
             catch (ArgumentOutOfRangeException ex)
             {
-                if (Handle != 0u)
+                if (_entry is not null)
                 {
                     Release(TexturePlaceholder.White);
                     continue;
@@ -57,7 +60,6 @@ public sealed class TexturePlacement(TexturePages pages, TextureTable table, str
                 };
             }
         }
-        var old = Handle != 0u ? table.EntryOf(Handle) : null;
         try
         {
             table.Place(key, next);
@@ -67,6 +69,8 @@ public sealed class TexturePlacement(TexturePages pages, TextureTable table, str
             pages.Remove(next);
             throw;
         }
+        var old = _entry;
+        _entry = next;
         Handle = table.HandleOf(key);
         if (old is not null) pages.Remove(old);
         return new TexturePlacementResult(true, candidate.Width, firstReason);
@@ -75,7 +79,8 @@ public sealed class TexturePlacement(TexturePages pages, TextureTable table, str
     /// <summary>Frees the placed Texture, if any, and points the key at <paramref name="placeholder"/>.</summary>
     public void Release(TexturePlaceholder placeholder)
     {
-        var entry = Handle != 0u ? table.EntryOf(Handle) : null;
+        var entry = _entry;
+        _entry = null;
         Handle = 0u;
         if (!pages.IsLive) return;
         if (entry is not null) pages.Remove(entry);
@@ -83,5 +88,11 @@ public sealed class TexturePlacement(TexturePages pages, TextureTable table, str
             : pages.TryGetWhite(out var white) ? white
             : null;
         if (fallback is not null) table.Place(key, fallback);
+    }
+
+    /// <summary>Follows the placed entry when a repack of its atlas moved it.</summary>
+    internal void Moved(IReadOnlyDictionary<TextureTableEntry, TextureTableEntry> moves)
+    {
+        if (_entry is not null && moves.TryGetValue(_entry, out var to)) _entry = to;
     }
 }

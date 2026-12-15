@@ -85,7 +85,11 @@ public sealed class AssetResidency : IDisposable
             pages.Budgets = texBudgets;
         }
 
-        pages.OnRepack = textures.Move;
+        pages.OnRepack = moves =>
+        {
+            textures.Move(moves);
+            foreach (var placement in _residentTextures.Values) placement.Moved(moves);
+        };
 
         // Upload any already-ready assets on session creation / rebuild after device loss.
         SyncExisting();

@@ -156,9 +156,6 @@ public sealed class TextureTable : ITextureHandleResolver, IDisposable
         }
     }
 
-    /// <summary>The entry <paramref name="handle"/> points at, kept current across <see cref="Move"/>.</summary>
-    internal TextureTableEntry? EntryOf(uint handle) => _entries[(int)handle];
-
     /// <summary>Physical size in meters (<c>sourceSize / pixelsPerUnit</c>), or <c>(0, 0)</c> when unset.</summary>
     public (float Width, float Height) SizeOf(uint handle) =>
         handle < (uint)_entries.Count ? (_entries[(int)handle]?.Size ?? (0f, 0f)) : (0f, 0f);

@@ -28,6 +28,17 @@ public sealed class TexturePlacementTests
         };
     }
 
+    private static BakedTexture Sprite(int width, int height) => new()
+    {
+        ColorSpace = TextureColorSpace.Srgb,
+        Usage = TextureUsage.Atlas,
+        Sampler = SamplerKind.NearestClamp,
+        SourceSize = (width, height),
+        Width = width,
+        Height = height,
+        Levels = [new byte[width * height * 4]],
+    };
+
     private static int Used(TexturePages pages, TexturePageGroup group) =>
         pages.Stats().Single(s => s.Key == group.Key).Layers.Used;
 
@@ -232,5 +243,51 @@ public sealed class TexturePlacementTests
 
         Assert.Equal(0u, placement.Handle);
         Assert.Equal(0, Used(pages, Wrap4));
+    }
+
+    [Fact]
+    public void Release_FreesTheTextureThisPlacementPlacedEvenWhenAnotherHasTakenItsKey()
+    {
+        using var device = new FaultingGpuDevice();
+        using var session = GpuSession.CreateBorrowed(device);
+        using var pages = SmallPages(session);
+        using var table = new TextureTable();
+        var first = new TexturePlacement(pages, table, "test:key");
+        var second = new TexturePlacement(pages, table, "test:key");
+        first.Replace(Wrap(4));
+        second.Replace(Wrap(4));
+        var secondLayer = Slot(table, second.Handle).Layer;
+
+        first.Release(TexturePlaceholder.White);
+        var third = new TexturePlacement(pages, table, "test:third");
+        third.Replace(Wrap(4));
+
+        Assert.NotEqual(secondLayer, Slot(table, third.Handle).Layer);
+        Assert.Equal(2, Used(pages, Wrap4));
+    }
+
+    [Fact]
+    public void Moved_KeepsAnAtlasEntryFreeableAfterARepackMovedIt()
+    {
+        using var device = new FaultingGpuDevice();
+        using var session = GpuSession.CreateBorrowed(device);
+        using var pages = SmallPages(session);
+        using var table = new TextureTable(pages.White);
+        var first = new TexturePlacement(pages, table, "test:first");
+        var second = new TexturePlacement(pages, table, "test:second");
+        pages.OnRepack = moves =>
+        {
+            table.Move(moves);
+            second.Moved(moves);
+        };
+        first.Replace(Sprite(12, 4));
+        second.Replace(Sprite(12, 4));
+        first.Release(TexturePlaceholder.White);
+
+        // No shelf fits a 12x8 sprite, so the atlas is repacked first: the second sprite moves up to the top row.
+        new TexturePlacement(pages, table, "test:third").Replace(Sprite(12, 8));
+        second.Release(TexturePlaceholder.White);
+
+        Assert.Equal(0, pages.Holes(2).Single().Y);
     }
 }

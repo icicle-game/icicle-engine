@@ -249,7 +249,7 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
                 var placement = new TexturePlacement(pages, textures, $"icicle.reflProbe:{keyIndex}");
                 var placed = placement.Replace(env.ToBakedTexture());
                 if (!placed.Placed)
-                    throw new InvalidOperationException($"A reflection probe environment map has no room in its Texture Page Group: {placed.Reason}");
+                    throw new ArgumentOutOfRangeException(null, placed.Reason);
                 _freeKeyIndices.Pop();
                 _gpuSlots[env] = new GpuSlot(keyIndex, placement);
             }

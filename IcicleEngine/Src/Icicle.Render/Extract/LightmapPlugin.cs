@@ -113,7 +113,7 @@ public sealed class LightmapRuntimeStore : IDisposable
             var placement = new TexturePlacement(renderer.Pages, renderer.Textures, $"icicle.lightmap:atlas-{i}");
             var placed = placement.Replace(Atlases[i].Texture);
             if (!placed.Placed)
-                throw new InvalidOperationException($"Lightmap atlas {i} has no room in its Texture Page Group: {placed.Reason}");
+                throw new ArgumentOutOfRangeException(null, placed.Reason);
             _placements.Add(placement);
         }
         if (_placements.Count > 0)

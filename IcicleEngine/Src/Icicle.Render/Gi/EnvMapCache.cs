@@ -163,7 +163,7 @@ public sealed class EnvMapCache : IDisposable
     {
         var placed = _placement.Replace(tex);
         if (!placed.Placed)
-            throw new InvalidOperationException($"The environment map has no room in its Texture Page Group: {placed.Reason}");
+            throw new ArgumentOutOfRangeException(null, placed.Reason);
     }
 
     public void Release()
