@@ -417,7 +417,6 @@ public static partial class RenderPlugin
             state.Draws = state.Graph.DrawCount;
             state.Dispatches = state.Graph.DispatchCount;
             state.Passes = state.Graph.RecordedPassCount;
-            state.Snapshot = null;
 
             if (PostFrameHooks.TryGetValue(world, out var postFrameHooks))
                 postFrameHooks.RunAll();
@@ -621,7 +620,7 @@ public static partial class RenderPlugin
             var state = Renderer.StateOf(Renderer.RenderingOf(ctx.App));
             if (!state.Windows.All.Any(static w => w.LastTarget is not null))
                 throw Renderer.NoFrameYet();
-            return SerializeSnapshot(state.Snapshot ?? state.Graph.Snapshot());
+            return SerializeSnapshot(state.Graph.Snapshot());
         });
 
     public static InspectionMethodDefinition FrameStatsMethod { get; } = InspectionMethodDefinition.DefineSync(
