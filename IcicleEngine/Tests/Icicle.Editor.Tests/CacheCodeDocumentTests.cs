@@ -788,6 +788,38 @@ public sealed class CacheCodeDocumentTests
         Assert.Equal(expectedCalls + 1, SizeCalls());
     }
 
+    [Theory]
+    [InlineData(IcicleErrorCodes.Busy, 2)]
+    [InlineData(IcicleErrorCodes.BadState, 1)]
+    public async Task ClearingALayerIsSentAgainOnlyAfterATransientFailure(string code, int expectedClears)
+    {
+        var failing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cleared = 0;
+        var (session, calls) = LeaseApp("main", async (_, p, _) =>
+        {
+            if (p["shapes"] is not JsonArray { Count: 0 } || Interlocked.Increment(ref cleared) > 1) return null;
+            await failing.Task;
+            throw new IcicleError(code, "the first clear fails");
+        });
+        var marker = session.LeaseLayer("drops", "editor.drop:main");
+        marker.Draw(["main"], new MarkerKey(1.0), static k => new JsonArray(k.X));
+        int Clears()
+        {
+            lock (calls) return calls.Count(static c => c.Params["shapes"] is JsonArray { Count: 0 });
+        }
+
+        marker.Clear();
+        marker.Clear();
+        Assert.Equal(1, Clears());
+        failing.SetResult();
+        for (var i = 0; i < 10; i++)
+        {
+            await Task.Delay(10);
+            marker.Clear();
+        }
+        Assert.Equal(expectedClears, Clears());
+    }
+
     [Fact]
     public async Task AWindowAddedAgainAfterATransientFailureGetsAllItsStateAgain()
     {
@@ -869,7 +901,7 @@ public sealed class CacheCodeDocumentTests
         outline.Highlight(windows, [], 1, UiColor.White);
         hidden.Hide([]);
         Assert.Equal(["render.debug_draw", "render.set_highlight", "render.set_hidden"], calls.Select(static c => c.Method));
-        Assert.Null(calls[0].Params["shapes"]);
+        Assert.Empty(calls[0].Params["shapes"]!.AsArray());
         Assert.Empty(calls[1].Params["entities"]!.AsArray());
 
         // A replaced App has nothing to clear, and gets everything else again.

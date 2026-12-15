@@ -176,8 +176,10 @@ public sealed class WindowLease : RenderLease
 public sealed class LayerLease : RenderLease
 {
     private readonly LeaseSlot<HighlightKey> _highlight = new();
+    private readonly LeaseSlot<EmptyLayer> _empty = new();
     private ILeaseSlot? _draw;
     private bool _outlining;
+    private bool _clearing;
 
     internal LayerLease(AppSession app, string owner, string layer)
         : base(app, owner)
@@ -220,6 +222,8 @@ public sealed class LayerLease : RenderLease
             slot = new LeaseSlot<DrawKey<TShapes>>();
             _draw = slot;
         }
+        _clearing = false;
+        _empty.Reset();
         slot.Send(App, "render.debug_draw", Layer, new DrawKey<TShapes>(windows, shapes, build), static (layer, k) => new JsonObject
         {
             ["windows"] = WindowsJson(k.Windows),
@@ -228,18 +232,29 @@ public sealed class LayerLease : RenderLease
         });
     }
 
-    /// <summary>Removes the Debug Draw layer if this lease drew it on the App.</summary>
+    /// <summary>Empties the Debug Draw layer if this lease drew it on the App.</summary>
     public void Clear()
     {
-        if (_draw is not { Held: true } drawn) return;
-        drawn.Reset();
-        EditorAsync.Track(App.CallAsync("render.debug_draw", new JsonObject { ["layer"] = Layer, ["shapes"] = null }), "lease:render.debug_draw");
+        if (_draw is { Held: true } drawn)
+        {
+            drawn.Reset();
+            _clearing = true;
+        }
+        // Drawing nothing is the App's own default, so only a layer this lease drew is emptied.
+        if (!_clearing) return;
+        _empty.Send(App, "render.debug_draw", Layer, default, static (layer, _) => new JsonObject
+        {
+            ["layer"] = layer,
+            ["shapes"] = new JsonArray(),
+        });
     }
 
     internal override void Reset()
     {
         _outlining = false;
+        _clearing = false;
         _highlight.Reset();
+        _empty.Reset();
         _draw?.Reset();
     }
 
@@ -281,6 +296,8 @@ public sealed class LayerLease : RenderLease
 
     private static bool SameWindows(ImmutableArray<string> a, ImmutableArray<string> b) =>
         a == b || a.AsSpan().SequenceEqual(b.AsSpan());
+
+    private readonly record struct EmptyLayer;
 }
 
 /// <summary>One owner's App-wide state: the Render Hiding set.</summary>
