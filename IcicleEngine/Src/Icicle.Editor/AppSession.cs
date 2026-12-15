@@ -249,7 +249,10 @@ public sealed class AppSession
         }
     }
 
-    // Only a transient failure is worth resending; any other one would fail the same way on every frame.
+    /// <summary>
+    /// Whether <paramref name="ex"/> is worth sending again: a lost connection, a timeout, a busy App, I/O, or
+    /// cancellation. Any other failure would fail the same way on every frame.
+    /// </summary>
     internal static bool IsTransient(Exception ex) => ex switch
     {
         IcicleError err => err.Code is IcicleErrorCodes.Disconnected or IcicleErrorCodes.Timeout or IcicleErrorCodes.Busy,

@@ -148,4 +148,31 @@ public sealed class AppPollTests
         overlay.Frame(2000.0, shown: false);
         Assert.Empty(rpc.Calls);
     }
+
+    public static TheoryData<Exception, bool, bool> Failures() => new()
+    {
+        { new IcicleError(IcicleErrorCodes.Disconnected, "gone"), true, true },
+        { new IcicleError(IcicleErrorCodes.Timeout, "slow"), true, true },
+        { new IcicleError(IcicleErrorCodes.Busy, "busy"), true, true },
+        { new IOException("pipe"), true, true },
+        { new TimeoutException("slow"), true, true },
+        { new OperationCanceledException("stopped"), true, true },
+        { new IcicleError(IcicleErrorCodes.MethodNotFound, "no method"), false, true },
+        { new IcicleError(IcicleErrorCodes.NotFound, "no target"), false, true },
+        { new IcicleError(IcicleErrorCodes.BadState, "not now"), false, true },
+        { new IcicleError(IcicleErrorCodes.Forbidden, "read-only"), false, true },
+        { new UnauthorizedAccessException("denied"), false, true },
+        { new AggregateException(new IOException("pipe"), new IcicleError(IcicleErrorCodes.NotFound, "no target")), false, true },
+        { new IcicleError(IcicleErrorCodes.InvalidParams, "bad"), false, false },
+        { new InvalidOperationException("bug"), false, false },
+        { new AggregateException(new IOException("pipe"), new InvalidOperationException("bug")), false, false },
+    };
+
+    [Theory]
+    [MemberData(nameof(Failures))]
+    public void TransientFailuresAreExpectedBoundaryErrorsAndOnlyTheseRefusalsJoinThem(Exception error, bool transient, bool expected)
+    {
+        Assert.Equal(transient, AppSession.IsTransient(error));
+        Assert.Equal(expected, EditorAsync.IsExpectedBoundaryError(error));
+    }
 }
