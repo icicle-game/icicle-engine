@@ -210,30 +210,39 @@ public sealed class InspectionServer
             throw IcicleError.UnknownMethod(method, _methods.Keys);
 
         var effect = InspectionEffectExtensions.CallEffect(def.Effect, def.WriteParams, parameters);
-        return await RunMethodAsync(
-            def.Id,
-            def.Effect,
-            def.WriteParams,
-            def.ParamsSchema,
-            parameters,
-            opts.ReadOnly,
-            async () =>
-            {
-                // Only a call that ran can have changed anything; one rejected for read-only or bad params did not.
-                try
+        // The App releases its World only after this call, its epilogue included, has ended.
+        var counted = _app.BeginCall();
+        try
+        {
+            return await RunMethodAsync(
+                def.Id,
+                def.Effect,
+                def.WriteParams,
+                def.ParamsSchema,
+                parameters,
+                opts.ReadOnly,
+                async () =>
                 {
-                    return await def.InvokeAsync(parameters, new InspectionContext(_app, conn)).ConfigureAwait(false);
-                }
-                finally
-                {
-                    if (effect != InspectionEffect.Read)
+                    // Only a call that ran can have changed anything; one rejected for read-only or bad params did not.
+                    try
                     {
-                        Interlocked.Increment(ref _changeVersion);
-                        PollSubscriptions(_app);
-                        _app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+                        return await def.InvokeAsync(parameters, new InspectionContext(_app, conn)).ConfigureAwait(false);
                     }
-                }
-            }).ConfigureAwait(false);
+                    finally
+                    {
+                        if (effect != InspectionEffect.Read)
+                        {
+                            Interlocked.Increment(ref _changeVersion);
+                            PollSubscriptions(_app);
+                            _app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+                        }
+                    }
+                }).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (counted) _app.EndCall();
+        }
     }
 
     public Task<string?> HandleMessageAsync(string message, InspectionServeOptions? options = null) =>

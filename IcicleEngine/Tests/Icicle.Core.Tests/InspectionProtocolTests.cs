@@ -95,6 +95,38 @@ public sealed class InspectionProtocolTests
     }
 
     [Fact]
+    public async Task DisposeReleasesTheWorldOnlyAfterAnInspectionCallRunningOnAnotherThreadEnds()
+    {
+        using var inCall = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var held = InspectionMethodDefinition.DefineSync(
+            "test.held",
+            "Holds until released, then reads the World.",
+            InspectionEffect.Control,
+            JsonSchemaValidator.EmptyObjectSchema(),
+            JsonSchemaValidator.OpenObjectSchema(),
+            (_, ctx) =>
+            {
+                inCall.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+                return new JsonObject { ["frame"] = (uint)ctx.App.World.GetResource(CoreResources.Time)["frame"]! };
+            });
+        var app = CreateApp(extra: new PluginDefinition("test.hold", register: [held]));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var call = Task.Run(() => client.CallAsync("test.held"));
+        Assert.True(inCall.Wait(TimeSpan.FromSeconds(10)));
+        var disposing = app.DisposeAsync().AsTask();
+        var first = await Task.WhenAny(disposing, Task.Delay(300));
+        release.Set();
+
+        Assert.NotSame(disposing, first);
+        await call.WaitAsync(TimeSpan.FromSeconds(10));
+        await disposing.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
     public async Task AppInfoFrameIsTheSimulationFrameThatEditModeStepsDoNotAdvance_AndItsSummarySaysSo()
     {
         await using var app = CreateApp(AppMode.Edit);
