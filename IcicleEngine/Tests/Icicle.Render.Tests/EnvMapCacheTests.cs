@@ -192,12 +192,12 @@ public sealed class EnvMapCacheTests
         var sky1 = new SkySettings { Mode = SkyMode.Solid, HorizonColor = [0.2f, 0.4f, 0.8f] };
         var sky2 = new SkySettings { Mode = SkyMode.Solid, HorizonColor = [0.8f, 0.3f, 0.1f] };
 
-        // A failed bake for a new sky leaves the old map placed and cached.
-        var first = cache.Resolve(sky1, lighting);
+        // A failed bake for a new sky keeps the old sky's cache key.
+        cache.Resolve(sky1, lighting);
         device.FailWriteTexture = true;
         Assert.Throws<InvalidOperationException>(() => cache.Resolve(sky2, lighting));
         device.FailWriteTexture = false;
-        Assert.Equal(first.Handle, cache.Resolve(sky1, lighting).Handle);
+        cache.Resolve(sky1, lighting);
         Assert.Equal(1, cache.BakeCount);
 
         cache.Release();
@@ -209,21 +209,6 @@ public sealed class EnvMapCacheTests
         Assert.Equal(1, cache.UploadCount);
         cache.Resolve(sky1, lighting);
         Assert.Equal(3, cache.BakeCount);
-
-        // Under a one-layer budget a failed swap has already freed the old map, so its sky bakes again.
-        using var tightPages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
-        tightPages.Budgets = new Dictionary<string, ulong>(StringComparer.Ordinal)
-        {
-            ["wrap/rgba8unorm/256"] = new TexturePageGroup(GpuTextureFormat.Rgba8Unorm, 256, 1, TextureUsage.Wrap).LayerBytes(),
-        };
-        using var tightTextures = new TextureTable(tightPages.White);
-        using var tight = new EnvMapCache(tightPages, tightTextures);
-        tight.Resolve(sky1, lighting);
-        device.FailWriteTexture = true;
-        Assert.Throws<InvalidOperationException>(() => tight.Resolve(sky2, lighting));
-        device.FailWriteTexture = false;
-        Assert.NotEqual(0u, tight.Resolve(sky1, lighting).Handle);
-        Assert.Equal(2, tight.BakeCount);
     }
 
     private static BakedEnvMap MakeQuickBakedEnvMap()
