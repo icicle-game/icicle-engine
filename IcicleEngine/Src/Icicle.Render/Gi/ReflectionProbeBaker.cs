@@ -721,7 +721,7 @@ public static class ReflectionProbeBaker
                     var renderer = _world.GetObjectResource<Renderer>(Renderer.Resource);
                     if (renderer is null) return;
                     var state = Renderer.StateOf(renderer);
-                    if (state.IsDown || state.Session.Device.Lost.IsCompleted || state.Frames < 1 || state.Session.Pipelines.HasPending)
+                    if (!CaptureService.IsLive(_world, state) || state.Frames < 1 || state.Session.Pipelines.HasPending)
                     {
                         if (_activeState is not null) ResetActiveLocked();
                         _settledFrames = 0;
