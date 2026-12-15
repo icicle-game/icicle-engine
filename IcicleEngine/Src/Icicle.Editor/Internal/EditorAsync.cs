@@ -90,6 +90,31 @@ public sealed class EditorTaskPump
         _requestFrame?.Invoke();
     }
 
+    /// <summary>
+    /// Starts <paramref name="work"/> on the next <see cref="Drain"/>, so it and its awaits run on the Editor's thread.
+    /// The returned task completes with its outcome; its continuations never run inline on the Editor's thread.
+    /// </summary>
+    public Task<T> RunAsync<T>(Func<Task<T>> work)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+        var outcome = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Post(() => _ = ForwardAsync(work, outcome));
+        return outcome.Task;
+    }
+
+    // Never faults: every outcome of the work goes to its caller.
+    private static async Task ForwardAsync<T>(Func<Task<T>> work, TaskCompletionSource<T> outcome)
+    {
+        try
+        {
+            outcome.TrySetResult(await work());
+        }
+        catch (Exception ex)
+        {
+            outcome.TrySetException(ex);
+        }
+    }
+
     /// <summary>Executes queued async continuations and flushes captured failures on the Editor frame thread.</summary>
     public int Drain(int maxItems = DefaultMaxDrainPerStep)
     {
