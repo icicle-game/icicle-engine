@@ -34,17 +34,10 @@ public sealed record FrameHash(int Frame, string Hash);
 
 public sealed record RunOptions
 {
-    public string? GamePath { get; init; }
-    public IPlugin? GamePlugin { get; init; }
-    public string? ScenePath { get; init; }
-    public JsonObject? SceneDocument { get; init; }
-    public string? AssetsDir { get; init; }
-    public string? Root { get; init; }
-    public IReadOnlyList<AssetMount>? Mounts { get; init; }
-    public IReadOnlyList<PluginRef>? ExtraPlugins { get; init; }
+    /// <summary>The App to run.</summary>
+    public AppLaunchInputs Launch { get; init; } = new();
     public int? Frames { get; init; }
     public double Dt { get; init; } = 1.0 / 60.0;
-    public uint Seed { get; init; }
     public string? ScriptPath { get; init; }
     public RunScript? Script { get; init; }
     public IReadOnlyList<ShotRequest>? Shots { get; init; }
@@ -55,16 +48,7 @@ public sealed record RunOptions
     public int? HashEvery { get; init; }
     public string? SavePath { get; init; }
     public bool ReadOnly { get; init; }
-    public AppMode Mode { get; init; } = AppMode.Play;
-    public IReadOnlyList<string>? Without { get; init; }
-    public IReadOnlyDictionary<string, JsonObject>? Configure { get; init; }
-    public ExecutorMode ExecutorMode { get; init; } = ExecutorMode.Single;
-    public int? Threads { get; init; }
-    public bool? Baked { get; init; }
-    public GpuAdapterPreference GpuAdapter { get; init; } = GpuAdapterPreference.Software;
-    public IGpu? Gpu { get; init; }
     public TextWriter? Log { get; init; }
-    public Func<NativeHost, IHost>? WrapHost { get; init; }
 }
 
 public sealed record RunResult(
@@ -109,26 +93,6 @@ public static class HeadlessRunner
         string.Equals(kind, IcicleErrorCodes.Gpu, StringComparison.Ordinal)
             ? 4
             : (InputErrorKinds.Contains(kind) ? 2 : 3);
-
-    /// <summary>Merges per-plugin configuration dictionaries with <c>icicle.app.seed</c> (<paramref name="seed"/> wins).</summary>
-    public static Dictionary<string, JsonObject> MergeAppConfigure(
-        IReadOnlyDictionary<string, JsonObject>? configure,
-        uint seed)
-    {
-        var merged = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
-        if (configure is not null)
-        {
-            foreach (var (key, value) in configure)
-                merged[key] = (JsonObject)value.DeepClone();
-        }
-        if (!merged.TryGetValue("icicle.app", out var appCfg))
-        {
-            appCfg = new JsonObject();
-            merged["icicle.app"] = appCfg;
-        }
-        appCfg["seed"] = seed;
-        return merged;
-    }
 
     public static JsonObject RunErrorToJson(RunError err)
     {
@@ -348,33 +312,34 @@ public static class HeadlessRunner
 
     private static JsonObject RunInputsToJson(RunOptions o)
     {
+        var l = o.Launch;
         var obj = new JsonObject
         {
-            ["mode"] = o.Mode == AppMode.Edit ? "edit" : "play",
-            ["seed"] = o.Seed,
+            ["mode"] = l.Mode == AppMode.Edit ? "edit" : "play",
+            ["seed"] = l.Seed,
             ["dt"] = o.Dt,
-            ["executor"] = o.ExecutorMode switch
+            ["executor"] = OpenedLaunch.ExecutorModeOf(l) switch
             {
                 ExecutorMode.Auto => "auto",
                 ExecutorMode.Parallel => "parallel",
                 _ => "single",
             },
-            ["gpu"] = o.GpuAdapter == GpuAdapterPreference.Hardware ? "hardware" : "software",
+            ["gpu"] = l.GpuAdapter == GpuAdapterPreference.Hardware ? "hardware" : "software",
         };
-        if (o.GamePath is not null) obj["game"] = o.GamePath;
-        if (o.ScenePath is not null) obj["scene"] = o.ScenePath;
-        if (o.AssetsDir is not null) obj["assets"] = o.AssetsDir;
-        if (o.Root is not null) obj["root"] = o.Root;
+        if (l.GamePath is not null) obj["game"] = l.GamePath;
+        if (l.ScenePath is not null) obj["scene"] = l.ScenePath;
+        if (l.AssetsDir is not null) obj["assets"] = l.AssetsDir;
+        if (l.Root is not null) obj["root"] = l.Root;
         if (o.ScriptPath is not null) obj["script"] = o.ScriptPath;
         if (o.Frames.HasValue) obj["frames"] = o.Frames.Value;
-        if (o.Threads.HasValue) obj["workers"] = o.Threads.Value;
-        if (o.Baked.HasValue) obj["baked"] = o.Baked.Value;
+        if (l.Threads.HasValue) obj["workers"] = l.Threads.Value;
+        if (l.Baked.HasValue) obj["baked"] = l.Baked.Value;
         if (o.ReadOnly) obj["readOnly"] = true;
-        if (o.Without is { Count: > 0 }) obj["without"] = JsonUtil.StringArray(o.Without);
-        if (o.Configure is { Count: > 0 })
+        if (l.Without is { Count: > 0 }) obj["without"] = JsonUtil.StringArray(l.Without);
+        if (l.Configure is { Count: > 0 })
         {
             var cfg = new JsonObject();
-            foreach (var (k, v) in o.Configure)
+            foreach (var (k, v) in l.Configure)
                 cfg[k] = v.DeepClone();
             obj["configure"] = cfg;
         }
@@ -427,24 +392,27 @@ public static class HeadlessRunner
 
         return new RunOptions
         {
-            GamePath = JsonNodeRead.TryGetString(o["game"], out var gp) ? gp : null,
-            ScenePath = JsonNodeRead.TryGetString(o["scene"], out var sp) ? sp : null,
-            AssetsDir = JsonNodeRead.TryGetString(o["assets"], out var ap) ? ap : null,
-            Root = JsonNodeRead.TryGetString(o["root"], out var rp) ? rp : null,
+            Launch = new AppLaunchInputs
+            {
+                GamePath = JsonNodeRead.TryGetString(o["game"], out var gp) ? gp : null,
+                ScenePath = JsonNodeRead.TryGetString(o["scene"], out var sp) ? sp : null,
+                AssetsDir = JsonNodeRead.TryGetString(o["assets"], out var ap) ? ap : null,
+                Root = JsonNodeRead.TryGetString(o["root"], out var rp) ? rp : null,
+                Seed = (uint)(ReadInt64(o["seed"]) ?? fallbackSeed),
+                Mode = mode,
+                Without = without,
+                Configure = configure,
+                ExecutorMode = exec,
+                Threads = ReadInt(o["workers"]) ?? ReadInt(o["threads"]),
+                Baked = JsonNodeRead.TryGetBool(o["baked"], out var bk) ? bk : null,
+                GpuAdapter = gpu,
+                ExtraPlugins = extraPlugins,
+                WrapHost = wrapHost,
+            },
             ScriptPath = JsonNodeRead.TryGetString(o["script"], out var scp) ? scp : null,
             Frames = ReadInt(o["frames"]),
-            Seed = (uint)(ReadInt64(o["seed"]) ?? fallbackSeed),
             Dt = ReadDouble(o["dt"]) ?? fallbackDt,
-            Mode = mode,
-            Without = without,
-            Configure = configure,
-            ExecutorMode = exec,
-            Threads = ReadInt(o["workers"]) ?? ReadInt(o["threads"]),
-            Baked = JsonNodeRead.TryGetBool(o["baked"], out var bk) ? bk : null,
             ReadOnly = JsonNodeRead.TryGetBool(o["readOnly"], out var ro) && ro,
-            GpuAdapter = gpu,
-            ExtraPlugins = extraPlugins,
-            WrapHost = wrapHost,
         };
     }
 
@@ -542,7 +510,7 @@ public static class HeadlessRunner
             if (options.ReadOnly && !string.IsNullOrEmpty(options.SavePath))
                 throw new IcicleError(IcicleErrorCodes.Forbidden, "save is not allowed in readOnly mode.");
 
-            started = await StartHeadlessAppAsync(options, cancellationToken).ConfigureAwait(false);
+            started = await OpenedLaunch.StartAsync(options.Launch, cancellationToken).ConfigureAwait(false);
             app = started.App;
             var ioRoot = started.Root;
 
@@ -680,15 +648,15 @@ public static class HeadlessRunner
             if (code > exitCode) exitCode = code;
         }
 
-        var gameLabel = !string.IsNullOrEmpty(options.GamePath)
-            ? options.GamePath
-            : (options.GamePlugin?.Name ?? string.Empty);
+        var gameLabel = !string.IsNullOrEmpty(options.Launch.GamePath)
+            ? options.Launch.GamePath
+            : (options.Launch.GamePlugin?.Name ?? string.Empty);
 
         return new RunResult(
             Ok: exitCode == 0,
             ExitCode: exitCode,
             Game: gameLabel,
-            Seed: options.Seed,
+            Seed: options.Launch.Seed,
             Dt: options.Dt,
             Frames: runner?.Frame ?? 0,
             WorldHash: endHash?.Hash,
@@ -740,8 +708,8 @@ public static class HeadlessRunner
         StartedHeadlessApp? startedB = null;
         try
         {
-            startedA = await StartHeadlessAppAsync(inputsA, cancellationToken).ConfigureAwait(false);
-            startedB = await StartHeadlessAppAsync(inputsB, cancellationToken).ConfigureAwait(false);
+            startedA = await OpenedLaunch.StartAsync(inputsA.Launch, cancellationToken).ConfigureAwait(false);
+            startedB = await OpenedLaunch.StartAsync(inputsB.Launch, cancellationToken).ConfigureAwait(false);
             var scriptA = await LoadScriptAsync(inputsA, cancellationToken).ConfigureAwait(false);
             var scriptB = await LoadScriptAsync(inputsB, cancellationToken).ConfigureAwait(false);
             var runnerA = new ScriptRunner(startedA.App, scriptA, new RunScriptOptions(a.Dt));
@@ -804,14 +772,17 @@ public static class HeadlessRunner
     private static RunOptions NormalizeInputsForReplay(RunOptions o) =>
         o with
         {
-            GamePath = o.GamePath is null ? null : Path.GetFullPath(o.GamePath),
-            ScenePath = o.ScenePath is null
-                ? null
-                : (!string.IsNullOrEmpty(o.GamePath) && Directory.Exists(o.GamePath)
-                    ? Path.GetFullPath(o.ScenePath, Path.GetFullPath(o.GamePath))
-                    : Path.GetFullPath(o.ScenePath)),
-            AssetsDir = o.AssetsDir is null ? null : Path.GetFullPath(o.AssetsDir),
-            Root = o.Root is null ? null : Path.GetFullPath(o.Root),
+            Launch = o.Launch with
+            {
+                GamePath = o.Launch.GamePath is null ? null : Path.GetFullPath(o.Launch.GamePath),
+                ScenePath = o.Launch.ScenePath is null
+                    ? null
+                    : (!string.IsNullOrEmpty(o.Launch.GamePath) && Directory.Exists(o.Launch.GamePath)
+                        ? Path.GetFullPath(o.Launch.ScenePath, Path.GetFullPath(o.Launch.GamePath))
+                        : Path.GetFullPath(o.Launch.ScenePath)),
+                AssetsDir = o.Launch.AssetsDir is null ? null : Path.GetFullPath(o.Launch.AssetsDir),
+                Root = o.Launch.Root is null ? null : Path.GetFullPath(o.Launch.Root),
+            },
             ScriptPath = o.ScriptPath is null ? null : Path.GetFullPath(o.ScriptPath),
             Shots = null,
             GoldenDir = null,
@@ -836,186 +807,5 @@ public static class HeadlessRunner
                 innerException: ex);
         }
         return RunScriptCodec.Read(text);
-    }
-
-    public static async Task<StartedHeadlessApp> StartHeadlessAppAsync(
-        RunOptions options,
-        CancellationToken ct)
-    {
-        LoadedGameRevision? rev = null;
-        App? app = null;
-        ContentPackSet? packSet = null;
-        var gpuGate = new Lock();
-        Func<Task<IGpuDevice>>? gpuProvider = null;
-        Task<IGpuDevice>? lentDevice = null;
-        var takeLentOnAbort = true;
-
-        Task<IGpuDevice>? TakeLentDevice()
-        {
-            lock (gpuGate)
-            {
-                var task = lentDevice;
-                lentDevice = null;
-                return task;
-            }
-        }
-
-        Task<IGpuDevice> GetGpuDeviceAsync()
-        {
-            lock (gpuGate)
-            {
-                gpuProvider ??= SharedGpuDevice.Create(options.Gpu ?? NativeGpuFactory.Create(options.GpuAdapter));
-                var task = gpuProvider();
-                lentDevice = task;
-                return task;
-            }
-        }
-
-        try
-        {
-            IPlugin plugin;
-            IReadOnlyList<AssetMount>? mounts = options.Mounts;
-            OpenedProject? project = null;
-            var baked = false;
-            var root = options.Root ?? Directory.GetCurrentDirectory();
-            string? sceneFile = options.ScenePath is null ? null : Path.GetFullPath(options.ScenePath, root);
-
-            if (!string.IsNullOrEmpty(options.GamePath))
-            {
-                var useBaked = options.Baked ?? (options.AssetsDir is null);
-                var opened = await NativeProjectLaunch.OpenAsync(
-                    options.GamePath,
-                    useBaked,
-                    requireBaked: options.Baked == true,
-                    options.AssetsDir,
-                    options.Mounts,
-                    options.ScenePath,
-                    needGamePath: options.GamePlugin is null,
-                    ct).ConfigureAwait(false);
-                if (opened is not null)
-                {
-                    project = opened.Project;
-                    packSet = opened.PackSet;
-                    root = options.Root ?? project.Root;
-                    baked = project.Baked;
-                    mounts = opened.Mounts;
-                    sceneFile = opened.StartScenePath;
-
-                    if (options.GamePlugin is not null)
-                    {
-                        plugin = options.GamePlugin;
-                    }
-                    else
-                    {
-                        rev = GameLoader.LoadFromSource(
-                            Path.Combine(project.Root, project.Manifest.CodeDir),
-                            Path.Combine(project.Root, opened.GameRel!));
-                        plugin = rev.Plugin;
-                    }
-                }
-                else
-                {
-                    var fullFile = Path.GetFullPath(options.GamePath);
-                    root = options.Root ?? Path.GetDirectoryName(fullFile) ?? root;
-                    if (options.GamePlugin is not null)
-                    {
-                        plugin = options.GamePlugin;
-                    }
-                    else
-                    {
-                        if (!File.Exists(fullFile))
-                        {
-                            throw new IcicleError(
-                                IcicleErrorCodes.InvalidInput,
-                                $"Cannot load the Game \"{options.GamePath}\": path does not exist.");
-                        }
-                        rev = GameLoader.LoadFromSource(fullFile, fullFile);
-                        plugin = rev.Plugin;
-                    }
-                }
-            }
-            else if (options.GamePlugin is not null)
-            {
-                plugin = options.GamePlugin;
-            }
-            else
-            {
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, "Name the Game plugin, source file, or Project directory to run.");
-            }
-
-            var host = new NativeHost(new NativeHostOptions
-            {
-                Name = "native",
-                Root = root,
-                Files = NativeProjectLaunch.ResolveHostFiles(baked, packSet, mounts, options.Without),
-                GpuDevice = GetGpuDeviceAsync,
-            });
-
-            var plugins = new List<PluginRef>
-            {
-                InspectionPlugin.Instance,
-                StoragePlugin.Instance,
-            };
-            var assetPlugin = NativeProjectLaunch.TryCreateAssetPlugin(
-                baked, packSet, mounts, options.Without, ownsPackSet: true, out var tookPackSet);
-            if (assetPlugin is { } ap)
-                plugins.Add(ap);
-            plugins.Add(PluginRef.From(plugin));
-            if (options.ExtraPlugins is { Count: > 0 } extras)
-                plugins.AddRange(extras);
-
-            if (options.Threads is <= 0)
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, "--threads must be at least 1.");
-
-            IHost appHostInstance = options.WrapHost?.Invoke(host) ?? host;
-            app = App.Create(new AppOptions(
-                plugins,
-                Host: appHostInstance,
-                ExecutorMode: options.ExecutorMode,
-                Workers: options.Threads,
-                Without: options.Without,
-                Configure: MergeAppConfigure(options.Configure, options.Seed),
-                Mode: options.Mode));
-            rev?.LogWarnings(app);
-            await app.StartAsync(ct).ConfigureAwait(false);
-            if (tookPackSet)
-                packSet = null;
-
-            if (options.SceneDocument is not null)
-            {
-                SceneCodec.LoadScene(app.World, options.SceneDocument, SceneLoadMode.Replace);
-            }
-            else if (sceneFile is not null)
-            {
-                var raw = await NativeProjectLaunch.ReadSceneAsync(
-                    app, baked, project, root, sceneFile, options.ScenePath ?? sceneFile, ct).ConfigureAwait(false);
-                SceneCodec.LoadScene(app.World, raw, SceneLoadMode.Replace);
-            }
-
-            var startedApp = app;
-            app = null;
-            var startedRev = rev;
-            rev = null;
-            var transferred = TakeLentDevice;
-            takeLentOnAbort = false;
-            return new StartedHeadlessApp(startedApp, startedRev, root, transferred);
-        }
-        finally
-        {
-            if (app is not null)
-            {
-                try { await app.DisposeAsync().ConfigureAwait(false); }
-                catch { /* Preserve original startup error and finish releasing resources below. */ }
-            }
-            try { packSet?.Dispose(); }
-            catch { /* Best-effort abort cleanup. */ }
-            try { rev?.Unload(); }
-            catch { /* Best-effort abort cleanup. */ }
-            if (takeLentOnAbort)
-            {
-                try { await NativeProjectLaunch.DestroyLentDeviceAsync(TakeLentDevice()).ConfigureAwait(false); }
-                catch { /* Best-effort abort cleanup. */ }
-            }
-        }
     }
 }

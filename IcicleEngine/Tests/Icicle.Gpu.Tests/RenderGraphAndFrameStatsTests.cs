@@ -327,6 +327,12 @@ public sealed class RenderGraphAndFrameStatsTests
         Assert.Same(frame2Prev, previousHandles[^1]);
         Assert.NotSame(frame2Curr, currentHandles[^1]);
 
+        // A capture reads history exactly like the redraw and leaves it for the next advancing frame.
+        graph.Capture([view]);
+        Assert.Null(seenStates[^1]);
+        Assert.Same(frame2Prev, previousHandles[^1]);
+        Assert.NotSame(frame2Curr, currentHandles[^1]);
+
         // Frame 3 (advances = true): flips so previous == frame2Curr and state == 2.
         nextState = 3;
         graph.Render([view]);
@@ -733,7 +739,7 @@ public sealed class RenderGraphAndFrameStatsTests
     }
 
     [Fact]
-    public void NonAdvancingRedrawEvictsStalePooledTransientsByDefault()
+    public void NonAdvancingRedrawEvictsStalePooledTransients()
     {
         var device = new FakeGpuDevice([]);
         using var session = GpuSession.CreateBorrowed(device);
@@ -785,26 +791,22 @@ public sealed class RenderGraphAndFrameStatsTests
         Assert.True(oldUbo.Destroyed);
     }
 
-    [Fact]
-    public void NonAdvancingOffscreenRenderPreservesMainViewportPooledTransients()
+    private static (RenderGraph Graph, RenderView Main, RenderView[] Probes) MainAndProbeViews(GpuSession session)
     {
-        var device = new FakeGpuDevice([]);
-        using var session = GpuSession.CreateBorrowed(device);
-        using var mainTarget = session.CreateTexture(new GpuTextureDescriptor
+        var mainTarget = session.CreateTexture(new GpuTextureDescriptor
         {
             Label = "main-target",
             Size = new(1920, 1080),
             Format = GpuTextureFormat.Rgba8Unorm,
             Usage = GpuTextureUsage.RenderAttachment,
         });
-        using var offscreenTarget = session.CreateTexture(new GpuTextureDescriptor
+        var probeTarget = session.CreateTexture(new GpuTextureDescriptor
         {
-            Label = "offscreen-target",
+            Label = "probe-target",
             Size = new(128, 128),
             Format = GpuTextureFormat.Rgba8Unorm,
             Usage = GpuTextureUsage.RenderAttachment,
         });
-
         var feature = new ViewFeatureStub("draw", (g, v) =>
         {
             var scratch = g.CreateTexture("scratch", new GraphTextureDescriptor { Format = GpuTextureFormat.Rgba8Unorm });
@@ -815,23 +817,57 @@ public sealed class RenderGraphAndFrameStatsTests
                 Reads = [GraphAccess.Read(scratch, GraphTextureUsage.Sampled)],
             }, (p, _) => p.Draw(3));
         });
-
-        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [feature] });
+        var graph = new RenderGraph(session, new RenderGraphOptions { Features = [feature] });
         var path = new RenderPath("default", ["draw"]);
-        var mainView = new RenderView("main", path, mainTarget);
-        var offscreenView = new RenderView("probe", path, offscreenTarget);
+        return (graph, new RenderView("main", path, mainTarget), [new RenderView("probeA", path, probeTarget), new RenderView("probeB", path, probeTarget)]);
+    }
 
-        graph.Render([mainView]);
+    [Fact]
+    public void ACaptureLeavesTheWindowFramesSnapshotCountsPlanAndPooledTransientsAsTheyWere()
+    {
+        var device = new FakeGpuDevice([]);
+        using var session = GpuSession.CreateBorrowed(device);
+        var (graph, main, probes) = MainAndProbeViews(session);
+        using var _ = graph;
+
+        graph.Render([main]);
+        var before = graph.Snapshot();
         var mainScratch = device.AllTextures.Single(t => t.Label == "main/scratch");
-        Assert.False(mainScratch.Destroyed);
 
-        graph.Render([offscreenView], new RenderFrameOptions { Advances = false, RetainPool = true });
+        graph.Capture(probes);
+        var after = graph.Snapshot();
+        Assert.Equal(["main"], after.Views.Select(v => v.Id));
+        Assert.Equal(before.Passes.Select(p => p.Draws), after.Passes.Select(p => p.Draws));
+        Assert.Equal(2, graph.DrawCount);
+        Assert.Equal(2, graph.RecordedPassCount);
         Assert.False(mainScratch.Destroyed);
 
         var createdBeforeResume = device.CreatedTextures;
-        graph.Render([mainView]);
+        graph.Render([main]);
+        Assert.Same(before.Resources, graph.Snapshot().Resources);
         Assert.False(mainScratch.Destroyed);
         Assert.Equal(createdBeforeResume, device.CreatedTextures);
+    }
+
+    [Fact]
+    public void ARedrawIsAWindowFrameThatReplacesTheSnapshotCountsPlanAndPooledTransients()
+    {
+        var device = new FakeGpuDevice([]);
+        using var session = GpuSession.CreateBorrowed(device);
+        var (graph, main, probes) = MainAndProbeViews(session);
+        using var _ = graph;
+
+        graph.Render([main]);
+        var before = graph.Snapshot();
+        var mainScratch = device.AllTextures.Single(t => t.Label == "main/scratch");
+
+        graph.Render(probes, new RenderFrameOptions { Advances = false });
+        Assert.Equal(["probeA", "probeB"], graph.Snapshot().Views.Select(v => v.Id));
+        Assert.Equal(4, graph.DrawCount);
+        Assert.True(mainScratch.Destroyed);
+
+        graph.Render([main]);
+        Assert.NotSame(before.Resources, graph.Snapshot().Resources);
     }
 
     [Fact]

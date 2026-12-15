@@ -18,3 +18,4 @@
 - `icicle.forwardPlus` 与 `icicle.visibilityBuffer` 两条 3D 路径统一将显式纹理梯度 `ddx`/`ddy` 乘以 `renderScale` 实现负 Mip Bias，无需更改采样器对象。
 - 调试绘制、`icicle.grid` 与 `icicle.view_mode` 按 `textureDimensions` 归一化读取 `sceneDepth`/`sceneId`，消除 1:1 像素假设；新增 `motionVectors` 与 `reactiveMask` 调试视图。
 - `RenderGraph` 增补 `advances` 与 `externalPass`，为桌面原生超分桥接保留零侵入接缝。
+- 后来不推进的调用又分成两种。暂停 App 的 Redraw 仍是 Window Frame，照旧走 `advances: false`。截图、拾取和反射探针烘焙是 Capture，改走 `RenderGraph.Capture`：同样读最后一个推进帧读过的 history、丢弃自己写的，但不替换 Window Frame 的结构缓存、编译结果、Graph Snapshot 与计数，也不回收它的 pool。所以穿插在帧之间的 Capture 不会让下一个 Window Frame 重新编译。

@@ -164,17 +164,17 @@ public static class ThumbnailStudio
             };
         });
 
-    // Inspection calls can run off the stepping thread. Each attempt resolves the live render side, what it draws
-    // and the draw itself in one section between Steps, so a Step cannot free a resident Asset or rebuild the GPU
-    // Session in between. draw returns false when there is nothing to draw.
+    // Each attempt resolves the live render side, what it draws and the draw itself in one section between Steps,
+    // so a Step cannot free a resident Asset or rebuild the GPU Session in between. The studios draw on their own
+    // Render Graphs. draw returns false when there is nothing to draw.
     private static async Task<ThumbnailDrawResult> ShootAsync(
         App app,
         int size,
         bool readBack,
         Func<Renderer, AssetResidency, IGpuTexture, bool> draw)
     {
-        var session = Renderer.RenderingOf(app).Session;
-        var target = session.CreateTexture(new GpuTextureDescriptor
+        var state = Renderer.StateOf(Renderer.RenderingOf(app));
+        var target = state.Session.CreateTexture(new GpuTextureDescriptor
         {
             Label = "thumbnail",
             Size = new GpuExtent3D((uint)size, (uint)size, 1),
@@ -184,18 +184,11 @@ public static class ThumbnailStudio
         try
         {
             var drawn = false;
-            await CaptureService.RenderSettledAsync(session, () => app.BetweenSteps(() =>
+            await CaptureService.DrawAsync(app, state, () =>
             {
                 var (renderer, residency) = RequireLive(app);
-                if (!ReferenceEquals(renderer.Session, session))
-                {
-                    throw new IcicleError(
-                        IcicleErrorCodes.BadState,
-                        "The render side was rebuilt on a new GPU Session while the thumbnail was drawing.",
-                        hint: "Retry render.thumbnail.");
-                }
                 drawn = draw(renderer, residency, target);
-            })).ConfigureAwait(false);
+            }).ConfigureAwait(false);
             if (!drawn)
             {
                 Thumbnailers.DisposeTexture(target);
@@ -203,7 +196,7 @@ public static class ThumbnailStudio
             }
             if (!readBack)
                 return new ThumbnailDrawResult(null, target, size, size);
-            var raw = await session.ReadTextureAsync(target).ConfigureAwait(false);
+            var raw = await CaptureService.ReadBackAsync(app, state, target).ConfigureAwait(false);
             return new ThumbnailDrawResult(new RgbaImage(size, size, PngEncoder.StraightAlpha(raw)), target, size, size);
         }
         catch

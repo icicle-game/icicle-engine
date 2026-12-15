@@ -50,14 +50,13 @@ public sealed class ExamplesAndTemplatesTests
         var script = Icicle.Core.Protocol.RunScriptCodec.Read(await File.ReadAllTextAsync(Path.Combine(project, "checks.run")));
         var options = new RunOptions
         {
-            GamePath = project,
+            Launch = new AppLaunchInputs { GamePath = project, ExecutorMode = Icicle.Core.ExecutorMode.Single },
             Script = script,
             HashEvery = 1,
-            ExecutorMode = Icicle.Core.ExecutorMode.Single,
         };
         var original = await HeadlessRunner.RunHeadlessAsync(options);
         Assert.True(original.Ok, string.Join(", ", original.Errors));
-        var parallel = await HeadlessRunner.RunHeadlessAsync(options with { ExecutorMode = Icicle.Core.ExecutorMode.Parallel, Threads = 2 });
+        var parallel = await HeadlessRunner.RunHeadlessAsync(options with { Launch = options.Launch with { ExecutorMode = Icicle.Core.ExecutorMode.Parallel, Threads = 2 } });
         Assert.True(parallel.Ok, string.Join(", ", parallel.Errors));
         Assert.Equal(original.Hashes, parallel.Hashes);
         var altered = script.Steps.Select(step =>
