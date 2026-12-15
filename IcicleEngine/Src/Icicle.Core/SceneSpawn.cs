@@ -133,6 +133,17 @@ internal static class SceneSpawn
         return spawned;
     }
 
+    /// <summary>
+    /// Records that the spawn of Scene Instance <paramref name="instance"/> already shows its current Scene Overrides, which an
+    /// edit wrote together with the subtree, so no respawn follows. An instance without a spawn record is left alone.
+    /// </summary>
+    internal static void KeepSpawn(World world, Entity instance)
+    {
+        if (!world.Alive(instance) || world.Get(instance, SceneComponents.SpawnedScene) is not { } prev) return;
+        var overrideHash = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides)?.ContentHash ?? 0u;
+        world.Insert(instance, SceneComponents.SpawnedScene.Init(("scene", (uint)prev["scene"]!), ("spawn", (uint)prev["spawn"]!), ("overrideHash", overrideHash)));
+    }
+
     /// <summary>Records that Scene Instance <paramref name="instance"/> has no spawn of its current Scene and overrides, so it waits until either changes.</summary>
     internal static void RecordUnspawned(World world, Entity instance) => Record(world, instance, 0u);
 

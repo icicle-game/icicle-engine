@@ -1971,16 +1971,9 @@ public static partial class SceneOverrides
 
     private static void UpdateRootOverrides(World world, Entity rootOwner, SceneOverrideSet nextRootOv)
     {
-        if (nextRootOv.IsEmpty)
-        {
-            world.Remove(rootOwner, SceneComponents.SceneOverrides);
-            SceneCodec.SyncSpawnedOverrideHash(world, rootOwner, 0u);
-        }
-        else
-        {
-            world.Insert(rootOwner, SceneComponents.SceneOverrides.Init(nextRootOv));
-            SceneCodec.SyncSpawnedOverrideHash(world, rootOwner, nextRootOv.ContentHash);
-        }
+        if (nextRootOv.IsEmpty) world.Remove(rootOwner, SceneComponents.SceneOverrides);
+        else world.Insert(rootOwner, SceneComponents.SceneOverrides.Init(nextRootOv));
+        SceneSpawn.KeepSpawn(world, rootOwner);
     }
 
     private static void SyncIntermediateOwners(
@@ -1997,16 +1990,9 @@ public static partial class SceneOverrides
         {
             if (!synced.Add(curOwner)) break;
             var slice = ExtractNestedSlice(world, paths, ownerRec.RelativePath, nextRootOv);
-            if (slice.IsEmpty)
-            {
-                world.Remove(curOwner, SceneComponents.SceneOverrides);
-                SceneCodec.SyncSpawnedOverrideHash(world, curOwner, 0u);
-            }
-            else
-            {
-                world.Insert(curOwner, SceneComponents.SceneOverrides.Init(slice));
-                SceneCodec.SyncSpawnedOverrideHash(world, curOwner, slice.ContentHash);
-            }
+            if (slice.IsEmpty) world.Remove(curOwner, SceneComponents.SceneOverrides);
+            else world.Insert(curOwner, SceneComponents.SceneOverrides.Init(slice));
+            SceneSpawn.KeepSpawn(world, curOwner);
             curOwner = ownerRec.DirectOwner;
         }
     }

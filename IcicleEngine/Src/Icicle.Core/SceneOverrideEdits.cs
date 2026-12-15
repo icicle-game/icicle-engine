@@ -254,7 +254,7 @@ public static partial class SceneOverrides
             world.Remove(instance, SceneComponents.SceneOverrides);
         else
             world.Insert(instance, SceneComponents.SceneOverrides.Init(remaining));
-        SceneCodec.SyncSpawnedOverrideHash(world, instance, remaining.ContentHash);
+        SceneSpawn.KeepSpawn(world, instance);
 
         return new SourceApply(instance, filePath, info.Ref, true, !remaining.IsEmpty);
     }
@@ -434,7 +434,7 @@ public static partial class SceneOverrides
             else
                 world.Insert(instance, SceneComponents.SceneOverrides.Init(next));
             if (!SceneCodec.TryRespawnSceneInstance(world, instance, allowInitialSpawn: prevSpawned is not null) && wasSpawned)
-                SceneCodec.SyncSpawnedOverrideHash(world, instance, next.ContentHash);
+                SceneSpawn.KeepSpawn(world, instance);
         }
         catch (Exception ex)
         {

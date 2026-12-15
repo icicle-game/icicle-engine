@@ -467,20 +467,6 @@ public static class SceneCodec
         }
     }
 
-    /// <summary>Updates only <c>overrideHash</c> on an existing <c>icicle.SpawnedScene</c> so steady-state stepping does not respawn.</summary>
-    internal static void SyncSpawnedOverrideHash(World world, Entity instance, uint overrideHash)
-    {
-        if (!world.Alive(instance)) return;
-        var prev = world.Get(instance, SceneComponents.SpawnedScene);
-        if (prev is null) return;
-        var sceneHandle = (uint)prev["scene"]!;
-        var spawnSeq = (uint)prev["spawn"]!;
-        world.Insert(instance, SceneComponents.SpawnedScene.Init(
-            ("scene", sceneHandle),
-            ("spawn", spawnSeq),
-            ("overrideHash", overrideHash)));
-    }
-
     /// <summary>
     /// Synchronously validates and respawns an already-spawned ready <see cref="SceneComponents.SceneInstance"/>
     /// (plus any already-ready nested Scene Instances) after structural <c>icicle.SceneOverrides</c> edits.
