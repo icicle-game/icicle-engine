@@ -94,6 +94,30 @@ public sealed class WorldApplyTests
         Assert.Equal(before, (await client.WorldHashAsync())!["hash"]!.GetValue<string>());
     }
 
+    [Fact]
+    public async Task FailedRollbackReportsBothErrorsInsteadOfTheOriginalOne()
+    {
+        var fragile = ResourceDefinition.DefineObject<string>(
+            "game.Fragile",
+            serializer: new ValueSerializer<string>(
+                static s => JsonValue.Create(s),
+                static j => j!.GetValue<string>() is "unloadable" ? throw new InvalidOperationException("cannot load it") : j.GetValue<string>()));
+        var plugin = new PluginDefinition("game.test", requires: [InspectionPlugin.Instance], register: [fragile]);
+        await using var app = App.Create(new AppOptions(Plugins: [plugin]));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        app.World.InsertObjectResource(fragile, "unloadable");
+
+        var error = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(JsonNode.Parse("""
+            [{"op":"set_resource","resource":"game.Fragile","value":"loaded"},
+             {"op":"set_resource","resource":"game.Missing","value":{}}]
+            """)!.AsArray()));
+
+        Assert.Equal(IcicleErrorCodes.BadState, error.Code);
+        Assert.Contains("game.Missing", error.Message);
+        Assert.Contains("cannot load it", error.Message);
+    }
+
     [Theory]
     [InlineData("owner")]
     [InlineData("component")]
