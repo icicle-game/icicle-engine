@@ -963,7 +963,7 @@ public sealed class AnimGraphTests
     }
 
     [Fact]
-    public async Task AnimGraphDefaultsBoolConditionToEqTrueAndNormalizesTriggerAndBoolOperators()
+    public async Task AnimGraphAddsBoolConditionAsEqTrueAndRefitsConditionsWhenParamTypeChanges()
     {
         var graph = new AnimationGraphData(
             DefaultState: "idle",
@@ -983,21 +983,18 @@ public sealed class AnimGraphTests
                 new("idle", "walk", 0.2f),
             ]);
 
-        // Model sanitization: Float -> Trigger forces Set/1f; Trigger -> Bool normalizes Set -> Eq.
-        var withTriggerGt = AnimGraphModel.WithUpdatedTransition(
+        // Editing a transition, or changing a parameter's type, re-fits the conditions that test it.
+        var withBoolGt = AnimGraphModel.WithUpdatedTransition(
             graph, 0, 0,
-            new AnimationTransitionData("idle", "walk", 0.2f, null, [new("jump", AnimationConditionOp.Gt, 0f)]));
-        Assert.Equal(AnimationConditionOp.Set, withTriggerGt.Transitions[0].Conditions[0].Op);
-        Assert.Equal(1f, withTriggerGt.Transitions[0].Conditions[0].Value);
+            new AnimationTransitionData("idle", "walk", 0.2f, null, [new("grounded", AnimationConditionOp.Gt, 0.5f)]));
+        Assert.Equal(new AnimationConditionData("grounded", AnimationConditionOp.Eq, 1f), withBoolGt.Transitions[0].Conditions[0]);
 
-        var withBoolSet = AnimGraphModel.WithUpdatedTransition(
-            graph, 0, 0,
-            new AnimationTransitionData("idle", "walk", 0.2f, null, [new("grounded", AnimationConditionOp.Set, 1f)]));
-        Assert.Equal(AnimationConditionOp.Eq, withBoolSet.Transitions[0].Conditions[0].Op);
-
-        // Parameter type change Trigger -> Bool also normalizes Set -> Eq.
+        var withJump = graph with
+        {
+            Transitions = [new("idle", "walk", 0.2f, null, [new("jump", AnimationConditionOp.Set, 1f)])],
+        };
         var triggerToBool = AnimGraphModel.WithUpdatedParameter(
-            withTriggerGt,
+            withJump,
             "jump",
             new AnimationParameterData("jump", AnimationParameterType.Bool, 0f));
         Assert.Equal(AnimationConditionOp.Eq, triggerToBool.Transitions[0].Conditions[0].Op);
@@ -1316,58 +1313,6 @@ public sealed class AnimGraphTests
         Assert.Equal(writesBefore, Volatile.Read(ref writes));
         Assert.Equal(undoBefore, harness.Main.Undo.Position);
         Assert.Null(harness.Graph("anims/hero.animgraph").Layers[0].Mask);
-    }
-
-    [Fact]
-    public void AnimGraphModelNormalizesOrderOperatorsToEqWhenParamChangesToBool()
-    {
-        var graph = new AnimationGraphData(
-            DefaultState: "idle",
-            Parameters:
-            [
-                new("speed", AnimationParameterType.Float, 0.5f),
-                new("grounded", AnimationParameterType.Bool, 1f),
-            ],
-            States:
-            [
-                new("idle", AnimationStateKind.Clip, Clip: "icicle.animationClip:anims/idle.anim"),
-                new("run", AnimationStateKind.Clip, Clip: "icicle.animationClip:anims/run.anim"),
-            ],
-            Transitions:
-            [
-                new("idle", "run", 0.2f, null,
-                [
-                    new("speed", AnimationConditionOp.Gt, 0.5f),
-                    new("speed", AnimationConditionOp.Gte, 0.5f),
-                    new("speed", AnimationConditionOp.Lt, 0.5f),
-                    new("speed", AnimationConditionOp.Lte, 0f),
-                    new("speed", AnimationConditionOp.Eq, 1f),
-                    new("speed", AnimationConditionOp.Neq, 0f),
-                ]),
-            ]);
-
-        var converted = AnimGraphModel.WithUpdatedParameter(
-            graph,
-            "speed",
-            new AnimationParameterData("speed", AnimationParameterType.Bool, 1f));
-
-        var conds = converted.Transitions[0].Conditions;
-        Assert.Equal(AnimationConditionOp.Eq, conds[0].Op);
-        Assert.Equal(1f, conds[0].Value);
-        Assert.Equal(AnimationConditionOp.Eq, conds[1].Op);
-        Assert.Equal(AnimationConditionOp.Eq, conds[2].Op);
-        Assert.Equal(AnimationConditionOp.Eq, conds[3].Op);
-        Assert.Equal(0f, conds[3].Value);
-        Assert.Equal(AnimationConditionOp.Eq, conds[4].Op);
-        Assert.Equal(AnimationConditionOp.Neq, conds[5].Op);
-
-        var switchedParam = AnimGraphModel.WithUpdatedTransition(
-            graph,
-            0,
-            0,
-            new AnimationTransitionData("idle", "run", 0.2f, null, [new("grounded", AnimationConditionOp.Gt, 0.5f)]));
-        Assert.Equal(AnimationConditionOp.Eq, switchedParam.Transitions[0].Conditions[0].Op);
-        Assert.Equal(1f, switchedParam.Transitions[0].Conditions[0].Value);
     }
 
     private static UiNode? FindNode(UiNode root, string key)

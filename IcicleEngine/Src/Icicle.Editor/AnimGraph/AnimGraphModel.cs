@@ -360,7 +360,7 @@ public static class AnimGraphModel
         if (graph.Parameters.Count >= AnimationGraphCodec.MaxParameters)
             return (graph, null);
         var name = UniqueParamName(desiredName ?? "param", graph.Parameters, ignoreName: null);
-        var def = NormalizeParamValue(type, defaultValue);
+        var def = AnimationGraphCodec.NormalizeParameterValue(type, defaultValue);
         var nextParams = new List<AnimationParameterData>(graph.Parameters) { new(name, type, def) };
         return (graph with { Parameters = nextParams }, name);
     }
@@ -379,7 +379,7 @@ public static class AnimGraphModel
             string.IsNullOrWhiteSpace(updated.Name) ? oldName : updated.Name.Trim(),
             graph.Parameters,
             ignoreName: oldName);
-        var normalized = new AnimationParameterData(newName, updated.Type, NormalizeParamValue(updated.Type, updated.DefaultValue));
+        var normalized = new AnimationParameterData(newName, updated.Type, AnimationGraphCodec.NormalizeParameterValue(updated.Type, updated.DefaultValue));
         var nextParams = new List<AnimationParameterData>(graph.Parameters) { [idx] = normalized };
 
         var renamed = !string.Equals(oldName, newName, StringComparison.Ordinal);
@@ -1114,7 +1114,7 @@ public static class AnimGraphModel
                     conds.Add(c);
                     continue;
                 }
-                conds.Add(NormalizeCondition(newName, nextType, c.Op, c.Value));
+                conds.Add(AnimationGraphCodec.NormalizeCondition(c with { Param = newName }, nextType));
             }
             next.Add(new AnimationTransitionData(t.From, t.To, t.Duration, t.ExitTime, conds));
         }
@@ -1185,25 +1185,6 @@ public static class AnimGraphModel
         return next;
     }
 
-    private static AnimationConditionData NormalizeCondition(
-        string paramName,
-        AnimationParameterType type,
-        AnimationConditionOp op,
-        float value)
-    {
-        if (type == AnimationParameterType.Trigger)
-            return new AnimationConditionData(paramName, AnimationConditionOp.Set, 1f);
-        if (type == AnimationParameterType.Bool)
-        {
-            var boolOp = op is AnimationConditionOp.Eq or AnimationConditionOp.Neq
-                ? op
-                : AnimationConditionOp.Eq;
-            return new AnimationConditionData(paramName, boolOp, NormalizeParamValue(type, value));
-        }
-        var normalizedOp = op == AnimationConditionOp.Set ? AnimationConditionOp.Gt : op;
-        return new AnimationConditionData(paramName, normalizedOp, NormalizeParamValue(type, value));
-    }
-
     private static List<AnimationConditionData> SanitizeConditions(
         IReadOnlyList<AnimationConditionData>? conditions,
         IReadOnlyList<AnimationParameterData> parameters)
@@ -1215,7 +1196,7 @@ public static class AnimGraphModel
             var idx = FindParamIndex(parameters, c.Param);
             if (idx < 0) continue;
             var p = parameters[idx];
-            list.Add(NormalizeCondition(p.Name, p.Type, c.Op, c.Value));
+            list.Add(AnimationGraphCodec.NormalizeCondition(c with { Param = p.Name }, p.Type));
         }
         return list;
     }
@@ -1318,12 +1299,6 @@ public static class AnimGraphModel
 
     private static float SanitizeUnit(float value) =>
         float.IsFinite(value) ? Math.Clamp(value, 0f, 1f) : 0f;
-
-    private static float NormalizeParamValue(AnimationParameterType type, float value)
-    {
-        if (!float.IsFinite(value)) return 0f;
-        return type == AnimationParameterType.Float ? value : (value != 0f ? 1f : 0f);
-    }
 
     private static AnimVec2 RectEdgePoint(AnimVec2 center, double halfW, double halfH, double dirX, double dirY)
     {
