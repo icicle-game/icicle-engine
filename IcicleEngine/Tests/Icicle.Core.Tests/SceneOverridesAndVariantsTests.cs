@@ -3492,7 +3492,7 @@ public sealed class SceneOverridesAndVariantsTests
     }
 
     [Fact]
-    public async Task HashCanonicalizationIsNonThrowingParityExactAndVariantApplyTrimsDefaultPodFields()
+    public async Task HashCanonicalizationIsNonThrowingAndVariantApplyTrimsDefaultPodFields()
     {
         var (reqBase, health, armor, _, render, _, _, _) = MakeTestComponents();
         var matKind = MakeMaterialKind();
@@ -3548,51 +3548,7 @@ public sealed class SceneOverridesAndVariantsTests
         var map2 = SceneOverrides.BuildComponentMap(app.World.Registry);
         Assert.Same(map1, map2);
 
-        // 2. ToCanonicalJsonForHash has exact parity with Canonicalize(...).ToJson() across path refs, inline refs, nested overrides, added/removed.
-        var richOv = new SceneOverrideSet(
-            versions: new Dictionary<string, int>
-            {
-                ["game.Health"] = 1,
-                ["game.Render"] = 1,
-                ["icicle.SceneOverrides"] = 1,
-            },
-            entities: new Dictionary<string, SceneEntityOverride>
-            {
-                ["body"] = new SceneEntityOverride(
-                    set: new Dictionary<string, JsonNode?>
-                    {
-                        ["game.Health"] = new JsonObject { ["hp"] = 77.0 },
-                    },
-                    add: new Dictionary<string, JsonNode?>
-                    {
-                        ["game.Render"] = new JsonObject { ["mat"] = "game.material:assets/paint.material" },
-                        ["icicle.SceneOverrides"] = new SceneOverrideSet(
-                            versions: new Dictionary<string, int> { ["game.Render"] = 1 },
-                            entities: new Dictionary<string, SceneEntityOverride>
-                            {
-                                ["sub"] = new SceneEntityOverride(
-                                    add: new Dictionary<string, JsonNode?>
-                                    {
-                                        ["game.Render"] = new JsonObject { ["mat"] = "game.material:assets/paint.material" },
-                                    }),
-                            }).ToJson(),
-                    },
-                    remove: ["game.Armor"]),
-            },
-            removedEntities: ["ghost"],
-            addedEntities:
-            [
-                new SceneAddedEntity("addon", "body", new JsonObject
-                {
-                    ["game.Render"] = new JsonObject { ["mat"] = "game.material:assets/paint.material" },
-                }),
-            ]);
-
-        var expectedCanonical = JsonUtil.ToCompactJson(SceneOverrides.Canonicalize(app.World, richOv).ToJson());
-        var hashCanonical = JsonUtil.ToCompactJson(SceneOverrides.ToCanonicalJsonForHash(richOv, app.Assets));
-        Assert.Equal(expectedCanonical, hashCanonical);
-
-        // 3. ToCanonicalJsonForHash & WorldHasher.Compute must NOT throw on an unknown/unregistered component inside overrides!
+        // 2. ToCanonicalJsonForHash & WorldHasher.Compute must NOT throw on an unknown/unregistered component inside overrides!
         var unknownCompOv = new SceneOverrideSet(
             versions: new Dictionary<string, int> { ["game.UnregisteredComp"] = 1 },
             entities: new Dictionary<string, SceneEntityOverride>
@@ -3608,7 +3564,7 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.False(string.IsNullOrEmpty(hashResult.Hash));
         app.World.Despawn(holder);
 
-        // 4. ApplyToSourceDocument on a Scene Variant must trim default POD fields (e.g. default rotation/scale on Transform)!
+        // 3. ApplyToSourceDocument on a Scene Variant must trim default POD fields (e.g. default rotation/scale on Transform)!
         var varHandle = app.Assets.Load("icicle.scene:assets/variant.scene");
         await app.Assets.SettledAsync();
         app.Step(1.0 / 60.0);

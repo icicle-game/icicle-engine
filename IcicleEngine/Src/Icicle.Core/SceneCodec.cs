@@ -302,7 +302,15 @@ public static class SceneComponents
                 catch { /* Validation reports invalid references when the scene is actually resolved. */ }
             }
 
-            Icicle.Core.SceneOverrides.PreloadAssets(raw["overrides"] as JsonObject, comps, PreloadField);
+            // A Variant's overrides are shaped like an icicle.SceneOverrides value; an invalid set fails when it is spawned.
+            void PreloadOverrides(JsonNode? overrides) =>
+                Icicle.Core.SceneOverrides.WalkAssetLeaves(comps, SceneOverrides.Id, overrides, strict: false, "overrides", (f, v, _) =>
+                {
+                    PreloadField(f, v);
+                    return null;
+                });
+
+            PreloadOverrides(raw["overrides"]);
 
             if (raw["entities"] is JsonArray eArr)
             {
@@ -313,7 +321,7 @@ public static class SceneComponents
                     {
                         if (string.Equals(cid, SceneOverrides.Id, StringComparison.Ordinal) && cval is JsonObject ovObj)
                         {
-                            Icicle.Core.SceneOverrides.PreloadAssets(ovObj, comps, PreloadField);
+                            PreloadOverrides(ovObj);
                             continue;
                         }
                         if (!comps.TryGetValue(cid, out var c) || c.IsObject || cval is not JsonObject fobj) continue;

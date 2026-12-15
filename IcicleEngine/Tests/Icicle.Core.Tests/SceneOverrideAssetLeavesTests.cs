@@ -106,6 +106,73 @@ public sealed class SceneOverrideAssetLeavesTests
         ]);
 
     [Fact]
+    public async Task AStrictWalkThrowsOnANestedSetThatIsNotValid()
+    {
+        var (plugin, _) = MakePlugin(PaintFiles());
+        await using var app = App.Create(new AppOptions(Plugins: [plugin]));
+        await app.StartAsync();
+        var comps = SceneOverrides.BuildComponentMap(app.World.Registry);
+
+        var unparsable = new SceneOverrideSet(entities: new Dictionary<string, SceneEntityOverride>
+        {
+            ["gun"] = new(set: new Dictionary<string, JsonNode?> { ["icicle.SceneOverrides"] = Obj(("bogus", 1)) }),
+        });
+        var unregistered = new SceneOverrideSet(entities: new Dictionary<string, SceneEntityOverride>
+        {
+            ["gun"] = new(add: new Dictionary<string, JsonNode?>
+            {
+                ["icicle.SceneOverrides"] = Obj(("entities", Obj(("sub", Obj(("set", Obj(("game.Ghost", Obj(("z", 1)))))))))),
+            }),
+        });
+
+        var parseError = Assert.Throws<SceneError>(() =>
+            SceneOverrides.WalkAssetLeaves(unparsable, comps, strict: true, "overrides", static (_, _, _) => null));
+        Assert.Equal("overrides.entities.gun.set.icicle.SceneOverrides.bogus", parseError.Path);
+        var syntaxError = Assert.Throws<SceneError>(() =>
+            SceneOverrides.WalkAssetLeaves(unregistered, comps, strict: true, "overrides", static (_, _, _) => null));
+        Assert.Equal("overrides.entities.gun.add.icicle.SceneOverrides.entities.sub.set.game.Ghost", syntaxError.Path);
+    }
+
+    [Fact]
+    public async Task ALenientWalkKeepsANestedSetThatIsNotValidAndReplacesEveryOtherLeaf()
+    {
+        var (plugin, _) = MakePlugin(PaintFiles());
+        await using var app = App.Create(new AppOptions(Plugins: [plugin]));
+        await app.StartAsync();
+        var comps = SceneOverrides.BuildComponentMap(app.World.Registry);
+
+        var visited = new List<string>();
+        var walked = SceneOverrides.WalkAssetLeaves(MixedSet(), comps, strict: false, "overrides", (_, _, path) =>
+        {
+            visited.Add(path);
+            return JsonValue.Create("game.material:x");
+        });
+
+        Assert.Equal(
+            [
+                "entities.bad.set.game.Decals.mats[0]",
+                "entities.bad.set.game.Decals.mats[1]",
+                "entities.body.set.game.Decals.mats[1]",
+                "entities.body.set.game.LazyMat.mat",
+                "entities.body.set.game.Render.mat",
+                "entities.sub.set.game.Render.mat",
+                "addedEntities[0].components.game.Decals.mats[0]",
+                "addedEntities[0].components.game.Decals.mats[1]",
+                "addedEntities[0].components.game.Render.mat",
+            ],
+            visited);
+        Assert.Equal("""{"bogus":1}""", JsonUtil.ToCompactJson(walked.Entities["gun"].Set["icicle.SceneOverrides"]));
+        Assert.Equal("""{"entities":5}""", JsonUtil.ToCompactJson(walked.Entities["cap"].Add["icicle.SceneOverrides"]));
+        Assert.Equal("""{"foo":42}""", JsonUtil.ToCompactJson(walked.Entities["body"].Set["game.Ghost"]));
+        Assert.Equal(
+            """{"entities":{"sub":{"set":{"game.Ghost":{"z":1},"game.Render":{"mat":"game.material:x"}}}},"versions":{"game.Ghost":1,"game.Render":1}}""",
+            JsonUtil.ToCompactJson(walked.Entities["body"].Add["icicle.SceneOverrides"]));
+        Assert.Equal(
+            """{"game.Decals":{"mats":["game.material:x","game.material:x"]},"game.Render":{"mat":"game.material:x"},"icicle.SceneOverrides":{"addedEntities":"nope"}}""",
+            JsonUtil.ToCompactJson(walked.AddedEntities[0].Components));
+    }
+
+    [Fact]
     public async Task WorldHashBytesOfOverridesWithValidAndInvalidLeavesArePinned()
     {
         var (plugin, _) = MakePlugin(PaintFiles());

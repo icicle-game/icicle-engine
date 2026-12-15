@@ -512,278 +512,163 @@ public static partial class SceneOverrides
     }
 
     /// <summary>Canonicalizes all <c>AssetRef</c> leaves inside <paramref name="overrides"/> via <see cref="AssetStore.CanonicalRef"/>.</summary>
-    public static SceneOverrideSet Canonicalize(World world, SceneOverrideSet overrides, string path = "overrides") =>
-        Canonicalize(world.Registry, AssetStore.Of(world), overrides, path);
-
-    private static SceneOverrideSet Canonicalize(IRegistry registry, AssetStore? assets, SceneOverrideSet overrides, string path = "overrides")
+    public static SceneOverrideSet Canonicalize(World world, SceneOverrideSet overrides, string path = "overrides")
     {
         if (overrides.IsEmpty) return SceneOverrideSet.Empty;
-        var compById = BuildComponentMap(registry);
-        ValidateSyntax(compById, overrides, path);
-
-        if (assets is null) return overrides;
-
-        var newEntities = new Dictionary<string, SceneEntityOverride>(overrides.Entities.Count, StringComparer.Ordinal);
-        foreach (var (targetPath, ov) in overrides.Entities)
+        var compById = BuildComponentMap(world.Registry);
+        if (AssetStore.Of(world) is not { } assets)
         {
-            Dictionary<string, JsonNode?>? newSet = null;
-            if (ov.Set.Count > 0)
-            {
-                newSet = new Dictionary<string, JsonNode?>(ov.Set.Count, StringComparer.Ordinal);
-                foreach (var (cid, val) in ov.Set)
-                    newSet[cid] = CanonicalizeComponentJson(registry, assets, compById, cid, val, $"{path}.entities.{targetPath}.set.{cid}");
-            }
-            Dictionary<string, JsonNode?>? newAdd = null;
-            if (ov.Add.Count > 0)
-            {
-                newAdd = new Dictionary<string, JsonNode?>(ov.Add.Count, StringComparer.Ordinal);
-                foreach (var (cid, val) in ov.Add)
-                    newAdd[cid] = CanonicalizeComponentJson(registry, assets, compById, cid, val, $"{path}.entities.{targetPath}.add.{cid}");
-            }
-            newEntities[targetPath] = new SceneEntityOverride(newSet, newAdd, ov.Remove);
+            ValidateSyntax(compById, overrides, path);
+            return overrides;
         }
-
-        List<SceneAddedEntity>? newAdded = null;
-        if (overrides.AddedEntities.Count > 0)
-        {
-            newAdded = new List<SceneAddedEntity>(overrides.AddedEntities.Count);
-            for (var i = 0; i < overrides.AddedEntities.Count; i++)
-            {
-                var added = overrides.AddedEntities[i];
-                var comps = new JsonObject();
-                foreach (var (cid, val) in added.Components)
-                    comps[cid] = CanonicalizeComponentJson(registry, assets, compById, cid, val, $"{path}.addedEntities[{i}].components.{cid}");
-                newAdded.Add(new SceneAddedEntity(added.Id, added.Parent, comps));
-            }
-        }
-
-        return new SceneOverrideSet(overrides.Versions, newEntities, overrides.RemovedEntities, newAdded);
+        return WalkAssetLeaves(overrides, compById, strict: true, path, (_, value, _) => CanonicalAssetLeaf(assets, value));
     }
 
+    /// <summary>The form of <paramref name="overrides"/> the World Hash reads: canonical, and never throwing on an invalid nested set.</summary>
     internal static JsonObject ToCanonicalJsonForHash(SceneOverrideSet overrides, AssetStore? store)
     {
         if (overrides.IsEmpty) return new JsonObject();
         if (store is null) return overrides.ToJson();
-        return BuildCanonicalJsonForHash(overrides, BuildComponentMap(store.Registry), store);
+        return WalkAssetLeaves(overrides, BuildComponentMap(store.Registry), strict: false, "overrides", (_, value, _) => CanonicalAssetLeaf(store, value))
+            .ToJson();
     }
 
-    private static JsonObject BuildCanonicalJsonForHash(
+    /// <summary>
+    /// Rebuilds <paramref name="overrides"/> with every Asset field leaf, each element of an Asset list included, replaced by what
+    /// <paramref name="leaf"/> returns (<see langword="null"/> keeps the leaf), descending into nested <c>icicle.SceneOverrides</c>
+    /// values. <paramref name="leaf"/> gets the leaf's path inside the set that holds it, such as
+    /// <c>entities.body.set.game.Render.mat</c>. Strict: every set, nested ones included, must be valid, else
+    /// <see cref="SceneError"/> at a path under <paramref name="path"/>. Lenient: no set is validated, and a nested value that is
+    /// not a set stays as written.
+    /// </summary>
+    internal static SceneOverrideSet WalkAssetLeaves(
         SceneOverrideSet overrides,
         IReadOnlyDictionary<string, ComponentDefinition> compById,
-        AssetStore assets,
-        bool sortKeys = false)
+        bool strict,
+        string path,
+        Func<FieldSchema, JsonNode, string, JsonNode?> leaf)
     {
-        HashSet<string>? referencedComps = overrides.Versions.Count > 0
-            ? new HashSet<string>(StringComparer.Ordinal)
-            : null;
+        if (strict) ValidateSyntax(compById, overrides, path);
 
-        JsonObject? entitiesObj = null;
-        if (overrides.Entities.Count > 0)
+        Dictionary<string, JsonNode?> Walk(IReadOnlyDictionary<string, JsonNode?> comps, string at)
         {
-            entitiesObj = new JsonObject();
-            foreach (var (targetPath, ov) in overrides.Entities.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-            {
-                JsonObject? setObj = null;
-                if (ov.Set.Count > 0)
-                {
-                    setObj = new JsonObject();
-                    foreach (var (cid, val) in ov.Set.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-                    {
-                        var canon = CanonicalizeComponentJsonForHash(compById, assets, cid, val);
-                        if (canon is JsonObject co && co.Count == 0) continue;
-                        setObj[cid] = canon;
-                        referencedComps?.Add(cid);
-                    }
-                    if (setObj.Count == 0) setObj = null;
-                }
-                JsonObject? addObj = null;
-                if (ov.Add.Count > 0)
-                {
-                    addObj = new JsonObject();
-                    foreach (var (cid, val) in ov.Add.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-                    {
-                        addObj[cid] = CanonicalizeComponentJsonForHash(compById, assets, cid, val ?? new JsonObject());
-                        referencedComps?.Add(cid);
-                    }
-                }
-                var remArr = ov.Remove.Count > 0 ? JsonUtil.StringArray(ov.Remove) : null;
-
-                var entObj = new JsonObject();
-                if (sortKeys)
-                {
-                    if (addObj is not null) entObj["add"] = addObj;
-                    if (remArr is not null) entObj["remove"] = remArr;
-                    if (setObj is not null) entObj["set"] = setObj;
-                }
-                else
-                {
-                    if (setObj is not null) entObj["set"] = setObj;
-                    if (addObj is not null) entObj["add"] = addObj;
-                    if (remArr is not null) entObj["remove"] = remArr;
-                }
-                if (entObj.Count > 0) entitiesObj[targetPath] = entObj;
-            }
-            if (entitiesObj.Count == 0) entitiesObj = null;
+            var next = new Dictionary<string, JsonNode?>(comps.Count, StringComparer.Ordinal);
+            foreach (var (cid, value) in comps)
+                next[cid] = WalkComponent(compById, cid, value, strict, path, $"{at}.{cid}", leaf);
+            return next;
         }
 
-        var removedArr = overrides.RemovedEntities.Count > 0 ? JsonUtil.StringArray(overrides.RemovedEntities) : null;
+        var entities = new Dictionary<string, SceneEntityOverride>(overrides.Entities.Count, StringComparer.Ordinal);
+        foreach (var (target, ov) in overrides.Entities)
+            entities[target] = new SceneEntityOverride(Walk(ov.Set, $"entities.{target}.set"), Walk(ov.Add, $"entities.{target}.add"), ov.Remove);
 
-        JsonArray? addedArr = null;
-        if (overrides.AddedEntities.Count > 0)
+        var added = new List<SceneAddedEntity>(overrides.AddedEntities.Count);
+        for (var i = 0; i < overrides.AddedEntities.Count; i++)
         {
-            addedArr = new JsonArray();
-            for (var i = 0; i < overrides.AddedEntities.Count; i++)
-            {
-                var added = overrides.AddedEntities[i];
-                JsonObject? compsObj = null;
-                if (added.Components.Count > 0)
-                {
-                    compsObj = new JsonObject();
-                    foreach (var (cid, val) in added.Components.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-                    {
-                        compsObj[cid] = CanonicalizeComponentJsonForHash(compById, assets, cid, val);
-                        referencedComps?.Add(cid);
-                    }
-                }
-                var aObj = new JsonObject();
-                if (sortKeys)
-                {
-                    if (compsObj is not null) aObj["components"] = compsObj;
-                    aObj["id"] = added.Id;
-                    if (!string.IsNullOrEmpty(added.Parent)) aObj["parent"] = added.Parent;
-                }
-                else
-                {
-                    aObj["id"] = added.Id;
-                    if (!string.IsNullOrEmpty(added.Parent)) aObj["parent"] = added.Parent;
-                    if (compsObj is not null) aObj["components"] = compsObj;
-                }
-                addedArr.Add((JsonNode?)aObj);
-            }
+            var a = overrides.AddedEntities[i];
+            var comps = new JsonObject();
+            foreach (var (cid, value) in a.Components)
+                comps[cid] = WalkComponent(compById, cid, value, strict, path, $"addedEntities[{i}].components.{cid}", leaf);
+            added.Add(new SceneAddedEntity(a.Id, a.Parent, comps));
         }
 
-        JsonObject? versionsObj = null;
-        if (referencedComps is { Count: > 0 })
-        {
-            versionsObj = new JsonObject();
-            foreach (var (k, v) in overrides.Versions.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-            {
-                if (referencedComps.Contains(k)) versionsObj[k] = v;
-            }
-            if (versionsObj.Count == 0) versionsObj = null;
-        }
-
-        var obj = new JsonObject();
-        if (sortKeys)
-        {
-            if (addedArr is not null) obj["addedEntities"] = addedArr;
-            if (entitiesObj is not null) obj["entities"] = entitiesObj;
-            if (removedArr is not null) obj["removedEntities"] = removedArr;
-            if (versionsObj is not null) obj["versions"] = versionsObj;
-        }
-        else
-        {
-            if (versionsObj is not null) obj["versions"] = versionsObj;
-            if (entitiesObj is not null) obj["entities"] = entitiesObj;
-            if (removedArr is not null) obj["removedEntities"] = removedArr;
-            if (addedArr is not null) obj["addedEntities"] = addedArr;
-        }
-        return obj;
+        return new SceneOverrideSet(overrides.Versions, entities, overrides.RemovedEntities, added);
     }
 
-    private static JsonNode CanonicalizeComponentJsonForHash(
-        IReadOnlyDictionary<string, ComponentDefinition> compById,
-        AssetStore assets,
-        string cid,
-        JsonNode? value)
-    {
-        if (value is null) return JsonValue.Create(string.Empty)!;
-        if (string.Equals(cid, SceneComponents.SceneOverrides.Id, StringComparison.Ordinal) && value is JsonObject nestedOvObj)
-        {
-            try
-            {
-                var nested = SceneOverrideSet.FromJson(nestedOvObj);
-                return BuildCanonicalJsonForHash(nested, compById, assets, sortKeys: true);
-            }
-            catch (SceneError)
-            {
-                return CanonicalCloneNonNull(value);
-            }
-        }
-        if (!compById.TryGetValue(cid, out var c) || c.IsObject || value is not JsonObject fObj)
-            return CanonicalCloneNonNull(value);
-
-        var copy = new JsonObject();
-        foreach (var (fname, fval) in fObj.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-        {
-            copy[fname] = c.Schema.TryGetField(fname, out var sf)
-                ? CanonicalizeFieldJson(assets, sf.Field, fval)
-                : CanonicalCloneNonNull(fval);
-        }
-        return copy;
-    }
-
-    private static JsonNode? CanonicalizeComponentJson(
-        IRegistry registry,
-        AssetStore assets,
+    /// <summary>Walks one Component value the way the set overload walks each of a set's; <paramref name="path"/> is the value's own path.</summary>
+    internal static JsonNode WalkAssetLeaves(
         IReadOnlyDictionary<string, ComponentDefinition> compById,
         string cid,
         JsonNode? value,
-        string path)
+        bool strict,
+        string path,
+        Func<FieldSchema, JsonNode, string, JsonNode?> leaf) =>
+        WalkComponent(compById, cid, value, strict, string.Empty, path, leaf);
+
+    /// <summary>Walks a Component value at <paramref name="at"/> inside the set at <paramref name="setPath"/>.</summary>
+    private static JsonNode WalkComponent(
+        IReadOnlyDictionary<string, ComponentDefinition> compById,
+        string cid,
+        JsonNode? value,
+        bool strict,
+        string setPath,
+        string at,
+        Func<FieldSchema, JsonNode, string, JsonNode?> leaf)
     {
         if (value is null) return JsonValue.Create(string.Empty);
-        if (string.Equals(cid, SceneComponents.SceneOverrides.Id, StringComparison.Ordinal) && value is JsonObject nestedOvObj)
+        if (string.Equals(cid, SceneComponents.SceneOverrides.Id, StringComparison.Ordinal) && value is JsonObject nestedJson)
         {
-            var nested = SceneOverrideSet.FromJson(nestedOvObj, path);
-            return Canonicalize(registry, assets, nested, path).ToJson();
+            var nestedPath = setPath.Length == 0 ? at : $"{setPath}.{at}";
+            SceneOverrideSet nested;
+            if (strict)
+            {
+                nested = SceneOverrideSet.FromJson(nestedJson, nestedPath);
+            }
+            else
+            {
+                try { nested = SceneOverrideSet.FromJson(nestedJson, nestedPath); }
+                catch (SceneError) { return CanonicalCloneNonNull(value); }
+            }
+            return WalkAssetLeaves(nested, compById, strict, nestedPath, leaf).ToJson();
         }
-        if (!compById.TryGetValue(cid, out var c) || c.IsObject || value is not JsonObject fObj)
+        if (!compById.TryGetValue(cid, out var c) || c.IsObject || value is not JsonObject fields)
             return CanonicalCloneNonNull(value);
 
         var copy = new JsonObject();
-        foreach (var (fname, fval) in fObj.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+        foreach (var (name, fieldValue) in fields.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
         {
-            if (c.Schema.TryGetField(fname, out var sf))
-                copy[fname] = CanonicalizeFieldJson(assets, sf.Field, fval);
-            else
-                copy[fname] = CanonicalCloneNonNull(fval);
+            copy[name] = c.Schema.TryGetField(name, out var sf)
+                ? WalkField(sf.Field, fieldValue, $"{at}.{name}", leaf)
+                : CanonicalCloneNonNull(fieldValue);
         }
         return copy;
     }
 
-    private static JsonNode CanonicalizeFieldJson(AssetStore assets, FieldSchema field, JsonNode? value)
+    private static JsonNode WalkField(FieldSchema field, JsonNode? value, string at, Func<FieldSchema, JsonNode, string, JsonNode?> leaf)
     {
-        if (value is null) return JsonValue.Create(string.Empty)!;
+        if (value is null) return JsonValue.Create(string.Empty);
         if (field.Element is not null)
         {
             if (value is JsonArray arr)
             {
                 var next = new JsonArray();
-                foreach (var item in arr)
-                    next.Add((JsonNode?)CanonicalizeFieldJson(assets, field.Element, item));
+                for (var i = 0; i < arr.Count; i++)
+                    next.Add((JsonNode?)WalkField(field.Element, arr[i], $"{at}[{i}]", leaf));
                 return next;
             }
             if (value is JsonObject idxObj)
             {
                 var next = new JsonObject();
                 foreach (var (k, v) in idxObj.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-                    next[k] = CanonicalizeFieldJson(assets, field.Element, v);
+                    next[k] = WalkField(field.Element, v, $"{at}[{k}]", leaf);
                 return next;
             }
             return CanonicalCloneNonNull(value);
         }
-        if (field.AssetKind is not null || field.LazyAssetKind is not null)
+        if (field.AssetKind is null && field.LazyAssetKind is null) return CanonicalCloneNonNull(value);
+        return leaf(field, value, at) ?? CanonicalCloneNonNull(value);
+    }
+
+    /// <summary>Canonicalizes one override Component value, its nested Scene Overrides included; throws on an invalid nested set.</summary>
+    private static JsonNode CanonicalizeComponentJson(
+        AssetStore assets,
+        IReadOnlyDictionary<string, ComponentDefinition> compById,
+        string cid,
+        JsonNode? value,
+        string path) =>
+        WalkAssetLeaves(compById, cid, value, strict: true, path, (_, leafValue, _) => CanonicalAssetLeaf(assets, leafValue));
+
+    /// <summary>An Asset leaf with its references in canonical form.</summary>
+    private static JsonNode CanonicalAssetLeaf(AssetStore assets, JsonNode value)
+    {
+        if (JsonSchemaValidator.TryGetString(value, out var s) && s.Length > 0)
         {
-            if (JsonSchemaValidator.TryGetString(value, out var s) && s.Length > 0)
-            {
-                try { return JsonValue.Create(assets.CanonicalRef(s))!; }
-                catch { return JsonValue.Create(s)!; }
-            }
-            if (value is JsonObject inlineObj)
-                return CanonicalCloneNonNull(AssetReference.WithCanonicalRefs(inlineObj, assets.CanonicalRef));
-            return JsonValue.Create(string.Empty)!;
+            try { return JsonValue.Create(assets.CanonicalRef(s)); }
+            catch (ArgumentOutOfRangeException) { return JsonValue.Create(s); } // A malformed reference is reported when it is spawned.
         }
-        return CanonicalCloneNonNull(value);
+        if (value is JsonObject inlineObj)
+            return CanonicalCloneNonNull(AssetReference.WithCanonicalRefs(inlineObj, assets.CanonicalRef));
+        return JsonValue.Create(string.Empty);
     }
 
     private static void ValidateSyntax(
@@ -1524,125 +1409,6 @@ public static partial class SceneOverrides
         return value.DeepClone();
     }
 
-    /// <summary>Recursively preloads all <c>AssetRef</c> leaves inside a raw override JSON object.</summary>
-    internal static void PreloadAssets(
-        JsonObject? ovObj,
-        IReadOnlyDictionary<string, ComponentDefinition> comps,
-        Action<FieldSchema, JsonNode?> preloadField)
-    {
-        if (ovObj is null) return;
-
-        void PreloadCompMap(JsonObject? map)
-        {
-            if (map is null) return;
-            foreach (var (cid, cval) in map)
-            {
-                if (string.Equals(cid, SceneComponents.SceneOverrides.Id, StringComparison.Ordinal) && cval is JsonObject nestedOv)
-                {
-                    PreloadAssets(nestedOv, comps, preloadField);
-                    continue;
-                }
-                if (!comps.TryGetValue(cid, out var c) || c.IsObject || cval is not JsonObject fobj) continue;
-                foreach (var sf in c.Schema.Fields)
-                {
-                    if (!fobj.TryGetPropertyValue(sf.Name, out var fv)) continue;
-                    PreloadFieldOrIndexedPatch(sf.Field, fv, preloadField);
-                }
-            }
-        }
-
-        if (ovObj["entities"] is JsonObject entObj)
-        {
-            foreach (var (_, eov) in entObj)
-            {
-                if (eov is not JsonObject eo) continue;
-                PreloadCompMap(eo["set"] as JsonObject);
-                PreloadCompMap(eo["add"] as JsonObject);
-            }
-        }
-
-        if (ovObj["addedEntities"] is JsonArray addArr)
-        {
-            foreach (var item in addArr)
-            {
-                if (item is JsonObject ao)
-                    PreloadCompMap(ao["components"] as JsonObject);
-            }
-        }
-    }
-
-    private static void PreloadFieldOrIndexedPatch(FieldSchema field, JsonNode? value, Action<FieldSchema, JsonNode?> preloadField)
-    {
-        if (field.Element is not null && value is JsonObject idxObj)
-        {
-            foreach (var (_, elemVal) in idxObj)
-                PreloadFieldOrIndexedPatch(field.Element, elemVal, preloadField);
-            return;
-        }
-        preloadField(field, value);
-    }
-
-    /// <summary>Collects all loaded <see cref="AssetHandle"/>s referenced by a live <see cref="SceneOverrideSet"/>.</summary>
-    internal static void CollectAssetHandles(World world, SceneOverrideSet overrides, Action<uint, string> onHandle)
-    {
-        var assets = AssetStore.Of(world);
-        if (assets is null || overrides.IsEmpty) return;
-        var comps = BuildComponentMap(world.Registry);
-
-        void WalkField(FieldSchema field, JsonNode? value, string fieldPath)
-        {
-            if (value is null) return;
-            if (field.Element is not null)
-            {
-                if (value is JsonArray arr)
-                {
-                    for (var i = 0; i < arr.Count; i++) WalkField(field.Element, arr[i], $"{fieldPath}[{i}]");
-                }
-                else if (value is JsonObject idxObj)
-                {
-                    foreach (var (k, v) in idxObj) WalkField(field.Element, v, $"{fieldPath}[{k}]");
-                }
-                return;
-            }
-            if (field.AssetKind is { } ak && JsonSchemaValidator.TryGetString(value, out var s) && s.Length > 0)
-            {
-                if (s.StartsWith(ak + ":", StringComparison.Ordinal) && assets.Lookup(s) is uint h && h != 0u)
-                    onHandle(h, fieldPath);
-            }
-        }
-
-        void WalkCompMap(IReadOnlyDictionary<string, JsonNode?> map, string prefix)
-        {
-            foreach (var (cid, cval) in map)
-            {
-                if (string.Equals(cid, SceneComponents.SceneOverrides.Id, StringComparison.Ordinal) && cval is JsonObject nested)
-                {
-                    try { CollectAssetHandles(world, SceneOverrideSet.FromJson(nested), onHandle); }
-                    catch { }
-                    continue;
-                }
-                if (!comps.TryGetValue(cid, out var c) || c.IsObject || cval is not JsonObject fobj) continue;
-                foreach (var sf in c.Schema.Fields)
-                {
-                    if (fobj.TryGetPropertyValue(sf.Name, out var fv))
-                        WalkField(sf.Field, fv, $"{prefix}.{cid}.{sf.Name}");
-                }
-            }
-        }
-
-        foreach (var (targetPath, ov) in overrides.Entities)
-        {
-            WalkCompMap(ov.Set, $"entities.{targetPath}.set");
-            WalkCompMap(ov.Add, $"entities.{targetPath}.add");
-        }
-        for (var i = 0; i < overrides.AddedEntities.Count; i++)
-        {
-            var dict = new Dictionary<string, JsonNode?>(overrides.AddedEntities[i].Components.Count, StringComparer.Ordinal);
-            foreach (var (k, v) in overrides.AddedEntities[i].Components) dict[k] = v;
-            WalkCompMap(dict, $"addedEntities[{i}].components");
-        }
-    }
-
     /// <summary>Produces the JSON Schema 2020-12 fragment for a <see cref="SceneOverrideSet"/>.</summary>
     internal static JsonObject JsonSchema(JsonObject compVers, JsonObject compVals)
     {
@@ -1891,11 +1657,11 @@ public static partial class SceneOverrides
                 {
                     var nowJson = CanonicalCloneNonNull(c.Serializer!.Save(rawNow!));
                     if (assets is not null)
-                        nowJson = CanonicalizeComponentJson(world.Registry, assets, compById, c.Id, nowJson, $"{errorPath}.{c.Id}") ?? nowJson;
+                        nowJson = CanonicalizeComponentJson(assets, compById, c.Id, nowJson, $"{errorPath}.{c.Id}");
                     var baseNode = inBaseExplicit ? baseEntity!.Components[c.Id] : null;
                     var baseCanon = baseNode is null ? null : CanonicalCloneNonNull(baseNode);
                     if (assets is not null && baseCanon is not null)
-                        baseCanon = CanonicalizeComponentJson(world.Registry, assets, compById, c.Id, baseCanon, $"{errorPath}.{c.Id}") ?? baseCanon;
+                        baseCanon = CanonicalizeComponentJson(assets, compById, c.Id, baseCanon, $"{errorPath}.{c.Id}");
                     if (JsonSchemaValidator.NodesEqual(baseCanon, nowJson))
                         setMap.Remove(c.Id);
                     else
@@ -2073,7 +1839,7 @@ public static partial class SceneOverrides
             ? defaults
             : (JsonObject)(MergePatchWithIndexedArrays(defaults, baseRawNode) ?? defaults);
         var canonical = assets is not null
-            ? (JsonObject)(CanonicalizeComponentJson(world.Registry, assets, compById, c.Id, merged, path) ?? merged)
+            ? (JsonObject)CanonicalizeComponentJson(assets, compById, c.Id, merged, path)
             : (JsonObject)CanonicalCloneNonNull(merged);
         return canonical;
     }
@@ -2115,7 +1881,7 @@ public static partial class SceneOverrides
             var saved = CanonicalCloneNonNull(c.Serializer!.Save(rawVal!));
             var assets = AssetStore.Of(world);
             if (assets is not null)
-                saved = CanonicalizeComponentJson(world.Registry, assets, BuildComponentMap(world.Registry), c.Id, saved, path) ?? saved;
+                saved = CanonicalizeComponentJson(assets, BuildComponentMap(world.Registry), c.Id, saved, path);
             return saved;
         }
         var full = EncodePodComponentFull(world, c, rawVal, directOwner, path);
