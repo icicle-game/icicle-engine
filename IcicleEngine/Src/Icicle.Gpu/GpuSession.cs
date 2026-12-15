@@ -23,7 +23,9 @@ public readonly record struct ResourceStats(int Buffers, ulong BufferBytes, int 
 
 /// <summary>
 /// Manages one WebGPU device lifecycle (either owned or borrowed), fixed capability tier,
-/// async pipeline cache, live buffer/texture accounting, and readback helpers.
+/// async pipeline cache, live buffer/texture accounting, the lifetime of objects shared by the
+/// session (<see cref="Shared{T}"/>) or derived from one of its resources (<see cref="DisposeWith(IGpuTexture, IDisposable)"/>),
+/// and readback helpers.
 /// </summary>
 public sealed class GpuSession : IDisposable
 {
@@ -43,6 +45,7 @@ public sealed class GpuSession : IDisposable
     private readonly HashSet<TrackedBuffer> _buffers = [];
     private readonly HashSet<TrackedTexture> _textures = [];
     private readonly List<Action> _onDispose = [];
+    private readonly Dictionary<Type, SharedSlot> _shared = [];
     private readonly IGpuAdapter? _ownedAdapter;
     private int _uncapturedErrorCount;
     private bool _disposed;
@@ -290,6 +293,58 @@ public sealed class GpuSession : IDisposable
         if (runNow) callback();
     }
 
+    /// <summary>
+    /// Returns this session's one <typeparamref name="T"/>, calling <paramref name="create"/> the first time.
+    /// Concurrent first calls create it once. Session-shared objects are disposed in reverse creation order,
+    /// together with <see cref="OnDispose"/> callbacks, before the device goes; on an already disposed
+    /// session the created object is disposed at once.
+    /// </summary>
+    public T Shared<T>(Func<GpuSession, T> create) where T : class, IDisposable
+    {
+        ArgumentNullException.ThrowIfNull(create);
+        SharedSlot? slot;
+        lock (_trackLock)
+        {
+            if (!_shared.TryGetValue(typeof(T), out slot))
+                _shared[typeof(T)] = slot = new SharedSlot();
+        }
+        lock (slot.Gate)
+        {
+            if (slot.Value is T existing)
+                return existing;
+            var created = create(this);
+            slot.Value = created;
+            OnDispose(created.Dispose);
+            return created;
+        }
+    }
+
+    /// <summary>
+    /// Disposes <paramref name="derived"/> (a view, bind group or similar built on <paramref name="resource"/>) when that
+    /// texture is destroyed or disposed, or when this session is; at once if it already was. Derived objects of one
+    /// resource go in reverse registration order. Throws when this session did not create <paramref name="resource"/>.
+    /// </summary>
+    public void DisposeWith(IGpuTexture resource, IDisposable derived)
+    {
+        ArgumentNullException.ThrowIfNull(resource);
+        if (resource is not TrackedTexture t || !ReferenceEquals(t.Session, this))
+            throw new ArgumentException($"Texture \"{resource.Label}\" was not created by this GPU Session.", nameof(resource));
+        t.Derived.Add(derived);
+    }
+
+    /// <summary>
+    /// Disposes <paramref name="derived"/> (a bind group or similar built on <paramref name="resource"/>) when that buffer is
+    /// destroyed or disposed, or when this session is; at once if it already was. Derived objects of one resource go
+    /// in reverse registration order. Throws when this session did not create <paramref name="resource"/>.
+    /// </summary>
+    public void DisposeWith(IGpuBuffer resource, IDisposable derived)
+    {
+        ArgumentNullException.ThrowIfNull(resource);
+        if (resource is not TrackedBuffer b || !ReferenceEquals(b.Session, this))
+            throw new ArgumentException($"Buffer \"{resource.Label}\" was not created by this GPU Session.", nameof(resource));
+        b.Derived.Add(derived);
+    }
+
     public void Dispose()
     {
         Action[]? callbacks = null;
@@ -352,20 +407,29 @@ public sealed class GpuSession : IDisposable
             }
             else
             {
-                foreach (var b in liveBuffers) b.Untrack();
-                foreach (var t in liveTextures) t.Untrack();
+                foreach (var b in liveBuffers)
+                {
+                    try { b.Untrack(); } catch (Exception ex) { (errors ??= []).Add(ex); }
+                }
+                foreach (var t in liveTextures)
+                {
+                    try { t.Untrack(); } catch (Exception ex) { (errors ??= []).Add(ex); }
+                }
                 try { Device.Destroy(); } catch (Exception ex) { (errors ??= []).Add(ex); }
                 try { Device.Dispose(); } catch (Exception ex) { (errors ??= []).Add(ex); }
                 try { _ownedAdapter?.Dispose(); } catch (Exception ex) { (errors ??= []).Add(ex); }
             }
         }
 
-        if (errors is not null)
-        {
-            if (errors.Count == 1)
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(errors[0]).Throw();
-            throw new AggregateException(errors);
-        }
+        ThrowCollected(errors);
+    }
+
+    private static void ThrowCollected(List<Exception>? errors)
+    {
+        if (errors is null) return;
+        if (errors.Count == 1)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(errors[0]).Throw();
+        throw new AggregateException(errors);
     }
 
     private async Task<byte[]> ReadBackAsync(
@@ -432,6 +496,53 @@ public sealed class GpuSession : IDisposable
         return set;
     }
 
+    private sealed class SharedSlot
+    {
+        public readonly Lock Gate = new();
+        public IDisposable? Value;
+    }
+
+    private sealed class DerivedObjects
+    {
+        private readonly Lock _gate = new();
+        private List<IDisposable>? _items;
+        private bool _released;
+
+        public void Add(IDisposable derived)
+        {
+            ArgumentNullException.ThrowIfNull(derived);
+            lock (_gate)
+            {
+                if (!_released)
+                {
+                    (_items ??= []).Add(derived);
+                    return;
+                }
+            }
+            derived.Dispose();
+        }
+
+        public void Release()
+        {
+            List<IDisposable>? items;
+            lock (_gate)
+            {
+                if (_released) return;
+                _released = true;
+                items = _items;
+                _items = null;
+            }
+            if (items is null) return;
+            List<Exception>? errors = null;
+            for (var i = items.Count - 1; i >= 0; i--)
+            {
+                try { items[i].Dispose(); }
+                catch (Exception ex) { (errors ??= []).Add(ex); }
+            }
+            ThrowCollected(errors);
+        }
+    }
+
     private sealed class TrackedBuffer(IGpuBuffer inner, GpuSession session) : IGpuBuffer, IGpuUnwrappable
     {
         public object Inner => inner;
@@ -448,18 +559,25 @@ public sealed class GpuSession : IDisposable
             inner.GetMappedMemory(offset, size);
         public void Unmap() => inner.Unmap();
 
-        public void Untrack() => session.RemoveBuffer(this);
+        public GpuSession Session => session;
+        public DerivedObjects Derived { get; } = new();
+
+        public void Untrack()
+        {
+            session.RemoveBuffer(this);
+            Derived.Release();
+        }
 
         public void Destroy()
         {
-            session.RemoveBuffer(this);
-            inner.Destroy();
+            try { Untrack(); }
+            finally { inner.Destroy(); }
         }
 
         public void Dispose()
         {
-            session.RemoveBuffer(this);
-            inner.Dispose();
+            try { Untrack(); }
+            finally { inner.Dispose(); }
         }
     }
 
@@ -482,18 +600,25 @@ public sealed class GpuSession : IDisposable
         public ulong GetVulkanImage() =>
             inner is INativeGpuTexture native ? native.GetVulkanImage() : 0;
 
-        public void Untrack() => session.RemoveTexture(this);
+        public GpuSession Session => session;
+        public DerivedObjects Derived { get; } = new();
+
+        public void Untrack()
+        {
+            session.RemoveTexture(this);
+            Derived.Release();
+        }
 
         public void Destroy()
         {
-            session.RemoveTexture(this);
-            inner.Destroy();
+            try { Untrack(); }
+            finally { inner.Destroy(); }
         }
 
         public void Dispose()
         {
-            session.RemoveTexture(this);
-            inner.Dispose();
+            try { Untrack(); }
+            finally { inner.Dispose(); }
         }
     }
 }
