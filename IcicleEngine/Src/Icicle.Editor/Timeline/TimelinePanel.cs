@@ -1834,48 +1834,10 @@ public sealed class TimelinePanel : IEditorPanel
             Run: async (ctx, args) =>
             {
                 if (_target is not PlayerTarget pt) return null;
-                var clipRef = ((JsonObject)args!)["clip"]!.GetValue<string>();
-                var read = await _options.Main.CallAsync("world.get_components", new JsonObject
+                await ctx.CallAsync(_options.Main.Id, "animation.assign_clip", new JsonObject
                 {
                     ["entity"] = pt.Player.DeepClone(),
-                    ["components"] = JsonUtil.StringArray([PlayerComponent]),
-                }) as JsonObject;
-                var pObj = (read?["components"] as JsonObject)?[PlayerComponent] as JsonObject;
-                var clipArr = pObj?["clip"] as JsonArray ?? [];
-                var weightArr = pObj?["weight"] as JsonArray ?? [];
-                var free = -1;
-                for (var i = 0; i < clipArr.Count; i++)
-                {
-                    if (!JsonNodeHelpers.TryGetString(clipArr[i], out var c) || c.Length == 0)
-                    {
-                        free = i;
-                        break;
-                    }
-                }
-                if (free < 0) free = 0;
-
-                var nextClips = new JsonArray();
-                for (var i = 0; i < Math.Max(clipArr.Count, free + 1); i++)
-                    nextClips.Add(i == free ? JsonValue.Create(clipRef) : (i < clipArr.Count ? clipArr[i]?.DeepClone() : null));
-
-                var nextWeights = new JsonArray();
-                for (var i = 0; i < weightArr.Count; i++)
-                {
-                    var w = JsonNodeHelpers.TryGetDouble(weightArr[i], out var dw) ? dw : 0.0;
-                    nextWeights.Add((JsonNode?)JsonValue.Create(i == free && w == 0.0 ? 1.0 : w));
-                }
-
-                await ctx.CallAsync(_options.Main.Id, "world.mutate_components", new JsonObject
-                {
-                    ["entity"] = pt.Player.DeepClone(),
-                    ["components"] = new JsonObject
-                    {
-                        [PlayerComponent] = new JsonObject
-                        {
-                            ["clip"] = nextClips,
-                            ["weight"] = nextWeights,
-                        },
-                    },
+                    ["clip"] = ((JsonObject)args!)["clip"]!.DeepClone(),
                 });
                 _followed = string.Empty;
                 return null;
