@@ -56,7 +56,7 @@ public static class Path2dPlugin
                 var slotOf = residency.AddMaterialTable(path.Materials);
                 pool.TextureHandle = tex => residency.TextureHandleOf(tex);
                 pool.MaterialSlot = mat => mat == 0u ? 0u : (slotOf(mat) is int s ? (uint)s : NoSlot);
-                ctx.World.InsertObjectResource(Resource, path);
+                r.Own(Resource, path);
             }).ConfigureAwait(false);
         });
 }

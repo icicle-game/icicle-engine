@@ -65,9 +65,15 @@ public sealed class LightmapRuntimeStore : IDisposable
     public void AttachRenderer(Renderer renderer)
     {
         _renderer = renderer;
-        _placements.Clear();
         UploadTo(renderer);
         Version++;
+    }
+
+    /// <summary>Forgets the placements when their GPU Session ends; the session's pages go with them.</summary>
+    public void DetachRenderer()
+    {
+        _renderer = null;
+        _placements.Clear();
     }
 
     public void SetBaked(IReadOnlyList<BakedLightmapAtlas> atlases, LightmapProbeGrid? probes, LightmapBakeStats stats)
@@ -605,7 +611,7 @@ public static class LightmapPlugin
         run: static ctx =>
         {
             var world = ctx.World;
-            var target = RenderPlugin.SessionResource<MeshExtractTarget>(world, MeshRendererComponents.MeshExtract);
+            var target = world.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract);
             var store = world.GetObjectResource<LightmapRuntimeStore>(RuntimeResource);
             if (target is null || store is null) return;
             var cfgWords = world.GetResourceWords(LightmapGI);
@@ -845,7 +851,11 @@ public static class LightmapPlugin
             ctx.World.InsertObjectResource(RuntimeResource, store);
             var renderer = ctx.World.GetObjectResource<Renderer>(Renderer.Resource);
             if (renderer is not null)
-                await renderer.OnSession(r => store.AttachRenderer(r)).ConfigureAwait(false);
+                await renderer.OnSession(r =>
+                {
+                    store.AttachRenderer(r);
+                    r.Session.OnDispose(store.DetachRenderer);
+                }).ConfigureAwait(false);
         },
         dispose: static (ctx, _) =>
         {

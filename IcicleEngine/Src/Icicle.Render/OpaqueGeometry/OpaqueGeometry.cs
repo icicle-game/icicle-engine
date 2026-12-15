@@ -716,7 +716,7 @@ public sealed class OpaqueGeometry : IDisposable
         GraphBuffer? reflProbesBuf = null;
         if (!suppressProbes && _frame.ReflectionProbeStore is { } probeStore)
         {
-            var (probeBytes, probeCount) = probeStore.SyncAndPack(_frame.ReflectionProbes, _session, _pages, _textures);
+            var (probeBytes, probeCount) = probeStore.SyncAndPack(_frame.ReflectionProbes, _pages, _textures);
             if (probeCount > 0 && probeBytes is not null)
                 reflProbesBuf = graph.UploadBuffer(PublishedResources.ReflectionProbes, probeBytes);
         }

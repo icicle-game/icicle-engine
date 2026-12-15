@@ -207,7 +207,7 @@ public static class MeshRendererPlugin
         run: static ctx =>
         {
             var world = ctx.World;
-            var target = RenderPlugin.SessionResource<MeshExtractTarget>(world, MeshRendererComponents.MeshExtract);
+            var target = world.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract);
             if (target is null) return;
 
             var hidden = world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);

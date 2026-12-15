@@ -13,7 +13,7 @@ namespace Icicle.Render.Gi;
 /// <summary>
 /// Per-world runtime store for local <c>icicle.ReflectionProbe</c> baked environment maps and their
 /// GPU <see cref="TexturePages"/> (<c>wrap/rgba8unorm/256</c>) slots. CPU baked data survives GPU device loss
-/// (<c>state: false</c>) and re-uploads automatically on the new session without double-freeing old slots.
+/// (<c>state: false</c>); the slots go with their session (<see cref="DetachSession"/>) and re-upload on the next one.
 /// </summary>
 public sealed class ReflectionProbeRuntimeStore : IDisposable
 {
@@ -27,8 +27,6 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
     private readonly Dictionary<BakedEnvMap, GpuSlot> _gpuSlots = new(ReferenceEqualityComparer.Instance);
     private readonly Stack<int> _freeKeyIndices = new();
 
-    private GpuSession? _attachedSession;
-    private TexturePages? _attachedPages;
     private int _bakedVersion;
     private long _mutationVersion;
     private IReadOnlyList<ExtractedReflectionProbe>? _cachedProbes;
@@ -49,9 +47,6 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
         set => _suppressProbes = value;
     }
 
-    internal GpuSession? AttachedSession { get { lock (_gate) return _attachedSession; } }
-    internal TexturePages? AttachedPages { get { lock (_gate) return _attachedPages; } }
-
     public int BakedCount
     {
         get
@@ -69,16 +64,13 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
         }
     }
 
-    /// <summary>Detaches stale slot mappings when switching to a new <see cref="GpuSession"/> (old pages are already disposed).</summary>
-    public void AttachSession(GpuSession session, TexturePages pages)
+    /// <summary>Forgets every GPU slot when their GPU Session ends; the session's pages go with them.</summary>
+    public void DetachSession()
     {
         lock (_gate)
         {
-            if (ReferenceEquals(_attachedSession, session)) return;
             _gpuSlots.Clear();
             ResetFreeKeys();
-            _attachedSession = session;
-            _attachedPages = pages;
             InvalidatePackCacheLocked();
         }
     }
@@ -188,7 +180,6 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
     /// </summary>
     public (byte[]? UniformBytes, int ActiveCount) SyncAndPack(
         IReadOnlyList<ExtractedReflectionProbe> probes,
-        GpuSession session,
         TexturePages pages,
         TextureTable textures)
     {
@@ -197,15 +188,6 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
 
         lock (_gate)
         {
-            if (!ReferenceEquals(_attachedSession, session))
-            {
-                _gpuSlots.Clear();
-                ResetFreeKeys();
-                _attachedSession = session;
-                _attachedPages = pages;
-                InvalidatePackCacheLocked();
-            }
-
             if (ReferenceEquals(_cachedProbes, probes) && _cachedBakedVersion == _bakedVersion)
                 return (_cachedPacked, _cachedActiveCount);
 
@@ -378,12 +360,6 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
         return false;
     }
 
-    private bool IsAttachedSessionLiveLocked() =>
-        _attachedSession is not null &&
-        _attachedPages is not null &&
-        !_attachedSession.Device.Lost.IsCompleted &&
-        _attachedSession.IsLive(_attachedPages.RenderTargetTexture);
-
     private void InvalidatePackCacheLocked()
     {
         _cachedProbes = null;
@@ -400,23 +376,8 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
         _cachedActiveCount = count;
     }
 
-    private void DetachSessionLocked()
-    {
-        _gpuSlots.Clear();
-        ResetFreeKeys();
-        _attachedSession = null;
-        _attachedPages = null;
-        InvalidatePackCacheLocked();
-    }
-
     private void ReleaseSlotLocked(BakedEnvMap env)
     {
-        if (!_gpuSlots.ContainsKey(env)) return;
-        if (!IsAttachedSessionLiveLocked())
-        {
-            DetachSessionLocked();
-            return;
-        }
         if (!_gpuSlots.Remove(env, out var slot)) return;
         _freeKeyIndices.Push(slot.KeyIndex);
         slot.Placement.Release(TexturePlaceholder.White);
@@ -450,22 +411,9 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
     {
         lock (_gate)
         {
-            if (_gpuSlots.Count > 0)
-            {
-                if (IsAttachedSessionLiveLocked())
-                {
-                    var keys = _gpuSlots.Keys.ToArray();
-                    foreach (var env in keys)
-                        ReleaseSlotLocked(env);
-                }
-                else
-                {
-                    DetachSessionLocked();
-                }
-            }
+            foreach (var env in _gpuSlots.Keys.ToArray())
+                ReleaseSlotLocked(env);
             _bakedByEntity.Clear();
-            _attachedSession = null;
-            _attachedPages = null;
         }
     }
 }

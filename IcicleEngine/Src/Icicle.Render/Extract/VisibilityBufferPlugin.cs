@@ -50,11 +50,10 @@ public static class VisibilityBufferPlugin
                 var views = ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource);
                 if (residency is null || fp is null || extract is null || views is null) return;
 
-                ctx.World.GetObjectResource<VisibilityBufferRenderer>(Resource)?.Dispose();
                 var models = ctx.Registry.GetEntries(ShadingModelDefinition.RegistryKind)
                     .Select(static e => e.Value)
                     .ToArray();
-                var vb = new VisibilityBufferRenderer(new OpaqueGeometryOptions
+                r.Own(Resource, new VisibilityBufferRenderer(new OpaqueGeometryOptions
                 {
                     Session = r.Session,
                     Models = models,
@@ -66,8 +65,7 @@ public static class VisibilityBufferPlugin
                     Views = views,
                     Frame = SceneLightingResources.FromWorld(ctx.World),
                     FeedbackSink = residency.FeedbackSink,
-                });
-                ctx.World.InsertObjectResource(Resource, vb);
+                }));
             }).ConfigureAwait(false);
         });
 }

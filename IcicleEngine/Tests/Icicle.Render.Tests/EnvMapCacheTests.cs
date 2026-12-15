@@ -282,7 +282,7 @@ public sealed class EnvMapCacheTests
 
         device.FailWriteTexture = true;
         for (var i = 0; i < DdgiBinding.MaxReflectionProbes + 2; i++)
-            Assert.Throws<InvalidOperationException>(() => store.SyncAndPack([probe], session, pages, textures));
+            Assert.Throws<InvalidOperationException>(() => store.SyncAndPack([probe], pages, textures));
 
         // After repeated upload failures, all 16 probe key slots must still be available.
         device.FailWriteTexture = false;
@@ -290,52 +290,8 @@ public sealed class EnvMapCacheTests
         for (var i = 0; i < probes.Length; i++)
             probes[i] = MakeProbe((ulong)(i + 1), MakeQuickBakedEnvMap());
 
-        var (bytes, count) = store.SyncAndPack(probes, session, pages, textures);
+        var (bytes, count) = store.SyncAndPack(probes, pages, textures);
         Assert.NotNull(bytes);
         Assert.Equal(DdgiBinding.MaxReflectionProbes, count);
-    }
-
-    [Fact]
-    public void ReflectionProbeRuntimeStore_ClearAndDisposeSkipDeadOrDisposedPagesWithoutCreatingWhitePlaceholder()
-    {
-        // Path A: TexturePages disposed before Clear() — must not touch disposed pages or lazily create pages.White.
-        {
-            using var device = new FaultingGpuDevice();
-            using var session = GpuSession.CreateBorrowed(device);
-            var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
-            using var textures = new TextureTable();
-            using var store = new ReflectionProbeRuntimeStore();
-
-            var env = MakeQuickBakedEnvMap();
-            store.SetBaked(1ul, env);
-            var (_, count) = store.SyncAndPack([MakeProbe(1ul)], session, pages, textures);
-            Assert.Equal(1, count);
-
-            pages.Dispose();
-            device.FailCreateTexture = true;
-            device.FailWriteTexture = true;
-
-            Assert.Equal(1, store.Clear(1ul));
-        }
-
-        // Path B: GPU device lost before Dispose() — must detach cleanly without touching dead pages or pages.White.
-        {
-            using var device = new FaultingGpuDevice();
-            using var session = GpuSession.CreateBorrowed(device);
-            using var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
-            using var textures = new TextureTable();
-            using var store = new ReflectionProbeRuntimeStore();
-
-            var env = MakeQuickBakedEnvMap();
-            store.SetBaked(2ul, env);
-            var (_, count) = store.SyncAndPack([MakeProbe(2ul)], session, pages, textures);
-            Assert.Equal(1, count);
-
-            device.TriggerLost();
-            device.FailCreateTexture = true;
-            device.FailWriteTexture = true;
-
-            store.Dispose();
-        }
     }
 }

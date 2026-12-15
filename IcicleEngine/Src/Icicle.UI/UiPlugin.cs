@@ -266,7 +266,7 @@ public sealed class UiRuntime : IDisposable
         _wall = wall;
     }
 
-    /// <summary>Replaces the active GPU <see cref="UiRenderer"/>, destroying the previous renderer and atlas texture.</summary>
+    /// <summary>Replaces the active GPU <see cref="UiRenderer"/>, destroying the previous renderer and atlas texture; null leaves none.</summary>
     public void SetRenderer(UiRenderer? renderer)
     {
         Renderer?.Destroy();
@@ -1356,6 +1356,7 @@ public static class UiPlugin
                         }),
                     });
                     runtime.SetRenderer(uiRenderer);
+                    r.Session.OnDispose(() => runtime.SetRenderer(null));
                 }).ConfigureAwait(false);
             }
         },
