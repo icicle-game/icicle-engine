@@ -332,17 +332,20 @@ public sealed class AnimGraphPanel : IEditorPanel
     /// <summary>Cancels any active canvas pointer drag or sidebar field gesture cleanly.</summary>
     public Task CancelGesturesAsync()
     {
+        DropGesture();
+        return _gestures.CancelAsync();
+    }
+
+    private void DropGesture()
+    {
         if (_gesture is MoveGesture mg && _open is not null)
         {
             var map = LayerPlacesOf(_open.Path, mg.LayerKey);
             foreach (var (id, p) in mg.Starts) map[id] = p;
         }
-        if (_gesture is not null)
-        {
-            _gesture = null;
-            Bump();
-        }
-        return _gestures.CancelAsync();
+        if (_gesture is null) return;
+        _gesture = null;
+        Bump();
     }
 
     private void Bump()
@@ -1351,16 +1354,7 @@ public sealed class AnimGraphPanel : IEditorPanel
             OnPointerDown = e => HandlePointerDown(e, graph, layer, curves, v),
             OnDrag = e => HandleDrag(e, graph, layer, v),
             OnPointerUp = _ => HandlePointerUp(graph, layer, v),
-            OnPointerCancel = () =>
-            {
-                if (_gesture is MoveGesture mg && _open is not null)
-                {
-                    var map = LayerPlacesOf(_open.Path, mg.LayerKey);
-                    foreach (var (id, p) in mg.Starts) map[id] = p;
-                }
-                _gesture = null;
-                Bump();
-            },
+            OnPointerCancel = DropGesture,
             OnWheel = e =>
             {
                 var pt = LocalPoint(e.X, e.Y);

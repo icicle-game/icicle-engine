@@ -460,6 +460,25 @@ public sealed class VfxGraphPanel : IEditorPanel
     /// <summary>Marks the panel's build boundary dirty when owned <see cref="EditorFields"/> updates inline text.</summary>
     public void Invalidate() => _version++;
 
+    /// <summary>Cancels any active canvas pointer drag or sidebar field gesture cleanly.</summary>
+    public Task CancelGesturesAsync()
+    {
+        DropGesture();
+        return _gestures.CancelAsync();
+    }
+
+    private void DropGesture()
+    {
+        if (_gesture is MoveGesture mg && _open is not null)
+        {
+            var map = PlacesOf(_open.Path);
+            foreach (var (id, p) in mg.Starts) map[id] = p;
+        }
+        if (_gesture is null) return;
+        _gesture = null;
+        Bump();
+    }
+
     private bool IsPlaying => _options.Play?.Playing ?? false;
 
     private void Bump()
@@ -1286,16 +1305,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             OnPointerDown = e => HandlePointerDown(e, doc),
             OnDrag = HandleDrag,
             OnPointerUp = _ => HandlePointerUp(doc),
-            OnPointerCancel = () =>
-            {
-                if (_gesture is MoveGesture mg && _open is not null)
-                {
-                    var map = PlacesOf(_open.Path);
-                    foreach (var (id, p) in mg.Starts) map[id] = p;
-                }
-                _gesture = null;
-                Bump();
-            },
+            OnPointerCancel = DropGesture,
             OnPointerMove = e =>
             {
                 var pt = LocalPoint(e.X, e.Y);

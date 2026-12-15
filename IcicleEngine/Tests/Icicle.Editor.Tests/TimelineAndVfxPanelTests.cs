@@ -1327,6 +1327,77 @@ public sealed class TimelineAndVfxPanelTests
     }
 
     [Fact]
+    public async Task VfxGraphCancelGesturesPutsADraggedNodeBackAndCommitsNothing()
+    {
+        var selection = new SelectionModel();
+        var assets = new FakeAssetCatalogue();
+        assets.Add(VfxGraphPanel.VfxKind, "fx/sparks.vfx");
+        var doc = VfxGraphModel.DefaultDocument();
+        var main = CreateSession("main", selection, (method, _) => Task.FromResult<JsonNode?>(method switch
+        {
+            "asset.info" => new JsonObject
+            {
+                ["ref"] = $"{VfxGraphPanel.VfxKind}:fx/sparks.vfx",
+                ["state"] = "ready",
+                ["pending"] = false,
+                ["generation"] = 1L,
+                ["details"] = doc.DeepClone(),
+            },
+            "asset.read" => new JsonObject { ["json"] = doc.DeepClone() },
+            _ => new JsonObject(),
+        }));
+        var services = new TestServices(selection, main);
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        registry.Register(new EditorCommand(
+            "panel.focus.vfx-graph",
+            static m => m.Get("panels", "vfxGraph"),
+            static (_, _) => Task.FromResult<JsonNode?>(null)));
+        UiSurface? surface = null;
+        VfxGraphPanel? panel = null;
+        var fields = new EditorFields(new FieldsOptions(() => panel?.Invalidate(), () => surface));
+        panel = new VfxGraphPanel(new VfxGraphOptions(
+            main, assets, fields, new StubMenuController(), () => surface,
+            (id, src) => { _ = registry.RunAsync(id, null, src, interactive: true); },
+            fn => services.Status(fn), t => services.Toast(t), () => { }, () => 0.0));
+        panel.Register(registry);
+        await panel.OpenedAsync();
+        Assert.True((await registry.RunAsync("vfx.open", new JsonObject { ["path"] = "fx/sparks.vfx" })).Ok);
+        var tree = new UiTree(ui =>
+        {
+            var ctx = CreateBuildContext(registry, ui);
+            return ui.Memo("panel:vfx-graph", [ctx.Tokens, ctx.Messages, panel.Version], () => panel.Build(ctx));
+        }, width: 960, height: 480);
+        tree.CheckBoundaries = true;
+        surface = new UiSurface(tree);
+        await WaitUntilAsync(() =>
+        {
+            panel.Frame();
+            tree.Invalidate();
+            tree.Build();
+            tree.Layout();
+            return tree.FindKey("node:0:spawn") is not null;
+        });
+
+        var before = panel.GetNodePosition("0:spawn");
+        var canvas = tree.FindKey("vfx-canvas")!;
+        var at = VfxGraphModel.ToScreen(
+            VfxGraphModel.Framed(VfxGraphModel.BuildGraph(doc).Nodes, panel.GetNodePosition, canvas.Width, canvas.Height),
+            before);
+        UiPointerEvent Pointer(double dx) => new(
+            canvas.Id, canvas.Id, canvas.Id, canvas.X + at.X + 20.0 + dx, canvas.Y + at.Y + 12.0, 0,
+            InputModifier.None, 1, static () => { }, static _ => { });
+        canvas.Node.OnPointerDown!(Pointer(0.0));
+        canvas.Node.OnDrag!(new UiDragEvent(Pointer(80.0), 80.0, 0.0, 0.0, 0.0));
+        Assert.NotEqual(before, panel.GetNodePosition("0:spawn"));
+
+        await panel.CancelGesturesAsync();
+        Assert.Equal(before, panel.GetNodePosition("0:spawn"));
+        canvas.Node.OnPointerUp!(Pointer(80.0));
+        Assert.Equal(before, panel.GetNodePosition("0:spawn"));
+        Assert.False(main.Undo.CanUndo);
+    }
+
+    [Fact]
     public void VfxGraphRenameRecentPreservesOtherEntriesAndDeduplicatesWhenTargetPrecedesSource()
     {
         var preceding = new List<string> { "B.vfx", "A.vfx", "C.vfx" };
