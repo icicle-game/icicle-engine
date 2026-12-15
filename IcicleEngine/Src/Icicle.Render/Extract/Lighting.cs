@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Render.Gi;
+using Icicle.Render.OpaqueGeometry;
 
 namespace Icicle.Render.Extract;
 
@@ -24,7 +25,6 @@ public readonly record struct PackedLight(
 public static class LightingComponents
 {
     public const int MaxDynamicLights = 256;
-    public const int MaxLocalShadowTiles = 64;
     public const uint KindDirectional = 0u;
     public const uint KindPoint = 1u;
     public const uint KindSpot = 2u;
@@ -323,86 +323,6 @@ public static class LightingComponents
             f32[b + 15] = l.ShadowSlot != 0u ? l.ShadowSpanScale : 0f;
         }
         return bytes;
-    }
-
-    /// <summary>Returns the dimensionless frustum span factor (world width per meter of depth) for a SpotLight or PointLight shadow tile.</summary>
-    public static float LocalShadowFrustumSpanScale(uint kind, float outerAngle)
-    {
-        if (kind == KindSpot)
-        {
-            var fovY = Math.Clamp(2.0 * outerAngle, 0.02, Math.PI - 0.02);
-            return (float)(2.0 * Math.Tan(fovY * 0.5));
-        }
-        if (kind == KindPoint)
-            return 2.0f;
-        return 0f;
-    }
-
-    /// <summary>Returns the adaptive square atlas grid dimension (2, 4, or 8) for up to 64 tiles, or 0 when empty.</summary>
-    public static int AdaptiveLocalShadowGrid(int totalTiles) => totalTiles switch
-    {
-        <= 0 => 0,
-        <= 4 => 2,
-        <= 16 => 4,
-        _ => 8,
-    };
-
-    /// <summary>Computes a Reversed-Z right-handed perspective clip-from-world matrix (near->1, far->0) for a SpotLight shadow tile.</summary>
-    public static float[] SpotLightClipFromWorld(Vector3 position, Vector3 emitDirection, float range, float outerAngle)
-    {
-        var fovY = Math.Clamp(2.0 * outerAngle, 0.02, Math.PI - 0.02);
-        var near = Math.Clamp(range * 0.005, 0.02, 0.25);
-        var far = Math.Max((double)range, near + 0.1);
-        var fwd = NormalizeOr(emitDirection, -Vector3.UnitY);
-        var upHint = MathF.Abs(fwd.Y) > 0.99f ? Vector3.UnitZ : Vector3.UnitY;
-        return PerspectiveLookClipFromWorld(position, fwd, upHint, fovY, near, far);
-    }
-
-    /// <summary>Computes a Reversed-Z perspective clip-from-world matrix for one PointLight cube face (0:+X, 1:-X, 2:+Y, 3:-Y, 4:+Z, 5:-Z) with 1-texel border expansion.</summary>
-    public static float[] PointLightFaceClipFromWorld(Vector3 position, float range, int faceIndex, int tilePx)
-    {
-        var (fwd, upHint) = faceIndex switch
-        {
-            0 => (Vector3.UnitX, Vector3.UnitY),
-            1 => (-Vector3.UnitX, Vector3.UnitY),
-            2 => (Vector3.UnitY, Vector3.UnitZ),
-            3 => (-Vector3.UnitY, -Vector3.UnitZ),
-            4 => (Vector3.UnitZ, Vector3.UnitY),
-            _ => (-Vector3.UnitZ, Vector3.UnitY),
-        };
-        var fovY = 2.0 * Math.Atan(1.0 + 2.0 / Math.Max(4, tilePx));
-        var near = Math.Clamp(range * 0.005, 0.02, 0.25);
-        var far = Math.Max((double)range, near + 0.1);
-        return PerspectiveLookClipFromWorld(position, fwd, upHint, fovY, near, far);
-    }
-
-    private static float[] PerspectiveLookClipFromWorld(
-        Vector3 position,
-        Vector3 forward,
-        Vector3 upHint,
-        double fovY,
-        double near,
-        double far)
-    {
-        var back = -forward;
-        var right = NormalizeOr(Vector3.Cross(forward, upHint), Vector3.UnitX);
-        var up = Vector3.Cross(back, right);
-
-        var y = 1.0 / Math.Tan(fovY * 0.5);
-        var pz = near / (far - near);
-        var pw = (near * far) / (far - near);
-
-        var tx = -((double)right.X * position.X + (double)right.Y * position.Y + (double)right.Z * position.Z);
-        var ty = -((double)up.X * position.X + (double)up.Y * position.Y + (double)up.Z * position.Z);
-        var tz = -((double)back.X * position.X + (double)back.Y * position.Y + (double)back.Z * position.Z);
-
-        return
-        [
-            (float)(y * right.X), (float)(y * up.X), (float)(pz * back.X), -back.X,
-            (float)(y * right.Y), (float)(y * up.Y), (float)(pz * back.Y), -back.Y,
-            (float)(y * right.Z), (float)(y * up.Z), (float)(pz * back.Z), -back.Z,
-            (float)(y * tx),      (float)(y * ty),   (float)(pz * tz + pw), (float)(-tz),
-        ];
     }
 
     public static SkySettings BlendSky(SkySettings a, SkySettings b, float w)
@@ -786,34 +706,26 @@ public static class LightingComponents
             span.Clear();
             MemoryMarshal.Cast<byte, uint>(span[..16])[0] = (uint)count;
             var f32 = MemoryMarshal.Cast<byte, float>(span[16..]);
-            var nextTile = 0;
+            List<LocalShadowAtlas.Request>? shadowRequests = null;
+            for (var i = 0; i < count; i++)
+            {
+                var entry = dyn[i];
+                if (entry.CastShadows)
+                {
+                    var l = entry.Light;
+                    (shadowRequests ??= []).Add(new LocalShadowAtlas.Request(
+                        i, l.Kind, l.Position, l.Direction, l.Range, entry.OuterAngle, entry.ShadowBias));
+                }
+            }
+            Span<uint> shadowSlots = stackalloc uint[count];
+            if (shadowRequests is not null)
+                castersList = LocalShadowAtlas.Allocate(CollectionsMarshal.AsSpan(shadowRequests), shadowSlots);
             for (var i = 0; i < count; i++)
             {
                 var entry = dyn[i];
                 var l = entry.Light;
-                uint shadowSlot = 0u;
-                float shadowBias = 0f;
-                if (entry.CastShadows && (l.Kind == KindPoint || l.Kind == KindSpot))
-                {
-                    var needed = l.Kind == KindPoint ? 6 : 1;
-                    if (nextTile + needed <= MaxLocalShadowTiles)
-                    {
-                        var tileBase = nextTile;
-                        nextTile += needed;
-                        shadowSlot = (uint)(tileBase + 1);
-                        shadowBias = entry.ShadowBias;
-                        castersList ??= [];
-                        castersList.Add(new LocalShadowCaster(
-                            l.Kind,
-                            l.Position,
-                            l.Direction,
-                            l.Range,
-                            entry.OuterAngle,
-                            entry.ShadowBias,
-                            tileBase,
-                            needed));
-                    }
-                }
+                var shadowSlot = shadowSlots[i];
+                var shadowBias = shadowSlot != 0u ? entry.ShadowBias : 0f;
                 var b = i * 16;
                 f32[b] = l.Position.X;
                 f32[b + 1] = l.Position.Y;
@@ -830,7 +742,7 @@ public static class LightingComponents
                 f32[b + 12] = l.CosOuter;
                 f32[b + 13] = BitConverter.UInt32BitsToSingle(shadowSlot);
                 f32[b + 14] = shadowBias;
-                f32[b + 15] = shadowSlot != 0u ? LocalShadowFrustumSpanScale(l.Kind, entry.OuterAngle) : 0f;
+                f32[b + 15] = shadowSlot != 0u ? LocalShadowAtlas.FrustumSpanScale(l.Kind, entry.OuterAngle) : 0f;
             }
             lightBuf = previous is not null && span.SequenceEqual(previous.Lights)
                 ? previous.Lights
