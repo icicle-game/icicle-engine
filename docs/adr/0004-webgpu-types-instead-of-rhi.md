@@ -21,3 +21,5 @@ Capability Tier 在设备创建时确定，并且可以通过配置强制降级�
 ## Consequences
 
 bindless 或 multi-draw 正式发布时，改动只落在 GPU Session 的 tier 辅助函数和 T2 的 Pass 变体里；别的地方没有被包装，也就不用跟着改。将来 WebGPU 支持跨线程共享设备时，它以 WebGPU API 的形式出现，不需要改引擎的抽象层。
+
+GPU Session 后来还接管了派生 GPU 对象的 lifetime，这不是 RHI：它没有新包装任何 WebGPU 类型，只决定对象什么时候释放。一种是 session 级共享对象，每个 session 按类型只建一份，session 结束时按创建的逆序释放。另一种是建在某个 buffer 或 texture 上的 view、bind group，这个资源被销毁时随之释放。在 Render Feature 里各自维护的静态表、锁和存活扫描因此收进了同一处。

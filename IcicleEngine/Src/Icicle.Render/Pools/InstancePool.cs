@@ -100,6 +100,9 @@ struct Instance {
     private GrowableBuffer? _records;
     private GrowableBuffer? _prevRecords;
 
+    /// <summary>Whether a material slot draws in the transparent pass; set by the OpaqueGeometry drawing this pool so the Deformer skips such draws.</summary>
+    internal Func<int, bool>? IsTransparentMaterial { get; set; }
+
     public InstancePool(GpuSession? session = null)
     {
         _session = session;

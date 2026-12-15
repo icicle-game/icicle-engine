@@ -30,7 +30,6 @@ public sealed class EnvMapCache : IDisposable
     private const int ElevationSamples = 65;
     private const int GgxSampleCount = 64;
 
-    private static readonly ConditionalWeakTable<GpuSession, EnvMapCache> BySession = new();
     private static readonly (float Xi1, float Xi2)[] Hammersley = BuildHammersley(GgxSampleCount);
 
     private readonly TexturePages _pages;
@@ -51,7 +50,7 @@ public sealed class EnvMapCache : IDisposable
 
     /// <summary>Returns the session's shared <see cref="EnvMapCache"/>, auto-recreated on device loss.</summary>
     public static EnvMapCache ForSession(GpuSession session, TexturePages pages, TextureTable textures) =>
-        BySession.GetValue(session, _ => new EnvMapCache(pages, textures));
+        session.Shared(_ => new EnvMapCache(pages, textures));
 
     private static (float, float)[] BuildHammersley(int count)
     {

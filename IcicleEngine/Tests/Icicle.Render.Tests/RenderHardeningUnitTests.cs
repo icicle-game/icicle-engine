@@ -397,49 +397,6 @@ public sealed class RenderHardeningUnitTests
     }
 
     [Fact]
-    public async Task SkyFeature_GetHdriResources_SkipsDisposedSessionWithoutRegisteringPipelineAndDeduplicatesParallelCalls()
-    {
-        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-
-        // 1. Already-disposed session must return null without registering into PipelineCache.
-        var disposedSession = await GpuSession.CreateAsync(gpu);
-        var disposedPages = new TexturePages(
-            disposedSession,
-            new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1),
-            bindGroup: 1);
-        disposedSession.Dispose();
-
-        var afterDispose = Icicle.Render.Features.SkyFeature.GetHdriResources(disposedSession, disposedPages);
-        Assert.Null(afterDispose);
-        Assert.Empty(disposedSession.Pipelines.Entries());
-        disposedPages.Dispose();
-
-        // 2. Concurrent calls on a live session share a single resource instance and compile cleanly.
-        using var liveSession = await GpuSession.CreateAsync(gpu);
-        using var livePages = new TexturePages(
-            liveSession,
-            new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1),
-            bindGroup: 1);
-
-        var start = new ManualResetEventSlim(false);
-        var tasks = Enumerable.Range(0, 8)
-            .Select(_ => Task.Run(() =>
-            {
-                start.Wait();
-                return Icicle.Render.Features.SkyFeature.GetHdriResources(liveSession, livePages);
-            }))
-            .ToArray();
-        start.Set();
-        var results = await Task.WhenAll(tasks);
-
-        Assert.All(results, r => Assert.NotNull(r));
-        Assert.All(results, r => Assert.Same(results[0], r));
-        await liveSession.Pipelines.ReadyAsync();
-        Assert.Equal(PipelineStatus.Ready, results[0]!.Pipeline.Status);
-        Assert.NotNull(results[0]!.Pipeline.Pipeline);
-    }
-
-    [Fact]
     public async Task ReflectionProbeRuntimeStore_ReleaseSlot_DoesNotThrowWhenPagesLackSrgbWhiteAtlas()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
