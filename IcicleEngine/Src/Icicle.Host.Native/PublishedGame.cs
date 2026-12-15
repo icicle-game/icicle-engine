@@ -56,18 +56,19 @@ public sealed record PublishedGameOptions
 }
 
 /// <summary>
-/// The launch of a published Game, shared by its desktop and mobile entries: opens the bundle (loading the Game from the
-/// Content Packs when none is linked in), reads the start Scene, and picks the executor (<see cref="ResolveEcsAsync"/>).
-/// Disposing it releases the bundle.
+/// The launch of a published Game, shared by its desktop and mobile entries: a Play launch of the bundle as a Project, for
+/// the Native launch module to open (its Content Packs or loose assets, and its start Scene or <c>--scene</c>), with the
+/// Game linked in or loaded from the packs, and the executor <see cref="ResolveEcsAsync"/> picks. Disposing it unloads a
+/// Game loaded from the packs.
 /// </summary>
 public sealed class PublishedGame : IDisposable
 {
-    private readonly IDisposable? _bundle;
+    private readonly LoadedSplitGame? _split;
 
-    private PublishedGame(AppLaunchInputs launch, IDisposable? bundle)
+    private PublishedGame(AppLaunchInputs launch, LoadedSplitGame? split)
     {
         Launch = launch;
-        _bundle = bundle;
+        _split = split;
     }
 
     /// <summary>The launch flags of a published Game: those it shares with <c>icicle desktop</c>, and <c>--software</c>.</summary>
@@ -86,60 +87,36 @@ public sealed class PublishedGame : IDisposable
     public static async Task<PublishedGame> OpenAsync(PublishedGameOptions options, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var flags = options.Flags;
-        AppLaunchInputs launch;
-        IDisposable? owned = null;
-        if (!options.Baked)
-        {
-            var game = options.Game ?? throw new ArgumentException("A bundle published without baking links its Game.", nameof(options));
-            var bundled = await GameLoader.OpenBundledProjectAsync(options.BundleDir, game, baked: false, cancellationToken: ct).ConfigureAwait(false);
-            launch = new AppLaunchInputs
-            {
-                GamePlugin = bundled.Game,
-                Mounts = bundled.Mounts,
-                Baked = bundled.Project.Baked,
-                Root = bundled.Project.Root,
-                StorageId = bundled.Project.Manifest.StorageId,
-                ScenePath = flags.Scene is null ? bundled.StartSceneFile : GameLoader.SceneFileOf(bundled.Project, flags.Scene),
-                ExtraPlugins = options.ExtraPlugins,
-            };
-        }
-        else
-        {
-            var bundle = options.Game is null
-                ? await ContentPackStore.OpenSplitBundleAsync(options.BundleDir, ct).ConfigureAwait(false)
-                : await ContentPackStore.OpenPackBundleAsync(options.BundleDir, options.Game, ct).ConfigureAwait(false);
-            owned = bundle;
-            try
-            {
-                launch = new AppLaunchInputs
-                {
-                    GamePlugin = bundle.Game,
-                    Mounts = [],
-                    Baked = true,
-                    Root = bundle.Project.Root,
-                    StorageId = bundle.Project.Manifest.StorageId,
-                    Files = bundle.HostFiles,
-                    SceneDocument = await bundle.ReadSceneAsync(flags.Scene, ct).ConfigureAwait(false),
-                    ExtraPlugins = [PluginRef.From(bundle.AssetPlugin), .. options.ExtraPlugins],
-                };
-            }
-            catch
-            {
-                bundle.Dispose();
-                throw;
-            }
-        }
-
+        var manifest = ProjectManifestCodec.FromToml(await File.ReadAllTextAsync(
+            Path.Combine(options.BundleDir, ProjectManifestCodec.FileName), ct).ConfigureAwait(false));
+        LoadedSplitGame? split = null;
         try
         {
-            launch = launch with { Mode = AppMode.Play, GpuAdapter = flags.Adapter };
-            var ecs = await ResolveEcsAsync(flags.Ecs, options.SettingsDir, options.PlayerStorage(launch), ct).ConfigureAwait(false);
-            return new PublishedGame(launch with { ExecutorMode = ecs.Mode, Threads = ecs.Workers }, owned);
+            if (options.Game is null)
+            {
+                if (!options.Baked)
+                    throw new ArgumentException("A bundle published without baking links its Game.", nameof(options));
+                split = await ContentPackStore.LoadSplitGameAsync(options.BundleDir, ct).ConfigureAwait(false);
+            }
+
+            // The launch module opens the bundle as a Project: its packs (or loose assets), its start Scene and its roots.
+            var launch = new AppLaunchInputs
+            {
+                GamePath = options.BundleDir,
+                GamePlugin = options.Game ?? split!.Plugin,
+                Baked = options.Baked,
+                StorageId = manifest.StorageId,
+                ScenePath = options.Flags.Scene,
+                Mode = AppMode.Play,
+                GpuAdapter = options.Flags.Adapter,
+                ExtraPlugins = options.ExtraPlugins,
+            };
+            var ecs = await ResolveEcsAsync(options.Flags.Ecs, options.SettingsDir, options.PlayerStorage(launch), ct).ConfigureAwait(false);
+            return new PublishedGame(launch with { ExecutorMode = ecs.Mode, Threads = ecs.Workers }, split);
         }
         catch
         {
-            owned?.Dispose();
+            split?.Dispose();
             throw;
         }
     }
@@ -164,5 +141,5 @@ public sealed class PublishedGame : IDisposable
         }
     }
 
-    public void Dispose() => _bundle?.Dispose();
+    public void Dispose() => _split?.Dispose();
 }

@@ -947,6 +947,51 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
+    public async Task PublishedGamesResolveTheSamePluginOrderOnDesktopMobileAndWeb()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"icicle-order-{Guid.NewGuid():N}");
+        try
+        {
+            var bundle = await PublishedGameTests.WriteBundleAsync(Path.Combine(dir, "bundle"));
+            var tool = new PluginDefinition("test.tool");
+            IReadOnlyList<PluginRef> extras = [new PluginDefinition("test.extra"), tool];
+            IPlugin Game() => new PluginDefinition("test.game", requires: [tool]);
+            static string[] Order(App app) => app.GetRegistryReport().Plugins.Select(static p => p.Name).ToArray();
+
+            using var published = await Icicle.Host.Native.PublishedGame.OpenAsync(new Icicle.Host.Native.PublishedGameOptions
+            {
+                BundleDir = bundle,
+                Game = Game(),
+                ExtraPlugins = extras,
+                SettingsDir = dir,
+                PlayerStorage = _ => new MemoryStorage(),
+            });
+            await using var desktop = await Icicle.Host.Native.OpenedLaunch.StartAsync(published.Launch);
+            await using var mobile = new Icicle.Host.Native.MobileGame();
+            await mobile.StartAsync(bundle, Path.Combine(dir, "player"), Game(), extras, default);
+            var bridge = new FakeBrowserBridge();
+            foreach (var file in new[] { "project.icicle", "content/base-1.icpak" })
+            {
+                bridge.HttpResponses[$"https://cdn.test/game/{file}"] =
+                    new BrowserFetchResult(200, "OK", "application/octet-stream", await File.ReadAllBytesAsync(Path.Combine(bundle, file)));
+            }
+            bridge.HttpResponses["https://cdn.test/game/content/packs.json"] =
+                new BrowserFetchResult(200, "OK", "application/json", Encoding.UTF8.GetBytes(ContentPack.FormatPackIndex(["base-1.icpak"])));
+            await using var web = await PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", Game(), extras, onFailure: _ => { });
+
+            var order = Order(desktop.App);
+            Assert.Equal(["icicle.storage", "icicle.content", "test.tool", "test.game", "test.extra"], order[^5..]);
+            Assert.Equal(order, Order(mobile.App!));
+            Assert.Equal(order, Order(web.TryGetApp("main")!));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); }
+            catch { /* Best-effort cleanup. */ }
+        }
+    }
+
+    [Fact]
     public async Task BrowserAppHostRoutesHostMethodsRelayFramesPacingAndRebuild()
     {
         var bridge = new FakeBrowserBridge();

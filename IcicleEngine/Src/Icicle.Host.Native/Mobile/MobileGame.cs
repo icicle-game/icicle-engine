@@ -1,5 +1,4 @@
 using Icicle.Core;
-using Icicle.Core.Protocol;
 using Icicle.Gpu;
 
 namespace Icicle.Host.Native;
@@ -7,7 +6,8 @@ namespace Icicle.Host.Native;
 /// <summary>One mobile game session. Surface replacement does not reload the game or its save slots.</summary>
 public sealed class MobileGame : IAsyncDisposable
 {
-    private OpenedContentBundle? _bundle;
+    private PublishedGame? _published;
+    private OpenedLaunch? _launch;
     private Task<IGpuDevice>? _device;
     private Func<Task<IGpuDevice>>? _create;
     public MobileLifecycle Lifecycle { get; } = new();
@@ -45,28 +45,33 @@ public sealed class MobileGame : IAsyncDisposable
 
     public async Task StartAsync(string root, string storage, IPlugin game, IReadOnlyList<PluginRef> extras, CancellationToken ct)
     {
-        if (_bundle is not null) throw new InvalidOperationException("The mobile game has already started.");
-        _bundle = await ContentPackStore.OpenPackBundleAsync(root, game, ct);
-        var scene = await _bundle.ReadSceneAsync(cancellationToken: ct);
+        if (_published is not null) throw new InvalidOperationException("The mobile game has already started.");
         var backend = new NativeStorage(storage);
-        var settings = await PublishedGame.ResolveEcsAsync(null, RuntimeDirectory ?? storage,
-            PlayerStorage.ForProject(backend, _bundle.Project.Manifest.StorageId), ct);
-        var host = new NativeHost(new()
+        IHostStorage PlayerStorageOf(string? storageId) => PlayerStorage.ForProject(backend, storageId);
+        _published = await PublishedGame.OpenAsync(new PublishedGameOptions
         {
-            Name = "mobile", Root = root, Files = _bundle.HostFiles, Storage = backend,
-            Input = Lifecycle.Input, Audio = Audio, GpuDevice = GetDevice, GpuBackend = OperatingSystem.IsIOS() ? "metal" : "vulkan",
-            PresentationTargets = new Dictionary<string, IPresentationTarget> { ["main"] = Surface },
-        });
-        App = App.Create(new AppOptions(
-        [
-            InspectionPlugin.Instance,
-            StoragePlugin.ForProject(_bundle.Project.Manifest.StorageId),
-            PluginRef.From(_bundle.AssetPlugin),
-            .. extras,
-            PluginRef.From(game),
-        ], Host: host, Mode: AppMode.Play, ExecutorMode: settings.Mode, Workers: settings.Workers));
-        await App.StartAsync(ct);
-        if (scene is not null) SceneCodec.LoadScene(App.World, scene, SceneLoadMode.Replace);
+            BundleDir = root,
+            Game = game,
+            ExtraPlugins = extras,
+            SettingsDir = RuntimeDirectory ?? storage,
+            PlayerStorage = launch => PlayerStorageOf(launch.StorageId),
+        }, ct);
+        var launch = _launch = await OpenedLaunch.OpenAsync(_published.Launch, ct);
+        (App, _) = await launch.StartAppAsync(new AppStart
+        {
+            GpuDevice = GetDevice,
+            Lent = new LentHostOptions
+            {
+                Name = "mobile",
+                Input = Lifecycle.Input,
+                Audio = Audio,
+                Storage = backend,
+                ProjectStorage = id => PlayerStorageOf(id),
+                GpuBackend = OperatingSystem.IsIOS() ? "metal" : "vulkan",
+                PresentationTargets = new Dictionary<string, IPresentationTarget> { ["main"] = Surface },
+            },
+            Adopt = app => launch.LoadStartSceneAsync(app, null, ct),
+        }, ct);
         Lifecycle.Start(App);
     }
 
@@ -80,12 +85,14 @@ public sealed class MobileGame : IAsyncDisposable
         finally
         {
             Surface.Dispose();
-            _bundle?.Dispose();
+            _launch?.Dispose();
+            _published?.Dispose();
             if (_device is { IsCompletedSuccessfully: true }) _device.Result.Dispose();
             Audio?.Dispose();
             App = null;
             _device = null;
-            _bundle = null;
+            _launch = null;
+            _published = null;
         }
     }
 }

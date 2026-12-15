@@ -366,13 +366,25 @@ public static class ContentPackStore
             bundleDir,
             async (packSet, ct) =>
             {
-                var entry = packSet.Index.GameEntry
-                    ?? throw new InvalidDataException("Mounted content packs are missing gameEntry.");
-                var asmBytes = await packSet.ReadMergedAssembliesAsync(ct).ConfigureAwait(false);
-                var loaded = SplitGameLoader.Load(asmBytes, entry);
+                var loaded = await LoadSplitGameAsync(packSet, ct).ConfigureAwait(false);
                 return (loaded.Plugin, loaded);
             },
             cancellationToken);
+
+    /// <summary>Loads the Game of a split-mode bundle from the winning customer assemblies of its <c>content/*.icpak</c> packs.</summary>
+    public static async Task<LoadedSplitGame> LoadSplitGameAsync(string bundleDir, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(bundleDir);
+        using var packSet = ContentPackSet.OpenDirectory(Path.Combine(Path.GetFullPath(bundleDir), AssetManifest.ContentDirName));
+        return await LoadSplitGameAsync(packSet, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<LoadedSplitGame> LoadSplitGameAsync(ContentPackSet packSet, CancellationToken ct)
+    {
+        var entry = packSet.Index.GameEntry
+            ?? throw new InvalidDataException("Mounted content packs are missing gameEntry.");
+        return SplitGameLoader.Load(await packSet.ReadMergedAssembliesAsync(ct).ConfigureAwait(false), entry);
+    }
 
     private static async Task<OpenedContentBundle> OpenBundleCoreAsync(
         string bundleDir,

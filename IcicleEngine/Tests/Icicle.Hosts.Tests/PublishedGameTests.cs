@@ -112,6 +112,29 @@ public sealed class PublishedGameTests : IDisposable
     }
 
     [Fact]
+    public async Task PublishedDesktopGameStartsALooseBundleFromItsAssets()
+    {
+        UseNullWindowPlatform();
+        var bundle = Path.Combine(_root, "loose");
+        Directory.CreateDirectory(Path.Combine(bundle, "Assets"));
+        await File.WriteAllTextAsync(Path.Combine(bundle, ProjectManifestCodec.FileName), """
+            format = "icicle.project@2"
+            game = "icicle.script:Src/Game.cs"
+            startScene = "icicle.scene:sc00000001"
+            assets = "Assets"
+            code = "Src"
+            """);
+        await File.WriteAllTextAsync(Path.Combine(bundle, "Assets", "Main.scene"),
+            "id = \"sc00000001\"\nformat = \"icicle.scene@1\"\n\n[[entities]]\nid = \"hero\"\n");
+        var seen = new List<int>();
+
+        Assert.Equal(0, await PublishedDesktopGame.RunAsync(bundle, ["--headless", "--frames", "2", "--adapter", "software"], "Demo",
+            () => EntityCounter(seen), [], baked: false));
+        Assert.NotEmpty(seen);
+        Assert.All(seen, count => Assert.Equal(1, count));
+    }
+
+    [Fact]
     public async Task PublishedDesktopGameLoadsASplitGameFromItsPacks()
     {
         UseNullWindowPlatform();
