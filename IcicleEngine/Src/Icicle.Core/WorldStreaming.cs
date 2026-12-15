@@ -57,18 +57,6 @@ public static class WorldStreamingResources
         ResourceDefinition.DefineObject<WorldStreamingRuntime>("icicle.WorldStreamingRuntime", state: false);
 }
 
-internal sealed class StagedSpawnJob(
-    PreparedScenePlan plan,
-    Entity rootOwner,
-    string relPrefix)
-{
-    public PreparedScenePlan Plan { get; } = plan;
-    public Entity[] Spawned { get; } = new Entity[plan.Count];
-    public int NextTopoIndex { get; set; }
-    public Entity RootOwner { get; } = rootOwner;
-    public string RelPrefix { get; } = relPrefix;
-}
-
 internal sealed class StagedDespawnJob(List<Entity> leafFirstEntities, uint releaseHandle, bool cascadeRelease)
 {
     /// <summary>Entities collected in BFS order; popped from the tail so deepest leaves despawn first.</summary>
@@ -86,7 +74,7 @@ internal sealed class TrackedSubScene
     public bool CascadeRelease { get; set; } = true;
     public bool PendingReload { get; set; }
     public IReadOnlySet<uint>? VariantChainHandles { get; set; }
-    public StagedSpawnJob? SpawnJob { get; set; }
+    public SceneSpawnJob? SpawnJob { get; set; }
     public StagedDespawnJob? DespawnJob { get; set; }
     public uint SpawnedEntities { get; set; }
     public uint TotalEntities { get; set; }
@@ -131,7 +119,6 @@ public sealed class WorldStreamingRuntime
     internal List<SubSceneCandidate> CandidatesScratch { get; } = [];
     internal List<Entity> StaleKeysScratch { get; } = [];
     internal List<uint> PendingReleasesScratch { get; } = [];
-    internal List<ComponentInit> InitsScratch { get; } = [];
 }
 
 /// <summary>Registers Sub-Scene streaming components, config/runtime resources, budgeted streaming system, and <c>scene.streaming_*</c> RPCs.</summary>
@@ -373,9 +360,6 @@ public static class WorldStreamingPlugin
         }
     }
 
-    private static bool IsAncestorCycle(World world, WorldStreamingRuntime runtime, Entity subSceneEntity, uint candidateHandle) =>
-        SceneCodec.IsInsideSameScene(world, subSceneEntity, candidateHandle, runtime);
-
     private static void TrySafeCascadeReleaseBatch(
         World world,
         AssetStore assets,
@@ -486,21 +470,7 @@ public static class WorldStreamingPlugin
             var runtime = world.GetObjectResource<WorldStreamingRuntime>(WorldStreamingResources.Runtime);
             if (assets is null || runtime is null) return;
 
-            HashSet<uint>? renewed = null;
-            foreach (var ev in ctx.MessagesReader("events").Read())
-            {
-                var kind = ev["event"] as string;
-                if (kind is "loaded" or "reloaded")
-                {
-                    var handle = (uint)ev["asset"]!;
-                    if (string.Equals(assets.GetKind(handle), SceneComponents.SceneAssetKind.Id, StringComparison.Ordinal))
-                        (renewed ??= []).Add(handle);
-                }
-            }
-            if (renewed is not null)
-                assets.ExpandSceneDependents(renewed);
-
-            var ledger = SceneInstanceLedger.For(world);
+            var renewed = SceneSpawn.Renewed(assets, ctx.MessagesReader("events").Read());
 
             // 1. Clean up jobs & tracked records for despawned or component-removed SubScene entities.
             if (runtime.Tracked.Count > 0)
@@ -856,31 +826,19 @@ public static class WorldStreamingPlugin
 
                 try
                 {
-                    var sceneData = assets.GetData(handle);
-                    var raw = sceneData as JsonObject
-                        ?? (sceneData as SceneDocument)?.ToJson()
-                        ?? throw new SceneError("format", "decoded scene asset is invalid");
-                    var resolved = SceneCodec.ResolveSceneDocument(world, raw, selfHandle: handle);
-                    if (resolved.Status == SceneResolveStatus.NotReady) continue;
+                    var resolved = SceneSpawn.Resolve(world, handle, null, c.Entity);
+                    if (resolved.Status == SceneSpawnStatus.NotReady) continue;
 
-                    t.VariantChainHandles = resolved.VariantChainHandles;
-                    if (IsAncestorCycle(world, runtime, c.Entity, handle))
+                    t.VariantChainHandles = resolved.VariantChain;
+                    if (resolved.Status == SceneSpawnStatus.InsideSameScene)
                         throw new SceneError("scene", $"Sub-Scene {c.Entity} cannot spawn {info.Ref}: it is inside an ancestor of the same Scene");
-                    if (SceneCodec.HasVariantAncestorCycle(world, c.Entity, handle, resolved.VariantChainHandles, runtime))
+                    if (resolved.Status == SceneSpawnStatus.AncestorInVariantChain)
                         throw new SceneError("base", $"Sub-Scene {c.Entity} cannot spawn {info.Ref}: its Variant chain contains an ancestor Scene");
 
-                    var plan = SceneCodec.PrepareScenePlan(world, resolved.Document!, SceneLoadMode.Additive, under: c.Entity);
-                    var rootOwner = c.Entity;
-                    var relPrefix = string.Empty;
-                    if (SceneInstanceLedger.TryGet(world, c.Entity, out var ownerRec))
-                    {
-                        rootOwner = ownerRec.RootOwner;
-                        relPrefix = ownerRec.RelativePath + "/";
-                    }
-                    t.SpawnJob = new StagedSpawnJob(plan, rootOwner, relPrefix);
+                    t.SpawnJob = new SceneSpawnJob(world, resolved.Plan!);
                     t.State = "spawning";
                     t.SpawnedEntities = 0u;
-                    t.TotalEntities = (uint)plan.Count;
+                    t.TotalEntities = (uint)resolved.Plan!.Count;
                     t.Error = null;
                 }
                 catch (Exception ex)
@@ -913,7 +871,7 @@ public static class WorldStreamingPlugin
                 try
                 {
                     var existingHandle = assets.Lookup(c.CanonicalSceneRef);
-                    if (existingHandle.HasValue && IsAncestorCycle(world, runtime, c.Entity, existingHandle.Value))
+                    if (existingHandle.HasValue && SceneSpawn.IsInsideSameScene(world, c.Entity, existingHandle.Value))
                     {
                         t.State = "failed";
                         t.SceneHandle = existingHandle.Value;
@@ -925,7 +883,7 @@ public static class WorldStreamingPlugin
                     }
 
                     var handle = assets.Load(c.CanonicalSceneRef);
-                    if (IsAncestorCycle(world, runtime, c.Entity, handle))
+                    if (SceneSpawn.IsInsideSameScene(world, c.Entity, handle))
                     {
                         t.State = "failed";
                         t.SceneHandle = handle;
@@ -959,7 +917,6 @@ public static class WorldStreamingPlugin
             // 7. Budgeted Staged Spawn (parent-before-child + immediate ChildOf + PlaceSubtree + cross-entity EntityRefs at completion).
             var spawnBudget = (int)maxSpawnPerStep;
             var nodesQuery = ctx.Query("nodes");
-            var inits = runtime.InitsScratch;
             var anyTransformPlaced = false;
             var needRedraw = false;
             Span<float> subMat = stackalloc float[12];
@@ -971,38 +928,17 @@ public static class WorldStreamingPlugin
                 var t = c.Tracked;
                 if (t.State != "spawning" || t.SpawnJob is not { } job) continue;
 
-                var plan = job.Plan;
                 var hasSubMat = false;
 
                 try
                 {
-                    while (job.NextTopoIndex < plan.Count && spawnBudget > 0)
+                    while (spawnBudget > 0 && job.SpawnNext(world, out var entity, out var parentEntity))
                     {
-                        var origIdx = plan.TopologicalOrder[job.NextTopoIndex++];
-                        var ep = plan.Entities[origIdx];
-
-                        inits.Clear();
-                        for (var j = 0; j < ep.Now.Count; j++)
-                        {
-                            var item = ep.Now[j];
-                            var comp = item.Component;
-                            if (comp.IsObject) inits.Add(comp.Init(item.ObjectValue));
-                            else if (comp.IsTag) inits.Add(comp.Init());
-                            else inits.Add(comp.Init(ValueCodec.MaterializeRecord(world, comp.Schema, item.Decoded!, $"entities[{origIdx}].components.{comp.Id}")));
-                        }
-
-                        var entity = world.Spawn(inits.Count == 0 ? [] : [.. inits]);
-                        job.Spawned[origIdx] = entity;
-
-                        var parentEntity = ep.ParentIndex < 0 ? c.Entity : job.Spawned[ep.ParentIndex];
-                        world.Insert(entity, CoreComponents.ChildOf.Init(("parent", parentEntity)));
-                        ledger.Set(entity, new SceneMemberRecord(c.Entity, job.RootOwner, job.RelPrefix + ep.LocalId, ep.LocalId));
-
                         // Parent is already placed in topological order and entity has no children yet -> O(1) GlobalTransform update.
                         if (world.TryLocate(entity, out var entArch, out _, out _) &&
                             entArch.TransformSlot >= 0 && entArch.GlobalTransformSlot >= 0)
                         {
-                            if (ep.ParentIndex < 0)
+                            if (parentEntity == c.Entity)
                             {
                                 if (!hasSubMat)
                                 {
@@ -1027,33 +963,9 @@ public static class WorldStreamingPlugin
                         spawnBudget--;
                     }
 
-                    t.SpawnedEntities = (uint)job.NextTopoIndex;
-
-                    if (job.NextTopoIndex >= plan.Count)
+                    t.SpawnedEntities = (uint)job.SpawnedCount;
+                    if (job.Finish(world))
                     {
-                        // Apply all non-ChildOf cross-entity Later components now that every entity in the plan exists.
-                        for (var origIdx = 0; origIdx < plan.Count; origIdx++)
-                        {
-                            var ep = plan.Entities[origIdx];
-                            for (var j = 0; j < ep.Later.Count; j++)
-                            {
-                                var item = ep.Later[j];
-                                if (ReferenceEquals(item.Component, CoreComponents.ChildOf)) continue;
-                                var mat = ValueCodec.MaterializeRecord(world, item.Component.Schema, item.Decoded, $"entities[{origIdx}].components.{item.Component.Id}", job.Spawned);
-                                world.Insert(job.Spawned[origIdx], item.Component, mat);
-                            }
-                        }
-
-                        for (var origIdx = 0; origIdx < plan.Count; origIdx++)
-                        {
-                            if (world.TryLocate(job.Spawned[origIdx], out var sArch, out _, out _) &&
-                                (sArch.Has(SceneComponents.SceneInstance) || sArch.Has(WorldStreamingComponents.SubScene)))
-                            {
-                                needRedraw = true;
-                                break;
-                            }
-                        }
-
                         t.SpawnJob = null;
                         t.State = "loaded";
                     }

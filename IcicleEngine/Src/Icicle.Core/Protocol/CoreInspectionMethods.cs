@@ -2126,22 +2126,11 @@ public static class CoreInspectionMethods
 
                 candidate = SceneOverrides.Canonicalize(world, candidate, "overrides");
 
-                // Validate full application against resolved base scene BEFORE mutating world (fail closed!).
+                // Plan the instance with the candidate overrides BEFORE mutating world (fail closed!).
                 var si = world.Get(instance, SceneComponents.SceneInstance);
                 var sceneHandle = si is not null ? (uint)si["scene"]! : 0u;
                 if (sceneHandle != 0u && assets is not null && assets.GetState(new AssetHandle(sceneHandle)) == AssetState.Ready && !candidate.IsEmpty)
-                {
-                    var sceneData = assets.GetData(sceneHandle);
-                    var raw = sceneData as JsonObject ?? (sceneData as SceneDocument)?.ToJson();
-                    if (raw is not null)
-                    {
-                        var resolved = SceneCodec.ResolveSceneDocument(world, raw, selfHandle: sceneHandle);
-                        if (resolved.Status == SceneResolveStatus.Ready && resolved.Document is not null)
-                        {
-                            _ = SceneOverrides.ApplyToDocument(world, resolved.Document, candidate);
-                        }
-                    }
-                }
+                    _ = SceneSpawn.Resolve(world, sceneHandle, candidate, instance);
             }
             catch (SceneError ex)
             {
