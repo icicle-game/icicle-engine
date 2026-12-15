@@ -112,13 +112,12 @@ public sealed class OpaqueGeometry : IDisposable
     private readonly record struct LocalShadowRun(CachedPipeline<IGpuRenderPipeline> Pipe, string BucketKey, uint FirstEntry, uint ClusterCount);
     private readonly record struct LocalShadowTilePlan(uint X, uint Y, uint Size, uint ViewOffset, int RunStart, int RunCount);
 
-    private sealed class SharedLights(GrowableBuffer buf, byte[]? lastRef)
+    private sealed class SharedLights(GrowableBuffer buf, byte[]? lastRef) : IDisposable
     {
         public readonly GrowableBuffer Buffer = buf;
         public byte[]? LastRef = lastRef;
+        public void Dispose() => Buffer.Dispose();
     }
-
-    private static readonly ConditionalWeakTable<GpuSession, SharedLights> SharedLightsBySession = new();
 
     private sealed record BucketDraw(string? Entries, GpuTextureFormat[] Formats, IReadOnlyDictionary<string, bool>? Conditions);
     private sealed record CulledView(ViewCullFrame Frame, ViewCullState State);
@@ -205,7 +204,7 @@ public sealed class OpaqueGeometry : IDisposable
 
         var modelList = _models.Values.ToArray();
         Materials = options.Materials ?? new MaterialTable(modelList, MaterialPasses, _textures);
-        Deformer.RegisterTransparentMaterialPredicate(_instances, mat => Materials.DrawBucketOf(mat, TransparentPassIndex) is not null);
+        _instances.IsTransparentMaterial = mat => Materials.DrawBucketOf(mat, TransparentPassIndex) is not null;
 
         _libraries.Add(BuiltInShadingModels.IcicleLibrary);
         _libraries.Add(GeometryPool.Library);
@@ -286,7 +285,7 @@ public sealed class OpaqueGeometry : IDisposable
             });
         }
 
-        _sharedLights = SharedLightsBySession.GetValue(_session, static s =>
+        _sharedLights = _session.Shared(static s =>
         {
             var buf = new GrowableBuffer(s, PublishedResources.Lights, GpuBufferUsage.Storage | GpuBufferUsage.CopyDst);
             buf.Grow((ulong)SceneLightingResources.EmptyLightsBuffer.Length);

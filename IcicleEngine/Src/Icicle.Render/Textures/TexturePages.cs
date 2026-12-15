@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Icicle.Gpu;
 using Icicle.Render.Shaders;
@@ -131,10 +132,17 @@ public sealed class TexturePages : IDisposable
 
     private readonly record struct Spot(int Layer, int X, int Y);
 
-    private sealed class BindGroupPair
+    // Disposed when its table buffer goes (GPU Session resource scope), on page growth, or with the pages; refilled after the latter two.
+    private sealed class BindGroupPair : IDisposable
     {
         public IGpuBindGroup? WithoutRenderTargets;
         public IGpuBindGroup? WithRenderTargets;
+
+        public void Dispose()
+        {
+            Interlocked.Exchange(ref WithRenderTargets, null)?.Dispose();
+            Interlocked.Exchange(ref WithoutRenderTargets, null)?.Dispose();
+        }
     }
 
     private readonly GpuSession _session;
@@ -146,7 +154,7 @@ public sealed class TexturePages : IDisposable
     private TextureTableEntry? _magenta;
     private int _pagesVersion;
     private int _bindGroupsVersion = -1;
-    private readonly Dictionary<IGpuBuffer, BindGroupPair> _bindGroups = new(ReferenceEqualityComparer.Instance);
+    private readonly ConditionalWeakTable<IGpuBuffer, BindGroupPair> _bindGroups = new();
 
     public int RenderTargetGroup { get; }
 
@@ -466,9 +474,9 @@ public sealed class TexturePages : IDisposable
         }
         if (!_bindGroups.TryGetValue(table, out var pair))
         {
-            DropDestroyedTables();
             pair = new BindGroupPair();
-            _bindGroups[table] = pair;
+            _bindGroups.Add(table, pair);
+            _session.DisposeWith(table, pair);
         }
         var cached = sampleRenderTargets ? pair.WithRenderTargets : pair.WithoutRenderTargets;
         if (cached is not null) return cached;
@@ -896,26 +904,9 @@ public sealed class TexturePages : IDisposable
             new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = sb.ToString() });
     }
 
-    // A grown texture table replaces (destroys) its buffer without bumping the page version.
-    private void DropDestroyedTables()
-    {
-        foreach (var (table, pair) in _bindGroups)
-        {
-            if (_session.IsLive(table)) continue;
-            pair.WithRenderTargets?.Dispose();
-            pair.WithoutRenderTargets?.Dispose();
-            _bindGroups.Remove(table);
-        }
-    }
-
     private void DisposeBindGroups()
     {
-        foreach (var (_, pair) in _bindGroups)
-        {
-            pair.WithRenderTargets?.Dispose();
-            pair.WithoutRenderTargets?.Dispose();
-        }
-        _bindGroups.Clear();
+        foreach (var (_, pair) in _bindGroups) pair.Dispose();
     }
 
     public void Dispose()

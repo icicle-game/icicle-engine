@@ -216,6 +216,6 @@ public sealed class GpuSessionScopeTests
         Assert.Equal("derived failure", ex.Message);
         Assert.Equal(["kept"], log);
         Assert.True(GpuUnwrap.Unwrap<FakeGpuBuffer>(buffer).Destroyed);
-        Assert.False(session.IsLive(buffer));
+        Assert.Equal(0, session.Stats().Buffers);
     }
 }
