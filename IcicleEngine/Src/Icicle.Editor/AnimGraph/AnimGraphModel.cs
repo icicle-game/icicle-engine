@@ -18,12 +18,11 @@ public sealed record AnimTransitionCurve(
     AnimVec2 ArrowLeft,
     AnimVec2 ArrowRight);
 
-public sealed class AnimGraphStoreData(
-    Dictionary<string, Dictionary<string, Dictionary<string, AnimVec2>>> places,
-    List<string> recent)
+/// <summary>One Animation Graph asset's layout: stored state positions and the session's view, per layer key.</summary>
+public sealed class AnimGraphLayout
 {
-    public Dictionary<string, Dictionary<string, Dictionary<string, AnimVec2>>> Places { get; } = places;
-    public List<string> Recent { get; } = recent;
+    public Dictionary<string, Dictionary<string, AnimVec2>> Places { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, AnimView> Views { get; } = new(StringComparer.Ordinal);
 }
 
 /// <summary>
@@ -47,7 +46,6 @@ public static class AnimGraphModel
     public const double RowStride = 116.0;
     public const double MinZoom = 0.25;
     public const double MaxZoom = 2.0;
-    public const int MaxRecent = 6;
 
     /// <summary>
     /// Empty <paramref name="raw"/> takes <paramref name="fallback"/> (or <see cref="DefaultClipRef"/>); the result goes through
@@ -742,142 +740,73 @@ public static class AnimGraphModel
         return new AnimView(x, y, zoom);
     }
 
-    // ---- Layout store codec (per-asset, per-layer node positions + recent list) ----
+    // ---- Layout codec (one asset's per-layer state positions) ----
 
-    public static AnimGraphStoreData ParseStore(string? text)
+    /// <summary>Reads one asset's stored table (<c>layer.state = [x, y]</c>); <see langword="null"/> gives an empty layout.</summary>
+    public static AnimGraphLayout ReadLayout(JsonObject? table)
     {
-        var places = new Dictionary<string, Dictionary<string, Dictionary<string, AnimVec2>>>(StringComparer.Ordinal);
-        var recent = new List<string>();
-        if (string.IsNullOrWhiteSpace(text))
-            return new AnimGraphStoreData(places, recent);
-
-        try
+        var layout = new AnimGraphLayout();
+        foreach (var (layerKey, layerNode) in table ?? [])
         {
-            var root = TomlCodec.Parse(text);
-            if (root["recent"] is JsonArray recentArr)
+            if (layerNode is not JsonObject layerObj) continue;
+            var states = new Dictionary<string, AnimVec2>(StringComparer.Ordinal);
+            foreach (var (stateName, coords) in layerObj)
             {
-                var seen = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var item in recentArr)
+                if (coords is JsonArray ca && ca.Count >= 2 &&
+                    JsonNodeHelpers.TryGetDouble(ca[0], out var x) &&
+                    JsonNodeHelpers.TryGetDouble(ca[1], out var y))
                 {
-                    if (JsonNodeHelpers.TryGetString(item, out var p) && p.Length > 0 && seen.Add(p))
-                    {
-                        recent.Add(p);
-                        if (recent.Count >= MaxRecent) break;
-                    }
+                    states[stateName] = new AnimVec2(x, y);
                 }
             }
+            if (states.Count > 0)
+                layout.Places[layerKey] = states;
+        }
+        return layout;
+    }
 
-            foreach (var (assetPath, assetNode) in root)
+    /// <summary>Writes one asset's state positions; views are not stored.</summary>
+    public static JsonObject WriteLayout(AnimGraphLayout layout)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        var table = new JsonObject();
+        foreach (var (layerKey, states) in layout.Places)
+        {
+            if (states.Count == 0) continue;
+            var layerObj = new JsonObject();
+            foreach (var (stateName, vec) in states)
             {
-                if (string.Equals(assetPath, "recent", StringComparison.Ordinal)) continue;
-                if (assetNode is not JsonObject assetObj) continue;
-                var layers = new Dictionary<string, Dictionary<string, AnimVec2>>(StringComparer.Ordinal);
-                foreach (var (layerKey, layerNode) in assetObj)
-                {
-                    if (layerNode is not JsonObject layerObj) continue;
-                    var states = new Dictionary<string, AnimVec2>(StringComparer.Ordinal);
-                    foreach (var (stateName, coords) in layerObj)
-                    {
-                        if (coords is JsonArray ca && ca.Count >= 2 &&
-                            JsonNodeHelpers.TryGetDouble(ca[0], out var x) &&
-                            JsonNodeHelpers.TryGetDouble(ca[1], out var y))
-                        {
-                            states[stateName] = new AnimVec2(x, y);
-                        }
-                    }
-                    if (states.Count > 0)
-                        layers[layerKey] = states;
-                }
-                if (layers.Count > 0)
-                    places[assetPath] = layers;
+                layerObj[stateName] = new JsonArray(
+                    (JsonNode?)JsonValue.Create(vec.X),
+                    (JsonNode?)JsonValue.Create(vec.Y));
             }
+            table[layerKey] = layerObj;
         }
-        catch (Exception ex)
-        {
-            EditorAsync.ReportIfUnexpectedParseOrIo("animgraph.parse_places", ex);
-            return new AnimGraphStoreData(
-                new Dictionary<string, Dictionary<string, Dictionary<string, AnimVec2>>>(StringComparer.Ordinal),
-                []);
-        }
-
-        return new AnimGraphStoreData(places, recent);
-    }
-
-    public static string EmitStore(AnimGraphStoreData store)
-    {
-        ArgumentNullException.ThrowIfNull(store);
-        var root = new JsonObject();
-        if (store.Recent.Count > 0)
-            root["recent"] = JsonUtil.StringArray(store.Recent);
-        foreach (var (assetPath, layers) in store.Places)
-        {
-            if (layers.Count == 0) continue;
-            var assetObj = new JsonObject();
-            foreach (var (layerKey, states) in layers)
-            {
-                if (states.Count == 0) continue;
-                var layerObj = new JsonObject();
-                foreach (var (stateName, vec) in states)
-                {
-                    layerObj[stateName] = new JsonArray(
-                        (JsonNode?)JsonValue.Create(vec.X),
-                        (JsonNode?)JsonValue.Create(vec.Y));
-                }
-                assetObj[layerKey] = layerObj;
-            }
-            if (assetObj.Count > 0)
-                root[assetPath] = assetObj;
-        }
-        return TomlCodec.Emit(root);
-    }
-
-    public static void RenameRecent(List<string> recent, string oldPath, string newPath)
-    {
-        var idx = recent.FindIndex(p => string.Equals(p, oldPath, StringComparison.Ordinal));
-        if (idx < 0) return;
-        recent[idx] = newPath;
-        for (var i = recent.Count - 1; i >= 0; i--)
-        {
-            if (i != idx && string.Equals(recent[i], newPath, StringComparison.Ordinal))
-                recent.RemoveAt(i);
-        }
-    }
-
-    public static void RenameAssetPlaces(AnimGraphStoreData store, string oldPath, string newPath)
-    {
-        ArgumentNullException.ThrowIfNull(store);
-        if (string.Equals(oldPath, newPath, StringComparison.Ordinal)) return;
-        if (store.Places.Remove(oldPath, out var existing))
-            store.Places[newPath] = existing;
-        RenameRecent(store.Recent, oldPath, newPath);
+        return table;
     }
 
     public static void RenameStatePlace(
-        AnimGraphStoreData store,
-        string assetPath,
+        AnimGraphLayout layout,
         string layerKey,
         string oldName,
         string newName)
     {
-        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(layout);
         if (string.Equals(oldName, newName, StringComparison.Ordinal)) return;
-        if (!store.Places.TryGetValue(assetPath, out var layers)) return;
-        if (!layers.TryGetValue(layerKey, out var states)) return;
+        if (!layout.Places.TryGetValue(layerKey, out var states)) return;
         if (states.Remove(oldName, out var pos))
             states[newName] = pos;
     }
 
     public static void RenameLayerPlaces(
-        AnimGraphStoreData store,
-        string assetPath,
+        AnimGraphLayout layout,
         string oldLayerKey,
         string newLayerKey)
     {
-        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(layout);
         if (string.Equals(oldLayerKey, newLayerKey, StringComparison.Ordinal)) return;
-        if (!store.Places.TryGetValue(assetPath, out var layers)) return;
-        if (layers.Remove(oldLayerKey, out var states))
-            layers[newLayerKey] = states;
+        if (layout.Places.Remove(oldLayerKey, out var states))
+            layout.Places[newLayerKey] = states;
     }
 
     // ---- Internal helpers ----

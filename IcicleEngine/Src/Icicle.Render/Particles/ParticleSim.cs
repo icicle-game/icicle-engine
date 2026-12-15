@@ -1087,6 +1087,7 @@ public sealed class ParticleSimulator : IDisposable
     private readonly IGpuBindGroupLayout _sdfGroup1Layout;
     private readonly IGpuBindGroupLayout _dispatchGroup2Layout;
     private readonly IGpuBindGroupLayout _depthGroup3Layout;
+    private readonly IGpuPipelineLayout[] _pipeLayouts;
     private readonly IGpuBindGroup _dummySdfGroup;
     private readonly IGpuBindGroup _dummyDepthGroup;
 
@@ -1260,6 +1261,7 @@ public sealed class ParticleSimulator : IDisposable
                 GpuBindGroupEntry.FromSampler(2, _sdfSampler),
             ],
         });
+        using var dummyDepthView = _dummyDepthTex.CreateView();
         _dummyDepthGroup = device.CreateBindGroup(new GpuBindGroupDescriptor
         {
             Label = "icicle.particles.dummyDepthGroup",
@@ -1267,7 +1269,7 @@ public sealed class ParticleSimulator : IDisposable
             Entries =
             [
                 GpuBindGroupEntry.FromBuffer(0, _depthCollisionUniform),
-                GpuBindGroupEntry.FromTextureView(1, _dummyDepthTex.CreateView()),
+                GpuBindGroupEntry.FromTextureView(1, dummyDepthView),
             ],
         });
 
@@ -1281,6 +1283,7 @@ public sealed class ParticleSimulator : IDisposable
             Label = "icicle.particles.simLayout",
             BindGroupLayouts = [_simGroup0Layout, _sdfGroup1Layout, _dispatchGroup2Layout, _depthGroup3Layout],
         });
+        _pipeLayouts = [controlPipeLayout, simPipeLayout];
 
         _pipePrepareSpawn = Session.Pipelines.Compute(
             $"icicle.particles.prepare_spawn/{tier}",
@@ -1841,6 +1844,7 @@ public sealed class ParticleSimulator : IDisposable
         _sdfGroup1Layout.Dispose();
         _dispatchGroup2Layout.Dispose();
         _depthGroup3Layout.Dispose();
+        foreach (var layout in _pipeLayouts) layout.Dispose();
     }
 
     private static void PackEmitterConfig(

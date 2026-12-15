@@ -119,16 +119,6 @@ public static partial class RenderPlugin
         return PostFrameHooks.GetOrCreateValue(world).Add(hook);
     }
 
-    // Extract can run while the next device or a Session Setup is still pending.
-    // World resources may then belong to the old, already disposed Session.
-    internal static T? SessionResource<T>(World world, ResourceDefinition resource) where T : class
-    {
-        if (Runtimes.TryGetValue(world, out var runtime) &&
-            (runtime.Current.IsDown || runtime.Current.Session.Device.Lost.IsCompleted))
-            return null;
-        return world.GetObjectResource<T>(resource);
-    }
-
     private static void ConfigurePresentation(IPresentationTarget? target, GpuSession session)
     {
         target?.Configure(session.Device, GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc);
@@ -1060,11 +1050,14 @@ public static partial class RenderPlugin
 
             RendererState Open(GpuSession session)
             {
+                // Registered first, so the session releases them after everything built on them.
                 var pages = new TexturePages(
                     session,
                     new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1),
                     bindGroup: 1);
+                session.OnDispose(pages.Dispose);
                 var textures = new TextureTable(pages.White);
+                session.OnDispose(textures.Dispose);
                 foreach (var w in windows.All)
                 {
                     ConfigurePresentation(w.Presented, session);
@@ -1084,6 +1077,8 @@ public static partial class RenderPlugin
                     foreach (var entry in features)
                     {
                         var resolved = entry.Value.Resolve(fctx);
+                        if (entry.Value.Builds && resolved is IDisposable built)
+                            session.OnDispose(built.Dispose);
                         var before = new List<string>();
                         if (resolved.Before is not null) before.AddRange(resolved.Before);
                         if (entry.Before is not null) before.AddRange(entry.Before);
@@ -1118,7 +1113,7 @@ public static partial class RenderPlugin
                     IsStale = () => !string.Equals(feed.Cursor, steppedCursor, StringComparison.Ordinal),
                 };
 
-                var renderer = new Renderer(session, pages, textures, state, async setup =>
+                var renderer = new Renderer(world, session, pages, textures, state, async setup =>
                 {
                     runtime.Setups.Add(setup);
                     await setup(runtime.Current.Renderer).ConfigureAwait(false);

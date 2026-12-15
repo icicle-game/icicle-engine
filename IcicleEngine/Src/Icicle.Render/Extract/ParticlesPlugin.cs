@@ -235,7 +235,7 @@ public static class ParticlePlugin
         run: static ctx =>
         {
             var world = ctx.World;
-            var runtime = RenderPlugin.SessionResource<ParticleRuntime>(world, RuntimeResource);
+            var runtime = world.GetObjectResource<ParticleRuntime>(RuntimeResource);
             if (runtime is null) return;
             var sim = runtime.Simulator;
             var renderer = runtime.Renderer;
@@ -737,11 +737,10 @@ public static class ParticlePlugin
             Renderer.EnableFeatureOnPaths(renderer, [ForwardPlus.ForwardPlusRenderer.PathId, VisibilityBufferRenderer.PathId], "icicle.particles.render");
             Renderer.EnableFeatureOnPaths(renderer, ["icicle.2d"], "icicle.particles.render2d");
 
+            // The VFX preview outlives the GPU Session, so each session's runtime carries the last one's on.
+            VfxPreviewState? preview = null;
             await renderer.OnSession(r =>
             {
-                var prev = world.GetObjectResource<ParticleRuntime>(RuntimeResource);
-                var prevPreview = prev?.Preview;
-                prev?.Dispose();
                 var residency = world.GetObjectResource<AssetResidency>(AssetResidency.Resource);
                 var views = world.GetObjectResource<RenderViews>(RenderViews.Resource)!;
                 var sim = new ParticleSimulator(new ParticleSimulatorOptions { Session = r.Session, Budget = budget });
@@ -755,12 +754,7 @@ public static class ParticlePlugin
                     Views = views,
                     Frame = SceneLightingResources.FromWorld(world),
                 });
-                world.InsertObjectResource(RuntimeResource, new ParticleRuntime(sim, pr, prevPreview));
+                preview = r.Own(RuntimeResource, new ParticleRuntime(sim, pr, preview)).Preview;
             }).ConfigureAwait(false);
-        },
-        dispose: static (ctx, _) =>
-        {
-            ctx.World.GetObjectResource<ParticleRuntime>(RuntimeResource)?.Dispose();
-            return ValueTask.CompletedTask;
         });
 }

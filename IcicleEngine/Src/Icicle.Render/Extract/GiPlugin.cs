@@ -52,7 +52,7 @@ public static class GiPlugin
         run: static ctx =>
         {
             var world = ctx.World;
-            var runtime = RenderPlugin.SessionResource<GiRuntime>(world, GiRuntime.Resource);
+            var runtime = world.GetObjectResource<GiRuntime>(GiRuntime.Resource);
             if (runtime is null) return;
             var cfg = world.GetResource(GlobalIllumination);
             var enabled = GiResources.ReadBool(cfg, "enabled", false);
@@ -152,7 +152,6 @@ public static class GiPlugin
             if (renderer is null) return;
             await renderer.OnSession(r =>
             {
-                world.GetObjectResource<GiRuntime>(GiRuntime.Resource)?.Dispose();
                 var residency = world.GetObjectResource<AssetResidency>(AssetResidency.Resource);
                 var fp = world.GetObjectResource<ForwardPlusRenderer>(ForwardPlusPlugin.Resource);
                 var extract = world.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract);
@@ -221,12 +220,7 @@ public static class GiPlugin
                             d.RaysPerProbe,
                             meshSdf);
                     });
-                world.InsertObjectResource(GiRuntime.Resource, runtime);
+                r.Own(GiRuntime.Resource, runtime);
             }).ConfigureAwait(false);
-        },
-        dispose: static (ctx, _) =>
-        {
-            ctx.World.GetObjectResource<GiRuntime>(GiRuntime.Resource)?.Dispose();
-            return ValueTask.CompletedTask;
         });
 }

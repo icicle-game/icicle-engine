@@ -279,6 +279,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
             AddressModeU = GpuAddressMode.ClampToEdge,
             AddressModeV = GpuAddressMode.ClampToEdge,
         });
+        session.OnDispose(_linearSampler.Dispose);
         _rcas = rcas ?? new WgslRcas(session);
     }
 

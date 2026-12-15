@@ -278,7 +278,7 @@ public sealed class TexturePages : IDisposable
             white = _white;
             return true;
         }
-        if (!_session.IsLive(_renderTargets) || _session.Device.Lost.IsCompleted || !HasSrgbAtlasGroup())
+        if (!HasSrgbAtlasGroup())
         {
             white = null;
             return false;

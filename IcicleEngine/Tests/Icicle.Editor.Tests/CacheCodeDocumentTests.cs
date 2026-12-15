@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -5,6 +6,8 @@ using Icicle.Editor.Commands;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Selection;
 using Icicle.Editor.Undo;
+using Icicle.Editor.Viewport;
+using Icicle.UI;
 
 namespace Icicle.Editor.Tests;
 
@@ -237,7 +240,6 @@ public sealed class CacheCodeDocumentTests
         var instance = "a1";
         var viewCalls = 0;
         var deviceCalls = 0;
-        var syncCalls = 0;
         JsonNode? seenEntityRef = null;
         var replacedCount = 0;
 
@@ -276,9 +278,6 @@ public sealed class CacheCodeDocumentTests
                     case "render.device_info":
                         deviceCalls++;
                         return Task.FromResult<JsonNode?>(new JsonObject { ["tier"] = "high" });
-                    case "render.set_show":
-                        syncCalls++;
-                        return Task.FromResult<JsonNode?>(null);
                     default:
                         return Task.FromResult<JsonNode?>(null);
                 }
@@ -304,22 +303,15 @@ public sealed class CacheCodeDocumentTests
         _ = await session.OnceAsync("render.device_info");
         Assert.Equal(1, deviceCalls);
 
-        // Sync deduplicates identical params.
-        session.Sync("show", "render.set_show", new JsonObject { ["grid"] = true });
-        session.Sync("show", "render.set_show", new JsonObject { ["grid"] = true });
-        Assert.True(session.IsSynced("show"));
-        Assert.Equal(1, syncCalls);
-
         // EntityIndex promotes derived SceneInstance child to outermost SceneInstance.
         var idx = await session.IndexAsync();
         Assert.Equal(1UL, idx.Promoted(2UL));
         Assert.Equal([2UL], idx.Derived(1UL).ToArray());
         Assert.Equal(["prefab-root"], idx.Selectable.ToArray());
 
-        // Forget clears facts/sync/undo and fires OnReplaced.
+        // Forget clears facts/undo and fires OnReplaced.
         session.Forget();
         Assert.Equal(1, replacedCount);
-        Assert.False(session.IsSynced("show"));
         _ = await session.OnceAsync("render.device_info");
         Assert.Equal(2, deviceCalls);
     }
@@ -673,180 +665,224 @@ public sealed class CacheCodeDocumentTests
             throw new InvalidOperationException("String transport should have been bypassed.");
     }
 
-    private readonly record struct WindowSizeKey(string Window, int Width, int Height);
-
-    [Fact]
-    public void AppSessionTypedSyncSkipsPayloadBuilderWhenStateUnchanged()
+    private static (AppSession Session, List<(string Method, JsonObject Params)> Calls) LeaseApp(
+        string id,
+        Func<string, JsonObject, int, Task<JsonNode?>>? answer = null)
     {
-        var rpcCalls = 0;
-        var builderCalls = 0;
+        var calls = new List<(string Method, JsonObject Params)>();
         var session = new AppSession(new AppSessionOptions(
-            Id: "main",
-            Connect: _ => FakeTransport((_, _) =>
+            Id: id,
+            Connect: _ => FakeTransport((method, p) =>
             {
-                rpcCalls++;
-                return Task.FromResult<JsonNode?>(null);
+                int nth;
+                lock (calls)
+                {
+                    calls.Add((method, (JsonObject)p.DeepClone()));
+                    nth = calls.Count(c => c.Method == method);
+                }
+                return answer?.Invoke(method, p, nth) ?? Task.FromResult<JsonNode?>(null);
             }),
             Selection: new SelectionModel(),
             Now: () => 0.0));
+        return (session, calls);
+    }
 
-        JsonObject Build(WindowSizeKey s)
+    private static readonly EditorCamera LeaseCamera =
+        new(new Vec3D(0.0, 2.0, 10.0), 0.0, 0.0, 10.0, CameraProjection.Perspective, Math.PI / 3.0, 0.1, 500.0, 5.0);
+
+    [Fact]
+    public void WindowLeaseSendsEachStateOnceAndEverythingAgainToAReplacedApp()
+    {
+        var (session, calls) = LeaseApp("play");
+        var lease = session.LeaseWindow("viewport", "viewport", add: true);
+
+        // A Window the App does not have already draws nothing.
+        lease.Enable(false);
+        Assert.Empty(calls);
+
+        void Drive()
         {
-            builderCalls++;
-            return new JsonObject { ["window"] = s.Window, ["width"] = s.Width, ["height"] = s.Height };
+            lease.Enable(false);
+            lease.Size(800, 600);
+            lease.View(LeaseCamera);
+            lease.Mode("lit");
+            lease.Grid(true);
+            lease.Screen(2.0, 40.0, bottom: 64.0);
         }
 
-        var first = new WindowSizeKey("main", 800, 600);
-        session.Sync("size:main", "render.set_window_size", in first, Build);
-        session.Sync("size:main", "render.set_window_size", in first, Build);
-        var equalCopy = new WindowSizeKey("main", 800, 600);
-        session.Sync("size:main", "render.set_window_size", in equalCopy, Build);
-        Assert.Equal(1, builderCalls);
-        Assert.Equal(1, rpcCalls);
-        Assert.True(session.IsSynced("size:main"));
+        Drive();
+        Drive();
+        string[] all =
+        [
+            "render.add_window", "render.set_enabled", "render.set_window_size", "render.set_view_override",
+            "render.set_view_mode", "render.set_grid", "render.set_screen_layout",
+        ];
+        Assert.Equal(all, calls.Select(static c => c.Method));
+        Assert.All(calls, static c => Assert.Equal("viewport", c.Params["window"]!.GetValue<string>()));
+        Assert.False(calls[1].Params["enabled"]!.GetValue<bool>());
+        Assert.Equal(1, calls[0].Params["width"]!.GetValue<int>());
+        Assert.Equal(64.0, calls[6].Params["inset"]!["bottom"]!.GetValue<double>());
+        Assert.Null(calls[6].Params["inset"]!["left"]);
+        Assert.Same(lease, session.LeaseWindow("viewport", "viewport", add: true));
 
-        var assumed = new WindowSizeKey("main", 1024, 768);
-        session.Assume("size:main", in assumed);
-        session.Sync("size:main", "render.set_window_size", in assumed, Build);
-        Assert.Equal(1, builderCalls);
-        Assert.Equal(1, rpcCalls);
-
-        var resized = new WindowSizeKey("main", 1280, 720);
-        session.Sync("size:main", "render.set_window_size", in resized, Build);
-        Assert.Equal(2, builderCalls);
-        Assert.Equal(2, rpcCalls);
-
+        calls.Clear();
         session.Forget();
-        Assert.False(session.IsSynced("size:main"));
-        session.Sync("size:main", "render.set_window_size", in resized, Build);
-        Assert.Equal(3, builderCalls);
+        Drive();
+        Assert.Equal(all, calls.Select(static c => c.Method));
     }
 
     [Fact]
-    public async Task AppSessionSyncResendsStateWhoseCallFailed()
+    public void WindowLeaseDoesNotSendBackTheViewTheAppAlreadyShows()
     {
-        var sizeCalls = 0;
-        var showCalls = 0;
-        var session = new AppSession(new AppSessionOptions(
-            Id: "main",
-            Connect: _ => FakeTransport((method, _) =>
-            {
-                var calls = method == "render.set_window_size" ? ++sizeCalls : ++showCalls;
-                if (calls == 1) throw new IcicleError(IcicleErrorCodes.Busy, "App is busy");
-                return Task.FromResult<JsonNode?>(null);
-            }),
-            Selection: new SelectionModel(),
-            Now: () => 0.0));
-        static JsonObject Build(WindowSizeKey s) => new() { ["window"] = s.Window, ["width"] = s.Width, ["height"] = s.Height };
-        var size = new WindowSizeKey("viewport-2", 800, 600);
+        var (session, calls) = LeaseApp("main");
+        var lease = session.LeaseWindow("viewport", "main");
 
-        session.Sync("size:viewport-2", "render.set_window_size", in size, Build);
-        session.Sync("show", "render.set_show", new JsonObject { ["grid"] = true });
-        for (var i = 0; i < 100 && (session.IsSynced("size:viewport-2") || session.IsSynced("show")); i++)
-            await Task.Delay(10);
-        session.Sync("size:viewport-2", "render.set_window_size", in size, Build);
-        session.Sync("show", "render.set_show", new JsonObject { ["grid"] = true });
-        session.Sync("size:viewport-2", "render.set_window_size", in size, Build);
-        session.Sync("show", "render.set_show", new JsonObject { ["grid"] = true });
-        await Task.Delay(50);
+        lease.AdoptView(LeaseCamera);
+        lease.View(LeaseCamera);
+        lease.View(LeaseCamera with { Speed = 9.0 });
+        Assert.Empty(calls);
 
-        Assert.Equal(2, sizeCalls);
-        Assert.Equal(2, showCalls);
-        Assert.True(session.IsSynced("size:viewport-2"));
-        Assert.True(session.IsSynced("show"));
+        lease.View(LeaseCamera with { Yaw = 0.5 });
+        var sent = Assert.Single(calls);
+        Assert.Equal("render.set_view_override", sent.Method);
     }
 
     [Theory]
-    [InlineData(IcicleErrorCodes.NotFound)]
-    [InlineData(IcicleErrorCodes.BadState)]
-    [InlineData(IcicleErrorCodes.MethodNotFound)]
-    [InlineData(IcicleErrorCodes.Forbidden)]
-    public async Task AppSessionSyncDoesNotResendStateWhoseCallFailedForGood(string code)
+    [InlineData(IcicleErrorCodes.Busy, 2)]
+    [InlineData(IcicleErrorCodes.Timeout, 2)]
+    [InlineData(IcicleErrorCodes.Disconnected, 2)]
+    [InlineData(IcicleErrorCodes.NotFound, 1)]
+    [InlineData(IcicleErrorCodes.BadState, 1)]
+    [InlineData(IcicleErrorCodes.MethodNotFound, 1)]
+    [InlineData(IcicleErrorCodes.Forbidden, 1)]
+    [InlineData(IcicleErrorCodes.InvalidParams, 1)]
+    public async Task LeaseResendsAStateOnlyAfterATransientFailure(string code, int expectedCalls)
     {
-        var calls = 0;
-        var session = new AppSession(new AppSessionOptions(
-            Id: "main",
-            Connect: _ => FakeTransport(async (_, _) =>
-            {
-                calls++;
-                await Task.Yield();
-                throw new IcicleError(code, "fails the same way every time");
-            }),
-            Selection: new SelectionModel(),
-            Now: () => 0.0));
+        var failing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (session, calls) = LeaseApp("main", async (method, _, nth) =>
+        {
+            if (nth > 1) return null;
+            await failing.Task;
+            throw new IcicleError(code, "the first call fails");
+        });
+        var lease = session.LeaseWindow("viewport", "main");
+        int SizeCalls()
+        {
+            lock (calls) return calls.Count(static c => c.Method == "render.set_window_size");
+        }
 
-        static JsonObject Build(WindowSizeKey s) => new() { ["window"] = s.Window, ["width"] = s.Width, ["height"] = s.Height };
-        var size = new WindowSizeKey("main", 800, 600);
+        // A send in flight is not repeated.
+        lease.Size(800, 600);
+        lease.Size(800, 600);
+        Assert.Equal(1, SizeCalls());
+        failing.SetResult();
         for (var i = 0; i < 10; i++)
         {
-            session.Sync("show", "render.set_show", new JsonObject { ["grid"] = true });
-            session.Sync("size:main", "render.set_window_size", in size, Build);
             await Task.Delay(10);
+            lease.Size(800, 600);
         }
-        Assert.Equal(2, calls);
-    }
+        Assert.Equal(expectedCalls, SizeCalls());
 
-    [Theory]
-    [InlineData(IcicleErrorCodes.Busy, "The GPU device was lost; the render side is rebuilding on a new one.", 2)]
-    [InlineData(IcicleErrorCodes.BadState, "The GPU device was lost and rebuilding the render side failed: no adapter", 1)]
-    [InlineData(IcicleErrorCodes.BadState, "The App already has the most Windows it can draw.", 1)]
-    public async Task AppSessionSyncResendsAWindowAddedWhileTheRendererRebuildsItsLostDevice(string code, string message, int expectedCalls)
-    {
-        var calls = 0;
-        var session = new AppSession(new AppSessionOptions(
-            Id: "play",
-            Connect: _ => FakeTransport(async (_, _) =>
-            {
-                calls++;
-                await Task.Yield();
-                if (calls == 1) throw new IcicleError(code, message);
-                return null;
-            }),
-            Selection: new SelectionModel(),
-            Now: () => 0.0));
-        static JsonObject Build(WindowSizeKey s) => new() { ["window"] = s.Window, ["width"] = s.Width, ["height"] = s.Height };
-        var add = new WindowSizeKey("viewport-2", 1, 1);
-        for (var i = 0; i < 10; i++)
-        {
-            session.Sync("add:viewport-2", "render.add_window", in add, Build);
-            await Task.Delay(10);
-        }
-        Assert.Equal(expectedCalls, calls);
+        // A state the App has not refused is sent.
+        lease.Size(1024, 768);
+        Assert.Equal(expectedCalls + 1, SizeCalls());
     }
 
     [Fact]
-    public async Task AppSessionSyncDoesNotResendStateWhoseCallWasRejectedAsInvalid()
+    public async Task AWindowAddedAgainAfterATransientFailureGetsAllItsStateAgain()
     {
-        var sizeCalls = 0;
-        var showCalls = 0;
-        var session = new AppSession(new AppSessionOptions(
-            Id: "main",
-            Connect: _ => FakeTransport((method, _) =>
-            {
-                if (method == "render.set_window_size") sizeCalls++;
-                else showCalls++;
-                throw IcicleError.InvalidParams("visible", "is not a known property");
-            }),
-            Selection: new SelectionModel(),
-            Now: () => 0.0));
-        static JsonObject Build(WindowSizeKey s) => new() { ["window"] = s.Window, ["width"] = s.Width, ["height"] = s.Height };
-        var size = new WindowSizeKey("main", 800, 600);
-
-        for (var i = 0; i < 3; i++)
+        var failing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (session, calls) = LeaseApp("main", async (method, _, nth) =>
         {
-            session.Sync("size:main", "render.set_window_size", in size, Build);
-            session.Sync("show", "render.set_show", new JsonObject { ["visible"] = true });
-            await Task.Delay(10);
-        }
-        Assert.Equal(1, sizeCalls);
-        Assert.Equal(1, showCalls);
+            if (method != "render.add_window" || nth > 1) return null;
+            await failing.Task;
+            throw new IcicleError(IcicleErrorCodes.Busy, "The GPU device was lost; the render side is rebuilding on a new one.");
+        });
+        var lease = session.LeaseWindow("viewport", "viewport-2", add: true);
+        lease.Enable(true);
+        lease.Mode("wireframe");
+        failing.SetResult();
+        await Task.Delay(20);
+        lease.Enable(true);
+        lease.Mode("wireframe");
 
-        var resized = new WindowSizeKey("main", 1024, 768);
-        session.Sync("size:main", "render.set_window_size", in resized, Build);
-        session.Sync("show", "render.set_show", new JsonObject { ["visible"] = false });
-        await Task.Delay(10);
-        Assert.Equal(2, sizeCalls);
-        Assert.Equal(2, showCalls);
+        lock (calls)
+        {
+            Assert.Equal(
+                ["render.add_window", "render.set_enabled", "render.set_view_mode", "render.add_window", "render.set_enabled", "render.set_view_mode"],
+                calls.Select(static c => c.Method));
+        }
+    }
+
+    [Fact]
+    public void ASecondOwnerOfTheSameRenderStateThrows()
+    {
+        var (session, _) = LeaseApp("play");
+        session.LeaseWindow("game", "main");
+        session.LeaseLayer("viewport", "hover");
+        session.LeaseApp("hierarchy");
+
+        Assert.Contains("\"game\"", Assert.Throws<InvalidOperationException>(() => session.LeaseWindow("viewport", "main")).Message);
+        Assert.Throws<InvalidOperationException>(() => session.LeaseLayer("drops", "hover"));
+        Assert.Throws<InvalidOperationException>(() => session.LeaseApp("viewport"));
+        Assert.Same(session.LeaseLayer("viewport", "hover"), session.LeaseLayer("viewport", "hover"));
+        session.LeaseWindow("viewport", "viewport", add: true);
+    }
+
+    private readonly record struct MarkerKey(double X);
+
+    [Fact]
+    public void LayerAndAppLeasesSendOnlyWhatDiffersFromTheAppsDefaultAndResendToAReplacedApp()
+    {
+        var (session, calls) = LeaseApp("main");
+        var marker = session.LeaseLayer("drops", "editor.drop:main");
+        var outline = session.LeaseLayer("viewport", "selection");
+        var hidden = session.LeaseApp("hierarchy");
+        ImmutableArray<string> windows = ["main"];
+        ulong[] entities = [3UL, 4UL];
+
+        // Nothing drawn, outlined or hidden is the App's own default.
+        marker.Clear();
+        outline.Highlight(windows, [], 1, UiColor.White);
+        hidden.Hide([]);
+        Assert.Empty(calls);
+
+        void Drive(double x)
+        {
+            marker.Draw(windows, new MarkerKey(x), static k => new JsonArray(k.X));
+            outline.Highlight(windows, entities, 1, UiColor.White);
+            hidden.Hide(entities);
+        }
+
+        Drive(1.0);
+        Drive(1.0);
+        outline.Highlight(windows, [3UL, 4UL], 1, UiColor.White);
+        Assert.Equal(["render.debug_draw", "render.set_highlight", "render.set_hidden"], calls.Select(static c => c.Method));
+        Assert.Equal("editor.drop:main", calls[0].Params["layer"]!.GetValue<string>());
+        Assert.Equal(1.0, calls[0].Params["shapes"]![0]!.GetValue<double>());
+        Assert.Equal([3UL, 4UL], calls[1].Params["entities"]!.AsArray().Select(static e => e!.GetValue<ulong>()));
+
+        calls.Clear();
+        marker.Clear();
+        marker.Clear();
+        outline.Highlight(windows, [], 1, UiColor.White);
+        outline.Highlight(windows, [], 1, UiColor.White);
+        hidden.Hide([]);
+        Assert.Equal(["render.debug_draw", "render.set_highlight", "render.set_hidden"], calls.Select(static c => c.Method));
+        Assert.Null(calls[0].Params["shapes"]);
+        Assert.Empty(calls[1].Params["entities"]!.AsArray());
+
+        // A replaced App has nothing to clear, and gets everything else again.
+        calls.Clear();
+        Drive(2.0);
+        session.Forget();
+        calls.Clear();
+        marker.Clear();
+        outline.Highlight(windows, [], 1, UiColor.White);
+        hidden.Hide([]);
+        Assert.Empty(calls);
+        Drive(2.0);
+        Assert.Equal(["render.debug_draw", "render.set_highlight", "render.set_hidden"], calls.Select(static c => c.Method));
     }
 
     [Fact]

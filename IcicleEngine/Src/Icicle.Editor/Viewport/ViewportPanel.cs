@@ -39,13 +39,11 @@ public sealed record ViewportPickResult(
 
 /// <summary>Configuration options for <see cref="ViewportPanel"/>.</summary>
 public sealed record ViewportPanelOptions(
-    AppSession Main,
-    AppSession Game,
+    PlaySession Play,
     ISelectionStore Selection,
     Func<UiSurface?> Surface,
     Action Rebuild,
     Action RequestFrame,
-    Func<PlayState> Play,
     IStatusFeedSnapshot Feed,
     Func<int, UiDrop>? Drop = null,
     IUserPreferenceStore? Preferences = null,
@@ -69,6 +67,17 @@ public sealed class ViewportPanel : IEditorPanel
 
     /// <summary>Supported split cell counts.</summary>
     public static readonly ImmutableArray<int> CellCounts = [1, 2, 4];
+
+    // The Render Paths a camera read ranks below any other, lowest first: they draw no scene camera.
+    private static readonly ImmutableArray<string> FlatRenderPaths = ["icicle.ui", "icicle.2d"];
+
+    private static readonly ImmutableArray<string> PlayWindows = [PlayWindow];
+    private static readonly ImmutableArray<ImmutableArray<string>> CellWindows = [.. Windows.Select(static w => ImmutableArray.Create(w))];
+    private static readonly ImmutableArray<ImmutableArray<string>> FirstWindows = [.. Enumerable.Range(0, Windows.Length + 1).Select(static n => Windows.Take(n).ToImmutableArray())];
+    private static readonly ImmutableArray<string> GizmoLayers = [.. Windows.Select(static w => $"editor.gizmo:{w}")];
+    private static readonly ImmutableArray<string> VolumeLayers = [.. Windows.Select(static w => $"editor.volumes:{w}")];
+    private const string PlayGizmoLayer = "editor.gizmo:" + PlayWindow;
+    private const string PlayVolumeLayer = "editor.volumes:" + PlayWindow;
 
     private static readonly ImmutableArray<PresetView> CellPresets =
         [PresetView.Top, PresetView.Front, PresetView.Right];
@@ -112,58 +121,25 @@ public sealed class ViewportPanel : IEditorPanel
     private const double TopLeftPeekTop = 2.0;
     private const int VolumePollStride = 4;
 
-    private readonly record struct SizeSyncKey(string Window, int Width, int Height);
-    private readonly record struct CameraSyncKey(
-        string Window,
-        Vec3D Position,
-        double Yaw,
-        double Pitch,
-        double Distance,
-        CameraProjection Projection,
-        double FovY,
-        double Near,
-        double Far)
+    private readonly struct VolumesKey(ImmutableArray<VolumeGizmoInfo> volumes, ulong[] selected) : IEquatable<VolumesKey>
     {
-        public static CameraSyncKey From(string window, EditorCamera c) =>
-            new(window, c.Position, c.Yaw, c.Pitch, c.Distance, c.Projection, c.FovY, c.Near, c.Far);
-    }
-    private readonly record struct ModeSyncKey(string Window, string Mode);
-    private readonly record struct GridSyncKey(string Window, bool Visible);
-    private readonly record struct ScreenLayoutSyncKey(string Window, double Scale, double Toolbar, double Bottom);
-    private readonly record struct EnabledSyncKey(string Window, bool Enabled);
-    private readonly record struct HighlightSyncKey(string Layer, int Order, UiColor Color, int WindowCount, bool Playing, ulong[] Entities) : IEquatable<HighlightSyncKey>
-    {
-        public bool Equals(HighlightSyncKey other) =>
-            Order == other.Order &&
-            WindowCount == other.WindowCount &&
-            Playing == other.Playing &&
-            Color.Equals(other.Color) &&
-            string.Equals(Layer, other.Layer, StringComparison.Ordinal) &&
-            Entities.AsSpan().SequenceEqual(other.Entities);
+        public ImmutableArray<VolumeGizmoInfo> Volumes { get; } = volumes;
+        public ulong[] Selected { get; } = selected;
 
-        public override int GetHashCode() =>
-            HashCode.Combine(StringComparer.Ordinal.GetHashCode(Layer), Order, Color, WindowCount, Entities.Length);
-    }
-    private readonly record struct VolumesSyncKey(string Window, bool Visible, ImmutableArray<VolumeGizmoInfo> Volumes, Selection<string> Selection) : IEquatable<VolumesSyncKey>
-    {
-        public bool Equals(VolumesSyncKey other) =>
-            Visible == other.Visible &&
-            string.Equals(Window, other.Window, StringComparison.Ordinal) &&
+        public bool Equals(VolumesKey other) =>
             Volumes == other.Volumes &&
-            SameSelection(Selection, other.Selection);
+            (ReferenceEquals(Selected, other.Selected) || Selected.AsSpan().SequenceEqual(other.Selected));
 
-        public override int GetHashCode() =>
-            HashCode.Combine(StringComparer.Ordinal.GetHashCode(Window), Visible, Volumes.IsDefault ? 0 : Volumes.Length, Selection.Count);
+        public override bool Equals(object? obj) => obj is VolumesKey other && Equals(other);
+        public override int GetHashCode() => HashCode.Combine(Volumes.IsDefault ? 0 : Volumes.Length, Selected.Length);
     }
-    private readonly record struct EmptyGizmoSyncKey(string Window);
-    private readonly record struct GizmoSyncKey(
-        string Window,
+    private readonly record struct GizmoKey(
         GizmoTool Tool,
         Vec3D Origin,
         Vec3D AxisX,
         Vec3D AxisY,
         Vec3D AxisZ,
-        CameraSyncKey Camera,
+        CameraKey Camera,
         double Width,
         double Height,
         double Scale,
@@ -258,8 +234,6 @@ public sealed class ViewportPanel : IEditorPanel
     private readonly FrameStatsOverlay _mainStats;
     private readonly FrameStatsOverlay _gameStats;
 
-    private AppSession _app;
-    private PlayState _lastPlay;
     private string _lastFeedSignature = string.Empty;
     private string _tool = "select";
     private GizmoSpace _space = GizmoSpace.World;
@@ -302,7 +276,6 @@ public sealed class ViewportPanel : IEditorPanel
     private int _volumeFrameCounter;
     private (AppSession? App, long Version)? _lastVolumesStamp;
 
-    private readonly HashSet<string> _extraWindowsOpen = new(StringComparer.Ordinal);
     private EditorCamera?[] _savedEditCameras = new EditorCamera?[4];
     private bool _hasSavedEditCameras;
     private (int Count, int Focused) _savedEditCells = (1, 0);
@@ -319,7 +292,9 @@ public sealed class ViewportPanel : IEditorPanel
     public int FocusedCell => _focused;
     public string ActiveTool => _tool;
 
-    private bool IsPlaying => !ReferenceEquals(_app, _options.Main);
+    private AppSession App => _options.Play.Shown;
+
+    private bool IsPlaying => _options.Play.Playing;
 
     private FrameStatsOverlay StatsOverlay => IsPlaying ? _gameStats : _mainStats;
 
@@ -329,20 +304,22 @@ public sealed class ViewportPanel : IEditorPanel
     public ViewportPanel(ViewportPanelOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
-        _lastPlay = options.Play();
-        _app = _lastPlay == PlayState.Stopped ? options.Main : options.Game;
+        var main = options.Play.Main;
+        var game = options.Play.Game;
         _stats = options.Stats ?? new StatGroups();
-        _mainStats = new FrameStatsOverlay(options.Main, "viewport.stats", _stats, Bump);
-        _gameStats = new FrameStatsOverlay(options.Game, "viewport.stats", _stats, Bump);
+        _mainStats = new FrameStatsOverlay(main, "viewport.stats", _stats, Bump);
+        _gameStats = new FrameStatsOverlay(game, "viewport.stats", _stats, Bump);
         _lastFeedSignature = FeedSignature(options.Feed);
 
-        options.Main.OnReplaced(() =>
+        main.OnReplaced(() =>
         {
-            HandleAppReplaced(options.Main);
+            HandleAppReplaced(main);
             if (_requestedUpscaling is not null)
-                EditorAsync.Track(options.Main.CallAsync("render.set_upscaling", (JsonObject)_requestedUpscaling.DeepClone()), "viewport.restore_upscaling");
+                EditorAsync.Track(main.CallAsync("render.set_upscaling", (JsonObject)_requestedUpscaling.DeepClone()), "viewport.restore_upscaling");
         });
-        options.Game.OnReplaced(() => HandleAppReplaced(options.Game));
+        game.OnReplaced(() => HandleAppReplaced(game));
+        options.Play.OnEntered(EnterPlay);
+        options.Play.OnLeft(LeavePlay);
     }
 
     /// <summary>The 1 px inset play outline around a viewport or game picture while Play is running or paused.</summary>
@@ -392,8 +369,6 @@ public sealed class ViewportPanel : IEditorPanel
     /// <summary>Marks every cell's camera, gizmo cache, and volume cache as needing a fresh read.</summary>
     public void MarkStale()
     {
-        // A Play world read can land before this panel's next frame; save the Edit cameras before clearing them.
-        FollowPlayState(bump: false);
         foreach (var cell in _cells)
         {
             cell.Camera = null;
@@ -423,7 +398,6 @@ public sealed class ViewportPanel : IEditorPanel
         _hotHandle = null;
         _hotCell = -1;
         _volumesDisabled = false;
-        _extraWindowsOpen.Clear();
         _hasSavedEditCameras = false;
         _savedEditCameras = new EditorCamera?[4];
         _requestedUpscaling = null;
@@ -463,13 +437,12 @@ public sealed class ViewportPanel : IEditorPanel
     /// <summary>Returns the full <c>editor.state</c> snapshot for the Viewport panel.</summary>
     public ViewportState State()
     {
-        FollowPlayState(bump: false);
         var viewports = ImmutableArray.CreateBuilder<EditorViewportState>(_count);
         for (var i = 0; i < _count; i++)
         {
             var cell = _cells[i];
             viewports.Add(new EditorViewportState(
-                App: _app.Id,
+                App: App.Id,
                 Window: WindowOf(i),
                 Mode: cell.Mode,
                 Camera: cell.Camera is { } c ? CameraMath.ToProtocolState(c) : null));
@@ -495,7 +468,7 @@ public sealed class ViewportPanel : IEditorPanel
             JsonObject? raw;
             try
             {
-                raw = await _app.CallAsync("render.pick", new JsonObject
+                raw = await App.CallAsync("render.pick", new JsonObject
                 {
                     ["window"] = window,
                     ["x"] = px.Value.X,
@@ -572,11 +545,10 @@ public sealed class ViewportPanel : IEditorPanel
         return new EntityAddPoint(anchor, await DropPointAsync(targetCell, anchor.X, anchor.Y));
     }
 
-    /// <summary>Per-frame update: syncs play switch, extra split windows, window sizes, cameras, WASD fly, highlights, gizmos, volumes, grid, view mode, and frame stats.</summary>
+    /// <summary>Per-frame update: holds the shown App's Window, layer and highlight leases (split windows, sizes, cameras, grid, view mode, gizmos, volumes) and runs WASD fly and frame stats.</summary>
     public void Frame(double dt, double now)
     {
-        var changed = FollowPlayState(bump: false);
-
+        var changed = false;
         var feedSig = FeedSignature(_options.Feed);
         if (!string.Equals(feedSig, _lastFeedSignature, StringComparison.Ordinal))
         {
@@ -595,7 +567,7 @@ public sealed class ViewportPanel : IEditorPanel
 
         for (var i = 0; i < _count; i++)
         {
-            var win = WindowOf(i);
+            var window = WindowLeaseOf(i);
             var cell = _cells[i];
             if (PictureOf(i) is { } pic)
             {
@@ -603,15 +575,7 @@ public sealed class ViewportPanel : IEditorPanel
                 var w = Math.Max(0, (int)Math.Round(snapped.Width));
                 var h = Math.Max(0, (int)Math.Round(snapped.Height));
                 if (w > 0 && h > 0)
-                {
-                    var sizeKey = new SizeSyncKey(win, w, h);
-                    _app.Sync($"size:{win}", "render.set_window_size", in sizeKey, static k => new JsonObject
-                    {
-                        ["window"] = k.Window,
-                        ["width"] = k.Width,
-                        ["height"] = k.Height,
-                    });
-                }
+                    window.Size(w, h);
             }
 
             if (cell.Camera is null && !cell.ReadingCamera)
@@ -641,35 +605,17 @@ public sealed class ViewportPanel : IEditorPanel
             }
 
             if (cell.Camera is { } activeCam)
-            {
-                var camKey = CameraSyncKey.From(win, activeCam);
-                _app.Sync($"camera:{win}", "render.set_view_override", in camKey, _ => new JsonObject
-                {
-                    ["window"] = win,
-                    ["override"] = CameraMath.ViewOverrideJson(activeCam),
-                });
-            }
-
-            var modeKey = new ModeSyncKey(win, cell.Mode);
-            _app.Sync($"mode:{win}", "render.set_view_mode", in modeKey, static k => new JsonObject
-            {
-                ["window"] = k.Window,
-                ["mode"] = k.Mode,
-            });
-
-            var gridKey = new GridSyncKey(win, _show.Grid);
-            _app.Sync($"grid:{win}", "render.set_grid", in gridKey, static k => new JsonObject
-            {
-                ["window"] = k.Window,
-                ["grid"] = k.Visible,
-            });
+                window.View(activeCam);
+            window.Mode(cell.Mode);
+            window.Grid(_show.Grid);
 
             if (_theme is { } theme)
             {
-                var bottom = i == _focused ? (_foldShort ? CompassShortSize : FrameStatsOverlay.CompassSize) : 0.0;
-                var screenKey = new ScreenLayoutSyncKey(win, dpr, theme.Size.Toolbar, bottom);
-                _app.Sync($"screen:{win}", "render.set_screen_layout", in screenKey,
-                    k => FrameStatsOverlay.ScreenLayout(theme, k.Scale, k.Window, k.Bottom));
+                var compass = i == _focused ? (_foldShort ? CompassShortSize : FrameStatsOverlay.CompassSize) : 0.0;
+                window.Screen(
+                    dpr,
+                    FrameStatsOverlay.ChromeInset + theme.Size.Toolbar + FrameStatsOverlay.ChromeInset,
+                    bottom: compass > 0.0 ? compass + 2.0 * FrameStatsOverlay.ChromeInset : null);
             }
         }
 
@@ -682,7 +628,6 @@ public sealed class ViewportPanel : IEditorPanel
     public UiNode Build(BuildContext ctx)
     {
         ArgumentNullException.ThrowIfNull(ctx);
-        FollowPlayState(bump: false);
         _theme = ctx.Tokens;
 
         var gap = ctx.Tokens.Size.Island.Gap;
@@ -885,7 +830,7 @@ public sealed class ViewportPanel : IEditorPanel
             m => m.Get(I18nKeys.ViewportFrameAll),
             async (_, _) =>
             {
-                await FrameBoxAsync(_app.Cache.Hierarchy);
+                await FrameBoxAsync(App.Cache.Hierarchy);
                 return null;
             }));
 
@@ -1162,7 +1107,7 @@ public sealed class ViewportPanel : IEditorPanel
 
                 try
                 {
-                    await ctx.CallAsync(_options.Main.Id, "render.set_upscaling", asked);
+                    await ctx.CallAsync(_options.Play.Main.Id, "render.set_upscaling", asked);
                     _requestedUpscaling = (JsonObject)asked.DeepClone();
                     _upscalingError = null;
                 }
@@ -1270,8 +1215,7 @@ public sealed class ViewportPanel : IEditorPanel
         var win = WindowOf(index);
         var cell = _cells[index];
         var isFocused = index == _focused;
-        var play = _options.Play();
-        var playOutline = PlayEdge(t, play);
+        var playOutline = IsPlaying ? PlayEdge(t, _options.Play.State) : null;
         var cellOutline = _count > 1 && isFocused && playOutline is null
             ? new UiOutline(t.Stroke.Hairline, -t.Stroke.Hairline, t.Color.Accent.Base)
             : playOutline;
@@ -1285,7 +1229,7 @@ public sealed class ViewportPanel : IEditorPanel
                 Name = m.Get(I18nKeys.PanelsViewport),
                 Focusable = true,
                 DefaultFocus = index == 0,
-                Image = new UiImage(UiImageSource.FromWindowTexture(_app.Id, win), UiImageFit.Fill),
+                Image = new UiImage(UiImageSource.FromWindowTexture(App.Id, win), UiImageFit.Fill),
                 Drop = _options.Drop?.Invoke(index),
                 Style = new UiStyle
                 {
@@ -2131,7 +2075,7 @@ public sealed class ViewportPanel : IEditorPanel
         if (!p0.HasValue || !p1.HasValue) return;
         try
         {
-            var raw = await _app.CallAsync("render.pick_rect", new JsonObject
+            var raw = await App.CallAsync("render.pick_rect", new JsonObject
             {
                 ["window"] = WindowOf(cellIndex),
                 ["x"] = p0.Value.X,
@@ -2158,7 +2102,7 @@ public sealed class ViewportPanel : IEditorPanel
 
     private string ResolveSelectionId(ulong entity, string? sceneId, bool drillIn)
     {
-        var index = _app.LastIndex;
+        var index = App.LastIndex;
         if (!drillIn && index is not null)
         {
             var promoted = index.Promoted(entity);
@@ -2212,7 +2156,7 @@ public sealed class ViewportPanel : IEditorPanel
             GizmoTool.Rotate => "toolRotate",
             _ => "toolScale",
         };
-        var undo = _app.Undo.Begin(
+        var undo = App.Undo.Begin(
             m => m.Get("viewport", labelKey),
             new UndoBeginOptions(Stop: CancelGrabAsync));
 
@@ -2221,7 +2165,7 @@ public sealed class ViewportPanel : IEditorPanel
             if (duplicateFirst && placement.Tool == GizmoTool.Move && _registry is not null)
             {
                 await _registry.RunAsync("entity.duplicate", null, CommandSource.Button, interactive: false);
-                await ReadSelectedTargetsAsync(_app, _app.ChangeVersion);
+                await ReadSelectedTargetsAsync(App, App.ChangeVersion);
             }
 
             if (_cachedGizmoEntities.Length == 0 || _cachedGizmoTargets.Length != _cachedGizmoEntities.Length)
@@ -2324,7 +2268,7 @@ public sealed class ViewportPanel : IEditorPanel
                         },
                     });
                 }
-                var res = await _app.CallAsync("world.apply", new JsonObject { ["ops"] = ops }) as JsonObject;
+                var res = await App.CallAsync("world.apply", new JsonObject { ["ops"] = ops }) as JsonObject;
                 if (res?["inverse"] is JsonArray inv)
                     grab.Undo.Record(UndoWrite.FromInverse(inv));
             }
@@ -2353,10 +2297,10 @@ public sealed class ViewportPanel : IEditorPanel
             }
         }
 
-        var gizmoVersion = _app.ChangeVersion;
+        var gizmoVersion = App.ChangeVersion;
         var gizmoIdle = gizmoVersion.HasValue &&
             _lastGizmoStamp is { } gs &&
-            ReferenceEquals(gs.App, _app) &&
+            ReferenceEquals(gs.App, App) &&
             gs.Version == gizmoVersion.Value;
         var gizmoVersionChanged = gizmoVersion.HasValue && !gizmoIdle;
         if (_grab is null && sel.Ids.Length > 0 && !_readingGizmo && !gizmoIdle &&
@@ -2364,7 +2308,7 @@ public sealed class ViewportPanel : IEditorPanel
         {
             _lastGizmoRead = now;
             _readingGizmo = true;
-            EditorAsync.Track(ReadSelectedTargetsAsync(_app, gizmoVersion), "viewport.read_gizmo");
+            EditorAsync.Track(ReadSelectedTargetsAsync(App, gizmoVersion), "viewport.read_gizmo");
         }
 
         var placement = _grab is not null ? _grab.Drag.Gizmo : CurrentGizmoPlacement();
@@ -2372,21 +2316,20 @@ public sealed class ViewportPanel : IEditorPanel
 
         for (var i = 0; i < _count; i++)
         {
-            var win = WindowOf(i);
+            var layer = App.LeaseLayer(PanelIds.Viewport, IsPlaying ? PlayGizmoLayer : GizmoLayers[i]);
             if (placement is not null && gizmoColors is { } gc && LensOf(i) is { } lens)
             {
                 var hot = _hotCell == i ? _hotHandle : null;
                 var drag = _grab is not null && _grab.Cell == i ? _grab.Drag : null;
                 var rotChange = drag?.Change as RotateGizmoChange;
                 var hasSweep = rotChange is not null && drag!.From.HasValue;
-                var gizmoKey = new GizmoSyncKey(
-                    win,
+                var gizmoKey = new GizmoKey(
                     placement.Tool,
                     placement.Origin,
                     placement.AxisX,
                     placement.AxisY,
                     placement.AxisZ,
-                    CameraSyncKey.From(win, lens.Camera),
+                    CameraKey.From(lens.Camera),
                     lens.Width,
                     lens.Height,
                     dpr,
@@ -2400,19 +2343,10 @@ public sealed class ViewportPanel : IEditorPanel
                     hasSweep ? drag!.From!.Value : default,
                     hasSweep ? rotChange!.Axis : default,
                     hasSweep ? rotChange!.Angle : 0.0);
-                _app.Sync($"gizmo:{win}", "render.debug_draw", in gizmoKey, static k =>
+                layer.Draw(WindowsOfCell(i), in gizmoKey, static k =>
                 {
                     var placed = new GizmoPlacement(k.Tool, k.Origin, k.AxisX, k.AxisY, k.AxisZ);
-                    var cam = new EditorCamera(
-                        k.Camera.Position,
-                        k.Camera.Yaw,
-                        k.Camera.Pitch,
-                        k.Camera.Distance,
-                        k.Camera.Projection,
-                        k.Camera.FovY,
-                        k.Camera.Near,
-                        k.Camera.Far,
-                        CameraMath.DefaultSpeed);
+                    var cam = k.Camera.ToCamera();
                     var pal = new GizmoPalette(k.ColorX, k.ColorY, k.ColorZ, k.ColorHover, k.ColorCenter);
                     var sweep = k.HasRotateSweep
                         ? new GizmoDrag(
@@ -2427,23 +2361,12 @@ public sealed class ViewportPanel : IEditorPanel
                             last: null,
                             new RotateGizmoChange(k.RotateAxis, k.RotateAngle, k.Origin))
                         : null;
-                    return new JsonObject
-                    {
-                        ["windows"] = new JsonArray((JsonNode?)k.Window),
-                        ["layer"] = $"editor.gizmo:{k.Window}",
-                        ["shapes"] = TransformGizmo.ShapesJson(placed, new GizmoLens(cam, k.Width, k.Height), k.Scale, pal, k.Hot, sweep),
-                    };
+                    return TransformGizmo.ShapesJson(placed, new GizmoLens(cam, k.Width, k.Height), k.Scale, pal, k.Hot, sweep);
                 });
             }
             else
             {
-                var emptyKey = new EmptyGizmoSyncKey(win);
-                _app.Sync($"gizmo:{win}", "render.debug_draw", in emptyKey, static k => new JsonObject
-                {
-                    ["windows"] = new JsonArray((JsonNode?)k.Window),
-                    ["layer"] = $"editor.gizmo:{k.Window}",
-                    ["shapes"] = new JsonArray(),
-                });
+                layer.Clear();
             }
         }
     }
@@ -2478,13 +2401,13 @@ public sealed class ViewportPanel : IEditorPanel
             }
 
             var idSet = new HashSet<ulong>(ids);
-            var index = _app.LastIndex;
+            var index = App.LastIndex;
             var entitiesBuilder = ImmutableArray.CreateBuilder<ulong>(ids.Count);
             var targetsBuilder = ImmutableArray.CreateBuilder<GizmoTarget>(ids.Count);
             var nestedBuilder = ImmutableArray.CreateBuilder<bool>(ids.Count);
             foreach (var ent in ids)
             {
-                var info = await _app.CallAsync("world.get_components", new JsonObject
+                var info = await App.CallAsync("world.get_components", new JsonObject
                 {
                     ["entity"] = ent,
                     ["components"] = JsonUtil.StringArray(["icicle.Transform", "icicle.ChildOf"]),
@@ -2499,7 +2422,7 @@ public sealed class ViewportPanel : IEditorPanel
                 var isNested = false;
                 if (comps["icicle.ChildOf"] is JsonObject co && ReadOptionalEntity(co["parent"]) is { } parentEnt)
                 {
-                    var pInfo = await _app.CallAsync("world.get_components", new JsonObject
+                    var pInfo = await App.CallAsync("world.get_components", new JsonObject
                     {
                         ["entity"] = parentEnt,
                         ["components"] = JsonUtil.StringArray(["icicle.GlobalTransform"]),
@@ -2531,7 +2454,7 @@ public sealed class ViewportPanel : IEditorPanel
             foreach (var e in ids) boundsArr.Add((JsonNode?)JsonValue.Create(e));
             try
             {
-                var bObj = await _app.CallAsync("render.bounds", new JsonObject { ["entities"] = boundsArr }) as JsonObject;
+                var bObj = await App.CallAsync("render.bounds", new JsonObject { ["entities"] = boundsArr }) as JsonObject;
                 _cachedBoxCenter = ReadBox(bObj)?.Center;
             }
             catch (Exception ex)
@@ -2555,55 +2478,30 @@ public sealed class ViewportPanel : IEditorPanel
 
     private void SyncVolumes()
     {
-        if (!_show.Gizmos)
+        if (_show.Gizmos)
         {
-            for (var i = 0; i < _count; i++)
+            var volumesVersion = App.ChangeVersion;
+            var volumesIdle = volumesVersion.HasValue &&
+                _lastVolumesStamp is { } vs &&
+                ReferenceEquals(vs.App, App) &&
+                vs.Version == volumesVersion.Value;
+            if (!_volumesDisabled && !_readingVolumes && !volumesIdle &&
+                (volumesVersion.HasValue || (_volumeFrameCounter++ % VolumePollStride) == 0))
             {
-                var win = WindowOf(i);
-                if (_app.IsSynced($"volumes:{win}"))
-                {
-                    var hideKey = new VolumesSyncKey(win, false, ImmutableArray<VolumeGizmoInfo>.Empty, SelectionOps.Empty);
-                    _app.Sync($"volumes:{win}", "render.debug_draw", in hideKey, static k => new JsonObject
-                    {
-                        ["windows"] = new JsonArray((JsonNode?)k.Window),
-                        ["layer"] = $"editor.volumes:{k.Window}",
-                        ["shapes"] = new JsonArray(),
-                    });
-                }
+                _readingVolumes = true;
+                EditorAsync.Track(PollVolumesAsync(App, volumesVersion), "viewport.poll_volumes");
             }
-            return;
         }
 
-        var volumesVersion = _app.ChangeVersion;
-        var volumesIdle = volumesVersion.HasValue &&
-            _lastVolumesStamp is { } vs &&
-            ReferenceEquals(vs.App, _app) &&
-            vs.Version == volumesVersion.Value;
-        if (!_volumesDisabled && !_readingVolumes && !volumesIdle &&
-            (volumesVersion.HasValue || (_volumeFrameCounter++ % VolumePollStride) == 0))
-        {
-            _readingVolumes = true;
-            EditorAsync.Track(PollVolumesAsync(_app, volumesVersion), "viewport.poll_volumes");
-        }
-
-        if (_volumes.IsDefaultOrEmpty && !_app.IsSynced($"volumes:{WindowOf(0)}"))
-            return;
-
-        JsonArray? builtShapes = null;
+        var shown = _show.Gizmos && !_volumes.IsDefaultOrEmpty;
+        var key = shown ? new VolumesKey(_volumes, SelectedEntities(_options.Selection.Current)) : default;
         for (var i = 0; i < _count; i++)
         {
-            var win = WindowOf(i);
-            var volKey = new VolumesSyncKey(win, true, _volumes, _options.Selection.Current);
-            _app.Sync($"volumes:{win}", "render.debug_draw", in volKey, k =>
-            {
-                builtShapes ??= VolumeGizmo.ShapesJson(_volumes, new HashSet<ulong>(ResolvedEntities(_options.Selection.Current.Ids)));
-                return new JsonObject
-                {
-                    ["windows"] = new JsonArray((JsonNode?)k.Window),
-                    ["layer"] = $"editor.volumes:{k.Window}",
-                    ["shapes"] = builtShapes.DeepClone(),
-                };
-            });
+            var layer = App.LeaseLayer(PanelIds.Viewport, IsPlaying ? PlayVolumeLayer : VolumeLayers[i]);
+            if (shown)
+                layer.Draw(WindowsOfCell(i), in key, static k => VolumeGizmo.ShapesJson(k.Volumes, new HashSet<ulong>(k.Selected)));
+            else
+                layer.Clear();
         }
     }
 
@@ -2611,7 +2509,7 @@ public sealed class ViewportPanel : IEditorPanel
     {
         try
         {
-            var res = await _app.CallAsync("volume.list");
+            var res = await App.CallAsync("volume.list");
             _volumes = VolumeGizmo.ParseList(res);
             if (versionBefore.HasValue)
                 _lastVolumesStamp = (targetApp, versionBefore.Value);
@@ -2638,51 +2536,31 @@ public sealed class ViewportPanel : IEditorPanel
         var activeEnt = _show.Outline && sel.Active is { } act ? ResolveSingleEntity(act) : null;
         var activeList = activeEnt.HasValue ? new[] { activeEnt.Value } : Array.Empty<ulong>();
 
-        SyncHighlightLayer("hover", 0, hoverList, vpColors.Hover, _count);
-        SyncHighlightLayer("selection", 1, selList, vpColors.Selection, _count);
-        SyncHighlightLayer("active", 2, activeList, vpColors.Active, _count);
+        var windows = IsPlaying ? PlayWindows : FirstWindows[_count];
+        App.LeaseLayer(PanelIds.Viewport, "hover").Highlight(windows, hoverList, 0, vpColors.Hover);
+        App.LeaseLayer(PanelIds.Viewport, "selection").Highlight(windows, selList, 1, vpColors.Selection);
+        App.LeaseLayer(PanelIds.Viewport, "active").Highlight(windows, activeList, 2, vpColors.Active);
     }
 
     // Resolves the selection once per selection or index change instead of every frame.
     private ulong[] SelectedEntities(Selection<string> sel)
     {
         var (last, app, index, entities) = _highlighted;
-        var current = _app.LastIndex;
-        if (ReferenceEquals(app, _app) && ReferenceEquals(index, current) && SameSelection(sel, last))
+        var current = App.LastIndex;
+        if (ReferenceEquals(app, App) && ReferenceEquals(index, current) && SameSelection(sel, last))
             return entities;
         entities = [.. ResolvedEntities(sel.Ids)];
-        _highlighted = (sel, _app, current, entities);
+        _highlighted = (sel, App, current, entities);
         return entities;
     }
 
     private static bool SameSelection(Selection<string> a, Selection<string>? b) =>
         ReferenceEquals(a, b) || a.SequenceEquals(b, StringComparer.Ordinal);
 
-    private void SyncHighlightLayer(string layer, int order, ulong[] entities, UiColor color, int windowCount)
-    {
-        var key = new HighlightSyncKey(layer, order, color, windowCount, IsPlaying, entities);
-        _app.Sync($"highlight:{layer}", "render.set_highlight", in key, static k =>
-        {
-            var lin = ColorMath.LinearColor(k.Color);
-            var entArr = new JsonArray();
-            foreach (var e in k.Entities) entArr.Add((JsonNode?)JsonValue.Create(e));
-            var winArr = new JsonArray();
-            for (var i = 0; i < k.WindowCount; i++) winArr.Add((JsonNode?)JsonValue.Create(k.Playing ? PlayWindow : Windows[i]));
-            return new JsonObject
-            {
-                ["entities"] = entArr,
-                ["layer"] = k.Layer,
-                ["order"] = k.Order,
-                ["color"] = new JsonArray(lin.R, lin.G, lin.B, lin.A),
-                ["windows"] = winArr,
-            };
-        });
-    }
-
     private void SyncStats(double now)
     {
-        var overlay = ReferenceEquals(_app, _options.Main) ? _mainStats : _gameStats;
-        var other = ReferenceEquals(_app, _options.Main) ? _gameStats : _mainStats;
+        var overlay = StatsOverlay;
+        var other = IsPlaying ? _mainStats : _gameStats;
         other.Hide();
 
         overlay.Frame(now, _show.Stats && (_options.Visible?.Invoke() ?? true));
@@ -2699,59 +2577,31 @@ public sealed class ViewportPanel : IEditorPanel
     {
         if (IsPlaying)
         {
-            // Sent every frame: Sync dedups, and resends after a failure or a replaced Play App.
-            var addKey = new SizeSyncKey(PlayWindow, 1, 1);
-            _app.Sync($"add:{PlayWindow}", "render.add_window", in addKey, static k => new JsonObject
-            {
-                ["window"] = k.Window,
-                ["width"] = k.Width,
-                ["height"] = k.Height,
-            });
-            var shownKey = new EnabledSyncKey(PlayWindow, _options.Visible?.Invoke() ?? true);
-            _app.Sync($"enabled:{PlayWindow}", "render.set_enabled", in shownKey, static k => new JsonObject
-            {
-                ["window"] = k.Window,
-                ["enabled"] = k.Enabled,
-            });
+            WindowLeaseOf(0).Enable(_options.Visible?.Invoke() ?? true);
             return;
         }
+        // A split Window the Edit App never added stays absent until its cell is shown.
         for (var i = 1; i < Windows.Length; i++)
-        {
-            var win = Windows[i];
-            var want = i < _count;
-            if (want && _extraWindowsOpen.Add(win))
-            {
-                var addKey = new SizeSyncKey(win, 1, 1);
-                _app.Sync($"add:{win}", "render.add_window", in addKey, static k => new JsonObject
-                {
-                    ["window"] = k.Window,
-                    ["width"] = k.Width,
-                    ["height"] = k.Height,
-                });
-            }
-            if (want || _extraWindowsOpen.Contains(win) || _app.IsSynced($"enabled:{win}"))
-            {
-                var enabledKey = new EnabledSyncKey(win, want);
-                _app.Sync($"enabled:{win}", "render.set_enabled", in enabledKey, static k => new JsonObject
-                {
-                    ["window"] = k.Window,
-                    ["enabled"] = k.Enabled,
-                });
-            }
-        }
+            WindowLeaseOf(i).Enable(i < _count);
     }
+
+    // The Edit App's main exists from the start; split cells and the Play App's viewport Window are added.
+    private WindowLease WindowLeaseOf(int cell) =>
+        App.LeaseWindow(PanelIds.Viewport, WindowOf(cell), add: IsPlaying || cell > 0);
+
+    private ImmutableArray<string> WindowsOfCell(int cell) => IsPlaying ? PlayWindows : CellWindows[cell];
 
     // ---- Camera Helpers ----
 
     private async Task ReadCameraAsync(int index)
     {
-        var targetApp = _app;
+        var targetApp = App;
         try
         {
             // During Play the viewport Window has no view until it gets an override, so start from the game camera on main.
             var win = Windows[index];
             var res = await targetApp.CallAsync("render.view_info") as JsonObject;
-            if (!ReferenceEquals(targetApp, _app)) return;
+            if (!ReferenceEquals(targetApp, App)) return;
             if (res?["views"] is JsonArray views)
             {
                 double[]? bestTransform = null;
@@ -2764,20 +2614,14 @@ public sealed class ViewportPanel : IEditorPanel
                     var transformMat = ReadDoubleList(vo["transform"]);
                     var projMat = ReadDoubleList(vo["projection"]);
                     if (transformMat is not { Length: >= 12 } || projMat is not { Length: >= 16 }) continue;
-                    var rank = JsonNodeHelpers.TryGetString(vo["path"], out var path)
-                        ? path switch
-                        {
-                            "icicle.ui" => 0,
-                            "icicle.2d" => 1,
-                            _ => 2,
-                        }
-                        : 2;
+                    var flat = JsonNodeHelpers.TryGetString(vo["path"], out var path) ? FlatRenderPaths.IndexOf(path) : -1;
+                    var rank = flat >= 0 ? flat : FlatRenderPaths.Length;
                     if (rank > bestRank)
                     {
                         bestRank = rank;
                         bestTransform = transformMat;
                         bestProjection = projMat;
-                        if (rank == 2) break;
+                        if (rank == FlatRenderPaths.Length) break;
                     }
                 }
                 // A hidden Game panel turns main off during Play, so fall back to the cell's Edit camera.
@@ -2800,10 +2644,8 @@ public sealed class ViewportPanel : IEditorPanel
 
     private void AdoptCamera(int index, EditorCamera camera)
     {
-        var win = WindowOf(index);
-        var camKey = CameraSyncKey.From(win, camera);
         // During Play the camera was read from main, so the viewport Window still needs it sent.
-        if (!IsPlaying) _app.Assume($"camera:{win}", in camKey);
+        if (!IsPlaying) WindowLeaseOf(index).AdoptView(camera);
         _cells[index].Camera = camera;
         _cells[index].Stale = false;
     }
@@ -2871,7 +2713,7 @@ public sealed class ViewportPanel : IEditorPanel
     {
         var arr = new JsonArray();
         foreach (var e in entities) arr.Add((JsonNode?)JsonValue.Create(e));
-        var res = await _app.CallAsync("render.bounds", new JsonObject { ["entities"] = arr }) as JsonObject;
+        var res = await App.CallAsync("render.bounds", new JsonObject { ["entities"] = arr }) as JsonObject;
         var box = ReadBox(res) ?? throw new InvalidOperationException("Nothing in it draws a box to frame.");
         UpdateFocused(c => CameraMath.Frame(c, box));
     }
@@ -2893,54 +2735,43 @@ public sealed class ViewportPanel : IEditorPanel
 
     // ---- Internal Helpers ----
 
-    private bool FollowPlayState(bool bump)
+    // The Play App's single viewport cell starts from the game camera; the Edit cells and cameras wait for Stop.
+    private void EnterPlay()
     {
-        var play = _options.Play();
-        var wantApp = play == PlayState.Stopped ? _options.Main : _options.Game;
-        var stateChanged = play != _lastPlay || !ReferenceEquals(_app, wantApp);
-        if (!stateChanged) return false;
+        for (var i = 0; i < 4; i++) _savedEditCameras[i] = _cells[i].Camera;
+        _hasSavedEditCameras = true;
+        _savedEditCells = (_count, _focused);
+        (_count, _focused) = (1, 0);
+        ForgetShownWorld();
+        for (var i = 0; i < 4; i++) _cells[i].Stale = true;
+        Bump();
+    }
 
-        var enteringPlay = _lastPlay == PlayState.Stopped && play != PlayState.Stopped;
-        var leavingPlay = _lastPlay != PlayState.Stopped && play == PlayState.Stopped;
-        _lastPlay = play;
-
-        if (!ReferenceEquals(_app, wantApp))
+    private void LeavePlay()
+    {
+        ForgetShownWorld();
+        (_count, _focused) = _savedEditCells;
+        if (_hasSavedEditCameras)
         {
-            if (enteringPlay)
-            {
-                for (var i = 0; i < 4; i++) _savedEditCameras[i] = _cells[i].Camera;
-                _hasSavedEditCameras = true;
-                _savedEditCells = (_count, _focused);
-                (_count, _focused) = (1, 0);
-            }
-            _app = wantApp;
-            _extraWindowsOpen.Clear();
-            _volumes = [];
-            _volumesDisabled = false;
-            _hoveredEntity = null;
-            _hotHandle = null;
-            _hotCell = -1;
-            InvalidateGizmoCache();
-            if (leavingPlay) (_count, _focused) = _savedEditCells;
-            if (leavingPlay && _hasSavedEditCameras)
-            {
-                for (var i = 0; i < 4; i++) _cells[i].Camera = _savedEditCameras[i];
-                _hasSavedEditCameras = false;
-            }
-            else if (enteringPlay)
-            {
-                for (var i = 0; i < 4; i++) _cells[i].Stale = true;
-            }
+            for (var i = 0; i < 4; i++) _cells[i].Camera = _savedEditCameras[i];
+            _hasSavedEditCameras = false;
         }
+        Bump();
+    }
 
-        if (bump) Bump();
-        return true;
+    private void ForgetShownWorld()
+    {
+        _volumes = [];
+        _volumesDisabled = false;
+        _hoveredEntity = null;
+        _hotHandle = null;
+        _hotCell = -1;
+        InvalidateGizmoCache();
     }
 
     private void HandleAppReplaced(AppSession session)
     {
-        if (!ReferenceEquals(session, _app)) return;
-        _extraWindowsOpen.Clear();
+        if (!ReferenceEquals(session, App)) return;
         _volumesDisabled = false;
         _volumes = [];
         _lastVolumesStamp = null;
@@ -3025,7 +2856,7 @@ public sealed class ViewportPanel : IEditorPanel
     private ulong? ResolveSingleEntity(string id)
     {
         if (SelectionIds.TryParseEntityNumber(id, out var parsed)) return parsed;
-        return _app.LastIndex?.EntityOf(id);
+        return App.LastIndex?.EntityOf(id);
     }
 
     private void RunCommand(string id)

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Icicle.Core;
@@ -105,18 +106,14 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
         if (launch.Window is null)
         {
             HttpServing? httpServer = null;
-            var frameQueue = Channel.CreateBounded<Action<double>>(new BoundedChannelOptions(1)
-            {
-                FullMode = BoundedChannelFullMode.DropOldest,
-                SingleReader = true,
-            });
+            var appThread = new HeadlessAppThread();
             await using var appHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
             {
                 Launch = appLaunch,
                 Editor = BuildEditorPlugin,
                 ReadOnly = launch.ReadOnly,
                 Paused = true,
-                RequestFrame = cb => frameQueue.Writer.TryWrite(cb),
+                RequestFrame = appThread.RunFrame,
                 SystemFiles = systemFiles,
                 UserThemesDir = UserConfigPaths.UserThemesDir(configDir),
                 OnAppsChanged = () => httpServer?.AppsChanged(),
@@ -124,18 +121,17 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
 
             try
             {
-                // Step main once via its direct InspectionServer (even under --read-only), then drain the initial Editor frame before exposing RPCs.
+                // Step main once via its direct InspectionServer (even under --read-only) before the App Thread runs the initial Editor frame.
                 if (appHost.TryGetApp(PanelCatalog.EditedApp)?.Inspection is { } mainInspection)
                 {
                     var mainClient = new ProtocolClient(mainInspection.CreateHandler());
                     await mainClient.CallAsync("app.step", new JsonObject(), cancellationToken).ConfigureAwait(false);
                 }
-                if (frameQueue.Reader.TryRead(out var initialFrame))
-                    initialFrame(0.0);
+                appThread.Start();
 
                 if (launch.Http is not null)
                 {
-                    httpServer = await InspectionTransport.ServeHttpAsync(appHost, launch.Http, cancellationToken).ConfigureAwait(false);
+                    httpServer = await InspectionTransport.ServeHttpAsync(appHost, launch.Http with { Dispatch = appThread.Serve }, cancellationToken).ConfigureAwait(false);
                     try
                     {
                         await CliApp.WriteServingInfoAsync(io.Stderr, "Serving at", httpServer.Url).ConfigureAwait(false);
@@ -156,12 +152,13 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
                     io.EffectiveStdin,
                     io.Stdout,
                     launch.ReadOnly,
+                    appThread.Serve,
                     cancellationToken).ConfigureAwait(false);
                 return 0;
             }
             finally
             {
-                frameQueue.Writer.TryComplete();
+                await appThread.StopAsync().ConfigureAwait(false);
             }
         }
 
@@ -252,6 +249,75 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
             }
             return inner?.Invoke(nativeHost) ?? nativeHost;
         };
+    }
+
+    /// <summary>
+    /// The served Editor's App Thread. It runs the App Host's frames and the dispatch of every client request one at a
+    /// time, so a request never meets an App in the middle of a Step, and a paused Editor still drains its pump in the
+    /// Redraws its requests ask for.
+    /// </summary>
+    private sealed class HeadlessAppThread
+    {
+        private readonly Channel<Action> _work = Channel.CreateUnbounded<Action>(new UnboundedChannelOptions { SingleReader = true });
+        private readonly TaskCompletionSource _stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly long _origin = Stopwatch.GetTimestamp();
+        private Thread? _thread;
+
+        public void Start()
+        {
+            _thread = new Thread(Run) { IsBackground = true, Name = "icicle-app" };
+            _thread.Start();
+        }
+
+        public void RunFrame(Action<double> frame) =>
+            _work.Writer.TryWrite(() => frame(Stopwatch.GetElapsedTime(_origin).TotalMilliseconds));
+
+        public ProtocolSend Serve(ProtocolSend send) => (message, ct) =>
+        {
+            // Asynchronous continuations keep the client's next read and write off the App Thread.
+            var reply = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!_work.Writer.TryWrite(() => Dispatch(send, message, reply, ct)))
+                reply.TrySetException(new IcicleError(IcicleErrorCodes.Disconnected, "The served Editor has stopped."));
+            return reply.Task;
+        };
+
+        /// <summary>Runs the work already queued, then ends the thread.</summary>
+        public Task StopAsync()
+        {
+            _work.Writer.TryComplete();
+            return _thread is null ? Task.CompletedTask : _stopped.Task;
+        }
+
+        private void Run()
+        {
+            var reader = _work.Reader;
+            while (reader.WaitToReadAsync().AsTask().GetAwaiter().GetResult())
+            {
+                while (reader.TryRead(out var work))
+                    work();
+            }
+            _stopped.TrySetResult();
+        }
+
+        private static void Dispatch(ProtocolSend send, string message, TaskCompletionSource<string?> reply, CancellationToken ct)
+        {
+            Task<string?> sent;
+            try
+            {
+                sent = send(message, ct);
+            }
+            catch (Exception ex)
+            {
+                reply.TrySetException(ex);
+                return;
+            }
+            sent.ContinueWith(
+                static (done, state) => ((TaskCompletionSource<string?>)state!).TrySetFromTask(done),
+                reply,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
     }
 
     private sealed record ResolvedEditorTarget(

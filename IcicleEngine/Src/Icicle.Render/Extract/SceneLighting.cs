@@ -219,13 +219,7 @@ public static class SceneLightingResources
             world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.LocalShadowCasters ?? [];
         public IReadOnlyList<ExtractedReflectionProbe> ReflectionProbes =>
             world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.ReflectionProbes ?? [];
-        public ReflectionProbeRuntimeStore? ReflectionProbeStore
-        {
-            get
-            {
-                try { return world.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource); }
-                catch { return null; }
-            }
-        }
+        public ReflectionProbeRuntimeStore? ReflectionProbeStore =>
+            world.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource);
     }
 }

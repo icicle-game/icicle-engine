@@ -26,7 +26,7 @@ public sealed class ContentPackStoreTests : IDisposable
         }
     }
 
-    private static byte[] CompileAssembly(string assemblyName, string source)
+    internal static byte[] CompileAssembly(string assemblyName, string source)
     {
 #pragma warning disable IL3000
         var refs = new List<MetadataReference>
@@ -53,31 +53,41 @@ public sealed class ContentPackStoreTests : IDisposable
         return ms.ToArray();
     }
 
+    private static EcsSettings? LaunchEcs(params string[] args) =>
+        PublishedGameFlags.Parse(CliFlagParser.ParseArgs(args, PublishedGame.Flags)).Ecs;
+
     [Fact]
     public async Task PublishedThreadsRespectPlayerFileAndLaunchOverrides()
     {
         var storage = new NativeStorage(_tempRoot);
-        Assert.Equal(new EcsSettings(), await PublishedEcs.ResolveAsync(_tempRoot, storage));
+        Assert.Equal(new EcsSettings(), await PublishedGame.ResolveEcsAsync(null, _tempRoot, storage));
         var saved = new EcsSettings(ExecutorMode.Parallel, 2);
         await saved.SaveAsync(storage);
-        Assert.Equal(saved, await PublishedEcs.ResolveAsync(_tempRoot, new NativeStorage(_tempRoot)));
+        Assert.Equal(saved, await PublishedGame.ResolveEcsAsync(null, _tempRoot, new NativeStorage(_tempRoot)));
         var path = Path.Combine(_tempRoot, "runtime.toml");
         await File.WriteAllTextAsync(path, "[ecs]\nexecutor = \"single\"");
-        Assert.Equal(ExecutorMode.Single, (await PublishedEcs.ResolveAsync(_tempRoot, storage)).Mode);
+        Assert.Equal(ExecutorMode.Single, (await PublishedGame.ResolveEcsAsync(null, _tempRoot, storage)).Mode);
         Assert.Equal(new EcsSettings(ExecutorMode.Parallel, 4),
-            await PublishedEcs.ResolveAsync(_tempRoot, storage, threads: "4"));
-        Assert.Equal(new EcsSettings(), await PublishedEcs.ResolveAsync(_tempRoot, storage, executor: "auto"));
+            await PublishedGame.ResolveEcsAsync(LaunchEcs("--threads", "4"), _tempRoot, storage));
+        Assert.Equal(new EcsSettings(), await PublishedGame.ResolveEcsAsync(LaunchEcs("--executor", "auto"), _tempRoot, storage));
         await File.WriteAllTextAsync(path, "executor = \"parallel\"\nworkers = 3");
-        Assert.Equal(new EcsSettings(ExecutorMode.Parallel, 3), await PublishedEcs.ResolveAsync(_tempRoot, storage));
+        Assert.Equal(new EcsSettings(ExecutorMode.Parallel, 3), await PublishedGame.ResolveEcsAsync(null, _tempRoot, storage));
         File.Delete(path);
-        Assert.Equal(saved, await PublishedEcs.ResolveAsync(_tempRoot, storage));
+        Assert.Equal(saved, await PublishedGame.ResolveEcsAsync(null, _tempRoot, storage));
         await new EcsSettings().SaveAsync(storage);
-        Assert.Equal(new EcsSettings(), await PublishedEcs.ResolveAsync(_tempRoot, storage));
+        Assert.Equal(new EcsSettings(), await PublishedGame.ResolveEcsAsync(null, _tempRoot, storage));
         Assert.Equal(new EcsSettings(), EcsSettings.Parse("[ecs]\nexecutor = \"auto\"\nworkers = 0"));
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () =>
-            await PublishedEcs.ResolveAsync(_tempRoot, storage, threads: "257"));
-        await Assert.ThrowsAsync<IcicleError>(async () =>
-            await PublishedEcs.ResolveAsync(_tempRoot, storage, threads: "0"));
+    }
+
+    [Fact]
+    public void PublishedLaunchFlagsPickTheExecutorAndRefuseBadCounts()
+    {
+        Assert.Null(LaunchEcs());
+        Assert.Equal(new EcsSettings(ExecutorMode.Auto, 1), LaunchEcs("--threads", "1"));
+        Assert.Equal(new EcsSettings(ExecutorMode.Parallel, 2), LaunchEcs("--threads", "2"));
+        Assert.Equal(new EcsSettings(ExecutorMode.Single), LaunchEcs("--executor", "single"));
+        foreach (var bad in new[] { new[] { "--threads", "257" }, ["--threads", "0"], ["--executor", "bogus"], ["--executor", "single", "--threads", "2"] })
+            Assert.Equal(IcicleErrorCodes.InvalidInput, Assert.Throws<IcicleError>(() => LaunchEcs(bad)).Code);
     }
 
     [Fact]
@@ -86,9 +96,9 @@ public sealed class ContentPackStoreTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_tempRoot, "runtime.toml"));
         var storage = new MemoryStorage();
         await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
-            await PublishedEcs.ResolveAsync(_tempRoot, storage));
+            await PublishedGame.ResolveEcsAsync(null, _tempRoot, storage));
         Assert.Equal(new EcsSettings(ExecutorMode.Single),
-            await PublishedEcs.ResolveAsync(_tempRoot, storage, executor: "single"));
+            await PublishedGame.ResolveEcsAsync(LaunchEcs("--executor", "single"), _tempRoot, storage));
     }
 
     [Theory]
@@ -103,7 +113,7 @@ public sealed class ContentPackStoreTests : IDisposable
     {
         await File.WriteAllTextAsync(Path.Combine(_tempRoot, "runtime.toml"), contents);
         await Assert.ThrowsAsync<InvalidDataException>(async () =>
-            await PublishedEcs.ResolveAsync(_tempRoot, new MemoryStorage()));
+            await PublishedGame.ResolveEcsAsync(null, _tempRoot, new MemoryStorage()));
     }
 
     [Fact]

@@ -196,21 +196,21 @@ public sealed class RenderHardeningUnitTests
                 null),
         ];
 
-        var (bytes1, count1) = store.SyncAndPack(probes, session, pages, textures);
-        var (bytes2, count2) = store.SyncAndPack(probes, session, pages, textures);
+        var (bytes1, count1) = store.SyncAndPack(probes, pages, textures);
+        var (bytes2, count2) = store.SyncAndPack(probes, pages, textures);
         Assert.Equal(1, count1);
         Assert.Equal(1, count2);
         Assert.NotNull(bytes1);
         Assert.Same(bytes1, bytes2);
 
         store.SetBaked(42UL, env2);
-        var (bytes3, count3) = store.SyncAndPack(probes, session, pages, textures);
+        var (bytes3, count3) = store.SyncAndPack(probes, pages, textures);
         Assert.Equal(1, count3);
         Assert.NotNull(bytes3);
         Assert.NotSame(bytes1, bytes3);
 
         store.Clear(42UL);
-        var (bytes4, count4) = store.SyncAndPack(probes, session, pages, textures);
+        var (bytes4, count4) = store.SyncAndPack(probes, pages, textures);
         Assert.Null(bytes4);
         Assert.Equal(0, count4);
     }

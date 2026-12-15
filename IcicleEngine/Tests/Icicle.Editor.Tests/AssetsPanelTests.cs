@@ -158,6 +158,38 @@ internal static class CorePanelTestHarness
         };
     }
 
+    /// <summary>A Play session over <paramref name="main"/> and <paramref name="game"/>, stopped.</summary>
+    internal static PlaySession Play(AppSession main, AppSession game) => new PlayDriver(main, game).Session;
+
+    /// <summary>Starts and stops Play through <c>play.toggle</c>, like the Editor, then runs the frame that tells the panels.</summary>
+    internal sealed class PlayDriver
+    {
+        private readonly EditorCommandRegistry _registry;
+
+        public PlayDriver(AppSession main, AppSession game)
+        {
+            Session = new PlaySession(new PlaySessionOptions(
+                main,
+                game,
+                Save: static (_, _, _, _) => Task.FromResult(true),
+                Changed: static () => { },
+                Leaving: static () => Task.CompletedTask));
+            var selection = new SelectionModel();
+            var services = new StubServices(selection, (_, m, p) => main.CallAsync(m, p));
+            _registry = new EditorCommandRegistry(() => services, () => main.Undo);
+            Session.Register(_registry);
+        }
+
+        public PlaySession Session { get; }
+
+        public async Task ToggleAsync(double now = 0.0)
+        {
+            var outcome = await _registry.RunAsync("play.toggle", null, CommandSource.Protocol);
+            Assert.True(outcome.Ok, outcome.Message);
+            Session.Frame(now);
+        }
+    }
+
     internal sealed class StubServices(
         ISelectionStore selection,
         Func<string, string, JsonObject?, Task<JsonNode?>> call) : IEditorServices

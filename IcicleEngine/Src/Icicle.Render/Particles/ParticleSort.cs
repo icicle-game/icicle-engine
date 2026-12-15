@@ -408,6 +408,7 @@ public sealed class ParticleBitonicSorter : IDisposable
     private readonly IGpuBindGroupLayout _initGroup0Layout;
     private readonly IGpuBindGroupLayout _mergeGroup0Layout;
     private readonly IGpuBindGroupLayout _stepGroup1Layout;
+    private readonly IGpuPipelineLayout[] _pipeLayouts;
     private readonly CachedPipeline<IGpuComputePipeline> _pipePrepare;
     private readonly CachedPipeline<IGpuComputePipeline> _pipeInit;
     private readonly CachedPipeline<IGpuComputePipeline> _pipeGlobal;
@@ -492,6 +493,7 @@ public sealed class ParticleBitonicSorter : IDisposable
             Label = "icicle.particles.sort.mergeLayout",
             BindGroupLayouts = [_mergeGroup0Layout, _stepGroup1Layout],
         });
+        _pipeLayouts = [prepareLayout, initLayout, mergeLayout];
 
         _pipePrepare = session.Pipelines.Compute(
             $"icicle.particles.sort.prepare/{tier}",
@@ -795,5 +797,6 @@ public sealed class ParticleBitonicSorter : IDisposable
         _initGroup0Layout.Dispose();
         _mergeGroup0Layout.Dispose();
         _stepGroup1Layout.Dispose();
+        foreach (var layout in _pipeLayouts) layout.Dispose();
     }
 }

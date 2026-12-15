@@ -16,3 +16,5 @@
 - 渲染侧状态如果不放进 Session Setup 或 Render Feature 工厂，丢失设备后会留在旧 device 上。Debug Draw 因此改成工厂：图层留在 Plugin 里，顶点缓冲由每个 Feature 实例按版本号自己上传。
 - 一个 Session Setup 里有 `await` 时，Step 会在它等待期间运行，看到新旧状态混合；restore 只在所有读取完成之后才同步插入新的 AssetResidency，读取期间生效的加载会被再读一遍。
 - 重建时按 Asset Source 当前的文件重新读，期间源文件被改过的，新设备上看到的是新内容，而 Asset 本身没有 `reloaded` 事件。
+
+Session Setup 后来也负责收尾。它把造出的对象登记到当前 GPU Session：放进 World resource 的用 `Renderer.Own`，其余的用 `GpuSession.OnDispose`。session 结束时（设备丢失或 App 释放），帧线程先清空这些 resource，再按登记的逆序释放对象，最后才轮到 Texture Pages、Texture Table 和 device。原先各个 Setup 在下一次重跑时才释放上一份，那时旧 device 已经销毁；有的从不释放；还有的在 store 里比对 session 身份，推断旧状态是否还活着。现在这些做法都已删除。重建窗口里，Extract 看到的 resource 是空的，不会再拿到旧 session 的对象。工厂为某个 graph 建出的 Render Feature 如果实现了 `IDisposable`，也随这个 session 释放；直接注册的实例和 resource 提供的 Feature 不在此列。

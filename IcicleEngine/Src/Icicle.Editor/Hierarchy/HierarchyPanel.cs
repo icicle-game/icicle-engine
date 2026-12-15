@@ -67,7 +67,8 @@ public sealed partial class HierarchyPanel : IEditorPanel
     private int _version;
     private string _frameSig = string.Empty;
     private Selection<string>? _frameSelection;
-    private (AppSession? App, EntityIndex? Index, int Version) _hiddenSynced;
+    private (AppSession? App, EntityIndex? Index, int Version) _hiddenFor;
+    private ulong[] _hides = [];
 
     private (EntityIndex Index, int OpenVersion, string Filter, IReadOnlyList<HierarchyRow> Rows)? _cachedView;
 
@@ -913,21 +914,24 @@ public sealed partial class HierarchyPanel : IEditorPanel
 
     private void SyncHidden(AppSession app, EntityIndex index)
     {
-        // Rebuilds the hidden subtree list only when the App, its index, or the hidden set changed, or the App forgot what it was sent.
+        // Rebuilds the hidden subtree list only when the App, its index, or the hidden set changed.
         var state = (app, index, _hidden.Version);
-        if (state == _hiddenSynced && app.IsSynced("hidden")) return;
-        _hiddenSynced = state;
-        var hides = new JsonArray();
-        void AddBelow(ulong e)
+        if (state != _hiddenFor)
         {
-            hides.Add((JsonNode?)JsonValue.Create(e));
-            foreach (var c in index.ChildrenOf(e)) AddBelow(c);
+            _hiddenFor = state;
+            var hides = new List<ulong>();
+            void AddBelow(ulong e)
+            {
+                hides.Add(e);
+                foreach (var c in index.ChildrenOf(e)) AddBelow(c);
+            }
+            foreach (var key in _hidden.Keys)
+            {
+                if (index.EntityOf(key) is { } e) AddBelow(e);
+            }
+            _hides = [.. hides];
         }
-        foreach (var key in _hidden.Keys)
-        {
-            if (index.EntityOf(key) is { } e) AddBelow(e);
-        }
-        app.Sync("hidden", "render.set_hidden", new JsonObject { ["entities"] = hides });
+        app.LeaseApp(PanelIds.Hierarchy).Hide(_hides);
     }
 
     private void RunButton(string id, JsonNode? args = null) =>

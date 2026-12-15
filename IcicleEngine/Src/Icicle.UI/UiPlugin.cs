@@ -266,7 +266,7 @@ public sealed class UiRuntime : IDisposable
         _wall = wall;
     }
 
-    /// <summary>Replaces the active GPU <see cref="UiRenderer"/>, destroying the previous renderer and atlas texture.</summary>
+    /// <summary>Replaces the active GPU <see cref="UiRenderer"/>, destroying the previous renderer and atlas texture; null leaves none.</summary>
     public void SetRenderer(UiRenderer? renderer)
     {
         Renderer?.Destroy();
@@ -286,7 +286,8 @@ public sealed class UiRuntime : IDisposable
                 WindowId: windowId,
                 Now: Clock,
                 SeparateOutput: options?.SeparateOutput,
-                PublishOverlay: options?.PublishOverlay ?? false));
+                PublishOverlay: options?.PublishOverlay ?? false,
+                HandlerContext: options?.HandlerContext));
         RemoveWindowUi(windowId);
         _windowSurfaces[windowId] = surface;
         return surface;
@@ -1356,6 +1357,7 @@ public static class UiPlugin
                         }),
                     });
                     runtime.SetRenderer(uiRenderer);
+                    r.Session.OnDispose(() => runtime.SetRenderer(null));
                 }).ConfigureAwait(false);
             }
         },

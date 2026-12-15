@@ -153,7 +153,8 @@ public static class ForwardPlusPlugin
                     ?? throw new InvalidOperationException("RenderViews resource is missing.");
                 var models = ctx.Registry.GetEntries(ShadingModelDefinition.RegistryKind).Select(static e => e.Value).ToArray();
                 var instances = new InstancePool(r.Session);
-                var fp = new ForwardPlusRenderer(new OpaqueGeometryOptions
+                r.Session.OnDispose(instances.Dispose);
+                var fp = r.Own(Resource, new ForwardPlusRenderer(new OpaqueGeometryOptions
                 {
                     Session = r.Session,
                     Models = models,
@@ -164,12 +165,10 @@ public static class ForwardPlusPlugin
                     Views = views,
                     Frame = SceneLightingResources.FromWorld(ctx.World),
                     FeedbackSink = residency.FeedbackSink,
-                });
-                var deformer = new Deformer(r.Session, residency.Geometry, instances);
+                }));
+                var deformer = r.Own(DeformExtractPlugin.DeformerResource, new Deformer(r.Session, residency.Geometry, instances));
                 var slotOf = residency.AddMaterialTable(fp.Materials);
-                ctx.World.InsertObjectResource(Resource, fp);
-                ctx.World.InsertObjectResource(DeformExtractPlugin.DeformerResource, deformer);
-                ctx.World.InsertObjectResource(
+                r.Own(
                     MeshRendererComponents.MeshExtract,
                     residency.CreateMeshExtractTarget(r.Session, instances, fp.Materials, slotOf, deformer));
             }).ConfigureAwait(false);

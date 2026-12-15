@@ -76,6 +76,7 @@ public sealed class App : IAsyncDisposable
         items.Add(CoreResources.Assets);
         items.Add(CoreResources.RedrawRequest);
         items.Add(CoreResources.ScreenMessages);
+        items.Add(LaunchPolicy.Resource);
         items.Add(CoreComponents.ChildOf);
         items.Add(CoreComponents.SceneId);
         items.Add(SceneComponents.SceneInstance);
@@ -362,6 +363,11 @@ public sealed class App : IAsyncDisposable
                 finalChoice);
 
             var threads = useParallel ? workers : 1;
+            world.InsertObjectResource(LaunchPolicy.Resource, new LaunchPolicy(
+                EcsPreference: EcsSettings.PlatformFixed is null,
+                Executor: executor.Kind,
+                Workers: threads,
+                Baked: assets.Sources.Count > 0 && assets.Sources.All(static s => s.IsBaked)));
             created = new App(
                 mode, host, threads, assembled.Resolution.Plugins,
                 assembled.Registry, world, assets, assembled.Schedules, assembled.ScheduleReport,

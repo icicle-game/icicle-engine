@@ -351,6 +351,43 @@ public sealed class UiSurfaceTests
         Assert.Equal(1, siblingFired);
     }
 
+    [Fact]
+    public void HandlersRunUnderTheHandlerContextDuringDispatchAndUpdateOnly()
+    {
+        var clock = 0.0;
+        var handlers = new SynchronizationContext();
+        SynchronizationContext? clicked = null;
+        SynchronizationContext? intended = null;
+        var tree = new UiTree(new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = 100, Height = 100 },
+            Children =
+            [
+                new UiNode
+                {
+                    Key = "item",
+                    Style = new UiStyle { Width = 100, Height = 30, Background = UiColor.White },
+                    OnClick = _ => clicked = SynchronizationContext.Current,
+                    HoverIntent = new UiHoverIntent(100, () => intended = SynchronizationContext.Current),
+                },
+            ],
+        }, 100, 100);
+        tree.Layout();
+        var surface = new UiSurface(tree, new UiSurfaceOptions(Now: () => clock, HandlerContext: handlers));
+        var outside = SynchronizationContext.Current;
+
+        surface.Dispatch(Ptr(PointerPhase.Move, 50, 15));
+        surface.Dispatch(Ptr(PointerPhase.Down, 50, 15, buttons: 1));
+        surface.Dispatch(Ptr(PointerPhase.Up, 50, 15));
+        clock = 200;
+        surface.Update();
+
+        Assert.Same(handlers, clicked);
+        Assert.Same(handlers, intended);
+        Assert.Same(outside, SynchronizationContext.Current);
+    }
+
     // --- Panel focus scopes, CyclePanels, 7 Composites, Type-ahead, Shift+F10 ---
 
     [Fact]
