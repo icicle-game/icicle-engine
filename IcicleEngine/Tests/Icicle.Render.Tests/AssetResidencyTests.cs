@@ -26,8 +26,10 @@ public sealed class AssetResidencyTests
     private static (uint Group, uint Layer) Slot(TextureTable table, uint handle) =>
         (table.Words[(int)handle * TextureTable.WordsPerEntry], table.Words[(int)handle * TextureTable.WordsPerEntry + 1]);
 
-    [Fact]
-    public async Task ReloadingARenamedTextureLeavesItsOldKeyToTheTextureNowNamedThat()
+    [Theory]
+    [InlineData("reloaded")]
+    [InlineData("released")]
+    public async Task ARenamedTextureLeavesItsOldKeyToTheTextureNowNamedThat(string ev)
     {
         var source = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["assets/a.tex"] = [0] });
         var registry = App.Assemble(
@@ -54,9 +56,9 @@ public sealed class AssetResidencyTests
         residency.BeginFrame([new AssetResidencyEvent(takesOldName, "loaded")]);
         var oldNameSlot = Slot(table, table.HandleOf("icicle.texture:assets/a.tex"));
 
-        residency.BeginFrame([new AssetResidencyEvent(renamed, "reloaded")]);
+        residency.BeginFrame([new AssetResidencyEvent(renamed, ev)]);
 
         Assert.Equal(oldNameSlot, Slot(table, table.HandleOf("icicle.texture:assets/a.tex")));
-        Assert.Equal(residency.TextureHandleOf(renamed), table.HandleOf("icicle.texture:assets/b.tex"));
+        if (ev == "reloaded") Assert.Equal(residency.TextureHandleOf(renamed), table.HandleOf("icicle.texture:assets/b.tex"));
     }
 }

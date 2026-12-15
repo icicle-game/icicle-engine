@@ -21,7 +21,7 @@ public sealed class TexturePlacement(TexturePages pages, TextureTable table, str
     private TextureTableEntry? _entry;
 
     /// <summary>The Texture Table key; when its asset is renamed, the owner moves it so the old key is left to whoever holds it now.</summary>
-    public string Key { get; set; } = key;
+    public string Key { get; internal set; } = key;
 
     /// <summary>The key's Texture Handle while a Texture is placed; 0 otherwise.</summary>
     public uint Handle { get; private set; }
