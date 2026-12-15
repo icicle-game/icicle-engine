@@ -1390,11 +1390,12 @@ public sealed class InspectorPanelTests
         var versionBeforeIndexUpdate = panel.Version;
 
         // 2. Hierarchy updates asynchronously so zone/crate is now a derived child of icicle.SubScene "zone".
-        // Building the memoized tree WITHOUT calling RefreshAsync first must bump Version and NEVER throw BuildBoundary staleness!
+        // The next frame must bump Version, so building the memoized tree WITHOUT calling RefreshAsync first NEVER throws BuildBoundary staleness!
         includeHierarchy = true;
         main.Cache.Forget();
         await main.IndexAsync();
-        Assert.True(panel.Version > versionBeforeIndexUpdate, "Updating World().LastIndex must bump InspectorPanel.Version.");
+        panel.Frame(default);
+        Assert.True(panel.Version > versionBeforeIndexUpdate, "A frame after World().LastIndex changed must bump InspectorPanel.Version.");
         CorePanelTestHarness.BuildTwoFrames(tree);
 
         // 3. Derived child of icicle.SubScene must stay READ-ONLY even in Edit Mode with a stable SceneId!

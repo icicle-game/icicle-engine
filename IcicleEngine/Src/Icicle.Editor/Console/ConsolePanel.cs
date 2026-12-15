@@ -189,14 +189,10 @@ public sealed class ConsolePanel : IEditorPanel
     public LogSource Source => ShownSource();
 
     /// <inheritdoc />
-    public int Version
-    {
-        get
-        {
-            SyncExternalChanges();
-            return _panelVersion;
-        }
-    }
+    public int Version => _panelVersion;
+
+    /// <summary>Every App's World change may carry new log records, which Build reads as it draws.</summary>
+    public void WorldChanged(AppSession app, IReadOnlySet<string>? components) => Bump();
 
     private void Bump()
     {
@@ -220,7 +216,7 @@ public sealed class ConsolePanel : IEditorPanel
         {
             _lastFocused = focused;
             Sync();
-            _panelVersion++;
+            Bump();
         }
     }
 

@@ -116,11 +116,7 @@ public sealed class TimelinePanel : IEditorPanel
     private bool _checking;
     private bool _following;
     private int _version;
-    private bool _lastFocused;
-    private double _lastLaneX;
-    private double _lastLaneWidth;
-    private double _lastBodyX;
-    private double _lastBodyY;
+    private (double LaneX, double LaneWidth, double BodyX, double BodyY) _laidOut;
 
     public TimelinePanel(TimelineOptions options)
     {
@@ -167,30 +163,7 @@ public sealed class TimelinePanel : IEditorPanel
     }
 
     /// <inheritdoc />
-    public int Version
-    {
-        get
-        {
-            var s = _options.Surface();
-            var focused = string.Equals(s?.FocusedPanel(), PanelIds.Timeline, StringComparison.Ordinal);
-            var lane = LaneOrigin();
-            var body = s?.Tree.FindKey(BodyKey);
-            var lx = lane?.X ?? 0.0;
-            var lw = lane?.Width ?? 0.0;
-            var bx = body?.X ?? 0.0;
-            var by = body?.Y ?? 0.0;
-            if (focused != _lastFocused || lx != _lastLaneX || lw != _lastLaneWidth || bx != _lastBodyX || by != _lastBodyY)
-            {
-                _lastFocused = focused;
-                _lastLaneX = lx;
-                _lastLaneWidth = lw;
-                _lastBodyX = bx;
-                _lastBodyY = by;
-                _version++;
-            }
-            return _version;
-        }
-    }
+    public int Version => _version;
 
     private void Bump()
     {
@@ -1218,11 +1191,6 @@ public sealed class TimelinePanel : IEditorPanel
         var width = lane?.Width ?? 0.0;
         var count = _document?.Doc?.Channels.Length ?? 0;
         var bodyBox = s?.Tree.FindKey(BodyKey);
-        _lastFocused = focused;
-        _lastLaneX = lane?.X ?? 0.0;
-        _lastLaneWidth = width;
-        _lastBodyX = bodyBox?.X ?? 0.0;
-        _lastBodyY = bodyBox?.Y ?? 0.0;
 
         var list = UiTree.VirtualList(
             key: TracksKey,
@@ -1375,6 +1343,15 @@ public sealed class TimelinePanel : IEditorPanel
     public void Frame(PanelFrame frame)
     {
         var dt = frame.Dt;
+        // Build places keys along the ruler's lane and the marquee by the body's corner, both read from the last layout.
+        var lane = LaneOrigin();
+        var body = _options.Surface()?.Tree.FindKey(BodyKey);
+        var laidOut = (lane?.X ?? 0.0, lane?.Width ?? 0.0, body?.X ?? 0.0, body?.Y ?? 0.0);
+        if (laidOut != _laidOut)
+        {
+            _laidOut = laidOut;
+            Bump();
+        }
         var isPlayMode = _options.Play.Playing;
         _follow.Frame();
 
@@ -1397,7 +1374,6 @@ public sealed class TimelinePanel : IEditorPanel
 
         if (data is not null && !_view.HasValue)
         {
-            var lane = LaneOrigin();
             if (lane is not null && lane.Width > 0.0)
             {
                 _view = TimelineTime.FrameAll(data.Duration, lane.Width);

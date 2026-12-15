@@ -68,6 +68,7 @@ public interface IEditorPanel
 /// <summary>Pairs a static <see cref="PanelSpec"/> with its live <see cref="IEditorPanel"/> content.</summary>
 public sealed record DockPanel(PanelSpec Spec, IEditorPanel Content);
 
+/// <summary>What a <see cref="DockView"/> needs from the shell; <c>Shared</c> is the shell's revision of state every panel may read (selection, catalogue, appearance, Commands).</summary>
 public sealed record DockOptions(
     IReadOnlyList<DockPanel> Panels,
     Func<PlayState> Play,
@@ -77,7 +78,8 @@ public sealed record DockOptions(
     Action RequestFrame,
     IMenuController Menus,
     Func<ILayoutStore?>? Store = null,
-    int SaveDelayMs = DockView.DefaultSaveDelayMs);
+    int SaveDelayMs = DockView.DefaultSaveDelayMs,
+    Func<int>? Shared = null);
 
 /// <summary>Built dock root node and drag-preview overlay nodes.</summary>
 public sealed record DockBuildResult(UiNode Dock, IReadOnlyList<UiNode> Overlay);
@@ -85,7 +87,8 @@ public sealed record DockBuildResult(UiNode Dock, IReadOnlyList<UiNode> Overlay)
 /// <summary>
 /// Renders dock panel groups as rounded islands with tab strips, hover-intent splitters,
 /// 5-zone tab drag docking + outer edge splits, maximize/restore, debounced TOML v3 saving,
-/// and per-panel <c>BuildBoundary</c> memoization (<c>panel:&lt;id&gt;</c>).
+/// and per-panel <c>BuildBoundary</c> memoization (<c>panel:&lt;id&gt;</c>) on the panel's
+/// <see cref="IEditorPanel.Version"/>, the shell's shared revision, the Play state, focus, the drag target and the panel's laid-out box.
 /// </summary>
 public sealed class DockView : IDisposable
 {
@@ -144,24 +147,39 @@ public sealed class DockView : IDisposable
 
     private readonly record struct DockDrop(DockTarget Target, DockPreview Preview);
 
+    // Everything a panel's Build reads beyond its own state: one field per dependency, read as the dock builds.
     private readonly record struct PanelMemoDeps(
         DesignTokens Tokens,
         MessageCatalog Messages,
-        int ContentVersion,
-        int PanelBump) : IEquatable<PanelMemoDeps>
+        int Version,
+        int Shared,
+        PlayState Play,
+        bool Focused,
+        string? DragTarget,
+        double? Width,
+        double? Height) : IEquatable<PanelMemoDeps>
     {
         public bool Equals(PanelMemoDeps other) =>
             ReferenceEquals(Tokens, other.Tokens) &&
             ReferenceEquals(Messages, other.Messages) &&
-            ContentVersion == other.ContentVersion &&
-            PanelBump == other.PanelBump;
+            Version == other.Version &&
+            Shared == other.Shared &&
+            Play == other.Play &&
+            Focused == other.Focused &&
+            string.Equals(DragTarget, other.DragTarget, StringComparison.Ordinal) &&
+            Width == other.Width &&
+            Height == other.Height;
 
         public override int GetHashCode() =>
             HashCode.Combine(
                 System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Tokens),
                 System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Messages),
-                ContentVersion,
-                PanelBump);
+                Version,
+                Shared,
+                Play,
+                Focused,
+                DragTarget,
+                HashCode.Combine(Width, Height));
     }
 
     private readonly DockOptions _options;
@@ -169,7 +187,6 @@ public sealed class DockView : IDisposable
     private readonly Dictionary<string, string> _panelBoundaryKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TabFit> _fits = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (double X, double Width)> _marks = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, int> _panelVersions = new(StringComparer.Ordinal);
     private readonly Lock _saveLock = new();
 
     private DockLayout? _layout;
@@ -205,14 +222,6 @@ public sealed class DockView : IDisposable
         _base,
         _layout is null || _applied is null ||
         !string.Equals(ArrangementOf(_layout.Root), ArrangementOf(_applied), StringComparison.Ordinal));
-
-    /// <summary>Marks <paramref name="panelId"/>'s <c>BuildBoundary</c> dirty and triggers a UI rebuild.</summary>
-    public void InvalidatePanel(string panelId)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(panelId);
-        _panelVersions[panelId] = _panelVersions.GetValueOrDefault(panelId) + 1;
-        _options.Rebuild();
-    }
 
     /// <summary>Brings an open panel to the front of its group and moves focus into it without showing a ring.</summary>
     public void Show(string panel)
@@ -1232,11 +1241,22 @@ public sealed class DockView : IDisposable
             OnPointerMove: moreHandlers.OnPointerMove,
             OnPointerUp: moreHandlers.OnPointerUp)));
 
-        var panelBump = _panelVersions.GetValueOrDefault(shown.Spec.Id);
+        var bodyKey = $"body-{g.Active}";
         UiNode bodyContent;
         if (ctx.Ui is not null)
         {
-            var memoDeps = new PanelMemoDeps(ctx.Tokens, ctx.Messages, shown.Content.Version, panelBump);
+            var s = _options.Surface();
+            var box = s?.Tree.FindKey(bodyKey);
+            var memoDeps = new PanelMemoDeps(
+                ctx.Tokens,
+                ctx.Messages,
+                shown.Content.Version,
+                _options.Shared?.Invoke() ?? 0,
+                _options.Play(),
+                focused,
+                s?.State.Drag?.TargetId,
+                box?.Width,
+                box?.Height);
             bodyContent = ctx.Ui.Memo(
                 _panelBoundaryKeys[shown.Spec.Id],
                 in memoDeps,
@@ -1315,7 +1335,7 @@ public sealed class DockView : IDisposable
                 },
                 new UiNode
                 {
-                    Key = $"body-{g.Active}",
+                    Key = bodyKey,
                     Style = new UiStyle
                     {
                         FlexGrow = 1.0,

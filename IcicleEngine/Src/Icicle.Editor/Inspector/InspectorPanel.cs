@@ -209,20 +209,7 @@ public sealed partial class InspectorPanel : IEditorPanel
     private int _version;
     private (string? Asset, Selection<string>? Selection, bool Locked) _frameTarget;
 
-    public int Version
-    {
-        get
-        {
-            var current = _options.World().LastIndex;
-            if (!ReferenceEquals(current, _seenIndex))
-            {
-                _seenIndex = current;
-                _stale = true;
-                _version++;
-            }
-            return _version;
-        }
-    }
+    public int Version => _version;
     public bool IsLocked => _locked is not null;
 
     public InspectorPanel(InspectorPanelOptions options)
@@ -2690,7 +2677,8 @@ public sealed partial class InspectorPanel : IEditorPanel
         return map;
     }
 
-    private void Invalidate()
+    /// <summary>Bumps the panel's version and asks the shell to rebuild, for example when shared <see cref="EditorFields"/> change.</summary>
+    public void Invalidate()
     {
         _version++;
         _options.Rebuild();

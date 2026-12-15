@@ -306,16 +306,7 @@ public sealed class AnimGraphPanel : IEditorPanel
     }
 
     /// <inheritdoc />
-    public int Version
-    {
-        get
-        {
-            var c = CanvasBox();
-            if (!string.Equals(SizeOf(c), _drawnFor, StringComparison.Ordinal))
-                _version++;
-            return _version;
-        }
-    }
+    public int Version => _version;
 
     public Selection<string> Selection => _selection;
     public int SelectedTransition => _selectedTransition;
@@ -372,6 +363,9 @@ public sealed class AnimGraphPanel : IEditorPanel
     {
         Open?.Frame();
         _session.Frame();
+        var c = CanvasBox();
+        if (c is not null && !string.Equals(SizeOf(c), _drawnFor, StringComparison.Ordinal))
+            Bump();
 
         if (IsPlaying && Target is ControllerTarget ct && !_pollingRuntime)
         {

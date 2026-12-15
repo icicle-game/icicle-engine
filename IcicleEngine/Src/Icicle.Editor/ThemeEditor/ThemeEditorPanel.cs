@@ -50,21 +50,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
     }
 
     /// <inheritdoc />
-    public int Version
-    {
-        get
-        {
-            var curTheme = _host.Theme();
-            var curPath = _host.Path();
-            if (!ReferenceEquals(curTheme, _lastHostTheme) || !string.Equals(curPath, _lastHostPath, StringComparison.Ordinal))
-            {
-                _lastHostTheme = curTheme;
-                _lastHostPath = curPath;
-                _version++;
-            }
-            return _version;
-        }
-    }
+    public int Version => _version;
 
     /// <summary>Marks the panel's build boundary dirty (for example when owned <see cref="EditorFields"/> updates inline text).</summary>
     public void Invalidate() => _version++;
@@ -194,9 +180,16 @@ public sealed class ThemeEditorPanel : IEditorPanel
         });
     }
 
-    /// <summary>Drops the draft if the panel closed or another theme became active, toasting when unsaved.</summary>
+    /// <summary>Redraws when the active Theme or its file changed; drops the draft if the panel closed or another theme became active, toasting when unsaved.</summary>
     public void Frame(PanelFrame frame)
     {
+        var (theme, path) = (_host.Theme(), _host.Path());
+        if (!ReferenceEquals(theme, _lastHostTheme) || !string.Equals(path, _lastHostPath, StringComparison.Ordinal))
+        {
+            _lastHostTheme = theme;
+            _lastHostPath = path;
+            Bump();
+        }
         if (_draft is null) return;
         var sameTheme = string.Equals(_draft.Id, _host.Theme().Id, StringComparison.Ordinal);
         if (sameTheme && _host.IsOpen()) return;

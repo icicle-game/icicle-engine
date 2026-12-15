@@ -137,7 +137,6 @@ public static class EditorPlugin
         private readonly ProjectController? _projects;
         private readonly MenuButtonHandlers _mainMenuButton;
         private readonly MenuButtonHandlers _projectMenuButton;
-        private readonly Dictionary<string, int> _own = new(StringComparer.Ordinal);
         private readonly List<EditorToast> _toLog = [];
         private readonly List<Func<MessageCatalog, string>> _toWarn = [];
         private readonly EditorTaskPump _pump;
@@ -226,9 +225,8 @@ public static class EditorPlugin
                 [_self.Id] = _self,
             };
 
-            var rebuildConsole = PanelRebuild(PanelIds.Console);
-            var rebuildViewport = PanelRebuild(PanelIds.Viewport);
-            _feed = new StatusFeed(_main, rebuildViewport);
+            // The Viewport draws the GPU and upscaler warnings the feed reads.
+            _feed = new StatusFeed(_main, () => _viewport?.Invalidate());
 
             _defaults = DesignTokens.Resolve(_appearance.Theme, Density.Default, reduceMotion: false);
             _feedback = new FeedbackController(Now, _defaults.Motion.Delay, _defaults.Motion.Exit.DurationMs);
@@ -296,7 +294,7 @@ public static class EditorPlugin
             _gameView = new GameViewPanel(new GameViewOptions(
                 Play: _play,
                 Surface: () => _ui,
-                Rebuild: PanelRebuild(PanelIds.Game),
+                Rebuild: RebuildShell,
                 Stats: statGroups));
 
             _logPanel = new ConsolePanel(new ConsoleOptions(
@@ -309,7 +307,7 @@ public static class EditorPlugin
                 Playing: () => _play.State != PlayState.Stopped,
                 Surface: () => _ui,
                 Menus: _menus,
-                Rebuild: rebuildConsole,
+                Rebuild: RebuildShell,
                 RequestFrame: RequestFrame));
 
             _hierarchy = new HierarchyPanel(new HierarchyPanelOptions(
@@ -320,7 +318,7 @@ public static class EditorPlugin
                 Surface: () => _ui,
                 Menus: _menus,
                 AddPoint: ViewportAddPointAsync,
-                Rebuild: PanelRebuild(PanelIds.Hierarchy),
+                Rebuild: RebuildShell,
                 RequestFrame: RequestFrame,
                 Store: projectHierarchy));
 
@@ -330,7 +328,7 @@ public static class EditorPlugin
                 Messages: () => MessageCatalog.ForLocale(_appearance.Locale),
                 Surface: () => _ui,
                 Menus: _menus,
-                Rebuild: PanelRebuild(PanelIds.Assets),
+                Rebuild: RebuildShell,
                 RequestFrame: RequestFrame,
                 Changed: next =>
                 {
@@ -368,7 +366,7 @@ public static class EditorPlugin
                 Play: _play,
                 Selection: _selection,
                 Surface: () => _ui,
-                Rebuild: rebuildViewport,
+                Rebuild: RebuildShell,
                 RequestFrame: RequestFrame,
                 Feed: _feed,
                 Drop: i => _drops.Viewport(
@@ -383,12 +381,12 @@ public static class EditorPlugin
                 PullFeed: () => _feed.PullAsync(),
                 Stats: statGroups));
 
-            var rebuildFields = PanelRebuild(PanelIds.Inspector, PanelIds.FieldGallery);
             _sharedFields = new EditorFields(new FieldsOptions(
                 Rebuild: () =>
                 {
                     _gallery?.Invalidate();
-                    rebuildFields();
+                    _inspector?.Invalidate();
+                    RebuildShell();
                 },
                 Surface: () => _ui,
                 Reverted: field => SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field))),
@@ -396,7 +394,7 @@ public static class EditorPlugin
                 MinLabelWidth: 108.0,
                 MaxLabelWidth: 168.0));
 
-            _gallery = new FieldGalleryPanel(_sharedFields, PanelRebuild(PanelIds.FieldGallery));
+            _gallery = new FieldGalleryPanel(_sharedFields, RebuildShell);
 
             _inspector = new InspectorPanel(new InspectorPanelOptions(
                 Main: _main,
@@ -407,7 +405,7 @@ public static class EditorPlugin
                 Fields: _sharedFields,
                 Menus: _menus,
                 Surface: () => _ui,
-                Rebuild: PanelRebuild(PanelIds.Inspector),
+                Rebuild: RebuildShell,
                 Now: Now,
                 Preferences: options.Preferences,
                 SceneName: msg => _sceneSession.Name(msg),
@@ -420,18 +418,17 @@ public static class EditorPlugin
                 Selection: () => _selection.Current,
                 Surface: () => _ui,
                 Toast: AddToast,
-                Rebuild: PanelRebuild(PanelIds.Timeline),
+                Rebuild: RebuildShell,
                 RequestFrame: RequestFrame,
                 RelistAssets: _assets.RelistAsync,
                 RefsOf: _assets.RefsOfAsync,
                 RefItems: _assets.RefItems));
 
-            var rebuildThemeEditor = PanelRebuild(PanelIds.ThemeEditor);
             var themeFields = new EditorFields(new FieldsOptions(
                 Rebuild: () =>
                 {
                     _themeEditor?.Invalidate();
-                    rebuildThemeEditor();
+                    RebuildShell();
                 },
                 Surface: () => _ui));
             _themeEditor = new ThemeEditorPanel(new ThemeEditorHost(
@@ -444,9 +441,8 @@ public static class EditorPlugin
                 QuickPickAsync: spec => _palette.QuickPickAsync(spec),
                 ValidateId: _appearance.NewThemeReason,
                 Toast: AddToast,
-                Rebuild: rebuildThemeEditor));
+                Rebuild: RebuildShell));
 
-            var rebuildVfxGraph = PanelRebuild(PanelIds.VfxGraph);
             _vfxGraph = new VfxGraphPanel(new VfxGraphOptions(
                 Main: _main,
                 Assets: _assets,
@@ -454,7 +450,7 @@ public static class EditorPlugin
                     Rebuild: () =>
                     {
                         _vfxGraph?.Invalidate();
-                        rebuildVfxGraph();
+                        RebuildShell();
                     },
                     Surface: () => _ui,
                     Reverted: field => SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field))))),
@@ -463,7 +459,7 @@ public static class EditorPlugin
                 Run: (id, source) => _pump.TrackOnPump(_registry.RunAsync(id, null, source, interactive: true), $"cmd:{id}"),
                 Status: SetStatus,
                 Toast: AddToast,
-                Rebuild: rebuildVfxGraph,
+                Rebuild: RebuildShell,
                 Now: Now,
                 Store: projectVfxGraph,
                 PickAssetAsync: (ctx, kind, current, anchor) => _assets.PickAsync(ctx, kind, current, anchor ?? string.Empty),
@@ -474,7 +470,6 @@ public static class EditorPlugin
                 RelistAssets: _assets.RelistAsync,
                 AssetsDir: () => _assetBrowser.AssetsDir));
 
-            var rebuildAnimGraph = PanelRebuild(PanelIds.AnimGraph);
             _animGraph = new AnimGraphPanel(new AnimGraphOptions(
                 Main: _main,
                 Assets: _assets,
@@ -482,7 +477,7 @@ public static class EditorPlugin
                     Rebuild: () =>
                     {
                         _animGraph?.Invalidate();
-                        rebuildAnimGraph();
+                        RebuildShell();
                     },
                     Surface: () => _ui,
                     Reverted: field => SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field))))),
@@ -490,7 +485,7 @@ public static class EditorPlugin
                 Surface: () => _ui,
                 Run: (id, source) => _pump.TrackOnPump(_registry.RunAsync(id, null, source, interactive: true), $"cmd:{id}"),
                 Toast: AddToast,
-                Rebuild: rebuildAnimGraph,
+                Rebuild: RebuildShell,
                 Now: Now,
                 Store: projectAnimGraph,
                 PickAssetAsync: (ctx, kind, current, anchor) => _assets.PickAsync(ctx, kind, current, anchor ?? string.Empty),
@@ -501,7 +496,7 @@ public static class EditorPlugin
 
             var profiler = new ProfilerPanel(new ProfilerOptions(
                 World: CurrentWorld,
-                Rebuild: PanelRebuild(PanelIds.Profiler),
+                Rebuild: RebuildShell,
                 Sessions: [_main, _game]));
 
             // Dispatch order: the order panels register their Commands, frame, and answer lifecycle events in.
@@ -521,29 +516,17 @@ public static class EditorPlugin
                 new(PanelCatalog.Get(PanelIds.FieldGallery), _gallery),
             ];
 
-            var dockPanels = new List<DockPanel>(PanelCatalog.All.Length);
-            foreach (var spec in PanelCatalog.All)
-            {
-                dockPanels.Add(new DockPanel(
-                    spec,
-                    new BoundaryPanel(
-                        spec.Id,
-                        listed.Single(p => p.Spec == spec).Content,
-                        () => _ui,
-                        () => _shared,
-                        () => _own.GetValueOrDefault(spec.Id),
-                        () => _play.State)));
-            }
 
             _dock = new DockView(new DockOptions(
-                Panels: dockPanels,
+                Panels: [.. PanelCatalog.All.Select(spec => listed.Single(p => p.Spec == spec))],
                 Play: () => _play.State,
                 Surface: () => _ui,
                 Rebuild: RebuildShell,
                 Status: SetStatus,
                 RequestFrame: RequestFrame,
                 Menus: _menus,
-                Store: () => _opened?.Layout));
+                Store: () => _opened?.Layout,
+                Shared: () => _shared));
             _dock.Register(_registry);
             _panels = new EditorPanels(listed, _dock.Shows);
 
@@ -1105,10 +1088,8 @@ public static class EditorPlugin
                 _mainSelection = SelectionOps.WithRemoved(_mainSelection, gone, StringComparer.Ordinal);
             }
 
-            if (components is not null)
-                PanelRebuild(PanelIds.Console)();
-            else
-                Rebuild();
+            if (components is null) Rebuild();
+            else RebuildShell();
         }
 
         private void HandleAppRenamed(AppSession app, Func<Selection<string>, Selection<string>> follow)
@@ -1217,13 +1198,6 @@ public static class EditorPlugin
             _ui?.Tree.Invalidate();
             RequestFrame();
         }
-
-        private Action PanelRebuild(params string[] ids) => () =>
-        {
-            foreach (var id in ids)
-                _own[id] = _own.GetValueOrDefault(id) + 1;
-            RebuildShell();
-        };
 
         private string ReceiptPhase()
         {
@@ -1956,49 +1930,6 @@ public static class EditorPlugin
 
         public Task RemoveAsync() =>
             target()?.RemoveAsync() ?? Task.CompletedTask;
-    }
-
-    /// <summary>Tracks shared, panel-own, focus, play, drag, and box-size changes so DockView's <c>panel:&lt;id&gt;</c> memo stays exact.</summary>
-    private sealed class BoundaryPanel(
-        string id,
-        IEditorPanel inner,
-        Func<UiSurface?> surface,
-        Func<int> shared,
-        Func<int> own,
-        Func<PlayState> play) : IEditorPanel
-    {
-        private readonly string _bodyKey = $"body-{id}";
-        private (int Inner, int Shared, int Own, PlayState Play, bool Focused, string? DragTarget, double? Width, double? Height) _last;
-        private bool _hasLast;
-        private int _version;
-
-        public int Version
-        {
-            get
-            {
-                var s = surface();
-                var at = s?.Tree.FindKey(_bodyKey);
-                var current = (
-                    inner.Version,
-                    shared(),
-                    own(),
-                    play(),
-                    string.Equals(s?.FocusedPanel(), id, StringComparison.Ordinal),
-                    s?.State.Drag?.TargetId,
-                    at?.Width,
-                    at?.Height);
-                if (!_hasLast || !current.Equals(_last))
-                {
-                    _last = current;
-                    _hasLast = true;
-                    _version++;
-                }
-                return _version;
-            }
-        }
-
-        public UiNode Build(BuildContext ctx) => inner.Build(ctx);
-        public IReadOnlyList<UiNode>? Actions(BuildContext ctx) => inner.Actions(ctx);
     }
 
     /// <summary>Manages preset and saved user Named Layouts (<c>layout.*</c> commands, header badge, Window menu).</summary>

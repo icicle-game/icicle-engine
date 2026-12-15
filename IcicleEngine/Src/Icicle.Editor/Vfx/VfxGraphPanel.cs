@@ -436,16 +436,7 @@ public sealed class VfxGraphPanel : IEditorPanel
     }
 
     /// <inheritdoc />
-    public int Version
-    {
-        get
-        {
-            var c = CanvasBox();
-            if (c is not null && !string.Equals(SizeOf(c), _drawnFor, StringComparison.Ordinal))
-                _version++;
-            return _version;
-        }
-    }
+    public int Version => _version;
 
     /// <summary>Marks the panel's build boundary dirty when owned <see cref="EditorFields"/> updates inline text.</summary>
     public void Invalidate() => _version++;

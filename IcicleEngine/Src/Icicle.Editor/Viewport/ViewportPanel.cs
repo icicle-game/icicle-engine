@@ -2948,6 +2948,9 @@ public sealed class ViewportPanel : IEditorPanel
         _options.Rebuild();
     }
 
+    /// <summary>Bumps the panel's version and asks the shell to rebuild, for example when the status feed it draws changed.</summary>
+    public void Invalidate() => Bump();
+
     private static string ViewTitle(MessageCatalog m, EditorCamera? cam)
     {
         if (cam is { Projection: CameraProjection.Orthographic } && CameraMath.PresetOf(cam) is { } preset)

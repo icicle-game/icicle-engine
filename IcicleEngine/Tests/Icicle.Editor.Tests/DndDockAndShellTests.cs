@@ -49,6 +49,7 @@ public sealed class DndDockAndShellTests
     private sealed class CountingPanel(string id) : IEditorPanel
     {
         public int BuildCount { get; private set; }
+        public int Version { get; set; }
         public string Label { get; set; } = $"panel-{id}";
         public List<string> Calls { get; } = [];
         public Task Pending { get; set; } = Task.CompletedTask;
@@ -81,6 +82,7 @@ public sealed class DndDockAndShellTests
             {
                 Key = $"content-{id}",
                 Name = Label,
+                Focusable = true,
                 Style = new UiStyle { FlexGrow = 1.0 },
                 Text = new UiText(Label, EditorControls.TextStyleOf(ctx.Tokens.Type.Body)),
             };
@@ -300,16 +302,20 @@ public sealed class DndDockAndShellTests
         var store = new StubLayoutStore();
         UiSurface? surface = null;
         var rebuilds = 0;
+        var shared = 0;
+        var play = PlayState.Stopped;
+        var width = 1440.0;
         var dock = new DockView(new DockOptions(
             Panels: panels,
-            Play: () => PlayState.Stopped,
+            Play: () => play,
             Surface: () => surface,
             Rebuild: () => rebuilds++,
             Status: _ => { },
             RequestFrame: () => { },
             Menus: new StubMenuController(),
             Store: () => store,
-            SaveDelayMs: 30));
+            SaveDelayMs: 30,
+            Shared: () => shared));
 
         try
         {
@@ -322,7 +328,7 @@ public sealed class DndDockAndShellTests
                     return new UiNode
                     {
                         Key = "root",
-                        Style = new UiStyle { Width = 1440, Height = 860, FlexDirection = FlexDirection.Column },
+                        Style = new UiStyle { Width = width, Height = 860, FlexDirection = FlexDirection.Column },
                         Children = [res.Dock, .. res.Overlay],
                     };
                 },
@@ -347,14 +353,30 @@ public sealed class DndDockAndShellTests
             // Second frame with unchanged state passes boundary check cleanly
             FrameOnce();
 
-            // Mutating panel output WITHOUT InvalidatePanel trips ICICLE_CHECK_BOUNDARIES!
-            panelMap[PanelIds.Inspector].Label = "mutated-without-invalidation";
+            // Mutating panel output WITHOUT a version bump trips ICICLE_CHECK_BOUNDARIES!
+            var inspector = panelMap[PanelIds.Inspector];
+            inspector.Label = "mutated-without-invalidation";
             var ex = Assert.Throws<InvalidOperationException>(FrameOnce);
             Assert.Contains("Build Boundary \"panel:inspector\" is stale", ex.Message, StringComparison.Ordinal);
 
-            // Calling InvalidatePanel bumps the boundary dependency and succeeds cleanly
-            dock.InvalidatePanel(PanelIds.Inspector);
+            // The panel's own version is the one counter it bumps.
+            inspector.Version++;
             FrameOnce();
+
+            // The dock tracks the rest itself: the shell's shared revision, the Play state, focus and the panel's laid-out box.
+            void RebuildsWhen(CountingPanel panel, Action change)
+            {
+                panel.Label += "+";
+                change();
+                FrameOnce();
+            }
+            RebuildsWhen(inspector, () => shared++);
+            RebuildsWhen(inspector, () => play = PlayState.Running);
+            RebuildsWhen(inspector, () => surface.Focus(tree.FindKey($"content-{PanelIds.Inspector}")!.Id));
+            // The center viewport's box takes the narrower window at the next layout.
+            width = 1200.0;
+            FrameOnce();
+            RebuildsWhen(panelMap[PanelIds.Viewport], static () => { });
 
             // Switching active tab alone does NOT mark layout as modified
             var writeTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
