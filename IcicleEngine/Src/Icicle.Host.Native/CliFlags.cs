@@ -176,6 +176,38 @@ public static partial class CliFlagParser
         return (int)val.Value;
     }
 
+    public static string OrList(IReadOnlyList<string> choices)
+    {
+        if (choices.Count == 0) return string.Empty;
+        if (choices.Count == 1) return choices[0];
+        return $"{string.Join(", ", choices.Take(choices.Count - 1))} or {choices[^1]}";
+    }
+
+    public static double? PositiveSeconds(string flag, string? text)
+    {
+        if (text is null) return null;
+        var m = FractionRegex().Match(text);
+        if (!m.Success)
+            throw UsageError($"--{flag} must be a positive number or fraction, not \"{text}\".");
+        var a = double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+        var b = m.Groups[2].Success ? double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) : 1.0;
+        var value = a / b;
+        if (!(value > 0.0 && double.IsFinite(value)))
+            throw UsageError($"--{flag} must be a positive number or fraction, not \"{text}\".");
+        return value;
+    }
+
+    public static double NumberIn(string flag, string text, double min, double max)
+    {
+        if (string.IsNullOrWhiteSpace(text) ||
+            !double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
+            !(value >= min && value <= max))
+        {
+            throw UsageError($"--{flag} must be a number in [{min.ToString(CultureInfo.InvariantCulture)}, {max.ToString(CultureInfo.InvariantCulture)}], not \"{text}\".");
+        }
+        return value;
+    }
+
     public static string? OneOf(string flag, string? text, IReadOnlyList<string> choices)
     {
         if (text is null || choices.Contains(text, StringComparer.Ordinal))
@@ -251,4 +283,85 @@ public static partial class CliFlagParser
 
     [GeneratedRegex(@"^\d+$")]
     private static partial Regex WholeNumberRegex();
+
+    [GeneratedRegex(@"^(\d*\.?\d+)(?:/(\d*\.?\d+))?$")]
+    private static partial Regex FractionRegex();
+}
+
+/// <summary>The window options of a native window launch.</summary>
+public sealed record WindowLaunch(
+    bool Headless = false,
+    string? Upscaler = null,
+    UpscaleQuality? UpscaleQuality = null,
+    double? UpscaleSharpness = null,
+    int? MaxFrames = null,
+    double? FixedDt = null,
+    int? Width = null,
+    int? Height = null,
+    string? Title = null);
+
+/// <summary>The launch flags <c>icicle desktop</c> shares with a published desktop Game.</summary>
+public static class LaunchFlags
+{
+    public static IReadOnlyList<string> UpscalePreferences { get; } =
+    [
+        "auto", "none", "tsr", "wgsl-fsr1", "wgsl-fsr",
+        "dlss", "fsr3", "fsr4", "xess", "directsr", "metalfx",
+    ];
+
+    public static IReadOnlyList<string> UpscaleQualities { get; } =
+    [
+        "nativeAA", "ultraQuality", "quality", "balanced", "performance", "ultraPerformance",
+    ];
+
+    public static FlagSpec Scene { get; } =
+        new("scene", "A Scene file from the Project root, or the working directory for a Game module; the start Scene by default", "<file>");
+
+    public static FlagSpec Executor { get; } = new("executor", "auto, single or parallel", "auto|single|parallel");
+
+    public static FlagSpec Threads { get; } = new("threads", "Task Pool Workers; more than 1 picks the Parallel Executor", "<n>");
+
+    public static FlagSpec Adapter { get; } = new("adapter", "The GPU; hardware by default in a native window, else software", "software|hardware");
+
+    public static IReadOnlyList<FlagSpec> Window { get; } =
+    [
+        new("headless", "Hides the native window", IsBoolean: true),
+        new("upscaler", CliFlagParser.OrList(UpscalePreferences), "<upscaler>"),
+        new("quality", CliFlagParser.OrList(UpscaleQualities), "<preset>"),
+        new("sharpness", "The upscaler's sharpening", "<0..1>"),
+        new("frames", "Closes after n frames", "<n>"),
+        new("dt", "Seconds per frame; real time by default", "<seconds>"),
+        new("width", "The window's width", "<pixels>"),
+        new("height", "The window's height", "<pixels>"),
+        new("title", "The window's title", "<text>"),
+    ];
+
+    public static WindowLaunch ParseWindow(ParsedFlagBag bag)
+    {
+        var upscaler = CliFlagParser.OneOf("upscaler", bag.GetString("upscaler"), UpscalePreferences);
+        var qualityText = CliFlagParser.OneOf("quality", bag.GetString("quality"), UpscaleQualities);
+        UpscaleQuality? quality = qualityText switch
+        {
+            "nativeAA" => Core.UpscaleQuality.NativeAA,
+            "ultraQuality" => Core.UpscaleQuality.UltraQuality,
+            "quality" => Core.UpscaleQuality.Quality,
+            "balanced" => Core.UpscaleQuality.Balanced,
+            "performance" => Core.UpscaleQuality.Performance,
+            "ultraPerformance" => Core.UpscaleQuality.UltraPerformance,
+            _ => null,
+        };
+        var sharpnessText = bag.GetString("sharpness");
+        double? sharpness = sharpnessText is null ? null : CliFlagParser.NumberIn("sharpness", sharpnessText, 0.0, 1.0);
+
+        return new WindowLaunch(
+            Headless: bag.GetBool("headless"),
+            Upscaler: upscaler,
+            UpscaleQuality: quality,
+            UpscaleSharpness: sharpness,
+            MaxFrames: CliFlagParser.WholeInt32("frames", bag.GetString("frames")),
+            FixedDt: CliFlagParser.PositiveSeconds("dt", bag.GetString("dt")),
+            Width: CliFlagParser.WholeInt32("width", bag.GetString("width")),
+            Height: CliFlagParser.WholeInt32("height", bag.GetString("height")),
+            Title: bag.GetString("title"));
+    }
 }
