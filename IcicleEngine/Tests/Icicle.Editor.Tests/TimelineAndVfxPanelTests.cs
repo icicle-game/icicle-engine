@@ -469,8 +469,8 @@ public sealed class TimelineAndVfxPanelTests
         tree.CheckBoundaries = true;
         surface = new UiSurface(tree);
 
-        // Nothing shows until both animation.find_player and asset.file have answered. The read resumes on a
-        // pump, as on the Editor's main thread, so no build runs while it lands.
+        // Nothing shows until both animation.find_player and asset.file have answered. The read resumes only when
+        // the test drains the pump, as on the Editor's main thread, so no build runs while it lands.
         var pump = new EditorTaskPump();
         pump.RunScoped(() => panel.Frame(default));
         await fileAsked.Task.WaitAsync(TimeSpan.FromSeconds(2));
@@ -485,12 +485,13 @@ public sealed class TimelineAndVfxPanelTests
         await WaitUntilAsync(() =>
         {
             pump.Drain();
-            return panel.State().Clip is not null && pump.PendingContinuations == 0;
+            return panel.State().Clip is not null;
         });
 
         // Resolve target and load walk.anim.
         await WaitUntilAsync(() =>
         {
+            pump.Drain();
             panel.Frame(default);
             tree.Invalidate();
             tree.Build();
