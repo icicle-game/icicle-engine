@@ -528,6 +528,7 @@ public static class ParticlePlugin
             var readback = RenderJson.OptBool(args, "readback") ?? false;
             var assets = world.GetObjectResource<AssetStore>(CoreResources.Assets);
             var details = new JsonArray();
+            var reads = new List<(JsonObject Item, Task<ParticleCounterSnapshot> Counters)>();
 
             foreach (var (e, entry) in runtime.Tracked)
             {
@@ -550,10 +551,7 @@ public static class ParticlePlugin
                         ["collisionMode"] = em.Update.Collision.Mode,
                     };
                     if (readback && i < entry.EmitterHandles.Count)
-                    {
-                        var snap = await runtime.Simulator.ReadCountersAsync(entry.EmitterHandles[i]).ConfigureAwait(false);
-                        item["alive"] = snap.Alive;
-                    }
+                        reads.Add((item, runtime.Simulator.ReadCountersAsync(entry.EmitterHandles[i])));
                     emitterArr.Add((JsonNode?)item);
                 }
 
@@ -569,7 +567,7 @@ public static class ParticlePlugin
                 details.Add((JsonNode?)sysObj);
             }
 
-            return new JsonObject
+            var stats = new JsonObject
             {
                 ["systems"] = runtime.Tracked.Count,
                 ["emitters"] = runtime.Simulator.ActiveEmitterCount,
@@ -579,6 +577,10 @@ public static class ParticlePlugin
                 ["forceFields"] = runtime.ForceFieldCount,
                 ["details"] = details,
             };
+            // The World was read in full before the first await; the readbacks only fill in their counts.
+            foreach (var (item, counters) in reads)
+                item["alive"] = (await counters.ConfigureAwait(false)).Alive;
+            return stats;
         });
 
     public static InspectionMethodDefinition PreviewMethod { get; } = InspectionMethodDefinition.DefineSync(

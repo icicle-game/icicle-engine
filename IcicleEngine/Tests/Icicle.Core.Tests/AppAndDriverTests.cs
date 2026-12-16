@@ -12,17 +12,17 @@ public sealed class AppAndDriverTests
     }
 
     [Fact]
-    public async Task EveryAppGivesItsGameTheLaunchPolicyItRunsUnder()
+    public async Task AppReportsTheExecutorItBuilt()
     {
         static LaunchPolicy PolicyOf(App app) => app.World.GetObjectResource<LaunchPolicy>(LaunchPolicy.Resource)!;
         var packs = new PluginDefinition("test.packs", register: [new MemoryAssetSource("test.packs", isBaked: true)]);
-        await using (var baked = App.Create(new AppOptions([packs], ExecutorMode: ExecutorMode.Single)))
-            Assert.Equal(new LaunchPolicy(EcsPreference: true, Executor: "single", Workers: 1, Baked: true), PolicyOf(baked));
+        await using (var baked = App.Create(new AppOptions([packs])))
+            Assert.Equal(new LaunchPolicy(EcsPreference: false, ExecutorMode.Single, Workers: 1, Baked: true), PolicyOf(baked));
         var loose = new PluginDefinition("test.files", register: [new MemoryAssetSource("test.files")]);
         await using (var parallel = App.Create(new AppOptions([packs, loose], Host: new MultithreadedHost(), ExecutorMode: ExecutorMode.Parallel, Workers: 3)))
-            Assert.Equal(new LaunchPolicy(EcsPreference: true, Executor: "parallel", Workers: 3, Baked: false), PolicyOf(parallel));
-        await using (var bare = App.Create(new AppOptions([])))
-            Assert.False(PolicyOf(bare).Baked);
+            Assert.Equal(new LaunchPolicy(EcsPreference: false, ExecutorMode.Parallel, Workers: 3, Baked: false), PolicyOf(parallel));
+        await using (var preferring = App.Create(new AppOptions([], EcsPreference: true)))
+            Assert.Equal(new LaunchPolicy(EcsPreference: true, ExecutorMode.Single, Workers: 1, Baked: false), PolicyOf(preferring));
     }
 
     [Theory]
@@ -102,6 +102,35 @@ public sealed class AppAndDriverTests
         // Idempotent dispose does not invoke plugin dispose again.
         await Assert.ThrowsAsync<AggregateException>(async () => await app.DisposeAsync());
         Assert.Equal(2, events.Count(e => e.StartsWith("dispose:", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task TwoConcurrentDisposeAsyncCallsDisposeEachPluginOnceAndBothComplete()
+    {
+        for (var run = 0; run < 50; run++)
+        {
+            var disposals = 0;
+            var counted = new PluginDefinition(
+                "game.counted",
+                disposeSync: (_, _) =>
+                {
+                    Interlocked.Increment(ref disposals);
+                    // Widens the window in which a second caller could start disposal again.
+                    Thread.Sleep(5);
+                });
+            var app = App.Create(new AppOptions(Plugins: [counted]));
+            await app.StartAsync();
+            using var barrier = new Barrier(2);
+            Task Dispose() => Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                await app.DisposeAsync();
+            });
+
+            await Task.WhenAll(Dispose(), Dispose()).WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.Equal(1, disposals);
+        }
     }
 
     [Fact]

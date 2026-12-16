@@ -21,14 +21,14 @@ public sealed record AppOptions(
     IReadOnlyList<PluginRef> Plugins,
     IHost? Host = null,
     ExecutorMode ExecutorMode = ExecutorMode.Auto,
-    ExecutorFactory? ExecutorFactory = null,
     int? Workers = null,
     bool Profile = true,
     IReadOnlyList<string>? Without = null,
     IReadOnlyDictionary<string, JsonObject>? Configure = null,
     AmbiguityPolicy Ambiguity = AmbiguityPolicy.Warn,
     AppMode Mode = AppMode.Play,
-    WorldOptions? WorldOptions = null);
+    WorldOptions? WorldOptions = null,
+    bool EcsPreference = false);
 
 public sealed record AssembledApp(
     PluginResolution Resolution,
@@ -209,6 +209,22 @@ public sealed class App : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Runs <paramref name="action"/> like <see cref="BetweenSteps"/>, but returns false instead once disposal began.
+    /// Throws on the thread running this App's Step or Redraw, which the re-entrant gate would otherwise let in mid-Step.
+    /// </summary>
+    internal bool TryBetweenSteps(Action action)
+    {
+        lock (_stepGate)
+        {
+            if (_stepping)
+                throw new InvalidOperationException("This thread is running a Step or Redraw of the App; code that waits for a Step boundary cannot run inside one.");
+            if (IsDisposed) return false;
+            action();
+            return true;
+        }
+    }
+
     /// <summary>Counts running Inspection call code, so <see cref="DisposeAsync"/> releases the World only after <see cref="EndCall"/>; false once disposal began.</summary>
     internal bool BeginCall()
     {
@@ -283,7 +299,7 @@ public sealed class App : IAsyncDisposable
         var host = options.Host ?? NoHost.Instance;
         var mode = options.Mode;
         var isEdit = mode == AppMode.Edit;
-        var choice = options.ExecutorFactory is null ? ChooseExecutor(options.ExecutorMode, host) : null;
+        var choice = ChooseExecutor(options.ExecutorMode, host);
 
         if (options.Workers is { } asked && WorkerThreads.Refusal(asked) is { } why)
             throw new ArgumentOutOfRangeException(nameof(options), $"workers {why}.");
@@ -345,16 +361,12 @@ public sealed class App : IAsyncDisposable
                     ExecutorKind: () => executor?.Kind ?? "single"));
 
             var execCtx = new ExecutorContext(world, () => created?._profile ?? StepProfile.Empty, runs.Begin);
-            var useParallel = choice?.Kind == "parallel";
-            executor = options.ExecutorFactory is not null
-                ? options.ExecutorFactory(execCtx)
-                : useParallel
-                    ? new ParallelExecutor(execCtx, runs, workers)
-                    : new SingleThreadExecutor(execCtx);
+            var useParallel = choice.Kind == "parallel";
+            executor = useParallel
+                ? new ParallelExecutor(execCtx, runs, workers)
+                : new SingleThreadExecutor(execCtx);
 
-            var finalChoice = choice is not null
-                ? (useParallel ? choice with { Workers = workers } : choice)
-                : new ExecutorChoice(executor.Kind, "The App options give it.");
+            var finalChoice = useParallel ? choice with { Workers = workers } : choice;
 
             var registryReport = RegistryReport.Create(
                 assembled.Registry,
@@ -364,8 +376,8 @@ public sealed class App : IAsyncDisposable
 
             var threads = useParallel ? workers : 1;
             world.InsertObjectResource(LaunchPolicy.Resource, new LaunchPolicy(
-                EcsPreference: EcsSettings.PlatformFixed is null,
-                Executor: executor.Kind,
+                EcsPreference: options.EcsPreference,
+                Executor: useParallel ? ExecutorMode.Parallel : ExecutorMode.Single,
                 Workers: threads,
                 Baked: assets.Sources.Count > 0 && assets.Sources.All(static s => s.IsBaked)));
             created = new App(
@@ -666,21 +678,30 @@ public sealed class App : IAsyncDisposable
 
     public ValueTask DisposeAsync()
     {
-        if (_disposingTask is null)
+        TaskCompletionSource disposed;
+        // Waits for a running Step, Redraw or BetweenSteps action, whichever thread runs it. Only the first caller disposes.
+        lock (_stepGate)
         {
-            // Waits for a running Step, Redraw or BetweenSteps action, whichever thread runs it.
-            lock (_stepGate) _state = LifecycleState.Disposed;
-            // Inspection call code running at this point ends before anything is released.
-            Task callsEnded;
-            lock (_callGate)
-            {
-                callsEnded = _calls == 0
-                    ? Task.CompletedTask
-                    : (_callsEnded ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
-            }
-            _disposingTask = DisposeCoreAsync(callsEnded);
+            if (_disposingTask is not null) return new ValueTask(_disposingTask);
+            _state = LifecycleState.Disposed;
+            disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _disposingTask = disposed.Task;
         }
-        return new ValueTask(_disposingTask);
+        // Inspection call code running at this point ends before anything is released.
+        Task callsEnded;
+        lock (_callGate)
+        {
+            callsEnded = _calls == 0
+                ? Task.CompletedTask
+                : (_callsEnded ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+        DisposeCoreAsync(callsEnded).ContinueWith(
+            static (done, state) => ((TaskCompletionSource)state!).SetFromTask(done),
+            disposed,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+        return new ValueTask(disposed.Task);
     }
 
     private async Task DisposeCoreAsync(Task callsEnded)
