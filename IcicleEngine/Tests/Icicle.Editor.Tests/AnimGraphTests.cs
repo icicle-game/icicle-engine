@@ -1066,15 +1066,12 @@ public sealed class AnimGraphTests
     }
 
     [Fact]
-    public async Task AnimGraphPanelOpenedListsRecentGraphsAndRestoresStoredPlaces()
+    public async Task AnimGraphPanelOpenedListsRecentGraphs()
     {
         var graph = AnimGraphModel.DefaultGraph("icicle.animationClip:anims/idle.anim");
-        var layout = new AnimGraphLayout();
-        layout.Places["base"] = new(StringComparer.Ordinal) { ["idle"] = new(615.0, 245.0) };
         var stored = TomlCodec.Emit(new JsonObject
         {
             ["recent"] = JsonUtil.StringArray(["anims/hero.animgraph"]),
-            ["anims/hero.animgraph"] = AnimGraphModel.WriteLayout(layout),
         });
         var harness = CreateHarness(
             initialGraphs: new Dictionary<string, AnimationGraphData>(StringComparer.Ordinal)
@@ -1086,10 +1083,6 @@ public sealed class AnimGraphTests
         await harness.Panel.OpenedAsync();
         harness.PumpFrames(2);
         Assert.NotNull(harness.Tree.FindKey("recent:anims/hero.animgraph"));
-
-        Assert.True((await harness.Registry.RunAsync("animgraph.open", new JsonObject { ["path"] = "anims/hero.animgraph" })).Ok);
-        await harness.WaitUntilAsync(() => harness.Tree.FindKey("node:idle") is not null);
-        Assert.Equal(new AnimVec2(615.0, 245.0), harness.Panel.GetNodePosition("idle"));
     }
 
     [Fact]

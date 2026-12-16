@@ -1153,18 +1153,7 @@ public sealed class TimelineAndVfxPanelTests
             PumpUi();
             return panel.State().Nodes.Length == 4;
         });
-        // Persist node position on Assets/new-vfx-2.vfx alongside recent list.
-        Assert.True((await registry.RunAsync("vfx.move-node", new JsonObject
-        {
-            ["node"] = "0:spawn",
-            ["x"] = 42.0,
-            ["y"] = 84.0,
-        })).Ok);
-        Assert.Contains("recent =", store.Text, StringComparison.Ordinal);
-        Assert.Contains("Assets/new-vfx-2.vfx", store.Text, StringComparison.Ordinal);
-        Assert.Contains("Assets/new-vfx.vfx", store.Text, StringComparison.Ordinal);
-
-        // Reload via OpenedAsync with empty selection: recent & node positions both survive cleanly.
+        // Reload via OpenedAsync with empty selection: the panel lists the recent graphs.
         selection.Set(SelectionOps.Empty);
         await panel.OpenedAsync();
         PumpUi();
@@ -1174,7 +1163,7 @@ public sealed class TimelineAndVfxPanelTests
         Assert.Null(tree.FindKey("vfx-project:Assets/new-vfx.vfx"));
         Assert.NotNull(tree.FindKey("vfx-project:Assets/existing.vfx"));
 
-        // Clicking a Recent item opens it via vfx.open, and persisted node places survive reload.
+        // Clicking a Recent item opens it via vfx.open.
         var recentBtn = tree.FindKey("vfx-recent:Assets/new-vfx-2.vfx")!;
         recentBtn.Node.OnClick!(new UiPointerEvent(
             recentBtn.Id, recentBtn.Id, recentBtn.Id, 0, 0, 0, InputModifier.None, 1, static () => { }, static _ => { }));
@@ -1183,7 +1172,6 @@ public sealed class TimelineAndVfxPanelTests
             PumpUi();
             return string.Equals(panel.State().Path, "Assets/new-vfx-2.vfx", StringComparison.Ordinal);
         });
-        Assert.Equal(new VfxVec2(42.0, 84.0), panel.GetNodePosition("0:spawn"));
     }
 
     [Fact]

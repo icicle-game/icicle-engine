@@ -128,12 +128,6 @@ public sealed class VfxGraphPanel : IEditorPanel
         public VfxView? View { get; set; }
     }
 
-    private sealed class DelegateUndoAction(Func<Task> undo, Func<Task> redo) : IUndoAction
-    {
-        public Task UndoAsync(bool force) => undo();
-        public Task RedoAsync(bool force) => redo();
-    }
-
     private sealed class DocFieldTarget<T>(
         string key,
         UndoLabel label,

@@ -20,6 +20,13 @@ public interface IUndoAction
     Task RedoAsync(bool force);
 }
 
+/// <summary>An <see cref="IUndoAction"/> that runs <paramref name="undo"/> and <paramref name="redo"/>, forced or not.</summary>
+internal sealed class DelegateUndoAction(Func<Task> undo, Func<Task> redo) : IUndoAction
+{
+    public Task UndoAsync(bool force) => undo();
+    public Task RedoAsync(bool force) => redo();
+}
+
 /// <summary>One recorded write: either World <c>inverse</c> ops or an external <see cref="IUndoAction"/>.</summary>
 public readonly struct UndoWrite
 {

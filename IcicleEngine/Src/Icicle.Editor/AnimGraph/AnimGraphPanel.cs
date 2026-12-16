@@ -121,12 +121,6 @@ public sealed class AnimGraphPanel : IEditorPanel
         public AnimVec2 At { get; set; } = at;
     }
 
-    private sealed class DelegateUndoAction(Func<Task> undo, Func<Task> redo) : IUndoAction
-    {
-        public Task UndoAsync(bool force) => undo();
-        public Task RedoAsync(bool force) => redo();
-    }
-
     private readonly record struct CommitSideEffects(Action? Applied, Action? Undone, Action? Redone);
 
     private sealed class GraphFieldTarget<T>(
