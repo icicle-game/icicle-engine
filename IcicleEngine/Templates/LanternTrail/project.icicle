@@ -2,3 +2,6 @@ format = "icicle.project@2"
 game = "icicle.script:kt7f3m8v2c"
 assets = "Assets"
 code = "Src"
+
+[settings]
+storageId = "4a91c4520a8c476b8171125e6563e050"

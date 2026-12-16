@@ -333,7 +333,7 @@ Editor 和 CLI 打开游戏的单位：一个目录，包含 Project Manifest、
 _Avoid_: Game（Game 是其中的模块）, Workspace, Solution
 
 **Project Manifest**:
-Project 根目录下固定名字的清单文件，声明资产目录、代码目录、Game 与起始 Scene（Asset Reference）和项目级设置。
+Project 根目录下固定名字的清单文件，声明资产目录、代码目录、Game 与起始 Scene（Asset Reference）和项目级设置；设置里必须有 storage ID，它是 Project 不变的身份，玩家存档只按它定位。
 _Avoid_: Config, Project settings file, package.json
 
 **Project Template**:

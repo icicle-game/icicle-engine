@@ -205,10 +205,8 @@ public static class ProjectTemplateCopier
             if (text.Contains(ProjectManifest.CurrentFormat, StringComparison.Ordinal))
             {
                 var manifest = ProjectManifestCodec.FromToml(text);
-                var settings = manifest.Settings ?? new System.Text.Json.Nodes.JsonObject();
-                settings["storageId"] = Guid.NewGuid().ToString("N");
                 await WriteStandaloneFileAsync(dest, ProjectManifestCodec.FileName,
-                    ProjectManifestCodec.ToToml(manifest with { Settings = settings }), cancellationToken).ConfigureAwait(false);
+                    ProjectManifestCodec.ToToml(manifest with { StorageId = Guid.NewGuid().ToString("N") }), cancellationToken).ConfigureAwait(false);
             }
         }
 

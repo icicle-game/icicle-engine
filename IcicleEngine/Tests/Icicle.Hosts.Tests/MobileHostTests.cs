@@ -20,7 +20,7 @@ public sealed class MobileHostTests : IDisposable
     {
         Directory.CreateDirectory(_tempRoot);
         const string pack = "content/base-4.icpak";
-        const string project = "format = \"icicle.project@2\"\ngame = \"icicle.script:Src/Game.cs\"\nstartScene = \"icicle.scene:sc00000001\"\nassets = \"Assets\"\ncode = \"Src\"\n";
+        const string project = "format = \"icicle.project@2\"\ngame = \"icicle.script:Src/Game.cs\"\nstartScene = \"icicle.scene:sc00000001\"\nassets = \"Assets\"\ncode = \"Src\"\n\n[settings]\nstorageId = \"0123456789abcdef0123456789abcdef\"\n";
         async Task<byte[]> PackAsync(string scene)
         {
             var file = Path.Combine(_tempRoot, "base-4.icpak");

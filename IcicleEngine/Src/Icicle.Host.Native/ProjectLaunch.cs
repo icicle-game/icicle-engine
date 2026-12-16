@@ -310,8 +310,8 @@ public sealed class OpenedLaunch : IDisposable
                 AssignIds = start.AssignIds && game && !Baked && mode == AppMode.Edit,
                 Input = lent?.Input,
                 Audio = lent?.Audio,
-                Storage = (Project?.Manifest.StorageId ?? _request.StorageId) is { } storageId && lent?.ProjectStorage is { } projectStorage
-                    ? projectStorage(storageId)
+                Storage = Project is { } project && lent?.ProjectStorage is { } projectStorage
+                    ? projectStorage(project.Manifest.StorageId)
                     : lent?.Storage,
                 FontFallback = lent?.FontFallback,
                 Upscaler = lent?.Upscaler,

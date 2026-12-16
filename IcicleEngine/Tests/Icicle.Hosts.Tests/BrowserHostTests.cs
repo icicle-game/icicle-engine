@@ -1012,7 +1012,7 @@ public sealed class BrowserHostTests
                 ExecutorMode: exec));
         }
 
-        var manifest = new ProjectManifest(ProjectManifest.CurrentFormat, "icicle.script:src/Game.cs", "assets", "src");
+        var manifest = new ProjectManifest(ProjectManifest.CurrentFormat, "icicle.script:src/Game.cs", "assets", "src", "0123456789abcdef0123456789abcdef");
         await using var appHost = new BrowserAppHost(
             bridge,
             projectProvider: () => Task.FromResult<ProjectInfo?>(new ProjectInfo(manifest, "src/Game.cs")),
