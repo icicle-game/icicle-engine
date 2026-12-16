@@ -129,9 +129,13 @@ fn picked(position: vec4f) -> u32 {
         if (!IsLive(app.World, state)) throw state.LostError();
     }
 
+    // Capture code runs inside Inspection calls and resumes after awaits, so it enters the World the way their handlers do.
+    private static InspectionContext AsCall(App app) => new(app, InspectionConnection.None);
+
     /// <summary>
     /// Runs <paramref name="draw"/> between Steps, up to 3 times until every pipeline it used had settled before it began.
-    /// Each run throws <see cref="RendererState.LostError"/> unless <paramref name="state"/> is still live before and after the draw.
+    /// Each run throws <see cref="RendererState.LostError"/> unless <paramref name="state"/> is still live before and after the draw,
+    /// and BadState once the App's disposal began.
     /// </summary>
     internal static async Task DrawAsync(App app, RendererState state, Action draw)
     {
@@ -144,7 +148,7 @@ fn picked(position: vec4f) -> u32 {
                 if (kv.Value.Status != PipelineStatus.Pending)
                     settledBefore.Add(kv.Key);
             }
-            app.BetweenSteps(() =>
+            AsCall(app).BetweenSteps(() =>
             {
                 ThrowIfLost(app, state);
                 draw();
@@ -164,13 +168,17 @@ fn picked(position: vec4f) -> u32 {
         }
     }
 
-    /// <summary>Reads <paramref name="texture"/> back, or throws <see cref="RendererState.LostError"/> once <paramref name="state"/> or the texture is gone.</summary>
-    internal static Task<byte[]> ReadBackAsync(App app, RendererState state, IGpuTexture texture, GpuTextureRegion? region = null)
-    {
-        ThrowIfLost(app, state);
-        if (!state.Session.IsLive(texture)) throw state.LostError();
-        return state.Session.ReadTextureAsync(texture, region);
-    }
+    /// <summary>
+    /// Reads <paramref name="texture"/> back, or throws <see cref="RendererState.LostError"/> once <paramref name="state"/> or the texture is gone,
+    /// and BadState once the App's disposal began. The check and the start of the read run between Steps.
+    /// </summary>
+    internal static Task<byte[]> ReadBackAsync(App app, RendererState state, IGpuTexture texture, GpuTextureRegion? region = null) =>
+        AsCall(app).BetweenSteps(() =>
+        {
+            ThrowIfLost(app, state);
+            if (!state.Session.IsLive(texture)) throw state.LostError();
+            return state.Session.ReadTextureAsync(texture, region);
+        });
 
     /// <summary>
     /// Captures the Views <paramref name="views"/> builds around a fresh <see cref="CaptureTarget"/> made from
@@ -190,7 +198,7 @@ fn picked(position: vec4f) -> u32 {
                 capture ??= new CaptureTarget(app.World, state, target);
                 state.Graph.Capture(views(capture.Texture));
             }).ConfigureAwait(false);
-            return await capture!.ReadAsync().ConfigureAwait(false);
+            return await AsCall(app).BetweenSteps(() => capture!.ReadAsync()).ConfigureAwait(false);
         }
         finally
         {
@@ -232,6 +240,7 @@ fn picked(position: vec4f) -> u32 {
 
     // Redraws the Views of window into a CaptureTarget. No Image Target is drawn or copied: the Views sample each image as
     // the last Window Frame left it, and the View named keep, when it draws into an image, draws into a target of its own.
+    // read starts its readback between Steps.
     private static async Task<T> CapturedAsync<T>(
         App app,
         RendererState state,
@@ -309,7 +318,7 @@ fn picked(position: vec4f) -> u32 {
                     state.ScreenOverlay?.Draw([(window, copy, rendered)]);
             }).ConfigureAwait(false);
 
-            return await read(capture!).ConfigureAwait(false);
+            return await AsCall(app).BetweenSteps(() => read(capture!)).ConfigureAwait(false);
         }
         finally
         {

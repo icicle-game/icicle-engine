@@ -5,7 +5,8 @@ namespace Icicle.Render.Extract;
 
 /// <summary>
 /// A texture a Capture draws into and reads back. It lives on the GPU Session of the render side that made it and is
-/// freed there; once that side is gone, the session has already freed it.
+/// freed there; once that side is gone, the session has already freed it. <see cref="IsLive"/> and <see cref="ReadAsync"/>
+/// read the World, so call them inside a Step or between Steps.
 /// </summary>
 internal sealed class CaptureTarget : IDisposable
 {
