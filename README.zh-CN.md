@@ -148,7 +148,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.IO` | 根目录隔离的 `RootFs`、原子文件写入、`AssetIdScanner`、偏好存储、本地回环 HTTP 服务器、模板复制器 |
 | `Icicle.Host.Native` | 无头 `AppHost`、`HeadlessRunner`、HTTP/stdio RPC、离线 `ProjectBaker`（`content/*.icpak`）、`ContentPackStore`（仅挂载头部的 CRC-32 校验、统一 `ContentPackIndex`、按需切片读取）、`SplitGameLoader`、`ProjectIds`、Roslyn `.cs` 热重载（`PublishAot=true` 下自动剔除） |
 | `Icicle.Host.Desktop` | GLFW 窗口、`miniaudio` 音频、Vulkan 超分探测与适配、输入焦点路由（`Shift+F1`）、系统字体回退 |
-| `Icicle.Host.Browser` | `.NET 11 browser-wasm` 宿主（支持 `--threads` Dedicated Worker + `OffscreenCanvas`）与零依赖 `icicle-browser.js`（WebGPU/Audio/Input/Storage/Text/Jolt WASM 桥接） |
+| `Icicle.Host.Browser` | `.NET 11 browser-wasm` 宿主（支持 `publish --wasm-threads` Dedicated Worker + `OffscreenCanvas`）与零依赖 `icicle-browser.js`（WebGPU/Audio/Input/Storage/Text/Jolt WASM 桥接） |
 | `Icicle.Cli` | 单一 `WinExe` 桌面可执行程序 `icicle`（无参数启动直接打开编辑器；子命令：`run`、`serve`、`rpc`、`schema`、`diff`、`bake`、`ids`、`new`、`desktop`、`editor`、`editor-shot`、`theme`、`bench`、`publish`、`patch`、`preview`、`mcp`） |
 | `Icicle.Mcp` | 零依赖且兼容 AOT 的 Model Context Protocol stdio 服务库，为 `icicle mcp` 提供支持 |
 | `Icicle.WebRunner` | 独立的 `Microsoft.NET.Sdk.WebAssembly` 浏览器冒烟与运行应用（默认 Mono 运行时） |

@@ -581,6 +581,25 @@ public sealed class CliCommandsTests : IDisposable
     }
 
     [Fact]
+    public async Task PublishDesktopRejectsWasmThreads() =>
+        await AssertPublishUsageErrorAsync(["--wasm-threads"], "--wasm-threads is only valid for web bundles.");
+
+    [Fact]
+    public async Task PublishRejectsOldThreadsFlag() =>
+        await AssertPublishUsageErrorAsync(["--target", "web", "--threads"], "Unknown option '--threads'.");
+
+    private async Task AssertPublishUsageErrorAsync(string[] flags, string message)
+    {
+        var projDir = CreateProject("cli-pub-flags");
+        var (code, output, _) = await ExecAsync(["publish", projDir, .. flags], options: new CliAppOptions
+        {
+            ProcessRunner = (_, _, _, _) => throw new InvalidOperationException("A rejected publish must not build."),
+        });
+        Assert.Equal(2, code);
+        Assert.Equal(message, JsonNode.Parse(output)!["errors"]![0]!["message"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task PreviewCommandEmitsServingInfoAndShutsDownOnCancel()
     {
         var webDir = Path.Combine(_tempRoot, "prev");
