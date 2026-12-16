@@ -136,7 +136,7 @@ public sealed class EditorCliTests : IDisposable
             Name: "ed-web",
             Bake: true,
             Profile: "aot",
-            Threads: true,
+            WasmThreads: true,
             IncludeFonts: true,
             Timestamp: 4000L));
 

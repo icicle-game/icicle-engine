@@ -30,7 +30,7 @@ Execute all three waves of modernization while keeping zero unvetted third-party
 - `icicle publish --target web` adds `--profile release|fast` (defaulting to `release` for production SIMD Wasm AOT; `--no-aot` maps to `--profile fast` to match desktop publishing):
   - `--profile fast`: Mono IL interpreter (`RunAOTCompilation=false`), `PublishTrimmed=true`, `InvariantGlobalization=true`, on-demand plugins/fonts (~seconds).
   - `--profile release`: Full LLVM Wasm AOT (`RunAOTCompilation=true`, `WasmStripILAfterAOT=true`), SIMD128, `PublishTrimmed=true`, `InvariantGlobalization=true`, on-demand plugins/fonts.
-  - `--threads`: Optional `WasmEnableThreads=true` for COOP/COEP multi-threaded Dedicated Worker execution (`OffscreenCanvas` supported via worker bootstrap; `BrowserHost` accurately detects `WorkerGlobalScope` and compile-time thread capability instead of `!IsBrowser()`).
+  - `--wasm-threads`: Optional `WasmEnableThreads=true` for COOP/COEP multi-threaded Dedicated Worker execution (`OffscreenCanvas` supported via worker bootstrap; `BrowserHost` accurately detects `WorkerGlobalScope` and compile-time thread capability instead of `!IsBrowser()`). (Amended: renamed from `--threads` and rejected for desktop, Android and iOS, so every other `--threads` stays a Task Pool worker count `<n>`; the Editor's `project.publish` key is `wasmThreads`.)
 - Browser text shaping keeps sandboxed `IcicleEngine/Native/Wasm/icicle-text.wasm` compatible with both `fast` and `release` profiles, fixing the per-call `new WebAssembly.Instance` bug in `textProbeFace` and switching `Shape`/`Rasterize` to persistent scratch memory + `JSType.MemoryView`.
 
 ### 5. Idiomatic C# Repository Layout & `PascalCase` Naming

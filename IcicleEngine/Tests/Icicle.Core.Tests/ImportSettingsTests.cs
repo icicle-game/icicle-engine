@@ -12,7 +12,7 @@ public sealed class ImportSettingsTests
         produces: ["test.blob"],
         importAsync: ctx =>
         {
-            read(ctx.Values);
+            read(ctx.Settings);
             return Task.FromResult<IReadOnlyDictionary<string, byte[]>>(new Dictionary<string, byte[]>());
         },
         settingsSchema: new JsonObject
@@ -23,16 +23,11 @@ public sealed class ImportSettingsTests
                 ["scale"] = new JsonObject { ["type"] = "number", ["minimum"] = 0, ["maximum"] = 10 },
                 ["offset"] = new JsonObject { ["type"] = "number" },
                 ["count"] = new JsonObject { ["type"] = "integer" },
-                ["detail"] = new JsonObject
-                {
-                    ["anyOf"] = new JsonArray(
-                        new JsonObject { ["const"] = "auto" },
-                        new JsonObject { ["type"] = "integer" }),
-                },
                 ["flag"] = new JsonObject { ["type"] = "boolean" },
                 ["weights"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "number" } },
                 ["names"] = new JsonObject { ["type"] = "object", ["additionalProperties"] = new JsonObject { ["type"] = "string" } },
                 ["parts"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "object" } },
+                ["untyped"] = new JsonObject(),
             },
             ["additionalProperties"] = false,
         },
@@ -85,25 +80,43 @@ public sealed class ImportSettingsTests
     public async Task ARequiredReadOfAKeyWithoutAValueThrowsNamingTheKey()
     {
         ImportSettings? s = null;
-        await ImportAsync(Importer(v => s = v), "detail = 8\n");
+        await ImportAsync(Importer(v => s = v), sidecar: null);
 
         Assert.Equal(2.0, s!.RequiredNumber("scale"));
         Assert.Contains("\"weights\"", Assert.Throws<InvalidOperationException>(() => s.RequiredNumbers("weights")).Message);
-        Assert.Contains("\"detail\"", Assert.Throws<InvalidOperationException>(() => s.RequiredString("detail")).Message);
+        Assert.Contains("\"names\"", Assert.Throws<InvalidOperationException>(() => s.RequiredString("names")).Message);
         Assert.Contains("\"count\"", Assert.Throws<InvalidOperationException>(() => s.RequiredNumber("count")).Message);
     }
 
     [Fact]
-    public async Task AnyOfValueReadsOnlyAsTheTypeItHolds()
+    public async Task ReadOfAKeyHoldingAnotherTypeThrowsNamingIt()
     {
-        ImportSettings? auto = null, eight = null;
-        await ImportAsync(Importer(v => auto = v), "detail = \"auto\"\n");
-        await ImportAsync(Importer(v => eight = v), "detail = 8\n");
+        ImportSettings? s = null;
+        await ImportAsync(Importer(v => s = v), """
+            offset = 1.5
+            count = 4
+            flag = true
+            weights = [1, 2]
+            names = { a = "b" }
+            parts = [{ weight = 1 }]
+            """);
 
-        Assert.Equal("auto", auto!.String("detail"));
-        Assert.Null(auto.Integer("detail"));
-        Assert.Equal(8, eight!.Integer("detail"));
-        Assert.Null(eight.String("detail"));
+        void Throws(string message, Func<object?> read) =>
+            Assert.Equal(message, Assert.Throws<InvalidOperationException>(read).Message);
+
+        Throws("Import Setting \"count\" holds number, but the Importer reads it as string.", () => s!.String("count"));
+        Throws("Import Setting \"offset\" holds number, but the Importer reads it as integer.", () => s!.Integer("offset"));
+        Throws("Import Setting \"flag\" holds boolean, but the Importer reads it as number.", () => s!.Number("flag"));
+        Throws("Import Setting \"names\" holds object, but the Importer reads it as boolean.", () => s!.Bool("names"));
+        Throws("Import Setting \"weights\" holds array, but the Importer reads it as object.", () => s!.Object("weights"));
+        Throws("Import Setting \"names\" holds object, but the Importer reads it as array.", () => s!.Numbers("names"));
+        Throws("Import Setting \"parts[0]\" holds object, but the Importer reads it as number.", () => s!.Numbers("parts"));
+        Throws("Import Setting \"weights[0]\" holds number, but the Importer reads it as object.", () => s!.Objects("weights"));
+        Throws("Import Setting \"count\" holds number, but the Importer reads it as string.", () => s!.RequiredString("count"));
+
+        var nan = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ImportAsync(Importer(v => v.Number("untyped")), "untyped = nan\n"));
+        Assert.Equal("Import Setting \"untyped\" holds non-finite number, but the Importer reads it as number.", nan.Message);
     }
 
     [Fact]

@@ -536,7 +536,7 @@ _Avoid_: Real frame, Committed frame
 _Avoid_: Main frame, Real frame
 
 **Capture**:
-Window Frame 之外、为读回而画的一次渲染，例如截图、拾取、反射探针的一个面和缩略图。它什么都不留下：Window Frame 的 Graph Snapshot 与 Frame Stats 都不变。
+Window Frame 之外、为读回而画的一次渲染，例如截图、拾取、反射探针的一个面和缩略图。它什么都不留下：Window Frame 的 Graph Snapshot 与 Frame Stats 都不变；它也不画、不复制任何 Image Target，所画的 View 采样到的 Image Target 就是上一个 Window Frame 留下的样子。
 _Avoid_: Offscreen render, Readback frame, Snapshot（留给 Graph Snapshot）
 
 **Pass**:

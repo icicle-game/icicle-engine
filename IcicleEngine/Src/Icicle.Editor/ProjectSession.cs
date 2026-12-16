@@ -83,7 +83,7 @@ public sealed record PublishProjectRequest(
     string? Name = null,
     bool? Bake = null,
     string? Profile = null,
-    bool? Threads = null,
+    bool? WasmThreads = null,
     bool? IncludeFonts = null,
     long? Timestamp = null);
 
@@ -477,7 +477,7 @@ public sealed class ProjectController
                     : $"{openPath}/release";
                 bool? bake = obj is not null && JsonNodeHelpers.TryGetBool(obj["bake"], out var bk) ? bk : null;
                 string? profile = obj is not null && JsonNodeHelpers.TryGetString(obj["profile"], out var ps) ? ps : null;
-                bool? threads = obj is not null && JsonNodeHelpers.TryGetBool(obj["threads"], out var th) ? th : null;
+                bool? wasmThreads = obj is not null && JsonNodeHelpers.TryGetBool(obj["wasmThreads"], out var th) ? th : null;
                 bool? includeFonts = obj is not null && JsonNodeHelpers.TryGetBool(obj["includeFonts"], out var incF) ? incF : null;
                 long? timestamp = obj is not null && JsonNodeHelpers.TryGetInt64(obj["timestamp"], out var tsVal) ? tsVal : null;
 
@@ -486,7 +486,7 @@ public sealed class ProjectController
                 _host.Rebuild();
                 try
                 {
-                    var result = await _host.Session.PublishAsync(new PublishProjectRequest(target, outDir, name, bake, profile, threads, includeFonts, timestamp));
+                    var result = await _host.Session.PublishAsync(new PublishProjectRequest(target, outDir, name, bake, profile, wasmThreads, includeFonts, timestamp));
                     _lastPublishedDir = result.OutputDir;
                     ctx.Status(m => m.Format(I18nKeys.CommandsPublished, ("name", name)));
                     ctx.Toast(new EditorToast(
@@ -541,7 +541,7 @@ public sealed class ProjectController
                     ["name"] = new JsonObject { ["type"] = "string" },
                     ["bake"] = new JsonObject { ["type"] = "boolean" },
                     ["profile"] = new JsonObject { ["enum"] = JsonUtil.StringArray(["aot", "split"]) },
-                    ["threads"] = new JsonObject { ["type"] = "boolean" },
+                    ["wasmThreads"] = new JsonObject { ["type"] = "boolean" },
                     ["includeFonts"] = new JsonObject { ["type"] = "boolean" },
                     ["timestamp"] = new JsonObject { ["type"] = "integer" },
                 },

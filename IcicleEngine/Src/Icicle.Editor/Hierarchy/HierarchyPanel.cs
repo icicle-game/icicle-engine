@@ -27,6 +27,7 @@ public sealed record HierarchyPanelOptions(
     Func<Task<EntityAddPoint>> AddPoint,
     Action Rebuild,
     Action RequestFrame,
+    Action<EditorToast> Toast,
     ILayoutStore? Store = null);
 
 /// <summary>
@@ -58,6 +59,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
 
     private EditorCommandRegistry? _registry;
     private int _openVersion;
+    private bool _unreadable;
     private string? _hovered;
     private HashSet<string>? _derivedComponents;
     private Task<JsonNode?>? _schemaRead;
@@ -165,9 +167,13 @@ public sealed partial class HierarchyPanel : IEditorPanel
     /// <summary>Returns the current flattened visible rows (useful for inspection and tests).</summary>
     public IReadOnlyList<HierarchyRow> CurrentRows() => Rows();
 
-    /// <summary>Resets expanded/hidden/copied state and reloads persisted expanded Scene Ids from <see cref="HierarchyPanelOptions.Store"/>.</summary>
+    /// <summary>
+    /// Resets expanded/hidden/copied state and reloads persisted expanded Scene Ids from <see cref="HierarchyPanelOptions.Store"/>.
+    /// A Store that fails to read or parse is toasted once and never written until a later Project open reads it.
+    /// </summary>
     public async Task OpenedAsync()
     {
+        _unreadable = false;
         _open.Clear();
         _openVersion++;
         _hidden.Clear();
@@ -196,8 +202,8 @@ public sealed partial class HierarchyPanel : IEditorPanel
             }
             catch (Exception ex)
             {
-                // Ignore unparseable preference files.
-                EditorAsync.ReportIfUnexpectedParseOrIo("hierarchy.load_prefs", ex);
+                _unreadable = true;
+                _options.Toast(new EditorToast(ToastKind.Error, static m => m.Format(I18nKeys.ShellFileUnreadable, ("file", "hierarchy.toml")), Detail: ex.Message));
             }
         }
         Invalidate();
@@ -511,7 +517,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
     private void SaveExpanded()
     {
         _openVersion++;
-        if (_options.Store is null) return;
+        if (_options.Store is null || _unreadable) return;
         var sorted = _open.SceneIds.OrderBy(static s => s, StringComparer.Ordinal).ToArray();
         var doc = new JsonObject { ["expanded"] = JsonUtil.StringArray(sorted) };
         EditorAsync.Track(_options.Store.WriteAsync(TomlEmitter.Emit(doc)), "hierarchy.save_prefs");

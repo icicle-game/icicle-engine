@@ -40,7 +40,8 @@
     "upscaling": "{name} {ratio}%",
     "upscalingTitle": "Upscaling",
     "upscalingHint": "The upscaler and the share of the output resolution it renders at",
-    "uiScale": "{ratio}%"
+    "uiScale": "{ratio}%",
+    "fileUnreadable": "Couldn't read “{file}”. Changes to it won't be saved until the project is opened again. Delete the file to reset it."
   },
   "start": {
     "templateCliffGate": "Cliff Gate",
@@ -146,7 +147,6 @@
     "maximize": "Maximize Panel",
     "restore": "Restore Panel",
     "toggleMaximize": "Toggle Maximized Panel",
-    "layoutUnreadable": "Couldn't read the saved layout. Showing the “Default” layout.",
     "closeOtherTabs": "Close Other Tabs",
     "movePanel": "Move Panel",
     "movePanelTo": "Move Panel…",
@@ -664,6 +664,7 @@
     "notSaved": "Couldn't save settings. Fix the syntax error in settings.toml to save them again.",
     "notWatched": "Edits made to settings.toml, keymap.toml, layouts.toml, and theme files outside the Editor won't be picked up until it restarts.",
     "recentUnreadable": "Couldn't read recent.toml. Recent projects won't be saved until the Editor restarts.",
+    "layoutsUnreadable": "Couldn't read layouts.toml. Saved layouts won't be written to it until it can be read again. Delete the file to reset it.",
     "keymapUnknownCommand": "“{id}” in keymap.toml isn't a command — ignoring it.",
     "keymapBadShortcut": "“{chord}” for “{id}” in keymap.toml isn't a shortcut — ignoring it.",
     "keymapConflictWarning": "{chord} runs both {first} and {second}.",

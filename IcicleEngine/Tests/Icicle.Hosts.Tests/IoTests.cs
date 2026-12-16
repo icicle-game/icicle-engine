@@ -441,6 +441,10 @@ public sealed class IoTests : IDisposable
         Assert.Null(keymap["bindings"]?["edit.redo"]);
         Assert.NotNull(keymap["bindings"]?["scene.save"]);
 
+        // An empty layouts.toml reads as no saved layouts and is written over like an absent one.
+        await File.WriteAllTextAsync(Path.Combine(dir, "editor", "layouts.toml"), " \n\t\n");
+        Assert.Empty(await store.ReadSettingsAsync(PreferenceFile.Layouts));
+
         // Layouts with spaces and dots in key names round-trip cleanly.
         var layout = new JsonObject { ["version"] = 3, ["root"] = new JsonObject { ["kind"] = "group" } };
         Assert.True(await store.WriteSettingAsync("layouts", "My v1.2 layout", layout, PreferenceFile.Layouts));

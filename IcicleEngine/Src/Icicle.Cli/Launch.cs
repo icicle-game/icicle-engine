@@ -242,7 +242,7 @@ public static partial class Launch
         new("timestamp", "Positive 64-bit base content pack build timestamp (Int64); current UTC Unix ms by default", "<int64>"),
         new("rid", "Target runtime identifier for desktop bundles (e.g. linux-x64, win-x64, osx-arm64)", "<rid>"),
         new("no-bake", "Skip baking Assets before publishing (desktop aot only)", IsBoolean: true),
-        new("threads", "Enable WebAssembly multithreading (WasmEnableThreads) for web bundles", IsBoolean: true),
+        new("wasm-threads", "Enable WebAssembly multithreading (WasmEnableThreads); web bundles only", IsBoolean: true),
         new("include-fonts", "Always link built-in embedded fonts even without detected UI/text usage", IsBoolean: true),
     ];
 
