@@ -1291,6 +1291,66 @@ public sealed class AnimGraphTests
         return null;
     }
 
+    [Fact]
+    public async Task AnimGraphNumberFieldsReportAValueThatOverflowsFloatAndWriteNothing()
+    {
+        var graph = AnimGraphModel.DefaultGraph("icicle.animationClip:anims/idle.anim");
+        (graph, _) = AnimGraphModel.WithAddedParameter(graph, "speed", AnimationParameterType.Float, 0.5f);
+        (graph, _) = AnimGraphModel.WithAddedState(graph, 0, "run");
+        var writes = 0;
+        var harness = CreateHarness(
+            initialGraphs: new Dictionary<string, AnimationGraphData>(StringComparer.Ordinal)
+            {
+                ["anims/hero.animgraph"] = graph,
+            },
+            onRpc: (method, _) =>
+            {
+                if (method == "asset.write") writes++;
+                return (false, null);
+            });
+
+        await harness.Panel.OpenedAsync();
+        Assert.True((await harness.Registry.RunAsync("animgraph.open", new JsonObject { ["path"] = "anims/hero.animgraph" })).Ok);
+        await harness.WaitUntilAsync(() => harness.Tree.FindKey("node:idle") is not null);
+        Assert.True((await harness.Registry.RunAsync("animgraph.add-transition", new JsonObject { ["from"] = "idle", ["to"] = "run" })).Ok);
+        harness.PumpFrames(2);
+        harness.Tree.FindKey("add-cond")!.Node.OnClick!.Invoke(default!);
+        await harness.WaitUntilAsync(() => harness.Graph("anims/hero.animgraph").Transitions[0].Conditions.Count == 1);
+        harness.PumpFrames(2);
+        var before = harness.Docs["anims/hero.animgraph"].DeepClone();
+        var (writesBefore, undoBefore) = (writes, harness.Main.Undo.Position);
+
+        static UiNode? FindKeyDown(UiNode node)
+        {
+            if (node.OnKeyDown is not null) return node;
+            foreach (var c in node.Children ?? [])
+            {
+                if (FindKeyDown(c) is { } found) return found;
+            }
+            return null;
+        }
+        void Submit(string key, string text)
+        {
+            FindKeyDown(harness.Tree.FindKey(key)!.Node)!.OnKeyDown!(
+                new UiKeyEvent("n", "Enter", "Enter", InputModifier.None, false, "Enter", () => { }));
+            harness.PumpFrames(2);
+            FindTextInput(harness.Tree.FindKey(key)!.Node)!.OnSubmit!(text);
+        }
+
+        // 1e39 is a finite double that becomes infinity as a float.
+        Submit("ag/param/speed/def", "1e39");
+        await harness.WaitUntilAsync(() => harness.Toasts.Count == 1);
+        harness.PumpFrames(2);
+        Submit("ag/trans/0/0/cond/0/val", "1e39");
+        await harness.WaitUntilAsync(() => harness.Toasts.Count == 2);
+
+        Assert.All(harness.Toasts, t => Assert.Equal(ToastKind.Error, t.Kind));
+        harness.PumpFrames(2);
+        Assert.Equal(writesBefore, writes);
+        Assert.Equal(undoBefore, harness.Main.Undo.Position);
+        Assert.True(JsonNode.DeepEquals(before, harness.Docs["anims/hero.animgraph"]));
+    }
+
     private static UiTextInput? FindTextInput(UiNode node)
     {
         if (node.TextInput is { } ti) return ti;

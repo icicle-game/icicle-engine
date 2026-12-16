@@ -192,7 +192,6 @@ public sealed class AnimationGraphTests
     [InlineData(AnimationParameterType.Bool, AnimationConditionOp.Set, 1f, AnimationConditionOp.Eq, 1f)]
     [InlineData(AnimationParameterType.Float, AnimationConditionOp.Set, 1f, AnimationConditionOp.Gt, 1f)]
     [InlineData(AnimationParameterType.Float, AnimationConditionOp.Lte, 0.25f, AnimationConditionOp.Lte, 0.25f)]
-    [InlineData(AnimationParameterType.Float, AnimationConditionOp.Gt, float.NaN, AnimationConditionOp.Gt, 0f)]
     public void NormalizeConditionFitsOpAndValueToTheParameterType(
         AnimationParameterType type, AnimationConditionOp op, float value, AnimationConditionOp expectedOp, float expectedValue)
     {
@@ -201,20 +200,33 @@ public sealed class AnimationGraphTests
         Assert.Equal(new AnimationConditionData("p", expectedOp, expectedValue), normalized);
     }
 
-    [Fact]
-    public void LoadingKeepsConditionsThatNormalizeConditionWouldRewrite()
+    [Theory]
+    [InlineData(AnimationParameterType.Float, float.NaN)]
+    [InlineData(AnimationParameterType.Float, float.PositiveInfinity)]
+    [InlineData(AnimationParameterType.Bool, float.NegativeInfinity)]
+    [InlineData(AnimationParameterType.Trigger, float.NaN)]
+    public void NormalizeParameterValueRejectsNonFiniteValues(AnimationParameterType type, float value)
     {
-        var graph = AnimationGraphCodec.FromToml("""
+        Assert.Throws<ArgumentOutOfRangeException>(() => AnimationGraphCodec.NormalizeParameterValue(type, value));
+    }
+
+    [Theory]
+    [InlineData("bool", "", "op = \"gt\", value = 1")]
+    [InlineData("trigger", "", "op = \"eq\", value = 0")]
+    [InlineData("trigger", "", "op = \"set\", value = false")]
+    [InlineData("float", "", "op = \"set\"")]
+    [InlineData("bool", "", "op = \"eq\", value = 0.5")]
+    [InlineData("bool", "default = 0.5", "op = \"eq\", value = 1")]
+    public void LoadingRejectsConditionsThatNormalizeConditionWouldRewrite(string type, string defaultLine, string condition)
+    {
+        var ex = Assert.Throws<FormatException>(() => AnimationGraphCodec.FromToml($$"""
             format = "icicle.animationGraph@1"
             defaultState = "idle"
 
             [[parameters]]
             name = "grounded"
-            type = "bool"
-
-            [[parameters]]
-            name = "jump"
-            type = "trigger"
+            type = "{{type}}"
+            {{defaultLine}}
 
             [[states]]
             name = "idle"
@@ -223,12 +235,11 @@ public sealed class AnimationGraphTests
             [[transitions]]
             from = "idle"
             to = "idle"
-            conditions = [{ param = "grounded", op = "gt", value = 0.5 }, { param = "jump", op = "eq", value = 0 }]
-            """, "loose.animgraph");
+            conditions = [{ param = "grounded", {{condition}} }]
+            """, "loose.animgraph"));
 
-        Assert.Equal(
-            [new AnimationConditionData("grounded", AnimationConditionOp.Gt, 1f), new AnimationConditionData("jump", AnimationConditionOp.Eq, 0f)],
-            graph.Transitions[0].Conditions);
+        Assert.Contains("loose.animgraph", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("\"grounded\"", ex.Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -253,7 +264,8 @@ public sealed class AnimationGraphTests
     [Fact]
     public void NormalizeClipRefRejectsAClipReferenceWithoutATarget()
     {
-        Assert.ThrowsAny<ArgumentException>(() => AnimationGraphCodec.NormalizeClipRef("icicle.animationClip:", "g.animgraph"));
+        var ex = Assert.Throws<FormatException>(() => AnimationGraphCodec.NormalizeClipRef("icicle.animationClip:", "g.animgraph"));
+        Assert.Contains("g.animgraph", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1855,16 +1867,9 @@ public sealed class AnimationGraphTests
     }
 
     [Fact]
-    public async Task NanWeightsInOverlayWeightParamAndPlayerSlotKeepBoneTransformsFinite()
+    public async Task NonFiniteControllerParameterFailsTheStep()
     {
         var targetId = AnimationCodec.TargetId("Arm");
-        var baseClip = new AnimationClipData(
-            [new AnimationChannelData(targetId, "translation", [0f, 1f], [0f, 0f, 0f, 1f, 0f, 0f])],
-            Duration: 1f);
-        var overlayClip = new AnimationClipData(
-            [new AnimationChannelData(targetId, "translation", [0f, 1f], [0f, 2f, 0f, 0f, 4f, 0f])],
-            Duration: 1f);
-
         var graphToml = """
             format = "icicle.animationGraph@1"
             defaultState = "idle"
@@ -1873,6 +1878,10 @@ public sealed class AnimationGraphTests
             name = "upperWeight"
             type = "float"
             default = 0.5
+
+            [[parameters]]
+            name = "reach"
+            type = "float"
 
             [[states]]
             name = "idle"
@@ -1886,37 +1895,69 @@ public sealed class AnimationGraphTests
 
             [[layers.states]]
             name = "wave"
-            clip = "anims/overlay.anim"
+            blendType = "1d"
+            param = "reach"
+
+            [[layers.states.children]]
+            clip = "anims/low.anim"
+            threshold = 0.0
+
+            [[layers.states.children]]
+            clip = "anims/high.anim"
+            threshold = 1.0
             """;
 
         var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
         {
-            ["anims/base.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(baseClip)),
-            ["anims/overlay.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(overlayClip)),
+            ["anims/base.anim"] = ConstantClipBytes(targetId, 0f),
+            ["anims/low.anim"] = ConstantClipBytes(targetId, 10f),
+            ["anims/high.anim"] = ConstantClipBytes(targetId, 20f),
             ["anims/g.animgraph"] = Encoding.UTF8.GetBytes(graphToml),
         });
 
         await using var app = CreateApp(AppMode.Play, mem);
         await app.StartAsync();
         var gh = app.Assets.Load($"{AnimationGraphCodec.KindId}:anims/g.animgraph");
+        await app.Assets.SettledAsync();
+
+        var root = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationController.Init(("graph", gh), ("param1", 0.5f)));
+        app.World.Spawn(
+            CoreComponents.ChildOf.Init(("parent", root)),
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationTarget.Init(("id", targetId)));
+        app.Step(0.1);
+
+        var ctrl = app.World.Get(root, AnimationComponents.AnimationController)!;
+        ctrl["param1"] = float.NaN;
+        app.World.Insert(root, AnimationComponents.AnimationController, ctrl);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => app.Step(0.1));
+        Assert.Contains("\"reach\"", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("NaN", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task NanPlayerSlotWeightKeepsBoneTransformsFinite()
+    {
+        var targetId = AnimationCodec.TargetId("Arm");
+        var baseClip = new AnimationClipData(
+            [new AnimationChannelData(targetId, "translation", [0f, 1f], [0f, 0f, 0f, 1f, 0f, 0f])],
+            Duration: 1f);
+
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/base.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(baseClip)),
+        });
+
+        await using var app = CreateApp(AppMode.Play, mem);
+        await app.StartAsync();
         var baseHandle = app.Assets.Load($"{AnimationCodec.ClipKind.Id}:anims/base.anim");
         await app.Assets.SettledAsync();
 
-        // Case 1: Graph overlay layer weightParam = NaN.
-        var root1 = app.World.Spawn(
-            CoreComponents.Transform.Init(),
-            AnimationComponents.AnimationController.Init(("graph", gh)));
-        var arm1 = app.World.Spawn(
-            CoreComponents.ChildOf.Init(("parent", root1)),
-            CoreComponents.Transform.Init(),
-            AnimationComponents.AnimationTarget.Init(("id", targetId)));
-
-        var ctrl1 = app.World.Get(root1, AnimationComponents.AnimationController)!;
-        ctrl1["param0"] = float.NaN;
-        app.World.Insert(root1, AnimationComponents.AnimationController, ctrl1);
-
-        // Case 2: Direct AnimationPlayer slot weight = NaN alongside a valid slot.
-        var root2 = app.World.Spawn(
+        // A NaN slot weight next to a valid slot.
+        var root = app.World.Spawn(
             CoreComponents.Transform.Init(),
             AnimationComponents.AnimationPlayer.Init(
                 new AnimationPlayerData(baseHandle, baseHandle, 0u, 0u,
@@ -1924,23 +1965,20 @@ public sealed class AnimationGraphTests
                     new(1f, 1f, 1f, 1f),
                     new(float.NaN, 1f, 0f, 0f),
                     default, 0u, 0u, 0u, 0u)));
-        var arm2 = app.World.Spawn(
-            CoreComponents.ChildOf.Init(("parent", root2)),
+        var arm = app.World.Spawn(
+            CoreComponents.ChildOf.Init(("parent", root)),
             CoreComponents.Transform.Init(),
             AnimationComponents.AnimationTarget.Init(("id", targetId)));
 
         app.Step(0.1);
 
-        foreach (var arm in new[] { arm1, arm2 })
-        {
-            var tr = app.World.Get(arm, CoreComponents.Transform)!;
-            foreach (var v in AnimationCodec.ToFloatArray(tr["translation"]!))
-                Assert.True(float.IsFinite(v), $"Non-finite translation {v}");
-            foreach (var v in AnimationCodec.ToFloatArray(tr["rotation"]!))
-                Assert.True(float.IsFinite(v), $"Non-finite rotation {v}");
-            foreach (var v in AnimationCodec.ToFloatArray(tr["scale"]!))
-                Assert.True(float.IsFinite(v), $"Non-finite scale {v}");
-        }
+        var tr = app.World.Get(arm, CoreComponents.Transform)!;
+        foreach (var v in AnimationCodec.ToFloatArray(tr["translation"]!))
+            Assert.True(float.IsFinite(v), $"Non-finite translation {v}");
+        foreach (var v in AnimationCodec.ToFloatArray(tr["rotation"]!))
+            Assert.True(float.IsFinite(v), $"Non-finite rotation {v}");
+        foreach (var v in AnimationCodec.ToFloatArray(tr["scale"]!))
+            Assert.True(float.IsFinite(v), $"Non-finite scale {v}");
     }
 
     [Fact]

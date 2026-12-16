@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Numerics;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -555,8 +556,8 @@ public static class AnimationGraphCodec
 
     /// <summary>
     /// The clip reference <paramref name="raw"/> names, prefixed with the clip kind when bare. Throws
-    /// <see cref="FormatException"/> when it is empty or names another kind, and <see cref="ArgumentException"/>
-    /// when its Asset Path is malformed.
+    /// <see cref="FormatException"/> naming <paramref name="path"/> when it is empty, names another kind, or has a
+    /// malformed Asset Path.
     /// </summary>
     public static string NormalizeClipRef(string? raw, string path)
     {
@@ -565,30 +566,37 @@ public static class AnimationGraphCodec
         var trimmed = raw.Trim();
         if (trimmed.Contains(':', StringComparison.Ordinal))
         {
-            var (kind, target) = AssetReference.Parse(trimmed);
+            string kind;
+            try
+            {
+                (kind, _) = AssetReference.Parse(trimmed);
+            }
+            catch (ArgumentOutOfRangeException ex)
+            {
+                throw new FormatException($"\"{path}\" clip reference \"{trimmed}\": {ex.Message}", ex);
+            }
             if (!string.Equals(kind, AnimationCodec.ClipKind.Id, StringComparison.Ordinal))
                 throw new FormatException($"\"{path}\" clip reference \"{trimmed}\" must have kind \"{AnimationCodec.ClipKind.Id}\".");
-            if (string.IsNullOrWhiteSpace(target))
-                throw new FormatException($"\"{path}\" clip reference \"{trimmed}\" has an empty target.");
             return trimmed;
         }
         return $"{AnimationCodec.ClipKind.Id}:{trimmed}";
     }
 
     /// <summary>
-    /// The value a parameter of <paramref name="type"/> holds: Float keeps it, Bool and Trigger read nonzero as 1,
-    /// and a non-finite value reads as 0.
+    /// The value a parameter of <paramref name="type"/> holds: Float keeps it and Bool and Trigger read nonzero as 1.
+    /// Throws <see cref="ArgumentOutOfRangeException"/> when <paramref name="value"/> is not finite.
     /// </summary>
     public static float NormalizeParameterValue(AnimationParameterType type, float value)
     {
-        if (!float.IsFinite(value)) return 0f;
+        if (!float.IsFinite(value))
+            throw new ArgumentOutOfRangeException(nameof(value), value, $"An Animation Graph {type.ToWireName()} parameter value must be a finite number.");
         return type == AnimationParameterType.Float ? value : (value != 0f ? 1f : 0f);
     }
 
     /// <summary>
     /// <paramref name="condition"/> with an op that fits a parameter of <paramref name="type"/>: a Trigger tests Set 1,
     /// a Bool keeps Eq or Neq (any other op becomes Eq), and a Float turns Set into Gt. The value goes through
-    /// <see cref="NormalizeParameterValue"/>. Loading a graph does not apply this.
+    /// <see cref="NormalizeParameterValue"/>.
     /// </summary>
     public static AnimationConditionData NormalizeCondition(AnimationConditionData condition, AnimationParameterType type)
     {
@@ -855,7 +863,10 @@ public static class AnimationGraphCodec
                         {
                             throw new FormatException($"\"{path}\" transition condition op \"{opStr}\" on \"{cParam}\" requires value.");
                         }
-                        conditions.Add(new AnimationConditionData(cParam, op, val));
+                        var condition = new AnimationConditionData(cParam, op, val);
+                        if (NormalizeCondition(condition, cType) != condition)
+                            throw new FormatException($"\"{path}\" transition \"{fromState}\" -> \"{toState}\" condition op \"{opStr}\" with value {val.ToString(CultureInfo.InvariantCulture)} does not fit {cType.ToWireName()} parameter \"{cParam}\".");
+                        conditions.Add(condition);
                     }
                 }
 
@@ -1176,12 +1187,10 @@ public static class AnimationGraphCodec
 
     private static float ParseParameterValue(JsonNode? node, AnimationParameterType type, string path, string fieldLabel)
     {
-        if (type is AnimationParameterType.Bool or AnimationParameterType.Trigger &&
-            JsonSchemaValidator.TryGetBool(node, out var b))
-        {
-            return b ? 1f : 0f;
-        }
-        return NormalizeParameterValue(type, ParseFiniteFloat(node, path, fieldLabel));
+        if (type == AnimationParameterType.Float) return ParseFiniteFloat(node, path, fieldLabel);
+        if (JsonSchemaValidator.TryGetBool(node, out var b)) return b ? 1f : 0f;
+        if (JsonSchemaValidator.TryGetDouble(node, out var d) && d is 0.0 or 1.0) return d == 1.0 ? 1f : 0f;
+        throw new FormatException($"\"{path}\" {fieldLabel} must be true, false, 0 or 1.");
     }
 }
 
@@ -1264,6 +1273,11 @@ public static class AnimationGraphRuntime
 
                     p[0] = ctrl.Param0; p[1] = ctrl.Param1; p[2] = ctrl.Param2; p[3] = ctrl.Param3;
                     p[4] = ctrl.Param4; p[5] = ctrl.Param5; p[6] = ctrl.Param6; p[7] = ctrl.Param7;
+                    for (var i = 0; i < graph.Parameters.Count; i++)
+                    {
+                        if (!float.IsFinite(p[i]))
+                            throw new InvalidOperationException($"AnimationController on {entities[row]} has non-finite parameter \"{graph.Parameters[i].Name}\" = {p[i].ToString(CultureInfo.InvariantCulture)}.");
+                    }
 
                     if (ctrl.StateIndex < 0 || ctrl.StateIndex >= graph.States.Count)
                     {
