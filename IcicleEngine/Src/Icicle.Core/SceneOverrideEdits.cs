@@ -189,7 +189,8 @@ public static partial class SceneOverrides
     /// into <c>overrides</c> for a Scene Variant. The written file is the commit point: after it the call ignores
     /// cancellation, and the reloaded Scene is committed before the applied overrides are cleared, so edits made before
     /// the next Step diff against the new Scene. The overrides are cleared even when the reload fails, which then throws
-    /// BadState with <c>data.written</c>. After each await it touches the World and Assets only between Steps of
+    /// BadState. Every error after the write carries <c>data.file</c> and <c>data.written</c>. After each await it touches
+    /// the World and Assets only between Steps of
     /// <paramref name="ctx"/>'s App, checking first that the instance is still there.
     /// </summary>
     internal static async Task<SourceApply> ApplyToSourceAsync(InspectionContext ctx, Entity entity, string? target, string? component)
@@ -248,31 +249,43 @@ public static partial class SceneOverrides
         _ = SceneCodec.ParseRaw(toml);
         await assets.WriteFileAsync(filePath, Encoding.UTF8.GetBytes(toml), cancellationToken).ConfigureAwait(false);
 
-        // The written file is the commit point: from here the reload runs to its end even when the call is canceled.
-        AfterWrite(ctx, filePath, () => assets.Reload(info.Ref));
-        await assets.SettledAsync().ConfigureAwait(false);
-        return AfterWrite(ctx, filePath, () =>
+        // The written file is the commit point: from here the reload runs to its end even when the call is canceled,
+        // and every error tells the caller that the file changed.
+        try
         {
-            RequireInstance(world, instance);
-            var eventWriter = world.Registry.GetEntry(MessageDefinition.Kind, CoreMessages.AssetEvent.Id) is not null
-                ? new MessageWriter(world.Messages.Write, CoreMessages.AssetEvent)
-                : null;
-            assets.ApplyPending(eventWriter);
+            AfterWrite(ctx, filePath, () => assets.Reload(info.Ref));
+            await assets.SettledAsync().ConfigureAwait(false);
+            return AfterWrite(ctx, filePath, () =>
+            {
+                RequireInstance(world, instance);
+                var eventWriter = world.Registry.GetEntry(MessageDefinition.Kind, CoreMessages.AssetEvent.Id) is not null
+                    ? new MessageWriter(world.Messages.Write, CoreMessages.AssetEvent)
+                    : null;
+                assets.ApplyPending(eventWriter);
 
-            // The file holds the applied overrides whether or not its reload worked; edits made since the split stay.
-            var live = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides) ?? SceneOverrideSet.Empty;
-            var remaining = Unwritten(live, toApply);
-            if (remaining.IsEmpty)
-                world.Remove(instance, SceneComponents.SceneOverrides);
-            else
-                world.Insert(instance, SceneComponents.SceneOverrides.Init(remaining));
-            SceneSpawn.KeepSpawn(world, instance);
+                // The file holds the applied overrides whether or not its reload worked; edits made since the split stay.
+                var live = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides) ?? SceneOverrideSet.Empty;
+                var remaining = Unwritten(live, toApply);
+                if (remaining.IsEmpty)
+                    world.Remove(instance, SceneComponents.SceneOverrides);
+                else
+                    world.Insert(instance, SceneComponents.SceneOverrides.Init(remaining));
+                SceneSpawn.KeepSpawn(world, instance);
 
-            var reloaded = assets.GetInfo(sceneHandle)!;
-            if (reloaded.State != AssetState.Ready)
-                throw Written(filePath, $"Wrote {filePath}, but reloading {info.Ref} failed: {reloaded.Error ?? reloaded.State.ToWireName()}; its applied overrides are now in the file.");
-            return new SourceApply(instance, filePath, info.Ref, true, !remaining.IsEmpty);
-        });
+                var reloaded = assets.GetInfo(sceneHandle)!;
+                if (reloaded.State != AssetState.Ready)
+                {
+                    throw new IcicleError(
+                        IcicleErrorCodes.BadState,
+                        $"Wrote {filePath}, but reloading {info.Ref} failed: {reloaded.Error ?? reloaded.State.ToWireName()}; its applied overrides are now in the file.");
+                }
+                return new SourceApply(instance, filePath, info.Ref, true, !remaining.IsEmpty);
+            });
+        }
+        catch (Exception ex)
+        {
+            throw Written(filePath, ex);
+        }
     }
 
     /// <summary>
@@ -284,12 +297,23 @@ public static partial class SceneOverrides
         T result = default!;
         return ctx.App.TryBetweenSteps(() => result = section())
             ? result
-            : throw Written(path, $"Wrote {path}; the App closed before its reload applied.");
+            : throw new IcicleError(IcicleErrorCodes.BadState, $"Wrote {path}; the App closed before its reload applied.");
     }
 
-    /// <summary>A failure after <paramref name="path"/> was written: <c>data.written</c> tells the caller the file changed.</summary>
-    private static IcicleError Written(string path, string message) =>
-        new(IcicleErrorCodes.BadState, message, new JsonObject { ["path"] = path, ["written"] = true });
+    /// <summary>
+    /// <paramref name="error"/>, raised after <paramref name="file"/> was written, with <c>data.file</c> and
+    /// <c>data.written</c> so the caller knows the file changed; any other exception becomes a method failure.
+    /// </summary>
+    private static IcicleError Written(string file, Exception error)
+    {
+        var known = error as IcicleError;
+        var data = known?.Data is { } d ? (JsonObject)d.DeepClone() : new JsonObject();
+        data["file"] = file;
+        data["written"] = true;
+        return known is null
+            ? new IcicleError(IcicleErrorCodes.MethodFailed, error.Message, data, innerException: error)
+            : new IcicleError(known.Code, known.Message, data, known.Hint, known.Path, known.Candidates, known.JsonRpcCode, error);
+    }
 
     /// <summary>
     /// <paramref name="live"/> without what <paramref name="written"/> holds unchanged: per field of a set Component, per

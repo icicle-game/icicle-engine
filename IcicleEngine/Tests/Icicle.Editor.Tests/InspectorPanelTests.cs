@@ -1612,7 +1612,7 @@ public sealed class InspectorPanelTests
         failNextApply = new IcicleError(
             IcicleErrorCodes.BadState,
             "Wrote assets/prop.scene, but reloading icicle.scene:assets/prop.scene failed: unreadable; its applied overrides are now in the file.",
-            new JsonObject { ["path"] = "assets/prop.scene", ["written"] = true });
+            new JsonObject { ["file"] = "assets/prop.scene", ["written"] = true });
         Assert.False((await registry.RunAsync("inspector.apply-overrides-to-source", new JsonObject { ["component"] = "icicle.PointLight" }, CommandSource.Protocol)).Ok);
         Assert.False(main.Undo.CanUndo, "An apply that wrote the source must clear Undo even when its reload failed.");
     }

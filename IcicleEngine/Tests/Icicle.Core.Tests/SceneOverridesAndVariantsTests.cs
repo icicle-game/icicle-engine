@@ -3531,7 +3531,8 @@ public sealed class SceneOverridesAndVariantsTests
             "Wrote assets/prop.scene, but reloading icicle.scene:a800000003 failed: the disk went away; its applied overrides are now in the file.",
             err.Message);
         Assert.True(err.Data!["written"]!.GetValue<bool>());
-        Assert.Equal("assets/prop.scene", err.Data["path"]!.GetValue<string>());
+        Assert.Equal("assets/prop.scene", err.Data["file"]!.GetValue<string>());
+        Assert.Null(err.Path);
         Assert.Null(app.World.GetObject<SceneOverrideSet>(f.Inst, SceneComponents.SceneOverrides));
         Assert.Contains("hp = 35", Encoding.UTF8.GetString(await f.Files.ReadAsync("assets/prop.scene")), StringComparison.Ordinal);
     }
@@ -3592,6 +3593,25 @@ public sealed class SceneOverridesAndVariantsTests
     }
 
     [Fact]
+    public async Task ApplyToSourceWhoseInstanceIsDeletedWhileItsWrittenSceneReloadsReportsTheWrite()
+    {
+        var f = await StartHeldApplyAsync("game.apply_instance_deleted");
+        await using var app = f.App;
+        TaskCompletionSource? release = null;
+        f.Source.Written = () => release = f.Source.HoldNextRead();
+
+        var call = f.Client.CallAsync("scene.instance_apply_to_source", new JsonObject { ["entity"] = f.Inst.Raw });
+        await f.Source.Reading.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        app.World.Despawn(f.Inst);
+        release!.SetResult();
+        var err = await Assert.ThrowsAsync<IcicleError>(() => call);
+
+        Assert.True(err.Data!["written"]!.GetValue<bool>());
+        Assert.Equal("assets/prop.scene", err.Data["file"]!.GetValue<string>());
+        Assert.Contains("hp = 35", Encoding.UTF8.GetString(await f.Files.ReadAsync("assets/prop.scene")), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ApplyToSourceThatResumesAfterItsWriteOnceDisposalBeganReportsTheWrite()
     {
         // Disposal has begun but released nothing while this Plugin's dispose waits.
@@ -3611,6 +3631,7 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Equal(IcicleErrorCodes.BadState, err.Code);
         Assert.Equal("Wrote assets/prop.scene; the App closed before its reload applied.", err.Message);
         Assert.True(err.Data!["written"]!.GetValue<bool>());
+        Assert.Equal("assets/prop.scene", err.Data["file"]!.GetValue<string>());
         Assert.Contains("hp = 35", Encoding.UTF8.GetString(await f.Files.ReadAsync("assets/prop.scene")), StringComparison.Ordinal);
     }
 
