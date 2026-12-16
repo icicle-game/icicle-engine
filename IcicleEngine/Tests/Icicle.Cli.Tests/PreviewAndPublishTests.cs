@@ -45,6 +45,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Equal(".csproj", Path.GetExtension(result.Entry));
         var project = await File.ReadAllTextAsync(result.Entry);
         Assert.Contains($"net11.0-{platform}", project);
+        Assert.Contains("<RootNamespace>Icicle.Published</RootNamespace>", project);
         Assert.Contains(native, project);
         Assert.Contains("IcicleExcludeRoslyn=true", project);
         Assert.Contains("Icicle.Host.Native.csproj", project);
@@ -78,6 +79,24 @@ public sealed class PreviewAndPublishTests : IDisposable
             await Assert.ThrowsAsync<IcicleError>(() => Publish.PublishProjectAsync(bad));
             Assert.Equal(project, await File.ReadAllTextAsync(result.Entry));
         }
+    }
+
+    [Fact]
+    public async Task AndroidExportOfProjectNamedLikeAGlobalGameClassKeepsRootNamespaceApart()
+    {
+        var dir = CreateMinimalCSharpProject("trail");
+        await File.AppendAllTextAsync(Path.Combine(dir, "src", "SampleGame.cs"), "\ninternal sealed class Trail { }");
+        var result = await Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = dir,
+            Target = PublishTarget.Android,
+            OutDir = Path.Combine(_tempRoot, "release"),
+            Name = "Trail",
+            BuildTimestamp = 123456,
+        });
+        Assert.Equal("Trail.csproj", Path.GetFileName(result.Entry));
+        var rootNamespace = System.Xml.Linq.XDocument.Load(result.Entry).Descendants("RootNamespace").Single().Value;
+        Assert.NotEqual("Trail", rootNamespace);
     }
 
 

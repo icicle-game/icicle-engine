@@ -762,6 +762,23 @@ public sealed class AnimGraphPanel : IEditorPanel
         return _gestures.EditAsync(target, edit);
     }
 
+    /// <summary>A value the codec rejects (a typed float that overflows to infinity) is reported and not written.</summary>
+    private AnimationGraphData? ReportRejectedValue(UndoLabel label, Func<AnimationGraphData?> set)
+    {
+        try
+        {
+            return set();
+        }
+        catch (ArgumentOutOfRangeException ex)
+        {
+            _options.Toast(new EditorToast(
+                ToastKind.Error,
+                m => m.Format(I18nKeys.CommandsFailed, ("title", label(m))),
+                Detail: ex.Message));
+            return null;
+        }
+    }
+
     internal Task EditStateNameAsync(int layer, string layerKey, string stateName, FieldEdit<string> edit) =>
         EditFieldAsync(
             $"ag/state/{layer}/{stateName}/name",
@@ -1932,7 +1949,7 @@ public sealed class AnimGraphPanel : IEditorPanel
         {
             clip = AnimGraphModel.NormalizeClipRef(raw, DefaultProjectClipRef());
         }
-        catch (Exception ex) when (ex is FormatException or ArgumentException)
+        catch (FormatException ex)
         {
             _options.Toast(new EditorToast(
                 ToastKind.Error,
@@ -2130,7 +2147,7 @@ public sealed class AnimGraphPanel : IEditorPanel
             () => TryGetTransition(layer, transIdx) is { } tr && condIdx >= 0 && condIdx < tr.Conditions.Count
                 ? get(tr.Conditions[condIdx])
                 : fallback,
-            v => ReplaceCondition(layer, transIdx, condIdx, c => update(c, v)),
+            v => ReportRejectedValue(label, () => ReplaceCondition(layer, transIdx, condIdx, c => update(c, v))),
             label,
             edit), tag);
 
@@ -2503,7 +2520,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                     OnEdit: e => EditorAsync.Track(EditFieldAsync(
                         $"ag/param/{pName}/def",
                         () => (double)(TryGetParam(pName)?.DefaultValue ?? p.DefaultValue),
-                        v => UpdateParamIfPresent(pName, cur => cur with { DefaultValue = (float)v }),
+                        v => ReportRejectedValue(m => m.Get(I18nKeys.AnimGraphDefaultValue), () => UpdateParamIfPresent(pName, cur => cur with { DefaultValue = (float)v })),
                         m => m.Get(I18nKeys.AnimGraphDefaultValue),
                         e), "animgraph.edit_param_def"))));
             }
