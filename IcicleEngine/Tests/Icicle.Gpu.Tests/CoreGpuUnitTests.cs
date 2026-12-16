@@ -248,6 +248,94 @@ public sealed class CoreGpuUnitTests
         Assert.Equal(1, nonNative.PopErrorScopeCount);
     }
 
+    private static readonly RenderPipelineState Draw = new() { Vertex = new VertexStageState { EntryPoint = "vs" } };
+
+    private static RenderPipelineRequest DrawRequest(string code, string label = "", ShaderSource? fallback = null) =>
+        new(() => ShaderSource.RawShader($"{code}.wgsl", code), Draw with { Label = label }, fallback);
+
+    [Fact]
+    public async Task EndingABorrowedSessionReleasesEveryPipelineAndShaderModuleOnce()
+    {
+        var device = new FakeGpuDevice([]);
+        device.CompileHook = code => code == "broken"
+            ? [new GpuCompilationMessage("syntax error", GpuCompilationMessageType.Error, LineNum: 1, LinePos: 1, Offset: 0)]
+            : [];
+        var session = GpuSession.CreateBorrowed(device);
+        var a = session.Pipelines.Render("a", DrawRequest("draw", "a"));
+        var b = session.Pipelines.Render("b", DrawRequest("draw", "b"));
+        var broken = session.Pipelines.Render("broken", DrawRequest("broken", fallback: ShaderSource.RawShader("fallback.wgsl", "fallback")));
+        session.Pipelines.Compute("c", new ComputePipelineRequest(() => ShaderSource.RawShader("c.wgsl", "compute"), new ComputePipelineState()));
+        await session.Pipelines.ReadyAsync();
+        Assert.Same(a, b);
+        Assert.Equal((PipelineStatus.Failed, true), (broken.Status, broken.Pipeline is not null));
+
+        session.Dispose();
+
+        // Modules: draw, broken, fallback, compute. Render pipelines: the one a and b share, the fallback.
+        Assert.Equal([1, 1, 1, 1], device.ShaderModules.Select(m => m.Disposals));
+        Assert.Equal([1, 1], device.RenderPipelines.Select(p => p.Disposals));
+        Assert.Equal([1], device.ComputePipelines.Select(p => p.Disposals));
+        Assert.False(device.Destroyed);
+
+        using var next = GpuSession.CreateBorrowed(device);
+        var again = next.Pipelines.Render("a", DrawRequest("draw", "a"));
+        await next.Pipelines.ReadyAsync();
+        Assert.Equal(PipelineStatus.Ready, again.Status);
+        Assert.Equal(0, device.RenderPipelines[^1].Disposals);
+    }
+
+    [Fact]
+    public async Task APipelineFinishingAfterTheSessionEndsIsReleasedAndMarkedFailed()
+    {
+        Exception? unobserved = null;
+        void OnUnobserved(object? _, UnobservedTaskExceptionEventArgs e)
+        {
+            unobserved = e.Exception;
+            e.SetObserved();
+        }
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            var created = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var device = new FakeGpuDevice([]) { HoldPipelines = created.Task };
+            var session = GpuSession.CreateBorrowed(device);
+            var late = session.Pipelines.Render("late", DrawRequest("draw"));
+            Assert.True(session.Pipelines.HasPending);
+
+            session.Dispose();
+            created.SetResult();
+            await session.Pipelines.ReadyAsync();
+            Assert.True(SpinWait.SpinUntil(() => !session.Pipelines.HasPending, TimeSpan.FromSeconds(5)));
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+
+            Assert.Equal(1, Assert.Single(device.RenderPipelines).Disposals);
+            Assert.Equal(1, Assert.Single(device.ShaderModules).Disposals);
+            Assert.Equal((PipelineStatus.Failed, null), (late.Status, late.Pipeline));
+            Assert.Equal("The GPU Session ended before the pipeline was built.", Assert.Single(late.Diagnostics).Message);
+            Assert.Empty(session.Pipelines.Entries());
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+        Assert.Null(unobserved);
+    }
+
+    [Fact]
+    public void RequestingAPipelineFromAnEndedSessionThrows()
+    {
+        var device = new FakeGpuDevice([]);
+        var session = GpuSession.CreateBorrowed(device);
+        session.Pipelines.Render("drawn", DrawRequest("draw"));
+        session.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => session.Pipelines.Render("drawn", DrawRequest("draw")));
+        Assert.Throws<ObjectDisposedException>(() =>
+            session.Pipelines.Compute("c", new ComputePipelineRequest(() => ShaderSource.RawShader("c.wgsl", "compute"), new ComputePipelineState())));
+        Assert.Single(device.ShaderModules);
+    }
+
     [Fact]
     public async Task GpuSessionRequestsExpandedAdapterBufferLimitsAndIgnoresBaselineOrZero()
     {

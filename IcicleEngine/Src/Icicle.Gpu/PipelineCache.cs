@@ -79,8 +79,9 @@ public sealed record ComputePipelineRequest(
 /// <summary>
 /// Creates render and compute pipelines asynchronously once per key without blocking frames.
 /// Keys sharing linked shader code, fallback code and descriptor state (ignoring labels) share one entry.
+/// <see cref="Dispose"/> releases every pipeline and shader module it made.
 /// </summary>
-public sealed class PipelineCache
+public sealed class PipelineCache : IDisposable
 {
     private sealed class IdentityBox(long id)
     {
@@ -150,7 +151,7 @@ public sealed class PipelineCache
     private sealed class Bucket<TState, TPipeline>(
         Func<TState, IGpuShaderModule, Task<TPipeline>> create,
         Func<TState, ShaderHash> fingerprint)
-        where TPipeline : class
+        where TPipeline : class, IDisposable
     {
         public Dictionary<string, CachedPipeline<TPipeline>> Entries { get; } = new(StringComparer.Ordinal);
         public List<KeyValuePair<string, CachedPipeline<TPipeline>>> Order { get; } = [];
@@ -159,12 +160,15 @@ public sealed class PipelineCache
         public Func<TState, ShaderHash> Fingerprint { get; } = fingerprint;
     }
 
+    private const string SessionEnded = "The GPU Session ended before the pipeline was built.";
+
     private readonly IGpuDevice _device;
     private readonly Lock _sync = new();
     private readonly Dictionary<ShaderHash, IGpuShaderModule> _modules = [];
     private readonly ConditionalWeakTable<object, IdentityBox> _ids = new();
     private readonly HashSet<Task> _pending = [];
     private long _nextId;
+    private bool _disposed;
 
     private readonly Bucket<RenderPipelineState, IGpuRenderPipeline> _renders;
     private readonly Bucket<ComputePipelineState, IGpuComputePipeline> _computes;
@@ -257,16 +261,51 @@ public sealed class PipelineCache
         }
     }
 
+    /// <summary>Releases every pipeline and shader module this cache made and forgets every entry.</summary>
+    public void Dispose()
+    {
+        var owned = new List<IDisposable>();
+        lock (_sync)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            Forget(_renders, owned);
+            Forget(_computes, owned);
+            owned.AddRange(_modules.Values);
+            _modules.Clear();
+        }
+        List<Exception>? errors = null;
+        foreach (var o in owned)
+        {
+            try { o.Dispose(); }
+            catch (Exception ex) { (errors ??= []).Add(ex); }
+        }
+        GpuSession.ThrowCollected(errors);
+    }
+
+    private static void Forget<TState, TPipeline>(Bucket<TState, TPipeline> bucket, List<IDisposable> owned)
+        where TPipeline : class, IDisposable
+    {
+        foreach (var entry in bucket.Entries.Values.Distinct())
+        {
+            if (entry.Pipeline is { } pipeline) owned.Add(pipeline);
+        }
+        bucket.Entries.Clear();
+        bucket.Order.Clear();
+        bucket.Shared.Clear();
+    }
+
     private CachedPipeline<TPipeline> Request<TState, TPipeline>(
         Bucket<TState, TPipeline> bucket,
         string key,
         Func<ShaderSource> shaderFactory,
         TState descriptor,
         ShaderSource? fallback)
-        where TPipeline : class
+        where TPipeline : class, IDisposable
     {
         lock (_sync)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (bucket.Entries.TryGetValue(key, out var existing))
                 return existing;
         }
@@ -292,6 +331,7 @@ public sealed class PipelineCache
         CachedPipeline<TPipeline> entry;
         lock (_sync)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (bucket.Entries.TryGetValue(key, out var existing))
                 return existing;
 
@@ -342,35 +382,66 @@ public sealed class PipelineCache
         TState descriptor,
         ShaderSource? fallback,
         ShaderHash fallbackHash)
-        where TPipeline : class
+        where TPipeline : class, IDisposable
     {
         try
         {
             if (linkError is not null)
                 throw linkError;
             var module = await CompileAsync(source!, sourceHash).ConfigureAwait(false);
-            entry.Pipeline = await bucket.Create(descriptor, module).ConfigureAwait(false);
-            entry.Status = PipelineStatus.Ready;
+            Settle(entry, await bucket.Create(descriptor, module).ConfigureAwait(false), PipelineStatus.Ready);
         }
         catch (Exception ex)
         {
-            entry.Status = PipelineStatus.Failed;
             var diagnostics = DiagnosticsOf(ex);
-            entry.Diagnostics = diagnostics;
-            if (fallback is null)
+            if (!Fail(entry, diagnostics) || fallback is null)
                 return;
             try
             {
                 var fbModule = await CompileAsync(fallback, fallbackHash).ConfigureAwait(false);
-                entry.Pipeline = await bucket.Create(descriptor, fbModule).ConfigureAwait(false);
+                Settle(entry, await bucket.Create(descriptor, fbModule).ConfigureAwait(false), PipelineStatus.Failed);
             }
             catch (Exception fbEx)
             {
-                var merged = new List<ShaderDiagnostic>(diagnostics.Count + 1);
-                merged.AddRange(diagnostics);
-                merged.AddRange(DiagnosticsOf(fbEx));
-                entry.Diagnostics = merged;
+                Fail(entry, [.. diagnostics, .. DiagnosticsOf(fbEx)]);
             }
+        }
+    }
+
+    // Hands the pipeline to the entry, or releases it when the session ended while it was being built.
+    private void Settle<TPipeline>(CachedPipeline<TPipeline> entry, TPipeline pipeline, PipelineStatus status)
+        where TPipeline : class, IDisposable
+    {
+        lock (_sync)
+        {
+            if (!_disposed)
+            {
+                entry.Pipeline = pipeline;
+                entry.Status = status;
+                return;
+            }
+        }
+        pipeline.Dispose();
+        throw new ObjectDisposedException(nameof(PipelineCache), SessionEnded);
+    }
+
+    // Marks the entry failed; false when the session has ended, whatever the failure was.
+    private bool Fail<TPipeline>(CachedPipeline<TPipeline> entry, IReadOnlyList<ShaderDiagnostic> diagnostics)
+        where TPipeline : class
+    {
+        lock (_sync)
+        {
+            entry.Status = PipelineStatus.Failed;
+            entry.Diagnostics = _disposed ? [new ShaderDiagnostic(SessionEnded)] : diagnostics;
+            return !_disposed;
+        }
+    }
+
+    private void ThrowIfEnded()
+    {
+        lock (_sync)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(PipelineCache), SessionEnded);
         }
     }
 
@@ -379,6 +450,7 @@ public sealed class PipelineCache
         IGpuShaderModule module;
         lock (_sync)
         {
+            if (_disposed) throw new ObjectDisposedException(nameof(PipelineCache), SessionEnded);
             if (!_modules.TryGetValue(hash, out var cached))
             {
                 // Native devices push their own validation error scope inside CreateShaderModule to feed GetCompilationInfoAsync.
@@ -398,6 +470,7 @@ public sealed class PipelineCache
         }
 
         var info = await module.GetCompilationInfoAsync().ConfigureAwait(false);
+        ThrowIfEnded();
         List<ShaderDiagnostic>? errors = null;
         for (var i = 0; i < info.Messages.Count; i++)
         {

@@ -113,7 +113,7 @@ public sealed class SessionTeardownGpuTests
     [InlineData("icicle.particles")]
     [InlineData("icicle.lightmap")]
     [InlineData("icicle.lighting")]
-    public async Task ALostSessionReleasesEveryLayoutSamplerAndViewBeforeTheNextSessionOpens(string plugin)
+    public async Task ALostSessionReleasesEveryObjectItMadeBeforeTheNextSessionOpens(string plugin)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new LoseableGpuHost(gpu);
@@ -135,10 +135,11 @@ public sealed class SessionTeardownGpuTests
             app.Step(1.0 / 60.0);
 
             Assert.Same(lost, Renderer.Of(app));
+            await lost.Session.Pipelines.ReadyAsync();
             GC.Collect();
             GC.WaitForPendingFinalizers();
-            var live = $"layouts {device.ActiveLayouts}, pipeline layouts {device.ActivePipelineLayouts}, samplers {device.ActiveSamplers}, views {device.HeldViews}";
-            Assert.Equal("layouts 0, pipeline layouts 0, samplers 0, views 0", live);
+            var live = $"layouts {device.ActiveLayouts}, pipeline layouts {device.ActivePipelineLayouts}, samplers {device.ActiveSamplers}, views {device.HeldViews}, pipelines {device.ActivePipelines}, shader modules {device.ActiveShaderModules}";
+            Assert.Equal("layouts 0, pipeline layouts 0, samplers 0, views 0, pipelines 0, shader modules 0", live);
 
             await RebuildAsync(app);
             Assert.NotSame(device, host.CurrentDevice);
