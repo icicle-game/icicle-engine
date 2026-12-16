@@ -68,6 +68,13 @@ internal class FakeGpuDevice : IGpuDevice
     public List<string> EncodedEvents { get; } = [];
     public List<FakeGpuTexture> AllTextures { get; } = [];
     public List<FakeGpuBuffer> AllBuffers { get; } = [];
+    public List<FakeGpuShaderModule> ShaderModules { get; } = [];
+    public List<FakeRenderPipeline> RenderPipelines { get; } = [];
+    public List<FakeComputePipeline> ComputePipelines { get; } = [];
+    /// <summary>When set, asynchronous pipeline creation completes only once this task does.</summary>
+    public Task? HoldPipelines { get; set; }
+    /// <summary>When set, compilation info of modules created from now on arrives only once this task completes.</summary>
+    public Task? HoldCompilation { get; set; }
 
     public IGpuBuffer CreateBuffer(GpuBufferDescriptor descriptor)
     {
@@ -101,31 +108,37 @@ internal class FakeGpuDevice : IGpuDevice
     {
         ShaderModuleCreates++;
         var messages = CompileHook?.Invoke(descriptor.Code) ?? [];
-        return new FakeGpuShaderModule(descriptor.Label, messages);
+        var module = new FakeGpuShaderModule(descriptor.Label, messages, HoldCompilation);
+        ShaderModules.Add(module);
+        return module;
     }
 
     public IGpuComputePipeline CreateComputePipeline(GpuComputePipelineDescriptor descriptor)
     {
         ComputePipelineCreates++;
-        return new FakeComputePipeline(descriptor.Label);
+        var pipeline = new FakeComputePipeline(descriptor.Label);
+        ComputePipelines.Add(pipeline);
+        return pipeline;
     }
 
-    public Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor)
-    {
-        ComputePipelineCreates++;
-        return Task.FromResult<IGpuComputePipeline>(new FakeComputePipeline(descriptor.Label));
-    }
+    public Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) =>
+        Held<IGpuComputePipeline>(CreateComputePipeline(descriptor));
 
     public IGpuRenderPipeline CreateRenderPipeline(GpuRenderPipelineDescriptor descriptor)
     {
         RenderPipelineCreates++;
-        return new FakeRenderPipeline(descriptor.Label);
+        var pipeline = new FakeRenderPipeline(descriptor.Label);
+        RenderPipelines.Add(pipeline);
+        return pipeline;
     }
 
-    public Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor)
+    public Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor) =>
+        Held<IGpuRenderPipeline>(CreateRenderPipeline(descriptor));
+
+    private async Task<T> Held<T>(T made)
     {
-        RenderPipelineCreates++;
-        return Task.FromResult<IGpuRenderPipeline>(new FakeRenderPipeline(descriptor.Label));
+        if (HoldPipelines is { } hold) await hold.ConfigureAwait(false);
+        return made;
     }
 
     public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null) =>
@@ -288,25 +301,32 @@ internal sealed class FakeSimpleResource(string label) :
     public void Dispose() { }
 }
 
-internal sealed class FakeGpuShaderModule(string label, IReadOnlyList<GpuCompilationMessage> messages) : IGpuShaderModule
+internal sealed class FakeGpuShaderModule(string label, IReadOnlyList<GpuCompilationMessage> messages, Task? hold = null) : IGpuShaderModule
 {
     public string Label { get; set; } = label;
-    public Task<GpuCompilationInfo> GetCompilationInfoAsync() => Task.FromResult(new GpuCompilationInfo(messages));
-    public void Dispose() { }
+    public int Disposals { get; private set; }
+    public async Task<GpuCompilationInfo> GetCompilationInfoAsync()
+    {
+        if (hold is not null) await hold.ConfigureAwait(false);
+        return new GpuCompilationInfo(messages);
+    }
+    public void Dispose() => Disposals++;
 }
 
 internal sealed class FakeComputePipeline(string label) : IGpuComputePipeline
 {
     public string Label { get; set; } = label;
+    public int Disposals { get; private set; }
     public IGpuBindGroupLayout GetBindGroupLayout(uint index) => new FakeSimpleResource(string.Empty);
-    public void Dispose() { }
+    public void Dispose() => Disposals++;
 }
 
 internal sealed class FakeRenderPipeline(string label) : IGpuRenderPipeline
 {
     public string Label { get; set; } = label;
+    public int Disposals { get; private set; }
     public IGpuBindGroupLayout GetBindGroupLayout(uint index) => new FakeSimpleResource(string.Empty);
-    public void Dispose() { }
+    public void Dispose() => Disposals++;
 }
 
 internal sealed class FakeQuerySet(GpuQuerySetDescriptor desc) : IGpuQuerySet
