@@ -469,21 +469,24 @@ public sealed class TimelineAndVfxPanelTests
         tree.CheckBoundaries = true;
         surface = new UiSurface(tree);
 
-        // Nothing shows until both animation.find_player and asset.file have answered.
-        panel.Frame(default);
+        // Nothing shows until both animation.find_player and asset.file have answered. The read resumes on a
+        // pump, as on the Editor's main thread, so no build runs while it lands.
+        var pump = new EditorTaskPump();
+        pump.RunScoped(() => panel.Frame(default));
         await fileAsked.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        for (var i = 0; i < 3; i++)
-        {
-            await Task.Delay(5);
-            panel.Frame(default);
-            tree.Invalidate();
-            tree.Build();
-            tree.Layout();
-        }
+        pump.Drain();
+        tree.Invalidate();
+        tree.Build();
+        tree.Layout();
         Assert.Equal(["hero"], found);
         Assert.Null(panel.State().Clip);
         Assert.Null(tree.FindKey("timeline-tracks"));
         fileAnswer.SetResult();
+        await WaitUntilAsync(() =>
+        {
+            pump.Drain();
+            return panel.State().Clip is not null && pump.PendingContinuations == 0;
+        });
 
         // Resolve target and load walk.anim.
         await WaitUntilAsync(() =>
