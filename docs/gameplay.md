@@ -105,7 +105,7 @@ executor = "parallel"
 workers = 4
 ```
 
-其他游戏也可从设置菜单直接保存偏好。把 `new EcsSettings(ExecutorMode.Parallel, 4)` 换成 `new EcsSettings()` 可清除偏好。浏览器和 iOS 上的发布版不读取这个偏好。游戏可读取每个 App 都有的 `LaunchPolicy` 资源：`EcsPreference` 表示当前平台的发布版是否采用偏好，`Executor` 和 `Workers` 是这个 App 实际使用的 Executor 与工作线程数。
+其他游戏也可从设置菜单直接保存偏好。把 `new EcsSettings(ExecutorMode.Parallel, 4)` 换成 `new EcsSettings()` 可清除偏好。浏览器和 iOS 上的发布版不读取这个偏好。游戏可读取每个 App 都有的 `LaunchPolicy` 资源：`EcsPreference` 表示这次启动是否采用偏好，只有桌面和 Android 上的发布版为 true，浏览器和 iOS 上的发布版以及 `icicle run`、`icicle desktop`、编辑器里的启动都为 false；`Executor`（`Single` 或 `Parallel`）和 `Workers` 是这个 App 实际使用的 Executor 与工作线程数。
 
 ```csharp
 var storage = world.GetObjectResource<IHostStorage>(CoreResources.Storage)!;

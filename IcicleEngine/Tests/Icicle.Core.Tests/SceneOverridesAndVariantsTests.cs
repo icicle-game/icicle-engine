@@ -2098,7 +2098,7 @@ public sealed class SceneOverridesAndVariantsTests
             ]));
 
         // 3. Apply all overrides to the Variant source file.
-        var applyRes = await SceneOverrides.ApplyToSourceAsync(app.World, app.Assets, varInst, null, null, CancellationToken.None);
+        var applyRes = await SceneOverrides.ApplyToSourceAsync(new InspectionContext(app, InspectionConnection.None), varInst, null, null);
         Assert.True(applyRes.Applied);
         Assert.False(applyRes.HasOverrides);
 
@@ -2183,7 +2183,7 @@ public sealed class SceneOverridesAndVariantsTests
         var brokenToml = variantToml.Replace("icicle.scene:assets/base.scene", "no-kind-here", StringComparison.Ordinal);
         src.SetText("assets/variant.scene", brokenToml);
 
-        var err = await Assert.ThrowsAsync<IcicleError>(() => SceneOverrides.ApplyToSourceAsync(app.World, app.Assets, varInst, null, null, CancellationToken.None));
+        var err = await Assert.ThrowsAsync<IcicleError>(() => SceneOverrides.ApplyToSourceAsync(new InspectionContext(app, InspectionConnection.None), varInst, null, null));
         Assert.Equal(IcicleErrorCodes.InvalidParams, err.Code);
         Assert.True(src.TryGetText("assets/variant.scene", out var onDisk));
         Assert.Equal(brokenToml, onDisk);
@@ -3210,7 +3210,7 @@ public sealed class SceneOverridesAndVariantsTests
                 ["components"] = new JsonObject { ["game.Health"] = new JsonObject { ["hp"] = 35.0 } },
             }));
 
-        var applied = await SceneOverrides.ApplyToSourceAsync(app.World, app.Assets, instA, null, null, CancellationToken.None);
+        var applied = await SceneOverrides.ApplyToSourceAsync(new InspectionContext(app, InspectionConnection.None), instA, null, null);
         Assert.True(applied.Applied);
         Assert.False(applied.HasOverrides);
 
@@ -3233,6 +3233,92 @@ public sealed class SceneOverridesAndVariantsTests
         var hullB = app.World.FindBySceneId("inst_b/hull")!.Value;
         Assert.Equal(35f, (float)app.World.Get(hullB, health)!["hp"]!);
         _ = instB;
+    }
+
+    /// <summary>A writable source whose next read, once held, waits until the test releases it.</summary>
+    private sealed class HeldReadSource(MemoryAssetSource inner) : IAssetSource
+    {
+        private TaskCompletionSource? _release;
+        public TaskCompletionSource Reading { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public string Id => inner.Id;
+        public string Prefix => inner.Prefix;
+        public bool CanWrite => inner.CanWrite;
+
+        public TaskCompletionSource HoldNextRead() =>
+            _release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<byte[]> ReadAsync(string relativePath, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref _release, null) is { } release)
+            {
+                Reading.SetResult();
+                await release.Task;
+            }
+            return await inner.ReadAsync(relativePath, cancellationToken);
+        }
+
+        public Task WriteAsync(string relativePath, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default) =>
+            inner.WriteAsync(relativePath, bytes, cancellationToken);
+        public Task<IReadOnlyList<string>> ListAsync(CancellationToken cancellationToken = default) => inner.ListAsync(cancellationToken);
+        public IEnumerable<(string Path, string Id)> GetIds(IReadOnlyList<string> authoredEndings) => inner.GetIds(authoredEndings);
+    }
+
+    [Fact]
+    public async Task ApplyToSourceThatResumesAfterDisposalBeganFailsWithBadStateAndWritesNothing()
+    {
+        var (reqBase, health, _, _, _, _, _, _) = MakeTestComponents();
+        const string propToml = """
+            id = "a800000002"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+
+            [[entities]]
+            id = "hull"
+            [entities.components."game.Health"]
+            hp = 80.0
+            maxHp = 120.0
+            """;
+        var files = MemoryAssetSource.FromText("game.writable", new Dictionary<string, string> { ["assets/prop.scene"] = propToml });
+        var source = new HeldReadSource(files);
+        // Disposal has begun but released nothing while this Plugin's dispose waits.
+        var holdDisposal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var plugin = new PluginDefinition(
+            "game.apply_held",
+            requires: [InspectionPlugin.Instance],
+            register: [reqBase, health, source],
+            dispose: (_, _) => new ValueTask(holdDisposal.Task));
+        var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var propHandle = app.Assets.Load("icicle.scene:assets/prop.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+        var inst = app.World.Spawn(CoreComponents.SceneId.Init("inst"), SceneComponents.SceneInstance.Init(("scene", propHandle)));
+        app.Step(1.0 / 60.0);
+        var hull = app.World.FindBySceneId("inst/hull")!.Value;
+        await client.ApplyWorldOpsAsync(new JsonArray(new JsonObject
+        {
+            ["op"] = "mutate",
+            ["entity"] = hull.Raw,
+            ["components"] = new JsonObject { ["game.Health"] = new JsonObject { ["hp"] = 35.0 } },
+        }));
+
+        var release = source.HoldNextRead();
+        var call = client.CallAsync("scene.instance_apply_to_source", new JsonObject { ["entity"] = inst.Raw });
+        await source.Reading.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var disposing = app.DisposeAsync().AsTask();
+        release.SetResult();
+        var err = await Assert.ThrowsAsync<IcicleError>(() => call);
+        var text = Encoding.UTF8.GetString(await files.ReadAsync("assets/prop.scene"));
+        var overrides = app.World.GetObject<SceneOverrideSet>(inst, SceneComponents.SceneOverrides);
+        holdDisposal.SetResult();
+        await disposing.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(IcicleErrorCodes.BadState, err.Code);
+        Assert.Equal(propToml, text);
+        Assert.False(overrides is null || overrides.IsEmpty);
     }
 
     [Fact]
@@ -3642,7 +3728,7 @@ public sealed class SceneOverridesAndVariantsTests
                 },
             }));
 
-        var applied = await SceneOverrides.ApplyToSourceAsync(app.World, app.Assets, varInst, null, null, CancellationToken.None);
+        var applied = await SceneOverrides.ApplyToSourceAsync(new InspectionContext(app, InspectionConnection.None), varInst, null, null);
         Assert.True(applied.Applied);
         Assert.True(src.TryGetText("assets/variant.scene", out var savedVariantToml));
         var savedVariantDoc = SceneCodec.ParseRaw(savedVariantToml);
@@ -3738,7 +3824,7 @@ public sealed class SceneOverridesAndVariantsTests
                 },
             }));
 
-        var applied = await SceneOverrides.ApplyToSourceAsync(app.World, app.Assets, varInst, null, null, CancellationToken.None);
+        var applied = await SceneOverrides.ApplyToSourceAsync(new InspectionContext(app, InspectionConnection.None), varInst, null, null);
         Assert.True(applied.Applied);
 
         Assert.True(src.TryGetText("assets/variant.scene", out var savedVariantToml));
@@ -3935,7 +4021,7 @@ public sealed class SceneOverridesAndVariantsTests
                 new SceneAddedEntity("cap", "gun", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 2 } }),
             ]);
         SceneOverrides.SetStructural(app.World, vinst, new SceneOverrides.StructuralEdit(Overrides: addOv));
-        await SceneOverrides.ApplyToSourceAsync(app.World, app.Assets, vinst, null, null, CancellationToken.None);
+        await SceneOverrides.ApplyToSourceAsync(new InspectionContext(app, InspectionConnection.None), vinst, null, null);
         app.Assets.Reload("icicle.scene:assets/variant.scene");
         await app.Assets.SettledAsync();
         app.Step(1.0 / 60.0);
@@ -3967,7 +4053,7 @@ public sealed class SceneOverridesAndVariantsTests
                 ["entity"] = rootSight.Raw,
                 ["components"] = new JsonObject { ["game.Health"] = new JsonObject { ["hp"] = 77.0 } },
             }));
-        await SceneOverrides.ApplyToSourceAsync(app.World, app.Assets, vinst, null, null, CancellationToken.None);
+        await SceneOverrides.ApplyToSourceAsync(new InspectionContext(app, InspectionConnection.None), vinst, null, null);
 
         Assert.True(src.TryGetText("assets/variant.scene", out var savedAfterEdit));
         var savedEditOv = SceneOverrideSet.FromJson(SceneCodec.ParseRaw(savedAfterEdit)["overrides"]);
@@ -3989,7 +4075,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         // Follow-up removal of both folded added entities, then apply to Variant source!
         SceneOverrides.SetStructural(app.World, vinst, new SceneOverrides.StructuralEdit(Overrides: new SceneOverrideSet(removedEntities: ["gun/sight", "gun/cap"])));
-        await SceneOverrides.ApplyToSourceAsync(app.World, app.Assets, vinst, null, null, CancellationToken.None);
+        await SceneOverrides.ApplyToSourceAsync(new InspectionContext(app, InspectionConnection.None), vinst, null, null);
 
         Assert.True(src.TryGetText("assets/variant.scene", out var savedAfterRemove));
         var savedRemoveOv = SceneOverrideSet.FromJson(SceneCodec.ParseRaw(savedAfterRemove)["overrides"]);

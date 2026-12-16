@@ -53,6 +53,10 @@ _Avoid_: Server, Node Host, Desktop
 在 Native Host 上由固定步长 Driver 推进 App 的一次运行，不需要浏览器或显示器。
 _Avoid_: Offline run, CI mode, Batch mode
 
+**Launch Policy**:
+App 交给 Game 只读查看的、关于这一次实际启动的事实：是否采用玩家保存的 ECS 偏好由 Host 的启动路径决定，只有桌面和 Android 上的发布版采用；App 实际建好的 Executor、Worker 数以及资产是否全部来自 Content Pack，由 App 在创建时填写。
+_Avoid_: Platform constant, Runtime policy
+
 ### 扩展
 
 **Registry**:
@@ -532,7 +536,7 @@ _Avoid_: Real frame, Committed frame
 _Avoid_: Main frame, Real frame
 
 **Capture**:
-Window Frame 之外、为读回而画的一次渲染，例如截图、拾取、反射探针的一个面和缩略图。它什么都不留下：Window Frame 的 Graph Snapshot 与 Frame Stats 都不变。
+Window Frame 之外、为读回而画的一次渲染，例如截图、拾取、反射探针的一个面和缩略图。它什么都不留下：Window Frame 的 Graph Snapshot 与 Frame Stats 都不变；它也不画、不复制任何 Image Target，所画的 View 采样到的 Image Target 就是上一个 Window Frame 留下的样子。
 _Avoid_: Offscreen render, Readback frame, Snapshot（留给 Graph Snapshot）
 
 **Pass**:

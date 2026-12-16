@@ -780,7 +780,7 @@ public sealed class HdriAndReflectionProbeGpuTests
             // 2. Observe store.SuppressProbes during bake.
             var store = app.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)!;
             var sawGlobalSuppress = false;
-            host.CurrentDevice!.OnCreateCommandEncoder = () =>
+            host.CurrentDevice!.OnCreateCommandEncoder = _ =>
             {
                 if (store.SuppressProbes) sawGlobalSuppress = true;
             };
@@ -1118,7 +1118,7 @@ public sealed class HdriAndReflectionProbeGpuTests
 
                 var cleared = false;
                 var encodersInStep = 0;
-                host.CurrentDevice!.OnCreateCommandEncoder = () =>
+                host.CurrentDevice!.OnCreateCommandEncoder = _ =>
                 {
                     if (!cleared && Interlocked.Increment(ref encodersInStep) >= 2)
                     {
@@ -1168,7 +1168,7 @@ public sealed class HdriAndReflectionProbeGpuTests
 
                 var injected = false;
                 var encodersInStep = 0;
-                host.CurrentDevice!.OnCreateCommandEncoder = () =>
+                host.CurrentDevice!.OnCreateCommandEncoder = _ =>
                 {
                     if (!injected && Interlocked.Increment(ref encodersInStep) >= 2)
                     {
@@ -1221,7 +1221,7 @@ public sealed class HdriAndReflectionProbeGpuTests
             var enteredConcurrently = false;
             Task? betweenTask = null;
             var encodersInStep = 0;
-            host.CurrentDevice!.OnCreateCommandEncoder = () =>
+            host.CurrentDevice!.OnCreateCommandEncoder = _ =>
             {
                 // The 2nd command encoder in a Step is StartupBakePump's probe face render (after main RenderFrameSystem).
                 if (!checkedCapture && Interlocked.Increment(ref encodersInStep) == 2)
@@ -1262,5 +1262,83 @@ public sealed class HdriAndReflectionProbeGpuTests
         {
             await app.DisposeAsync();
         }
+    }
+
+    [Fact]
+    public async Task StartupBakePump_DeviceLostWhileDrawingAFace_BakesOnTheNewSessionWithoutLeakingFaceTargetsOrUnobservedErrors()
+    {
+        const string faceLabel = "icicle.probeCapture.startupFace";
+        var unobserved = new List<Exception>();
+        void OnUnobserved(object? _, UnobservedTaskExceptionEventArgs e)
+        {
+            if (!e.Exception.Flatten().InnerExceptions.Any(static x => x is IcicleError)) return;
+            lock (unobserved) unobserved.Add(e.Exception);
+            e.SetObserved();
+        }
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+            using var host = new LoseableGpuHost(gpu);
+            var app = App.Create(new AppOptions(
+                Plugins: [StartupBakePlugin(16)],
+                Host: host));
+            await app.StartAsync();
+            try
+            {
+                await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+                app.World.Spawn(
+                    CoreComponents.Transform.Init(),
+                    LightingComponents.ReflectionProbe.Init(("halfExtents", new[] { 4f, 4f, 4f })));
+                app.World.Spawn(
+                    CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })),
+                    CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+                    CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+                var store = app.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)!;
+                app.Step(1.0 / 60.0);
+                await CallRpcAsync(app, "render.ready");
+
+                var lost = host.CurrentDevice!;
+                var encodersInStep = 0;
+                lost.OnCreateCommandEncoder = delegate
+                {
+                    // The 2nd command encoder in a Step is StartupBakePump's probe face render (after main RenderFrameSystem).
+                    if (Interlocked.Increment(ref encodersInStep) == 2) lost.TriggerLost();
+                };
+                for (var i = 0; i < 16 && !lost.Lost.IsCompleted; i++)
+                {
+                    encodersInStep = 0;
+                    app.Step(1.0 / 60.0);
+                    await Task.Delay(5);
+                }
+                lost.OnCreateCommandEncoder = null;
+                Assert.True(lost.Lost.IsCompleted, "Expected the startup bake to draw a probe face.");
+                Assert.Equal(0, store.BakedCount);
+
+                for (var i = 0; i < 80 && store.BakedCount == 0; i++)
+                {
+                    app.Step(1.0 / 60.0);
+                    await Task.Delay(25);
+                }
+
+                Assert.Equal(1, store.BakedCount);
+                Assert.NotSame(lost, host.CurrentDevice);
+                Assert.Equal(0, lost.LiveTextures(faceLabel));
+                Assert.Equal(0, host.CurrentDevice!.LiveTextures(faceLabel));
+            }
+            finally
+            {
+                await app.DisposeAsync();
+            }
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+        Assert.Empty(unobserved);
     }
 }

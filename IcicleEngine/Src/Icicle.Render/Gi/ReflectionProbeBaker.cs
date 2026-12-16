@@ -476,13 +476,14 @@ public static class ReflectionProbeBaker
     /// <summary>
     /// Captures 6 offscreen 90-degree <c>Rgba16Float</c> cubemap faces for matching local reflection probes
     /// (suppressing reflection probes during capture to avoid self-feedback), bakes each into a <see cref="BakedEnvMap"/>,
-    /// and stores them in <see cref="ReflectionProbeRuntimeStore"/>.
+    /// and stores them in <see cref="ReflectionProbeRuntimeStore"/> between Steps of <paramref name="ctx"/>'s App.
     /// </summary>
     public static async Task<(int BakedCount, int FaceSize, ulong[] Entities)> BakeAsync(
-        App app,
+        InspectionContext ctx,
         ulong? onlyEntity = null,
         int faceSize = DefaultFaceSize)
     {
+        var app = ctx.App;
         var state = Renderer.StateOf(Renderer.LiveOf(app));
 
         var store = app.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)
@@ -578,12 +579,15 @@ public static class ReflectionProbeBaker
             }
 
             var baked = EnvMapCache.BakeCubemapEnvMap(faces, size);
-            store.SetBaked(probe.Entity, baked);
+            ctx.BetweenSteps(() => store.SetBaked(probe.Entity, baked));
             bakedEntities.Add(probe.Entity);
         }
 
-        app.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.InputsChanged();
-        app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+        ctx.BetweenSteps(() =>
+        {
+            app.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.InputsChanged();
+            app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+        });
         return (bakedEntities.Count, size, bakedEntities.ToArray());
     }
 
@@ -613,7 +617,7 @@ public static class ReflectionProbeBaker
         private RendererState? _activeState;
         private RenderPath? _probePath;
         private float[]? _proj;
-        private IGpuTexture? _faceTex;
+        private CaptureTarget? _face;
         private List<ExtractedReflectionProbe>? _targets;
         private int _targetIndex;
         private int _faceIndex;
@@ -738,7 +742,7 @@ public static class ReflectionProbeBaker
                             new ProjectionData { Kind = "perspective", FovY = MathF.PI * 0.5f, Near = 0.05f, Far = 500f },
                             _faceSize,
                             _faceSize);
-                        _faceTex = state.Session.CreateTexture(new GpuTextureDescriptor
+                        _face = new CaptureTarget(_world, state, new GpuTextureDescriptor
                         {
                             Label = "icicle.probeCapture.startupFace",
                             Size = new GpuExtent3D((uint)_faceSize, (uint)_faceSize, 1),
@@ -762,7 +766,6 @@ public static class ReflectionProbeBaker
                             _readback = null;
                             if (!task.IsCompletedSuccessfully)
                             {
-                                if (task.IsFaulted) _ = task.Exception;
                                 ResetActiveLocked();
                                 _settledFrames = 0;
                                 return;
@@ -793,7 +796,7 @@ public static class ReflectionProbeBaker
                             }
                         }
 
-                        if (_faceTex is null || !state.Session.IsLive(_faceTex) || !CaptureService.IsLive(_world, state))
+                        if (_face is not { IsLive: true })
                         {
                             ResetActiveLocked();
                             _settledFrames = 0;
@@ -806,22 +809,21 @@ public static class ReflectionProbeBaker
                             Id = $"icicle.probeCapture.f{_faceIndex}",
                             Camera = Entity.None,
                             Path = _probePath!,
-                            Target = _faceTex,
+                            Target = _face.Texture,
                             Viewport = (0, 0, _faceSize, _faceSize),
                             Projection = _proj!,
                             Transform = CubemapFaceTransform(target.WorldCapturePosition, _faceIndex),
                             ClearColor = [0f, 0f, 0f, 1f],
                         };
                         state.Graph.Capture([cv.ToRenderView(new GpuColor(0, 0, 0, 1))]);
-                        var rb = state.Session.ReadTextureAsync(_faceTex);
+                        var rb = _face.ReadAsync();
                         _readback = rb;
                         if (!rb.IsCompleted)
                         {
                             var redraw = _world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest);
                             _ = rb.ContinueWith(
-                                t =>
+                                _ =>
                                 {
-                                    if (t.IsFaulted) _ = t.Exception;
                                     if (!Volatile.Read(ref _disposed))
                                         redraw?.Request();
                                 },
@@ -850,17 +852,8 @@ public static class ReflectionProbeBaker
 
         private void ResetActiveLocked()
         {
-            if (_readback is { IsFaulted: true } faulted)
-                _ = faulted.Exception;
-            if (_faceTex is not null)
-            {
-                if (_activeState is not null && _activeState.Session.IsLive(_faceTex))
-                {
-                    _faceTex.Destroy();
-                    _faceTex.Dispose();
-                }
-                _faceTex = null;
-            }
+            _face?.Dispose();
+            _face = null;
             _activeState = null;
             _targets = null;
             _faces = null;

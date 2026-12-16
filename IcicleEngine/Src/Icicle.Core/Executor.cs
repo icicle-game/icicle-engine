@@ -12,14 +12,11 @@ public interface IExecutor : IDisposable
     Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 }
 
-public delegate IExecutor ExecutorFactory(ExecutorContext context);
-
 public sealed class ExecutorContext(World world, Func<StepProfile> profile, Func<string, IScheduleRun> begin)
 {
     public World World { get; } = world;
     public StepProfile Profile => profile();
     public IScheduleRun Begin(string schedule) => begin(schedule);
-    public IExecutor Single() => new SingleThreadExecutor(this);
 }
 
 public interface IScheduleRun

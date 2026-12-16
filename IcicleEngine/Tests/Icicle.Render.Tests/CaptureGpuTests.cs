@@ -67,6 +67,156 @@ public sealed class CaptureGpuTests
         return (app, cube);
     }
 
+    private sealed record ImageScene(App App, Entity RedCube, Entity Screen, string ImageView);
+
+    // An order -1 camera draws a red cube on blue into 16x16 image 1; the main camera looks at a unit box showing that image.
+    private static async Task<ImageScene> StartImageSceneAsync(IRenderHost host)
+    {
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: host));
+        await app.StartAsync();
+        await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+        var mesh = app.Assets.Create("icicle.mesh:capture/cube.mesh", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
+        var red = app.Assets.Create("icicle.material:capture/red.mat", MaterialData.Create(
+            BuiltInShadingModels.Unlit,
+            new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorFactor"] = new JsonArray(1.0, 0.0, 0.0, 1.0) }));
+        var shown = app.Assets.Create("icicle.material:capture/image.mat", MaterialData.Create(
+            BuiltInShadingModels.Unlit,
+            new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorTexture"] = JsonValue.Create("icicle.image:1") }));
+        var redCube = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 10f, 0f, 0f })),
+            MeshRendererComponents.MeshRenderer.Init(("mesh", mesh), ("material", red)));
+        var screen = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            MeshRendererComponents.MeshRenderer.Init(("mesh", mesh), ("material", shown)));
+        var imageCamera = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 10f, 0f, 3f })),
+            CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)),
+            CameraComponents.Camera.Init(
+                ("path", ForwardPlusRenderer.PathId),
+                ("order", -1),
+                ("target", "image"),
+                ("image", 1u),
+                ("width", 16u),
+                ("height", 16u),
+                ("clearColor", new[] { 0f, 0f, 1f, 1f })));
+        app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })),
+            CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)),
+            CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+        app.Step(1.0 / 60.0);
+        await CallRpcAsync(app, "render.ready");
+        app.Step(1.0 / 60.0);
+        return new ImageScene(app, redCube, screen, $"camera-{imageCamera.Raw}");
+    }
+
+    private static void AssertMostly(string channel, ReadOnlySpan<byte> rgba, int pixel)
+    {
+        var (r, g, b) = (rgba[pixel * 4], rgba[pixel * 4 + 1], rgba[pixel * 4 + 2]);
+        var (want, other1, other2) = channel == "red" ? (r, g, b) : (b, r, g);
+        Assert.True(want > other1 + 80 && want > other2 + 80, $"Expected a {channel} pixel, got ({r}, {g}, {b}).");
+    }
+
+    [Theory]
+    [InlineData("screenshot")]
+    [InlineData("pick")]
+    [InlineData("image view screenshot")]
+    [InlineData("image view pick")]
+    public async Task ACaptureLeavesImageTargetsAndTheirPagesAsTheLastWindowFrameLeftThem(string capture)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu);
+        var scene = await StartImageSceneAsync(host);
+        var app = scene.App;
+        try
+        {
+            var state = Renderer.StateOf(app);
+            var image = state.Images[1];
+            var revision = state.Pages.Revision;
+            var pixels = await state.Session.ReadTextureAsync(image);
+
+            await (capture switch
+            {
+                "image view screenshot" => CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "image.png", ["view"] = scene.ImageView }),
+                "image view pick" => CallRpcAsync(app, "render.pick", new JsonObject { ["x"] = 8, ["y"] = 8, ["view"] = scene.ImageView }),
+                _ => CaptureAsync(app, capture),
+            });
+
+            Assert.Equal(revision, state.Pages.Revision);
+            Assert.Equal(pixels, await state.Session.ReadTextureAsync(image));
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task AScreenshotShowsTheImageTheLastWindowFrameSampled()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu);
+        var scene = await StartImageSceneAsync(host);
+        var app = scene.App;
+        try
+        {
+            var state = Renderer.StateOf(app);
+            var frame = await state.Session.ReadTextureAsync(state.Windows.GetOrThrow("main").LastTarget!);
+
+            await CaptureAsync(app, "screenshot");
+
+            var shot = host.Images["capture.png"].Pixels;
+            AssertMostly("red", shot, 16 * 32 + 16);
+            Assert.Equal(frame, shot);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task AScreenshotOfAnImageViewReadsWhatThatViewDrew()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu);
+        var scene = await StartImageSceneAsync(host);
+        var app = scene.App;
+        try
+        {
+            var res = (await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "image.png", ["view"] = scene.ImageView }))!;
+
+            Assert.Equal(16, res["width"]!.GetValue<int>());
+            var shot = host.Images["image.png"].Pixels;
+            AssertMostly("red", shot, 8 * 16 + 8);
+            AssertMostly("blue", shot, 0);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task APickOnAnImageViewStillHitsWhatThatViewDrew()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu);
+        var scene = await StartImageSceneAsync(host);
+        var app = scene.App;
+        try
+        {
+            var onImage = (await CallRpcAsync(app, "render.pick", new JsonObject { ["x"] = 8, ["y"] = 8, ["view"] = scene.ImageView }))!;
+            var onWindow = (await CaptureAsync(app, "pick"))!;
+
+            Assert.Equal(scene.RedCube.Raw, onImage["entity"]!.GetValue<ulong>());
+            Assert.Equal(scene.Screen.Raw, onWindow["entity"]!.GetValue<ulong>());
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
     [Theory]
     [InlineData("screenshot", false)]
     [InlineData("thumbnail", true)]
@@ -133,7 +283,7 @@ public sealed class CaptureGpuTests
             // A first capture settles its pipelines, so the second draws once and only the check after the draw sees the loss.
             await CaptureAsync(app, capture);
             var device = host.CurrentDevice!;
-            device.OnCreateCommandEncoder = device.TriggerLost;
+            device.OnCreateCommandEncoder = _ => device.TriggerLost();
 
             var ex = await Assert.ThrowsAsync<IcicleError>(() => CaptureAsync(app, capture, thumbnailSize: 48));
             Assert.Equal(IcicleErrorCodes.Busy, ex.Code);
@@ -141,6 +291,37 @@ public sealed class CaptureGpuTests
         finally
         {
             await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task APickWhoseAppStartsDisposingDuringItsReadbackFailsBadStateInsteadOfReadingTheWorld()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu);
+        // Disposal has begun but released nothing while this Plugin's dispose waits.
+        var holdDisposal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new PluginDefinition("test.held", requires: [RenderPlugins.Default], dispose: (_, _) => new ValueTask(holdDisposal.Task));
+        var (app, _) = await StartSceneAsync(host, held);
+        Task? disposing = null;
+        try
+        {
+            Assert.NotNull(await CaptureAsync(app, "pick"));
+            host.CurrentDevice!.OnCreateCommandEncoder = label =>
+            {
+                if (label == "pick readback") disposing ??= app.DisposeAsync().AsTask();
+            };
+
+            var err = await Assert.ThrowsAsync<IcicleError>(() => CaptureAsync(app, "pick"));
+
+            Assert.Equal(IcicleErrorCodes.BadState, err.Code);
+            Assert.NotNull(disposing);
+        }
+        finally
+        {
+            host.CurrentDevice!.OnCreateCommandEncoder = null;
+            holdDisposal.TrySetResult();
+            await (disposing ?? app.DisposeAsync().AsTask());
         }
     }
 
