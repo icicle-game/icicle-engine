@@ -88,7 +88,7 @@ public sealed class DockAndLayoutsTests
     }
 
     [Fact]
-    public void TomlV3RoundTripsAndRejectsWrongVersionOrMissingViewport()
+    public void TomlV3RoundTripsAndRejectsWrongVersionOrMissingViewportWithTheReason()
     {
         Assert.Equal(3, DockModel.LayoutVersion);
         var original = DockModel.ToggleMaximize(DockModel.PresetLayout(LayoutPreset.Animate, 1600, 900), "viewport");
@@ -107,12 +107,18 @@ public sealed class DockAndLayoutsTests
         var parsedApplied = DockModel.ParseApplied(toml);
         Assert.Equal(applied, parsedApplied);
 
-        // Wrong version returns null.
+        // A wrong version, a missing Viewport or bad TOML is rejected with the reason.
         var wrongVersion = toml.Replace("version = 3", "version = 2", StringComparison.Ordinal);
-        Assert.Null(DockModel.ParseLayout(wrongVersion, PanelCatalog.IsKnown));
-
-        // Unknown panels are filtered; missing viewport rejects layout.
-        Assert.Null(DockModel.ParseLayout(toml, static p => p != "viewport"));
+        Assert.Equal(
+            "Its layout version is 2; this Editor reads version 3.",
+            Assert.Throws<InvalidDataException>(() => DockModel.ParseLayout(wrongVersion, PanelCatalog.IsKnown)).Message);
+        Assert.Equal(
+            "It has no layout version; this Editor reads version 3.",
+            Assert.Throws<InvalidDataException>(() => DockModel.ParseLayout("[root]\nkind = \"group\"\n", PanelCatalog.IsKnown)).Message);
+        Assert.Equal(
+            "It has no \"viewport\" panel.",
+            Assert.Throws<InvalidDataException>(() => DockModel.ParseLayout(toml, static p => p != "viewport")).Message);
+        Assert.ThrowsAny<FormatException>(() => DockModel.ParseLayout("not = [valid", PanelCatalog.IsKnown));
 
         // Unknown preset base degrades to modified default.
         var unknownPreset = DockModel.ParseApplied("[base]\nkind = \"preset\"\nid = \"legacy\"\nmodified = false\n");

@@ -231,10 +231,14 @@ public static class StoragePlugin
     public static ResourceDefinition Resource { get; } =
         ResourceDefinition.DefineObject<IHostStorage>("icicle.Storage", state: false);
 
-    public static PluginDefinition Instance { get; } = ForProject(null);
+    /// <summary>The host's storage as it is: for a host that already keeps one store per Project.</summary>
+    public static PluginDefinition Instance { get; } = Create(static storage => storage);
 
-    public static PluginDefinition ForProject(string? storageId) => new(
+    /// <summary>The Project's keys in a host storage shared by every Project (<see cref="PlayerStorage.ForProject"/>).</summary>
+    public static PluginDefinition ForProject(string storageId) => Create(storage => PlayerStorage.ForProject(storage, storageId));
+
+    private static PluginDefinition Create(Func<IHostStorage, IHostStorage> scope) => new(
         "icicle.storage",
         register: [Resource],
-        startSync: (ctx, _) => ctx.World.InsertObjectResource(Resource, PlayerStorage.ForProject(ctx.Host.Storage ?? new MemoryStorage(), storageId)));
+        startSync: (ctx, _) => ctx.World.InsertObjectResource(Resource, scope(ctx.Host.Storage ?? new MemoryStorage())));
 }

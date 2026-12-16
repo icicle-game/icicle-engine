@@ -13,15 +13,15 @@ public sealed class I18nTests
 {
     private static readonly (string Section, int Count)[] ExpectedSections =
     [
-        ("shell", 41),
+        ("shell", 42),
         ("start", 63),
         ("panels", 12),
         ("profiler", 13),
-        ("dock", 36),
+        ("dock", 35),
         ("menus", 10),
         ("commands", 203),
         ("descriptions", 220),
-        ("settings", 54),
+        ("settings", 55),
         ("palette", 7),
         ("categories", 18),
         ("themeDiagnostics", 15),

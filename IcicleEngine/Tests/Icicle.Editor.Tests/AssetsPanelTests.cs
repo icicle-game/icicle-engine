@@ -42,8 +42,9 @@ internal static class CorePanelTestHarness
     internal sealed class MemoryLayoutStore : ILayoutStore
     {
         public string? Text { get; set; }
+        public Exception? ReadError { get; set; }
         public int WriteCount { get; private set; }
-        public Task<string?> ReadAsync() => Task.FromResult(Text);
+        public Task<string?> ReadAsync() => ReadError is null ? Task.FromResult(Text) : Task.FromException<string?>(ReadError);
         public Task WriteAsync(string text)
         {
             Text = text;
@@ -381,6 +382,53 @@ internal static class CorePanelTestHarness
 
 public sealed class AssetsPanelTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnreadableAssetsFileIsNotWrittenUntilAProjectOpenReadsItAndToastsOnceWhy(bool io)
+    {
+        const string bad = "view = \"list";
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", new CorePanelTestHarness.RecordingRpc().Connect, sel, () => 0.0));
+        var store = new CorePanelTestHarness.MemoryLayoutStore { Text = bad };
+        if (io) store.ReadError = new IOException("The file is locked by another process.");
+        var toasts = new List<EditorToast>();
+        var panel = new AssetsPanel(new AssetsPanelOptions(
+            Main: main,
+            Assets: new AssetCatalogue(main),
+            Messages: () => MessageCatalog.EnUs,
+            Surface: () => null,
+            Menus: new CorePanelTestHarness.StubMenuController(),
+            Rebuild: () => { },
+            RequestFrame: () => { },
+            Toast: toasts.Add,
+            Store: store));
+        var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        panel.Register(registry);
+
+        await panel.OpenedAsync();
+
+        // The view changes for the session, but the file is never written.
+        Assert.True((await registry.RunAsync("assets.toggle-view", null, CommandSource.Protocol)).Ok);
+        Assert.Equal("list", panel.State().View);
+        Assert.Equal(0, store.WriteCount);
+        Assert.Equal(bad, store.Text);
+        var toast = Assert.Single(toasts);
+        Assert.Equal(ToastKind.Error, toast.Kind);
+        Assert.Equal(MessageCatalog.EnUs.Format(I18nKeys.ShellFileUnreadable, ("file", "assets.toml")), toast.Text(MessageCatalog.EnUs));
+        Assert.Equal(io ? store.ReadError!.Message : Assert.ThrowsAny<FormatException>(() => TomlParser.Parse(bad)).Message, toast.Detail);
+
+        // The next Project open that reads the file saves again; an empty file reads as no saved state.
+        store.ReadError = null;
+        store.Text = " \n\t\n";
+        await panel.OpenedAsync();
+        Assert.True((await registry.RunAsync("assets.toggle-view", null, CommandSource.Protocol)).Ok);
+        Assert.Single(toasts);
+        Assert.Equal(1, store.WriteCount);
+        Assert.Contains("list", store.Text, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ScriptTemplateGeneratesCSharpComponentAndSystemAndEscapesKeywords()
     {
@@ -865,6 +913,7 @@ public sealed class AssetsPanelTests
             Menus: menus,
             Rebuild: () => { },
             RequestFrame: () => { },
+            Toast: _ => { },
             Can: _ => true,
             ProjectName: () => "Demo",
             ImportFiles: (ps, folder) => { imported.Add((ps, folder)); return Task.CompletedTask; },

@@ -455,6 +455,9 @@ public sealed class SplitPublishTests : IDisposable
             startScene = "icicle.scene:sc00000001"
             assets = "Assets"
             code = "Src"
+            
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
             """);
         File.WriteAllText(Path.Combine(root, "Src", "SampleGame.cs"), """
             using Icicle.Core;

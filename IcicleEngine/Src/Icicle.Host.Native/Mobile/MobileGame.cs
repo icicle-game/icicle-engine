@@ -49,14 +49,14 @@ public sealed class MobileGame : IAsyncDisposable
         if (_published is not null) throw new InvalidOperationException("The mobile game has already started.");
         if (audio) Audio = new MobileAudio(Lifecycle);
         var backend = new NativeStorage(storage);
-        IHostStorage PlayerStorageOf(string? storageId) => PlayerStorage.ForProject(backend, storageId);
+        IHostStorage PlayerStorageOf(string storageId) => PlayerStorage.ForProject(backend, storageId);
         _published = await PublishedGame.OpenAsync(new PublishedGameOptions
         {
             BundleDir = root,
             Game = game,
             ExtraPlugins = extras,
             SettingsDir = RuntimeDirectory ?? storage,
-            PlayerStorage = launch => PlayerStorageOf(launch.StorageId),
+            PlayerStorage = PlayerStorageOf,
         }, ct);
         var launch = _launch = await OpenedLaunch.OpenAsync(_published.Launch, ct);
         (App, _) = await launch.StartAppAsync(new AppStart
@@ -68,7 +68,7 @@ public sealed class MobileGame : IAsyncDisposable
                 Input = Lifecycle.Input,
                 Audio = Audio,
                 Storage = backend,
-                ProjectStorage = id => PlayerStorageOf(id),
+                ProjectStorage = PlayerStorageOf,
                 GpuBackend = OperatingSystem.IsIOS() ? "metal" : "vulkan",
                 PresentationTargets = new Dictionary<string, IPresentationTarget> { ["main"] = Surface },
             },

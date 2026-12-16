@@ -52,8 +52,8 @@ public sealed record PublishedGameOptions
     /// <summary>The folder of an optional <c>runtime.toml</c>.</summary>
     public required string SettingsDir { get; init; }
 
-    /// <summary>The player storage the Game will see for a launch: where its saved <see cref="EcsSettings"/> are read.</summary>
-    public required Func<AppLaunchInputs, IHostStorage> PlayerStorage { get; init; }
+    /// <summary>The player storage the Game will see for its Project's storage ID: where its saved <see cref="EcsSettings"/> are read.</summary>
+    public required Func<string, IHostStorage> PlayerStorage { get; init; }
 }
 
 /// <summary>
@@ -106,14 +106,13 @@ public sealed class PublishedGame : IDisposable
                 GamePath = options.BundleDir,
                 GamePlugin = options.Game ?? split!.Plugin,
                 Baked = options.Baked,
-                StorageId = manifest.StorageId,
                 ScenePath = options.Flags.Scene,
                 Mode = AppMode.Play,
                 GpuAdapter = options.Flags.Adapter,
                 ExtraPlugins = options.ExtraPlugins,
                 EcsPreference = EcsSettings.PlatformFixed is null,
             };
-            var ecs = await ResolveEcsAsync(options.Flags.Ecs, options.SettingsDir, options.PlayerStorage(launch), ct).ConfigureAwait(false);
+            var ecs = await ResolveEcsAsync(options.Flags.Ecs, options.SettingsDir, options.PlayerStorage(manifest.StorageId), ct).ConfigureAwait(false);
             return new PublishedGame(launch with { ExecutorMode = ecs.Mode, Threads = ecs.Workers }, split);
         }
         catch

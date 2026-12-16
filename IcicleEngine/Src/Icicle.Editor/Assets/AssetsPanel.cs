@@ -30,6 +30,7 @@ public sealed record AssetsPanelOptions(
     IMenuController Menus,
     Action Rebuild,
     Action RequestFrame,
+    Action<EditorToast> Toast,
     Action<Selection<string>>? Changed = null,
     Func<string, bool>? Can = null,
     Func<string?>? ProjectName = null,
@@ -80,6 +81,7 @@ public sealed partial class AssetsPanel : IEditorPanel
     private (string Assets, string Code)? _dirs;
     private string _folder = string.Empty;
     private string _view = "grid";
+    private bool _unreadable;
     private int _thumb = ThumbMin;
     private AssetOrder _sort = AssetOrder.Name;
     private HashSet<string> _types = new(StringComparer.Ordinal);
@@ -172,9 +174,13 @@ public sealed partial class AssetsPanel : IEditorPanel
         state["assets"] = State().ToJson();
     }
 
-    /// <summary>Resets panel state and restores persisted project layout preferences from <see cref="AssetsPanelOptions.Store"/>.</summary>
+    /// <summary>
+    /// Resets panel state and restores persisted project layout preferences from <see cref="AssetsPanelOptions.Store"/>.
+    /// A Store that fails to read or parse is toasted once and never written until a later Project open reads it.
+    /// </summary>
     public async Task OpenedAsync()
     {
+        _unreadable = false;
         _made = [];
         _dirs = null;
         _folder = string.Empty;
@@ -221,8 +227,8 @@ public sealed partial class AssetsPanel : IEditorPanel
             }
             catch (Exception ex)
             {
-                // Ignore unparseable preference files.
-                EditorAsync.ReportIfUnexpectedParseOrIo("assets.load_prefs", ex);
+                _unreadable = true;
+                _options.Toast(new EditorToast(ToastKind.Error, static m => m.Format(I18nKeys.ShellFileUnreadable, ("file", "assets.toml")), Detail: ex.Message));
             }
         }
 
@@ -1257,7 +1263,7 @@ public sealed partial class AssetsPanel : IEditorPanel
 
     private void Save()
     {
-        if (_options.Store is null) return;
+        if (_options.Store is null || _unreadable) return;
         var doc = new JsonObject
         {
             ["folder"] = _folder,

@@ -114,7 +114,8 @@ public sealed class NativeHostTests : IDisposable
             build: (app, _) => app.AddSystems(CoreSchedules.Update, [stepSys]));
     }
 
-    private string CreateCsProject(string folderName, string gameCsSource, string? startSceneToml = null)
+    private string CreateCsProject(string folderName, string gameCsSource, string? startSceneToml = null,
+        string storageId = "0123456789abcdef0123456789abcdef")
     {
         var dir = MakeDir(folderName);
         Directory.CreateDirectory(Path.Combine(dir, "assets"));
@@ -122,7 +123,7 @@ public sealed class NativeHostTests : IDisposable
         var startLine = startSceneToml is null ? string.Empty : "startScene = \"icicle.scene:assets/main.scene\"\n";
         File.WriteAllText(
             Path.Combine(dir, "project.icicle"),
-            $"format = \"icicle.project@2\"\ngame = \"icicle.script:src/Game.cs\"\nassets = \"assets\"\ncode = \"src\"\n{startLine}");
+            $"format = \"icicle.project@2\"\ngame = \"icicle.script:src/Game.cs\"\nassets = \"assets\"\ncode = \"src\"\n{startLine}\n[settings]\nstorageId = \"{storageId}\"\n");
         File.WriteAllText(Path.Combine(dir, "src", "Game.cs"), gameCsSource);
         if (startSceneToml is not null)
             File.WriteAllText(Path.Combine(dir, "assets", "main.scene"), startSceneToml);
@@ -165,7 +166,7 @@ public sealed class NativeHostTests : IDisposable
     {
         var root = MakeDir("proj-src");
         Directory.CreateDirectory(Path.Combine(root, "assets"));
-        var manifest = new ProjectManifest(ProjectManifest.CurrentFormat, "icicle.script:src/Game.cs", "assets", "src");
+        var manifest = new ProjectManifest(ProjectManifest.CurrentFormat, "icicle.script:src/Game.cs", "assets", "src", "0123456789abcdef0123456789abcdef");
 
         var mounts = AssetMounts.ProjectMounts(root, manifest);
         Assert.Equal(2, mounts.Count);
@@ -1006,12 +1007,10 @@ public sealed class NativeHostTests : IDisposable
     {
         string MakeProject(string folder, string id)
         {
-            var dir = CreateCsProject(folder, """
+            return CreateCsProject(folder, """
                 using Icicle.Core;
                 public static class Game { public static IPlugin CreatePlugin() => new PluginDefinition("demo.game"); }
-                """);
-            File.AppendAllText(Path.Combine(dir, "project.icicle"), $"[settings]\nstorageId = \"{id}\"\n");
-            return dir;
+                """, storageId: id);
         }
         var first = MakeProject("one", "11111111111111111111111111111111");
         var second = MakeProject("two", "22222222222222222222222222222222");
@@ -1077,6 +1076,9 @@ public sealed class NativeHostTests : IDisposable
             game = "icicle.script:Src/Game.cs"
             assets = "Assets"
             code = "Src"
+            
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
             """);
         await File.WriteAllTextAsync(Path.Combine(goodDir, "Src", "Game.cs"), """
             using Icicle.Core;
@@ -1091,6 +1093,9 @@ public sealed class NativeHostTests : IDisposable
             game = "icicle.script:Src/Game.cs"
             assets = "Assets"
             code = "Src"
+            
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
             """);
         await File.WriteAllTextAsync(Path.Combine(brokenDir, "Src", "Game.cs"), "public static class Broken { syntax error");
 
