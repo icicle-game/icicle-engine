@@ -65,6 +65,8 @@ public static partial class Publish
     {
         string platform = android ? "android" : "ios";
         var sb = BeginCsproj("Microsoft.NET.Sdk", "Exe", "net11.0-" + platform);
+        // Android generates Resource.designer.cs in the root namespace; a project-named namespace collides with a global game type of that name.
+        sb.AppendLine("    <RootNamespace>Icicle.Published</RootNamespace>");
         sb.AppendLine($"    <ApplicationTitle>{EscapeXml(title)}</ApplicationTitle>");
         sb.AppendLine($"    <ApplicationId>{id}</ApplicationId>");
         sb.AppendLine("    <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>");
