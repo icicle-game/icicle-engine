@@ -68,6 +68,8 @@ public sealed record AppLaunchInputs
     public ExecutorMode? ExecutorMode { get; init; }
     /// <summary>Optional Task Pool worker count forwarded to <see cref="AppOptions.Workers"/>.</summary>
     public int? Threads { get; init; }
+    /// <summary>Whether this launch takes its executor from the player's saved <see cref="EcsSettings"/>; forwarded to <see cref="AppOptions.EcsPreference"/> of each Game App.</summary>
+    public bool EcsPreference { get; init; }
     /// <summary>Deterministic RNG seed for <c>icicle.app</c>.</summary>
     public uint Seed { get; init; }
     /// <summary>GPU adapter preference for shared device creation.</summary>
