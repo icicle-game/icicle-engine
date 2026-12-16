@@ -629,7 +629,7 @@ public static class CliApp
             Bake = !bag.GetBool("no-bake"),
             Profile = profile,
             RuntimeIdentifier = rid,
-            Threads = bag.GetBool("threads"),
+            WasmThreads = bag.GetBool("wasm-threads"),
             IncludeFonts = bag.GetBool("include-fonts"),
             RepoRoot = opts.RepoRoot,
             NativeBuildDir = opts.NativeBuildDir,

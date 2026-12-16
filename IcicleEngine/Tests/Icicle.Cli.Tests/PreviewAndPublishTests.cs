@@ -67,7 +67,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Contains("icicle_mobile_audio", await File.ReadAllTextAsync(music.Entry));
         foreach (var bad in new[]
         {
-            options with { Bake = false }, options with { Threads = true },
+            options with { Bake = false }, options with { WasmThreads = true },
             options with { RuntimeIdentifier = "linux-x64" }, options with { Profile = PublishProfile.Split },
         })
         {
@@ -687,7 +687,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             Name = "mt-demo",
             Bake = true,
             Profile = PublishProfile.Aot,
-            Threads = true,
+            WasmThreads = true,
             RunProcess = async (_, args, _, ct) =>
             {
                 capturedArgs = args;
@@ -763,7 +763,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             Name = "st-demo",
             Bake = true,
             Profile = PublishProfile.Aot,
-            Threads = false,
+            WasmThreads = false,
             RunProcess = async (_, args, _, ct) =>
             {
                 var pubWww = Path.Combine(args[args.ToList().IndexOf("-o") + 1], "wwwroot");

@@ -214,7 +214,7 @@ public sealed class CliProjectSession : IProjectSession
             Bake = request.Bake ?? true,
             Profile = profile,
             BuildTimestamp = request.Timestamp,
-            Threads = request.Threads ?? false,
+            WasmThreads = request.WasmThreads ?? false,
             IncludeFonts = request.IncludeFonts ?? false,
             RepoRoot = _cliOptions?.RepoRoot,
             NativeBuildDir = _cliOptions?.NativeBuildDir,

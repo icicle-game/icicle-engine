@@ -12,10 +12,12 @@ using Icicle.Render.OpaqueGeometry;
 namespace Icicle.Render.Extract;
 
 /// <summary>
-/// The one way to draw outside the window frames: screenshots, picks, probe faces and thumbnails draw between Steps,
-/// once their pipelines settled, on a render side checked live, and read back from it. Also PNG screenshot encoding,
-/// single-pixel <c>render.pick</c> (with Reversed-Z world unprojection), and box <c>render.pick_rect</c> sorted by
-/// descending pixel coverage.
+/// Drawing outside the Window Frames, in two halves. <see cref="DrawAsync"/> draws between Steps, once the pipelines
+/// settled, on a render side checked live: screenshots, picks, <c>render.bake_reflection_probes</c> faces and thumbnails.
+/// <see cref="CaptureTarget"/> is the texture such a draw goes into, checked live, read back and freed on the render side
+/// that made it. The startup reflection probe bake uses only <see cref="CaptureTarget"/>: it draws its faces itself,
+/// inside a Step's post-frame hook. Also PNG screenshot encoding, single-pixel <c>render.pick</c> (with Reversed-Z
+/// world unprojection), and box <c>render.pick_rect</c> sorted by descending pixel coverage.
 /// </summary>
 public static class CaptureService
 {
@@ -171,8 +173,8 @@ fn picked(position: vec4f) -> u32 {
     }
 
     /// <summary>
-    /// Captures the Views <paramref name="views"/> builds around a fresh texture made from <paramref name="target"/>
-    /// (<see cref="RenderGraph.Capture"/>), reads the texture back and frees it.
+    /// Captures the Views <paramref name="views"/> builds around a fresh <see cref="CaptureTarget"/> made from
+    /// <paramref name="target"/> (<see cref="RenderGraph.Capture"/>), reads it back and frees it.
     /// </summary>
     internal static async Task<byte[]> CaptureAsync(
         App app,
@@ -180,23 +182,19 @@ fn picked(position: vec4f) -> u32 {
         GpuTextureDescriptor target,
         Func<IGpuTexture, IReadOnlyList<RenderView>> views)
     {
-        IGpuTexture? texture = null;
+        CaptureTarget? capture = null;
         try
         {
             await DrawAsync(app, state, () =>
             {
-                texture ??= state.Session.CreateTexture(target);
-                state.Graph.Capture(views(texture));
+                capture ??= new CaptureTarget(app.World, state, target);
+                state.Graph.Capture(views(capture.Texture));
             }).ConfigureAwait(false);
-            return await ReadBackAsync(app, state, texture!).ConfigureAwait(false);
+            return await capture!.ReadAsync().ConfigureAwait(false);
         }
         finally
         {
-            if (texture is not null && state.Session.IsLive(texture))
-            {
-                texture.Destroy();
-                texture.Dispose();
-            }
+            capture?.Dispose();
         }
     }
 
@@ -232,15 +230,19 @@ fn picked(position: vec4f) -> u32 {
             hint: $"Set a View Override on it with render.set_view_override {{\"window\": \"{window.Id}\", ...}}, then call app.step.");
     }
 
+    // Redraws the Views of window into a CaptureTarget. No Image Target is drawn or copied: the Views sample each image as
+    // the last Window Frame left it, and the View named keep, when it draws into an image, draws into a target of its own.
     private static async Task<T> CapturedAsync<T>(
         App app,
         RendererState state,
         RenderWindow window,
-        Func<IGpuTexture, Task<T>> read,
+        Func<CaptureTarget, Task<T>> read,
         (IGpuTexture Into, Func<PickRequest> Pick)? picking = null,
+        string? keep = null,
         bool messages = false)
     {
-        IGpuTexture? texture = null;
+        CaptureTarget? capture = null;
+        CaptureTarget? kept = null;
         if (messages && state.ScreenOverlay is not null)
             await state.ScreenOverlay.ReadyAsync().ConfigureAwait(false);
 
@@ -248,20 +250,21 @@ fn picked(position: vec4f) -> u32 {
         {
             await DrawAsync(app, state, () =>
             {
-                texture?.Destroy();
-                texture?.Dispose();
+                capture?.Dispose();
+                kept?.Dispose();
+                kept = null;
                 var target = LastTarget(state, window);
                 var rv = app.World.GetObjectResource<RenderViews>(RenderViews.Resource);
                 var views = rv?.Views ?? [];
 
-                var copy = state.Session.CreateTexture(new GpuTextureDescriptor
+                capture = new CaptureTarget(app.World, state, new GpuTextureDescriptor
                 {
                     Label = "capture",
                     Size = new GpuExtent3D(target.Width, target.Height, 1),
                     Format = GpuTextureFormat.Rgba8Unorm,
                     Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc,
                 });
-                texture = copy;
+                var copy = capture.Texture;
 
                 var again = new List<RenderView>();
                 var rendered = false;
@@ -274,13 +277,24 @@ fn picked(position: vec4f) -> u32 {
                         again.Add((v with { Target = copy }).ToRenderView());
                         rendered = true;
                     }
+                    else if (string.Equals(v.Id, keep, StringComparison.Ordinal))
+                    {
+                        kept = new CaptureTarget(app.World, state, new GpuTextureDescriptor
+                        {
+                            Label = "capture.view",
+                            Size = new GpuExtent3D(v.Target.Width, v.Target.Height, 1),
+                            Format = v.Target.Format,
+                            Usage = v.Target.Usage,
+                        });
+                        again.Add((v with { Target = kept.Texture }).ToRenderView());
+                    }
                     else
                     {
                         again.Add(v.ToRenderView());
                     }
                 }
 
-                var toRender = new List<RenderView>(ImageTargets.WithImageCopies(again, state.Images));
+                var toRender = ImageTargets.ForCapture(again, state.Images);
                 if (picking is { } pk)
                 {
                     var pickPath = new RenderPath(
@@ -295,12 +309,12 @@ fn picked(position: vec4f) -> u32 {
                     state.ScreenOverlay?.Draw([(window, copy, rendered)]);
             }).ConfigureAwait(false);
 
-            return await read(texture!).ConfigureAwait(false);
+            return await read(capture!).ConfigureAwait(false);
         }
         finally
         {
-            texture?.Destroy();
-            texture?.Dispose();
+            capture?.Dispose();
+            kept?.Dispose();
         }
     }
 
@@ -312,7 +326,7 @@ fn picked(position: vec4f) -> u32 {
         GpuTextureFormat format,
         string? onlyView = null)
     {
-        var into = state.Session.CreateTexture(new GpuTextureDescriptor
+        using var into = new CaptureTarget(app.World, state, new GpuTextureDescriptor
         {
             Label = "pick",
             Size = new GpuExtent3D((uint)rect.Width, (uint)rect.Height, 1),
@@ -337,21 +351,14 @@ fn picked(position: vec4f) -> u32 {
             return new PickRequest(rect, filtered);
         }
 
-        try
-        {
-            var bytes = await CapturedAsync(
-                app,
-                state,
-                window,
-                _ => ReadBackAsync(app, state, into),
-                picking: (into, BuildPick)).ConfigureAwait(false);
-            return (bytes, pickedViews);
-        }
-        finally
-        {
-            into.Destroy();
-            into.Dispose();
-        }
+        var bytes = await CapturedAsync(
+            app,
+            state,
+            window,
+            _ => into.ReadAsync(),
+            picking: (into.Texture, BuildPick),
+            keep: onlyView).ConfigureAwait(false);
+        return (bytes, pickedViews);
     }
 
     private static CameraView ViewOf(App app, RendererState state, string id)
@@ -472,19 +479,25 @@ fn picked(position: vec4f) -> u32 {
             var inline = RenderJson.OptString(args, "inline");
             var messages = RenderJson.OptBool(args, "messages") ?? false;
 
-            var image = await CapturedAsync(
-                app,
-                state,
-                window,
-                async capture =>
-                {
-                    var tex = view is not null && view.Window is null ? view.Target : capture;
-                    var vp = view?.Viewport ?? (0, 0, (int)capture.Width, (int)capture.Height);
-                    var region = new GpuTextureRegion((uint)vp.X, (uint)vp.Y, (uint)vp.Width, (uint)vp.Height);
-                    var data = await ReadBackAsync(app, state, tex, region).ConfigureAwait(false);
-                    return new RgbaImage(vp.Width, vp.Height, data);
-                },
-                messages: messages).ConfigureAwait(false);
+            static GpuTextureRegion RegionOf((int X, int Y, int Width, int Height) vp) =>
+                new((uint)vp.X, (uint)vp.Y, (uint)vp.Width, (uint)vp.Height);
+
+            // An Image Target View's image is read back as the last Window Frame left it, with no draw.
+            var image = view is { Window: null }
+                ? new RgbaImage(
+                    view.Viewport.Width,
+                    view.Viewport.Height,
+                    await ReadBackAsync(app, state, view.Target, RegionOf(view.Viewport)).ConfigureAwait(false))
+                : await CapturedAsync(
+                    app,
+                    state,
+                    window,
+                    async capture =>
+                    {
+                        var vp = view?.Viewport ?? (0, 0, (int)capture.Texture.Width, (int)capture.Texture.Height);
+                        return new RgbaImage(vp.Width, vp.Height, await capture.ReadAsync(RegionOf(vp)).ConfigureAwait(false));
+                    },
+                    messages: messages).ConfigureAwait(false);
 
             await WritePngAsync(app.Host, path, image).ConfigureAwait(false);
 

@@ -16,8 +16,13 @@ public static class ImageTargets
         public void Setup(IGraphBuilder graph, ViewContext view)
         {
             var pages = getPages();
-            pages.MarkRenderTargetsWritten();
             var into = graph.ImportTexture("pages", pages.RenderTargetTexture);
+            if (view.Options.TryGetValue("copy", out var copy) && copy is false)
+            {
+                graph.Publish(PublishedResources.Image, into);
+                return;
+            }
+            pages.MarkRenderTargetsWritten();
             var layer = view.Options.TryGetValue("layer", out var raw) && raw is int l ? (uint)l : 0u;
             graph.CopyPass(
                 "copy",
@@ -84,6 +89,30 @@ public static class ImageTargets
                     new Dictionary<string, object?>(StringComparer.Ordinal) { ["layer"] = layer });
                 result.Add(new RenderView($"image-{pages[layer].Key}", copyPath, view.Target));
             }
+        }
+        return result;
+    }
+
+    private static readonly RenderPath PublishOnly = new(
+        PublishedResources.Image,
+        [PublishedResources.Image],
+        new Dictionary<string, object?>(StringComparer.Ordinal) { ["copy"] = false });
+
+    /// <summary>
+    /// The Views a Capture draws: <paramref name="views"/> without those that draw into an image, after one publish-only
+    /// <c>image-&lt;id&gt;</c> View per image, so the rest sample every image as the last Window Frame left it.
+    /// </summary>
+    public static List<RenderView> ForCapture(
+        IReadOnlyList<RenderView> views,
+        IReadOnlyDictionary<int, IGpuTexture> images)
+    {
+        var result = new List<RenderView>(images.Count + views.Count);
+        foreach (var (id, image) in images)
+            result.Add(new RenderView($"image-{id}", PublishOnly, image));
+        foreach (var view in views)
+        {
+            if (!images.Values.Any(image => ReferenceEquals(image, view.Target)))
+                result.Add(view);
         }
         return result;
     }
