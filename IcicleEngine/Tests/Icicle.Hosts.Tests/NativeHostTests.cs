@@ -1404,6 +1404,15 @@ public sealed class NativeHostTests : IDisposable
         });
         Assert.Equal(2, badInput.ExitCode);
 
+        // Exit code 2: a shot with no launch Root to write it under.
+        var shotWithoutRoot = await HeadlessRunner.RunHeadlessAsync(new RunOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = plugin },
+            Shots = [new ShotRequest(1, "s1")],
+        });
+        Assert.Equal(2, shotWithoutRoot.ExitCode);
+        Assert.Contains(shotWithoutRoot.Errors, e => e.Kind == IcicleErrorCodes.InvalidInput && e.Message.Contains("--shot", StringComparison.Ordinal));
+
         // Exit code 3: runtime error in System.
         var crashPlugin = new PluginDefinition(
             "test.crash",
