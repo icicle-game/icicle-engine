@@ -241,6 +241,7 @@ internal sealed class LoseableGpuHost(IGpu gpu) : IRenderHost, IDisposable
     public IGpu? Gpu => null;
     public string GpuBackend => "vulkan-llvmpipe";
     public Dictionary<string, Icicle.Render.Extract.RgbaImage> Images { get; } = new(StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets { get; init; }
     public Func<Task<IGpuDevice>> SharedDeviceFactory => async () =>
     {
         var session = await GpuSession.CreateAsync(gpu);

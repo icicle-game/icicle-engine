@@ -1048,7 +1048,22 @@ public static partial class RenderPlugin
                 return await GpuSession.CreateAsync(rh.Gpu!, opts).ConfigureAwait(false);
             }
 
+            // A session that fails to open goes at once, so a failed (re)build holds no device or Texture Pages.
             RendererState Open(GpuSession session)
+            {
+                try
+                {
+                    return Build(session);
+                }
+                catch (Exception ex)
+                {
+                    try { session.Dispose(); }
+                    catch (Exception teardown) { throw new AggregateException(ex, teardown); }
+                    throw;
+                }
+            }
+
+            RendererState Build(GpuSession session)
             {
                 // Registered first, so the session releases them after everything built on them.
                 var pages = new TexturePages(
@@ -1124,7 +1139,7 @@ public static partial class RenderPlugin
                 // Advance swaps the render side from the frame thread.
                 _ = session.Device.Lost.ContinueWith(_ =>
                 {
-                    if (runtime.Disposed) return;
+                    if (runtime.Disposed || state.Failed is not null) return;
                     state.Rebuilding = true;
                     RequestRedraw();
                 }, TaskScheduler.Default);
@@ -1186,9 +1201,14 @@ public static partial class RenderPlugin
                 }
                 catch (Exception ex)
                 {
-                    runtime.Current.Rebuilding = false;
-                    runtime.Current.Failed = ex.Message;
-                    runtime.Current.Notices.Add((LogLevel.Error, $"Rebuilding the render side failed: {ex.Message}", null));
+                    // A failed rebuild tears down what it built; the render side stays failed until the App is disposed.
+                    var failed = runtime.Current;
+                    failed.Rebuilding = false;
+                    failed.Failed = ex.Message;
+                    var message = $"Rebuilding the render side failed: {ex.Message}";
+                    try { failed.Dispose(); }
+                    catch (Exception teardown) { message += $" Tearing down what it built failed too: {teardown.Message}"; }
+                    failed.Notices.Add((LogLevel.Error, message, null));
                 }
             };
 

@@ -204,6 +204,141 @@ public sealed class SessionTeardownGpuTests
         Assert.Equal((1, 1, 0), (built[0].Disposed, built[1].Disposed, instance.Disposed));
     }
 
+    private static readonly ResourceDefinition BuiltResource =
+        ResourceDefinition.DefineObject<CountingDisposable>("test.teardown.built", state: false);
+
+    private sealed class CountingDisposable : IDisposable
+    {
+        public int Disposed;
+        public void Dispose() => Disposed++;
+    }
+
+    private static string Live(LoseableDevice device)
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        return $"layouts {device.ActiveLayouts}, pipeline layouts {device.ActivePipelineLayouts}, samplers {device.ActiveSamplers}, views {device.HeldViews}, pipelines {device.ActivePipelines}, shader modules {device.ActiveShaderModules}";
+    }
+
+    private const string NothingLive = "layouts 0, pipeline layouts 0, samplers 0, views 0, pipelines 0, shader modules 0";
+
+    // Steps until the render side reports that rebuilding failed, and returns that error.
+    private static async Task<IcicleError> RebuildFailureAsync(App app)
+    {
+        for (var attempt = 0; attempt < 200; attempt++)
+        {
+            app.Step(1.0 / 60.0);
+            if (Record.Exception(() => Renderer.LiveOf(app)) is IcicleError { Code: IcicleErrorCodes.BadState } failed)
+            {
+                app.Step(1.0 / 60.0);
+                return failed;
+            }
+            await Task.Delay(10);
+        }
+        throw new InvalidOperationException("The rebuild did not fail.");
+    }
+
+    [Fact]
+    public async Task ARebuildWhoseSessionSetupFailsTearsDownWhatItBuilt()
+    {
+        var built = new List<CountingDisposable>();
+        var setups = new PluginDefinition(
+            "test.failingSetup",
+            requires: [RenderPlugins.Default],
+            register: [BuiltResource],
+            start: async (ctx, _, _) =>
+            {
+                var renderer = ctx.World.GetObjectResource<Renderer>(Renderer.Resource)!;
+                await renderer.OnSession(r =>
+                {
+                    built.Add(r.Own(BuiltResource, new CountingDisposable()));
+                    r.Session.OnDispose(r.Session.Device.CreateSampler(new GpuSamplerDescriptor { Label = "test.teardown" }).Dispose);
+                });
+                await renderer.OnSession(r =>
+                {
+                    if (r.Session.Generation > 1)
+                        throw new InvalidOperationException("The second setup refuses the new device.");
+                });
+            });
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu);
+        var app = App.Create(new AppOptions(Plugins: [setups], Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            Populate(app, "icicle.forwardPlus");
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            var first = host.CurrentDevice!;
+
+            first.TriggerLost();
+            var failed = await RebuildFailureAsync(app);
+
+            var second = host.CurrentDevice!;
+            Assert.NotSame(first, second);
+            Assert.Contains("The second setup refuses the new device.", failed.Message, StringComparison.Ordinal);
+            Assert.Equal([1, 1], built.Select(b => b.Disposed));
+            Assert.Null(app.World.GetObjectResource<CountingDisposable>(BuiltResource));
+            await Renderer.Of(app).Session.Pipelines.ReadyAsync();
+            Assert.Equal(NothingLive, Live(second));
+            var error = Assert.Single(app.Log.Read().Records, r => r.Level == LogLevel.Error);
+            Assert.Contains("The second setup refuses the new device.", error.Message, StringComparison.Ordinal);
+
+            // The failed session's device going down later starts no rebuild.
+            second.TriggerLost();
+            Assert.False(SpinWait.SpinUntil(() => Renderer.Of(app).Rebuilding, TimeSpan.FromMilliseconds(500)));
+            app.Step(1.0 / 60.0);
+            Assert.Same(second, host.CurrentDevice);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    // Takes the first device and refuses every later one.
+    private sealed class OneDeviceTarget : IPresentationTarget
+    {
+        private int _configures;
+        public uint Width => 32;
+        public uint Height => 32;
+        public float ScaleFactor => 1f;
+        public GpuTextureFormat Format => GpuTextureFormat.Rgba8Unorm;
+        public void Configure(IGpuDevice device, GpuTextureUsage usage = GpuTextureUsage.RenderAttachment)
+        {
+            if (++_configures > 1) throw new InvalidOperationException("The surface refuses the new device.");
+        }
+        public void Unconfigure() { }
+        public IGpuTexture GetCurrentTexture() => throw new NotSupportedException("This target is never drawn to.");
+        public void Present() { }
+    }
+
+    [Fact]
+    public async Task ARebuildWhosePresentationTargetRefusesTheNewDeviceLeavesNoLiveSession()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu) { PresentationTargets = new Dictionary<string, IPresentationTarget> { ["main"] = new OneDeviceTarget() } };
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: host));
+        await app.StartAsync();
+        try
+        {
+            var first = host.CurrentDevice!;
+
+            first.TriggerLost();
+            var failed = await RebuildFailureAsync(app);
+
+            var second = host.CurrentDevice!;
+            Assert.NotSame(first, second);
+            Assert.Contains("The surface refuses the new device.", failed.Message, StringComparison.Ordinal);
+            Assert.Equal(NothingLive, Live(second));
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
     [Fact]
     public async Task AVfxPreviewCarriesOverToTheNextSession()
     {
