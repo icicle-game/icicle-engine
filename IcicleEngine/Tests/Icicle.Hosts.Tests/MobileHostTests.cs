@@ -61,6 +61,8 @@ public sealed class MobileHostTests : IDisposable
         {
             await next.StartAsync(root, Path.Combine(_tempRoot, "storage"), new PluginDefinition("test.empty"), [], audio: false, default);
             Assert.Equal("single", next.App!.ExecutorKind);
+            Assert.Equal(new LaunchPolicy(EcsPreference: true, ExecutorMode.Single, Workers: 1, Baked: true),
+                next.App.World.GetObjectResource<LaunchPolicy>(LaunchPolicy.Resource));
         }
         var unreadableScene = await PackAsync("format = ");
         await Assert.ThrowsAsync<IcicleError>(() => MobileContent.InstallAsync(cache, pack,

@@ -111,6 +111,7 @@ public sealed class PublishedGame : IDisposable
                 Mode = AppMode.Play,
                 GpuAdapter = options.Flags.Adapter,
                 ExtraPlugins = options.ExtraPlugins,
+                EcsPreference = EcsSettings.PlatformFixed is null,
             };
             var ecs = await ResolveEcsAsync(options.Flags.Ecs, options.SettingsDir, options.PlayerStorage(launch), ct).ConfigureAwait(false);
             return new PublishedGame(launch with { ExecutorMode = ecs.Mode, Threads = ecs.Workers }, split);

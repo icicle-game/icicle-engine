@@ -942,6 +942,9 @@ public sealed class BrowserHostTests
         Assert.Equal(1, entitiesAtFirstFrame);
         var app = host.TryGetApp("main")!;
         Assert.Equal("running", Assert.Single(host.ListApps()).Status);
+        // A Web Game reads no saved ECS settings; this page is not cross-origin isolated, so it runs Single.
+        Assert.Equal(new LaunchPolicy(EcsPreference: false, ExecutorMode.Single, Workers: 1, Baked: true),
+            app.World.GetObjectResource<LaunchPolicy>(LaunchPolicy.Resource));
         await app.World.GetObjectResource<IHostStorage>(CoreResources.Storage)!.SetAsync("slot", "1");
         Assert.Equal("1", bridge.Store[$"project/{storageId}/slot"]);
     }
