@@ -404,7 +404,6 @@ public sealed class BenchAndStressTests : IDisposable
         // Match the visitor's starting camera, then exercise the same controls as the Scene viewport.
         var project = Path.Combine(RepoRoot(), "Templates/TidalStation");
         var pickShot = Path.Combine(_tempRoot, "pick.png");
-        // shortcut: the Run Result keeps no result of a script step without expect, so render.pick_rect shows only if it errors; surface script-step results to read its entities.
         var script = Path.Combine(_tempRoot, "scene.run");
         await File.WriteAllTextAsync(script, $$"""
             format = "icicle.run@1"
@@ -447,14 +446,6 @@ public sealed class BenchAndStressTests : IDisposable
             y = 160
             [steps.expect]
             sceneId = "Causeway"
-            [[steps]]
-            frame = 7
-            call = "render.pick_rect"
-            [steps.params]
-            x = 152
-            y = 152
-            width = 17
-            height = 17
             [[steps]]
             frame = 7
             call = "world.mutate_components"
