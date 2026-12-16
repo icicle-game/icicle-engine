@@ -1145,7 +1145,7 @@ public static class CoreInspectionMethods
             IReadOnlyList<Entity> spawned;
             try
             {
-                spawned = SceneCodec.LoadScene(ctx.App.World, raw, mode);
+                spawned = ctx.BetweenSteps(() => SceneCodec.LoadScene(ctx.App.World, raw, mode));
             }
             catch (SceneError ex)
             {
@@ -1341,12 +1341,10 @@ public static class CoreInspectionMethods
         {
             var world = ctx.App.World;
             var applied = await SceneOverrides.ApplyToSourceAsync(
-                world,
-                ctx.App.Assets,
+                ctx,
                 ValueCodec.ResolveEntity(world, p["entity"], "entity"),
                 NonEmptyString(p["target"]),
-                NonEmptyString(p["component"]),
-                ctx.Connection.CancellationToken).ConfigureAwait(false);
+                NonEmptyString(p["component"])).ConfigureAwait(false);
             return new JsonObject
             {
                 ["instance"] = ValueCodec.EncodeEntityId(applied.Instance),
@@ -1354,7 +1352,7 @@ public static class CoreInspectionMethods
                 ["ref"] = applied.Ref,
                 ["applied"] = applied.Applied,
                 ["hasOverrides"] = applied.HasOverrides,
-                ["cursor"] = ChangeFeed.For(world).Cursor,
+                ["cursor"] = ctx.BetweenSteps(() => ChangeFeed.For(world).Cursor),
             };
         });
 
@@ -1419,17 +1417,21 @@ public static class CoreInspectionMethods
             var arr = new JsonArray();
             foreach (var info in ctx.App.Assets.GetEntries(kind)) arr.Add((JsonNode?)SerializeAssetInfo(info));
             var listedFiles = await ctx.App.Assets.ListFilesAsync(ctx.Connection.CancellationToken).ConfigureAwait(false);
-            var filesArr = new JsonArray();
-            foreach (var path in listedFiles)
+            var filesArr = ctx.BetweenSteps(() =>
             {
-                var fileKind = ctx.App.Assets.FindKindForFile(path)?.Id;
-                if (kind is not null && !string.Equals(fileKind, kind, StringComparison.Ordinal))
-                    continue;
-                var fo = new JsonObject { ["path"] = path };
-                if (ctx.App.Assets.Index.IdOf(path) is { Length: > 0 } id) fo["id"] = id;
-                if (fileKind is not null) fo["kind"] = fileKind;
-                filesArr.Add((JsonNode?)fo);
-            }
+                var files = new JsonArray();
+                foreach (var path in listedFiles)
+                {
+                    var fileKind = ctx.App.Assets.FindKindForFile(path)?.Id;
+                    if (kind is not null && !string.Equals(fileKind, kind, StringComparison.Ordinal))
+                        continue;
+                    var fo = new JsonObject { ["path"] = path };
+                    if (ctx.App.Assets.Index.IdOf(path) is { Length: > 0 } id) fo["id"] = id;
+                    if (fileKind is not null) fo["kind"] = fileKind;
+                    files.Add((JsonNode?)fo);
+                }
+                return files;
+            });
             return new JsonObject { ["assets"] = arr, ["files"] = filesArr };
         });
 
@@ -1809,7 +1811,7 @@ public static class CoreInspectionMethods
             var exists = true;
             try { _ = await ctx.App.Assets.ReadFileAsync(path, ctx.Connection.CancellationToken).ConfigureAwait(false); }
             catch (NotFoundError) { exists = false; }
-            return new JsonObject
+            return ctx.BetweenSteps(() => new JsonObject
             {
                 ["path"] = path,
                 ["exists"] = exists,
@@ -1818,7 +1820,7 @@ public static class CoreInspectionMethods
                 ["kind"] = kind?.Id,
                 ["importer"] = imp?.Id,
                 ["holder"] = ctx.App.Assets.IdHolderOf(path),
-            };
+            });
         });
 
     private static InspectionMethodDefinition AssetImporters => InspectionMethodDefinition.DefineSync(

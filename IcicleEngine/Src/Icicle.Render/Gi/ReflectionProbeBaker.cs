@@ -476,13 +476,14 @@ public static class ReflectionProbeBaker
     /// <summary>
     /// Captures 6 offscreen 90-degree <c>Rgba16Float</c> cubemap faces for matching local reflection probes
     /// (suppressing reflection probes during capture to avoid self-feedback), bakes each into a <see cref="BakedEnvMap"/>,
-    /// and stores them in <see cref="ReflectionProbeRuntimeStore"/>.
+    /// and stores them in <see cref="ReflectionProbeRuntimeStore"/> between Steps of <paramref name="ctx"/>'s App.
     /// </summary>
     public static async Task<(int BakedCount, int FaceSize, ulong[] Entities)> BakeAsync(
-        App app,
+        InspectionContext ctx,
         ulong? onlyEntity = null,
         int faceSize = DefaultFaceSize)
     {
+        var app = ctx.App;
         var state = Renderer.StateOf(Renderer.LiveOf(app));
 
         var store = app.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)
@@ -578,12 +579,15 @@ public static class ReflectionProbeBaker
             }
 
             var baked = EnvMapCache.BakeCubemapEnvMap(faces, size);
-            store.SetBaked(probe.Entity, baked);
+            ctx.BetweenSteps(() => store.SetBaked(probe.Entity, baked));
             bakedEntities.Add(probe.Entity);
         }
 
-        app.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.InputsChanged();
-        app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+        ctx.BetweenSteps(() =>
+        {
+            app.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.InputsChanged();
+            app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+        });
         return (bakedEntities.Count, size, bakedEntities.ToArray());
     }
 
