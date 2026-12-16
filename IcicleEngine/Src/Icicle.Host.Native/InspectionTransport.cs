@@ -212,7 +212,7 @@ public static class InspectionTransport
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var appThread = new HeadlessAppThread(paced: true);
+        var appThread = new HeadlessAppThread();
         var host = await NativeAppHost.CreateAsync(
             options with { Paused = true, RequestFrame = options.RequestFrame ?? appThread.RunFrame },
             cancellationToken).ConfigureAwait(false);

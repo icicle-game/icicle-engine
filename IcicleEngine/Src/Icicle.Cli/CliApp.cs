@@ -252,7 +252,7 @@ public static class CliApp
             Gpu = opts.Gpu,
         };
 
-        var appThread = new HeadlessAppThread(paced: true);
+        var appThread = new HeadlessAppThread();
         await using var appHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
         {
             Launch = launch,

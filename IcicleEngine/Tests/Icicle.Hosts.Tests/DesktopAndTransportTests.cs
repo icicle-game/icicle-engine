@@ -123,6 +123,41 @@ public sealed class DesktopAndTransportTests : IDisposable
     }
 
     [Fact]
+    public async Task AHeadlessAppThreadRunsAnAppThatAsksForEveryFrameOncePerFramePeriod()
+    {
+        var clock = new ManualClock();
+        var thread = new HeadlessAppThread(clock);
+        using var ran = new SemaphoreSlim(0);
+        var frames = 0;
+        var lastNowMs = 0.0;
+        // Like the driver of a running Play-mode App, each frame asks for the next one at once.
+        void Frame(double nowMs)
+        {
+            thread.RunFrame(Frame);
+            lastNowMs = nowMs;
+            Interlocked.Increment(ref frames);
+            ran.Release();
+        }
+        thread.Start();
+        thread.RunFrame(Frame);
+        try
+        {
+            for (var i = 1; i <= 3; i++)
+            {
+                Assert.Equal(0, clock.Advance(TimeSpan.FromMilliseconds(15)));
+                Assert.Equal(1, clock.Advance(TimeSpan.FromMilliseconds(1)));
+                Assert.True(await ran.WaitAsync(TimeSpan.FromSeconds(30)));
+                Assert.Equal(i, Volatile.Read(ref frames));
+                Assert.Equal(16.0 * i, lastNowMs);
+            }
+        }
+        finally
+        {
+            await thread.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task InProcessServing_ConcurrentCloseAsync_ReturnsSameTaskAndCompletesOnce()
     {
         var served = await InspectionTransport.ServeInProcessAsync(new NativeAppHostOptions
@@ -300,5 +335,72 @@ public sealed class DesktopAndTransportTests : IDisposable
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             handler(request, cancellationToken);
+    }
+
+    // A clock that moves only when the test advances it; timers that come due fire inside Advance.
+    private sealed class ManualClock : TimeProvider
+    {
+        private readonly Lock _gate = new();
+        private readonly List<ManualTimer> _timers = [];
+        private TimeSpan _now;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp()
+        {
+            lock (_gate) return _now.Ticks;
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new ManualTimer(this, callback, state);
+            timer.Change(dueTime, period);
+            return timer;
+        }
+
+        /// <summary>Moves the clock on by <paramref name="by"/> and returns how many timers fired.</summary>
+        public int Advance(TimeSpan by)
+        {
+            ManualTimer[] due;
+            lock (_gate)
+            {
+                _now += by;
+                due = _timers.Where(t => t.Due <= _now).ToArray();
+                foreach (var t in due) _timers.Remove(t);
+            }
+            foreach (var t in due) t.Fire();
+            return due.Length;
+        }
+
+        // One-shot: the timers Task.Delay creates have no period.
+        private sealed class ManualTimer(ManualClock clock, TimerCallback callback, object? state) : ITimer
+        {
+            public TimeSpan Due { get; private set; }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                lock (clock._gate)
+                {
+                    clock._timers.Remove(this);
+                    if (dueTime == Timeout.InfiniteTimeSpan) return true;
+                    Due = clock._now + dueTime;
+                    clock._timers.Add(this);
+                }
+                return true;
+            }
+
+            public void Fire() => callback(state);
+
+            public void Dispose()
+            {
+                lock (clock._gate) clock._timers.Remove(this);
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 }

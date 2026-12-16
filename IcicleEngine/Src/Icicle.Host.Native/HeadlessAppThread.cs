@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Threading.Channels;
 using Icicle.Core.Protocol;
 
@@ -7,17 +6,18 @@ namespace Icicle.Host.Native;
 /// <summary>
 /// The App Thread of an App Host that has no window. It runs the host's frames and the start of every client request
 /// one at a time, so a request never meets an App in the middle of a Step, and a paused App still Redraws when a
-/// request asks for it.
+/// request asks for it. A requested frame runs one 60 Hz frame period later, so an App that asks for every frame
+/// steps at most about 60 times a second.
 /// </summary>
-/// <param name="paced">
-/// Whether a requested frame waits one frame period first, like the frames of an App Host without
-/// <see cref="NativeAppHostOptions.RequestFrame"/>; otherwise it runs next.
-/// </param>
-public sealed class HeadlessAppThread(bool paced = false)
+/// <param name="clock">The clock that times frames; the system clock when left out.</param>
+public sealed class HeadlessAppThread(TimeProvider? clock = null)
 {
+    private static readonly TimeSpan FramePeriod = TimeSpan.FromMilliseconds(NativeAppHost.DefaultFrameMs);
+
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly Channel<Action> _work = Channel.CreateUnbounded<Action>(new UnboundedChannelOptions { SingleReader = true });
     private readonly TaskCompletionSource _stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly long _origin = Stopwatch.GetTimestamp();
+    private readonly long _origin = (clock ?? TimeProvider.System).GetTimestamp();
     private Thread? _thread;
 
     /// <summary>Starts the thread; work queued before it runs first.</summary>
@@ -28,13 +28,7 @@ public sealed class HeadlessAppThread(bool paced = false)
     }
 
     /// <summary>The frame scheduler to pass as <see cref="NativeAppHostOptions.RequestFrame"/>.</summary>
-    public void RunFrame(Action<double> frame)
-    {
-        if (paced)
-            _ = QueueLaterAsync(frame);
-        else
-            Queue(frame);
-    }
+    public void RunFrame(Action<double> frame) => _ = QueueLaterAsync(frame);
 
     /// <summary>Starts each request of <paramref name="send"/> on this thread; once it has stopped, requests fail with Disconnected.</summary>
     public ProtocolSend Serve(ProtocolSend send) => AppThreadDispatch.Serve(send, work =>
@@ -47,13 +41,10 @@ public sealed class HeadlessAppThread(bool paced = false)
         return _thread is null ? Task.CompletedTask : _stopped.Task;
     }
 
-    private void Queue(Action<double> frame) =>
-        _work.Writer.TryWrite(() => frame(Stopwatch.GetElapsedTime(_origin).TotalMilliseconds));
-
     private async Task QueueLaterAsync(Action<double> frame)
     {
-        await Task.Delay(NativeAppHost.DefaultFrameMs).ConfigureAwait(false);
-        Queue(frame);
+        await Task.Delay(FramePeriod, _clock).ConfigureAwait(false);
+        _work.Writer.TryWrite(() => frame(_clock.GetElapsedTime(_origin).TotalMilliseconds));
     }
 
     private void Run()
