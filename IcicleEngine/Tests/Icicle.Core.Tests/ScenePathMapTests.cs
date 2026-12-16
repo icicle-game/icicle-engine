@@ -473,6 +473,21 @@ public sealed class ScenePathMapTests
         Assert.Equal(dropped ? [] : ["add"], merged.AddedEntities.Select(static a => a.Id));
     }
     [Fact]
+    public async Task AnAddedEntityWhoseIdSharesAnInstancesPrefixIsNotInsideIt()
+    {
+        using var f = new Fixture();
+        var overrides = WithAdded(Added("zone/add", null), Added("kid", "zone/add"));
+        var paths = await f.MapAsync("compound.scene", overrides);
+
+        var (extracted, remaining) = SceneOverrides.SplitOverrides(overrides, "zone", null, null, paths);
+        Assert.True(extracted.IsEmpty);
+        Assert.Equal(["zone/add", "kid"], remaining.AddedEntities.Select(static a => a.Id));
+
+        var merged = SceneOverrides.Merge(f.World.Registry, overrides, new SceneOverrideSet(removedEntities: ["zone"]), paths);
+        Assert.Equal(["zone/add", "kid"], merged.AddedEntities.Select(static a => a.Id));
+    }
+
+    [Fact]
     public async Task RevertingAnInstanceNeverReadsASiblingsSceneAndLeavesTheSiblingsEntries()
     {
         await using var app = App.Create(new AppOptions(Plugins: [new PluginDefinition("game.scenePaths", register: [Armor, Source()])], Mode: AppMode.Edit));

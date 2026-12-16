@@ -792,8 +792,20 @@ public static partial class SceneOverrides
         // Where each inner added Entity lands; only outer entities and removals look at it, so it is resolved only for them.
         var lookedUp = outer.Entities.Count > 0 || outer.RemovedEntities.Count > 0;
         var innerAddedPaths = new string[inner.AddedEntities.Count];
+        var innerAddedLandsInRemoved = new bool[inner.AddedEntities.Count];
+        var innerAddedIds = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < inner.AddedEntities.Count; i++)
-            innerAddedPaths[i] = lookedUp ? innerPaths.Added(i).Path : inner.AddedEntities[i].Id;
+        {
+            innerAddedIds.Add(inner.AddedEntities[i].Id);
+            if (!lookedUp)
+            {
+                innerAddedPaths[i] = inner.AddedEntities[i].Id;
+                continue;
+            }
+            var landing = innerPaths.Added(i);
+            innerAddedPaths[i] = landing.Path;
+            innerAddedLandsInRemoved[i] = outer.RemovedEntities.Any(landing.IsAtOrUnder);
+        }
 
         // Merge addedEntities: keep inner added entities not removed or replaced by outer (applying any outer entity overrides targeting them),
         // then append outer added entities.
@@ -812,7 +824,10 @@ public static partial class SceneOverrides
                 var ia = inner.AddedEntities[i];
                 if (removedInnerAdded.Contains(ia.Id)) continue;
                 var landsAt = innerAddedPaths[i];
-                if (IsRemovedByOuter(landsAt) || (ia.Parent is not null && (IsRemovedByOuter(ia.Parent) || removedInnerAdded.Contains(ia.Parent))))
+                // A parent that names another inner added Entity goes with that Entity; any other parent is a path.
+                var parentRemoved = ia.Parent is not null &&
+                    (innerAddedIds.Contains(ia.Parent) ? removedInnerAdded.Contains(ia.Parent) : IsRemovedByOuter(ia.Parent));
+                if (innerAddedLandsInRemoved[i] || parentRemoved)
                 {
                     removedInnerAdded.Add(ia.Id);
                     if (outerRemovedSet.Contains(landsAt)) cancelledOuterRemoved.Add(landsAt);
@@ -2011,7 +2026,7 @@ public static partial class SceneOverrides
                         }
                         kids.Add(i);
                     }
-                    var matched = paths.IsAtOrUnder(paths.Added(i).Path, target) ||
+                    var matched = paths.Added(i).IsAtOrUnder(target) ||
                                   (anchorParents[i] is { } anchor && paths.IsAtOrUnder(anchor, target));
                     if (matched)
                     {
