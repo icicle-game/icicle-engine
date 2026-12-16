@@ -720,6 +720,62 @@ public sealed class WorldStreamingTests
     }
 
     [Fact]
+    public async Task CascadeReleaseSkipsAMalformedOverrideReferenceHeldByAnotherEntity()
+    {
+        var texKind = AssetKindDefinition.DefineSync("game.tex", static (b, _) => Encoding.UTF8.GetString(b), extensions: [".tex"]);
+        var propComp = ComponentDefinition.Define("game.Prop", ComponentSchema.Create(("tex", FieldSchema.AssetRef("game.tex"))));
+        const string zone = """
+            id = "zm11111111"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Prop" = 1
+
+            [[entities]]
+            id = "u"
+            [entities.components."game.Prop"]
+            tex = "game.tex:tm11111111"
+            """;
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["Assets/Unique.tex"] = "id = \"tm11111111\"\nunique",
+            ["Assets/Zone.scene"] = zone,
+        });
+        var plugin = new PluginDefinition("game.malformed", register: [texKind, propComp, src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [WorldStreamingPlugin.Instance, plugin]));
+        await app.StartAsync();
+
+        var source = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            WorldStreamingComponents.StreamingSource.Init());
+        var sub = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            VolumeComponents.Volume.Init(),
+            WorldStreamingComponents.SubScene.Init(("scene", "icicle.scene:zm11111111"), ("loadRadius", 10f), ("unloadRadius", 15f), ("cascadeRelease", true)));
+        app.World.Spawn(
+            CoreComponents.SceneId.Init("holder"),
+            SceneComponents.SceneOverrides.Init(new SceneOverrideSet(
+                versions: new Dictionary<string, int> { ["game.Prop"] = 1 },
+                entities: new Dictionary<string, SceneEntityOverride>
+                {
+                    ["ghost"] = new(set: new Dictionary<string, JsonNode?> { ["game.Prop"] = new JsonObject { ["tex"] = "game.tex:../escape" } }),
+                })));
+
+        app.Step(1.0 / 60.0);
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+        Assert.Equal("loaded", app.World.Get(sub, WorldStreamingComponents.SubSceneState)!["state"]);
+
+        app.World.Insert(source, CoreComponents.Transform.Init(("translation", new[] { 50f, 0f, 0f })));
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+        Assert.Equal("unloaded", app.World.Get(sub, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal(AssetState.Released, app.Assets.GetInfo("icicle.scene:zm11111111")!.State);
+        Assert.Equal(AssetState.Released, app.Assets.GetInfo("game.tex:tm11111111")!.State);
+    }
+
+    [Fact]
     public async Task StreamingStatusPinUndoEditModeAndRedrawRequestsWorkDeterministically()
     {
         var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>

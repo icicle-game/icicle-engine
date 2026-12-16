@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Core.Protocol;
 using Xunit;
 
 namespace Icicle.Core.Tests;
@@ -134,6 +135,90 @@ public sealed class SceneOverrideAssetLeavesTests
     }
 
     [Fact]
+    public async Task AMalformedReferenceOnAStaleTargetIsRejectedOnWriteAndReportedByInspect()
+    {
+        var files = PaintFiles();
+        files["assets/prop.scene"] = """
+            id = "am00000006"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Render" = 1
+
+            [[entities]]
+            id = "hull"
+            [entities.components."game.Render"]
+            mat = "game.material:assets/paint.material"
+            """;
+        var (plugin, _) = MakePlugin(files);
+        await using var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, plugin], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var prop = app.Assets.Load("icicle.scene:assets/prop.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+        var instance = app.World.Spawn(CoreComponents.SceneId.Init("inst"), SceneComponents.SceneInstance.Init(("scene", prop)));
+        app.Step(1.0 / 60.0);
+
+        // "ghost" is not in the Scene, so planning the instance never decodes its overrides.
+        var bad = new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Render"] = 1 },
+            entities: new Dictionary<string, SceneEntityOverride>
+            {
+                ["ghost"] = new(set: new Dictionary<string, JsonNode?> { ["game.Render"] = Obj(("mat", "game.material:../escape")) }),
+            });
+
+        var rejected = Assert.Throws<IcicleError>(() =>
+            SceneOverrides.SetStructural(app.World, instance, new SceneOverrides.StructuralEdit(Overrides: bad)));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, rejected.Code);
+        Assert.Equal("overrides.entities.ghost.set.game.Render.mat", rejected.Path);
+        Assert.Null(app.World.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides));
+
+        // Game code can still insert the set directly: Inspect reports it, and reverting its target clears it.
+        app.World.Insert(instance, SceneComponents.SceneOverrides.Init(bad));
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var inspected = await Assert.ThrowsAsync<IcicleError>(() =>
+            client.CallAsync("scene.instance_overrides", new JsonObject { ["entity"] = instance.Raw }));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, inspected.Code);
+        Assert.Equal("overrides.entities.ghost.set.game.Render.mat", inspected.Path);
+
+        var reverted = (JsonObject)(await client.CallAsync("scene.instance_revert_override", new JsonObject
+        {
+            ["entity"] = instance.Raw,
+            ["target"] = "ghost",
+        }))!;
+        Assert.True(reverted["reverted"]!.GetValue<bool>());
+        Assert.False(reverted["hasOverrides"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task AStrictWalkRejectsAMalformedReferenceAtItsPathInsideANestedSetAndAComponentValue()
+    {
+        var (plugin, _) = MakePlugin(PaintFiles());
+        await using var app = App.Create(new AppOptions(Plugins: [plugin]));
+        await app.StartAsync();
+        var comps = SceneOverrides.BuildComponentMap(app.World.Registry);
+
+        var nested = new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["icicle.SceneOverrides"] = 1 },
+            entities: new Dictionary<string, SceneEntityOverride>
+            {
+                ["body"] = new(add: new Dictionary<string, JsonNode?>
+                {
+                    ["icicle.SceneOverrides"] = Obj(
+                        ("versions", Obj(("game.Render", 1))),
+                        ("entities", Obj(("sub", Obj(("set", Obj(("game.Render", Obj(("mat", "game.material:../escape")))))))))),
+                }),
+            });
+        var nestedError = Assert.Throws<SceneError>(() => SceneOverrides.Canonicalize(app.World, nested));
+        Assert.Equal("overrides.entities.body.add.icicle.SceneOverrides.entities.sub.set.game.Render.mat", nestedError.Path);
+
+        var valueError = Assert.Throws<SceneError>(() => SceneOverrides.WalkAssetLeaves(
+            comps, "game.Decals", Obj(("mats", new JsonArray(Paint, "game.material:../escape"))), strict: true, "entities.hull.game.Decals",
+            (_, value, _) => JsonValue.Create(app.Assets.CanonicalRef(value.GetValue<string>()))));
+        Assert.Equal("entities.hull.game.Decals.mats[1]", valueError.Path);
+    }
+
+    [Fact]
     public async Task ALenientWalkKeepsANestedSetThatIsNotValidAndReplacesEveryOtherLeaf()
     {
         var (plugin, _) = MakePlugin(PaintFiles());
@@ -216,7 +301,7 @@ public sealed class SceneOverrideAssetLeavesTests
     }
 
     [Fact]
-    public async Task ReferrersKeepAMalformedReferenceInsideANestedSetAsWritten()
+    public async Task ReferrersSkipAMalformedReferenceAtTopLevelAsInsideANestedSet()
     {
         var (plugin, _) = MakePlugin(PaintFiles());
         await using var app = App.Create(new AppOptions(Plugins: [plugin]));
@@ -226,9 +311,14 @@ public sealed class SceneOverrideAssetLeavesTests
         app.Step(1.0 / 60.0);
 
         var set = new SceneOverrideSet(
-            versions: new Dictionary<string, int> { ["game.Render"] = 1, ["icicle.SceneOverrides"] = 1 },
+            versions: new Dictionary<string, int> { ["game.Render"] = 1, ["game.Decals"] = 1, ["icicle.SceneOverrides"] = 1 },
             entities: new Dictionary<string, SceneEntityOverride>
             {
+                ["bad"] = new(set: new Dictionary<string, JsonNode?>
+                {
+                    ["game.Render"] = Obj(("mat", "game.material:../escape")),
+                    ["game.Decals"] = Obj(("mats", new JsonArray("game.material:../escape", Paint))),
+                }),
                 ["body"] = new(
                     set: new Dictionary<string, JsonNode?> { ["game.Render"] = Obj(("mat", Paint)) },
                     add: new Dictionary<string, JsonNode?>
@@ -240,8 +330,11 @@ public sealed class SceneOverrideAssetLeavesTests
             });
         var holder = app.World.Spawn(CoreComponents.SceneId.Init("holder"), SceneComponents.SceneOverrides.Init(set));
 
-        var referrer = Assert.Single(AssetReferrers.GetReferrers(app.World, paint), r => r.Entity == holder);
-        Assert.Equal("entities.body.set.game.Render.mat", referrer.Field);
+        var fields = AssetReferrers.GetReferrers(app.World, paint)
+            .Where(r => r.Entity == holder)
+            .Select(static r => r.Field!)
+            .ToArray();
+        Assert.Equal(["entities.bad.set.game.Decals.mats[1]", "entities.body.set.game.Render.mat"], fields);
     }
 
     [Fact]
