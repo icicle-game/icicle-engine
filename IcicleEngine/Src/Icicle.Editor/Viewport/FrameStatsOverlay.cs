@@ -88,6 +88,7 @@ public sealed class FrameStatsOverlay
         if (!_shown)
         {
             _shown = true;
+            _app.Profiles.Join();
             Changed();
         }
         _app.Profiles.Tick(now, spans: _groups.Has(StatGroups.Systems), gpu: _groups.Has(StatGroups.Gpu));
@@ -98,6 +99,7 @@ public sealed class FrameStatsOverlay
     {
         if (!_shown) return;
         _shown = false;
+        _app.Profiles.Leave();
         Forget();
         EditorAsync.Track(_app.HoldPassTimingAsync(_owner, false), "frame_stats.pass_timing");
         Changed();

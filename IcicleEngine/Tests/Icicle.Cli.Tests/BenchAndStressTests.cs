@@ -402,8 +402,10 @@ public sealed class BenchAndStressTests : IDisposable
     public async Task TidalStationRendersTheCauseway()
     {
         // Match the visitor's starting camera, then exercise the same controls as the Scene viewport.
+        var project = Path.Combine(RepoRoot(), "Templates/TidalStation");
+        var pickShot = Path.Combine(_tempRoot, "pick.png");
         var script = Path.Combine(_tempRoot, "scene.run");
-        await File.WriteAllTextAsync(script, """
+        await File.WriteAllTextAsync(script, $$"""
             format = "icicle.run@1"
             [[steps]]
             frame = 2
@@ -431,6 +433,11 @@ public sealed class BenchAndStressTests : IDisposable
             call = "render.set_view_mode"
             [steps.params]
             mode = "lit"
+            [[steps]]
+            frame = 7
+            call = "render.screenshot"
+            [steps.params]
+            path = "{{Path.GetRelativePath(project, pickShot).Replace('\\', '/')}}"
             [[steps]]
             frame = 7
             call = "render.pick"
@@ -471,11 +478,14 @@ public sealed class BenchAndStressTests : IDisposable
             [steps.expect]
             views = [{ path = "tide.scene", window = "viewport" }]
             """);
-        var (code, stdout, stderr) = await ExecAsync(["run", Path.Combine(RepoRoot(), "Templates/TidalStation"),
+        var (code, stdout, stderr) = await ExecAsync(["run", project,
             "--adapter", "software", "--config", "icicle.render={\"width\":320,\"height\":180}",
             "--script", script, "--frames", "10", "--out", _tempRoot, "--shot", "1:causeway", "--shot", "2:scene",
             "--shot", "3:triangles", "--shot", "4:clusters", "--shot", "5:lod", "--shot", "6:lit", "--shot", "8:moved"]);
-        Assert.True(code == 0, stdout + stderr);
+        // The temp directory goes with the test, so the frame the pick saw travels inside the message.
+        if (code != 0)
+            Assert.Fail($"{stdout}{stderr}\nFrame 7 before render.pick, PNG base64: " +
+                (File.Exists(pickShot) ? Convert.ToBase64String(File.ReadAllBytes(pickShot)) : "not written"));
         byte[] Image(string name) => NativePng.Decode(File.ReadAllBytes(Path.Combine(_tempRoot, name + ".png"))).Data;
         static int Colors(byte[] data)
         {

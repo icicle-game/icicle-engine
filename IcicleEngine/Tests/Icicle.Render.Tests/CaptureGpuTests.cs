@@ -299,9 +299,7 @@ public sealed class CaptureGpuTests
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new LoseableGpuHost(gpu);
-        // Disposal has begun but released nothing while this Plugin's dispose waits.
-        var holdDisposal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var held = new PluginDefinition("test.held", requires: [RenderPlugins.Default], dispose: (_, _) => new ValueTask(holdDisposal.Task));
+        var (held, release) = HeldDisposal();
         var (app, _) = await StartSceneAsync(host, held);
         Task? disposing = null;
         try
@@ -320,7 +318,78 @@ public sealed class CaptureGpuTests
         finally
         {
             host.CurrentDevice!.OnCreateCommandEncoder = null;
-            holdDisposal.TrySetResult();
+            release.TrySetResult();
+            await (disposing ?? app.DisposeAsync().AsTask());
+        }
+    }
+
+    // Disposal has begun but released nothing while this Plugin's dispose waits.
+    private static (PluginDefinition Plugin, TaskCompletionSource Release) HeldDisposal()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return (new PluginDefinition("test.held", requires: [RenderPlugins.Default], dispose: (_, _) => new ValueTask(release.Task)), release);
+    }
+
+    [Theory]
+    [InlineData("pick")]
+    [InlineData("probe bake")]
+    public async Task AFirstCaptureWhoseAppStartsDisposingDuringItsFirstDrawFailsBadStateInsteadOfDrawingAgain(string capture)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu);
+        var (held, release) = HeldDisposal();
+        var (app, _) = await StartSceneAsync(host, held);
+        Task? disposing = null;
+        try
+        {
+            // The first draw of a capture uses pipelines that had not settled before it began, so it draws again.
+            host.CurrentDevice!.OnCreateCommandEncoder = _ => disposing ??= app.DisposeAsync().AsTask();
+
+            var err = await Assert.ThrowsAsync<IcicleError>(() => CaptureAsync(app, capture));
+
+            Assert.Equal(IcicleErrorCodes.BadState, err.Code);
+        }
+        finally
+        {
+            host.CurrentDevice!.OnCreateCommandEncoder = null;
+            release.TrySetResult();
+            await (disposing ?? app.DisposeAsync().AsTask());
+        }
+    }
+
+    [Theory]
+    [InlineData("screenshot")]
+    [InlineData("pick")]
+    [InlineData("thumbnail")]
+    [InlineData("probe bake")]
+    public async Task ACaptureWhoseAppStartsDisposingDuringItsDrawFailsBadStateWithoutReadingBack(string capture)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu);
+        var (held, release) = HeldDisposal();
+        var (app, _) = await StartSceneAsync(host, held);
+        Task? disposing = null;
+        var readAfter = false;
+        try
+        {
+            // A first capture settles its pipelines, so the second draws once and then reads back.
+            await CaptureAsync(app, capture);
+            host.CurrentDevice!.OnCreateCommandEncoder = label =>
+            {
+                if (label?.EndsWith(" readback", StringComparison.Ordinal) == true) readAfter |= disposing is not null;
+                else disposing ??= app.DisposeAsync().AsTask();
+            };
+
+            var err = await Assert.ThrowsAsync<IcicleError>(() => CaptureAsync(app, capture, thumbnailSize: 48));
+
+            Assert.Equal(IcicleErrorCodes.BadState, err.Code);
+            Assert.NotNull(disposing);
+            Assert.False(readAfter, $"the {capture} read back after its App's disposal began");
+        }
+        finally
+        {
+            host.CurrentDevice!.OnCreateCommandEncoder = null;
+            release.TrySetResult();
             await (disposing ?? app.DisposeAsync().AsTask());
         }
     }
