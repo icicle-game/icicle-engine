@@ -112,53 +112,166 @@ public sealed class AppPollTests
         Assert.Equal([1], applied);
     }
 
-    [Fact]
-    public void ProfileReadersShareOneCursorAndEachReadAsksForWhatAnyReaderAskedSinceTheLastOne()
+    // An App that has made `made()` Steps and as many GPU frames, numbered from 0, read back like RingFeed.ReadSince.
+    private static (AppSession App, CorePanelTestHarness.RecordingRpc Rpc) ProfiledApp(Func<long> made)
     {
         var rpc = new CorePanelTestHarness.RecordingRpc
         {
-            Handler = (_, method, _) => Task.FromResult<JsonNode?>(method switch
+            Handler = (_, method, p) =>
             {
-                "perf.profiles" => new JsonObject { ["cursor"] = 7, ["profiles"] = new JsonArray(new JsonObject { ["step"] = 6 }) },
-                "render.gpu_profiles" => new JsonObject { ["cursor"] = 3, ["profiles"] = new JsonArray(), ["gpuUnavailable"] = "unsupported" },
-                _ => new JsonObject(),
-            }),
+                if (method is not ("perf.profiles" or "render.gpu_profiles"))
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+                var at = p!["since"]?.GetValue<long>() ?? 0;
+                var limit = p["limit"]!.GetValue<int>();
+                var profiles = new JsonArray();
+                for (; at < made() && profiles.Count < limit; at++) profiles.Add((JsonNode?)new JsonObject { ["step"] = at });
+                var answer = new JsonObject { ["cursor"] = at, ["profiles"] = profiles };
+                if (method == "render.gpu_profiles") answer["gpuUnavailable"] = "unsupported";
+                return Task.FromResult<JsonNode?>(answer);
+            },
         };
-        var app = new AppSession(new AppSessionOptions("main", rpc.Connect, new SelectionModel(), () => 0.0));
+        return (new AppSession(new AppSessionOptions("main", rpc.Connect, new SelectionModel(), () => 0.0)), rpc);
+    }
+
+    private static long[] Cpu(IEnumerable<ProfileBatch> batches) =>
+        [.. batches.SelectMany(b => b.Cpu ?? []).Select(p => p!["step"]!.GetValue<long>())];
+
+    private static long[] Gpu(IEnumerable<ProfileBatch> batches) =>
+        [.. batches.SelectMany(b => b.Gpu ?? []).Select(p => p!["step"]!.GetValue<long>())];
+
+    [Fact]
+    public void ProfileReadersShareOneCursorAndEachReadAsksForWhatAnyReaderAskedSinceTheLastOne()
+    {
+        var made = 5L;
+        var (app, rpc) = ProfiledApp(() => made);
         var first = new List<ProfileBatch>();
         var second = new List<ProfileBatch>();
         app.Profiles.OnRead(first.Add);
         app.Profiles.OnRead(second.Add);
+        app.Profiles.Join();
+        app.Profiles.Join();
 
         app.Profiles.Tick(0.0, spans: false, gpu: false);
         app.Profiles.Tick(0.0, spans: true, gpu: true);
+        made = 7;
         app.Profiles.Tick(AppSession.StatsMs, spans: false, gpu: false);
         app.Forget();
         app.Profiles.Tick(AppSession.StatsMs + 1.0, spans: false, gpu: false);
 
         var reads = rpc.Calls.Where(c => c.Method == "perf.profiles").Select(c => c.Params!).ToList();
         Assert.Equal(3, reads.Count);
-        Assert.False(reads[0]["spans"]!.GetValue<bool>());
         Assert.Null(reads[0]["since"]);
+        Assert.Equal(300, reads[0]["limit"]!.GetValue<int>());
         Assert.True(reads[1]["spans"]!.GetValue<bool>());
-        Assert.Equal(7, reads[1]["since"]!.GetValue<long>());
+        Assert.Equal(5, reads[1]["since"]!.GetValue<long>());
         Assert.Null(reads[2]["since"]);
-        Assert.Single(rpc.Calls, c => c.Method == "render.gpu_profiles");
+        var gpuRead = Assert.Single(rpc.Calls, c => c.Method == "render.gpu_profiles").Params!;
+        Assert.Null(gpuRead["since"]);
+        Assert.Equal(300, gpuRead["limit"]!.GetValue<int>());
         Assert.Empty(rpc.Rejected);
 
-        Assert.Equal(3, first.Count);
         Assert.Equal(first, second);
-        Assert.Null(first[0].Gpu);
-        Assert.True(first[1].Spans);
-        Assert.True(first[1].GpuUnsupported);
-        Assert.Equal(6, first[1].Cpu![0]!["step"]!.GetValue<int>());
+        Assert.Equal([5, 6], Cpu(first));
+        Assert.True(first.Single(b => b.Cpu is not null).Spans);
+        Assert.Empty(Gpu(first));
     }
 
     [Fact]
-    public void AStatsOverlayReadsOnlyWhileShown()
+    public void TheFirstReadOnlySetsTheCursorsAndTheSecondReadsProfilesReachTheReader()
     {
-        var rpc = new CorePanelTestHarness.RecordingRpc();
-        var app = new AppSession(new AppSessionOptions("main", rpc.Connect, new SelectionModel(), () => 0.0));
+        var made = 5L;
+        var (app, _) = ProfiledApp(() => made);
+        var read = new List<ProfileBatch>();
+        app.Profiles.OnRead(read.Add);
+        app.Profiles.Join();
+
+        app.Profiles.Tick(0.0, spans: false, gpu: true);
+        Assert.Empty(Cpu(read));
+        Assert.Empty(Gpu(read));
+
+        made = 7;
+        app.Profiles.Tick(AppSession.StatsMs, spans: false, gpu: true);
+        Assert.Equal([5, 6], Cpu(read));
+        Assert.Equal([5, 6], Gpu(read));
+        Assert.True(read[^1].GpuUnsupported);
+    }
+
+    [Fact]
+    public void WhatTheAppMakesWhileNoReaderReadsNeverArrives()
+    {
+        var made = 5L;
+        var (app, _) = ProfiledApp(() => made);
+        var read = new List<ProfileBatch>();
+        app.Profiles.OnRead(read.Add);
+        app.Profiles.Join();
+        app.Profiles.Tick(0.0, spans: false, gpu: true);
+        made = 6;
+        app.Profiles.Tick(AppSession.StatsMs, spans: false, gpu: true);
+
+        app.Profiles.Leave();
+        made = 9;
+        app.Profiles.Join();
+        app.Profiles.Tick(2 * AppSession.StatsMs, spans: false, gpu: true);
+        made = 10;
+        app.Profiles.Tick(3 * AppSession.StatsMs, spans: false, gpu: true);
+
+        Assert.Equal([5, 9], Cpu(read));
+        Assert.Equal([5, 9], Gpu(read));
+
+        app.Profiles.Leave();
+        Assert.Throws<InvalidOperationException>(app.Profiles.Leave);
+        Assert.Throws<InvalidOperationException>(() => app.Profiles.Tick(4 * AppSession.StatsMs, spans: false, gpu: true));
+    }
+
+    [Fact]
+    public void AReaderJoiningBesideALiveOneGetsOnlyLaterBatchesAndTheLiveOneKeepsItsCursor()
+    {
+        var made = 5L;
+        var (app, rpc) = ProfiledApp(() => made);
+        var live = new List<ProfileBatch>();
+        app.Profiles.OnRead(live.Add);
+        app.Profiles.Join();
+        app.Profiles.Tick(0.0, spans: false, gpu: false);
+        made = 6;
+        app.Profiles.Tick(AppSession.StatsMs, spans: false, gpu: false);
+
+        var late = new List<ProfileBatch>();
+        app.Profiles.OnRead(late.Add);
+        app.Profiles.Join();
+        made = 7;
+        app.Profiles.Tick(2 * AppSession.StatsMs, spans: false, gpu: false);
+
+        Assert.Equal([5, 6], Cpu(live));
+        Assert.Equal([6], Cpu(late));
+        Assert.Equal([null, 5, 6], rpc.Calls.Where(c => c.Method == "perf.profiles").Select(c => c.Params!["since"]?.GetValue<long>()));
+    }
+
+    [Fact]
+    public void GpuFramesMadeWhileNoReadAsksForThemNeverArrive()
+    {
+        var made = 5L;
+        var (app, _) = ProfiledApp(() => made);
+        var read = new List<ProfileBatch>();
+        app.Profiles.OnRead(read.Add);
+        app.Profiles.Join();
+        app.Profiles.Tick(0.0, spans: false, gpu: true);
+        made = 6;
+        app.Profiles.Tick(AppSession.StatsMs, spans: false, gpu: true);
+        made = 7;
+        app.Profiles.Tick(2 * AppSession.StatsMs, spans: false, gpu: false);
+        made = 8;
+        app.Profiles.Tick(3 * AppSession.StatsMs, spans: false, gpu: true);
+        made = 9;
+        app.Profiles.Tick(4 * AppSession.StatsMs, spans: false, gpu: true);
+
+        Assert.Equal([5, 6, 7, 8], Cpu(read));
+        Assert.Equal([5, 8], Gpu(read));
+    }
+
+    [Fact]
+    public void AStatsOverlayReadsOnlyWhileShownAndStartsAfreshWhenShownAgain()
+    {
+        var (app, rpc) = ProfiledApp(() => 5);
         var overlay = new FrameStatsOverlay(app, "viewport.stats", new StatGroups(), () => { });
 
         overlay.Frame(0.0, shown: true);
@@ -169,6 +282,9 @@ public sealed class AppPollTests
         overlay.Frame(1000.0, shown: false);
         overlay.Frame(2000.0, shown: false);
         Assert.Empty(rpc.Calls);
+
+        overlay.Frame(3000.0, shown: true);
+        Assert.Null(Assert.Single(rpc.Calls, c => c.Method == "perf.profiles").Params!["since"]);
     }
 
     public static TheoryData<Exception, bool, bool> Failures() => new()
@@ -213,6 +329,9 @@ public sealed class AppPollTests
             var method = parsed["method"]!.GetValue<string>();
             methods.Add(method);
             if (method != "perf.profiles") return Task.FromResult<string?>(Reply(parsed["id"]?.DeepClone(), new JsonObject()));
+            // The first read only sets the cursor; the second is the one that answers late.
+            if (methods.Count(m => m == "perf.profiles") == 1)
+                return Task.FromResult<string?>(Reply(parsed["id"]?.DeepClone(), new JsonObject { ["cursor"] = 1, ["profiles"] = new JsonArray() }));
             profilesId = parsed["id"]?.DeepClone();
             return profiles.Task;
         }, new SelectionModel(), () => 0.0));
@@ -221,8 +340,10 @@ public sealed class AppPollTests
         var overlay = new FrameStatsOverlay(app, "viewport.stats", groups, () => { });
 
         pump.RunScoped(() => overlay.Frame(0.0, shown: true));
+        pump.RunScoped(() => overlay.Frame(AppSession.StatsMs, shown: true));
         pump.Drain();
         var built = overlay.Version;
+        var statsReads = methods.Count(m => m == "render.frame_stats");
         // Answered on a thread of its own, as a real transport answers.
         var answering = new Thread(() => profiles.SetResult(Reply(profilesId, new JsonObject
         {
@@ -243,7 +364,7 @@ public sealed class AppPollTests
         Assert.True(overlay.Version > built);
         var tables = overlay.BuildTables(CorePanelTestHarness.DefaultTokens(), MessageCatalog.EnUs, 600.0, 800.0);
         Assert.True(Has(tables, "schedule-update"));
-        Assert.Single(methods, m => m == "render.frame_stats");
+        Assert.Equal(statsReads, methods.Count(m => m == "render.frame_stats"));
     }
 
     private static bool Has(UiNode? node, string key) =>

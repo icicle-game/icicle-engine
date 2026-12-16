@@ -5,26 +5,26 @@ namespace Icicle.Editor;
 /// <summary>
 /// One read of an App's profiles: its new Step Profiles (<c>perf.profiles</c>, with System spans when
 /// <paramref name="Spans"/>) and, when they were read, its new GPU Frame Profiles (<c>render.gpu_profiles</c>).
-/// A list is <see langword="null"/> when it was not read or its read failed.
+/// A list is <see langword="null"/> when it was not read, its read failed, or the read only set its cursor.
 /// </summary>
 public sealed record ProfileBatch(JsonArray? Cpu, bool Spans, JsonArray? Gpu, bool GpuUnsupported);
 
 /// <summary>
-/// One App's Step Profiles and GPU Frame Profiles, read with one cursor each for all its readers: while any reader
-/// ticks it, it reads at most every <see cref="AppSession.StatsMs"/> and hands each batch to every reader. A read asks
-/// for System spans, or for GPU Frame Profiles, when a reader asked for them since the last read.
+/// One App's Step Profiles and GPU Frame Profiles, read with one cursor each for all its readers: while any joined
+/// reader ticks it, it reads at most every <see cref="AppSession.StatsMs"/> and hands each batch to every reader. A read
+/// asks for System spans, or for GPU Frame Profiles, when a reader asked for them since the last read.
+/// It never back-fills: the first reader to join after none, a replaced App, and a read that skipped GPU Frame Profiles
+/// drop the cursor, and a read without a cursor only moves it to the end, so readers get only what is read from then on.
 /// </summary>
 public sealed class ProfileFeed
 {
-    /// <summary>Most Step Profiles one read returns: all the App keeps.</summary>
-    public const int CpuLimit = 300;
-
-    /// <summary>Most GPU Frame Profiles one read returns.</summary>
-    public const int GpuLimit = 120;
+    /// <summary>Most profiles of each kind one read returns: all the App keeps, so a read without a cursor reaches the end.</summary>
+    public const int Limit = 300;
 
     private readonly AppSession _app;
     private readonly AppPoll _poll;
     private readonly List<Action<ProfileBatch>> _readers = [];
+    private int _joined;
     private long? _cpuSince;
     private long? _gpuSince;
     private bool _spans;
@@ -34,11 +34,7 @@ public sealed class ProfileFeed
     {
         _app = app;
         _poll = app.Poll("profiles.poll", AppSession.StatsMs, ReadAsync, Apply);
-        app.OnReplaced(() =>
-        {
-            _cpuSince = null;
-            _gpuSince = null;
-        });
+        app.OnReplaced(DropCursors);
     }
 
     /// <summary>Hands every batch read from now on to <paramref name="reader"/>.</summary>
@@ -48,15 +44,37 @@ public sealed class ProfileFeed
         _readers.Add(reader);
     }
 
-    /// <summary>Once per frame for each reader while what it feeds is shown.</summary>
+    /// <summary>A reader starts reading. The first after none starts afresh: nothing made before reaches any reader.</summary>
+    public void Join()
+    {
+        if (_joined++ > 0) return;
+        _poll.Forget();
+        DropCursors();
+    }
+
+    /// <summary>A reader stops reading. What the App makes while no reader is joined reaches no reader.</summary>
+    public void Leave()
+    {
+        if (_joined == 0) throw new InvalidOperationException("ProfileFeed.Leave without a matching Join.");
+        _joined--;
+    }
+
+    /// <summary>Once per frame for each joined reader while what it feeds is shown.</summary>
     public void Tick(double now, bool spans, bool gpu)
     {
+        if (_joined == 0) throw new InvalidOperationException("ProfileFeed.Tick without a joined reader.");
         _spans |= spans;
         _gpu |= gpu;
         _poll.Tick(now);
     }
 
-    private sealed record Answer(bool Spans, JsonObject? Cpu, JsonObject? Gpu);
+    private void DropCursors()
+    {
+        _cpuSince = null;
+        _gpuSince = null;
+    }
+
+    private sealed record Answer(bool Spans, JsonObject? Cpu, bool CpuFirst, JsonObject? Gpu, bool GpuFirst);
 
     private async Task<Answer> ReadAsync()
     {
@@ -64,29 +82,36 @@ public sealed class ProfileFeed
         var gpu = _gpu;
         _spans = false;
         _gpu = false;
-        var cpuParams = new JsonObject { ["limit"] = CpuLimit, ["spans"] = spans };
+        // GPU frames made while no read asked for them must not arrive with a later one.
+        if (!gpu) _gpuSince = null;
+        var cpuFirst = _cpuSince is null;
+        var gpuFirst = gpu && _gpuSince is null;
+        var cpuParams = new JsonObject { ["limit"] = Limit, ["spans"] = spans && !cpuFirst };
         if (_cpuSince is { } cpuSince) cpuParams["since"] = cpuSince;
         var cpuTask = TryCallAsync("perf.profiles", cpuParams);
         var gpuTask = Task.FromResult<JsonObject?>(null);
         if (gpu)
         {
-            var gpuParams = new JsonObject { ["limit"] = GpuLimit };
+            var gpuParams = new JsonObject { ["limit"] = Limit };
             if (_gpuSince is { } gpuSince) gpuParams["since"] = gpuSince;
             gpuTask = TryCallAsync("render.gpu_profiles", gpuParams);
         }
         await Task.WhenAll(cpuTask, gpuTask);
-        return new Answer(spans, cpuTask.Result, gpuTask.Result);
+        return new Answer(spans, cpuTask.Result, cpuFirst, gpuTask.Result, gpuFirst);
     }
 
     private void Apply(Answer answer)
     {
         if (JsonNodeHelpers.TryGetInt64(answer.Cpu?["cursor"], out var cpuCursor)) _cpuSince = cpuCursor;
         if (JsonNodeHelpers.TryGetInt64(answer.Gpu?["cursor"], out var gpuCursor)) _gpuSince = gpuCursor;
+        // A list read without a cursor only sets it: what it returned was made before any reader read it.
+        var cpu = answer.CpuFirst ? null : answer.Cpu;
+        var gpu = answer.GpuFirst ? null : answer.Gpu;
         var batch = new ProfileBatch(
-            answer.Cpu?["profiles"] as JsonArray,
+            cpu?["profiles"] as JsonArray,
             answer.Spans,
-            answer.Gpu is null ? null : answer.Gpu["profiles"] as JsonArray ?? [],
-            JsonNodeHelpers.TryGetString(answer.Gpu?["gpuUnavailable"], out var why) && why == "unsupported");
+            gpu is null ? null : gpu["profiles"] as JsonArray ?? [],
+            JsonNodeHelpers.TryGetString(gpu?["gpuUnavailable"], out var why) && why == "unsupported");
         foreach (var reader in _readers) reader(batch);
     }
 
