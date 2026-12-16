@@ -720,6 +720,62 @@ public sealed class WorldStreamingTests
     }
 
     [Fact]
+    public async Task CascadeReleaseSkipsAMalformedOverrideReferenceHeldByAnotherEntity()
+    {
+        var texKind = AssetKindDefinition.DefineSync("game.tex", static (b, _) => Encoding.UTF8.GetString(b), extensions: [".tex"]);
+        var propComp = ComponentDefinition.Define("game.Prop", ComponentSchema.Create(("tex", FieldSchema.AssetRef("game.tex"))));
+        const string zone = """
+            id = "zm11111111"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Prop" = 1
+
+            [[entities]]
+            id = "u"
+            [entities.components."game.Prop"]
+            tex = "game.tex:tm11111111"
+            """;
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["Assets/Unique.tex"] = "id = \"tm11111111\"\nunique",
+            ["Assets/Zone.scene"] = zone,
+        });
+        var plugin = new PluginDefinition("game.malformed", register: [texKind, propComp, src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [WorldStreamingPlugin.Instance, plugin]));
+        await app.StartAsync();
+
+        var source = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            WorldStreamingComponents.StreamingSource.Init());
+        var sub = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            VolumeComponents.Volume.Init(),
+            WorldStreamingComponents.SubScene.Init(("scene", "icicle.scene:zm11111111"), ("loadRadius", 10f), ("unloadRadius", 15f), ("cascadeRelease", true)));
+        app.World.Spawn(
+            CoreComponents.SceneId.Init("holder"),
+            SceneComponents.SceneOverrides.Init(new SceneOverrideSet(
+                versions: new Dictionary<string, int> { ["game.Prop"] = 1 },
+                entities: new Dictionary<string, SceneEntityOverride>
+                {
+                    ["ghost"] = new(set: new Dictionary<string, JsonNode?> { ["game.Prop"] = new JsonObject { ["tex"] = "game.tex:../escape" } }),
+                })));
+
+        app.Step(1.0 / 60.0);
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+        Assert.Equal("loaded", app.World.Get(sub, WorldStreamingComponents.SubSceneState)!["state"]);
+
+        app.World.Insert(source, CoreComponents.Transform.Init(("translation", new[] { 50f, 0f, 0f })));
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+        Assert.Equal("unloaded", app.World.Get(sub, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal(AssetState.Released, app.Assets.GetInfo("icicle.scene:zm11111111")!.State);
+        Assert.Equal(AssetState.Released, app.Assets.GetInfo("game.tex:tm11111111")!.State);
+    }
+
+    [Fact]
     public async Task StreamingStatusPinUndoEditModeAndRedrawRequestsWorkDeterministically()
     {
         var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
@@ -2077,5 +2133,162 @@ public sealed class WorldStreamingTests
         Assert.Equal(AssetState.Released, app.Assets.GetInfo("icicle.scene:sd10000004")!.State);
         Assert.Equal(AssetState.Ready, app.Assets.GetInfo("icicle.scene:sd10000002")!.State);
         Assert.Equal(AssetState.Ready, app.Assets.GetInfo("game.texture:sd10000001")!.State);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancelledUnloadOfAFailedSceneCascadeReleasesItUnlessAnotherActiveSubSceneHoldsIt(bool anotherHolder)
+    {
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["Assets/Zone.scene"] = MakeSimpleZoneScene("cw10000001", 6),
+        });
+        var gated = new GatedAssetSource("game.gated", "Gated/", new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            ["Blocker.scene"] = Encoding.UTF8.GetBytes(MakeSimpleZoneScene("cw10000002", 1)),
+        });
+        gated.Gate("Blocker.scene");
+        var plugin = new PluginDefinition("game.cancel_failed", register: [src, gated]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [WorldStreamingPlugin.Instance, plugin]));
+        await app.StartAsync();
+
+        app.World.InsertResource(
+            WorldStreamingResources.Config,
+            ("enabled", true),
+            ("maxConcurrentLoads", 1u),
+            ("maxSpawnEntitiesPerStep", 64u),
+            ("maxDespawnEntitiesPerStep", 1u),
+            ("editModeStream", false));
+
+        var source = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            WorldStreamingComponents.StreamingSource.Init());
+        var zone = app.World.Spawn(
+            CoreComponents.SceneId.Init("zone"),
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            VolumeComponents.Volume.Init(),
+            WorldStreamingComponents.SubScene.Init(
+                ("scene", "icicle.scene:cw10000001"),
+                ("loadRadius", 20f),
+                ("unloadRadius", 40f),
+                ("cascadeRelease", true)));
+        Entity? holder = anotherHolder
+            ? app.World.Spawn(
+                CoreComponents.SceneId.Init("holder"),
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+                VolumeComponents.Volume.Init(),
+                WorldStreamingComponents.SubScene.Init(("scene", "icicle.scene:cw10000001"), ("pin", true)))
+            : null;
+
+        for (var i = 0; i < 5; i++)
+        {
+            app.Step(1.0 / 60.0);
+            await app.Assets.SettledAsync();
+        }
+        Assert.Equal("loaded", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+        if (holder is { } h0) Assert.Equal("loaded", app.World.Get(h0, WorldStreamingComponents.SubSceneState)!["state"]);
+
+        // Leave range: the zone unloads one Entity per Step.
+        app.World.Insert(source, CoreComponents.Transform.Init(("translation", new[] { 500f, 0f, 0f })));
+        app.Step(1.0 / 60.0);
+        Assert.Equal("unloading", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+
+        // The Scene fails to reload, and a pinned Sub-Scene whose load never finishes takes the only load slot.
+        src.SetText("Assets/Zone.scene", "not a scene [[[");
+        app.Assets.Reload("icicle.scene:cw10000001");
+        await app.Assets.SettledAsync();
+        var blocker = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            VolumeComponents.Volume.Init(),
+            WorldStreamingComponents.SubScene.Init(("scene", "icicle.scene:Gated/Blocker.scene"), ("pin", true)));
+        app.Step(1.0 / 60.0);
+        Assert.Equal(AssetState.Failed, app.Assets.GetInfo("icicle.scene:cw10000001")!.State);
+        Assert.Equal("unloading", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal("loading", app.World.Get(blocker, WorldStreamingComponents.SubSceneState)!["state"]);
+
+        // Re-enter mid-unload: the Failed Scene cannot be respawned, so the unload finishes now and nothing re-requests it.
+        app.World.Insert(source, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })));
+        app.Step(1.0 / 60.0);
+        Assert.Equal("unloaded", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Empty(app.World.Children(zone));
+        app.Step(1.0 / 60.0);
+        Assert.Equal(
+            anotherHolder ? AssetState.Failed : AssetState.Released,
+            app.Assets.GetInfo("icicle.scene:cw10000001")!.State);
+        Assert.Equal("unloaded", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+
+        gated.Release("Blocker.scene");
+        await app.Assets.SettledAsync();
+    }
+
+    [Fact]
+    public async Task CancelledUnloadOfAFailedSceneWithAFreeLoadSlotRetriesItInTheSameStepWithoutReleasingIt()
+    {
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["Assets/Zone.scene"] = MakeSimpleZoneScene("cw10000003", 6),
+        });
+        var plugin = new PluginDefinition("game.cancel_failed_retry", register: [src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [WorldStreamingPlugin.Instance, plugin]));
+        await app.StartAsync();
+
+        app.World.InsertResource(
+            WorldStreamingResources.Config,
+            ("enabled", true),
+            ("maxConcurrentLoads", 4u),
+            ("maxSpawnEntitiesPerStep", 64u),
+            ("maxDespawnEntitiesPerStep", 1u),
+            ("editModeStream", false));
+
+        var source = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            WorldStreamingComponents.StreamingSource.Init());
+        var zone = app.World.Spawn(
+            CoreComponents.SceneId.Init("zone"),
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            VolumeComponents.Volume.Init(),
+            WorldStreamingComponents.SubScene.Init(
+                ("scene", "icicle.scene:cw10000003"),
+                ("loadRadius", 20f),
+                ("unloadRadius", 40f),
+                ("cascadeRelease", true)));
+
+        for (var i = 0; i < 3; i++)
+        {
+            app.Step(1.0 / 60.0);
+            await app.Assets.SettledAsync();
+        }
+        Assert.Equal("loaded", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+
+        app.World.Insert(source, CoreComponents.Transform.Init(("translation", new[] { 500f, 0f, 0f })));
+        app.Step(1.0 / 60.0);
+        var good = src.TryGetText("Assets/Zone.scene", out var text) ? text : throw new InvalidOperationException("Zone.scene is missing.");
+        src.SetText("Assets/Zone.scene", "not a scene [[[");
+        app.Assets.Reload("icicle.scene:cw10000003");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+        Assert.Equal(AssetState.Failed, app.Assets.GetInfo("icicle.scene:cw10000003")!.State);
+        Assert.Equal("unloading", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+
+        // The file is fixed without a reload: only a retry by the re-entering Sub-Scene can load it again.
+        src.SetText("Assets/Zone.scene", good);
+        var handle = app.Assets.Lookup("icicle.scene:cw10000003")!.Value;
+        var cursor = app.Assets.Changes.End;
+        app.World.Insert(source, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })));
+        app.Step(1.0 / 60.0);
+        Assert.Equal("loading", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal(AssetState.Loading, app.Assets.GetInfo("icicle.scene:cw10000003")!.State);
+
+        for (var i = 0; i < 3; i++)
+        {
+            await app.Assets.SettledAsync();
+            app.Step(1.0 / 60.0);
+        }
+        Assert.Equal("loaded", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal(6, app.World.Children(zone).Count);
+        Assert.Empty(app.Assets.Changes.ReadSince(cursor, where: c => c.Handle == handle && c.Event == "released").Records);
     }
 }
