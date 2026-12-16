@@ -537,7 +537,8 @@ public sealed class ConsoleAndProfilerTests
                 _ => new JsonObject(),
             });
         }, out _);
-        var panel = new ProfilerPanel(new ProfilerOptions(() => session, () => { }));
+        var shown = session;
+        var panel = new ProfilerPanel(new ProfilerOptions(() => shown, () => { }));
         var (registry, _, _) = CreateCommands();
         panel.Register(registry);
         var now = 0.0;
@@ -554,6 +555,15 @@ public sealed class ConsoleAndProfilerTests
         Frame();
         Frame();
         Assert.Equal(2, panel.State().Frames);
+
+        // Showing another App leaves this one's feed, so coming back starts afresh too.
+        shown = CreateRpcSession("play", (_, _) => Task.FromResult<JsonNode?>(new JsonObject()), out _);
+        Frame();
+        made += 10;
+        shown = session;
+        Frame();
+        Frame();
+        Assert.Equal(1, panel.State().Frames);
     }
 
     // Frames the shown panel a poll interval apart until the condition holds.
