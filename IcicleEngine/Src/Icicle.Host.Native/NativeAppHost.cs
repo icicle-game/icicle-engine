@@ -39,7 +39,6 @@ public sealed record AppLaunchInputs
 {
     /// <summary>Project directory path, standalone <c>.cs</c> file path, or <see langword="null"/> when supplying <see cref="GamePlugin"/> or starting editor-only.</summary>
     public string? GamePath { get; init; }
-    public string? StorageId { get; init; }
     /// <summary>Pre-built static Game <see cref="IPlugin"/> (or bundled project plugin).</summary>
     public IPlugin? GamePlugin { get; init; }
     /// <summary>Optional factory invoked on each build/rebuild when hosting a programmatic plugin.</summary>

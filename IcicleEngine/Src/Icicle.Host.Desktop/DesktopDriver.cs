@@ -79,30 +79,21 @@ public sealed class DesktopAppHost : IAsyncDisposable
     public DesktopAudio? Audio => _audio;
     internal DesktopWindowThread Thread => _thread;
 
-    public static string DefaultDesktopAppName(string? title, AppLaunchInputs app)
+    /// <summary>The store of a launch without a Project, named after its Game: the Plugin name, else the <c>.cs</c> stem, else <c>icicle</c>.</summary>
+    private static string DefaultDesktopAppName(AppLaunchInputs app)
     {
-        if (!string.IsNullOrWhiteSpace(title) && !string.Equals(title, "Icicle Desktop", StringComparison.Ordinal))
-            return title;
         if (app.GamePlugin is not null && !string.IsNullOrEmpty(app.GamePlugin.Name))
             return app.GamePlugin.Name;
         if (!string.IsNullOrEmpty(app.GamePath))
         {
-            var resolved = Path.GetFullPath(app.GamePath);
-            var stem = Path.GetFileNameWithoutExtension(resolved);
+            var stem = Path.GetFileNameWithoutExtension(Path.GetFullPath(app.GamePath));
             if (!string.IsNullOrEmpty(stem)) return stem;
-        }
-        if (!string.IsNullOrEmpty(app.Root))
-        {
-            var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(app.Root)));
-            if (!string.IsNullOrEmpty(name)) return name;
         }
         return "icicle";
     }
 
-    private static NativeStorage ProjectStorage(string id) => new(appName: PlayerStorage.StoreName(id));
-
-    public static NativeStorage PlayerStorageFor(string? title, AppLaunchInputs app) =>
-        app.StorageId is { } id ? ProjectStorage(id) : new NativeStorage(appName: DefaultDesktopAppName(title, app));
+    /// <summary>A Project's own store, named only by its storage ID.</summary>
+    public static NativeStorage ProjectStorage(string storageId) => new(appName: PlayerStorage.StoreName(storageId));
 
     public static Task<DesktopAppHost> CreateAsync(
         DesktopAppHostOptions options,
@@ -164,7 +155,7 @@ public sealed class DesktopAppHost : IAsyncDisposable
             };
             var fontFallback = SystemFontFallback.Create();
             audio = DesktopAudio.Create(addon, headlessNull: options.Window.Headless, thread);
-            var storage = new NativeStorage(appName: DefaultDesktopAppName(options.Window.Title, options.App));
+            var storage = new NativeStorage(appName: DefaultDesktopAppName(options.App));
             var input = new InputFocusRouter(
                 presenter,
                 window.Input,
