@@ -281,13 +281,7 @@ public static class EditorPlugin
                 Game: _game,
                 Save: SaveSettingAsync,
                 Changed: RebuildShell,
-                Leaving: async () =>
-                {
-                    // Only a start clones main, so only a start waits for main to run the latest code, and may be refused.
-                    var starting = _play.Stopped;
-                    await CancelGesturesAsync();
-                    if (starting) await _code.CurrentAsync();
-                },
+                Leaving: LeavingAsync,
                 Toast: AddToast));
             _play.OnEntered(HandlePlayStarted);
             _play.OnLeft(HandlePlayStopped);
@@ -1141,6 +1135,14 @@ public static class EditorPlugin
                 : _play.Stopped
                     ? null
                     : static m => m.Get(I18nKeys.CommandsAvailableWhileNotPlaying);
+
+        private async Task LeavingAsync()
+        {
+            // Only a start clones main, so only a start waits for main to run the latest code, and may be refused.
+            var starting = _play.Stopped;
+            await CancelGesturesAsync();
+            if (starting) await _code.CurrentAsync();
+        }
 
         private void HandlePlayStarted()
         {
