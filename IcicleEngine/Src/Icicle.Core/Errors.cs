@@ -89,6 +89,17 @@ public sealed class IcicleError : Exception
             $"{edit} failed ({failure.Message}) and could not {undo} ({undoFailure.Message}); the World keeps part of it.",
             innerException: undoFailure);
 
+    /// <summary>
+    /// An edit that failed and whose undo (<paramref name="undo"/>, after "could not") could not respawn a Scene Instance: it
+    /// is left unspawned with its previous Scene Overrides, as an instance that cannot spawn at load is, and named in <c>data.entity</c>.
+    /// </summary>
+    internal static IcicleError LeftUnspawned(string edit, string undo, Exception failure, SceneOverrides.Unspawned unspawned) =>
+        new(
+            IcicleErrorCodes.BadState,
+            $"{edit} failed ({failure.Message}) and could not {undo} ({unspawned.Why}); Scene Instance {unspawned.Instance} is left unspawned with its previous Scene Overrides.",
+            new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(unspawned.Instance) },
+            innerException: unspawned.Error);
+
     public static IcicleError Conflict(string path, string why) =>
         new(
             IcicleErrorCodes.Conflict,

@@ -3137,7 +3137,6 @@ public sealed class SceneOverridesAndVariantsTests
         app.Step(1.0 / 60.0);
         app.Step(1.0 / 60.0);
         Assert.Equal(12, (int)app.World.Get(app.World.FindBySceneId("outer/child/unit")!.Value, armor)!["value"]!);
-        var spawnedBefore = app.World.Get(outer, SceneComponents.SpawnedScene)!;
 
         // The nested Scene changes under the instance before it respawns.
         src.SetText("assets/inner.scene", innerHealthy);
@@ -3153,8 +3152,132 @@ public sealed class SceneOverridesAndVariantsTests
 
         Assert.Equal(IcicleErrorCodes.BadState, error.Code);
         Assert.Contains("could not respawn", error.Message, StringComparison.Ordinal);
+        Assert.Contains($"Scene Instance {outer} is left unspawned", error.Message, StringComparison.Ordinal);
+        Assert.Equal(outer.Raw, error.Data!["entity"]!.GetValue<ulong>());
         Assert.Equal(prior.ContentHash, app.World.GetObject<SceneOverrideSet>(outer, SceneComponents.SceneOverrides)!.ContentHash);
-        Assert.Equal(spawnedBefore, app.World.Get(outer, SceneComponents.SpawnedScene)!);
+        Assert.Equal(0u, (uint)app.World.Get(outer, SceneComponents.SpawnedScene)!["spawn"]!);
+        Assert.Null(app.World.FindBySceneId("outer/child"));
+
+        // Like an instance that could not spawn at load, it spawns from its previous overrides once a Scene loads.
+        src.SetText("assets/inner.scene", innerArmored);
+        app.Assets.Reload("icicle.scene:assets/inner.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+        var unit = app.World.FindBySceneId("outer/child/unit")!.Value;
+        Assert.Equal(12, (int)app.World.Get(unit, armor)!["value"]!);
+        Assert.Null(app.World.Get(unit, reqBase));
+    }
+
+    [Fact]
+    public async Task StructuralEditWhoseRestoreFindsANestedSceneLoadingLeavesTheInstanceUnspawnedAndReportsIt()
+    {
+        var (reqBase, health, armor, _, _, _, _, _) = MakeTestComponents();
+
+        // Health requires Base, so removing Base from "child/unit" fails once the instance respawns.
+        const string innerToml = """
+            id = "r810000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+
+            [[entities]]
+            id = "unit"
+            [entities.components."game.Health"]
+            hp = 60.0
+            """;
+
+        const string armToml = """
+            id = "r810000002"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Armor" = 1
+
+            [[entities]]
+            id = "gun"
+            [entities.components."game.Armor"]
+            value = 1
+            """;
+
+        // "rig" adds "sight" under its "gun", so overrides that fold into "rig" look "gun" up in arm.scene.
+        var outerJson = new JsonObject
+        {
+            ["format"] = "icicle.scene@1",
+            ["components"] = new JsonObject { ["icicle.SceneInstance"] = 1, ["icicle.SceneOverrides"] = 1 },
+            ["entities"] = new JsonArray(
+                new JsonObject
+                {
+                    ["id"] = "child",
+                    ["components"] = new JsonObject { ["icicle.SceneInstance"] = new JsonObject { ["scene"] = "icicle.scene:assets/inner.scene" } },
+                },
+                new JsonObject
+                {
+                    ["id"] = "rig",
+                    ["components"] = new JsonObject
+                    {
+                        ["icicle.SceneInstance"] = new JsonObject { ["scene"] = "icicle.scene:held/arm.scene" },
+                        ["icicle.SceneOverrides"] = new SceneOverrideSet(
+                            versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+                            addedEntities: [new SceneAddedEntity("sight", "gun", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 4 } })]).ToJson(),
+                    },
+                }),
+        };
+
+        var mem = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/inner.scene"] = innerToml,
+            ["assets/outer.scene"] = outerJson.ToJsonString(),
+        });
+        var held = new HeldReadSource(MemoryAssetSource.FromText("game.held", new Dictionary<string, string> { ["arm.scene"] = armToml }, prefix: "held/"));
+        var plugin = new PluginDefinition("game.restore_not_ready", requires: [InspectionPlugin.Instance], register: [reqBase, health, armor, mem, held]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var outerHandle = app.Assets.Load("icicle.scene:assets/outer.scene");
+        _ = app.Assets.Load("icicle.scene:assets/inner.scene");
+        _ = app.Assets.Load("icicle.scene:held/arm.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        var prior = new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+            entities: new Dictionary<string, SceneEntityOverride>
+            {
+                ["rig/gun"] = new SceneEntityOverride(set: new Dictionary<string, JsonNode?> { ["game.Armor"] = new JsonObject { ["value"] = 3 } }),
+            });
+        var outer = app.World.Spawn(
+            CoreComponents.SceneId.Init("outer"),
+            SceneComponents.SceneInstance.Init(("scene", outerHandle)),
+            SceneComponents.SceneOverrides.Init(prior));
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+        Assert.Equal(3, (int)app.World.Get(app.World.FindBySceneId("outer/rig/gun")!.Value, armor)!["value"]!);
+
+        // arm.scene loads again and is held there, so the previous overrides cannot be planned.
+        Assert.True(app.Assets.Release("icicle.scene:held/arm.scene"));
+        app.Assets.ApplyPending();
+        var release = held.HoldNextRead();
+        app.Assets.Reload("icicle.scene:held/arm.scene");
+        Assert.Equal(AssetState.Loading, app.Assets.GetInfo("icicle.scene:held/arm.scene")!.State);
+
+        var edit = new SceneOverrideSet(
+            entities: new Dictionary<string, SceneEntityOverride> { ["child/unit"] = new SceneEntityOverride(remove: ["game.Base"]) });
+        var error = Assert.Throws<IcicleError>(() => SceneOverrides.SetStructural(app.World, outer, new SceneOverrides.StructuralEdit(Overrides: edit)));
+
+        Assert.Equal(IcicleErrorCodes.BadState, error.Code);
+        Assert.Contains($"Scene Instance {outer} is left unspawned", error.Message, StringComparison.Ordinal);
+        Assert.Equal(outer.Raw, error.Data!["entity"]!.GetValue<ulong>());
+        Assert.Equal(prior.ContentHash, app.World.GetObject<SceneOverrideSet>(outer, SceneComponents.SceneOverrides)!.ContentHash);
+        Assert.Equal(0u, (uint)app.World.Get(outer, SceneComponents.SpawnedScene)!["spawn"]!);
+        Assert.Empty(app.World.Children(outer));
+
+        release.SetResult();
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+        Assert.Equal(3, (int)app.World.Get(app.World.FindBySceneId("outer/rig/gun")!.Value, armor)!["value"]!);
     }
 
     [Fact]

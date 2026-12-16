@@ -449,13 +449,14 @@ public static partial class SceneOverrides
 
     /// <summary>
     /// Restores <paramref name="snapshot"/> after <paramref name="failure"/> and throws the error to report: a SceneError
-    /// as invalid params, or <see cref="IcicleErrorCodes.BadState"/> with both messages when the restore failed too.
+    /// as invalid params, or <see cref="IcicleErrorCodes.BadState"/> with both messages, naming the instance left unspawned,
+    /// when the restore could not respawn it.
     /// </summary>
     private static void RollBack(EditSnapshot snapshot, Exception failure, bool respawning = false)
     {
-        if (snapshot.Restore(respawning) is { } notRestored)
+        if (snapshot.Restore(respawning) is { } unspawned)
         {
-            throw IcicleError.NotUndone("The Scene Overrides edit", "respawn its Scene Instance as before", failure, notRestored);
+            throw IcicleError.LeftUnspawned("The Scene Overrides edit", "respawn its Scene Instance as before", failure, unspawned);
         }
         if (failure is SceneError scene) throw scene.ToInvalidParams();
         if (failure is SceneNotReadyException notReady) throw NotReady(notReady);
@@ -475,10 +476,16 @@ public static partial class SceneOverrides
     private static IcicleError NotReady(SceneNotReadyException ex) => new(IcicleErrorCodes.BadState, ex.Message, innerException: ex);
 
     /// <summary>
+    /// A Scene Instance that <see cref="EditSnapshot.Restore"/> could not respawn from its restored overrides, and why
+    /// (<see cref="Error"/> is the exception, when it threw). It is left unspawned, retried whenever a Scene loads.
+    /// </summary>
+    internal readonly record struct Unspawned(Entity Instance, string Why, Exception? Error);
+
+    /// <summary>
     /// What a Scene Instance edit may change, captured before it changes: member Component values, and each touched
     /// Scene Instance owner's <c>icicle.SceneOverrides</c> and <c>icicle.SpawnedScene</c>. <see cref="Restore"/> puts all
     /// of it back; an owner whose subtree the edit replaced is respawned from the restored overrides, or emptied when it
-    /// had no spawn.
+    /// had no spawn, or left unspawned when it cannot be respawned.
     /// </summary>
     internal sealed class EditSnapshot(World world)
     {
@@ -517,13 +524,14 @@ public static partial class SceneOverrides
         }
 
         /// <summary>
-        /// Puts every captured value back on the Entities still alive. Returns the error of a subtree that could not be
-        /// respawned from its restored overrides; every other value is restored regardless. <paramref name="respawning"/>
-        /// says the failure interrupted a respawn, so a replaced subtree is respawned even from overrides that hash the same.
+        /// Puts every captured value back on the Entities still alive. A subtree that cannot be respawned from its restored
+        /// overrides is despawned and its instance recorded as unspawned, like one that cannot spawn at load; the first such
+        /// instance is returned. Every other value is restored regardless. <paramref name="respawning"/> says the failure
+        /// interrupted a respawn, so a replaced subtree is respawned even from overrides that hash the same.
         /// </summary>
-        internal Exception? Restore(bool respawning = false)
+        internal Unspawned? Restore(bool respawning = false)
         {
-            Exception? notRestored = null;
+            Unspawned? unspawned = null;
             for (var i = _members.Count - 1; i >= 0; i--) Put(_members[i]);
             foreach (var (overrides, spawned) in _owners)
             {
@@ -535,19 +543,36 @@ public static partial class SceneOverrides
                 if (live is not null && (uint)live["spawn"]! != SpawnOf(spawned) && (respawning || (uint)live["overrideHash"]! != restoredHash))
                 {
                     // The edit replaced the subtree, and it is either half spawned or spawned from other overrides.
-                    if (SpawnOf(spawned) != 0u)
-                    {
-                        try { SceneCodec.TryRespawnSceneInstance(world, instance, allowInitialSpawn: true); }
-                        catch (Exception ex) { notRestored ??= ex; }
-                    }
-                    else
+                    if (SpawnOf(spawned) == 0u)
                     {
                         SceneCodec.DespawnChildren(world, instance);
+                    }
+                    else if (Respawn(instance) is { } failed)
+                    {
+                        // The old record would describe a subtree the World no longer holds.
+                        SceneCodec.DespawnChildren(world, instance);
+                        if (world.Get(instance, SceneComponents.SceneInstance) is not null) SceneSpawn.RecordUnspawned(world, instance);
+                        unspawned ??= failed;
+                        continue;
                     }
                 }
                 Put(spawned);
             }
-            return notRestored;
+            return unspawned;
+        }
+
+        private Unspawned? Respawn(Entity instance)
+        {
+            try
+            {
+                return SceneCodec.TryRespawnSceneInstance(world, instance, allowInitialSpawn: true)
+                    ? null
+                    : new Unspawned(instance, "a Scene it needs is not ready", null);
+            }
+            catch (Exception ex)
+            {
+                return new Unspawned(instance, ex.Message, ex);
+            }
         }
 
         private static uint SpawnOf(PriorComponent spawned) =>
