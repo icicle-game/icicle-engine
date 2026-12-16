@@ -304,7 +304,7 @@ public static class EditorPlugin
                     LogSource.Editor => _self.Cache,
                     _ => _main.Cache,
                 },
-                Playing: () => _play.State != PlayState.Stopped,
+                Playing: () => _play.Playing,
                 Surface: () => _ui,
                 Menus: _menus,
                 Rebuild: RebuildShell,
@@ -797,7 +797,7 @@ public static class EditorPlugin
             UndoCommands.Register(
                 _registry,
                 _main.Undo,
-                () => _play.State != PlayState.Stopped,
+                () => _play.Playing,
                 () => _inspector.MarkStale());
 
             _appearance.Register(_registry);
@@ -1128,12 +1128,12 @@ public static class EditorPlugin
             Rebuild();
         }
 
-        private bool IsCodeRebuildReady() => _play.State == PlayState.Stopped && !_moving && !IsGestureActive();
+        private bool IsCodeRebuildReady() => _play.Stopped && !_moving && !IsGestureActive();
 
         private Func<MessageCatalog, string>? CodeRebuildRefused() =>
             OnStart()
                 ? static m => m.Get(I18nKeys.CommandsRequiresProject)
-                : _play.State == PlayState.Stopped
+                : _play.Stopped
                     ? null
                     : static m => m.Get(I18nKeys.CommandsAvailableWhileNotPlaying);
 
