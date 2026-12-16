@@ -140,6 +140,19 @@ public sealed class SpatialInputAndWorldHashTests
     }
 
     [Fact]
+    public void TransformUnderRejectsANonFiniteTranslationOrAScaleBeyondFloatRange()
+    {
+        float[] infiniteTranslation = [1f, 0f, 0f, float.PositiveInfinity, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f];
+        Assert.True(TransformMath.TransformUnder(infiniteTranslation).IsNone);
+        Assert.True(TransformMath.TransformUnder(infiniteTranslation, scaleSigns: Vector3.One).IsNone);
+
+        // Under a parent whose X axis is 1e-20 (determinant 1), a 1e30 world X axis is a 1e50 local scale.
+        float[] parent = [1e-20f, 0f, 0f, 0f, 0f, 1e10f, 0f, 0f, 0f, 0f, 1e10f, 0f];
+        float[] world = [1e30f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f];
+        Assert.True(TransformMath.TransformUnder(world, parent).IsNone);
+    }
+
+    [Fact]
     public void TransformSimdBatchMatchesScalarGlobalMatrixAndPropagatesSubtrees()
     {
         var rb = new RegistryBuilder();

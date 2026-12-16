@@ -116,6 +116,27 @@ public sealed class WorldApplyTests
     }
 
     [Fact]
+    public async Task KeepWorldTransformRejectsAnInfiniteWorldTranslationWithoutMovingTheChild()
+    {
+        await using var app = await StartHierarchyAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        // The basis stays finite (X axis 1e30), but 1e30 * 1e30 overflows the child's world X translation.
+        var parent = app.World.Spawn(CoreComponents.SceneId.Init("parent"), CoreComponents.Transform.Init(("scale", new float[] { 1e30f, 1, 1 })));
+        app.World.Spawn(
+            CoreComponents.SceneId.Init("child"),
+            CoreComponents.ChildOf.Init(("parent", parent)),
+            CoreComponents.Transform.Init(("translation", new float[] { 1e30f, 0, 0 })));
+        var before = (await client.WorldHashAsync())!["hash"]!.GetValue<string>();
+        var error = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(JsonNode.Parse("""
+            [{"op":"reparent","entity":"child","parent":null,"keepWorldTransform":true}]
+            """)!.AsArray()));
+
+        Assert.Equal(IcicleErrorCodes.InvalidParams, error.Code);
+        Assert.Contains(".parent\" cannot preserve world transform under a singular transform", error.Message);
+        Assert.Equal(before, (await client.WorldHashAsync())!["hash"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task FailedRollbackReportsBothErrorsInsteadOfTheOriginalOne()
     {
         var fragile = ResourceDefinition.DefineObject<string>(
