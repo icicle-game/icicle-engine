@@ -9,7 +9,7 @@ internal static class ImporterSettings
 {
     public static float PixelsPerUnit(ImportContext ctx)
     {
-        var value = (float)ctx.Values.RequiredNumber("pixelsPerUnit");
+        var value = (float)ctx.Settings.RequiredNumber("pixelsPerUnit");
         if (!float.IsFinite(value) || value <= 0f)
             throw new InvalidOperationException($"Import Settings of \"{ctx.Path}\" are invalid: pixelsPerUnit must be positive.");
         return value;
@@ -18,7 +18,7 @@ internal static class ImporterSettings
     public static (TextureUsage Usage, SamplerKind Sampler, (float X, float Y) Anchor) MainTexture(
         ImportContext ctx, int width, int height, TextureColorSpace colorSpace)
     {
-        var settings = ctx.Values;
+        var settings = ctx.Settings;
         var linear = colorSpace == TextureColorSpace.Linear;
         var wrap = linear || (width == height && BitOperations.IsPow2(width));
         var usage = settings.String("usage") is { } u

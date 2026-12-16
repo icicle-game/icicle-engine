@@ -71,7 +71,7 @@ public static class Ktx2Importer
 
         TextureColorSpace colorSpace = ktx.Format.IsSrgb() ? TextureColorSpace.Srgb : TextureColorSpace.Linear;
         var (usage, sampler, anchor) = ImporterSettings.MainTexture(ctx, ktx.Width, ktx.Height, colorSpace);
-        (int, int, int, int)? nineSlice = ImporterSettings.NineSlice(ctx.Values);
+        (int, int, int, int)? nineSlice = ImporterSettings.NineSlice(ctx.Settings);
 
         int outWidth;
         int outHeight;
