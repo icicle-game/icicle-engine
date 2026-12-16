@@ -152,42 +152,77 @@ public sealed class LaunchForwardingTests : IDisposable
         Assert.NotEmpty(diff.Differences);
     }
 
-    [Fact]
-    public async Task PluginOnlyLaunchWorksInTheWorkingDirectoryOneShotAndWithoutFilesInTheAppHost()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PluginLaunchWithoutRootHasNoFilesInEveryEntry(bool appHost)
     {
-        IHostFiles? oneShotFiles = null;
-        await using (var started = await OpenedLaunch.StartAsync(new AppLaunchInputs
-        {
-            GamePlugin = new PluginDefinition("game.only"),
-            WrapHost = h => { oneShotFiles = h.Files; return h; },
-        }))
-        {
-            Assert.Equal(Directory.GetCurrentDirectory(), started.Root);
-            Assert.NotNull(oneShotFiles);
-        }
-
         var wrapped = false;
         IHostFiles? hostFiles = null;
-        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        var request = new AppLaunchInputs
         {
-            WatchCode = false,
-            RequestFrame = static _ => { },
-            Launch = new AppLaunchInputs
+            GamePlugin = new PluginDefinition("game.only"),
+            WrapHost = h => { wrapped = true; hostFiles = h.Files; return h; },
+        };
+
+        if (appHost)
+        {
+            await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
             {
-                GamePlugin = new PluginDefinition("game.only"),
-                WrapHost = h => { wrapped = true; hostFiles = h.Files; return h; },
-            },
-        });
+                WatchCode = false,
+                RequestFrame = static _ => { },
+                Launch = request,
+            });
+        }
+        else
+        {
+            await using var started = await OpenedLaunch.StartAsync(request);
+            Assert.Null(started.Root);
+        }
+
         Assert.True(wrapped);
         Assert.Null(hostFiles);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RelativeSceneWithoutRootIsRefused(bool appHost)
+    {
+        var request = new AppLaunchInputs
+        {
+            GamePlugin = new PluginDefinition("game.only"),
+            ScenePath = "level.scene",
+        };
+
+        var err = await Assert.ThrowsAsync<IcicleError>(async () =>
+        {
+            if (appHost)
+            {
+                await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+                {
+                    WatchCode = false,
+                    RequestFrame = static _ => { },
+                    Launch = request,
+                });
+            }
+            else
+            {
+                await using var started = await OpenedLaunch.StartAsync(request);
+            }
+        });
+        Assert.Equal(IcicleErrorCodes.InvalidInput, err.Code);
+        Assert.Contains("\"level.scene\"", err.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
-    public async Task GameModuleSceneResolvesFromTheWorkingDirectoryOneShotAndFromItsFolderInTheAppHost()
+    public async Task GameModuleSceneResolvesFromItsFolderInEveryEntry()
     {
         var gameFile = Path.Combine(_tempRoot, "Beside.cs");
         await File.WriteAllTextAsync(gameFile, "public static class Beside {}\n");
-        await File.WriteAllTextAsync(Path.Combine(_tempRoot, "beside.scene"), "format = \"icicle.scene@1\"\nentities = []\n");
+        await File.WriteAllTextAsync(
+            Path.Combine(_tempRoot, "beside.scene"),
+            "format = \"icicle.scene@1\"\n[[entities]]\nid = \"beside\"\n");
         var request = new AppLaunchInputs
         {
             GamePath = gameFile,
@@ -195,17 +230,27 @@ public sealed class LaunchForwardingTests : IDisposable
             ScenePath = "beside.scene",
         };
 
-        var missing = await Assert.ThrowsAsync<IcicleError>(() => OpenedLaunch.StartAsync(request));
-        Assert.Equal(IcicleErrorCodes.UnknownName, missing.Code);
-        Assert.Contains("\"beside.scene\"", missing.Message, StringComparison.Ordinal);
+        await using (var started = await OpenedLaunch.StartAsync(request))
+        {
+            Assert.Equal(_tempRoot, started.Root);
+            Assert.Equal(1, started.App.World.AliveEntityCount);
+        }
 
-        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        await using (var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
         {
             WatchCode = false,
             RequestFrame = static _ => { },
             Launch = request,
-        });
-        Assert.NotNull(host.TryGetApp("main"));
+        }))
+        {
+            Assert.Equal(1, host.TryGetApp("main")!.World.AliveEntityCount);
+        }
+
+        // A recorded run replays the same Scene.
+        var run = await HeadlessRunner.RunHeadlessAsync(new RunOptions { Launch = request, HashEvery = 1 });
+        Assert.True(run.Ok, string.Join("; ", run.Errors.Select(e => $"{e.Kind}: {e.Message}")));
+        await using var replay = await OpenedLaunch.StartAsync(run.Inputs!.Launch);
+        Assert.Equal(1, replay.App.World.AliveEntityCount);
     }
 
     [Fact]

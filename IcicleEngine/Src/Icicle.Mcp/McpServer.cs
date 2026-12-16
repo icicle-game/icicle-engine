@@ -844,7 +844,7 @@ public sealed partial class McpServer
 
         var runOptions = new RunOptions
         {
-            Launch = app.ToLaunchInputs(_options.Project) with { ScenePath = scene, Root = _root, Seed = seed, Mode = mode },
+            Launch = app.ToLaunchInputs(_options.Project) with { ScenePath = scene, Seed = seed, Mode = mode },
             Script = script,
             Frames = frames,
             Dt = dt,
