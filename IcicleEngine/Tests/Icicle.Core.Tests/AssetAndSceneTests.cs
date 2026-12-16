@@ -115,6 +115,33 @@ public sealed class AssetAndSceneTests
     }
 
     [Fact]
+    public void AnAssetIndexReadOnAnotherThreadWaitsForASetAndSeesItWhole()
+    {
+        const string id = "m100000001";
+        var index = new AssetIndex();
+        index.Set([("assets/old.material", id)]);
+        Assert.Equal("assets/old.material", index.PathOf(id));
+        string? read = "unread";
+        var reader = new Thread(() => read = index.PathOf(id));
+
+        // Halfway through this move the id has no path; the read starts there and must see the move whole.
+        IEnumerable<(string Path, string? Id)> Move()
+        {
+            yield return ("assets/old.material", null);
+            reader.Start();
+            Assert.True(SpinWait.SpinUntil(
+                () => !reader.IsAlive || (reader.ThreadState & ThreadState.WaitSleepJoin) != 0,
+                TimeSpan.FromSeconds(10)));
+            yield return ("assets/new.material", id);
+        }
+
+        index.Set(Move());
+        reader.Join();
+
+        Assert.Equal("assets/new.material", read);
+    }
+
+    [Fact]
     public async Task AssetIdHeaderParsingStaysLinearOnLongCrlfCommentHeaders()
     {
         var comments = string.Concat(Enumerable.Repeat("# c\r\n", 40));
