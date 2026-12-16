@@ -292,12 +292,30 @@ public static partial class SceneOverrides
         new(IcicleErrorCodes.BadState, message, new JsonObject { ["path"] = path, ["written"] = true });
 
     /// <summary>
-    /// <paramref name="live"/> without what <paramref name="written"/> holds unchanged: per Component for an Entity, and
-    /// whole removed and added Entities. An entry edited since it was written stays whole.
+    /// <paramref name="live"/> without what <paramref name="written"/> holds unchanged: per field of a set Component, per
+    /// added or removed Component, and whole removed and added Entities. An added Component or Entity edited since it
+    /// was written stays whole.
     /// </summary>
     private static SceneOverrideSet Unwritten(SceneOverrideSet live, SceneOverrideSet written)
     {
-        static Dictionary<string, JsonNode?> Changed(IReadOnlyDictionary<string, JsonNode?> now, IReadOnlyDictionary<string, JsonNode?> then) =>
+        static Dictionary<string, JsonNode?> ChangedSets(IReadOnlyDictionary<string, JsonNode?> now, IReadOnlyDictionary<string, JsonNode?> then)
+        {
+            var left = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
+            foreach (var (cid, value) in now)
+            {
+                if (!then.TryGetValue(cid, out var was))
+                    left[cid] = value;
+                else if (value is JsonObject fields && was is JsonObject wasFields)
+                    left[cid] = new JsonObject(fields
+                        .Where(f => !wasFields.TryGetPropertyValue(f.Key, out var w) || !JsonNode.DeepEquals(f.Value, w))
+                        .Select(static f => KeyValuePair.Create(f.Key, f.Value?.DeepClone())));
+                else if (!JsonNode.DeepEquals(value, was))
+                    left[cid] = value;
+            }
+            return left;
+        }
+
+        static Dictionary<string, JsonNode?> ChangedAdds(IReadOnlyDictionary<string, JsonNode?> now, IReadOnlyDictionary<string, JsonNode?> then) =>
             now.Where(kv => !then.TryGetValue(kv.Key, out var was) || !JsonNode.DeepEquals(kv.Value, was))
                 .ToDictionary(StringComparer.Ordinal);
 
@@ -305,7 +323,7 @@ public static partial class SceneOverrides
         foreach (var (path, ov) in live.Entities)
         {
             entities[path] = written.Entities.TryGetValue(path, out var was)
-                ? new SceneEntityOverride(Changed(ov.Set, was.Set), Changed(ov.Add, was.Add), [.. ov.Remove.Except(was.Remove, StringComparer.Ordinal)])
+                ? new SceneEntityOverride(ChangedSets(ov.Set, was.Set), ChangedAdds(ov.Add, was.Add), [.. ov.Remove.Except(was.Remove, StringComparer.Ordinal)])
                 : ov;
         }
         return new SceneOverrideSet(

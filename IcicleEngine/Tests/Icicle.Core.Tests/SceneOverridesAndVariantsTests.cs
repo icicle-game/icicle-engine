@@ -3169,8 +3169,10 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Null(app.World.Get(unit, reqBase));
     }
 
-    [Fact]
-    public async Task StructuralEditWhoseRestoreFindsANestedSceneLoadingLeavesTheInstanceUnspawnedAndReportsIt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StructuralEditWhoseRestoreFindsANestedSceneLoadingLeavesTheInstanceUnspawnedAndReportsIt(bool asWorldOpBatch)
     {
         var (reqBase, health, armor, _, _, _, _, _) = MakeTestComponents();
 
@@ -3264,7 +3266,14 @@ public sealed class SceneOverridesAndVariantsTests
 
         var edit = new SceneOverrideSet(
             entities: new Dictionary<string, SceneEntityOverride> { ["child/unit"] = new SceneEntityOverride(remove: ["game.Base"]) });
-        var error = Assert.Throws<IcicleError>(() => SceneOverrides.SetStructural(app.World, outer, new SceneOverrides.StructuralEdit(Overrides: edit)));
+        var error = asWorldOpBatch
+            ? await Assert.ThrowsAsync<IcicleError>(() => new ProtocolClient(app.Inspection!.CreateHandler()).ApplyWorldOpsAsync(new JsonArray(new JsonObject
+            {
+                ["op"] = "insert",
+                ["entity"] = outer.Raw,
+                ["components"] = new JsonObject { ["icicle.SceneOverrides"] = edit.ToJson() },
+            })))
+            : Assert.Throws<IcicleError>(() => SceneOverrides.SetStructural(app.World, outer, new SceneOverrides.StructuralEdit(Overrides: edit)));
 
         Assert.Equal(IcicleErrorCodes.BadState, error.Code);
         Assert.Contains($"Scene Instance {outer} is left unspawned", error.Message, StringComparison.Ordinal);
@@ -3560,13 +3569,26 @@ public sealed class SceneOverridesAndVariantsTests
         var call = f.Client.CallAsync("scene.instance_apply_to_source", new JsonObject { ["entity"] = f.Inst.Raw });
         await f.Source.Reading.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await MutateHpAsync(f.Client, app.World.FindBySceneId("inst/deck")!.Value, 20.0);
+        await f.Client.ApplyWorldOpsAsync(new JsonArray(new JsonObject
+        {
+            ["op"] = "mutate",
+            ["entity"] = app.World.FindBySceneId("inst/hull")!.Value.Raw,
+            ["components"] = new JsonObject { ["game.Health"] = new JsonObject { ["maxHp"] = 200.0 } },
+        }));
         release!.SetResult();
         await call.WaitAsync(TimeSpan.FromSeconds(10));
 
+        // Only what the file does not hold stays: hull's hp is written, its new maxHp is not.
         var left = app.World.GetObject<SceneOverrideSet>(f.Inst, SceneComponents.SceneOverrides)!;
-        Assert.Equal(["deck"], left.Entities.Keys);
+        Assert.Equal(["deck", "hull"], left.Entities.Keys.Order(StringComparer.Ordinal));
         Assert.Equal(20.0, ((JsonObject)left.Entities["deck"].Set["game.Health"]!)["hp"]!.GetValue<double>());
-        Assert.DoesNotContain("hp = 20", Encoding.UTF8.GetString(await f.Files.ReadAsync("assets/prop.scene")), StringComparison.Ordinal);
+        var hull = (JsonObject)left.Entities["hull"].Set["game.Health"]!;
+        Assert.Equal(["maxHp"], hull.Select(static kv => kv.Key));
+        Assert.Equal(200.0, hull["maxHp"]!.GetValue<double>());
+        var text = Encoding.UTF8.GetString(await f.Files.ReadAsync("assets/prop.scene"));
+        Assert.Contains("hp = 35", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("hp = 20", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("maxHp = 200", text, StringComparison.Ordinal);
     }
 
     [Fact]
