@@ -511,7 +511,10 @@ public static partial class SceneOverrides
         return obj;
     }
 
-    /// <summary>Canonicalizes all <c>AssetRef</c> leaves inside <paramref name="overrides"/> via <see cref="AssetStore.CanonicalRef"/>.</summary>
+    /// <summary>
+    /// Canonicalizes all <c>AssetRef</c> leaves inside <paramref name="overrides"/> via <see cref="AssetStore.CanonicalRef"/>;
+    /// an invalid set or a malformed reference throws <see cref="SceneError"/>.
+    /// </summary>
     public static SceneOverrideSet Canonicalize(World world, SceneOverrideSet overrides, string path = "overrides")
     {
         if (overrides.IsEmpty) return SceneOverrideSet.Empty;
@@ -524,7 +527,7 @@ public static partial class SceneOverrides
         return WalkAssetLeaves(overrides, compById, strict: true, path, (_, value, _) => CanonicalAssetLeaf(assets, value));
     }
 
-    /// <summary>The form of <paramref name="overrides"/> the World Hash reads: canonical, and never throwing on an invalid nested set.</summary>
+    /// <summary>The form of <paramref name="overrides"/> the World Hash reads: canonical, and never throwing on an invalid nested set or a malformed reference.</summary>
     internal static JsonObject ToCanonicalJsonForHash(SceneOverrideSet overrides, AssetStore? store)
     {
         if (overrides.IsEmpty) return new JsonObject();
@@ -537,9 +540,10 @@ public static partial class SceneOverrides
     /// Rebuilds <paramref name="overrides"/> with every Asset field leaf, each element of an Asset list included, replaced by what
     /// <paramref name="leaf"/> returns (<see langword="null"/> keeps the leaf), descending into nested <c>icicle.SceneOverrides</c>
     /// values. <paramref name="leaf"/> gets the leaf's path inside the set that holds it, such as
-    /// <c>entities.body.set.game.Render.mat</c>. Strict: every set, nested ones included, must be valid, else
+    /// <c>entities.body.set.game.Render.mat</c>. <paramref name="leaf"/> throws <see cref="ArgumentOutOfRangeException"/> for a
+    /// malformed reference. Strict: every set, nested ones included, must be valid and hold no malformed reference, else
     /// <see cref="SceneError"/> at a path under <paramref name="path"/>. Lenient: no set is validated, and a nested value that is
-    /// not a set, or a nested leaf that <paramref name="leaf"/> rejects as a malformed reference, stays as written.
+    /// not a set, or a malformed reference at any depth, stays as written.
     /// </summary>
     internal static SceneOverrideSet WalkAssetLeaves(
         SceneOverrideSet overrides,
@@ -598,7 +602,7 @@ public static partial class SceneOverrides
         if (value is null) return JsonValue.Create(string.Empty);
         if (string.Equals(cid, SceneComponents.SceneOverrides.Id, StringComparison.Ordinal) && value is JsonObject nestedJson)
         {
-            var nestedPath = setPath.Length == 0 ? at : $"{setPath}.{at}";
+            var nestedPath = Under(setPath, at);
             SceneOverrideSet nested;
             if (strict)
             {
@@ -608,13 +612,6 @@ public static partial class SceneOverrides
             {
                 try { nested = SceneOverrideSet.FromJson(nestedJson, nestedPath); }
                 catch (SceneError) { return CanonicalCloneNonNull(value); }
-                // A malformed reference inside a nested set stays as written, like a nested set that is not valid.
-                var outer = leaf;
-                leaf = (f, v, at) =>
-                {
-                    try { return outer(f, v, at); }
-                    catch (ArgumentOutOfRangeException) { return null; }
-                };
             }
             return WalkAssetLeaves(nested, compById, strict, nestedPath, leaf).ToJson();
         }
@@ -625,13 +622,21 @@ public static partial class SceneOverrides
         foreach (var (name, fieldValue) in fields.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
         {
             copy[name] = c.Schema.TryGetField(name, out var sf)
-                ? WalkField(sf.Field, fieldValue, $"{at}.{name}", leaf)
+                ? WalkField(sf.Field, fieldValue, strict, setPath, $"{at}.{name}", leaf)
                 : CanonicalCloneNonNull(fieldValue);
         }
         return copy;
     }
 
-    private static JsonNode WalkField(FieldSchema field, JsonNode? value, string at, Func<FieldSchema, JsonNode, string, JsonNode?> leaf)
+    private static string Under(string setPath, string at) => setPath.Length == 0 ? at : $"{setPath}.{at}";
+
+    private static JsonNode WalkField(
+        FieldSchema field,
+        JsonNode? value,
+        bool strict,
+        string setPath,
+        string at,
+        Func<FieldSchema, JsonNode, string, JsonNode?> leaf)
     {
         if (value is null) return JsonValue.Create(string.Empty);
         if (field.Element is not null)
@@ -640,23 +645,27 @@ public static partial class SceneOverrides
             {
                 var next = new JsonArray();
                 for (var i = 0; i < arr.Count; i++)
-                    next.Add((JsonNode?)WalkField(field.Element, arr[i], $"{at}[{i}]", leaf));
+                    next.Add((JsonNode?)WalkField(field.Element, arr[i], strict, setPath, $"{at}[{i}]", leaf));
                 return next;
             }
             if (value is JsonObject idxObj)
             {
                 var next = new JsonObject();
                 foreach (var (k, v) in idxObj.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-                    next[k] = WalkField(field.Element, v, $"{at}[{k}]", leaf);
+                    next[k] = WalkField(field.Element, v, strict, setPath, $"{at}[{k}]", leaf);
                 return next;
             }
             return CanonicalCloneNonNull(value);
         }
         if (field.AssetKind is null && field.LazyAssetKind is null) return CanonicalCloneNonNull(value);
-        return leaf(field, value, at) ?? CanonicalCloneNonNull(value);
+        JsonNode? replaced;
+        try { replaced = leaf(field, value, at); }
+        catch (ArgumentOutOfRangeException ex) when (strict) { throw new SceneError(Under(setPath, at), ex.Message); }
+        catch (ArgumentOutOfRangeException) { replaced = null; } // A malformed reference names no Asset.
+        return replaced ?? CanonicalCloneNonNull(value);
     }
 
-    /// <summary>Canonicalizes one override Component value, its nested Scene Overrides included; throws on an invalid nested set.</summary>
+    /// <summary>Canonicalizes one override Component value, its nested Scene Overrides included; throws on an invalid nested set or a malformed reference.</summary>
     private static JsonNode CanonicalizeComponentJson(
         AssetStore assets,
         IReadOnlyDictionary<string, ComponentDefinition> compById,
@@ -665,14 +674,11 @@ public static partial class SceneOverrides
         string path) =>
         WalkAssetLeaves(compById, cid, value, strict: true, path, (_, leafValue, _) => CanonicalAssetLeaf(assets, leafValue));
 
-    /// <summary>An Asset leaf with its references in canonical form.</summary>
+    /// <summary>An Asset leaf with its references in canonical form; a malformed reference throws <see cref="ArgumentOutOfRangeException"/>.</summary>
     private static JsonNode CanonicalAssetLeaf(AssetStore assets, JsonNode value)
     {
         if (JsonSchemaValidator.TryGetString(value, out var s) && s.Length > 0)
-        {
-            try { return JsonValue.Create(assets.CanonicalRef(s)); }
-            catch (ArgumentOutOfRangeException) { return JsonValue.Create(s); } // A malformed reference is reported when it is spawned.
-        }
+            return JsonValue.Create(assets.CanonicalRef(s));
         if (value is JsonObject inlineObj)
             return CanonicalCloneNonNull(AssetReference.WithCanonicalRefs(inlineObj, assets.CanonicalRef));
         return JsonValue.Create(string.Empty);
