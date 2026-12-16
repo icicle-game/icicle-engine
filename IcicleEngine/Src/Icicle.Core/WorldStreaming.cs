@@ -816,9 +816,9 @@ public static class WorldStreamingPlugin
                 {
                     DespawnSubtreeLeafFirstImmediate(world, c.Entity);
                     if (t.SceneHandle != 0u && assets.GetState(new AssetHandle(t.SceneHandle)) == AssetState.Ready)
-                        t.CancelUnload(); // Phase 5 immediately prepares & starts spawning without releasing assets!
+                        t.CancelUnload(); // Phase 5 respawns the still-Ready Scene without releasing it.
                     else
-                        t.Reset(reload: false);
+                        phase4Releases.Add(t.Reset(reload: false)); // Finish the unload now; a re-request in Phase 6 revokes the release.
                     continue;
                 }
 
