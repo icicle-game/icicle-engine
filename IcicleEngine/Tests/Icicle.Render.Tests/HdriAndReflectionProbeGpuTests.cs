@@ -780,7 +780,7 @@ public sealed class HdriAndReflectionProbeGpuTests
             // 2. Observe store.SuppressProbes during bake.
             var store = app.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)!;
             var sawGlobalSuppress = false;
-            host.CurrentDevice!.OnCreateCommandEncoder = () =>
+            host.CurrentDevice!.OnCreateCommandEncoder = _ =>
             {
                 if (store.SuppressProbes) sawGlobalSuppress = true;
             };
@@ -1118,7 +1118,7 @@ public sealed class HdriAndReflectionProbeGpuTests
 
                 var cleared = false;
                 var encodersInStep = 0;
-                host.CurrentDevice!.OnCreateCommandEncoder = () =>
+                host.CurrentDevice!.OnCreateCommandEncoder = _ =>
                 {
                     if (!cleared && Interlocked.Increment(ref encodersInStep) >= 2)
                     {
@@ -1168,7 +1168,7 @@ public sealed class HdriAndReflectionProbeGpuTests
 
                 var injected = false;
                 var encodersInStep = 0;
-                host.CurrentDevice!.OnCreateCommandEncoder = () =>
+                host.CurrentDevice!.OnCreateCommandEncoder = _ =>
                 {
                     if (!injected && Interlocked.Increment(ref encodersInStep) >= 2)
                     {
@@ -1221,7 +1221,7 @@ public sealed class HdriAndReflectionProbeGpuTests
             var enteredConcurrently = false;
             Task? betweenTask = null;
             var encodersInStep = 0;
-            host.CurrentDevice!.OnCreateCommandEncoder = () =>
+            host.CurrentDevice!.OnCreateCommandEncoder = _ =>
             {
                 // The 2nd command encoder in a Step is StartupBakePump's probe face render (after main RenderFrameSystem).
                 if (!checkedCapture && Interlocked.Increment(ref encodersInStep) == 2)

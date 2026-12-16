@@ -1163,7 +1163,7 @@ public static class LightingPlugin
             }
             var faceSize = RenderJson.OptInt(args, "faceSize") ?? ReflectionProbeBaker.DefaultFaceSize;
             var (bakedCount, usedSize, entities) = await ReflectionProbeBaker
-                .BakeAsync(ctx.App, onlyEntity, faceSize)
+                .BakeAsync(ctx, onlyEntity, faceSize)
                 .ConfigureAwait(false);
             var arr = new JsonArray();
             foreach (var e in entities) arr.Add((JsonNode?)JsonValue.Create((long)e));

@@ -133,7 +133,7 @@ public sealed class CaptureGpuTests
             // A first capture settles its pipelines, so the second draws once and only the check after the draw sees the loss.
             await CaptureAsync(app, capture);
             var device = host.CurrentDevice!;
-            device.OnCreateCommandEncoder = device.TriggerLost;
+            device.OnCreateCommandEncoder = _ => device.TriggerLost();
 
             var ex = await Assert.ThrowsAsync<IcicleError>(() => CaptureAsync(app, capture, thumbnailSize: 48));
             Assert.Equal(IcicleErrorCodes.Busy, ex.Code);
@@ -141,6 +141,37 @@ public sealed class CaptureGpuTests
         finally
         {
             await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task APickWhoseAppStartsDisposingDuringItsReadbackFailsBadStateInsteadOfReadingTheWorld()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu);
+        // Disposal has begun but released nothing while this Plugin's dispose waits.
+        var holdDisposal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new PluginDefinition("test.held", requires: [RenderPlugins.Default], dispose: (_, _) => new ValueTask(holdDisposal.Task));
+        var (app, _) = await StartSceneAsync(host, held);
+        Task? disposing = null;
+        try
+        {
+            Assert.NotNull(await CaptureAsync(app, "pick"));
+            host.CurrentDevice!.OnCreateCommandEncoder = label =>
+            {
+                if (label == "pick readback") disposing ??= app.DisposeAsync().AsTask();
+            };
+
+            var err = await Assert.ThrowsAsync<IcicleError>(() => CaptureAsync(app, "pick"));
+
+            Assert.Equal(IcicleErrorCodes.BadState, err.Code);
+            Assert.NotNull(disposing);
+        }
+        finally
+        {
+            host.CurrentDevice!.OnCreateCommandEncoder = null;
+            holdDisposal.TrySetResult();
+            await (disposing ?? app.DisposeAsync().AsTask());
         }
     }
 

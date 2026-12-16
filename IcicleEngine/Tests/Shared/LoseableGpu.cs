@@ -62,10 +62,11 @@ internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrapp
     public Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) => inner.CreateComputePipelineAsync(descriptor);
     public IGpuRenderPipeline CreateRenderPipeline(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipeline(descriptor);
     public Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipelineAsync(descriptor);
-    public Action? OnCreateCommandEncoder { get; set; }
+    /// <summary>Runs before each command encoder is created, with the encoder's label.</summary>
+    public Action<string?>? OnCreateCommandEncoder { get; set; }
     public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null)
     {
-        OnCreateCommandEncoder?.Invoke();
+        OnCreateCommandEncoder?.Invoke(descriptor?.Label);
         return inner.CreateCommandEncoder(descriptor);
     }
     public IGpuRenderBundleEncoder CreateRenderBundleEncoder(GpuRenderBundleEncoderDescriptor descriptor) => inner.CreateRenderBundleEncoder(descriptor);

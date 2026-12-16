@@ -187,11 +187,14 @@ public static partial class SceneOverrides
     /// Merges the overrides matching <paramref name="target"/> (default: the member <paramref name="entity"/> is) and
     /// <paramref name="component"/> into the instance's writable source <c>.scene</c> file, keeping its Asset Id and folding
     /// into <c>overrides</c> for a Scene Variant. The reloaded Scene is committed before the applied overrides are cleared,
-    /// so edits made before the next Step diff against the new Scene.
+    /// so edits made before the next Step diff against the new Scene. After each await it touches the World and Assets
+    /// only between Steps of <paramref name="ctx"/>'s App, checking first that the instance is still there.
     /// </summary>
-    internal static async Task<SourceApply> ApplyToSourceAsync(
-        World world, AssetStore assets, Entity entity, string? target, string? component, CancellationToken cancellationToken)
+    internal static async Task<SourceApply> ApplyToSourceAsync(InspectionContext ctx, Entity entity, string? target, string? component)
     {
+        var world = ctx.App.World;
+        var assets = ctx.App.Assets;
+        var cancellationToken = ctx.Connection.CancellationToken;
         var (instance, member) = RequireInstance(world, entity);
         target ??= member?.RelativePath;
         if (component is not null && target is null)
@@ -232,26 +235,32 @@ public static partial class SceneOverrides
         var sourceText = Encoding.UTF8.GetString(sourceBytes);
         var existingId = AssetId.AssetIdOf(sourceText);
 
-        var updatedSourceDoc = Resolving(() => ApplyToSourceDocument(world, SceneCodec.ParseRaw(sourceText), toApply, paths.WithOverrides(toApply)));
-
-        var toml = SceneCodec.SceneText(updatedSourceDoc, world.Registry);
-        if (existingId is not null) toml = AssetId.WithAssetId(toml, existingId);
+        var toml = ctx.BetweenSteps(() =>
+        {
+            RequireInstance(world, instance);
+            var updatedSourceDoc = Resolving(() => ApplyToSourceDocument(world, SceneCodec.ParseRaw(sourceText), toApply, paths.WithOverrides(toApply)));
+            var text = SceneCodec.SceneText(updatedSourceDoc, world.Registry);
+            return existingId is null ? text : AssetId.WithAssetId(text, existingId);
+        });
         await assets.WriteFileAsync(filePath, Encoding.UTF8.GetBytes(toml), cancellationToken).ConfigureAwait(false);
 
-        assets.Reload(info.Ref);
+        ctx.BetweenSteps(() => assets.Reload(info.Ref));
         await assets.SettledAsync(cancellationToken).ConfigureAwait(false);
-        var eventWriter = world.Registry.GetEntry(MessageDefinition.Kind, CoreMessages.AssetEvent.Id) is not null
-            ? new MessageWriter(world.Messages.Write, CoreMessages.AssetEvent)
-            : null;
-        assets.ApplyPending(eventWriter);
+        return ctx.BetweenSteps(() =>
+        {
+            RequireInstance(world, instance);
+            var eventWriter = world.Registry.GetEntry(MessageDefinition.Kind, CoreMessages.AssetEvent.Id) is not null
+                ? new MessageWriter(world.Messages.Write, CoreMessages.AssetEvent)
+                : null;
+            assets.ApplyPending(eventWriter);
 
-        if (remaining.IsEmpty)
-            world.Remove(instance, SceneComponents.SceneOverrides);
-        else
-            world.Insert(instance, SceneComponents.SceneOverrides.Init(remaining));
-        SceneSpawn.KeepSpawn(world, instance);
-
-        return new SourceApply(instance, filePath, info.Ref, true, !remaining.IsEmpty);
+            if (remaining.IsEmpty)
+                world.Remove(instance, SceneComponents.SceneOverrides);
+            else
+                world.Insert(instance, SceneComponents.SceneOverrides.Init(remaining));
+            SceneSpawn.KeepSpawn(world, instance);
+            return new SourceApply(instance, filePath, info.Ref, true, !remaining.IsEmpty);
+        });
     }
 
     /// <summary>

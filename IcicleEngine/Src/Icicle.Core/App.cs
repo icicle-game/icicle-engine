@@ -209,6 +209,22 @@ public sealed class App : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Runs <paramref name="action"/> like <see cref="BetweenSteps"/>, but returns false instead once disposal began.
+    /// Throws on the thread running this App's Step or Redraw, which the re-entrant gate would otherwise let in mid-Step.
+    /// </summary>
+    internal bool TryBetweenSteps(Action action)
+    {
+        lock (_stepGate)
+        {
+            if (_stepping)
+                throw new InvalidOperationException("This thread is running a Step or Redraw of the App; code that waits for a Step boundary cannot run inside one.");
+            if (IsDisposed) return false;
+            action();
+            return true;
+        }
+    }
+
     /// <summary>Counts running Inspection call code, so <see cref="DisposeAsync"/> releases the World only after <see cref="EndCall"/>; false once disposal began.</summary>
     internal bool BeginCall()
     {
