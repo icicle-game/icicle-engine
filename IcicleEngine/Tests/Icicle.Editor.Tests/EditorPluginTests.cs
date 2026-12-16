@@ -663,6 +663,31 @@ public sealed partial class EditorPluginTests
         }
     }
 
+    [Fact]
+    public async Task PlayIsRefusedWithTheBuildErrorWhileTheLatestCodeDoesNotBuild()
+    {
+        var mainHost = new FakeMainHost { CodeChanges = 1, BuildError = "CS1002: ; expected" };
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), mainHost: mainHost);
+        await using (app)
+        {
+            StepAndLayout(app, 3);
+            int Calls(string method) => mainHost.MainCalls.Count(c => c["method"]!.GetValue<string>() == method);
+
+            var refused = await Assert.ThrowsAsync<IcicleError>(() => RunCmdAsync(send, "play.toggle"));
+            Assert.Equal(CommandErrorCodes.CommandFailed, refused.Code);
+            Assert.Contains("CS1002: ; expected", refused.Message);
+            Assert.Equal(0, Calls("host.create_app"));
+            var state = (await RpcAsync(send, EditorRpcMethods.State))!;
+            Assert.Equal("stopped", state["play"]!.GetValue<string>());
+            Assert.Contains(state["toasts"]!.AsArray(), t => t!["detail"]?.GetValue<string>() == "CS1002: ; expected");
+
+            mainHost.BuildError = null;
+            mainHost.CodeChanges = 2;
+            await RunCmdAsync(send, "play.toggle");
+            Assert.Equal(1, Calls("host.create_app"));
+        }
+    }
+
     private static Task<JsonNode?> KeyAsync(ProtocolSend send, string code, string key) =>
         RpcAsync(send, EditorRpcMethods.Input, new JsonObject
         {
@@ -884,6 +909,9 @@ public sealed partial class EditorPluginTests
         /// <summary>The code change count host.apps reports for main; zero reports no change.</summary>
         public int CodeChanges { get; set; }
 
+        /// <summary>When set, host.rebuild_app fails and host.apps reports this as main's last build error.</summary>
+        public string? BuildError { get; set; }
+
         public async Task<string?> Send(string raw, CancellationToken ct = default)
         {
             var call = JsonNode.Parse(raw)!.AsObject();
@@ -914,6 +942,15 @@ public sealed partial class EditorPluginTests
             var id = req["id"]?.DeepClone();
             var method = req["method"]!.GetValue<string>();
             var p = req["params"] as JsonObject ?? new JsonObject();
+            if (method == "host.rebuild_app" && BuildError is not null)
+            {
+                return Task.FromResult<string?>(new JsonObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = id,
+                    ["error"] = new JsonObject { ["code"] = -32010, ["message"] = "build failed" },
+                }.ToJsonString());
+            }
 
             JsonNode? result = method switch
             {
@@ -933,7 +970,7 @@ public sealed partial class EditorPluginTests
                     ["startScenePath"] = "assets/main.scene",
                 },
                 "host.apps" => new JsonArray(
-                    (JsonNode)new JsonObject { ["appId"] = "main", ["instance"] = "i1", ["codeChanges"] = CodeChanges }),
+                    (JsonNode)new JsonObject { ["appId"] = "main", ["instance"] = "i1", ["codeChanges"] = CodeChanges, ["lastError"] = BuildError }),
                 "world.changes" => new JsonObject
                 {
                     ["cursor"] = "1.0",

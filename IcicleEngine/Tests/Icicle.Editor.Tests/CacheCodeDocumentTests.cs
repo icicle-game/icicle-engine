@@ -317,14 +317,25 @@ public sealed class CacheCodeDocumentTests
     }
 
     [Fact]
-    public async Task GameCodeRebuildsOnCodeChangeAndReportsLastError()
+    public async Task GameCodeIsCurrentOnlyOnceMainBuildsTheLatestCode_AndWaitsForARebuildInFlightWithoutACap()
     {
         var codeChanges = 1;
-        var failBuild = true;
+        string? buildError = "CS1002: ; expected";
+        var attempts = 0;
         var rebuilds = 0;
+        var building = new TaskCompletionSource();
         var toasts = new List<EditorToast>();
         var dismissed = new List<string>();
         var receipts = new List<string>();
+
+        async Task<JsonNode?> RebuildAsync()
+        {
+            attempts++;
+            await building.Task;
+            return buildError is null
+                ? JsonValue.Create(++rebuilds)
+                : throw new IcicleError(IcicleErrorCodes.MethodFailed, "build failed");
+        }
 
         var main = new AppSession(new AppSessionOptions(
             Id: "main",
@@ -336,11 +347,9 @@ public sealed class CacheCodeDocumentTests
                         ["appId"] = "main",
                         ["instance"] = "i1",
                         ["codeChanges"] = codeChanges,
-                        ["lastError"] = failBuild ? "CS1002: ; expected" : null,
+                        ["lastError"] = buildError,
                     })),
-                "host.rebuild_app" => failBuild
-                    ? throw new IcicleError(IcicleErrorCodes.MethodFailed, "build failed")
-                    : Task.FromResult<JsonNode?>(JsonValue.Create(++rebuilds)),
+                "host.rebuild_app" => RebuildAsync(),
                 _ => Task.FromResult<JsonNode?>(null),
             }),
             Selection: new SelectionModel(),
@@ -353,23 +362,33 @@ public sealed class CacheCodeDocumentTests
             CancelGestures: () => Task.CompletedTask,
             Status: r => receipts.Add(r(MessageCatalog.EnUs)),
             Toast: t => toasts.Add(t),
-            Dismiss: k => dismissed.Add(k)));
+            Dismiss: k => dismissed.Add(k),
+            BuildWaitMs: 1));
 
-        await code.CurrentAsync();
+        // The rebuild of the changed code is waited for however long it takes.
+        var current = code.CurrentAsync();
+        await Task.WhenAny(current, Task.Delay(100));
+        Assert.False(current.IsCompleted, "CurrentAsync stopped waiting for the rebuild in flight");
+        building.SetResult();
+
+        // It fails to build, so main is not current: the build error refuses, and is toasted once.
+        var failed = await Assert.ThrowsAsync<CommandException>(() => current);
+        Assert.Equal("CS1002: ; expected", failed.Toast.Detail);
+        Assert.Equal(GameCode.FailedToastKey, failed.Toast.Key);
         Assert.Single(toasts);
         Assert.Equal("CS1002: ; expected", toasts[0].Detail);
-        Assert.Equal("rebuild", toasts[0].Key);
 
-        // Same codeChanges not retried automatically.
-        await code.CurrentAsync();
-        Assert.Single(toasts);
+        // The same code is not rebuilt again, and still refuses.
+        failed = await Assert.ThrowsAsync<CommandException>(() => code.CurrentAsync());
+        Assert.Equal("CS1002: ; expected", failed.Toast.Detail);
+        Assert.Equal(1, attempts);
 
-        // Next change succeeds, dismisses error toast, emits receipt.
+        // Fixed code rebuilds, dismisses the error toast and emits a receipt.
         codeChanges = 2;
-        failBuild = false;
+        buildError = null;
         await code.CurrentAsync();
         Assert.Equal(1, rebuilds);
-        Assert.Contains("rebuild", dismissed);
+        Assert.Contains(GameCode.FailedToastKey, dismissed);
         Assert.Single(receipts);
     }
 

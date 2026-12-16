@@ -42,12 +42,18 @@ public sealed class GameCode
     /// <summary>Once per Editor frame: polls <c>host.apps</c> and triggers hot-rebuild on unseen code changes.</summary>
     public void Frame(double now) => _poll.Tick(now);
 
-    /// <summary>Resolves once <c>main</c> runs current code, reports failure, or exceeds <see cref="GameCodeOptions.BuildWaitMs"/>.</summary>
+    /// <summary>
+    /// Resolves once <c>main</c> runs the latest code: waits for a rebuild in flight however long it takes, then rebuilds an
+    /// unseen change. Throws a <see cref="CommandException"/> with the build error when the latest code does not build.
+    /// </summary>
     public async Task CurrentAsync()
     {
+        await _building;
         try { await FollowAsync(); }
         catch (Exception ex) { EditorAsync.ReportIfUnexpected("game_code.follow", ex); }
-        await WaitBuiltAsync();
+        await _building;
+        if (LastError is { } error)
+            throw new CommandException($"The latest code does not build: {error}", BuildFailedToast(error));
     }
 
     public void Register(EditorCommandRegistry registry)
