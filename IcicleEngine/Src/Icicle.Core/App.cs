@@ -21,14 +21,14 @@ public sealed record AppOptions(
     IReadOnlyList<PluginRef> Plugins,
     IHost? Host = null,
     ExecutorMode ExecutorMode = ExecutorMode.Auto,
-    ExecutorFactory? ExecutorFactory = null,
     int? Workers = null,
     bool Profile = true,
     IReadOnlyList<string>? Without = null,
     IReadOnlyDictionary<string, JsonObject>? Configure = null,
     AmbiguityPolicy Ambiguity = AmbiguityPolicy.Warn,
     AppMode Mode = AppMode.Play,
-    WorldOptions? WorldOptions = null);
+    WorldOptions? WorldOptions = null,
+    bool EcsPreference = false);
 
 public sealed record AssembledApp(
     PluginResolution Resolution,
@@ -283,7 +283,7 @@ public sealed class App : IAsyncDisposable
         var host = options.Host ?? NoHost.Instance;
         var mode = options.Mode;
         var isEdit = mode == AppMode.Edit;
-        var choice = options.ExecutorFactory is null ? ChooseExecutor(options.ExecutorMode, host) : null;
+        var choice = ChooseExecutor(options.ExecutorMode, host);
 
         if (options.Workers is { } asked && WorkerThreads.Refusal(asked) is { } why)
             throw new ArgumentOutOfRangeException(nameof(options), $"workers {why}.");
@@ -345,16 +345,12 @@ public sealed class App : IAsyncDisposable
                     ExecutorKind: () => executor?.Kind ?? "single"));
 
             var execCtx = new ExecutorContext(world, () => created?._profile ?? StepProfile.Empty, runs.Begin);
-            var useParallel = choice?.Kind == "parallel";
-            executor = options.ExecutorFactory is not null
-                ? options.ExecutorFactory(execCtx)
-                : useParallel
-                    ? new ParallelExecutor(execCtx, runs, workers)
-                    : new SingleThreadExecutor(execCtx);
+            var useParallel = choice.Kind == "parallel";
+            executor = useParallel
+                ? new ParallelExecutor(execCtx, runs, workers)
+                : new SingleThreadExecutor(execCtx);
 
-            var finalChoice = choice is not null
-                ? (useParallel ? choice with { Workers = workers } : choice)
-                : new ExecutorChoice(executor.Kind, "The App options give it.");
+            var finalChoice = useParallel ? choice with { Workers = workers } : choice;
 
             var registryReport = RegistryReport.Create(
                 assembled.Registry,
@@ -364,8 +360,8 @@ public sealed class App : IAsyncDisposable
 
             var threads = useParallel ? workers : 1;
             world.InsertObjectResource(LaunchPolicy.Resource, new LaunchPolicy(
-                EcsPreference: EcsSettings.PlatformFixed is null,
-                Executor: executor.Kind,
+                EcsPreference: options.EcsPreference,
+                Executor: useParallel ? ExecutorMode.Parallel : ExecutorMode.Single,
                 Workers: threads,
                 Baked: assets.Sources.Count > 0 && assets.Sources.All(static s => s.IsBaked)));
             created = new App(
