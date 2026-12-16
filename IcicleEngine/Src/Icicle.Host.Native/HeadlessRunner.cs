@@ -512,18 +512,26 @@ public static class HeadlessRunner
 
             started = await OpenedLaunch.StartAsync(options.Launch, cancellationToken).ConfigureAwait(false);
             app = started.App;
+            var shotReqs = options.Shots ?? [];
+            // Shots are written through the Host Files under the launch Root.
             var ioRoot = started.Root;
+            if (shotReqs.Count > 0 && ioRoot is null)
+            {
+                throw new IcicleError(
+                    IcicleErrorCodes.InvalidInput,
+                    "--shot writes under the launch Root, and this launch has none.",
+                    hint: "Run a Project or a Game module, or give the launch a Root.");
+            }
 
             var combinedSteps = new List<RunScriptStep>(script.Steps);
             var firstShotIndex = script.Steps.Count;
-            var shotReqs = options.Shots ?? [];
             for (var i = 0; i < shotReqs.Count; i++)
             {
                 var req = shotReqs[i];
                 var name = string.IsNullOrEmpty(req.Name) ? $"frame-{req.Frame}" : req.Name;
                 var rawShotPath = Path.Combine(options.OutDir, $"{name}.png");
                 var relPath = Path.IsPathRooted(options.OutDir)
-                    ? Path.GetRelativePath(ioRoot, Path.GetFullPath(rawShotPath)).Replace('\\', '/')
+                    ? Path.GetRelativePath(ioRoot!, Path.GetFullPath(rawShotPath)).Replace('\\', '/')
                     : $"{options.OutDir.TrimEnd('/', '\\').Replace('\\', '/')}/{name}.png";
                 combinedSteps.Add(new RunScriptStep(
                     req.Frame,
@@ -575,7 +583,7 @@ public static class HeadlessRunner
                 GoldenResult? golden = null;
                 if (!string.IsNullOrEmpty(options.GoldenDir))
                 {
-                    var fullShot = Path.GetFullPath(shotPath, ioRoot);
+                    var fullShot = Path.GetFullPath(shotPath, ioRoot!);
                     var bytes = await File.ReadAllBytesAsync(fullShot, cancellationToken).ConfigureAwait(false);
                     var goldenFile = Path.Combine(options.GoldenDir, $"{shotName}.png");
                     golden = await GoldenCompare.ExpectGoldenAsync(
@@ -774,12 +782,8 @@ public static class HeadlessRunner
         {
             Launch = o.Launch with
             {
+                // A relative Scene resolves from the launch's Root or Game, both made absolute here.
                 GamePath = o.Launch.GamePath is null ? null : Path.GetFullPath(o.Launch.GamePath),
-                ScenePath = o.Launch.ScenePath is null
-                    ? null
-                    : (!string.IsNullOrEmpty(o.Launch.GamePath) && Directory.Exists(o.Launch.GamePath)
-                        ? Path.GetFullPath(o.Launch.ScenePath, Path.GetFullPath(o.Launch.GamePath))
-                        : Path.GetFullPath(o.Launch.ScenePath)),
                 AssetsDir = o.Launch.AssetsDir is null ? null : Path.GetFullPath(o.Launch.AssetsDir),
                 Root = o.Launch.Root is null ? null : Path.GetFullPath(o.Launch.Root),
             },

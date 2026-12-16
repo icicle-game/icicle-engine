@@ -213,7 +213,10 @@ public sealed partial class McpServer
         var opened = options.Project is not null
             ? await GameLoader.OpenProjectAsync(options.Project, baked: false, cancellationToken).ConfigureAwait(false)
             : null;
-        var root = opened?.Root ?? Directory.GetCurrentDirectory();
+        // MCP's paths resolve from the launch Root the App writes under: the Project root, or a Game module's folder.
+        var root = opened?.Root
+            ?? (options.Project is { } module ? Path.GetDirectoryName(Path.GetFullPath(module)) : null)
+            ?? Directory.GetCurrentDirectory();
         var app = options.App ?? new McpAppInputs();
 
         InProcessServing? serving = null;
@@ -844,7 +847,7 @@ public sealed partial class McpServer
 
         var runOptions = new RunOptions
         {
-            Launch = app.ToLaunchInputs(_options.Project) with { ScenePath = scene, Root = _root, Seed = seed, Mode = mode },
+            Launch = app.ToLaunchInputs(_options.Project) with { ScenePath = scene, Seed = seed, Mode = mode },
             Script = script,
             Frames = frames,
             Dt = dt,

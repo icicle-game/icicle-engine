@@ -784,11 +784,7 @@ public static partial class SceneOverrides
         {
             foreach (var rp in outer.RemovedEntities)
             {
-                if (string.Equals(entityPath, rp, StringComparison.Ordinal) ||
-                    (entityPath.Length > rp.Length && entityPath[rp.Length] == '/' && entityPath.StartsWith(rp, StringComparison.Ordinal)))
-                {
-                    return true;
-                }
+                if (innerPaths.IsAtOrUnder(entityPath, rp)) return true;
             }
             return false;
         }
@@ -796,8 +792,20 @@ public static partial class SceneOverrides
         // Where each inner added Entity lands; only outer entities and removals look at it, so it is resolved only for them.
         var lookedUp = outer.Entities.Count > 0 || outer.RemovedEntities.Count > 0;
         var innerAddedPaths = new string[inner.AddedEntities.Count];
+        var innerAddedLandsInRemoved = new bool[inner.AddedEntities.Count];
+        var innerAddedIds = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < inner.AddedEntities.Count; i++)
-            innerAddedPaths[i] = lookedUp ? innerPaths.Added(i).Path : inner.AddedEntities[i].Id;
+        {
+            innerAddedIds.Add(inner.AddedEntities[i].Id);
+            if (!lookedUp)
+            {
+                innerAddedPaths[i] = inner.AddedEntities[i].Id;
+                continue;
+            }
+            var landing = innerPaths.Added(i);
+            innerAddedPaths[i] = landing.Path;
+            innerAddedLandsInRemoved[i] = outer.RemovedEntities.Any(landing.IsAtOrUnder);
+        }
 
         // Merge addedEntities: keep inner added entities not removed or replaced by outer (applying any outer entity overrides targeting them),
         // then append outer added entities.
@@ -816,7 +824,10 @@ public static partial class SceneOverrides
                 var ia = inner.AddedEntities[i];
                 if (removedInnerAdded.Contains(ia.Id)) continue;
                 var landsAt = innerAddedPaths[i];
-                if (IsRemovedByOuter(landsAt) || (ia.Parent is not null && (IsRemovedByOuter(ia.Parent) || removedInnerAdded.Contains(ia.Parent))))
+                // A parent that names another inner added Entity goes with that Entity; any other parent is a path.
+                var parentRemoved = ia.Parent is not null &&
+                    (innerAddedIds.Contains(ia.Parent) ? removedInnerAdded.Contains(ia.Parent) : IsRemovedByOuter(ia.Parent));
+                if (innerAddedLandsInRemoved[i] || parentRemoved)
                 {
                     removedInnerAdded.Add(ia.Id);
                     if (outerRemovedSet.Contains(landsAt)) cancelledOuterRemoved.Add(landsAt);
@@ -1787,13 +1798,13 @@ public static partial class SceneOverrides
         var subEntities = new Dictionary<string, SceneEntityOverride>(StringComparer.Ordinal);
         foreach (var (p, ov) in rootOv.Entities)
         {
-            if (p.StartsWith(prefix, StringComparison.Ordinal))
+            if (p != ownerRelPath && paths.IsAtOrUnder(p, ownerRelPath))
                 subEntities[p[prefix.Length..]] = ov;
         }
         var subRemoved = new List<string>();
         foreach (var rp in rootOv.RemovedEntities)
         {
-            if (rp.StartsWith(prefix, StringComparison.Ordinal))
+            if (rp != ownerRelPath && paths.IsAtOrUnder(rp, ownerRelPath))
                 subRemoved.Add(rp[prefix.Length..]);
         }
         var subAdded = new List<SceneAddedEntity>();
@@ -1961,8 +1972,9 @@ public static partial class SceneOverrides
 
     /// <summary>
     /// Splits <paramref name="overrides"/> into the subset matching <paramref name="target"/>/<paramref name="component"/>/<paramref name="field"/>
-    /// and the remainder. Without a component, the subset is every entry at <paramref name="target"/> or below it, with the added Entities
-    /// that land there by <paramref name="paths"/> (the instance's paths with <paramref name="overrides"/>) or hang below those.
+    /// and the remainder. Without a component, the subset is every entry at <paramref name="target"/> or inside it when it is a Scene
+    /// Instance, by <paramref name="paths"/> (the instance's paths with <paramref name="overrides"/>), with the added Entities that land
+    /// or anchor there or hang below those.
     /// </summary>
     internal static (SceneOverrideSet Extracted, SceneOverrideSet Remaining) SplitOverrides(
         SceneOverrideSet overrides,
@@ -1981,21 +1993,16 @@ public static partial class SceneOverrides
         var exAdded = new List<SceneAddedEntity>();
         var remAdded = new List<SceneAddedEntity>();
 
-        var targetPrefix = target + "/";
-        bool MatchesTargetOrDescendant(string path) =>
-            string.Equals(path, target, StringComparison.Ordinal) ||
-            path.StartsWith(targetPrefix, StringComparison.Ordinal);
-
         if (component is null)
         {
             foreach (var (p, ov) in overrides.Entities)
             {
-                if (MatchesTargetOrDescendant(p)) exEntities[p] = ov;
+                if (paths.IsAtOrUnder(p, target)) exEntities[p] = ov;
                 else remEntities[p] = ov;
             }
             foreach (var rp in overrides.RemovedEntities)
             {
-                if (MatchesTargetOrDescendant(rp)) exRemoved.Add(rp);
+                if (paths.IsAtOrUnder(rp, target)) exRemoved.Add(rp);
                 else remRemoved.Add(rp);
             }
             if (overrides.AddedEntities.Count > 0)
@@ -2019,8 +2026,8 @@ public static partial class SceneOverrides
                         }
                         kids.Add(i);
                     }
-                    var matched = MatchesTargetOrDescendant(paths.Added(i).Path) ||
-                                  (anchorParents[i] is { } anchor && MatchesTargetOrDescendant(anchor));
+                    var matched = paths.Added(i).IsAtOrUnder(target) ||
+                                  (anchorParents[i] is { } anchor && paths.IsAtOrUnder(anchor, target));
                     if (matched)
                     {
                         extractedAdded[i] = true;

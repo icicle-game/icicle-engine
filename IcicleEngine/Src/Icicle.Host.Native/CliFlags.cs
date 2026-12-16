@@ -315,7 +315,7 @@ public static class LaunchFlags
     ];
 
     public static FlagSpec Scene { get; } =
-        new("scene", "A Scene file from the Project root, or the working directory for a Game module; the start Scene by default", "<file>");
+        new("scene", "A Scene file from the Project root, or from the Game module's folder; the start Scene by default", "<file>");
 
     public static FlagSpec Executor { get; } = new("executor", "auto, single or parallel", "auto|single|parallel");
 
