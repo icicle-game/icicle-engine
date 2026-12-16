@@ -1899,20 +1899,21 @@ public static class AnimationGraphRuntime
                     throw IcicleError.InvalidParams("value", $"float parameter \"{paramName}\" requires a finite number");
                 written = f;
             }
-            else if (paramDef.Type == AnimationParameterType.Bool)
+            else if (!hasValue && paramDef.Type == AnimationParameterType.Trigger)
             {
-                if (!hasValue)
-                    throw IcicleError.InvalidParams("value", $"bool parameter \"{paramName}\" requires a boolean or number");
-                if (JsonSchemaValidator.TryGetBool(valueNode, out var b)) written = b ? 1f : 0f;
-                else if (JsonSchemaValidator.TryGetDouble(valueNode, out var d) && double.IsFinite(d)) written = d != 0.0 ? 1f : 0f;
-                else throw IcicleError.InvalidParams("value", $"bool parameter \"{paramName}\" requires a boolean or number");
+                written = 1f;
+            }
+            else if (JsonSchemaValidator.TryGetBool(valueNode, out var b))
+            {
+                written = b ? 1f : 0f;
+            }
+            else if (JsonSchemaValidator.TryGetDouble(valueNode, out var d) && d is 0.0 or 1.0)
+            {
+                written = d == 1.0 ? 1f : 0f;
             }
             else
             {
-                if (!hasValue) written = 1f;
-                else if (JsonSchemaValidator.TryGetBool(valueNode, out var b)) written = b ? 1f : 0f;
-                else if (JsonSchemaValidator.TryGetDouble(valueNode, out var d) && double.IsFinite(d)) written = d != 0.0 ? 1f : 0f;
-                else throw IcicleError.InvalidParams("value", $"trigger parameter \"{paramName}\" requires a boolean or number");
+                throw IcicleError.InvalidParams("value", $"{paramDef.Type.ToWireName()} parameter \"{paramName}\" requires true, false, 0 or 1");
             }
 
             if (ctrl.StateIndex < 0 || ctrl.StateIndex >= graph.States.Count)

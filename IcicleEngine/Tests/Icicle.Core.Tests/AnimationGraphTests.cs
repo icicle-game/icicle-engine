@@ -947,6 +947,19 @@ public sealed class AnimationGraphTests
             ["name"] = "nonexistent",
             ["value"] = 1.0,
         }));
+        // Bool and trigger parameters take only true, false, 0 or 1.
+        foreach (var (name, value) in new[] { ("armed", 0.5), ("attack", 2.0) })
+        {
+            var err = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("animation.controller_set_param", new JsonObject
+            {
+                ["entity"] = "hero",
+                ["name"] = name,
+                ["value"] = value,
+            }));
+            Assert.Equal(IcicleErrorCodes.InvalidParams, err.Code);
+            Assert.Contains($"\"{name}\"", err.Message, StringComparison.Ordinal);
+        }
+        Assert.True(((JsonObject)(await client.CallAsync("animation.controller_state", new JsonObject { ["entity"] = "hero" }))!)["parameters"]!["armed"]!.GetValue<bool>());
         await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("animation.controller_state", new JsonObject
         {
             ["entity"] = "plain",
