@@ -420,6 +420,8 @@ public sealed class VfxGraphPanel : IEditorPanel
             ReadLayout: ReadLayout,
             WriteLayout: WriteLayout,
             Store: options.Store,
+            File: "vfx-graph.toml",
+            Toast: options.Toast,
             Switching: () =>
             {
                 EditorAsync.Track(_gestures.CancelAsync(), "vfx.cancel_gestures");

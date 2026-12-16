@@ -88,7 +88,7 @@ public static class PublishedDesktopGame
                 Flags = flags,
                 Baked = baked,
                 SettingsDir = bundleDir,
-                PlayerStorage = launch => DesktopAppHost.PlayerStorageFor(title, launch),
+                PlayerStorage = DesktopAppHost.ProjectStorage,
             }, cts.Token).ConfigureAwait(false);
             var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
             {

@@ -2,19 +2,23 @@ using System.Text.Json.Nodes;
 
 namespace Icicle.Core;
 
-/// <summary>Parsed <c>project.icicle</c> manifest (<c>format = "icicle.project@2"</c>).</summary>
+/// <summary>
+/// Parsed <c>project.icicle</c> manifest (<c>format = "icicle.project@2"</c>). <see cref="StorageId"/> is
+/// <c>settings.storageId</c>, the Project's fixed identity that names its player storage on every host;
+/// <see cref="Settings"/> holds the other project-level settings.
+/// </summary>
 public sealed record ProjectManifest(
     string Format,
     string Game,
     string Assets,
     string Code,
+    string StorageId,
     string? StartScene = null,
     JsonObject? Settings = null)
 {
     public const string CurrentFormat = "icicle.project@2";
     public string AssetsDir => Assets;
     public string CodeDir => Code;
-    public string? StorageId => Settings?["storageId"]?.GetValue<string>();
 
     public JsonObject ToJson()
     {
@@ -26,7 +30,9 @@ public sealed record ProjectManifest(
             ["code"] = Code,
         };
         if (StartScene is not null) obj["startScene"] = StartScene;
-        if (Settings is not null) obj["settings"] = Settings.DeepClone();
+        var settings = Settings is null ? new JsonObject() : (JsonObject)Settings.DeepClone();
+        settings["storageId"] = StorageId;
+        obj["settings"] = settings;
         return obj;
     }
 }
@@ -193,10 +199,14 @@ public static class ProjectManifestCodec
         if (json.ContainsKey("settings") && settings is null)
             throw Invalid("Invalid Project Manifest: \"settings\" must be an object.", "settings");
 
-        if (settings is not null && settings.TryGetPropertyValue("storageId", out var id)
-            && (id is not JsonValue v || !v.TryGetValue<string>(out var text) || !Guid.TryParseExact(text, "N", out var guid)
-                || guid == Guid.Empty || guid.ToString("N") != text))
+        if (settings is null || !settings.TryGetPropertyValue("storageId", out var id))
+            throw Invalid("Invalid Project Manifest: it has no settings.storageId.", "settings.storageId",
+                "Give the Project its storage ID with `icicle ids --fix`.");
+        if (id is not JsonValue v || !v.TryGetValue<string>(out var storageId) || !Guid.TryParseExact(storageId, "N", out var guid)
+            || guid == Guid.Empty || guid.ToString("N") != storageId)
             throw Invalid("Invalid Project Manifest: settings.storageId must be a nonzero UUID in 32 lowercase hexadecimal digits.", "settings.storageId");
+        var rest = (JsonObject)settings.DeepClone();
+        rest.Remove("storageId");
 
         var aNorm = assets.ToLowerInvariant() + "/";
         var cNorm = code.ToLowerInvariant() + "/";
@@ -208,8 +218,9 @@ public static class ProjectManifestCodec
             game,
             assets,
             code,
+            storageId,
             startScene,
-            settings is null ? null : (JsonObject)settings.DeepClone());
+            rest.Count == 0 ? null : rest);
     }
 
     public static ProjectManifest FromToml(string text)
@@ -228,6 +239,30 @@ public static class ProjectManifestCodec
     {
         ArgumentNullException.ThrowIfNull(manifest);
         return TomlEmitter.Emit(manifest.ToJson(), Schema);
+    }
+
+    /// <summary>
+    /// The manifest <paramref name="text"/> given a fresh <c>settings.storageId</c>, written as <see cref="ToToml"/> writes it;
+    /// <see langword="null"/> when it already has one. Any other problem in the manifest throws as <see cref="FromToml"/> does.
+    /// </summary>
+    public static string? AddStorageId(string text)
+    {
+        JsonObject json;
+        try
+        {
+            json = TomlParser.Parse(text);
+        }
+        catch (TomlSyntaxError ex)
+        {
+            throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid Project Manifest: {ex.Message}");
+        }
+        if (!json.ContainsKey("settings")) json["settings"] = new JsonObject();
+        if (json["settings"] is JsonObject settings)
+        {
+            if (settings.ContainsKey("storageId")) return null;
+            settings["storageId"] = Guid.NewGuid().ToString("N");
+        }
+        return ToToml(Parse(json));
     }
 
     public static string? ProjectFile(string reference, IEnumerable<(string Path, string Id)> ids, string seen = "")
@@ -334,6 +369,6 @@ public static class ProjectManifestCodec
         }
     }
 
-    private static IcicleError Invalid(string message, string path) =>
-        new(IcicleErrorCodes.InvalidInput, message, new JsonObject { ["path"] = path }, path: path);
+    private static IcicleError Invalid(string message, string path, string? hint = null) =>
+        new(IcicleErrorCodes.InvalidInput, message, new JsonObject { ["path"] = path }, hint: hint, path: path);
 }

@@ -282,6 +282,8 @@ public sealed class AnimGraphPanel : IEditorPanel
             ReadLayout: AnimGraphModel.ReadLayout,
             WriteLayout: AnimGraphModel.WriteLayout,
             Store: options.Store,
+            File: "anim-graph.toml",
+            Toast: options.Toast,
             Switching: () =>
             {
                 EditorAsync.Track(_gestures.CancelAsync(), "animgraph.cancel_gestures");
