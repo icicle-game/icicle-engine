@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Hierarchy;
+using Icicle.Editor.I18n;
 using Icicle.Editor.Selection;
 using Icicle.UI;
 using Xunit;
@@ -193,6 +194,7 @@ public sealed class HierarchyPanelTests
             AddPoint: () => Task.FromResult(new EntityAddPoint((0, 0), (0, 0, 0))),
             Rebuild: () => { },
             RequestFrame: () => { },
+            Toast: _ => { },
             Store: new CorePanelTestHarness.MemoryLayoutStore()));
         var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
         var registry = new EditorCommandRegistry(() => services, () => main.Undo);
@@ -329,6 +331,7 @@ public sealed class HierarchyPanelTests
             AddPoint: () => Task.FromResult(new EntityAddPoint((100, 100), (1, 2, 3))),
             Rebuild: () => { },
             RequestFrame: () => { },
+            Toast: _ => { },
             Store: new CorePanelTestHarness.MemoryLayoutStore()));
 
         var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
@@ -537,6 +540,7 @@ public sealed class HierarchyPanelTests
             AddPoint: () => Task.FromResult(new EntityAddPoint((0, 0), (0, 0, 0))),
             Rebuild: () => { },
             RequestFrame: () => { },
+            Toast: _ => { },
             Store: new CorePanelTestHarness.MemoryLayoutStore()));
         var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
         var registry = new EditorCommandRegistry(() => services, () => main.Undo);
@@ -578,5 +582,69 @@ public sealed class HierarchyPanelTests
 
         Assert.False(panel.CurrentRows()[0].HasOverrides);
         Assert.Null(tree.FindKey("override-badge"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnreadableHierarchyFileIsNotWrittenUntilAProjectOpenReadsItAndToastsOnceWhy(bool io)
+    {
+        const string bad = "expanded = [\"root\"";
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        rpc.Handler = (_, method, _) => Task.FromResult<JsonNode?>(method switch
+        {
+            "world.changes" => new JsonObject { ["cursor"] = 1, ["hierarchy"] = new JsonArray(1, 2), ["structure"] = 1 },
+            "world.hierarchy" => new JsonObject
+            {
+                ["entities"] = new JsonArray(
+                    new JsonObject { ["entity"] = 1, ["parent"] = null, ["sceneId"] = "root", ["components"] = new JsonArray("icicle.Transform") },
+                    new JsonObject { ["entity"] = 2, ["parent"] = 1, ["sceneId"] = "child", ["components"] = new JsonArray("icicle.Transform") }),
+            },
+            _ => new JsonObject(),
+        });
+        var store = new CorePanelTestHarness.MemoryLayoutStore { Text = bad };
+        if (io) store.ReadError = new IOException("The file is locked by another process.");
+        var toasts = new List<EditorToast>();
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        var panel = new HierarchyPanel(new HierarchyPanelOptions(
+            Selection: sel,
+            Main: main,
+            Game: main,
+            World: () => main,
+            Surface: () => null,
+            Menus: new CorePanelTestHarness.StubMenuController(),
+            AddPoint: () => Task.FromResult(new EntityAddPoint((0, 0), (0, 0, 0))),
+            Rebuild: () => { },
+            RequestFrame: () => { },
+            Toast: toasts.Add,
+            Store: store));
+
+        await panel.OpenedAsync();
+        await main.CurrentAsync();
+        panel.Frame(default);
+
+        // Selecting the child expands its parent for the session, but the file is never written.
+        sel.Set(["child"], "child");
+        panel.Frame(default);
+        Assert.Equal(["root", "child"], panel.CurrentRows().Select(static r => r.Key));
+        Assert.Equal(0, store.WriteCount);
+        Assert.Equal(bad, store.Text);
+        var toast = Assert.Single(toasts);
+        Assert.Equal(ToastKind.Error, toast.Kind);
+        Assert.Equal(MessageCatalog.EnUs.Format(I18nKeys.ShellFileUnreadable, ("file", "hierarchy.toml")), toast.Text(MessageCatalog.EnUs));
+        Assert.Equal(io ? store.ReadError!.Message : Assert.ThrowsAny<FormatException>(() => TomlParser.Parse(bad)).Message, toast.Detail);
+
+        // The next Project open that reads the file saves again.
+        store.ReadError = null;
+        store.Text = "expanded = []\n";
+        await panel.OpenedAsync();
+        sel.Set([], null);
+        panel.Frame(default);
+        sel.Set(["child"], "child");
+        panel.Frame(default);
+        Assert.Single(toasts);
+        Assert.Equal(1, store.WriteCount);
+        Assert.Contains("root", store.Text, StringComparison.Ordinal);
     }
 }

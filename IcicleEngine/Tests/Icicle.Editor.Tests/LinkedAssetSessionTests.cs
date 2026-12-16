@@ -1,6 +1,8 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Editor.Commands;
 using Icicle.Editor.Dock;
+using Icicle.Editor.I18n;
 using Icicle.Editor.Selection;
 using Icicle.Editor.Undo;
 using Xunit;
@@ -18,8 +20,13 @@ public sealed class LinkedAssetSessionTests
 
     private sealed class SlowStore(Queue<TaskCompletionSource<string?>> reads) : ILayoutStore
     {
+        public List<string> Writes { get; } = [];
         public Task<string?> ReadAsync() => reads.Dequeue().Task;
-        public Task WriteAsync(string text) => Task.CompletedTask;
+        public Task WriteAsync(string text)
+        {
+            Writes.Add(text);
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class Rig
@@ -30,6 +37,7 @@ public sealed class LinkedAssetSessionTests
         public required Dictionary<string, string?> Links { get; init; }
         public required List<string> Reads { get; init; }
         public required LinkedAssetSession<Linked, JsonObject, JsonObject> Session { get; init; }
+        public required List<EditorToast> Toasts { get; init; }
         public int Switches { get; set; }
 
         public void Select(string? id) =>
@@ -65,6 +73,7 @@ public sealed class LinkedAssetSessionTests
         foreach (var p in paths) assets.Add(Kind, p);
         var links = new Dictionary<string, string?>(StringComparer.Ordinal);
         var reads = new List<string>();
+        var toasts = new List<EditorToast>();
         Rig? rig = null;
         var documents = new AssetDocuments<JsonObject>(new AssetDocumentsOptions<JsonObject>(
             main, Kind, ".fx",
@@ -75,6 +84,8 @@ public sealed class LinkedAssetSessionTests
             ReadLayout: static t => (JsonObject?)t?.DeepClone() ?? new JsonObject(),
             WriteLayout: static l => (JsonObject)l.DeepClone(),
             Store: store,
+            File: "test.toml",
+            Toast: toasts.Add,
             Switching: () => rig!.Switches++,
             Rebuild: static () => { }));
         rig = new Rig
@@ -85,6 +96,7 @@ public sealed class LinkedAssetSessionTests
             Links = links,
             Reads = reads,
             Session = session,
+            Toasts = toasts,
         };
         return rig;
     }
@@ -108,6 +120,12 @@ public sealed class LinkedAssetSessionTests
 
         rig.Select("eb");
         await rig.FollowAsync(() => session.Open?.Path == "fx/b.fx");
+
+        // Reopening the auto-linked asset by hand pins it: the link no longer moves it.
+        session.Load("fx/b.fx");
+        rig.Select("ea");
+        await rig.FollowAsync(() => session.Target?.Entity == "ea");
+        Assert.Equal("fx/b.fx", session.Open?.Path);
 
         // Opened by hand: the link no longer moves it, and a hand-opened link stays put too.
         session.Load("fx/c.fx");
@@ -374,6 +392,61 @@ public sealed class LinkedAssetSessionTests
         await older;
         Assert.Empty(rig.Session.Recent);
         Assert.Null(rig.Session.LayoutOf("fx/a.fx")["spawn"]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnreadableStoreIsNotWrittenUntilAReadSucceedsAndToastsOnceWhy(bool io)
+    {
+        const string bad = "recent = [\"fx/a.fx\"";
+        Exception error = io ? new IOException("The file is locked by another process.") : Assert.ThrowsAny<FormatException>(() => TomlCodec.Parse(bad));
+        var first = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (io) first.SetException(error);
+        else first.SetResult(bad);
+        var second = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        second.SetResult("recent = [\"fx/b.fx\"]\n");
+        var store = new SlowStore(new Queue<TaskCompletionSource<string?>>([first, second]));
+        var rig = CreateRig(store, "fx/a.fx", "fx/b.fx");
+
+        await rig.Session.OpenedAsync();
+        rig.Session.Load("fx/a.fx");
+        rig.Session.LayoutOf("fx/a.fx")["spawn"] = 1.0;
+        rig.Session.Save();
+
+        // Layouts still work for the session; the file is never written.
+        Assert.Equal(["fx/a.fx"], rig.Session.Recent);
+        Assert.Empty(store.Writes);
+        var toast = Assert.Single(rig.Toasts);
+        Assert.Equal(ToastKind.Error, toast.Kind);
+        Assert.Equal("Couldn't read “test.toml”. Changes to it won't be saved until the project is opened again.", toast.Text(MessageCatalog.EnUs));
+        Assert.Equal(error.Message, toast.Detail);
+
+        // The next Project open that reads the file saves again.
+        await rig.Session.OpenedAsync();
+        rig.Session.Load("fx/a.fx");
+        Assert.Single(rig.Toasts);
+        Assert.Equal(["fx/a.fx", "fx/b.fx"], TomlCodec.Parse(Assert.Single(store.Writes))["recent"]!.AsArray().Select(static n => n!.GetValue<string>()));
+    }
+
+    [Fact]
+    public async Task AFailedReadOfAnEarlierProjectNeitherToastsNorStopsSaving()
+    {
+        var stale = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var latest = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var store = new SlowStore(new Queue<TaskCompletionSource<string?>>([stale, latest]));
+        var rig = CreateRig(store, "fx/a.fx");
+
+        var older = rig.Session.OpenedAsync();
+        var newer = rig.Session.OpenedAsync();
+        latest.SetResult(null);
+        await newer;
+        stale.SetException(new IOException("The file is locked by another process."));
+        await older;
+
+        rig.Session.Load("fx/a.fx");
+        Assert.Empty(rig.Toasts);
+        Assert.Single(store.Writes);
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition)

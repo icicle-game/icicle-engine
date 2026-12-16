@@ -34,9 +34,10 @@ public sealed class DndDockAndShellTests
     private sealed class StubLayoutStore : ILayoutStore
     {
         public string? Stored { get; set; }
+        public Exception? ReadError { get; set; }
         public int WriteCount { get; private set; }
         public TaskCompletionSource<string>? NextWrite { get; set; }
-        public Task<string?> ReadAsync() => Task.FromResult(Stored);
+        public Task<string?> ReadAsync() => ReadError is null ? Task.FromResult(Stored) : Task.FromException<string?>(ReadError);
         public Task WriteAsync(string text)
         {
             Stored = text;
@@ -387,7 +388,7 @@ public sealed class DndDockAndShellTests
             Play: () => play,
             Surface: () => surface,
             Rebuild: () => rebuilds++,
-            Status: _ => { },
+            Toast: _ => { },
             RequestFrame: () => { },
             Menus: new StubMenuController(),
             Store: () => store,
@@ -485,21 +486,6 @@ public sealed class DndDockAndShellTests
             // Re-opening via panel.focus.inspector restores it
             Assert.True((await registry.RunAsync("panel.focus.inspector")).Ok);
             Assert.NotNull(DockModel.GroupOf(dock.Layout!, PanelIds.Inspector));
-
-            // Loading corrupted layout emits receipt and falls back cleanly
-            var gotReceipt = false;
-            using var dock2 = new DockView(new DockOptions(
-                Panels: panels,
-                Play: () => PlayState.Stopped,
-                Surface: () => surface,
-                Rebuild: () => { },
-                Status: _ => gotReceipt = true,
-                RequestFrame: () => { },
-                Menus: new StubMenuController(),
-                Store: () => new StubLayoutStore { Stored = "not = [valid" }));
-            await dock2.LoadAsync();
-            Assert.True(gotReceipt);
-            Assert.Null(dock2.Layout);
         }
         finally
         {
@@ -563,7 +549,7 @@ public sealed class DndDockAndShellTests
             Play: () => PlayState.Stopped,
             Surface: () => null,
             Rebuild: () => { },
-            Status: _ => { },
+            Toast: _ => { },
             RequestFrame: () => { },
             Menus: new StubMenuController(),
             Store: () => current,
@@ -575,6 +561,48 @@ public sealed class DndDockAndShellTests
         var saved = await first.NextWrite.Task.WaitAsync(TimeSpan.FromSeconds(2));
         Assert.Contains("version = 3", saved, StringComparison.Ordinal);
         Assert.Equal(0, second.WriteCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DockViewLeavesAnUnreadableLayoutFileAsItIsUntilALoadReadsItAndToastsOnceWhy(bool io)
+    {
+        const string bad = "not = [valid";
+        var store = new StubLayoutStore { Stored = bad };
+        if (io) store.ReadError = new IOException("The file is locked by another process.");
+        var toasts = new List<EditorToast>();
+        using var dock = new DockView(new DockOptions(
+            Panels: MakePanels(out _),
+            Play: () => PlayState.Stopped,
+            Surface: () => null,
+            Rebuild: () => { },
+            Toast: toasts.Add,
+            RequestFrame: () => { },
+            Menus: new StubMenuController(),
+            Store: () => store,
+            SaveDelayMs: 0));
+
+        // The Default layout shows and can change for the session, but the file is never written.
+        await dock.LoadAsync();
+        Assert.Null(dock.Layout);
+        dock.Apply(new LayoutBase(LayoutBaseKind.Preset, "vfx"));
+        await Task.Delay(100);
+        Assert.Equal(0, store.WriteCount);
+        Assert.Equal(bad, store.Stored);
+        var toast = Assert.Single(toasts);
+        Assert.Equal(ToastKind.Error, toast.Kind);
+        Assert.Equal(MessageCatalog.EnUs.Format(I18nKeys.ShellFileUnreadable, ("file", "layout.toml")), toast.Text(MessageCatalog.EnUs));
+        Assert.Equal(io ? store.ReadError!.Message : null, toast.Detail);
+
+        // The next load that reads the file saves again.
+        store.ReadError = null;
+        store.Stored = DockModel.ToToml(dock.Layout!, dock.Applied);
+        store.NextWrite = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await dock.LoadAsync();
+        dock.Apply(new LayoutBase(LayoutBaseKind.Preset, "default"));
+        Assert.Contains("id = \"default\"", await store.NextWrite.Task.WaitAsync(TimeSpan.FromSeconds(2)), StringComparison.Ordinal);
+        Assert.Single(toasts);
     }
 
     [Fact]

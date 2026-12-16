@@ -116,7 +116,7 @@ Play 状态在三处同时可见：
 
 **Dock 能做的**：拆分、并入标签、拖标签重新停靠（5 个落区：上下左右与中心，落区画 `accent.muted` 加 1 px `accent.base` 边，落位用 `motion.layout`）、拖着标签悬停另一个标签 500 ms 切到它、最大化一个组（双击标签或 Shift+Space，再按还原）、关闭再打开。**这一版没有浮动组和 Popout**：ADR-0058 拒绝悬浮面板；原生多窗口留到以后。
 
-**持久化**：当前 Layout 按 Project 存在 `.icicle/editor/layout.toml`，格式版本 `LAYOUT_VERSION = 3`（存树、各组像素尺寸、活动标签、视口分格），不迁移旧文件；用户的 Named Layout 存在用户配置目录 `icicle/editor/layouts.toml`（目录规则同 ADR-0048）。Layout 变化 500 ms 不再变就写一次；解析失败退回 Default 并在状态栏提示一次。
+**持久化**：当前 Layout 按 Project 存在 `.icicle/editor/layout.toml`，格式版本 `LAYOUT_VERSION = 3`（存树、各组像素尺寸、活动标签、视口分格），不迁移旧文件；用户的 Named Layout 存在用户配置目录 `icicle/editor/layouts.toml`（目录规则同 ADR-0048）。Layout 变化 500 ms 不再变就写一次。读不出或解析失败（版本不符也算）时显示 Default、保持文件不动、弹一次错误 Toast 指出这个文件，直到下次打开 Project 重新读成功之前都不写它：覆盖会丢掉用户的布局，文件留给用户修或删。同在 `.icicle/editor/` 下的 `hierarchy.toml`、`assets.toml`、`vfx-graph.toml`、`anim-graph.toml` 用同一规则；读失败后，本会话里对它们的改动只留在内存中。
 
 ## Layout 预设
 

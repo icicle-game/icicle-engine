@@ -313,6 +313,22 @@ public sealed class TimelineAndVfxPanelTests
         var assigned = new List<JsonObject>();
         var found = new List<string>();
         var componentReads = 0;
+        var fileAsked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fileAnswer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<JsonNode?> AnswerFileAsync()
+        {
+            fileAsked.TrySetResult();
+            await fileAnswer.Task;
+            return new JsonObject
+            {
+                ["assets"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["kind"] = TimelinePanel.ClipKind,
+                        ["ref"] = "icicle.animationClip:models/hero.glb#run",
+                    }),
+            };
+        }
 
         var main = CreateSession("main", selection, (method, p) =>
         {
@@ -343,15 +359,7 @@ public sealed class TimelineAndVfxPanelTests
                         },
                     });
                 case "asset.file":
-                    return Task.FromResult<JsonNode?>(new JsonObject
-                    {
-                        ["assets"] = new JsonArray(
-                            new JsonObject
-                            {
-                                ["kind"] = TimelinePanel.ClipKind,
-                                ["ref"] = "icicle.animationClip:models/hero.glb#run",
-                            }),
-                    });
+                    return AnswerFileAsync();
                 case "asset.load":
                     return Task.FromResult<JsonNode?>(new JsonObject());
                 case "asset.info":
@@ -461,8 +469,23 @@ public sealed class TimelineAndVfxPanelTests
         tree.CheckBoundaries = true;
         surface = new UiSurface(tree);
 
-        // Resolve target and load walk.anim.
+        // Nothing shows until both animation.find_player and asset.file have answered.
         panel.Frame(default);
+        await fileAsked.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        for (var i = 0; i < 3; i++)
+        {
+            await Task.Delay(5);
+            panel.Frame(default);
+            tree.Invalidate();
+            tree.Build();
+            tree.Layout();
+        }
+        Assert.Equal(["hero"], found);
+        Assert.Null(panel.State().Clip);
+        Assert.Null(tree.FindKey("timeline-tracks"));
+        fileAnswer.SetResult();
+
+        // Resolve target and load walk.anim.
         await WaitUntilAsync(() =>
         {
             panel.Frame(default);

@@ -320,6 +320,7 @@ public static class EditorPlugin
                 AddPoint: ViewportAddPointAsync,
                 Rebuild: RebuildShell,
                 RequestFrame: RequestFrame,
+                Toast: AddToast,
                 Store: projectHierarchy));
 
             _assetBrowser = new AssetsPanel(new AssetsPanelOptions(
@@ -330,6 +331,7 @@ public static class EditorPlugin
                 Menus: _menus,
                 Rebuild: RebuildShell,
                 RequestFrame: RequestFrame,
+                Toast: AddToast,
                 Changed: next =>
                 {
                     var active = next.Active;
@@ -522,7 +524,7 @@ public static class EditorPlugin
                 Play: () => _play.State,
                 Surface: () => _ui,
                 Rebuild: RebuildShell,
-                Status: SetStatus,
+                Toast: AddToast,
                 RequestFrame: RequestFrame,
                 Menus: _menus,
                 Store: () => _opened?.Layout,

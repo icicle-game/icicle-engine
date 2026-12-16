@@ -40,7 +40,8 @@
     "upscaling": "{name} {ratio}%",
     "upscalingTitle": "超分辨率",
     "upscalingHint": "超分辨率算法及其渲染分辨率占输出分辨率的比例",
-    "uiScale": "{ratio}%"
+    "uiScale": "{ratio}%",
+    "fileUnreadable": "无法读取“{file}”。重新打开项目前，对它的更改不会保存。"
   },
   "start": {
     "templateCliffGate": "山门",
@@ -146,7 +147,6 @@
     "maximize": "最大化面板",
     "restore": "还原面板",
     "toggleMaximize": "切换面板最大化",
-    "layoutUnreadable": "无法读取已保存的布局。已显示“默认”布局。",
     "closeOtherTabs": "关闭其他标签页",
     "movePanel": "移动面板",
     "movePanelTo": "移动面板…",
