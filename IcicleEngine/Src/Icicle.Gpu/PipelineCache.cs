@@ -160,11 +160,20 @@ public sealed class PipelineCache : IDisposable
         public Func<TState, ShaderHash> Fingerprint { get; } = fingerprint;
     }
 
+    // A shader module and the builds still using it. Ending the session marks it released; whichever of the session
+    // and its last build comes last disposes it, so a build never hands native code a released module. Guarded by _sync.
+    private sealed class CachedModule(IGpuShaderModule module)
+    {
+        public IGpuShaderModule Module { get; } = module;
+        public int Builds;
+        public bool Released;
+    }
+
     private const string SessionEnded = "The GPU Session ended before the pipeline was built.";
 
     private readonly IGpuDevice _device;
     private readonly Lock _sync = new();
-    private readonly Dictionary<ShaderHash, IGpuShaderModule> _modules = [];
+    private readonly Dictionary<ShaderHash, CachedModule> _modules = [];
     private readonly ConditionalWeakTable<object, IdentityBox> _ids = new();
     private readonly HashSet<Task> _pending = [];
     private long _nextId;
@@ -271,7 +280,11 @@ public sealed class PipelineCache : IDisposable
             _disposed = true;
             Forget(_renders, owned);
             Forget(_computes, owned);
-            owned.AddRange(_modules.Values);
+            foreach (var module in _modules.Values)
+            {
+                module.Released = true;
+                if (module.Builds == 0) owned.Add(module.Module);
+            }
             _modules.Clear();
         }
         List<Exception>? errors = null;
@@ -388,8 +401,7 @@ public sealed class PipelineCache : IDisposable
         {
             if (linkError is not null)
                 throw linkError;
-            var module = await CompileAsync(source!, sourceHash).ConfigureAwait(false);
-            Settle(entry, await bucket.Create(descriptor, module).ConfigureAwait(false), PipelineStatus.Ready);
+            Settle(entry, await CreateAsync(bucket, descriptor, source!, sourceHash).ConfigureAwait(false), PipelineStatus.Ready);
         }
         catch (Exception ex)
         {
@@ -398,8 +410,7 @@ public sealed class PipelineCache : IDisposable
                 return;
             try
             {
-                var fbModule = await CompileAsync(fallback, fallbackHash).ConfigureAwait(false);
-                Settle(entry, await bucket.Create(descriptor, fbModule).ConfigureAwait(false), PipelineStatus.Failed);
+                Settle(entry, await CreateAsync(bucket, descriptor, fallback, fallbackHash).ConfigureAwait(false), PipelineStatus.Failed);
             }
             catch (Exception fbEx)
             {
@@ -445,30 +456,62 @@ public sealed class PipelineCache : IDisposable
         }
     }
 
-    private async Task<IGpuShaderModule> CompileAsync(ShaderSource shader, ShaderHash hash)
+    private async Task<TPipeline> CreateAsync<TState, TPipeline>(
+        Bucket<TState, TPipeline> bucket,
+        TState descriptor,
+        ShaderSource shader,
+        ShaderHash hash)
+        where TPipeline : class, IDisposable
     {
-        IGpuShaderModule module;
+        var module = Use(shader, hash);
+        try
+        {
+            await CompileAsync(module.Module, shader).ConfigureAwait(false);
+            return await bucket.Create(descriptor, module.Module).ConfigureAwait(false);
+        }
+        finally
+        {
+            Leave(module);
+        }
+    }
+
+    private CachedModule Use(ShaderSource shader, ShaderHash hash)
+    {
         lock (_sync)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(PipelineCache), SessionEnded);
             if (!_modules.TryGetValue(hash, out var cached))
             {
+                IGpuShaderModule made;
                 // Native devices push their own validation error scope inside CreateShaderModule to feed GetCompilationInfoAsync.
                 if (GpuUnwrap.Unwrap<IGpuDevice>(_device) is INativeGpuDevice)
                 {
-                    cached = _device.CreateShaderModule(new GpuShaderModuleDescriptor { Code = shader.Code });
+                    made = _device.CreateShaderModule(new GpuShaderModuleDescriptor { Code = shader.Code });
                 }
                 else
                 {
                     _device.PushErrorScope(GpuErrorFilter.Validation);
-                    cached = _device.CreateShaderModule(new GpuShaderModuleDescriptor { Code = shader.Code });
+                    made = _device.CreateShaderModule(new GpuShaderModuleDescriptor { Code = shader.Code });
                     _ = SuppressScopeAsync(_device.PopErrorScopeAsync());
                 }
-                _modules.Add(hash, cached);
+                _modules.Add(hash, cached = new CachedModule(made));
             }
-            module = cached;
+            cached.Builds++;
+            return cached;
         }
+    }
 
+    private void Leave(CachedModule module)
+    {
+        lock (_sync)
+        {
+            if (--module.Builds > 0 || !module.Released) return;
+        }
+        module.Module.Dispose();
+    }
+
+    private async Task CompileAsync(IGpuShaderModule module, ShaderSource shader)
+    {
         var info = await module.GetCompilationInfoAsync().ConfigureAwait(false);
         ThrowIfEnded();
         List<ShaderDiagnostic>? errors = null;
@@ -490,7 +533,6 @@ public sealed class PipelineCache : IDisposable
 
         if (errors is { Count: > 0 })
             throw new ShaderCompileException(errors);
-        return module;
     }
 
     private static async Task SuppressScopeAsync(Task<GpuError?> task)

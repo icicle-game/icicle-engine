@@ -73,6 +73,8 @@ internal class FakeGpuDevice : IGpuDevice
     public List<FakeComputePipeline> ComputePipelines { get; } = [];
     /// <summary>When set, asynchronous pipeline creation completes only once this task does.</summary>
     public Task? HoldPipelines { get; set; }
+    /// <summary>When set, compilation info of modules created from now on arrives only once this task completes.</summary>
+    public Task? HoldCompilation { get; set; }
 
     public IGpuBuffer CreateBuffer(GpuBufferDescriptor descriptor)
     {
@@ -106,7 +108,7 @@ internal class FakeGpuDevice : IGpuDevice
     {
         ShaderModuleCreates++;
         var messages = CompileHook?.Invoke(descriptor.Code) ?? [];
-        var module = new FakeGpuShaderModule(descriptor.Label, messages);
+        var module = new FakeGpuShaderModule(descriptor.Label, messages, HoldCompilation);
         ShaderModules.Add(module);
         return module;
     }
@@ -299,11 +301,15 @@ internal sealed class FakeSimpleResource(string label) :
     public void Dispose() { }
 }
 
-internal sealed class FakeGpuShaderModule(string label, IReadOnlyList<GpuCompilationMessage> messages) : IGpuShaderModule
+internal sealed class FakeGpuShaderModule(string label, IReadOnlyList<GpuCompilationMessage> messages, Task? hold = null) : IGpuShaderModule
 {
     public string Label { get; set; } = label;
     public int Disposals { get; private set; }
-    public Task<GpuCompilationInfo> GetCompilationInfoAsync() => Task.FromResult(new GpuCompilationInfo(messages));
+    public async Task<GpuCompilationInfo> GetCompilationInfoAsync()
+    {
+        if (hold is not null) await hold.ConfigureAwait(false);
+        return new GpuCompilationInfo(messages);
+    }
     public void Dispose() => Disposals++;
 }
 

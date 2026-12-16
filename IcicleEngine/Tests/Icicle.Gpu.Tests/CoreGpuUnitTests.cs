@@ -303,6 +303,7 @@ public sealed class CoreGpuUnitTests
             Assert.True(session.Pipelines.HasPending);
 
             session.Dispose();
+            Assert.Equal(0, Assert.Single(device.ShaderModules).Disposals);
             created.SetResult();
             await session.Pipelines.ReadyAsync();
             Assert.True(SpinWait.SpinUntil(() => !session.Pipelines.HasPending, TimeSpan.FromSeconds(5)));
@@ -320,6 +321,26 @@ public sealed class CoreGpuUnitTests
             TaskScheduler.UnobservedTaskException -= OnUnobserved;
         }
         Assert.Null(unobserved);
+    }
+
+    [Fact]
+    public async Task AShaderModuleABuildIsUsingOutlivesTheSessionUntilTheBuildLetsGo()
+    {
+        var compiled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var device = new FakeGpuDevice([]) { HoldCompilation = compiled.Task };
+        var session = GpuSession.CreateBorrowed(device);
+        var held = session.Pipelines.Render("held", DrawRequest("draw"));
+        var module = Assert.Single(device.ShaderModules);
+
+        session.Dispose();
+        Assert.Equal(0, module.Disposals);
+
+        compiled.SetResult();
+        await session.Pipelines.ReadyAsync();
+        Assert.True(SpinWait.SpinUntil(() => !session.Pipelines.HasPending, TimeSpan.FromSeconds(5)));
+        Assert.Equal(1, module.Disposals);
+        Assert.Empty(device.RenderPipelines);
+        Assert.Equal((PipelineStatus.Failed, null), (held.Status, held.Pipeline));
     }
 
     [Fact]
