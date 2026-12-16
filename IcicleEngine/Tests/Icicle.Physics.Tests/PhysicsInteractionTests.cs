@@ -384,6 +384,27 @@ public sealed class PhysicsInteractionTests
     }
 
     [Fact]
+    public async Task Teleport_CharacterOntoItsOwnPosition_ZeroesItsFallVelocity()
+    {
+        await using var app = await StartAppAsync();
+        var w = app.World;
+        w.InsertResource(PhysicsResources.Gravity, ("value", Vec3(0f, -6f, 0f)));
+        var hero = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 10f, 0f))),
+            PhysicsComponents.CharacterController.Init(),
+            PhysicsComponents.CharacterMove.Init());
+        for (var i = 0; i < 10; i++) app.Step(1.0 / 60.0);
+        var tr = (float[])w.Get(hero, CoreComponents.Transform)!["translation"]!;
+
+        PhysicsStep.Teleport(w, hero, new Vector3(tr[0], tr[1], tr[2]));
+        app.Step(1.0 / 60.0);
+
+        // One step of fall from rest at 6 m/s² is 0.1 m/s; without the reset it would be 1.1 m/s.
+        var fall = ((float[])w.Get(hero, PhysicsComponents.CharacterState)!["velocity"]!)[1];
+        Assert.InRange(fall, -0.101f, -0.099f);
+    }
+
+    [Fact]
     public async Task Teleport_Character2DDepthOnlyWrite_KeepsFalling()
     {
         await using var app = await StartAppAsync();
