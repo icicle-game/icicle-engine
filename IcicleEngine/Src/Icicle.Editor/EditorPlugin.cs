@@ -283,8 +283,10 @@ public static class EditorPlugin
                 Changed: RebuildShell,
                 Leaving: async () =>
                 {
+                    // Only a start clones main, so only a start waits for main to run the latest code, and may be refused.
+                    var starting = _play.Stopped;
                     await CancelGesturesAsync();
-                    await _code.CurrentAsync();
+                    if (starting) await _code.CurrentAsync();
                 },
                 Toast: AddToast));
             _play.OnEntered(HandlePlayStarted);

@@ -393,6 +393,38 @@ public sealed class CacheCodeDocumentTests
     }
 
     [Fact]
+    public async Task GameCodeIsNotCurrentWhenTheRebuildItWaitedForFailsWithoutABuildError()
+    {
+        var codeChanges = 1;
+        var main = new AppSession(new AppSessionOptions(
+            Id: "main",
+            Connect: _ => FakeTransport((method, _) => method switch
+            {
+                "host.apps" => Task.FromResult<JsonNode?>(new JsonArray(
+                    (JsonNode)new JsonObject { ["appId"] = "main", ["instance"] = "i1", ["codeChanges"] = codeChanges })),
+                "host.rebuild_app" => throw new IcicleError(IcicleErrorCodes.Timeout, "host.rebuild_app timed out"),
+                _ => Task.FromResult<JsonNode?>(null),
+            }),
+            Selection: new SelectionModel(),
+            Now: () => 0.0));
+        var code = new GameCode(new GameCodeOptions(
+            Main: main,
+            Ready: () => true,
+            Refused: () => null,
+            CancelGestures: () => Task.CompletedTask,
+            Status: _ => { },
+            Toast: _ => { },
+            Dismiss: _ => { }));
+
+        var failed = await Assert.ThrowsAsync<CommandException>(() => code.CurrentAsync());
+        Assert.Equal("host.rebuild_app timed out", failed.Toast.Detail);
+        Assert.Null(code.LastError);
+
+        // Only the rebuild a call waited for refuses it: the next call starts no rebuild of the same code and returns.
+        await code.CurrentAsync();
+    }
+
+    [Fact]
     public async Task AssetDocumentsLoadPreviewCommitUndoAndDetectCanonicalConflicts()
     {
         var disk = new JsonObject { ["b"] = 2, ["a"] = 1 };

@@ -28,7 +28,8 @@ public sealed class GameCode
     private readonly GameCodeOptions _options;
     private readonly AppPoll _poll;
     private string? _tried;
-    private Task _building = Task.CompletedTask;
+    // The latest rebuild: never faults, and ends with what made it fail, or null.
+    private Task<Exception?> _building = Task.FromResult<Exception?>(null);
 
     public string? LastError { get; private set; }
     public bool IsBuilding => !_building.IsCompleted;
@@ -44,16 +45,19 @@ public sealed class GameCode
 
     /// <summary>
     /// Resolves once <c>main</c> runs the latest code: waits for a rebuild in flight however long it takes, then rebuilds an
-    /// unseen change. Throws a <see cref="CommandException"/> with the build error when the latest code does not build.
+    /// unseen change. Throws a <see cref="CommandException"/> with the reason when the latest code does not build, or when
+    /// a rebuild this call waited for failed; a rebuild that ended before the call told its own failure.
     /// </summary>
     public async Task CurrentAsync()
     {
-        await _building;
+        var failed = _building.IsCompleted ? null : await _building;
+        var waited = _building;
         try { await FollowAsync(); }
         catch (Exception ex) { EditorAsync.ReportIfUnexpected("game_code.follow", ex); }
-        await _building;
-        if (LastError is { } error)
-            throw new CommandException($"The latest code does not build: {error}", BuildFailedToast(error));
+        if (_building != waited) failed = await _building;
+        var reason = LastError ?? failed?.Message;
+        if (reason is not null)
+            throw new CommandException($"Main does not run the latest code: {reason}", BuildFailedToast(reason));
     }
 
     public void Register(EditorCommandRegistry registry)
@@ -67,7 +71,7 @@ public sealed class GameCode
                 await WaitBuiltAsync();
                 var app = await FindMainAppAsync();
                 var made = RebuildAsync(app);
-                _building = EditorAsync.IgnoreForQueueAsync(made);
+                _building = FailureOfAsync(made);
                 await made;
                 return null;
             })
@@ -87,20 +91,36 @@ public sealed class GameCode
         _building = AutoRebuildAsync(app);
     }
 
-    private async Task AutoRebuildAsync(JsonObject? app)
+    private async Task<Exception?> AutoRebuildAsync(JsonObject? app)
     {
         try
         {
             await RebuildAsync(app);
+            return null;
         }
         catch (CommandException ce)
         {
             _options.Toast(ce.Toast);
+            return ce;
         }
         catch (Exception ex)
         {
-            // Another client rebuilt first or main disappeared.
+            // Not a build error: a timeout, another client rebuilding first, or main gone.
             EditorAsync.ReportIfUnexpected("game_code.rebuild", ex);
+            return ex;
+        }
+    }
+
+    private static async Task<Exception?> FailureOfAsync(Task rebuild)
+    {
+        try
+        {
+            await rebuild;
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return ex;
         }
     }
 
