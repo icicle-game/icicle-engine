@@ -15,6 +15,8 @@ public sealed record ProfileBatch(JsonArray? Cpu, bool Spans, JsonArray? Gpu, bo
 /// asks for System spans, or for GPU Frame Profiles, when a reader asked for them since the last read.
 /// It never back-fills: the first reader to join after none, a replaced App, and a read that skipped GPU Frame Profiles
 /// drop the cursor, and a read without a cursor only moves it to the end, so readers get only what is read from then on.
+/// GPU Frame Profiles land after their Step Profiles, so from a read that started the GPU list afresh on, those of Steps
+/// before the first Step Profile handed out since then reach no reader either.
 /// </summary>
 public sealed class ProfileFeed
 {
@@ -27,6 +29,7 @@ public sealed class ProfileFeed
     private int _joined;
     private long? _cpuSince;
     private long? _gpuSince;
+    private long? _gpuFromStep;
     private bool _spans;
     private bool _gpu;
 
@@ -105,12 +108,20 @@ public sealed class ProfileFeed
         if (JsonNodeHelpers.TryGetInt64(answer.Cpu?["cursor"], out var cpuCursor)) _cpuSince = cpuCursor;
         if (JsonNodeHelpers.TryGetInt64(answer.Gpu?["cursor"], out var gpuCursor)) _gpuSince = gpuCursor;
         // A list read without a cursor only sets it: what it returned was made before any reader read it.
-        var cpu = answer.CpuFirst ? null : answer.Cpu;
+        var cpu = answer.CpuFirst ? null : answer.Cpu?["profiles"] as JsonArray;
         var gpu = answer.GpuFirst ? null : answer.Gpu;
+        var gpuList = gpu is null ? null : gpu["profiles"] as JsonArray ?? [];
+        // GPU Frame Profiles land after their Step Profiles: keep only those of Steps from the first Step Profile
+        // handed out since the GPU list started afresh.
+        if (answer.GpuFirst) _gpuFromStep = null;
+        if (_gpuFromStep is null && cpu is [var first, ..] && JsonNodeHelpers.TryGetInt64(first?["step"], out var firstStep))
+            _gpuFromStep = firstStep;
+        gpuList?.RemoveAll(p =>
+            _gpuFromStep is not { } from || !JsonNodeHelpers.TryGetInt64(p?["step"], out var step) || step < from);
         var batch = new ProfileBatch(
-            cpu?["profiles"] as JsonArray,
+            cpu,
             answer.Spans,
-            gpu is null ? null : gpu["profiles"] as JsonArray ?? [],
+            gpuList,
             JsonNodeHelpers.TryGetString(gpu?["gpuUnavailable"], out var why) && why == "unsupported");
         foreach (var reader in _readers) reader(batch);
     }

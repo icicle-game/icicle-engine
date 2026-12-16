@@ -112,8 +112,9 @@ public sealed class AppPollTests
         Assert.Equal([1], applied);
     }
 
-    // An App that has made `made()` Steps and as many GPU frames, numbered from 0, read back like RingFeed.ReadSince.
-    private static (AppSession App, CorePanelTestHarness.RecordingRpc Rpc) ProfiledApp(Func<long> made)
+    // An App that has made `made()` Steps and `gpuMade()` GPU frames (as many by default), each numbered by its Step
+    // from 0, read back like RingFeed.ReadSince.
+    private static (AppSession App, CorePanelTestHarness.RecordingRpc Rpc) ProfiledApp(Func<long> made, Func<long>? gpuMade = null)
     {
         var rpc = new CorePanelTestHarness.RecordingRpc
         {
@@ -123,8 +124,9 @@ public sealed class AppPollTests
                     return Task.FromResult<JsonNode?>(new JsonObject());
                 var at = p!["since"]?.GetValue<long>() ?? 0;
                 var limit = p["limit"]!.GetValue<int>();
+                var end = method == "render.gpu_profiles" && gpuMade is not null ? gpuMade() : made();
                 var profiles = new JsonArray();
-                for (; at < made() && profiles.Count < limit; at++) profiles.Add((JsonNode?)new JsonObject { ["step"] = at });
+                for (; at < end && profiles.Count < limit; at++) profiles.Add((JsonNode?)new JsonObject { ["step"] = at });
                 var answer = new JsonObject { ["cursor"] = at, ["profiles"] = profiles };
                 if (method == "render.gpu_profiles") answer["gpuUnavailable"] = "unsupported";
                 return Task.FromResult<JsonNode?>(answer);
@@ -266,6 +268,48 @@ public sealed class AppPollTests
 
         Assert.Equal([5, 6, 7, 8], Cpu(read));
         Assert.Equal([5, 8], Gpu(read));
+    }
+
+    [Fact]
+    public void GpuFramesOfStepsBeforeTheFirstStepDeliveredAfterAJoinNeverArrive()
+    {
+        // Each GPU frame lands two Steps after its Step Profile.
+        long made = 5, gpuMade = 3;
+        var (app, _) = ProfiledApp(() => made, () => gpuMade);
+        var read = new List<ProfileBatch>();
+        app.Profiles.OnRead(read.Add);
+        app.Profiles.Join();
+        app.Profiles.Tick(0.0, spans: false, gpu: true);
+        gpuMade = 5;
+        app.Profiles.Tick(AppSession.StatsMs, spans: false, gpu: true);
+        (made, gpuMade) = (7, 6);
+        app.Profiles.Tick(2 * AppSession.StatsMs, spans: false, gpu: true);
+        gpuMade = 7;
+        app.Profiles.Tick(3 * AppSession.StatsMs, spans: false, gpu: true);
+
+        Assert.Equal([5, 6], Cpu(read));
+        Assert.Equal([5, 6], Gpu(read));
+    }
+
+    [Fact]
+    public void GpuFramesOfStepsBeforeTheFirstStepDeliveredWithTheFirstGpuReadNeverArrive()
+    {
+        long made = 5, gpuMade = 3;
+        var (app, _) = ProfiledApp(() => made, () => gpuMade);
+        var read = new List<ProfileBatch>();
+        app.Profiles.OnRead(read.Add);
+        app.Profiles.Join();
+        app.Profiles.Tick(0.0, spans: false, gpu: false);
+        (made, gpuMade) = (8, 5);
+        app.Profiles.Tick(AppSession.StatsMs, spans: false, gpu: false);
+        // GPU frames 6 and 7 land after the first GPU read, but Steps 6 and 7 were delivered before it.
+        (made, gpuMade) = (10, 6);
+        app.Profiles.Tick(2 * AppSession.StatsMs, spans: false, gpu: true);
+        gpuMade = 10;
+        app.Profiles.Tick(3 * AppSession.StatsMs, spans: false, gpu: true);
+
+        Assert.Equal([5, 6, 7, 8, 9], Cpu(read));
+        Assert.Equal([8, 9], Gpu(read));
     }
 
     [Fact]
