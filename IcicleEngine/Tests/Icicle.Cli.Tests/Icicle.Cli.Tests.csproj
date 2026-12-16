@@ -17,5 +17,6 @@
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Include="../Shared/StepGate.cs" Link="StepGate.cs" />
   </ItemGroup>
 </Project>

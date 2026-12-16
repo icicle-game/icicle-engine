@@ -76,6 +76,53 @@ public sealed class DesktopAndTransportTests : IDisposable
     }
 
     [Fact]
+    public async Task ADesktopHttpWriteSentMidStepWaitsForTheStepAndRunsOnTheWindowThread()
+    {
+        Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
+        var addon = DesktopNativeAddon.Load();
+        addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
+        var gate = new StepGate();
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        var url = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs { GamePlugin = gate.Plugin, GpuAdapter = Icicle.Gpu.GpuAdapterPreference.Software },
+                Window = new DesktopWindowOptions { Width = 160, Height = 100, Headless = true },
+                WatchCode = false,
+            },
+            Http = new HttpServeOptions(Port: 0),
+            OnListening = u => url.TrySetResult(u),
+        }, cts.Token);
+        try
+        {
+            if (await Task.WhenAny(url.Task, run) == run) await run;
+            await gate.WriteMidStepAsync(HttpRpcClient.ConnectHttp($"{await url.Task}/main"), cts.Token);
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            await run;
+        }
+    }
+
+    [Fact]
+    public async Task AnInProcessWriteSentMidStepWaitsForTheStepAndRunsOnTheAppThread()
+    {
+        var gate = new StepGate();
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        await using var served = await InspectionTransport.ServeInProcessAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = gate.Plugin },
+            WatchCode = false,
+        }, cts.Token);
+        await new ProtocolClient(served.Send).CallAsync("app.resume", new JsonObject(), cts.Token);
+        await gate.WriteMidStepAsync(served.Send, cts.Token);
+    }
+
+    [Fact]
     public async Task InProcessServing_ConcurrentCloseAsync_ReturnsSameTaskAndCompletesOnce()
     {
         var served = await InspectionTransport.ServeInProcessAsync(new NativeAppHostOptions

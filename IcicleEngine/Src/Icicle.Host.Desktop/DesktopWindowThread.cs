@@ -1,3 +1,6 @@
+using Icicle.Core.Protocol;
+using Icicle.Host.Native;
+
 namespace Icicle.Host.Desktop;
 
 /// <summary>Dedicated single OS thread and FIFO work queue for native window and surface operations.</summary>
@@ -106,6 +109,9 @@ internal sealed class DesktopWindowThread : IDisposable
         }
         return Enqueue(new WorkItem<T>(func));
     }
+
+    /// <summary>Starts each request of <paramref name="send"/> on this thread, between frames; once it is disposed, requests fail with Disconnected.</summary>
+    public ProtocolSend Serve(ProtocolSend send) => AppThreadDispatch.Serve(send, InvokeAsync);
 
     /// <summary>On this thread, before a blocking wait: arms <paramref name="wake"/> for <see cref="Wake"/> and new work; returns false when work is already queued.</summary>
     public bool ArmWake(Action wake)

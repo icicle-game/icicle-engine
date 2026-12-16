@@ -126,7 +126,7 @@ public sealed record AppConnectOptions(
 public sealed class NativeAppHost : IAsyncDisposable
 {
     private const int StartWaitMs = 5000;
-    private const int DefaultFrameMs = 16;
+    internal const int DefaultFrameMs = 16;
 
     private sealed class LaunchState(OpenedLaunch opened) : IDisposable
     {

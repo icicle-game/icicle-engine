@@ -252,36 +252,47 @@ public static class CliApp
             Gpu = opts.Gpu,
         };
 
+        var appThread = new HeadlessAppThread(paced: true);
         await using var appHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
         {
             Launch = launch,
             ReadOnly = parsed.ReadOnly,
             Paused = true,
+            RequestFrame = appThread.RunFrame,
             OnAppsChanged = () => httpServer?.AppsChanged(),
         }, ct).ConfigureAwait(false);
+        appThread.Start();
 
-        if (parsed.Http is not null)
+        try
         {
-            httpServer = await InspectionTransport.ServeHttpAsync(appHost, parsed.Http, ct).ConfigureAwait(false);
-            try
+            if (parsed.Http is not null)
             {
-                await WriteServingInfoAsync(io.Stderr, "Serving at", httpServer.Url).ConfigureAwait(false);
-                await WaitForCancellationOrCloseAsync(httpServer.Closed, ct).ConfigureAwait(false);
+                httpServer = await InspectionTransport.ServeHttpAsync(appHost, parsed.Http with { Dispatch = appThread.Serve }, ct).ConfigureAwait(false);
+                try
+                {
+                    await WriteServingInfoAsync(io.Stderr, "Serving at", httpServer.Url).ConfigureAwait(false);
+                    await WaitForCancellationOrCloseAsync(httpServer.Closed, ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    await httpServer.CloseAsync().ConfigureAwait(false);
+                }
+                return 0;
             }
-            finally
-            {
-                await httpServer.CloseAsync().ConfigureAwait(false);
-            }
+
+            await InspectionTransport.ServeStdioLinesAsync(
+                appHost,
+                io.EffectiveStdin,
+                io.Stdout,
+                parsed.ReadOnly,
+                appThread.Serve,
+                ct).ConfigureAwait(false);
             return 0;
         }
-
-        await InspectionTransport.ServeStdioLinesAsync(
-            appHost,
-            io.EffectiveStdin,
-            io.Stdout,
-            parsed.ReadOnly,
-            cancellationToken: ct).ConfigureAwait(false);
-        return 0;
+        finally
+        {
+            await appThread.StopAsync().ConfigureAwait(false);
+        }
     }
 
     private static async Task<int> RpcCommandAsync(

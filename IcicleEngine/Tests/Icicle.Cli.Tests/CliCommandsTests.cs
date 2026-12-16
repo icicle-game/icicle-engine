@@ -1,11 +1,14 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Host.Desktop;
 using Icicle.Host.Native;
 using Icicle.Render;
 using Icicle.Render.Upscale;
+using Icicle.Tests;
 
 namespace Icicle.Cli.Tests;
 
@@ -254,6 +257,63 @@ public sealed class CliCommandsTests : IDisposable
 
         Assert.False(File.Exists(endpointPath));
         Assert.Contains("\"url\":\"http://127.0.0.1:", stderrLines.ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("--http")]
+    [InlineData("--stdio")]
+    public async Task AServedWriteSentMidStepWaitsForTheStepAndRunsOnTheAppThread(string transport)
+    {
+        var gate = new StepGate();
+        var gameFile = WriteCounterGame("GateGame.cs");
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        var stdin = new LineFeed();
+        var stdout = new SignalLineWriter();
+        var stderr = new SignalLineWriter();
+        var replies = new ConcurrentDictionary<string, TaskCompletionSource<string?>>();
+        stdout.LineWritten += line =>
+        {
+            if (JsonNode.Parse(line)?["id"]?.ToJsonString() is { } id && replies.TryRemove(id, out var reply))
+                reply.TrySetResult(line);
+        };
+        var url = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        stderr.LineWritten += line =>
+        {
+            if (line.StartsWith('{') && JsonNode.Parse(line)?["url"]?.GetValue<string>() is { Length: > 0 } u)
+                url.TrySetResult(u);
+        };
+        var run = CliApp.RunAsync(
+            ["serve", gameFile, transport, .. transport == "--http" ? ["0"] : Array.Empty<string>()],
+            new CliIo(stdout, stderr, stdin),
+            new CliAppOptions { RuntimePlugins = [gate.Plugin] },
+            cts.Token);
+        try
+        {
+            ProtocolSend main;
+            if (transport == "--http")
+            {
+                if (await Task.WhenAny(url.Task, run) == run)
+                    Assert.Fail($"icicle serve exited early ({await run}): {stderr.Dump()}");
+                main = HttpRpcClient.ConnectHttp($"{await url.Task}/main");
+            }
+            else
+            {
+                main = (message, ct) =>
+                {
+                    var reply = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    replies[JsonNode.Parse(message)!["id"]!.ToJsonString()] = reply;
+                    stdin.Send(message);
+                    return reply.Task.WaitAsync(ct);
+                };
+            }
+            await new ProtocolClient(main).CallAsync("app.resume", new JsonObject(), cts.Token);
+            await gate.WriteMidStepAsync(main, cts.Token);
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            Assert.Equal(0, await run);
+        }
     }
 
     [Fact]

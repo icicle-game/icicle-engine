@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -463,32 +461,27 @@ public sealed class EditorCliTests : IDisposable
     }
 
     [Fact]
-    public async Task AStdioClientOfAHeadlessEditorWithoutHttpSeesThePausedMainRedrawAfterAWriteWithoutStepping()
+    public async Task AnHttpClientOfAServedEditorSeesThePausedMainRedrawAfterAWriteWithoutStepping()
     {
-        var projectDir = CreateMinimalProject("serve-stdio-proj");
-        var configDir = Path.Combine(_tempRoot, "cfg-stdio");
+        var projectDir = CreateMinimalProject("serve-redraw-proj");
+        var configDir = Path.Combine(_tempRoot, "cfg-redraw");
         Directory.CreateDirectory(configDir);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-        var stdin = new LineFeed();
-        var stdout = new SignalLineWriter();
-        var replies = new ConcurrentDictionary<string, TaskCompletionSource<string?>>();
-        stdout.LineWritten += line =>
+        var stderr = new SignalLineWriter();
+        var urlTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        stderr.LineWritten += line =>
         {
-            if (JsonNode.Parse(line)?["id"]?.ToJsonString() is { } id && replies.TryRemove(id, out var reply))
-                reply.TrySetResult(line);
+            if (line.StartsWith('{') && JsonNode.Parse(line)?["url"]?.GetValue<string>() is { Length: > 0 } url)
+                urlTcs.TrySetResult(url);
         };
-        // icicle editor --serve always serves HTTP; a launch without it serves main over standard input and output.
-        var launch = await Launch.ParseEditorAsync([projectDir, "--serve", "--adapter", "software"], configDir, cts.Token);
-        var runTask = new DefaultEditorCommandRunner(new CliAppOptions { ConfigDir = configDir })
-            .RunEditorAsync(launch with { Http = null }, new CliIo(stdout, new StringWriter(), stdin), cts.Token);
-        var main = new ProtocolClient((message, ct) =>
-        {
-            var reply = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            ct.Register(() => reply.TrySetCanceled(ct));
-            replies[JsonNode.Parse(message)!["id"]!.ToJsonString()] = reply;
-            stdin.Send(message);
-            return reply.Task;
-        });
+        var runTask = CliApp.RunAsync(
+            ["editor", projectDir, "--serve", "--http", "127.0.0.1:0", "--adapter", "software"],
+            new CliIo(new StringWriter(), stderr),
+            new CliAppOptions { ConfigDir = configDir },
+            cts.Token);
+        if (await Task.WhenAny(urlTcs.Task, runTask) == runTask)
+            Assert.Fail($"icicle editor --serve exited early ({await runTask}): {stderr.Dump()}");
+        var main = new ProtocolClient(HttpRpcClient.ConnectHttp($"{(await urlTcs.Task).TrimEnd('/')}/main"));
 
         await main.CallAsync("world.apply", new JsonObject
         {
@@ -508,8 +501,16 @@ public sealed class EditorCliTests : IDisposable
         }
         Assert.Null(pick?["stale"]);
 
-        stdin.End();
+        await cts.CancelAsync();
         Assert.Equal(0, await runTask);
+    }
+
+    [Fact]
+    public async Task AHeadlessEditorLaunchWithoutHttpIsRejected()
+    {
+        var launch = await Launch.ParseEditorAsync([CreateMinimalProject("serve-no-http-proj"), "--serve"], _tempRoot);
+        await Assert.ThrowsAsync<ArgumentException>(() => new DefaultEditorCommandRunner(new CliAppOptions { ConfigDir = _tempRoot })
+            .RunEditorAsync(launch with { Http = null }, new CliIo(new StringWriter(), new StringWriter())));
     }
 
     [Fact]
@@ -765,61 +766,5 @@ public sealed class EditorCliTests : IDisposable
                 diff++;
         }
         return diff;
-    }
-
-    // Standard input that waits for each line, like a client's pipe.
-    private sealed class LineFeed : TextReader
-    {
-        private readonly System.Threading.Channels.Channel<string> _lines = System.Threading.Channels.Channel.CreateUnbounded<string>();
-
-        public void Send(string line) => _lines.Writer.TryWrite(line);
-
-        public void End() => _lines.Writer.TryComplete();
-
-        public override async ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken) =>
-            await _lines.Reader.WaitToReadAsync(cancellationToken) && _lines.Reader.TryRead(out var line) ? line : null;
-    }
-
-    private sealed class SignalLineWriter : TextWriter
-    {
-        private readonly StringBuilder _current = new();
-        private readonly ConcurrentQueue<string> _lines = new();
-        private readonly Lock _gate = new();
-
-        public event Action<string>? LineWritten;
-        public override Encoding Encoding => Encoding.UTF8;
-
-        public override void Write(char value)
-        {
-            string? completed = null;
-            lock (_gate)
-            {
-                if (value == '\n')
-                {
-                    completed = _current.ToString().TrimEnd('\r');
-                    _current.Clear();
-                    _lines.Enqueue(completed);
-                }
-                else
-                {
-                    _current.Append(value);
-                }
-            }
-            if (completed is not null) LineWritten?.Invoke(completed);
-        }
-
-        public override void Write(string? value)
-        {
-            if (value is null) return;
-            foreach (var ch in value) Write(ch);
-        }
-
-        public override void WriteLine(string? value)
-        {
-            Write(value);
-            Write('\n');
-        }
-
-        public string Dump() => string.Join('\n', _lines);
     }
 }

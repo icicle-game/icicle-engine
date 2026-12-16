@@ -10,19 +10,21 @@ using Icicle.IO;
 
 namespace Icicle.Host.Native;
 
-/// <summary>Direct in-process JSON-RPC handle over a paused <see cref="NativeAppHost"/>.</summary>
+/// <summary>Direct in-process JSON-RPC handle over a paused <see cref="NativeAppHost"/>; every request starts on its App Thread.</summary>
 public sealed class InProcessServing : IAsyncDisposable
 {
     private readonly NativeAppHost _appHost;
+    private readonly HeadlessAppThread _appThread;
     private readonly bool _readOnly;
     private readonly ConcurrentDictionary<string, ProtocolSend> _connected = new(StringComparer.Ordinal);
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Lock _closeGate = new();
     private Task? _closeTask;
 
-    internal InProcessServing(NativeAppHost appHost, bool readOnly)
+    internal InProcessServing(NativeAppHost appHost, HeadlessAppThread appThread, bool readOnly)
     {
         _appHost = appHost;
+        _appThread = appThread;
         _readOnly = readOnly;
         Send = Connect("main");
     }
@@ -35,7 +37,7 @@ public sealed class InProcessServing : IAsyncDisposable
     public ProtocolSend Connect(string appId) =>
         _connected.GetOrAdd(appId, id =>
         {
-            var raw = _appHost.Connect(id, new AppConnectOptions(ReadOnly: _readOnly));
+            var raw = _appThread.Serve(_appHost.Connect(id, new AppConnectOptions(ReadOnly: _readOnly)));
             return (message, ct) =>
             {
                 if (Volatile.Read(ref _closeTask) is not null)
@@ -64,6 +66,7 @@ public sealed class InProcessServing : IAsyncDisposable
     {
         try
         {
+            await _appThread.StopAsync().ConfigureAwait(false);
             await _appHost.CloseAsync().ConfigureAwait(false);
         }
         finally
@@ -75,7 +78,7 @@ public sealed class InProcessServing : IAsyncDisposable
     public ValueTask DisposeAsync() => new(CloseAsync());
 }
 
-/// <param name="Dispatch">Wraps each App's send, for example to dispatch every request on the host's App Thread.</param>
+/// <param name="Dispatch">Wraps each App's send to start every request on the host's App Thread.</param>
 public sealed record HttpServeOptions(
     int Port = 15710,
     bool ReadOnly = false,
@@ -199,21 +202,29 @@ public static class InspectionTransport
 {
     public const int DefaultHttpPort = 15710;
 
-    /// <summary>Starts a paused <see cref="NativeAppHost"/> and returns direct in-process dispatchers.</summary>
+    /// <summary>
+    /// Starts a paused <see cref="NativeAppHost"/> and returns direct in-process dispatchers that start every request
+    /// on a <see cref="HeadlessAppThread"/>, which also runs the host's frames unless the options name a
+    /// <see cref="NativeAppHostOptions.RequestFrame"/>.
+    /// </summary>
     public static async Task<InProcessServing> ServeInProcessAsync(
         NativeAppHostOptions options,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var host = await NativeAppHost.CreateAsync(options with { Paused = true }, cancellationToken).ConfigureAwait(false);
-        return new InProcessServing(host, options.ReadOnly);
+        var appThread = new HeadlessAppThread(paced: true);
+        var host = await NativeAppHost.CreateAsync(
+            options with { Paused = true, RequestFrame = options.RequestFrame ?? appThread.RunFrame },
+            cancellationToken).ConfigureAwait(false);
+        appThread.Start();
+        return new InProcessServing(host, appThread, options.ReadOnly);
     }
 
     /// <summary>
     /// Serves <c>main</c> over newline-delimited JSON-RPC 2.0 streams: processes requests strictly in order
     /// and pushes <c>host.apps_changed</c> and <c>rpc.subscribe</c> notifications to <paramref name="output"/>.
     /// </summary>
-    /// <param name="dispatch">Wraps the send, for example to dispatch every request on the host's App Thread.</param>
+    /// <param name="dispatch">Wraps the send to start every request on the host's App Thread.</param>
     public static async Task ServeStdioLinesAsync(
         NativeAppHost appHost,
         TextReader input,
