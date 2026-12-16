@@ -85,10 +85,11 @@ internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrapp
         Interlocked.Increment(ref _createdPipelines);
         return new TrackedRenderPipeline(pipeline, this);
     }
-    public Action? OnCreateCommandEncoder { get; set; }
+    /// <summary>Runs before each command encoder is created, with the encoder's label.</summary>
+    public Action<string?>? OnCreateCommandEncoder { get; set; }
     public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null)
     {
-        OnCreateCommandEncoder?.Invoke();
+        OnCreateCommandEncoder?.Invoke(descriptor?.Label);
         return inner.CreateCommandEncoder(descriptor);
     }
     public IGpuRenderBundleEncoder CreateRenderBundleEncoder(GpuRenderBundleEncoderDescriptor descriptor) => inner.CreateRenderBundleEncoder(descriptor);

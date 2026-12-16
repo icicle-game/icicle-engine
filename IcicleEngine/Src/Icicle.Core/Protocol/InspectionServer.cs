@@ -221,6 +221,8 @@ public sealed class InspectionServer
             {
                 // The App releases its World only after counted call code has ended: the handler until it first
                 // suspends, and the epilogue. Once disposal began, neither the handler nor the epilogue runs.
+                // Handler code after a suspension is not counted; it touches the World only inside ctx.BetweenSteps,
+                // which fails with BadState once disposal began.
                 if (!_app.BeginCall()) throw Disposing($"\"{def.Id}\" did not run");
                 var counted = true;
                 try
@@ -265,7 +267,7 @@ public sealed class InspectionServer
             }).ConfigureAwait(false);
     }
 
-    private static IcicleError Disposing(string what) =>
+    internal static IcicleError Disposing(string what) =>
         new(IcicleErrorCodes.BadState, $"The App is being disposed; {what}.");
 
     public Task<string?> HandleMessageAsync(string message, InspectionServeOptions? options = null) =>

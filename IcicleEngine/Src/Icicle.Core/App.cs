@@ -209,6 +209,22 @@ public sealed class App : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Runs <paramref name="action"/> like <see cref="BetweenSteps"/>, but returns false instead once disposal began.
+    /// Throws on the thread running this App's Step or Redraw, which the re-entrant gate would otherwise let in mid-Step.
+    /// </summary>
+    internal bool TryBetweenSteps(Action action)
+    {
+        lock (_stepGate)
+        {
+            if (_stepping)
+                throw new InvalidOperationException("This thread is running a Step or Redraw of the App; code that waits for a Step boundary cannot run inside one.");
+            if (IsDisposed) return false;
+            action();
+            return true;
+        }
+    }
+
     /// <summary>Counts running Inspection call code, so <see cref="DisposeAsync"/> releases the World only after <see cref="EndCall"/>; false once disposal began.</summary>
     internal bool BeginCall()
     {
@@ -662,21 +678,30 @@ public sealed class App : IAsyncDisposable
 
     public ValueTask DisposeAsync()
     {
-        if (_disposingTask is null)
+        TaskCompletionSource disposed;
+        // Waits for a running Step, Redraw or BetweenSteps action, whichever thread runs it. Only the first caller disposes.
+        lock (_stepGate)
         {
-            // Waits for a running Step, Redraw or BetweenSteps action, whichever thread runs it.
-            lock (_stepGate) _state = LifecycleState.Disposed;
-            // Inspection call code running at this point ends before anything is released.
-            Task callsEnded;
-            lock (_callGate)
-            {
-                callsEnded = _calls == 0
-                    ? Task.CompletedTask
-                    : (_callsEnded ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
-            }
-            _disposingTask = DisposeCoreAsync(callsEnded);
+            if (_disposingTask is not null) return new ValueTask(_disposingTask);
+            _state = LifecycleState.Disposed;
+            disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _disposingTask = disposed.Task;
         }
-        return new ValueTask(_disposingTask);
+        // Inspection call code running at this point ends before anything is released.
+        Task callsEnded;
+        lock (_callGate)
+        {
+            callsEnded = _calls == 0
+                ? Task.CompletedTask
+                : (_callsEnded ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+        DisposeCoreAsync(callsEnded).ContinueWith(
+            static (done, state) => ((TaskCompletionSource)state!).SetFromTask(done),
+            disposed,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+        return new ValueTask(disposed.Task);
     }
 
     private async Task DisposeCoreAsync(Task callsEnded)

@@ -508,25 +508,30 @@ public static class Thumbnailers
                 image = drawn.Image;
                 width = drawn.Width;
                 height = drawn.Height;
-                if (renderState is not null && !renderState.IsDown && stamps is not null)
+                shared = ctx.BetweenSteps(() =>
                 {
-                    if (drawn.Texture is { } gpuTex)
+                    var published = false;
+                    if (renderState is not null && !renderState.IsDown && stamps is not null)
                     {
-                        renderState.ThumbnailTextures.Publish(sharedKey, stamps, size, gpuTex);
-                        shared = true;
+                        if (drawn.Texture is { } gpuTex)
+                        {
+                            renderState.ThumbnailTextures.Publish(sharedKey, stamps, size, gpuTex);
+                            published = true;
+                        }
+                        else if (drawn.Image is { } img)
+                        {
+                            renderState.ThumbnailTextures.Publish(sharedKey, stamps, size, UploadTexture(renderState.Session, sharedKey, img));
+                            published = true;
+                        }
                     }
-                    else if (image is { } img)
+                    else if (drawn.Texture is { } orphan)
                     {
-                        renderState.ThumbnailTextures.Publish(sharedKey, stamps, size, UploadTexture(renderState.Session, sharedKey, img));
-                        shared = true;
+                        DisposeTexture(orphan);
                     }
-                }
-                else if (drawn.Texture is { } orphan)
-                {
-                    DisposeTexture(orphan);
-                }
-                if (generations is not null && image is { } cachedImg)
-                    cache[cacheKey] = new CacheEntry(generations, cachedImg);
+                    if (generations is not null && drawn.Image is { } cachedImg)
+                        cache[cacheKey] = new CacheEntry(generations, cachedImg);
+                    return published;
+                });
             }
 
             if (!needPixels)

@@ -52,7 +52,28 @@ public sealed record InspectionConnection(
 /// <summary>Invocation context supplied to an <see cref="InspectionMethodDefinition"/> handler.</summary>
 public sealed record InspectionContext(
     App App,
-    InspectionConnection Connection);
+    InspectionConnection Connection)
+{
+    /// <summary>
+    /// Runs <paramref name="section"/> on the calling thread while no Step or Redraw of the App runs. An async handler
+    /// touches the World or Assets after an await only in here, and re-reads anything it captured before the await.
+    /// Throws BadState without running it once the App's disposal began.
+    /// </summary>
+    public T BetweenSteps<T>(Func<T> section)
+    {
+        T result = default!;
+        return App.TryBetweenSteps(() => result = section())
+            ? result
+            : throw InspectionServer.Disposing("the call resumed after that and stopped before it touched the World");
+    }
+
+    /// <inheritdoc cref="BetweenSteps{T}(Func{T})"/>
+    public void BetweenSteps(Action section) => BetweenSteps(() =>
+    {
+        section();
+        return true;
+    });
+}
 
 /// <summary>
 /// Registered JSON-RPC 2.0 Inspection Method (<c>icicle.inspection_method</c>).

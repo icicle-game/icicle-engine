@@ -105,6 +105,35 @@ public sealed class AppAndDriverTests
     }
 
     [Fact]
+    public async Task TwoConcurrentDisposeAsyncCallsDisposeEachPluginOnceAndBothComplete()
+    {
+        for (var run = 0; run < 50; run++)
+        {
+            var disposals = 0;
+            var counted = new PluginDefinition(
+                "game.counted",
+                disposeSync: (_, _) =>
+                {
+                    Interlocked.Increment(ref disposals);
+                    // Widens the window in which a second caller could start disposal again.
+                    Thread.Sleep(5);
+                });
+            var app = App.Create(new AppOptions(Plugins: [counted]));
+            await app.StartAsync();
+            using var barrier = new Barrier(2);
+            Task Dispose() => Task.Run(async () =>
+            {
+                barrier.SignalAndWait();
+                await app.DisposeAsync();
+            });
+
+            await Task.WhenAll(Dispose(), Dispose()).WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.Equal(1, disposals);
+        }
+    }
+
+    [Fact]
     public async Task AppStartFailureDisposesAlreadyStartedPluginsInReverse()
     {
         var disposed = new List<string>();

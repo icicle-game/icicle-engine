@@ -48,6 +48,9 @@ public static class IkRuntime
     public const int MinFabrikChainLength = 2;
     public const int MaxFabrikChainLength = 8;
 
+    private const string TwoBoneIkName = "TwoBoneIk";
+    private const string FabrikIkName = "FabrikIk";
+
     private static readonly ComponentSchema TwoBoneIkSchema = ComponentSchema.Create(
         ("rootJoint", FieldSchema.EntityRef),
         ("midJoint", FieldSchema.EntityRef),
@@ -320,7 +323,9 @@ public static class IkRuntime
                 for (var row = from; row < to; row++)
                 {
                     var d = col.Get<TwoBoneIkData>(row);
-                    if (!d.Enabled || !float.IsFinite(d.Weight) || d.Weight <= 0f || d.RootJoint.IsNone || d.MidJoint.IsNone || d.EndJoint.IsNone)
+                    if (!d.Enabled) continue;
+                    JointPose.RequireFinite(TwoBoneIkName, entities[row], "weight", d.Weight);
+                    if (d.Weight <= 0f || d.RootJoint.IsNone || d.MidJoint.IsNone || d.EndJoint.IsNone)
                         continue;
                     var depth = HierarchyDepth(d.RootJoint, parents);
                     work.Add(new TwoBoneWork(depth, entities[row], d));
@@ -344,8 +349,8 @@ public static class IkRuntime
 
             for (var i = 0; i < work.Count; i++)
             {
+                var owner = work[i].Owner;
                 var d = work[i].Data;
-                if (!float.IsFinite(d.Weight)) continue;
                 var weight = Math.Clamp(d.Weight, 0f, 1f);
                 if (weight <= 0f) continue;
 
@@ -353,28 +358,29 @@ public static class IkRuntime
                     !JointPose.TryGetWorldPosition(globals, d.MidJoint, out var pMid) ||
                     !JointPose.TryGetWorldPosition(globals, d.EndJoint, out var pEnd))
                     continue;
-                if (!IsFinite(in pRoot) || !IsFinite(in pMid) || !IsFinite(in pEnd))
-                    continue;
+                JointPose.RequireFinite(TwoBoneIkName, owner, "rootJoint position", pRoot);
+                JointPose.RequireFinite(TwoBoneIkName, owner, "midJoint position", pMid);
+                JointPose.RequireFinite(TwoBoneIkName, owner, "endJoint position", pEnd);
 
-                var target = !d.TargetEntity.IsNone && JointPose.TryGetWorldPosition(globals, d.TargetEntity, out var tEntPos)
-                    ? tEntPos
-                    : d.TargetPos;
-                if (!IsFinite(in target)) continue;
+                var targetFromEntity = JointPose.TryGetWorldPosition(globals, d.TargetEntity, out var tEntPos);
+                var target = targetFromEntity ? tEntPos : d.TargetPos;
+                JointPose.RequireFinite(TwoBoneIkName, owner, targetFromEntity ? "targetEntity position" : "targetPos", target);
 
-                var pole = !d.PoleEntity.IsNone && JointPose.TryGetWorldPosition(globals, d.PoleEntity, out var pEntPos)
-                    ? pEntPos
-                    : d.PolePos;
+                var poleFromEntity = JointPose.TryGetWorldPosition(globals, d.PoleEntity, out var pEntPos);
+                var pole = poleFromEntity ? pEntPos : d.PolePos;
+                JointPose.RequireFinite(TwoBoneIkName, owner, poleFromEntity ? "poleEntity position" : "polePos", pole);
 
                 var vA = pMid - pRoot;
                 var vB = pEnd - pMid;
                 double lenA = vA.Length();
                 double lenB = vB.Length();
-                if (!double.IsFinite(lenA) || !double.IsFinite(lenB) || lenA < 1e-6 || lenB < 1e-6) continue;
+                JointPose.RequireFinite(TwoBoneIkName, owner, "bone length", (float)lenA, (float)lenB);
+                if (lenA < 1e-6 || lenB < 1e-6) continue;
 
                 var curDirA = new Vector3((float)(vA.X / lenA), (float)(vA.Y / lenA), (float)(vA.Z / lenA));
                 var vT = target - pRoot;
                 double rawDist = vT.Length();
-                if (!double.IsFinite(rawDist)) continue;
+                JointPose.RequireFinite(TwoBoneIkName, owner, "target distance", (float)rawDist);
                 var dirT = rawDist > 1e-6
                     ? new Vector3((float)(vT.X / rawDist), (float)(vT.Y / rawDist), (float)(vT.Z / rawDist))
                     : curDirA;
@@ -384,35 +390,22 @@ public static class IkRuntime
                 if (minDist > maxDist) minDist = maxDist = lenA + lenB;
                 var clampedDist = Math.Clamp(rawDist, minDist, maxDist);
 
-                // Resolve bend plane perpendicular to dirT oriented toward pole vector; fall back cleanly on non-finite pole.
+                // Resolve bend plane perpendicular to dirT oriented toward the pole; a pole on the target line keeps the current bend.
+                var vPole = pole - pRoot;
+                var polePerp = vPole - Vector3.Dot(vPole, dirT) * dirT;
+                var polePerpSq = polePerp.LengthSquared();
+                JointPose.RequireFinite(TwoBoneIkName, owner, "pole distance", polePerpSq);
                 Vector3 bendDir;
-                var hasPole = false;
-                if (IsFinite(in pole))
+                if (polePerpSq > 1e-10f)
                 {
-                    var vPole = pole - pRoot;
-                    var polePerp = vPole - Vector3.Dot(vPole, dirT) * dirT;
-                    var polePerpSq = polePerp.LengthSquared();
-                    if (float.IsFinite(polePerpSq) && polePerpSq > 1e-10f)
-                    {
-                        bendDir = Vector3.Normalize(polePerp);
-                        hasPole = true;
-                    }
-                    else
-                    {
-                        bendDir = default;
-                    }
+                    bendDir = Vector3.Normalize(polePerp);
                 }
                 else
                 {
-                    bendDir = default;
-                }
-                if (!hasPole)
-                {
                     var curPerp = vA - Vector3.Dot(vA, dirT) * dirT;
                     var curPerpSq = curPerp.LengthSquared();
-                    bendDir = float.IsFinite(curPerpSq) && curPerpSq > 1e-10f
-                        ? Vector3.Normalize(curPerp)
-                        : DeterministicOrthogonal(dirT);
+                    JointPose.RequireFinite(TwoBoneIkName, owner, "midJoint distance", curPerpSq);
+                    bendDir = curPerpSq > 1e-10f ? Vector3.Normalize(curPerp) : DeterministicOrthogonal(dirT);
                 }
                 var planeNormal = Vector3.Cross(dirT, bendDir);
 
@@ -485,7 +478,10 @@ public static class IkRuntime
                 for (var row = from; row < to; row++)
                 {
                     var d = col.Get<FabrikIkData>(row);
-                    if (!d.Enabled || !float.IsFinite(d.Weight) || d.Weight <= 0f || d.EndJoint.IsNone) continue;
+                    if (!d.Enabled) continue;
+                    JointPose.RequireFinite(FabrikIkName, entities[row], "weight", d.Weight);
+                    JointPose.RequireFinite(FabrikIkName, entities[row], "tolerance", d.Tolerance);
+                    if (d.Weight <= 0f || d.EndJoint.IsNone) continue;
                     var bones = Math.Clamp((int)d.ChainLength, MinFabrikChainLength, MaxFabrikChainLength);
                     var chainRoot = d.EndJoint;
                     for (var b = 0; b < bones; b++)
@@ -519,8 +515,8 @@ public static class IkRuntime
 
             for (var wi = 0; wi < work.Count; wi++)
             {
+                var owner = work[wi].Owner;
                 var d = work[wi].Data;
-                if (!float.IsFinite(d.Weight)) continue;
                 var weight = Math.Clamp(d.Weight, 0f, 1f);
                 if (weight <= 0f) continue;
 
@@ -549,11 +545,12 @@ public static class IkRuntime
                 var valid = true;
                 for (var j = 0; j < jointCount; j++)
                 {
-                    if (!JointPose.TryGetWorldPosition(globals, chain[j], out pos[j]) || !IsFinite(in pos[j]))
+                    if (!JointPose.TryGetWorldPosition(globals, chain[j], out pos[j]))
                     {
                         valid = false;
                         break;
                     }
+                    JointPose.RequireFinite(FabrikIkName, owner, "chain joint position", pos[j]);
                 }
                 if (!valid) continue;
 
@@ -561,20 +558,21 @@ public static class IkRuntime
                 for (var b = 0; b < boneCount; b++)
                 {
                     var len = Vector3.Distance(pos[b], pos[b + 1]);
-                    if (!float.IsFinite(len) || len < 1e-6f) { valid = false; break; }
+                    JointPose.RequireFinite(FabrikIkName, owner, "bone length", len);
+                    if (len < 1e-6f) { valid = false; break; }
                     lengths[b] = len;
                     totalLength += len;
                 }
-                if (!valid || !float.IsFinite(totalLength)) continue;
+                if (!valid) continue;
+                JointPose.RequireFinite(FabrikIkName, owner, "chain length", totalLength);
 
-                var target = !d.TargetEntity.IsNone && JointPose.TryGetWorldPosition(globals, d.TargetEntity, out var tEntPos)
-                    ? tEntPos
-                    : d.TargetPos;
-                if (!IsFinite(in target)) continue;
+                var targetFromEntity = JointPose.TryGetWorldPosition(globals, d.TargetEntity, out var tEntPos);
+                var target = targetFromEntity ? tEntPos : d.TargetPos;
+                JointPose.RequireFinite(FabrikIkName, owner, targetFromEntity ? "targetEntity position" : "targetPos", target);
                 var rootOrigin = pos[0];
                 var toTarget = target - rootOrigin;
                 var distToTarget = toTarget.Length();
-                if (!float.IsFinite(distToTarget)) continue;
+                JointPose.RequireFinite(FabrikIkName, owner, "target distance", distToTarget);
                 var fallbackDir = boneCount > 0 ? Vector3.Normalize(pos[1] - pos[0]) : Vector3.UnitY;
 
                 if (distToTarget >= totalLength)
@@ -585,7 +583,7 @@ public static class IkRuntime
                 }
                 else
                 {
-                    var tol = float.IsFinite(d.Tolerance) ? Math.Clamp(d.Tolerance, 0.0001f, 1f) : 0.001f;
+                    var tol = Math.Clamp(d.Tolerance, 0.0001f, 1f);
                     var tolSq = tol * tol;
                     var maxIters = Math.Clamp((int)d.Iterations, 1, 32);
 
@@ -655,7 +653,4 @@ public static class IkRuntime
                 }
             }
         });
-
-    private static bool IsFinite(in Vector3 v) =>
-        float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 }

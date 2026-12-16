@@ -518,28 +518,31 @@ fn picked(position: vec4f) -> u32 {
                 ["meanColor"] = mean,
             };
 
-            JsonObject? failed = null;
-            foreach (var (key, info) in state.Session.Pipelines.Entries())
+            ctx.BetweenSteps(() =>
             {
-                if (info.Status != PipelineStatus.Failed) continue;
-                failed ??= new JsonObject();
-                var diagArr = new JsonArray();
-                foreach (var d in info.Diagnostics)
+                JsonObject? failed = null;
+                foreach (var (key, info) in state.Session.Pipelines.Entries())
                 {
-                    var diagObj = new JsonObject
+                    if (info.Status != PipelineStatus.Failed) continue;
+                    failed ??= new JsonObject();
+                    var diagArr = new JsonArray();
+                    foreach (var d in info.Diagnostics)
                     {
-                        ["message"] = d.Message,
-                    };
-                    if (d.Module is not null) diagObj["module"] = d.Module;
-                    if (d.Line is int dl) diagObj["line"] = dl;
-                    if (d.Column is int dc) diagObj["column"] = dc;
-                    diagArr.Add((JsonNode?)diagObj);
+                        var diagObj = new JsonObject
+                        {
+                            ["message"] = d.Message,
+                        };
+                        if (d.Module is not null) diagObj["module"] = d.Module;
+                        if (d.Line is int dl) diagObj["line"] = dl;
+                        if (d.Column is int dc) diagObj["column"] = dc;
+                        diagArr.Add((JsonNode?)diagObj);
+                    }
+                    failed[key] = diagArr;
                 }
-                failed[key] = diagArr;
-            }
-            if (failed is not null) result["failedPipelines"] = failed;
+                if (failed is not null) result["failedPipelines"] = failed;
 
-            AddStaleIfNeeded(result, app, state);
+                AddStaleIfNeeded(result, app, state);
+            });
             if (string.Equals(inline, "preview", StringComparison.Ordinal))
             {
                 var small = PngEncoder.Shrink(image, PreviewMaxSide);
@@ -597,22 +600,25 @@ fn picked(position: vec4f) -> u32 {
             var viewIdx = u32.Length > 1 ? (int)u32[1] : 0;
             var depth = f32.Length > 2 ? f32[2] : 0f;
 
-            var hit = DecodePickId(app.World, id);
-            var isStale = state.IsStale is not null && state.IsStale();
-            if (hit is null)
+            return ctx.BetweenSteps<JsonNode?>(() =>
             {
-                if (!isStale) return null;
-                var empty = new JsonObject { ["entity"] = null };
-                AddStaleIfNeeded(empty, app, state);
-                return empty;
-            }
+                var hit = DecodePickId(app.World, id);
+                var isStale = state.IsStale is not null && state.IsStale();
+                if (hit is null)
+                {
+                    if (!isStale) return null;
+                    var empty = new JsonObject { ["entity"] = null };
+                    AddStaleIfNeeded(empty, app, state);
+                    return empty;
+                }
 
-            var res = new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(hit.Value.Entity) };
-            if (hit.Value.SceneId is not null) res["sceneId"] = hit.Value.SceneId;
-            if (depth > 0f && viewIdx >= 0 && viewIdx < views.Count)
-                res["point"] = RenderJson.Floats(Unproject(views[viewIdx], x, y, depth));
-            AddStaleIfNeeded(res, app, state);
-            return res;
+                var res = new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(hit.Value.Entity) };
+                if (hit.Value.SceneId is not null) res["sceneId"] = hit.Value.SceneId;
+                if (depth > 0f && viewIdx >= 0 && viewIdx < views.Count)
+                    res["point"] = RenderJson.Floats(Unproject(views[viewIdx], x, y, depth));
+                AddStaleIfNeeded(res, app, state);
+                return res;
+            });
         });
 
     public static InspectionMethodDefinition PickRectMethod { get; } = InspectionMethodDefinition.DefineAsync(
@@ -664,30 +670,33 @@ fn picked(position: vec4f) -> u32 {
                 else { counts[id] = 1; order.Add(id); }
             }
 
-            var byEntity = new Dictionary<ulong, (Entity Entity, string? SceneId, int Pixels, int FirstSeen)>();
-            var seen = 0;
-            foreach (var id in order)
+            return ctx.BetweenSteps(() =>
             {
-                var hit = DecodePickId(app.World, id);
-                if (hit is null) continue;
-                var px = counts[id];
-                var key = hit.Value.Entity.Raw;
-                if (byEntity.TryGetValue(key, out var cur))
-                    byEntity[key] = (cur.Entity, cur.SceneId, cur.Pixels + px, cur.FirstSeen);
-                else
-                    byEntity[key] = (hit.Value.Entity, hit.Value.SceneId, px, seen++);
-            }
+                var byEntity = new Dictionary<ulong, (Entity Entity, string? SceneId, int Pixels, int FirstSeen)>();
+                var seen = 0;
+                foreach (var id in order)
+                {
+                    var hit = DecodePickId(app.World, id);
+                    if (hit is null) continue;
+                    var px = counts[id];
+                    var key = hit.Value.Entity.Raw;
+                    if (byEntity.TryGetValue(key, out var cur))
+                        byEntity[key] = (cur.Entity, cur.SceneId, cur.Pixels + px, cur.FirstSeen);
+                    else
+                        byEntity[key] = (hit.Value.Entity, hit.Value.SceneId, px, seen++);
+                }
 
-            var arr = new JsonArray();
-            foreach (var entry in byEntity.Values.OrderByDescending(static e => e.Pixels).ThenBy(static e => e.FirstSeen))
-            {
-                var item = new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(entry.Entity) };
-                if (entry.SceneId is not null) item["sceneId"] = entry.SceneId;
-                arr.Add((JsonNode?)item);
-            }
+                var arr = new JsonArray();
+                foreach (var entry in byEntity.Values.OrderByDescending(static e => e.Pixels).ThenBy(static e => e.FirstSeen))
+                {
+                    var item = new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(entry.Entity) };
+                    if (entry.SceneId is not null) item["sceneId"] = entry.SceneId;
+                    arr.Add((JsonNode?)item);
+                }
 
-            var res = new JsonObject { ["entities"] = arr };
-            AddStaleIfNeeded(res, app, state);
-            return res;
+                var res = new JsonObject { ["entities"] = arr };
+                AddStaleIfNeeded(res, app, state);
+                return res;
+            });
         });
 }
