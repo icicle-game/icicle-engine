@@ -58,6 +58,24 @@ public readonly struct JointPose(Query nodes, Query globals, Query parents, IHie
         return true;
     }
 
+    /// <summary>
+    /// Throws <see cref="InvalidOperationException"/> naming <paramref name="entity"/> and <paramref name="field"/>
+    /// when any of <paramref name="values"/> is NaN or infinite. A Pose Modifier checks every input it reads, so a
+    /// non-finite input fails the Step instead of being skipped or written into the pose.
+    /// </summary>
+    public static void RequireFinite(string modifier, Entity entity, string field, params ReadOnlySpan<float> values)
+    {
+        foreach (var v in values)
+        {
+            if (!float.IsFinite(v))
+                throw new InvalidOperationException($"{modifier} on {entity} has a non-finite {field}.");
+        }
+    }
+
+    /// <inheritdoc cref="RequireFinite(string, Entity, string, ReadOnlySpan{float})"/>
+    public static void RequireFinite(string modifier, Entity entity, string field, Vector3 value) =>
+        RequireFinite(modifier, entity, field, value.X, value.Y, value.Z);
+
     /// <summary>Copies the GlobalTransform of <paramref name="entity"/>'s parent; <see langword="false"/> for a root.</summary>
     public bool TryGetParentGlobal(Entity entity, Span<float> matrix) =>
         ParentOf(parents, entity) is { } parent && TryGetGlobal(globals, parent, matrix);
