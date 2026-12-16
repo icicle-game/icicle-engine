@@ -666,21 +666,30 @@ public sealed class App : IAsyncDisposable
 
     public ValueTask DisposeAsync()
     {
-        if (_disposingTask is null)
+        TaskCompletionSource disposed;
+        // Waits for a running Step, Redraw or BetweenSteps action, whichever thread runs it. Only the first caller disposes.
+        lock (_stepGate)
         {
-            // Waits for a running Step, Redraw or BetweenSteps action, whichever thread runs it.
-            lock (_stepGate) _state = LifecycleState.Disposed;
-            // Inspection call code running at this point ends before anything is released.
-            Task callsEnded;
-            lock (_callGate)
-            {
-                callsEnded = _calls == 0
-                    ? Task.CompletedTask
-                    : (_callsEnded ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
-            }
-            _disposingTask = DisposeCoreAsync(callsEnded);
+            if (_disposingTask is not null) return new ValueTask(_disposingTask);
+            _state = LifecycleState.Disposed;
+            disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _disposingTask = disposed.Task;
         }
-        return new ValueTask(_disposingTask);
+        // Inspection call code running at this point ends before anything is released.
+        Task callsEnded;
+        lock (_callGate)
+        {
+            callsEnded = _calls == 0
+                ? Task.CompletedTask
+                : (_callsEnded ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+        DisposeCoreAsync(callsEnded).ContinueWith(
+            static (done, state) => ((TaskCompletionSource)state!).SetFromTask(done),
+            disposed,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+        return new ValueTask(disposed.Task);
     }
 
     private async Task DisposeCoreAsync(Task callsEnded)
