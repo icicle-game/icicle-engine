@@ -1300,7 +1300,7 @@ public sealed class HdriAndReflectionProbeGpuTests
 
                 var lost = host.CurrentDevice!;
                 var encodersInStep = 0;
-                lost.OnCreateCommandEncoder = () =>
+                lost.OnCreateCommandEncoder = delegate
                 {
                     // The 2nd command encoder in a Step is StartupBakePump's probe face render (after main RenderFrameSystem).
                     if (Interlocked.Increment(ref encodersInStep) == 2) lost.TriggerLost();
