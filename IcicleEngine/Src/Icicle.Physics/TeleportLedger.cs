@@ -39,9 +39,9 @@ internal sealed class TeleportLedger
     }
 
     /// <summary>
-    /// True, and requested, when the character is flagged or its Transform differs from the position last written back.
+    /// True, and requested, when a <see cref="Request"/> is pending, the character is flagged, or its Transform differs from the position last written back.
     /// A planar character compares x and y only. A character seen for the first time has nothing to differ from.
-    /// A <see cref="Request"/> alone restarts interpolation without placing the character, like a dynamic body teleported onto its own pose.
+    /// A <see cref="Request"/> onto the character's own position teleports it too, so the velocity the backend holds is zeroed.
     /// </summary>
     public bool CharacterTeleports(Entity entity, Vector3 position, bool planar, bool flagged)
     {
@@ -50,7 +50,7 @@ internal sealed class TeleportLedger
         var moved = finite && _characters.TryGetValue(entity, out var last) &&
             !(PhysicsStep.SameBits(position.X, last.X) && PhysicsStep.SameBits(position.Y, last.Y) &&
               (planar || PhysicsStep.SameBits(position.Z, last.Z)));
-        if (!flagged && !moved) return false;
+        if (!flagged && !moved && !_pending.Contains(entity)) return false;
         _pending.Add(entity);
         return true;
     }

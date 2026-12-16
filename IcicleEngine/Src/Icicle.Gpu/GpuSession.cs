@@ -390,6 +390,7 @@ public sealed class GpuSession : IDisposable
         }
         finally
         {
+            try { Pipelines.Dispose(); } catch (Exception ex) { (errors ??= []).Add(ex); }
             if (_borrowed)
             {
                 foreach (var b in liveBuffers)
@@ -422,7 +423,7 @@ public sealed class GpuSession : IDisposable
         ThrowCollected(errors);
     }
 
-    private static void ThrowCollected(List<Exception>? errors)
+    internal static void ThrowCollected(List<Exception>? errors)
     {
         if (errors is null) return;
         if (errors.Count == 1)

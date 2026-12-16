@@ -36,29 +36,35 @@ public static partial class Publish
         var entry = DiscoverGameEntryExpression(build.Sources, build.EntryFull);
         string pack = $"content/base-{bundle.BuildTimestamp}.icpak";
         var digest = android ? await Host.Native.MobileContent.DigestAsync(stage.StagingDir, pack, ct).ConfigureAwait(false) : null;
-        var boot = $$"""
-            using Icicle.Core;
+        await File.WriteAllTextAsync(Destination("MobileBoot.cs"), GenerateMobileBoot(entry, build.Features, pack, digest), Utf8NoBom, ct).ConfigureAwait(false);
+        return new(options.Target, stage.OutputDir, Path.Combine(stage.OutputDir, project), bundle.Assets, "project", bundle.BuildTimestamp);
+    }
+
+    /// <summary>Generates the mobile entry: the exported Pack, Android's install Digest, and one call that starts the Game with its feature Plugins.</summary>
+    public static string GenerateMobileBoot(string gameExpr, PublishFeatures features, string pack, string? digest)
+    {
+        var fontReg = features.Fonts && !features.Ui ? "        BuiltInFonts.Register();\n" : string.Empty;
+        var digestConst = digest is null ? string.Empty : $"    internal const string Digest = \"{digest}\";\n";
+        var audio = features.Audio ? "true" : "false";
+        return $$"""
+            {{BuildFeatureUsings(features)}}using Icicle.Core;
             using Icicle.Host.Native;
             using Icicle.Render.Extract;
-            {{BuildFeatureUsings(build.Features)}}
+
             namespace Icicle.Published;
 
             internal static class MobileBoot
             {
                 internal const string Pack = "{{pack}}";
-            {{(digest is null ? "" : $"    internal const string Digest = \"{digest}\";")}}
-                internal static Task StartAsync(MobileGame host, string root, string storage, CancellationToken ct)
+            {{digestConst}}
+                internal static Task StartAsync(MobileGame game, string root, string storage, CancellationToken ct)
                 {
-            {{(build.Features.Fonts && !build.Features.Ui ? "        BuiltInFonts.Register();" : "")}}
-            {{(build.Features.Audio ? "        host.Audio = new MobileAudio(host.Lifecycle);" : "")}}
-                    return host.StartAsync(root, storage, {{entry}},
+            {{fontReg}}        return game.StartAsync(root, storage, {{gameExpr}},
                     [
-            {{BuildExtraPluginLines(build.Features, "            ")}}        ], ct);
+            {{BuildExtraPluginLines(features, "            ")}}        ], audio: {{audio}}, ct);
                 }
             }
             """;
-        await File.WriteAllTextAsync(Destination("MobileBoot.cs"), boot, Utf8NoBom, ct).ConfigureAwait(false);
-        return new(options.Target, stage.OutputDir, Path.Combine(stage.OutputDir, project), bundle.Assets, "project", bundle.BuildTimestamp);
     }
 
     private static string MobileProject(PreparedProjectBuild build, bool android, string title, string id, string nativeDir)
