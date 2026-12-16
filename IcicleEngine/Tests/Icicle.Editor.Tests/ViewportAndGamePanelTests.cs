@@ -1546,8 +1546,8 @@ public sealed class ViewportAndGamePanelTests
         var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
         var registry = new EditorCommandRegistry(() => services, () => main.Undo);
 
-        var assets = new AssetsPanel(new AssetsPanelOptions(main, cat, () => MessageCatalog.EnUs, () => null, menus, () => { }, () => { }));
-        var hierarchy = new HierarchyPanel(new HierarchyPanelOptions(sel, main, game, () => main, () => null, menus, () => Task.FromResult(new EntityAddPoint((0, 0), (0, 0, 0))), () => { }, () => { }));
+        var assets = new AssetsPanel(new AssetsPanelOptions(main, cat, () => MessageCatalog.EnUs, () => null, menus, () => { }, () => { }, _ => { }));
+        var hierarchy = new HierarchyPanel(new HierarchyPanelOptions(sel, main, game, () => main, () => null, menus, () => Task.FromResult(new EntityAddPoint((0, 0), (0, 0, 0))), () => { }, () => { }, _ => { }));
         var inspector = new InspectorPanel(new InspectorPanelOptions(main, cat, () => main, () => sel.Current, () => null, fields, menus, () => null, () => { }, () => 0.0));
         var play = CorePanelTestHarness.Play(main, game);
         var viewport = new ViewportPanel(new ViewportPanelOptions(play, sel, () => null, () => { }, () => { }, feed));

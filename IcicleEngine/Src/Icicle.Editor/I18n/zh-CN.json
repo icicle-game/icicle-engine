@@ -40,7 +40,8 @@
     "upscaling": "{name} {ratio}%",
     "upscalingTitle": "超分辨率",
     "upscalingHint": "超分辨率算法及其渲染分辨率占输出分辨率的比例",
-    "uiScale": "{ratio}%"
+    "uiScale": "{ratio}%",
+    "fileUnreadable": "无法读取“{file}”。重新打开项目前，对它的更改不会保存。删除该文件即可重置。"
   },
   "start": {
     "templateCliffGate": "山门",
@@ -146,7 +147,6 @@
     "maximize": "最大化面板",
     "restore": "还原面板",
     "toggleMaximize": "切换面板最大化",
-    "layoutUnreadable": "无法读取已保存的布局。已显示“默认”布局。",
     "closeOtherTabs": "关闭其他标签页",
     "movePanel": "移动面板",
     "movePanelTo": "移动面板…",
@@ -664,6 +664,7 @@
     "notSaved": "无法保存设置。修复设置文件中的语法错误后即可再次保存。",
     "notWatched": "在编辑器外对设置、键位映射、布局和主题文件的修改，要重启编辑器后才会生效。",
     "recentUnreadable": "无法读取最近项目文件。重启编辑器前不会保存最近项目。",
+    "layoutsUnreadable": "无法读取 layouts.toml。在能重新读取它之前，不会把保存的布局写入其中。删除该文件即可重置。",
     "keymapUnknownCommand": "键位映射文件中的“{id}”不是命令，已忽略。",
     "keymapBadShortcut": "键位映射文件中“{id}”的“{chord}”不是快捷键，已忽略。",
     "keymapConflictWarning": "{chord} 同时绑定了 {first} 和 {second}。",

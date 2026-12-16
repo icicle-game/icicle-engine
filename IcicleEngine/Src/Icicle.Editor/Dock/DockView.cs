@@ -74,7 +74,7 @@ public sealed record DockOptions(
     Func<PlayState> Play,
     Func<UiSurface?> Surface,
     Action Rebuild,
-    Action<Func<MessageCatalog, string>> Status,
+    Action<EditorToast> Toast,
     Action RequestFrame,
     IMenuController Menus,
     Func<ILayoutStore?>? Store = null,
@@ -191,6 +191,7 @@ public sealed class DockView : IDisposable
 
     private DockLayout? _layout;
     private bool _provisional;
+    private bool _unreadable;
     private Timer? _saveTimer;
     private (ILayoutStore Store, string Text)? _pendingSave;
     private bool _disposed;
@@ -268,10 +269,14 @@ public sealed class DockView : IDisposable
         if (_layout is not null) Change(_layout, same: true);
     }
 
-    /// <summary>Loads the project's persisted <c>layout.toml</c>, falling back to Default with a receipt if unreadable.</summary>
+    /// <summary>
+    /// Loads the project's persisted <c>layout.toml</c>; an empty file is no saved layout. A file that fails to read or
+    /// parse shows Default, is toasted once with the reason, and is never written until a later load reads it.
+    /// </summary>
     public async Task LoadAsync()
     {
         CancelSave();
+        _unreadable = false;
         _layout = null;
         _focusedOnce = false;
         _provisional = false;
@@ -280,24 +285,23 @@ public sealed class DockView : IDisposable
         var store = _options.Store?.Invoke();
         if (store is null) return;
 
-        string? text;
-        try { text = await store.ReadAsync(); }
+        DockLayout layout;
+        AppliedLayout stored;
+        try
+        {
+            var text = await store.ReadAsync();
+            if (string.IsNullOrWhiteSpace(text)) return;
+            layout = DockModel.ParseLayout(text, _panelById.ContainsKey);
+            stored = DockModel.ParseApplied(text);
+        }
         catch (Exception ex)
         {
-            EditorAsync.ReportIfUnexpectedParseOrIo("dock.load", ex);
-            text = null;
-        }
-        if (text is null) return;
-
-        _layout = DockModel.ParseLayout(text, _panelById.ContainsKey);
-        if (_layout is null)
-        {
-            _options.Status(static m => m.Get(I18nKeys.DockLayoutUnreadable));
+            Unreadable(ex.Message);
             return;
         }
-        var stored = DockModel.ParseApplied(text);
+        _layout = layout;
         _base = stored.Base;
-        _applied = stored.Modified ? null : _layout.Root;
+        _applied = stored.Modified ? null : layout.Root;
     }
 
     /// <summary>Per-frame maintenance: ensures default layout, delivers pending focus, adapts tab tiers, and tracks indicator marks.</summary>
@@ -742,7 +746,7 @@ public sealed class DockView : IDisposable
     private void ScheduleSave()
     {
         var store = _options.Store?.Invoke();
-        if (store is null || _layout is null) return;
+        if (store is null || _layout is null || _unreadable) return;
         var text = DockModel.ToToml(_layout, Applied);
         lock (_saveLock)
         {
@@ -751,6 +755,13 @@ public sealed class DockView : IDisposable
             _saveTimer ??= new Timer(OnSaveTimer, null, Timeout.Infinite, Timeout.Infinite);
             _saveTimer.Change(Math.Max(0, _options.SaveDelayMs), Timeout.Infinite);
         }
+    }
+
+    private void Unreadable(string reason)
+    {
+        _unreadable = true;
+        CancelSave();
+        _options.Toast(new EditorToast(ToastKind.Error, static m => m.Format(I18nKeys.ShellFileUnreadable, ("file", "layout.toml")), Detail: reason));
     }
 
     private void CancelSave()
