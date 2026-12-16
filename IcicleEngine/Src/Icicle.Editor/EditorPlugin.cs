@@ -535,6 +535,7 @@ public static class EditorPlugin
             _layouts = new LayoutsController(
                 _dock,
                 options.Preferences,
+                AddToast,
                 PanelCatalog.IsKnown,
                 _palette.QuickPickAsync,
                 (id, args) => _pump.TrackOnPump(_registry.RunAsync(id, args, CommandSource.Button, interactive: true), $"cmd:{id}"));
@@ -1927,25 +1928,32 @@ public static class EditorPlugin
             target()?.RemoveAsync() ?? Task.CompletedTask;
     }
 
-    /// <summary>Manages preset and saved user Named Layouts (<c>layout.*</c> commands, header badge, Window menu).</summary>
+    /// <summary>
+    /// Manages preset and saved user Named Layouts (<c>layout.*</c> commands, header badge, Window menu). A
+    /// <c>layouts.toml</c> that fails to read or parse is toasted once and never written until a later read succeeds.
+    /// </summary>
     private sealed class LayoutsController(
         DockView dock,
         IUserPreferenceStore? preferences,
+        Action<EditorToast> toast,
         Func<string, bool> isKnown,
         Func<QuickPickSpec<Action>, Task<(bool Picked, Action? Value)>> quickPick,
         Action<string, JsonObject?> run)
     {
         private readonly List<(string Name, DockLayout Layout)> _named = [];
+        private bool _unreadable;
 
         public async Task LoadAsync()
         {
             _named.Clear();
+            _unreadable = false;
             if (preferences is null) return;
             JsonObject doc;
             try { doc = await preferences.ReadSettingsAsync(PreferenceFile.Layouts); }
             catch (Exception ex)
             {
-                EditorAsync.ReportIfUnexpectedParseOrIo("layouts.load", ex);
+                _unreadable = true;
+                toast(new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.SettingsLayoutsUnreadable), Detail: ex.Message));
                 return;
             }
             foreach (var entry in NamedLayouts.ReadLayouts(doc, isKnown))
@@ -2093,7 +2101,7 @@ public static class EditorPlugin
                     var given = ((JsonObject)args!)["name"]!.GetValue<string>();
                     var name = NamedLayouts.ValidateName(given)!;
                     var layout = dock.Layout ?? throw new InvalidOperationException("The Dock has no Layout yet.");
-                    if (preferences is not null)
+                    if (preferences is not null && !_unreadable)
                     {
                         var written = await preferences.WriteSettingAsync("layouts", name, DockModel.ToDoc(layout), PreferenceFile.Layouts);
                         if (!written)
@@ -2137,7 +2145,7 @@ public static class EditorPlugin
                 Run: async (_, args) =>
                 {
                     var name = ((JsonObject)args!)["name"]!.GetValue<string>();
-                    if (preferences is not null)
+                    if (preferences is not null && !_unreadable)
                     {
                         var written = await preferences.WriteSettingAsync("layouts", name, null, PreferenceFile.Layouts);
                         if (!written)

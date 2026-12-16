@@ -342,6 +342,53 @@ public sealed partial class EditorPluginTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnreadableLayoutsFileIsToastedOnceWithTheReasonAndNotWrittenUntilItReadsAgain(bool io)
+    {
+        Exception error = io
+            ? new IOException("The file is locked by another process.")
+            : new TomlSyntaxError(2, 5, "unterminated table header");
+        var prefs = new InMemoryPreferenceStore();
+        prefs.Unreadable[PreferenceFile.Layouts] = error;
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), preferences: prefs);
+        await using (app)
+        {
+            StepAndLayout(app, 2);
+            var toast = Assert.Single((await RpcAsync(send, EditorRpcMethods.State))!.AsObject()["toasts"]!.AsArray())!.AsObject();
+            Assert.Equal("error", toast["kind"]!.GetValue<string>());
+            Assert.Equal(
+                "Couldn't read layouts.toml. Saved layouts won't be written to it until it can be read again. Delete the file to reset it.",
+                toast["text"]!.GetValue<string>());
+            Assert.Equal(error.Message, toast["detail"]!.GetValue<string>());
+
+            // A saved layout works for the session, but the file is never written.
+            await RunCmdAsync(send, "layout.save-as", new JsonObject { ["name"] = "Mine" });
+            await RunCmdAsync(send, "layout.delete", new JsonObject { ["name"] = "Mine" });
+            await RunCmdAsync(send, "layout.save-as", new JsonObject { ["name"] = "Mine" });
+            var layout = (await RpcAsync(send, EditorRpcMethods.State))!.AsObject()["layout"]!.AsObject();
+            Assert.Equal(["Mine"], layout["named"]!.AsArray().Select(static n => n!.GetValue<string>()));
+            Assert.DoesNotContain(PreferenceFile.Layouts, prefs.Writes);
+
+            // Once a later read of the file succeeds, saving goes on.
+            prefs.Unreadable.Remove(PreferenceFile.Layouts);
+            int LayoutReads() { lock (prefs.Reads) return prefs.Reads.Count(static f => f == PreferenceFile.Layouts); }
+            prefs.Listener!();
+            var deadline = Environment.TickCount64 + 2000;
+            while (LayoutReads() < 2)
+            {
+                if (Environment.TickCount64 >= deadline) throw new TimeoutException("layouts.toml was not read again.");
+                StepAndLayout(app, 1);
+                await Task.Delay(2);
+            }
+            StepAndLayout(app, 2);
+            await RunCmdAsync(send, "layout.save-as", new JsonObject { ["name"] = "Again" });
+            Assert.Single(prefs.Writes, static f => f == PreferenceFile.Layouts);
+            Assert.Equal(toast.ToJsonString(), Assert.Single((await RpcAsync(send, EditorRpcMethods.State))!.AsObject()["toasts"]!.AsArray())!.ToJsonString());
+        }
+    }
+
     [Fact]
     public void EditorPluginSourceUsesOnlyExistingI18nKeysInEnUsAndZhCn()
     {
@@ -968,14 +1015,29 @@ public sealed partial class EditorPluginTests
         private readonly Dictionary<PreferenceFile, JsonObject> _docs = [];
 
         public Exception? WatchFailure { get; init; }
+        public Dictionary<PreferenceFile, Exception> Unreadable { get; } = [];
+        public List<PreferenceFile> Reads { get; } = [];
+        public List<PreferenceFile> Writes { get; } = [];
+        public Action? Listener { get; private set; }
 
-        public Action? Watch(Action listener) => WatchFailure is null ? null : throw WatchFailure;
+        public Action? Watch(Action listener)
+        {
+            if (WatchFailure is not null) throw WatchFailure;
+            Listener = listener;
+            return null;
+        }
 
-        public Task<JsonObject> ReadSettingsAsync(PreferenceFile file = PreferenceFile.Settings) =>
-            Task.FromResult(_docs.TryGetValue(file, out var doc) ? (JsonObject)doc.DeepClone() : new JsonObject());
+        public Task<JsonObject> ReadSettingsAsync(PreferenceFile file = PreferenceFile.Settings)
+        {
+            lock (Reads) Reads.Add(file);
+            return Unreadable.TryGetValue(file, out var error)
+                ? Task.FromException<JsonObject>(error)
+                : Task.FromResult(_docs.TryGetValue(file, out var doc) ? (JsonObject)doc.DeepClone() : new JsonObject());
+        }
 
         public Task<bool> WriteSettingAsync(string table, string key, JsonNode? value, PreferenceFile file = PreferenceFile.Settings)
         {
+            Writes.Add(file);
             if (!_docs.TryGetValue(file, out var doc))
             {
                 doc = new JsonObject();

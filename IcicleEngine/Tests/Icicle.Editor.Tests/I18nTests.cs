@@ -21,7 +21,7 @@ public sealed class I18nTests
         ("menus", 10),
         ("commands", 203),
         ("descriptions", 220),
-        ("settings", 54),
+        ("settings", 55),
         ("palette", 7),
         ("categories", 18),
         ("themeDiagnostics", 15),
