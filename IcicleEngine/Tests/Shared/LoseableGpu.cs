@@ -33,6 +33,9 @@ internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrapp
     /// <summary>Live samplers, bind group layouts and pipeline layouts created with <paramref name="label"/>.</summary>
     public int ActiveLabeled(string label) => _activeByLabel.GetValueOrDefault(label);
     private void Labeled(string label, int delta) => _activeByLabel.AddOrUpdate(label, delta, (_, n) => n + delta);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _liveTexturesByLabel = new(StringComparer.Ordinal);
+    /// <summary>Textures created with <paramref name="label"/> and not yet disposed.</summary>
+    public int LiveTextures(string label) => _liveTexturesByLabel.GetValueOrDefault(label);
     public void TriggerLost() => _lost.TrySetResult(new GpuDeviceLostInfo(GpuDeviceLostReason.Unknown, "Simulated device loss"));
     public object Inner => inner;
     public string Label { get => inner.Label; set => inner.Label = value; }
@@ -43,7 +46,11 @@ internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrapp
     public Task<GpuDeviceLostInfo> Lost => _lost.Task;
     public event Action<GpuError>? UncapturedError { add => inner.UncapturedError += value; remove => inner.UncapturedError -= value; }
     public IGpuBuffer CreateBuffer(GpuBufferDescriptor descriptor) => inner.CreateBuffer(descriptor);
-    public IGpuTexture CreateTexture(GpuTextureDescriptor descriptor) => new TrackedViewTexture(inner.CreateTexture(descriptor), this);
+    public IGpuTexture CreateTexture(GpuTextureDescriptor descriptor)
+    {
+        _liveTexturesByLabel.AddOrUpdate(descriptor.Label, 1, (_, n) => n + 1);
+        return new TrackedViewTexture(inner.CreateTexture(descriptor), descriptor.Label, this);
+    }
     public IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null)
     {
         Interlocked.Increment(ref _createdSamplers);
@@ -98,8 +105,9 @@ internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrapp
     public void Destroy() => inner.Destroy();
     public void Dispose() { }
 
-    private sealed class TrackedViewTexture(IGpuTexture innerTex, LoseableDevice owner) : IGpuTexture, IGpuUnwrappable
+    private sealed class TrackedViewTexture(IGpuTexture innerTex, string createdLabel, LoseableDevice owner) : IGpuTexture, IGpuUnwrappable
     {
+        private int _disposed;
         public object Inner => innerTex;
         public string Label { get => innerTex.Label; set => innerTex.Label = value; }
         public uint Width => innerTex.Width;
@@ -116,7 +124,12 @@ internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrapp
             return new TrackedView(innerTex.CreateView(descriptor), owner);
         }
         public void Destroy() => innerTex.Destroy();
-        public void Dispose() => innerTex.Dispose();
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                owner._liveTexturesByLabel.AddOrUpdate(createdLabel, -1, (_, n) => n - 1);
+            innerTex.Dispose();
+        }
     }
 
     private sealed class TrackedView(IGpuTextureView innerView, LoseableDevice owner) : IGpuTextureView, IGpuUnwrappable
