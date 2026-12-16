@@ -281,84 +281,39 @@ public sealed class IkTests
         Assert.Equal(hSingle, hParallel);
     }
 
-    [Fact]
-    public async Task TwoBoneAndFabrikIkSkipOrFallbackCleanlyOnNonFiniteTargetPoleAndWeight()
+    [Theory]
+    [InlineData("TwoBoneIk", "targetPos")]
+    [InlineData("TwoBoneIk", "polePos")]
+    [InlineData("TwoBoneIk", "weight")]
+    [InlineData("FabrikIk", "targetPos")]
+    [InlineData("FabrikIk", "tolerance")]
+    [InlineData("FabrikIk", "weight")]
+    public async Task TwoBoneAndFabrikIkFailTheStepOnANonFiniteInputWithoutTouchingThePose(string solver, string field)
     {
-        static void AssertFiniteTransform(World w, Entity e)
-        {
-            var tr = w.Get(e, CoreComponents.Transform)!;
-            foreach (var v in (float[])tr["translation"]!) Assert.True(float.IsFinite(v), $"Non-finite translation {v}");
-            foreach (var v in (float[])tr["rotation"]!) Assert.True(float.IsFinite(v), $"Non-finite rotation {v}");
-            foreach (var v in (float[])tr["scale"]!) Assert.True(float.IsFinite(v), $"Non-finite scale {v}");
-        }
-
         await using var app = CreateApp();
         await app.StartAsync();
         var w = app.World;
+        var root = w.Spawn(CoreComponents.Transform.Init());
+        var mid = w.Spawn(CoreComponents.ChildOf.Init(("parent", root)), CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))));
+        var end = w.Spawn(CoreComponents.ChildOf.Init(("parent", mid)), CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))));
 
-        // Chain 1: TwoBoneIk with NaN / Infinity targetPos and weight -> must skip without polluting transforms.
-        var r1 = w.Spawn(CoreComponents.Transform.Init());
-        var m1 = w.Spawn(CoreComponents.ChildOf.Init(("parent", r1)), CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))));
-        var e1 = w.Spawn(CoreComponents.ChildOf.Init(("parent", m1)), CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))));
-        var ik1 = w.Spawn(AnimationComponents.TwoBoneIk.Init(
-            ("rootJoint", r1), ("midJoint", m1), ("endJoint", e1),
-            ("targetPos", Vec3(float.NaN, 1f, 0f)),
-            ("weight", 1f)));
+        var inputs = solver == "TwoBoneIk"
+            ? new Dictionary<string, object?> { ["rootJoint"] = root, ["midJoint"] = mid, ["endJoint"] = end }
+            : new Dictionary<string, object?> { ["endJoint"] = end, ["chainLength"] = 2u };
+        inputs["targetPos"] = Vec3(1f, 1f, 0f);
+        inputs[field] = field switch
+        {
+            "targetPos" => Vec3(float.NaN, 1f, 0f),
+            "polePos" => Vec3(float.PositiveInfinity, 0f, 0f),
+            _ => float.NaN,
+        };
+        ComponentDefinition ik = solver == "TwoBoneIk" ? AnimationComponents.TwoBoneIk : AnimationComponents.FabrikIk;
+        var owner = w.Spawn(ik.Init([.. inputs.Select(static kv => (kv.Key, kv.Value))]));
 
-        // Chain 2: TwoBoneIk with valid targetPos and Infinity polePos -> must fall back cleanly & solve without NaN.
-        var r2 = w.Spawn(CoreComponents.Transform.Init());
-        var m2 = w.Spawn(CoreComponents.ChildOf.Init(("parent", r2)), CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))));
-        var e2 = w.Spawn(CoreComponents.ChildOf.Init(("parent", m2)), CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))));
-        w.Spawn(AnimationComponents.TwoBoneIk.Init(
-            ("rootJoint", r2), ("midJoint", m2), ("endJoint", e2),
-            ("targetPos", Vec3(1f, 1f, 0f)),
-            ("polePos", Vec3(float.PositiveInfinity, 0f, 0f)),
-            ("weight", 1f)));
-
-        // Chain 3: TwoBoneIk with NaN weight -> must skip cleanly.
-        var r3 = w.Spawn(CoreComponents.Transform.Init());
-        var m3 = w.Spawn(CoreComponents.ChildOf.Init(("parent", r3)), CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))));
-        var e3 = w.Spawn(CoreComponents.ChildOf.Init(("parent", m3)), CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))));
-        w.Spawn(AnimationComponents.TwoBoneIk.Init(
-            ("rootJoint", r3), ("midJoint", m3), ("endJoint", e3),
-            ("targetPos", Vec3(1f, 1f, 0f)),
-            ("weight", float.NaN)));
-
-        // Chain 4: FabrikIk with Infinity targetPos and NaN weight/tolerance -> must skip without polluting transforms.
-        var fRoot = w.Spawn(CoreComponents.Transform.Init());
-        var fMid = w.Spawn(CoreComponents.ChildOf.Init(("parent", fRoot)), CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))));
-        var fEnd = w.Spawn(CoreComponents.ChildOf.Init(("parent", fMid)), CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))));
-        var fIk = w.Spawn(AnimationComponents.FabrikIk.Init(
-            ("endJoint", fEnd), ("chainLength", 2u),
-            ("targetPos", Vec3(float.PositiveInfinity, 1f, 0f)),
-            ("weight", 1f)));
-
-        app.Step(1.0 / 60.0);
-
-        foreach (var e in new[] { r1, m1, e1, r2, m2, e2, r3, m3, e3, fRoot, fMid, fEnd })
-            AssertFiniteTransform(w, e);
-
-        // Chain 2 (non-finite polePos, valid target) should have converged to target (1, 1, 0).
-        Assert.True(Vector3.Distance(WorldPos(w, e2), new Vector3(1f, 1f, 0f)) < 1e-3f);
-
-        // Chain 1 & Chain 4 with Infinity/NaN inputs must remain at untouched (0, 2, 0).
-        Assert.True(Vector3.Distance(WorldPos(w, e1), new Vector3(0f, 2f, 0f)) < 1e-4f);
-        Assert.True(Vector3.Distance(WorldPos(w, e3), new Vector3(0f, 2f, 0f)) < 1e-4f);
-        Assert.True(Vector3.Distance(WorldPos(w, fEnd), new Vector3(0f, 2f, 0f)) < 1e-4f);
-
-        // Also verify Infinity targetPos on TwoBoneIk and NaN weight on FabrikIk stay clean.
-        w.Insert(ik1, AnimationComponents.TwoBoneIk.Init(
-            ("rootJoint", r1), ("midJoint", m1), ("endJoint", e1),
-            ("targetPos", Vec3(float.PositiveInfinity, 0f, 0f)),
-            ("weight", float.PositiveInfinity)));
-        w.Insert(fIk, AnimationComponents.FabrikIk.Init(
-            ("endJoint", fEnd), ("chainLength", 2u),
-            ("targetPos", Vec3(1f, 1f, 0f)),
-            ("weight", float.NaN)));
-        app.Step(1.0 / 60.0);
-
-        foreach (var e in new[] { r1, m1, e1, fRoot, fMid, fEnd })
-            AssertFiniteTransform(w, e);
+        var ex = Assert.Throws<InvalidOperationException>(() => app.Step(1.0 / 60.0));
+        Assert.Contains($"{solver} on {owner} has a non-finite {field}.", ex.Message);
+        foreach (var joint in new[] { root, mid })
+            Assert.Equal([0f, 0f, 0f, 1f], (float[])w.Get(joint, CoreComponents.Transform)!["rotation"]!);
     }
 
     [Theory]

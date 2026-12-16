@@ -52,7 +52,7 @@ public static partial class SceneOverrides
         var scene = SceneOf(world, instance);
         var ov = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides);
         if (ov is not { IsEmpty: false }) return new Inspection(instance, scene, SceneOverrideSet.Empty, []);
-        ov = Canonicalize(world, ov, "overrides");
+        ov = Resolving(() => Canonicalize(world, ov, "overrides"));
         return new Inspection(instance, scene, ov, ov.IsEmpty ? [] : Resolving(() => FindStaleTargets(world, instance, ov)));
     }
 

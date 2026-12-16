@@ -53,6 +53,22 @@ public static partial class MicroBenchmarkRegistry
             ("y", FieldSchema.F32),
             ("flags", FieldSchema.U32)));
 
+    private static readonly ComponentDefinition PaintDef = ComponentDefinition.Define(
+        "bench.Paint",
+        ComponentSchema.Create(("mat", FieldSchema.AssetRef("bench.material"))));
+
+    private static readonly PluginDefinition BenchOverridesPlugin = new(
+        "bench.scene.overrides",
+        register:
+        [
+            AssetKindDefinition.DefineSync("bench.material", static (bytes, _) => bytes.Length, extensions: [".material"]),
+            PaintDef,
+            MemoryAssetSource.FromText("bench.mem", new Dictionary<string, string>
+            {
+                ["Assets/Paint.material"] = "id = \"bm00000001\"\n",
+            }),
+        ]);
+
     private static readonly PluginDefinition BenchComponentsPlugin = new(
         "bench.ecs.components",
         register: BuildComponentRegistrations());
@@ -183,6 +199,18 @@ public static partial class MicroBenchmarkRegistry
             ExtremeScale: "32,768 entities",
             Run: (tier, warmup, iterations, _, ct) => RunWorldHash(worldHash, tier, warmup, iterations, ct));
         list.Add(worldHash);
+
+        MicroBenchmarkSpec sceneOverridesScan = null!;
+        sceneOverridesScan = new MicroBenchmarkSpec(
+            Id: "ecs.scene-overrides-scan",
+            Category: "ecs",
+            Description: "WorldHasher.Compute plus AssetReferrers.GetReferences over entities whose Scene Overrides reference an Asset by path",
+            Unit: "entities/s",
+            SmokeScale: "100 entities",
+            HeavyScale: "1,000 entities",
+            ExtremeScale: "10,000 entities",
+            Run: (tier, warmup, iterations, _, ct) => RunSceneOverridesScan(sceneOverridesScan, tier, warmup, iterations, ct));
+        list.Add(sceneOverridesScan);
 
         MicroBenchmarkSpec changeFeedRpc = null!;
         changeFeedRpc = new MicroBenchmarkSpec(
@@ -931,6 +959,74 @@ public static partial class MicroBenchmarkRegistry
                 ["hashChars"] = hashLen,
             },
         };
+    }
+
+    private static BenchCaseResult RunSceneOverridesScan(
+        MicroBenchmarkSpec spec,
+        BenchTier tier,
+        int? warmup,
+        int? iterations,
+        CancellationToken ct)
+    {
+        var (count, defWarmup, defIters) = tier switch
+        {
+            BenchTier.Smoke => (100, 1, 4),
+            BenchTier.Heavy => (1_000, 1, 3),
+            _ => (10_000, 1, 2),
+        };
+
+        var app = App.Create(new AppOptions(Plugins: [BenchOverridesPlugin], ExecutorMode: ExecutorMode.Single, Profile: false));
+        try
+        {
+            app.StartAsync(ct).GetAwaiter().GetResult();
+            const string paintRef = "bench.material:Assets/Paint.material";
+            var paint = app.Assets.Load(paintRef);
+            app.Assets.SettledAsync(ct).GetAwaiter().GetResult();
+            app.Step(1.0 / 60.0);
+
+            for (var i = 0; i < count; i++)
+            {
+                var paintObj = new JsonObject { ["mat"] = paintRef };
+                app.World.Spawn(
+                    CoreComponents.SceneId.Init($"inst{i}"),
+                    SceneComponents.SceneOverrides.Init(new SceneOverrideSet(
+                        versions: new Dictionary<string, int> { [PaintDef.Id] = 1 },
+                        entities: new Dictionary<string, SceneEntityOverride>
+                        {
+                            [$"member{i}"] = new(set: new Dictionary<string, JsonNode?> { [PaintDef.Id] = paintObj }),
+                        },
+                        addedEntities: [new SceneAddedEntity($"extra{i}", components: new JsonObject { [PaintDef.Id] = paintObj.DeepClone() })])));
+            }
+
+            var referrers = 0;
+            var res = BenchMeasure.RunLoop(
+                spec,
+                tier,
+                defWarmup,
+                defIters,
+                warmup,
+                iterations,
+                itemsPerSample: count,
+                step: _ =>
+                {
+                    WorldHasher.Compute(app.World);
+                    referrers = AssetReferrers.GetReferences(app.World).TryGetValue(paint, out var list) ? list.Count : 0;
+                },
+                ct: ct);
+
+            return res with
+            {
+                Counters = new Dictionary<string, double>(StringComparer.Ordinal)
+                {
+                    ["entities"] = count,
+                    ["referrers"] = referrers,
+                },
+            };
+        }
+        finally
+        {
+            DisposeAppSync(app);
+        }
     }
 
     private static BenchCaseResult RunChangeFeedRpc(

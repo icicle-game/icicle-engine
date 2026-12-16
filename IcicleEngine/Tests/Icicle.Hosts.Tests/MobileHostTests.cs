@@ -1,11 +1,82 @@
+using System.Text;
 using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Host.Native;
 
 namespace Icicle.Hosts.Tests;
 
-public sealed class MobileHostTests
+public sealed class MobileHostTests : IDisposable
 {
+    private readonly string _tempRoot = Path.Combine(Path.GetTempPath(), $"icicle-mobile-{Guid.NewGuid():N}");
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_tempRoot))
+            Directory.Delete(_tempRoot, recursive: true);
+    }
+
+    [Fact]
+    public async Task MobileInstallerKeepsPreviousContentOnAbortedOrCorruptUpgrade()
+    {
+        Directory.CreateDirectory(_tempRoot);
+        const string pack = "content/base-4.icpak";
+        const string project = "format = \"icicle.project@2\"\ngame = \"icicle.script:Src/Game.cs\"\nstartScene = \"icicle.scene:sc00000001\"\nassets = \"Assets\"\ncode = \"Src\"\n";
+        async Task<byte[]> PackAsync(string scene)
+        {
+            var file = Path.Combine(_tempRoot, "base-4.icpak");
+            await ContentPackStore.WritePackAtomicAsync(file, new()
+            {
+                BuildTimestamp = 4,
+                Assets = new Dictionary<string, byte[]> { ["Assets/msg.txt"] = "old"u8.ToArray(), ["Assets/Main.scene"] = Encoding.UTF8.GetBytes(scene) },
+                Ids = new Dictionary<string, string> { ["Assets/Main.scene"] = "sc00000001" },
+            });
+            return await File.ReadAllBytesAsync(file);
+        }
+        var data = await PackAsync("format = \"icicle.scene@1\"\nid = \"sc00000001\"\n");
+        var cache = Path.Combine(_tempRoot, "cache");
+        Stream Open(string path) => new MemoryStream(path == pack ? data : Encoding.UTF8.GetBytes(project));
+        var root = await MobileContent.InstallAsync(cache, pack, Open);
+        Assert.Equal(root, await MobileContent.InstallAsync(cache, pack, Open));
+        var digest = Path.GetFileName(root)["content-".Length..];
+        Assert.Equal(root, await MobileContent.InstallAsync(cache, pack,
+            _ => throw new InvalidOperationException("A warm start should use the verified cache."), expectedDigest: digest));
+        await File.WriteAllBytesAsync(Path.Combine(root, pack), [1, 2, 3]);
+        Assert.Equal(root, await MobileContent.InstallAsync(cache, pack, Open, expectedDigest: digest));
+        Assert.Equal(data, await File.ReadAllBytesAsync(Path.Combine(root, pack)));
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            MobileContent.InstallAsync(cache, pack, Open, expectedDigest: new string('0', 64)));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            MobileContent.InstallAsync(cache, pack, Open, expectedDigest: "../cache"));
+        await using (var game = new MobileGame())
+        {
+            await game.StartAsync(root, Path.Combine(_tempRoot, "storage"), new PluginDefinition("test.empty"), [], audio: false, default);
+            Assert.NotNull(game.App);
+            Assert.Equal("parallel", game.App.ExecutorKind);
+            Assert.Equal(Math.Max(1, Environment.ProcessorCount - 2), game.App.Threads);
+            Assert.Equal("old", Encoding.UTF8.GetString(await game.App.Host.Files!.ReadAsync("Assets/msg.txt")));
+            await new EcsSettings(ExecutorMode.Single).SaveAsync(game.App.World.GetObjectResource<IHostStorage>(CoreResources.Storage)!);
+            Assert.Equal("parallel", game.App.ExecutorKind);
+        }
+        await using (var next = new MobileGame())
+        {
+            await next.StartAsync(root, Path.Combine(_tempRoot, "storage"), new PluginDefinition("test.empty"), [], audio: false, default);
+            Assert.Equal("single", next.App!.ExecutorKind);
+        }
+        var unreadableScene = await PackAsync("format = ");
+        await Assert.ThrowsAsync<IcicleError>(() => MobileContent.InstallAsync(cache, pack,
+            path => new MemoryStream(path == pack ? unreadableScene : Encoding.UTF8.GetBytes(project))));
+        data[^1] ^= 0xff;
+        await Assert.ThrowsAsync<InvalidDataException>(() => MobileContent.InstallAsync(cache, pack, Open));
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => MobileContent.InstallAsync(cache, pack, Open, cts.Token));
+        await Assert.ThrowsAsync<ArgumentException>(() => MobileContent.InstallAsync(cache, "../base-4.icpak", Open));
+        using var installed = ContentPackSet.OpenPath(root);
+        await installed.VerifyAllFilesCrc32Async();
+        Assert.Equal("old", Encoding.UTF8.GetString(await installed.Index.ReadAssetAsync("Assets/msg.txt")));
+        Assert.Single(Directory.GetDirectories(cache));
+    }
+
     [Fact]
     public void ReplacingTheSurfaceDropsOldFramesAndOnlyReconfiguresWhenRequired()
     {

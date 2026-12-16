@@ -140,6 +140,8 @@ public static class VrmPlugin
     private static readonly HashSet<string> BlinkPresets = new(StringComparer.Ordinal) { "blink", "blinkLeft", "blinkRight" };
     private static readonly HashSet<string> LookAtPresets = new(StringComparer.Ordinal) { "lookUp", "lookDown", "lookLeft", "lookRight" };
     private static readonly int LookUpIndex = 13; // index of "lookUp" in PresetExpressions
+    private const string LookAtName = "VRM LookAt";
+    private const string SpringBoneName = "VRM Spring Bone";
     private static readonly int ModelVrmOff = VrmComponents.Model.Schema.GetField("vrm").WordOffset;
     private static readonly int ExprWeightsOff = VrmComponents.Expressions.Schema.GetField("weights").WordOffset;
     private static readonly int MorphWeightsOff = AnimationComponents.MorphWeights.Schema.GetField("weights").WordOffset;
@@ -777,24 +779,27 @@ public static class VrmPlugin
                     var mode = lookWords[lb + LookAtModeOff];
                     if (mode is not (LookAtModeEntity or LookAtModePoint)) continue;
                     if (mode == LookAtModeEntity && ReadEntity(lookWords, lb + LookAtTargetOff).IsNone)
-                        throw new InvalidOperationException($"VRM LookAt on {entities[row]} is in \"entity\" mode but has no target Entity.");
+                        throw new InvalidOperationException($"{LookAtName} on {entities[row]} is in \"entity\" mode but has no target Entity.");
 
                     var byId = scratch.TargetsById;
                     byId.Clear();
                     IndexTargetsInto(entities[row], hier, world, targets, ref tLoc, byId);
                     if (!data.Humanoid.TryGetValue("head", out var headId) || !byId.TryGetValue(headId, out var headEntity)) continue;
                     if (!JointPose.TryGetGlobal(globals, headEntity, headMat)) continue;
+                    JointPose.RequireFinite(LookAtName, entities[row], "head GlobalTransform", headMat);
 
                     Vector3 point;
                     if (mode == LookAtModePoint)
                     {
                         var pb = lb + LookAtPointOff;
                         point = new Vector3(lookFloats[pb], lookFloats[pb + 1], lookFloats[pb + 2]);
+                        JointPose.RequireFinite(LookAtName, entities[row], "point", point);
                     }
                     else
                     {
                         if (!JointPose.TryGetWorldPosition(globals, ReadEntity(lookWords, lb + LookAtTargetOff), out point))
                             continue;
+                        JointPose.RequireFinite(LookAtName, entities[row], "target position", point);
                     }
 
                     var headRest = data.LookAtRest?.Head ?? new Vector4(0f, 0f, 0f, 1f);
@@ -983,6 +988,13 @@ public static class VrmPlugin
             }
         });
 
+    private static void RequireFiniteTransform(Entity entity, in TransformData t) =>
+        JointPose.RequireFinite(
+            SpringBoneName, entity, "Transform",
+            t.Translation.X, t.Translation.Y, t.Translation.Z,
+            t.Rotation.X, t.Rotation.Y, t.Rotation.Z, t.Rotation.W,
+            t.Scale.X, t.Scale.Y, t.Scale.Z);
+
     private sealed class JointWork
     {
         public required Entity Head;
@@ -1036,6 +1048,7 @@ public static class VrmPlugin
                 var colStride = colCol.StrideWords;
                 var worldFloats = worldCol.Floats;
                 var worldStride = worldCol.StrideWords;
+                var entities = chunk.Entities;
 
                 for (var row = from; row < to; row++)
                 {
@@ -1045,17 +1058,18 @@ public static class VrmPlugin
                     var wb = row * worldStride;
                     var fb = wb + ColliderWorldFromOff;
                     var tb = wb + ColliderWorldToOff;
+                    var fromW = new Vector3(worldFloats[fb], worldFloats[fb + 1], worldFloats[fb + 2]);
+                    var toW = new Vector3(worldFloats[tb], worldFloats[tb + 1], worldFloats[tb + 2]);
                     var rad = worldFloats[wb + ColliderWorldRadiusOff];
+                    JointPose.RequireFinite(SpringBoneName, entities[row], "SpringColliderWorld.from", fromW);
+                    JointPose.RequireFinite(SpringBoneName, entities[row], "SpringColliderWorld.to", toW);
+                    JointPose.RequireFinite(SpringBoneName, entities[row], "SpringColliderWorld.radius", rad);
                     if (!byModel.TryGetValue(model, out var list))
                     {
                         list = [];
                         byModel[model] = list;
                     }
-                    list.Add((
-                        groups,
-                        new Vector3(worldFloats[fb], worldFloats[fb + 1], worldFloats[fb + 2]),
-                        new Vector3(worldFloats[tb], worldFloats[tb + 1], worldFloats[tb + 2]),
-                        rad));
+                    list.Add((groups, fromW, toW, rad));
                 }
             });
 
@@ -1076,6 +1090,7 @@ public static class VrmPlugin
                 if (!chunk.TryGetColumn(VrmComponents.SpringChain, out var cCol)) return;
                 var cWords = cCol.Words;
                 var cStride = cCol.StrideWords;
+                var chainEntities = chunk.Entities;
                 Span<float> centerMat = stackalloc float[12];
                 Span<float> topMat = stackalloc float[12];
 
@@ -1102,6 +1117,8 @@ public static class VrmPlugin
 
                     var hasCenter = space == ChainSpaceCenter && JointPose.TryGetGlobal(globals, centerEnt, centerMat);
                     var hasTop = pose.TryGetParentGlobal(root, topMat);
+                    if (hasCenter) JointPose.RequireFinite(SpringBoneName, chainEntities[row], "center GlobalTransform", centerMat);
+                    if (hasTop) JointPose.RequireFinite(SpringBoneName, chainEntities[row], "root parent GlobalTransform", topMat);
 
                     var (segments, _) = CollectSegments(root, joints, parents, ref jLoc);
                     var work = new List<JointWork>(segments.Count);
@@ -1119,6 +1136,7 @@ public static class VrmPlugin
                         var ttb = tLoc.Row * tTfCol.StrideWords + TxTransOff;
                         var tFloats = tTfCol.Floats;
                         var target = new Vector3(tFloats[ttb], tFloats[ttb + 1], tFloats[ttb + 2]);
+                        JointPose.RequireFinite(SpringBoneName, seg.Tail, "Transform.translation", target);
                         var intermediates = new List<TransformData>(seg.Between.Count);
                         float[]? tailParent = null;
                         foreach (var mid in seg.Between)
@@ -1127,16 +1145,19 @@ public static class VrmPlugin
                                 !mLoc.Chunk.TryGetColumn(CoreComponents.Transform, out var mTfCol))
                                 break;
                             var td = mTfCol.Get<TransformData>(mLoc.Row);
+                            RequireFiniteTransform(mid, td);
                             intermediates.Add(td);
                             tailParent = TransformMath.GlobalMatrix(td, tailParent ?? ReadOnlySpan<float>.Empty);
                         }
                         if (intermediates.Count != seg.Between.Count) break;
 
                         var headTf = hTfCol.Get<TransformData>(hLoc.Row);
+                        RequireFiniteTransform(seg.Head, headTf);
                         var jWords = jCol.Words;
                         var jFloats = jCol.Floats;
                         var jb = jLoc.Row * jCol.StrideWords;
                         var rb = jb + JointRestOff;
+                        JointPose.RequireFinite(SpringBoneName, seg.Head, "rest", jFloats.Slice(rb, 4));
                         var r0 = jFloats[rb];
                         var r1 = jFloats[rb + 1];
                         var r2 = jFloats[rb + 2];
@@ -1150,14 +1171,16 @@ public static class VrmPlugin
                         {
                             var jtb = jb + JointTailOff;
                             var tp = new Vector3(jFloats[jtb], jFloats[jtb + 1], jFloats[jtb + 2]);
+                            JointPose.RequireFinite(SpringBoneName, seg.Head, "tail", tp);
                             tailState = hasCenter ? ApplyMatrix(centerMat, tp) : tp;
                             var jpb = jb + JointPrevTailOff;
                             var pp = new Vector3(jFloats[jpb], jFloats[jpb + 1], jFloats[jpb + 2]);
+                            JointPose.RequireFinite(SpringBoneName, seg.Head, "prevTail", pp);
                             prevState = hasCenter ? ApplyMatrix(centerMat, pp) : pp;
                         }
 
                         var gb = jb + JointGravityDirOff;
-                        work.Add(new JointWork
+                        var x = new JointWork
                         {
                             Head = seg.Head,
                             Stiffness = jFloats[jb + JointStiffnessOff],
@@ -1176,7 +1199,13 @@ public static class VrmPlugin
                             Tail = tailState,
                             Prev = prevState,
                             Rotation = rest,
-                        });
+                        };
+                        JointPose.RequireFinite(SpringBoneName, seg.Head, "stiffness", x.Stiffness);
+                        JointPose.RequireFinite(SpringBoneName, seg.Head, "gravityPower", x.GravityPower);
+                        JointPose.RequireFinite(SpringBoneName, seg.Head, "gravityDir", x.GravityDir);
+                        JointPose.RequireFinite(SpringBoneName, seg.Head, "dragForce", x.DragForce);
+                        JointPose.RequireFinite(SpringBoneName, seg.Head, "hitRadius", x.HitRadius);
+                        work.Add(x);
                     }
 
                     for (var s = 0; s < steps; s++)
