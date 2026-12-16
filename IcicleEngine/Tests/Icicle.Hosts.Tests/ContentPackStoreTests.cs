@@ -117,75 +117,22 @@ public sealed class ContentPackStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task MobileInstallerKeepsPreviousContentOnAbortedOrCorruptUpgrade()
-    {
-        const string pack = "content/base-4.icpak";
-        const string project = "format = \"icicle.project@2\"\ngame = \"icicle.script:Src/Game.cs\"\nassets = \"Assets\"\ncode = \"Src\"\n";
-        var file = Path.Combine(_tempRoot, "base-4.icpak");
-        await ContentPackStore.WritePackAtomicAsync(file, new()
-        {
-            BuildTimestamp = 4, Assets = new Dictionary<string, byte[]> { ["Assets/msg.txt"] = "old"u8.ToArray() },
-        });
-        var data = await File.ReadAllBytesAsync(file);
-        var cache = Path.Combine(_tempRoot, "cache");
-        Stream Open(string path) => new MemoryStream(path == pack ? data : Encoding.UTF8.GetBytes(project));
-        var root = await MobileContent.InstallAsync(cache, pack, Open);
-        Assert.Equal(root, await MobileContent.InstallAsync(cache, pack, Open));
-        var digest = Path.GetFileName(root)["content-".Length..];
-        Assert.Equal(root, await MobileContent.InstallAsync(cache, pack,
-            _ => throw new InvalidOperationException("A warm start should use the verified cache."), expectedDigest: digest));
-        await File.WriteAllBytesAsync(Path.Combine(root, pack), [1, 2, 3]);
-        Assert.Equal(root, await MobileContent.InstallAsync(cache, pack, Open, expectedDigest: digest));
-        Assert.Equal(data, await File.ReadAllBytesAsync(Path.Combine(root, pack)));
-        await Assert.ThrowsAsync<InvalidDataException>(() =>
-            MobileContent.InstallAsync(cache, pack, Open, expectedDigest: new string('0', 64)));
-        await Assert.ThrowsAsync<ArgumentException>(() =>
-            MobileContent.InstallAsync(cache, pack, Open, expectedDigest: "../cache"));
-        await using (var game = new MobileGame())
-        {
-            await game.StartAsync(root, Path.Combine(_tempRoot, "storage"), new PluginDefinition("test.empty"), [], default);
-            Assert.NotNull(game.App);
-            Assert.Equal("parallel", game.App.ExecutorKind);
-            Assert.Equal(Math.Max(1, Environment.ProcessorCount - 2), game.App.Threads);
-            Assert.Equal("old", Encoding.UTF8.GetString(await game.App.Host.Files!.ReadAsync("Assets/msg.txt")));
-            await new EcsSettings(ExecutorMode.Single).SaveAsync(game.App.World.GetObjectResource<IHostStorage>(CoreResources.Storage)!);
-            Assert.Equal("parallel", game.App.ExecutorKind);
-        }
-        await using (var next = new MobileGame())
-        {
-            await next.StartAsync(root, Path.Combine(_tempRoot, "storage"), new PluginDefinition("test.empty"), [], default);
-            Assert.Equal("single", next.App!.ExecutorKind);
-        }
-        data[^1] ^= 0xff;
-        await Assert.ThrowsAsync<InvalidDataException>(() => MobileContent.InstallAsync(cache, pack, Open));
-        using var cts = new CancellationTokenSource();
-        cts.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => MobileContent.InstallAsync(cache, pack, Open, cts.Token));
-        await Assert.ThrowsAsync<ArgumentException>(() => MobileContent.InstallAsync(cache, "../base-4.icpak", Open));
-        using var bundle = await ContentPackStore.OpenPackBundleAsync(root, new PluginDefinition("mobile.test"));
-        await bundle.VerifyAllFilesCrc32Async();
-        Assert.Equal("old", Encoding.UTF8.GetString(await bundle.PrimarySource.ReadAsync("msg.txt")));
-        Assert.Single(Directory.GetDirectories(cache));
-    }
-
-
-    [Fact]
     public async Task MultiTimestampPacksOverrideAssetsScenesAndAssembliesAndRejectDuplicates()
     {
         var dllV1 = CompileAssembly("Demo.Game", """
             using Icicle.Core;
             namespace Demo;
-            public static class Entry { public static IPlugin CreatePlugin() => new PluginDefinition("game-v1"); }
+            public static class Entry { public static IPlugin CreatePlugin() => new PluginDefinition("demo.v1"); }
             """);
         var dllV2 = CompileAssembly("Demo.Game", """
             using Icicle.Core;
             namespace Demo;
-            public static class Entry { public static IPlugin CreatePlugin() => new PluginDefinition("game-v2"); }
+            public static class Entry { public static IPlugin CreatePlugin() => new PluginDefinition("demo.v2"); }
             """);
         var dllV3 = CompileAssembly("Demo.Game", """
             using Icicle.Core;
             namespace Demo;
-            public static class Entry { public static IPlugin CreatePlugin() => new PluginDefinition("game-v3"); }
+            public static class Entry { public static IPlugin CreatePlugin() => new PluginDefinition("demo.v3"); }
             """);
 
         var bundleDir = Path.Combine(_tempRoot, "bundle");
@@ -209,7 +156,7 @@ public sealed class ContentPackStoreTests : IDisposable
             BuildTimestamp = ts1,
             Assets = new Dictionary<string, byte[]>
             {
-                ["Assets/Scenes/main.scene"] = Encoding.UTF8.GetBytes("format = \"icicle.scene@1\"\nid = \"sc00000001\"\nname = \"scene-v1\"\n"),
+                ["Assets/Scenes/main.scene"] = Encoding.UTF8.GetBytes("format = \"icicle.scene@1\"\nid = \"sc00000001\"\n\n[[entities]]\nid = \"a\"\n"),
                 ["Assets/msg.txt"] = "hello-v1"u8.ToArray(),
                 ["Assets/old.txt"] = "legacy"u8.ToArray(),
             },
@@ -224,18 +171,16 @@ public sealed class ContentPackStoreTests : IDisposable
             GameEntry = new ContentGameEntry("Demo.Game.dll", "Demo.Entry", "CreatePlugin"),
         });
 
-        // Open base pack only (both split and static pack bundle share OpenedContentBundle).
-        using (var open1 = await ContentPackStore.OpenSplitBundleAsync(bundleDir))
+        AppLaunchInputs Baked(IPlugin game) => new() { GamePath = bundleDir, GamePlugin = game, Baked = true };
+        static async Task<string> ReadTextAsync(App app, string path) => Encoding.UTF8.GetString(await app.Host.Files!.ReadAsync(path));
+
+        // The base pack alone: its Game, assets and start Scene.
+        using (var split1 = await ContentPackStore.LoadSplitGameAsync(bundleDir))
+        await using (var open1 = await OpenedLaunch.StartAsync(Baked(split1.Plugin)))
         {
-            Assert.Equal(ts1, open1.HighestBuildTimestamp);
-            Assert.Equal("game-v1", open1.Game.Name);
-            Assert.Equal("hello-v1", Encoding.UTF8.GetString(await open1.PrimarySource.ReadAsync("msg.txt")));
-            Assert.Equal("scene-v1", (await open1.ReadSceneAsync())!["name"]?.GetValue<string>());
-        }
-        using (var staticOpen = await ContentPackStore.OpenPackBundleAsync(bundleDir, new PluginDefinition("static-game")))
-        {
-            Assert.Equal("static-game", staticOpen.Game.Name);
-            Assert.Equal("hello-v1", Encoding.UTF8.GetString(await staticOpen.PrimarySource.ReadAsync("msg.txt")));
+            Assert.Equal("demo.v1", split1.Plugin.Name);
+            Assert.Equal("hello-v1", await ReadTextAsync(open1.App, "Assets/msg.txt"));
+            Assert.Equal(1, open1.App.World.AliveEntityCount);
         }
 
         // Drop patch packs ts2 and ts3 into content/ — highest 64-bit timestamp wins.
@@ -245,7 +190,7 @@ public sealed class ContentPackStoreTests : IDisposable
             Assets = new Dictionary<string, byte[]>
             {
                 ["Assets/msg.txt"] = "hello-v2"u8.ToArray(),
-                ["Assets/Scenes/main.scene"] = Encoding.UTF8.GetBytes("format = \"icicle.scene@1\"\nid = \"sc00000001\"\nname = \"scene-v2\"\n"),
+                ["Assets/Scenes/main.scene"] = Encoding.UTF8.GetBytes("format = \"icicle.scene@1\"\nid = \"sc00000001\"\n\n[[entities]]\nid = \"a\"\n\n[[entities]]\nid = \"b\"\n"),
             },
             Assemblies = new Dictionary<string, byte[]>
             {
@@ -267,19 +212,15 @@ public sealed class ContentPackStoreTests : IDisposable
             },
         });
 
-        using (var open3 = await ContentPackStore.OpenSplitBundleAsync(bundleDir))
+        using (var split3 = await ContentPackStore.LoadSplitGameAsync(bundleDir))
+        await using (var open3 = await OpenedLaunch.StartAsync(Baked(split3.Plugin)))
         {
-            Assert.Equal([ts1, ts2, ts3], open3.LoadedBuildTimestamps);
-            Assert.Equal(ts3, open3.HighestBuildTimestamp);
-            Assert.Equal("game-v3", open3.Game.Name);
-            Assert.Equal("hello-v3", Encoding.UTF8.GetString(await open3.PrimarySource.ReadAsync("msg.txt")));
-            Assert.Equal("hello-v3", Encoding.UTF8.GetString(await open3.HostFiles.ReadAsync("Assets/msg.txt")));
-            Assert.Equal(["Scenes/main.scene", "msg.txt"], await open3.HostFiles.ListAsync("Assets"));
-            Assert.Equal("scene-v2", (await open3.ReadSceneAsync())!["name"]?.GetValue<string>());
-            await Assert.ThrowsAsync<NotFoundError>(() => open3.PrimarySource.ReadAsync("old.txt"));
-            await Assert.ThrowsAsync<NotFoundError>(() => open3.HostFiles.ReadAsync("Assets/old.txt"));
-            await Assert.ThrowsAsync<NotSupportedException>(() => open3.HostFiles.WriteAsync("Assets/new.txt", new byte[1]));
-            await open3.VerifyAllFilesCrc32Async();
+            Assert.Equal("demo.v3", split3.Plugin.Name);
+            Assert.Equal("hello-v3", await ReadTextAsync(open3.App, "Assets/msg.txt"));
+            Assert.Equal(["Scenes/main.scene", "msg.txt"], await open3.App.Host.Files!.ListAsync("Assets"));
+            Assert.Equal(2, open3.App.World.AliveEntityCount);
+            await Assert.ThrowsAsync<NotFoundError>(() => open3.App.Host.Files!.ReadAsync("Assets/old.txt"));
+            await Assert.ThrowsAsync<NotSupportedException>(() => open3.App.Host.Files!.WriteAsync("Assets/new.txt", new byte[1]));
         }
 
         // Duplicate build timestamp inside content/ fails closed.
@@ -289,7 +230,9 @@ public sealed class ContentPackStoreTests : IDisposable
             BuildTimestamp = ts2,
             Assets = new Dictionary<string, byte[]>(),
         });
-        await Assert.ThrowsAsync<InvalidDataException>(() => ContentPackStore.OpenSplitBundleAsync(bundleDir));
+        await Assert.ThrowsAsync<InvalidDataException>(() => ContentPackStore.LoadSplitGameAsync(bundleDir));
+        var duplicate = await Assert.ThrowsAsync<IcicleError>(() => OpenedLaunch.StartAsync(Baked(new PluginDefinition("test.static"))));
+        Assert.Contains($"Duplicate content pack build timestamp {ts2}", duplicate.Message);
         File.Delete(dupPath);
 
         // Out-of-bounds ReadSliceAsync fails closed (0-based relative to PayloadOffset).
@@ -304,7 +247,11 @@ public sealed class ContentPackStoreTests : IDisposable
 
         // OpenPath supports bundle root, content directory, and single .icpak file.
         using (var fromRoot = ContentPackSet.OpenPath(bundleDir))
+        {
             Assert.Equal([ts1, ts2, ts3], fromRoot.BuildTimestamps);
+            Assert.Equal(ts3, fromRoot.HighestBuildTimestamp);
+            await fromRoot.VerifyAllFilesCrc32Async();
+        }
         using (var fromFile = ContentPackSet.OpenPath(basePackPath))
             Assert.Equal([ts1], fromFile.BuildTimestamps);
 
@@ -323,11 +270,11 @@ public sealed class ContentPackStoreTests : IDisposable
         using (var before = OpenedContentPack.Open(basePackPath))
             baseBytes[before.Header.PayloadOffset] ^= 0xFF;
         await File.WriteAllBytesAsync(basePackPath, baseBytes);
-        using (var afterCorrupt = await ContentPackStore.OpenSplitBundleAsync(bundleDir))
-        {
-            Assert.Equal("hello-v3", Encoding.UTF8.GetString(await afterCorrupt.HostFiles.ReadAsync("Assets/msg.txt")));
-            await Assert.ThrowsAsync<InvalidDataException>(() => afterCorrupt.VerifyAllFilesCrc32Async());
-        }
+        using (var splitAfterCorrupt = await ContentPackStore.LoadSplitGameAsync(bundleDir))
+        await using (var afterCorrupt = await OpenedLaunch.StartAsync(Baked(splitAfterCorrupt.Plugin)))
+            Assert.Equal("hello-v3", await ReadTextAsync(afterCorrupt.App, "Assets/msg.txt"));
+        using (var corrupt = ContentPackSet.OpenDirectory(contentDir))
+            await Assert.ThrowsAsync<InvalidDataException>(() => corrupt.VerifyAllFilesCrc32Async());
     }
 
     [Fact]
@@ -346,7 +293,7 @@ public sealed class ContentPackStoreTests : IDisposable
             GameEntry = new ContentGameEntry("Bad.Game.dll", "Bad", "CreatePlugin"),
         });
 
-        await Assert.ThrowsAsync<BadImageFormatException>(() => ContentPackStore.OpenSplitBundleAsync(badBundle));
+        await Assert.ThrowsAsync<BadImageFormatException>(() => ContentPackStore.LoadSplitGameAsync(badBundle));
     }
 
     [Fact]

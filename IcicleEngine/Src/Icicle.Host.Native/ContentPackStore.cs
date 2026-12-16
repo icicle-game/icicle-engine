@@ -1,5 +1,3 @@
-using System.Text;
-using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.IO;
 using Microsoft.Win32.SafeHandles;
@@ -252,73 +250,6 @@ public sealed class ContentPackSet : IDisposable
     }
 }
 
-/// <summary>Opened published bundle backed by <c>.icpak</c> content packs and either a static or split-loaded <see cref="IPlugin"/>.</summary>
-public sealed class OpenedContentBundle : IDisposable
-{
-    private readonly ContentPackSet _packSet;
-    private readonly LoadedSplitGame? _loadedGame;
-    private int _disposed;
-
-    internal OpenedContentBundle(
-        OpenedProject project,
-        ContentPackSet packSet,
-        IPlugin game,
-        LoadedSplitGame? loadedGame,
-        LayeredPackAssetSource primarySource,
-        IReadOnlyList<LayeredPackAssetSource> sources,
-        ContentPackHostFiles hostFiles,
-        string? startSceneAssetPath)
-    {
-        Project = project;
-        _packSet = packSet;
-        Game = game;
-        _loadedGame = loadedGame;
-        PrimarySource = primarySource;
-        Sources = sources;
-        HostFiles = hostFiles;
-        AssetPlugin = new PluginDefinition(ContentDirectoryPlugin.PluginName, register: [.. sources]);
-        StartSceneAssetPath = startSceneAssetPath;
-    }
-
-    public OpenedProject Project { get; }
-    public IPlugin Game { get; }
-    public ContentPackIndex Index => _packSet.Index;
-    public ContentPackHostFiles HostFiles { get; }
-    public LayeredPackAssetSource PrimarySource { get; }
-    public IReadOnlyList<LayeredPackAssetSource> Sources { get; }
-    public IPlugin AssetPlugin { get; }
-    public string? StartSceneAssetPath { get; }
-    public IReadOnlyList<long> LoadedBuildTimestamps => _packSet.BuildTimestamps;
-    public long HighestBuildTimestamp => _packSet.HighestBuildTimestamp;
-
-    /// <summary>Reads and parses a Scene document directly from the winning pack via <see cref="Index"/>.</summary>
-    public async Task<JsonObject?> ReadSceneAsync(string? sceneAssetPath = null, CancellationToken cancellationToken = default)
-    {
-        var path = string.IsNullOrEmpty(sceneAssetPath) ? StartSceneAssetPath : sceneAssetPath;
-        if (string.IsNullOrEmpty(path))
-            return null;
-        var norm = AssetPath.Normalize(path);
-        if (!Sources.Any(s => norm.StartsWith(s.Prefix, StringComparison.Ordinal)))
-            throw new NotFoundError($"No scene \"{path}\".");
-        return await ProjectManifestCodec.ReadSceneRawAsync(
-            norm,
-            async () => Encoding.UTF8.GetString(await Index.ReadAssetAsync(norm, cancellationToken).ConfigureAwait(false))).ConfigureAwait(false);
-    }
-
-    /// <summary>Streams and verifies the whole-file CRC-32 of every mounted pack.</summary>
-    public Task VerifyAllFilesCrc32Async(CancellationToken cancellationToken = default) =>
-        _packSet.VerifyAllFilesCrc32Async(cancellationToken);
-
-    public void Dispose()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0)
-        {
-            _loadedGame?.Dispose();
-            _packSet.Dispose();
-        }
-    }
-}
-
 /// <summary>Atomic writer and fail-closed lazy loader for immutable <c>.icpak</c> content packs.</summary>
 public static class ContentPackStore
 {
@@ -348,29 +279,6 @@ public static class ContentPackStore
             cancellationToken);
     }
 
-    /// <summary>Opens a static/AOT published bundle backed by <c>.icpak</c> packs in <c>content/</c>.</summary>
-    public static Task<OpenedContentBundle> OpenPackBundleAsync(
-        string bundleDir,
-        IPlugin game,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(game);
-        return OpenBundleCoreAsync(bundleDir, (_, _) => Task.FromResult<(IPlugin, LoadedSplitGame?)>((game, null)), cancellationToken);
-    }
-
-    /// <summary>Opens a desktop split-mode bundle, merging all <c>content/*.icpak</c> headers first and then loading winning customer assemblies.</summary>
-    public static Task<OpenedContentBundle> OpenSplitBundleAsync(
-        string bundleDir,
-        CancellationToken cancellationToken = default) =>
-        OpenBundleCoreAsync(
-            bundleDir,
-            async (packSet, ct) =>
-            {
-                var loaded = await LoadSplitGameAsync(packSet, ct).ConfigureAwait(false);
-                return (loaded.Plugin, loaded);
-            },
-            cancellationToken);
-
     /// <summary>Loads the Game of a split-mode bundle from the winning customer assemblies of its <c>content/*.icpak</c> packs.</summary>
     public static async Task<LoadedSplitGame> LoadSplitGameAsync(string bundleDir, CancellationToken cancellationToken = default)
     {
@@ -384,44 +292,5 @@ public static class ContentPackStore
         var entry = packSet.Index.GameEntry
             ?? throw new InvalidDataException("Mounted content packs are missing gameEntry.");
         return SplitGameLoader.Load(await packSet.ReadMergedAssembliesAsync(ct).ConfigureAwait(false), entry);
-    }
-
-    private static async Task<OpenedContentBundle> OpenBundleCoreAsync(
-        string bundleDir,
-        Func<ContentPackSet, CancellationToken, Task<(IPlugin Game, LoadedSplitGame? Loaded)>> resolveGame,
-        CancellationToken cancellationToken)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(bundleDir);
-        var fullBundle = Path.GetFullPath(bundleDir);
-        var bundleFs = new RootFs(fullBundle, new RootFsOptions("bundle"));
-        var projectText = Encoding.UTF8.GetString(await bundleFs.ReadAsync(ProjectManifestCodec.FileName, cancellationToken).ConfigureAwait(false));
-        var projectManifest = ProjectManifestCodec.FromToml(projectText);
-
-        var packSet = ContentPackSet.OpenDirectory(bundleFs.Inside(AssetManifest.ContentDirName));
-        LoadedSplitGame? loadedGame = null;
-        try
-        {
-            var (game, loaded) = await resolveGame(packSet, cancellationToken).ConfigureAwait(false);
-            loadedGame = loaded;
-
-            var mounts = AssetMounts.ContentMounts(fullBundle, projectManifest);
-            var sources = packSet.CreateSources(mounts);
-            var primarySource = sources.FirstOrDefault(static s => s.Id == ContentDirectoryPlugin.PluginName) ?? sources[0];
-            var hostFiles = packSet.CreateHostFiles();
-            var opened = ProjectManifestCodec.FromManifest(
-                fullBundle,
-                projectManifest,
-                packSet.MergedManifest,
-                baked: true,
-                async path => Encoding.UTF8.GetString(await bundleFs.ReadAsync(path, cancellationToken).ConfigureAwait(false)));
-            var startScene = await opened.GetStartScenePathAsync().ConfigureAwait(false);
-            return new OpenedContentBundle(opened, packSet, game, loadedGame, primarySource, sources, hostFiles, startScene);
-        }
-        catch
-        {
-            loadedGame?.Dispose();
-            packSet.Dispose();
-            throw;
-        }
     }
 }

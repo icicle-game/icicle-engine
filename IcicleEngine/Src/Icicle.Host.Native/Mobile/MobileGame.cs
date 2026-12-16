@@ -13,7 +13,7 @@ public sealed class MobileGame : IAsyncDisposable
     public MobileLifecycle Lifecycle { get; } = new();
     public MobileSurface Surface { get; } = new(OperatingSystem.IsAndroid() ? GpuTextureFormat.Rgba8Unorm : GpuTextureFormat.Bgra8Unorm);
     public App? App { get; private set; }
-    public IHostAudio? Audio { get; set; }
+    public IHostAudio? Audio { get; private set; }
     public string? RuntimeDirectory { get; init; }
 
     private static INativeGpu Gpu => NativeGpuFactory.Create(GpuAdapterPreference.Hardware);
@@ -43,9 +43,11 @@ public sealed class MobileGame : IAsyncDisposable
         Surface.Detach();
     }
 
-    public async Task StartAsync(string root, string storage, IPlugin game, IReadOnlyList<PluginRef> extras, CancellationToken ct)
+    /// <summary>Starts the published Game in <paramref name="root"/>; <paramref name="audio"/> plays it through <see cref="MobileAudio"/>.</summary>
+    public async Task StartAsync(string root, string storage, IPlugin game, IReadOnlyList<PluginRef> extras, bool audio, CancellationToken ct)
     {
         if (_published is not null) throw new InvalidOperationException("The mobile game has already started.");
+        if (audio) Audio = new MobileAudio(Lifecycle);
         var backend = new NativeStorage(storage);
         IHostStorage PlayerStorageOf(string? storageId) => PlayerStorage.ForProject(backend, storageId);
         _published = await PublishedGame.OpenAsync(new PublishedGameOptions
