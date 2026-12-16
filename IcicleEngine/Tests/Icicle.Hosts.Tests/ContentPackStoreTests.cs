@@ -144,6 +144,9 @@ public sealed class ContentPackStoreTests : IDisposable
             startScene = "icicle.scene:sc00000001"
             assets = "Assets"
             code = "Src"
+            
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
             """);
 
         const long ts1 = 1_796_507_438_000L;
@@ -284,7 +287,7 @@ public sealed class ContentPackStoreTests : IDisposable
         var badContent = Path.Combine(badBundle, AssetManifest.ContentDirName);
         Directory.CreateDirectory(badContent);
         await File.WriteAllTextAsync(Path.Combine(badBundle, ProjectManifestCodec.FileName),
-            "format = \"icicle.project@2\"\ngame = \"icicle.script:Src/Game.cs\"\nassets = \"Assets\"\ncode = \"Src\"\n");
+            "format = \"icicle.project@2\"\ngame = \"icicle.script:Src/Game.cs\"\nassets = \"Assets\"\ncode = \"Src\"\n\n[settings]\nstorageId = \"0123456789abcdef0123456789abcdef\"\n");
         await ContentPackStore.WritePackAtomicAsync(Path.Combine(badContent, "base-1796507438000.icpak"), new ContentPackWriteRequest
         {
             BuildTimestamp = 1_796_507_438_000L,
@@ -307,6 +310,9 @@ public sealed class ContentPackStoreTests : IDisposable
             game = "icicle.script:Src/Game.cs"
             assets = "Assets"
             code = "Src"
+            
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
             """);
         await ContentPackStore.WritePackAtomicAsync(Path.Combine(contentDir, "base-1000.icpak"), new ContentPackWriteRequest
         {
@@ -365,6 +371,9 @@ public sealed class ContentPackStoreTests : IDisposable
             game = "icicle.script:Src/Game.cs"
             assets = "Assets"
             code = "Src"
+            
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
             """);
         await ContentPackStore.WritePackAtomicAsync(Path.Combine(contentDir, "base-1000.icpak"), new ContentPackWriteRequest
         {
@@ -423,6 +432,9 @@ public sealed class ContentPackStoreTests : IDisposable
             game = "icicle.script:Src/Game.cs"
             assets = "Assets"
             code = "Src"
+            
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
             """);
         await File.WriteAllTextAsync(Path.Combine(looseProj, "Src", "Game.cs"), """
             using Icicle.Core;
@@ -459,6 +471,9 @@ public sealed class ContentPackStoreTests : IDisposable
             game = "icicle.script:Src/Game.cs"
             assets = "Assets"
             code = "Src"
+            
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
             """);
         await File.WriteAllTextAsync(Path.Combine(proj, "Src", "Game.cs"), """
             using Icicle.Core;
@@ -510,6 +525,9 @@ public sealed class ContentPackStoreTests : IDisposable
             game = "icicle.script:Src/Game.cs"
             assets = "Assets"
             code = "Src"
+            
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
             """);
         var bakedErr = await Assert.ThrowsAsync<IcicleError>(() => OpenedLaunch.StartAsync(new AppLaunchInputs
         {
@@ -530,6 +548,9 @@ public sealed class ContentPackStoreTests : IDisposable
             startScene = "icicle.scene:abcd123456"
             assets = "Assets"
             code = "Src"
+            
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
             """);
         const string sceneToml = "format = \"icicle.scene@1\"\nentities = []\n";
         var packPath = Path.Combine(contentDir, "base-2000.icpak");

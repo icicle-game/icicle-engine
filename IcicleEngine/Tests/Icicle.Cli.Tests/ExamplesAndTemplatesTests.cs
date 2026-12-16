@@ -253,6 +253,18 @@ public sealed class ExamplesAndTemplatesTests
         Assert.True(code == 0, $"ids --check failed for {relativeDir} (exit {code}):\nSTDOUT: {stdout}\nSTDERR: {stderr}");
     }
 
+    [Fact]
+    public async Task EveryTemplateHasItsOwnStorageId()
+    {
+        var ids = new List<string>();
+        foreach (var dir in Directory.GetDirectories(Path.Combine(RepoRoot(), "Templates")))
+        {
+            var text = await File.ReadAllTextAsync(Path.Combine(dir, Icicle.Core.ProjectManifestCodec.FileName));
+            ids.Add(Icicle.Core.ProjectManifestCodec.FromToml(text).StorageId);
+        }
+        Assert.Equal(ids.Count, ids.Distinct(StringComparer.Ordinal).Count());
+    }
+
     [Theory]
     [MemberData(nameof(AllProjects))]
     public void RoslynGameLoaderCompilesAndLoadsPlugin(string relativeDir, string? _)

@@ -820,6 +820,29 @@ public sealed class DesktopHostTests
     }
 
     [Fact]
+    public async Task DesktopStoreOfAGamePluginIsNamedAfterThePluginNotTheTitle()
+    {
+        var addon = DesktopNativeAddon.Load();
+        addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
+        string? root = null;
+        var game = new PluginDefinition("test.store", startSync: (ctx, _) =>
+            root = ((NativeStorage)ctx.World.GetObjectResource<IHostStorage>(StoragePlugin.Resource)!).Root);
+        var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs { GamePlugin = game, GpuAdapter = GpuAdapterPreference.Software },
+                Window = new DesktopWindowOptions { Title = "Window Title", Width = 160, Height = 100, Headless = true },
+                WatchCode = false,
+            },
+            MaxFrames = 1,
+        });
+        Assert.True(result.Ok);
+        Assert.Equal("test.store", Path.GetFileName(root));
+    }
+
+    [Fact]
     public async Task DesktopDriver_HeadlessRun_StepsGameBeforeEditorAndStopsAtMaxFrames()
     {
         Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");

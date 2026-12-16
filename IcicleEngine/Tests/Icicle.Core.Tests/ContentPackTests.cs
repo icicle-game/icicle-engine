@@ -340,7 +340,7 @@ public sealed class ContentPackTests
         Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@2","buildTimestamp":1,"entries":{},"assets":{},"ids":{},"assemblies":{"Game.dll":"not-hex"}}"""));
         Assert.Throws<FormatException>(() => ContentPackToc.Parse($"{{\"format\":\"icicle.contentPack@2\",\"buildTimestamp\":1,\"entries\":{{\"{hashA}\":{{\"offset\":0,\"length\":0}}}},\"assets\":{{}},\"ids\":{{}},\"assemblies\":{{\"Game.dll\":\"{hashA}\"}}}}"));
 
-        const string projToml = "format = \"icicle.project@2\"\ngame = \"icicle.script:Src/Game.cs\"\nstartScene = \"icicle.scene:abcd123456\"\nassets = \"Assets\"\ncode = \"Src\"\n";
+        const string projToml = "format = \"icicle.project@2\"\ngame = \"icicle.script:Src/Game.cs\"\nstartScene = \"icicle.scene:abcd123456\"\nassets = \"Assets\"\ncode = \"Src\"\n\n[settings]\nstorageId = \"0123456789abcdef0123456789abcdef\"\n";
         var opened = await ProjectManifestCodec.OpenProjectAsync(
             "/proj",
             path => path == ProjectManifestCodec.FileName
