@@ -487,6 +487,49 @@ public sealed class ScenePathMapTests
         Assert.Equal(["zone/add", "kid"], merged.AddedEntities.Select(static a => a.Id));
     }
 
+    [Theory]
+    [InlineData(null, "")]
+    [InlineData("gun/mount", "gun/")]
+    public async Task AnAddedSceneInstanceOwnsThePathsBelowItLikeABaseInstance(string? parent, string at)
+    {
+        using var f = new Fixture();
+        static SceneAddedEntity AddedInstance(string id, string? parent) =>
+            new(id, parent, new JsonObject { ["icicle.SceneInstance"] = new JsonObject { ["scene"] = "icicle.scene:assets/shop.scene" } });
+        var overrides = new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Armor"] = 1, ["icicle.SceneInstance"] = 1 },
+            entities: new Dictionary<string, SceneEntityOverride>
+            {
+                [$"{at}turret/counter"] = new SceneEntityOverride(set: new Dictionary<string, JsonNode?> { ["game.Armor"] = new JsonObject { ["value"] = 33 } }),
+                [$"{at}turret/side/counter"] = new SceneEntityOverride(set: new Dictionary<string, JsonNode?> { ["game.Armor"] = new JsonObject { ["value"] = 44 } }),
+            },
+            addedEntities: [AddedInstance("turret", parent), AddedInstance("turret/side", parent)]);
+        var paths = await f.MapAsync("soldier.scene", overrides);
+
+        string[] outer = parent is null ? [] : ["gun"];
+        Assert.Equal([.. outer, $"{at}turret"], paths.OwnersOf($"{at}turret/counter"));
+        Assert.Equal([.. outer, $"{at}turret/side"], paths.OwnersOf($"{at}turret/side/counter"));
+
+        var (extracted, remaining) = SceneOverrides.SplitOverrides(overrides, $"{at}turret", null, null, paths);
+
+        Assert.Equal([$"{at}turret/counter"], extracted.Entities.Keys);
+        Assert.Equal(["turret"], extracted.AddedEntities.Select(static a => a.Id));
+        Assert.Equal([$"{at}turret/side/counter"], remaining.Entities.Keys);
+        Assert.Equal(["turret/side"], remaining.AddedEntities.Select(static a => a.Id));
+    }
+
+    [Fact]
+    public async Task AnAddedInstanceLandingInABrokenSceneDoesNotBlockOwnersOfPathsItCannotOwn()
+    {
+        using var f = new Fixture();
+        var paths = await f.MapAsync("holder.scene", new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["icicle.SceneInstance"] = 1 },
+            addedEntities: [new SceneAddedEntity("far", "door/frame", new JsonObject { ["icicle.SceneInstance"] = new JsonObject { ["scene"] = "icicle.scene:assets/shop.scene" } })]));
+
+        Assert.Empty(paths.OwnersOf("wall/x"));
+        Assert.False(paths.IsAtOrUnder("wall/x", "wall"));
+        Assert.Throws<SceneError>(() => paths.Added(0));
+    }
+
     [Fact]
     public async Task RevertingAnInstanceNeverReadsASiblingsSceneAndLeavesTheSiblingsEntries()
     {
