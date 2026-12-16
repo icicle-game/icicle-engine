@@ -678,6 +678,24 @@ public sealed class GltfImporterTests
     }
 
     [Fact]
+    public async Task SdfResolutionAutoIsRejectedBySchema()
+    {
+        byte[] pos = FloatsToBytes(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f);
+        string glbJson = $$"""
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [{ "byteLength": {{pos.Length}} }],
+          "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": {{pos.Length}} }],
+          "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+          "meshes": [{ "name": "T", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+        }
+        """;
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ImportGlbAsync(GltfDocumentTests.BuildGlb(glbJson, pos), importToml: "sdfResolution = \"auto\"\n"));
+        Assert.Equal("Import Settings of \"model.glb\" are invalid: sdfResolution must be integer.", ex.Message);
+    }
+
+    [Fact]
     public async Task RejectsDuplicateMaterialMappersForSameExtension()
     {
         byte[] pos = FloatsToBytes(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f);

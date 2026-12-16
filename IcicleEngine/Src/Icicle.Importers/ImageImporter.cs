@@ -177,7 +177,7 @@ public static class ImageImporter
 
     private static async Task<IReadOnlyDictionary<string, byte[]>> ImportAsync(ImportContext ctx)
     {
-        ImportSettings s = ctx.Values;
+        ImportSettings s = ctx.Settings;
         InvalidOperationException Invalid(string why) =>
             new($"Import Settings of \"{ctx.Path}\" are invalid: {why}.");
 
