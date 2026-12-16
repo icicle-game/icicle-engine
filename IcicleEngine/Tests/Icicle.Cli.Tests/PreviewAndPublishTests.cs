@@ -56,12 +56,8 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.DoesNotContain("UseMonoRuntime", project);
         Assert.True(File.Exists(Path.Combine(result.OutputDir, entryPoint)));
         var boot = await File.ReadAllTextAsync(Path.Combine(result.OutputDir, "MobileBoot.cs"));
-        Assert.Contains("CreatePlugin()", boot);
         if (target == PublishTarget.Android)
-        {
-            Assert.Matches("const string Digest = \"[0-9a-f]{64}\"", boot);
-            Assert.Contains("MobileBoot.Digest", await File.ReadAllTextAsync(Path.Combine(result.OutputDir, entryPoint)));
-        }
+            Assert.Contains(await MobileContent.DigestAsync(result.OutputDir, "content/base-123456.icpak", default), boot);
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "content", "base-123456.icpak")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "project.icicle")));
         if (target == PublishTarget.Ios) Assert.True(File.Exists(Path.Combine(result.OutputDir, "Info.plist")));
@@ -69,7 +65,6 @@ public sealed class PreviewAndPublishTests : IDisposable
             "\npublic class Music { public string Plugin => \"icicle.audio\"; }");
         var music = await Publish.PublishProjectAsync(options with { Name = "Audio" });
         Assert.Contains("icicle_mobile_audio", await File.ReadAllTextAsync(music.Entry));
-        Assert.Contains("MobileAudio", await File.ReadAllTextAsync(Path.Combine(music.OutputDir, "MobileBoot.cs")));
         foreach (var bad in new[]
         {
             options with { Bake = false }, options with { Threads = true },
@@ -79,6 +74,43 @@ public sealed class PreviewAndPublishTests : IDisposable
             await Assert.ThrowsAsync<IcicleError>(() => Publish.PublishProjectAsync(bad));
             Assert.Equal(project, await File.ReadAllTextAsync(result.Entry));
         }
+    }
+
+    [Fact]
+    public void GeneratedMobileBootOnlyNamesTheGameItsPluginsAndPack()
+    {
+        var digest = new string('a', 64);
+        Assert.Equal($$"""
+            using Icicle.Audio;
+            using Icicle.Text.Fonts;
+            using Icicle.Core;
+            using Icicle.Host.Native;
+            using Icicle.Render.Extract;
+
+            namespace Icicle.Published;
+
+            internal static class MobileBoot
+            {
+                internal const string Pack = "content/base-7.icpak";
+                internal const string Digest = "{{digest}}";
+
+                internal static Task StartAsync(MobileGame game, string root, string storage, CancellationToken ct)
+                {
+                    BuiltInFonts.Register();
+                    return game.StartAsync(root, storage, global::Demo.Game.CreatePlugin(),
+                    [
+                        RenderPlugins.Default,
+                        AudioPlugin.Instance,
+                    ], audio: true, ct);
+                }
+            }
+            """, Publish.GenerateMobileBoot("global::Demo.Game.CreatePlugin()", new PublishFeatures(Audio: true, Fonts: true), "content/base-7.icpak", digest));
+        var ios = Publish.GenerateMobileBoot("new global::Demo.Game()", new PublishFeatures(Physics: true), "content/base-7.icpak", digest: null);
+        Assert.Contains("return game.StartAsync(root, storage, new global::Demo.Game(),", ios);
+        Assert.Contains("JoltPhysicsPlugin.Instance,", ios);
+        Assert.Contains("], audio: false, ct);", ios);
+        Assert.DoesNotContain("Digest", ios);
+        Assert.DoesNotContain("BuiltInFonts", ios);
     }
 
     [Fact]

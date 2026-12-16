@@ -968,7 +968,7 @@ public sealed class BrowserHostTests
             });
             await using var desktop = await Icicle.Host.Native.OpenedLaunch.StartAsync(published.Launch);
             await using var mobile = new Icicle.Host.Native.MobileGame();
-            await mobile.StartAsync(bundle, Path.Combine(dir, "player"), Game(), extras, default);
+            await mobile.StartAsync(bundle, Path.Combine(dir, "player"), Game(), extras, audio: false, default);
             var bridge = new FakeBrowserBridge();
             foreach (var file in new[] { "project.icicle", "content/base-1.icpak" })
             {

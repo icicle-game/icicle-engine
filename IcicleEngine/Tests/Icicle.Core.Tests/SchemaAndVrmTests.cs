@@ -252,6 +252,61 @@ public sealed class SchemaAndVrmTests
         Assert.Contains("no target Entity", ex.ToString());
     }
 
+    [Theory]
+    [InlineData("bone")]
+    [InlineData("expression")]
+    public async Task VrmLookAtWithNonFinitePointFailsTheStep(string lookAtType)
+    {
+        var vrmJson = new JsonObject
+        {
+            ["nodes"] = new JsonArray("Head", "LeftEye", "RightEye"),
+            ["materials"] = new JsonArray(),
+            ["VRMC_vrm"] = new JsonObject
+            {
+                ["humanoid"] = new JsonObject
+                {
+                    ["humanBones"] = new JsonObject
+                    {
+                        ["head"] = new JsonObject { ["node"] = 0 },
+                        ["leftEye"] = new JsonObject { ["node"] = 1 },
+                        ["rightEye"] = new JsonObject { ["node"] = 2 },
+                    },
+                },
+                ["lookAt"] = new JsonObject { ["type"] = lookAtType },
+            },
+        };
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["avatars/eyes.vrm"] = Encoding.UTF8.GetBytes(vrmJson.ToJsonString()),
+        });
+
+        await using var app = CreateVrmApp(mem);
+        await app.StartAsync();
+        var vh = app.Assets.Load($"{VrmPlugin.VrmKind.Id}:avatars/eyes.vrm");
+        await app.Assets.SettledAsync();
+
+        var root = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            VrmComponents.Model.Init(("vrm", vh)),
+            VrmComponents.Expressions.Init(),
+            VrmComponents.LookAt.Init(("mode", "point"), ("point", new[] { float.NaN, 0f, 10f })));
+        var head = app.World.Spawn(
+            CoreComponents.ChildOf.Init(("parent", root)),
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("Head"))));
+        foreach (var eye in new[] { "LeftEye", "RightEye" })
+        {
+            app.World.Spawn(
+                CoreComponents.ChildOf.Init(("parent", head)),
+                CoreComponents.Transform.Init(),
+                AnimationComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId(eye))));
+        }
+
+        var ex = Assert.Throws<InvalidOperationException>(() => app.Step(1.0 / 60.0));
+        Assert.Contains($"VRM LookAt on {root}", ex.Message);
+        Assert.Contains("point", ex.Message);
+    }
+
     [Fact]
     public async Task VrmSpringBoneRespectsXorDefaultGravityDirCapsuleColliderCenterSpaceAndChainStatus()
     {
@@ -349,5 +404,35 @@ public sealed class SchemaAndVrmTests
         Assert.Equal("duplicate", (string)app.World.Get(dupChain, VrmComponents.SpringChain)!["status"]!);
         Assert.Equal("nested", (string)app.World.Get(nestedChain, VrmComponents.SpringChain)!["status"]!);
         Assert.Equal("invalid", (string)app.World.Get(badRoot, VrmComponents.SpringChain)!["status"]!);
+    }
+
+    [Fact]
+    public async Task VrmSpringBoneWithNonFiniteJointParameterFailsTheStepAndKeepsItsTail()
+    {
+        await using var app = CreateVrmApp();
+        await app.StartAsync();
+
+        var root = app.World.Spawn(CoreComponents.Transform.Init(("translation", new[] { 0f, 1f, 0f })));
+        var tip = app.World.Spawn(
+            CoreComponents.ChildOf.Init(("parent", root)),
+            CoreComponents.Transform.Init(("translation", new[] { 0.5f, 0f, 0f })));
+        app.World.Insert(root, VrmComponents.SpringJoint.Init(("next", tip), ("stiffness", 0.1f), ("gravityPower", 2.0f)));
+        app.World.Insert(root, VrmComponents.SpringChain.Init(("root", root), ("model", root)));
+        for (var i = 0; i < 4; i++) app.Step(1.0 / 60.0);
+
+        var joint = app.World.Get(root, VrmComponents.SpringJoint)!;
+        var tail = (float[])joint["tail"]!;
+        var prevTail = (float[])joint["prevTail"]!;
+        Assert.NotEqual([0f, 0f, 0f], tail);
+
+        joint["stiffness"] = float.NaN;
+        app.World.Insert(root, VrmComponents.SpringJoint, joint);
+        var ex = Assert.Throws<InvalidOperationException>(() => app.Step(1.0 / 60.0));
+
+        Assert.Contains($"VRM Spring Bone on {root}", ex.Message);
+        Assert.Contains("stiffness", ex.Message);
+        var after = app.World.Get(root, VrmComponents.SpringJoint)!;
+        Assert.Equal(tail, (float[])after["tail"]!);
+        Assert.Equal(prevTail, (float[])after["prevTail"]!);
     }
 }

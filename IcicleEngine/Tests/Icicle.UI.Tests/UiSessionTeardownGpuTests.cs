@@ -45,10 +45,11 @@ public sealed class UiSessionTeardownGpuTests
             device.TriggerLost();
             app.Step(1.0 / 60.0);
 
+            await Renderer.Of(app).Session.Pipelines.ReadyAsync();
             GC.Collect();
             GC.WaitForPendingFinalizers();
-            var live = $"layouts {device.ActiveLayouts}, pipeline layouts {device.ActivePipelineLayouts}, samplers {device.ActiveSamplers}, views {device.HeldViews}";
-            Assert.Equal("layouts 0, pipeline layouts 0, samplers 0, views 0", live);
+            var live = $"layouts {device.ActiveLayouts}, pipeline layouts {device.ActivePipelineLayouts}, samplers {device.ActiveSamplers}, views {device.HeldViews}, pipelines {device.ActivePipelines}, shader modules {device.ActiveShaderModules}";
+            Assert.Equal("layouts 0, pipeline layouts 0, samplers 0, views 0, pipelines 0, shader modules 0", live);
         }
         finally
         {

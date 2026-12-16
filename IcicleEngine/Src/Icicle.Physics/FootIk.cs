@@ -22,6 +22,7 @@ public readonly record struct FootIkData(
 public static class FootIk
 {
     public const string SystemId = "icicle.physics.footIk";
+    private const string Name = "FootIk";
 
     private static readonly ComponentSchema FootIkSchema = ComponentSchema.Create(
         ("rayOriginOffset", FieldSchema.F32.Default(0.5f).Bounds(min: 0)),
@@ -99,26 +100,19 @@ public static class FootIk
                 {
                     var foot = footCol.Get<FootIkData>(row);
                     if (!foot.Enabled) continue;
+                    JointPose.RequireFinite(Name, entities[row], "rayOriginOffset", foot.RayOriginOffset);
+                    JointPose.RequireFinite(Name, entities[row], "rayDistance", foot.RayDistance);
+                    JointPose.RequireFinite(Name, entities[row], "footHeightOffset", foot.FootHeightOffset);
+                    JointPose.RequireFinite(Name, entities[row], "maxWeight", foot.MaxWeight);
 
                     var ik = ikCol.Get<TwoBoneIkData>(row);
-                    if (!JointPose.TryGetWorldPosition(globals, ik.EndJoint, out var footPos))
+                    if (!JointPose.TryGetWorldPosition(globals, ik.EndJoint, out var footPos) || foot.MaxWeight <= 0f)
                     {
                         var cleared = ik with { Weight = 0f };
                         ikCol.Set(row, in cleared);
                         continue;
                     }
-
-                    if (!IsFinite(in footPos) ||
-                        !float.IsFinite(foot.RayOriginOffset) ||
-                        !float.IsFinite(foot.RayDistance) ||
-                        !float.IsFinite(foot.FootHeightOffset) ||
-                        !float.IsFinite(foot.MaxWeight) ||
-                        foot.MaxWeight <= 0f)
-                    {
-                        var invalid = ik with { Weight = 0f };
-                        ikCol.Set(row, in invalid);
-                        continue;
-                    }
+                    JointPose.RequireFinite(Name, entities[row], "endJoint position", footPos);
 
                     var origin = footPos + Vector3.UnitY * MathF.Max(0f, foot.RayOriginOffset);
                     var maxDist = MathF.Max(0.01f, foot.RayDistance);
@@ -130,8 +124,9 @@ public static class FootIk
                     var filter = new PhysicsQueryFilter(foot.LayerMask, exclude, IncludeSensors: false);
                     var hit = queries.Raycast(origin, -Vector3.UnitY, maxDist, filter);
 
-                    if (hit.HasValue && IsFinite(hit.Value.Point))
+                    if (hit.HasValue)
                     {
+                        JointPose.RequireFinite(Name, entities[row], "raycast hit point", hit.Value.Point);
                         var targetPos = hit.Value.Point + Vector3.UnitY * MathF.Max(0f, foot.FootHeightOffset);
                         var updated = ik with
                         {
@@ -161,7 +156,4 @@ public static class FootIk
             cur = parent;
         }
     }
-
-    private static bool IsFinite(in Vector3 v) =>
-        float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 }

@@ -124,41 +124,29 @@ public sealed class FootIkTests
         Assert.Equal(0f, tb.Weight, 4);
     }
 
-    [Fact]
-    public async Task FootIkSkipsCleanlyWhenInputsAreNonFiniteWithoutPollutingTransforms()
+    [Theory]
+    [InlineData("rayOriginOffset")]
+    [InlineData("rayDistance")]
+    [InlineData("footHeightOffset")]
+    [InlineData("maxWeight")]
+    public async Task FootIkFailsTheStepOnANonFiniteSettingWithoutTouchingItsTwoBoneIk(string field)
     {
         await using var app = await StartAppAsync();
         var w = app.World;
 
-        w.Spawn(
-            CoreComponents.Transform.Init(("translation", Vec3(0f, 0.1f, 0f))),
-            PhysicsComponents.RigidBody.Init(("kind", "static")),
-            PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", Vec3(2f, 0.25f, 2f))));
-
         var root = w.Spawn(CoreComponents.Transform.Init(("translation", Vec3(0f, 1.2f, 0f))));
         var knee = w.Spawn(CoreComponents.ChildOf.Init(("parent", root)), CoreComponents.Transform.Init(("translation", Vec3(0f, -0.6f, 0f))));
         var ankle = w.Spawn(CoreComponents.ChildOf.Init(("parent", knee)), CoreComponents.Transform.Init(("translation", Vec3(0f, -0.6f, 0f))));
-
-        var ik = w.Spawn(PhysicsComponents.FootIk.Init(
-            ("rayOriginOffset", 0.5f),
-            ("rayDistance", 1.2f),
-            ("footHeightOffset", float.NaN),
-            ("maxWeight", float.NaN),
-            ("enabled", true)));
+        var ik = w.Spawn(PhysicsComponents.FootIk.Init((field, float.NaN)));
         w.Insert(ik, AnimationComponents.TwoBoneIk.Init(
             ("rootJoint", root), ("midJoint", knee), ("endJoint", ankle),
-            ("polePos", Vec3(0f, 0.6f, 2f)), ("weight", 1f), ("enabled", true)));
+            ("polePos", Vec3(0f, 0.6f, 2f)), ("weight", 0.5f)));
 
-        app.Step(1.0 / 60.0);
+        var ex = Assert.Throws<InvalidOperationException>(() => app.Step(1.0 / 60.0));
 
+        Assert.Contains($"FootIk on {ik} has a non-finite {field}.", ex.Message);
         Assert.True(w.TryGet(ik, AnimationComponents.TwoBoneIk, out var tb));
-        Assert.Equal(0f, tb.Weight, 4);
-        Assert.True(float.IsFinite(tb.TargetPos.X) && float.IsFinite(tb.TargetPos.Y) && float.IsFinite(tb.TargetPos.Z));
-        foreach (var e in new[] { root, knee, ankle })
-        {
-            var rot = (float[])w.Get(e, CoreComponents.Transform)!["rotation"]!;
-            foreach (var v in rot) Assert.True(float.IsFinite(v), $"Non-finite rotation {v}");
-        }
+        Assert.Equal(0.5f, tb.Weight);
     }
 
     [Fact]

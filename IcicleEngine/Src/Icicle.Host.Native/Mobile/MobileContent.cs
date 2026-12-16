@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using Icicle.Core;
 using Icicle.IO;
 
@@ -31,11 +32,17 @@ public static class MobileContent
                 await using var target = File.Create(Path.Combine(staging, path));
                 await source.CopyToAsync(target, ct).ConfigureAwait(false);
             }
-            using (var candidate = await ContentPackStore.OpenPackBundleAsync(staging, new PluginDefinition("mobile.verify"), ct)
-                .ConfigureAwait(false))
+            if (await GameLoader.OpenProjectWithPacksAsync(staging, baked: true, ct).ConfigureAwait(false) is not ({ } project, { } packs))
+                throw new InvalidDataException("Installed mobile content has no Content Packs.");
+            using (packs)
             {
-                await candidate.VerifyAllFilesCrc32Async(ct).ConfigureAwait(false);
-                await candidate.ReadSceneAsync(cancellationToken: ct).ConfigureAwait(false);
+                await packs.VerifyAllFilesCrc32Async(ct).ConfigureAwait(false);
+                if (await project.GetStartScenePathAsync().ConfigureAwait(false) is { } scene)
+                {
+                    var path = AssetPath.Normalize(scene);
+                    await ProjectManifestCodec.ReadSceneRawAsync(path, async () =>
+                        Encoding.UTF8.GetString(await packs.Index.ReadAssetAsync(path, ct).ConfigureAwait(false))).ConfigureAwait(false);
+                }
             }
             var digest = await DigestAsync(staging, pack, ct).ConfigureAwait(false);
             if (expectedDigest is not null && digest != expectedDigest)
