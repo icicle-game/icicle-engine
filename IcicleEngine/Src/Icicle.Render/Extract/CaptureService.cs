@@ -129,9 +129,13 @@ fn picked(position: vec4f) -> u32 {
         if (!IsLive(app.World, state)) throw state.LostError();
     }
 
+    // Capture code runs inside Inspection calls and resumes after awaits, so it enters the World the way their handlers do.
+    private static InspectionContext AsCall(App app) => new(app, InspectionConnection.None);
+
     /// <summary>
     /// Runs <paramref name="draw"/> between Steps, up to 3 times until every pipeline it used had settled before it began.
-    /// Each run throws <see cref="RendererState.LostError"/> unless <paramref name="state"/> is still live before and after the draw.
+    /// Each run throws <see cref="RendererState.LostError"/> unless <paramref name="state"/> is still live before and after the draw,
+    /// and BadState once the App's disposal began.
     /// </summary>
     internal static async Task DrawAsync(App app, RendererState state, Action draw)
     {
@@ -144,7 +148,7 @@ fn picked(position: vec4f) -> u32 {
                 if (kv.Value.Status != PipelineStatus.Pending)
                     settledBefore.Add(kv.Key);
             }
-            app.BetweenSteps(() =>
+            AsCall(app).BetweenSteps(() =>
             {
                 ThrowIfLost(app, state);
                 draw();

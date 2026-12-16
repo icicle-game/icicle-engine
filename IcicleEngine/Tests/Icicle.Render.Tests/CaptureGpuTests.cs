@@ -325,6 +325,40 @@ public sealed class CaptureGpuTests
         }
     }
 
+    // Disposal has begun but released nothing while this Plugin's dispose waits.
+    private static (PluginDefinition Plugin, TaskCompletionSource Release) HeldDisposal()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return (new PluginDefinition("test.held", requires: [RenderPlugins.Default], dispose: (_, _) => new ValueTask(release.Task)), release);
+    }
+
+    [Theory]
+    [InlineData("pick")]
+    [InlineData("probe bake")]
+    public async Task AFirstCaptureWhoseAppStartsDisposingDuringItsFirstDrawFailsBadStateInsteadOfDrawingAgain(string capture)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu);
+        var (held, release) = HeldDisposal();
+        var (app, _) = await StartSceneAsync(host, held);
+        Task? disposing = null;
+        try
+        {
+            // The first draw of a capture uses pipelines that had not settled before it began, so it draws again.
+            host.CurrentDevice!.OnCreateCommandEncoder = _ => disposing ??= app.DisposeAsync().AsTask();
+
+            var err = await Assert.ThrowsAsync<IcicleError>(() => CaptureAsync(app, capture));
+
+            Assert.Equal(IcicleErrorCodes.BadState, err.Code);
+        }
+        finally
+        {
+            host.CurrentDevice!.OnCreateCommandEncoder = null;
+            release.TrySetResult();
+            await (disposing ?? app.DisposeAsync().AsTask());
+        }
+    }
+
     [Theory]
     [InlineData("screenshot")]
     [InlineData("pick")]
