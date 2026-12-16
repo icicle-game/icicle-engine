@@ -334,7 +334,8 @@ public sealed class OpenedLaunch : IDisposable
                 Workers: game ? _request.Threads : null,
                 Without: game ? _request.Without : null,
                 Configure: MergeConfigure(game ? _request.Configure : null, _request.Seed),
-                Mode: mode));
+                Mode: mode,
+                EcsPreference: game && _request.EcsPreference));
             revision?.LogWarnings(app);
             await app.StartAsync(ct).ConfigureAwait(false);
             if (start.Adopt is not null)

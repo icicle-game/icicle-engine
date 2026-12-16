@@ -179,24 +179,6 @@ call = "tide.status"
 [steps.expect]
 menu = true
 
-# The last setting cycles through thread preferences for the next launch.
-[[steps]]
-frame = 30
-call = "input.send"
-[steps.params]
-events = [
-    { kind = "key", code = "ArrowUp", phase = "down" },
-    { kind = "key", code = "ArrowUp", phase = "up" },
-    { kind = "key", code = "ArrowRight", phase = "down" },
-    { kind = "key", code = "ArrowRight", phase = "up" },
-]
-
-[[steps]]
-frame = 32
-call = "tide.status"
-[steps.expect]
-ecsPreference = "single"
-
 # The Android host also sends the primary finger as a pointer for menu clicks.
 
 [[steps]]

@@ -74,7 +74,7 @@ icicle=IcicleEngine/Src/Icicle.Cli/bin/Release/net11.0/icicle
 "$icicle" publish Trail --target desktop --profile aot --out ReleaseAot
 "$icicle" publish Trail --target desktop --profile split --out ReleaseSplit
 "$icicle" publish Trail --target web --out ReleaseWeb
-"$icicle" publish Trail --target web --threads --out ReleaseWorker
+"$icicle" publish Trail --target web --wasm-threads --out ReleaseWorker
 "$icicle" preview ReleaseWorker/Trail-web --host 127.0.0.1 --port 8080
 ```
 
@@ -93,7 +93,7 @@ ICICLE_HEADED=1 ICICLE_RESIZE_CYCLES=16 node IcicleEngine/Scripts/SmokeLanternTr
 
 每次启动从上到下选用第一个可用来源，整组选项一起生效，来源之间不合并。
 
-1. 桌面游戏的启动参数。运行 `./Trail --executor parallel --threads 4` 使用四个工作线程，`./Trail --executor single` 使用单线程。单次覆盖不会修改存档。这里的 `--threads` 取 1 到 256 的整数，与发布 Web 包时的布尔开关用途不同。桌面游戏与 `icicle desktop` 共用启动参数，`./Trail --help` 会列出全部参数。遇到未知参数、非法取值或 `--executor single` 加 `--threads` 时，游戏不会启动，而是在 stderr 输出原因和帮助，退出码为 2。
+1. 桌面游戏的启动参数。运行 `./Trail --executor parallel --threads 4` 使用四个工作线程，`./Trail --executor single` 使用单线程。单次覆盖不会修改存档。`--threads` 取 1 到 256 的整数。桌面游戏与 `icicle desktop` 共用启动参数，`./Trail --help` 会列出全部参数。遇到未知参数、非法取值或 `--executor single` 加 `--threads` 时，游戏不会启动，而是在 stderr 输出原因和帮助，退出码为 2。
 2. `runtime.toml`。桌面放在游戏可执行文件旁，Android 放在应用的外部文件目录（通常为 `Android/data/<包名>/files/`）。删除文件即可恢复玩家设置。
 3. 游戏保存的玩家偏好。水电站的画面设置里可点击「ECS 线程」切换自动、单线程或 2、4、6、8 个工作线程。保存后完全退出游戏并重新启动。
 
@@ -105,7 +105,7 @@ executor = "parallel"
 workers = 4
 ```
 
-其他游戏也可从设置菜单直接保存偏好。把 `new EcsSettings(ExecutorMode.Parallel, 4)` 换成 `new EcsSettings()` 可清除偏好。浏览器和 iOS 上的发布版不读取这个偏好。游戏可读取每个 App 都有的 `LaunchPolicy` 资源：`EcsPreference` 表示当前平台的发布版是否采用偏好，`Executor` 和 `Workers` 是这个 App 实际使用的 Executor 与工作线程数。
+其他游戏也可从设置菜单直接保存偏好。把 `new EcsSettings(ExecutorMode.Parallel, 4)` 换成 `new EcsSettings()` 可清除偏好。浏览器和 iOS 上的发布版不读取这个偏好。游戏可读取每个 App 都有的 `LaunchPolicy` 资源：`EcsPreference` 表示这次启动是否采用偏好，只有桌面和 Android 上的发布版为 true，浏览器和 iOS 上的发布版以及 `icicle run`、`icicle desktop`、编辑器里的启动都为 false；`Executor`（`Single` 或 `Parallel`）和 `Workers` 是这个 App 实际使用的 Executor 与工作线程数。
 
 ```csharp
 var storage = world.GetObjectResource<IHostStorage>(CoreResources.Storage)!;

@@ -728,25 +728,33 @@ public sealed class SessionsAndAppearanceTests
         Assert.True(pub.Ok);
         Assert.Equal("web", pub.Result?["target"]?.GetValue<string>());
         Assert.Null(session.Published[^1].Profile);
-        Assert.Null(session.Published[^1].Threads);
+        Assert.Null(session.Published[^1].WasmThreads);
         Assert.Null(session.Published[^1].IncludeFonts);
         Assert.True((await registry.RunAsync("project.reveal-published")).Ok);
         Assert.Equal(["/tmp/out"], session.Revealed);
 
-        // Publish forwards optional profile, threads, includeFonts and rejects unknown profile values
+        // Publish forwards optional profile, wasmThreads, includeFonts and rejects unknown profile values
         var pubOpts = await registry.RunAsync("project.publish", new JsonObject
         {
             ["target"] = "web",
             ["outDir"] = "/tmp/out-mt",
             ["name"] = "fresh",
             ["profile"] = "aot",
-            ["threads"] = true,
+            ["wasmThreads"] = true,
             ["includeFonts"] = true,
         });
         Assert.True(pubOpts.Ok);
         Assert.Equal("aot", session.Published[^1].Profile);
-        Assert.True(session.Published[^1].Threads);
+        Assert.True(session.Published[^1].WasmThreads);
         Assert.True(session.Published[^1].IncludeFonts);
+
+        var oldThreads = await registry.RunAsync("project.publish", new JsonObject
+        {
+            ["target"] = "web",
+            ["outDir"] = "/tmp/out-old-threads",
+            ["threads"] = true,
+        });
+        Assert.False(oldThreads.Ok);
 
         var badWebSplit = await registry.RunAsync("project.publish", new JsonObject
         {

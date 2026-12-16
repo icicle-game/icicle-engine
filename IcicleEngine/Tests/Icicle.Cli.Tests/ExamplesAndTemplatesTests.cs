@@ -73,6 +73,54 @@ public sealed class ExamplesAndTemplatesTests
     }
 
 
+    [Fact]
+    public async Task TidalStationCyclesTheEcsThreadPreferenceWhenItsLaunchTakesIt()
+    {
+        // A launch that takes the player's saved ECS settings adds a last menu row that cycles them for the next launch.
+        var script = Icicle.Core.Protocol.RunScriptCodec.Read("""
+            format = "icicle.run@1"
+
+            [[steps]]
+            frame = 2
+            call = "input.send"
+            [steps.params]
+            events = [{ kind = "key", code = "F1", phase = "down" }, { kind = "key", code = "F1", phase = "up" }]
+
+            [[steps]]
+            frame = 4
+            call = "input.send"
+            [steps.params]
+            events = [
+                { kind = "key", code = "ArrowUp", phase = "down" },
+                { kind = "key", code = "ArrowUp", phase = "up" },
+                { kind = "key", code = "ArrowRight", phase = "down" },
+                { kind = "key", code = "ArrowRight", phase = "up" },
+            ]
+
+            [[steps]]
+            frame = 6
+            call = "tide.status"
+            [steps.expect]
+            menu = true
+            ecsPreference = "single"
+            """);
+        var result = await HeadlessRunner.RunHeadlessAsync(new RunOptions
+        {
+            Launch = new AppLaunchInputs
+            {
+                GamePath = Path.Combine(RepoRoot(), "Templates", "TidalStation"),
+                EcsPreference = true,
+                ExtraPlugins = CliEnginePlugins.Default,
+                Configure = new Dictionary<string, System.Text.Json.Nodes.JsonObject>
+                {
+                    ["icicle.render"] = new() { ["width"] = 320, ["height"] = 180 },
+                },
+            },
+            Script = script,
+        });
+        Assert.True(result.Ok, HeadlessRunner.RunResultToJson(result).ToJsonString());
+    }
+
     [Theory]
     [InlineData("lights = [128, 8, 0, 0, 4]", "lights = [0, 0, 0, 0, 0]")]
     [InlineData("walls = [8, 162, 170, 40, 162]", "walls = [16, 16, 16, 16, 16]")]

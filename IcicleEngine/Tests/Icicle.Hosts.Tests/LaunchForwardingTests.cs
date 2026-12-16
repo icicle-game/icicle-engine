@@ -21,14 +21,14 @@ public sealed class LaunchForwardingTests : IDisposable
     }
 
     [Theory]
-    [InlineData(null, 1, "single", 1)]
-    [InlineData(null, 3, "parallel", 3)]
-    [InlineData(ExecutorMode.Single, 3, "single", 1)]
-    [InlineData(ExecutorMode.Parallel, 1, "parallel", 1)]
+    [InlineData(null, 1, ExecutorMode.Single, 1)]
+    [InlineData(null, 3, ExecutorMode.Parallel, 3)]
+    [InlineData(ExecutorMode.Single, 3, ExecutorMode.Single, 1)]
+    [InlineData(ExecutorMode.Parallel, 1, ExecutorMode.Parallel, 1)]
     public async Task LaunchForwardsTheRequestAndPicksTheExecutorByThreads(
         ExecutorMode? executor,
         int threads,
-        string expectedExecutor,
+        ExecutorMode expectedExecutor,
         int expectedThreads)
     {
         var optionalBuilt = false;
@@ -73,7 +73,9 @@ public sealed class LaunchForwardingTests : IDisposable
         Assert.Equal(4.5, configuredSpeed);
         Assert.Equal(AppMode.Edit, app.Mode);
         Assert.Equal(expectedThreads, app.Threads);
-        Assert.Equal(expectedExecutor, app.ExecutorKind);
+        // Only a published Game takes the player's saved ECS settings.
+        Assert.Equal(new LaunchPolicy(EcsPreference: false, expectedExecutor, expectedThreads, Baked: false),
+            app.World.GetObjectResource<LaunchPolicy>(LaunchPolicy.Resource));
         Assert.Equal(77u, Convert.ToUInt32(app.World.GetResource(CoreResources.Rng)!["state"]));
         Assert.Equal(0.02f, Convert.ToSingle(app.World.GetResource(CoreResources.FixedTime)!["step"]), 3);
         Assert.IsType<TaggedHost>(seenHost);

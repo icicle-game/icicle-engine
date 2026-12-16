@@ -81,11 +81,11 @@ public sealed record EcsSettings
 }
 
 /// <summary>
-/// How this App was launched, given to its Game read-only: whether published Games on this platform start with the
-/// player's saved <see cref="EcsSettings"/>, the Executor (<c>single</c> or <c>parallel</c>) and Workers the App runs,
-/// and whether all of its assets come from Content Packs.
+/// How this App was launched, given to its Game read-only: whether this launch takes its executor from the player's saved
+/// <see cref="EcsSettings"/> when no launch flag or <c>runtime.toml</c> names one (set by the Host's launch path), the
+/// Executor (Single or Parallel) and Workers the App built, and whether all of its assets come from Content Packs.
 /// </summary>
-public sealed record LaunchPolicy(bool EcsPreference, string Executor, int Workers, bool Baked)
+public sealed record LaunchPolicy(bool EcsPreference, ExecutorMode Executor, int Workers, bool Baked)
 {
     public static ResourceDefinition Resource { get; } =
         ResourceDefinition.DefineObject<LaunchPolicy>("icicle.LaunchPolicy", state: false);

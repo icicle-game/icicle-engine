@@ -113,6 +113,20 @@ public sealed class PublishedGameTests : IDisposable
     }
 
     [Fact]
+    public async Task PublishedDesktopGameTellsItsGameItTakesThePlayersSavedEcsSettings()
+    {
+        UseNullWindowPlatform();
+        var bundle = await WriteBundleAsync(Path.Combine(_root, "bundle"));
+        LaunchPolicy? seen = null;
+        var game = new PluginDefinition("test.game", startSync: (ctx, _) =>
+            seen = ctx.World.GetObjectResource<LaunchPolicy>(LaunchPolicy.Resource));
+
+        Assert.Equal(0, await PublishedDesktopGame.RunAsync(bundle,
+            ["--headless", "--frames", "1", "--adapter", "software", "--executor", "parallel", "--threads", "2"], "Demo", () => game, [], baked: true));
+        Assert.Equal(new LaunchPolicy(EcsPreference: true, ExecutorMode.Parallel, Workers: 2, Baked: true), seen);
+    }
+
+    [Fact]
     public async Task PublishedDesktopGameStartsALooseBundleFromItsAssets()
     {
         UseNullWindowPlatform();
