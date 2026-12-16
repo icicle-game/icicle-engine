@@ -78,11 +78,9 @@ public sealed class InProcessServing : IAsyncDisposable
     public ValueTask DisposeAsync() => new(CloseAsync());
 }
 
-/// <param name="Dispatch">Wraps each App's send to start every request on the host's App Thread.</param>
 public sealed record HttpServeOptions(
     int Port = 15710,
-    bool ReadOnly = false,
-    Func<ProtocolSend, ProtocolSend>? Dispatch = null);
+    bool ReadOnly = false);
 
 /// <summary>Local loopback HTTP server (<c>127.0.0.1</c>) exposing <c>GET /__icicle/apps</c> and <c>POST /__icicle/rpc[/&lt;appId&gt;]</c>.</summary>
 public sealed class HttpServing : IAsyncDisposable
@@ -224,18 +222,22 @@ public static class InspectionTransport
     /// Serves <c>main</c> over newline-delimited JSON-RPC 2.0 streams: processes requests strictly in order
     /// and pushes <c>host.apps_changed</c> and <c>rpc.subscribe</c> notifications to <paramref name="output"/>.
     /// </summary>
-    /// <param name="dispatch">Wraps the send to start every request on the host's App Thread.</param>
+    /// <param name="dispatch">
+    /// Wraps the send to start every request on the host's App Thread, such as <see cref="HeadlessAppThread.Serve"/>;
+    /// only a caller that already runs on that thread passes the send through unchanged.
+    /// </param>
     public static async Task ServeStdioLinesAsync(
         NativeAppHost appHost,
         TextReader input,
         TextWriter output,
+        Func<ProtocolSend, ProtocolSend> dispatch,
         bool readOnly = false,
-        Func<ProtocolSend, ProtocolSend>? dispatch = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(appHost);
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(dispatch);
 
         using var ended = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var writeLock = new Lock();
@@ -254,7 +256,7 @@ public static class InspectionTransport
             ReadOnly: readOnly,
             Notify: WriteLine,
             CancellationToken: ended.Token));
-        var send = dispatch?.Invoke(connected) ?? connected;
+        var send = dispatch(connected);
 
         try
         {
@@ -282,18 +284,25 @@ public static class InspectionTransport
     /// Binds a local-only <see cref="HttpListener"/> on <c>127.0.0.1</c> reusing <see cref="LocalInspectionHttp"/>,
     /// supporting <c>port = 0</c> for an ephemeral loopback port, and maintaining <c>.icicle/endpoint.json</c>.
     /// </summary>
+    /// <param name="dispatch">
+    /// Wraps each App's send to start every request on the host's App Thread, such as
+    /// <see cref="HeadlessAppThread.Serve"/>; only a caller that already runs on that thread passes the send through
+    /// unchanged.
+    /// </param>
     public static async Task<HttpServing> ServeHttpAsync(
         NativeAppHost appHost,
-        HttpServeOptions? options = null,
+        HttpServeOptions options,
+        Func<ProtocolSend, ProtocolSend> dispatch,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(appHost);
-        var opts = options ?? new HttpServeOptions();
-        var (listener, port) = BindLoopbackListener(opts.Port);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(dispatch);
+        var (listener, port) = BindLoopbackListener(options.Port);
         var url = $"http://127.0.0.1:{port}/__icicle/rpc";
 
         var sends = new ConcurrentDictionary<string, ProtocolSend>(StringComparer.Ordinal);
-        var handler = new AppHostHttpHandler(appHost, sends, opts.ReadOnly, opts.Dispatch);
+        var handler = new AppHostHttpHandler(appHost, sends, options.ReadOnly, dispatch);
         var cts = new CancellationTokenSource();
 
         (string Root, EndpointFileHandle Handle)? endpoint = null;
@@ -394,7 +403,7 @@ public static class InspectionTransport
         NativeAppHost appHost,
         ConcurrentDictionary<string, ProtocolSend> sends,
         bool readOnly,
-        Func<ProtocolSend, ProtocolSend>? dispatch) : ILocalInspectionHandler
+        Func<ProtocolSend, ProtocolSend> dispatch) : ILocalInspectionHandler
     {
         public IReadOnlyList<ListedApp> GetApps() =>
             appHost.Apps().Select(static a => new ListedApp(a.AppId, a.Instance, a.Role)).ToArray();
@@ -415,8 +424,7 @@ public static class InspectionTransport
             var targetId = appId ?? "main";
             var send = sends.GetOrAdd(targetId, id =>
             {
-                var connected = appHost.Connect(id, new AppConnectOptions(ReadOnly: readOnly));
-                return dispatch?.Invoke(connected) ?? connected;
+                return dispatch(appHost.Connect(id, new AppConnectOptions(ReadOnly: readOnly)));
             });
             var response = await send(body, ct).ConfigureAwait(false);
             return RpcDispatchResult.Ok(response);

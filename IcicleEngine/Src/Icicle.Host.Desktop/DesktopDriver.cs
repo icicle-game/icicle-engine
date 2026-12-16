@@ -460,7 +460,7 @@ public static class DesktopDriver
 
             if (options.Http is not null)
             {
-                server = await InspectionTransport.ServeHttpAsync(running.AppHost, options.Http with { Dispatch = running.Thread.Serve }, cancellationToken).ConfigureAwait(false);
+                server = await InspectionTransport.ServeHttpAsync(running.AppHost, options.Http, running.Thread.Serve, cancellationToken).ConfigureAwait(false);
                 options.OnListening?.Invoke(server.Url);
             }
 

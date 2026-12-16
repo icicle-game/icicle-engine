@@ -128,7 +128,7 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
                 }
                 appThread.Start();
 
-                httpServer = await InspectionTransport.ServeHttpAsync(appHost, http with { Dispatch = appThread.Serve }, cancellationToken).ConfigureAwait(false);
+                httpServer = await InspectionTransport.ServeHttpAsync(appHost, http, appThread.Serve, cancellationToken).ConfigureAwait(false);
                 try
                 {
                     await CliApp.WriteServingInfoAsync(io.Stderr, "Serving at", httpServer.Url).ConfigureAwait(false);

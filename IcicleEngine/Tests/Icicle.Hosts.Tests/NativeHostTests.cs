@@ -1225,7 +1225,8 @@ public sealed class NativeHostTests : IDisposable
             OnAppsChanged = () => server?.AppsChanged(),
         });
 
-        server = await InspectionTransport.ServeHttpAsync(host, new HttpServeOptions(Port: 0));
+        // The host runs no frames, so requests may start on the calling thread.
+        server = await InspectionTransport.ServeHttpAsync(host, new HttpServeOptions(Port: 0), static send => send);
         await using var _ = server;
 
         var endpointPath = Path.Combine(projDir, EndpointFile.EndpointFileName);
@@ -1295,7 +1296,8 @@ public sealed class NativeHostTests : IDisposable
         using var reader = new StringReader(inputLines);
         using var writer = new StringWriter();
 
-        await InspectionTransport.ServeStdioLinesAsync(host, reader, writer);
+        // The host runs no frames, so requests may start on the calling thread.
+        await InspectionTransport.ServeStdioLinesAsync(host, reader, writer, static send => send);
 
         var lines = writer.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
         var responses = new List<JsonObject>();

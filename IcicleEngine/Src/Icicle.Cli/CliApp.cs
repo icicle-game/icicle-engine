@@ -267,7 +267,7 @@ public static class CliApp
         {
             if (parsed.Http is not null)
             {
-                httpServer = await InspectionTransport.ServeHttpAsync(appHost, parsed.Http with { Dispatch = appThread.Serve }, ct).ConfigureAwait(false);
+                httpServer = await InspectionTransport.ServeHttpAsync(appHost, parsed.Http, appThread.Serve, ct).ConfigureAwait(false);
                 try
                 {
                     await WriteServingInfoAsync(io.Stderr, "Serving at", httpServer.Url).ConfigureAwait(false);
@@ -284,8 +284,8 @@ public static class CliApp
                 appHost,
                 io.EffectiveStdin,
                 io.Stdout,
-                parsed.ReadOnly,
                 appThread.Serve,
+                parsed.ReadOnly,
                 ct).ConfigureAwait(false);
             return 0;
         }

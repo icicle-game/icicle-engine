@@ -198,7 +198,8 @@ public sealed class DesktopAndTransportTests : IDisposable
             OnAppsChanged = () => server?.AppsChanged(),
         });
 
-        server = await InspectionTransport.ServeHttpAsync(host, new HttpServeOptions(Port: 0));
+        // The host runs no frames, so requests may start on the calling thread.
+        server = await InspectionTransport.ServeHttpAsync(host, new HttpServeOptions(Port: 0), static send => send);
         var endpointPath = Path.Combine(projDir, EndpointFile.EndpointFileName);
         Assert.True(File.Exists(endpointPath));
 

@@ -929,7 +929,8 @@ public sealed class McpTests : IDisposable
             WatchCode = false,
             OnAppsChanged = () => httpServer?.AppsChanged(),
         });
-        httpServer = await InspectionTransport.ServeHttpAsync(host, new HttpServeOptions(Port: 0));
+        // The host runs no frames, so requests may start on the calling thread.
+        httpServer = await InspectionTransport.ServeHttpAsync(host, new HttpServeOptions(Port: 0), static send => send);
         await using var _ = httpServer;
 
         var mainInst = host.Apps().Single(a => a.AppId == "main").Instance;
@@ -1192,7 +1193,8 @@ public sealed class McpTests : IDisposable
             RequestFrame = _ => { },
             WatchCode = false,
         });
-        await using var http = await InspectionTransport.ServeHttpAsync(host, new HttpServeOptions(Port: 0));
+        // The host runs no frames, so requests may start on the calling thread.
+        await using var http = await InspectionTransport.ServeHttpAsync(host, new HttpServeOptions(Port: 0), static send => send);
 
         var roNdjson = string.Join("\n",
         [
