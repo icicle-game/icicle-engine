@@ -414,20 +414,28 @@ public static class DockModel
         return new AppliedLayout(new LayoutBase(kind, id), modified);
     }
 
-    /// <summary>Parses a v3 <c>layout.toml</c>, dropping panels unknown to <paramref name="isKnown"/>.</summary>
-    public static DockLayout? ParseLayout(string text, Func<string, bool> isKnown)
-    {
-        var doc = TryParseToml(text);
-        return doc is null ? null : FromDoc(doc, isKnown);
-    }
+    /// <summary>
+    /// Parses a v3 <c>layout.toml</c>, dropping panels unknown to <paramref name="isKnown"/>. Throws
+    /// <see cref="TomlSyntaxError"/> for bad TOML and <see cref="InvalidDataException"/> saying why an unusable layout was rejected.
+    /// </summary>
+    public static DockLayout ParseLayout(string text, Func<string, bool> isKnown) =>
+        FromDoc(TomlCodec.Parse(text), isKnown, out var why) ?? throw new InvalidDataException(why);
 
-    /// <summary>Reads a v3 layout table, returning <see langword="null"/> when unusable.</summary>
-    public static DockLayout? FromDoc(JsonObject doc, Func<string, bool> isKnown)
+    /// <summary>Reads a v3 layout table, returning <see langword="null"/> when unusable, with <paramref name="why"/> saying why.</summary>
+    public static DockLayout? FromDoc(JsonObject doc, Func<string, bool> isKnown, out string? why)
     {
         ArgumentNullException.ThrowIfNull(doc);
         ArgumentNullException.ThrowIfNull(isKnown);
-        if (!JsonNodeHelpers.TryGetInt64(doc["version"], out var version) || version != LayoutVersion)
+        if (!JsonNodeHelpers.TryGetInt64(doc["version"], out var version))
+        {
+            why = string.Create(CultureInfo.InvariantCulture, $"It has no layout version; this Editor reads version {LayoutVersion}.");
             return null;
+        }
+        if (version != LayoutVersion)
+        {
+            why = string.Create(CultureInfo.InvariantCulture, $"Its layout version is {version}; this Editor reads version {LayoutVersion}.");
+            return null;
+        }
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
@@ -477,19 +485,32 @@ public static class DockModel
         }
 
         var root = ReadNode(doc["root"]);
-        if (root is null || !seen.Contains(FlexPanel))
+        if (root is null)
+        {
+            why = "Its root is not a group or split that holds a known panel.";
             return null;
+        }
+        if (!seen.Contains(FlexPanel))
+        {
+            why = $"It has no \"{FlexPanel}\" panel.";
+            return null;
+        }
 
         var groupIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var g in GroupsOf(root))
         {
-            if (!groupIds.Add(g.Id)) return null;
+            if (!groupIds.Add(g.Id))
+            {
+                why = $"Group \"{g.Id}\" appears twice.";
+                return null;
+            }
         }
 
         string? maximized = null;
         if (JsonNodeHelpers.TryGetString(doc["maximized"], out var maxId) && groupIds.Contains(maxId))
             maximized = maxId;
 
+        why = null;
         return new DockLayout(root, maximized);
     }
 
