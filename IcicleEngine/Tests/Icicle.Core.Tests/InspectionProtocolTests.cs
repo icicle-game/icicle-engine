@@ -197,7 +197,7 @@ public sealed class InspectionProtocolTests
         Assert.Equal(IcicleErrorCodes.BadState, err.Code);
     }
 
-    private static InspectionMethodDefinition ResumingMethod(Task resume, Func<InspectionContext, JsonNode?> section) =>
+    private static InspectionMethodDefinition ResumingMethod(TaskCompletionSource suspended, Task resume, Func<InspectionContext, JsonNode?> section) =>
         InspectionMethodDefinition.DefineAsync(
             "test.resuming",
             "Waits for the test, then runs its section between Steps.",
@@ -206,6 +206,7 @@ public sealed class InspectionProtocolTests
             JsonSchemaValidator.OpenObjectSchema(),
             async (_, ctx) =>
             {
+                suspended.SetResult();
                 await resume;
                 return ctx.BetweenSteps(() => section(ctx));
             });
@@ -213,10 +214,11 @@ public sealed class InspectionProtocolTests
     [Fact]
     public async Task ACallThatResumesAfterDisposalBeganFailsWithBadStateBeforeItsBetweenStepsSectionRuns()
     {
+        var suspended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var holdDisposal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var ran = false;
-        var method = ResumingMethod(resume.Task, _ =>
+        var method = ResumingMethod(suspended, resume.Task, _ =>
         {
             ran = true;
             return new JsonObject();
@@ -228,6 +230,7 @@ public sealed class InspectionProtocolTests
         var client = new ProtocolClient(app.Inspection!.CreateHandler());
 
         var call = client.CallAsync("test.resuming");
+        await suspended.Task.WaitAsync(TimeSpan.FromSeconds(10));
         var disposing = app.DisposeAsync().AsTask();
         resume.SetResult();
         var err = await Assert.ThrowsAsync<IcicleError>(() => call);
@@ -246,7 +249,7 @@ public sealed class InspectionProtocolTests
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var inside = new ManualResetEventSlim();
         using var leave = new ManualResetEventSlim();
-        var method = ResumingMethod(resume.Task, ctx =>
+        var method = ResumingMethod(new TaskCompletionSource(), resume.Task, ctx =>
         {
             inside.Set();
             leave.Wait(TimeSpan.FromSeconds(10));
