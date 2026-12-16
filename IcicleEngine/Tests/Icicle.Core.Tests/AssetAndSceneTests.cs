@@ -439,7 +439,7 @@ public sealed class AssetAndSceneTests
             {
                 importCalls++;
                 var srcBytes = await ctx.ReadAsync(ctx.Path);
-                var scale = ctx.Settings["scale"]!.GetValue<double>();
+                var scale = ctx.Settings.RequiredNumber("scale");
                 ctx.EmitChunk("lod0", [1, 2, 3, 4]);
                 return new Dictionary<string, byte[]>(StringComparer.Ordinal)
                 {

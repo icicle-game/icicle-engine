@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Editor.Commands;
 using Icicle.Editor.Dock;
+using Icicle.Editor.I18n;
 using Icicle.Editor.Selection;
 
 namespace Icicle.Editor;
@@ -119,6 +121,7 @@ public sealed class ActiveEntityFollow<TTarget> where TTarget : class
 /// <param name="Kind">Asset Kind of the documents the session opens.</param>
 /// <param name="ReadLayout">Decodes one asset's stored table (<see langword="null"/>: a fresh layout).</param>
 /// <param name="WriteLayout">Encodes one asset's layout; an empty table is not stored.</param>
+/// <param name="File">The Store's file name, which the toast for a failed read names.</param>
 /// <param name="Switching">Runs before a different asset opens, so the Panel drops its gestures and selection.</param>
 /// <param name="Followed">Runs after each current read of the target, before an auto-link opens anything.</param>
 public sealed record LinkedAssetSessionOptions<TTarget, TDoc, TLayout>(
@@ -133,6 +136,8 @@ public sealed record LinkedAssetSessionOptions<TTarget, TDoc, TLayout>(
     Func<JsonObject?, TLayout> ReadLayout,
     Func<TLayout, JsonObject> WriteLayout,
     ILayoutStore? Store,
+    string File,
+    Action<EditorToast> Toast,
     Action Switching,
     Action Rebuild,
     Action<TTarget?>? Followed = null)
@@ -142,7 +147,8 @@ public sealed record LinkedAssetSessionOptions<TTarget, TDoc, TLayout>(
 /// <summary>
 /// The asset a graph Panel edits, following the Active Entity: opens the asset the Active Entity links to until
 /// one is opened by hand, follows the open asset through renames, and keeps the recent list and each asset's
-/// layout (view and node places), stored per Project.
+/// layout (view and node places), stored per Project. A Store that fails to read or parse is toasted once and never
+/// written until a later Project open reads it.
 /// </summary>
 public sealed class LinkedAssetSession<TTarget, TDoc, TLayout>
     where TTarget : class
@@ -158,6 +164,7 @@ public sealed class LinkedAssetSession<TTarget, TDoc, TLayout>
     private string? _openRef;
     private bool _autoLinked;
     private int _storeGeneration;
+    private bool _unreadable;
 
     public LinkedAssetSession(LinkedAssetSessionOptions<TTarget, TDoc, TLayout> options)
     {
@@ -194,10 +201,10 @@ public sealed class LinkedAssetSession<TTarget, TDoc, TLayout>
     /// <summary>Opens <paramref name="path"/> by hand, which stops following the Active Entity's link; an open one is read again.</summary>
     public void Load(string path) => Load(path, autoLinked: false);
 
-    /// <summary>Stores every layout and the recent list.</summary>
+    /// <summary>Stores every layout and the recent list, unless the Store failed to read.</summary>
     public void Save()
     {
-        if (_options.Store is null) return;
+        if (_options.Store is null || _unreadable) return;
         var root = new JsonObject();
         if (_recent.Count > 0)
             root[RecentKey] = JsonUtil.StringArray(_recent);
@@ -222,6 +229,7 @@ public sealed class LinkedAssetSession<TTarget, TDoc, TLayout>
     public async Task OpenedAsync()
     {
         var generation = ++_storeGeneration;
+        _unreadable = false;
         _follow.Opened();
         Open = null;
         _openRef = null;
@@ -229,16 +237,15 @@ public sealed class LinkedAssetSession<TTarget, TDoc, TLayout>
         _layouts.Clear();
         _recent.Clear();
         string? text = null;
+        Exception? failed = null;
         if (_options.Store is not null)
         {
             try { text = await _options.Store.ReadAsync(); }
-            catch (Exception ex)
-            {
-                EditorAsync.ReportIfUnexpectedParseOrIo($"{_options.Name}.load_places", ex);
-            }
+            catch (Exception ex) { failed = ex; }
         }
         if (generation != _storeGeneration) return;
-        Parse(text);
+        if (failed is null) Parse(text);
+        else Unreadable(failed);
         _options.Rebuild();
     }
 
@@ -356,10 +363,17 @@ public sealed class LinkedAssetSession<TTarget, TDoc, TLayout>
         }
         catch (Exception ex)
         {
-            EditorAsync.ReportIfUnexpectedParseOrIo($"{_options.Name}.parse_places", ex);
             _layouts.Clear();
             _recent.Clear();
+            Unreadable(ex);
         }
+    }
+
+    private void Unreadable(Exception ex)
+    {
+        _unreadable = true;
+        var file = _options.File;
+        _options.Toast(new EditorToast(ToastKind.Error, m => m.Format(I18nKeys.ShellFileUnreadable, ("file", file)), Detail: ex.Message));
     }
 
     private string RefOf(string path) => _options.Assets.RefOf(_options.Kind, path) ?? $"{_options.Kind}:{path}";
