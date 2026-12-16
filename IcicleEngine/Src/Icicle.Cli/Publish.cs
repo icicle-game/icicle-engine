@@ -58,7 +58,7 @@ public sealed record PublishProjectOptions
     /// <summary>Optional positive 64-bit build timestamp stamped into <c>content/base-&lt;timestamp&gt;.icpak</c> (defaults to current UTC Unix ms).</summary>
     public long? BuildTimestamp { get; init; }
     /// <summary>Enables WebAssembly threading (<c>WasmEnableThreads=true</c>) for Web targets.</summary>
-    public bool Threads { get; init; }
+    public bool WasmThreads { get; init; }
     /// <summary>Forces linking <c>Icicle.Text.Fonts</c> and calling <c>BuiltInFonts.Register()</c> even without detected UI/text usage.</summary>
     public bool IncludeFonts { get; init; }
     public string? RuntimeIdentifier { get; init; }
@@ -1141,9 +1141,11 @@ public static partial class Publish
     {
         ArgumentNullException.ThrowIfNull(options);
         var mobile = options.Target is PublishTarget.Android or PublishTarget.Ios;
-        if (mobile && (!options.Bake || options.Threads || options.RuntimeIdentifier is not null || options.Profile != PublishProfile.Aot))
-            throw Launch.UsageError("Mobile project export requires packaged content. Omit --no-bake, --threads, --rid and --profile.");
         var web = options.Target == PublishTarget.Web;
+        if (!web && options.WasmThreads)
+            throw Launch.UsageError("--wasm-threads is only valid for web bundles.");
+        if (mobile && (!options.Bake || options.RuntimeIdentifier is not null || options.Profile != PublishProfile.Aot))
+            throw Launch.UsageError("Mobile project export requires packaged content. Omit --no-bake, --rid and --profile.");
         if (web && options.Profile != PublishProfile.Aot)
             throw Launch.UsageError("Web publishing only supports full AOT mode (--profile aot).");
         if (web && options.RuntimeIdentifier is not null)
@@ -1469,10 +1471,10 @@ public static partial class Publish
 
         await File.WriteAllTextAsync(
             Path.Combine(wwwroot, "main.js"),
-            GenerateWebMainJs(includeText, options.Threads, includeJolt),
+            GenerateWebMainJs(includeText, options.WasmThreads, includeJolt),
             Utf8NoBom,
             ct).ConfigureAwait(false);
-        if (options.Threads)
+        if (options.WasmThreads)
         {
             await File.WriteAllTextAsync(
                 Path.Combine(wwwroot, "worker.js"),
@@ -1500,7 +1502,7 @@ public static partial class Publish
 
         await File.WriteAllTextAsync(
             csprojPath,
-            GenerateWebCsproj(stage.Name, repoRoot, codeDir, sources, includeImporters: !stage.ShouldBake, profile, options.Threads, features, userRefs),
+            GenerateWebCsproj(stage.Name, repoRoot, codeDir, sources, includeImporters: !stage.ShouldBake, profile, options.WasmThreads, features, userRefs),
             Utf8NoBom,
             ct).ConfigureAwait(false);
         await File.WriteAllTextAsync(
@@ -1517,7 +1519,7 @@ public static partial class Publish
             writePackIndex: true).ConfigureAwait(false);
         var bakedAssets = bakeRes.Assets;
 
-        var artifactsDir = PublishCacheDir(stage.ProjectDir, options.Threads ? "web-mt" : "web", profile);
+        var artifactsDir = PublishCacheDir(stage.ProjectDir, options.WasmThreads ? "web-mt" : "web", profile);
         var pubArgs = new[]
         {
             "publish",
@@ -1548,7 +1550,7 @@ public static partial class Publish
             foreach (var file in new[] { "icicle-jolt.wasm", "icicle-jolt.wasm.br", "icicle-jolt.wasm.gz" })
                 File.Delete(Path.Combine(stage.StagingDir, file));
         }
-        if (!options.Threads)
+        if (!options.WasmThreads)
         {
             foreach (var file in new[] { "worker.js", "worker.js.br", "worker.js.gz" })
                 File.Delete(Path.Combine(stage.StagingDir, file));

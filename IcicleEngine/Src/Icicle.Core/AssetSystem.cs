@@ -423,8 +423,7 @@ public sealed class ImportContext
         Action<string, byte[]> emitChunk)
     {
         Path = path;
-        Settings = settings;
-        Values = new ImportSettings(settings);
+        Settings = new ImportSettings(settings);
         MaterialMappers = materialMappers;
         _read = read;
         _warn = warn;
@@ -432,10 +431,9 @@ public sealed class ImportContext
     }
 
     public string Path { get; }
-    public JsonObject Settings { get; }
 
-    /// <summary>Typed read of <see cref="Settings"/>, which Core validated against the Importer's settings schema.</summary>
-    public ImportSettings Values { get; }
+    /// <summary>Typed read of the Import Settings, which Core validated against the Importer's settings schema.</summary>
+    public ImportSettings Settings { get; }
 
     public IReadOnlyList<MaterialMapperDefinition> MaterialMappers { get; }
 

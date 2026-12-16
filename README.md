@@ -148,7 +148,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.IO` | Root-confined `RootFs`, atomic file writes, `AssetIdScanner`, preference store, loopback HTTP server, template copier |
 | `Icicle.Host.Native` | Headless `AppHost`, `HeadlessRunner`, HTTP/stdio RPC, offline `ProjectBaker` (`content/*.icpak`), `ContentPackStore` (header-only mount with CRC-32, unified `ContentPackIndex`, on-demand slice reads), `SplitGameLoader`, `ProjectIds`, Roslyn `.cs` hot-reload (excluded under `PublishAot=true`) |
 | `Icicle.Host.Desktop` | GLFW window, `miniaudio` audio, Vulkan upscaler probe/adapter, input focus router (`Shift+F1`), system font fallback |
-| `Icicle.Host.Browser` | `.NET 11 browser-wasm` host (including `--threads` Dedicated Worker + `OffscreenCanvas`) + zero-dep `icicle-browser.js` WebGPU/Audio/Input/Storage/Text/Jolt WASM bridge |
+| `Icicle.Host.Browser` | `.NET 11 browser-wasm` host (including `publish --wasm-threads` Dedicated Worker + `OffscreenCanvas`) + zero-dep `icicle-browser.js` WebGPU/Audio/Input/Storage/Text/Jolt WASM bridge |
 | `Icicle.Cli` | Single `WinExe` desktop executable `icicle` (bare launch opens Editor; subcommands: `run`, `serve`, `rpc`, `schema`, `diff`, `bake`, `ids`, `new`, `desktop`, `editor`, `editor-shot`, `theme`, `bench`, `publish`, `patch`, `preview`, `mcp`) |
 | `Icicle.Mcp` | Zero-dependency AOT-safe Model Context Protocol stdio service library backing `icicle mcp` |
 | `Icicle.WebRunner` | Standalone `Microsoft.NET.Sdk.WebAssembly` browser smoke/runner app (default Mono runtime) |

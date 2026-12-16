@@ -62,12 +62,7 @@ public static partial class GltfImporter
         {
             ["streaming"] = new JsonObject { ["type"] = "boolean" },
             ["outlineNormals"] = new JsonObject { ["type"] = "boolean" },
-            ["sdfResolution"] = new JsonObject
-            {
-                ["anyOf"] = new JsonArray(
-                    new JsonObject { ["const"] = "auto" },
-                    new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 64 }),
-            },
+            ["sdfResolution"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 64 },
             ["materials"] = new JsonObject
             {
                 ["type"] = "object",
@@ -148,7 +143,7 @@ public static partial class GltfImporter
 
         string RefOf(string kind, string name) => $"{kind}:{ctx.Path}#{name}";
 
-        var matOverrides = ctx.Values.Object("materials");
+        var matOverrides = ctx.Settings.Object("materials");
         string MaterialRef(string name) =>
             matOverrides?.String(name["material/".Length..]) is { Length: > 0 } remapped
                 ? remapped
@@ -319,9 +314,9 @@ public static partial class GltfImporter
                 meshNodes[mi].Add(node.Index);
         }
 
-        bool bakeOutlineNormals = ctx.Values.Bool("outlineNormals") ?? isVrm;
-        bool streaming = ctx.Values.Bool("streaming") ?? true;
-        int? sdfResolution = ctx.Values.Integer("sdfResolution");
+        bool bakeOutlineNormals = ctx.Settings.Bool("outlineNormals") ?? isVrm;
+        bool streaming = ctx.Settings.Bool("streaming") ?? true;
+        int? sdfResolution = ctx.Settings.Integer("sdfResolution");
 
         var renderers = new Dictionary<int, (string MeshRef, int MorphCount)>();
         for (int mi = 0; mi < doc.Meshes.Count; mi++)
