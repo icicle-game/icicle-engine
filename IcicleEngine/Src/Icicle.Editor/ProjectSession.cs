@@ -28,22 +28,17 @@ public sealed record OpenedProject(
 public sealed record NewProject(string Template, string Name, string Location);
 
 /// <summary>
-/// A Project Template the Start Screen offers: its slug and the kebab-case name of its icon.
+/// A Project Template the Start Screen offers: its slug and its icon.
 /// Its name and hint are the <c>start</c> messages <c>template&lt;Slug&gt;</c> and <c>templateHint&lt;Slug&gt;</c>,
 /// with the slug in PascalCase (<c>world-streaming</c> reads <c>templateWorldStreaming</c>).
 /// </summary>
-public sealed record ProjectTemplate(string Slug, string Icon)
+public sealed record ProjectTemplate(string Slug, IconName Icon)
 {
     /// <summary>The localized template name; throws <see cref="KeyNotFoundException"/> when the message is missing.</summary>
     public string Name(MessageCatalog messages) => messages.Get("start", "template" + PascalSlug);
 
     /// <summary>The localized one-line hint; throws <see cref="KeyNotFoundException"/> when the message is missing.</summary>
     public string Hint(MessageCatalog messages) => messages.Get("start", "templateHint" + PascalSlug);
-
-    /// <summary>The icon named by <see cref="Icon"/>; throws <see cref="InvalidOperationException"/> when no icon has that name.</summary>
-    public IconName IconName => IconCatalog.TryParse(Icon, out var icon)
-        ? icon
-        : throw new InvalidOperationException($"Project Template \"{Slug}\" names unknown icon \"{Icon}\".");
 
     private string PascalSlug => string.Concat(Slug.Split('-').Select(part => part[..1].ToUpperInvariant() + part[1..]));
 }
@@ -273,7 +268,7 @@ public sealed class ProjectController
             Id: t.Slug,
             Name: t.Name(ctx.Messages),
             Hint: t.Hint(ctx.Messages),
-            Icon: t.IconName)).ToArray();
+            Icon: t.Icon)).ToArray();
 
         var recentItems = _recent.Select(p =>
         {

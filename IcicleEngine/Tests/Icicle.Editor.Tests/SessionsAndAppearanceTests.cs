@@ -145,7 +145,7 @@ public sealed class SessionsAndAppearanceTests
 
     private sealed class StubProjectSession : IProjectSession
     {
-        public IReadOnlyList<ProjectTemplate> Templates { get; init; } = [new("3d", "mesh"), new("2d", "sprite"), new("particles", "vfx")];
+        public IReadOnlyList<ProjectTemplate> Templates { get; init; } = [new("3d", IconName.Mesh), new("2d", IconName.Sprite), new("particles", IconName.Vfx)];
         public string Home => "/home/dev";
         public bool SupportsPublish { get; set; } = true;
         public bool SupportsPatch { get; set; } = true;
@@ -638,7 +638,7 @@ public sealed class SessionsAndAppearanceTests
     [Fact]
     public void StartScreenShowsEachOfferedTemplateWithItsLocalizedNameHintAndIcon()
     {
-        var session = new StubProjectSession { Templates = [new("world-streaming", "orbit"), new("3d", "mesh")] };
+        var session = new StubProjectSession { Templates = [new("world-streaming", IconName.Orbit), new("3d", IconName.Mesh)] };
         var controller = new ProjectController(new StubProjectsHost(session, null));
 
         var ui = controller.Build(MakeBuildContext());
@@ -654,14 +654,10 @@ public sealed class SessionsAndAppearanceTests
     }
 
     [Fact]
-    public void StartScreenRefusesATemplateWithoutMessagesOrWithAnUnknownIcon()
+    public void StartScreenRefusesATemplateWithoutMessages()
     {
-        var unnamed = new ProjectController(new StubProjectsHost(new StubProjectSession { Templates = [new("no-such-template", "mesh")] }, null));
+        var unnamed = new ProjectController(new StubProjectsHost(new StubProjectSession { Templates = [new("no-such-template", IconName.Mesh)] }, null));
         Assert.Throws<KeyNotFoundException>(() => unnamed.Build(MakeBuildContext()));
-
-        var iconless = new ProjectController(new StubProjectsHost(new StubProjectSession { Templates = [new("3d", "no-such-icon")] }, null));
-        var error = Assert.Throws<InvalidOperationException>(() => iconless.Build(MakeBuildContext()));
-        Assert.Contains("no-such-icon", error.Message, StringComparison.Ordinal);
     }
 
     private static UiNode? FindKey(UiNode node, string key)

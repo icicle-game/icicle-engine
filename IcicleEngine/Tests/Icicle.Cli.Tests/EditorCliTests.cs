@@ -174,14 +174,13 @@ public sealed class EditorCliTests : IDisposable
     }
 
     [Fact]
-    public void EveryOfferedProjectTemplateShipsWithNameHintAndIconInEveryPublishedLocale()
+    public void EveryOfferedProjectTemplateShipsWithNameAndHintInEveryPublishedLocale()
     {
         var shipped = Icicle.IO.ProjectTemplateCopier.ListProjectTemplates(Path.Combine(Publish.FindRepoRoot(AppContext.BaseDirectory)!, "Templates"));
         Assert.NotEmpty(Launch.ProjectTemplates);
         foreach (var template in Launch.ProjectTemplates)
         {
             Assert.Contains(template.Slug, shipped);
-            _ = template.IconName;
             foreach (var messages in new[] { MessageCatalog.EnUs, MessageCatalog.ZhCn })
             {
                 Assert.False(string.IsNullOrWhiteSpace(template.Name(messages)), template.Slug);

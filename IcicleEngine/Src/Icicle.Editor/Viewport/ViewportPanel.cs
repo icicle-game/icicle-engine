@@ -587,7 +587,7 @@ public sealed class ViewportPanel : IEditorPanel
         if (UpdateFold()) changed = true;
         if (changed) Bump();
 
-        SyncSplitWindows(frame.Visible);
+        LeaseSplitWindows(frame.Visible);
 
         var s = _options.Surface();
         var dpr = s?.Tree.Scale ?? 1.0;
@@ -646,9 +646,9 @@ public sealed class ViewportPanel : IEditorPanel
             }
         }
 
-        SyncHighlights();
-        SyncGizmos(now, dpr);
-        SyncVolumes();
+        LeaseHighlightLayers();
+        LeaseGizmoLayers(now, dpr);
+        LeaseVolumeLayers();
         SyncStats(now, frame.Visible);
     }
 
@@ -2308,7 +2308,7 @@ public sealed class ViewportPanel : IEditorPanel
         }
     }
 
-    private void SyncGizmos(double now, double dpr)
+    private void LeaseGizmoLayers(double now, double dpr)
     {
         var sel = _options.Selection.Current;
         if (!SameSelection(sel, _cachedSelection))
@@ -2503,7 +2503,7 @@ public sealed class ViewportPanel : IEditorPanel
         }
     }
 
-    private void SyncVolumes()
+    private void LeaseVolumeLayers()
     {
         if (_show.Gizmos)
         {
@@ -2553,7 +2553,7 @@ public sealed class ViewportPanel : IEditorPanel
         }
     }
 
-    private void SyncHighlights()
+    private void LeaseHighlightLayers()
     {
         if (_theme is null) return;
         var vpColors = _theme.Color.Viewport;
@@ -2600,7 +2600,7 @@ public sealed class ViewportPanel : IEditorPanel
         }
     }
 
-    private void SyncSplitWindows(bool visible)
+    private void LeaseSplitWindows(bool visible)
     {
         if (IsPlaying)
         {

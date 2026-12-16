@@ -329,7 +329,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
             _schemaRead = read;
             EditorAsync.Track(ObserveSchemaAsync(read), "hierarchy.schema");
         }
-        SyncHidden(app, index);
+        LeaseRenderHiding(app, index);
     }
 
     /// <summary>Registers all <c>entity.*</c> and <c>hierarchy.*</c> commands owned by the Hierarchy panel.</summary>
@@ -912,7 +912,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
         };
     }
 
-    private void SyncHidden(AppSession app, EntityIndex index)
+    private void LeaseRenderHiding(AppSession app, EntityIndex index)
     {
         // Rebuilds the hidden subtree list only when the App, its index, or the hidden set changed.
         var state = (app, index, _hidden.Version);

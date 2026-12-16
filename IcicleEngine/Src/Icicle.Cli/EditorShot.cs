@@ -786,11 +786,13 @@ public static class EditorShot
     // The shot steps the paused Editor by hand, and the Editor runs a command in its next Step.
     private static async Task<JsonNode?> RunCommandAsync(ProtocolClient editor, string id, JsonObject? args, CancellationToken ct)
     {
+        const int MaxSteps = 1000;
         var p = new JsonObject { ["id"] = id };
         if (args is not null) p["args"] = args;
         var run = editor.CallAsync("editor.run_command", p, ct);
-        while (!run.IsCompleted)
+        for (var steps = 0; !run.IsCompleted; steps++)
         {
+            if (steps == MaxSteps) throw new TimeoutException($"Editor command \"{id}\" did not finish within {MaxSteps} Steps.");
             await editor.CallAsync("app.step", new JsonObject(), ct).ConfigureAwait(false);
             await Task.WhenAny(run, Task.Delay(10, ct)).ConfigureAwait(false);
         }

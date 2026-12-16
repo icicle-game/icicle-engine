@@ -219,7 +219,7 @@ public sealed class HierarchyPanelTests
     }
 
     [Fact]
-    public async Task HierarchyPanelCommandsProtectDerivedReorderRootsSyncHiddenAndCheckMemo()
+    public async Task HierarchyPanelCommandsProtectDerivedReorderRootsLeaseRenderHidingAndCheckMemo()
     {
         var appliedOps = new List<JsonObject>();
         var entities = new List<(ulong Id, string SceneId, ulong? Parent, string[] Comps)>

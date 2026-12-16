@@ -5,6 +5,7 @@ using Icicle.Core;
 using Icicle.Editor.I18n;
 using Icicle.Gpu;
 using Icicle.Host.Native;
+using Icicle.UI.Icons;
 using UiThemes = Icicle.UI.Tokens.Themes;
 
 namespace Icicle.Cli;
@@ -97,31 +98,31 @@ public static partial class Launch
     /// <summary>The Project Templates <c>new</c> and the Start Screen offer, in display order, each with its icon.</summary>
     public static IReadOnlyList<Icicle.Editor.ProjectTemplate> ProjectTemplates { get; } =
     [
-        new("3d", "mesh"),
-        new("2d", "sprite"),
-        new("virtual-geometry", "model"),
-        new("realtime-gi", "light-directional"),
-        new("particles", "vfx"),
-        new("glass-and-shadows", "light-spot"),
-        new("pbr-env-probes", "material"),
-        new("showcase", "scene"),
-        new("crowd", "avatar"),
-        new("orrery", "orbit"),
-        new("swarm", "force-field"),
-        new("physics-pile", "rigid-body"),
-        new("hello", "game"),
-        new("ui-upscale", "viewport"),
-        new("world-streaming", "scene"),
-        new("character-rig", "skeleton"),
-        new("lantern-trail", "scene"),
-        new("cliff-gate", "scene"),
-        new("tidal-station", "scene"),
-        new("stress-ecs-geometry", "model"),
-        new("stress-particles", "vfx"),
-        new("stress-physics", "rigid-body"),
-        new("stress-sprites", "sprite"),
-        new("stress-gi-lighting", "light-directional"),
-        new("stress-ui-animation", "avatar"),
+        new("3d", IconName.Mesh),
+        new("2d", IconName.Sprite),
+        new("virtual-geometry", IconName.Model),
+        new("realtime-gi", IconName.LightDirectional),
+        new("particles", IconName.Vfx),
+        new("glass-and-shadows", IconName.LightSpot),
+        new("pbr-env-probes", IconName.Material),
+        new("showcase", IconName.Scene),
+        new("crowd", IconName.Avatar),
+        new("orrery", IconName.Orbit),
+        new("swarm", IconName.ForceField),
+        new("physics-pile", IconName.RigidBody),
+        new("hello", IconName.Game),
+        new("ui-upscale", IconName.Viewport),
+        new("world-streaming", IconName.Scene),
+        new("character-rig", IconName.Skeleton),
+        new("lantern-trail", IconName.Scene),
+        new("cliff-gate", IconName.Scene),
+        new("tidal-station", IconName.Scene),
+        new("stress-ecs-geometry", IconName.Model),
+        new("stress-particles", IconName.Vfx),
+        new("stress-physics", IconName.RigidBody),
+        new("stress-sprites", IconName.Sprite),
+        new("stress-gi-lighting", IconName.LightDirectional),
+        new("stress-ui-animation", IconName.Avatar),
     ];
 
     public static IReadOnlyList<FlagSpec> AppFlags { get; } =

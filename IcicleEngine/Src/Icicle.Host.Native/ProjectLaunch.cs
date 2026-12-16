@@ -361,15 +361,16 @@ public sealed class OpenedLaunch : IDisposable
         }
     }
 
+    // A rooted path names the packed Scene by its place under the base root.
+    private static string PackedScenePath(string baseRoot, string scenePath) =>
+        Path.IsPathRooted(scenePath) ? Path.GetRelativePath(baseRoot, scenePath).Replace('\\', '/') : scenePath;
+
     internal bool SceneExists(string scenePath)
     {
         var baseRoot = SceneBaseRoot;
         if (Baked && _packSet is not null)
         {
-            var rel = Path.IsPathRooted(scenePath)
-                ? Path.GetRelativePath(baseRoot, scenePath).Replace('\\', '/')
-                : scenePath;
-            return AssetPath.TryNormalize(rel, out var norm) && _packSet.Index.ContainsAsset(norm);
+            return AssetPath.TryNormalize(PackedScenePath(baseRoot, scenePath), out var norm) && _packSet.Index.ContainsAsset(norm);
         }
         return File.Exists(Path.GetFullPath(scenePath, baseRoot));
     }
@@ -381,10 +382,7 @@ public sealed class OpenedLaunch : IDisposable
         JsonObject raw;
         if (Baked)
         {
-            var rel = Path.IsPathRooted(scenePath)
-                ? Path.GetRelativePath(baseRoot, scenePath).Replace('\\', '/')
-                : scenePath;
-            var norm = AssetPath.Normalize(rel);
+            var norm = AssetPath.Normalize(PackedScenePath(baseRoot, scenePath));
             raw = await ProjectManifestCodec.ReadSceneRawAsync(
                 norm,
                 async () => Encoding.UTF8.GetString(await app.Assets.ReadFileAsync(norm, ct).ConfigureAwait(false))).ConfigureAwait(false);

@@ -8,6 +8,7 @@ using Icicle.Editor.I18n;
 using Icicle.Editor.Protocol;
 using Icicle.Editor.Themes;
 using Icicle.UI;
+using Icicle.UI.Icons;
 using Icicle.UI.Tokens;
 
 namespace Icicle.Editor.Tests;
@@ -938,7 +939,7 @@ public sealed partial class EditorPluginTests
 
     private sealed class FakeProjectSession : IProjectSession
     {
-        public IReadOnlyList<ProjectTemplate> Templates { get; } = [new("3d", "mesh"), new("2d", "sprite")];
+        public IReadOnlyList<ProjectTemplate> Templates { get; } = [new("3d", IconName.Mesh), new("2d", IconName.Sprite)];
         public string Home => "/fake";
 
         /// <summary>When set, OpenAsync answers only once this completes.</summary>
