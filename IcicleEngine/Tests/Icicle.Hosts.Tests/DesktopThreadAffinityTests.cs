@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Icicle.Core;
+using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Host.Desktop;
 using Icicle.Host.Native;
@@ -277,6 +278,46 @@ public sealed class DesktopThreadAffinityTests
             Assert.Equal(1, await active.WaitAsync(TimeSpan.FromSeconds(2)));
             await disposing.WaitAsync(TimeSpan.FromSeconds(2));
         }
+    }
+
+    [Fact]
+    public async Task AppThreadServe_FailsWithDisconnectedForRequestsTheThreadDropsOrNoLongerTakes()
+    {
+        ProtocolSend echo = (message, _) => Task.FromResult<string?>(message);
+
+        var window = new DesktopWindowThread();
+        using var entered = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var active = window.InvokeAsync(() =>
+        {
+            entered.Set();
+            release.Wait(TimeSpan.FromSeconds(5));
+        });
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(2)));
+        var served = window.Serve(echo);
+        var queued = served("queued", default);
+        var disposing = Task.Run(window.Dispose);
+        try
+        {
+            var dropped = await Assert.ThrowsAsync<IcicleError>(() => queued.WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.Equal(IcicleErrorCodes.Disconnected, dropped.Code);
+            var refused = await Assert.ThrowsAsync<IcicleError>(() => served("late", default).WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.Equal(IcicleErrorCodes.Disconnected, refused.Code);
+        }
+        finally
+        {
+            release.Set();
+            await active.WaitAsync(TimeSpan.FromSeconds(2));
+            await disposing.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+
+        var headless = new HeadlessAppThread();
+        headless.Start();
+        var headlessServed = headless.Serve(echo);
+        Assert.Equal("before", await headlessServed("before", default));
+        await headless.StopAsync();
+        var stopped = await Assert.ThrowsAsync<IcicleError>(() => headlessServed("after", default).WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.Equal(IcicleErrorCodes.Disconnected, stopped.Code);
     }
 
     [Fact]
