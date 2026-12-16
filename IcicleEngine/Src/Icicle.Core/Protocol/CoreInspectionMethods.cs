@@ -2050,57 +2050,15 @@ public static class CoreInspectionMethods
     // Helpers
     // -------------------------------------------------------------------------
 
-    private sealed class RegistryMaps(
-        int compCount,
-        FrozenDictionary<string, ComponentDefinition> components,
-        int resCount,
-        FrozenDictionary<string, ResourceDefinition> resources,
-        int msgCount,
-        FrozenDictionary<string, MessageDefinition> messages)
-    {
-        public int CompCount { get; } = compCount;
-        public FrozenDictionary<string, ComponentDefinition> Components { get; } = components;
-        public int ResCount { get; } = resCount;
-        public FrozenDictionary<string, ResourceDefinition> Resources { get; } = resources;
-        public int MsgCount { get; } = msgCount;
-        public FrozenDictionary<string, MessageDefinition> Messages { get; } = messages;
-    }
+    private static FrozenDictionary<string, ComponentDefinition> ComponentMap(World world) =>
+        RegistryMaps.Of(world.Registry).Components;
 
-    private static readonly ConditionalWeakTable<IRegistry, RegistryMaps> CachedRegistryMaps = new();
-
-    private static RegistryMaps GetRegistryMaps(World world)
-    {
-        var reg = world.Registry;
-        var comps = reg.GetEntries(ComponentDefinition.Kind);
-        var ress = reg.GetEntries(ResourceDefinition.Kind);
-        var msgs = reg.GetEntries(MessageDefinition.Kind);
-        if (CachedRegistryMaps.TryGetValue(reg, out var cached) &&
-            cached.CompCount == comps.Count &&
-            cached.ResCount == ress.Count &&
-            cached.MsgCount == msgs.Count)
-        {
-            return cached;
-        }
-        var built = new RegistryMaps(
-            comps.Count,
-            comps.ToFrozenDictionary(static e => e.Id, static e => e.Value, StringComparer.Ordinal),
-            ress.Count,
-            ress.ToFrozenDictionary(static e => e.Id, static e => e.Value, StringComparer.Ordinal),
-            msgs.Count,
-            msgs.ToFrozenDictionary(static e => e.Id, static e => e.Value, StringComparer.Ordinal));
-        CachedRegistryMaps.AddOrUpdate(reg, built);
-        return built;
-    }
-
-    internal static FrozenDictionary<string, ComponentDefinition> ComponentMap(World world) =>
-        GetRegistryMaps(world).Components;
-
-    internal static FrozenDictionary<string, ResourceDefinition> ResourceMap(World world) =>
-        GetRegistryMaps(world).Resources;
+    private static FrozenDictionary<string, ResourceDefinition> ResourceMap(World world) =>
+        RegistryMaps.Of(world.Registry).Resources;
 
     private static MessageDefinition ResolveMessage(World world, string id, string path)
     {
-        var map = GetRegistryMaps(world).Messages;
+        var map = RegistryMaps.Of(world.Registry).Messages;
         if (map.TryGetValue(id, out var m)) return m;
         throw IcicleError.UnknownName("Message", id, map.Keys, path);
     }

@@ -33,8 +33,9 @@ public sealed class WorldOpBatch
 
     private static JsonObject Apply(World world, JsonArray ops, bool undoing)
     {
-        var compById = CoreInspectionMethods.ComponentMap(world);
-        var resById = CoreInspectionMethods.ResourceMap(world);
+        var maps = RegistryMaps.Of(world.Registry);
+        var compById = maps.Components;
+        var resById = maps.Resources;
         var feed = ChangeFeed.For(world);
 
         // Reject unknown operations before executing any writes.
@@ -528,8 +529,7 @@ public sealed class WorldOpBatch
 
     private void RespawnIfSceneInstance(Entity entity)
     {
-        if (_world.Get(entity, SceneComponents.SceneInstance) is null) return;
-        try { SceneCodec.TryRespawnSceneInstance(_world, entity); }
+        try { SceneOverrides.RespawnInstance(_world, entity); }
         catch (SceneError ex) { throw ex.ToInvalidParams(); }
     }
 

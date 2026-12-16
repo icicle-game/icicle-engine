@@ -1474,12 +1474,15 @@ public static partial class SceneOverrides
         };
     }
 
-    private static readonly ConditionalWeakTable<IRegistry, FrozenDictionary<string, ComponentDefinition>> ComponentMapCache = new();
-
     internal static FrozenDictionary<string, ComponentDefinition> BuildComponentMap(IRegistry registry) =>
-        ComponentMapCache.GetValue(registry, static reg =>
-            reg.GetEntries(ComponentDefinition.Kind).ToFrozenDictionary(
-                static e => e.Id, static e => e.Value, StringComparer.Ordinal));
+        RegistryMaps.Of(registry).Components;
+
+    /// <summary>Spawns <paramref name="entity"/>'s Scene again with its Scene Overrides when it is a Scene Instance; a Scene that cannot spawn throws <see cref="SceneError"/>.</summary>
+    internal static void RespawnInstance(World world, Entity entity)
+    {
+        if (world.Get(entity, SceneComponents.SceneInstance) is null) return;
+        SceneCodec.TryRespawnSceneInstance(world, entity);
+    }
 
     private static void ExpandRemovedDescendants(
         Dictionary<string, string> parentByChild,
