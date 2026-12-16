@@ -228,13 +228,13 @@ public sealed class BenchAndStressTests : IDisposable
     }
 
     [Fact]
-    public async Task CliBenchRunsAll21MicroBenchmarksInSmokeTier()
+    public async Task CliBenchRunsAll22MicroBenchmarksInSmokeTier()
     {
         var (listCode, listOut, _) = await ExecAsync(["bench", "--list"]);
         Assert.Equal(0, listCode);
         var listObj = JsonNode.Parse(listOut)!.AsObject();
         var suites = listObj["suites"]!.AsArray();
-        Assert.Equal(21, suites.Count);
+        Assert.Equal(22, suites.Count);
 
         var templates = listObj["templates"]!.AsArray();
         Assert.Equal(6, templates.Count);
@@ -246,7 +246,7 @@ public sealed class BenchAndStressTests : IDisposable
         var runObj = JsonNode.Parse(runOut)!.AsObject();
         Assert.True(runObj["ok"]!.GetValue<bool>());
         var cases = runObj["cases"]!.AsArray();
-        Assert.Equal(21, cases.Count);
+        Assert.Equal(22, cases.Count);
         foreach (var c in cases)
         {
             Assert.Equal("smoke", c!["tier"]!.GetValue<string>());
