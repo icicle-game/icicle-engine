@@ -42,7 +42,7 @@ Scene Overrides 已经实现：Scene Instance 根上的 `icicle.SceneOverrides`�
 - 它由 `scene.instance_overrides` 的 `staleTargets` 报告，生成时跳过。
 - 实例自己的 Scene 尚未就绪时，它没有任何路径。
 
-**撤销与写回的范围。** `scene.instance_revert_override` 和 `scene.instance_apply_to_source` 只处理 target 本身及其以下的条目。`entities`、`removedEntities` 的键和附加 Entity 的锚按路径字符串前缀判断，附加 Entity 另按它的落点判断。所以 `zone` 和 `zone/shop` 都是实例时，对 `zone` 的操作也会带上 `zone/shop` 的条目；改成按实例归属判断还需要另做决定。
+**撤销与写回的范围。** `scene.instance_revert_override` 和 `scene.instance_apply_to_source` 只处理 target 本身及归它所有的条目。条目（`entities`、`removedEntities` 的键，附加 Entity 的落点或锚）的路径就是 target，或按上面的解析规则（先精确 id，再最长实例前缀；stale 路径也有 owner 链）落在 target 这个实例里，才算归它。只在字符串上共享前缀的 Entity 不算：`zone` 和 `zone/shop` 是同一 Scene 里的两个实例时，对 `zone` 的操作不带上 `zone/shop` 的条目；`shop` 是 `zone` 的 Scene 里的实例时，`zone/shop/…` 归 `zone`。target 不是实例时，只匹配它自己和锚在它上的附加 Entity。
 
 **解析失败即报错。**
 - 以下情况报 `SceneError`，不当作 stale：路径经过的嵌套 Scene 加载失败或已释放、Variant 链或组件表非法、嵌套的 Scene Overrides 不是合法集合、嵌套深度超过 Variant 深度上限。编辑入口（查看 overrides、撤销、写回源文件、结构编辑、`world.apply` 改成员）把它报成 invalid params。
@@ -53,6 +53,7 @@ Scene Overrides 已经实现：Scene Instance 根上的 `icicle.SceneOverrides`�
 
 ## Considered Options
 
+- **按路径字符串前缀判断**（旧做法）：拒绝，Scene Id 可以含 `/`。
 - **为附加 Entity 生成一串候选路径去匹配**（旧做法）：拒绝。含 `/` 的 Scene Id 与嵌套实例写起来一样，猜会命中错的 Entity；嵌套 Scene 未加载时还会悄悄换一种结果。
 - **从已生成的 Entity（ledger）推路径**：拒绝。未生成的实例、Scene Variant 和尚未加载的嵌套 Scene 里都没有 Entity。嵌套实例生成后，它自己写的 Scene Overrides 已与外层合并，拿不到 base 定义。
 - **生成实例时为它存一张完整的路径表**：拒绝。嵌套 Scene 重新加载时只重新生成嵌套实例，外层存的表会过期；而且每次生成都要解析全部嵌套 Scene。现在的做法是编辑时按文档建表，嵌套 Scene 用到才解析。

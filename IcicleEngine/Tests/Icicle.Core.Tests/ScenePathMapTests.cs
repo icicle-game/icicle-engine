@@ -75,13 +75,20 @@ public sealed class ScenePathMapTests
         value = 10
         """;
 
-    // Two top-level Scene Instances whose ids nest: "zone" and "zone/shop".
+    // Two top-level Scene Instances whose ids nest, "zone" and "zone/shop", and a plain Entity "zone/x" beside them.
     private const string CompoundToml = """
         id = "pm10000005"
         format = "icicle.scene@1"
 
         [components]
+        "game.Armor" = 1
         "icicle.SceneInstance" = 1
+
+        [[entities]]
+        id = "zone/x"
+
+        [entities.components."game.Armor"]
+        value = 4
 
         [[entities]]
         id = "zone"
@@ -139,7 +146,8 @@ public sealed class ScenePathMapTests
         value = 3
         """;
 
-    // "door" points at a Scene that fails to load; "gate" carries Scene Overrides that are not a valid set.
+    // "door" points at a Scene that fails to load, with a plain Entity "door/x" beside it; "gate" carries Scene Overrides
+    // that are not a valid set.
     private const string HolderToml = """
         id = "pm10000009"
         format = "icicle.scene@1"
@@ -154,6 +162,12 @@ public sealed class ScenePathMapTests
 
         [entities.components."game.Armor"]
         value = 2
+
+        [[entities]]
+        id = "door/x"
+
+        [entities.components."game.Armor"]
+        value = 3
 
         [[entities]]
         id = "door"
@@ -171,28 +185,51 @@ public sealed class ScenePathMapTests
         entities = 5
         """;
 
+    // "zone" and "zone/shop" again, but "zone/shop" points at a Scene that fails to load.
+    private const string BrokenSiblingToml = """
+        id = "pm10000010"
+        format = "icicle.scene@1"
+
+        [components]
+        "icicle.SceneInstance" = 1
+
+        [[entities]]
+        id = "zone"
+
+        [entities.components."icicle.SceneInstance"]
+        scene = "icicle.scene:assets/zone_outer.scene"
+
+        [[entities]]
+        id = "zone/shop"
+
+        [entities.components."icicle.SceneInstance"]
+        scene = "icicle.scene:assets/broken.scene"
+        """;
+
     private static readonly ComponentDefinition Armor = ComponentDefinition.Define(
         "game.Armor",
         ComponentSchema.Create(("value", FieldSchema.I32.Default(10))));
+
+    private static MemoryAssetSource Source() => MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+    {
+        ["assets/gun.scene"] = GunToml,
+        ["assets/soldier.scene"] = SoldierToml,
+        ["assets/shop.scene"] = ShopToml,
+        ["assets/zone_outer.scene"] = ZoneOuterToml,
+        ["assets/compound.scene"] = CompoundToml,
+        ["assets/zone.scene"] = ZoneToml,
+        ["assets/outer.scene"] = OuterToml,
+        ["assets/variant.scene"] = VariantToml,
+        ["assets/holder.scene"] = HolderToml,
+        ["assets/broken.scene"] = "this is not a scene",
+        ["assets/broken_sibling.scene"] = BrokenSiblingToml,
+    });
 
     private sealed class Fixture : IDisposable
     {
         public Fixture()
         {
-            var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
-            {
-                ["assets/gun.scene"] = GunToml,
-                ["assets/soldier.scene"] = SoldierToml,
-                ["assets/shop.scene"] = ShopToml,
-                ["assets/zone_outer.scene"] = ZoneOuterToml,
-                ["assets/compound.scene"] = CompoundToml,
-                ["assets/zone.scene"] = ZoneToml,
-                ["assets/outer.scene"] = OuterToml,
-                ["assets/variant.scene"] = VariantToml,
-                ["assets/holder.scene"] = HolderToml,
-                ["assets/broken.scene"] = "this is not a scene",
-            });
-            var registry = App.Assemble([new PluginDefinition("game.scenePaths", register: [Armor, src])]).Registry;
+            var registry = App.Assemble([new PluginDefinition("game.scenePaths", register: [Armor, Source()])]).Registry;
             World = new World(registry);
             Assets = new AssetStore(registry);
             World.InsertObjectResource(AssetStore.Resource, Assets);
@@ -365,5 +402,104 @@ public sealed class ScenePathMapTests
         Assert.Equal(["sight", "dot"], gunSight.AddedEntities.Select(static a => a.Id));
         Assert.Empty(gunSight.Entities);
         Assert.Equal(["sight"], others.Entities.Keys);
+    }
+
+    // Each entry is an override, a removal, and an added Entity hung on it.
+    private static SceneOverrideSet OnEntry(string entry) => new(
+        versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+        entities: new Dictionary<string, SceneEntityOverride>
+        {
+            [entry] = new SceneEntityOverride(set: new Dictionary<string, JsonNode?> { ["game.Armor"] = new JsonObject { ["value"] = 33 } }),
+        },
+        removedEntities: [entry],
+        addedEntities: [Added("add", entry)]);
+
+    [Theory]
+    [InlineData("compound.scene", "zone", "zone/floor", true)]
+    [InlineData("compound.scene", "zone", "zone/ghost", true)]
+    [InlineData("compound.scene", "zone", "zone/shop/counter", false)]
+    [InlineData("compound.scene", "zone", "zone/x", false)]
+    [InlineData("compound.scene", "zone/x", "zone/x/y", false)]
+    [InlineData("outer.scene", "zone", "zone/shop/counter", true)]
+    public async Task RevertingAPathTakesWhatItsInstanceOwnsNotWhatSharesItsPrefix(string scene, string target, string entry, bool taken)
+    {
+        using var f = new Fixture();
+        var overrides = OnEntry(entry);
+        var paths = await f.MapAsync(scene, overrides);
+
+        var (extracted, remaining) = SceneOverrides.SplitOverrides(overrides, target, null, null, paths);
+
+        var (owned, other) = taken ? (extracted, remaining) : (remaining, extracted);
+        Assert.Equal([entry], owned.Entities.Keys);
+        Assert.Equal([entry], owned.RemovedEntities);
+        Assert.Equal(["add"], owned.AddedEntities.Select(static a => a.Id));
+        Assert.True(other.IsEmpty);
+    }
+
+    [Fact]
+    public async Task RevertingAnEntityBesideAnInstanceNeverReadsThatInstancesScene()
+    {
+        using var f = new Fixture();
+        var overrides = new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+            entities: new Dictionary<string, SceneEntityOverride>
+            {
+                ["door/x/y"] = new SceneEntityOverride(set: new Dictionary<string, JsonNode?> { ["game.Armor"] = new JsonObject { ["value"] = 33 } }),
+            },
+            removedEntities: ["door/x/y"]);
+        var paths = await f.MapAsync("holder.scene", overrides);
+
+        var (extracted, remaining) = SceneOverrides.SplitOverrides(overrides, "door/x", null, null, paths);
+
+        Assert.True(extracted.IsEmpty);
+        Assert.Equal(["door/x/y"], remaining.Entities.Keys);
+        Assert.Equal(["door/x/y"], remaining.RemovedEntities);
+    }
+
+    [Theory]
+    [InlineData("compound.scene", "zone/floor", true)]
+    [InlineData("compound.scene", "zone/shop/counter", false)]
+    [InlineData("compound.scene", "zone/x", false)]
+    [InlineData("outer.scene", "zone/shop/counter", true)]
+    public async Task AnOuterRemovalDropsTheInnerEntriesItsInstanceOwnsNotWhatSharesItsPrefix(string scene, string entry, bool dropped)
+    {
+        using var f = new Fixture();
+        var inner = OnEntry(entry);
+        var innerPaths = await f.MapAsync(scene, inner);
+
+        var merged = SceneOverrides.Merge(f.World.Registry, inner, new SceneOverrideSet(removedEntities: ["zone"]), innerPaths);
+
+        Assert.Equal(dropped ? [] : [entry], merged.Entities.Keys);
+        Assert.Equal(dropped ? [] : ["add"], merged.AddedEntities.Select(static a => a.Id));
+    }
+    [Fact]
+    public async Task RevertingAnInstanceNeverReadsASiblingsSceneAndLeavesTheSiblingsEntries()
+    {
+        await using var app = App.Create(new AppOptions(Plugins: [new PluginDefinition("game.scenePaths", register: [Armor, Source()])], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var handle = app.Assets.Load("icicle.scene:assets/broken_sibling.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        static SceneEntityOverride SetArmor(int value) =>
+            new(set: new Dictionary<string, JsonNode?> { ["game.Armor"] = new JsonObject { ["value"] = value } });
+        var root = app.World.Spawn(
+            CoreComponents.SceneId.Init("root"),
+            SceneComponents.SceneInstance.Init(("scene", handle)),
+            SceneComponents.SceneOverrides.Init(new SceneOverrideSet(
+                versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+                entities: new Dictionary<string, SceneEntityOverride> { ["zone/floor"] = SetArmor(99), ["zone/shop/counter"] = SetArmor(1) })));
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+        var floor = app.World.FindBySceneId("root/zone/floor")!.Value;
+        Assert.Equal(99, (int)app.World.Get(floor, Armor)!["value"]!);
+
+        var revert = SceneOverrides.Revert(app.World, root, "zone", null, null);
+
+        Assert.True(revert.Changed);
+        Assert.Equal(["zone/shop/counter"], revert.Overrides.Entities.Keys);
+        Assert.Equal(10, (int)app.World.Get(floor, Armor)!["value"]!);
+        // "zone" spawns with only its own part of the root's overrides.
+        Assert.Null(app.World.GetObject<SceneOverrideSet>(app.World.FindBySceneId("root/zone")!.Value, SceneComponents.SceneOverrides));
     }
 }

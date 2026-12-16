@@ -120,6 +120,18 @@ internal sealed class ScenePathMap
     internal IReadOnlyList<string> OwnersOf(string path) =>
         _top is not null ? _top.Resolve(path, MadeInstances).Owners : Find(path)?.Owners ?? [];
 
+    /// <summary>
+    /// True when <paramref name="path"/> is <paramref name="owner"/>, or <paramref name="owner"/> is a Scene Instance the
+    /// path is inside, stale paths included. A path that only shares <paramref name="owner"/>'s string prefix is not. Only
+    /// the Scenes on <paramref name="owner"/>'s chain are read.
+    /// </summary>
+    internal bool IsAtOrUnder(string path, string owner)
+    {
+        if (string.Equals(path, owner, StringComparison.Ordinal)) return true;
+        if (!path.StartsWith(owner + "/", StringComparison.Ordinal)) return false;
+        return _top is not null ? _top.IsInside(path, owner, MadeInstances) : OwnersOf(path).Contains(owner, StringComparer.Ordinal);
+    }
+
     /// <summary>Where added Entity <paramref name="index"/> of the overrides lands; only its own parent chain is resolved.</summary>
     internal ScenePath Added(int index)
     {
@@ -239,6 +251,26 @@ internal sealed class ScenePathMap
             if (!IsOwner(owner) || !TryNested(owner, out var nested))
                 return ([.. owners, prefix + owner], null);
             return nested.Resolve(rest, madeInstances: null);
+        }
+
+        /// <summary>
+        /// True when <paramref name="relPath"/>, a path in this document, is inside Scene Instance <paramref name="owner"/>, a full
+        /// path the full form of <paramref name="relPath"/> starts with. Stops, without reading another Scene, once the chain leaves
+        /// <paramref name="owner"/>'s.
+        /// </summary>
+        internal bool IsInside(string relPath, string owner, IReadOnlySet<string>? madeInstances)
+        {
+            var entities = Entities();
+            if (entities.ContainsKey(relPath) ||
+                !ScenePathMap.TrySplit(relPath, id => IsOwner(id) || madeInstances?.Contains(id) == true, out var instance, out var rest))
+            {
+                return false;
+            }
+            var at = prefix + instance;
+            if (string.Equals(at, owner, StringComparison.Ordinal)) return true;
+            // An owner that is an Entity of this document, or not below this instance, is not on the path's chain.
+            if (entities.ContainsKey(owner[prefix.Length..]) || !owner.StartsWith(at + "/", StringComparison.Ordinal)) return false;
+            return IsOwner(instance) && TryNested(instance, out var nested) && nested.IsInside(rest, owner, madeInstances: null);
         }
 
         internal bool Has(string id) => Entities().ContainsKey(id);

@@ -784,11 +784,7 @@ public static partial class SceneOverrides
         {
             foreach (var rp in outer.RemovedEntities)
             {
-                if (string.Equals(entityPath, rp, StringComparison.Ordinal) ||
-                    (entityPath.Length > rp.Length && entityPath[rp.Length] == '/' && entityPath.StartsWith(rp, StringComparison.Ordinal)))
-                {
-                    return true;
-                }
+                if (innerPaths.IsAtOrUnder(entityPath, rp)) return true;
             }
             return false;
         }
@@ -1787,13 +1783,13 @@ public static partial class SceneOverrides
         var subEntities = new Dictionary<string, SceneEntityOverride>(StringComparer.Ordinal);
         foreach (var (p, ov) in rootOv.Entities)
         {
-            if (p.StartsWith(prefix, StringComparison.Ordinal))
+            if (p != ownerRelPath && paths.IsAtOrUnder(p, ownerRelPath))
                 subEntities[p[prefix.Length..]] = ov;
         }
         var subRemoved = new List<string>();
         foreach (var rp in rootOv.RemovedEntities)
         {
-            if (rp.StartsWith(prefix, StringComparison.Ordinal))
+            if (rp != ownerRelPath && paths.IsAtOrUnder(rp, ownerRelPath))
                 subRemoved.Add(rp[prefix.Length..]);
         }
         var subAdded = new List<SceneAddedEntity>();
@@ -1961,8 +1957,9 @@ public static partial class SceneOverrides
 
     /// <summary>
     /// Splits <paramref name="overrides"/> into the subset matching <paramref name="target"/>/<paramref name="component"/>/<paramref name="field"/>
-    /// and the remainder. Without a component, the subset is every entry at <paramref name="target"/> or below it, with the added Entities
-    /// that land there by <paramref name="paths"/> (the instance's paths with <paramref name="overrides"/>) or hang below those.
+    /// and the remainder. Without a component, the subset is every entry at <paramref name="target"/> or inside it when it is a Scene
+    /// Instance, by <paramref name="paths"/> (the instance's paths with <paramref name="overrides"/>), with the added Entities that land
+    /// or anchor there or hang below those.
     /// </summary>
     internal static (SceneOverrideSet Extracted, SceneOverrideSet Remaining) SplitOverrides(
         SceneOverrideSet overrides,
@@ -1981,21 +1978,16 @@ public static partial class SceneOverrides
         var exAdded = new List<SceneAddedEntity>();
         var remAdded = new List<SceneAddedEntity>();
 
-        var targetPrefix = target + "/";
-        bool MatchesTargetOrDescendant(string path) =>
-            string.Equals(path, target, StringComparison.Ordinal) ||
-            path.StartsWith(targetPrefix, StringComparison.Ordinal);
-
         if (component is null)
         {
             foreach (var (p, ov) in overrides.Entities)
             {
-                if (MatchesTargetOrDescendant(p)) exEntities[p] = ov;
+                if (paths.IsAtOrUnder(p, target)) exEntities[p] = ov;
                 else remEntities[p] = ov;
             }
             foreach (var rp in overrides.RemovedEntities)
             {
-                if (MatchesTargetOrDescendant(rp)) exRemoved.Add(rp);
+                if (paths.IsAtOrUnder(rp, target)) exRemoved.Add(rp);
                 else remRemoved.Add(rp);
             }
             if (overrides.AddedEntities.Count > 0)
@@ -2019,8 +2011,8 @@ public static partial class SceneOverrides
                         }
                         kids.Add(i);
                     }
-                    var matched = MatchesTargetOrDescendant(paths.Added(i).Path) ||
-                                  (anchorParents[i] is { } anchor && MatchesTargetOrDescendant(anchor));
+                    var matched = paths.IsAtOrUnder(paths.Added(i).Path, target) ||
+                                  (anchorParents[i] is { } anchor && paths.IsAtOrUnder(anchor, target));
                     if (matched)
                     {
                         extractedAdded[i] = true;
