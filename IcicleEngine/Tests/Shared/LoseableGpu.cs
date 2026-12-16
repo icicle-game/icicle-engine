@@ -3,7 +3,7 @@ using Icicle.Render;
 
 namespace Icicle.Tests;
 
-/// <summary>A device a test can lose on purpose; counts the views, samplers and layouts made on it that are still live.</summary>
+/// <summary>A device a test can lose on purpose; counts the views, samplers, layouts, pipelines and shader modules made on it that are still live.</summary>
 internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrappable
 {
     private readonly TaskCompletionSource<GpuDeviceLostInfo> _lost = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -23,6 +23,12 @@ internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrapp
     public int ActiveLayouts => Volatile.Read(ref _createdLayouts) - Volatile.Read(ref _disposedLayouts);
     public int ActivePipelineLayouts => Volatile.Read(ref _createdPipeLayouts) - Volatile.Read(ref _disposedPipeLayouts);
     public int ActiveSamplers => Volatile.Read(ref _createdSamplers) - Volatile.Read(ref _disposedSamplers);
+    private int _createdPipelines;
+    private int _disposedPipelines;
+    private int _createdModules;
+    private int _disposedModules;
+    public int ActivePipelines => Volatile.Read(ref _createdPipelines) - Volatile.Read(ref _disposedPipelines);
+    public int ActiveShaderModules => Volatile.Read(ref _createdModules) - Volatile.Read(ref _disposedModules);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _activeByLabel = new(StringComparer.Ordinal);
     /// <summary>Live samplers, bind group layouts and pipeline layouts created with <paramref name="label"/>.</summary>
     public int ActiveLabeled(string label) => _activeByLabel.GetValueOrDefault(label);
@@ -57,11 +63,28 @@ internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrapp
         return new TrackedPipelineLayout(inner.CreatePipelineLayout(descriptor), descriptor.Label ?? "", this);
     }
     public IGpuBindGroup CreateBindGroup(GpuBindGroupDescriptor descriptor) => inner.CreateBindGroup(descriptor);
-    public IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor) => inner.CreateShaderModule(descriptor);
-    public IGpuComputePipeline CreateComputePipeline(GpuComputePipelineDescriptor descriptor) => inner.CreateComputePipeline(descriptor);
-    public Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) => inner.CreateComputePipelineAsync(descriptor);
-    public IGpuRenderPipeline CreateRenderPipeline(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipeline(descriptor);
-    public Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipelineAsync(descriptor);
+    public IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor)
+    {
+        var module = inner.CreateShaderModule(descriptor);
+        Interlocked.Increment(ref _createdModules);
+        return new TrackedShaderModule(module, this);
+    }
+    public IGpuComputePipeline CreateComputePipeline(GpuComputePipelineDescriptor descriptor) => Tracked(inner.CreateComputePipeline(descriptor));
+    public async Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) =>
+        Tracked(await inner.CreateComputePipelineAsync(descriptor).ConfigureAwait(false));
+    public IGpuRenderPipeline CreateRenderPipeline(GpuRenderPipelineDescriptor descriptor) => Tracked(inner.CreateRenderPipeline(descriptor));
+    public async Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor) =>
+        Tracked(await inner.CreateRenderPipelineAsync(descriptor).ConfigureAwait(false));
+    private TrackedComputePipeline Tracked(IGpuComputePipeline pipeline)
+    {
+        Interlocked.Increment(ref _createdPipelines);
+        return new TrackedComputePipeline(pipeline, this);
+    }
+    private TrackedRenderPipeline Tracked(IGpuRenderPipeline pipeline)
+    {
+        Interlocked.Increment(ref _createdPipelines);
+        return new TrackedRenderPipeline(pipeline, this);
+    }
     /// <summary>Runs before each command encoder is created, with the encoder's label.</summary>
     public Action<string?>? OnCreateCommandEncoder { get; set; }
     public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null)
@@ -148,6 +171,48 @@ internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrapp
         }
     }
 
+    private sealed class TrackedShaderModule(IGpuShaderModule innerModule, LoseableDevice owner) : IGpuShaderModule, IGpuUnwrappable
+    {
+        private int _disposed;
+        public object Inner => innerModule;
+        public string Label { get => innerModule.Label; set => innerModule.Label = value; }
+        public Task<GpuCompilationInfo> GetCompilationInfoAsync() => innerModule.GetCompilationInfoAsync();
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                Interlocked.Increment(ref owner._disposedModules);
+            innerModule.Dispose();
+        }
+    }
+
+    private sealed class TrackedRenderPipeline(IGpuRenderPipeline innerPipeline, LoseableDevice owner) : IGpuRenderPipeline, IGpuUnwrappable
+    {
+        private int _disposed;
+        public object Inner => innerPipeline;
+        public string Label { get => innerPipeline.Label; set => innerPipeline.Label = value; }
+        public IGpuBindGroupLayout GetBindGroupLayout(uint index) => innerPipeline.GetBindGroupLayout(index);
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                Interlocked.Increment(ref owner._disposedPipelines);
+            innerPipeline.Dispose();
+        }
+    }
+
+    private sealed class TrackedComputePipeline(IGpuComputePipeline innerPipeline, LoseableDevice owner) : IGpuComputePipeline, IGpuUnwrappable
+    {
+        private int _disposed;
+        public object Inner => innerPipeline;
+        public string Label { get => innerPipeline.Label; set => innerPipeline.Label = value; }
+        public IGpuBindGroupLayout GetBindGroupLayout(uint index) => innerPipeline.GetBindGroupLayout(index);
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                Interlocked.Increment(ref owner._disposedPipelines);
+            innerPipeline.Dispose();
+        }
+    }
+
     private sealed class TrackedPipelineLayout(IGpuPipelineLayout innerLayout, string createdLabel, LoseableDevice owner) : IGpuPipelineLayout, IGpuUnwrappable
     {
         private int _disposed;
@@ -177,6 +242,7 @@ internal sealed class LoseableGpuHost(IGpu gpu) : IRenderHost, IDisposable
     public IGpu? Gpu => null;
     public string GpuBackend => "vulkan-llvmpipe";
     public Dictionary<string, Icicle.Render.Extract.RgbaImage> Images { get; } = new(StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets { get; init; }
     public Func<Task<IGpuDevice>> SharedDeviceFactory => async () =>
     {
         var session = await GpuSession.CreateAsync(gpu);
