@@ -216,6 +216,27 @@ public sealed class LaunchForwardingTests : IDisposable
     }
 
     [Fact]
+    public async Task RelativeSceneOfANewAppWithoutRootIsRefused()
+    {
+        await using var served = await InspectionTransport.ServeInProcessAsync(new NativeAppHostOptions
+        {
+            WatchCode = false,
+            RequestFrame = static _ => { },
+            Launch = new AppLaunchInputs { GamePlugin = new PluginDefinition("game.only") },
+        });
+        var client = new Icicle.Core.Protocol.ProtocolClient(served.Send);
+
+        var err = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("host.create_app", new JsonObject
+        {
+            ["appId"] = "aux",
+            ["mode"] = "play",
+            ["scene"] = "level.scene",
+        }));
+        Assert.Equal(IcicleErrorCodes.InvalidInput, err.Code);
+        Assert.Contains("\"level.scene\"", err.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task GameModuleSceneResolvesFromItsFolderInEveryEntry()
     {
         var gameFile = Path.Combine(_tempRoot, "Beside.cs");
