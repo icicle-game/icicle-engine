@@ -41,7 +41,7 @@
     "upscalingTitle": "超分辨率",
     "upscalingHint": "超分辨率算法及其渲染分辨率占输出分辨率的比例",
     "uiScale": "{ratio}%",
-    "fileUnreadable": "无法读取“{file}”。重新打开项目前，对它的更改不会保存。"
+    "fileUnreadable": "无法读取“{file}”。重新打开项目前，对它的更改不会保存。删除该文件即可重置。"
   },
   "start": {
     "templateCliffGate": "山门",

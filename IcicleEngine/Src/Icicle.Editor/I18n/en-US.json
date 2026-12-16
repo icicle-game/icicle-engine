@@ -41,7 +41,7 @@
     "upscalingTitle": "Upscaling",
     "upscalingHint": "The upscaler and the share of the output resolution it renders at",
     "uiScale": "{ratio}%",
-    "fileUnreadable": "Couldn't read “{file}”. Changes to it won't be saved until the project is opened again."
+    "fileUnreadable": "Couldn't read “{file}”. Changes to it won't be saved until the project is opened again. Delete the file to reset it."
   },
   "start": {
     "templateCliffGate": "Cliff Gate",

@@ -270,8 +270,8 @@ public sealed class DockView : IDisposable
     }
 
     /// <summary>
-    /// Loads the project's persisted <c>layout.toml</c>. A file that fails to read or parse shows Default, is toasted
-    /// once, and is never written until a later load reads it.
+    /// Loads the project's persisted <c>layout.toml</c>; an empty file is no saved layout. A file that fails to read or
+    /// parse shows Default, is toasted once with the reason, and is never written until a later load reads it.
     /// </summary>
     public async Task LoadAsync()
     {
@@ -285,24 +285,23 @@ public sealed class DockView : IDisposable
         var store = _options.Store?.Invoke();
         if (store is null) return;
 
-        string? text;
-        try { text = await store.ReadAsync(); }
+        DockLayout layout;
+        AppliedLayout stored;
+        try
+        {
+            var text = await store.ReadAsync();
+            if (string.IsNullOrWhiteSpace(text)) return;
+            layout = DockModel.ParseLayout(text, _panelById.ContainsKey);
+            stored = DockModel.ParseApplied(text);
+        }
         catch (Exception ex)
         {
             Unreadable(ex.Message);
             return;
         }
-        if (text is null) return;
-
-        _layout = DockModel.ParseLayout(text, _panelById.ContainsKey);
-        if (_layout is null)
-        {
-            Unreadable(null);
-            return;
-        }
-        var stored = DockModel.ParseApplied(text);
+        _layout = layout;
         _base = stored.Base;
-        _applied = stored.Modified ? null : _layout.Root;
+        _applied = stored.Modified ? null : layout.Root;
     }
 
     /// <summary>Per-frame maintenance: ensures default layout, delivers pending focus, adapts tab tiers, and tracks indicator marks.</summary>
@@ -758,7 +757,7 @@ public sealed class DockView : IDisposable
         }
     }
 
-    private void Unreadable(string? reason)
+    private void Unreadable(string reason)
     {
         _unreadable = true;
         CancelSave();

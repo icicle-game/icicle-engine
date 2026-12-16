@@ -419,7 +419,7 @@ public sealed class LinkedAssetSessionTests
         Assert.Empty(store.Writes);
         var toast = Assert.Single(rig.Toasts);
         Assert.Equal(ToastKind.Error, toast.Kind);
-        Assert.Equal("Couldn't read “test.toml”. Changes to it won't be saved until the project is opened again.", toast.Text(MessageCatalog.EnUs));
+        Assert.Equal("Couldn't read “test.toml”. Changes to it won't be saved until the project is opened again. Delete the file to reset it.", toast.Text(MessageCatalog.EnUs));
         Assert.Equal(error.Message, toast.Detail);
 
         // The next Project open that reads the file saves again.
@@ -430,7 +430,7 @@ public sealed class LinkedAssetSessionTests
     }
 
     [Fact]
-    public async Task AFailedReadOfAnEarlierProjectNeitherToastsNorStopsSaving()
+    public async Task AFailedReadOfAnEarlierProjectNeitherToastsNorStopsSaving_AndAnEmptyFileReadsAsNone()
     {
         var stale = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var latest = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -439,7 +439,7 @@ public sealed class LinkedAssetSessionTests
 
         var older = rig.Session.OpenedAsync();
         var newer = rig.Session.OpenedAsync();
-        latest.SetResult(null);
+        latest.SetResult(" \n\t\n");
         await newer;
         stale.SetException(new IOException("The file is locked by another process."));
         await older;

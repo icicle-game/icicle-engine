@@ -564,13 +564,17 @@ public sealed class DndDockAndShellTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task DockViewLeavesAnUnreadableLayoutFileAsItIsUntilALoadReadsItAndToastsOnceWhy(bool io)
+    [InlineData("io")]
+    [InlineData("syntax")]
+    [InlineData("version")]
+    public async Task DockViewLeavesAnUnreadableLayoutFileAsItIsUntilALoadReadsItAndToastsOnceWhy(string failure)
     {
-        const string bad = "not = [valid";
+        var bad = failure == "version"
+            ? DockModel.ToToml(DockModel.PresetLayout(LayoutPreset.Default, 1600, 900), new AppliedLayout(new LayoutBase(LayoutBaseKind.Preset, "default"), Modified: false))
+                .Replace("version = 3", "version = 2", StringComparison.Ordinal)
+            : "not = [valid";
         var store = new StubLayoutStore { Stored = bad };
-        if (io) store.ReadError = new IOException("The file is locked by another process.");
+        if (failure == "io") store.ReadError = new IOException("The file is locked by another process.");
         var toasts = new List<EditorToast>();
         using var dock = new DockView(new DockOptions(
             Panels: MakePanels(out _),
@@ -593,7 +597,14 @@ public sealed class DndDockAndShellTests
         var toast = Assert.Single(toasts);
         Assert.Equal(ToastKind.Error, toast.Kind);
         Assert.Equal(MessageCatalog.EnUs.Format(I18nKeys.ShellFileUnreadable, ("file", "layout.toml")), toast.Text(MessageCatalog.EnUs));
-        Assert.Equal(io ? store.ReadError!.Message : null, toast.Detail);
+        Assert.Equal(
+            failure switch
+            {
+                "io" => store.ReadError!.Message,
+                "syntax" => Assert.ThrowsAny<FormatException>(() => TomlCodec.Parse(bad)).Message,
+                _ => "Its layout version is 2; this Editor reads version 3.",
+            },
+            toast.Detail);
 
         // The next load that reads the file saves again.
         store.ReadError = null;
@@ -603,6 +614,35 @@ public sealed class DndDockAndShellTests
         dock.Apply(new LayoutBase(LayoutBaseKind.Preset, "default"));
         Assert.Contains("id = \"default\"", await store.NextWrite.Task.WaitAsync(TimeSpan.FromSeconds(2)), StringComparison.Ordinal);
         Assert.Single(toasts);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" \n\t\n")]
+    public async Task DockViewReadsAnEmptyLayoutFileAsNoSavedLayoutAndSavesOverIt(string empty)
+    {
+        var store = new StubLayoutStore
+        {
+            Stored = empty,
+            NextWrite = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously),
+        };
+        var toasts = new List<EditorToast>();
+        using var dock = new DockView(new DockOptions(
+            Panels: MakePanels(out _),
+            Play: () => PlayState.Stopped,
+            Surface: () => null,
+            Rebuild: () => { },
+            Toast: toasts.Add,
+            RequestFrame: () => { },
+            Menus: new StubMenuController(),
+            Store: () => store,
+            SaveDelayMs: 0));
+
+        await dock.LoadAsync();
+        Assert.Null(dock.Layout);
+        dock.Apply(new LayoutBase(LayoutBaseKind.Preset, "vfx"));
+        Assert.Contains("version = 3", await store.NextWrite.Task.WaitAsync(TimeSpan.FromSeconds(2)), StringComparison.Ordinal);
+        Assert.Empty(toasts);
     }
 
     [Fact]

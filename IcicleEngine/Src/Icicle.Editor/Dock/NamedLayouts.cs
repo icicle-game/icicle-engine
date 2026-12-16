@@ -49,7 +49,7 @@ public static class NamedLayouts
                 continue;
             if (value is not JsonObject layoutObj)
                 continue;
-            var layout = DockModel.FromDoc(layoutObj, isKnown);
+            var layout = DockModel.FromDoc(layoutObj, isKnown, out _);
             if (layout is not null)
                 result.Add((name, layout));
         }

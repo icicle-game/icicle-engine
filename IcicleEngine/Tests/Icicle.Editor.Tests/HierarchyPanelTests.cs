@@ -635,9 +635,9 @@ public sealed class HierarchyPanelTests
         Assert.Equal(MessageCatalog.EnUs.Format(I18nKeys.ShellFileUnreadable, ("file", "hierarchy.toml")), toast.Text(MessageCatalog.EnUs));
         Assert.Equal(io ? store.ReadError!.Message : Assert.ThrowsAny<FormatException>(() => TomlParser.Parse(bad)).Message, toast.Detail);
 
-        // The next Project open that reads the file saves again.
+        // The next Project open that reads the file saves again; an empty file reads as no saved state.
         store.ReadError = null;
-        store.Text = "expanded = []\n";
+        store.Text = " \n\t\n";
         await panel.OpenedAsync();
         sel.Set([], null);
         panel.Frame(default);
