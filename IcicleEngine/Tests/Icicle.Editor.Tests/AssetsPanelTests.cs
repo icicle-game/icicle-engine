@@ -139,6 +139,7 @@ internal static class CorePanelTestHarness
                     {
                         ["code"] = err.Code,
                         ["message"] = err.Message,
+                        ["data"] = err.Data?.DeepClone(),
                     },
                 }.ToJsonString();
             }

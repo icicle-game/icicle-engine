@@ -186,9 +186,11 @@ public static partial class SceneOverrides
     /// <summary>
     /// Merges the overrides matching <paramref name="target"/> (default: the member <paramref name="entity"/> is) and
     /// <paramref name="component"/> into the instance's writable source <c>.scene</c> file, keeping its Asset Id and folding
-    /// into <c>overrides</c> for a Scene Variant. The reloaded Scene is committed before the applied overrides are cleared,
-    /// so edits made before the next Step diff against the new Scene. After each await it touches the World and Assets
-    /// only between Steps of <paramref name="ctx"/>'s App, checking first that the instance is still there.
+    /// into <c>overrides</c> for a Scene Variant. The written file is the commit point: after it the call ignores
+    /// cancellation, and the reloaded Scene is committed before the applied overrides are cleared, so edits made before
+    /// the next Step diff against the new Scene. The overrides are cleared even when the reload fails, which then throws
+    /// BadState with <c>data.written</c>. After each await it touches the World and Assets only between Steps of
+    /// <paramref name="ctx"/>'s App, checking first that the instance is still there.
     /// </summary>
     internal static async Task<SourceApply> ApplyToSourceAsync(InspectionContext ctx, Entity entity, string? target, string? component)
     {
@@ -228,7 +230,7 @@ public static partial class SceneOverrides
         if (priorOv is null || priorOv.IsEmpty) return new SourceApply(instance, filePath, info.Ref, false, false);
 
         var paths = ScenePathMap.Of(world, instance);
-        var (toApply, remaining) = Resolving(() => SplitOverrides(priorOv, target, component, field: null, paths));
+        var (toApply, _) = Resolving(() => SplitOverrides(priorOv, target, component, field: null, paths));
         if (toApply.IsEmpty) return new SourceApply(instance, filePath, info.Ref, false, true);
 
         var sourceBytes = await assets.ReadFileAsync(filePath, cancellationToken).ConfigureAwait(false);
@@ -242,11 +244,14 @@ public static partial class SceneOverrides
             var text = SceneCodec.SceneText(updatedSourceDoc, world.Registry);
             return existingId is null ? text : AssetId.WithAssetId(text, existingId);
         });
+        // The reload decodes the file with ParseRaw, so text that would fail there is never written.
+        _ = SceneCodec.ParseRaw(toml);
         await assets.WriteFileAsync(filePath, Encoding.UTF8.GetBytes(toml), cancellationToken).ConfigureAwait(false);
 
-        ctx.BetweenSteps(() => assets.Reload(info.Ref));
-        await assets.SettledAsync(cancellationToken).ConfigureAwait(false);
-        return ctx.BetweenSteps(() =>
+        // The written file is the commit point: from here the reload runs to its end even when the call is canceled.
+        AfterWrite(ctx, filePath, () => assets.Reload(info.Ref));
+        await assets.SettledAsync().ConfigureAwait(false);
+        return AfterWrite(ctx, filePath, () =>
         {
             RequireInstance(world, instance);
             var eventWriter = world.Registry.GetEntry(MessageDefinition.Kind, CoreMessages.AssetEvent.Id) is not null
@@ -254,13 +259,60 @@ public static partial class SceneOverrides
                 : null;
             assets.ApplyPending(eventWriter);
 
+            // The file holds the applied overrides whether or not its reload worked; edits made since the split stay.
+            var live = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides) ?? SceneOverrideSet.Empty;
+            var remaining = Unwritten(live, toApply);
             if (remaining.IsEmpty)
                 world.Remove(instance, SceneComponents.SceneOverrides);
             else
                 world.Insert(instance, SceneComponents.SceneOverrides.Init(remaining));
             SceneSpawn.KeepSpawn(world, instance);
+
+            var reloaded = assets.GetInfo(sceneHandle)!;
+            if (reloaded.State != AssetState.Ready)
+                throw Written(filePath, $"Wrote {filePath}, but reloading {info.Ref} failed: {reloaded.Error ?? reloaded.State.ToWireName()}; its applied overrides are now in the file.");
             return new SourceApply(instance, filePath, info.Ref, true, !remaining.IsEmpty);
         });
+    }
+
+    /// <summary>
+    /// Runs <paramref name="section"/> between Steps after <paramref name="path"/> was written, like
+    /// <see cref="InspectionContext.BetweenSteps{T}(Func{T})"/>; once the App's disposal began it reports the write instead.
+    /// </summary>
+    private static T AfterWrite<T>(InspectionContext ctx, string path, Func<T> section)
+    {
+        T result = default!;
+        return ctx.App.TryBetweenSteps(() => result = section())
+            ? result
+            : throw Written(path, $"Wrote {path}; the App closed before its reload applied.");
+    }
+
+    /// <summary>A failure after <paramref name="path"/> was written: <c>data.written</c> tells the caller the file changed.</summary>
+    private static IcicleError Written(string path, string message) =>
+        new(IcicleErrorCodes.BadState, message, new JsonObject { ["path"] = path, ["written"] = true });
+
+    /// <summary>
+    /// <paramref name="live"/> without what <paramref name="written"/> holds unchanged: per Component for an Entity, and
+    /// whole removed and added Entities. An entry edited since it was written stays whole.
+    /// </summary>
+    private static SceneOverrideSet Unwritten(SceneOverrideSet live, SceneOverrideSet written)
+    {
+        static Dictionary<string, JsonNode?> Changed(IReadOnlyDictionary<string, JsonNode?> now, IReadOnlyDictionary<string, JsonNode?> then) =>
+            now.Where(kv => !then.TryGetValue(kv.Key, out var was) || !JsonNode.DeepEquals(kv.Value, was))
+                .ToDictionary(StringComparer.Ordinal);
+
+        var entities = new Dictionary<string, SceneEntityOverride>(StringComparer.Ordinal);
+        foreach (var (path, ov) in live.Entities)
+        {
+            entities[path] = written.Entities.TryGetValue(path, out var was)
+                ? new SceneEntityOverride(Changed(ov.Set, was.Set), Changed(ov.Add, was.Add), [.. ov.Remove.Except(was.Remove, StringComparer.Ordinal)])
+                : ov;
+        }
+        return new SceneOverrideSet(
+            live.Versions,
+            entities,
+            [.. live.RemovedEntities.Except(written.RemovedEntities, StringComparer.Ordinal)],
+            [.. live.AddedEntities.Where(a => !written.AddedEntities.Any(w => JsonNode.DeepEquals(a.ToJson(), w.ToJson())))]);
     }
 
     /// <summary>

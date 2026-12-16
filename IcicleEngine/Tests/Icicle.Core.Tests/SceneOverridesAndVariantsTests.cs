@@ -3358,11 +3358,16 @@ public sealed class SceneOverridesAndVariantsTests
         _ = instB;
     }
 
-    /// <summary>A writable source whose next read, once held, waits until the test releases it.</summary>
+    /// <summary>
+    /// A writable source whose next read, once held, waits until the test releases it, or once armed fails.
+    /// <see cref="Written"/> runs after each write, before the write returns.
+    /// </summary>
     private sealed class HeldReadSource(MemoryAssetSource inner) : IAssetSource
     {
         private TaskCompletionSource? _release;
+        private Exception? _fail;
         public TaskCompletionSource Reading { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Action? Written { get; set; }
         public string Id => inner.Id;
         public string Prefix => inner.Prefix;
         public bool CanWrite => inner.CanWrite;
@@ -3370,8 +3375,11 @@ public sealed class SceneOverridesAndVariantsTests
         public TaskCompletionSource HoldNextRead() =>
             _release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        public void FailNextRead(Exception error) => _fail = error;
+
         public async Task<byte[]> ReadAsync(string relativePath, CancellationToken cancellationToken = default)
         {
+            if (Interlocked.Exchange(ref _fail, null) is { } error) throw error;
             if (Interlocked.Exchange(ref _release, null) is { } release)
             {
                 Reading.SetResult();
@@ -3380,8 +3388,11 @@ public sealed class SceneOverridesAndVariantsTests
             return await inner.ReadAsync(relativePath, cancellationToken);
         }
 
-        public Task WriteAsync(string relativePath, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default) =>
-            inner.WriteAsync(relativePath, bytes, cancellationToken);
+        public async Task WriteAsync(string relativePath, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default)
+        {
+            await inner.WriteAsync(relativePath, bytes, cancellationToken);
+            Written?.Invoke();
+        }
         public Task<IReadOnlyList<string>> ListAsync(CancellationToken cancellationToken = default) => inner.ListAsync(cancellationToken);
         public IEnumerable<(string Path, string Id)> GetIds(IReadOnlyList<string> authoredEndings) => inner.GetIds(authoredEndings);
     }
@@ -3442,6 +3453,143 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Equal(IcicleErrorCodes.BadState, err.Code);
         Assert.Equal(propToml, text);
         Assert.False(overrides is null || overrides.IsEmpty);
+    }
+
+    private sealed record HeldApply(App App, ProtocolClient Client, HeldReadSource Source, MemoryAssetSource Files, Entity Inst, ComponentDefinition Health);
+
+    /// <summary>Instance "inst" of writable assets/prop.scene ("hull" and "deck"), with an override of hull's hp to 35.</summary>
+    private static async Task<HeldApply> StartHeldApplyAsync(string plugin, Task? holdDisposal = null)
+    {
+        var (reqBase, health, _, _, _, _, _, _) = MakeTestComponents();
+        const string propToml = """
+            id = "a800000003"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+
+            [[entities]]
+            id = "hull"
+            [entities.components."game.Health"]
+            hp = 80.0
+            maxHp = 120.0
+
+            [[entities]]
+            id = "deck"
+            [entities.components."game.Health"]
+            hp = 50.0
+            maxHp = 120.0
+            """;
+        var files = MemoryAssetSource.FromText("game.writable", new Dictionary<string, string> { ["assets/prop.scene"] = propToml });
+        var source = new HeldReadSource(files);
+        var app = App.Create(new AppOptions(
+            Plugins: [new PluginDefinition(
+                plugin,
+                requires: [InspectionPlugin.Instance],
+                register: [reqBase, health, source],
+                dispose: holdDisposal is null ? null : (_, _) => new ValueTask(holdDisposal))],
+            Mode: AppMode.Edit));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var propHandle = app.Assets.Load("icicle.scene:assets/prop.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+        var inst = app.World.Spawn(CoreComponents.SceneId.Init("inst"), SceneComponents.SceneInstance.Init(("scene", propHandle)));
+        app.Step(1.0 / 60.0);
+        await MutateHpAsync(client, app.World.FindBySceneId("inst/hull")!.Value, 35.0);
+        return new HeldApply(app, client, source, files, inst, health);
+    }
+
+    private static Task MutateHpAsync(ProtocolClient client, Entity entity, double hp) =>
+        client.ApplyWorldOpsAsync(new JsonArray(new JsonObject
+        {
+            ["op"] = "mutate",
+            ["entity"] = entity.Raw,
+            ["components"] = new JsonObject { ["game.Health"] = new JsonObject { ["hp"] = hp } },
+        }));
+
+    [Fact]
+    public async Task ApplyToSourceWhoseReloadFailsReportsTheWriteAndClearsTheOverridesTheFileNowHolds()
+    {
+        var f = await StartHeldApplyAsync("game.apply_reload_fails");
+        await using var app = f.App;
+        f.Source.Written = () => f.Source.FailNextRead(new IOException("the disk went away"));
+
+        var err = await Assert.ThrowsAsync<IcicleError>(() => f.Client.CallAsync("scene.instance_apply_to_source", new JsonObject { ["entity"] = f.Inst.Raw }));
+
+        Assert.Equal(IcicleErrorCodes.BadState, err.Code);
+        Assert.Equal(
+            "Wrote assets/prop.scene, but reloading icicle.scene:a800000003 failed: the disk went away; its applied overrides are now in the file.",
+            err.Message);
+        Assert.True(err.Data!["written"]!.GetValue<bool>());
+        Assert.Equal("assets/prop.scene", err.Data["path"]!.GetValue<string>());
+        Assert.Null(app.World.GetObject<SceneOverrideSet>(f.Inst, SceneComponents.SceneOverrides));
+        Assert.Contains("hp = 35", Encoding.UTF8.GetString(await f.Files.ReadAsync("assets/prop.scene")), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ApplyToSourceCanceledAfterItsWriteStillReloadsAndClearsTheAppliedOverrides()
+    {
+        var f = await StartHeldApplyAsync("game.apply_canceled");
+        await using var app = f.App;
+        TaskCompletionSource? release = null;
+        f.Source.Written = () => release = f.Source.HoldNextRead();
+        using var cts = new CancellationTokenSource();
+
+        var call = SceneOverrides.ApplyToSourceAsync(new InspectionContext(app, new InspectionConnection(CancellationToken: cts.Token)), f.Inst, null, null);
+        await f.Source.Reading.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await cts.CancelAsync();
+        release!.SetResult();
+        var applied = await call.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(applied.Applied);
+        Assert.Null(app.World.GetObject<SceneOverrideSet>(f.Inst, SceneComponents.SceneOverrides));
+        app.Step(1.0 / 60.0);
+        Assert.Null(app.World.GetObject<SceneOverrideSet>(f.Inst, SceneComponents.SceneOverrides));
+        Assert.Equal(35f, (float)app.World.Get(app.World.FindBySceneId("inst/hull")!.Value, f.Health)!["hp"]!);
+    }
+
+    [Fact]
+    public async Task ApplyToSourceKeepsAnOverrideEditMadeWhileItsWrittenSceneReloads()
+    {
+        var f = await StartHeldApplyAsync("game.apply_concurrent_edit");
+        await using var app = f.App;
+        TaskCompletionSource? release = null;
+        f.Source.Written = () => release = f.Source.HoldNextRead();
+
+        var call = f.Client.CallAsync("scene.instance_apply_to_source", new JsonObject { ["entity"] = f.Inst.Raw });
+        await f.Source.Reading.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await MutateHpAsync(f.Client, app.World.FindBySceneId("inst/deck")!.Value, 20.0);
+        release!.SetResult();
+        await call.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var left = app.World.GetObject<SceneOverrideSet>(f.Inst, SceneComponents.SceneOverrides)!;
+        Assert.Equal(["deck"], left.Entities.Keys);
+        Assert.Equal(20.0, ((JsonObject)left.Entities["deck"].Set["game.Health"]!)["hp"]!.GetValue<double>());
+        Assert.DoesNotContain("hp = 20", Encoding.UTF8.GetString(await f.Files.ReadAsync("assets/prop.scene")), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ApplyToSourceThatResumesAfterItsWriteOnceDisposalBeganReportsTheWrite()
+    {
+        // Disposal has begun but released nothing while this Plugin's dispose waits.
+        var holdDisposal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var f = await StartHeldApplyAsync("game.apply_closed", holdDisposal.Task);
+        TaskCompletionSource? release = null;
+        f.Source.Written = () => release = f.Source.HoldNextRead();
+
+        var call = f.Client.CallAsync("scene.instance_apply_to_source", new JsonObject { ["entity"] = f.Inst.Raw });
+        await f.Source.Reading.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var disposing = f.App.DisposeAsync().AsTask();
+        release!.SetResult();
+        var err = await Assert.ThrowsAsync<IcicleError>(() => call);
+        holdDisposal.SetResult();
+        await disposing.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(IcicleErrorCodes.BadState, err.Code);
+        Assert.Equal("Wrote assets/prop.scene; the App closed before its reload applied.", err.Message);
+        Assert.True(err.Data!["written"]!.GetValue<bool>());
+        Assert.Contains("hp = 35", Encoding.UTF8.GetString(await f.Files.ReadAsync("assets/prop.scene")), StringComparison.Ordinal);
     }
 
     [Fact]

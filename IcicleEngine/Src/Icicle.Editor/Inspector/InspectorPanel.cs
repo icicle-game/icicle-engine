@@ -950,7 +950,16 @@ public sealed partial class InspectorPanel : IEditorPanel
                     {
                         var req = new JsonObject { ["entity"] = targetId };
                         if (comp is not null) req["component"] = comp;
-                        await ctx.CallAsync(ctx.World, "scene.instance_apply_to_source", req);
+                        try
+                        {
+                            await ctx.CallAsync(ctx.World, "scene.instance_apply_to_source", req);
+                        }
+                        catch (IcicleError ex) when (JsonNodeHelpers.TryGetBool(ex.Data?["written"], out var written) && written)
+                        {
+                            // The source file changed even though its reload failed, so older Undo entries no longer apply.
+                            appliedAny = true;
+                            throw;
+                        }
                         appliedAny = true;
                     }
                     ctx.Status(static m => m.Get(I18nKeys.InspectorAppliedToSource));
