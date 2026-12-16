@@ -94,6 +94,9 @@ public sealed class EditorCliTests : IDisposable
             startScene = "icicle.scene:sc00000001"
             assets = "assets"
             code = "src"
+            
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
             """);
         await File.WriteAllTextAsync(Path.Combine(projectDir, "src", "Game.cs.uid"), "id = \"gm00000001\"\n");
         await File.WriteAllTextAsync(Path.Combine(projectDir, "assets", "scenes", "main.scene"), """
@@ -708,6 +711,9 @@ public sealed class EditorCliTests : IDisposable
             startScene = "icicle.scene:assets/scenes/main.scene"
             assets = "assets"
             code = "src"
+            
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
             """);
         File.WriteAllText(Path.Combine(root, "src", "Game.cs"), """
             using Icicle.Core;

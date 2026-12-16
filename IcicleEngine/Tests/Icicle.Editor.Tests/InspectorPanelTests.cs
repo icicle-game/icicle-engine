@@ -1412,6 +1412,7 @@ public sealed class InspectorPanelTests
     {
         var rpcCalls = new List<(string Method, JsonObject Params)>();
         var failNextRevert = false;
+        IcicleError? failNextApply = null;
         var rpc = new CorePanelTestHarness.RecordingRpc();
         rpc.Handler = (_, method, p) =>
         {
@@ -1528,6 +1529,11 @@ public sealed class InspectorPanelTests
                     });
                 }
                 case "scene.instance_apply_to_source":
+                    if (failNextApply is { } applyError)
+                    {
+                        failNextApply = null;
+                        throw applyError;
+                    }
                     return Task.FromResult<JsonNode?>(new JsonObject { ["applied"] = true });
                 default:
                     return Task.FromResult<JsonNode?>(new JsonObject());
@@ -1597,6 +1603,18 @@ public sealed class InspectorPanelTests
             .ToArray();
         Assert.Equal(["prop/lamp"], applyEntities);
         Assert.False(main.Undo.CanUndo, "Apply to source must clear invalidated entity undo entries.");
+
+        // 4. An apply that fails before it writes keeps Undo; one that wrote the file and then failed clears it.
+        Assert.True((await registry.RunAsync("inspector.revert-override", new JsonObject { ["component"] = "icicle.PointLight" }, CommandSource.Protocol)).Ok);
+        failNextApply = new IcicleError(IcicleErrorCodes.Forbidden, "Source Scene \"assets/prop.scene\" is read-only.");
+        Assert.False((await registry.RunAsync("inspector.apply-overrides-to-source", new JsonObject { ["component"] = "icicle.PointLight" }, CommandSource.Protocol)).Ok);
+        Assert.True(main.Undo.CanUndo);
+        failNextApply = new IcicleError(
+            IcicleErrorCodes.BadState,
+            "Wrote assets/prop.scene, but reloading icicle.scene:assets/prop.scene failed: unreadable; its applied overrides are now in the file.",
+            new JsonObject { ["file"] = "assets/prop.scene", ["written"] = true });
+        Assert.False((await registry.RunAsync("inspector.apply-overrides-to-source", new JsonObject { ["component"] = "icicle.PointLight" }, CommandSource.Protocol)).Ok);
+        Assert.False(main.Undo.CanUndo, "An apply that wrote the source must clear Undo even when its reload failed.");
     }
 
     [Fact]

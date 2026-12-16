@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Editor.Commands;
 using Icicle.Editor.Dock;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Protocol;
@@ -617,6 +618,123 @@ public sealed partial class EditorPluginTests
         }
     }
 
+    [Fact]
+    public async Task UndoAndTheConsolesPlaySourceFollowTheShownAppInTheStepsThatStartAndStopPlay()
+    {
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession());
+        await using (app)
+        {
+            StepAndLayout(app, 3);
+            await RunCmdAsync(send, "entity.create-empty");
+            await RunCmdAsync(send, "entity.create-empty");
+            var raw = RawSend(app);
+
+            static async Task<bool> RanAsync(Task<JsonNode?> call)
+            {
+                try
+                {
+                    await call.WaitAsync(TimeSpan.FromSeconds(5));
+                    return true;
+                }
+                catch (IcicleError)
+                {
+                    return false;
+                }
+            }
+
+            // The probes queue behind the toggle, so they run in the Step that starts or stops Play, before the Editor shows it.
+            async Task<(bool Undo, bool PlayLog)> ProbeAsync(string? toggle = null)
+            {
+                var toggled = toggle is null ? Task.FromResult<JsonNode?>(null) : RunCmdAsync(raw, toggle);
+                var undo = RanAsync(RunCmdAsync(raw, "edit.undo"));
+                var playLog = RanAsync(RunCmdAsync(raw, "console.source", new JsonObject { ["source"] = "play" }));
+                StepAndLayout(app, 1);
+                await toggled.WaitAsync(TimeSpan.FromSeconds(5));
+                return (await undo, await playLog);
+            }
+
+            Assert.Equal((true, false), await ProbeAsync("play.toggle"));
+            Assert.Equal((false, true), await ProbeAsync());
+            Assert.Equal((false, true), await ProbeAsync("play.toggle"));
+            Assert.Equal((true, false), await ProbeAsync());
+            Assert.Equal(0, (await RpcAsync(send, EditorRpcMethods.State))!["undo"]!["depth"]!.GetValue<int>());
+        }
+    }
+
+    [Fact]
+    public async Task PlayRebuildsChangedCodeBeforeCloningMain_AndNoRebuildStartsWhileThePlayAppIsCreatedOrRuns()
+    {
+        var created = new TaskCompletionSource();
+        var mainHost = new FakeMainHost { CreateAppGate = created };
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), mainHost: mainHost);
+        await using (app)
+        {
+            StepAndLayout(app, 3);
+            int Calls(string method) => mainHost.MainCalls.Count(c => c["method"]!.GetValue<string>() == method);
+            void StepUntil(Func<bool> done)
+            {
+                for (var i = 0; i < 200 && !done(); i++) StepAndLayout(app, 1);
+                Assert.True(done());
+            }
+            // The rebuild check runs on every answer to the Editor's poll of host.apps.
+            void StepUntilCodeIsPolled()
+            {
+                var polled = Calls("host.apps");
+                StepUntil(() => Calls("host.apps") > polled);
+            }
+
+            mainHost.CodeChanges = 1;
+            var started = RunCmdAsync(RawSend(app), "play.toggle");
+            StepUntil(() => Calls("host.create_app") == 1);
+            Assert.Equal(1, Calls("host.rebuild_app"));
+
+            mainHost.CodeChanges = 2;
+            StepUntilCodeIsPolled();
+            Assert.Equal(1, Calls("host.rebuild_app"));
+            var asked = await Assert.ThrowsAsync<IcicleError>(() => RunCmdAsync(send, "project.rebuild"));
+            Assert.Equal(CommandErrorCodes.CommandDisabled, asked.Code);
+
+            created.SetResult();
+            // The reply reaches the pump through a pool thread, so it can take more than one Step.
+            for (var i = 0; i < 100 && !started.IsCompleted; i++)
+            {
+                StepAndLayout(app, 1);
+                await Task.WhenAny(started, Task.Delay(50));
+            }
+            await started.WaitAsync(TimeSpan.FromSeconds(1));
+            StepUntilCodeIsPolled();
+            Assert.Equal(1, Calls("host.rebuild_app"));
+
+            await RunCmdAsync(send, "play.toggle");
+            StepUntil(() => Calls("host.rebuild_app") == 2);
+        }
+    }
+
+    [Fact]
+    public async Task PlayIsRefusedWithTheBuildErrorWhileTheLatestCodeDoesNotBuild()
+    {
+        var mainHost = new FakeMainHost { CodeChanges = 1, BuildError = "CS1002: ; expected" };
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), mainHost: mainHost);
+        await using (app)
+        {
+            StepAndLayout(app, 3);
+            int Calls(string method) => mainHost.MainCalls.Count(c => c["method"]!.GetValue<string>() == method);
+
+            var refused = await Assert.ThrowsAsync<IcicleError>(() => RunCmdAsync(send, "play.toggle"));
+            Assert.Equal(CommandErrorCodes.CommandFailed, refused.Code);
+            Assert.Contains("CS1002: ; expected", refused.Message);
+            Assert.Equal(0, Calls("host.create_app"));
+            var state = (await RpcAsync(send, EditorRpcMethods.State))!;
+            Assert.Equal("stopped", state["play"]!.GetValue<string>());
+            Assert.Contains(state["toasts"]!.AsArray(), t => t!["detail"]?.GetValue<string>() == "CS1002: ; expected");
+
+            mainHost.BuildError = null;
+            mainHost.CodeChanges = 2;
+            await RunCmdAsync(send, "play.toggle");
+            Assert.Equal(1, Calls("host.create_app"));
+        }
+    }
+
     private static Task<JsonNode?> KeyAsync(ProtocolSend send, string code, string key) =>
         RpcAsync(send, EditorRpcMethods.Input, new JsonObject
         {
@@ -832,6 +950,15 @@ public sealed partial class EditorPluginTests
         /// <summary>When set, world.apply answers only once this completes.</summary>
         public TaskCompletionSource? WorldApplyGate { get; set; }
 
+        /// <summary>When set, host.create_app answers only once this completes.</summary>
+        public TaskCompletionSource? CreateAppGate { get; init; }
+
+        /// <summary>The code change count host.apps reports for main; zero reports no change.</summary>
+        public int CodeChanges { get; set; }
+
+        /// <summary>When set, host.rebuild_app fails and host.apps reports this as main's last build error.</summary>
+        public string? BuildError { get; set; }
+
         public async Task<string?> Send(string raw, CancellationToken ct = default)
         {
             var call = JsonNode.Parse(raw)!.AsObject();
@@ -849,6 +976,8 @@ public sealed partial class EditorPluginTests
             }
             if (WorldApplyGate is { } applyGate && method == "world.apply")
                 await applyGate.Task;
+            if (CreateAppGate is { } createGate && method == "host.create_app")
+                await createGate.Task;
             return await HandleAsync(raw);
         }
 
@@ -860,6 +989,15 @@ public sealed partial class EditorPluginTests
             var id = req["id"]?.DeepClone();
             var method = req["method"]!.GetValue<string>();
             var p = req["params"] as JsonObject ?? new JsonObject();
+            if (method == "host.rebuild_app" && BuildError is not null)
+            {
+                return Task.FromResult<string?>(new JsonObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = id,
+                    ["error"] = new JsonObject { ["code"] = -32010, ["message"] = "build failed" },
+                }.ToJsonString());
+            }
 
             JsonNode? result = method switch
             {
@@ -878,7 +1016,8 @@ public sealed partial class EditorPluginTests
                     ["startScene"] = "assets/main.scene",
                     ["startScenePath"] = "assets/main.scene",
                 },
-                "host.apps" => new JsonObject { ["apps"] = new JsonArray() },
+                "host.apps" => new JsonArray(
+                    (JsonNode)new JsonObject { ["appId"] = "main", ["instance"] = "i1", ["codeChanges"] = CodeChanges, ["lastError"] = BuildError }),
                 "world.changes" => new JsonObject
                 {
                     ["cursor"] = "1.0",

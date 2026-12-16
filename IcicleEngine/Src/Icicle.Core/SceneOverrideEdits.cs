@@ -186,9 +186,12 @@ public static partial class SceneOverrides
     /// <summary>
     /// Merges the overrides matching <paramref name="target"/> (default: the member <paramref name="entity"/> is) and
     /// <paramref name="component"/> into the instance's writable source <c>.scene</c> file, keeping its Asset Id and folding
-    /// into <c>overrides</c> for a Scene Variant. The reloaded Scene is committed before the applied overrides are cleared,
-    /// so edits made before the next Step diff against the new Scene. After each await it touches the World and Assets
-    /// only between Steps of <paramref name="ctx"/>'s App, checking first that the instance is still there.
+    /// into <c>overrides</c> for a Scene Variant. The written file is the commit point: after it the call ignores
+    /// cancellation, and the reloaded Scene is committed before the applied overrides are cleared, so edits made before
+    /// the next Step diff against the new Scene. The overrides are cleared even when the reload fails, which then throws
+    /// BadState. Every error after the write carries <c>data.file</c> and <c>data.written</c>. After each await it touches
+    /// the World and Assets only between Steps of
+    /// <paramref name="ctx"/>'s App, checking first that the instance is still there.
     /// </summary>
     internal static async Task<SourceApply> ApplyToSourceAsync(InspectionContext ctx, Entity entity, string? target, string? component)
     {
@@ -228,7 +231,7 @@ public static partial class SceneOverrides
         if (priorOv is null || priorOv.IsEmpty) return new SourceApply(instance, filePath, info.Ref, false, false);
 
         var paths = ScenePathMap.Of(world, instance);
-        var (toApply, remaining) = Resolving(() => SplitOverrides(priorOv, target, component, field: null, paths));
+        var (toApply, _) = Resolving(() => SplitOverrides(priorOv, target, component, field: null, paths));
         if (toApply.IsEmpty) return new SourceApply(instance, filePath, info.Ref, false, true);
 
         var sourceBytes = await assets.ReadFileAsync(filePath, cancellationToken).ConfigureAwait(false);
@@ -242,25 +245,116 @@ public static partial class SceneOverrides
             var text = SceneCodec.SceneText(updatedSourceDoc, world.Registry);
             return existingId is null ? text : AssetId.WithAssetId(text, existingId);
         });
+        // The reload decodes the file with ParseRaw, so text that would fail there is never written.
+        _ = SceneCodec.ParseRaw(toml);
         await assets.WriteFileAsync(filePath, Encoding.UTF8.GetBytes(toml), cancellationToken).ConfigureAwait(false);
 
-        ctx.BetweenSteps(() => assets.Reload(info.Ref));
-        await assets.SettledAsync(cancellationToken).ConfigureAwait(false);
-        return ctx.BetweenSteps(() =>
+        // The written file is the commit point: from here the reload runs to its end even when the call is canceled,
+        // and every error tells the caller that the file changed.
+        try
         {
-            RequireInstance(world, instance);
-            var eventWriter = world.Registry.GetEntry(MessageDefinition.Kind, CoreMessages.AssetEvent.Id) is not null
-                ? new MessageWriter(world.Messages.Write, CoreMessages.AssetEvent)
-                : null;
-            assets.ApplyPending(eventWriter);
+            AfterWrite(ctx, filePath, () => assets.Reload(info.Ref));
+            await assets.SettledAsync().ConfigureAwait(false);
+            return AfterWrite(ctx, filePath, () =>
+            {
+                RequireInstance(world, instance);
+                var eventWriter = world.Registry.GetEntry(MessageDefinition.Kind, CoreMessages.AssetEvent.Id) is not null
+                    ? new MessageWriter(world.Messages.Write, CoreMessages.AssetEvent)
+                    : null;
+                assets.ApplyPending(eventWriter);
 
-            if (remaining.IsEmpty)
-                world.Remove(instance, SceneComponents.SceneOverrides);
-            else
-                world.Insert(instance, SceneComponents.SceneOverrides.Init(remaining));
-            SceneSpawn.KeepSpawn(world, instance);
-            return new SourceApply(instance, filePath, info.Ref, true, !remaining.IsEmpty);
-        });
+                // The file holds the applied overrides whether or not its reload worked; edits made since the split stay.
+                var live = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides) ?? SceneOverrideSet.Empty;
+                var remaining = Unwritten(live, toApply);
+                if (remaining.IsEmpty)
+                    world.Remove(instance, SceneComponents.SceneOverrides);
+                else
+                    world.Insert(instance, SceneComponents.SceneOverrides.Init(remaining));
+                SceneSpawn.KeepSpawn(world, instance);
+
+                var reloaded = assets.GetInfo(sceneHandle)!;
+                if (reloaded.State != AssetState.Ready)
+                {
+                    throw new IcicleError(
+                        IcicleErrorCodes.BadState,
+                        $"Wrote {filePath}, but reloading {info.Ref} failed: {reloaded.Error ?? reloaded.State.ToWireName()}; its applied overrides are now in the file.");
+                }
+                return new SourceApply(instance, filePath, info.Ref, true, !remaining.IsEmpty);
+            });
+        }
+        catch (Exception ex)
+        {
+            throw Written(filePath, ex);
+        }
+    }
+
+    /// <summary>
+    /// Runs <paramref name="section"/> between Steps after <paramref name="path"/> was written, like
+    /// <see cref="InspectionContext.BetweenSteps{T}(Func{T})"/>; once the App's disposal began it reports the write instead.
+    /// </summary>
+    private static T AfterWrite<T>(InspectionContext ctx, string path, Func<T> section)
+    {
+        T result = default!;
+        return ctx.App.TryBetweenSteps(() => result = section())
+            ? result
+            : throw new IcicleError(IcicleErrorCodes.BadState, $"Wrote {path}; the App closed before its reload applied.");
+    }
+
+    /// <summary>
+    /// <paramref name="error"/>, raised after <paramref name="file"/> was written, with <c>data.file</c> and
+    /// <c>data.written</c> so the caller knows the file changed; any other exception becomes a method failure.
+    /// </summary>
+    private static IcicleError Written(string file, Exception error)
+    {
+        var known = error as IcicleError;
+        var data = known?.Data is { } d ? (JsonObject)d.DeepClone() : new JsonObject();
+        data["file"] = file;
+        data["written"] = true;
+        return known is null
+            ? new IcicleError(IcicleErrorCodes.MethodFailed, error.Message, data, innerException: error)
+            : new IcicleError(known.Code, known.Message, data, known.Hint, known.Path, known.Candidates, known.JsonRpcCode, error);
+    }
+
+    /// <summary>
+    /// <paramref name="live"/> without what <paramref name="written"/> holds unchanged: per field of a set Component, per
+    /// added or removed Component, and whole removed and added Entities. An added Component or Entity edited since it
+    /// was written stays whole.
+    /// </summary>
+    private static SceneOverrideSet Unwritten(SceneOverrideSet live, SceneOverrideSet written)
+    {
+        static Dictionary<string, JsonNode?> ChangedSets(IReadOnlyDictionary<string, JsonNode?> now, IReadOnlyDictionary<string, JsonNode?> then)
+        {
+            var left = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
+            foreach (var (cid, value) in now)
+            {
+                if (!then.TryGetValue(cid, out var was))
+                    left[cid] = value;
+                else if (value is JsonObject fields && was is JsonObject wasFields)
+                    left[cid] = new JsonObject(fields
+                        .Where(f => !wasFields.TryGetPropertyValue(f.Key, out var w) || !JsonNode.DeepEquals(f.Value, w))
+                        .Select(static f => KeyValuePair.Create(f.Key, f.Value?.DeepClone())));
+                else if (!JsonNode.DeepEquals(value, was))
+                    left[cid] = value;
+            }
+            return left;
+        }
+
+        static Dictionary<string, JsonNode?> ChangedAdds(IReadOnlyDictionary<string, JsonNode?> now, IReadOnlyDictionary<string, JsonNode?> then) =>
+            now.Where(kv => !then.TryGetValue(kv.Key, out var was) || !JsonNode.DeepEquals(kv.Value, was))
+                .ToDictionary(StringComparer.Ordinal);
+
+        var entities = new Dictionary<string, SceneEntityOverride>(StringComparer.Ordinal);
+        foreach (var (path, ov) in live.Entities)
+        {
+            entities[path] = written.Entities.TryGetValue(path, out var was)
+                ? new SceneEntityOverride(ChangedSets(ov.Set, was.Set), ChangedAdds(ov.Add, was.Add), [.. ov.Remove.Except(was.Remove, StringComparer.Ordinal)])
+                : ov;
+        }
+        return new SceneOverrideSet(
+            live.Versions,
+            entities,
+            [.. live.RemovedEntities.Except(written.RemovedEntities, StringComparer.Ordinal)],
+            [.. live.AddedEntities.Where(a => !written.AddedEntities.Any(w => JsonNode.DeepEquals(a.ToJson(), w.ToJson())))]);
     }
 
     /// <summary>
@@ -449,13 +543,14 @@ public static partial class SceneOverrides
 
     /// <summary>
     /// Restores <paramref name="snapshot"/> after <paramref name="failure"/> and throws the error to report: a SceneError
-    /// as invalid params, or <see cref="IcicleErrorCodes.BadState"/> with both messages when the restore failed too.
+    /// as invalid params, or <see cref="IcicleErrorCodes.BadState"/> with both messages, naming the instance left unspawned,
+    /// when the restore could not respawn it.
     /// </summary>
     private static void RollBack(EditSnapshot snapshot, Exception failure, bool respawning = false)
     {
-        if (snapshot.Restore(respawning) is { } notRestored)
+        if (snapshot.Restore(respawning) is { } unspawned)
         {
-            throw IcicleError.NotUndone("The Scene Overrides edit", "respawn its Scene Instance as before", failure, notRestored);
+            throw IcicleError.LeftUnspawned("The Scene Overrides edit", "respawn its Scene Instance as before", failure, unspawned);
         }
         if (failure is SceneError scene) throw scene.ToInvalidParams();
         if (failure is SceneNotReadyException notReady) throw NotReady(notReady);
@@ -475,10 +570,16 @@ public static partial class SceneOverrides
     private static IcicleError NotReady(SceneNotReadyException ex) => new(IcicleErrorCodes.BadState, ex.Message, innerException: ex);
 
     /// <summary>
+    /// A Scene Instance that <see cref="EditSnapshot.Restore"/> could not respawn from its restored overrides, and why
+    /// (<see cref="Error"/> is the exception, when it threw). It is left unspawned, retried whenever a Scene loads.
+    /// </summary>
+    internal readonly record struct Unspawned(Entity Instance, string Why, Exception? Error);
+
+    /// <summary>
     /// What a Scene Instance edit may change, captured before it changes: member Component values, and each touched
     /// Scene Instance owner's <c>icicle.SceneOverrides</c> and <c>icicle.SpawnedScene</c>. <see cref="Restore"/> puts all
     /// of it back; an owner whose subtree the edit replaced is respawned from the restored overrides, or emptied when it
-    /// had no spawn.
+    /// had no spawn, or left unspawned when it cannot be respawned.
     /// </summary>
     internal sealed class EditSnapshot(World world)
     {
@@ -517,13 +618,14 @@ public static partial class SceneOverrides
         }
 
         /// <summary>
-        /// Puts every captured value back on the Entities still alive. Returns the error of a subtree that could not be
-        /// respawned from its restored overrides; every other value is restored regardless. <paramref name="respawning"/>
-        /// says the failure interrupted a respawn, so a replaced subtree is respawned even from overrides that hash the same.
+        /// Puts every captured value back on the Entities still alive. A subtree that cannot be respawned from its restored
+        /// overrides is despawned and its instance recorded as unspawned, like one that cannot spawn at load; the first such
+        /// instance is returned. Every other value is restored regardless. <paramref name="respawning"/> says the failure
+        /// interrupted a respawn, so a replaced subtree is respawned even from overrides that hash the same.
         /// </summary>
-        internal Exception? Restore(bool respawning = false)
+        internal Unspawned? Restore(bool respawning = false)
         {
-            Exception? notRestored = null;
+            Unspawned? unspawned = null;
             for (var i = _members.Count - 1; i >= 0; i--) Put(_members[i]);
             foreach (var (overrides, spawned) in _owners)
             {
@@ -535,19 +637,36 @@ public static partial class SceneOverrides
                 if (live is not null && (uint)live["spawn"]! != SpawnOf(spawned) && (respawning || (uint)live["overrideHash"]! != restoredHash))
                 {
                     // The edit replaced the subtree, and it is either half spawned or spawned from other overrides.
-                    if (SpawnOf(spawned) != 0u)
-                    {
-                        try { SceneCodec.TryRespawnSceneInstance(world, instance, allowInitialSpawn: true); }
-                        catch (Exception ex) { notRestored ??= ex; }
-                    }
-                    else
+                    if (SpawnOf(spawned) == 0u)
                     {
                         SceneCodec.DespawnChildren(world, instance);
+                    }
+                    else if (Respawn(instance) is { } failed)
+                    {
+                        // The old record would describe a subtree the World no longer holds.
+                        SceneCodec.DespawnChildren(world, instance);
+                        if (world.Get(instance, SceneComponents.SceneInstance) is not null) SceneSpawn.RecordUnspawned(world, instance);
+                        unspawned ??= failed;
+                        continue;
                     }
                 }
                 Put(spawned);
             }
-            return notRestored;
+            return unspawned;
+        }
+
+        private Unspawned? Respawn(Entity instance)
+        {
+            try
+            {
+                return SceneCodec.TryRespawnSceneInstance(world, instance, allowInitialSpawn: true)
+                    ? null
+                    : new Unspawned(instance, "a Scene it needs is not ready", null);
+            }
+            catch (Exception ex)
+            {
+                return new Unspawned(instance, ex.Message, ex);
+            }
         }
 
         private static uint SpawnOf(PriorComponent spawned) =>

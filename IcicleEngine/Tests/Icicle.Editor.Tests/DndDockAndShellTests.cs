@@ -64,7 +64,7 @@ public sealed class DndDockAndShellTests
             return Pending;
         }
 
-        public void Frame(PanelFrame frame) => Calls.Add(FormattableString.Invariant($"frame {frame.Dt} {frame.Now} {frame.Visible} {frame.Play}"));
+        public void Frame(PanelFrame frame) => Calls.Add(FormattableString.Invariant($"frame {frame.Dt} {frame.Now} {frame.Visible}"));
         public void WorldChanged(AppSession app, IReadOnlySet<string>? components) =>
             Calls.Add($"world {app.Id} {(components is null ? "all" : string.Join(',', components))}");
 
@@ -517,7 +517,7 @@ public sealed class DndDockAndShellTests
         opening.SetResult();
         await opened;
 
-        panels.Frame(0.5, 100.0, PlayState.Paused);
+        panels.Frame(0.5, 100.0);
         panels.WorldChanged(Answering(_ => null), new HashSet<string>(StringComparer.Ordinal) { "icicle.Transform" });
         await panels.CancelGesturesAsync();
         var state = new JsonObject();
@@ -528,7 +528,7 @@ public sealed class DndDockAndShellTests
             "register",
             "configure {\"grid\":true}",
             "opened",
-            $"frame 0.5 100 {visible} Paused",
+            $"frame 0.5 100 {visible}",
             "world main icicle.Transform",
             "cancel",
         ];

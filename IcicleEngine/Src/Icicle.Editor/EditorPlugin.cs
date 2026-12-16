@@ -281,11 +281,7 @@ public static class EditorPlugin
                 Game: _game,
                 Save: SaveSettingAsync,
                 Changed: RebuildShell,
-                Leaving: async () =>
-                {
-                    await CancelGesturesAsync();
-                    await _code.CurrentAsync();
-                },
+                Leaving: LeavingAsync,
                 Toast: AddToast));
             _play.OnEntered(HandlePlayStarted);
             _play.OnLeft(HandlePlayStopped);
@@ -304,7 +300,7 @@ public static class EditorPlugin
                     LogSource.Editor => _self.Cache,
                     _ => _main.Cache,
                 },
-                Playing: () => _play.State != PlayState.Stopped,
+                Playing: () => _play.Playing,
                 Surface: () => _ui,
                 Menus: _menus,
                 Rebuild: RebuildShell,
@@ -595,7 +591,7 @@ public static class EditorPlugin
                             _menus.Frame();
                             if (OnStart()) return;
                             _dock.Frame(h => h - _chrome);
-                            _panels.Frame(dt, Now(), _play.State);
+                            _panels.Frame(dt, Now());
                             // Drops write to the Edit App, so they name its Windows.
                             _drops.Frame(
                                 i => ViewportPanel.Windows[i],
@@ -800,7 +796,7 @@ public static class EditorPlugin
             UndoCommands.Register(
                 _registry,
                 _main.Undo,
-                () => _play.State != PlayState.Stopped,
+                () => _play.Playing,
                 () => _inspector.MarkStale());
 
             _appearance.Register(_registry);
@@ -1131,14 +1127,22 @@ public static class EditorPlugin
             Rebuild();
         }
 
-        private bool IsCodeRebuildReady() => _play.State == PlayState.Stopped && !_moving && !IsGestureActive();
+        private bool IsCodeRebuildReady() => _play.Stopped && !_moving && !IsGestureActive();
 
         private Func<MessageCatalog, string>? CodeRebuildRefused() =>
             OnStart()
                 ? static m => m.Get(I18nKeys.CommandsRequiresProject)
-                : _play.State == PlayState.Stopped
+                : _play.Stopped
                     ? null
                     : static m => m.Get(I18nKeys.CommandsAvailableWhileNotPlaying);
+
+        private async Task LeavingAsync()
+        {
+            // Only a start clones main, so only a start waits for main to run the latest code, and may be refused.
+            var starting = _play.Stopped;
+            await CancelGesturesAsync();
+            if (starting) await _code.CurrentAsync();
+        }
 
         private void HandlePlayStarted()
         {
@@ -1564,7 +1568,7 @@ public static class EditorPlugin
                 ProjectOpen: projectOpen,
                 SceneOpen: !OnStart() && sceneOpen,
                 SceneDirty: sceneDirty,
-                PlayState: _play.State.ToProtocolString(),
+                PlayState: _play.ShownState.ToProtocolString(),
                 InputToGame: _gameView.InputToGame,
                 SelectionCount: _selection.Current.Ids.Length,
                 Flying: flying,

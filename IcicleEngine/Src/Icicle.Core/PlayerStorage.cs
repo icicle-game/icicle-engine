@@ -19,12 +19,11 @@ public sealed class PlayerStorage
 
     /// <summary>
     /// The storage a Project's Game sees on a host that keeps one store for every Project (mobile, Web): its keys under
-    /// <c>project/&lt;storage ID&gt;/</c>. A Project without a storage ID keeps the original key space.
+    /// <c>project/&lt;storage ID&gt;/</c>.
     /// </summary>
-    public static IHostStorage ForProject(IHostStorage backend, string? storageId)
+    public static IHostStorage ForProject(IHostStorage backend, string storageId)
     {
         ArgumentNullException.ThrowIfNull(backend);
-        if (storageId is null) return backend;
         return new Scope(backend, $"project/{Checked(storageId)}/");
     }
 

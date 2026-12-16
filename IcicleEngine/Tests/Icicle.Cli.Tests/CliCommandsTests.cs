@@ -434,6 +434,38 @@ public sealed class CliCommandsTests : IDisposable
     }
 
     [Fact]
+    public async Task IdsFixAddsStorageIdAndCheckReportsItsAbsence()
+    {
+        var projDir = CreateProject("no-storage-id");
+        var manifestPath = Path.Combine(projDir, "project.icicle");
+        const string idless = """
+            format = "icicle.project@2"
+            game = "icicle.script:gm10000001"
+            startScene = "icicle.scene:sc10000001"
+            assets = "assets"
+            code = "src"
+            """;
+        await File.WriteAllTextAsync(manifestPath, idless);
+
+        var (checkCode, _, checkErr) = await ExecAsync(["ids", projDir, "--check"]);
+        Assert.Equal(1, checkCode);
+        Assert.Contains("project.icicle: has no settings.storageId.", checkErr);
+        Assert.Equal(idless, await File.ReadAllTextAsync(manifestPath));
+
+        var (listCode, listOut, _) = await ExecAsync(["ids", projDir, "--list"]);
+        Assert.NotEqual(0, listCode);
+        Assert.Contains("icicle ids --fix", listOut);
+
+        var (fixCode, fixOut, _) = await ExecAsync(["ids", projDir, "--fix"]);
+        Assert.Equal(0, fixCode);
+        Assert.Contains("settings.storageId", fixOut);
+        var id = ProjectManifestCodec.FromToml(await File.ReadAllTextAsync(manifestPath)).StorageId;
+        Assert.Equal(0, (await ExecAsync(["ids", projDir, "--check"])).Code);
+        Assert.Equal(0, (await ExecAsync(["ids", projDir, "--fix"])).Code);
+        Assert.Equal(id, ProjectManifestCodec.FromToml(await File.ReadAllTextAsync(manifestPath)).StorageId);
+    }
+
+    [Fact]
     public async Task NewCommandCopiesTemplateAndStripsMonorepoExampleFiles()
     {
         var out3d = Path.Combine(_tempRoot, "my-3d");
@@ -726,6 +758,9 @@ public sealed class CliCommandsTests : IDisposable
               startScene = "icicle.scene:sc10000001"
               assets = "assets"
               code = "src"
+              
+              [settings]
+              storageId = "0123456789abcdef0123456789abcdef"
               """
             : """
               format = "icicle.project@2"
@@ -733,6 +768,9 @@ public sealed class CliCommandsTests : IDisposable
               startScene = "icicle.scene:assets/scenes/main.scene"
               assets = "assets"
               code = "src"
+              
+              [settings]
+              storageId = "0123456789abcdef0123456789abcdef"
               """);
         File.WriteAllText(Path.Combine(root, "src", "SampleGame.cs"), """
             using Icicle.Core;

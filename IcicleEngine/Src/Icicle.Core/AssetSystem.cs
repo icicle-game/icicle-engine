@@ -1193,7 +1193,7 @@ public sealed partial class AssetStore : IDisposable
         }
 
         var changes = new List<(string Path, string? Id)>();
-        foreach (var (existingPath, _) in Index.Held().ToArray())
+        foreach (var (existingPath, _) in Index.Held())
         {
             if (!collected.ContainsKey(existingPath)) changes.Add((existingPath, null));
         }

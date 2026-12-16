@@ -3,3 +3,6 @@ game = "icicle.script:rx3ejv012v"
 assets = "Assets"
 code = "Src"
 startScene = "icicle.scene:jd5jtew29q"
+
+[settings]
+storageId = "f9afd86f5f7345a09157dcb448e0a169"

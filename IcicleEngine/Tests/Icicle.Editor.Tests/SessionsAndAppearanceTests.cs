@@ -294,6 +294,7 @@ public sealed class SessionsAndAppearanceTests
         play.Register(registry);
 
         Assert.Equal(PlayState.Stopped, play.State);
+        Assert.Equal(PlayState.Stopped, play.ShownState);
         Assert.False((await registry.RunAsync("play.pause")).Ok);
 
         // Configure focusGameView
@@ -307,6 +308,7 @@ public sealed class SessionsAndAppearanceTests
         var startOut = await registry.RunAsync("play.toggle");
         Assert.True(startOut.Ok);
         Assert.Equal(PlayState.Running, play.State);
+        Assert.Equal(PlayState.Stopped, play.ShownState);
         Assert.Empty(told);
         Assert.Same(main, play.Shown);
         Assert.Same(main, play.AppOf("#7"));
@@ -316,6 +318,7 @@ public sealed class SessionsAndAppearanceTests
         play.Frame(100.0);
         Assert.Equal(["entered:play:play:main"], told);
         Assert.True(play.Playing);
+        Assert.Equal(PlayState.Running, play.ShownState);
         await Task.Delay(20);
         Assert.Equal(1.5, play.Clock.Time, 3);
         Assert.Equal(42L, play.Clock.Frame);
@@ -323,12 +326,14 @@ public sealed class SessionsAndAppearanceTests
         // Pause -> Step -> Resume -> Stop
         Assert.True((await registry.RunAsync("play.pause")).Ok);
         Assert.Equal(PlayState.Paused, play.State);
+        Assert.Equal(PlayState.Paused, play.ShownState);
         Assert.True((await registry.RunAsync("play.step")).Ok);
         Assert.True((await registry.RunAsync("play.pause")).Ok);
         Assert.Equal(PlayState.Running, play.State);
 
         Assert.True((await registry.RunAsync("play.toggle")).Ok);
         Assert.Equal(PlayState.Stopped, play.State);
+        Assert.Equal(PlayState.Running, play.ShownState);
         Assert.Contains(calls, c => c.Method == "host.dispose_app");
 
         // A stop and a start between two frames are both told, in order.

@@ -22,9 +22,9 @@ public sealed class EditorPanels(IReadOnlyList<DockPanel> panels, Func<string, b
     /// <summary>Starts every panel's reset before awaiting any of them.</summary>
     public Task OpenedAsync() => Task.WhenAll([.. panels.Select(static p => p.Content.OpenedAsync())]);
 
-    public void Frame(double dt, double now, PlayState play)
+    public void Frame(double dt, double now)
     {
-        foreach (var p in panels) p.Content.Frame(new PanelFrame(dt, now, visible(p.Spec.Id), play));
+        foreach (var p in panels) p.Content.Frame(new PanelFrame(dt, now, visible(p.Spec.Id)));
     }
 
     public void WorldChanged(AppSession app, IReadOnlySet<string>? components)

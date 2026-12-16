@@ -20,7 +20,7 @@ namespace Icicle.Editor.Tests;
 
 public sealed class ViewportAndGamePanelTests
 {
-    private static PanelFrame Shown(double dt, double now) => new(dt, now, Visible: true, PlayState.Stopped);
+    private static PanelFrame Shown(double dt, double now) => new(dt, now, Visible: true);
 
     private static double[] MakeWorldTransform(Vector3 translation, double yaw = 0.0, double pitch = 0.0, Vector3? scale = null)
     {
@@ -1275,8 +1275,8 @@ public sealed class ViewportAndGamePanelTests
         {
             for (var i = 0; i < count; i++)
             {
-                panel.Frame(new PanelFrame(0.016, from + i * 100.0, sceneShown, PlayState.Stopped));
-                gameView.Frame(new PanelFrame(0.016, from + i * 100.0, gameShown, PlayState.Stopped));
+                panel.Frame(new PanelFrame(0.016, from + i * 100.0, sceneShown));
+                gameView.Frame(new PanelFrame(0.016, from + i * 100.0, gameShown));
                 CorePanelTestHarness.BuildTwoFrames(tree);
                 await Task.Delay(20);
             }
@@ -1292,7 +1292,7 @@ public sealed class ViewportAndGamePanelTests
         // Play starts with the Game panel hidden, so the Play App's main has no view; the Play world's first read
         // marks the viewport stale only once it shows the Play App, and it falls back to the saved Edit camera.
         await play.ToggleAsync(1000.0);
-        gameView.Frame(new PanelFrame(0.016, 1000.0, gameShown, PlayState.Stopped));
+        gameView.Frame(new PanelFrame(0.016, 1000.0, gameShown));
         panel.MarkStale();
         await FramesAsync(1000.0);
 

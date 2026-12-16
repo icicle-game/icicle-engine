@@ -268,8 +268,8 @@ public static partial class Launch
     public static IReadOnlyList<FlagSpec> IdsFlags { get; } =
     [
         new("list", "Print the Asset Id of each file instead", IsBoolean: true),
-        new("check", "Write nothing: list what is left to settle, broken references too, and exit 1 if any is", IsBoolean: true),
-        new("fix", "Let the file with the shortest path keep an Asset Id several files came with", IsBoolean: true),
+        new("check", "Write nothing: list what is left to settle, broken references and a missing storage ID too, and exit 1 if any is", IsBoolean: true),
+        new("fix", "Give project.icicle a storage ID if it has none, and let the file with the shortest path keep an Asset Id several files came with", IsBoolean: true),
     ];
 
     public static IReadOnlyList<FlagSpec> RpcFlags { get; } =

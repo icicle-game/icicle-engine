@@ -61,6 +61,7 @@ public sealed class ProfilerPanel : IEditorPanel
     private bool _passTiming;
     private bool _gpuUnavailable;
     private AppSession? _lastApp;
+    private AppSession? _joined;
     private int? _selectedStep;
     private int _era;
     private int _version;
@@ -274,13 +275,22 @@ public sealed class ProfilerPanel : IEditorPanel
         return Task.CompletedTask;
     }
 
-    /// <summary>Once per frame: reads the shown App's profiles while its tab is shown and recording; profiles arriving while it was hidden at the last frame are dropped.</summary>
+    /// <summary>
+    /// Once per frame: reads the shown App's profiles while its tab is shown and recording, and is joined to that App's
+    /// feed only then, so it never shows what the App made before it opened, while it was hidden, or while it was paused.
+    /// </summary>
     public void Frame(PanelFrame frame)
     {
         _shown = frame.Visible;
-        if (!_shown || !_recording) return;
+        var app = _shown && _recording ? _options.World() : null;
+        if (!ReferenceEquals(app, _joined))
+        {
+            _joined?.Profiles.Leave();
+            app?.Profiles.Join();
+            _joined = app;
+        }
+        if (app is null) return;
         var nowMs = frame.Now;
-        var app = _options.World();
         EnsureSubscribed(app);
         if (!ReferenceEquals(app, _lastApp))
         {

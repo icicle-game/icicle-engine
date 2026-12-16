@@ -385,10 +385,10 @@ public sealed class ConsoleAndProfilerTests
             {
                 case "perf.profiles":
                     polledCpu++;
-                    var c = polledCpu == 1 ? (JsonArray)cpuBatch.DeepClone() : new JsonArray();
+                    var c = polledCpu == 2 ? (JsonArray)cpuBatch.DeepClone() : new JsonArray();
                     return Task.FromResult<JsonNode?>(new JsonObject { ["cursor"] = cpuCursor, ["profiles"] = c });
                 case "render.gpu_profiles":
-                    var g = polledCpu == 1 ? (JsonArray)gpuBatch.DeepClone() : new JsonArray();
+                    var g = polledCpu == 2 ? (JsonArray)gpuBatch.DeepClone() : new JsonArray();
                     return Task.FromResult<JsonNode?>(new JsonObject
                     {
                         ["cursor"] = gpuCursor,
@@ -419,9 +419,8 @@ public sealed class ConsoleAndProfilerTests
         var emptyBuild = panel.Build(CreateBuildContext(registry));
         Assert.Equal("profiler-empty", emptyBuild.Key);
 
-        // Trigger poll and wait briefly for async RPC completion.
-        panel.Frame(new PanelFrame(0.016, 0.0, Visible: true, PlayState.Stopped));
-        await WaitUntilAsync(() => panel.State().Frames == 3);
+        // The first read only sets the cursors; the second brings the batch.
+        await FrameUntilAsync(panel, () => panel.State().Frames == 3);
 
         var st = panel.State();
         Assert.True(st.Recording);
@@ -504,8 +503,7 @@ public sealed class ConsoleAndProfilerTests
         var (registry, _, _) = CreateCommands();
         panel.Register(registry);
 
-        panel.Frame(new PanelFrame(0.016, 0.0, Visible: true, PlayState.Stopped));
-        await WaitUntilAsync(() => panel.State().Frames == ProfilerPanel.MaxFrames);
+        await FrameUntilAsync(panel, () => panel.State().Frames == ProfilerPanel.MaxFrames);
 
         // Oldest steps (1..15) were evicted.
         Assert.False((await registry.RunAsync("profiler.select-step", new JsonObject { ["step"] = 1 })).Ok);
@@ -515,6 +513,68 @@ public sealed class ConsoleAndProfilerTests
         tree.Build();
         tree.Layout();
         Assert.NotNull(tree.FindKey("gpu-unavail"));
+    }
+
+    [Fact]
+    public async Task AProfilerShowsOnlyStepsReadWhileItIsShownAndRecording()
+    {
+        // The App makes one Step before each Step Profiles read; it made 3 before the Profiler opened.
+        var made = 3L;
+        JsonObject Since(JsonObject? p, string ms)
+        {
+            var at = p?["since"]?.GetValue<long>() ?? 0;
+            var profiles = new JsonArray();
+            for (; at < made; at++) profiles.Add((JsonNode?)new JsonObject { ["step"] = at, [ms] = 1.0 });
+            return new JsonObject { ["cursor"] = at, ["profiles"] = profiles };
+        }
+        var session = CreateRpcSession("main", (method, p) =>
+        {
+            if (method == "perf.profiles") made++;
+            return Task.FromResult<JsonNode?>(method switch
+            {
+                "perf.profiles" => Since(p, "wallMs"),
+                "render.gpu_profiles" => Since(p, "ms"),
+                _ => new JsonObject(),
+            });
+        }, out _);
+        var shown = session;
+        var panel = new ProfilerPanel(new ProfilerOptions(() => shown, () => { }));
+        var (registry, _, _) = CreateCommands();
+        panel.Register(registry);
+        var now = 0.0;
+        void Frame() => panel.Frame(new PanelFrame(0.016, now += AppSession.StatsMs, Visible: true));
+
+        Frame();
+        Frame();
+        Assert.Equal(1, panel.State().Frames);
+
+        Assert.True((await registry.RunAsync("profiler.toggle-record", new JsonObject { ["recording"] = false })).Ok);
+        Frame();
+        made += 10;
+        Assert.True((await registry.RunAsync("profiler.toggle-record", new JsonObject { ["recording"] = true })).Ok);
+        Frame();
+        Frame();
+        Assert.Equal(2, panel.State().Frames);
+
+        // Showing another App leaves this one's feed, so coming back starts afresh too.
+        shown = CreateRpcSession("play", (_, _) => Task.FromResult<JsonNode?>(new JsonObject()), out _);
+        Frame();
+        made += 10;
+        shown = session;
+        Frame();
+        Frame();
+        Assert.Equal(1, panel.State().Frames);
+    }
+
+    // Frames the shown panel a poll interval apart until the condition holds.
+    private static Task FrameUntilAsync(ProfilerPanel panel, Func<bool> condition)
+    {
+        var now = 0.0;
+        return WaitUntilAsync(() =>
+        {
+            panel.Frame(new PanelFrame(0.016, now += AppSession.StatsMs, Visible: true));
+            return condition();
+        });
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 2000)

@@ -55,6 +55,7 @@ public sealed class PlaySession
     private PlayState _state = PlayState.Stopped;
     private PlayClock _clock;
     private bool _busy;
+    private bool _creating;
     private readonly AppPoll _clockPoll;
 
     public PlayState State => _state;
@@ -66,6 +67,12 @@ public sealed class PlaySession
 
     /// <summary>Whether the Editor shows the Play App: from the <see cref="OnEntered"/> listeners until the <see cref="OnLeft"/> ones.</summary>
     public bool Playing => _playing;
+
+    /// <summary>The Play state as the Editor shows it: Stopped unless <see cref="Playing"/>, so it flips with <see cref="Playing"/>, not with <see cref="State"/>.</summary>
+    public PlayState ShownState => !_playing ? PlayState.Stopped : _state == PlayState.Paused ? PlayState.Paused : PlayState.Running;
+
+    /// <summary>Whether no Play App exists: Play is stopped and <c>host.create_app</c> is not cloning one from <see cref="Main"/>.</summary>
+    public bool Stopped => _state == PlayState.Stopped && !_creating;
 
     /// <summary>The App the Editor shows: the Edit App, or the Play App while <see cref="Playing"/>.</summary>
     public AppSession Shown => _playing ? _options.Game : _options.Main;
@@ -143,7 +150,9 @@ public sealed class PlaySession
                 _busy = true;
                 try
                 {
+                    // Not creating yet: Leaving may rebuild Main first, so the Play App clones current code.
                     await _options.Leaving();
+                    _creating = true;
                     await _options.Main.CallAsync("host.create_app", new JsonObject
                     {
                         ["appId"] = _options.Game.Id,
@@ -154,6 +163,7 @@ public sealed class PlaySession
                 finally
                 {
                     _busy = false;
+                    _creating = false;
                 }
                 // A clock read from an earlier Play must neither set this Play's clock nor stop it.
                 _clockPoll.Forget();

@@ -197,6 +197,7 @@ public static partial class AssetReference
 /// <summary>
 /// Bidirectional Asset Id &lt;-&gt; Asset Path index with duplicate detection and last-seen cache persistence.
 /// When multiple files hold the same id, only the prior seen owner is returned by <see cref="PathOf"/>.
+/// Safe from any thread: each member sees the index before or after a <see cref="Set"/> or <see cref="Recall"/>, never halfway.
 /// </summary>
 public sealed class AssetIndex
 {
@@ -208,6 +209,7 @@ public sealed class AssetIndex
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
+    private readonly Lock _gate = new();
     private readonly Dictionary<string, string> _byPath = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HashSet<string>> _byId = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _seen = new(StringComparer.Ordinal);
@@ -219,77 +221,113 @@ public sealed class AssetIndex
             ? last
             : null;
 
-    public string? IdOf(string path) =>
-        _byPath.TryGetValue(path, out var id) && string.Equals(OwnerOf(id), path, StringComparison.Ordinal)
-            ? id
-            : null;
+    public string? IdOf(string path)
+    {
+        lock (_gate)
+        {
+            return _byPath.TryGetValue(path, out var id) && string.Equals(OwnerOf(id), path, StringComparison.Ordinal)
+                ? id
+                : null;
+        }
+    }
 
-    public string? PathOf(string id) => OwnerOf(id);
+    public string? PathOf(string id)
+    {
+        lock (_gate) return OwnerOf(id);
+    }
 
-    public string? HeldBy(string path) => _byPath.GetValueOrDefault(path);
+    public string? HeldBy(string path)
+    {
+        lock (_gate) return _byPath.GetValueOrDefault(path);
+    }
 
-    public IReadOnlyList<string> HoldersOf(string id) =>
-        _byId.TryGetValue(id, out var set)
-            ? set.OrderBy(static p => p, StringComparer.Ordinal).ToArray()
-            : [];
+    public IReadOnlyList<string> HoldersOf(string id)
+    {
+        lock (_gate)
+        {
+            return _byId.TryGetValue(id, out var set)
+                ? set.OrderBy(static p => p, StringComparer.Ordinal).ToArray()
+                : [];
+        }
+    }
 
-    public IReadOnlyList<string> Duplicates() =>
-        _byId.Where(static kv => kv.Value.Count > 1)
-            .Select(static kv => kv.Key)
-            .OrderBy(static id => id, StringComparer.Ordinal)
-            .ToArray();
+    public IReadOnlyList<string> Duplicates()
+    {
+        lock (_gate)
+        {
+            return _byId.Where(static kv => kv.Value.Count > 1)
+                .Select(static kv => kv.Key)
+                .OrderBy(static id => id, StringComparer.Ordinal)
+                .ToArray();
+        }
+    }
 
-    public string? LastPathOf(string id) => _seen.GetValueOrDefault(id);
+    public string? LastPathOf(string id)
+    {
+        lock (_gate) return _seen.GetValueOrDefault(id);
+    }
 
     public string? LostAt(string path)
     {
-        foreach (var (id, at) in _seen)
+        lock (_gate)
         {
-            if (string.Equals(at, path, StringComparison.Ordinal) && !_byId.ContainsKey(id))
-                return id;
+            foreach (var (id, at) in _seen)
+            {
+                if (string.Equals(at, path, StringComparison.Ordinal) && !_byId.ContainsKey(id))
+                    return id;
+            }
+            return null;
         }
-        return null;
     }
 
-    public bool Knows(string id) => _seen.ContainsKey(id) || _byId.ContainsKey(id);
+    public bool Knows(string id)
+    {
+        lock (_gate) return _seen.ContainsKey(id) || _byId.ContainsKey(id);
+    }
 
-    public IEnumerable<(string Path, string Id)> Held() =>
-        _byPath.Select(static kv => (kv.Key, kv.Value));
+    /// <summary>A snapshot of every (path, id) pair held.</summary>
+    public IReadOnlyList<(string Path, string Id)> Held()
+    {
+        lock (_gate) return [.. _byPath.Select(static kv => (kv.Key, kv.Value))];
+    }
 
     public void Set(IEnumerable<(string Path, string? Id)> changes)
     {
-        var touched = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (path, id) in changes)
+        lock (_gate)
         {
-            _byPath.TryGetValue(path, out var was);
-            if (string.Equals(was, id, StringComparison.Ordinal)) continue;
-            if (was is not null)
+            var touched = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (path, id) in changes)
             {
-                touched.Add(was);
-                _byPath.Remove(path);
-                if (_byId.TryGetValue(was, out var oldSet)) oldSet.Remove(path);
+                _byPath.TryGetValue(path, out var was);
+                if (string.Equals(was, id, StringComparison.Ordinal)) continue;
+                if (was is not null)
+                {
+                    touched.Add(was);
+                    _byPath.Remove(path);
+                    if (_byId.TryGetValue(was, out var oldSet)) oldSet.Remove(path);
+                }
+                if (id is null) continue;
+                touched.Add(id);
+                _byPath[path] = id;
+                if (!_byId.TryGetValue(id, out var set))
+                {
+                    set = new HashSet<string>(StringComparer.Ordinal);
+                    _byId[id] = set;
+                }
+                set.Add(path);
             }
-            if (id is null) continue;
-            touched.Add(id);
-            _byPath[path] = id;
-            if (!_byId.TryGetValue(id, out var set))
-            {
-                set = new HashSet<string>(StringComparer.Ordinal);
-                _byId[id] = set;
-            }
-            set.Add(path);
-        }
 
-        foreach (var id in touched)
-        {
-            if (!_byId.TryGetValue(id, out var paths)) continue;
-            if (paths.Count == 1)
+            foreach (var id in touched)
             {
-                foreach (var sole in paths) _seen[id] = sole;
-            }
-            else if (paths.Count == 0)
-            {
-                _byId.Remove(id);
+                if (!_byId.TryGetValue(id, out var paths)) continue;
+                if (paths.Count == 1)
+                {
+                    foreach (var sole in paths) _seen[id] = sole;
+                }
+                else if (paths.Count == 0)
+                {
+                    _byId.Remove(id);
+                }
             }
         }
     }
@@ -297,9 +335,12 @@ public sealed class AssetIndex
     public string SeenText()
     {
         var obj = new JsonObject();
-        foreach (var (id, path) in _seen.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+        lock (_gate)
         {
-            obj[id] = path;
+            foreach (var (id, path) in _seen.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+            {
+                obj[id] = path;
+            }
         }
         var buffer = new ArrayBufferWriter<byte>(128);
         using (var writer = new Utf8JsonWriter(buffer, IndentedOptions))
@@ -315,13 +356,16 @@ public sealed class AssetIndex
         try { parsed = JsonNode.Parse(text); }
         catch { return; }
         if (parsed is not JsonObject obj) return;
-        foreach (var (id, val) in obj)
+        lock (_gate)
         {
-            if (AssetId.IsValid(id) &&
-                Protocol.JsonSchemaValidator.TryGetString(val, out var path) &&
-                !_seen.ContainsKey(id))
+            foreach (var (id, val) in obj)
             {
-                _seen[id] = path;
+                if (AssetId.IsValid(id) &&
+                    Protocol.JsonSchemaValidator.TryGetString(val, out var path) &&
+                    !_seen.ContainsKey(id))
+                {
+                    _seen[id] = path;
+                }
             }
         }
     }
