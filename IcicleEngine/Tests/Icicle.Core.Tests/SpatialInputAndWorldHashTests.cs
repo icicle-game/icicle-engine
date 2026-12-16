@@ -128,13 +128,14 @@ public sealed class SpatialInputAndWorldHashTests
     }
 
     [Fact]
-    public void TransformUnderKeepingScaleSignsRejectsTinyAxesAndInfiniteBases()
+    public void TransformUnderRejectsTinyAxesAndInfiniteBasesUnderEitherScaleConvention()
     {
         float[] tinyAxis = [1e-13f, 0f, 0f, 0f, 0f, 1e7f, 0f, 0f, 0f, 0f, 1e7f, 0f];
-        Assert.True(TransformMath.TransformUnder(tinyAxis).HasValue);
+        Assert.True(TransformMath.TransformUnder(tinyAxis).IsNone);
         Assert.True(TransformMath.TransformUnder(tinyAxis, scaleSigns: Vector3.One).IsNone);
 
         float[] infiniteAxis = [float.PositiveInfinity, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f];
+        Assert.True(TransformMath.TransformUnder(infiniteAxis).IsNone);
         Assert.True(TransformMath.TransformUnder(infiniteAxis, scaleSigns: Vector3.One).IsNone);
     }
 

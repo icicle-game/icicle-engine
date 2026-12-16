@@ -132,11 +132,11 @@ public static unsafe class TransformMath
 
     /// <summary>
     /// Decomposes a row-major 3x4 world matrix under an optional parent via Shepperd's method.
-    /// Drops shear and returns <see cref="Optional{T}.None"/> when either matrix has <c>|det| &lt; 1e-12</c>.
+    /// Drops shear and returns <see cref="Optional{T}.None"/> when either matrix has <c>|det| &lt; 1e-12</c>,
+    /// an axis is shorter than <c>1e-12</c>, or the basis yields no rotation (an infinite axis, for instance).
     /// By default the scale is positive and a reflection is encoded as negative <c>Scale.X</c>.
     /// With <paramref name="scaleSigns"/> (typically the Transform's current local scale) the scale takes those
-    /// component signs, negating X when they disagree with the matrix handedness; this convention also returns
-    /// <see cref="Optional{T}.None"/> when an axis is shorter than <c>1e-12</c> or the basis yields no rotation.
+    /// component signs, negating X when they disagree with the matrix handedness.
     /// </summary>
     public static Optional<TransformData> TransformUnder(
         ReadOnlySpan<float> world,
@@ -190,9 +190,9 @@ public static unsafe class TransformMath
         var sx = Math.Sqrt(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
         var sy = Math.Sqrt(m[1] * m[1] + m[5] * m[5] + m[9] * m[9]);
         var sz = Math.Sqrt(m[2] * m[2] + m[6] * m[6] + m[10] * m[10]);
+        if (!(sx >= 1e-12 && sy >= 1e-12 && sz >= 1e-12)) return Optional<TransformData>.None;
         if (scaleSigns is { } signs)
         {
-            if (!(sx >= 1e-12 && sy >= 1e-12 && sz >= 1e-12)) return Optional<TransformData>.None;
             var sgnX = signs.X < 0f ? -1.0 : 1.0;
             var sgnY = signs.Y < 0f ? -1.0 : 1.0;
             var sgnZ = signs.Z < 0f ? -1.0 : 1.0;
@@ -246,7 +246,7 @@ public static unsafe class TransformMath
         }
 
         var norm = Math.Sqrt(qx * qx + qy * qy + qz * qz + qw * qw) * (qw < 0.0 ? -1.0 : 1.0);
-        if (scaleSigns.HasValue && !(Math.Abs(norm) >= 1e-12)) return Optional<TransformData>.None;
+        if (!(Math.Abs(norm) >= 1e-12)) return Optional<TransformData>.None;
         return new TransformData(
             new Vector3((float)m[3], (float)m[7], (float)m[11]),
             new Vector4((float)(qx / norm), (float)(qy / norm), (float)(qz / norm), (float)(qw / norm)),
