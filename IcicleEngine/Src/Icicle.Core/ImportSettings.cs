@@ -37,6 +37,15 @@ public sealed class ImportSettings
         return values;
     }
 
+    /// <summary>The number the schema or the Importer's defaults guarantee for <paramref name="key"/>; throws naming the key when there is none.</summary>
+    public double RequiredNumber(string key) => Number(key) ?? throw Missing(key);
+
+    /// <summary>The string the schema or the Importer's defaults guarantee for <paramref name="key"/>; throws naming the key when there is none.</summary>
+    public string RequiredString(string key) => String(key) ?? throw Missing(key);
+
+    /// <summary>The numbers the schema or the Importer's defaults guarantee for <paramref name="key"/>; throws naming the key when there are none.</summary>
+    public double[] RequiredNumbers(string key) => Numbers(key) ?? throw Missing(key);
+
     public ImportSettings? Object(string key) => _json[key] is JsonObject obj ? new ImportSettings(obj) : null;
 
     public IReadOnlyList<ImportSettings>? Objects(string key)
@@ -50,6 +59,9 @@ public sealed class ImportSettings
         }
         return items;
     }
+
+    private static InvalidOperationException Missing(string key) =>
+        new($"Import Setting \"{key}\" has no value of the type the Importer requires.");
 
     private static double? AsNumber(JsonNode? node) =>
         JsonSchemaValidator.TryGetDouble(node, out var d) && double.IsFinite(d) ? d : null;

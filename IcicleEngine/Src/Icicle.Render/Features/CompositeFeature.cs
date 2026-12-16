@@ -358,13 +358,8 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
         }
     }
 
-    private sealed class LinearSamplerHolder(IGpuSampler sampler) : IDisposable
-    {
-        public IGpuSampler Sampler { get; } = sampler;
-        public void Dispose() => Sampler.Dispose();
-    }
-
-    private static IGpuSampler LinearSampler(GpuSession session) =>
+    /// <summary>The session's one linear, clamp-to-edge sampler.</summary>
+    internal static IGpuSampler LinearSampler(GpuSession session) =>
         session.Shared(static s => new LinearSamplerHolder(s.Device.CreateSampler(new GpuSamplerDescriptor
         {
             Label = "icicle.post.linear",
@@ -372,7 +367,14 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
             MinFilter = GpuFilterMode.Linear,
             AddressModeU = GpuAddressMode.ClampToEdge,
             AddressModeV = GpuAddressMode.ClampToEdge,
+            AddressModeW = GpuAddressMode.ClampToEdge,
         }))).Sampler;
+
+    private sealed class LinearSamplerHolder(IGpuSampler sampler) : IDisposable
+    {
+        public IGpuSampler Sampler { get; } = sampler;
+        public void Dispose() => Sampler.Dispose();
+    }
 
     private static float TonemapIndex(TonemapOperator op) => op switch
     {

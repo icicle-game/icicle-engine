@@ -245,6 +245,7 @@ public sealed class AssetResidency : IDisposable
         var data = _assets.GetData(handle);
         if (data is null) return;
 
+        AssetPlacementRecord? rec = null;
         try
         {
             if (kind == RenderAssets.Mesh.Id && data is BakedMesh bakedMesh)
@@ -253,11 +254,7 @@ public sealed class AssetResidency : IDisposable
             }
             else if (kind == RenderAssets.Texture.Id && data is BakedTexture bakedTex)
             {
-                var rec = PlaceTexture(handle, reference, bakedTex);
-                if (rec.Placement == "downgraded")
-                    log?.Warn($"Texture \"{reference}\" downgraded from {rec.FromSize} to {rec.ToSize}: {rec.Reason}");
-                else if (rec.Placement == "refused")
-                    log?.Warn($"Asset \"{reference}\" refused by residency budget: {rec.Reason}");
+                rec = PlaceTexture(handle, reference, bakedTex);
             }
             else if (kind == RenderAssets.Material.Id && data is MaterialData mat)
             {
@@ -266,9 +263,12 @@ public sealed class AssetResidency : IDisposable
         }
         catch (ArgumentOutOfRangeException ex)
         {
-            _placements[handle] = new AssetPlacementRecord(reference, kind, "refused", ex.Message);
-            log?.Warn($"Asset \"{reference}\" refused by residency budget: {ex.Message}");
+            rec = _placements[handle] = new AssetPlacementRecord(reference, kind, "refused", ex.Message);
         }
+        if (rec?.Placement == "downgraded")
+            log?.Warn($"Texture \"{reference}\" downgraded from {rec.FromSize} to {rec.ToSize}: {rec.Reason}");
+        else if (rec?.Placement == "refused")
+            log?.Warn($"Asset \"{reference}\" refused by residency budget: {rec.Reason}");
     }
 
     private void PlaceMesh(uint handle, string reference, BakedMesh baked, MeshData uploadData)

@@ -188,7 +188,7 @@ public static class ImageImporter
         int width = image.Width;
         int height = image.Height;
 
-        TextureColorSpace colorSpace = BakedTextureCodec.ParseColorSpace(s.String("colorSpace")!);
+        TextureColorSpace colorSpace = BakedTextureCodec.ParseColorSpace(s.RequiredString("colorSpace"));
         var (usage, sampler, anchor) = ImporterSettings.MainTexture(ctx, width, height, colorSpace);
         (int, int, int, int)? nineSlice = ImporterSettings.NineSlice(s);
         GpuTextureFormat targetFormat = s.String("compression") is { } compression
@@ -206,7 +206,7 @@ public static class ImageImporter
             {
                 string at = $"slices[{i}]";
                 var slice = slices[i];
-                string sliceName = slice.String("name")!;
+                string sliceName = slice.RequiredString("name");
                 if (sliceName.IndexOfAny(ForbiddenSliceNameChars) >= 0)
                     throw Invalid($"{at}.name \"{sliceName}\" cannot hold \"#\", \":\" or \"\\\"");
 
@@ -214,7 +214,7 @@ public static class ImageImporter
                 if (assets.ContainsKey(assetName))
                     throw Invalid($"{at}.name \"{sliceName}\" is taken");
 
-                double[] rect = slice.Numbers("rect")!;
+                double[] rect = slice.RequiredNumbers("rect");
                 double rx = rect[0], ry = rect[1], rw = rect[2], rh = rect[3];
                 bool allInt = IsWhole(rx) && IsWhole(ry) && IsWhole(rw) && IsWhole(rh);
                 int x = (int)rx, y = (int)ry, w = (int)rw, h = (int)rh;

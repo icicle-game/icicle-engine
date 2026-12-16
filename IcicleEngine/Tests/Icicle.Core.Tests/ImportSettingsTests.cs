@@ -82,6 +82,18 @@ public sealed class ImportSettingsTests
     }
 
     [Fact]
+    public async Task ARequiredReadOfAKeyWithoutAValueThrowsNamingTheKey()
+    {
+        ImportSettings? s = null;
+        await ImportAsync(Importer(v => s = v), "detail = 8\n");
+
+        Assert.Equal(2.0, s!.RequiredNumber("scale"));
+        Assert.Contains("\"weights\"", Assert.Throws<InvalidOperationException>(() => s.RequiredNumbers("weights")).Message);
+        Assert.Contains("\"detail\"", Assert.Throws<InvalidOperationException>(() => s.RequiredString("detail")).Message);
+        Assert.Contains("\"count\"", Assert.Throws<InvalidOperationException>(() => s.RequiredNumber("count")).Message);
+    }
+
+    [Fact]
     public async Task AnyOfValueReadsOnlyAsTheTypeItHolds()
     {
         ImportSettings? auto = null, eight = null;

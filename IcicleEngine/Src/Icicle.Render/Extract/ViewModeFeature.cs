@@ -307,23 +307,6 @@ struct ProbeOut {
         return libs;
     });
 
-    private sealed class LinearSamplerHolder(IGpuSampler sampler) : IDisposable
-    {
-        public IGpuSampler Sampler { get; } = sampler;
-        public void Dispose() => Sampler.Dispose();
-    }
-
-    private static IGpuSampler LinearSamplerFor(GpuSession session) =>
-        session.Shared(static s => new LinearSamplerHolder(s.Device.CreateSampler(new GpuSamplerDescriptor
-        {
-            Label = "icicle.viewMode.linear",
-            MagFilter = GpuFilterMode.Linear,
-            MinFilter = GpuFilterMode.Linear,
-            AddressModeU = GpuAddressMode.ClampToEdge,
-            AddressModeV = GpuAddressMode.ClampToEdge,
-            AddressModeW = GpuAddressMode.ClampToEdge,
-        }))).Sampler;
-
     private static float DistanceAt(ReadOnlySpan<float> viewFromClip, float d) =>
         -(viewFromClip[10] * d + viewFromClip[14]) / (viewFromClip[11] * d + viewFromClip[15]);
 
@@ -378,7 +361,7 @@ struct ProbeOut {
                     [1] = GraphAccess.Read(sdfUniforms.Value, GraphBufferUsage.Uniform),
                     [2] = GraphAccess.Read(sdf.Value, GraphTextureUsage.Sampled),
                     [3] = GraphAccess.Read(surf.Value, GraphTextureUsage.Sampled),
-                    [4] = FullscreenBinding.Of(LinearSamplerFor(session)),
+                    [4] = FullscreenBinding.Of(CompositeFeature.LinearSampler(session)),
                 },
             });
             return;
@@ -460,7 +443,7 @@ struct ProbeOut {
                             GpuBindGroupEntry.FromBuffer(1, r.Buffer(ddgiUniforms.Value)),
                             GpuBindGroupEntry.FromBuffer(2, r.Buffer(ddgiProbes.Value)),
                             GpuBindGroupEntry.FromTextureView(3, r.TrackTransient(r.Texture(ddgiIrrad.Value).CreateView(new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D2Array }))),
-                            GpuBindGroupEntry.FromSampler(4, LinearSamplerFor(session)),
+                            GpuBindGroupEntry.FromSampler(4, CompositeFeature.LinearSampler(session)),
                             GpuBindGroupEntry.FromTextureView(5, r.Texture(depthTex.Value).CreateView()),
                         ],
                     })));

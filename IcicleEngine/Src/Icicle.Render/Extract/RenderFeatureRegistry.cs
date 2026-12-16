@@ -24,8 +24,8 @@ public sealed class RenderFeatureEntry : IDefinedEntry
     public string Id { get; }
     public IRegistryKind Kind => RegistryKind;
 
-    /// <summary>Whether <see cref="Resolve"/> builds a new feature, rather than handing out a registered one or a resource's.</summary>
-    internal bool Builds { get; private init; }
+    /// <summary>Whether each feature <see cref="Resolve"/> returns is new and its caller disposes it; a registered instance or a resource's feature belongs to its owner.</summary>
+    internal bool CallerOwnsFeature { get; }
 
     public RenderFeatureEntry(IRenderFeature instance, Anchors? anchors = null)
     {
@@ -36,13 +36,18 @@ public sealed class RenderFeatureEntry : IDefinedEntry
     }
 
     public RenderFeatureEntry(string id, Func<RenderFeatureContext, IRenderFeature> factory, Anchors? anchors = null)
+        : this(id, factory, anchors, callerOwnsFeature: true)
+    {
+    }
+
+    private RenderFeatureEntry(string id, Func<RenderFeatureContext, IRenderFeature> factory, Anchors? anchors, bool callerOwnsFeature)
     {
         ArgumentException.ThrowIfNullOrEmpty(id);
         ArgumentNullException.ThrowIfNull(factory);
         Id = id;
         _factory = factory;
         _anchors = anchors;
-        Builds = true;
+        CallerOwnsFeature = callerOwnsFeature;
     }
 
     public IRenderFeature Resolve(RenderFeatureContext ctx) =>
@@ -79,7 +84,7 @@ public sealed class RenderFeatureEntry : IDefinedEntry
                     if (f.Id == id) return f;
                 }
                 throw new InvalidOperationException($"Resource \"{resource.Id}\" does not provide Render Feature \"{id}\".");
-            }) { Builds = false };
+            }, anchors: null, callerOwnsFeature: false);
         }
         return result;
     }
