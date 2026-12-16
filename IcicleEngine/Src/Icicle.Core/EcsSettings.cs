@@ -3,6 +3,19 @@ using System.Text.Json.Nodes;
 
 namespace Icicle.Core;
 
+/// <summary>How many Task Pool worker threads an App may run: they start eagerly, so the count is bounded.</summary>
+public static class WorkerThreads
+{
+    public const int Max = 256;
+
+    /// <summary>Why <paramref name="count"/> is no worker count ("must be ..."), or <see langword="null"/> when it is one.</summary>
+    public static string? Refusal(int count) =>
+        count < 1 ? "must be at least 1" : count > Max ? $"must be from 1 to {Max}, not {count}" : null;
+
+    /// <summary>The executor a worker count asks for when none is named: Parallel for more than one thread, else none.</summary>
+    public static ExecutorMode? ModeFor(int? count) => count is > 1 ? ExecutorMode.Parallel : null;
+}
+
 /// <summary>Player preference applied when a published game next creates its App.</summary>
 public sealed record EcsSettings
 {
@@ -15,8 +28,8 @@ public sealed record EcsSettings
         if (mode is not (ExecutorMode.Auto or ExecutorMode.Parallel or ExecutorMode.Single))
             throw new ArgumentOutOfRangeException(nameof(mode));
         // Worker threads are created eagerly. Bound counts supplied by editable settings.
-        if (workers is < 1 or > 256 || mode == ExecutorMode.Single && workers != null)
-            throw new ArgumentOutOfRangeException(nameof(workers), "Choose 1 to 256 workers, or omit workers in single mode.");
+        if (workers is { } count && WorkerThreads.Refusal(count) is not null || mode == ExecutorMode.Single && workers != null)
+            throw new ArgumentOutOfRangeException(nameof(workers), $"Choose 1 to {WorkerThreads.Max} workers, or omit workers in single mode.");
         Mode = mode;
         Workers = workers;
     }
@@ -60,9 +73,9 @@ public sealed record EcsSettings
         };
         long count = 0;
         if (table["workers"] is { } node && (node is not JsonValue value || !value.TryGetValue(out count))
-            || count is < 0 or > 256
+            || count is < 0 or > WorkerThreads.Max
             || mode == ExecutorMode.Single && count != 0)
-            throw new InvalidDataException("workers must be an integer from 0 to 256, or 0 in single mode.");
+            throw new InvalidDataException($"workers must be an integer from 0 to {WorkerThreads.Max}, or 0 in single mode.");
         return new(mode, count == 0 ? null : (int)count);
     }
 }

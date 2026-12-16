@@ -136,7 +136,7 @@ public sealed class OpenedLaunch : IDisposable
 
     /// <summary>The executor of an App that names none: the request's, else Parallel for more than one worker thread, else Single.</summary>
     internal static ExecutorMode ExecutorModeOf(AppLaunchInputs request) =>
-        request.ExecutorMode ?? (request.Threads is > 1 ? ExecutorMode.Parallel : ExecutorMode.Single);
+        request.ExecutorMode ?? WorkerThreads.ModeFor(request.Threads) ?? ExecutorMode.Single;
 
     /// <summary>Opens <paramref name="request"/> and starts one App from it, with its start Scene and a GPU device of its own; the handle releases all of them.</summary>
     public static async Task<StartedHeadlessApp> StartAsync(AppLaunchInputs request, CancellationToken cancellationToken = default)
@@ -202,8 +202,8 @@ public sealed class OpenedLaunch : IDisposable
     internal static async Task<OpenedLaunch> OpenAsync(AppLaunchInputs request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.Threads is <= 0)
-            throw new IcicleError(IcicleErrorCodes.InvalidInput, "--threads must be at least 1.");
+        if (request.Threads is { } threads && WorkerThreads.Refusal(threads) is { } why)
+            throw new IcicleError(IcicleErrorCodes.InvalidInput, $"--threads {why}.");
 
         if (string.IsNullOrEmpty(request.GamePath))
         {

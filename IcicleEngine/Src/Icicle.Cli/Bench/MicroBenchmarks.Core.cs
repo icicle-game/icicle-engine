@@ -661,7 +661,7 @@ public static partial class MicroBenchmarkRegistry
         var app = App.Create(new AppOptions(
             Plugins: [TransformPlugin.Instance],
             Host: host,
-            ExecutorMode: workers > 1 ? ExecutorMode.Parallel : ExecutorMode.Single,
+            ExecutorMode: WorkerThreads.ModeFor(workers) ?? ExecutorMode.Single,
             Workers: workers,
             Profile: false));
         try

@@ -285,9 +285,9 @@ public sealed class App : IAsyncDisposable
         var isEdit = mode == AppMode.Edit;
         var choice = options.ExecutorFactory is null ? ChooseExecutor(options.ExecutorMode, host) : null;
 
-        var workers = options.Workers ?? Math.Max(1, host.CoreBudget - 2);
-        if (workers < 1)
-            throw new ArgumentOutOfRangeException(nameof(options), $"workers must be >= 1, not {workers}.");
+        if (options.Workers is { } asked && WorkerThreads.Refusal(asked) is { } why)
+            throw new ArgumentOutOfRangeException(nameof(options), $"workers {why}.");
+        var workers = options.Workers ?? Math.Clamp(host.CoreBudget - 2, 1, WorkerThreads.Max);
 
         var assembled = Assemble(options.Plugins, options.Without, options.Configure, options.Ambiguity);
         var world = new World(assembled.Registry, options.WorldOptions);

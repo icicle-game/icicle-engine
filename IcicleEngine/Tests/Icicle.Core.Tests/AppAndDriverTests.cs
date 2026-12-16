@@ -25,6 +25,15 @@ public sealed class AppAndDriverTests
             Assert.False(PolicyOf(bare).Baked);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(257)]
+    public void AnAppRefusesAWorkerCountOutsideOneTo256(int workers)
+    {
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(() => App.Create(new AppOptions([], ExecutorMode: ExecutorMode.Single, Workers: workers)));
+        Assert.Contains("workers must be", ex.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task AppTwoPhaseBuildFinishStartStepAndReverseDisposeWithAggregateError()
     {

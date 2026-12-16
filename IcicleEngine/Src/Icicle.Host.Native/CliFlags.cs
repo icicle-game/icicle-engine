@@ -238,7 +238,7 @@ public static partial class CliFlagParser
     public static ExecutorMode? ParseExecutorMode(string? text, int? threads)
     {
         if (text is null)
-            return threads is > 1 ? ExecutorMode.Parallel : null;
+            return WorkerThreads.ModeFor(threads);
         return text switch
         {
             "auto" => ExecutorMode.Auto,
@@ -276,11 +276,8 @@ public static partial class CliFlagParser
     public static int? ParseThreads(string? text)
     {
         var threads = WholeInt32("threads", text);
-        if (threads == 0)
-            throw UsageError("--threads must be at least 1.");
-        // Worker threads start eagerly, so the bound matches the one EcsSettings keeps for players.
-        if (threads > 256)
-            throw UsageError($"--threads must be from 1 to 256, not {threads}.");
+        if (threads is { } count && WorkerThreads.Refusal(count) is { } why)
+            throw UsageError($"--threads {why}.");
         return threads;
     }
 
@@ -322,7 +319,7 @@ public static class LaunchFlags
 
     public static FlagSpec Executor { get; } = new("executor", "auto, single or parallel", "auto|single|parallel");
 
-    public static FlagSpec Threads { get; } = new("threads", "Task Pool Workers, 1 to 256; more than 1 picks the Parallel Executor", "<n>");
+    public static FlagSpec Threads { get; } = new("threads", $"Task Pool Workers, 1 to {WorkerThreads.Max}; more than 1 picks the Parallel Executor", "<n>");
 
     public static FlagSpec Adapter { get; } = new("adapter", "The GPU; hardware by default in a native window, else software", "software|hardware");
 
