@@ -28,8 +28,7 @@ public static partial class Publish
         Directory.CreateDirectory(Destination("LICENSES"));
         foreach (var license in FindLicenseFiles(build.RepoRoot, build.Features.Physics))
             File.Copy(license.SourcePath, Destination(Path.Combine("LICENSES", license.FileName)));
-        var identity = stage.Opened.Manifest.StorageId ?? stage.Name;
-        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..20];
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(stage.Opened.Manifest.StorageId)))[..20];
         var nativeDir = options.NativeBuildDir ?? Path.Combine(build.RepoRoot, "Native", "Build");
         var csproj = MobileProject(build, android, stage.Name, "game.icicle.app" + hash, nativeDir);
         await File.WriteAllTextAsync(Destination(project), csproj, Utf8NoBom, ct).ConfigureAwait(false);

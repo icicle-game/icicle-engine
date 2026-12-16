@@ -44,7 +44,7 @@ public sealed class IoTests : IDisposable
         var root = CreateTempDir();
         var source = Directory.CreateDirectory(Path.Combine(root, "templates", "example")).FullName;
         var manifest = new ProjectManifest(ProjectManifest.CurrentFormat, "icicle.script:Src/Game.cs", "Assets", "Src",
-            Settings: new JsonObject { ["lang"] = "zh" });
+            "0123456789abcdef0123456789abcdef", Settings: new JsonObject { ["lang"] = "zh" });
         File.WriteAllText(Path.Combine(source, "project.icicle"), ProjectManifestCodec.ToToml(manifest));
         async Task<string> Copy(string name)
         {
@@ -52,13 +52,10 @@ public sealed class IoTests : IDisposable
             await ProjectTemplateCopier.CopyProjectTemplateAsync(Path.Combine(root, "templates"), "example", target);
             var saved = ProjectManifestCodec.FromToml(File.ReadAllText(Path.Combine(target, "project.icicle")));
             Assert.Equal("zh", saved.Settings!["lang"]!.GetValue<string>());
-            var id = saved.Settings["storageId"]?.GetValue<string>();
-            Assert.True(Guid.TryParseExact(id, "N", out _));
-            Assert.Equal(id, ProjectManifestCodec.FromToml(ProjectManifestCodec.ToToml(saved)).Settings!["storageId"]!.GetValue<string>());
-            return id!;
+            Assert.NotEqual(manifest.StorageId, saved.StorageId);
+            return saved.StorageId;
         }
         Assert.NotEqual(await Copy("one"), await Copy("two"));
-        Assert.Null(manifest.Settings!["storageId"]);
     }
 
     [Fact]

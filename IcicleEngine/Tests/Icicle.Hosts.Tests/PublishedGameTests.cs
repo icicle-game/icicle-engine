@@ -138,6 +138,9 @@ public sealed class PublishedGameTests : IDisposable
             startScene = "icicle.scene:sc00000001"
             assets = "Assets"
             code = "Src"
+            
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
             """);
         await File.WriteAllTextAsync(Path.Combine(bundle, "Assets", "Main.scene"),
             "id = \"sc00000001\"\nformat = \"icicle.scene@1\"\n\n[[entities]]\nid = \"hero\"\n");
@@ -176,12 +179,20 @@ public sealed class PublishedGameTests : IDisposable
     }
 
     [Fact]
-    public void DesktopPlayerStorageIsTheProjectDirectoryOrTheTitleForProjectsWithoutAStorageId()
+    public async Task PublishedDesktopSavesDoNotFollowTitle()
     {
-        var project = DesktopAppHost.PlayerStorageFor("Demo", new AppLaunchInputs { StorageId = StorageId });
-        Assert.Equal($"project-{StorageId}", Path.GetFileName(project.Root));
-        var legacy = DesktopAppHost.PlayerStorageFor("Demo", new AppLaunchInputs());
-        Assert.Equal("Demo", Path.GetFileName(legacy.Root));
+        UseNullWindowPlatform();
+        var bundle = await WriteBundleAsync(Path.Combine(_root, "bundle"));
+        var roots = new List<string>();
+        var game = new PluginDefinition("test.game", startSync: (ctx, _) =>
+            roots.Add(((NativeStorage)ctx.World.GetObjectResource<IHostStorage>(StoragePlugin.Resource)!).Root));
+
+        foreach (var title in new[] { "A", "B" })
+            Assert.Equal(0, await PublishedDesktopGame.RunAsync(bundle,
+                ["--headless", "--frames", "1", "--adapter", "software", "--title", title], "Demo", () => game, [], baked: true));
+        Assert.Equal(2, roots.Count);
+        Assert.Equal(roots[0], roots[1]);
+        Assert.Equal($"project-{StorageId}", Path.GetFileName(roots[0]));
     }
 
     private static string SymbolDisplay(string text) => "@\"" + text.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";

@@ -533,6 +533,9 @@ public sealed class AssetAndSceneTests
             game = "icicle.script:src/Game.cs"
             assets = "assets"
             code = "src"
+            
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
             """);
         Assert.Equal("icicle.script:src/Game.cs", csManifest.Game);
 
@@ -542,8 +545,40 @@ public sealed class AssetAndSceneTests
             game = "icicle.script:src/Game.cs"
             assets = "assets"
             code = "assets/src"
+            
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
             """));
         Assert.Equal(IcicleErrorCodes.InvalidInput, err.Code);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("\n[settings]\nlang = \"zh\"\n")]
+    public void ProjectManifestWithoutStorageIdIsRejected(string settings)
+    {
+        var err = Assert.Throws<IcicleError>(() => ProjectManifestCodec.FromToml($"""
+            format = "icicle.project@2"
+            game = "icicle.script:src/Game.cs"
+            assets = "assets"
+            code = "src"
+            {settings}
+            """));
+        Assert.Equal(IcicleErrorCodes.InvalidInput, err.Code);
+        Assert.Equal("settings.storageId", err.Path);
+        Assert.Contains("icicle ids --fix", err.Hint);
+
+        var manifest = ProjectManifestCodec.FromToml("""
+            format = "icicle.project@2"
+            game = "icicle.script:src/Game.cs"
+            assets = "assets"
+            code = "src"
+
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
+            """);
+        Assert.Equal("0123456789abcdef0123456789abcdef", manifest.StorageId);
+        Assert.Equal(manifest.StorageId, ProjectManifestCodec.FromToml(ProjectManifestCodec.ToToml(manifest)).StorageId);
     }
 
     [Fact]

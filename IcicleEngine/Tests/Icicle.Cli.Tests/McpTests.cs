@@ -678,7 +678,7 @@ public sealed class McpTests : IDisposable
         var startLine = startSceneToml is null ? string.Empty : "startScene = \"icicle.scene:assets/main.scene\"\n";
         File.WriteAllText(
             Path.Combine(dir, "project.icicle"),
-            $"format = \"icicle.project@2\"\ngame = \"icicle.script:src/Game.cs\"\nassets = \"assets\"\ncode = \"src\"\n{startLine}");
+            $"format = \"icicle.project@2\"\ngame = \"icicle.script:src/Game.cs\"\nassets = \"assets\"\ncode = \"src\"\n{startLine}\n[settings]\nstorageId = \"0123456789abcdef0123456789abcdef\"\n");
         File.WriteAllText(Path.Combine(dir, "src", "Game.cs"), gameSource);
         if (startSceneToml is not null)
             File.WriteAllText(Path.Combine(dir, "assets", "main.scene"), startSceneToml);

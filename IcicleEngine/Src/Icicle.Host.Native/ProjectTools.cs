@@ -43,9 +43,11 @@ public sealed record ImportFilesResult(
     }
 }
 
-/// <summary>Inspects, assigns, and verifies Project Asset Ids offline without starting the GPU.</summary>
+/// <summary>Inspects, assigns, and verifies Project Asset Ids and the Project's storage ID offline without starting the GPU.</summary>
 public static class ProjectIds
 {
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
     public static Task<IReadOnlyList<(string Id, string Path)>> ListAssetIdsAsync(
         string dir,
         IPlugin? gamePlugin = null,
@@ -65,12 +67,30 @@ public static class ProjectIds
             return (IReadOnlyList<(string Id, string Path)>)list;
         }, cancellationToken);
 
-    public static Task<ProjectIdsResult> AssignProjectIdsAsync(
+    /// <summary>Assigns missing Asset Ids; <paramref name="fix"/> also settles copied Asset Ids and gives a Project Manifest without <c>settings.storageId</c> a fresh one first.</summary>
+    public static async Task<ProjectIdsResult> AssignProjectIdsAsync(
         string dir,
         bool fix = false,
         IPlugin? gamePlugin = null,
         IReadOnlyList<PluginRef>? extraPlugins = null,
-        CancellationToken cancellationToken = default) =>
+        CancellationToken cancellationToken = default)
+    {
+        string? gave = null;
+        if (fix && await WithStorageIdAsync(dir, cancellationToken).ConfigureAwait(false) is { } added)
+        {
+            await AtomicFile.WriteWholeAsync(added.Path, Utf8NoBom.GetBytes(added.Text), cancellationToken).ConfigureAwait(false);
+            gave = $"Gave {ProjectManifestCodec.FileName} its settings.storageId";
+        }
+        var result = await AssignAssetIdsAsync(dir, fix, gamePlugin, extraPlugins, cancellationToken).ConfigureAwait(false);
+        return gave is null ? result : result with { Changes = [gave, .. result.Changes] };
+    }
+
+    private static Task<ProjectIdsResult> AssignAssetIdsAsync(
+        string dir,
+        bool fix,
+        IPlugin? gamePlugin,
+        IReadOnlyList<PluginRef>? extraPlugins,
+        CancellationToken cancellationToken) =>
         WithProjectAppAsync(dir, gamePlugin, extraPlugins, async (app, own) =>
         {
             var res = await AssetAssigner.AssignIdsAsync(app.Assets, new AssignIdsOptions(Fix: fix)).ConfigureAwait(false);
@@ -94,11 +114,32 @@ public static class ProjectIds
             return new ProjectIdsResult(changes, problems);
         }, cancellationToken);
 
-    public static Task<IReadOnlyList<string>> CheckProjectIdsAsync(
+    /// <summary>What is left to settle; a Project Manifest without <c>settings.storageId</c> is the only problem reported, since the Project cannot open.</summary>
+    public static async Task<IReadOnlyList<string>> CheckProjectIdsAsync(
         string dir,
         IPlugin? gamePlugin = null,
         IReadOnlyList<PluginRef>? extraPlugins = null,
-        CancellationToken cancellationToken = default) =>
+        CancellationToken cancellationToken = default)
+    {
+        if (await WithStorageIdAsync(dir, cancellationToken).ConfigureAwait(false) is not null)
+            return [$"{ProjectManifestCodec.FileName}: has no settings.storageId."];
+        return await CheckAssetIdsAsync(dir, gamePlugin, extraPlugins, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The Project Manifest's path and its text with a fresh storage ID, when it has none.</summary>
+    private static async Task<(string Path, string Text)?> WithStorageIdAsync(string dir, CancellationToken cancellationToken)
+    {
+        var path = Path.Combine(dir, ProjectManifestCodec.FileName);
+        if (!File.Exists(path)) return null;
+        var text = ProjectManifestCodec.AddStorageId(await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false));
+        return text is null ? null : (path, text);
+    }
+
+    private static Task<IReadOnlyList<string>> CheckAssetIdsAsync(
+        string dir,
+        IPlugin? gamePlugin,
+        IReadOnlyList<PluginRef>? extraPlugins,
+        CancellationToken cancellationToken) =>
         WithProjectAppAsync(dir, gamePlugin, extraPlugins, async (app, own) =>
         {
             var res = await AssetAssigner.AssignIdsAsync(app.Assets, new AssignIdsOptions(DryRun: true)).ConfigureAwait(false);

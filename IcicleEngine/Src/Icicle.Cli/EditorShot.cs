@@ -927,6 +927,9 @@ public static class EditorShot
             startScene = "icicle.scene:assets/scenes/main.scene"
             assets = "assets"
             code = "src"
+            
+            [settings]
+            storageId = "7d343c3e6af743e69a0affe3b04021fb"
             """, Utf8NoBom);
 
         File.WriteAllText(Path.Combine(dir, "src", "DemoGame.cs"), """

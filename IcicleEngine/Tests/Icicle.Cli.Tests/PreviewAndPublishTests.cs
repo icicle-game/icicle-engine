@@ -77,6 +77,31 @@ public sealed class PreviewAndPublishTests : IDisposable
     }
 
     [Fact]
+    public async Task MobileAppIdDoesNotFollowName()
+    {
+        var dir = CreateMinimalCSharpProject("mobile-id");
+        async Task<string> AppIdAsync(string name)
+        {
+            var result = await Publish.PublishProjectAsync(new PublishProjectOptions
+            {
+                ProjectDir = dir,
+                Target = PublishTarget.Android,
+                OutDir = Path.Combine(_tempRoot, "release-" + name),
+                Name = name,
+                BuildTimestamp = 1,
+                RunProcess = (_, _, _, _) => throw new InvalidOperationException("Export must work without a mobile SDK."),
+            });
+            var csproj = await File.ReadAllTextAsync(result.Entry);
+            var start = csproj.IndexOf("<ApplicationId>", StringComparison.Ordinal) + "<ApplicationId>".Length;
+            return csproj[start..csproj.IndexOf("</ApplicationId>", start, StringComparison.Ordinal)];
+        }
+
+        var one = await AppIdAsync("One");
+        Assert.StartsWith("game.icicle.app", one);
+        Assert.Equal(one, await AppIdAsync("Two"));
+    }
+
+    [Fact]
     public void GeneratedMobileBootOnlyNamesTheGameItsPluginsAndPack()
     {
         var digest = new string('a', 64);
@@ -1085,6 +1110,9 @@ public sealed class PreviewAndPublishTests : IDisposable
             startScene = "icicle.scene:sc00000001"
             assets = "assets"
             code = "src"
+            
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
             """);
         File.WriteAllText(Path.Combine(root, "src", "SampleGame.cs"), """
             using Icicle.Core;

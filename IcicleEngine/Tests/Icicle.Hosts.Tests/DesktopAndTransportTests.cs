@@ -40,7 +40,7 @@ public sealed class DesktopAndTransportTests : IDisposable
         Directory.CreateDirectory(Path.Combine(dir, "Src"));
         File.WriteAllText(
             Path.Combine(dir, "project.icicle"),
-            "format = \"icicle.project@2\"\ngame = \"icicle.script:Src/Game.cs\"\nassets = \"Assets\"\ncode = \"Src\"\n");
+            "format = \"icicle.project@2\"\ngame = \"icicle.script:Src/Game.cs\"\nassets = \"Assets\"\ncode = \"Src\"\n\n[settings]\nstorageId = \"0123456789abcdef0123456789abcdef\"\n");
         File.WriteAllText(
             Path.Combine(dir, "Src", "Game.cs"),
             """
