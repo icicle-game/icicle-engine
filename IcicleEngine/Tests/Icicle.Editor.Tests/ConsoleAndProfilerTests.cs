@@ -420,7 +420,7 @@ public sealed class ConsoleAndProfilerTests
         Assert.Equal("profiler-empty", emptyBuild.Key);
 
         // Trigger poll and wait briefly for async RPC completion.
-        panel.Frame(new PanelFrame(0.016, 0.0, Visible: true, PlayState.Stopped));
+        panel.Frame(new PanelFrame(0.016, 0.0, Visible: true));
         await WaitUntilAsync(() => panel.State().Frames == 3);
 
         var st = panel.State();
@@ -504,7 +504,7 @@ public sealed class ConsoleAndProfilerTests
         var (registry, _, _) = CreateCommands();
         panel.Register(registry);
 
-        panel.Frame(new PanelFrame(0.016, 0.0, Visible: true, PlayState.Stopped));
+        panel.Frame(new PanelFrame(0.016, 0.0, Visible: true));
         await WaitUntilAsync(() => panel.State().Frames == ProfilerPanel.MaxFrames);
 
         // Oldest steps (1..15) were evicted.

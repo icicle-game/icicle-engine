@@ -592,7 +592,7 @@ public static class EditorPlugin
                             _menus.Frame();
                             if (OnStart()) return;
                             _dock.Frame(h => h - _chrome);
-                            _panels.Frame(dt, Now(), _play.State);
+                            _panels.Frame(dt, Now());
                             // Drops write to the Edit App, so they name its Windows.
                             _drops.Frame(
                                 i => ViewportPanel.Windows[i],
@@ -1561,7 +1561,7 @@ public static class EditorPlugin
                 ProjectOpen: projectOpen,
                 SceneOpen: !OnStart() && sceneOpen,
                 SceneDirty: sceneDirty,
-                PlayState: _play.State.ToProtocolString(),
+                PlayState: _play.ShownState.ToProtocolString(),
                 InputToGame: _gameView.InputToGame,
                 SelectionCount: _selection.Current.Ids.Length,
                 Flying: flying,

@@ -68,6 +68,9 @@ public sealed class PlaySession
     /// <summary>Whether the Editor shows the Play App: from the <see cref="OnEntered"/> listeners until the <see cref="OnLeft"/> ones.</summary>
     public bool Playing => _playing;
 
+    /// <summary>The Play state as the Editor shows it: Stopped unless <see cref="Playing"/>, so it flips with <see cref="Playing"/>, not with <see cref="State"/>.</summary>
+    public PlayState ShownState => !_playing ? PlayState.Stopped : _state == PlayState.Paused ? PlayState.Paused : PlayState.Running;
+
     /// <summary>Whether no Play App exists: Play is stopped and <c>host.create_app</c> is not cloning one from <see cref="Main"/>.</summary>
     public bool Stopped => _state == PlayState.Stopped && !_creating;
 

@@ -25,8 +25,8 @@ public interface ILayoutStore
     Task WriteAsync(string text);
 }
 
-/// <summary>What the shell tells every panel once a frame: the step's seconds, the Editor clock, whether its tab is shown, and the Play state.</summary>
-public readonly record struct PanelFrame(double Dt, double Now, bool Visible, PlayState Play);
+/// <summary>What the shell tells every panel once a frame: the step's seconds, the Editor clock, and whether its tab is shown.</summary>
+public readonly record struct PanelFrame(double Dt, double Now, bool Visible);
 
 /// <summary>
 /// One Editor panel: the content rendered inside its dock island, and the lifecycle the shell delivers to
