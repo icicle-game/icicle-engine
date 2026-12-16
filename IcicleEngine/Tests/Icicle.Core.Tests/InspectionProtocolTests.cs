@@ -197,6 +197,107 @@ public sealed class InspectionProtocolTests
         Assert.Equal(IcicleErrorCodes.BadState, err.Code);
     }
 
+    private static InspectionMethodDefinition ResumingMethod(TaskCompletionSource suspended, Task resume, Func<InspectionContext, JsonNode?> section) =>
+        InspectionMethodDefinition.DefineAsync(
+            "test.resuming",
+            "Waits for the test, then runs its section between Steps.",
+            InspectionEffect.Read,
+            JsonSchemaValidator.EmptyObjectSchema(),
+            JsonSchemaValidator.OpenObjectSchema(),
+            async (_, ctx) =>
+            {
+                suspended.SetResult();
+                await resume;
+                return ctx.BetweenSteps(() => section(ctx));
+            });
+
+    [Fact]
+    public async Task ACallThatResumesAfterDisposalBeganFailsWithBadStateBeforeItsBetweenStepsSectionRuns()
+    {
+        var suspended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdDisposal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ran = false;
+        var method = ResumingMethod(suspended, resume.Task, _ =>
+        {
+            ran = true;
+            return new JsonObject();
+        });
+        // Disposal has begun but released nothing while this Plugin's dispose waits.
+        var held = new PluginDefinition("test.held", register: [method], dispose: (_, _) => new ValueTask(holdDisposal.Task));
+        var app = CreateApp(extra: held);
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var call = client.CallAsync("test.resuming");
+        await suspended.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var disposing = app.DisposeAsync().AsTask();
+        resume.SetResult();
+        var err = await Assert.ThrowsAsync<IcicleError>(() => call);
+        holdDisposal.SetResult();
+        await disposing.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(IcicleErrorCodes.BadState, err.Code);
+        Assert.False(ran);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ABetweenStepsSectionKeepsAStepOrDisposalOnAnotherThreadWaitingUntilItEnds(bool dispose)
+    {
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var inside = new ManualResetEventSlim();
+        using var leave = new ManualResetEventSlim();
+        var method = ResumingMethod(new TaskCompletionSource(), resume.Task, ctx =>
+        {
+            inside.Set();
+            leave.Wait(TimeSpan.FromSeconds(10));
+            return new JsonObject { ["frame"] = (uint)ctx.App.World.GetResource(CoreResources.Time)["frame"]! };
+        });
+        var app = CreateApp(extra: new PluginDefinition("test.section", register: [method]));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var call = client.CallAsync("test.resuming");
+        resume.SetResult();
+        Assert.True(inside.Wait(TimeSpan.FromSeconds(10)));
+        var other = Task.Run(async () =>
+        {
+            if (dispose) await app.DisposeAsync();
+            else app.Step(1.0 / 60.0);
+        });
+        var endedInside = await Task.WhenAny(other, Task.Delay(300)) == other;
+        leave.Set();
+        await other.WaitAsync(TimeSpan.FromSeconds(10));
+        var callError = await Record.ExceptionAsync(() => call);
+        await app.DisposeAsync();
+
+        Assert.False(endedInside, dispose ? "disposal ended inside the section" : "a Step ran inside the section");
+        // Disposal that began after the section may still drop the call's result.
+        if (callError is not null) Assert.Equal(IcicleErrorCodes.BadState, Assert.IsType<IcicleError>(callError).Code);
+        Assert.True(dispose || callError is null);
+    }
+
+    [Fact]
+    public async Task ABetweenStepsSectionEnteredMidStepOnTheSteppingThreadThrows()
+    {
+        App? app = null;
+        Exception? thrown = null;
+        var system = SystemDefinition.Define("test.inline", on: CoreSchedules.Update, run: _ =>
+            thrown = Record.Exception(() => new InspectionContext(app!, InspectionConnection.None).BetweenSteps(static () => 0)));
+        app = App.Create(new AppOptions(
+            Plugins: [new PluginDefinition("test.inline", register: [system])],
+            ExecutorMode: ExecutorMode.Single));
+        await using (app)
+        {
+            await app.StartAsync();
+            app.Step(1.0 / 60.0);
+        }
+
+        Assert.IsType<InvalidOperationException>(thrown);
+    }
+
     [Fact]
     public async Task AppInfoFrameIsTheSimulationFrameThatEditModeStepsDoNotAdvance_AndItsSummarySaysSo()
     {
