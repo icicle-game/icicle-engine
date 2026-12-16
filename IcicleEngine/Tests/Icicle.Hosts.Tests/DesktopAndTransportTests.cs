@@ -158,6 +158,30 @@ public sealed class DesktopAndTransportTests : IDisposable
     }
 
     [Fact]
+    public async Task AHeadlessAppThreadRunsAFrameAskedForBeforeItStartedAheadOfAnyRequest()
+    {
+        // The clock never moves, so only a frame that skips the frame period can run.
+        var thread = new HeadlessAppThread(new ManualClock());
+        var order = new List<string>();
+        thread.RunFrame(_ => order.Add("frame"));
+        thread.Start();
+        try
+        {
+            var send = thread.Serve((_, _) =>
+            {
+                order.Add("request");
+                return Task.FromResult<string?>(null);
+            });
+            await send("{}", default).WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.Equal(["frame", "request"], order);
+        }
+        finally
+        {
+            await thread.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task InProcessServing_ConcurrentCloseAsync_ReturnsSameTaskAndCompletesOnce()
     {
         var served = await InspectionTransport.ServeInProcessAsync(new NativeAppHostOptions
