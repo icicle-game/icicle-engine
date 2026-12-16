@@ -14,7 +14,7 @@ public static class McpCli
         new("mode", "Runs Simulation Systems in play only", "edit|play"),
         new("without", "Leaves a Plugin out", "<plugin>", Multiple: true),
         new("config", "A Plugin's config", "<plugin>=<JSON object>", Multiple: true),
-        new("scene", "A Scene file from the Project root, or the working directory for a Game module; the start Scene by default", "<file>"),
+        LaunchFlags.Scene,
         new("assets", "The directory of the assets, from the working directory; the Project's by default", "<dir>"),
         new("seed", "The random seed; 0 by default", "<n>"),
         new("executor", "auto, single or parallel", "auto|single|parallel"),

@@ -532,6 +532,28 @@ public sealed class McpTests : IDisposable
     }
 
     [Fact]
+    public async Task ScreenshotLinkOfAGameModuleNamesTheFileInItsFolder()
+    {
+        var dir = MakeDir("module");
+        var gameFile = Path.Combine(dir, "Shot.cs");
+        await File.WriteAllTextAsync(gameFile, "public static class Shot {}\n");
+
+        var session = await StartPipeSessionAsync(new McpOptions
+        {
+            Project = gameFile,
+            App = new McpAppInputs { GamePlugin = new PluginDefinition("game.shot", requires: [MakeFakeRenderPlugin()]) },
+        });
+        await using (session.Handle)
+        {
+            var shot = await session.CallToolAsync("icicle_screenshot", new JsonObject { ["name"] = "probe" });
+            Assert.Null(shot["isError"]);
+            var shotFile = Path.Combine(dir, ".icicle/out/probe.png");
+            Assert.True(File.Exists(shotFile));
+            Assert.Equal(new Uri(shotFile).AbsoluteUri, shot["content"]![1]!["uri"]!.GetValue<string>());
+        }
+    }
+
+    [Fact]
     public async Task ScreenshotAndThumbnail_ReturnImageOptionalResourceLinkAndStructuredContentWithoutPreview()
     {
         var root = MakeDir("images");

@@ -21,14 +21,15 @@ public sealed class StartedHeadlessApp : IAsyncDisposable
     {
         App = app;
         Revision = revision;
-        Root = launch.Root ?? Directory.GetCurrentDirectory();
+        Root = launch.Root;
         _launch = launch;
         _takeLentDevice = takeLentDevice;
     }
 
     public App App { get; }
     public LoadedGameRevision? Revision { get; }
-    public string Root { get; }
+    /// <summary>The launch Root; <see langword="null"/> for a Game Plugin launched without one.</summary>
+    public string? Root { get; }
 
     public async ValueTask DisposeAsync()
     {
@@ -167,18 +168,10 @@ public sealed class OpenedLaunch : IDisposable
             }
         }
 
-        // A one-shot App works in the working directory: a Game Plugin's root, and a Game module's relative Scene.
-        var cwd = Directory.GetCurrentDirectory();
-        var oneShot = string.IsNullOrEmpty(request.GamePath)
-            ? request with { Root = request.Root ?? cwd }
-            : (!Directory.Exists(request.GamePath) && request.ScenePath is { } scene
-                ? request with { ScenePath = Path.GetFullPath(scene, request.Root ?? cwd) }
-                : request);
-
         OpenedLaunch? launch = null;
         try
         {
-            launch = await OpenAsync(oneShot, cancellationToken).ConfigureAwait(false);
+            launch = await OpenAsync(request, cancellationToken).ConfigureAwait(false);
             var opened = launch;
             var (app, revision) = await launch.StartAppAsync(new AppStart
             {
@@ -207,11 +200,11 @@ public sealed class OpenedLaunch : IDisposable
 
         if (string.IsNullOrEmpty(request.GamePath))
         {
-            // A Game Plugin's Scene is an Asset Path when baked, else a file from the root or the working directory.
+            // A Game Plugin's Scene is an Asset Path when baked, else a file from the Root.
             var baked = request.Baked == true;
             var scene = request.ScenePath is null || baked
                 ? request.ScenePath
-                : Path.GetFullPath(request.ScenePath, request.Root ?? Directory.GetCurrentDirectory());
+                : SceneFile(request.Root, request.ScenePath);
             return new OpenedLaunch(
                 request, null, null, request.Root, baked, request.Mounts, scene,
                 codeRoot: null, entryScript: null, request.GamePlugin?.Name ?? "game");
@@ -225,7 +218,7 @@ public sealed class OpenedLaunch : IDisposable
             var root = request.Root ?? Path.GetDirectoryName(file);
             return new OpenedLaunch(
                 request, null, null, root, baked: false, request.Mounts,
-                request.ScenePath is null ? null : Path.GetFullPath(request.ScenePath, root ?? Directory.GetCurrentDirectory()),
+                request.ScenePath is null ? null : SceneFile(root, request.ScenePath),
                 file, file, Path.GetFileName(file));
         }
 
@@ -361,9 +354,22 @@ public sealed class OpenedLaunch : IDisposable
         }
     }
 
-    // A rooted path names the packed Scene by its place under the base root.
-    private static string PackedScenePath(string baseRoot, string scenePath) =>
-        Path.IsPathRooted(scenePath) ? Path.GetRelativePath(baseRoot, scenePath).Replace('\\', '/') : scenePath;
+    // A rooted path names the packed Scene by its place under the base root; with no base root it stays, and is no Asset Path.
+    private static string PackedScenePath(string? baseRoot, string scenePath) =>
+        baseRoot is not null && Path.IsPathRooted(scenePath) ? Path.GetRelativePath(baseRoot, scenePath).Replace('\\', '/') : scenePath;
+
+    /// <summary>A Scene file from <paramref name="root"/>; with no root only a fully qualified path names one.</summary>
+    private static string SceneFile(string? root, string scenePath)
+    {
+        if (root is not null)
+            return Path.GetFullPath(scenePath, root);
+        if (Path.IsPathFullyQualified(scenePath))
+            return Path.GetFullPath(scenePath);
+        throw new IcicleError(
+            IcicleErrorCodes.InvalidInput,
+            $"The Scene \"{scenePath}\" is relative, and the launch has no Root to resolve it from.",
+            hint: "Launch a Project or a Game module, give the launch a Root, or pass a full Scene path.");
+    }
 
     internal bool SceneExists(string scenePath)
     {
@@ -372,7 +378,7 @@ public sealed class OpenedLaunch : IDisposable
         {
             return AssetPath.TryNormalize(PackedScenePath(baseRoot, scenePath), out var norm) && _packSet.Index.ContainsAsset(norm);
         }
-        return File.Exists(Path.GetFullPath(scenePath, baseRoot));
+        return File.Exists(SceneFile(baseRoot, scenePath));
     }
 
     /// <summary>Reads a Scene from the packs or the loose files and replaces <paramref name="app"/>'s World with it.</summary>
@@ -389,7 +395,7 @@ public sealed class OpenedLaunch : IDisposable
         }
         else
         {
-            var full = Path.GetFullPath(scenePath, baseRoot);
+            var full = SceneFile(baseRoot, scenePath);
             raw = await ProjectManifestCodec.ReadSceneRawAsync(
                 displayName,
                 async () =>
@@ -421,7 +427,7 @@ public sealed class OpenedLaunch : IDisposable
         }
     }
 
-    private string SceneBaseRoot => Project?.Root ?? Root ?? Directory.GetCurrentDirectory();
+    private string? SceneBaseRoot => Project?.Root ?? Root;
 
     /// <summary>Loads the request's Scene document, else its start Scene, into a started App.</summary>
     internal Task LoadStartSceneAsync(App app, string? askedPath, CancellationToken ct)
