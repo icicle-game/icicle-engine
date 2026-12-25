@@ -385,6 +385,32 @@ public sealed class AnimGraphTests
     }
 
     [Fact]
+    public async Task OpeningAProjectClosesTheGraphAndDropsTheSelectionAndTheActiveLayer()
+    {
+        var graph = AnimGraphModel.DefaultGraph("icicle.animationClip:anims/idle.anim");
+        (graph, _) = AnimGraphModel.WithAddedLayer(graph, desiredName: "upper", initialClip: "icicle.animationClip:anims/wave.anim");
+        var harness = CreateHarness(
+            initialGraphs: new Dictionary<string, AnimationGraphData>(StringComparer.Ordinal)
+            {
+                ["anims/hero.animgraph"] = graph,
+            });
+        await harness.Panel.OpenedAsync();
+        Assert.True((await harness.Registry.RunAsync("animgraph.open", new JsonObject { ["path"] = "anims/hero.animgraph" })).Ok);
+        await harness.WaitUntilAsync(() => harness.Tree.FindKey("node:idle") is not null);
+        Assert.True((await harness.Registry.RunAsync("animgraph.add-state", new JsonObject { ["name"] = "run", ["kind"] = "clip", ["layer"] = 1 })).Ok);
+        var before = harness.Panel.State();
+        Assert.Equal(1, before.ActiveLayer);
+        Assert.Equal("run", Assert.Single(before.States));
+
+        await harness.Panel.OpenedAsync();
+        var after = harness.Panel.State();
+        Assert.Null(after.Path);
+        Assert.Equal(0, after.ActiveLayer);
+        Assert.Empty(after.States);
+        Assert.Equal(-1, after.SelectedTransition);
+    }
+
+    [Fact]
     public async Task AnimGraphPanelPlayModePollsControllerStateHighlightsActiveAndTransitionAndSetsParams()
     {
         var graph = AnimGraphModel.DefaultGraph("icicle.animationClip:anims/idle.anim");

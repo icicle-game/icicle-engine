@@ -298,13 +298,17 @@ public sealed class LinkedAssetSessionTests
         await rig.FollowAsync(() => rig.Session.Target is not null);
         int Reads() { lock (rig.Reads) return rig.Reads.Count; }
 
-        rig.Session.Changed(new HashSet<string>(StringComparer.Ordinal) { "test.Other" });
+        rig.Session.Changed(rig.Main, new HashSet<string>(StringComparer.Ordinal) { "test.Other" });
+        rig.Session.Frame();
+        // A change in the Play App says nothing about what the Edit App shows.
+        var game = TimelineAndVfxPanelTests.CreateSession("play", rig.Selection, static (_, _) => Task.FromResult<JsonNode?>(new JsonObject()));
+        rig.Session.Changed(game, null);
         rig.Session.Frame();
         Assert.Equal(1, Reads());
 
-        rig.Session.Changed(new HashSet<string>(StringComparer.Ordinal) { LinkComponent });
+        rig.Session.Changed(rig.Main, new HashSet<string>(StringComparer.Ordinal) { LinkComponent });
         rig.Session.Frame();
-        rig.Session.Changed(null);
+        rig.Session.Changed(rig.Main, null);
         rig.Session.Frame();
         rig.Session.Refresh();
         rig.Session.Frame();
@@ -385,6 +389,8 @@ public sealed class LinkedAssetSessionTests
         current.SetResult(store.Text);
         await opened;
         Assert.Null(rig.Session.Open);
+        // The Panel drops its gestures and selection as when it switches to another asset.
+        Assert.Equal(1, rig.Switches);
         Assert.Equal(["fx/a.fx", "fx/b.fx"], rig.Session.Recent);
         Assert.Equal(3.0, rig.Session.LayoutOf("fx/a.fx")["spawn"]!.GetValue<double>());
 

@@ -338,19 +338,11 @@ public sealed class AnimGraphPanel : IEditorPanel
     }
 
     /// <summary>Follows component changes in <c>main</c> (null triggers full reread).</summary>
-    public void WorldChanged(AppSession app, IReadOnlySet<string>? components)
-    {
-        if (ReferenceEquals(app, _options.Main)) _session.Changed(components);
-    }
+    public void WorldChanged(AppSession app, IReadOnlySet<string>? components) => _session.Changed(app, components);
 
     /// <summary>Resets open state and loads persisted per-layer node positions for the newly opened project.</summary>
     public Task OpenedAsync()
     {
-        EditorAsync.Track(_gestures.CancelAsync(), "animgraph.cancel_gestures");
-        _activeLayer = 0;
-        _selection = Selection<string>.Empty;
-        _selectedTransition = -1;
-        _gesture = null;
         _runtime = null;
         _lastPollMs = double.NegativeInfinity;
         return _session.OpenedAsync();
