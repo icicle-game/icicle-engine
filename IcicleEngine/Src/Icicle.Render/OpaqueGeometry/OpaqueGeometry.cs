@@ -119,6 +119,14 @@ public sealed class OpaqueGeometry : IDisposable
         public void Dispose() => Buffer.Dispose();
     }
 
+    private static readonly SharedKey<SharedLights> SharedLightsKey = new(static s =>
+    {
+        var buf = new GrowableBuffer(s, PublishedResources.Lights, GpuBufferUsage.Storage | GpuBufferUsage.CopyDst);
+        buf.Grow((ulong)SceneLightingResources.EmptyLightsBuffer.Length);
+        s.Device.Queue.WriteBuffer(buf.Buffer, 0, SceneLightingResources.EmptyLightsBuffer);
+        return new SharedLights(buf, SceneLightingResources.EmptyLightsBuffer);
+    });
+
     private sealed record BucketDraw(string? Entries, GpuTextureFormat[] Formats, IReadOnlyDictionary<string, bool>? Conditions);
     private sealed record CulledView(ViewCullFrame Frame, ViewCullState State);
 
@@ -286,13 +294,7 @@ public sealed class OpaqueGeometry : IDisposable
             });
         }
 
-        _sharedLights = _session.Shared(static s =>
-        {
-            var buf = new GrowableBuffer(s, PublishedResources.Lights, GpuBufferUsage.Storage | GpuBufferUsage.CopyDst);
-            buf.Grow((ulong)SceneLightingResources.EmptyLightsBuffer.Length);
-            s.Device.Queue.WriteBuffer(buf.Buffer, 0, SceneLightingResources.EmptyLightsBuffer);
-            return new SharedLights(buf, SceneLightingResources.EmptyLightsBuffer);
-        });
+        _sharedLights = _session.Shared(SharedLightsKey);
 
         CullFeature = new DelegateViewFeature(
             path.Features.Cull,

@@ -159,6 +159,8 @@ fn sky_eval_analytic(mode: u32, dir: vec3f) -> vec4f {
         }
     }
 
+    private static readonly SharedKey<HdriSkyResources, TexturePages> HdriKey = new(CreateHdriResources);
+
     private static HdriSkyResources CreateHdriResources(GpuSession session, TexturePages pages)
     {
         var device = session.Device;
@@ -312,7 +314,7 @@ fn sky_eval_analytic(mode: u32, dir: vec3f) -> vec4f {
                 if (useHdriPipeline && renderer is not null)
                 {
                     var pages = renderer.Pages;
-                    var res = session.Shared(s => CreateHdriResources(s, pages));
+                    var res = session.Shared(HdriKey, pages);
                     var tableBuf = graph.TryPublished<GraphBuffer>(PublishedResources.TexturePages)
                         ?? graph.ImportBuffer("icicle.sky.textureTable", renderer.Textures.Upload(session));
                     var depthTex = depth.Value;

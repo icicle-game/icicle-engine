@@ -29,17 +29,6 @@ public static class LocalShadowAtlas
     /// <summary>One atlas tile of caster <c>Caster</c> (its index in the caster list): its pixel rect in layer 1 and the clip-from-world matrix it renders with.</summary>
     public readonly record struct Tile(int Index, int Caster, uint X, uint Y, uint Size, float[] ClipFromWorld);
 
-    private sealed class EmptyBlock(IGpuBuffer buffer) : IDisposable
-    {
-        public IGpuBuffer Buffer { get; } = buffer;
-
-        public void Dispose()
-        {
-            Buffer.Destroy();
-            Buffer.Dispose();
-        }
-    }
-
     /// <summary>
     /// Tile budget. In order, a PointLight request takes the next 6 tiles and a SpotLight request the next 1 while they
     /// fit in <see cref="MaxTiles"/>; one that no longer fits gets none and a later, smaller one may still fit. Other kinds
@@ -128,8 +117,7 @@ public static class LocalShadowAtlas
         return totalTiles;
     }
 
-    /// <summary>This session's all-zero uniform block, bound when a frame renders no local shadows.</summary>
-    public static IGpuBuffer EmptyUniforms(GpuSession session) => session.Shared(static s =>
+    private static readonly SharedKey<IGpuBuffer> EmptyUniformsKey = new(static s =>
     {
         var buffer = s.CreateBuffer(new GpuBufferDescriptor
         {
@@ -138,8 +126,11 @@ public static class LocalShadowAtlas
             Usage = GpuBufferUsage.Uniform | GpuBufferUsage.CopyDst,
         });
         s.Device.Queue.WriteBuffer(buffer, 0, new byte[UniformBytes]);
-        return new EmptyBlock(buffer);
-    }).Buffer;
+        return buffer;
+    });
+
+    /// <summary>This session's all-zero uniform block, bound when a frame renders no local shadows.</summary>
+    public static IGpuBuffer EmptyUniforms(GpuSession session) => session.Shared(EmptyUniformsKey);
 
     /// <summary>
     /// <c>icicle_draw</c> lib fragment: the uniform block structs and <c>local_shadow</c>, which biases the shaded point,

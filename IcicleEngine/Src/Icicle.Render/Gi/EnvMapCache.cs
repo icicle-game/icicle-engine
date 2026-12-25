@@ -44,9 +44,12 @@ public sealed class EnvMapCache : IDisposable
         _placement = new TexturePlacement(pages, textures, EnvTextureKey);
     }
 
+    private static readonly SharedKey<EnvMapCache, (TexturePages Pages, TextureTable Textures)> SessionKey =
+        new(static (_, from) => new EnvMapCache(from.Pages, from.Textures));
+
     /// <summary>Returns the session's shared <see cref="EnvMapCache"/>, auto-recreated on device loss.</summary>
     public static EnvMapCache ForSession(GpuSession session, TexturePages pages, TextureTable textures) =>
-        session.Shared(_ => new EnvMapCache(pages, textures));
+        session.Shared(SessionKey, (pages, textures));
 
     private static (float, float)[] BuildHammersley(int count)
     {

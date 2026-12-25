@@ -6,16 +6,17 @@ namespace Icicle.Render.OpaqueGeometry;
 /// <summary><c>@group(2)</c> bind group carrying the Reversed-Z shadow map array (Layer 0 sun, Layer 1 local atlas), comparison sampler, dynamic lights, and local shadow uniforms.</summary>
 public sealed class SunShadow : IDisposable
 {
-    private sealed class FallbackLights(IGpuBuffer lights) : IDisposable
+    private static readonly SharedKey<IGpuBuffer> FallbackLightsKey = new(static s =>
     {
-        public IGpuBuffer Lights { get; } = lights;
-
-        public void Dispose()
+        var lights = s.CreateBuffer(new GpuBufferDescriptor
         {
-            Lights.Destroy();
-            Lights.Dispose();
-        }
-    }
+            Label = "icicle.lights.dummy",
+            Size = (ulong)SceneLightingResources.EmptyLightsBuffer.Length,
+            Usage = GpuBufferUsage.Storage | GpuBufferUsage.CopyDst,
+        });
+        s.Device.Queue.WriteBuffer(lights, 0, SceneLightingResources.EmptyLightsBuffer);
+        return lights;
+    });
 
     private readonly IGpuDevice _device;
     private readonly IGpuSampler _sampler;
@@ -29,17 +30,7 @@ public sealed class SunShadow : IDisposable
     {
         _device = session.Device;
         _sampler = CreateShadowSampler(session);
-        _fallbackLights = session.Shared(static s =>
-        {
-            var lights = s.CreateBuffer(new GpuBufferDescriptor
-            {
-                Label = "icicle.lights.dummy",
-                Size = (ulong)SceneLightingResources.EmptyLightsBuffer.Length,
-                Usage = GpuBufferUsage.Storage | GpuBufferUsage.CopyDst,
-            });
-            s.Device.Queue.WriteBuffer(lights, 0, SceneLightingResources.EmptyLightsBuffer);
-            return new FallbackLights(lights);
-        }).Lights;
+        _fallbackLights = session.Shared(FallbackLightsKey);
         _fallbackLocalShadows = LocalShadowAtlas.EmptyUniforms(session);
         Layout = _device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
         {
