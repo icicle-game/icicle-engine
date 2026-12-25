@@ -453,6 +453,50 @@ public sealed class CoreHotPathTests
     }
 
     [Fact]
+    public async Task LoadsAndReleasesCommitInRequestOrderWhicheverDecodeFinishesFirst()
+    {
+        var gates = new Dictionary<string, TaskCompletionSource>
+        {
+            ["first"] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            ["second"] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+        };
+        var kind = AssetKindDefinition.DefineAsync<string>("test.blob", async (bytes, _) =>
+        {
+            var text = Encoding.UTF8.GetString(bytes);
+            if (gates.TryGetValue(text, out var gate)) await gate.Task;
+            return text;
+        });
+        var mem = MemoryAssetSource.FromText("test.mem", new Dictionary<string, string>
+        {
+            ["old.blob"] = "old",
+            ["first.blob"] = "first",
+            ["second.blob"] = "second",
+        });
+        using var queued = new SemaphoreSlim(0);
+        using var store = new AssetStore(BuildRegistry(kind, mem), workQueued: () => queued.Release());
+
+        // "first" already has the lowest handle, so handle order and request order differ below.
+        var first = store.Create("test.blob:first.blob", "placeholder");
+        var old = store.Load("test.blob:old.blob");
+        await queued.WaitAsync();
+        store.ApplyPending();
+        var cursor = store.Changes.End;
+
+        store.Release("test.blob:old.blob");
+        store.Reload("test.blob:first.blob");
+        var second = store.Load("test.blob:second.blob");
+        gates["second"].SetResult();
+        await queued.WaitAsync();
+        gates["first"].SetResult();
+        await queued.WaitAsync();
+        Assert.Equal(3, store.ApplyPending());
+
+        Assert.Equal(
+            [(old, "released"), (first, "reloaded"), (second, "loaded")],
+            store.Changes.ReadSince(cursor).Records.Select(static c => (c.Handle, c.Event)));
+    }
+
+    [Fact]
     public async Task AssetStoreLockFreeGetDataHandlesLifecycleReloadAndConcurrency()
     {
         var kind = AssetKindDefinition.DefineSync(
