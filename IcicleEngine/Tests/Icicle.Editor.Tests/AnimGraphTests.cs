@@ -848,6 +848,41 @@ public sealed class AnimGraphTests
         Assert.Equal(new AnimVec2(390.0, 170.0), harness.Panel.GetNodePosition("sprint"));
     }
 
+    [Fact]
+    public async Task AnimGraphPanelReadsTheRuntimeOnlyWhileItIsShown()
+    {
+        var nowMs = 0.0;
+        var reads = 0;
+        var harness = CreateHarness(
+            initialGraphs: new Dictionary<string, AnimationGraphData>(StringComparer.Ordinal)
+            {
+                ["anims/hero.animgraph"] = AnimGraphModel.DefaultGraph("icicle.animationClip:anims/idle.anim"),
+            },
+            entityControllers: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["hero"] = "icicle.animationGraph:anims/hero.animgraph",
+            },
+            now: () => nowMs += 100.0,
+            onRpc: (method, _) =>
+            {
+                if (method != "animation.controller_state") return (false, null);
+                reads++;
+                return (true, new JsonObject { ["ready"] = true, ["state"] = "idle" });
+            });
+        await harness.Panel.OpenedAsync();
+        await harness.Play.ToggleAsync();
+        harness.Selection.Set(SelectionOps.Of(["hero"], "hero", StringComparer.Ordinal));
+        await harness.WaitUntilAsync(() => reads > 0);
+
+        harness.Shown = false;
+        var whenHidden = reads;
+        harness.PumpFrames(5);
+        Assert.Equal(whenHidden, reads);
+
+        harness.Shown = true;
+        await harness.WaitUntilAsync(() => reads > whenHidden);
+    }
+
     [Theory]
     [InlineData("active entity")]
     [InlineData("play restarted")]
@@ -1419,11 +1454,14 @@ public sealed class AnimGraphTests
         public AnimationGraphData Graph(string path) => AnimGraphModel.FromJson(Docs[path], path);
         public bool HasGraph(string path) => Docs.ContainsKey(path);
 
+        /// <summary>Whether the dock shows the panel.</summary>
+        public bool Shown { get; set; } = true;
+
         public void PumpFrames(int count)
         {
             for (var i = 0; i < count; i++)
             {
-                Panel.Frame(default);
+                Panel.Frame(new PanelFrame(0, 0, Shown));
                 Tree.Invalidate();
                 Tree.Build();
                 Tree.Layout();

@@ -358,7 +358,7 @@ public sealed class AnimGraphPanel : IEditorPanel
             Bump();
         }
 
-        if (IsPlaying && Target is ControllerTarget) _runtimePoll?.Tick(_options.Now());
+        if (frame.Visible && IsPlaying && Target is ControllerTarget) _runtimePoll?.Tick(_options.Now());
     }
 
     public EditorAnimGraphState State() =>
