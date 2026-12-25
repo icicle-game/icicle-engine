@@ -564,22 +564,19 @@ public static class AnimationGraphCodec
         if (string.IsNullOrWhiteSpace(raw))
             throw new FormatException($"\"{path}\" contains an empty animation clip reference.");
         var trimmed = raw.Trim();
-        if (trimmed.Contains(':', StringComparison.Ordinal))
+        var reference = trimmed.Contains(':', StringComparison.Ordinal) ? trimmed : $"{AnimationCodec.ClipKind.Id}:{trimmed}";
+        string kind;
+        try
         {
-            string kind;
-            try
-            {
-                (kind, _) = AssetReference.Parse(trimmed);
-            }
-            catch (ArgumentOutOfRangeException ex)
-            {
-                throw new FormatException($"\"{path}\" clip reference \"{trimmed}\": {ex.Message}", ex);
-            }
-            if (!string.Equals(kind, AnimationCodec.ClipKind.Id, StringComparison.Ordinal))
-                throw new FormatException($"\"{path}\" clip reference \"{trimmed}\" must have kind \"{AnimationCodec.ClipKind.Id}\".");
-            return trimmed;
+            (kind, _) = AssetReference.Parse(reference);
         }
-        return $"{AnimationCodec.ClipKind.Id}:{trimmed}";
+        catch (ArgumentOutOfRangeException ex)
+        {
+            throw new FormatException($"\"{path}\" clip reference \"{trimmed}\": {ex.Message}", ex);
+        }
+        if (!string.Equals(kind, AnimationCodec.ClipKind.Id, StringComparison.Ordinal))
+            throw new FormatException($"\"{path}\" clip reference \"{trimmed}\" must have kind \"{AnimationCodec.ClipKind.Id}\".");
+        return reference;
     }
 
     /// <summary>

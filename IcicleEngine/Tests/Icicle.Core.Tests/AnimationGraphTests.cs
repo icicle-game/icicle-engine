@@ -261,11 +261,15 @@ public sealed class AnimationGraphTests
         Assert.Throws<FormatException>(() => AnimationGraphCodec.NormalizeClipRef(raw, "g.animgraph"));
     }
 
-    [Fact]
-    public void NormalizeClipRefRejectsAClipReferenceWithoutATarget()
+    [Theory]
+    [InlineData("icicle.animationClip:")]
+    [InlineData("../idle.anim")]
+    [InlineData("/anims/idle.anim")]
+    public void NormalizeClipRefRejectsAMalformedAssetPathNamingTheFileAndTheReference(string raw)
     {
-        var ex = Assert.Throws<FormatException>(() => AnimationGraphCodec.NormalizeClipRef("icicle.animationClip:", "g.animgraph"));
-        Assert.Contains("g.animgraph", ex.Message, StringComparison.Ordinal);
+        var ex = Assert.Throws<FormatException>(() => AnimationGraphCodec.NormalizeClipRef(raw, "g.animgraph"));
+        Assert.Contains("\"g.animgraph\"", ex.Message, StringComparison.Ordinal);
+        Assert.Contains($"\"{raw}\"", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
