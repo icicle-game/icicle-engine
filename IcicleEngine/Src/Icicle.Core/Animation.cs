@@ -277,67 +277,11 @@ public static class AnimationComponents
         ("weightRate", FieldSchema.Array(FieldSchema.F32, PlayerSlots)),
         ("mode", FieldSchema.Array(FieldSchema.EnumOf("loop", "once"), PlayerSlots)));
 
-    private static readonly int ApClipOff = AnimationPlayerSchema.GetField("clip").WordOffset;
-    private static readonly int ApTimeOff = AnimationPlayerSchema.GetField("time").WordOffset;
-    private static readonly int ApSpeedOff = AnimationPlayerSchema.GetField("speed").WordOffset;
-    private static readonly uint[] ApSpeedMask = AnimationPlayerSchema.GetField("speed").Field.Mask!;
-    private static readonly int ApWeightOff = AnimationPlayerSchema.GetField("weight").WordOffset;
-    private static readonly int ApWeightRateOff = AnimationPlayerSchema.GetField("weightRate").WordOffset;
-    private static readonly int ApModeOff = AnimationPlayerSchema.GetField("mode").WordOffset;
-
     public static ComponentDefinition<AnimationPlayerData> AnimationPlayer { get; } = ComponentDefinition.Define(
         "icicle.AnimationPlayer",
         AnimationPlayerSchema,
-        readRow: static (words, baseWord) => new AnimationPlayerData(
-            words[baseWord + ApClipOff], words[baseWord + ApClipOff + 1], words[baseWord + ApClipOff + 2], words[baseWord + ApClipOff + 3],
-            new Vector4(
-                BitConverter.UInt32BitsToSingle(words[baseWord + ApTimeOff]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + ApTimeOff + 1]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + ApTimeOff + 2]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + ApTimeOff + 3])),
-            new Vector4(
-                BitConverter.UInt32BitsToSingle(words[baseWord + ApSpeedOff] ^ ApSpeedMask[0]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + ApSpeedOff + 1] ^ ApSpeedMask[1]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + ApSpeedOff + 2] ^ ApSpeedMask[2]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + ApSpeedOff + 3] ^ ApSpeedMask[3])),
-            new Vector4(
-                BitConverter.UInt32BitsToSingle(words[baseWord + ApWeightOff]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + ApWeightOff + 1]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + ApWeightOff + 2]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + ApWeightOff + 3])),
-            new Vector4(
-                BitConverter.UInt32BitsToSingle(words[baseWord + ApWeightRateOff]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + ApWeightRateOff + 1]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + ApWeightRateOff + 2]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + ApWeightRateOff + 3])),
-            words[baseWord + ApModeOff], words[baseWord + ApModeOff + 1], words[baseWord + ApModeOff + 2], words[baseWord + ApModeOff + 3]),
-        writeRow: static (Span<uint> words, int baseWord, in AnimationPlayerData v) =>
-        {
-            words[baseWord + ApClipOff] = v.Clip0;
-            words[baseWord + ApClipOff + 1] = v.Clip1;
-            words[baseWord + ApClipOff + 2] = v.Clip2;
-            words[baseWord + ApClipOff + 3] = v.Clip3;
-            words[baseWord + ApTimeOff] = BitConverter.SingleToUInt32Bits(v.Time.X);
-            words[baseWord + ApTimeOff + 1] = BitConverter.SingleToUInt32Bits(v.Time.Y);
-            words[baseWord + ApTimeOff + 2] = BitConverter.SingleToUInt32Bits(v.Time.Z);
-            words[baseWord + ApTimeOff + 3] = BitConverter.SingleToUInt32Bits(v.Time.W);
-            words[baseWord + ApSpeedOff] = BitConverter.SingleToUInt32Bits(v.Speed.X) ^ ApSpeedMask[0];
-            words[baseWord + ApSpeedOff + 1] = BitConverter.SingleToUInt32Bits(v.Speed.Y) ^ ApSpeedMask[1];
-            words[baseWord + ApSpeedOff + 2] = BitConverter.SingleToUInt32Bits(v.Speed.Z) ^ ApSpeedMask[2];
-            words[baseWord + ApSpeedOff + 3] = BitConverter.SingleToUInt32Bits(v.Speed.W) ^ ApSpeedMask[3];
-            words[baseWord + ApWeightOff] = BitConverter.SingleToUInt32Bits(v.Weight.X);
-            words[baseWord + ApWeightOff + 1] = BitConverter.SingleToUInt32Bits(v.Weight.Y);
-            words[baseWord + ApWeightOff + 2] = BitConverter.SingleToUInt32Bits(v.Weight.Z);
-            words[baseWord + ApWeightOff + 3] = BitConverter.SingleToUInt32Bits(v.Weight.W);
-            words[baseWord + ApWeightRateOff] = BitConverter.SingleToUInt32Bits(v.WeightRate.X);
-            words[baseWord + ApWeightRateOff + 1] = BitConverter.SingleToUInt32Bits(v.WeightRate.Y);
-            words[baseWord + ApWeightRateOff + 2] = BitConverter.SingleToUInt32Bits(v.WeightRate.Z);
-            words[baseWord + ApWeightRateOff + 3] = BitConverter.SingleToUInt32Bits(v.WeightRate.W);
-            words[baseWord + ApModeOff] = v.Mode0;
-            words[baseWord + ApModeOff + 1] = v.Mode1;
-            words[baseWord + ApModeOff + 2] = v.Mode2;
-            words[baseWord + ApModeOff + 3] = v.Mode3;
-        });
+        readRow: static (words, baseWord) => AnimationSlots.ReadPlayer(words, baseWord),
+        writeRow: static (Span<uint> words, int baseWord, in AnimationPlayerData v) => AnimationSlots.WritePlayer(words, baseWord, v));
 
     private static readonly ComponentSchema AnimationControllerSchema = ComponentSchema.Create(
         ("graph", FieldSchema.AssetRef(AnimationGraphCodec.KindId)),
@@ -1056,30 +1000,12 @@ public static partial class AnimationCodec
         return chosen;
     }
 
-    internal static int[] ToIntArray(object raw)
-    {
-        if (raw is int[] ia) return (int[])ia.Clone();
-        var list = (System.Collections.IList)raw;
-        var res = new int[list.Count];
-        for (var i = 0; i < list.Count; i++) res[i] = Convert.ToInt32(list[i]!, CultureInfo.InvariantCulture);
-        return res;
-    }
-
     internal static float[] ToFloatArray(object raw)
     {
         if (raw is float[] fa) return (float[])fa.Clone();
         var list = (System.Collections.IList)raw;
         var res = new float[list.Count];
         for (var i = 0; i < list.Count; i++) res[i] = Convert.ToSingle(list[i]!, CultureInfo.InvariantCulture);
-        return res;
-    }
-
-    internal static string[] ToStringArray(object raw)
-    {
-        if (raw is string[] sa) return (string[])sa.Clone();
-        var list = (System.Collections.IList)raw;
-        var res = new string[list.Count];
-        for (var i = 0; i < list.Count; i++) res[i] = (string)list[i]!;
         return res;
     }
 
