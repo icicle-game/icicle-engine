@@ -634,9 +634,13 @@ public static partial class SceneOverrides
                 Put(overrides);
                 var live = world.Get(instance, SceneComponents.SpawnedScene);
                 var restoredHash = (overrides.Raw as SceneOverrideSet)?.ContentHash ?? 0u;
-                if (live is not null && (uint)live["spawn"]! != SpawnOf(spawned) && (respawning || (uint)live["overrideHash"]! != restoredHash))
+                // Without a spawn record the edit took the subtree away with the Scene Instance.
+                var replaced = live is null
+                    ? SpawnOf(spawned) != 0u
+                    : (uint)live["spawn"]! != SpawnOf(spawned) && (respawning || (uint)live["overrideHash"]! != restoredHash);
+                if (replaced)
                 {
-                    // The edit replaced the subtree, and it is either half spawned or spawned from other overrides.
+                    // The subtree is gone, half spawned, or spawned from other overrides.
                     if (SpawnOf(spawned) == 0u)
                     {
                         SceneCodec.DespawnChildren(world, instance);

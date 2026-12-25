@@ -147,6 +147,20 @@ internal static class SceneSpawn
     /// <summary>Records that Scene Instance <paramref name="instance"/> has no spawn of its current Scene and overrides, so it waits until either changes.</summary>
     internal static void RecordUnspawned(World world, Entity instance) => Record(world, instance, 0u);
 
+    /// <summary>
+    /// Despawns the Entities Scene Instance <paramref name="instance"/> spawned and drops its spawn record, for an edit that
+    /// takes the Scene Instance away. Children it did not spawn stay: until its first spawn an Entity keeps its own.
+    /// </summary>
+    internal static void Unspawn(World world, Entity instance)
+    {
+        foreach (var child in world.Children(instance))
+        {
+            if (SceneInstanceLedger.TryGet(world, child, out var member) && member.DirectOwner == instance)
+                world.Despawn(child);
+        }
+        world.Remove(instance, SceneComponents.SpawnedScene);
+    }
+
     private static void Record(World world, Entity instance, uint spawn)
     {
         var scene = (uint)world.Get(instance, SceneComponents.SceneInstance)!["scene"]!;

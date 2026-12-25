@@ -376,6 +376,7 @@ public sealed class WorldOpBatch
         var (arch, _, _) = _world.LocateOrThrow(entity);
         var toRemove = new List<ComponentDefinition>(components.Count);
         var directOverridesRemoved = false;
+        var instanceRemoved = false;
 
         for (var k = 0; k < components.Count; k++)
         {
@@ -390,6 +391,8 @@ public sealed class WorldOpBatch
                 toRemove.Add(c);
                 if (ReferenceEquals(c, SceneComponents.SceneOverrides))
                     directOverridesRemoved = true;
+                else if (ReferenceEquals(c, SceneComponents.SceneInstance))
+                    instanceRemoved = true;
             }
         }
 
@@ -402,9 +405,12 @@ public sealed class WorldOpBatch
         {
             _instances.CaptureInstance(entity);
         }
+        if (instanceRemoved) _instances.CaptureInstance(entity);
 
         _inverses.Add(RestoreComponents(_world, entity, toRemove));
         foreach (var c in toRemove) _world.Remove(entity, c);
+        // The subtree is derived, so it is not in the inverse: putting the Scene Instance back spawns it again.
+        if (instanceRemoved) SceneSpawn.Unspawn(_world, entity);
 
         if (member.HasValue && toRemove.Count > 0)
         {
