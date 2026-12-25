@@ -48,7 +48,7 @@ public static class PublishedWebGame
         var manifest = project.Manifest;
         var startScene = await project.GetStartScenePathAsync().ConfigureAwait(false);
 
-        return await StartAsync(new BrowserAppHost(bridge), new BrowserAppMountOptions(
+        var mount = new BrowserAppMountOptions(
             "main",
             (browserHost, mode, exec) => App.Create(new AppOptions(
             [
@@ -69,7 +69,8 @@ public static class PublishedWebGame
             Paused: startScene is not null,
             Inspect: false,
             Files: content.CreateHostFiles(),
-            OnFailure: onFailure), startScene).ConfigureAwait(false);
+            OnFailure: onFailure);
+        return await StartAsync(new BrowserAppHost(bridge), mount, startScene).ConfigureAwait(false);
     }
 
     /// <summary>
