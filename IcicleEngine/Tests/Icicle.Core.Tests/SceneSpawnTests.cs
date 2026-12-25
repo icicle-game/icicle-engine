@@ -88,7 +88,7 @@ public sealed class SceneSpawnTests
                 ["assets/outer.scene"] = OuterToml,
                 ["assets/paint.material"] = """{"color": "blue"}""",
             });
-            var registry = App.Assemble([new PluginDefinition("game.sceneSpawn", register: [Armor, Material, src])]).Registry;
+            var registry = App.Assemble([new PluginDefinition("game.sceneSpawn", requires: [WorldStreamingPlugin.Instance], register: [Armor, Material, src])]).Registry;
             World = new World(registry);
             Assets = new AssetStore(registry);
             World.InsertObjectResource(AssetStore.Resource, Assets);
@@ -197,6 +197,28 @@ public sealed class SceneSpawnTests
         var nested = f.Instance(variant, parent: outer);
 
         Assert.Equal(SceneSpawnStatus.AncestorInVariantChain, SceneSpawn.Resolve(f.World, variant, null, nested).Status);
+    }
+
+    [Fact]
+    public async Task ResolveRefusesTheScenesOfAnActiveSubSceneAboveTheOwner()
+    {
+        using var f = new Fixture();
+        var baseScene = await f.LoadAsync("icicle.scene:assets/base.scene");
+        var variant = await f.LoadAsync("icicle.scene:assets/variant.scene");
+        var inner = await f.LoadAsync("icicle.scene:assets/inner.scene");
+        var streaming = new WorldStreamingRuntime();
+        f.World.InsertObjectResource(WorldStreamingResources.Runtime, streaming);
+        var zone = f.World.Spawn(CoreComponents.SceneId.Init("zone"));
+        var subScene = streaming.Tracked[zone] = new SubSceneLifecycle();
+        var owner = f.Instance(inner, parent: zone);
+        SceneSpawnStatus StatusOf(uint scene) => SceneSpawn.Resolve(f.World, scene, null, owner).Status;
+
+        Assert.Equal(SceneSpawnStatus.Ready, StatusOf(baseScene));
+
+        subScene.BeginLoad("icicle.scene:assets/base.scene", baseScene, cascadeRelease: true);
+        Assert.Equal(SceneSpawnStatus.InsideSameScene, StatusOf(baseScene));
+        Assert.Equal(SceneSpawnStatus.AncestorInVariantChain, StatusOf(variant));
+        Assert.Equal(SceneSpawnStatus.Ready, StatusOf(inner));
     }
 
     [Fact]
