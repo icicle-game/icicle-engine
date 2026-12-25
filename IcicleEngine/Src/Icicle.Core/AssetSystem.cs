@@ -579,6 +579,9 @@ public static class ImportPipeline
             throw new InvalidOperationException(
                 $"Import Settings of \"{path}\" are invalid: {mismatch.Path} {mismatch.Message}.");
         }
+        // The schema says nothing about a key without a declared type.
+        if (JsonUtil.ValidatePureJson(settings) is { } nonFinite)
+            throw new InvalidOperationException($"Import Settings of \"{path}\" are invalid: {nonFinite}.");
 
         var reads = new List<string>();
         var fileTasks = new List<Task<byte[]>>();
