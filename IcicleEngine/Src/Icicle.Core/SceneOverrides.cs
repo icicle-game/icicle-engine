@@ -2168,12 +2168,14 @@ public static partial class SceneOverrides
                 }
             }
 
+            var existingVariantOv = doc.TryGetPropertyValue("overrides", out var evo) && evo is not null
+                ? SceneOverrideSet.FromJson(evo, "overrides")
+                : SceneOverrideSet.Empty;
+            // The merge knows no hierarchy below an inherited Entity, so name what the Variant's overrides added there.
+            inheritedRemoved.AddRange(existingVariantOv.AddedEntities.Select(static a => a.Id).Where(removed.Contains));
             var inheritedSlice = new SceneOverrideSet(toApply.Versions, inheritedEntities, inheritedRemoved, inheritedAdded);
             if (!inheritedSlice.IsEmpty)
             {
-                var existingVariantOv = doc.TryGetPropertyValue("overrides", out var evo) && evo is not null
-                    ? SceneOverrideSet.FromJson(evo, "overrides")
-                    : SceneOverrideSet.Empty;
                 var basePaths = ScenePathMap.OfScene(
                     world, JsonSchemaValidator.TryGetString(doc["base"], out var baseRef) ? baseRef : null, existingVariantOv, "base");
                 var mergedVariantOv = Merge(world.Registry, existingVariantOv, inheritedSlice, basePaths);

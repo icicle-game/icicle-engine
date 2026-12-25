@@ -277,6 +277,10 @@ public sealed class SceneOverrideFoldTests
         eye {Link:{target:}}
         overrides {removedEntities:[arm]}
         """)]
+    [InlineData("flagged", """{ "removedEntities": ["hull"] }""", """
+        eye {Link:{target:}}
+        overrides {removedEntities:[hull]}
+        """)]
     [InlineData("variant", """
         { "addedEntities": [{ "id": "t", "parent": "pin", "components": { "icicle.SceneInstance": { "scene": "icicle.scene:assets/soldier.scene" } } }],
           "entities": { "t/sight": { "set": { "game.Armor": { "value": 25 } } } }, "removedEntities": ["t/gun/mount"] }
