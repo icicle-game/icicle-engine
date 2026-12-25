@@ -499,7 +499,7 @@ public sealed class WorldOpBatch
     /// <summary>
     /// Undoes every executed step after <paramref name="failure"/> and restores the snapshotted Scene Instances.
     /// Throws <see cref="IcicleErrorCodes.BadState"/> when the undo itself fails, because the World then keeps part of the batch,
-    /// or when a Scene Instance could not be respawned and is left unspawned.
+    /// or when a Scene Instance could not be respawned and is left unspawned; <c>data.entity</c> names that instance either way.
     /// </summary>
     internal void Rollback(Exception failure)
     {
@@ -511,7 +511,7 @@ public sealed class WorldOpBatch
         }
         var unspawned = _instances.Restore();
         if (undoFailure is not null)
-            throw IcicleError.NotUndone("The World Op Batch", "be rolled back", failure, undoFailure);
+            throw IcicleError.NotUndone("The World Op Batch", "be rolled back", failure, undoFailure, unspawned);
         if (unspawned is { } instance)
             throw IcicleError.LeftUnspawned("The World Op Batch", "be rolled back", failure, instance);
     }
