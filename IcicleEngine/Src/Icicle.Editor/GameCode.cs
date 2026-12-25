@@ -104,7 +104,7 @@ public sealed class GameCode
         }
         catch (Exception ex)
         {
-            // Not a build error: a timeout, another client rebuilding first, or main gone.
+            // Not a build error: another client rebuilding first, or main gone.
             EditorAsync.ReportIfUnexpected("game_code.rebuild", ex);
             return ex;
         }
