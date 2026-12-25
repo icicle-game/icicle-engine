@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.Intrinsics;
 using Icicle.Core;
 
 namespace Icicle.Physics;
@@ -19,21 +20,13 @@ internal sealed class TeleportLedger
 
     public bool IsRequested(Entity entity) => _pending.Contains(entity);
 
-    /// <summary>Remembers the pose a rigid body was created at or written back to.</summary>
-    public static void WroteBody(TrackedBody body, Vector3 translation, Vector4 rotation)
-    {
-        body.LastTranslation = translation;
-        body.LastRotation = rotation;
-    }
-
     /// <summary>
     /// True, and requested, when a non-kinematic body's Transform differs from its last pose; that Transform becomes the last pose.
     /// A kinematic body's Transform is a move target, so only <see cref="Request"/> teleports it.
     /// </summary>
     public bool BodyMoved(Entity entity, TrackedBody body, Vector3 translation, Vector4 rotation)
     {
-        if (PhysicsStep.SameVec3(translation, body.LastTranslation) && PhysicsStep.SameVec4(rotation, body.LastRotation)) return false;
-        WroteBody(body, translation, rotation);
+        if (!body.Moved(translation, rotation)) return false;
         _pending.Add(entity);
         return true;
     }
@@ -48,8 +41,7 @@ internal sealed class TeleportLedger
         // The backend cannot place a character at a non-finite position, so such a write is no teleport.
         var finite = float.IsFinite(position.X) && float.IsFinite(position.Y) && (planar || float.IsFinite(position.Z));
         var moved = finite && _characters.TryGetValue(entity, out var last) &&
-            !(PhysicsStep.SameBits(position.X, last.X) && PhysicsStep.SameBits(position.Y, last.Y) &&
-              (planar || PhysicsStep.SameBits(position.Z, last.Z)));
+            (planar ? position with { Z = last.Z } : position).AsVector128().AsInt32() != last.AsVector128().AsInt32();
         if (!flagged && !moved && !_pending.Contains(entity)) return false;
         _pending.Add(entity);
         return true;

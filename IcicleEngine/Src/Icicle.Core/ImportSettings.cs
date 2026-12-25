@@ -81,11 +81,11 @@ public sealed class ImportSettings
         JsonValueKind.Object => "object",
         JsonValueKind.Array => "array",
         JsonValueKind.String => "string",
-        JsonValueKind.Number => AsNumber(node) is null ? "non-finite number" : "number",
+        JsonValueKind.Number => "number",
         JsonValueKind.True or JsonValueKind.False => "boolean",
         _ => "null",
     };
 
     private static double? AsNumber(JsonNode? node) =>
-        JsonSchemaValidator.TryGetDouble(node, out var d) && double.IsFinite(d) ? d : null;
+        JsonSchemaValidator.TryGetDouble(node, out var d) ? d : null;
 }

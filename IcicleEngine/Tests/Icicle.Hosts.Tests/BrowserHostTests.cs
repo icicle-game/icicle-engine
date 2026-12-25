@@ -950,6 +950,23 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
+    public async Task PublishedWebGameWithAStartSceneButNoMainAppFailsAndDisposesTheHost()
+    {
+        var disposed = false;
+        var game = new PluginDefinition("test.game", disposeSync: (_, _) => disposed = true);
+        var mount = new BrowserAppMountOptions(
+            "other",
+            (host, mode, exec) => App.Create(new AppOptions([game], Host: host, Mode: mode, ExecutorMode: exec)),
+            Paused: true);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => PublishedWebGame.StartAsync(new BrowserAppHost(new FakeBrowserBridge()), mount, "Assets/Main.scene"));
+
+        Assert.Equal("The start Scene \"Assets/Main.scene\" has no App \"main\" to load into.", error.Message);
+        Assert.True(disposed);
+    }
+
+    [Fact]
     public async Task PublishedGamesResolveTheSamePluginOrderOnDesktopMobileAndWeb()
     {
         var dir = Path.Combine(Path.GetTempPath(), $"icicle-order-{Guid.NewGuid():N}");

@@ -113,10 +113,6 @@ public sealed class ImportSettingsTests
         Throws("Import Setting \"parts[0]\" holds object, but the Importer reads it as number.", () => s!.Numbers("parts"));
         Throws("Import Setting \"weights[0]\" holds number, but the Importer reads it as object.", () => s!.Objects("weights"));
         Throws("Import Setting \"count\" holds number, but the Importer reads it as string.", () => s!.RequiredString("count"));
-
-        var nan = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            ImportAsync(Importer(v => v.Number("untyped")), "untyped = nan\n"));
-        Assert.Equal("Import Setting \"untyped\" holds non-finite number, but the Importer reads it as number.", nan.Message);
     }
 
     [Fact]
@@ -127,6 +123,18 @@ public sealed class ImportSettingsTests
             ImportAsync(Importer(_ => ran = true), "scale = 11\n"));
 
         Assert.Equal("Import Settings of \"a.bin\" are invalid: scale must be <= 10.", ex.Message);
+        Assert.False(ran);
+    }
+
+    [Theory]
+    [InlineData("untyped = nan\n", "untyped")]
+    [InlineData("untyped = { a = [1, inf] }\n", "untyped.a[1]")]
+    public async Task ANonFiniteNumberUnderAKeyWithoutADeclaredTypeIsRejectedNamingTheKeyBeforeTheImporterRuns(string sidecar, string key)
+    {
+        var ran = false;
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => ImportAsync(Importer(_ => ran = true), sidecar));
+
+        Assert.StartsWith($"Import Settings of \"a.bin\" are invalid: \"{key}\" is ", ex.Message);
         Assert.False(ran);
     }
 }

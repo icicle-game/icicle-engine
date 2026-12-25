@@ -579,6 +579,9 @@ public static class ImportPipeline
             throw new InvalidOperationException(
                 $"Import Settings of \"{path}\" are invalid: {mismatch.Path} {mismatch.Message}.");
         }
+        // The schema says nothing about a key without a declared type.
+        if (JsonUtil.ValidatePureJson(settings) is { } nonFinite)
+            throw new InvalidOperationException($"Import Settings of \"{path}\" are invalid: {nonFinite}.");
 
         var reads = new List<string>();
         var fileTasks = new List<Task<byte[]>>();
@@ -945,6 +948,7 @@ public sealed partial class AssetStore : IDisposable
         PendingKind kind,
         AssetSlot slot,
         int generation,
+        long request,
         object? data = null,
         string? error = null,
         List<string>? warnings = null,
@@ -955,6 +959,7 @@ public sealed partial class AssetStore : IDisposable
         public PendingKind Kind { get; } = kind;
         public AssetSlot Slot { get; } = slot;
         public int Generation { get; } = generation;
+        public long Request { get; } = request;
         public object? Data { get; } = data;
         public string? Error { get; } = error;
         public List<string> Warnings { get; } = warnings ?? [];
@@ -994,6 +999,8 @@ public sealed partial class AssetStore : IDisposable
             set => Volatile.Write(ref _generation, value);
         }
         public int AppliedGeneration { get; set; }
+        /// <summary>Position of this Asset's latest load among all requests to the store.</summary>
+        public long Request { get; set; }
         public object? Data
         {
             get => Volatile.Read(ref _data);
@@ -1030,6 +1037,7 @@ public sealed partial class AssetStore : IDisposable
     private readonly Dictionary<string, Task<(ImportResult Result, bool Cached)>> _fileImports = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<uint, byte[]> _encodedPages = new();
     private uint _nextHandle = 1;
+    private long _requests;
     private int _jobsImporting;
     private int _jobsDone;
     private int _jobsFailed;
@@ -1334,7 +1342,7 @@ public sealed partial class AssetStore : IDisposable
     private AssetSlot RegisterSlotLocked(string kind, string path)
     {
         var handle = _nextHandle++;
-        var slot = new AssetSlot(handle, kind, path);
+        var slot = new AssetSlot(handle, kind, path) { Request = ++_requests };
         _byHandle[handle] = slot;
         _byRef[slot.Ref] = slot;
         var slots = _slots;
@@ -1375,6 +1383,7 @@ public sealed partial class AssetStore : IDisposable
         slot.State = AssetState.Loading;
         slot.Error = null;
         slot.Generation++;
+        slot.Request = ++_requests;
         StartLoadLocked(slot);
     }
 
@@ -1412,6 +1421,7 @@ public sealed partial class AssetStore : IDisposable
         }
         slot.PendingRelease = false;
         slot.Generation++;
+        slot.Request = ++_requests;
         return slot;
     }
 
@@ -1474,7 +1484,7 @@ public sealed partial class AssetStore : IDisposable
         lock (_gate)
         {
             var slot = BeginUpdateLocked(canonical, kindId, path);
-            var commit = new PendingCommit(PendingKind.Load, slot, slot.Generation, data: data, deps: deps, encoded: encoded);
+            var commit = new PendingCommit(PendingKind.Load, slot, slot.Generation, slot.Request, data: data, deps: deps, encoded: encoded);
             slot.QueuedCommit = commit;
             _commitQueue.Add(commit);
             return slot.Handle;
@@ -1539,7 +1549,7 @@ public sealed partial class AssetStore : IDisposable
             slot.GenerationBeforeRelease = slot.Generation;
             slot.Generation++;
             slot.PendingRelease = true;
-            _commitQueue.Add(new PendingCommit(PendingKind.Release, slot, slot.Generation));
+            _commitQueue.Add(new PendingCommit(PendingKind.Release, slot, slot.Generation, ++_requests));
             return true;
         }
     }
@@ -1593,7 +1603,9 @@ public sealed partial class AssetStore : IDisposable
             }
             else
             {
-                ready = [.. _commitQueue];
+                // The queue fills as decodes finish, which depends on the machine. Whoever admits Assets
+                // to a full budget must see the same order on every run.
+                ready = [.. _commitQueue.OrderBy(static c => c.Request)];
                 _commitQueue.Clear();
             }
         }
@@ -2039,7 +2051,7 @@ public sealed partial class AssetStore : IDisposable
                 }
             }
             var encoded = kind.Encode is not null ? kind.Encode(data) : null;
-            commit = new PendingCommit(PendingKind.Load, slot, generation, data: data, warnings: warnings, deps: deps, previewed: previewed, encoded: encoded);
+            commit = new PendingCommit(PendingKind.Load, slot, generation, slot.Request, data: data, warnings: warnings, deps: deps, previewed: previewed, encoded: encoded);
         }
         catch (Exception ex)
         {
@@ -2057,7 +2069,7 @@ public sealed partial class AssetStore : IDisposable
     }
 
     private void EnqueueFailure(AssetSlot slot, int generation, string error, List<string> warnings) =>
-        EnqueueLoad(new PendingCommit(PendingKind.Load, slot, generation, error: error, warnings: warnings));
+        EnqueueLoad(new PendingCommit(PendingKind.Load, slot, generation, slot.Request, error: error, warnings: warnings));
 
     private void EnqueueLoad(PendingCommit commit)
     {

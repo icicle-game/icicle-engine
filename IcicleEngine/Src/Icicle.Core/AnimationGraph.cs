@@ -564,22 +564,19 @@ public static class AnimationGraphCodec
         if (string.IsNullOrWhiteSpace(raw))
             throw new FormatException($"\"{path}\" contains an empty animation clip reference.");
         var trimmed = raw.Trim();
-        if (trimmed.Contains(':', StringComparison.Ordinal))
+        var reference = trimmed.Contains(':', StringComparison.Ordinal) ? trimmed : $"{AnimationCodec.ClipKind.Id}:{trimmed}";
+        string kind;
+        try
         {
-            string kind;
-            try
-            {
-                (kind, _) = AssetReference.Parse(trimmed);
-            }
-            catch (ArgumentOutOfRangeException ex)
-            {
-                throw new FormatException($"\"{path}\" clip reference \"{trimmed}\": {ex.Message}", ex);
-            }
-            if (!string.Equals(kind, AnimationCodec.ClipKind.Id, StringComparison.Ordinal))
-                throw new FormatException($"\"{path}\" clip reference \"{trimmed}\" must have kind \"{AnimationCodec.ClipKind.Id}\".");
-            return trimmed;
+            (kind, _) = AssetReference.Parse(reference);
         }
-        return $"{AnimationCodec.ClipKind.Id}:{trimmed}";
+        catch (ArgumentOutOfRangeException ex)
+        {
+            throw new FormatException($"\"{path}\" clip reference \"{trimmed}\": {ex.Message}", ex);
+        }
+        if (!string.Equals(kind, AnimationCodec.ClipKind.Id, StringComparison.Ordinal))
+            throw new FormatException($"\"{path}\" clip reference \"{trimmed}\" must have kind \"{AnimationCodec.ClipKind.Id}\".");
+        return reference;
     }
 
     /// <summary>
@@ -2004,36 +2001,28 @@ public static class AnimationGraphRuntime
 
             if (graph is { OverlayLayers.Count: > 0 })
             {
-                var layerRec = world.Get(e, AnimationComponents.AnimationLayers);
-                var lStates = layerRec is not null ? AnimationCodec.ToIntArray(layerRec["stateIndex"]!) : null;
-                var lNextStates = layerRec is not null ? AnimationCodec.ToIntArray(layerRec["nextStateIndex"]!) : null;
-                var lStateTimes = layerRec is not null ? AnimationCodec.ToFloatArray(layerRec["stateTime"]!) : null;
-                var lTransTimes = layerRec is not null ? AnimationCodec.ToFloatArray(layerRec["transitionTime"]!) : null;
-                var lTransDurs = layerRec is not null ? AnimationCodec.ToFloatArray(layerRec["transitionDuration"]!) : null;
-                var lWeights = layerRec is not null ? AnimationCodec.ToFloatArray(layerRec["layerWeight"]!) : null;
-                var lModes = layerRec is not null ? AnimationCodec.ToStringArray(layerRec["blendMode"]!) : null;
+                var stored = world.LocateOrThrow(e).Archetype.Has(AnimationComponents.AnimationLayers);
+                var layers = stored ? AnimationSlots.Layers(world, e) : default;
 
                 var layersArr = new JsonArray();
                 for (var l = 0; l < graph.OverlayLayers.Count; l++)
                 {
                     var lDef = graph.OverlayLayers[l];
-                    var sIdx = lStates is not null ? lStates[l] : -1;
-                    var nsIdx = lNextStates is not null ? lNextStates[l] : -1;
+                    var (sIdx, nsIdx, lStateT, lTransT, lTransD) = (-1, -1, 0f, 0f, 0f);
+                    if (stored) layers.ReadState(l, out sIdx, out nsIdx, out lStateT, out lTransT, out lTransD);
                     var effSIdx = sIdx >= 0 && sIdx < lDef.States.Count ? sIdx : lDef.DefaultStateIndex;
                     var lStateName = lDef.States[effSIdx].Name;
                     var lNextName = nsIdx >= 0 && nsIdx < lDef.States.Count ? lDef.States[nsIdx].Name : null;
                     var lTrans = nsIdx >= 0 && lNextName is not null;
-                    var lTransT = lTransTimes is not null ? lTransTimes[l] : 0f;
-                    var lTransD = lTransDurs is not null ? lTransDurs[l] : 0f;
                     var lProg = lTrans && lTransD > 0f ? Math.Clamp((double)lTransT / lTransD, 0.0, 1.0) : 0.0;
-                    var lWeight = lWeights is not null
-                        ? lWeights[l]
+                    var lWeight = stored
+                        ? layers.StoredWeight(l)
                         : (lDef.WeightParamIndex >= 0
                             ? Math.Clamp(ctrl.StateIndex < 0 && ctrl.GetParam(lDef.WeightParamIndex) == 0f
                                 ? graph.Parameters[lDef.WeightParamIndex].DefaultValue
                                 : ctrl.GetParam(lDef.WeightParamIndex), 0f, 1f)
                             : lDef.Weight);
-                    var lBlendMode = lModes is not null ? lModes[l] : lDef.BlendMode.ToWireName();
+                    var lBlendMode = (stored ? (AnimationLayerBlendMode)layers.BlendMode(l) : lDef.BlendMode).ToWireName();
 
                     layersArr.Add((JsonNode?)new JsonObject
                     {
@@ -2043,7 +2032,7 @@ public static class AnimationGraphRuntime
                         ["weight"] = (double)lWeight,
                         ["state"] = lStateName,
                         ["stateIndex"] = sIdx,
-                        ["stateTime"] = (double)(lStateTimes is not null ? lStateTimes[l] : 0f),
+                        ["stateTime"] = (double)lStateT,
                         ["nextState"] = lNextName is not null ? JsonValue.Create(lNextName) : null,
                         ["nextStateIndex"] = nsIdx,
                         ["transitioning"] = lTrans,

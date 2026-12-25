@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace Icicle.Core;
 
 /// <summary>One clip a state machine wants playing this frame, at a weight and speed.</summary>
@@ -46,6 +48,43 @@ internal static class AnimationSlots
     public static LayerRow Layers(World world, Entity entity) =>
         Layers(LiveRow(world, entity, AnimationComponents.AnimationLayers, out var rowBase), rowBase);
 
+    /// <summary>The Animation Player row at <paramref name="rowBase"/>.</summary>
+    public static AnimationPlayerData ReadPlayer(ReadOnlySpan<uint> words, int rowBase)
+    {
+        var clip = rowBase + PlayerLayout.Clip;
+        var speed = rowBase + PlayerLayout.Speed;
+        var mask = PlayerLayout.SpeedMask;
+        var mode = rowBase + PlayerLayout.Mode;
+        return new AnimationPlayerData(
+            words[clip], words[clip + 1], words[clip + 2], words[clip + 3],
+            Vec(words, rowBase + PlayerLayout.Time),
+            new Vector4(Bits(words[speed] ^ mask[0]), Bits(words[speed + 1] ^ mask[1]), Bits(words[speed + 2] ^ mask[2]), Bits(words[speed + 3] ^ mask[3])),
+            Vec(words, rowBase + PlayerLayout.Weight),
+            Vec(words, rowBase + PlayerLayout.Rate),
+            words[mode], words[mode + 1], words[mode + 2], words[mode + 3]);
+    }
+
+    /// <summary>Stores <paramref name="v"/>, bit for bit, as the Animation Player row at <paramref name="rowBase"/>.</summary>
+    public static void WritePlayer(Span<uint> words, int rowBase, in AnimationPlayerData v)
+    {
+        var clip = rowBase + PlayerLayout.Clip;
+        words[clip] = v.Clip0;
+        words[clip + 1] = v.Clip1;
+        words[clip + 2] = v.Clip2;
+        words[clip + 3] = v.Clip3;
+        SetVec(words, rowBase + PlayerLayout.Time, v.Time);
+        var speed = rowBase + PlayerLayout.Speed;
+        SetVec(words, speed, v.Speed);
+        for (var s = 0; s < Count; s++) words[speed + s] ^= PlayerLayout.SpeedMask[s];
+        SetVec(words, rowBase + PlayerLayout.Weight, v.Weight);
+        SetVec(words, rowBase + PlayerLayout.Rate, v.WeightRate);
+        var mode = rowBase + PlayerLayout.Mode;
+        words[mode] = v.Mode0;
+        words[mode + 1] = v.Mode1;
+        words[mode + 2] = v.Mode2;
+        words[mode + 3] = v.Mode3;
+    }
+
     /// <summary>
     /// Copies <paramref name="entity"/>'s row of <paramref name="component"/> into <paramref name="row"/>, or all zero
     /// words (the schema defaults) when it has none, for an edit committed with <see cref="World.SetRawWords"/>.
@@ -72,6 +111,17 @@ internal static class AnimationSlots
     private static float Bits(uint word) => BitConverter.UInt32BitsToSingle(word);
 
     private static uint Word(float value) => FieldSchema.FloatToCanonicalBits(value);
+
+    private static Vector4 Vec(ReadOnlySpan<uint> words, int at) =>
+        new(Bits(words[at]), Bits(words[at + 1]), Bits(words[at + 2]), Bits(words[at + 3]));
+
+    private static void SetVec(Span<uint> words, int at, Vector4 v)
+    {
+        words[at] = BitConverter.SingleToUInt32Bits(v.X);
+        words[at + 1] = BitConverter.SingleToUInt32Bits(v.Y);
+        words[at + 2] = BitConverter.SingleToUInt32Bits(v.Z);
+        words[at + 3] = BitConverter.SingleToUInt32Bits(v.W);
+    }
 
     private static void CheckSlot(int slot)
     {
@@ -345,8 +395,10 @@ internal static class AnimationSlots
             new(_w, _base, LayersLayout, layer * Count, (uint)(layer + 1), Weight(layer) > 0f);
 
         /// <summary>The layer weight sampling and events use (see <see cref="EffectiveLayerWeight"/>).</summary>
-        public float Weight(int layer) =>
-            EffectiveLayerWeight(Bits(_w[_base + LayerWeightOff + layer] ^ LayerWeightMask[layer]));
+        public float Weight(int layer) => EffectiveLayerWeight(StoredWeight(layer));
+
+        /// <summary>The layer weight as stored, which may be out of range or non-finite.</summary>
+        public float StoredWeight(int layer) => Bits(_w[_base + LayerWeightOff + layer] ^ LayerWeightMask[layer]);
 
         public uint BlendMode(int layer) => _w[_base + BlendModeOff + layer];
 

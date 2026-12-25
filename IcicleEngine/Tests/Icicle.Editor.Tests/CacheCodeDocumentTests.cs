@@ -802,6 +802,18 @@ public sealed class CacheCodeDocumentTests
         return (session, calls);
     }
 
+    /// <summary>
+    /// Runs <paramref name="body"/> without a <see cref="SynchronizationContext"/>, so completing the task an answer waits
+    /// for also runs what the lease does with that answer before <c>SetResult</c> returns.
+    /// </summary>
+    private static void Inline(Action body)
+    {
+        var context = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try { body(); }
+        finally { SynchronizationContext.SetSynchronizationContext(context); }
+    }
+
     private static readonly EditorCamera LeaseCamera =
         new(new Vec3D(0.0, 2.0, 10.0), 0.0, 0.0, 10.0, CameraProjection.Perspective, Math.PI / 3.0, 0.1, 500.0, 5.0);
 
@@ -871,9 +883,9 @@ public sealed class CacheCodeDocumentTests
     [InlineData(IcicleErrorCodes.MethodNotFound, 1)]
     [InlineData(IcicleErrorCodes.Forbidden, 1)]
     [InlineData(IcicleErrorCodes.InvalidParams, 1)]
-    public async Task LeaseResendsAStateOnlyAfterATransientFailure(string code, int expectedCalls)
+    public void LeaseResendsAStateOnlyAfterATransientFailure(string code, int expectedCalls)
     {
-        var failing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failing = new TaskCompletionSource();
         var (session, calls) = LeaseApp("main", async (method, _, nth) =>
         {
             if (nth > 1) return null;
@@ -886,16 +898,16 @@ public sealed class CacheCodeDocumentTests
             lock (calls) return calls.Count(static c => c.Method == "render.set_window_size");
         }
 
-        // A send in flight is not repeated.
-        lease.Size(800, 600);
-        lease.Size(800, 600);
-        Assert.Equal(1, SizeCalls());
-        failing.SetResult();
-        for (var i = 0; i < 10; i++)
+        Inline(() =>
         {
-            await Task.Delay(10);
+            // A send in flight is not repeated.
             lease.Size(800, 600);
-        }
+            lease.Size(800, 600);
+            Assert.Equal(1, SizeCalls());
+            failing.SetResult();
+            lease.Size(800, 600);
+            lease.Size(800, 600);
+        });
         Assert.Equal(expectedCalls, SizeCalls());
 
         // A state the App has not refused is sent.
@@ -906,9 +918,9 @@ public sealed class CacheCodeDocumentTests
     [Theory]
     [InlineData(IcicleErrorCodes.Busy, 2)]
     [InlineData(IcicleErrorCodes.BadState, 1)]
-    public async Task ClearingALayerIsSentAgainOnlyAfterATransientFailure(string code, int expectedClears)
+    public void ClearingALayerIsSentAgainOnlyAfterATransientFailure(string code, int expectedClears)
     {
-        var failing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failing = new TaskCompletionSource();
         var cleared = 0;
         var (session, calls) = LeaseApp("main", async (_, p, _) =>
         {
@@ -917,28 +929,28 @@ public sealed class CacheCodeDocumentTests
             throw new IcicleError(code, "the first clear fails");
         });
         var marker = session.LeaseLayer("drops", "editor.drop:main");
-        marker.Draw(["main"], new MarkerKey(1.0), static k => new JsonArray(k.X));
         int Clears()
         {
             lock (calls) return calls.Count(static c => c.Params["shapes"] is JsonArray { Count: 0 });
         }
 
-        marker.Clear();
-        marker.Clear();
-        Assert.Equal(1, Clears());
-        failing.SetResult();
-        for (var i = 0; i < 10; i++)
+        Inline(() =>
         {
-            await Task.Delay(10);
+            marker.Draw(["main"], new MarkerKey(1.0), static k => new JsonArray(k.X));
             marker.Clear();
-        }
+            marker.Clear();
+            Assert.Equal(1, Clears());
+            failing.SetResult();
+            marker.Clear();
+            marker.Clear();
+        });
         Assert.Equal(expectedClears, Clears());
     }
 
     [Fact]
-    public async Task AWindowAddedAgainAfterATransientFailureGetsAllItsStateAgain()
+    public void AWindowAddedAgainAfterATransientFailureGetsAllItsStateAgain()
     {
-        var failing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failing = new TaskCompletionSource();
         var (session, calls) = LeaseApp("main", async (method, _, nth) =>
         {
             if (method != "render.add_window" || nth > 1) return null;
@@ -946,12 +958,14 @@ public sealed class CacheCodeDocumentTests
             throw new IcicleError(IcicleErrorCodes.Busy, "The GPU device was lost; the render side is rebuilding on a new one.");
         });
         var lease = session.LeaseWindow("viewport", "viewport-2", add: true);
-        lease.Enable(true);
-        lease.Mode("wireframe");
-        failing.SetResult();
-        await Task.Delay(20);
-        lease.Enable(true);
-        lease.Mode("wireframe");
+        Inline(() =>
+        {
+            lease.Enable(true);
+            lease.Mode("wireframe");
+            failing.SetResult();
+            lease.Enable(true);
+            lease.Mode("wireframe");
+        });
 
         lock (calls)
         {

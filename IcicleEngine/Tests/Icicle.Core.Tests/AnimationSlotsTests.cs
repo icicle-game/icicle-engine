@@ -1,3 +1,6 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
@@ -44,6 +47,118 @@ public sealed class AnimationSlotsTests
 
     private static MessageWriter Collect(MessageDefinition message, List<IReadOnlyDictionary<string, object?>> into) =>
         new((_, value) => into.Add(value!), message);
+
+    /// <summary>
+    /// Every read here initialises the animation types' static fields, so each case loads its own copy of the engine
+    /// and touches another type first.
+    /// </summary>
+    [Theory]
+    [InlineData(typeof(AnimationComponents))]
+    [InlineData(typeof(AnimationSlots))]
+    [InlineData(typeof(AnimationPlugin))]
+    public async Task StoredPlayerAndLayersReadBackBeforeAnyAnimationSystemRunsWhicheverTypeInitialisesFirst(Type first)
+    {
+#pragma warning disable IL2026, IL2059, IL2075, IL3000 // Test assemblies are neither trimmed nor published as one file.
+        var fresh = new FreshEngine();
+        var engine = fresh.LoadFromAssemblyPath(first.Assembly.Location);
+        RuntimeHelpers.RunClassConstructor(engine.GetType(first.FullName!, throwOnError: true)!.TypeHandle);
+        var probe = fresh.LoadFromAssemblyPath(typeof(AnimationSlotsTests).Assembly.Location)
+            .GetType(typeof(AnimationSlotsTests).FullName!, throwOnError: true)!
+            .GetMethod(nameof(ReadStoredRowsBeforeTheFirstStepAsync), BindingFlags.Static | BindingFlags.NonPublic)!;
+#pragma warning restore IL2026, IL2059, IL2075, IL3000
+
+        Assert.Equal(
+            [
+                "clips 5 7 9 11, time <0.25, 0.5, 0.75, 1>, speed <1, -2, 3, 0.5>, weight <0.5, 0.75, 0.25, 1>, rate <1, -4, 2, -1>, modes 0 1 1 0",
+                """{"index":0,"name":"upper","blendMode":"override","weight":0.25,"state":"aim","stateIndex":0,"stateTime":1.5,"nextState":"fire","nextStateIndex":1,"transitioning":true,"transitionTime":0.5,"transitionDuration":2,"transitionProgress":0.25}""",
+                """{"index":1,"name":"recoil","blendMode":"additive","weight":3,"state":"kick","stateIndex":-1,"stateTime":0,"nextState":null,"nextStateIndex":-1,"transitioning":false,"transitionTime":0,"transitionDuration":0,"transitionProgress":0}""",
+                // Without a stored row a layer reads as the graph defines it.
+                """{"index":0,"name":"upper","blendMode":"override","weight":0.5,"state":"aim","stateIndex":-1,"stateTime":0,"nextState":null,"nextStateIndex":-1,"transitioning":false,"transitionTime":0,"transitionDuration":0,"transitionProgress":0}""",
+            ],
+            await (Task<string[]>)probe.Invoke(null, null)!);
+    }
+
+    private static async Task<string[]> ReadStoredRowsBeforeTheFirstStepAsync()
+    {
+        var graph = """
+            format = "icicle.animationGraph@1"
+            defaultState = "idle"
+
+            [[states]]
+            name = "idle"
+            clip = "a.anim"
+
+            [[layers]]
+            name = "upper"
+            weight = 0.5
+            defaultState = "aim"
+
+            [[layers.states]]
+            name = "aim"
+            clip = "a.anim"
+
+            [[layers.states]]
+            name = "fire"
+            clip = "a.anim"
+
+            [[layers]]
+            name = "recoil"
+            defaultState = "kick"
+
+            [[layers.states]]
+            name = "kick"
+            clip = "a.anim"
+            """;
+        await using var app = App.Create(new AppOptions(Plugins: [TransformPlugin.Instance, AnimationPlugin.Instance, InspectionPlugin.Instance]));
+        await app.StartAsync();
+        var handle = app.Assets.Create($"{AnimationGraphCodec.KindId}:#g", AnimationGraphCodec.Resolve(AnimationGraphCodec.FromToml(graph), _ => 1u));
+        app.Assets.ApplyPending();
+        var hero = app.World.Spawn(
+            AnimationComponents.AnimationController.Init(("graph", handle)),
+            AnimationComponents.AnimationPlayer.Init(
+                ("clip", new uint[] { 5, 7, 9, 11 }),
+                ("time", new[] { 0.25f, 0.5f, 0.75f, 1f }),
+                ("speed", new[] { 1f, -2f, 3f, 0.5f }),
+                ("weight", new[] { 0.5f, 0.75f, 0.25f, 1f }),
+                ("weightRate", new[] { 1f, -4f, 2f, -1f }),
+                ("mode", new[] { "loop", "once", "once", "loop" })),
+            AnimationComponents.AnimationLayers.Init(
+                ("stateIndex", new[] { 0, -1, -1 }),
+                ("nextStateIndex", new[] { 1, -1, -1 }),
+                ("stateTime", new[] { 1.5f, 0f, 0f }),
+                ("transitionTime", new[] { 0.5f, 0f, 0f }),
+                ("transitionDuration", new[] { 2f, 0f, 0f }),
+                ("layerWeight", new[] { 0.25f, 3f, 1f }),
+                ("blendMode", new[] { "override", "additive", "override" })));
+        var bare = app.World.Spawn(AnimationComponents.AnimationController.Init(("graph", handle)));
+
+        Assert.True(app.World.TryGet(hero, AnimationComponents.AnimationPlayer, out var p));
+        app.World.Set(bare, AnimationComponents.AnimationPlayer, p);
+        Assert.True(app.World.TryGet(bare, AnimationComponents.AnimationPlayer, out var copy));
+        Assert.Equal(p, copy);
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        async Task<IEnumerable<string>> Layers(Entity entity) =>
+            (await client.CallAsync("animation.controller_state", new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(entity) }))!["layers"]!
+                .AsArray().Select(static l => l!.ToJsonString());
+        return
+        [
+            FormattableString.Invariant($"clips {p.Clip0} {p.Clip1} {p.Clip2} {p.Clip3}, time {p.Time}, speed {p.Speed}, weight {p.Weight}, rate {p.WeightRate}, modes {p.Mode0} {p.Mode1} {p.Mode2} {p.Mode3}"),
+            .. await Layers(hero),
+            (await Layers(bare)).First(),
+        ];
+    }
+
+    /// <summary>Loads its own copy of every engine assembly, so their static fields start uninitialised.</summary>
+    private sealed class FreshEngine() : AssemblyLoadContext("fresh engine")
+    {
+#pragma warning disable IL2026 // Test assemblies are not trimmed.
+        protected override Assembly? Load(AssemblyName name)
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, $"{name.Name}.dll");
+            return name.Name!.StartsWith("Icicle.", StringComparison.Ordinal) && File.Exists(path) ? LoadFromAssemblyPath(path) : null;
+        }
+#pragma warning restore IL2026
+    }
 
     [Fact]
     public async Task NonFiniteOrNonPositiveWeightsNeverMakeASlotLiveOrEmitEvents()

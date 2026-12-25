@@ -286,12 +286,13 @@ public sealed class TomlTests
     [InlineData("KEY = 1")]
     [InlineData("[KEY]")]
     [InlineData("[[KEY]]")]
-    public void RejectsAVeryLongDottedKeyQuickly(string template)
+    public void RejectsAVeryLongDottedKeyWithoutBuildingItsTables(string template)
     {
-        var deep = template.Replace("KEY", string.Join('.', Enumerable.Repeat("a", 400_000)), StringComparison.Ordinal);
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        Assert.Throws<TomlSyntaxError>(() => TomlParser.Parse(deep));
-        Assert.True(watch.ElapsedMilliseconds < 1000, $"rejected after {watch.ElapsedMilliseconds} ms");
+        const int segments = 400_000;
+        var deep = template.Replace("KEY", string.Join('.', Enumerable.Repeat("a", segments)), StringComparison.Ordinal);
+        var allocated = Allocations.Measure(() => Assert.Throws<TomlSyntaxError>(() => TomlParser.Parse(deep)));
+        // A segment costs its string and a list slot; a table for it would cost more than twice this limit.
+        Assert.True(allocated < 64L * segments, $"allocated {allocated / segments} B per segment");
     }
 
     [Fact]
