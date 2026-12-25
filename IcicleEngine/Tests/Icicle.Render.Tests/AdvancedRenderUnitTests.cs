@@ -87,8 +87,9 @@ public sealed class AdvancedRenderUnitTests
         Assert.Contains("front_facing", linked.Code, StringComparison.Ordinal);
     }
 
+    // A chunk read that is already complete has its page ready to mount when ProcessFeedback or Tick returns.
     [Fact]
-    public async Task GeometryStreamerKeepsPage0PinnedAndEvictsLeavesBottomUpLru()
+    public void GeometryStreamerKeepsPage0PinnedAndEvictsLeavesBottomUpLru()
     {
         // Budget fits Page 1 (10v) + Page 2 (10v) = 20v, NOT Page 3 (10v) simultaneously.
         // DAG: Page 0 (pinned root) -> Page 1 -> Page 2 (leaf), and Page 0 -> Page 3 (leaf).
@@ -99,8 +100,8 @@ public sealed class AdvancedRenderUnitTests
             ["p2"] = BakedMeshCodec.EncodePage(MakePage(10)),
             ["p3"] = BakedMeshCodec.EncodePage(MakePage(10)),
         };
-        var gpuDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var rangeReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gpuDone = new List<Action>();
+        var notified = 0;
         using var streamer = new GeometryStreamer(
             session: null,
             store,
@@ -108,11 +109,8 @@ public sealed class AdvancedRenderUnitTests
             maxConcurrentLoads: 4,
             maxMountsPerFrame: 4,
             evictGraceFrames: 1,
-            onWorkReady: () =>
-            {
-                if (gpuDone.Task.IsCompleted) rangeReady.TrySetResult();
-            },
-            waitForGpuWork: () => gpuDone.Task);
+            onWorkReady: () => notified++,
+            whenGpuWorkDone: gpuDone.Add);
 
         var mesh = new GeometryMesh
         {
@@ -142,12 +140,10 @@ public sealed class AdvancedRenderUnitTests
 
         // Request leaf Page 2: top-down loads ancestor Page 1 first.
         streamer.ProcessFeedback([0x80000000u, 0u, 100u, 0u], submittedFrame: 1);
-        await Task.Delay(30);
         streamer.Tick(); // frame 1: mounts Page 1 and kicks off Page 2 load
         Assert.Contains(1, store.Mounted);
         Assert.DoesNotContain(2, store.Mounted);
 
-        await Task.Delay(30);
         streamer.Tick(); // frame 2: mounts Page 2
         Assert.Contains(1, store.Mounted);
         Assert.Contains(2, store.Mounted);
@@ -157,7 +153,6 @@ public sealed class AdvancedRenderUnitTests
         streamer.Tick(); // frame 3
         streamer.Tick(); // frame 4
         streamer.ProcessFeedback([0x80000000u, 0u, 0u, 200u], submittedFrame: 4);
-        await Task.Delay(30);
         streamer.Tick(); // frame 5: evicts leaf Page 2 first (NOT parent Page 1, NOT pinned Page 0)
 
         Assert.Single(store.UnmountedOrder);
@@ -167,8 +162,9 @@ public sealed class AdvancedRenderUnitTests
         Assert.Equal(1, streamer.Stats().Counters.Evictions);
 
         // Complete GPU work so retired Page 2 frees its range, then next tick mounts Page 3.
-        gpuDone.SetResult();
-        await rangeReady.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var before = notified;
+        Assert.Single(gpuDone)();
+        Assert.Equal(before + 1, notified);
         streamer.Tick(); // frame 6
         Assert.Contains(3, store.Mounted);
         Assert.Equal(3, streamer.Stats().Pages.Resident);
@@ -176,7 +172,7 @@ public sealed class AdvancedRenderUnitTests
     }
 
     [Fact]
-    public async Task GeometryStreamerIgnoresGpuWorkThatFinishesAfterTheSessionEnds()
+    public void GeometryStreamerIgnoresGpuWorkThatFinishesAfterTheSessionEnds()
     {
         // Budget fits one 10-vertex leaf page: loading Page 2 evicts Page 1, whose range waits on submitted GPU work.
         var store = new FakePageStore(maxVertices: 10);
@@ -185,15 +181,15 @@ public sealed class AdvancedRenderUnitTests
             ["p1"] = BakedMeshCodec.EncodePage(MakePage(10)),
             ["p2"] = BakedMeshCodec.EncodePage(MakePage(10)),
         };
-        var gpuDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gpuDone = new List<Action>();
         var notified = 0;
         var streamer = new GeometryStreamer(
             session: null,
             store,
             (_, chunkId) => Task.FromResult(chunks[chunkId]),
             evictGraceFrames: 1,
-            onWorkReady: () => Interlocked.Increment(ref notified),
-            waitForGpuWork: () => gpuDone.Task);
+            onWorkReady: () => notified++,
+            whenGpuWorkDone: gpuDone.Add);
         streamer.RegisterMesh(1, new GeometryMesh
         {
             VertexBase = 0,
@@ -213,27 +209,24 @@ public sealed class AdvancedRenderUnitTests
             ]),
         });
         streamer.ProcessFeedback([0x80000000u, 100u, 0u], submittedFrame: 1);
-        await Task.Delay(30);
         streamer.Tick();
         streamer.Tick();
         streamer.Tick();
         streamer.ProcessFeedback([0x80000000u, 0u, 100u], submittedFrame: 3);
-        await Task.Delay(30);
         streamer.Tick();
         Assert.Equal([1], store.UnmountedOrder);
 
         streamer.Dispose();
-        var before = Volatile.Read(ref notified);
-        gpuDone.SetResult();
-        await Task.Delay(50);
+        var before = notified;
+        Assert.Single(gpuDone)();
         streamer.Tick();
 
-        Assert.Equal(before, Volatile.Read(ref notified));
+        Assert.Equal(before, notified);
         Assert.Empty(store.ReleasedVertices);
     }
 
     [Fact]
-    public async Task GeometryStreamerDropsDependentRequestsWhenAncestorLoadFails()
+    public void GeometryStreamerDropsDependentRequestsWhenAncestorLoadFails()
     {
         var store = new FakePageStore(maxVertices: 40);
         var attempts = 0;
@@ -247,9 +240,7 @@ public sealed class AdvancedRenderUnitTests
             },
             maxConcurrentLoads: 4,
             maxMountsPerFrame: 4,
-            evictGraceFrames: 1,
-            onWorkReady: null,
-            waitForGpuWork: () => Task.CompletedTask);
+            evictGraceFrames: 1);
 
         var mesh = new GeometryMesh
         {
@@ -272,7 +263,6 @@ public sealed class AdvancedRenderUnitTests
 
         streamer.RegisterMesh(1, mesh);
         streamer.ProcessFeedback([0x80000000u, 0u, 100u], submittedFrame: 1);
-        await Task.Delay(30);
         Assert.Equal(1, attempts);
         Assert.Equal(0, streamer.Stats().Pages.Requested);
         Assert.Equal(0, streamer.Stats().Pages.Loading);
@@ -288,7 +278,7 @@ public sealed class AdvancedRenderUnitTests
     }
 
     [Fact]
-    public async Task GeometryStreamerStopsLoadingAFailedPageAndReportsItOnce()
+    public void GeometryStreamerStopsLoadingAFailedPageAndReportsItOnce()
     {
         var store = new FakePageStore(maxVertices: 40);
         var attempts = 0;
@@ -299,8 +289,7 @@ public sealed class AdvancedRenderUnitTests
             {
                 attempts++;
                 return Task.FromException<byte[]>(new IOException("corrupt chunk"));
-            },
-            waitForGpuWork: () => Task.CompletedTask);
+            });
         streamer.RegisterMesh(7, new GeometryMesh
         {
             VertexBase = 0,
@@ -323,7 +312,6 @@ public sealed class AdvancedRenderUnitTests
         for (var frame = 1; frame <= 3; frame++)
         {
             streamer.ProcessFeedback([0x80000000u, 100u], submittedFrame: frame);
-            await Task.Delay(30);
             streamer.Tick(log);
         }
 

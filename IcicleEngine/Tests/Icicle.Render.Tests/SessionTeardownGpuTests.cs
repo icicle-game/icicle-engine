@@ -136,10 +136,7 @@ public sealed class SessionTeardownGpuTests
 
             Assert.Same(lost, Renderer.Of(app));
             await lost.Session.Pipelines.ReadyAsync();
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            var live = $"layouts {device.ActiveLayouts}, pipeline layouts {device.ActivePipelineLayouts}, samplers {device.ActiveSamplers}, views {device.HeldViews}, pipelines {device.ActivePipelines}, shader modules {device.ActiveShaderModules}";
-            Assert.Equal("layouts 0, pipeline layouts 0, samplers 0, views 0, pipelines 0, shader modules 0", live);
+            Assert.Equal(LoseableDevice.NothingLive, device.Live);
 
             await RebuildAsync(app);
             Assert.NotSame(device, host.CurrentDevice);
@@ -213,15 +210,6 @@ public sealed class SessionTeardownGpuTests
         public void Dispose() => Disposed++;
     }
 
-    private static string Live(LoseableDevice device)
-    {
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        return $"layouts {device.ActiveLayouts}, pipeline layouts {device.ActivePipelineLayouts}, samplers {device.ActiveSamplers}, views {device.HeldViews}, pipelines {device.ActivePipelines}, shader modules {device.ActiveShaderModules}";
-    }
-
-    private const string NothingLive = "layouts 0, pipeline layouts 0, samplers 0, views 0, pipelines 0, shader modules 0";
-
     // Steps until the render side reports that rebuilding failed, and returns that error.
     private static async Task<IcicleError> RebuildFailureAsync(App app)
     {
@@ -281,7 +269,7 @@ public sealed class SessionTeardownGpuTests
             Assert.Equal([1, 1], built.Select(b => b.Disposed));
             Assert.Null(app.World.GetObjectResource<CountingDisposable>(BuiltResource));
             await Renderer.Of(app).Session.Pipelines.ReadyAsync();
-            Assert.Equal(NothingLive, Live(second));
+            Assert.Equal(LoseableDevice.NothingLive, second.Live);
             var error = Assert.Single(app.Log.Read().Records, r => r.Level == LogLevel.Error);
             Assert.Contains("The second setup refuses the new device.", error.Message, StringComparison.Ordinal);
 
@@ -331,7 +319,7 @@ public sealed class SessionTeardownGpuTests
             var second = host.CurrentDevice!;
             Assert.NotSame(first, second);
             Assert.Contains("The surface refuses the new device.", failed.Message, StringComparison.Ordinal);
-            Assert.Equal(NothingLive, Live(second));
+            Assert.Equal(LoseableDevice.NothingLive, second.Live);
         }
         finally
         {

@@ -104,7 +104,7 @@ public sealed class GeometryStreamer : IPageFeedbackSink, IDisposable
     private readonly int _maxMountsPerFrame;
     private readonly int _evictGraceFrames;
     private readonly Action? _onWorkReady;
-    private readonly Func<Task> _waitForGpuWork;
+    private readonly Action<Action> _whenGpuWorkDone;
 
     private readonly Dictionary<uint, StreamedMeshEntry> _meshes = [];
     private readonly Dictionary<int, StreamedPageEntry> _byGlobalPage = [];
@@ -137,6 +137,7 @@ public sealed class GeometryStreamer : IPageFeedbackSink, IDisposable
     {
     }
 
+    /// <param name="whenGpuWorkDone">Runs its argument once the GPU finished everything submitted so far; the session's queue by default.</param>
     public GeometryStreamer(
         GpuSession? session,
         IGeometryPageStore geometry,
@@ -145,7 +146,7 @@ public sealed class GeometryStreamer : IPageFeedbackSink, IDisposable
         int maxMountsPerFrame = 4,
         int evictGraceFrames = 2,
         Action? onWorkReady = null,
-        Func<Task>? waitForGpuWork = null)
+        Action<Action>? whenGpuWorkDone = null)
     {
         _session = session;
         _geometry = geometry;
@@ -154,8 +155,10 @@ public sealed class GeometryStreamer : IPageFeedbackSink, IDisposable
         _maxMountsPerFrame = Math.Max(1, maxMountsPerFrame);
         _evictGraceFrames = Math.Max(0, evictGraceFrames);
         _onWorkReady = onWorkReady;
-        _waitForGpuWork = waitForGpuWork
-            ?? (session is not null ? () => session.Device.Queue.OnSubmittedWorkDoneAsync() : static () => Task.CompletedTask);
+        _whenGpuWorkDone = whenGpuWorkDone
+            ?? (session is not null
+                ? done => session.Device.Queue.OnSubmittedWorkDoneAsync().ContinueWith(_ => done(), TaskScheduler.Default)
+                : static done => done());
     }
 
     /// <summary>Registers a newly uploaded streamed <see cref="GeometryMesh"/> (Page 0 already pinned and resident).</summary>
@@ -635,16 +638,13 @@ public sealed class GeometryStreamer : IPageFeedbackSink, IDisposable
     {
         var item = new RetiredPage(alloc);
         _retired.Add(item);
-        var waitTask = _waitForGpuWork();
-        _ = waitTask.ContinueWith(
-            _ =>
-            {
-                item.Ready = true;
-                bool notify;
-                lock (_lock) notify = !_disposed && _readyQueue.Count > 0;
-                if (notify) _onWorkReady?.Invoke();
-            },
-            TaskScheduler.Default);
+        _whenGpuWorkDone(() =>
+        {
+            item.Ready = true;
+            bool notify;
+            lock (_lock) notify = !_disposed && _readyQueue.Count > 0;
+            if (notify) _onWorkReady?.Invoke();
+        });
     }
 
     private void DrainRetiredLocked()
