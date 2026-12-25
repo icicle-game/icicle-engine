@@ -295,122 +295,78 @@ public sealed class EditorCliTests : IDisposable
             var configDir = Path.Combine(_tempRoot, "cfg");
             Directory.CreateDirectory(configDir);
 
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-            var stdout = new StringWriter();
-            var stderr = new SignalLineWriter();
-            var urlTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            stderr.LineWritten += line =>
-            {
-                try
-                {
-                    if (JsonNode.Parse(line) is JsonObject obj &&
-                        obj["url"] is JsonValue jv &&
-                        jv.TryGetValue<string>(out var url) &&
-                        !string.IsNullOrEmpty(url))
-                    {
-                        urlTcs.TrySetResult(url);
-                    }
-                }
-                catch
-                {
-                    // Ignore non-JSON log lines.
-                }
-            };
-
-            var runTask = CliApp.RunAsync(
-                ["editor", projectDir, "--serve", "--http", "127.0.0.1:0", "--adapter", "software"],
-                new CliIo(stdout, stderr),
-                new CliAppOptions { ConfigDir = configDir },
-                cts.Token);
-
-            var completed = await Task.WhenAny(urlTcs.Task, runTask);
-            if (completed == runTask)
-            {
-                var earlyCode = await runTask;
-                Assert.Fail($"icicle editor --serve exited early ({earlyCode}): stdout={stdout} stderr={stderr.Dump()}");
-            }
-
-            var baseUrl = (await urlTcs.Task).TrimEnd('/');
-            var editorUrl = baseUrl.EndsWith("/__icicle/rpc", StringComparison.Ordinal)
-                ? $"{baseUrl}/editor"
-                : $"{baseUrl}/__icicle/rpc/editor";
-            var mainUrl = baseUrl.EndsWith("/__icicle/rpc", StringComparison.Ordinal)
-                ? $"{baseUrl}/main"
-                : $"{baseUrl}/__icicle/rpc/main";
-
             var endpointFile = Path.Combine(projectDir, ".icicle", "endpoint.json");
-            Assert.True(File.Exists(endpointFile), $"Expected endpoint file at {endpointFile}.");
-
-            var editorClient = new ProtocolClient(HttpRpcClient.ConnectHttp(editorUrl));
-            var mainClient = new ProtocolClient(HttpRpcClient.ConnectHttp(mainUrl));
-
-            var mainInfo = (await mainClient.CallAsync("app.info", new JsonObject()))!.AsObject();
-            Assert.NotNull(mainInfo);
-
-            var commands = (await editorClient.CallAsync("editor.commands", new JsonObject()))!.AsArray();
-            Assert.Equal(220, commands.Count);
-
-            var state = (await editorClient.CallAsync("editor.state", new JsonObject()))!.AsObject();
-            Assert.Equal("glacier", state["theme"]!.AsObject()["active"]!.GetValue<string>());
-
-            await editorClient.CallAsync("editor.run_command", new JsonObject
+            await WhileServingAsync(projectDir, configDir, [], async connect =>
             {
-                ["id"] = "view.theme",
-                ["args"] = new JsonObject { ["theme"] = "basalt", ["persist"] = false },
-            });
-            var afterTheme = (await editorClient.CallAsync("editor.state", new JsonObject()))!.AsObject();
-            Assert.Equal("basalt", afterTheme["theme"]!.AsObject()["active"]!.GetValue<string>());
+                Assert.True(File.Exists(endpointFile), $"Expected endpoint file at {endpointFile}.");
 
-            var uiTree = (await editorClient.CallAsync("editor.ui_tree", new JsonObject { ["depth"] = 2 }))!.AsObject();
-            Assert.NotEmpty(uiTree["nodes"]!.AsArray());
+                var editorClient = connect("editor");
+                var mainClient = connect("main");
 
-            // The Viewport's first frame shows the Ground Grid on the real main App.
-            JsonNode? mainWindow = null;
-            for (var i = 0; i < 200 && mainWindow?["grid"] is null; i++)
-            {
-                var info = (await mainClient.CallAsync("render.view_info", new JsonObject()))!.AsObject();
-                mainWindow = info["windows"]!.AsArray().FirstOrDefault(static w => w!["id"]!.GetValue<string>() == "main");
-                if (mainWindow?["grid"] is null) await Task.Delay(50, cts.Token);
-            }
-            Assert.Equal("xz", mainWindow?["grid"]?["plane"]?.GetValue<string>());
+                var mainInfo = (await mainClient.CallAsync("app.info", new JsonObject()))!.AsObject();
+                Assert.NotNull(mainInfo);
 
-            // During Play the Scene view is the Play App's own viewport Window; the Game View's main keeps the game camera.
-            await editorClient.CallAsync("app.pause", new JsonObject());
-            for (var i = 0; i < 100; i++)
-            {
-                await editorClient.CallAsync("app.step", new JsonObject { ["dt"] = 0.3 });
-                var viewport = (await editorClient.CallAsync("editor.state", new JsonObject()))!["viewports"]![0]!;
-                if (viewport["camera"] is not null) break;
-                await Task.Delay(20, cts.Token);
-            }
-            await editorClient.CallAsync("editor.run_command", new JsonObject { ["id"] = "play.toggle" });
-            var playClient = new ProtocolClient(HttpRpcClient.ConnectHttp(mainUrl[..^"main".Length] + "play"));
-            await playClient.CallAsync("app.pause", new JsonObject());
-            JsonArray? playWindows = null;
-            for (var i = 0; i < 100; i++)
-            {
-                await playClient.CallAsync("app.step", new JsonObject());
+                var commands = (await editorClient.CallAsync("editor.commands", new JsonObject()))!.AsArray();
+                Assert.Equal(220, commands.Count);
+
+                var state = (await editorClient.CallAsync("editor.state", new JsonObject()))!.AsObject();
+                Assert.Equal("glacier", state["theme"]!.AsObject()["active"]!.GetValue<string>());
+
+                await editorClient.CallAsync("editor.run_command", new JsonObject
+                {
+                    ["id"] = "view.theme",
+                    ["args"] = new JsonObject { ["theme"] = "basalt", ["persist"] = false },
+                });
+                var afterTheme = (await editorClient.CallAsync("editor.state", new JsonObject()))!.AsObject();
+                Assert.Equal("basalt", afterTheme["theme"]!.AsObject()["active"]!.GetValue<string>());
+
+                var uiTree = (await editorClient.CallAsync("editor.ui_tree", new JsonObject { ["depth"] = 2 }))!.AsObject();
+                Assert.NotEmpty(uiTree["nodes"]!.AsArray());
+
+                // The Viewport's first frame shows the Ground Grid on the real main App.
+                JsonNode? mainWindow = null;
+                for (var i = 0; i < 200 && mainWindow?["grid"] is null; i++)
+                {
+                    var info = (await mainClient.CallAsync("render.view_info", new JsonObject()))!.AsObject();
+                    mainWindow = info["windows"]!.AsArray().FirstOrDefault(static w => w!["id"]!.GetValue<string>() == "main");
+                    if (mainWindow?["grid"] is null) await Task.Delay(50);
+                }
+                Assert.Equal("xz", mainWindow?["grid"]?["plane"]?.GetValue<string>());
+
+                // During Play the Scene view is the Play App's own viewport Window; the Game View's main keeps the game camera.
+                await editorClient.CallAsync("app.pause", new JsonObject());
+                for (var i = 0; i < 100; i++)
+                {
+                    await editorClient.CallAsync("app.step", new JsonObject { ["dt"] = 0.3 });
+                    var viewport = (await editorClient.CallAsync("editor.state", new JsonObject()))!["viewports"]![0]!;
+                    if (viewport["camera"] is not null) break;
+                    await Task.Delay(20);
+                }
+                await editorClient.CallAsync("editor.run_command", new JsonObject { ["id"] = "play.toggle" });
+                var playClient = connect("play");
+                await playClient.CallAsync("app.pause", new JsonObject());
+                JsonArray? playWindows = null;
+                for (var i = 0; i < 100; i++)
+                {
+                    await playClient.CallAsync("app.step", new JsonObject());
+                    await editorClient.CallAsync("app.step", new JsonObject { ["dt"] = 0.3 });
+                    playWindows = (await playClient.CallAsync("render.view_info", new JsonObject()))!["windows"]!.AsArray();
+                    if (playWindows.Any(static w => w!["id"]!.GetValue<string>() == "viewport" && w["overridden"]!.GetValue<bool>())) break;
+                    await Task.Delay(20);
+                }
+                JsonNode PlayWindow(string id) => playWindows!.Single(w => w!["id"]!.GetValue<string>() == id)!;
+                Assert.False(PlayWindow("main")["overridden"]!.GetValue<bool>());
+                Assert.True(PlayWindow("viewport")["overridden"]!.GetValue<bool>());
+                // Play brings the Game tab forward over the Scene tab, so only main draws.
+                Assert.False(PlayWindow("viewport")["enabled"]!.GetValue<bool>());
+                Assert.True(PlayWindow("main")["enabled"]!.GetValue<bool>());
+
+                await editorClient.CallAsync("editor.run_command", new JsonObject { ["id"] = "panel.focus.viewport" });
                 await editorClient.CallAsync("app.step", new JsonObject { ["dt"] = 0.3 });
                 playWindows = (await playClient.CallAsync("render.view_info", new JsonObject()))!["windows"]!.AsArray();
-                if (playWindows.Any(static w => w!["id"]!.GetValue<string>() == "viewport" && w["overridden"]!.GetValue<bool>())) break;
-                await Task.Delay(20, cts.Token);
-            }
-            JsonNode PlayWindow(string id) => playWindows!.Single(w => w!["id"]!.GetValue<string>() == id)!;
-            Assert.False(PlayWindow("main")["overridden"]!.GetValue<bool>());
-            Assert.True(PlayWindow("viewport")["overridden"]!.GetValue<bool>());
-            // Play brings the Game tab forward over the Scene tab, so only main draws.
-            Assert.False(PlayWindow("viewport")["enabled"]!.GetValue<bool>());
-            Assert.True(PlayWindow("main")["enabled"]!.GetValue<bool>());
-
-            await editorClient.CallAsync("editor.run_command", new JsonObject { ["id"] = "panel.focus.viewport" });
-            await editorClient.CallAsync("app.step", new JsonObject { ["dt"] = 0.3 });
-            playWindows = (await playClient.CallAsync("render.view_info", new JsonObject()))!["windows"]!.AsArray();
-            Assert.True(PlayWindow("viewport")["enabled"]!.GetValue<bool>());
-            Assert.False(PlayWindow("main")["enabled"]!.GetValue<bool>());
-
-            await cts.CancelAsync();
-            var exitCode = await runTask;
-            Assert.Equal(0, exitCode);
+                Assert.True(PlayWindow("viewport")["enabled"]!.GetValue<bool>());
+                Assert.False(PlayWindow("main")["enabled"]!.GetValue<bool>());
+            });
             Assert.False(File.Exists(endpointFile), "Expected .icicle/endpoint.json to be removed after shutdown.");
         }
         finally
@@ -425,42 +381,26 @@ public sealed class EditorCliTests : IDisposable
         var projectDir = CreateMinimalProject("serve-paused-proj");
         var configDir = Path.Combine(_tempRoot, "cfg-paused");
         Directory.CreateDirectory(configDir);
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-        var stderr = new SignalLineWriter();
-        var urlTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        stderr.LineWritten += line =>
+        await WhileServingAsync(projectDir, configDir, [], async connect =>
         {
-            if (line.StartsWith('{') && JsonNode.Parse(line)?["url"]?.GetValue<string>() is { Length: > 0 } url)
-                urlTcs.TrySetResult(url);
-        };
-        var runTask = CliApp.RunAsync(
-            ["editor", projectDir, "--serve", "--http", "127.0.0.1:0", "--adapter", "software"],
-            new CliIo(new StringWriter(), stderr),
-            new CliAppOptions { ConfigDir = configDir },
-            cts.Token);
-        if (await Task.WhenAny(urlTcs.Task, runTask) == runTask)
-            Assert.Fail($"icicle editor --serve exited early ({await runTask}): {stderr.Dump()}");
-        var editor = new ProtocolClient(HttpRpcClient.ConnectHttp($"{(await urlTcs.Task).TrimEnd('/')}/editor"));
-
-        await editor.CallAsync("app.pause", new JsonObject(), cts.Token);
-        var frame = (await editor.CallAsync("app.info", new JsonObject(), cts.Token))!["frame"]!.GetValue<uint>();
-        // Every reply arrives without a Step, and no call meets the Editor in the middle of a frame.
-        foreach (var theme in new[] { "basalt", "glacier-light", "glacier", "basalt" })
-        {
-            await editor.CallAsync("editor.run_command", new JsonObject
+            var editor = connect("editor");
+            await editor.CallAsync("app.pause", new JsonObject());
+            var frame = (await editor.CallAsync("app.info", new JsonObject()))!["frame"]!.GetValue<uint>();
+            // Every reply arrives without a Step, and no call meets the Editor in the middle of a frame.
+            foreach (var theme in new[] { "basalt", "glacier-light", "glacier", "basalt" })
             {
-                ["id"] = "view.theme",
-                ["args"] = new JsonObject { ["theme"] = theme, ["persist"] = false },
-            }, cts.Token);
-            var state = (await editor.CallAsync("editor.state", new JsonObject(), cts.Token))!;
-            Assert.Equal(theme, state["theme"]!["active"]!.GetValue<string>());
-            var info = (await editor.CallAsync("app.info", new JsonObject(), cts.Token))!;
-            Assert.True(info["paused"]!.GetValue<bool>());
-            Assert.Equal(frame, info["frame"]!.GetValue<uint>());
-        }
-
-        await cts.CancelAsync();
-        Assert.Equal(0, await runTask);
+                await editor.CallAsync("editor.run_command", new JsonObject
+                {
+                    ["id"] = "view.theme",
+                    ["args"] = new JsonObject { ["theme"] = theme, ["persist"] = false },
+                });
+                var state = (await editor.CallAsync("editor.state", new JsonObject()))!;
+                Assert.Equal(theme, state["theme"]!["active"]!.GetValue<string>());
+                var info = (await editor.CallAsync("app.info", new JsonObject()))!;
+                Assert.True(info["paused"]!.GetValue<bool>());
+                Assert.Equal(frame, info["frame"]!.GetValue<uint>());
+            }
+        });
     }
 
     [Fact]
@@ -469,43 +409,27 @@ public sealed class EditorCliTests : IDisposable
         var projectDir = CreateMinimalProject("serve-redraw-proj");
         var configDir = Path.Combine(_tempRoot, "cfg-redraw");
         Directory.CreateDirectory(configDir);
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-        var stderr = new SignalLineWriter();
-        var urlTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        stderr.LineWritten += line =>
+        await WhileServingAsync(projectDir, configDir, [], async connect =>
         {
-            if (line.StartsWith('{') && JsonNode.Parse(line)?["url"]?.GetValue<string>() is { Length: > 0 } url)
-                urlTcs.TrySetResult(url);
-        };
-        var runTask = CliApp.RunAsync(
-            ["editor", projectDir, "--serve", "--http", "127.0.0.1:0", "--adapter", "software"],
-            new CliIo(new StringWriter(), stderr),
-            new CliAppOptions { ConfigDir = configDir },
-            cts.Token);
-        if (await Task.WhenAny(urlTcs.Task, runTask) == runTask)
-            Assert.Fail($"icicle editor --serve exited early ({await runTask}): {stderr.Dump()}");
-        var main = new ProtocolClient(HttpRpcClient.ConnectHttp($"{(await urlTcs.Task).TrimEnd('/')}/main"));
-
-        await main.CallAsync("world.apply", new JsonObject
-        {
-            ["ops"] = new JsonArray(new JsonObject
+            var main = connect("main");
+            await main.CallAsync("world.apply", new JsonObject
             {
-                ["op"] = "spawn",
-                ["sceneId"] = "spawned",
-                ["components"] = new JsonObject { ["icicle.Transform"] = new JsonObject() },
-            }),
-        }, cts.Token);
-        // The write asks the paused main for a Redraw, and the runner's App Thread runs it without app.step.
-        JsonNode? pick = new JsonObject { ["stale"] = true };
-        for (var i = 0; i < 200 && pick?["stale"] is not null; i++)
-        {
-            pick = await main.CallAsync("render.pick", new JsonObject { ["x"] = 0, ["y"] = 0 }, cts.Token);
-            if (pick?["stale"] is not null) await Task.Delay(50, cts.Token);
-        }
-        Assert.Null(pick?["stale"]);
-
-        await cts.CancelAsync();
-        Assert.Equal(0, await runTask);
+                ["ops"] = new JsonArray(new JsonObject
+                {
+                    ["op"] = "spawn",
+                    ["sceneId"] = "spawned",
+                    ["components"] = new JsonObject { ["icicle.Transform"] = new JsonObject() },
+                }),
+            });
+            // The write asks the paused main for a Redraw, and the runner's App Thread runs it without app.step.
+            JsonNode? pick = new JsonObject { ["stale"] = true };
+            for (var i = 0; i < 200 && pick?["stale"] is not null; i++)
+            {
+                pick = await main.CallAsync("render.pick", new JsonObject { ["x"] = 0, ["y"] = 0 });
+                if (pick?["stale"] is not null) await Task.Delay(50);
+            }
+            Assert.Null(pick?["stale"]);
+        });
     }
 
     [Fact]
