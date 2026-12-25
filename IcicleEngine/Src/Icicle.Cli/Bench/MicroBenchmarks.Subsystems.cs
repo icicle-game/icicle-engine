@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Host.Native;
 using Icicle.Importers;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;
@@ -1487,7 +1488,7 @@ public static partial class MicroBenchmarkRegistry
         var iCount = Math.Max(1, iterations ?? defIters);
         var totalRunsLong = ((long)wCount + iCount) * runCount;
         if (totalRunsLong > Array.MaxLength)
-            throw Launch.UsageError("text.shape-raster requested too many total runs for a single benchmark array.");
+            throw CliFlagParser.UsageError("text.shape-raster requested too many total runs for a single benchmark array.");
         var totalRuns = (int)totalRunsLong;
         var texts = new string[totalRuns];
         for (var i = 0; i < totalRuns; i++)

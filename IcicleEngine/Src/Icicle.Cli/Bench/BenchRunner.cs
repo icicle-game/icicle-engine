@@ -40,7 +40,7 @@ public static class BenchTierExtensions
             "smoke" => BenchTier.Smoke,
             "heavy" => BenchTier.Heavy,
             "extreme" => BenchTier.Extreme,
-            _ => throw Launch.UsageError($"Invalid --tier \"{raw}\": expected smoke, heavy or extreme."),
+            _ => throw CliFlagParser.UsageError($"Invalid --tier \"{raw}\": expected smoke, heavy or extreme."),
         };
     }
 
@@ -781,7 +781,7 @@ public static partial class MicroBenchmarkRegistry
                     }
                 }
                 if (!matchedAny)
-                    throw Launch.UsageError($"Unknown micro-benchmark suite \"{token}\". Run `icicle bench --list` to inspect available ids.");
+                    throw CliFlagParser.UsageError($"Unknown micro-benchmark suite \"{token}\". Run `icicle bench --list` to inspect available ids.");
             }
         }
         return picked;
@@ -813,15 +813,15 @@ public static class BenchRunner
         CliAppOptions opts,
         CancellationToken ct)
     {
-        var bag = Launch.ParseArgs(args, Launch.BenchFlags);
+        var bag = CliFlagParser.ParseArgs(args, Launch.BenchFlags);
         if (bag.GetBool("list"))
             return await WriteListAsync(io, opts, ct).ConfigureAwait(false);
 
         var tier = BenchTierExtensions.Parse(bag.GetString("tier"));
-        var warmup = Launch.WholeInt32("warmup", bag.GetString("warmup"));
+        var warmup = CliFlagParser.WholeInt32("warmup", bag.GetString("warmup"));
         var iterations = ParsePositiveInt32("iterations", bag.GetString("iterations"));
         var frames = ParsePositiveInt32("frames", bag.GetString("frames"));
-        var dt = Launch.PositiveSeconds("dt", bag.GetString("dt")) ?? (1.0 / 60.0);
+        var dt = CliFlagParser.PositiveSeconds("dt", bag.GetString("dt")) ?? (1.0 / 60.0);
         var passTiming = bag.GetBool("pass-timing");
         var gpuSync = bag.GetBool("gpu-sync");
         var outPath = bag.GetString("out");
@@ -834,7 +834,7 @@ public static class BenchRunner
 
         if (suiteSelectors.Count == 0 && templateSelectors.Count == 0 && targetGame is null)
         {
-            throw Launch.UsageError(
+            throw CliFlagParser.UsageError(
                 "Specify a Project/Game path, --suite <name|all>, --templates <slug|all>, or --list.");
         }
 
@@ -870,12 +870,12 @@ public static class BenchRunner
         if (templateSelectors.Count > 0)
         {
             var repoRoot = opts.RepoRoot ?? Publish.FindRepoRoot()
-                ?? throw Launch.UsageError("Cannot locate IcicleEngine repository root for --templates.");
+                ?? throw CliFlagParser.UsageError("Cannot locate IcicleEngine repository root for --templates.");
             foreach (var (slug, relDir) in SelectTemplates(templateSelectors))
             {
                 var full = Path.Combine(repoRoot, relDir);
                 if (!Directory.Exists(full))
-                    throw Launch.UsageError($"Stress template \"{slug}\" directory not found at \"{full}\".");
+                    throw CliFlagParser.UsageError($"Stress template \"{slug}\" directory not found at \"{full}\".");
                 projectTargets.Add((slug, full));
             }
         }
@@ -944,7 +944,7 @@ public static class BenchRunner
         {
             var fullCompare = Path.GetFullPath(comparePath);
             if (!File.Exists(fullCompare))
-                throw Launch.UsageError($"Baseline report not found: \"{comparePath}\".");
+                throw CliFlagParser.UsageError($"Baseline report not found: \"{comparePath}\".");
             var baseText = await File.ReadAllTextAsync(fullCompare, Encoding.UTF8, ct).ConfigureAwait(false);
             JsonNode? parsedBase;
             try
@@ -953,10 +953,10 @@ public static class BenchRunner
             }
             catch (JsonException ex)
             {
-                throw Launch.UsageError($"Baseline report \"{comparePath}\" contains invalid JSON: {ex.Message}");
+                throw CliFlagParser.UsageError($"Baseline report \"{comparePath}\" contains invalid JSON: {ex.Message}");
             }
             var baseNode = parsedBase as JsonObject
-                ?? throw Launch.UsageError($"Baseline report \"{comparePath}\" is not a valid JSON object.");
+                ?? throw CliFlagParser.UsageError($"Baseline report \"{comparePath}\" is not a valid JSON object.");
             comparison = BenchCompare.Diff(BenchReport.FromJson(baseNode), report);
         }
 
@@ -1042,7 +1042,7 @@ public static class BenchRunner
                     string.Equals(t.Slug, token, StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(Path.GetFileName(t.Directory), token, StringComparison.OrdinalIgnoreCase));
                 if (match.Slug is null)
-                    throw Launch.UsageError($"Unknown stress template \"{token}\". Run `icicle bench --list` to inspect available slugs.");
+                    throw CliFlagParser.UsageError($"Unknown stress template \"{token}\". Run `icicle bench --list` to inspect available slugs.");
                 if (seen.Add(match.Slug)) picked.Add((match.Slug, match.Directory));
             }
         }
@@ -1356,9 +1356,9 @@ public static class BenchRunner
 
     private static int? ParsePositiveInt32(string name, string? raw)
     {
-        var value = Launch.WholeInt32(name, raw);
+        var value = CliFlagParser.WholeInt32(name, raw);
         if (value == 0)
-            throw Launch.UsageError($"--{name} must be at least 1.");
+            throw CliFlagParser.UsageError($"--{name} must be at least 1.");
         return value;
     }
 }

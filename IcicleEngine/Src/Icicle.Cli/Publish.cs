@@ -1143,15 +1143,15 @@ public static partial class Publish
         var mobile = options.Target is PublishTarget.Android or PublishTarget.Ios;
         var web = options.Target == PublishTarget.Web;
         if (!web && options.WasmThreads)
-            throw Launch.UsageError("--wasm-threads is only valid for web bundles.");
+            throw CliFlagParser.UsageError("--wasm-threads is only valid for web bundles.");
         if (mobile && (!options.Bake || options.RuntimeIdentifier is not null || options.Profile != PublishProfile.Aot))
-            throw Launch.UsageError("Mobile project export requires packaged content. Omit --no-bake, --rid and --profile.");
+            throw CliFlagParser.UsageError("Mobile project export requires packaged content. Omit --no-bake, --rid and --profile.");
         if (web && options.Profile != PublishProfile.Aot)
-            throw Launch.UsageError("Web publishing only supports full AOT mode (--profile aot).");
+            throw CliFlagParser.UsageError("Web publishing only supports full AOT mode (--profile aot).");
         if (web && options.RuntimeIdentifier is not null)
-            throw Launch.UsageError("--rid is only valid for desktop bundles.");
+            throw CliFlagParser.UsageError("--rid is only valid for desktop bundles.");
         if (!options.Bake && (web || options.Profile == PublishProfile.Split))
-            throw Launch.UsageError(web
+            throw CliFlagParser.UsageError(web
                 ? "Web publishing requires packaged content (omit --no-bake)."
                 : "Desktop split publishing requires packaged content (omit --no-bake).");
 
@@ -1605,7 +1605,7 @@ public static partial class Publish
     internal static void ValidateBundleName(string name)
     {
         if (!ContentPackPatch.IsSafeBundleName(name))
-            throw Launch.UsageError($"Invalid bundle name \"{name}\".");
+            throw CliFlagParser.UsageError($"Invalid bundle name \"{name}\".");
     }
 
     private static void CopyUnbakedProject(string sourceRoot, string destRoot, string outputDir, CancellationToken ct)

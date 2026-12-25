@@ -362,7 +362,7 @@ public static class EditorShot
         var unknown = states.Where(s => !StateHandlers.ContainsKey(s)).ToArray();
         if (unknown.Length > 0)
         {
-            throw Launch.UsageError(
+            throw CliFlagParser.UsageError(
                 $"Unknown editor state \"{string.Join("\", \"", unknown)}\"; use {string.Join(", ", Launch.EditorShotStates)}.");
         }
     }
