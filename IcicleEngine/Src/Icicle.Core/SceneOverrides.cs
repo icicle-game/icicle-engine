@@ -1048,7 +1048,7 @@ public static partial class SceneOverrides
         foreach (var rp in overrides.RemovedEntities)
         {
             if (removedSet.Contains(rp)) continue;
-            if (paths.OuterOwner(rp) is not { } inside || !baseIndexById.ContainsKey(inside.Owner)) staleTargets?.Add(rp);
+            if (paths.OuterOwner(rp) is not { } inside) staleTargets?.Add(rp);
             else if (!removedSet.Contains(inside.Owner)) SliceOf(inside.Owner).Removed.Add(inside.Inner);
         }
 
@@ -1066,7 +1066,7 @@ public static partial class SceneOverrides
             if (removedSet.Contains(targetPath)) continue;
             if (baseIndexById.TryGetValue(targetPath, out var idx))
                 ApplyEntityOverrideInPlace(world, compById, baseComps[idx], ov, MigrateOverrideValue, outVersions, $"{path}.entities.{targetPath}");
-            else if (paths.OuterOwner(targetPath) is not { } inside || !baseIndexById.ContainsKey(inside.Owner))
+            else if (paths.OuterOwner(targetPath) is not { } inside)
                 staleTargets?.Add(targetPath);
             else if (!removedSet.Contains(inside.Owner))
                 SliceOf(inside.Owner).Entities[inside.Inner] = ov;
@@ -1122,6 +1122,26 @@ public static partial class SceneOverrides
             }
         }
 
+        var addedComps = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+        foreach (var (added, _) in localAdded)
+        {
+            var comps = new JsonObject();
+            foreach (var (cid, rawVal) in added.Components)
+            {
+                var c = compById[cid];
+                var migrated = MigrateOverrideValue(cid, rawVal);
+                comps[cid] = c.IsObject || c.IsTag
+                    ? migrated
+                    : MergePatchWithIndexedArrays(EncodeDefaultComponent(world, c), migrated);
+            }
+            if (!string.IsNullOrEmpty(added.Parent))
+            {
+                comps[CoreComponents.ChildOf.Id] = new JsonObject { ["parent"] = added.Parent };
+                outVersions[CoreComponents.ChildOf.Id] = CoreComponents.ChildOf.Version;
+            }
+            addedComps[added.Id] = comps;
+        }
+
         // Fold each slice into its Scene Instance's icicle.SceneOverrides component. A slice keeps only the versions it uses.
         var sliceVersions = new Dictionary<string, int>(overrides.Versions, StringComparer.Ordinal);
         if (slices.Count > 0)
@@ -1135,14 +1155,15 @@ public static partial class SceneOverrides
 
         foreach (var (instId, slice) in slices)
         {
-            var idx = baseIndexById[instId];
-            var comps = baseComps[idx];
+            var (comps, at) = baseIndexById.TryGetValue(instId, out var idx)
+                ? (baseComps[idx], $"entities[{idx}].components")
+                : (addedComps[instId], $"{path}.addedEntities[{localAddedById[instId].SourceIndex}].components");
             var existingInner = comps.TryGetPropertyValue(SceneComponents.SceneOverrides.Id, out var innerNode) && innerNode is not null
-                ? SceneOverrideSet.FromJson(innerNode, $"entities[{idx}].components.{SceneComponents.SceneOverrides.Id}")
+                ? SceneOverrideSet.FromJson(innerNode, $"{at}.{SceneComponents.SceneOverrides.Id}")
                 : SceneOverrideSet.Empty;
 
             var outerSlice = new SceneOverrideSet(sliceVersions, slice.Entities, slice.Removed, slice.Added);
-            var innerPaths = ScenePathMap.OfScene(world, SceneRefOf(comps), existingInner, $"entities[{idx}].components.{SceneComponents.SceneInstance.Id}.scene");
+            var innerPaths = ScenePathMap.OfScene(world, SceneRefOf(comps), existingInner, $"{at}.{SceneComponents.SceneInstance.Id}.scene");
             var merged = Merge(world.Registry, existingInner, outerSlice, innerPaths);
             if (!merged.IsEmpty)
             {
@@ -1173,20 +1194,7 @@ public static partial class SceneOverrides
 
         foreach (var (added, _) in localAdded)
         {
-            var comps = new JsonObject();
-            foreach (var (cid, rawVal) in added.Components)
-            {
-                var c = compById[cid];
-                var migrated = MigrateOverrideValue(cid, rawVal);
-                comps[cid] = c.IsObject || c.IsTag
-                    ? migrated
-                    : MergePatchWithIndexedArrays(EncodeDefaultComponent(world, c), migrated);
-            }
-            if (!string.IsNullOrEmpty(added.Parent))
-            {
-                comps[CoreComponents.ChildOf.Id] = new JsonObject { ["parent"] = added.Parent };
-                outVersions[CoreComponents.ChildOf.Id] = CoreComponents.ChildOf.Version;
-            }
+            var comps = addedComps[added.Id];
             if (removedSet.Count > 0)
                 ClearRemovedEntityRefs(compById, comps, removedSet);
             outEntities.Add((JsonNode?)new JsonObject
@@ -1703,9 +1711,9 @@ public static partial class SceneOverrides
     /// </summary>
     private static SceneOverrideSet ExtractNestedSlice(World world, ScenePathMap paths, string ownerRelPath, SceneOverrideSet rootOv)
     {
-        var baseNested = paths.Find(ownerRelPath) is { InBase: true } found ? found : null;
+        var owner = paths.Find(ownerRelPath);
         var innerOv = SceneOverrideSet.Empty;
-        if (baseNested is not null && baseNested.Components[SceneComponents.SceneOverrides.Id] is { } innerNode)
+        if (owner?.Components[SceneComponents.SceneOverrides.Id] is { } innerNode)
             innerOv = SceneOverrideSet.FromJson(innerNode, $"{ownerRelPath}.{SceneComponents.SceneOverrides.Id}");
 
         var prefix = ownerRelPath + "/";
@@ -1736,7 +1744,7 @@ public static partial class SceneOverrides
             }
         }
 
-        var innerPaths = ScenePathMap.OfScene(world, baseNested is null ? null : SceneRefOf(baseNested.Components), innerOv, ownerRelPath);
+        var innerPaths = ScenePathMap.OfScene(world, owner is null ? null : SceneRefOf(owner.Components), innerOv, ownerRelPath);
         var outerSlice = new SceneOverrideSet(rootOv.Versions, subEntities, subRemoved, subAdded);
         return Merge(world.Registry, innerOv, outerSlice, innerPaths);
     }
