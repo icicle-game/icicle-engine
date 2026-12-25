@@ -699,61 +699,6 @@ public sealed class SpatialInputAndWorldHashTests
     }
 
     [Fact]
-    public void WorldHashComputeAllocatesNearZeroInSteadyState()
-    {
-        var pos = ComponentDefinition.Define("game.Pos", ComponentSchema.Create(
-            ("x", FieldSchema.F32), ("y", FieldSchema.F32), ("z", FieldSchema.F32), ("w", FieldSchema.F32)));
-        var peer = ComponentDefinition.Define("game.Peer", ComponentSchema.Create(("target", FieldSchema.EntityRef)));
-
-        var rb = new RegistryBuilder();
-        rb.Add("icicle.app", ComponentDefinition.Kind, CoreComponents.ChildOf);
-        rb.Add("game", ComponentDefinition.Kind, pos);
-        rb.Add("game", ComponentDefinition.Kind, peer);
-        using var world = new World(rb.Build());
-
-        const int rootCount = 128;
-        const int childrenPerRoot = 15; // 128 * 16 = 2,048 entities
-        var roots = new Entity[rootCount];
-        for (var r = 0; r < rootCount; r++)
-        {
-            roots[r] = world.Spawn(pos.Init(("x", (float)(r >> 1)), ("y", 0f), ("z", -(float)(r >> 1)), ("w", 1f)));
-        }
-        var kids = new Entity[childrenPerRoot];
-        for (var r = 0; r < rootCount; r++)
-        {
-            var sym = (r & 7) * 0.5f;
-            for (var k = 0; k < childrenPerRoot; k++)
-            {
-                kids[k] = world.Spawn(
-                    pos.Init(("x", sym), ("y", 1f), ("z", sym), ("w", 1f)),
-                    peer.Init(),
-                    CoreComponents.ChildOf.Init(("parent", roots[r])));
-            }
-            for (var k = 0; k + 1 < childrenPerRoot; k += 2)
-            {
-                world.Insert(kids[k], peer.Init(("target", kids[k + 1])));
-                world.Insert(kids[k + 1], peer.Init(("target", kids[k])));
-            }
-        }
-
-        // Warmup once to populate cached coverage and thread-local scratch buffers.
-        var expected = WorldHasher.Compute(world).Hash;
-        Assert.Equal("109632868b24b9e8", expected);
-
-        // Average across multiple calls so a single 8 KiB TLAB quantum boundary cannot skew the measurement.
-        const int iterations = 32;
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var iter = 0; iter < iterations; iter++)
-        {
-            var result = WorldHasher.Compute(world);
-            Assert.Equal(expected, result.Hash);
-        }
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        var bytesPerCall = allocated / (double)iterations;
-        Assert.True(bytesPerCall < 1024.0, $"Expected steady-state WorldHasher.Compute allocation < 1024 B/call, got {bytesPerCall:F1} B/call ({allocated} B over {iterations} calls).");
-    }
-
-    [Fact]
     public async Task WorldHashSupportsReentrantResolverAndConcurrentThreads()
     {
         var val = ComponentDefinition.Define("game.Val", ComponentSchema.Create(("v", FieldSchema.I32)));
@@ -812,5 +757,66 @@ public sealed class SpatialInputAndWorldHashTests
             }
         });
         await Task.WhenAll(t1, t2);
+    }
+}
+
+[CollectionDefinition(nameof(WorldHashAllocationTests), DisableParallelization = true)]
+public sealed class WorldHashAllocationCollection;
+
+// Runs alone: every GC that another test triggers during a batch ends this thread's 8 KiB allocation context, and
+// the whole context counts as allocated by this thread.
+[Collection(nameof(WorldHashAllocationTests))]
+public sealed class WorldHashAllocationTests
+{
+    [Fact]
+    public void WorldHashComputeAllocatesNearZeroInSteadyState()
+    {
+        var pos = ComponentDefinition.Define("game.Pos", ComponentSchema.Create(
+            ("x", FieldSchema.F32), ("y", FieldSchema.F32), ("z", FieldSchema.F32), ("w", FieldSchema.F32)));
+        var peer = ComponentDefinition.Define("game.Peer", ComponentSchema.Create(("target", FieldSchema.EntityRef)));
+
+        var rb = new RegistryBuilder();
+        rb.Add("icicle.app", ComponentDefinition.Kind, CoreComponents.ChildOf);
+        rb.Add("game", ComponentDefinition.Kind, pos);
+        rb.Add("game", ComponentDefinition.Kind, peer);
+        using var world = new World(rb.Build());
+
+        const int rootCount = 128;
+        const int childrenPerRoot = 15; // 128 * 16 = 2,048 entities
+        var roots = new Entity[rootCount];
+        for (var r = 0; r < rootCount; r++)
+        {
+            roots[r] = world.Spawn(pos.Init(("x", (float)(r >> 1)), ("y", 0f), ("z", -(float)(r >> 1)), ("w", 1f)));
+        }
+        var kids = new Entity[childrenPerRoot];
+        for (var r = 0; r < rootCount; r++)
+        {
+            var sym = (r & 7) * 0.5f;
+            for (var k = 0; k < childrenPerRoot; k++)
+            {
+                kids[k] = world.Spawn(
+                    pos.Init(("x", sym), ("y", 1f), ("z", sym), ("w", 1f)),
+                    peer.Init(),
+                    CoreComponents.ChildOf.Init(("parent", roots[r])));
+            }
+            for (var k = 0; k + 1 < childrenPerRoot; k += 2)
+            {
+                world.Insert(kids[k], peer.Init(("target", kids[k + 1])));
+                world.Insert(kids[k + 1], peer.Init(("target", kids[k])));
+            }
+        }
+
+        var expected = WorldHasher.Compute(world).Hash;
+        Assert.Equal("109632868b24b9e8", expected);
+
+        // The mean of a batch, so an allocation made only on some calls counts too.
+        const int iterations = 32;
+        var allocated = Allocations.Measure(() =>
+        {
+            for (var iter = 0; iter < iterations; iter++)
+                Assert.Equal(expected, WorldHasher.Compute(world).Hash);
+        });
+        var bytesPerCall = allocated / (double)iterations;
+        Assert.True(bytesPerCall < 1024.0, $"Expected steady-state WorldHasher.Compute allocation < 1024 B/call, got {bytesPerCall:F1} B/call ({allocated} B over {iterations} calls).");
     }
 }
