@@ -10,6 +10,7 @@ using Icicle.IO;
 
 namespace Icicle.Hosts.Tests;
 
+[Collection(NativeWindowCollection.Name)]
 public sealed class DesktopAndTransportTests : IDisposable
 {
     private readonly string _tempRoot;

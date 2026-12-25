@@ -9,6 +9,14 @@ using Icicle.Host.Native;
 
 namespace Icicle.Hosts.Tests;
 
+/// <summary>The test classes that open real windows. Each window has its own thread, and GLFW must not be initialized from two at once.</summary>
+[CollectionDefinition(Name)]
+public sealed class NativeWindowCollection
+{
+    public const string Name = "NativeWindow";
+}
+
+[Collection(NativeWindowCollection.Name)]
 public sealed class DesktopHostTests
 {
     private static byte[] MakeSilentPcmWav(int sampleRate = 48000, short channels = 2, int frames = 480)

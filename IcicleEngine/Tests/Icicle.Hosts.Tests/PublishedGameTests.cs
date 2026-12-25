@@ -5,6 +5,7 @@ using Icicle.Host.Native;
 
 namespace Icicle.Hosts.Tests;
 
+[Collection(NativeWindowCollection.Name)]
 public sealed class PublishedGameTests : IDisposable
 {
     private const string StorageId = "0123456789abcdef0123456789abcdef";
