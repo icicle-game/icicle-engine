@@ -277,6 +277,17 @@ public sealed class SceneOverrideFoldTests
         eye {Link:{target:}}
         overrides {removedEntities:[arm]}
         """)]
+    [InlineData("variant", """
+        { "addedEntities": [{ "id": "t", "parent": "pin", "components": { "icicle.SceneInstance": { "scene": "icicle.scene:assets/soldier.scene" } } }],
+          "entities": { "t/sight": { "set": { "game.Armor": { "value": 25 } } } }, "removedEntities": ["t/gun/mount"] }
+        """, """
+        badge < arm {Armor:{value:3}}
+        pin < badge {Armor:{value:4}}
+        free {Link:{target:arm}}
+        own_rig {SceneInstance:{scene:soldier.scene}}
+        t < pin {SceneInstance:{scene:soldier.scene},SceneOverrides:{removedEntities:[gun/mount],versions:{Armor:1},entities:{sight:{set:{Armor:{value:25}}}}}}
+        overrides {versions:{Armor:1},entities:{hull:{set:{Armor:{value:11}}}}}
+        """)]
     public async Task WritingOverridesBackSettlesEachEntryInTheFileThatDeclaresItsOwner(string scene, string overrides, string expected)
     {
         await using var app = await StartAsync();

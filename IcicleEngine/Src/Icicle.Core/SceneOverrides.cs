@@ -2112,10 +2112,15 @@ public static partial class SceneOverrides
             // Scene Instances and the added Entities hanging below them) directly, and fold inherited entries into `overrides`.
             var compById = BuildComponentMap(world.Registry);
             var paths = ScenePathMap.OfSource(world, sourceDoc, toApply);
+            var (_, anchors) = ComputeAddedEntityAnchors(toApply.AddedEntities);
             bool IsOwn(string relPath)
             {
                 var owners = paths.OwnersOf(relPath);
-                return paths.Find(owners.Count > 0 ? owners[0] : relPath)?.Source == ScenePathSource.Variant;
+                var declared = paths.Find(owners.Count > 0 ? owners[0] : relPath);
+                // An added Entity goes where its parent chain ends, and what is inside it follows.
+                if (declared is { InBase: false })
+                    declared = anchors[declared.AddedIndex] is { } anchor ? paths.Find(anchor) : null;
+                return declared?.Source == ScenePathSource.Variant;
             }
 
             var ownEntities = new Dictionary<string, SceneEntityOverride>(StringComparer.Ordinal);
@@ -2133,7 +2138,6 @@ public static partial class SceneOverrides
                 else inheritedRemoved.Add(rp);
             }
 
-            var (_, anchors) = ComputeAddedEntityAnchors(toApply.AddedEntities);
             var ownAdded = new List<SceneAddedEntity>();
             var inheritedAdded = new List<SceneAddedEntity>();
             for (var i = 0; i < toApply.AddedEntities.Count; i++)
