@@ -180,7 +180,6 @@ public sealed class OpaqueGeometry : IDisposable
     private int _primaryTotal;
     private int _transparentTotal;
     private bool _basesDirty = true;
-    private bool _resolvedSky;
 
     public MaterialTable Materials { get; }
     public IGpuPipelineLayout RasterLayout { get; }
@@ -642,24 +641,11 @@ public sealed class OpaqueGeometry : IDisposable
         WriteBases();
         var lighting = _frame.Lighting;
         var matrices = MatricesOf(view);
-        uint envHandle = 0u;
-        float envMaxMip = 0f;
-        float envIntensity = 0f;
+        var (envHandle, envMaxMip, envIntensity) = _envCache.Resolve(_frame);
         float envRotCos = 1f;
         float envRotSin = 0f;
-        if (_frame.Sky is { } sky)
-        {
-            (envHandle, envMaxMip, envIntensity) = _envCache.Resolve(sky, lighting);
-            if (sky.Mode == SkyMode.Hdri && sky.ResolvedEnvMap is not null)
-                (envRotSin, envRotCos) = MathF.SinCos(sky.EnvRotation);
-            _resolvedSky = true;
-        }
-        else if (_resolvedSky)
-        {
-            // The cache is shared by the session; only a frame whose Sky went away releases it, never one that has none (a studio).
-            _envCache.Release();
-            _resolvedSky = false;
-        }
+        if (_frame.Sky is { Mode: SkyMode.Hdri, ResolvedEnvMap: not null } sky)
+            (envRotSin, envRotCos) = MathF.SinCos(sky.EnvRotation);
         var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;
         var uniforms = graph.UploadBuffer(
             PublishedResources.View,
