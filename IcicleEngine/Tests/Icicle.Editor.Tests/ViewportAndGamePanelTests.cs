@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Core.Protocol;
 using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Dock;
@@ -1420,6 +1421,71 @@ public sealed class ViewportAndGamePanelTests
         Assert.False(panel.InputToGame);
 
         CorePanelTestHarness.BuildTwoFrames(tree);
+    }
+
+    [Fact]
+    public async Task GameViewPanelReadsTheInputFocusEvery250MsAndDropsAnAnswerFromBeforeTheGameTookItAgain()
+    {
+        var pump = new EditorTaskPump();
+        var stale = new TaskCompletionSource<string?>();
+        JsonNode? staleId = null;
+        var reads = 0;
+        static string Reply(JsonNode? id, JsonNode result) =>
+            new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result }.ToJsonString();
+        ProtocolSend Connect(string _) => (request, _) =>
+        {
+            var parsed = JsonNode.Parse(request)!.AsObject();
+            var id = parsed["id"]?.DeepClone();
+            if (parsed["method"]!.GetValue<string>() != "host.window")
+                return Task.FromResult<string?>(Reply(id, new JsonObject()));
+            if (++reads == 2)
+            {
+                staleId = id;
+                return stale.Task;
+            }
+            return Task.FromResult<string?>(Reply(id, new JsonObject { ["inputFocus"] = new JsonObject { ["appId"] = "play" } }));
+        };
+        var sel = new SelectionModel();
+        var play = new CorePanelTestHarness.PlayDriver(
+            new AppSession(new AppSessionOptions("main", Connect, sel, () => 0.0)),
+            new AppSession(new AppSessionOptions("play", Connect, sel, () => 0.0)));
+        UiSurface? surface = null;
+        var panel = new GameViewPanel(new GameViewOptions(play.Session, () => surface, () => { }));
+        var (tree, surf) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Game);
+        surface = surf;
+        void Frame(double now) => pump.RunScoped(() => panel.Frame(Shown(0.016, now)));
+        async Task StartAndPressAsync()
+        {
+            await play.ToggleAsync();
+            CorePanelTestHarness.BuildTwoFrames(tree);
+            var pic = tree.FindKey("game-picture")!;
+            pump.RunScoped(() => pic.Node.OnPointerDown!(new UiPointerEvent(pic.Id, pic.Id, pic.Id, 10, 10, 0, InputModifier.None, 1, () => { }, _ => { })));
+            Assert.True(panel.InputToGame);
+        }
+
+        Frame(0.0);
+        Assert.Equal(0, reads);
+        await StartAndPressAsync();
+        Frame(1000.0);
+        Assert.Equal(1, reads);
+        Frame(1249.0);
+        Assert.Equal(1, reads);
+        Frame(1250.0);
+        Assert.Equal(2, reads);
+
+        // Play stops and starts while that read is in flight; pressing the picture hands the input over again.
+        await play.ToggleAsync();
+        Assert.False(panel.InputToGame);
+        await StartAndPressAsync();
+        Frame(1251.0);
+        Assert.Equal(3, reads);
+
+        // Answered on a thread of its own, as a real transport answers: nobody had the input then.
+        var answering = new Thread(() => stale.SetResult(Reply(staleId, new JsonObject { ["inputFocus"] = null })));
+        answering.Start();
+        answering.Join();
+        Assert.NotEqual(0, pump.Drain());
+        Assert.True(panel.InputToGame);
     }
 
     [Fact]
