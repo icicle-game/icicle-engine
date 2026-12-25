@@ -362,8 +362,7 @@ public sealed class CacheCodeDocumentTests
             CancelGestures: () => Task.CompletedTask,
             Status: r => receipts.Add(r(MessageCatalog.EnUs)),
             Toast: t => toasts.Add(t),
-            Dismiss: k => dismissed.Add(k),
-            BuildWaitMs: 1));
+            Dismiss: k => dismissed.Add(k)));
 
         // The rebuild of the changed code is waited for however long it takes.
         var current = code.CurrentAsync();
@@ -422,6 +421,46 @@ public sealed class CacheCodeDocumentTests
 
         // Only the rebuild a call waited for refuses it: the next call starts no rebuild of the same code and returns.
         await code.CurrentAsync();
+    }
+
+    [Fact]
+    public async Task ProjectRebuildStartsOnlyOnceTheRebuildInFlightEnded()
+    {
+        var attempts = 0;
+        var building = new TaskCompletionSource<JsonNode?>();
+        var selection = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions(
+            Id: "main",
+            Connect: _ => FakeTransport((method, _) => method switch
+            {
+                "host.apps" => Task.FromResult<JsonNode?>(new JsonArray(
+                    (JsonNode)new JsonObject { ["appId"] = "main", ["instance"] = "i1", ["codeChanges"] = 1 })),
+                "host.rebuild_app" => ++attempts == 1 ? building.Task : Task.FromResult<JsonNode?>(null),
+                _ => Task.FromResult<JsonNode?>(null),
+            }),
+            Selection: selection,
+            Now: () => 0.0));
+        var code = new GameCode(new GameCodeOptions(
+            Main: main,
+            Ready: () => true,
+            Refused: () => null,
+            CancelGestures: () => Task.CompletedTask,
+            Status: _ => { },
+            Toast: _ => { },
+            Dismiss: _ => { }));
+        var services = new CorePanelTestHarness.StubServices(selection, (_, m, p) => main.CallAsync(m, p));
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        code.Register(registry);
+
+        code.Frame(0.0);
+        Assert.True(code.IsBuilding);
+        var byHand = registry.RunAsync("project.rebuild");
+        await Task.WhenAny(byHand, Task.Delay(100));
+        Assert.Equal(1, attempts);
+
+        building.SetResult(null);
+        Assert.True((await byHand).Ok);
+        Assert.Equal(2, attempts);
     }
 
     [Fact]

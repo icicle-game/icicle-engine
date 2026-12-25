@@ -14,8 +14,7 @@ public sealed record GameCodeOptions(
     Func<Task> CancelGestures,
     Action<Func<MessageCatalog, string>> Status,
     Action<EditorToast> Toast,
-    Action<string> Dismiss,
-    int BuildWaitMs = 5000);
+    Action<string> Dismiss);
 
 /// <summary>
 /// Tracks game script change counts reported by <c>host.apps</c>, hot-rebuilds <c>main</c> when idle,
@@ -68,7 +67,7 @@ public sealed class GameCode
             Title: static m => m.Get(I18nKeys.CommandsProjectRebuild),
             Run: async (_, _) =>
             {
-                await WaitBuiltAsync();
+                await _building;
                 var app = await FindMainAppAsync();
                 var made = RebuildAsync(app);
                 _building = FailureOfAsync(made);
@@ -160,12 +159,6 @@ public sealed class GameCode
             }
         }
         return null;
-    }
-
-    private async Task WaitBuiltAsync()
-    {
-        if (_building.IsCompleted) return;
-        await Task.WhenAny(_building, Task.Delay(_options.BuildWaitMs));
     }
 
     private static string? ChangeTagOf(JsonObject? app)
