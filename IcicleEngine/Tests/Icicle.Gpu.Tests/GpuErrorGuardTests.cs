@@ -69,4 +69,25 @@ public sealed class GpuErrorGuardTests
         WriteDepthFromTheCpu(device);
         Assert.Throws<FailException>(() => guard.After(null!));
     }
+
+    [Fact]
+    public async Task ADestroyedDeviceReportsTheErrorsBeforeItsEndButNoneAfter()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var device = await MakeDeviceAsync(gpu);
+        using var mapped = device.CreateBuffer(new GpuBufferDescriptor
+        {
+            Label = "mapped",
+            Size = 16,
+            Usage = GpuBufferUsage.CopySrc,
+            MappedAtCreation = true,
+        });
+
+        WriteDepthFromTheCpu(device);
+        device.Destroy();
+        // What a readback does when it finishes while the device goes away.
+        mapped.Unmap();
+
+        Assert.Contains("Depth32Float", Assert.Single(GpuErrorGuardAttribute.TakeErrors()).Message, StringComparison.Ordinal);
+    }
 }

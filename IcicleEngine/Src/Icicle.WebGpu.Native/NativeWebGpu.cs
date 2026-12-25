@@ -189,6 +189,8 @@ internal sealed class DeviceCallbackState
     {
         lock (_sync)
         {
+            // A lost device reports no more errors: work that finishes while it goes away is not at fault.
+            if (_lost) return;
             _errors ??= [];
             _errors.Add(new GpuError(FromErrorType(errorType), message));
             Interlocked.Or(ref _pendingFlags, 1);
