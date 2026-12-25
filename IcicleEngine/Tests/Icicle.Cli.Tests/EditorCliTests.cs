@@ -516,6 +516,38 @@ public sealed class EditorCliTests : IDisposable
             .RunEditorAsync(launch with { Http = null }, new CliIo(new StringWriter(), new StringWriter())));
     }
 
+    /// <summary>
+    /// Runs <c>editor --serve</c> until <paramref name="use"/> is done, and hands it a client factory by App. Nothing here
+    /// has a time limit: a launch ends in a printed url or an exit, and a call ends with its answer or a lost connection.
+    /// </summary>
+    private static async Task WhileServingAsync(string projectDir, string configDir, string[] flags, Func<Func<string, ProtocolClient>, Task> use)
+    {
+        using var cts = new CancellationTokenSource();
+        var stderr = new SignalLineWriter();
+        var served = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        stderr.LineWritten += line =>
+        {
+            if (line.StartsWith('{') && JsonNode.Parse(line)?["url"]?.GetValue<string>() is { Length: > 0 } url)
+                served.TrySetResult(url);
+        };
+        var run = CliApp.RunAsync(
+            ["editor", projectDir, "--serve", .. flags, "--http", "127.0.0.1:0", "--adapter", "software"],
+            new CliIo(new StringWriter(), stderr),
+            new CliAppOptions { ConfigDir = configDir },
+            cts.Token);
+        if (await Task.WhenAny(served.Task, run) == run)
+            Assert.Fail($"icicle editor --serve {string.Join(' ', flags)} exited early ({await run}): {stderr.Dump()}");
+
+        using var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        var url = (await served.Task).TrimEnd('/');
+        await use(app => new ProtocolClient(
+            HttpRpcClient.ConnectHttp($"{url}/{app}", new HttpRpcClientOptions { HttpClient = http }),
+            Timeout.InfiniteTimeSpan));
+
+        await cts.CancelAsync();
+        Assert.Equal(0, await run);
+    }
+
     [Fact]
     public async Task EditorServeReadOnlyStartsAndEnforcesInitialCodeDirOnPatch()
     {
@@ -523,90 +555,28 @@ public sealed class EditorCliTests : IDisposable
         var configDir = Path.Combine(_tempRoot, "cfg-ro");
         Directory.CreateDirectory(configDir);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        var stdout = new StringWriter();
-        var stderr = new SignalLineWriter();
-        var urlTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        stderr.LineWritten += line =>
+        await WhileServingAsync(projectDir, configDir, ["--read-only"], async connect =>
         {
-            try
-            {
-                if (JsonNode.Parse(line) is JsonObject obj &&
-                    obj["url"] is JsonValue jv &&
-                    jv.TryGetValue<string>(out var url) &&
-                    !string.IsNullOrEmpty(url))
-                {
-                    urlTcs.TrySetResult(url);
-                }
-            }
-            catch { }
-        };
-
-        var runTask = CliApp.RunAsync(
-            ["editor", projectDir, "--serve", "--read-only", "--http", "127.0.0.1:0", "--adapter", "software"],
-            new CliIo(stdout, stderr),
-            new CliAppOptions { ConfigDir = configDir },
-            cts.Token);
-
-        var completed = await Task.WhenAny(urlTcs.Task, runTask);
-        if (completed == runTask)
-        {
-            var earlyCode = await runTask;
-            Assert.Fail($"icicle editor --serve --read-only exited early ({earlyCode}): stdout={stdout} stderr={stderr.Dump()}");
-        }
-
-        var baseUrl = (await urlTcs.Task).TrimEnd('/');
-        var mainUrl = baseUrl.EndsWith("/__icicle/rpc", StringComparison.Ordinal) ? $"{baseUrl}/main" : $"{baseUrl}/__icicle/rpc/main";
-        var editorUrl = baseUrl.EndsWith("/__icicle/rpc", StringComparison.Ordinal) ? $"{baseUrl}/editor" : $"{baseUrl}/__icicle/rpc/editor";
-        var mainClient = new ProtocolClient(HttpRpcClient.ConnectHttp(mainUrl));
-        var editorClient = new ProtocolClient(HttpRpcClient.ConnectHttp(editorUrl));
-
-        Assert.NotNull(await mainClient.CallAsync("app.info", new JsonObject()));
-        var stepErr = await Assert.ThrowsAsync<IcicleError>(() => mainClient.CallAsync("app.step", new JsonObject()));
-        Assert.Equal(IcicleErrorCodes.Forbidden, stepErr.Code);
+            var main = connect("main");
+            Assert.NotNull(await main.CallAsync("app.info", new JsonObject()));
+            var stepErr = await Assert.ThrowsAsync<IcicleError>(() => main.CallAsync("app.step", new JsonObject()));
+            Assert.Equal(IcicleErrorCodes.Forbidden, stepErr.Code);
+        });
 
         // Also verify initial Editor open passes CodeDir so project.patch rejects non-.cs paths under Src/.
-        await cts.CancelAsync();
-        Assert.Equal(0, await runTask);
-
-        using var rwCts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        var rwErr = new SignalLineWriter();
-        var rwUrlTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        rwErr.LineWritten += line =>
+        await WhileServingAsync(projectDir, configDir, [], async connect =>
         {
-            try
+            var patchErr = await Assert.ThrowsAsync<IcicleError>(() => connect("editor").CallAsync("editor.run_command", new JsonObject
             {
-                if (JsonNode.Parse(line) is JsonObject obj &&
-                    obj["url"] is JsonValue jv &&
-                    jv.TryGetValue<string>(out var url) &&
-                    !string.IsNullOrEmpty(url))
+                ["id"] = "project.patch",
+                ["args"] = new JsonObject
                 {
-                    rwUrlTcs.TrySetResult(url);
-                }
-            }
-            catch { }
-        };
-        var rwTask = CliApp.RunAsync(
-            ["editor", projectDir, "--serve", "--http", "127.0.0.1:0", "--adapter", "software"],
-            new CliIo(new StringWriter(), rwErr),
-            new CliAppOptions { ConfigDir = configDir },
-            rwCts.Token);
-        var rwBase = (await rwUrlTcs.Task).TrimEnd('/');
-        var rwEditorUrl = rwBase.EndsWith("/__icicle/rpc", StringComparison.Ordinal) ? $"{rwBase}/editor" : $"{rwBase}/__icicle/rpc/editor";
-        var rwEditor = new ProtocolClient(HttpRpcClient.ConnectHttp(rwEditorUrl));
-        var patchErr = await Assert.ThrowsAsync<IcicleError>(() => rwEditor.CallAsync("editor.run_command", new JsonObject
-        {
-            ["id"] = "project.patch",
-            ["args"] = new JsonObject
-            {
-                ["outPath"] = Path.Combine(_tempRoot, "patch-out"),
-                ["assets"] = new JsonArray("Src/helper.txt"),
-            },
-        }));
-        Assert.Contains("Src", patchErr.Message, StringComparison.OrdinalIgnoreCase);
-
-        await rwCts.CancelAsync();
-        Assert.Equal(0, await rwTask);
+                    ["outPath"] = Path.Combine(_tempRoot, "patch-out"),
+                    ["assets"] = new JsonArray("Src/helper.txt"),
+                },
+            }));
+            Assert.Contains("Src", patchErr.Message, StringComparison.OrdinalIgnoreCase);
+        });
     }
 
     [Theory]
