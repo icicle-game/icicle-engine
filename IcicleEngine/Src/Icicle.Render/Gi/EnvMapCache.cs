@@ -33,6 +33,7 @@ public sealed class EnvMapCache : IDisposable
     private static readonly (float Xi1, float Xi2)[] Hammersley = BuildHammersley(GgxSampleCount);
 
     private readonly TexturePlacement _placement;
+    private readonly HashSet<IFrameInputs> _framesWithSky = [];
     private EnvMapKey? _cachedKey;
     private BakedEnvMap? _cachedEnvMap;
 
@@ -44,9 +45,12 @@ public sealed class EnvMapCache : IDisposable
         _placement = new TexturePlacement(pages, textures, EnvTextureKey);
     }
 
+    private static readonly SharedKey<EnvMapCache, (TexturePages Pages, TextureTable Textures)> SessionKey =
+        new(static (_, from) => new EnvMapCache(from.Pages, from.Textures));
+
     /// <summary>Returns the session's shared <see cref="EnvMapCache"/>, auto-recreated on device loss.</summary>
     public static EnvMapCache ForSession(GpuSession session, TexturePages pages, TextureTable textures) =>
-        session.Shared(_ => new EnvMapCache(pages, textures));
+        session.Shared(SessionKey, (pages, textures));
 
     private static (float, float)[] BuildHammersley(int count)
     {
@@ -121,6 +125,22 @@ public sealed class EnvMapCache : IDisposable
             isProc ? Q(sky.SunDiscIntensity, 10f) : 0,
             isProc ? Q(sunDir.X, 20f) : 0, isProc ? Q(sunDir.Y, 20f) : 0, isProc ? Q(sunDir.Z, 20f) : 0,
             isProc ? Q(sunTint.X, 64f) : 0, isProc ? Q(sunTint.Y, 64f) : 0, isProc ? Q(sunTint.Z, 64f) : 0);
+    }
+
+    /// <summary>
+    /// Resolves the Sky of <paramref name="frame"/>, or returns zeros when it has none. The map is released when a frame that
+    /// had a Sky loses it; one that never had any, such as a thumbnail studio's, leaves the others' map alone.
+    /// </summary>
+    public (uint Handle, float MaxMip, float Intensity) Resolve(IFrameInputs frame)
+    {
+        if (frame.Sky is { } sky)
+        {
+            var resolved = Resolve(sky, frame.Lighting);
+            _framesWithSky.Add(frame);
+            return resolved;
+        }
+        if (_framesWithSky.Remove(frame)) Release();
+        return default;
     }
 
     /// <summary>Returns the cached GPU texture handle for <paramref name="sky"/>, baking only when the quantized key changes.</summary>

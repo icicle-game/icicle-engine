@@ -714,7 +714,7 @@ public static class LightingComponents
                 {
                     var l = entry.Light;
                     (shadowRequests ??= []).Add(new LocalShadowAtlas.Request(
-                        i, l.Kind, l.Position, l.Direction, l.Range, entry.OuterAngle, entry.ShadowBias));
+                        i, new LocalShadowLight(l.Kind, l.Position, l.Direction, l.Range, entry.OuterAngle, entry.ShadowBias)));
                 }
             }
             Span<uint> shadowSlots = stackalloc uint[count];

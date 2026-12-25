@@ -896,8 +896,8 @@ public sealed class LlvmpipeNativeGpuTests(ITestOutputHelper output)
             Usage = GpuBufferUsage.MapRead | GpuBufferUsage.Storage,
         });
         device.Queue.Submit([]);
-        Assert.NotEmpty(uncaptured);
-        Assert.Equal(GpuErrorType.Validation, uncaptured[0].Type);
+        Assert.Equal(GpuErrorType.Validation, Assert.Single(uncaptured).Type);
+        Assert.Equal(uncaptured, GpuErrorGuardAttribute.TakeErrors());
 
         // Repeated async scope/work-done operations reuse pooled ValueTaskSource waiters cleanly.
         for (var i = 0; i < 8; i++)

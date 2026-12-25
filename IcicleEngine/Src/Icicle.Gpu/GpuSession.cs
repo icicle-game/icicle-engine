@@ -19,12 +19,25 @@ public sealed record GpuSessionOptions
     public GpuRequestAdapterOptions? AdapterOptions { get; init; }
 }
 
+/// <summary>
+/// Names the one object a <see cref="GpuSession"/> makes from <typeparamref name="TArgs"/> on first use and shares until it
+/// is disposed. Two keys are two objects, even of the same type, so a key belongs in a static field.
+/// </summary>
+public class SharedKey<T, TArgs>(Func<GpuSession, TArgs, T> create) where T : class, IDisposable
+{
+    internal Func<GpuSession, TArgs, T> Create { get; } = create;
+}
+
+/// <summary>A <see cref="SharedKey{T, TArgs}"/> whose object is made from the session alone.</summary>
+public sealed class SharedKey<T>(Func<GpuSession, T> create) : SharedKey<T, ValueTuple>((session, _) => create(session))
+    where T : class, IDisposable;
+
 public readonly record struct ResourceStats(int Buffers, ulong BufferBytes, int Textures, ulong TextureBytes);
 
 /// <summary>
 /// Manages one WebGPU device lifecycle (either owned or borrowed), fixed capability tier,
 /// async pipeline cache, live buffer/texture accounting, the lifetime of objects shared by the
-/// session (<see cref="Shared{T}"/>) or derived from one of its resources (<see cref="DisposeWith(IGpuTexture, IDisposable)"/>),
+/// session (<see cref="Shared{T, TArgs}"/>) or derived from one of its resources (<see cref="DisposeWith(IGpuTexture, IDisposable)"/>),
 /// and readback helpers.
 /// </summary>
 public sealed class GpuSession : IDisposable
@@ -45,7 +58,7 @@ public sealed class GpuSession : IDisposable
     private readonly HashSet<TrackedBuffer> _buffers = [];
     private readonly HashSet<TrackedTexture> _textures = [];
     private readonly List<Action> _onDispose = [];
-    private readonly Dictionary<Type, SharedSlot> _shared = [];
+    private readonly Dictionary<object, object> _shared = [];
     private readonly IGpuAdapter? _ownedAdapter;
     private int _uncapturedErrorCount;
     private bool _disposed;
@@ -287,33 +300,42 @@ public sealed class GpuSession : IDisposable
         if (runNow) callback();
     }
 
+    /// <summary>Returns this session's one object of <paramref name="key"/>; see <see cref="Shared{T, TArgs}"/>.</summary>
+    public T Shared<T>(SharedKey<T> key) where T : class, IDisposable => Shared(key, default(ValueTuple));
+
     /// <summary>
-    /// Returns this session's one <typeparamref name="T"/>, calling <paramref name="create"/> the first time.
+    /// Returns this session's one object of <paramref name="key"/>, making it from <paramref name="args"/> the first time.
+    /// Throws <see cref="InvalidOperationException"/> when it was made from other arguments.
     /// Concurrent first calls create it once. Session-shared objects are disposed in reverse creation order,
     /// together with <see cref="OnDispose"/> callbacks, before the device goes. Throws
     /// <see cref="ObjectDisposedException"/> once this session is disposed, so a disposed object is never handed out.
     /// </summary>
-    public T Shared<T>(Func<GpuSession, T> create) where T : class, IDisposable
+    public T Shared<T, TArgs>(SharedKey<T, TArgs> key, TArgs args) where T : class, IDisposable
     {
-        ArgumentNullException.ThrowIfNull(create);
-        SharedSlot? slot;
+        ArgumentNullException.ThrowIfNull(key);
+        SharedSlot<T, TArgs> slot;
         lock (_trackLock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (!_shared.TryGetValue(typeof(T), out slot))
-                _shared[typeof(T)] = slot = new SharedSlot();
+            if (!_shared.TryGetValue(key, out var found))
+                _shared[key] = found = new SharedSlot<T, TArgs>();
+            slot = (SharedSlot<T, TArgs>)found;
         }
         lock (slot.Gate)
         {
-            if (slot.Value is not T value)
+            if (slot.Value is null)
             {
-                value = create(this);
-                slot.Value = value;
+                slot.Value = key.Create(this, args);
+                slot.Args = args;
                 // Disposes it at once when this session was disposed meanwhile.
-                OnDispose(value.Dispose);
+                OnDispose(slot.Value.Dispose);
+            }
+            else if (!EqualityComparer<TArgs>.Default.Equals(slot.Args, args))
+            {
+                throw new InvalidOperationException($"This GPU Session already made its shared {typeof(T).Name} from other arguments.");
             }
             ObjectDisposedException.ThrowIf(IsDisposed, this);
-            return value;
+            return slot.Value;
         }
     }
 
@@ -495,10 +517,11 @@ public sealed class GpuSession : IDisposable
         return set;
     }
 
-    private sealed class SharedSlot
+    private sealed class SharedSlot<T, TArgs>
     {
         public readonly Lock Gate = new();
-        public IDisposable? Value;
+        public T? Value;
+        public TArgs? Args;
     }
 
     private sealed class DerivedObjects

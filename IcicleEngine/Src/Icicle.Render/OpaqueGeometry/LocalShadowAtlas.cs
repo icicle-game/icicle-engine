@@ -16,34 +16,16 @@ public static class LocalShadowAtlas
     private const int TileFloats = 20;
     public const int UniformBytes = (HeaderFloats + MaxTiles * TileFloats) * sizeof(float);
 
-    /// <summary>A light that casts shadows; <c>Light</c> is its index in the light buffer.</summary>
-    public readonly record struct Request(
-        int Light,
-        uint Kind,
-        Vector3 Position,
-        Vector3 Direction,
-        float Range,
-        float OuterAngle,
-        float ShadowBias);
+    /// <summary>A light that asks for shadow tiles; <c>Index</c> is its place in the light buffer.</summary>
+    public readonly record struct Request(int Index, LocalShadowLight Light);
 
     /// <summary>One atlas tile of caster <c>Caster</c> (its index in the caster list): its pixel rect in layer 1 and the clip-from-world matrix it renders with.</summary>
     public readonly record struct Tile(int Index, int Caster, uint X, uint Y, uint Size, float[] ClipFromWorld);
 
-    private sealed class EmptyBlock(IGpuBuffer buffer) : IDisposable
-    {
-        public IGpuBuffer Buffer { get; } = buffer;
-
-        public void Dispose()
-        {
-            Buffer.Destroy();
-            Buffer.Dispose();
-        }
-    }
-
     /// <summary>
     /// Tile budget. In order, a PointLight request takes the next 6 tiles and a SpotLight request the next 1 while they
     /// fit in <see cref="MaxTiles"/>; one that no longer fits gets none and a later, smaller one may still fit. Other kinds
-    /// get none. Writes each granted light's shadow slot (first tile + 1) to <c>slots[request.Light]</c>, leaving the others
+    /// get none. Writes each granted light's shadow slot (first tile + 1) to <c>slots[request.Index]</c>, leaving the others
     /// untouched, and returns the granted casters in order.
     /// </summary>
     public static List<LocalShadowCaster> Allocate(ReadOnlySpan<Request> requests, Span<uint> slots)
@@ -52,13 +34,14 @@ public static class LocalShadowAtlas
         var nextTile = 0;
         foreach (var r in requests)
         {
-            if (r.Kind != LightingComponents.KindPoint && r.Kind != LightingComponents.KindSpot) continue;
-            var needed = r.Kind == LightingComponents.KindPoint ? 6 : 1;
+            var kind = r.Light.Kind;
+            if (kind != LightingComponents.KindPoint && kind != LightingComponents.KindSpot) continue;
+            var needed = kind == LightingComponents.KindPoint ? 6 : 1;
             if (nextTile + needed > MaxTiles) continue;
             var tileBase = nextTile;
             nextTile += needed;
-            slots[r.Light] = (uint)(tileBase + 1);
-            casters.Add(new LocalShadowCaster(r.Kind, r.Position, r.Direction, r.Range, r.OuterAngle, r.ShadowBias, tileBase, needed));
+            slots[r.Index] = (uint)(tileBase + 1);
+            casters.Add(new LocalShadowCaster(r.Light, tileBase, needed));
         }
         return casters;
     }
@@ -106,15 +89,16 @@ public static class LocalShadowAtlas
         {
             var caster = casters[ci];
             if (caster.TileBase >= MaxTiles) continue;
+            var light = caster.Light;
             var faces = Math.Min(caster.TileCount, MaxTiles - caster.TileBase);
             for (var f = 0; f < faces; f++)
             {
                 var tileIdx = caster.TileBase + f;
                 var tx = (uint)((tileIdx % gridDim) * tilePx);
                 var ty = (uint)((tileIdx / gridDim) * tilePx);
-                var mat = caster.Kind == LightingComponents.KindPoint
-                    ? PointLightFaceClipFromWorld(caster.Position, caster.Range, f, tilePx)
-                    : SpotLightClipFromWorld(caster.Position, caster.Direction, caster.Range, caster.OuterAngle);
+                var mat = light.Kind == LightingComponents.KindPoint
+                    ? PointLightFaceClipFromWorld(light.Position, light.Range, f, tilePx)
+                    : SpotLightClipFromWorld(light.Position, light.Direction, light.Range, light.OuterAngle);
 
                 var uAt = HeaderFloats + tileIdx * TileFloats;
                 mat.CopyTo(block.Slice(uAt, 16));
@@ -128,8 +112,7 @@ public static class LocalShadowAtlas
         return totalTiles;
     }
 
-    /// <summary>This session's all-zero uniform block, bound when a frame renders no local shadows.</summary>
-    public static IGpuBuffer EmptyUniforms(GpuSession session) => session.Shared(static s =>
+    private static readonly SharedKey<IGpuBuffer> EmptyUniformsKey = new(static s =>
     {
         var buffer = s.CreateBuffer(new GpuBufferDescriptor
         {
@@ -138,8 +121,11 @@ public static class LocalShadowAtlas
             Usage = GpuBufferUsage.Uniform | GpuBufferUsage.CopyDst,
         });
         s.Device.Queue.WriteBuffer(buffer, 0, new byte[UniformBytes]);
-        return new EmptyBlock(buffer);
-    }).Buffer;
+        return buffer;
+    });
+
+    /// <summary>This session's all-zero uniform block, bound when a frame renders no local shadows.</summary>
+    public static IGpuBuffer EmptyUniforms(GpuSession session) => session.Shared(EmptyUniformsKey);
 
     /// <summary>
     /// <c>icicle_draw</c> lib fragment: the uniform block structs and <c>local_shadow</c>, which biases the shaded point,

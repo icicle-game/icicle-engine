@@ -119,6 +119,14 @@ public sealed class OpaqueGeometry : IDisposable
         public void Dispose() => Buffer.Dispose();
     }
 
+    private static readonly SharedKey<SharedLights> SharedLightsKey = new(static s =>
+    {
+        var buf = new GrowableBuffer(s, PublishedResources.Lights, GpuBufferUsage.Storage | GpuBufferUsage.CopyDst);
+        buf.Grow((ulong)SceneLightingResources.EmptyLightsBuffer.Length);
+        s.Device.Queue.WriteBuffer(buf.Buffer, 0, SceneLightingResources.EmptyLightsBuffer);
+        return new SharedLights(buf, SceneLightingResources.EmptyLightsBuffer);
+    });
+
     private sealed record BucketDraw(string? Entries, GpuTextureFormat[] Formats, IReadOnlyDictionary<string, bool>? Conditions);
     private sealed record CulledView(ViewCullFrame Frame, ViewCullState State);
 
@@ -172,7 +180,6 @@ public sealed class OpaqueGeometry : IDisposable
     private int _primaryTotal;
     private int _transparentTotal;
     private bool _basesDirty = true;
-    private bool _resolvedSky;
 
     public MaterialTable Materials { get; }
     public IGpuPipelineLayout RasterLayout { get; }
@@ -286,13 +293,7 @@ public sealed class OpaqueGeometry : IDisposable
             });
         }
 
-        _sharedLights = _session.Shared(static s =>
-        {
-            var buf = new GrowableBuffer(s, PublishedResources.Lights, GpuBufferUsage.Storage | GpuBufferUsage.CopyDst);
-            buf.Grow((ulong)SceneLightingResources.EmptyLightsBuffer.Length);
-            s.Device.Queue.WriteBuffer(buf.Buffer, 0, SceneLightingResources.EmptyLightsBuffer);
-            return new SharedLights(buf, SceneLightingResources.EmptyLightsBuffer);
-        });
+        _sharedLights = _session.Shared(SharedLightsKey);
 
         CullFeature = new DelegateViewFeature(
             path.Features.Cull,
@@ -640,24 +641,11 @@ public sealed class OpaqueGeometry : IDisposable
         WriteBases();
         var lighting = _frame.Lighting;
         var matrices = MatricesOf(view);
-        uint envHandle = 0u;
-        float envMaxMip = 0f;
-        float envIntensity = 0f;
+        var (envHandle, envMaxMip, envIntensity) = _envCache.Resolve(_frame);
         float envRotCos = 1f;
         float envRotSin = 0f;
-        if (_frame.Sky is { } sky)
-        {
-            (envHandle, envMaxMip, envIntensity) = _envCache.Resolve(sky, lighting);
-            if (sky.Mode == SkyMode.Hdri && sky.ResolvedEnvMap is not null)
-                (envRotSin, envRotCos) = MathF.SinCos(sky.EnvRotation);
-            _resolvedSky = true;
-        }
-        else if (_resolvedSky)
-        {
-            // The cache is shared by the session; only a frame whose Sky went away releases it, never one that has none (a studio).
-            _envCache.Release();
-            _resolvedSky = false;
-        }
+        if (_frame.Sky is { Mode: SkyMode.Hdri, ResolvedEnvMap: not null } sky)
+            (envRotSin, envRotCos) = MathF.SinCos(sky.EnvRotation);
         var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;
         var uniforms = graph.UploadBuffer(
             PublishedResources.View,
@@ -992,12 +980,12 @@ public sealed class OpaqueGeometry : IDisposable
             if (tile.Caster != lastCaster)
             {
                 lastCaster = tile.Caster;
-                var caster = casters[tile.Caster];
+                var light = casters[tile.Caster].Light;
                 _casterCandidates.Clear();
-                lx = caster.Position.X;
-                ly = caster.Position.Y;
-                lz = caster.Position.Z;
-                var lRange = caster.Range;
+                lx = light.Position.X;
+                ly = light.Position.Y;
+                lz = light.Position.Z;
+                var lRange = light.Range;
                 for (var i = 0; i < _shadowCandidates.Count; i++)
                 {
                     var cand = _shadowCandidates[i];

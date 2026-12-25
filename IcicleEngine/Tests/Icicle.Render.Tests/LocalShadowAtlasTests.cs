@@ -10,10 +10,10 @@ public sealed class LocalShadowAtlasTests
     private const int AtlasSize = 2048;
 
     private static LocalShadowCaster Spot(int tileBase, Vector3 position, Vector3 direction, float range, float outerAngle) =>
-        new(LightingComponents.KindSpot, position, direction, range, outerAngle, 0.002f, tileBase, 1);
+        new(new(LightingComponents.KindSpot, position, direction, range, outerAngle, 0.002f), tileBase, 1);
 
     private static LocalShadowCaster Point(int tileBase, Vector3 position, float range) =>
-        new(LightingComponents.KindPoint, position, Vector3.Zero, range, 0f, 0.002f, tileBase, 6);
+        new(new(LightingComponents.KindPoint, position, Vector3.Zero, range, 0f, 0.002f), tileBase, 6);
 
     private static (int TileCount, float[] Uniforms, List<LocalShadowAtlas.Tile> Tiles) Layout(params LocalShadowCaster[] casters)
     {
@@ -29,9 +29,9 @@ public sealed class LocalShadowAtlasTests
         var spotPos = new Vector3(0f, 3f, 2f);
         var requests = new List<LocalShadowAtlas.Request>();
         for (var i = 0; i < 11; i++)
-            requests.Add(new(i, LightingComponents.KindPoint, new Vector3(i, 2f, 0f), Vector3.Zero, 8f, 0f, 0.002f));
-        requests.Add(new(11, LightingComponents.KindSpot, spotPos, -Vector3.UnitY, 15f, 0.6f, 0.003f));
-        requests.Add(new(12, LightingComponents.KindDirectional, Vector3.Zero, Vector3.UnitY, 0f, 0f, 0.002f));
+            requests.Add(new(i, new(LightingComponents.KindPoint, new Vector3(i, 2f, 0f), Vector3.Zero, 8f, 0f, 0.002f)));
+        requests.Add(new(11, new(LightingComponents.KindSpot, spotPos, -Vector3.UnitY, 15f, 0.6f, 0.003f)));
+        requests.Add(new(12, new(LightingComponents.KindDirectional, Vector3.Zero, Vector3.UnitY, 0f, 0f, 0.002f)));
         var slots = new uint[14];
 
         var casters = LocalShadowAtlas.Allocate(requests.ToArray(), slots);
@@ -39,8 +39,8 @@ public sealed class LocalShadowAtlasTests
         // Ten PointLights take tiles 0..59; the eleventh would end at tile 66 and gets none, the SpotLight after it takes tile 60.
         Assert.Equal([1u, 7u, 13u, 19u, 25u, 31u, 37u, 43u, 49u, 55u, 0u, 61u, 0u, 0u], slots);
         Assert.Equal(11, casters.Count);
-        Assert.Equal(new LocalShadowCaster(LightingComponents.KindPoint, new Vector3(9f, 2f, 0f), Vector3.Zero, 8f, 0f, 0.002f, 54, 6), casters[9]);
-        Assert.Equal(new LocalShadowCaster(LightingComponents.KindSpot, spotPos, -Vector3.UnitY, 15f, 0.6f, 0.003f, 60, 1), casters[10]);
+        Assert.Equal(new LocalShadowCaster(new(LightingComponents.KindPoint, new Vector3(9f, 2f, 0f), Vector3.Zero, 8f, 0f, 0.002f), 54, 6), casters[9]);
+        Assert.Equal(new LocalShadowCaster(new(LightingComponents.KindSpot, spotPos, -Vector3.UnitY, 15f, 0.6f, 0.003f), 60, 1), casters[10]);
     }
 
     [Fact]

@@ -226,6 +226,30 @@ public sealed class EnvMapCacheTests
         Assert.Equal(2, tight.BakeCount);
     }
 
+    [Fact]
+    public void Resolve_ReleasesTheMapWhenAFrameLosesItsSkyButNotForAFrameThatNeverHadOne()
+    {
+        using var device = new FaultingGpuDevice();
+        using var session = GpuSession.CreateBorrowed(device);
+        using var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
+        using var textures = new TextureTable(pages.White);
+        using var cache = new EnvMapCache(pages, textures);
+        var sky = new SkySettings { Mode = SkyMode.Solid, HorizonColor = [0.2f, 0.4f, 0.8f] };
+        var world = new StaticFrameInputs { Sky = sky };
+        var studio = new StaticFrameInputs();
+
+        Assert.NotEqual(0u, cache.Resolve(world).Handle);
+        Assert.Equal((0u, 0f, 0f), cache.Resolve(studio));
+        cache.Resolve(world);
+        Assert.Equal(1, cache.BakeCount);
+
+        world.Sky = null;
+        Assert.Equal((0u, 0f, 0f), cache.Resolve(world));
+        world.Sky = sky;
+        cache.Resolve(world);
+        Assert.Equal(2, cache.BakeCount);
+    }
+
     private static BakedEnvMap MakeQuickBakedEnvMap()
     {
         var levels = new byte[9][];

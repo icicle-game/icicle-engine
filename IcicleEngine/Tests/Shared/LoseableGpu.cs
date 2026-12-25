@@ -17,9 +17,6 @@ internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrapp
     private int _disposedSamplers;
     public int CreatedViews => Volatile.Read(ref _createdViews);
     public int ActiveViews => Volatile.Read(ref _createdViews) - Volatile.Read(ref _disposedViews);
-    private int _collectedViews;
-    /// <summary>Views neither disposed nor collected: a view a pass makes for one frame and drops is left to the finalizer.</summary>
-    public int HeldViews => ActiveViews - Volatile.Read(ref _collectedViews);
     public int ActiveLayouts => Volatile.Read(ref _createdLayouts) - Volatile.Read(ref _disposedLayouts);
     public int ActivePipelineLayouts => Volatile.Read(ref _createdPipeLayouts) - Volatile.Read(ref _disposedPipeLayouts);
     public int ActiveSamplers => Volatile.Read(ref _createdSamplers) - Volatile.Read(ref _disposedSamplers);
@@ -29,6 +26,10 @@ internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrapp
     private int _disposedModules;
     public int ActivePipelines => Volatile.Read(ref _createdPipelines) - Volatile.Read(ref _disposedPipelines);
     public int ActiveShaderModules => Volatile.Read(ref _createdModules) - Volatile.Read(ref _disposedModules);
+    public const string NothingLive = "layouts 0, pipeline layouts 0, samplers 0, views 0, pipelines 0, shader modules 0";
+    /// <summary>The live count of every kind of object this device counts, or <see cref="NothingLive"/>.</summary>
+    public string Live =>
+        $"layouts {ActiveLayouts}, pipeline layouts {ActivePipelineLayouts}, samplers {ActiveSamplers}, views {ActiveViews}, pipelines {ActivePipelines}, shader modules {ActiveShaderModules}";
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _activeByLabel = new(StringComparer.Ordinal);
     /// <summary>Live samplers, bind group layouts and pipeline layouts created with <paramref name="label"/>.</summary>
     public int ActiveLabeled(string label) => _activeByLabel.GetValueOrDefault(label);
@@ -109,6 +110,8 @@ internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrapp
     private sealed class TrackedViewTexture(IGpuTexture innerTex, string createdLabel, LoseableDevice owner) : IGpuTexture, IGpuUnwrappable
     {
         private int _disposed;
+        // The device keeps a texture's default view and releases it with the texture, so a pass that drops one leaks nothing.
+        private readonly System.Collections.Concurrent.ConcurrentQueue<TrackedView> _defaultViews = new();
         public object Inner => innerTex;
         public string Label { get => innerTex.Label; set => innerTex.Label = value; }
         public uint Width => innerTex.Width;
@@ -122,13 +125,24 @@ internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrapp
         public IGpuTextureView CreateView(GpuTextureViewDescriptor? descriptor = null)
         {
             Interlocked.Increment(ref owner._createdViews);
-            return new TrackedView(innerTex.CreateView(descriptor), owner);
+            var view = new TrackedView(innerTex.CreateView(descriptor), owner);
+            if (descriptor is null) _defaultViews.Enqueue(view);
+            return view;
         }
-        public void Destroy() => innerTex.Destroy();
+        private void ReleaseDefaultViews()
+        {
+            while (_defaultViews.TryDequeue(out var view)) view.Dispose();
+        }
+        public void Destroy()
+        {
+            ReleaseDefaultViews();
+            innerTex.Destroy();
+        }
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 0)
                 owner._liveTexturesByLabel.AddOrUpdate(createdLabel, -1, (_, n) => n - 1);
+            ReleaseDefaultViews();
             innerTex.Dispose();
         }
     }
@@ -143,12 +157,6 @@ internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrapp
             if (Interlocked.Exchange(ref _disposed, 1) == 0)
                 Interlocked.Increment(ref owner._disposedViews);
             innerView.Dispose();
-        }
-
-        ~TrackedView()
-        {
-            if (Interlocked.Exchange(ref _disposed, 1) == 0)
-                Interlocked.Increment(ref owner._collectedViews);
         }
     }
 

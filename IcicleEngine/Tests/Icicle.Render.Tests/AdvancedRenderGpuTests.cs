@@ -900,15 +900,44 @@ public sealed class AdvancedRenderGpuTests
             new GpuExtent3D(w, h, 1));
     }
 
-    private static void WriteDepth32Float(IGpuDevice device, IGpuTexture tex, uint w, uint h, float depth)
+    // Only a render pass can write a depth texture. Reads the depth back: left at 0 it turns the upscalers' disocclusion test off.
+    private static async Task WriteDepth32FloatAsync(GpuSession session, IGpuTexture tex, float depth)
     {
-        var data = new float[w * h];
-        Array.Fill(data, depth);
-        device.Queue.WriteTexture(
+        var bytesPerRow = (tex.Width * 4u + 255u) / 256u * 256u;
+        using var copy = session.CreateBuffer(new GpuBufferDescriptor
+        {
+            Label = "test.depthCopy",
+            Size = bytesPerRow * tex.Height,
+            Usage = GpuBufferUsage.CopyDst | GpuBufferUsage.CopySrc,
+        });
+        using var encoder = session.Device.CreateCommandEncoder();
+        using (var pass = encoder.BeginRenderPass(new GpuRenderPassDescriptor
+        {
+            ColorAttachments = [],
+            DepthStencilAttachment = new GpuRenderPassDepthStencilAttachment
+            {
+                View = tex.CreateView(),
+                DepthLoadOp = GpuLoadOp.Clear,
+                DepthStoreOp = GpuStoreOp.Store,
+                DepthClearValue = depth,
+            },
+        }))
+        {
+            pass.End();
+        }
+        encoder.CopyTextureToBuffer(
             new GpuTexelCopyTextureInfo { Texture = tex },
-            MemoryMarshal.AsBytes(data.AsSpan()),
-            new GpuTexelCopyBufferLayout { BytesPerRow = w * 4u, RowsPerImage = h },
-            new GpuExtent3D(w, h, 1));
+            new GpuTexelCopyBufferInfo { Buffer = copy, BytesPerRow = bytesPerRow },
+            new GpuExtent3D(tex.Width, tex.Height, 1));
+        using var commands = encoder.Finish();
+        session.Device.Queue.Submit([commands]);
+
+        var bytes = await session.ReadBufferAsync(copy);
+        for (var y = 0; y < (int)tex.Height; y++)
+        {
+            foreach (var texel in MemoryMarshal.Cast<byte, float>(bytes.AsSpan(y * (int)bytesPerRow, (int)tex.Width * 4)))
+                Assert.Equal(depth, texel);
+        }
     }
 
     [Theory]
@@ -933,7 +962,7 @@ public sealed class AdvancedRenderGpuTests
             Label = "test.srcDepth",
             Format = GpuTextureFormat.Depth32Float,
             Size = new GpuExtent3D(size, size, 1),
-            Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.CopyDst,
+            Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc,
         });
         using var srcMotion = session.CreateTexture(new GpuTextureDescriptor
         {
@@ -964,7 +993,7 @@ public sealed class AdvancedRenderGpuTests
             Usage = GpuTextureUsage.RenderAttachment,
         });
 
-        WriteDepth32Float(device, srcDepth, size, size, 0.5f);
+        await WriteDepth32FloatAsync(session, srcDepth, 0.5f);
         WriteRg16Float(device, srcMotion, size, size, 0f, 0f);
         WriteR8Unorm(device, srcReactive, size, size, 255);
 
@@ -1064,7 +1093,7 @@ public sealed class AdvancedRenderGpuTests
                 Label = "test.var.depth",
                 Format = GpuTextureFormat.Depth32Float,
                 Size = new GpuExtent3D(size, size, 1),
-                Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.CopyDst,
+                Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc,
             });
             using var srcMotion = session.CreateTexture(new GpuTextureDescriptor
             {
@@ -1095,7 +1124,7 @@ public sealed class AdvancedRenderGpuTests
                 Usage = GpuTextureUsage.RenderAttachment,
             });
 
-            WriteDepth32Float(device, srcDepth, size, size, 0.5f);
+            await WriteDepth32FloatAsync(session, srcDepth, 0.5f);
             WriteRg16Float(device, srcMotion, size, size, mvX, 0f);
             WriteR8Unorm(device, srcReactive, size, size, 0);
 

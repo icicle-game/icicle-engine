@@ -55,6 +55,27 @@ public sealed class StreamedVirtualGeometryGpuTests
         }
     }
 
+    private sealed class RedrawSignal : IRedrawRequest
+    {
+        private readonly SemaphoreSlim _asked = new(0);
+        public void Request() => _asked.Release();
+        public Task<bool> AskedAsync() => _asked.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    // Steps like an on-demand Driver, when the render side asks for a frame, until page feedback has streamed Page 1 in beside the pinned root.
+    private static async Task StepUntilPage1IsMountedAsync(App app)
+    {
+        var redraw = new RedrawSignal();
+        app.World.InsertObjectResource<IRedrawRequest>(CoreResources.RedrawRequest, redraw);
+        var streamer = app.World.GetObjectResource<AssetResidency>(AssetResidency.Resource)!.Streamer;
+        app.Step(1.0 / 60.0);
+        while (streamer.Stats().Pages.Resident < 2)
+        {
+            Assert.True(await redraw.AskedAsync(), "The render side asked for no frame before Page 1 was mounted.");
+            app.Step(1.0 / 60.0);
+        }
+    }
+
     private static async Task<JsonNode?> CallRpcAsync(App app, string methodId, JsonObject? parameters = null)
     {
         var entry = app.Registry.GetEntry(InspectionMethodDefinition.Kind, methodId)
@@ -263,18 +284,7 @@ public sealed class StreamedVirtualGeometryGpuTests
 
             app.Step(1.0 / 60.0);
             await CallRpcAsync(app, "render.ready");
-            // Step until GPU page feedback triggers Page 1 streaming and mounting.
-            for (var i = 0; i < 20 && chunkSource.ReadCount == 0; i++)
-            {
-                app.Step(1.0 / 60.0);
-                await Task.Delay(15);
-            }
-            // Extra steps so async chunk load completes and mounts onto the GPU.
-            for (var i = 0; i < 6; i++)
-            {
-                app.Step(1.0 / 60.0);
-                await Task.Delay(15);
-            }
+            await StepUntilPage1IsMountedAsync(app);
 
             Assert.True(chunkSource.ReadCount >= 1,
                 "Expected ClusterCull page feedback to stream Page 1 for a translucent-only Virtual Geometry mesh.");
@@ -392,16 +402,7 @@ public sealed class StreamedVirtualGeometryGpuTests
             chunkSource.AllowReads = true;
             app.Step(1.0 / 60.0);
             await CallRpcAsync(app, "render.ready");
-            for (var i = 0; i < 20 && chunkSource.ReadCount == 0; i++)
-            {
-                app.Step(1.0 / 60.0);
-                await Task.Delay(15);
-            }
-            for (var i = 0; i < 6; i++)
-            {
-                app.Step(1.0 / 60.0);
-                await Task.Delay(15);
-            }
+            await StepUntilPage1IsMountedAsync(app);
             Assert.True(chunkSource.ReadCount >= 1, "Expected Page 1 to stream in for the opaque blocker.");
 
             await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "vg_shadow_mounted.png" });

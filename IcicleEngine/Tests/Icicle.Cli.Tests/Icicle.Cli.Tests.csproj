@@ -17,6 +17,7 @@
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Include="../Shared/GpuErrorGuard.cs" Link="GpuErrorGuard.cs" />
     <Compile Include="../Shared/StepGate.cs" Link="StepGate.cs" />
   </ItemGroup>
 </Project>

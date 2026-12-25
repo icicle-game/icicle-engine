@@ -57,8 +57,10 @@ public static class DdgiBinding
     public const int ReflectionProbeStrideBytes = 96;
     public const int ReflectionProbeUniformBytes = 16 + MaxReflectionProbes * ReflectionProbeStrideBytes;
 
+    private static readonly SharedKey<DdgiBindResources> ResourcesKey = new(CreateResources);
+
     /// <summary>Returns the session's shared <c>@group(3)</c> layout, sampler, and 1x1 dummy bind group (<c>cascade_count = 0</c>).</summary>
-    public static DdgiBindResources GetResources(GpuSession session) => session.Shared(CreateResources);
+    public static DdgiBindResources GetResources(GpuSession session) => session.Shared(ResourcesKey);
 
     /// <summary>Resolves published DDGI/Global SDF and local Reflection Probe graph handles, falling back to dummies for inactive subsystems.</summary>
     public static DdgiGraphBind GraphBinding(

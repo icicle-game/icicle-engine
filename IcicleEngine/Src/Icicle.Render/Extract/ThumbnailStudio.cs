@@ -100,69 +100,75 @@ public static class ThumbnailStudio
     }
 
     // A studio belongs to the GPU Session and draws from its residency: RequireLive refuses while a rebuilt Session's residency is not in yet.
-    private static Studio3d GetStudio3d(App app, Renderer renderer, AssetResidency residency) =>
-        renderer.Session.Shared(session =>
+    private static readonly SharedKey<Studio3d, (App, Renderer, AssetResidency)> Studio3dKey = new(static (session, from) =>
+    {
+        var (app, renderer, residency) = from;
+        var instances = new InstancePool(session);
+        var views = new RenderViews();
+        var models = app.Registry.GetEntries(ShadingModelDefinition.RegistryKind).Select(static e => e.Value).ToArray();
+        var fp = new ForwardPlusRenderer(new OpaqueGeometryOptions
         {
-            var instances = new InstancePool(session);
-            var views = new RenderViews();
-            var models = app.Registry.GetEntries(ShadingModelDefinition.RegistryKind).Select(static e => e.Value).ToArray();
-            var fp = new ForwardPlusRenderer(new OpaqueGeometryOptions
-            {
-                Session = session,
-                Models = models,
-                Geometry = residency.Geometry,
-                Instances = instances,
-                Textures = renderer.Textures,
-                Pages = renderer.Pages,
-                Views = views,
-                Frame = new StaticFrameInputs { Lighting = Lighting.Default },
-                ShadowMapSize = 512,
-                ShadowDistance = 8f,
-            });
-            var features = new List<IRenderFeature>(fp.Features) { CompositeFeature.Create(session) };
-            var graph = new RenderGraph(session, new RenderGraphOptions { Features = features });
-            var featureIds = features.Select(static f => f.Id).ToArray();
-            return new Studio3d
-            {
-                Graph = graph,
-                Renderer = fp,
-                Views = views,
-                Instances = instances,
-                Path = fp.Path with { Id = "icicle.thumbnail", Features = featureIds },
-                SlotOf = residency.AddMaterialTable(fp.Materials),
-            };
+            Session = session,
+            Models = models,
+            Geometry = residency.Geometry,
+            Instances = instances,
+            Textures = renderer.Textures,
+            Pages = renderer.Pages,
+            Views = views,
+            Frame = new StaticFrameInputs { Lighting = Lighting.Default },
+            ShadowMapSize = 512,
+            ShadowDistance = 8f,
         });
+        var features = new List<IRenderFeature>(fp.Features) { CompositeFeature.Create(session) };
+        var graph = new RenderGraph(session, new RenderGraphOptions { Features = features });
+        var featureIds = features.Select(static f => f.Id).ToArray();
+        return new Studio3d
+        {
+            Graph = graph,
+            Renderer = fp,
+            Views = views,
+            Instances = instances,
+            Path = fp.Path with { Id = "icicle.thumbnail", Features = featureIds },
+            SlotOf = residency.AddMaterialTable(fp.Materials),
+        };
+    });
+
+    private static Studio3d GetStudio3d(App app, Renderer renderer, AssetResidency residency) =>
+        renderer.Session.Shared(Studio3dKey, (app, renderer, residency));
+
+    private static readonly SharedKey<Studio2d, (App, Renderer, AssetResidency)> Studio2dKey = new(static (session, from) =>
+    {
+        var (app, renderer, residency) = from;
+        var pool = new SpritePool();
+        var views = new RenderViews();
+        var models = app.Registry.GetEntries(ShadingModelDefinition.RegistryKind).Select(static e => e.Value).ToArray();
+        var flat = new Path2dRenderer(new Path2dOptions
+        {
+            Session = session,
+            Pool = pool,
+            Views = views,
+            Pages = renderer.Pages,
+            Textures = renderer.Textures,
+            Models = models,
+        });
+        var slotOf = residency.AddMaterialTable(flat.Materials);
+        pool.TextureHandle = tex => residency.TextureHandleOf(tex);
+        pool.ImageHandle = static _ => 0u;
+        pool.MaterialSlot = mat => mat == 0u ? 0u : (slotOf(mat) is int s ? (uint)s : 0xFFFF_FFFFu);
+        var features = new List<IRenderFeature>(flat.Features) { CompositeFeature.Create(session) };
+        return new Studio2d
+        {
+            Graph = new RenderGraph(session, new RenderGraphOptions { Features = features }),
+            Renderer = flat,
+            Views = views,
+            Pool = pool,
+            Path = new RenderPath("icicle.thumbnail2d", ["icicle.sprite.cull", "icicle.transparent2d", "icicle.tonemap"]),
+            SlotOf = slotOf,
+        };
+    });
 
     private static Studio2d GetStudio2d(App app, Renderer renderer, AssetResidency residency) =>
-        renderer.Session.Shared(session =>
-        {
-            var pool = new SpritePool();
-            var views = new RenderViews();
-            var models = app.Registry.GetEntries(ShadingModelDefinition.RegistryKind).Select(static e => e.Value).ToArray();
-            var flat = new Path2dRenderer(new Path2dOptions
-            {
-                Session = session,
-                Pool = pool,
-                Views = views,
-                Pages = renderer.Pages,
-                Textures = renderer.Textures,
-                Models = models,
-            });
-            var slotOf = residency.AddMaterialTable(flat.Materials);
-            pool.TextureHandle = tex => residency.TextureHandleOf(tex);
-            pool.ImageHandle = static _ => 0u;
-            pool.MaterialSlot = mat => mat == 0u ? 0u : (slotOf(mat) is int s ? (uint)s : 0xFFFF_FFFFu);
-            var features = new List<IRenderFeature>(flat.Features) { CompositeFeature.Create(session) };
-            return new Studio2d
-            {
-                Graph = new RenderGraph(session, new RenderGraphOptions { Features = features }),
-                Renderer = flat,
-                Views = views,
-                Pool = pool,
-                Path = new RenderPath("icicle.thumbnail2d", ["icicle.sprite.cull", "icicle.transparent2d", "icicle.tonemap"]),
-                SlotOf = slotOf,
-            };
-        });
+        renderer.Session.Shared(Studio2dKey, (app, renderer, residency));
 
     // Each attempt resolves the live render side, what it draws and the draw itself in one section between Steps,
     // so a Step cannot free a resident Asset or rebuild the GPU Session in between. The studios draw on their own
