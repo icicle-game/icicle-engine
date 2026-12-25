@@ -973,7 +973,7 @@ public static partial class SceneOverrides
         ValueCodec.RequiredBy(c).Any(static r => ReferenceEquals(r, SceneComponents.SceneInstance));
 
     /// <summary>The Scene reference of the <c>icicle.SceneInstance</c> in document components <paramref name="comps"/>, or null.</summary>
-    private static string? SceneRefOf(JsonObject comps) =>
+    internal static string? SceneRefOf(JsonObject comps) =>
         comps[SceneComponents.SceneInstance.Id] is JsonObject si && JsonSchemaValidator.TryGetString(si["scene"], out var scene) ? scene : null;
 
     private sealed record NestedSlice(Dictionary<string, SceneEntityOverride> Entities, List<string> Removed, List<SceneAddedEntity> Added);
@@ -1213,7 +1213,7 @@ public static partial class SceneOverrides
         return doc;
     }
 
-    private static void ApplyEntityOverrideInPlace(
+    internal static void ApplyEntityOverrideInPlace(
         World world,
         IReadOnlyDictionary<string, ComponentDefinition> compById,
         JsonObject comps,

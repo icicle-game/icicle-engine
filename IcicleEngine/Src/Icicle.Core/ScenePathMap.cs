@@ -28,7 +28,7 @@ internal sealed record ScenePath(string Path, ScenePathSource Source, IReadOnlyL
     public JsonObject Components { get; init; } = [];
     public IReadOnlySet<string> ImplicitRequired { get; init; } = None;
 
-    /// <summary>True for an Entity of the Scene, before the overrides add any.</summary>
+    /// <summary>True unless the overrides add this very Entity; inside an instance they add, that instance's Scene defines it.</summary>
     public bool InBase => Source != ScenePathSource.AddedEntity;
 
     /// <summary>True when this path is <paramref name="owner"/> or, by its own owner chain, inside it.</summary>
@@ -58,6 +58,7 @@ internal sealed class ScenePathMap
     private ScenePath?[]? _added;
     private (Dictionary<string, int> IndexById, string?[] AnchorParents)? _chains;
     private HashSet<string>? _madeInstances;
+    private readonly Dictionary<string, Level> _madeLevels = new(StringComparer.Ordinal);
 
     /// <summary>A map holding exactly <paramref name="paths"/>; added Entities are the rows with an <see cref="ScenePath.AddedIndex"/>.</summary>
     internal ScenePathMap(IEnumerable<ScenePath> paths)
@@ -114,7 +115,7 @@ internal sealed class ScenePathMap
     internal ScenePath? Find(string path)
     {
         if (_found.TryGetValue(path, out var hit)) return hit;
-        var found = _top?.Resolve(path, IsMade).Path;
+        var found = _top?.Resolve(path, Made).Path;
         if (found is null)
         {
             for (var i = 0; i < AddedCount; i++)
@@ -130,7 +131,7 @@ internal sealed class ScenePathMap
 
     /// <summary>The nested Scene Instances <paramref name="path"/> is inside, as paths, outermost first, whether or not it exists.</summary>
     internal IReadOnlyList<string> OwnersOf(string path) =>
-        _top is not null ? _top.Resolve(path, IsMade).Owners : Find(path)?.Owners ?? [];
+        _top is not null ? _top.Resolve(path, Made).Owners : Find(path)?.Owners ?? [];
 
     /// <summary>
     /// True when <paramref name="path"/> is <paramref name="owner"/>, or <paramref name="owner"/> is a Scene Instance the
@@ -141,7 +142,7 @@ internal sealed class ScenePathMap
     {
         if (string.Equals(path, owner, StringComparison.Ordinal)) return true;
         if (!path.StartsWith(owner + "/", StringComparison.Ordinal)) return false;
-        return _top is not null ? _top.IsInside(path, owner, IsMade) : OwnersOf(path).Contains(owner, StringComparer.Ordinal);
+        return _top is not null ? _top.IsInside(path, owner, Made) : OwnersOf(path).Contains(owner, StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -149,7 +150,7 @@ internal sealed class ScenePathMap
     /// for an Entity of the Scene itself and for a path inside no instance. No nested Scene is read.
     /// </summary>
     internal (string Owner, string Inner)? OuterOwner(string path) =>
-        _top is not null && _top.TrySplit(path, IsMade, out var owner, out var rest) ? (owner, rest) : null;
+        _top is not null && _top.TrySplit(path, Made, out var owner, out var rest) ? (owner, rest) : null;
 
     /// <summary>
     /// The outermost Scene Instance added Entity <paramref name="index"/> lands in, null when it is an Entity of the Scene
@@ -159,7 +160,7 @@ internal sealed class ScenePathMap
     {
         if (Anchor(index) is not { } anchor || _top is null) return null;
         if (_top.IsOwner(anchor) || MadeInstances.Contains(anchor)) return anchor;
-        return _top.TrySplit(anchor, IsMadeFromBase, out var owner, out _) ? owner : null;
+        return _top.TrySplit(anchor, MadeFromBase, out var owner, out _) ? owner : null;
     }
 
     /// <summary>The parent of Entity <paramref name="id"/> of the Scene itself, or null.</summary>
@@ -228,7 +229,7 @@ internal sealed class ScenePathMap
         {
             // An anchor below an added Scene Instance never spawns (its parent is missing), so landings skip added owners
             // and never wait on each other.
-            var (anchorOwners, anchorPath) = _top.Resolve(anchor, IsMadeFromBase);
+            var (anchorOwners, anchorPath) = _top.Resolve(anchor, MadeFromBase);
             owners = (anchorPath is not null && _top.IsInstance(anchorPath.Components)) || MadeInstances.Contains(anchor)
                 ? [.. anchorOwners, anchor]
                 : anchorOwners;
@@ -240,18 +241,37 @@ internal sealed class ScenePathMap
     }
 
     /// <summary>
-    /// True when the overrides make <paramref name="id"/>, under <paramref name="owners"/>, a Scene Instance that owns the
-    /// paths below it: a base Entity of the Scene they give a Scene Instance Component, or an added Entity that is a Scene
-    /// Instance, where it lands.
+    /// The inside of <paramref name="id"/> in <paramref name="level"/> when the overrides make it a Scene Instance that owns the
+    /// paths below it, else null: a base Entity of the Scene they give a Scene Instance Component, or an added Entity that is a
+    /// Scene Instance, where it lands. Its Scene is read on first use.
     /// </summary>
-    private bool IsMade(IReadOnlyList<string> owners, string id)
+    private Level? Made(Level level, string id)
     {
-        if (IsMadeFromBase(owners, id)) return true;
+        if (MadeFromBase(level, id) is { } fromBase) return fromBase;
+        return AddedInstanceAt(level.Owners, id) is { } index
+            ? MadeLevel(level, id, () => _overrides.AddedEntities[index].Components)
+            : null;
+    }
+
+    private Level? MadeFromBase(Level level, string id) =>
+        level.Owners.Count == 0 && MadeInstances.Contains(id) ? MadeLevel(level, id, () => level.Overridden(id, _overrides)) : null;
+
+    private Level MadeLevel(Level level, string id, Func<JsonObject> components)
+    {
+        var path = level.Prefix + id;
+        if (!_madeLevels.TryGetValue(path, out var made)) _madeLevels[path] = made = level.Inside(id, components);
+        return made;
+    }
+
+    private int? AddedInstanceAt(IReadOnlyList<string> owners, string id)
+    {
         if (owners.Count == 0)
         {
             // An added Entity that lands in the Scene itself keeps its id.
             return Chains.IndexById.TryGetValue(id, out var index) && _top!.IsInstance(_overrides.AddedEntities[index].Components) &&
-                OuterOwnerOfAdded(index) is null;
+                OuterOwnerOfAdded(index) is null
+                    ? index
+                    : null;
         }
         for (var i = 0; i < _overrides.AddedEntities.Count; i++)
         {
@@ -259,12 +279,10 @@ internal sealed class ScenePathMap
             // Landing only drops owner prefixes from an id, so only ids ending in this one are resolved.
             if (!(added.Id == id || added.Id.EndsWith("/" + id, StringComparison.Ordinal)) || !_top!.IsInstance(added.Components)) continue;
             var landing = Added(i);
-            if (landing.Path == $"{owners[^1]}/{id}" && landing.Owners.SequenceEqual(owners, StringComparer.Ordinal)) return true;
+            if (landing.Path == $"{owners[^1]}/{id}" && landing.Owners.SequenceEqual(owners, StringComparer.Ordinal)) return i;
         }
-        return false;
+        return null;
     }
-
-    private bool IsMadeFromBase(IReadOnlyList<string> owners, string id) => owners.Count == 0 && MadeInstances.Contains(id);
 
     // Entities of the Scene that the overrides themselves turn into Scene Instances; paths below them belong to them.
     private HashSet<string> MadeInstances
@@ -328,14 +346,14 @@ internal sealed class ScenePathMap
         private IReadOnlySet<string>? _variantOwn;
         private ILookup<string, string>? _children;
 
+        internal IReadOnlyList<string> Owners => owners;
+        internal string Prefix => prefix;
+
         /// <summary>The owners of <paramref name="relPath"/> and what it refers to in this document or a nested one.</summary>
-        internal (IReadOnlyList<string> Owners, ScenePath? Path) Resolve(string relPath, Func<IReadOnlyList<string>, string, bool> isMade)
+        internal (IReadOnlyList<string> Owners, ScenePath? Path) Resolve(string relPath, Func<Level, string, Level?> made)
         {
             if (Entities().TryGetValue(relPath, out var comps)) return (owners, Entry(relPath, comps));
-            if (!TrySplit(relPath, isMade, out var owner, out var rest)) return (owners, null);
-            if (!IsOwner(owner) || !TryNested(owner, out var nested))
-                return ([.. owners, prefix + owner], null);
-            return nested.Resolve(rest, isMade);
+            return TrySplit(relPath, made, out var owner, out var rest) ? NestedIn(owner, made).Resolve(rest, made) : (owners, null);
         }
 
         /// <summary>
@@ -343,21 +361,21 @@ internal sealed class ScenePathMap
         /// path the full form of <paramref name="relPath"/> starts with. Stops, without reading another Scene, once the chain leaves
         /// <paramref name="owner"/>'s.
         /// </summary>
-        internal bool IsInside(string relPath, string owner, Func<IReadOnlyList<string>, string, bool> isMade)
+        internal bool IsInside(string relPath, string owner, Func<Level, string, Level?> made)
         {
-            if (!TrySplit(relPath, isMade, out var instance, out var rest)) return false;
+            if (!TrySplit(relPath, made, out var instance, out var rest)) return false;
             var at = prefix + instance;
             if (string.Equals(at, owner, StringComparison.Ordinal)) return true;
             // An owner that is an Entity of this document, or not below this instance, is not on the path's chain.
             if (Has(owner[prefix.Length..]) || !owner.StartsWith(at + "/", StringComparison.Ordinal)) return false;
-            return IsOwner(instance) && TryNested(instance, out var nested) && nested.IsInside(rest, owner, isMade);
+            return NestedIn(instance, made).IsInside(rest, owner, made);
         }
 
         /// <summary>Splits <paramref name="relPath"/>, unless it is an Entity of this document, at the instance in this document that owns it.</summary>
-        internal bool TrySplit(string relPath, Func<IReadOnlyList<string>, string, bool> isMade, out string instance, out string rest)
+        internal bool TrySplit(string relPath, Func<Level, string, Level?> made, out string instance, out string rest)
         {
             instance = rest = string.Empty;
-            return !Has(relPath) && ScenePathMap.TrySplit(relPath, id => IsOwner(id) || isMade(owners, id), out instance, out rest);
+            return !Has(relPath) && ScenePathMap.TrySplit(relPath, id => IsOwner(id) || made(this, id) is not null, out instance, out rest);
         }
 
         internal bool Has(string id) => Entities().ContainsKey(id);
@@ -422,25 +440,40 @@ internal sealed class ScenePathMap
             return new ScenePath(prefix + relPath, source, owners) { Components = migrated, ImplicitRequired = implicitRequired };
         }
 
-        private bool TryNested(string id, out Level nested)
+        // What the overrides make of an instance wins over what this document says it is.
+        private Level NestedIn(string id, Func<Level, string, Level?> made)
         {
-            if (_nested.TryGetValue(id, out nested!)) return true;
-            var comps = Entities()[id];
-            if (comps[SceneComponents.SceneInstance.Id] is not JsonObject si ||
-                !JsonSchemaValidator.TryGetString(si["scene"], out var sceneRef) || sceneRef.Length == 0)
-            {
-                return false;
-            }
-            var at = prefix + id;
-            if (depth >= SceneCodec.MaxVariantDepth)
-                throw new SceneError(at, $"nests Scene Instances deeper than {SceneCodec.MaxVariantDepth}");
-            nested = new Level(world, () => LoadNested(sceneRef, comps, at), at + "/", [.. owners, at], depth + 1);
-            _nested[id] = nested;
-            return true;
+            if (made(this, id) is { } fromOverrides) return fromOverrides;
+            if (!_nested.TryGetValue(id, out var nested)) _nested[id] = nested = Inside(id, () => Entities()[id]);
+            return nested;
         }
 
-        private (JsonObject Doc, IReadOnlySet<string>? VariantOwn) LoadNested(string sceneRef, JsonObject comps, string at)
+        /// <summary>The inside of Scene Instance <paramref name="id"/> of this document, whose Components are <paramref name="components"/>.</summary>
+        internal Level Inside(string id, Func<JsonObject> components)
         {
+            var at = prefix + id;
+            return new Level(world, () => LoadNested(components(), at), at + "/", [.. owners, at], depth + 1);
+        }
+
+        /// <summary>The Components of Entity <paramref name="id"/> of this document with its entry in <paramref name="overrides"/> applied.</summary>
+        internal JsonObject Overridden(string id, SceneOverrideSet overrides)
+        {
+            var compById = SceneOverrides.BuildComponentMap(world.Registry);
+            var comps = Entry(id, Entities()[id]).Components;
+            SceneOverrides.ApplyEntityOverrideInPlace(world, compById, comps, overrides.Entities[id], (cid, raw) =>
+            {
+                var c = compById[cid];
+                return ValueCodec.Migrate(overrides.Versions.GetValueOrDefault(cid, c.Version), c.Version, c.Migrations, raw);
+            }, [], $"overrides.entities.{id}");
+            return comps;
+        }
+
+        // An instance without a Scene has nothing inside it.
+        private (JsonObject Doc, IReadOnlySet<string>? VariantOwn) LoadNested(JsonObject comps, string at)
+        {
+            if (depth >= SceneCodec.MaxVariantDepth)
+                throw new SceneError(at, $"nests Scene Instances deeper than {SceneCodec.MaxVariantDepth}");
+            if (SceneOverrides.SceneRefOf(comps) is not { Length: > 0 } sceneRef) return ([], null);
             var (doc, _) = Load(world, sceneRef, at);
             if (comps[SceneComponents.SceneOverrides.Id] is { } ovNode &&
                 SceneOverrideSet.FromJson(ovNode, $"{at}.{SceneComponents.SceneOverrides.Id}") is { IsEmpty: false } own)

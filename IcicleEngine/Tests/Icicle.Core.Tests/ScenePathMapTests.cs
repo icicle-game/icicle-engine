@@ -523,6 +523,7 @@ public sealed class ScenePathMapTests
                 [$"{at}turret/side/counter"] = SetArmor(44),
             },
             addedEntities: [AddedInstance("turret", parent, "shop.scene"), AddedInstance("turret/side", parent, "shop.scene")]);
+        await f.MapAsync("shop.scene");
         var paths = await f.MapAsync("soldier.scene", overrides);
 
         string[] outer = parent is null ? [] : ["gun"];
@@ -553,7 +554,7 @@ public sealed class ScenePathMapTests
             Plugins: [new PluginDefinition("game.scenePaths", requires: [InspectionPlugin.Instance], register: [Armor, Source()])],
             Mode: AppMode.Edit));
         await app.StartAsync();
-        foreach (var scene in new[] { "soldier", "shop", "broken_sibling" }) app.Assets.Load($"icicle.scene:assets/{scene}.scene");
+        foreach (var scene in new[] { "soldier", "shop", "zone", "broken_sibling" }) app.Assets.Load($"icicle.scene:assets/{scene}.scene");
         await app.Assets.SettledAsync();
         app.Step(1.0 / 60.0);
         return app;
@@ -565,8 +566,8 @@ public sealed class ScenePathMapTests
             CoreComponents.SceneId.Init(id),
             SceneComponents.SceneInstance.Init(("scene", app.Assets.Lookup($"icicle.scene:assets/{scene}")!.Value)),
             SceneComponents.SceneOverrides.Init(overrides));
-        // One Step per nesting level: the instance, "gun" in it, and an instance added in "gun".
-        for (var i = 0; i < 3; i++) app.Step(1.0 / 60.0);
+        // One Step per nesting level: the instance, "gun" in it, an instance added in "gun", and "shop" in that one.
+        for (var i = 0; i < 4; i++) app.Step(1.0 / 60.0);
         return instance;
     }
 
@@ -627,6 +628,106 @@ public sealed class ScenePathMapTests
 
         Assert.True(SceneCodec.TryRespawnSceneInstance(world, root));
         Assert.Equal(edited, Squad());
+    }
+
+    // Overrides that make a Scene Instance, and a member two levels inside it with the value its own Scene gives it.
+    public static TheoryData<string, string, string, int> MembersOfMadeInstances => new()
+    {
+        { "added", "shop.scene", "squad/gun/mount", 5 },
+        { "added in a nested instance", "soldier.scene", "gun/turret/shop/counter", 50 },
+        { "turned into one", "soldier.scene", "sight/shop/counter", 50 },
+    };
+
+    private static SceneOverrideSet Making(string how) => new(
+        versions: new Dictionary<string, int> { ["icicle.SceneInstance"] = 1 },
+        entities: how != "turned into one" ? null : new Dictionary<string, SceneEntityOverride>
+        {
+            ["sight"] = new(add: new Dictionary<string, JsonNode?>
+            {
+                ["icicle.SceneInstance"] = new JsonObject { ["scene"] = "icicle.scene:assets/zone.scene" },
+            }),
+        },
+        addedEntities: how switch
+        {
+            "added" => [AddedInstance("squad", null, "soldier.scene")],
+            "added in a nested instance" => [AddedInstance("turret", "gun/mount", "zone.scene")],
+            _ => null,
+        });
+
+    private static async Task<Entity> EditMemberAsync(App app, string path)
+    {
+        var member = app.World.FindBySceneId($"root/{path}")!.Value;
+        await new ProtocolClient(app.Inspection!.CreateHandler()).ApplyWorldOpsAsync(new JsonArray(new JsonObject
+        {
+            ["op"] = "mutate",
+            ["entity"] = member.Raw,
+            ["components"] = new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 9 } },
+        }));
+        return member;
+    }
+
+    [Theory]
+    [MemberData(nameof(MembersOfMadeInstances))]
+    public async Task RevertingAMemberOfAnInstanceTheOverridesMakeRestoresItsScenesValue(string how, string scene, string path, int inScene)
+    {
+        await using var app = await StartAppAsync();
+        SpawnInstance(app, "root", scene, Making(how));
+        var before = WorldHasher.Compute(app.World).Hash;
+        var member = await EditMemberAsync(app, path);
+
+        Assert.True(SceneOverrides.Revert(app.World, member, null, "game.Armor", null).Changed);
+
+        Assert.Equal(inScene, (int)app.World.Get(member, Armor)!["value"]!);
+        Assert.Equal(before, WorldHasher.Compute(app.World).Hash);
+    }
+
+    [Theory]
+    [MemberData(nameof(MembersOfMadeInstances))]
+    public async Task OnlyMissingTargetsInsideAnInstanceTheOverridesMakeAreStale(string how, string scene, string path, int inScene)
+    {
+        await using var app = await StartAppAsync();
+        var making = Making(how);
+        var gone = path[..(path.LastIndexOf('/') + 1)] + "gone";
+        var root = SpawnInstance(app, "root", scene, new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Armor"] = 1, ["icicle.SceneInstance"] = 1 },
+            entities: new Dictionary<string, SceneEntityOverride>(making.Entities) { [path] = SetArmor(inScene + 1), [gone] = SetArmor(1) },
+            addedEntities: making.AddedEntities));
+
+        Assert.Equal(inScene + 1, (int)app.World.Get(app.World.FindBySceneId($"root/{path}")!.Value, Armor)!["value"]!);
+        Assert.Equal([gone], SceneOverrides.Inspect(app.World, root).StaleTargets);
+    }
+
+    [Theory]
+    [MemberData(nameof(MembersOfMadeInstances))]
+    public async Task AMemberOfAnInstanceTheOverridesMakeCanBeRemoved(string how, string scene, string path, int inScene)
+    {
+        await using var app = await StartAppAsync();
+        var root = SpawnInstance(app, "root", scene, Making(how));
+        Assert.Equal(inScene, (int)app.World.Get(app.World.FindBySceneId($"root/{path}")!.Value, Armor)!["value"]!);
+
+        SceneOverrides.SetStructural(app.World, root, new SceneOverrides.StructuralEdit(RemoveEntity: path));
+
+        Assert.NotNull(app.World.FindBySceneId($"root/{path[..path.LastIndexOf('/')]}"));
+        Assert.Null(app.World.FindBySceneId($"root/{path}"));
+        Assert.Empty(SceneOverrides.Inspect(app.World, root).StaleTargets);
+    }
+
+    [Theory]
+    [MemberData(nameof(MembersOfMadeInstances))]
+    public async Task AnEditInsideAnInstanceTheOverridesMakeStaysOnTheInstancesNestedInIt(string how, string scene, string path, int inScene)
+    {
+        await using var app = await StartAppAsync();
+        var root = SpawnInstance(app, "root", scene, Making(how));
+        var member = await EditMemberAsync(app, path);
+        Assert.NotEqual(inScene, (int)app.World.Get(member, Armor)!["value"]!);
+
+        string? NestedOverrides() => app.World.GetObject<SceneOverrideSet>(
+            app.World.FindBySceneId($"root/{path[..path.LastIndexOf('/')]}")!.Value, SceneComponents.SceneOverrides)?.ToJson().ToJsonString();
+        var edited = NestedOverrides();
+        Assert.Contains("\"value\":9", edited);
+
+        Assert.True(SceneCodec.TryRespawnSceneInstance(app.World, root));
+        Assert.Equal(edited, NestedOverrides());
     }
 
     [Fact]
