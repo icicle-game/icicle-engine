@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using Icicle.Core;
 
 namespace Icicle.Physics;
@@ -28,11 +29,30 @@ internal sealed class TrackedBody
     public RigidBodyKind Kind;
     public BodyFingerprint Fingerprint;
     public BodyDynamicProperties LastDynamic;
-    // Pose last synchronized with the backend; only TeleportLedger reads or writes it.
-    public Vector3 LastTranslation;
-    public Vector4 LastRotation;
     // Last [vx, vy, vz, wx, wy, wz] synchronized with the backend.
     public readonly float[] LastVelocity = new float[6];
+    // Pose last synchronized with the backend.
+    private Vector3 _lastTranslation;
+    private Vector4 _lastRotation;
+
+    /// <summary>Remembers the pose the body was created at or written back to.</summary>
+    public void WrotePose(Vector3 translation, Vector4 rotation)
+    {
+        _lastTranslation = translation;
+        _lastRotation = rotation;
+    }
+
+    /// <summary>True when the pose differs bit-for-bit from the last one; it becomes the last pose.</summary>
+    public bool Moved(Vector3 translation, Vector4 rotation)
+    {
+        if (translation.AsVector128().AsInt32() == _lastTranslation.AsVector128().AsInt32() &&
+            rotation.AsVector128().AsInt32() == _lastRotation.AsVector128().AsInt32())
+        {
+            return false;
+        }
+        WrotePose(translation, rotation);
+        return true;
+    }
 }
 
 internal sealed class PhysicsSyncState
@@ -192,11 +212,11 @@ public static class PhysicsStep
         SameBits(a.X, last[off]) && SameBits(a.Y, last[off + 1]) && SameBits(a.Z, last[off + 2]);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static bool SameVec3(Vector3 a, Vector3 b) =>
+    private static bool SameVec3(Vector3 a, Vector3 b) =>
         SameBits(a.X, b.X) && SameBits(a.Y, b.Y) && SameBits(a.Z, b.Z);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static bool SameVec4(Vector4 a, Vector4 b) =>
+    private static bool SameVec4(Vector4 a, Vector4 b) =>
         SameBits(a.X, b.X) && SameBits(a.Y, b.Y) && SameBits(a.Z, b.Z) && SameBits(a.W, b.W);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -267,7 +287,7 @@ public static class PhysicsStep
         return new Quaternion(0f, 0f, MathF.Sin(half), MathF.Cos(half));
     }
 
-    internal static bool SameBits(float a, float b) =>
+    private static bool SameBits(float a, float b) =>
         BitConverter.SingleToInt32Bits(a) == BitConverter.SingleToInt32Bits(b);
 
     private static void StoreLastVelocity(float[] last, Vector3 lin, Vector3 ang)
@@ -735,7 +755,7 @@ public static class PhysicsStep
                         Fingerprint = now.Fingerprint,
                         LastDynamic = desc.Dynamic,
                     };
-                    TeleportLedger.WroteBody(tracked,
+                    tracked.WrotePose(
                         new Vector3(now.RawTranslation[0], now.RawTranslation[1], now.RawTranslation[2]),
                         new Vector4(now.RawRotation[0], now.RawRotation[1], now.RawRotation[2], now.RawRotation[3]));
                     StoreLastVelocity(tracked.LastVelocity, desc.LinearVelocity, desc.AngularVelocity);
@@ -952,7 +972,7 @@ public static class PhysicsStep
                     {
                         pw.MoveKinematic(e, pos, q, dt);
                     }
-                    TeleportLedger.WroteBody(tracked, tr, rot);
+                    tracked.WrotePose(tr, rot);
                 }
             }
 
@@ -1264,11 +1284,11 @@ public static class PhysicsStep
                             var nqw = qLen > 1e-8f ? qw / qLen : 1f;
                             WriteTransformTranslation(tfCol.Words, tb, snap.Position.X, snap.Position.Y, tr.Z);
                             WriteTransformRotation(tfCol.Words, tb, 0f, 0f, nqz, nqw);
-                            TeleportLedger.WroteBody(tracked, new Vector3(snap.Position.X, snap.Position.Y, tr.Z), new Vector4(0f, 0f, nqz, nqw));
+                            tracked.WrotePose(new Vector3(snap.Position.X, snap.Position.Y, tr.Z), new Vector4(0f, 0f, nqz, nqw));
                         }
                         else
                         {
-                            TeleportLedger.WroteBody(tracked, tr, rot);
+                            tracked.WrotePose(tr, rot);
                         }
                     }
                     if (c.TryGetColumn(PhysicsComponents.Velocity2D, out var vCol))
@@ -1291,7 +1311,7 @@ public static class PhysicsStep
                         var tb = r * tfCol.StrideWords;
                         WriteTransformTranslation(tfCol.Words, tb, snap.Position.X, snap.Position.Y, snap.Position.Z);
                         WriteTransformRotation(tfCol.Words, tb, snap.Rotation.X, snap.Rotation.Y, snap.Rotation.Z, snap.Rotation.W);
-                        TeleportLedger.WroteBody(tracked, snap.Position, new Vector4(snap.Rotation.X, snap.Rotation.Y, snap.Rotation.Z, snap.Rotation.W));
+                        tracked.WrotePose(snap.Position, new Vector4(snap.Rotation.X, snap.Rotation.Y, snap.Rotation.Z, snap.Rotation.W));
                     }
                     if (c.TryGetColumn(PhysicsComponents.Velocity, out var vCol))
                     {
