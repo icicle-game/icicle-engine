@@ -465,14 +465,14 @@ public sealed class LightingExtractTests
         Assert.Equal(2, extracted.LocalShadowCasters.Count);
         // defaultPoint has lower entity Raw than defaultSpot -> point gets tiles [0..5] (slot=1), spot gets tile [6] (slot=7).
         Assert.True(defaultPoint.Raw < defaultSpot.Raw);
-        Assert.Equal(LightingComponents.KindPoint, extracted.LocalShadowCasters[0].Kind);
+        Assert.Equal(LightingComponents.KindPoint, extracted.LocalShadowCasters[0].Light.Kind);
         Assert.Equal(0, extracted.LocalShadowCasters[0].TileBase);
         Assert.Equal(6, extracted.LocalShadowCasters[0].TileCount);
-        Assert.Equal(0.004f, extracted.LocalShadowCasters[0].ShadowBias, 6);
-        Assert.Equal(LightingComponents.KindSpot, extracted.LocalShadowCasters[1].Kind);
+        Assert.Equal(0.004f, extracted.LocalShadowCasters[0].Light.ShadowBias, 6);
+        Assert.Equal(LightingComponents.KindSpot, extracted.LocalShadowCasters[1].Light.Kind);
         Assert.Equal(6, extracted.LocalShadowCasters[1].TileBase);
         Assert.Equal(1, extracted.LocalShadowCasters[1].TileCount);
-        Assert.Equal(0.003f, extracted.LocalShadowCasters[1].ShadowBias, 6);
+        Assert.Equal(0.003f, extracted.LocalShadowCasters[1].Light.ShadowBias, 6);
 
         // Verify packed spot_outer.yz matches tileBase + 1 and bias.
         Assert.Equal(1u, BitConverter.ToUInt32(extracted.Lights, 16 + 0 * 64 + 52));

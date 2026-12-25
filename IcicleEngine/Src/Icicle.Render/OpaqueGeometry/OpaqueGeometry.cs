@@ -980,12 +980,12 @@ public sealed class OpaqueGeometry : IDisposable
             if (tile.Caster != lastCaster)
             {
                 lastCaster = tile.Caster;
-                var caster = casters[tile.Caster];
+                var light = casters[tile.Caster].Light;
                 _casterCandidates.Clear();
-                lx = caster.Position.X;
-                ly = caster.Position.Y;
-                lz = caster.Position.Z;
-                var lRange = caster.Range;
+                lx = light.Position.X;
+                ly = light.Position.Y;
+                lz = light.Position.Z;
+                var lRange = light.Range;
                 for (var i = 0; i < _shadowCandidates.Count; i++)
                 {
                     var cand = _shadowCandidates[i];

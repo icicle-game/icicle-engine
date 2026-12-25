@@ -4,16 +4,17 @@ using Icicle.Render.Gi;
 
 namespace Icicle.Render.Extract;
 
-/// <summary>Local PointLight (6 cube-face tiles) or SpotLight (1 tile) shadow caster with its allocated atlas tile span.</summary>
-public readonly record struct LocalShadowCaster(
+/// <summary>What a PointLight or SpotLight needs to cast shadows.</summary>
+public readonly record struct LocalShadowLight(
     uint Kind,
     Vector3 Position,
     Vector3 Direction,
     float Range,
     float OuterAngle,
-    float ShadowBias,
-    int TileBase,
-    int TileCount);
+    float ShadowBias);
+
+/// <summary>Local PointLight (6 cube-face tiles) or SpotLight (1 tile) shadow caster with its allocated atlas tile span.</summary>
+public readonly record struct LocalShadowCaster(LocalShadowLight Light, int TileBase, int TileCount);
 
 /// <summary>Extracted local reflection probe sorted by <c>(priority DESC, volume ASC, entity ASC)</c>.</summary>
 public readonly record struct ExtractedReflectionProbe(
