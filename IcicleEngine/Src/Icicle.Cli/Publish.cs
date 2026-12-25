@@ -689,7 +689,7 @@ public static partial class Publish
         IReadOnlyList<string> sourceFiles,
         bool includeImporters = false,
         PublishProfile profile = PublishProfile.Aot,
-        bool threads = false,
+        bool wasmThreads = false,
         PublishFeatures? features = null,
         IReadOnlyList<string>? userProjectRefs = null)
     {
@@ -707,7 +707,7 @@ public static partial class Publish
         sb.AppendLine("    <PublishTrimmed>true</PublishTrimmed>");
         sb.AppendLine("    <RunAOTCompilation>true</RunAOTCompilation>");
         sb.AppendLine("    <WasmStripILAfterAOT>true</WasmStripILAfterAOT>");
-        if (threads)
+        if (wasmThreads)
             sb.AppendLine("    <WasmEnableThreads>true</WasmEnableThreads>");
         sb.AppendLine($"    <AssemblyName>{EscapeXml(assemblyName)}</AssemblyName>");
         sb.AppendLine("  </PropertyGroup>");
@@ -900,9 +900,9 @@ public static partial class Publish
     }
 
     /// <summary>Generates the default ES module bootstrap script for published Web bundles.</summary>
-    public static string GenerateWebMainJs(bool includeTextWasm = true, bool threads = false, bool includeJoltWasm = false)
+    public static string GenerateWebMainJs(bool includeTextWasm = true, bool wasmThreads = false, bool includeJoltWasm = false)
     {
-        if (threads)
+        if (wasmThreads)
         {
             return """
                 import { serveWorkerStorage, reportFailure, watchWindowFocus } from './icicle-browser.js';

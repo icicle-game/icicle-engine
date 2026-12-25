@@ -43,7 +43,7 @@
 
 - **继续使用 `BepuPhysics 2.5.0-beta.33`**: 放弃。缺少官方 `CharacterVirtual`、仍处于 beta 阶段、保留唯一第三方运行时 NuGet，且缺少跨 `x86_64`/`wasm32` 逐位确定性保证。
 - **使用第三方 `JoltPhysicsSharp` NuGet**: 放弃（与 ADR-0076 一致）。存在未验证预编译原生二进制供应链风险且不支持 `browser-wasm`。
-- **在 WASM 中使用 `<NativeFileReference>` 静态链接进 `dotnet.native.wasm`**: 放弃。会将 ~133 KiB `.br` 强行打入不使用物理的 Web 应用并拖慢 `--profile fast` 构建；独立 `icicle-jolt.wasm` 可按需加载且与 `icicle-text.wasm` 架构一致。
+- **在 WASM 中使用 `<NativeFileReference>` 静态链接进 `dotnet.native.wasm`**: 放弃。会将 ~133 KiB `.br` 强行打入不使用物理的 Web 应用并拖慢 Web 构建；独立 `icicle-jolt.wasm` 可按需加载且与 `icicle-text.wasm` 架构一致。
 
 ## 影响
 
