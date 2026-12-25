@@ -71,8 +71,6 @@ public sealed class UiRendererGpuTests
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var session = await GpuSession.CreateAsync(gpu);
-        var errors = new List<string>();
-        session.Device.UncapturedError += err => errors.Add($"{err.Type}: {err.Message}");
 
         var shaders = new (string Name, ShaderSource Source)[]
         {
@@ -99,8 +97,6 @@ public sealed class UiRendererGpuTests
             Assert.Empty(compileErrors);
             Assert.Null(scopeErr);
         }
-
-        Assert.Empty(errors);
     }
 
     [Fact]
@@ -110,8 +106,6 @@ public sealed class UiRendererGpuTests
         const int height = 160;
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var session = await GpuSession.CreateAsync(gpu);
-        var validationErrors = new List<string>();
-        session.Device.UncapturedError += err => validationErrors.Add($"{err.Type}: {err.Message}");
 
         var engine = await TextEngine.LoadAsync();
         using var atlas = new GlyphAtlas(engine);
@@ -272,8 +266,6 @@ public sealed class UiRendererGpuTests
             // Bundled vector icon (IconName.Check, 32px) rendered at x=178..224, y=94..138.
             var iconInk = CountBrightPixels(pixels, width, 178, 94, 224, 138);
             Assert.True(iconInk > 12, $"Expected Icon glyph ink > 12 px, got {iconInk}");
-
-            Assert.Empty(validationErrors);
         }
         finally
         {
@@ -412,8 +404,6 @@ public sealed class UiRendererGpuTests
         const int height = 96;
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var session = await GpuSession.CreateAsync(gpu);
-        var validationErrors = new List<string>();
-        session.Device.UncapturedError += err => validationErrors.Add($"{err.Type}: {err.Message}");
 
         var engine = await TextEngine.LoadAsync();
         using var atlas = new GlyphAtlas(engine);
@@ -529,8 +519,6 @@ public sealed class UiRendererGpuTests
             Assert.True(blurL.G > 40, $"Expected green bleed onto left side of blurred seam, got {blurL}");
             Assert.True(blurR.R > 40, $"Expected red bleed onto right side of blurred seam, got {blurR}");
             Assert.True(blurDiff < sharpDiff / 4, $"Expected smooth transition across seam: blurDiff={blurDiff}, sharpDiff={sharpDiff}");
-
-            Assert.Empty(validationErrors);
         }
         finally
         {
@@ -603,8 +591,6 @@ public sealed class UiRendererGpuTests
         using var native = await GpuSession.CreateAsync(gpu);
         var device = new CountingDevice(native.Device);
         using var session = GpuSession.CreateBorrowed(device);
-        var validationErrors = new List<string>();
-        session.Device.UncapturedError += err => validationErrors.Add($"{err.Type}: {err.Message}");
 
         var engine = await TextEngine.LoadAsync();
         using var atlas = new GlyphAtlas(engine);
@@ -691,7 +677,6 @@ public sealed class UiRendererGpuTests
             }
 
             Assert.Equal(liveAfterWarmup, device.LiveBindGroups);
-            Assert.Empty(validationErrors);
         }
         finally
         {
@@ -708,8 +693,6 @@ public sealed class UiRendererGpuTests
         using var native = await GpuSession.CreateAsync(gpu);
         var device = new CountingDevice(native.Device);
         using var session = GpuSession.CreateBorrowed(device);
-        var validationErrors = new List<string>();
-        session.Device.UncapturedError += err => validationErrors.Add($"{err.Type}: {err.Message}");
 
         var engine = await TextEngine.LoadAsync();
         using var atlas = new GlyphAtlas(engine);
@@ -782,7 +765,6 @@ public sealed class UiRendererGpuTests
             Assert.Equal(liveAfterFirstSwap, device.LiveBindGroups);
             renderer.Destroy();
             Assert.Equal(liveBeforeRenderer, device.LiveBindGroups);
-            Assert.Empty(validationErrors);
         }
         finally
         {
@@ -802,8 +784,6 @@ public sealed class UiRendererGpuTests
         const int height = 64;
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var session = await GpuSession.CreateAsync(gpu);
-        var validationErrors = new List<string>();
-        session.Device.UncapturedError += err => validationErrors.Add($"{err.Type}: {err.Message}");
 
         var engine = await TextEngine.LoadAsync();
         using var atlas = new GlyphAtlas(engine);
@@ -908,8 +888,6 @@ public sealed class UiRendererGpuTests
             var mainEmpty = PixelAt(mainPixels, width, 80, 50);
             Assert.Equal((byte)0, sepEmpty.A);
             Assert.True(mainEmpty.B > 180 && mainEmpty.R < 20, $"mainEmpty={mainEmpty}");
-
-            Assert.Empty(validationErrors);
         }
         finally
         {
@@ -925,8 +903,6 @@ public sealed class UiRendererGpuTests
         const int height = 64;
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var session = await GpuSession.CreateAsync(gpu);
-        var validationErrors = new List<string>();
-        session.Device.UncapturedError += err => validationErrors.Add($"{err.Type}: {err.Message}");
 
         var engine = await TextEngine.LoadAsync();
         using var atlas = new GlyphAtlas(engine);
@@ -997,7 +973,6 @@ public sealed class UiRendererGpuTests
             var pixels = await session.ReadTextureAsync(target);
             var px = PixelAt(pixels, width, 92, 40);
             Assert.True(px.G > 220 && px.R < 50, $"Expected green from 48th instance after buffer grow, got {px}");
-            Assert.Empty(validationErrors);
         }
         finally
         {
@@ -1012,8 +987,6 @@ public sealed class UiRendererGpuTests
         const int height = 64;
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var session = await GpuSession.CreateAsync(gpu);
-        var validationErrors = new List<string>();
-        session.Device.UncapturedError += err => validationErrors.Add($"{err.Type}: {err.Message}");
 
         var engine = await TextEngine.LoadAsync();
         using var atlas = new GlyphAtlas(engine);
@@ -1157,7 +1130,6 @@ public sealed class UiRendererGpuTests
             current = emptyRoot;
             tree.Invalidate();
             graph.Render([view.ToRenderView()]);
-            Assert.Empty(validationErrors);
         }
         finally
         {

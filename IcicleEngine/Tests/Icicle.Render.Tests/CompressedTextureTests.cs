@@ -742,8 +742,6 @@ public sealed class CompressedTextureTests
         using var session = await GpuSession.CreateAsync(gpu);
         Assert.True(session.Features.Contains("texture-compression-bc"), "Expected llvmpipe to support texture-compression-bc");
 
-        var errors = new List<GpuError>();
-        session.Device.UncapturedError += errors.Add;
         session.Device.PushErrorScope(GpuErrorFilter.Validation);
 
         // 1) BC7 default page group (512 linear): upload two textures to trigger Reserve() CopyTextureToTexture across all 10 mips (512..1)!
@@ -852,7 +850,6 @@ public sealed class CompressedTextureTests
 
         var scopeErr = await session.Device.PopErrorScopeAsync();
         Assert.Null(scopeErr);
-        Assert.Empty(errors);
     }
 
     [Fact]

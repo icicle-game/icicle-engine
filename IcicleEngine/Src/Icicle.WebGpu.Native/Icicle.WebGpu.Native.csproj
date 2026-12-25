@@ -4,7 +4,10 @@
   <ItemGroup>
     <Compile Include="../../Native/NativeLibSearch.cs" Link="NativeLibSearch.cs" />
     <ProjectReference Include="../Icicle.Gpu/Icicle.Gpu.csproj" />
+    <InternalsVisibleTo Include="Icicle.Cli.Tests" />
     <InternalsVisibleTo Include="Icicle.Gpu.Tests" />
     <InternalsVisibleTo Include="Icicle.Hosts.Tests" />
+    <InternalsVisibleTo Include="Icicle.Render.Tests" />
+    <InternalsVisibleTo Include="Icicle.UI.Tests" />
   </ItemGroup>
 </Project>

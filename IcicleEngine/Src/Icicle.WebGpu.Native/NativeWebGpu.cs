@@ -16,6 +16,11 @@ public static class NativeWebGpu
     /// <summary>Creates a native WebGPU entry backed by wgpu-native (Vulkan or Metal).</summary>
     public static INativeGpu CreateNativeGpu(GpuAdapterPreference adapter = GpuAdapterPreference.Hardware) =>
         new NativeGpu(adapter == GpuAdapterPreference.Software);
+
+    /// <summary>Raised on the requesting thread for every device before its caller gets it, so tests can watch devices that product code makes.</summary>
+    internal static event Action<NativeGpuDevice>? DeviceCreated;
+
+    internal static void OnDeviceCreated(NativeGpuDevice device) => DeviceCreated?.Invoke(device);
 }
 
 internal unsafe ref struct Utf8Text
@@ -718,6 +723,7 @@ public sealed unsafe class NativeGpuAdapter : IGpuAdapter
                 WgpuCallbacks.ReadAdapterInfo(info),
                 descriptor?.Label ?? string.Empty);
             transferred = true;
+            NativeWebGpu.OnDeviceCreated(device);
             return Task.FromResult<IGpuDevice>(device);
         }
         finally
