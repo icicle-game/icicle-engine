@@ -487,6 +487,27 @@ public sealed class ScenePathMapTests
         Assert.Equal(["zone/add", "kid"], merged.AddedEntities.Select(static a => a.Id));
     }
 
+    [Fact]
+    public void ApplyingOverridesFoldsNothingIntoAnInstanceThatOnlySharesAPathsPrefix()
+    {
+        using var f = new Fixture();
+        var overrides = new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+            entities: new Dictionary<string, SceneEntityOverride>
+            {
+                ["zone/shop/counter"] = new SceneEntityOverride(set: new Dictionary<string, JsonNode?> { ["game.Armor"] = new JsonObject { ["value"] = 33 } }),
+            },
+            removedEntities: ["zone/shop"],
+            addedEntities: [Added("zone/add", null), Added("kid", "zone/add")]);
+
+        var applied = SceneOverrides.ApplyToDocument(f.World, SceneCodec.ParseRaw(CompoundToml), overrides);
+
+        var entities = applied["entities"]!.AsArray().ToDictionary(static e => e!["id"]!.GetValue<string>(), static e => e!["components"]!);
+        Assert.Equal(["zone/x", "zone", "zone/add", "kid"], entities.Keys);
+        Assert.Null(entities["zone"]["icicle.SceneOverrides"]);
+        Assert.Equal("zone/add", entities["kid"]["icicle.ChildOf"]!["parent"]!.GetValue<string>());
+    }
+
     [Theory]
     [InlineData(null, "")]
     [InlineData("gun/mount", "gun/")]

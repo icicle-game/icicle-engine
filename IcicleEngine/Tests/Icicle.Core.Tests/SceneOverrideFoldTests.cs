@@ -175,6 +175,17 @@ public sealed class SceneOverrideFoldTests
         rig {SceneInstance:{scene:soldier.scene}}
         door {SceneInstance:{scene:missing.scene}}
         """)]
+    [InlineData("""
+        { "removedEntities": ["arm/sight"],
+          "entities": { "arm": { "add": { "icicle.SceneInstance": { "scene": "icicle.scene:assets/soldier.scene" } } } },
+          "addedEntities": [{ "id": "a", "parent": "b" }, { "id": "b", "parent": "rig" }] }
+        """, """
+        hull {Armor:{value:1}}
+        arm < hull {Armor:{value:2},SceneInstance:{scene:soldier.scene},SceneOverrides:{removedEntities:[sight]}}
+        watcher {Link:{target:arm}}
+        rig {SceneInstance:{scene:soldier.scene},SceneOverrides:{addedEntities:[{id:a,parent:b},{id:b}]}}
+        door {SceneInstance:{scene:missing.scene}}
+        """)]
     [InlineData("""{ "removedEntities": ["ghost"], "entities": { "hull/ghost": { "set": { "game.Armor": { "value": 7 } } } } }""", """
         hull {Armor:{value:1}}
         arm < hull {Armor:{value:2}}
