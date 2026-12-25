@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Core.Protocol;
 
 namespace Icicle.Core.Tests;
 
@@ -487,22 +488,41 @@ public sealed class ScenePathMapTests
         Assert.Equal(["zone/add", "kid"], merged.AddedEntities.Select(static a => a.Id));
     }
 
+    [Fact]
+    public void ApplyingOverridesFoldsNothingIntoAnInstanceThatOnlySharesAPathsPrefix()
+    {
+        using var f = new Fixture();
+        var overrides = new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+            entities: new Dictionary<string, SceneEntityOverride>
+            {
+                ["zone/shop/counter"] = new SceneEntityOverride(set: new Dictionary<string, JsonNode?> { ["game.Armor"] = new JsonObject { ["value"] = 33 } }),
+            },
+            removedEntities: ["zone/shop"],
+            addedEntities: [Added("zone/add", null), Added("kid", "zone/add")]);
+
+        var applied = SceneOverrides.ApplyToDocument(f.World, SceneCodec.ParseRaw(CompoundToml), overrides);
+
+        var entities = applied["entities"]!.AsArray().ToDictionary(static e => e!["id"]!.GetValue<string>(), static e => e!["components"]!);
+        Assert.Equal(["zone/x", "zone", "zone/add", "kid"], entities.Keys);
+        Assert.Null(entities["zone"]["icicle.SceneOverrides"]);
+        Assert.Equal("zone/add", entities["kid"]["icicle.ChildOf"]!["parent"]!.GetValue<string>());
+    }
+
     [Theory]
     [InlineData(null, "")]
     [InlineData("gun/mount", "gun/")]
     public async Task AnAddedSceneInstanceOwnsThePathsBelowItLikeABaseInstance(string? parent, string at)
     {
         using var f = new Fixture();
-        static SceneAddedEntity AddedInstance(string id, string? parent) =>
-            new(id, parent, new JsonObject { ["icicle.SceneInstance"] = new JsonObject { ["scene"] = "icicle.scene:assets/shop.scene" } });
         var overrides = new SceneOverrideSet(
             versions: new Dictionary<string, int> { ["game.Armor"] = 1, ["icicle.SceneInstance"] = 1 },
             entities: new Dictionary<string, SceneEntityOverride>
             {
-                [$"{at}turret/counter"] = new SceneEntityOverride(set: new Dictionary<string, JsonNode?> { ["game.Armor"] = new JsonObject { ["value"] = 33 } }),
-                [$"{at}turret/side/counter"] = new SceneEntityOverride(set: new Dictionary<string, JsonNode?> { ["game.Armor"] = new JsonObject { ["value"] = 44 } }),
+                [$"{at}turret/counter"] = SetArmor(33),
+                [$"{at}turret/side/counter"] = SetArmor(44),
             },
-            addedEntities: [AddedInstance("turret", parent), AddedInstance("turret/side", parent)]);
+            addedEntities: [AddedInstance("turret", parent, "shop.scene"), AddedInstance("turret/side", parent, "shop.scene")]);
         var paths = await f.MapAsync("soldier.scene", overrides);
 
         string[] outer = parent is null ? [] : ["gun"];
@@ -515,6 +535,98 @@ public sealed class ScenePathMapTests
         Assert.Equal(["turret"], extracted.AddedEntities.Select(static a => a.Id));
         Assert.Equal([$"{at}turret/side/counter"], remaining.Entities.Keys);
         Assert.Equal(["turret/side"], remaining.AddedEntities.Select(static a => a.Id));
+    }
+
+    private static SceneAddedEntity AddedInstance(string id, string? parent, string scene, SceneOverrideSet? own = null)
+    {
+        var components = new JsonObject { ["icicle.SceneInstance"] = new JsonObject { ["scene"] = $"icicle.scene:assets/{scene}" } };
+        if (own is not null) components["icicle.SceneOverrides"] = own.ToJson();
+        return new SceneAddedEntity(id, parent, components);
+    }
+
+    private static SceneEntityOverride SetArmor(int value) =>
+        new(set: new Dictionary<string, JsonNode?> { ["game.Armor"] = new JsonObject { ["value"] = value } });
+
+    private static async Task<App> StartAppAsync()
+    {
+        var app = App.Create(new AppOptions(
+            Plugins: [new PluginDefinition("game.scenePaths", requires: [InspectionPlugin.Instance], register: [Armor, Source()])],
+            Mode: AppMode.Edit));
+        await app.StartAsync();
+        foreach (var scene in new[] { "soldier", "shop", "broken_sibling" }) app.Assets.Load($"icicle.scene:assets/{scene}.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+        return app;
+    }
+
+    private static Entity SpawnInstance(App app, string id, string scene, SceneOverrideSet overrides)
+    {
+        var instance = app.World.Spawn(
+            CoreComponents.SceneId.Init(id),
+            SceneComponents.SceneInstance.Init(("scene", app.Assets.Lookup($"icicle.scene:assets/{scene}")!.Value)),
+            SceneComponents.SceneOverrides.Init(overrides));
+        // One Step per nesting level: the instance, "gun" in it, and an instance added in "gun".
+        for (var i = 0; i < 3; i++) app.Step(1.0 / 60.0);
+        return instance;
+    }
+
+    [Theory]
+    [InlineData(null, "")]
+    [InlineData("gun/mount", "gun/")]
+    public async Task OverridesUnderAnAddedSceneInstanceApplyWhenItSpawns(string? parent, string at)
+    {
+        await using var app = await StartAppAsync();
+        SpawnInstance(app, "root", "soldier.scene", new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Armor"] = 1, ["icicle.SceneInstance"] = 1, ["icicle.SceneOverrides"] = 1 },
+            entities: new Dictionary<string, SceneEntityOverride>
+            {
+                [$"{at}turret/counter"] = SetArmor(33),
+                [$"{at}turret/side/counter"] = SetArmor(44),
+            },
+            removedEntities: [$"{at}turret/bare/counter"],
+            addedEntities:
+            [
+                AddedInstance("turret", parent, "shop.scene", own: new SceneOverrideSet(
+                    versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+                    entities: new Dictionary<string, SceneEntityOverride> { ["counter"] = SetArmor(5) })),
+                AddedInstance("turret/side", parent, "shop.scene"),
+                AddedInstance("turret/bare", parent, "shop.scene"),
+            ]));
+
+        int ArmorOf(string path) => (int)app.World.Get(app.World.FindBySceneId(path)!.Value, Armor)!["value"]!;
+        Assert.Equal(33, ArmorOf($"root/{at}turret/counter"));
+        Assert.Equal(44, ArmorOf($"root/{at}turret/side/counter"));
+        Assert.NotNull(app.World.FindBySceneId($"root/{at}turret/bare"));
+        Assert.Null(app.World.FindBySceneId($"root/{at}turret/bare/counter"));
+    }
+
+    [Fact]
+    public async Task AnEditInsideAnAddedSceneInstanceLeavesTheWorldItSpawnsAsAgain()
+    {
+        await using var app = await StartAppAsync();
+        var root = SpawnInstance(app, "root", "shop.scene", new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["icicle.SceneInstance"] = 1, ["icicle.SceneOverrides"] = 1 },
+            addedEntities:
+            [
+                AddedInstance("squad", null, "soldier.scene", own: new SceneOverrideSet(
+                    versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+                    entities: new Dictionary<string, SceneEntityOverride> { ["sight"] = SetArmor(5) })),
+            ]));
+        var world = app.World;
+
+        await new ProtocolClient(app.Inspection!.CreateHandler()).ApplyWorldOpsAsync(JsonNode.Parse("""
+            [{"op":"mutate","entity":"root/squad/gun/mount","components":{"game.Armor":{"value":9}}}]
+            """)!.AsArray());
+
+        (int Sight, int Mount, string Overrides) Squad() => (
+            (int)world.Get(world.FindBySceneId("root/squad/sight")!.Value, Armor)!["value"]!,
+            (int)world.Get(world.FindBySceneId("root/squad/gun/mount")!.Value, Armor)!["value"]!,
+            world.GetObject<SceneOverrideSet>(world.FindBySceneId("root/squad")!.Value, SceneComponents.SceneOverrides)!.ToJson().ToJsonString());
+        var edited = Squad();
+        Assert.Equal((5, 9), (edited.Sight, edited.Mount));
+
+        Assert.True(SceneCodec.TryRespawnSceneInstance(world, root));
+        Assert.Equal(edited, Squad());
     }
 
     [Fact]
@@ -533,22 +645,10 @@ public sealed class ScenePathMapTests
     [Fact]
     public async Task RevertingAnInstanceNeverReadsASiblingsSceneAndLeavesTheSiblingsEntries()
     {
-        await using var app = App.Create(new AppOptions(Plugins: [new PluginDefinition("game.scenePaths", register: [Armor, Source()])], Mode: AppMode.Edit));
-        await app.StartAsync();
-        var handle = app.Assets.Load("icicle.scene:assets/broken_sibling.scene");
-        await app.Assets.SettledAsync();
-        app.Step(1.0 / 60.0);
-
-        static SceneEntityOverride SetArmor(int value) =>
-            new(set: new Dictionary<string, JsonNode?> { ["game.Armor"] = new JsonObject { ["value"] = value } });
-        var root = app.World.Spawn(
-            CoreComponents.SceneId.Init("root"),
-            SceneComponents.SceneInstance.Init(("scene", handle)),
-            SceneComponents.SceneOverrides.Init(new SceneOverrideSet(
-                versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
-                entities: new Dictionary<string, SceneEntityOverride> { ["zone/floor"] = SetArmor(99), ["zone/shop/counter"] = SetArmor(1) })));
-        app.Step(1.0 / 60.0);
-        app.Step(1.0 / 60.0);
+        await using var app = await StartAppAsync();
+        var root = SpawnInstance(app, "root", "broken_sibling.scene", new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+            entities: new Dictionary<string, SceneEntityOverride> { ["zone/floor"] = SetArmor(99), ["zone/shop/counter"] = SetArmor(1) }));
         var floor = app.World.FindBySceneId("root/zone/floor")!.Value;
         Assert.Equal(99, (int)app.World.Get(floor, Armor)!["value"]!);
 

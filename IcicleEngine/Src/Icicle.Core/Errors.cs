@@ -82,11 +82,16 @@ public sealed class IcicleError : Exception
             path: path);
     }
 
-    /// <summary>An edit that failed and whose undo (<paramref name="undo"/>, after "could not") failed too: the World keeps part of the edit.</summary>
-    internal static IcicleError NotUndone(string edit, string undo, Exception failure, Exception undoFailure) =>
+    /// <summary>
+    /// An edit that failed and whose undo (<paramref name="undo"/>, after "could not") failed too: the World keeps part of the
+    /// edit. A Scene Instance the undo also left unspawned is named in <c>data.entity</c>.
+    /// </summary>
+    internal static IcicleError NotUndone(string edit, string undo, Exception failure, Exception undoFailure, SceneOverrides.Unspawned? unspawned) =>
         new(
             IcicleErrorCodes.BadState,
-            $"{edit} failed ({failure.Message}) and could not {undo} ({undoFailure.Message}); the World keeps part of it.",
+            $"{edit} failed ({failure.Message}) and could not {undo} ({undoFailure.Message}); the World keeps part of it."
+                + (unspawned is { } left ? $" Scene Instance {left.Instance} is left unspawned ({left.Why})." : ""),
+            unspawned is { } named ? new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(named.Instance) } : null,
             innerException: undoFailure);
 
     /// <summary>

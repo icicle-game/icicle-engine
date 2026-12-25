@@ -376,6 +376,7 @@ public sealed class WorldOpBatch
         var (arch, _, _) = _world.LocateOrThrow(entity);
         var toRemove = new List<ComponentDefinition>(components.Count);
         var directOverridesRemoved = false;
+        var instanceRemoved = false;
 
         for (var k = 0; k < components.Count; k++)
         {
@@ -390,6 +391,8 @@ public sealed class WorldOpBatch
                 toRemove.Add(c);
                 if (ReferenceEquals(c, SceneComponents.SceneOverrides))
                     directOverridesRemoved = true;
+                else if (ReferenceEquals(c, SceneComponents.SceneInstance))
+                    instanceRemoved = true;
             }
         }
 
@@ -402,9 +405,12 @@ public sealed class WorldOpBatch
         {
             _instances.CaptureInstance(entity);
         }
+        if (instanceRemoved) _instances.CaptureInstance(entity);
 
         _inverses.Add(RestoreComponents(_world, entity, toRemove));
         foreach (var c in toRemove) _world.Remove(entity, c);
+        // The subtree is derived, so it is not in the inverse: putting the Scene Instance back spawns it again.
+        if (instanceRemoved) SceneSpawn.Unspawn(_world, entity);
 
         if (member.HasValue && toRemove.Count > 0)
         {
@@ -493,7 +499,7 @@ public sealed class WorldOpBatch
     /// <summary>
     /// Undoes every executed step after <paramref name="failure"/> and restores the snapshotted Scene Instances.
     /// Throws <see cref="IcicleErrorCodes.BadState"/> when the undo itself fails, because the World then keeps part of the batch,
-    /// or when a Scene Instance could not be respawned and is left unspawned.
+    /// or when a Scene Instance could not be respawned and is left unspawned; <c>data.entity</c> names that instance either way.
     /// </summary>
     internal void Rollback(Exception failure)
     {
@@ -505,7 +511,7 @@ public sealed class WorldOpBatch
         }
         var unspawned = _instances.Restore();
         if (undoFailure is not null)
-            throw IcicleError.NotUndone("The World Op Batch", "be rolled back", failure, undoFailure);
+            throw IcicleError.NotUndone("The World Op Batch", "be rolled back", failure, undoFailure, unspawned);
         if (unspawned is { } instance)
             throw IcicleError.LeftUnspawned("The World Op Batch", "be rolled back", failure, instance);
     }

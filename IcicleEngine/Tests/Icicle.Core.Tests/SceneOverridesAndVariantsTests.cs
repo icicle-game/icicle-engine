@@ -1765,7 +1765,7 @@ public sealed class SceneOverridesAndVariantsTests
     }
 
     // "normal" sits outside any Scene Instance; "inst" instantiates a prefab whose members are "inst/hull" and "inst/wing".
-    private static async Task<InstanceFixture> StartInstanceFixtureAsync()
+    private static async Task<InstanceFixture> StartInstanceFixtureAsync(params IRegistrable[] register)
     {
         var (reqBase, health, armor, tag, render, link, _, _) = MakeTestComponents();
         var opaqueKind = AssetKindDefinition.DefineSync("game.opaque", static (b, _) => System.Text.Encoding.UTF8.GetString(b), extensions: [".opaque"]);
@@ -1803,7 +1803,7 @@ public sealed class SceneOverridesAndVariantsTests
         var plugin = new PluginDefinition(
             "game.atomic_override",
             requires: [InspectionPlugin.Instance],
-            register: [reqBase, health, armor, tag, render, link, opaqueKind, opaqueHolder, src]);
+            register: [reqBase, health, armor, tag, render, link, opaqueKind, opaqueHolder, src, .. register]);
 
         var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
@@ -1930,6 +1930,160 @@ public sealed class SceneOverridesAndVariantsTests
         ComponentSnippet.Paste(world, [plain], copied);
         f.App.Step(1.0 / 60.0);
         Assert.Equal(7f, (float)world.Get(world.FindBySceneId("plain/hull")!.Value, health)!["hp"]!);
+    }
+
+    private static JsonArray InsertPrefabInstance(Entity entity) => new(new JsonObject
+    {
+        ["op"] = "insert",
+        ["entity"] = entity.Raw,
+        ["components"] = new JsonObject
+        {
+            ["icicle.SceneInstance"] = new JsonObject { ["scene"] = "icicle.scene:assets/prefab.scene" },
+        },
+    });
+
+    [Fact]
+    public async Task UndoingSceneInstanceInsertOnAPlainEntityRemovesItsSpawnedSubtree()
+    {
+        await using var f = await StartInstanceFixtureAsync();
+        var world = f.App.World;
+        var client = new ProtocolClient(f.App.Inspection!.CreateHandler());
+        var plain = world.Spawn(CoreComponents.SceneId.Init("plain"));
+        f.App.Step(1.0 / 60.0);
+        var before = WorldHasher.Compute(world).Hash;
+
+        var inserted = await client.ApplyWorldOpsAsync(InsertPrefabInstance(plain));
+        f.App.Step(1.0 / 60.0);
+        Assert.NotNull(world.FindBySceneId("plain/hull"));
+        var spawned = WorldHasher.Compute(world).Hash;
+
+        var undone = await client.ApplyWorldOpsAsync(inserted!["inverse"]!.AsArray());
+        Assert.Empty(world.Children(plain));
+        Assert.Null(world.Get(plain, SceneComponents.SpawnedScene));
+        f.App.Step(1.0 / 60.0);
+        Assert.Empty(world.Children(plain));
+        Assert.Equal(before, WorldHasher.Compute(world).Hash);
+
+        await client.ApplyWorldOpsAsync(undone!["inverse"]!.AsArray());
+        f.App.Step(1.0 / 60.0);
+        Assert.NotNull(world.FindBySceneId("plain/hull"));
+        Assert.Equal(spawned, WorldHasher.Compute(world).Hash);
+    }
+
+    [Fact]
+    public async Task UndoingSceneInstanceInsertBeforeItSpawnsKeepsTheEntitysOwnChildren()
+    {
+        await using var f = await StartInstanceFixtureAsync();
+        var world = f.App.World;
+        var client = new ProtocolClient(f.App.Inspection!.CreateHandler());
+        var kid = world.Spawn(CoreComponents.SceneId.Init("kid"), CoreComponents.ChildOf.Init(("parent", f.Normal)));
+
+        var inserted = await client.ApplyWorldOpsAsync(InsertPrefabInstance(f.Normal));
+        await client.ApplyWorldOpsAsync(inserted!["inverse"]!.AsArray());
+
+        Assert.Equal([kid], world.Children(f.Normal));
+    }
+
+    // "inst", or its member "inst/hull" made a Scene Instance through an override of "inst"; and an Entity it spawned.
+    private static async Task<(Entity Instance, string Spawned)> SpawnedInstanceAsync(InstanceFixture f, ProtocolClient client, bool member)
+    {
+        if (!member) return (f.Instance, "inst/hull");
+        f.App.Assets.Create("icicle.scene:assets/part.scene", JsonNode.Parse("""
+            { "format": "icicle.scene@1", "entities": [{ "id": "part", "components": {} }] }
+            """)!.AsObject());
+        f.App.Step(1.0 / 60.0);
+        await client.ApplyWorldOpsAsync(JsonNode.Parse("""
+            [{"op":"insert","entity":"inst/hull","components":{"icicle.SceneInstance":{"scene":"icicle.scene:assets/part.scene"}}}]
+            """)!.AsArray());
+        f.App.Step(1.0 / 60.0);
+        return (f.Hull, "inst/hull/part");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RemovingSceneInstanceRemovesItsSpawnedSubtreeAndUndoSpawnsItAgain(bool member)
+    {
+        await using var f = await StartInstanceFixtureAsync();
+        var world = f.App.World;
+        var client = new ProtocolClient(f.App.Inspection!.CreateHandler());
+        var (instance, spawned) = await SpawnedInstanceAsync(f, client, member);
+        Assert.NotNull(world.FindBySceneId(spawned));
+        var before = WorldHasher.Compute(world).Hash;
+
+        var removed = await client.ApplyWorldOpsAsync(new JsonArray(new JsonObject
+        {
+            ["op"] = "remove",
+            ["entity"] = instance.Raw,
+            ["components"] = new JsonArray("icicle.SceneInstance"),
+        }));
+        Assert.Empty(world.Children(instance));
+        Assert.Null(world.Get(instance, SceneComponents.SpawnedScene));
+
+        await client.ApplyWorldOpsAsync(removed!["inverse"]!.AsArray());
+        f.App.Step(1.0 / 60.0);
+        Assert.NotNull(world.FindBySceneId(spawned));
+        Assert.Equal(before, WorldHasher.Compute(world).Hash);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFailedBatchThatRemovedSceneInstancePutsItsSpawnedSubtreeBack(bool member)
+    {
+        await using var f = await StartInstanceFixtureAsync();
+        var world = f.App.World;
+        var client = new ProtocolClient(f.App.Inspection!.CreateHandler());
+        await MutateHpAsync(client, f.Wing, 7.0);
+        var (instance, spawned) = await SpawnedInstanceAsync(f, client, member);
+        var before = WorldHasher.Compute(world).Hash;
+
+        var error = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(new JsonArray(
+            new JsonObject
+            {
+                ["op"] = "remove",
+                ["entity"] = instance.Raw,
+                ["components"] = new JsonArray("icicle.SceneInstance", "icicle.SceneOverrides"),
+            },
+            new JsonObject { ["op"] = "set_resource", ["resource"] = "game.Missing", ["value"] = new JsonObject() })));
+
+        Assert.Equal(IcicleErrorCodes.UnknownName, error.Code);
+        Assert.NotNull(world.FindBySceneId(spawned));
+        var health = SceneOverrides.BuildComponentMap(world.Registry)["game.Health"];
+        Assert.Equal(7f, (float)world.Get(world.FindBySceneId("inst/wing")!.Value, health)!["hp"]!);
+        Assert.Equal(before, WorldHasher.Compute(world).Hash);
+    }
+
+    [Fact]
+    public async Task AFailedBatchThatCannotBeUndoneNamesTheSceneInstanceItLeavesUnspawned()
+    {
+        var fragile = ResourceDefinition.DefineObject<string>(
+            "game.Fragile",
+            serializer: new ValueSerializer<string>(
+                static s => JsonValue.Create(s),
+                static j => j!.GetValue<string>() is "unloadable" ? throw new InvalidOperationException("cannot load it") : j.GetValue<string>()));
+        await using var f = await StartInstanceFixtureAsync(fragile);
+        var world = f.App.World;
+        world.InsertObjectResource(fragile, "unloadable");
+        var overrides = new SceneOverrideSet(removedEntities: ["wing"]);
+        world.Insert(f.Instance, SceneComponents.SceneOverrides.Init(overrides));
+        f.App.Step(1.0 / 60.0);
+        Assert.True(f.App.Assets.Release("icicle.scene:assets/prefab.scene"));
+        f.App.Assets.ApplyPending();
+
+        var error = await Assert.ThrowsAsync<IcicleError>(() => new ProtocolClient(f.App.Inspection!.CreateHandler()).ApplyWorldOpsAsync(JsonNode.Parse("""
+            [{"op":"set_resource","resource":"game.Fragile","value":"loaded"},
+             {"op":"remove","entity":"inst","components":["icicle.SceneInstance"]},
+             {"op":"set_resource","resource":"game.Missing","value":{}}]
+            """)!.AsArray()));
+
+        Assert.Equal(IcicleErrorCodes.BadState, error.Code);
+        Assert.Contains("game.Missing", error.Message);
+        Assert.Contains("cannot load it", error.Message);
+        Assert.Contains($"Scene Instance {f.Instance} is left unspawned", error.Message);
+        Assert.Equal(f.Instance.Raw, error.Data!["entity"]!.GetValue<ulong>());
+        Assert.Empty(world.Children(f.Instance));
+        Assert.Equal(overrides.ContentHash, world.GetObject<SceneOverrideSet>(f.Instance, SceneComponents.SceneOverrides)!.ContentHash);
     }
 
     [Theory]

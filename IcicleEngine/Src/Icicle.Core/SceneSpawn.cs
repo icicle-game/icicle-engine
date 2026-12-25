@@ -147,6 +147,20 @@ internal static class SceneSpawn
     /// <summary>Records that Scene Instance <paramref name="instance"/> has no spawn of its current Scene and overrides, so it waits until either changes.</summary>
     internal static void RecordUnspawned(World world, Entity instance) => Record(world, instance, 0u);
 
+    /// <summary>
+    /// Despawns the Entities Scene Instance <paramref name="instance"/> spawned and drops its spawn record, for an edit that
+    /// takes the Scene Instance away. Children it did not spawn stay: until its first spawn an Entity keeps its own.
+    /// </summary>
+    internal static void Unspawn(World world, Entity instance)
+    {
+        foreach (var child in world.Children(instance))
+        {
+            if (SceneInstanceLedger.TryGet(world, child, out var member) && member.DirectOwner == instance)
+                world.Despawn(child);
+        }
+        world.Remove(instance, SceneComponents.SpawnedScene);
+    }
+
     private static void Record(World world, Entity instance, uint spawn)
     {
         var scene = (uint)world.Get(instance, SceneComponents.SceneInstance)!["scene"]!;
@@ -201,49 +215,25 @@ internal static class SceneSpawn
     {
         if (scene == 0u) return false;
         var assets = AssetStore.Of(world);
-        var streaming = StreamingOf(world);
-        var cur = ValueCodec.TryGetParent(world, owner);
-        while (cur.HasValue && world.Alive(cur.Value))
-        {
-            var parentSi = world.Get(cur.Value, SceneComponents.SceneInstance);
-            if (parentSi is not null && Extends(assets, (uint)parentSi["scene"]!, scene))
-                return true;
-            if (streaming is not null &&
-                streaming.Tracked.TryGetValue(cur.Value, out var parentSub) &&
-                parentSub.IsActive)
-            {
-                if (Extends(assets, parentSub.SceneHandle, scene)) return true;
-                if (parentSub.VariantChainHandles is { } chain && chain.Contains(scene)) return true;
-            }
-            cur = ValueCodec.TryGetParent(world, cur.Value);
-        }
-        return false;
+        return AncestorScenes(world, owner).Any(a => Extends(assets, a.Scene, scene) || a.VariantChain?.Contains(scene) == true);
     }
 
-    private static bool HasAncestorIn(World world, Entity owner, IReadOnlySet<uint>? chain)
+    private static bool HasAncestorIn(World world, Entity owner, IReadOnlySet<uint>? chain) =>
+        chain is { Count: > 0 } && AncestorScenes(world, owner).Any(a => a.Scene != 0u && chain.Contains(a.Scene));
+
+    /// <summary>The Scene of each Scene Instance and active Sub-Scene above <paramref name="owner"/>, nearest first, with the Variant chain a Sub-Scene resolved.</summary>
+    private static IEnumerable<(uint Scene, IReadOnlySet<uint>? VariantChain)> AncestorScenes(World world, Entity owner)
     {
-        if (chain is not { Count: > 0 }) return false;
         var streaming = StreamingOf(world);
         var cur = ValueCodec.TryGetParent(world, owner);
-        while (cur.HasValue && world.Alive(cur.Value))
+        while (cur is { } ancestor && world.Alive(ancestor))
         {
-            var parentSi = world.Get(cur.Value, SceneComponents.SceneInstance);
-            if (parentSi is not null)
-            {
-                var ancestorHandle = (uint)parentSi["scene"]!;
-                if (ancestorHandle != 0u && chain.Contains(ancestorHandle)) return true;
-            }
-            if (streaming is not null &&
-                streaming.Tracked.TryGetValue(cur.Value, out var parentSub) &&
-                parentSub.IsActive &&
-                parentSub.SceneHandle != 0u &&
-                chain.Contains(parentSub.SceneHandle))
-            {
-                return true;
-            }
-            cur = ValueCodec.TryGetParent(world, cur.Value);
+            if (world.Get(ancestor, SceneComponents.SceneInstance) is { } instance)
+                yield return ((uint)instance["scene"]!, null);
+            if (streaming is not null && streaming.Tracked.TryGetValue(ancestor, out var sub) && sub.IsActive)
+                yield return (sub.SceneHandle, sub.VariantChainHandles);
+            cur = ValueCodec.TryGetParent(world, ancestor);
         }
-        return false;
     }
 
     /// <summary>True when <paramref name="ancestorScene"/> is <paramref name="candidate"/> or a Scene Variant whose base chain reaches it.</summary>

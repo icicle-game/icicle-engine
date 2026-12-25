@@ -26,7 +26,7 @@ Scene Overrides 已经实现：Scene Instance 根上的 `icicle.SceneOverrides`�
   - Variant：Scene Variant 自己声明的 Entity；
   - 嵌套实例：嵌套 Scene Instance 里的 Entity；
   - 附加：Scene Overrides 加进来的 Entity。
-- 把 Scene Variant 实例上的改动写回源文件时，按路径的最外层 Entity 是不是 Variant 自己的来分：自己的直接写进 `entities`，继承来的并入 `overrides`。
+- 把 Scene Variant 实例上的改动写回源文件时，按路径的最外层 Entity 是不是 Variant 自己的来分：自己的直接写进 `entities`，继承来的并入 `overrides`。附加 Entity 按它的锚来分，附加实例里面的条目跟着这个实例走。
 
 **附加 Entity 落在哪里。**
 - 从附加 Entity 沿 `parent` 往上走，链上可以经过同一集合里的其他附加 Entity；遇到的第一个非附加 Entity 叫锚。
@@ -41,6 +41,7 @@ Scene Overrides 已经实现：Scene Instance 根上的 `icicle.SceneOverrides`�
 **查不到即 stale。**
 - 没有命中任何定义的路径不会被删掉，留在 Scene Overrides 里。
 - 它由 `scene.instance_overrides` 的 `staleTargets` 报告，生成时跳过。
+- 例外：附加实例里的条目，以及被 Scene Overrides 加上 `icicle.SceneInstance` 的 Entity 下面的条目，生成时并入那个实例自己的 Scene Overrides，等它生成时再解析。路径表不解析这两种实例的内部，所以 `staleTargets` 仍会列出它们。
 - 实例自己的 Scene 尚未就绪时，它没有任何路径。
 
 **撤销与写回的范围。** `scene.instance_revert_override` 和 `scene.instance_apply_to_source` 只处理 target 本身及归它所有的条目。条目（`entities`、`removedEntities` 的键，附加 Entity 的落点或锚）的路径就是 target，或按上面的解析规则（先精确 id，再最长实例前缀；stale 路径也有 owner 链）落在 target 这个实例里，才算归它。只在字符串上共享前缀的 Entity 不算：`zone` 和 `zone/shop` 是同一 Scene 里的两个实例时，对 `zone` 的操作不带上 `zone/shop` 的条目；`shop` 是 `zone` 的 Scene 里的实例时，`zone/shop/…` 归 `zone`。target 不是实例时，只匹配它自己和锚在它上的附加 Entity。外层 Scene Overrides 分给嵌套实例的那一份，以及外层 `removedEntities` 连带去掉的内层条目（附加 Entity 按落点），也按这条归属规则判断，不按字符串前缀。
