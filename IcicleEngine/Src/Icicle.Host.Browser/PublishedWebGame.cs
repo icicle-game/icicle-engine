@@ -48,34 +48,43 @@ public static class PublishedWebGame
         var manifest = project.Manifest;
         var startScene = await project.GetStartScenePathAsync().ConfigureAwait(false);
 
-        var host = new BrowserAppHost(bridge);
+        return await StartAsync(new BrowserAppHost(bridge), new BrowserAppMountOptions(
+            "main",
+            (browserHost, mode, exec) => App.Create(new AppOptions(
+            [
+                InspectionPlugin.Instance,
+                StoragePlugin.ForProject(manifest.StorageId),
+                content.CreatePlugin(manifest.AssetsDir, manifest.CodeDir),
+                PluginRef.From(game),
+                .. extras,
+            ],
+            Host: new BrowserRenderHostAdapter(browserHost),
+            Mode: mode,
+            ExecutorMode: exec,
+            Profile: false)),
+            Mode: AppMode.Play,
+            // A Web Game reads no saved settings: it starts with the browser's fixed ones.
+            ExecutorMode: (EcsSettings.PlatformFixed ?? new EcsSettings()).Mode,
+            CanvasSelector: "#icicle-canvas",
+            Paused: startScene is not null,
+            Inspect: false,
+            Files: content.CreateHostFiles(),
+            OnFailure: onFailure), startScene).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Mounts <paramref name="mount"/> on <paramref name="host"/>, then loads <paramref name="startScene"/> into App <c>main</c>
+    /// and resumes it. Disposes the host when any of it fails, so a Game never stays paused without an error.
+    /// </summary>
+    internal static async Task<BrowserAppHost> StartAsync(BrowserAppHost host, BrowserAppMountOptions mount, string? startScene)
+    {
         try
         {
-            await host.MountAsync(new BrowserAppMountOptions(
-                "main",
-                (browserHost, mode, exec) => App.Create(new AppOptions(
-                [
-                    InspectionPlugin.Instance,
-                    StoragePlugin.ForProject(manifest.StorageId),
-                    content.CreatePlugin(manifest.AssetsDir, manifest.CodeDir),
-                    PluginRef.From(game),
-                    .. extras,
-                ],
-                Host: new BrowserRenderHostAdapter(browserHost),
-                Mode: mode,
-                ExecutorMode: exec,
-                Profile: false)),
-                Mode: AppMode.Play,
-                // A Web Game reads no saved settings: it starts with the browser's fixed ones.
-                ExecutorMode: (EcsSettings.PlatformFixed ?? new EcsSettings()).Mode,
-                CanvasSelector: "#icicle-canvas",
-                Paused: startScene is not null,
-                Inspect: false,
-                Files: content.CreateHostFiles(),
-                OnFailure: onFailure)).ConfigureAwait(false);
-
-            if (host.TryGetApp("main") is { } app && startScene is not null)
+            await host.MountAsync(mount).ConfigureAwait(false);
+            if (startScene is not null)
             {
+                var app = host.TryGetApp("main")
+                    ?? throw new InvalidOperationException($"The start Scene \"{startScene}\" has no App \"main\" to load into.");
                 var bytes = await app.Assets.ReadFileAsync(startScene).ConfigureAwait(false);
                 var raw = await ProjectManifestCodec.ReadSceneRawAsync(
                     startScene,
