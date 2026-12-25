@@ -103,6 +103,10 @@ internal sealed class ScenePathMap
     internal static ScenePathMap OfDocument(World world, JsonObject doc, SceneOverrideSet overrides) =>
         new(new Level(world, () => (doc, null), prefix: "", owners: [], depth: 0), overrides);
 
+    /// <summary>The paths of the Scene file document <paramref name="source"/>, a Scene Variant with its base, with <paramref name="overrides"/>.</summary>
+    internal static ScenePathMap OfSource(World world, JsonObject source, SceneOverrideSet overrides) =>
+        new(new Level(world, () => Resolve(world, source, self: null, "The source Scene"), prefix: "", owners: [], depth: 0), overrides);
+
     /// <summary>The same Scene with <paramref name="overrides"/> in place of this map's overrides; resolved Scenes are shared.</summary>
     internal ScenePathMap WithOverrides(SceneOverrideSet overrides) => new(_top, overrides);
 
@@ -295,8 +299,13 @@ internal sealed class ScenePathMap
         if (info.State == AssetState.Failed) throw new SceneError(at, $"Scene {info.Ref} failed: {info.Error}");
         if (info.State == AssetState.Released) throw new SceneError(at, $"Scene {info.Ref} is released");
         var raw = SceneSpawn.Document(assets, scene) ?? throw new SceneError(at, $"decoded Scene {info.Ref} is invalid");
-        var resolved = SceneCodec.ResolveSceneDocument(world, raw, scene);
-        if (resolved.Status == SceneResolveStatus.NotReady) throw new SceneNotReadyException(resolved.Reason ?? $"Scene {info.Ref} is not ready.");
+        return Resolve(world, raw, scene, $"Scene {info.Ref}");
+    }
+
+    private static (JsonObject Doc, IReadOnlySet<string>? VariantOwn) Resolve(World world, JsonObject raw, uint? self, string what)
+    {
+        var resolved = SceneCodec.ResolveSceneDocument(world, raw, self);
+        if (resolved.Status == SceneResolveStatus.NotReady) throw new SceneNotReadyException(resolved.Reason ?? $"{what} is not ready.");
 
         HashSet<string>? own = null;
         if (raw.ContainsKey("base") && raw["entities"] is JsonArray ownEntities)

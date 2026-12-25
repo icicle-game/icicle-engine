@@ -1399,42 +1399,6 @@ public static partial class SceneOverrides
         SceneCodec.TryRespawnSceneInstance(world, entity);
     }
 
-    private static void ExpandRemovedDescendants(
-        Dictionary<string, string> parentByChild,
-        HashSet<string> removedSet,
-        HashSet<string>? extraParentSeeds = null,
-        List<string>? newlyAdded = null)
-    {
-        if (parentByChild.Count == 0 || (removedSet.Count == 0 && (extraParentSeeds is null || extraParentSeeds.Count == 0)))
-            return;
-        var childrenByParent = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-        foreach (var (childId, parentId) in parentByChild)
-        {
-            if (!childrenByParent.TryGetValue(parentId, out var kids))
-            {
-                kids = [];
-                childrenByParent[parentId] = kids;
-            }
-            kids.Add(childId);
-        }
-        var queue = new Queue<string>(removedSet);
-        if (extraParentSeeds is not null)
-        {
-            foreach (var seed in extraParentSeeds) queue.Enqueue(seed);
-        }
-        while (queue.Count > 0)
-        {
-            if (!childrenByParent.TryGetValue(queue.Dequeue(), out var kids)) continue;
-            for (var i = 0; i < kids.Count; i++)
-            {
-                var child = kids[i];
-                if (!removedSet.Add(child)) continue;
-                newlyAdded?.Add(child);
-                queue.Enqueue(child);
-            }
-        }
-    }
-
     internal static (Dictionary<string, int> IndexById, string?[] AnchorParents) ComputeAddedEntityAnchors(
         IReadOnlyList<SceneAddedEntity> addedEntities)
     {
@@ -2135,9 +2099,9 @@ public static partial class SceneOverrides
 
     /// <summary>
     /// Merges <paramref name="toApply"/> into a source <c>.scene</c> document (folding into <c>overrides</c> when the source
-    /// is a Scene Variant). <paramref name="paths"/> are the source Scene's, with <paramref name="toApply"/>.
+    /// is a Scene Variant).
     /// </summary>
-    private static JsonObject ApplyToSourceDocument(World world, JsonObject sourceDoc, SceneOverrideSet toApply, ScenePathMap paths)
+    private static JsonObject ApplyToSourceDocument(World world, JsonObject sourceDoc, SceneOverrideSet toApply)
     {
         if (toApply.IsEmpty) return (JsonObject)sourceDoc.DeepClone();
 
@@ -2147,6 +2111,7 @@ public static partial class SceneOverrides
             // Source is a Scene Variant: apply entries inside the Variant's own Entities (including its own nested
             // Scene Instances and the added Entities hanging below them) directly, and fold inherited entries into `overrides`.
             var compById = BuildComponentMap(world.Registry);
+            var paths = ScenePathMap.OfSource(world, sourceDoc, toApply);
             bool IsOwn(string relPath)
             {
                 var owners = paths.OwnersOf(relPath);
@@ -2177,54 +2142,9 @@ public static partial class SceneOverrides
                 else inheritedAdded.Add(toApply.AddedEntities[i]);
             }
 
-            // Expand inheritedRemoved across base-chain descendants so Variant own entities whose ChildOf.parent
-            // or EntityRefs point into removed base subtrees are pruned/cleared cleanly.
-            var removedBaseIds = new HashSet<string>(inheritedRemoved, StringComparer.Ordinal);
-            if (removedBaseIds.Count > 0 && doc.TryGetPropertyValue("base", out var baseRefNode) && baseRefNode is not null)
-            {
-                var baseProbe = new JsonObject
-                {
-                    ["format"] = SceneDocument.CurrentFormat,
-                    ["base"] = baseRefNode.DeepClone(),
-                };
-                var resolvedBase = SceneCodec.ResolveSceneDocument(world, baseProbe, selfHandle: null);
-                if (resolvedBase.Status == SceneResolveStatus.NotReady)
-                    throw new SceneNotReadyException(resolvedBase.Reason ?? "The source Scene Variant's base is still loading.");
-                if (resolvedBase.Document?["entities"] is JsonArray baseEnts)
-                {
-                    var baseParents = new Dictionary<string, string>(StringComparer.Ordinal);
-                    foreach (var item in baseEnts)
-                    {
-                        if (item is JsonObject eo &&
-                            JsonSchemaValidator.TryGetString(eo["id"], out var bid) &&
-                            eo["components"] is JsonObject bc &&
-                            bc[CoreComponents.ChildOf.Id] is JsonObject co &&
-                            JsonSchemaValidator.TryGetString(co["parent"], out var bp) && bp.Length > 0)
-                        {
-                            baseParents[bid] = bp;
-                        }
-                    }
-                    ExpandRemovedDescendants(baseParents, removedBaseIds);
-                }
-            }
-
-            if (removedBaseIds.Count > 0 && doc["entities"] is JsonArray varEntsForPrune)
-            {
-                var ownParents = new Dictionary<string, string>(StringComparer.Ordinal);
-                foreach (var item in varEntsForPrune)
-                {
-                    if (item is JsonObject eo &&
-                        JsonSchemaValidator.TryGetString(eo["id"], out var eid) &&
-                        eo["components"] is JsonObject ec &&
-                        ec[CoreComponents.ChildOf.Id] is JsonObject co &&
-                        JsonSchemaValidator.TryGetString(co["parent"], out var ep) && ep.Length > 0)
-                    {
-                        ownParents[eid] = ep;
-                    }
-                }
-                var prunedOwn = new HashSet<string>(ownRemoved, StringComparer.Ordinal);
-                ExpandRemovedDescendants(ownParents, prunedOwn, extraParentSeeds: removedBaseIds, newlyAdded: ownRemoved);
-            }
+            // A removal takes everything below it along, so an own Entity below an inherited one goes with it.
+            var removed = paths.Removed();
+            ownRemoved.AddRange(removed.Where(id => paths.Find(id)!.Source == ScenePathSource.Variant));
 
             if (ownEntities.Count > 0 || ownRemoved.Count > 0 || ownAdded.Count > 0)
             {
@@ -2235,12 +2155,12 @@ public static partial class SceneOverrides
                 TrimDefaultPodFieldsInScene(world, doc);
             }
 
-            if (removedBaseIds.Count > 0 && doc["entities"] is JsonArray finalOwnEnts)
+            if (removed.Count > 0 && doc["entities"] is JsonArray finalOwnEnts)
             {
                 foreach (var item in finalOwnEnts)
                 {
                     if (item is JsonObject eo && eo["components"] is JsonObject comps)
-                        ClearRemovedEntityRefs(compById, comps, removedBaseIds);
+                        ClearRemovedEntityRefs(compById, comps, removed);
                 }
             }
 

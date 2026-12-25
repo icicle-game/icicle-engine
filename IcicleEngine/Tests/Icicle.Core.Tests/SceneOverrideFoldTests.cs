@@ -77,6 +77,18 @@ public sealed class SceneOverrideFoldTests
         }
         """;
 
+    // Its overrides add "flag" below "arm", and its own Entities hang on "flag" and point at it.
+    private const string Flagged = $$"""
+        {
+          "format": "icicle.scene@1", "base": "icicle.scene:assets/squad.scene", {{Versions}},
+          "overrides": { "versions": { "game.Armor": 1 }, "addedEntities": [{ "id": "flag", "parent": "arm", "components": { "game.Armor": { "value": 1 } } }] },
+          "entities": [
+            { "id": "tag", "components": { "icicle.ChildOf": { "parent": "flag" } } },
+            { "id": "eye", "components": { "game.Link": { "target": "flag" } } }
+          ]
+        }
+        """;
+
     private static async Task<App> StartAsync()
     {
         var source = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
@@ -86,12 +98,13 @@ public sealed class SceneOverrideFoldTests
             ["assets/squad.scene"] = Squad,
             ["assets/variant.scene"] = Variant,
             ["assets/variant2.scene"] = VariantOfVariant,
+            ["assets/flagged.scene"] = Flagged,
         });
         var app = App.Create(new AppOptions(
             Plugins: [new PluginDefinition("game.folds", requires: [InspectionPlugin.Instance], register: [Armor, Link, source])],
             Mode: AppMode.Edit));
         await app.StartAsync();
-        foreach (var scene in new[] { "soldier", "squad", "variant", "variant2" }) app.Assets.Load($"icicle.scene:assets/{scene}.scene");
+        foreach (var scene in new[] { "soldier", "squad", "variant", "variant2", "flagged" }) app.Assets.Load($"icicle.scene:assets/{scene}.scene");
         await app.Assets.SettledAsync();
         app.Step(1.0 / 60.0);
         return app;
@@ -260,6 +273,10 @@ public sealed class SceneOverrideFoldTests
         a < lamp {}
         overrides {removedEntities:[badge],entities:{own_rig/sight:{set:{Armor:{value:23}}}}}
         """)]
+    [InlineData("flagged", """{ "removedEntities": ["arm"] }""", """
+        eye {Link:{target:}}
+        overrides {removedEntities:[arm]}
+        """)]
     public async Task WritingOverridesBackSettlesEachEntryInTheFileThatDeclaresItsOwner(string scene, string overrides, string expected)
     {
         await using var app = await StartAsync();
@@ -276,5 +293,24 @@ public sealed class SceneOverrideFoldTests
         // The written file spawns what the overrides made of the instance.
         app.Step(1.0 / 60.0);
         Assert.NotEqual(0u, app.World.Get(instance, SceneComponents.SpawnedScene)!["spawn"]);
+    }
+
+    [Fact]
+    public async Task WritingARemovalBackAlsoRemovesWhatTheFileNowDeclaresBelowIt()
+    {
+        await using var app = await StartAsync();
+        var instance = app.World.Spawn(
+            CoreComponents.SceneId.Init("inst"),
+            SceneComponents.SceneInstance.Init(("scene", app.Assets.Lookup("icicle.scene:assets/variant.scene")!.Value)),
+            SceneComponents.SceneOverrides.Init(Parse("""{ "removedEntities": ["hull"] }""")));
+
+        // The loaded Scene does not hold "late" yet.
+        var newer = Variant.Replace("""{ "id": "free",""", """{ "id": "late", "components": { "icicle.ChildOf": { "parent": "pin" } } }, { "id": "free",""", StringComparison.Ordinal);
+        await app.Assets.WriteFileAsync("assets/variant.scene", Encoding.UTF8.GetBytes(newer));
+
+        await SceneOverrides.ApplyToSourceAsync(new InspectionContext(app, InspectionConnection.None), instance, null, null);
+
+        var written = SceneCodec.ParseRaw(Encoding.UTF8.GetString(await app.Assets.ReadFileAsync("assets/variant.scene")));
+        Assert.Equal(["free", "own_rig"], written["entities"]!.AsArray().Select(static e => e!["id"]!.GetValue<string>()));
     }
 }
