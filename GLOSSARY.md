@@ -1098,7 +1098,7 @@ _Avoid_: Memory limit, VRAM quota, Pool size
 _Avoid_: Preview（那是截图内联返回的缩小图）, Icon, Snapshot
 
 **Scene Instance**:
-引用一个 Scene Asset 的 Entity，它的子树由该 Scene（连同可选的 Scene Overrides）确定性生成；子树本身属于派生内容，不随外层 Scene 保存。经 `world.apply` 或 Component Snippet 粘贴修改子树内 Entity 的组件值时，变更会原地生效并把最小差量记入根 Scene Instance 的 Scene Overrides，进出 Play 或重新载入时保持不变；`world.apply` 仍禁止直接销毁、复制或换父子树内的 Entity（结构增删由 Scene Overrides 显式表达）。
+引用一个 Scene Asset 的 Entity，它的子树由该 Scene（连同可选的 Scene Overrides）确定性生成；子树本身属于派生内容，不随外层 Scene 保存。经 `world.apply` 或 Component Snippet 粘贴修改子树内 Entity 的组件值时，变更会原地生效并把最小差量记入根 Scene Instance 的 Scene Overrides，进出 Play 或重新载入时保持不变；`world.apply` 仍禁止直接销毁、复制或换父子树内的 Entity（结构增删由 Scene Overrides 显式表达），也禁止把已有子 Entity 的 Entity 变成 Scene Instance。
 _Avoid_: Prefab instance, Nested scene, Model
 
 **Scene Overrides**:

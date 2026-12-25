@@ -344,6 +344,7 @@ public sealed class WorldOpBatch
             if (c.IsDerived && !restore)
                 throw IcicleError.InvalidParams(at, $"Component \"{c.Id}\" is derived and cannot be written directly");
             if (member.HasValue) EnsureDerivedWritable(c, at, restore);
+            EnsureCanBecomeInstance(entity, c, at);
             writes.Add((c, Prepare(entity, c, value, at)));
             if (ReferenceEquals(c, SceneComponents.SceneOverrides)) directOverridesTouched = true;
         }
@@ -546,6 +547,19 @@ public sealed class WorldOpBatch
             throw new IcicleError(IcicleErrorCodes.Forbidden, $"Cannot modify \"{c.Id}\" on an Entity inside a Scene Instance subtree.", path: path);
         if (!restore && SceneOverrides.IsForbiddenComponent(c))
             throw IcicleError.InvalidParams(path, $"Component \"{c.Id}\" cannot be overridden on a Scene Instance member");
+    }
+
+    // The spawn replaces every child of the Entity, and undoing the write could not bring them back.
+    private void EnsureCanBecomeInstance(Entity entity, ComponentDefinition c, string path)
+    {
+        // Rolling back only puts back what the World already held.
+        if (_undoing || !(c.IsSceneInstance || ValueCodec.RequiredBy(c).Any(static r => r.IsSceneInstance))) return;
+        if (ValueCodec.IsSceneInstance(_world, entity) || !_world.HasChildren(entity)) return;
+        throw new IcicleError(
+            IcicleErrorCodes.Forbidden,
+            $"Cannot insert \"{c.Id}\" on Entity {entity}: it has children, and a Scene Instance owns every Entity below it.",
+            new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(entity) },
+            path: path);
     }
 
     private void EnsureCanReparent(Entity e, Entity? newParent, string path)

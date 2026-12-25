@@ -1802,7 +1802,7 @@ public sealed class SceneOverridesAndVariantsTests
         });
         var plugin = new PluginDefinition(
             "game.atomic_override",
-            requires: [InspectionPlugin.Instance],
+            requires: [InspectionPlugin.Instance, WorldStreamingPlugin.Instance],
             register: [reqBase, health, armor, tag, render, link, opaqueKind, opaqueHolder, src, .. register]);
 
         var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
@@ -1970,18 +1970,50 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Equal(spawned, WorldHasher.Compute(world).Hash);
     }
 
-    [Fact]
-    public async Task UndoingSceneInstanceInsertBeforeItSpawnsKeepsTheEntitysOwnChildren()
+    [Theory]
+    [InlineData("icicle.SceneInstance", false)]
+    [InlineData("icicle.SceneInstance", true)]
+    [InlineData("icicle.SubScene", false)]
+    public async Task AnEntityWithChildrenCannotBecomeASceneInstance(string component, bool paste)
     {
         await using var f = await StartInstanceFixtureAsync();
         var world = f.App.World;
-        var client = new ProtocolClient(f.App.Inspection!.CreateHandler());
         var kid = world.Spawn(CoreComponents.SceneId.Init("kid"), CoreComponents.ChildOf.Init(("parent", f.Normal)));
+        var before = WorldHasher.Compute(world).Hash;
 
-        var inserted = await client.ApplyWorldOpsAsync(InsertPrefabInstance(f.Normal));
-        await client.ApplyWorldOpsAsync(inserted!["inverse"]!.AsArray());
+        var error = await RejectWriteAsync(f.App, paste, [f.Normal], component, "scene", "icicle.scene:assets/prefab.scene");
 
+        Assert.Equal(IcicleErrorCodes.Forbidden, error.Code);
+        Assert.Equal(f.Normal.Raw, error.Data!["entity"]!.GetValue<ulong>());
+        Assert.Contains(component, error.Message);
+        f.App.Step(1.0 / 60.0);
         Assert.Equal([kid], world.Children(f.Normal));
+        Assert.Equal(before, WorldHasher.Compute(world).Hash);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RemovingASceneInstanceThatHasNotSpawnedKeepsTheEntitysOwnChildren(bool batchFails)
+    {
+        await using var f = await StartInstanceFixtureAsync();
+        var world = f.App.World;
+        var kid = world.Spawn(CoreComponents.SceneId.Init("kid"), CoreComponents.ChildOf.Init(("parent", f.Normal)));
+        world.Insert(f.Normal, SceneComponents.SceneInstance.Init(("scene", world.Get(f.Instance, SceneComponents.SceneInstance)!["scene"])));
+        var ops = new JsonArray(new JsonObject
+        {
+            ["op"] = "remove",
+            ["entity"] = f.Normal.Raw,
+            ["components"] = new JsonArray("icicle.SceneInstance"),
+        });
+        if (batchFails) ops.Add((JsonNode?)new JsonObject { ["op"] = "set_resource", ["resource"] = "game.Missing", ["value"] = new JsonObject() });
+
+        var apply = new ProtocolClient(f.App.Inspection!.CreateHandler()).ApplyWorldOpsAsync(ops);
+
+        if (batchFails) Assert.Equal(IcicleErrorCodes.UnknownName, (await Assert.ThrowsAsync<IcicleError>(() => apply)).Code);
+        else await apply;
+        Assert.Equal([kid], world.Children(f.Normal));
+        Assert.Equal(batchFails, ValueCodec.IsSceneInstance(world, f.Normal));
     }
 
     // "inst", or its member "inst/hull" made a Scene Instance through an override of "inst"; and an Entity it spawned.
