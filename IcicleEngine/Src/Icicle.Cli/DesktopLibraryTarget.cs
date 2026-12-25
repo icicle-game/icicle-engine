@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Reflection.PortableExecutable;
 using Icicle.Core;
+using Icicle.Host.Native;
 
 namespace Icicle.Cli;
 
@@ -18,14 +19,14 @@ internal readonly record struct DesktopLibraryTarget
             "win-x64" or "win-x86" or "win-arm64" => "win",
             "linux-x64" or "linux-arm64" or "linux-arm" => "linux",
             "osx-arm64" or "osx-x64" => "osx",
-            _ => throw Launch.UsageError($"Unsupported desktop RID '{rid}'."),
+            _ => throw CliFlagParser.UsageError($"Unsupported desktop RID '{rid}'."),
         };
     }
 
     public void ValidateProfile(PublishProfile profile)
     {
         if (profile == PublishProfile.Aot && Platform != Publish.PlatformSlug())
-            throw Launch.UsageError($"Native AOT cannot publish from {Publish.ResolveCurrentRid()} to {Rid}. Build on {Platform} or use --profile split with target libraries.");
+            throw CliFlagParser.UsageError($"Native AOT cannot publish from {Publish.ResolveCurrentRid()} to {Rid}. Build on {Platform} or use --profile split with target libraries.");
     }
 
     public string Name(string library) => Platform switch

@@ -630,7 +630,7 @@ public sealed class EditorCliTests : IDisposable
     }
 
     [Fact]
-    public async Task EditorShotDemoRendersDefaultAndSelectedPngsWithLlvmpipeAndLeavesNoTempDirs()
+    public async Task EditorShotDemoRendersDefaultSelectedAndFieldMenuPngsWithLlvmpipeAndLeavesNoTempDirs()
     {
         var prevBoundaries = Environment.GetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES");
         Environment.SetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES", "1");
@@ -648,7 +648,7 @@ public sealed class EditorCliTests : IDisposable
                     "editor-shot", "--demo",
                     "--out", outDir,
                     "--theme", "glacier",
-                    "--state", "default,selected",
+                    "--state", "default,selected,field-menu",
                     "--size", "1280x720",
                     "--adapter", "software",
                 ],
@@ -659,7 +659,7 @@ public sealed class EditorCliTests : IDisposable
             var payload = JsonNode.Parse(stdout.ToString())!.AsObject();
             Assert.True(payload["ok"]!.GetValue<bool>());
             var shots = payload["shots"]!.AsArray();
-            Assert.Equal(2, shots.Count);
+            Assert.Equal(3, shots.Count);
             Assert.Contains("cube", shots[1]!.AsObject()["selection"]!.AsArray().Select(static n => n!.GetValue<string>()));
 
             var defaultPath = Path.Combine(outDir, "glacier-default.png");
@@ -690,6 +690,11 @@ public sealed class EditorCliTests : IDisposable
             Assert.True(selStats.NonBlack > 100_000, $"Expected rich non-black pixels, got {selStats.NonBlack}.");
             Assert.True(selStats.UniqueColors > 128, $"Expected diverse rendered colors, got {selStats.UniqueColors}.");
             Assert.True(diffPixels > 100, $"Expected selected state to differ visually from default, got {diffPixels} differing pixels.");
+
+            // The same Entity is selected, so what differs is the open menu.
+            Assert.Contains("cube", shots[2]!.AsObject()["selection"]!.AsArray().Select(static n => n!.GetValue<string>()));
+            var menuPixels = CountDifferingPixels(selImg, NativePng.Decode(await File.ReadAllBytesAsync(Path.Combine(outDir, "glacier-field-menu.png"))));
+            Assert.True(menuPixels > 5_000, $"Expected an open field menu over the selected state, got {menuPixels} differing pixels.");
 
             var afterTemp = SnapshotEditorShotTempDirs();
             Assert.Empty(afterTemp.Except(beforeTemp, StringComparer.Ordinal));

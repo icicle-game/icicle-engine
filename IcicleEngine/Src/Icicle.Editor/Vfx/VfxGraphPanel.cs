@@ -466,18 +466,11 @@ public sealed class VfxGraphPanel : IEditorPanel
     }
 
     /// <summary>Follows component changes in <c>main</c> (null triggers full reread).</summary>
-    public void WorldChanged(AppSession app, IReadOnlySet<string>? components)
-    {
-        if (ReferenceEquals(app, _options.Main)) _session.Changed(components);
-    }
+    public void WorldChanged(AppSession app, IReadOnlySet<string>? components) => _session.Changed(app, components);
 
     /// <summary>Forgets the open asset and loads persisted node positions for the newly opened project.</summary>
     public Task OpenedAsync()
     {
-        EditorAsync.Track(_gestures.CancelAsync(), "vfx.cancel_gestures");
-        _selection = Selection<string>.Empty;
-        _selectedWire = null;
-        _gesture = null;
         _hoverPin = null;
         return _session.OpenedAsync();
     }

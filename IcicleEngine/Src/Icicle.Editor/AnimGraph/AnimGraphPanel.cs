@@ -230,8 +230,8 @@ public sealed class AnimGraphPanel : IEditorPanel
     // The canvas size Build draws for, as the last frame read it; Build never reads the tree itself.
     private (double Width, double Height) _canvas;
     private RuntimeSnapshot? _runtime;
-    private bool _pollingRuntime;
-    private double _lastPollMs = double.NegativeInfinity;
+    // Reads the target in the Play App, so it is forgotten whenever either changes; null without a Play session.
+    private readonly AppPoll? _runtimePoll;
     private int _version;
 
     public AnimGraphPanel(AnimGraphOptions options)
@@ -239,6 +239,7 @@ public sealed class AnimGraphPanel : IEditorPanel
         _options = options ?? throw new ArgumentNullException(nameof(options));
         options.Play?.OnEntered(PlayChanged);
         options.Play?.OnLeft(PlayChanged);
+        _runtimePoll = options.Play?.Game.Poll("animgraph.poll_runtime", RuntimePollIntervalMs, ReadRuntimeAsync, ApplyRuntime);
         _gestures = new FieldGestures(
             options.Now,
             () => _tokens?.Motion.Delay.KeyBurst ?? KeyBurstTracker.DefaultWindowMs);
@@ -295,10 +296,8 @@ public sealed class AnimGraphPanel : IEditorPanel
             Rebuild: Bump,
             Followed: next =>
             {
-                if (next is not ControllerTarget)
-                    _runtime = null;
-                else
-                    _lastPollMs = double.NegativeInfinity;
+                if (next is not ControllerTarget) _runtime = null;
+                _runtimePoll?.Forget();
             }));
     }
 
@@ -338,21 +337,13 @@ public sealed class AnimGraphPanel : IEditorPanel
     }
 
     /// <summary>Follows component changes in <c>main</c> (null triggers full reread).</summary>
-    public void WorldChanged(AppSession app, IReadOnlySet<string>? components)
-    {
-        if (ReferenceEquals(app, _options.Main)) _session.Changed(components);
-    }
+    public void WorldChanged(AppSession app, IReadOnlySet<string>? components) => _session.Changed(app, components);
 
     /// <summary>Resets open state and loads persisted per-layer node positions for the newly opened project.</summary>
     public Task OpenedAsync()
     {
-        EditorAsync.Track(_gestures.CancelAsync(), "animgraph.cancel_gestures");
-        _activeLayer = 0;
-        _selection = Selection<string>.Empty;
-        _selectedTransition = -1;
-        _gesture = null;
         _runtime = null;
-        _lastPollMs = double.NegativeInfinity;
+        _runtimePoll?.Forget();
         return _session.OpenedAsync();
     }
 
@@ -367,15 +358,7 @@ public sealed class AnimGraphPanel : IEditorPanel
             Bump();
         }
 
-        if (IsPlaying && Target is ControllerTarget ct && !_pollingRuntime)
-        {
-            var now = _options.Now();
-            if (_runtime is null || now - _lastPollMs >= RuntimePollIntervalMs)
-            {
-                _lastPollMs = now;
-                EditorAsync.Track(PollRuntimeAsync(ct), "animgraph.poll_runtime");
-            }
-        }
+        if (IsPlaying && Target is ControllerTarget) _runtimePoll?.Tick(_options.Now());
     }
 
     public EditorAnimGraphState State() =>
@@ -399,13 +382,11 @@ public sealed class AnimGraphPanel : IEditorPanel
 
     private TargetState? Target => _session.Target;
 
-    private AppSession ActiveSession() => _options.Play?.Shown ?? _options.Main;
-
     private void PlayChanged()
     {
         if (!IsPlaying)
             _runtime = null;
-        _lastPollMs = double.NegativeInfinity;
+        _runtimePoll?.Forget();
         Bump();
     }
 
@@ -446,32 +427,17 @@ public sealed class AnimGraphPanel : IEditorPanel
         _ => false,
     };
 
-    private async Task PollRuntimeAsync(ControllerTarget target)
+    // Only read while Play runs and the target is a controller.
+    private async Task<RuntimeSnapshot?> ReadRuntimeAsync() =>
+        ParseRuntimeSnapshot(await _options.Play!.Game.CallAsync(
+            "animation.controller_state",
+            new JsonObject { ["entity"] = ((ControllerTarget)Target!).Entity.DeepClone() }) as JsonObject);
+
+    private void ApplyRuntime(RuntimeSnapshot? next)
     {
-        if (_pollingRuntime) return;
-        var gen = _session.Generation;
-        _pollingRuntime = true;
-        try
-        {
-            var res = await ActiveSession().CallAsync(
-                "animation.controller_state",
-                new JsonObject { ["entity"] = target.Entity.DeepClone() }) as JsonObject;
-            if (gen != _session.Generation || !IsPlaying || Target is not { } current || !SameTarget(current, target)) return;
-            var next = ParseRuntimeSnapshot(res);
-            if ((next is null && _runtime is not null) || (next is not null && !next.ContentEquals(_runtime)))
-            {
-                _runtime = next;
-                Bump();
-            }
-        }
-        catch (Exception ex)
-        {
-            EditorAsync.ReportIfUnexpected("animgraph.poll_runtime", ex);
-        }
-        finally
-        {
-            _pollingRuntime = false;
-        }
+        if (next is null ? _runtime is null : next.ContentEquals(_runtime)) return;
+        _runtime = next;
+        Bump();
     }
 
     private static RuntimeSnapshot? ParseRuntimeSnapshot(JsonObject? obj)
@@ -524,20 +490,20 @@ public sealed class AnimGraphPanel : IEditorPanel
 
     private async Task SetRuntimeParameterAsync(string paramName, JsonNode value)
     {
-        if (!IsPlaying || Target is not ControllerTarget ct) return;
+        if (!IsPlaying || Target is not ControllerTarget ct || _options.Play is not { } play || _runtimePoll is not { } poll) return;
         var gen = _session.Generation;
         try
         {
-            await ActiveSession().CallAsync("animation.controller_set_param", new JsonObject
+            await play.Game.CallAsync("animation.controller_set_param", new JsonObject
             {
                 ["entity"] = ct.Entity.DeepClone(),
                 ["name"] = paramName,
                 ["value"] = value.DeepClone(),
             });
             if (gen != _session.Generation || !IsPlaying || Target is not { } current || !SameTarget(current, ct)) return;
-            _lastPollMs = double.NegativeInfinity;
-            if (!_pollingRuntime)
-                await PollRuntimeAsync(ct);
+            // A read begun before the change would answer with the old value.
+            poll.Forget();
+            await poll.PullAsync();
         }
         catch (Exception ex)
         {

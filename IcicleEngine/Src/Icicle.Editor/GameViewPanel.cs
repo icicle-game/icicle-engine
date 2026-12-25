@@ -55,7 +55,7 @@ public sealed class GameViewPanel : IEditorPanel
     private bool _inputToGame;
     private double _boxWidth;
     private double _boxHeight;
-    private double _polled = double.NegativeInfinity;
+    private readonly AppPoll _focusPoll;
     private int _version;
     private BuildContext? _built;
     private EditorCommandRegistry? _registry;
@@ -70,6 +70,7 @@ public sealed class GameViewPanel : IEditorPanel
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _statGroups = options.Stats ?? new StatGroups();
         _stats = new FrameStatsOverlay(options.Play.Game, "game.stats", _statGroups, Bump);
+        _focusPoll = options.Play.Main.Poll("game_view.poll_focus", FocusPollMs, ReadInputFocusAsync, ApplyInputFocus);
         options.Play.OnEntered(Bump);
         options.Play.OnLeft(() =>
         {
@@ -302,9 +303,7 @@ public sealed class GameViewPanel : IEditorPanel
             _stats.Frame(now, _showStats && frame.Visible);
         }
 
-        if (!_inputToGame || now - _polled < FocusPollMs) return;
-        _polled = now;
-        EditorAsync.Track(PollInputFocusAsync(), "game_view.poll_focus");
+        if (_inputToGame) _focusPoll.Tick(now);
     }
 
     private (double Top, double Right, double Bottom, double Left) ScreenInsets(double toolbar, GameFitResult fitted)
@@ -485,7 +484,7 @@ public sealed class GameViewPanel : IEditorPanel
                 ["rect"] = rect,
             });
             _inputToGame = true;
-            _polled = double.NegativeInfinity;
+            _focusPoll.Forget();
             Bump();
         }
         catch (Exception ex)
@@ -507,22 +506,17 @@ public sealed class GameViewPanel : IEditorPanel
         catch (Exception ex) { EditorAsync.ReportIfUnexpected("game_view.focus", ex); }
     }
 
-    private async Task PollInputFocusAsync()
+    private async Task<string?> ReadInputFocusAsync()
     {
-        try
-        {
-            var res = await _options.Play.Main.CallAsync("host.window", new JsonObject()) as JsonObject;
-            var appId = res?["inputFocus"] is JsonObject f && JsonNodeHelpers.TryGetString(f["appId"], out var id)
-                ? id
-                : null;
-            if (string.Equals(appId, _options.Play.Game.Id, StringComparison.Ordinal)) return;
-            if (_inputToGame)
-            {
-                _inputToGame = false;
-                Bump();
-            }
-        }
-        catch (Exception ex) { EditorAsync.ReportIfUnexpected("game_view.focus", ex); }
+        var res = await _options.Play.Main.CallAsync("host.window", new JsonObject()) as JsonObject;
+        return res?["inputFocus"] is JsonObject f && JsonNodeHelpers.TryGetString(f["appId"], out var id) ? id : null;
+    }
+
+    private void ApplyInputFocus(string? appId)
+    {
+        if (!_inputToGame || string.Equals(appId, _options.Play.Game.Id, StringComparison.Ordinal)) return;
+        _inputToGame = false;
+        Bump();
     }
 
     private void RunCommand(string id)

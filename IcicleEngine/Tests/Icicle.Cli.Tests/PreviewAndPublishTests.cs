@@ -164,7 +164,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Contains("ICICLE-START", html);
         Assert.Contains("location.reload()", html);
         Assert.Contains("icicle:failure", html);
-        foreach (var script in new[] { Publish.GenerateWebMainJs(), Publish.GenerateWebMainJs(threads: true), Publish.GenerateWebWorkerJs() })
+        foreach (var script in new[] { Publish.GenerateWebMainJs(), Publish.GenerateWebMainJs(wasmThreads: true), Publish.GenerateWebWorkerJs() })
         {
             Assert.DoesNotContain("err.message", script);
             Assert.DoesNotContain("ev.message", script);
@@ -333,7 +333,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.DoesNotContain("<RuntimeIdentifier>", webCsproj);
         Assert.DoesNotContain("Icicle.Importers.csproj", webCsproj);
 
-        var webAotThreaded = Publish.GenerateWebCsproj("MyGame", repo, codeDir, sources, includeImporters: false, profile: PublishProfile.Aot, threads: true);
+        var webAotThreaded = Publish.GenerateWebCsproj("MyGame", repo, codeDir, sources, includeImporters: false, profile: PublishProfile.Aot, wasmThreads: true);
         Assert.Contains("<RunAOTCompilation>true</RunAOTCompilation>", webAotThreaded);
         Assert.Contains("<WasmStripILAfterAOT>true</WasmStripILAfterAOT>", webAotThreaded);
         Assert.Contains("<WasmEnableThreads>true</WasmEnableThreads>", webAotThreaded);
@@ -773,8 +773,8 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Contains("icicle-text.wasm", workerWithText);
         Assert.Contains("BootAsync(bridgeUrl, textWasmUrl, rootUrl)", workerWithText);
 
-        await AssertJsModuleSyntaxAsync("main-single.mjs", Publish.GenerateWebMainJs(includeTextWasm: false, threads: false));
-        await AssertJsModuleSyntaxAsync("main-single-text.mjs", Publish.GenerateWebMainJs(includeTextWasm: true, threads: false));
+        await AssertJsModuleSyntaxAsync("main-single.mjs", Publish.GenerateWebMainJs(includeTextWasm: false, wasmThreads: false));
+        await AssertJsModuleSyntaxAsync("main-single-text.mjs", Publish.GenerateWebMainJs(includeTextWasm: true, wasmThreads: false));
         await AssertJsModuleSyntaxAsync("main-threads.mjs", mainJs);
         await AssertJsModuleSyntaxAsync("worker-notext.mjs", workerJs);
         await AssertJsModuleSyntaxAsync("worker-text.mjs", workerWithText);

@@ -72,10 +72,10 @@ public sealed class ActiveEntityFollow<TTarget> where TTarget : class
     /// <summary>Reads the target again on the next <see cref="Frame"/>.</summary>
     public void Refresh() => _followed = string.Empty;
 
-    /// <summary>Components changed in the Edit App (<see langword="null"/>: any).</summary>
-    public void Changed(IReadOnlySet<string>? components)
+    /// <summary>Components of <paramref name="app"/> changed (<see langword="null"/>: any); only the Edit App's matter.</summary>
+    public void Changed(AppSession app, IReadOnlySet<string>? components)
     {
-        if (components is null || components.Overlaps(_options.Reader.Components))
+        if (ReferenceEquals(app, _options.Main) && (components is null || components.Overlaps(_options.Reader.Components)))
             Refresh();
     }
 
@@ -122,7 +122,7 @@ public sealed class ActiveEntityFollow<TTarget> where TTarget : class
 /// <param name="ReadLayout">Decodes one asset's stored table (<see langword="null"/>: a fresh layout).</param>
 /// <param name="WriteLayout">Encodes one asset's layout; an empty table is not stored.</param>
 /// <param name="File">The Store's file name, which the toast for a failed read names.</param>
-/// <param name="Switching">Runs before a different asset opens, so the Panel drops its gestures and selection.</param>
+/// <param name="Switching">Runs before a different asset or a Project opens, so the Panel drops its gestures and selection.</param>
 /// <param name="Followed">Runs after each current read of the target, before an auto-link opens anything.</param>
 public sealed record LinkedAssetSessionOptions<TTarget, TDoc, TLayout>(
     string Name,
@@ -223,11 +223,12 @@ public sealed class LinkedAssetSession<TTarget, TDoc, TLayout>
     public void Refresh() => _follow.Refresh();
 
     /// <inheritdoc cref="ActiveEntityFollow{TTarget}.Changed"/>
-    public void Changed(IReadOnlySet<string>? components) => _follow.Changed(components);
+    public void Changed(AppSession app, IReadOnlySet<string>? components) => _follow.Changed(app, components);
 
     /// <summary>A Project opened: closes the asset, forgets the target, and reads the Project's layouts and recent list.</summary>
     public async Task OpenedAsync()
     {
+        _options.Switching();
         var generation = ++_storeGeneration;
         _unreadable = false;
         _follow.Opened();

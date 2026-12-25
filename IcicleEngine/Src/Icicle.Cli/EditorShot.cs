@@ -362,7 +362,7 @@ public static class EditorShot
         var unknown = states.Where(s => !StateHandlers.ContainsKey(s)).ToArray();
         if (unknown.Length > 0)
         {
-            throw Launch.UsageError(
+            throw CliFlagParser.UsageError(
                 $"Unknown editor state \"{string.Join("\", \"", unknown)}\"; use {string.Join(", ", Launch.EditorShotStates)}.");
         }
     }
@@ -669,9 +669,10 @@ public static class EditorShot
                     await editor.CallAsync("app.step", new JsonObject(), ct).ConfigureAwait(false);
                     await Task.Delay(10, ct).ConfigureAwait(false);
                 }
-                var (x, y) = await CenterOfAsync(editor, "slider", nodes =>
-                    nodes.FirstOrDefault(n => StrEq(n["role"], "slider") && TryStr(n["id"], out var id) && id.Contains("/inspector-body/", StringComparison.Ordinal)), ct).ConfigureAwait(false);
+                var (x, y) = await CenterOfAsync(editor, "textbox", nodes =>
+                    nodes.FirstOrDefault(n => StrEq(n["role"], "textbox") && TryStr(n["id"], out var id) && id.Contains("/inspector-body/", StringComparison.Ordinal)), ct).ConfigureAwait(false);
                 var scale = await ReadScaleAsync(editor, ct).ConfigureAwait(false);
+                // Onto the field's label, left of its first number box.
                 var rx = x - 80.0 * scale;
                 await SendInputAsync(editor, [Pointer("down", rx, y, button: 2), Pointer("up", rx, y, button: 2)], ct).ConfigureAwait(false);
             },

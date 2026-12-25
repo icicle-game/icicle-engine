@@ -44,7 +44,7 @@ public static class ThemeCommand
         string? configDir = null,
         CancellationToken cancellationToken = default)
     {
-        var bag = Launch.ParseArgs(args, Launch.ThemeFlags);
+        var bag = CliFlagParser.ParseArgs(args, Launch.ThemeFlags);
         var asJson = bag.GetBool("json");
         var action = bag.Positionals.Count > 0 ? bag.Positionals[0] : null;
         var target = bag.Positionals.Count > 1 ? bag.Positionals[1] : null;
@@ -83,7 +83,7 @@ public static class ThemeCommand
         }
 
         if (!string.Equals(action, "check", StringComparison.Ordinal) || target is null || hasExtra)
-            throw Launch.UsageError("Name list, check <id | file.toml>, or init <id>.");
+            throw CliFlagParser.UsageError("Name list, check <id | file.toml>, or init <id>.");
 
         var files = (await LoadUserThemesAsync(store, cancellationToken).ConfigureAwait(false)).ToList();
         var isFile = target.EndsWith(".toml", StringComparison.OrdinalIgnoreCase);
@@ -92,7 +92,7 @@ public static class ThemeCommand
         {
             var fullPath = Path.GetFullPath(target);
             if (!File.Exists(fullPath))
-                throw Launch.UsageError($"Theme file not found: \"{target}\".");
+                throw CliFlagParser.UsageError($"Theme file not found: \"{target}\".");
             id = Path.GetFileNameWithoutExtension(fullPath);
             var text = await File.ReadAllTextAsync(fullPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
             files.RemoveAll(f => string.Equals(f.Id, id, StringComparison.Ordinal));
@@ -104,7 +104,7 @@ public static class ThemeCommand
         var found = resolved.FirstOrDefault(e =>
             string.Equals(e.Id, id, StringComparison.Ordinal) && (!isFile || e.Source == ThemeSource.User));
         if (found is null)
-            throw Launch.UsageError($"No Theme \"{id}\"; icicle theme list lists them.");
+            throw CliFlagParser.UsageError($"No Theme \"{id}\"; icicle theme list lists them.");
 
         if (asJson)
         {
@@ -145,12 +145,12 @@ public static class ThemeCommand
         CancellationToken ct)
     {
         if (!UserThemeCodec.IsValidThemeId(id))
-            throw Launch.UsageError($"Invalid theme id \"{id}\". Use lowercase letters, digits, and hyphens starting with a letter or digit.");
+            throw CliFlagParser.UsageError($"Invalid theme id \"{id}\". Use lowercase letters, digits, and hyphens starting with a letter or digit.");
         if (UiThemes.BuiltinTheme(id) is not null)
-            throw Launch.UsageError($"\"{id}\" is a built-in theme id; choose another id.");
+            throw CliFlagParser.UsageError($"\"{id}\" is a built-in theme id; choose another id.");
 
         var parentId = bag.GetString("extends");
-        var modeArg = Launch.OneOf("mode", bag.GetString("mode"), ["dark", "light"]);
+        var modeArg = CliFlagParser.OneOf("mode", bag.GetString("mode"), ["dark", "light"]);
         var displayName = bag.GetString("name") ?? id;
         var outFile = bag.GetString("out");
 
@@ -161,7 +161,7 @@ public static class ThemeCommand
             var catalog = UserThemeCodec.ResolveThemeCatalog(userFiles);
             var parent = catalog.FirstOrDefault(e => string.Equals(e.Id, parentId, StringComparison.Ordinal));
             if (parent is null)
-                throw Launch.UsageError($"Unknown parent theme \"{parentId}\"; icicle theme list lists them.");
+                throw CliFlagParser.UsageError($"Unknown parent theme \"{parentId}\"; icicle theme list lists them.");
             var doc = new JsonObject
             {
                 ["name"] = displayName,
@@ -183,14 +183,14 @@ public static class ThemeCommand
         {
             writtenPath = Path.GetFullPath(outFile);
             if (File.Exists(writtenPath))
-                throw Launch.UsageError($"Theme file \"{outFile}\" already exists.");
+                throw CliFlagParser.UsageError($"Theme file \"{outFile}\" already exists.");
             await AtomicFile.WriteWholeAsync(writtenPath, Encoding.UTF8.GetBytes(toml), ct).ConfigureAwait(false);
         }
         else
         {
             var targetPath = Path.Combine(store.ThemesDir, $"{id}.toml");
             if (File.Exists(targetPath))
-                throw Launch.UsageError($"Theme \"{id}\" already exists at \"{targetPath}\".");
+                throw CliFlagParser.UsageError($"Theme \"{id}\" already exists at \"{targetPath}\".");
             writtenPath = await store.WriteThemeAsync(id, toml, ct).ConfigureAwait(false);
         }
 

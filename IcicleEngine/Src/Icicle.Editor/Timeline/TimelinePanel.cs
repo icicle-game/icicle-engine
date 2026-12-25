@@ -1318,10 +1318,7 @@ public sealed class TimelinePanel : IEditorPanel
     }
 
     /// <summary>Follows component changes in <c>main</c> (null triggers full reread).</summary>
-    public void WorldChanged(AppSession app, IReadOnlySet<string>? components)
-    {
-        if (ReferenceEquals(app, _options.Main)) _follow.Changed(components);
-    }
+    public void WorldChanged(AppSession app, IReadOnlySet<string>? components) => _follow.Changed(app, components);
 
     /// <summary>Snapshot exposed via <c>editor.state</c>.</summary>
     public EditorTimelineState State() =>

@@ -362,8 +362,7 @@ public sealed class CacheCodeDocumentTests
             CancelGestures: () => Task.CompletedTask,
             Status: r => receipts.Add(r(MessageCatalog.EnUs)),
             Toast: t => toasts.Add(t),
-            Dismiss: k => dismissed.Add(k),
-            BuildWaitMs: 1));
+            Dismiss: k => dismissed.Add(k)));
 
         // The rebuild of the changed code is waited for however long it takes.
         var current = code.CurrentAsync();
@@ -402,7 +401,7 @@ public sealed class CacheCodeDocumentTests
             {
                 "host.apps" => Task.FromResult<JsonNode?>(new JsonArray(
                     (JsonNode)new JsonObject { ["appId"] = "main", ["instance"] = "i1", ["codeChanges"] = codeChanges })),
-                "host.rebuild_app" => throw new IcicleError(IcicleErrorCodes.Timeout, "host.rebuild_app timed out"),
+                "host.rebuild_app" => throw new IcicleError(IcicleErrorCodes.MethodFailed, "The App \"main\" changed during rebuild."),
                 _ => Task.FromResult<JsonNode?>(null),
             }),
             Selection: new SelectionModel(),
@@ -417,11 +416,76 @@ public sealed class CacheCodeDocumentTests
             Dismiss: _ => { }));
 
         var failed = await Assert.ThrowsAsync<CommandException>(() => code.CurrentAsync());
-        Assert.Equal("host.rebuild_app timed out", failed.Toast.Detail);
+        Assert.Equal("The App \"main\" changed during rebuild.", failed.Toast.Detail);
         Assert.Null(code.LastError);
 
         // Only the rebuild a call waited for refuses it: the next call starts no rebuild of the same code and returns.
         await code.CurrentAsync();
+    }
+
+    [Fact]
+    public async Task ProjectRebuildStartsOnlyOnceTheRebuildInFlightEnded()
+    {
+        var attempts = 0;
+        var building = new TaskCompletionSource<JsonNode?>();
+        var selection = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions(
+            Id: "main",
+            Connect: _ => FakeTransport((method, _) => method switch
+            {
+                "host.apps" => Task.FromResult<JsonNode?>(new JsonArray(
+                    (JsonNode)new JsonObject { ["appId"] = "main", ["instance"] = "i1", ["codeChanges"] = 1 })),
+                "host.rebuild_app" => ++attempts == 1 ? building.Task : Task.FromResult<JsonNode?>(null),
+                _ => Task.FromResult<JsonNode?>(null),
+            }),
+            Selection: selection,
+            Now: () => 0.0));
+        var code = new GameCode(new GameCodeOptions(
+            Main: main,
+            Ready: () => true,
+            Refused: () => null,
+            CancelGestures: () => Task.CompletedTask,
+            Status: _ => { },
+            Toast: _ => { },
+            Dismiss: _ => { }));
+        var services = new CorePanelTestHarness.StubServices(selection, (_, m, p) => main.CallAsync(m, p));
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        code.Register(registry);
+
+        code.Frame(0.0);
+        Assert.True(code.IsBuilding);
+        var byHand = registry.RunAsync("project.rebuild");
+        await Task.WhenAny(byHand, Task.Delay(100));
+        Assert.Equal(1, attempts);
+
+        building.SetResult(null);
+        Assert.True((await byHand).Ok);
+        Assert.Equal(2, attempts);
+    }
+
+    private sealed class DeadlineTransport(Dictionary<string, bool> deadlines) : IInProcessRpcTransport
+    {
+        public Task<string?> SendAsync(string request, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<JsonNode?> CallNodeAsync(string method, JsonNode? parameters = null, CancellationToken cancellationToken = default)
+        {
+            deadlines[method] = cancellationToken.CanBeCanceled;
+            return Task.FromResult<JsonNode?>(null);
+        }
+    }
+
+    [Fact]
+    public async Task ARebuildOfAnAppMayTakeAnyTimeWhileOtherCallsKeepTheirDeadline()
+    {
+        var deadlines = new Dictionary<string, bool>(StringComparer.Ordinal);
+        var transport = new DeadlineTransport(deadlines);
+        var main = new AppSession(new AppSessionOptions("main", _ => transport.SendAsync, new SelectionModel(), () => 0.0));
+
+        await main.CallAsync("host.rebuild_app", new JsonObject { ["appId"] = "main" });
+        await main.CallAsync("host.apps");
+
+        Assert.False(deadlines["host.rebuild_app"]);
+        Assert.True(deadlines["host.apps"]);
     }
 
     [Fact]

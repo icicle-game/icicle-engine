@@ -23,15 +23,13 @@ Execute all three waves of modernization while keeping zero unvetted third-party
 - Every template, example, and newly created project (`icicle new`) ships with a minimal SDK-style `<ProjectName>.csproj` referencing the engine assemblies for full VS Code C# Dev Kit / Rider / Visual Studio IntelliSense, analyzer diagnostics, and F5 debugging.
 - `RoslynGameLoader` remains supported for instant runtime script hot reload, augmented with static `PortableExecutableReference` caching and incremental `SyntaxTree` updates.
 - `icicle publish` replaces regex/brace-counting entry discovery with Roslyn syntax-tree inspection and persists build artifacts under `<project>/.icicle/publish-cache/` instead of ephemeral `/tmp` directories.
-- Published bundles apply `InvariantGlobalization=true`, `StripSymbols=true`, `DebuggerSupport=false`, `EventSourceSupport=false`, `PublishTrimmed=true` (including `--no-aot`), and link only the engine plugins and fonts used by the project.
+- Published bundles apply `InvariantGlobalization=true`, `StripSymbols=true`, `DebuggerSupport=false`, `EventSourceSupport=false`, `PublishTrimmed=true` (`false` for the desktop `split` profile), and link only the engine plugins and fonts used by the project.
 
 ### 4. WebAssembly Publishing Profiles & Browser Runtime
 - Empirical probe on `.NET 11.0.100` (`Microsoft.NET.Runtime.Emscripten.6.0.2.Sdk.linux-x64`) confirmed `RunAOTCompilation=true` + `WasmStripILAfterAOT=true` + `InvariantGlobalization=true` + `<NativeFileReference>` succeeds cleanly (`-msimd128 -fwasm-exceptions -O2`, cold probe 45 s, `1.3 MB .br` `dotnet.native.wasm`).
-- `icicle publish --target web` adds `--profile release|fast` (defaulting to `release` for production SIMD Wasm AOT; `--no-aot` maps to `--profile fast` to match desktop publishing):
-  - `--profile fast`: Mono IL interpreter (`RunAOTCompilation=false`), `PublishTrimmed=true`, `InvariantGlobalization=true`, on-demand plugins/fonts (~seconds).
-  - `--profile release`: Full LLVM Wasm AOT (`RunAOTCompilation=true`, `WasmStripILAfterAOT=true`), SIMD128, `PublishTrimmed=true`, `InvariantGlobalization=true`, on-demand plugins/fonts.
+- `icicle publish --target web` has one profile, `--profile aot`, the default: full LLVM Wasm AOT (`RunAOTCompilation=true`, `WasmStripILAfterAOT=true`), SIMD128, `PublishTrimmed=true`, `InvariantGlobalization=true`, on-demand plugins/fonts. `--profile split` is desktop only and refused.
   - `--wasm-threads`: Optional `WasmEnableThreads=true` for COOP/COEP multi-threaded Dedicated Worker execution (`OffscreenCanvas` supported via worker bootstrap; `BrowserHost` accurately detects `WorkerGlobalScope` and compile-time thread capability instead of `!IsBrowser()`). (Amended: renamed from `--threads` and rejected for desktop, Android and iOS, so every other `--threads` stays a Task Pool worker count `<n>`; the Editor's `project.publish` key is `wasmThreads`.)
-- Browser text shaping keeps sandboxed `IcicleEngine/Native/Wasm/icicle-text.wasm` compatible with both `fast` and `release` profiles, fixing the per-call `new WebAssembly.Instance` bug in `textProbeFace` and switching `Shape`/`Rasterize` to persistent scratch memory + `JSType.MemoryView`.
+- Browser text shaping keeps sandboxed `IcicleEngine/Native/Wasm/icicle-text.wasm` outside `dotnet.native.wasm`, fixing the per-call `new WebAssembly.Instance` bug in `textProbeFace` and switching `Shape`/`Rasterize` to persistent scratch memory + `JSType.MemoryView`.
 
 ### 5. Idiomatic C# Repository Layout & `PascalCase` Naming
 - The outer repository root holds ONLY non-implementation items (`docs/`, `README.md`, `AGENTS.md`, `CLAUDE.md`, `GLOSSARY.md`, dotfiles, and future root docs such as `LICENSE` or `CHANGELOG.md` without a rigid root allowlist).
@@ -51,4 +49,4 @@ Execute all three waves of modernization while keeping zero unvetted third-party
 ## Consequences
 
 - Significant GC allocation drop (target 80–95% in ECS/Animation/Physics/Extract hot paths), multi-core importer & baker speedups, smaller Web/Desktop bundles (eliminating ~792 KB `.br` ICU + optional 2.10 MB `.br` CJK font + unused plugins), one fewer native shared library (`-2,695` LOC C++), and native C# IDE/F5 developer ergonomics.
-- `icicle publish --target web` uses `--profile release` by default and accepts `--profile fast` (or `--no-aot`, matching `--target desktop`) for rapid iteration and unit tests.
+- `icicle publish --target web` always runs the full AOT compilation, so there is no fast web build for iteration; `--target desktop` accepts `--profile aot` (default) and `--profile split`.

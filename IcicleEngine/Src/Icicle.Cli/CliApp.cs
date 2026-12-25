@@ -113,7 +113,7 @@ public static class CliApp
         sb.Append($"{cmd.Summary}\n");
         if (cmd.Flags is { Count: > 0 })
         {
-            sb.Append(Launch.FormatFlagsUsage(cmd.Flags));
+            sb.Append(CliFlagParser.FormatUsage(cmd.Flags));
             sb.Append('\n');
         }
         return sb.ToString();
@@ -160,10 +160,10 @@ public static class CliApp
             if (!Commands.TryGetValue(name, out var cmd))
             {
                 var allNames = CommandList.Select(static c => c.Name).ToArray();
-                throw Launch.UsageError($"Unknown command \"{name}\"; use {Launch.OrList(allNames)}.");
+                throw CliFlagParser.UsageError($"Unknown command \"{name}\"; use {CliFlagParser.OrList(allNames)}.");
             }
 
-            if (Launch.HasHelpFlag(rest))
+            if (CliFlagParser.HasHelpFlag(rest))
             {
                 await io.Stdout.WriteAsync(CommandUsage(cmd)).ConfigureAwait(false);
                 await io.Stdout.FlushAsync(cancellationToken).ConfigureAwait(false);
@@ -301,16 +301,16 @@ public static class CliApp
         CliAppOptions opts,
         CancellationToken ct)
     {
-        var bag = Launch.ParseArgs(args, Launch.RpcFlags);
+        var bag = CliFlagParser.ParseArgs(args, Launch.RpcFlags);
         if (bag.Positionals.Count == 0)
-            throw Launch.UsageError("Name the method, as in `icicle rpc app.info`.");
+            throw CliFlagParser.UsageError("Name the method, as in `icicle rpc app.info`.");
         if (bag.Positionals.Count > 2)
-            throw Launch.UsageError($"Unexpected arguments: {string.Join(' ', bag.Positionals.Skip(2))}.");
+            throw CliFlagParser.UsageError($"Unexpected arguments: {string.Join(' ', bag.Positionals.Skip(2))}.");
 
         var method = bag.Positionals[0];
         var fromStdin = bag.GetBool("stdin");
         if (fromStdin && bag.Positionals.Count > 1)
-            throw Launch.UsageError("Give params JSON either as an argument or via --stdin, not both.");
+            throw CliFlagParser.UsageError("Give params JSON either as an argument or via --stdin, not both.");
 
         string paramsJson;
         if (fromStdin)
@@ -330,13 +330,13 @@ public static class CliApp
         }
         catch (JsonException ex)
         {
-            throw Launch.UsageError($"The params are not JSON: {ex.Message}");
+            throw CliFlagParser.UsageError($"The params are not JSON: {ex.Message}");
         }
 
         if (parsedParams is not JsonObject paramsObj)
-            throw Launch.UsageError("The params must be a JSON object.");
+            throw CliFlagParser.UsageError("The params must be a JSON object.");
 
-        var timeoutMs = Launch.WholeNumber("timeout", bag.GetString("timeout"));
+        var timeoutMs = CliFlagParser.WholeNumber("timeout", bag.GetString("timeout"));
         TimeSpan? timeout = timeoutMs.HasValue ? TimeSpan.FromMilliseconds(timeoutMs.Value) : null;
         var url = bag.GetString("url", DefaultRpcUrl)!;
         var project = bag.GetString("project", ".")!;
@@ -356,7 +356,7 @@ public static class CliApp
         CliAppOptions opts,
         CancellationToken ct)
     {
-        var bag = Launch.ParseArgs(args, Launch.SchemaFlags);
+        var bag = CliFlagParser.ParseArgs(args, Launch.SchemaFlags);
         var appFlags = Launch.ParseAppFlags(bag);
         var target = Launch.GameOf(bag.Positionals);
         var outFile = bag.GetString("out");
@@ -379,7 +379,7 @@ public static class CliApp
             {
                 var full = Path.GetFullPath(target);
                 if (!File.Exists(full))
-                    throw Launch.UsageError($"Cannot load the Game \"{target}\": path does not exist.");
+                    throw CliFlagParser.UsageError($"Cannot load the Game \"{target}\": path does not exist.");
                 codeRoot = full;
                 entryFull = full;
                 hostRoot = Path.GetDirectoryName(full);
@@ -438,10 +438,10 @@ public static class CliApp
         CliAppOptions opts,
         CancellationToken ct)
     {
-        var bag = Launch.ParseArgs(args, []);
+        var bag = CliFlagParser.ParseArgs(args, []);
         if (bag.Positionals.Count != 2)
         {
-            throw Launch.UsageError(
+            throw CliFlagParser.UsageError(
                 "Name two Run Results made with --hash-every (or two run output directories), as in `icicle diff a.json b.json`.");
         }
 
@@ -489,7 +489,7 @@ public static class CliApp
         }
         else if (File.Exists(reportA) != File.Exists(reportB))
         {
-            throw Launch.UsageError("Only one of the two run directories contains report.json.");
+            throw CliFlagParser.UsageError("Only one of the two run directories contains report.json.");
         }
 
         var pngsA = ListRelativePngs(fullA);
@@ -571,7 +571,7 @@ public static class CliApp
         CliAppOptions opts,
         CancellationToken ct)
     {
-        var bag = Launch.ParseArgs(args, Launch.BakeFlags);
+        var bag = CliFlagParser.ParseArgs(args, Launch.BakeFlags);
         var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
         var outDir = bag.GetString("out") ?? Path.Combine(dir, "dist");
         var buildTimestamp = ParseOptionalTimestamp(bag.GetString("timestamp"));
@@ -594,7 +594,7 @@ public static class CliApp
         CliAppOptions opts,
         CancellationToken ct)
     {
-        var bag = Launch.ParseArgs(args, Launch.PublishFlags);
+        var bag = CliFlagParser.ParseArgs(args, Launch.PublishFlags);
         var targetText = bag.GetString("target", "desktop")!;
         PublishTarget target = targetText switch
         {
@@ -602,17 +602,17 @@ public static class CliApp
             "web" => PublishTarget.Web,
             "android" => PublishTarget.Android,
             "ios" => PublishTarget.Ios,
-            _ => throw Launch.UsageError($"Unknown publish target \"{targetText}\"; use desktop or web for bundles, android or ios for native projects."),
+            _ => throw CliFlagParser.UsageError($"Unknown publish target \"{targetText}\"; use desktop or web for bundles, android or ios for native projects."),
         };
 
         if (target is PublishTarget.Android or PublishTarget.Ios && bag.GetString("profile") is not null)
-            throw Launch.UsageError("Mobile targets export a native project. Omit --profile.");
-        var profileText = Launch.OneOf("profile", bag.GetString("profile"), ["aot", "split"]);
+            throw CliFlagParser.UsageError("Mobile targets export a native project. Omit --profile.");
+        var profileText = CliFlagParser.OneOf("profile", bag.GetString("profile"), ["aot", "split"]);
         var profile = profileText switch
         {
             "split" => PublishProfile.Split,
             "aot" or null => PublishProfile.Aot,
-            _ => throw Launch.UsageError($"Unknown publish profile \"{profileText}\"; use aot or split."),
+            _ => throw CliFlagParser.UsageError($"Unknown publish profile \"{profileText}\"; use aot or split."),
         };
         var rid = bag.GetString("rid");
 
@@ -647,9 +647,9 @@ public static class CliApp
         CliAppOptions opts,
         CancellationToken ct)
     {
-        var bag = Launch.ParseArgs(args, Launch.PatchFlags);
+        var bag = CliFlagParser.ParseArgs(args, Launch.PatchFlags);
         var basePath = bag.GetString("base");
-        var outPath = bag.GetString("out") ?? throw Launch.UsageError("Missing required flag --out <dir|pack.icpak>.");
+        var outPath = bag.GetString("out") ?? throw CliFlagParser.UsageError("Missing required flag --out <dir|pack.icpak>.");
         var includeAssets = bag.GetList("asset");
         var includeAssemblies = bag.GetList("assembly");
         var deleteEntries = bag.GetList("delete");
@@ -684,9 +684,9 @@ public static class CliApp
         CancellationToken ct)
     {
         _ = opts;
-        var bag = Launch.ParseArgs(args, Launch.PreviewFlags);
+        var bag = CliFlagParser.ParseArgs(args, Launch.PreviewFlags);
         var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
-        var port = Launch.WholeInt32("port", bag.GetString("port")) ?? 4173;
+        var port = CliFlagParser.WholeInt32("port", bag.GetString("port")) ?? 4173;
         var host = bag.GetString("host", "127.0.0.1")!;
 
         await using var server = await PreviewServer.StartAsync(new PreviewServerOptions(dir, host, port), ct).ConfigureAwait(false);
@@ -701,14 +701,14 @@ public static class CliApp
         CliAppOptions opts,
         CancellationToken ct)
     {
-        var bag = Launch.ParseArgs(args, Launch.IdsFlags);
+        var bag = CliFlagParser.ParseArgs(args, Launch.IdsFlags);
         var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
         var isList = bag.GetBool("list");
         var isCheck = bag.GetBool("check");
         var isFix = bag.GetBool("fix");
         var selected = (isList ? 1 : 0) + (isCheck ? 1 : 0) + (isFix ? 1 : 0);
         if (selected > 1)
-            throw Launch.UsageError("Give one of --list, --check and --fix.");
+            throw CliFlagParser.UsageError("Give one of --list, --check and --fix.");
 
         var extraPlugins = opts.OfflineAssetPlugins ?? CliEnginePlugins.OfflineAssets;
         if (isList)
@@ -741,10 +741,10 @@ public static class CliApp
         CliAppOptions opts,
         CancellationToken ct)
     {
-        var bag = Launch.ParseArgs(args, Launch.NewFlags);
+        var bag = CliFlagParser.ParseArgs(args, Launch.NewFlags);
         var given = Launch.ProjectDirOf(bag.Positionals);
         if (string.IsNullOrEmpty(given))
-            throw Launch.UsageError("Name the new Project's directory, as in `icicle new my-game`.");
+            throw CliFlagParser.UsageError("Name the new Project's directory, as in `icicle new my-game`.");
 
         var template = bag.GetString("template", "3d")!;
         var roots = opts.TemplateRoots ?? CliProjectSession.DefaultTemplateRoots(opts.RepoRoot);
@@ -758,10 +758,10 @@ public static class CliApp
         if (!copied.IsOk)
         {
             if (copied.FailureReason == CopyProjectTemplateFailureReason.NotEmpty)
-                throw Launch.UsageError($"\"{given}\" is not empty.");
+                throw CliFlagParser.UsageError($"\"{given}\" is not empty.");
             var near = RegistryRules.Closest(template, copied.Available);
             var choices = near.Count > 0 ? near : copied.Available;
-            throw Launch.UsageError($"Unknown template \"{template}\"; use {Launch.OrList(choices)}.");
+            throw CliFlagParser.UsageError($"Unknown template \"{template}\"; use {CliFlagParser.OrList(choices)}.");
         }
 
         var payload = new JsonObject
@@ -859,7 +859,7 @@ public static class CliApp
         if (raw is null)
             return null;
         if (!ContentPack.TryParseBuildTimestamp(raw, out var ts))
-            throw Launch.UsageError($"Invalid --timestamp \"{raw}\"; expected a positive 64-bit integer (Int64).");
+            throw CliFlagParser.UsageError($"Invalid --timestamp \"{raw}\"; expected a positive 64-bit integer (Int64).");
         return ts;
     }
 

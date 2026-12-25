@@ -282,7 +282,7 @@ public static partial class Launch
 
     public static IReadOnlyList<FlagSpec> NewFlags { get; } =
     [
-        new("template", $"{OrList(ProjectTemplates.Select(t => t.Slug).ToArray())}; 3d by default", "<name>"),
+        new("template", $"{CliFlagParser.OrList(ProjectTemplates.Select(t => t.Slug).ToArray())}; 3d by default", "<name>"),
     ];
 
     public static IReadOnlyList<FlagSpec> ThemeFlags { get; } =
@@ -312,14 +312,6 @@ public static partial class Launch
         new("compare", "Compares results against a previously saved JSON benchmark report", "<baseline.json>"),
     ];
 
-    public static IcicleError UsageError(string message) => CliFlagParser.UsageError(message);
-
-    public static string OrList(IReadOnlyList<string> choices) => CliFlagParser.OrList(choices);
-
-    public static string FormatFlagsUsage(IReadOnlyList<FlagSpec> flags) => CliFlagParser.FormatUsage(flags);
-
-    public static bool HasHelpFlag(IReadOnlyList<string> args) => CliFlagParser.HasHelpFlag(args);
-
     /// <summary>Turns bare <c>--http</c> (not followed by <c>[host:]port</c>) into <c>--http=15710</c>.</summary>
     public static string[] WithHttpDefault(IReadOnlyList<string> args)
     {
@@ -343,38 +335,23 @@ public static partial class Launch
         return result;
     }
 
-    public static ParsedFlagBag ParseArgs(IReadOnlyList<string> args, IReadOnlyList<FlagSpec> specs) =>
-        CliFlagParser.ParseArgs(args, specs);
-
     public static string? ProjectDirOf(IReadOnlyList<string> positionals)
     {
         if (positionals.Count > 1)
-            throw UsageError($"Unexpected arguments after the Project: {string.Join(' ', positionals.Skip(1))}.");
+            throw CliFlagParser.UsageError($"Unexpected arguments after the Project: {string.Join(' ', positionals.Skip(1))}.");
         return positionals.Count == 1 ? positionals[0] : null;
     }
 
     public static string GameOf(IReadOnlyList<string> positionals)
     {
         if (positionals.Count == 0)
-            throw UsageError("Name the Game module or Project directory, as in `icicle run Game.cs`.");
+            throw CliFlagParser.UsageError("Name the Game module or Project directory, as in `icicle run Game.cs`.");
         if (positionals.Count > 1)
-            throw UsageError($"Unexpected arguments after the Game: {string.Join(' ', positionals.Skip(1))}.");
+            throw CliFlagParser.UsageError($"Unexpected arguments after the Game: {string.Join(' ', positionals.Skip(1))}.");
         return positionals[0];
     }
 
-    public static long? WholeNumber(string flag, string? text) => CliFlagParser.WholeNumber(flag, text);
-
-    public static int? WholeInt32(string flag, string? text) => CliFlagParser.WholeInt32(flag, text);
-
-    public static double? PositiveSeconds(string flag, string? text) => CliFlagParser.PositiveSeconds(flag, text);
-
-    public static double NumberIn(string flag, string text, double min, double max) =>
-        CliFlagParser.NumberIn(flag, text, min, max);
-
-    public static string? OneOf(string flag, string? text, IReadOnlyList<string> choices) =>
-        CliFlagParser.OneOf(flag, text, choices);
-
-    public static double ParseUiScale(string flag, string text) => NumberIn(flag, text, 0.75, 2.0);
+    public static double ParseUiScale(string flag, string text) => CliFlagParser.NumberIn(flag, text, 0.75, 2.0);
 
     public static HttpServeOptions? ParseHttp(ParsedFlagBag bag)
     {
@@ -391,14 +368,14 @@ public static partial class Launch
             !int.TryParse(m.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var port) ||
             port > 65535)
         {
-            throw UsageError($"--http takes [host:]port, not \"{text}\".");
+            throw CliFlagParser.UsageError($"--http takes [host:]port, not \"{text}\".");
         }
         var host = m.Groups[1].Success ? m.Groups[1].Value : string.Empty;
         if (host.Length > 0 &&
             !string.Equals(host, "127.0.0.1", StringComparison.Ordinal) &&
             !string.Equals(host, "localhost", StringComparison.Ordinal))
         {
-            throw UsageError($"--http serves only this machine, at 127.0.0.1, not \"{host}\".");
+            throw CliFlagParser.UsageError($"--http serves only this machine, at 127.0.0.1, not \"{host}\".");
         }
         return port;
     }
@@ -407,7 +384,7 @@ public static partial class Launch
     {
         var m = ShotRegex().Match(text);
         if (!m.Success || !int.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var frame))
-            throw UsageError($"--shot takes <frame>[:name], not \"{text}\".");
+            throw CliFlagParser.UsageError($"--shot takes <frame>[:name], not \"{text}\".");
         var name = m.Groups[2].Success ? m.Groups[2].Value : null;
         return new ShotRequest(frame, name);
     }
@@ -420,13 +397,10 @@ public static partial class Launch
             !double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var ratio) ||
             !(threshold >= 0.0 && double.IsFinite(threshold) && ratio >= 0.0 && double.IsFinite(ratio)))
         {
-            throw UsageError($"--tolerance takes <threshold>,<ratio>, not \"{text}\".");
+            throw CliFlagParser.UsageError($"--tolerance takes <threshold>,<ratio>, not \"{text}\".");
         }
         return new ImageTolerance(threshold, ratio);
     }
-
-    public static Dictionary<string, JsonObject>? ParseConfigs(IReadOnlyList<string>? texts) =>
-        CliFlagParser.ParseConfigs(texts);
 
     public static ParsedAppFlags ParseAppFlags(ParsedFlagBag bag)
     {
@@ -434,7 +408,7 @@ public static partial class Launch
         return new ParsedAppFlags(
             Mode: CliFlagParser.ParseMode(bag.GetString("mode")),
             Without: bag.GetList("without"),
-            Configure: ParseConfigs(bag.GetList("config")),
+            Configure: CliFlagParser.ParseConfigs(bag.GetList("config")),
             ScenePath: bag.GetString("scene"),
             AssetsDir: bag.GetString("assets"),
             Seed: CliFlagParser.ParseSeed(bag.GetString("seed")),
@@ -446,22 +420,22 @@ public static partial class Launch
 
     public static ParsedRunCommand ParseRun(IReadOnlyList<string> args)
     {
-        var bag = ParseArgs(args, RunFlags);
+        var bag = CliFlagParser.ParseArgs(args, RunFlags);
         var app = ParseAppFlags(bag);
         var game = GameOf(bag.Positionals);
-        var hashEvery = WholeInt32("hash-every", bag.GetString("hash-every"));
+        var hashEvery = CliFlagParser.WholeInt32("hash-every", bag.GetString("hash-every"));
         if (hashEvery == 0)
-            throw UsageError("--hash-every must be at least 1.");
+            throw CliFlagParser.UsageError("--hash-every must be at least 1.");
 
         var shotTexts = bag.GetList("shot");
         var shots = shotTexts?.Select(ParseShot).ToArray();
         var tolText = bag.GetString("tolerance");
-        var dt = PositiveSeconds("dt", bag.GetString("dt")) ?? (1.0 / 60.0);
+        var dt = CliFlagParser.PositiveSeconds("dt", bag.GetString("dt")) ?? (1.0 / 60.0);
 
         var options = new RunOptions
         {
             Launch = app.ToLaunchInputs(game),
-            Frames = WholeInt32("frames", bag.GetString("frames")),
+            Frames = CliFlagParser.WholeInt32("frames", bag.GetString("frames")),
             Dt = dt,
             ScriptPath = bag.GetString("script"),
             Shots = shots,
@@ -479,23 +453,23 @@ public static partial class Launch
 
     public static ParsedServeCommand ParseServe(IReadOnlyList<string> args)
     {
-        var bag = ParseArgs(WithHttpDefault(args), ServeFlags);
+        var bag = CliFlagParser.ParseArgs(WithHttpDefault(args), ServeFlags);
         var stdio = bag.GetBool("stdio");
         var http = ParseHttp(bag);
         if (stdio && http is not null)
-            throw UsageError("Pick one of --stdio and --http.");
+            throw CliFlagParser.UsageError("Pick one of --stdio and --http.");
         var app = ParseAppFlags(bag).ToLaunchInputs(GameOf(bag.Positionals));
         return new ParsedServeCommand(app, http, bag.GetBool("read-only"));
     }
 
     public static ParsedDesktopCommand ParseDesktop(IReadOnlyList<string> args, bool allowPositionals = true)
     {
-        var bag = ParseArgs(WithHttpDefault(args), DesktopFlags);
+        var bag = CliFlagParser.ParseArgs(WithHttpDefault(args), DesktopFlags);
         string? game = null;
         if (!allowPositionals)
         {
             if (bag.Positionals.Count > 0)
-                throw UsageError($"Unexpected arguments: {string.Join(' ', bag.Positionals)}.");
+                throw CliFlagParser.UsageError($"Unexpected arguments: {string.Join(' ', bag.Positionals)}.");
         }
         else
         {
@@ -506,7 +480,7 @@ public static partial class Launch
         var window = LaunchFlags.ParseWindow(bag);
         var record = bag.GetString("record");
         if (record is not null && (!record.EndsWith(".run", StringComparison.OrdinalIgnoreCase) || app.Mode != AppMode.Play))
-            throw UsageError("--record expects a .run path in play mode.");
+            throw CliFlagParser.UsageError("--record expects a .run path in play mode.");
         return new ParsedDesktopCommand(app, window, ParseHttp(bag), bag.GetBool("read-only"), record);
     }
 
@@ -516,13 +490,13 @@ public static partial class Launch
         CancellationToken cancellationToken = default)
     {
         var isServe = args.TakeWhile(static a => a != "--").Contains("--serve", StringComparer.Ordinal);
-        var bag = ParseArgs(WithHttpDefault(args), isServe ? HeadlessEditorFlags : EditorFlags);
+        var bag = CliFlagParser.ParseArgs(WithHttpDefault(args), isServe ? HeadlessEditorFlags : EditorFlags);
         var http = ParseHttp(bag);
         var readOnly = bag.GetBool("read-only");
         var window = isServe ? null : LaunchFlags.ParseWindow(bag);
         var noHttp = !isServe && bag.GetBool("no-http");
         if (noHttp && http is not null)
-            throw UsageError("Pick one of --http and --no-http.");
+            throw CliFlagParser.UsageError("Pick one of --http and --no-http.");
 
         var defaultHttp = isServe
             ? new HttpServeOptions(InspectionTransport.DefaultHttpPort, readOnly)
@@ -542,17 +516,17 @@ public static partial class Launch
         string? configDir = null,
         CancellationToken cancellationToken = default)
     {
-        var bag = ParseArgs(args, EditorShotFlags);
+        var bag = CliFlagParser.ParseArgs(args, EditorShotFlags);
         var demo = bag.GetBool("demo");
         var project = ProjectDirOf(bag.Positionals);
         if (demo && project is not null)
-            throw UsageError("Give either a Project directory or --demo, not both.");
+            throw CliFlagParser.UsageError("Give either a Project directory or --demo, not both.");
         if (!demo && project is null)
-            throw UsageError("Name the Project directory, or pass --demo.");
+            throw CliFlagParser.UsageError("Name the Project directory, or pass --demo.");
 
         var outDir = bag.GetString("out");
         if (string.IsNullOrEmpty(outDir))
-            throw UsageError("Name the output directory with --out <dir>.");
+            throw CliFlagParser.UsageError("Name the output directory with --out <dir>.");
 
         var sizeText = bag.GetString("size", "1600x900")!;
         var sizeMatch = SizeRegex().Match(sizeText);
@@ -561,13 +535,13 @@ public static partial class Launch
             !int.TryParse(sizeMatch.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var height) ||
             width <= 0 || height <= 0)
         {
-            throw UsageError($"--size takes <width>x<height>, not \"{sizeText}\".");
+            throw CliFlagParser.UsageError($"--size takes <width>x<height>, not \"{sizeText}\".");
         }
 
         var uiScaleText = bag.GetString("ui-scale");
         var scaleText = bag.GetString("scale");
         if (uiScaleText is not null && scaleText is not null)
-            throw UsageError("Pick one of --ui-scale and --scale.");
+            throw CliFlagParser.UsageError("Pick one of --ui-scale and --scale.");
         var uiScale = uiScaleText is null ? 1.0 : ParseUiScale("ui-scale", uiScaleText);
         double[]? scales = null;
         if (scaleText is not null)
@@ -584,9 +558,9 @@ public static partial class Launch
             var known = await ThemeCommand.ThemeIdsAsync(themeArg, configDir, cancellationToken).ConfigureAwait(false);
             var list = themeArg.Split(',', StringSplitOptions.RemoveEmptyEntries);
             if (list.Length == 0)
-                throw UsageError($"--theme must not be empty.");
+                throw CliFlagParser.UsageError($"--theme must not be empty.");
             foreach (var id in list)
-                OneOf("theme", id, known);
+                CliFlagParser.OneOf("theme", id, known);
             themes = list;
         }
 
@@ -600,20 +574,20 @@ public static partial class Launch
         {
             var list = localeArg.Split(',', StringSplitOptions.RemoveEmptyEntries);
             if (list.Length == 0)
-                throw UsageError("--locale must not be empty.");
+                throw CliFlagParser.UsageError("--locale must not be empty.");
             foreach (var loc in list)
-                OneOf("locale", loc, EditorLocales.All);
+                CliFlagParser.OneOf("locale", loc, EditorLocales.All);
             locales = list;
         }
 
         var stateArg = bag.GetString("state", "default")!;
         var stateList = stateArg.Split(',', StringSplitOptions.RemoveEmptyEntries);
         if (stateList.Length == 0)
-            throw UsageError("--state must not be empty.");
+            throw CliFlagParser.UsageError("--state must not be empty.");
         foreach (var st in stateList)
-            OneOf("state", st, EditorShotStates);
+            CliFlagParser.OneOf("state", st, EditorShotStates);
 
-        var adapterText = OneOf("adapter", bag.GetString("adapter", "software"), ["software", "hardware"]);
+        var adapterText = CliFlagParser.OneOf("adapter", bag.GetString("adapter", "software"), ["software", "hardware"]);
         var adapter = adapterText == "hardware" ? GpuAdapterPreference.Hardware : GpuAdapterPreference.Software;
 
         return new EditorShotLaunch(
@@ -640,10 +614,10 @@ public static partial class Launch
         if (theme is not null)
         {
             var ids = await ThemeCommand.ThemeIdsAsync(theme, configDir, ct).ConfigureAwait(false);
-            OneOf("theme", theme, ids);
+            CliFlagParser.OneOf("theme", theme, ids);
         }
-        var density = OneOf("density", bag.GetString("density"), ["default", "compact"]);
-        var locale = OneOf("locale", bag.GetString("locale"), EditorLocales.All);
+        var density = CliFlagParser.OneOf("density", bag.GetString("density"), ["default", "compact"]);
+        var locale = CliFlagParser.OneOf("locale", bag.GetString("locale"), EditorLocales.All);
         var uiScaleText = bag.GetString("ui-scale");
         double? uiScale = uiScaleText is null ? null : ParseUiScale("ui-scale", uiScaleText);
         return new StudioLaunch(theme, density, locale, uiScale);
