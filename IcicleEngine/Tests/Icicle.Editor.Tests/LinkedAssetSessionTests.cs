@@ -248,38 +248,44 @@ public sealed class LinkedAssetSessionTests
     }
 
     [Fact]
-    public async Task DropsAReadThatAnswersAfterANewerOneStarted()
+    public void DropsAReadThatAnswersAfterANewerOneStarted()
     {
         var selection = new SelectionModel();
         var main = TimelineAndVfxPanelTests.CreateSession("main", selection, static (_, _) => Task.FromResult<JsonNode?>(new JsonObject()));
+        // Answers resume their read only when the test drains the pump, so a drained answer has had its say.
+        var pump = new EditorTaskPump();
         var pending = new Dictionary<string, TaskCompletionSource<Linked?>>(StringComparer.Ordinal);
         var followed = 0;
         var follow = new ActiveEntityFollow<Linked>(new ActiveEntityFollowOptions<Linked>(
             "test", main, null, () => selection.Current,
             new LinkedTargetReader<Linked>([LinkComponent], (_, id) =>
             {
-                var read = new TaskCompletionSource<Linked?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var read = new TaskCompletionSource<Linked?>();
                 pending[id] = read;
                 return read.Task;
             }, static (a, b) => a == b),
             (_, _) => followed++));
 
+        void Answer(string id, string? path)
+        {
+            pending[id].SetResult(new Linked(id, "main", path));
+            Assert.NotEqual(0, pump.Drain());
+        }
+
         selection.Set(SelectionOps.Of(["a"], "a", StringComparer.Ordinal));
-        follow.Frame();
+        pump.RunScoped(follow.Frame);
         selection.Set(SelectionOps.Of(["b"], "b", StringComparer.Ordinal));
-        follow.Frame();
-        pending["b"].SetResult(new Linked("b", "main", null));
-        await WaitUntilAsync(() => follow.Target?.Entity == "b");
-        pending["a"].SetResult(new Linked("a", "main", null));
-        await Task.Delay(20);
+        pump.RunScoped(follow.Frame);
+        Answer("b", null);
+        Assert.Equal("b", follow.Target?.Entity);
+        Answer("a", null);
         Assert.Equal("b", follow.Target?.Entity);
 
         // A Project opening also drops the read in flight.
         follow.Refresh();
-        follow.Frame();
+        pump.RunScoped(follow.Frame);
         follow.Opened();
-        pending["b"].SetResult(new Linked("b", "main", "late"));
-        await Task.Delay(20);
+        Answer("b", "late");
         Assert.Null(follow.Target);
         Assert.Equal(1, followed);
     }
