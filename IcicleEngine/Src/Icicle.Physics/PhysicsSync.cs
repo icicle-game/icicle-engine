@@ -78,8 +78,8 @@ internal sealed class PhysicsSyncState
     public HashSet<Entity> TouchedCharacters { get; } = [];
     public Dictionary<Entity, TrackedBody> Bodies { get; } = [];
     public HashSet<Entity> Kinematics { get; } = [];
-    public Dictionary<Entity, string> RefusedBodies { get; } = [];
-    public Dictionary<Entity, string> RefusedCharacters { get; } = [];
+    public Dictionary<Entity, (string Reason, Vector3 Scale)> RefusedBodies { get; } = [];
+    public Dictionary<Entity, (string Reason, Vector3 Scale)> RefusedCharacters { get; } = [];
     public HashSet<Entity> PendingJoints { get; } = [];
     public TeleportLedger Teleports { get; } = new();
     public Dictionary<Entity, BodyDynamicProperties> VolumeOverrides { get; } = [];
@@ -580,7 +580,7 @@ public static class PhysicsStep
                     }
                     if (!now.IsRoot)
                     {
-                        WarnOnce(ctx.Logger, s.RefusedBodies, entity, "A RigidBody must be a root Entity; it gets no body in the Physics World.");
+                        WarnOnce(ctx.Logger, s.RefusedBodies, entity, "A RigidBody must be a root Entity; it gets no body in the Physics World.", now.Scale);
                         continue;
                     }
 
@@ -593,7 +593,7 @@ public static class PhysicsStep
                     var handle = pw.CreateBody(entity, in desc);
                     if (handle == PhysicsConstants.NoBodyHandle)
                     {
-                        WarnOnce(ctx.Logger, s.RefusedBodies, entity, "Collider shape is degenerate or Physics World capacity was reached.");
+                        WarnOnce(ctx.Logger, s.RefusedBodies, entity, "Collider shape is degenerate or Physics World capacity was reached.", now.Scale);
                         continue;
                     }
 
@@ -665,13 +665,14 @@ public static class PhysicsStep
                     for (var row = from; row < to; row++)
                     {
                         var entity = entities[row];
+                        var scale = ReadTransformScale(words, row * stride);
                         if (!s.Bodies.TryGetValue(entity, out var tracked))
                         {
                             // A Collider without a volume, such as a hull at scale zero, may have one now.
-                            if (s.RefusedBodies.ContainsKey(entity)) s.TouchedBodies.Add(entity);
+                            if (s.RefusedBodies.TryGetValue(entity, out var refused) && !SameVec3(scale, refused.Scale)) s.TouchedBodies.Add(entity);
                             continue;
                         }
-                        if (!SameVec3(ReadTransformScale(words, row * stride), tracked.Scale)) s.TouchedBodies.Add(entity);
+                        if (!SameVec3(scale, tracked.Scale)) s.TouchedBodies.Add(entity);
                         if (tracked.Kind == RigidBodyKind.Kinematic) continue;
                         ReadTransformPose(words, floats, row * stride, out var tr, out var rot);
                         if (!s.Teleports.BodyMoved(entity, tracked, tr, rot)) continue;
@@ -933,11 +934,11 @@ public static class PhysicsStep
         }
     }
 
-    private static void WarnOnce(ISystemLogger log, Dictionary<Entity, string> cache, Entity entity, string message)
+    private static void WarnOnce(ISystemLogger log, Dictionary<Entity, (string Reason, Vector3 Scale)> refused, Entity entity, string reason, Vector3 scale = default)
     {
-        if (cache.TryGetValue(entity, out var prev) && string.Equals(prev, message, StringComparison.Ordinal)) return;
-        cache[entity] = message;
-        log.Warn(message);
+        var isKnown = refused.TryGetValue(entity, out var last) && last.Reason == reason;
+        refused[entity] = (reason, scale);
+        if (!isKnown) log.Warn(reason);
     }
 
     /// <summary>Advances the active <see cref="IPhysicsWorld"/> by <c>FixedTime.step</c>.</summary>
