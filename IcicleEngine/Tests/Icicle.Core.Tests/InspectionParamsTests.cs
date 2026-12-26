@@ -206,7 +206,8 @@ public sealed class InspectionParamsTests
             ["icicle.app"] = new() { ["seed"] = JsonNode.Parse("4e9"), ["fixedStep"] = 1L, ["maxFixedSteps"] = JsonNode.Parse("2.0") },
         }));
         Assert.Equal(4_000_000_000u, app.Seed);
-        Assert.Equal((1f, 2u), ((float)app.World.GetResource(CoreResources.FixedTime)["step"]!, (uint)app.World.GetResource(CoreResources.FixedTime)["maxSteps"]!));
+        var fixedTime = app.World.GetResource(CoreResources.FixedTime);
+        Assert.Equal((1f, 2u), (fixedTime.Step, fixedTime.MaxSteps));
     }
 
     [Theory]
