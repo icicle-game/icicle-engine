@@ -212,13 +212,6 @@ public sealed class WorldStreamingTests
                 static x => x);
     }
 
-    private static async Task<JsonNode?> CallRpcAsync(App app, string methodId, JsonObject? parameters = null)
-    {
-        var entry = app.Registry.GetEntry(InspectionMethodDefinition.Kind, methodId)
-            ?? throw new InvalidOperationException($"RPC \"{methodId}\" is not registered.");
-        return await entry.Value.InvokeAsync(parameters ?? new JsonObject(), new InspectionContext(app, new InspectionConnection()));
-    }
-
     private static string MakeSimpleZoneScene(string id, int entityCount, string? extraComponent = null, string? extraCompDef = null)
     {
         var sb = new StringBuilder();
@@ -814,7 +807,7 @@ public sealed class WorldStreamingTests
         Assert.Equal("unloaded", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
 
         // Pin via scene.streaming_pin RPC -> mutates pin via ApplyWorldOps and returns reversible inverse + cursor!
-        var pinRes = (await CallRpcAsync(app, "scene.streaming_pin", new JsonObject
+        var pinRes = (await Rpc.CallRpcAsync(app, "scene.streaming_pin", new JsonObject
         {
             ["entity"] = "edit_zone",
             ["pin"] = true,
@@ -832,7 +825,7 @@ public sealed class WorldStreamingTests
         Assert.Equal("spawning", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
         Assert.True(redraw.Count > redrawBeforeSpawn);
 
-        var status = (await CallRpcAsync(app, "scene.streaming_status", new JsonObject { ["entity"] = "edit_zone" }))!.AsObject();
+        var status = (await Rpc.CallRpcAsync(app, "scene.streaming_status", new JsonObject { ["entity"] = "edit_zone" }))!.AsObject();
         var subArr = status["subScenes"]!.AsArray();
         Assert.Single(subArr);
         Assert.Equal("spawning", subArr[0]!["state"]!.GetValue<string>());
@@ -844,7 +837,7 @@ public sealed class WorldStreamingTests
         Assert.Equal("loaded", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
 
         // Apply inverse op via world.apply to undo pin -> EditMode unloads cleanly!
-        _ = await CallRpcAsync(app, "world.apply", new JsonObject { ["ops"] = pinRes["inverse"]!.DeepClone() });
+        _ = await Rpc.CallRpcAsync(app, "world.apply", new JsonObject { ["ops"] = pinRes["inverse"]!.DeepClone() });
         Assert.False((bool)app.World.Get(zone, WorldStreamingComponents.SubScene)!["pin"]!);
         app.Step(0.0);
         app.Step(0.0);
@@ -1178,7 +1171,7 @@ public sealed class WorldStreamingTests
         var origPos = ((float[])app.World.Get(child, CoreComponents.Transform)!["translation"]!).ToArray();
 
         // 1. world.apply on a SubScene derived child must fail with Forbidden and never write ghost SceneOverrides.
-        var applyErr = await Assert.ThrowsAsync<IcicleError>(() => CallRpcAsync(app, "world.apply", new JsonObject
+        var applyErr = await Assert.ThrowsAsync<IcicleError>(() => Rpc.CallRpcAsync(app, "world.apply", new JsonObject
         {
             ["ops"] = new JsonArray(
                 new JsonObject
@@ -1214,20 +1207,20 @@ public sealed class WorldStreamingTests
         // 3. scene.instance_* RPCs must reject both the SubScene root and its derived children with Forbidden.
         foreach (var target in new[] { zone.Raw, child.Raw })
         {
-            var ovErr = await Assert.ThrowsAsync<IcicleError>(() => CallRpcAsync(app, "scene.instance_overrides", new JsonObject { ["entity"] = target }));
+            var ovErr = await Assert.ThrowsAsync<IcicleError>(() => Rpc.CallRpcAsync(app, "scene.instance_overrides", new JsonObject { ["entity"] = target }));
             Assert.Equal(IcicleErrorCodes.Forbidden, ovErr.Code);
 
-            var setErr = await Assert.ThrowsAsync<IcicleError>(() => CallRpcAsync(app, "scene.instance_set_override", new JsonObject
+            var setErr = await Assert.ThrowsAsync<IcicleError>(() => Rpc.CallRpcAsync(app, "scene.instance_set_override", new JsonObject
             {
                 ["entity"] = target,
                 ["removeEntity"] = "e0",
             }));
             Assert.Equal(IcicleErrorCodes.Forbidden, setErr.Code);
 
-            var revErr = await Assert.ThrowsAsync<IcicleError>(() => CallRpcAsync(app, "scene.instance_revert_override", new JsonObject { ["entity"] = target }));
+            var revErr = await Assert.ThrowsAsync<IcicleError>(() => Rpc.CallRpcAsync(app, "scene.instance_revert_override", new JsonObject { ["entity"] = target }));
             Assert.Equal(IcicleErrorCodes.Forbidden, revErr.Code);
 
-            var srcErr = await Assert.ThrowsAsync<IcicleError>(() => CallRpcAsync(app, "scene.instance_apply_to_source", new JsonObject { ["entity"] = target }));
+            var srcErr = await Assert.ThrowsAsync<IcicleError>(() => Rpc.CallRpcAsync(app, "scene.instance_apply_to_source", new JsonObject { ["entity"] = target }));
             Assert.Equal(IcicleErrorCodes.Forbidden, srcErr.Code);
         }
         Assert.Null(app.World.GetObject<SceneOverrideSet>(zone, SceneComponents.SceneOverrides));
