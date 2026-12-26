@@ -145,9 +145,9 @@ public static partial class AssetId
         return $"{bom}{line}{nl}{rest}";
     }
 
-    /// <summary>Whether a directory name is skipped while scanning for Asset Ids.</summary>
+    /// <summary>Whether no Asset is found in a directory of this name.</summary>
     public static bool IsPassedOver(string name) =>
-        name.StartsWith('.') || string.Equals(name, "node_modules", StringComparison.Ordinal);
+        name.StartsWith('.') || name is "node_modules" or "bin" or "obj";
 
     /// <summary>Case-insensitive file extension check.</summary>
     public static bool EndsIn(string path, string ending) =>

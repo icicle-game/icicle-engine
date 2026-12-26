@@ -135,11 +135,6 @@ public sealed class RootFs : IHostFiles
         return Task.CompletedTask;
     }
 
-    internal static bool IsPassedOverDirectory(string name) =>
-        AssetId.IsPassedOver(name) ||
-        string.Equals(name, "bin", StringComparison.Ordinal) ||
-        string.Equals(name, "obj", StringComparison.Ordinal);
-
     private ArgumentOutOfRangeException OutsideError(string path) =>
         new(nameof(path), $"\"{path}\" is outside the {_label}.");
 
@@ -166,7 +161,7 @@ public sealed class RootFs : IHostFiles
             var rel = $"{under}{entry.Name}";
             if (entry is DirectoryInfo)
             {
-                if (!IsPassedOverDirectory(entry.Name))
+                if (!AssetId.IsPassedOver(entry.Name))
                     Walk(rootDir, $"{rel}/", found, cancellationToken);
             }
             else

@@ -93,30 +93,32 @@ public sealed record BrokenAssetRef(
 /// <summary>Finds broken references, and code that names files.</summary>
 internal static partial class AssetRefScan
 {
-    // A reference by Asset Id as a string in code holds it, unless the string is put together at run time.
-    [GeneratedRegex("""(?<![\w.-])(?>[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+:[a-z0-9]{10}(?:#[^"'\s{}]*)?)(?![\w.{-])""")]
+    // A reference by Asset Id that is a whole string in code, up to the quotes that opened it. One the Game puts together
+    // at run time is left out: with "{", with "+", or ending where a name goes on.
+    [GeneratedRegex("""(?<!")(?<quotes>\\?"+)(?<ref>[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+:[a-z0-9]{10}(?:\#[^"\\{}\r\n]*[^"\\{}\r\n/#])?)\k<quotes>(?!"|\s*\+)""")]
     private static partial Regex CodeRefRegex();
 
     /// <summary>The Asset Path of the file a reference's target names; null for an Asset Id that names none or several.</summary>
     public static string? FileOf(AssetStore store, string target) =>
         AssetId.IsValid(target) ? store.Index.PathOf(target) : target;
 
-    /// <summary>The lines of the Game's code, with their text, that <paramref name="match"/> takes.</summary>
-    public static async Task<IReadOnlyList<(CodeLine Line, string Text)>> CodeLinesAsync(
-        AssetStore store, IEnumerable<string> files, Func<string, bool> match)
+    /// <summary>The lines of the Game's code that <paramref name="match"/> takes.</summary>
+    public static async Task<IReadOnlyList<CodeLine>> CodeLinesAsync(AssetStore store, IEnumerable<string> files, Func<string, bool> match) =>
+    [
+        .. (await CodeAsync(store, files).ConfigureAwait(false)).SelectMany(code => code.Text.Split('\n')
+            .Select((line, i) => (Line: line, At: new CodeLine(code.File, i + 1)))
+            .Where(l => match(l.Line)).Select(static l => l.At)),
+    ];
+
+    private static async Task<IReadOnlyList<(string File, string Text)>> CodeAsync(AssetStore store, IEnumerable<string> files)
     {
-        var found = new List<(CodeLine, string)>();
+        var code = new List<(string, string)>();
         foreach (var file in files)
         {
-            if (!CodeAssetKinds.ScriptExtensions.Any(ending => AssetId.EndsIn(file, ending))) continue;
-            var number = 0;
-            foreach (var line in (await store.ReadTextOrEmptyAsync(file).ConfigureAwait(false)).Split('\n'))
-            {
-                number++;
-                if (match(line)) found.Add((new CodeLine(file, number), line));
-            }
+            if (CodeAssetKinds.ScriptExtensions.Any(ending => AssetId.EndsIn(file, ending)))
+                code.Add((file, await store.ReadTextOrEmptyAsync(file).ConfigureAwait(false)));
         }
-        return found;
+        return code;
     }
 
     public static async Task<IReadOnlyList<BrokenAssetRef>> FindBrokenAsync(AssetStore store)
@@ -126,9 +128,8 @@ internal static partial class AssetRefScan
         // The kind of each Asset a source file makes, by name; null for a file whose import fails, which says so itself.
         var made = new Dictionary<string, Dictionary<string, string>?>(StringComparer.Ordinal);
 
-        async Task<Dictionary<string, string>?> MadeOfAsync(string file)
+        async Task<Dictionary<string, string>?> MadeOfAsync(string file, ImporterDefinition importer)
         {
-            if (store.FindImporterForFile(file) is not { } importer) return [];
             if (made.TryGetValue(file, out var known)) return known;
             var result = (await store.ImportFileAsync(file).ConfigureAwait(false))?.Result;
             return made[file] = result?.Assets.Keys.ToDictionary(static n => n, importer.ResolveKind, StringComparer.Ordinal);
@@ -147,16 +148,7 @@ internal static partial class AssetRefScan
                 return holders.Count > 1 ? Broken("duplicate_id", candidates: holders) : Broken("unknown_id", store.Index.LastPathOf(target));
             }
             if (!files.Contains(path)) return Broken("missing_file", path);
-            if (name.Length > 0)
-            {
-                if (await MadeOfAsync(path).ConfigureAwait(false) is { } assets)
-                {
-                    if (!assets.TryGetValue(name[1..], out var makes))
-                        return Broken("missing_asset", path, [.. assets.Keys.Where(static n => n.Length > 0).Select(static n => $"#{n}").Order(StringComparer.Ordinal)]);
-                    if (makes != kind) return Broken("wrong_kind", path);
-                }
-            }
-            else if (store.FindKindForFile(path) is { } owner)
+            if (name.Length == 0 && store.FindKindForFile(path) is { } owner)
             {
                 if (owner.Id != kind) return Broken("wrong_kind", path);
             }
@@ -164,7 +156,16 @@ internal static partial class AssetRefScan
             {
                 return Broken("missing_asset", path);
             }
-            else if (!importer.Produces.Contains(kind, StringComparer.Ordinal))
+            // Code may add the name to a reference without one.
+            else if ((line is not null && name.Length == 0) || await MadeOfAsync(path, importer).ConfigureAwait(false) is not { } assets)
+            {
+                if (!importer.Produces.Contains(kind, StringComparer.Ordinal)) return Broken("wrong_kind", path);
+            }
+            else if (!assets.TryGetValue(name.Length > 0 ? name[1..] : string.Empty, out var makes))
+            {
+                return Broken("missing_asset", path, [.. assets.Keys.Where(static n => n.Length > 0).Select(static n => $"#{n}").Order(StringComparer.Ordinal)]);
+            }
+            else if (makes != kind)
             {
                 return Broken("wrong_kind", path);
             }
@@ -185,12 +186,13 @@ internal static partial class AssetRefScan
                 if (await CheckAsync(holder.File, null, reference).ConfigureAwait(false) is { } bad) broken.Add(bad);
             if (holder.Problem is { } problem) broken.Add(new BrokenAssetRef(holder.File, null, "unreadable", Problem: problem));
         }
-        foreach (var (at, text) in await CodeLinesAsync(store, files, CodeRefRegex().IsMatch).ConfigureAwait(false))
+        foreach (var (file, text) in await CodeAsync(store, files).ConfigureAwait(false))
         {
             foreach (Match match in CodeRefRegex().Matches(text))
             {
-                if (AssetReference.TryParseParts(match.Value) is { } parts && store.FindKind(parts.Kind) is not null && AssetId.IsValid(parts.Target) &&
-                    await CheckAsync(at.File, at.Line, match.Value).ConfigureAwait(false) is { } bad)
+                var reference = match.Groups["ref"];
+                if (AssetReference.TryParseParts(reference.Value) is { } parts && store.FindKind(parts.Kind) is not null && AssetId.IsValid(parts.Target) &&
+                    await CheckAsync(file, text.AsSpan(0, reference.Index).Count('\n') + 1, reference.Value).ConfigureAwait(false) is { } bad)
                 {
                     broken.Add(bad);
                 }

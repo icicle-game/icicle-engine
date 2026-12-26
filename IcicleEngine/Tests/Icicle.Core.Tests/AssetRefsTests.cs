@@ -78,6 +78,18 @@ public sealed class AssetRefsTests
             At(path, () => ((IAssetSource)_all).RemoveAsync(path, cancellationToken));
     }
 
+    // Makes a material of every name its file lists, one to a line.
+    private static readonly ImporterDefinition Kit = new(
+        id: "game.kit",
+        version: 1,
+        extensions: [".kit"],
+        produces: ["game.material", "game.mesh"],
+        settingsSchema: JsonSchemaValidator.EmptyObjectSchema(),
+        defaults: [],
+        kindOf: static _ => "game.material",
+        importAsync: static async ctx => Encoding.UTF8.GetString(await ctx.ReadAsync(ctx.Path)).Split('\n')
+            .ToDictionary(static name => name, static _ => "{\"color\":\"red\"}"u8.ToArray(), StringComparer.Ordinal));
+
     private static async Task<(App App, ProtocolClient Client, Disk Disk)> OpenAsync(Action<Dictionary<string, string>>? change = null, bool assignIds = false, string? fails = null)
     {
         var files = Project();
@@ -88,7 +100,7 @@ public sealed class AssetRefsTests
             Plugins:
             [
                 InspectionPlugin.Instance,
-                new PluginDefinition("game.assets", register: [Material, Mesh, Model, disk]),
+                new PluginDefinition("game.assets", register: [Material, Mesh, Model, Kit, disk]),
             ],
             Host: new EditHost(assignIds, disk)));
         await app.StartAsync();
@@ -225,6 +237,9 @@ public sealed class AssetRefsTests
     [InlineData("assets/props", "src", IcicleErrorCodes.Conflict)]
     [InlineData("assets/user.mat", "assets/user.model", IcicleErrorCodes.InvalidParams)]
     [InlineData("assets/user.mat", "assets/.hidden/user.mat", IcicleErrorCodes.InvalidParams)]
+    [InlineData("assets/user.mat", "assets/obj/user.mat", IcicleErrorCodes.InvalidParams)]
+    [InlineData("assets/props", "assets/.old", IcicleErrorCodes.InvalidParams)]
+    [InlineData("assets/props", "assets/bin", IcicleErrorCodes.InvalidParams)]
     [InlineData("assets/props", "assets/props/in", IcicleErrorCodes.InvalidParams)]
     public async Task AMoveThatCannotBeIsRefusedBeforeAnythingChanges(string from, string to, string code)
     {
@@ -364,7 +379,7 @@ public sealed class AssetRefsTests
                 good = ["game.material:b111111111", "game.material:h222222222#body", "game.mesh:h222222222#mesh"]
                 bad = [
                     "game.paint:b111111111", "game.material:assets/gone.mat", "game.material:h222222222#boddy",
-                    "game.material:h222222222#mesh", "game.mesh:b111111111", "game.material:assets/box.mat",
+                    "game.material:h222222222#mesh", "game.mesh:b111111111", "game.material:assets/box.mat", "game.mesh:h222222222",
                 ]
                 """;
             files["src/Game.cs"] = "Load(\"game.mesh:h222222222#mesh\");\nLoad(\"game.mesh:h222222222#mush\");\nLoad($\"game.mesh:h222222222#{name}\");\n";
@@ -386,11 +401,45 @@ public sealed class AssetRefsTests
             {"file":"assets/user.mat","ref":"game.material:h222222222#boddy","reason":"missing_asset","path":"assets/hero.model","candidates":["#body","#mesh"]}
             {"file":"assets/user.mat","ref":"game.material:h222222222#mesh","reason":"wrong_kind","path":"assets/hero.model"}
             {"file":"assets/user.mat","ref":"game.mesh:b111111111","reason":"wrong_kind","path":"assets/box.mat"}
+            {"file":"assets/user.mat","ref":"game.mesh:h222222222","reason":"missing_asset","path":"assets/hero.model","candidates":["#body","#mesh"]}
             {"file":"assets/user.mat","ref":"game.paint:b111111111","reason":"unknown_kind"}
             {"file":"project.icicle","ref":"icicle.scene:s999999999","reason":"unknown_id"}
             {"file":"src/Game.cs","line":2,"ref":"game.mesh:h222222222#mush","reason":"missing_asset","path":"assets/hero.model","candidates":["#body","#mesh"]}
             """.ReplaceLineEndings("\n"),
             string.Join('\n', broken.Select(static b => b!.ToJsonString()).Order(StringComparer.Ordinal)));
+    }
+
+    [Fact]
+    public async Task AReferenceInCodeIsAWholeStringAndNoneThatIsPutTogether()
+    {
+        var (app, client, _) = await OpenAsync(static files =>
+        {
+            files.Clear();
+            files["assets/tins.kit"] = "tin/Bob's Red\ntin/24\" Wide";
+            files["assets/tins.kit.import"] = "id = \"k666666666\"\n";
+            files["src/Game.cs"] = """
+                Load("game.material:k666666666#tin/Bob's Red");
+                Load("game.material:k666666666#tin/Bob's Blue");
+                Load("game.material:k666666666#tin/24\" Wide");
+                Load(@"game.material:k666666666#tin/24"" Wide");
+                Load("game.material:k666666666#tin/" + name);
+                Load("game.material:k666666666#tin/Bob's"
+                    + rest);
+                Load($"game.material:k666666666#tin/{name}");
+                const string Tins = "game.material:k666666666#tin/", Kit = "game.material:k666666666";
+                Apply("{\"paint\":\"game.material:k666666666#tin/Bob's Green\"}");
+                Load("game.material:k777777777");
+
+                """;
+            files["src/Game.cs.uid"] = "id = \"g444444444\"\n";
+        });
+        await using var __ = app;
+
+        var broken = (await CallAsync(client, "asset.broken_refs", []))["broken"]!.AsArray();
+
+        Assert.Equal(
+            ["2 missing_asset game.material:k666666666#tin/Bob's Blue", "10 missing_asset game.material:k666666666#tin/Bob's Green", "11 unknown_id game.material:k777777777"],
+            broken.Select(static b => $"{b!["line"]} {b["reason"]} {b["ref"]}"));
     }
 
     [Theory]

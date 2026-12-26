@@ -83,7 +83,7 @@ public sealed partial class AssetIdScanner
                     var name = entry.FileName.ToString();
                     if (entry.IsDirectory)
                     {
-                        return RootFs.IsPassedOverDirectory(name)
+                        return AssetId.IsPassedOver(name)
                             ? default
                             : new ScannedEntry(name, $"{dir}{name}", IsDirectory: true, default);
                     }

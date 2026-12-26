@@ -363,29 +363,48 @@ public sealed class ScheduleAndExecutorTests
         }
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AnOrderAgainstASystemOfAnotherScheduleIsABuildError(bool before)
+    // game.a is in the set game.phase, other.b and other.c in other.phase, and nothing in game.empty.
+    private static BuiltSchedules Ordered(string ordered, Anchors anchors, string scheduleOfC = CoreSchedules.PostUpdate)
     {
         var rb = new RegistryBuilder();
-        rb.Add("icicle.app", ScheduleDefinition.Kind, new ScheduleDefinition(CoreSchedules.Update));
-        rb.Add("icicle.app", ScheduleDefinition.Kind, new ScheduleDefinition(CoreSchedules.PostUpdate));
-        rb.Add("game", SystemDefinition.Kind, SystemDefinition.Define("game.a", run: _ => { }));
-        rb.Add("other", SystemDefinition.Kind, SystemDefinition.Define("other.b", run: _ => { }));
-        var anchors = before ? new Anchors(Before: ["other.b"]) : new Anchors(After: ["other.b"]);
-        rb.Order("game", SystemDefinition.Kind, "game.a", anchors);
+        foreach (var id in new[] { CoreSchedules.Update, CoreSchedules.PostUpdate }) rb.Add("icicle.app", ScheduleDefinition.Kind, new ScheduleDefinition(id));
+        foreach (var id in new[] { "game.phase", "game.empty", "other.phase" }) rb.Add(id.Split('.')[0], SystemSetDefinition.Kind, new SystemSetDefinition(id));
+        foreach (var id in new[] { "game.a", "other.b", "other.c" }) rb.Add(id.Split('.')[0], SystemDefinition.Kind, SystemDefinition.Define(id, run: _ => { }));
+        if (ordered.EndsWith("phase", StringComparison.Ordinal) || ordered.EndsWith("empty", StringComparison.Ordinal))
+            rb.Order("game", SystemSetDefinition.Kind, ordered, anchors);
+        else
+            rb.Order("game", SystemDefinition.Kind, ordered, anchors);
+        return ScheduleBuilder.Build(rb.Build(), new Dictionary<string, SystemPlacement>
+        {
+            ["game.a"] = new(CoreSchedules.Update, ["game.phase"]),
+            ["other.b"] = new(CoreSchedules.PostUpdate, ["other.phase"]),
+            ["other.c"] = new(scheduleOfC, ["other.phase"]),
+        });
+    }
 
-        var error = Assert.Throws<AppBuildError>(() => ScheduleBuilder.Build(
-            rb.Build(),
-            new Dictionary<string, SystemPlacement>
-            {
-                ["game.a"] = new(CoreSchedules.Update, []),
-                ["other.b"] = new(CoreSchedules.PostUpdate, []),
-            }));
+    [Theory]
+    [InlineData("game.a", "other.b")]
+    [InlineData("game.a", "other.phase")]
+    [InlineData("game.phase", "other.phase")]
+    public void AnOrderAgainstWhatRunsOnlyInAnotherScheduleIsABuildError(string ordered, string anchor)
+    {
+        foreach (var (relation, anchors) in new[] { ("before", new Anchors(Before: [anchor])), ("after", new Anchors(After: [anchor])) })
+        {
+            var issue = Assert.Single(Assert.Throws<AppBuildError>(() => Ordered(ordered, anchors)).Issues);
 
-        var issue = Assert.Single(error.Issues);
-        Assert.Equal(("schedule/order", "game", "game.a"), (issue.Code, issue.Plugin, issue.EntryId));
-        Assert.Contains($"{(before ? "before" : "after")} \"other.b\"", issue.Message, StringComparison.Ordinal);
+            Assert.Equal(("schedule/order", "game", ordered), (issue.Code, issue.Plugin, issue.EntryId));
+            foreach (var part in new[] { $"\"{ordered}\"", $"{relation} ", $"\"{anchor}\"", $"\"{CoreSchedules.Update}\"", $"\"{CoreSchedules.PostUpdate}\"" })
+                Assert.Contains(part, issue.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void AnOrderAgainstASystemSetHoldsForItsSystemsInTheSameScheduleAndForAnEmptyOneForNone()
+    {
+        var update = Ordered("game.a", new Anchors(After: ["other.phase", "game.empty"]), scheduleOfC: CoreSchedules.Update).Schedules
+            .Single(static s => s.Id == CoreSchedules.Update);
+
+        Assert.Equal(["other.c", "game.a"], update.Systems.Select(static s => s.Entry.Id));
+        Ordered("game.empty", new Anchors(Before: ["other.phase"]));
     }
 }

@@ -50,7 +50,7 @@ public sealed record GameSource(string CodeRoot, string EntryScript, string? Pro
                     new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 })
                 {
                     ShouldRecursePredicate = static (ref entry) =>
-                        entry.FileName is not ("bin" or "obj") && !AssetId.IsPassedOver(entry.FileName.ToString()),
+                        !AssetId.IsPassedOver(entry.FileName.ToString()),
                     ShouldIncludePredicate = static (ref entry) =>
                         !entry.IsDirectory && entry.FileName.EndsWith(".cs", StringComparison.OrdinalIgnoreCase),
                 }.Order(StringComparer.Ordinal),

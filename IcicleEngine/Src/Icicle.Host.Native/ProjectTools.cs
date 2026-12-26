@@ -531,8 +531,8 @@ public static class FileImporter
             var names = string.Join(" or ", dirs.Select(d => $"\"{d}\""));
             throw IcicleError.InvalidParams("folder", $"must be {names} or a directory in it, not \"{folder}\"");
         }
-        if (normalized.Split('/').Any(AssetId.IsPassedOver))
-            throw IcicleError.InvalidParams("folder", "is in a dot directory or node_modules, where no Asset is found");
+        if (normalized.Split('/').FirstOrDefault(AssetId.IsPassedOver) is { } unseen)
+            throw IcicleError.InvalidParams("folder", $"is in a \"{unseen}\" directory, where no Asset is found");
 
         string destDir;
         if (string.Equals(normalized, matchDir, StringComparison.Ordinal))
