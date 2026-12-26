@@ -686,6 +686,36 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task AnIdleEditorOverAnIdleAppWritesNothingToItWhateverPanelIsShown()
+    {
+        var apps = await EditedAsync();
+        apps.World().Spawn(CoreComponents.SceneId.Init("zone"), CoreComponents.Transform.Init(), VolumeComponents.Volume.Init());
+        apps.World().Spawn(CoreComponents.SceneId.Init("everywhere"), VolumeComponents.Volume.Init(("flags", (uint)(VolumeFlags.Enabled | VolumeFlags.Unbound))));
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), apps: apps);
+        await using (app)
+        {
+            StepAndLayout(app, 3);
+            await RunCmdAsync(send, "viewport.cells", new JsonObject { ["count"] = 4 });
+            await RunCmdAsync(send, "viewport.toggle-stats", new JsonObject { ["visible"] = true });
+            await RunCmdAsync(send, "tool.move");
+            await RunCmdAsync(send, "selection.set", new JsonObject { ["entities"] = new JsonArray("cube", "zone"), ["active"] = "zone" });
+            await RunCmdAsync(send, "hierarchy.toggle-hidden", new JsonObject { ["entities"] = new JsonArray("lid") });
+            StepAndLayout(app, 40);
+            Assert.Superset(
+                new HashSet<string> { "editor.gizmo:main", "editor.volumes:main", "selection", "active" },
+                apps.Writes.Select(static c => c.Params?["layer"]?.GetValue<string>() ?? c.Method).ToHashSet());
+            foreach (var spec in PanelCatalog.All)
+            {
+                await RunCmdAsync(send, $"panel.focus.{spec.Id}");
+                StepAndLayout(app, 40);
+                apps.Calls.Clear();
+                StepAndLayout(app, 40);
+                Assert.Empty(apps.Writes.Select(c => $"{spec.Id}: {c.Method} {c.Params?.ToJsonString()}"));
+            }
+        }
+    }
+
     // A send without the stepping helper: editor.run_command answers only once something steps the Editor.
     private static ProtocolSend RawSend(App app)
     {

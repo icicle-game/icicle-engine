@@ -101,13 +101,13 @@ internal static class CorePanelTestHarness
     /// </summary>
     internal static class EngineSchemas
     {
-        private static readonly Lazy<Dictionary<string, (JsonObject Params, JsonObject Result)>> Declared = new(static () =>
+        private static readonly Lazy<Dictionary<string, (JsonObject Params, JsonObject Result, InspectionEffect Effect)>> Declared = new(static () =>
         {
             return App.Assemble([InspectionPlugin.Instance, Icicle.Render.Extract.RenderPlugins.Default, UiPlugin.Plugin]).Registry
                 .GetEntries(InspectionMethodDefinition.Kind)
-                .Select(static e => (e.Id, e.Value.ParamsSchema, e.Value.ResultSchema))
-                .Concat(Host(static (_, _) => null).Select(static m => (m.Id, m.ParamsSchema, m.ResultSchema)))
-                .ToDictionary(static m => m.Id, static m => (m.ParamsSchema, m.ResultSchema), StringComparer.Ordinal);
+                .Select(static e => (e.Id, e.Value.ParamsSchema, e.Value.ResultSchema, e.Value.Effect))
+                .Concat(Host(static (_, _) => null).Select(static m => (m.Id, m.ParamsSchema, m.ResultSchema, m.Effect)))
+                .ToDictionary(static m => m.Id, static m => (m.ParamsSchema, m.ResultSchema, m.Effect), StringComparer.Ordinal);
         });
 
         /// <summary>The methods of a Host that can do everything, answered by <paramref name="answer"/>.</summary>
@@ -127,6 +127,8 @@ internal static class CorePanelTestHarness
                 JsonSchemaValidator.Validate(parameters ?? new JsonObject(), schemas.Params) is { } mismatch)
                 throw IcicleError.InvalidParams(mismatch.Path, $"{mismatch.Message} ({method})");
         }
+
+        public static InspectionEffect Effect(string method) => Declared.Value[method].Effect;
 
         /// <summary>What is wrong with <paramref name="answer"/> as a result of <paramref name="method"/>, if anything.</summary>
         public static string? Mismatch(string method, JsonNode? answer) =>

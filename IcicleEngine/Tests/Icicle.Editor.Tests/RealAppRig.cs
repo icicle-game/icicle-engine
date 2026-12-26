@@ -164,6 +164,12 @@ internal sealed class RealAppRig : IAsyncDisposable
     public IReadOnlyList<JsonObject> Sent(string method, string app = "main") =>
         [.. AllCalls().Where(c => c.App == app && c.Method == method).Select(static c => c.Params ?? [])];
 
+    /// <summary>Every call the Editor made that is not a read: an App that waits for changes steps and draws again after each.</summary>
+    public IReadOnlyList<Call> Writes => [.. AllCalls().Where(c =>
+        (_apps[c.App].App.Registry.GetEntry(InspectionMethodDefinition.Kind, c.Method)?.Value is { } method
+            ? InspectionEffectExtensions.CallEffect(method.Effect, method.WriteParams, c.Params)
+            : CorePanelTestHarness.EngineSchemas.Effect(c.Method)) != InspectionEffect.Read)];
+
     // An answer another thread gave may have the Editor call from there.
     private Call[] AllCalls()
     {
