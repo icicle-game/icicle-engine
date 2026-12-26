@@ -41,6 +41,9 @@ public sealed class AssetRefsTests
         /// <summary>The paths at which the next write, move or removal fails, each once.</summary>
         public HashSet<string> Fails { get; } = [];
 
+        /// <summary>What another program does as the App next writes at this path.</summary>
+        public (string Path, Action Does)? Meanwhile { get; set; }
+
         public string Id => "game.disk";
         public string Prefix => "";
         public bool CanWrite => true;
@@ -55,6 +58,11 @@ public sealed class AssetRefsTests
 
         private Task At(string path, Func<Task> act)
         {
+            if (Meanwhile is { } other && other.Path == path)
+            {
+                Meanwhile = null;
+                other.Does();
+            }
             if (!Fails.Remove(path)) return act();
             return Task.FromException(new IOException($"no room for \"{path}\""));
         }
@@ -170,6 +178,38 @@ public sealed class AssetRefsTests
         Assert.Equal(before, await disk.AllAsync());
         Assert.Equal("assets/props/box.mat", app.Assets.Index.PathOf("b111111111"));
         Assert.Equal(gray, await LoadedAsync(app, "game.material:assets/props/raw.mat"));
+    }
+
+    [Theory]
+    [InlineData("asset.move", """{"from":"assets/props","to":"assets/set"}""", "assets/props/main.scene")]
+    [InlineData("asset.extract", """{"ref":"game.material:h222222222#body","path":"assets/body.mat"}""", "assets/body.mat")]
+    public async Task ADocumentSavedMeanwhileIsKeptAndTheRestPutBack(string method, string args, string writing)
+    {
+        var (app, client, disk) = await OpenAsync();
+        await using var _ = app;
+        var saved = await disk.AllAsync();
+        saved["assets/user.mat"] += "# Saved by another.\n";
+        disk.Meanwhile = (writing, () => disk.Set("assets/user.mat", saved["assets/user.mat"]));
+
+        var err = await RefusedAsync(client, method, JsonNode.Parse(args)!.AsObject(), IcicleErrorCodes.Conflict);
+
+        Assert.Contains("assets/user.mat", err.Message, StringComparison.Ordinal);
+        Assert.Equal(saved, await disk.AllAsync());
+    }
+
+    [Fact]
+    public async Task AssigningIdsLeavesADocumentSavedMeanwhileAndSaysSo()
+    {
+        var (app, client, disk) = await OpenAsync();
+        await using var _ = app;
+        var saved = disk["assets/user.mat"] + "# Saved by another.\n";
+        disk.Meanwhile = ("assets/other.model.import", () => disk.Set("assets/user.mat", saved));
+
+        var given = await CallAsync(client, "asset.assign_ids", []);
+
+        Assert.Equal(saved, disk["assets/user.mat"]);
+        Assert.Equal("assets/user.mat", Assert.Single(given["problems"]!.AsArray())!["path"]!.GetValue<string>());
+        Assert.Contains("assets/other.model.import", given["rewritten"]!.AsArray().Select(static f => f!.GetValue<string>()));
     }
 
     [Fact]
