@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Gpu;
 using Icicle.Render.Extract;
 
 namespace Icicle.Render.Tests;
@@ -115,5 +116,37 @@ public sealed class ViewMethodTests
         Assert.True((await WindowAsync(client, "main"))["overridden"]!.GetValue<bool>());
         await client.CallAsync("render.set_view_override", new JsonObject { ["override"] = null });
         Assert.False((await WindowAsync(client, "main"))["overridden"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public async Task WhatIsSetForACameraGoesWithItSoAnEntityGivenACameraAgainStartsFresh()
+    {
+        var (app, client) = await StartAsync();
+        await using var _ = app;
+        using var device = new FaultingGpuDevice();
+        app.World.GetObjectResource<RenderViews>(RenderViews.Resource)!.Targets = new ViewTargets(
+            new Dictionary<string, IGpuTexture>(StringComparer.Ordinal)
+            {
+                ["main"] = device.CreateTexture(new GpuTextureDescriptor { Size = new GpuExtent3D(320, 180), Format = GpuTextureFormat.Rgba8Unorm, Usage = GpuTextureUsage.RenderAttachment }),
+            },
+            [new RenderPath("icicle.forwardPlus", [])]);
+        async Task<string> MainAsync()
+        {
+            app.Step(0);
+            var view = Assert.Single((await client.CallAsync("render.view_info"))!["views"]!.AsArray())!;
+            return $"{view["mode"]} {view["upscaler"]?["backend"]} {(await WindowAsync(client, "main"))["overridden"]}";
+        }
+        var eye = ValueCodec.ResolveEntity(app.World, "eye", "camera");
+        await client.CallAsync("render.set_view_mode", Params("""{"mode":"depth","camera":"eye"}"""));
+        await client.CallAsync("render.set_upscaling", Params("""{"enabled":true,"backend":"tsr","camera":"eye"}"""));
+        await client.CallAsync("render.set_view_override", Params("""{"override":{"camera":"eye","transform":POSE,"projection":LENS}}"""));
+        Assert.Equal("depth tsr true", await MainAsync());
+
+        var camera = app.World.Get(eye, CameraComponents.Camera);
+        app.World.Remove(eye, CameraComponents.Camera);
+        app.Step(0);
+        app.World.Insert(eye, CameraComponents.Camera, camera);
+
+        Assert.Equal("lit  false", await MainAsync());
     }
 }
