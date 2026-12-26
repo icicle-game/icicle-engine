@@ -100,15 +100,15 @@ public sealed class InlineEditTests
         }
 
         /// <summary>The value of the field in the App's World.</summary>
-        public async Task<string> WrittenAsync(string entity = "hero")
+        public async Task<string> WrittenAsync(string entity = "hero", string app = "main")
         {
-            var world = App.World();
+            var world = App.World(app);
             if (kind is "name" or "rename")
             {
                 var ids = world.Roots().Select(e => world.GetObject<string>(e, CoreComponents.SceneId)).ToList();
                 return entity == "other" ? ids.Single(static id => id == "other")! : ids.Single(static id => id != "other")!;
             }
-            var read = (JsonObject)(await App.Main.CallAsync("world.get_components", new JsonObject
+            var read = (JsonObject)(await (app == "main" ? App.Main : App.Play.Game).CallAsync("world.get_components", new JsonObject
             {
                 ["entity"] = entity,
                 ["components"] = new JsonArray(Card.Id),
@@ -237,6 +237,34 @@ public sealed class InlineEditTests
         Assert.Equal(rig.Typed, await rig.WrittenAsync("hero"));
         Assert.Equal(other, await rig.WrittenAsync("other"));
         Assert.Equal(1, rig.App.Undo.Depth);
+    }
+
+    [Theory]
+    [MemberData(nameof(Fields))]
+    public async Task WhatIsTypedWhilePlayStartsGoesToTheScene(string field)
+    {
+        await using var rig = await Rig.StartAsync(field);
+        var played = await rig.WrittenAsync(app: "play");
+        await rig.TypeAsync(rig.Typed);
+        await rig.App.PlayAsync();
+        Assert.Equal(rig.Typed, await rig.WrittenAsync());
+        Assert.Equal(played, await rig.WrittenAsync(app: "play"));
+        Assert.Equal(1, rig.App.Undo.Depth);
+        Assert.Empty(rig.App.Toasts);
+    }
+
+    [Theory]
+    [MemberData(nameof(Fields))]
+    public async Task WhatIsTypedForThePlayAppNeverReachesTheScene(string field)
+    {
+        await using var rig = await Rig.StartAsync(field);
+        var scene = await rig.WrittenAsync();
+        await rig.App.PlayAsync();
+        await rig.TypeAsync(rig.Typed);
+        await rig.App.PlayAsync();
+        Assert.Equal(scene, await rig.WrittenAsync());
+        Assert.Equal(rig.Typed, await rig.WrittenAsync(app: "play"));
+        Assert.False(rig.App.Undo.CanUndo);
     }
 
     [Fact]

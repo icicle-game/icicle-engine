@@ -277,7 +277,8 @@ public static class EditorPlugin
                 Save: SaveSettingAsync,
                 Changed: RebuildShell,
                 Leaving: LeavingAsync,
-                Toast: AddToast));
+                Toast: AddToast,
+                Surface: () => _ui));
             _play.OnEntered(HandlePlayStarted);
             _play.OnLeft(HandlePlayStopped);
 

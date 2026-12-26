@@ -55,9 +55,9 @@ internal sealed class RealAppRig : IAsyncDisposable
         }
         Main = Session("main");
         _game = Session("play");
-        _play = new CorePanelTestHarness.PlayDriver(Main, _game);
-        Services = new CorePanelTestHarness.StubServices(Selection, (_, m, p) => Main.CallAsync(m, p));
-        Registry = new EditorCommandRegistry(() => Services, () => Main.Undo);
+        _play = new CorePanelTestHarness.PlayDriver(Main, _game, () => Surface);
+        Services = new CorePanelTestHarness.StubServices(Selection, (id, m, p) => (id == _game.Id ? _game : Main).CallAsync(m, p));
+        Registry = new EditorCommandRegistry(() => Services.For(Play.Shown.Id), () => Play.Shown.Undo);
     }
 
     // Follows the App as the Editor does: what changed goes to the Panels, and what is gone leaves the Selection.

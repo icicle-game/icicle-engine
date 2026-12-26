@@ -424,7 +424,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
                     }),
                 });
                 var cur = ctx.Selection.Current;
-                if (cur.Contains(entity, StringComparer.Ordinal))
+                if (string.Equals(_options.World().Id, ctx.World, StringComparison.Ordinal) && cur.Contains(entity, StringComparer.Ordinal))
                     ctx.Selection.Set(SelectionOps.WithRenamed(cur, id => string.Equals(id, entity, StringComparison.Ordinal) ? name : id, StringComparer.Ordinal));
                 return null;
             })

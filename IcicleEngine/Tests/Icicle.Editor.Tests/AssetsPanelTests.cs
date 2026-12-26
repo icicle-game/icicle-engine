@@ -189,14 +189,15 @@ internal static class CorePanelTestHarness
     {
         private readonly EditorCommandRegistry _registry;
 
-        public PlayDriver(AppSession main, AppSession game)
+        public PlayDriver(AppSession main, AppSession game, Func<UiSurface?>? surface = null)
         {
             Session = new PlaySession(new PlaySessionOptions(
                 main,
                 game,
                 Save: static (_, _, _, _) => Task.FromResult(true),
                 Changed: static () => { },
-                Leaving: static () => Task.CompletedTask));
+                Leaving: static () => Task.CompletedTask,
+                Surface: surface));
             var selection = new SelectionModel();
             var services = new StubServices(selection, (_, m, p) => main.CallAsync(m, p));
             _registry = new EditorCommandRegistry(() => services, () => main.Undo);
@@ -217,13 +218,20 @@ internal static class CorePanelTestHarness
         ISelectionStore selection,
         Func<string, string, JsonObject?, Task<JsonNode?>> call) : IEditorServices
     {
-        public List<string> Statuses { get; } = [];
-        public List<EditorToast> Toasts { get; } = [];
+        public List<string> Statuses { get; private init; } = [];
+        public List<EditorToast> Toasts { get; private init; } = [];
         public Func<InputBoxSpec, string?>? OnInputBox { get; set; }
         public Func<object, (bool Picked, object? Value)>? OnQuickPick { get; set; }
 
         public ISelectionStore Selection => selection;
-        public string World => "default";
+        public string World { get; private init; } = "default";
+
+        /// <summary>The same services for a command that starts while the Editor shows <paramref name="app"/>.</summary>
+        public StubServices For(string app) => new(selection, call)
+        {
+            World = app, Statuses = Statuses, Toasts = Toasts, OnInputBox = OnInputBox, OnQuickPick = OnQuickPick,
+        };
+
         public Task<JsonNode?> CallAsync(string appId, string method, JsonObject? parameters = null) =>
             call(appId, method, parameters);
         public Task<(bool Picked, T? Value)> QuickPickAsync<T>(QuickPickSpec<T> spec)
