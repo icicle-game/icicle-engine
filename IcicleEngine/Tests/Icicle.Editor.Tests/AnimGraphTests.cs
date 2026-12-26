@@ -1662,6 +1662,7 @@ public sealed class AnimGraphTests
             var reqId = req["id"]!.DeepClone();
             var method = req["method"]!.GetValue<string>();
             var parameters = req["params"] as JsonObject;
+            CorePanelTestHarness.EngineSchemas.Check(method, parameters);
             // As a real transport, it answers on no particular thread; the caller resumes on its own.
             var result = await (onRpcAsync is not null
                 ? onRpcAsync(method, parameters, () => DefaultHandleRpc(method, parameters))

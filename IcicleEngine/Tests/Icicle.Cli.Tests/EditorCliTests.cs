@@ -262,8 +262,7 @@ public sealed class EditorCliTests : IDisposable
         var resized = (await client.CallAsync("host.window_control", new JsonObject { ["action"] = "start_resize", ["edge"] = "se" }))!.AsObject();
         Assert.True(resized["done"]!.GetValue<bool>());
 
-        // Explicit appId/window callers remain accepted; missing action still fails closed.
-        await client.CallAsync("host.window_control", new JsonObject { ["appId"] = "main", ["window"] = "main", ["action"] = "minimize" });
+        await client.CallAsync("host.window_control", new JsonObject { ["action"] = "minimize" });
         await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("host.window_control", new JsonObject()));
         Assert.Equal(["start_move", "start_resize", "minimize"], actions);
     }

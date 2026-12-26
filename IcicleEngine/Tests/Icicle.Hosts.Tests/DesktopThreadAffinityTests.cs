@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
@@ -144,7 +145,7 @@ public sealed class DesktopThreadAffinityTests
             {
                 for (var i = 0; i < 6; i++)
                 {
-                    AssertNoRpcError(await send($"{{\"jsonrpc\":\"2.0\",\"id\":{100 + i},\"method\":\"host.window\",\"params\":{{\"appId\":\"main\",\"window\":\"main\"}}}}", CancellationToken.None));
+                    AssertNoRpcError(await send($"{{\"jsonrpc\":\"2.0\",\"id\":{100 + i},\"method\":\"host.window\",\"params\":{{}}}}", CancellationToken.None));
                     AssertNoRpcError(await send($"{{\"jsonrpc\":\"2.0\",\"id\":{200 + i},\"method\":\"host.set_input_focus\",\"params\":{{\"appId\":\"main\",\"window\":\"main\"}}}}", CancellationToken.None));
                     AssertNoRpcError(await send($"{{\"jsonrpc\":\"2.0\",\"id\":{300 + i},\"method\":\"host.set_input_focus\",\"params\":{{\"appId\":\"editor\",\"window\":\"main\"}}}}", CancellationToken.None));
                 }
@@ -153,13 +154,13 @@ public sealed class DesktopThreadAffinityTests
             {
                 string[] actions =
                 [
-                    "{\"appId\":\"main\",\"window\":\"main\",\"action\":\"minimize\"}",
-                    "{\"appId\":\"main\",\"window\":\"main\",\"action\":\"maximize\"}",
-                    "{\"appId\":\"main\",\"window\":\"main\",\"action\":\"fullscreen\"}",
-                    "{\"appId\":\"main\",\"window\":\"main\",\"action\":\"restore\"}",
-                    "{\"appId\":\"main\",\"window\":\"main\",\"action\":\"resize\",\"width\":640,\"height\":480}",
-                    "{\"appId\":\"main\",\"window\":\"main\",\"action\":\"start_move\"}",
-                    "{\"appId\":\"main\",\"window\":\"main\",\"action\":\"start_resize\",\"edge\":\"se\"}",
+                    "{\"action\":\"minimize\"}",
+                    "{\"action\":\"maximize\"}",
+                    "{\"action\":\"fullscreen\"}",
+                    "{\"action\":\"restore\"}",
+                    "{\"action\":\"resize\",\"width\":640,\"height\":480}",
+                    "{\"action\":\"start_move\"}",
+                    "{\"action\":\"start_resize\",\"edge\":\"se\"}",
                 ];
                 for (var i = 0; i < actions.Length; i++)
                 {
@@ -203,6 +204,74 @@ public sealed class DesktopThreadAffinityTests
     }
 
     [Fact]
+    public async Task SetInputFocus_HandsKeysAndPointerToTheGameInItsRect_AndANullAppIdTakesThemBack()
+    {
+        var addon = new RecordingDesktopAddon();
+        var games = new List<List<HostInputEvent>>();
+        IPlugin GameReadingInput()
+        {
+            var read = new List<HostInputEvent>();
+            games.Add(read);
+            IHostInput? input = null;
+            return new PluginDefinition(
+                "test.reader",
+                build: (app, _) => app.AddSystems(CoreSchedules.Update, [
+                    SystemDefinition.Define("test.reader.drain", _ => read.AddRange(input!.Drain())),
+                ]),
+                startSync: (ctx, _) => input = ((NativeHost)ctx.Host).Input);
+        }
+
+        await using var host = await DesktopAppHost.CreateAsync(new DesktopAppHostOptions
+        {
+            Addon = addon,
+            App = new AppLaunchInputs { GameFactory = _ => GameReadingInput(), GpuAdapter = GpuAdapterPreference.Software },
+            Editor = _ => new PluginDefinition("test.editor"),
+            Window = new DesktopWindowOptions { Title = "Focus Test", Width = 320, Height = 200, Headless = true },
+            Upscaler = "none",
+            WatchCode = false,
+        });
+        var client = new ProtocolClient(host.AppHost.Connect("editor"));
+        async Task<string> FocusedAsync() =>
+            (await client.CallAsync("host.window", new JsonObject()))!["inputFocus"]!["appId"]!.GetValue<string>();
+        void Press(double x, double y, string code)
+        {
+            addon.NextPoll = new(
+                [
+                    new PointerInputEvent("main", PointerPhase.Down, 1, x, y, Button: 0, Buttons: 1, InputModifier.None),
+                    new KeyInputEvent("main", KeyPhase.Down, code, code),
+                ],
+                [],
+                [],
+                []);
+            host.Frame(1.0);
+        }
+
+        await client.CallAsync("host.create_app", new JsonObject { ["appId"] = "play", ["mode"] = "play" });
+        var play = games[1];
+        await client.CallAsync("host.set_input_focus", new JsonObject
+        {
+            ["appId"] = "play",
+            ["window"] = "main",
+            ["rect"] = new JsonObject { ["x"] = 100.0, ["y"] = 50.0, ["width"] = 200.0, ["height"] = 100.0 },
+        });
+        Assert.Equal("play", await FocusedAsync());
+        Press(120, 60, "KeyW");
+        var pointer = Assert.Single(play.OfType<PointerInputEvent>());
+        Assert.Equal((20.0, 10.0), (pointer.X, pointer.Y));
+        Assert.Equal("KeyW", Assert.Single(play.OfType<KeyInputEvent>()).Code);
+
+        await client.CallAsync("host.set_input_focus", new JsonObject { ["appId"] = null });
+        Assert.Equal("editor", await FocusedAsync());
+        var editor = host.InputRouter.InputFor("editor");
+        editor.Drain();
+        Press(130, 70, "KeyS");
+        Assert.DoesNotContain(play, e => e is KeyInputEvent { Code: "KeyS" });
+        var after = editor.Drain();
+        Assert.Contains(after, e => e is KeyInputEvent { Code: "KeyS" });
+        Assert.Contains(after, e => e is PointerInputEvent { X: 130, Y: 70 });
+    }
+
+    [Fact]
     public async Task DesktopWindow_ControlClose_DoesNotBlockWhenWindowThreadIsStalled()
     {
         var addon = new RecordingDesktopAddon();
@@ -229,7 +298,7 @@ public sealed class DesktopThreadAffinityTests
         try
         {
             var send = host.AppHost.Connect("main");
-            var rpcClose = send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"host.window_control\",\"params\":{\"appId\":\"main\",\"window\":\"main\",\"action\":\"close\"}}", CancellationToken.None);
+            var rpcClose = send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"host.window_control\",\"params\":{\"action\":\"close\"}}", CancellationToken.None);
             var answer = await rpcClose.WaitAsync(TimeSpan.FromMilliseconds(500));
             Assert.NotNull(answer);
             Assert.Contains("\"done\":true", answer, StringComparison.Ordinal);
