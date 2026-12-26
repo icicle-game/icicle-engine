@@ -571,6 +571,50 @@ public sealed class CliCommandsTests : IDisposable
     }
 
     [Fact]
+    public async Task ARecordingIsBoundToTheContentPackTheGameMountsAndNotToTheLooseAssets()
+    {
+        var project = Path.Combine(_tempRoot, "packed");
+        Directory.CreateDirectory(Path.Combine(project, "Src"));
+        Directory.CreateDirectory(Path.Combine(project, "Assets"));
+        File.Copy(WriteCounterGame("PackedGame.cs"), Path.Combine(project, "Src", "Game.cs"));
+        await File.WriteAllTextAsync(Path.Combine(project, "project.icicle"), """
+            format = "icicle.project@2"
+            game = "icicle.script:Src/Game.cs"
+            assets = "Assets"
+            code = "Src"
+
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
+            """);
+        var note = Path.Combine(project, "Assets", "note.txt");
+        async Task BakeAsync(string text)
+        {
+            await File.WriteAllTextAsync(note, text);
+            var dist = Path.Combine(_tempRoot, "dist");
+            var (code, output, _) = await ExecAsync(["bake", project, "--out", dist], options: PureEcsOptions());
+            Assert.True(code == 0, output);
+            var content = Path.Combine(project, "content");
+            if (Directory.Exists(content)) Directory.Delete(content, recursive: true);
+            Directory.Move(Path.Combine(dist, "content"), content);
+        }
+
+        // The Game says nothing about baked content, and mounts its packs because it has some.
+        await BakeAsync("one");
+        var path = Path.Combine(_tempRoot, "packed.run");
+        var (record, info, err) = await ExecAsync(
+            ["desktop", project, "--headless", "--adapter", "software", "--frames", "2", "--dt", "0.02", "--record", path], options: PureEcsOptions());
+        Assert.True(record == 0, info + err);
+
+        await File.WriteAllTextAsync(note, "a loose edit no player of the pack sees");
+        var (same, sameOut, _) = await ExecAsync(["run", project, "--script", path], options: PureEcsOptions());
+        Assert.True(same == 0, sameOut);
+        await BakeAsync("two");
+        var (changed, changedOut, _) = await ExecAsync(["run", project, "--script", path], options: PureEcsOptions());
+        Assert.NotEqual(0, changed);
+        Assert.Contains("recording.content", changedOut);
+    }
+
+    [Fact]
     public async Task DesktopCommandRunsHeadlessAndRejectsUnavailableExplicitUpscaler()
     {
         var gameFile = WriteCounterGame("DeskGame.cs");

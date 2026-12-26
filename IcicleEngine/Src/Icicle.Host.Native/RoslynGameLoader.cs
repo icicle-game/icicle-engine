@@ -158,7 +158,7 @@ public static class RoslynGameLoader
         string.Concat(GameCompileSettings.ImplicitUsings.Select(static ns => $"global using {ns};\n")), ParseOptions);
 
     private static readonly StringComparer PathComparer =
-        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        PathCase.Comparer;
 
     private static ImmutableArray<ISourceGenerator> CreateGenerators() =>
         [new IcicleComponentGenerator().AsSourceGenerator(),

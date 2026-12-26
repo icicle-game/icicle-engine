@@ -118,6 +118,45 @@ public sealed class WorldShapeTests
     }
 
     [Theory]
+    [InlineData("sphere")]
+    [InlineData("capsule")]
+    [InlineData("cylinder")]
+    public async Task TheNavMeshFollowsTheSurfaceOfARoundCollider(string shape)
+    {
+        await using var app = await StartAsync();
+        var w = app.World;
+        w.Spawn(At(new(0.5f, 1, -0.5f), new(4, 5, 3), Quaternion.CreateFromYawPitchRoll(0.4f, 0.5f, -0.3f)), Body(), Shape(shape));
+        app.Step(Dt);
+
+        var triangles = NavGeometry.CollectStaticColliderTriangles(w);
+        float? Hit(float x, float z) => 20 - Queries(app).Raycast(new Vector3(x, 20, z), -Vector3.UnitY, 40)?.Distance;
+        var (inside, outside) = (0, 0);
+        for (var x = -5.03f; x < 6; x += 0.17f)
+        {
+            for (var z = -6.07f; z < 6; z += 0.19f)
+            {
+                // Flat faces stand in for the round ones, so the last few centimetres of the outline are left out.
+                float?[] around = [Hit(x - 0.06f, z), Hit(x + 0.06f, z), Hit(x, z - 0.06f), Hit(x, z + 0.06f)];
+                var top = TopOf(triangles, x, z);
+                if (around.All(static y => y is null) && Hit(x, z) is null)
+                {
+                    Assert.True(top is null, $"At ({x}, {z}) the ray hits nothing and the NavMesh has y={top}.");
+                    outside++;
+                }
+                else if (around.All(static y => y is not null))
+                {
+                    // On a steep side a small gap between the two surfaces is a long way down, so the gap itself is measured.
+                    var hit = Queries(app).Raycast(new Vector3(x, 20, z), -Vector3.UnitY, 40)!.Value;
+                    var gap = top is null ? float.MaxValue : MathF.Abs(20 - hit.Distance - top.Value) * hit.Normal.Y;
+                    Assert.True(gap < 0.03f, $"At ({x}, {z}) the ray hits y={20 - hit.Distance} and the NavMesh has y={top}.");
+                    inside++;
+                }
+            }
+        }
+        Assert.True(inside > 300 && outside > 300, $"{inside} points on the Collider and {outside} beside it.");
+    }
+
+    [Theory]
     [InlineData("box", 1f, 1.5f, 0.25f)]
     [InlineData("sphere", 1.5f, 1.5f, 1.5f)]
     [InlineData("capsule", 1f, 2.5f, 1f)]

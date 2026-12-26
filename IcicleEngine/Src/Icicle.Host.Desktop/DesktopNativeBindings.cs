@@ -938,14 +938,19 @@ public sealed unsafe class DesktopNativeAddon : IDesktopNativeAddon
                         window, r.X, r.Y, r.Dx, r.Dy, (InputModifier)r.Modifiers));
                     break;
                 case IcicleDesktopEventKind.Key:
+                {
+                    // PointerId carries the GLFW key, Button the scancode, and the string the layout's name for the key.
+                    var (code, key) = DesktopKeys.NameOf(
+                        r.PointerId, r.Button, ReadPooledString(utf8Text, r.Str1Offset, r.Str1Length));
                     (events ??= []).Add(new KeyInputEvent(
                         window,
                         r.Phase == 1 ? KeyPhase.Up : KeyPhase.Down,
-                        ReadPooledString(utf8Text, r.Str1Offset, r.Str1Length),
-                        ReadPooledString(utf8Text, r.Str2Offset, r.Str2Length),
+                        code,
+                        key,
                         (r.Flags & 1) != 0,
                         (InputModifier)r.Modifiers));
                     break;
+                }
                 case IcicleDesktopEventKind.Text:
                     (events ??= []).Add(new TextInputEvent(
                         window,

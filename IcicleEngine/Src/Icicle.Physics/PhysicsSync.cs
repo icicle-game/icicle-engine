@@ -340,7 +340,8 @@ public static class PhysicsStep
         return true;
     }
 
-    private static JointDesc ReadJoint(Entity joint, RowCursor row)
+    /// <summary>The Joint with its anchors in metres: an anchor on a body is a point of that Entity, so its Transform scales it.</summary>
+    private static JointDesc ReadJoint(Entity joint, RowCursor row, Dictionary<Entity, TrackedBody> bodies)
     {
         var j = row.Read(PhysicsComponents.PhysicsJoint)!;
         var desc = new JointDesc(
@@ -362,7 +363,12 @@ public static class PhysicsStep
             throw new InvalidOperationException($"Physics Joint {joint} has no bodyB Entity.");
         if (desc.BodyA.IsNone && !desc.FixedToWorld)
             throw new InvalidOperationException($"Physics Joint {joint} has no bodyA Entity and is not fixed to the world.");
-        return desc;
+        Vector3 ScaleOf(Entity body) => bodies.TryGetValue(body, out var tracked) ? tracked.Scale : Vector3.One;
+        return desc with
+        {
+            AnchorA = desc.FixedToWorld ? desc.AnchorA : desc.AnchorA * ScaleOf(desc.BodyA),
+            AnchorB = desc.AnchorB * ScaleOf(desc.BodyB),
+        };
     }
 
     private static (int Off, uint Mask) CcField(string name)
@@ -520,6 +526,7 @@ public static class PhysicsStep
             ctx.Query("changedColliders2d").ForEach((e, _) => s.TouchedBodies.Add(e));
 
             var bodiesChanged = false;
+            var anchorsMoved = false;
             void SyncTouchedBodies()
             {
                 if (s.TouchedBodies.Count == 0) return;
@@ -534,7 +541,11 @@ public static class PhysicsStep
                         now.IsRoot &&
                         tracked.Fingerprint == BodyFingerprint.Of(now.Desc))
                     {
-                        tracked.Scale = now.Scale;
+                        if (!SameVec3(tracked.Scale, now.Scale))
+                        {
+                            tracked.Scale = now.Scale;
+                            anchorsMoved = true;
+                        }
                         if (now.CurrentHandle != tracked.Handle)
                         {
                             WriteHandle(handles, entity, tracked.Handle, ref loc);
@@ -827,7 +838,7 @@ public static class PhysicsStep
             // Reconcile joints in deterministic ascending Entity order.
             var jointRows = ctx.Query("jointRows");
             ctx.Query("changedJoints").ForEach((e, _) => s.TouchedJoints.Add(e));
-            if (bodiesChanged)
+            if (bodiesChanged || anchorsMoved)
             {
                 foreach (var p in s.PendingJoints) s.TouchedJoints.Add(p);
                 jointRows.ForEach((e, _) => s.TouchedJoints.Add(e));
@@ -845,7 +856,7 @@ public static class PhysicsStep
                         s.PendingJoints.Remove(je);
                         continue;
                     }
-                    var jDesc = ReadJoint(je, jr);
+                    var jDesc = ReadJoint(je, jr, s.Bodies);
                     if (pw.UpsertJoint(je, in jDesc)) s.PendingJoints.Remove(je);
                     else s.PendingJoints.Add(je);
                 }

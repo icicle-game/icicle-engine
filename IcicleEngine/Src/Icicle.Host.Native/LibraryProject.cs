@@ -1,6 +1,7 @@
 using System.Xml;
 using System.Xml.Linq;
 using Icicle.Core;
+using Icicle.IO;
 
 namespace Icicle.Host.Native;
 
@@ -29,7 +30,7 @@ public sealed record LibraryProject(string ProjectFile, bool ImplicitUsings, boo
     {
         ArgumentException.ThrowIfNullOrEmpty(projectDir);
         var libraries = new List<LibraryProject>();
-        var state = new Dictionary<string, bool>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var state = new Dictionary<string, bool>(PathCase.Comparer);
         foreach (var file in System.IO.Directory.EnumerateFiles(Path.GetFullPath(projectDir), "*.csproj").Order(StringComparer.Ordinal))
         {
             visited?.Add(file);
