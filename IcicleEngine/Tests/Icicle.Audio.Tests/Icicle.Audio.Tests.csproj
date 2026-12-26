@@ -14,5 +14,6 @@
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Include="../Shared/ParamForms.cs" Link="ParamForms.cs" />
   </ItemGroup>
 </Project>

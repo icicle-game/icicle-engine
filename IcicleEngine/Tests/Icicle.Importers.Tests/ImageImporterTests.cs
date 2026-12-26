@@ -158,25 +158,22 @@ public sealed class ImageImporterTests
         Assert.NotEqual(r1.Key, r2.Key);
     }
 
-    [Fact]
-    public async Task RejectsOutOfBoundsSliceAndNonPositivePixelsPerUnit()
+    [Theory]
+    [InlineData("slices = [{ name = \"bad\", rect = [3, 0, 2, 2] }]", "slices[0].rect")]
+    [InlineData("pixelsPerUnit = 0", "\"pixelsPerUnit\"")]
+    [InlineData("pixelsPerUnit = 1e300", "\"pixelsPerUnit\"")]
+    [InlineData("anchor = [0.5, 1e300]", "\"anchor[1]\"")]
+    [InlineData("slices = [{ name = \"a\", rect = [0, 0, 2, 2], anchor = [1e300, 0] }]", "\"slices[0].anchor[0]\"")]
+    public async Task ASettingTheTextureCannotHoldIsRefusedByItsKey(string settings, string named)
     {
-        byte[] png = MakeSolidPng(4, 4, 1, 2, 3);
-        var badSlice = new MemoryAssetSource("a", new Dictionary<string, byte[]>
+        var source = new MemoryAssetSource("a", new Dictionary<string, byte[]>
         {
-            ["a.png"] = png,
-            ["a.png.import"] = Encoding.UTF8.GetBytes("slices = [{ name = \"bad\", rect = [3, 0, 2, 2] }]\n"),
+            ["a.png"] = MakeSolidPng(4, 4, 1, 2, 3),
+            ["a.png.import"] = Encoding.UTF8.GetBytes(settings + "\n"),
         });
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            ImportPipeline.ImportAssetAsync(ImageImporter.Definition, "a.png", p => badSlice.ReadAsync(p)));
-
-        var badPpu = new MemoryAssetSource("b", new Dictionary<string, byte[]>
-        {
-            ["a.png"] = png,
-            ["a.png.import"] = Encoding.UTF8.GetBytes("pixelsPerUnit = 0\n"),
-        });
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            ImportPipeline.ImportAssetAsync(ImageImporter.Definition, "a.png", p => badPpu.ReadAsync(p)));
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ImportPipeline.ImportAssetAsync(ImageImporter.Definition, "a.png", p => source.ReadAsync(p)));
+        Assert.Contains(named, ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]

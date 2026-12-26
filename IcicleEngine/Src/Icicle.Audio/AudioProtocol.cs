@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -104,85 +103,18 @@ public static class AudioInspectionMethods
         world.GetObjectResource<AudioRuntime>(AudioResources.AudioRuntime)
         ?? throw new IcicleError(IcicleErrorCodes.BadState, "AudioRuntime is not initialized.");
 
-    private static bool TryGetString(JsonNode? node, out string result)
+    private static uint LoadClip(AssetStore store, string refOrPath)
     {
-        if (node is JsonValue v)
-        {
-            if (v.TryGetValue<string>(out var s)) { result = s; return true; }
-            if (v.TryGetValue<JsonElement>(out var el) && el.ValueKind == JsonValueKind.String)
-            {
-                result = el.GetString()!;
-                return true;
-            }
-        }
-        result = string.Empty;
-        return false;
+        var reference = refOrPath.Contains(':', StringComparison.Ordinal) ? refOrPath : $"{AudioAssets.AssetKindId}:{refOrPath}";
+        var (kind, _) = AssetReference.Parse(reference);
+        return kind == AudioAssets.AssetKindId
+            ? store.Load(reference)
+            : throw new ArgumentException($"expected {AudioAssets.AssetKindId}, got {kind}");
     }
 
-    private static bool TryGetBool(JsonNode? node, out bool result)
-    {
-        if (node is JsonValue v)
-        {
-            if (v.TryGetValue<bool>(out var b)) { result = b; return true; }
-            if (v.TryGetValue<JsonElement>(out var el) && el.ValueKind is JsonValueKind.True or JsonValueKind.False)
-            {
-                result = el.GetBoolean();
-                return true;
-            }
-        }
-        result = false;
-        return false;
-    }
-
-    private static bool TryGetDouble(JsonNode? node, out double result)
-    {
-        if (node is JsonValue v)
-        {
-            if (v.TryGetValue<double>(out var d)) { result = d; return true; }
-            if (v.TryGetValue<float>(out var f)) { result = f; return true; }
-            if (v.TryGetValue<long>(out var l)) { result = l; return true; }
-            if (v.TryGetValue<int>(out var i)) { result = i; return true; }
-            if (v.TryGetValue<uint>(out var u)) { result = u; return true; }
-            if (v.TryGetValue<ulong>(out var ul)) { result = ul; return true; }
-            if (v.TryGetValue<decimal>(out var m)) { result = (double)m; return true; }
-            if (v.TryGetValue<JsonElement>(out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out var ed))
-            {
-                result = ed;
-                return true;
-            }
-        }
-        result = 0.0;
-        return false;
-    }
-
-    private static bool TryGetInt32(JsonNode? node, out int result)
-    {
-        if (TryGetDouble(node, out var d) && double.IsFinite(d) && Math.Truncate(d) == d && d >= int.MinValue && d <= int.MaxValue)
-        {
-            result = (int)d;
-            return true;
-        }
-        result = 0;
-        return false;
-    }
-
-    private static uint LoadAudioHandle(AssetStore store, string refOrPath)
-    {
-        try
-        {
-            var reference = refOrPath.Contains(':', StringComparison.Ordinal)
-                ? refOrPath
-                : $"{AudioAssets.AssetKindId}:{refOrPath}";
-            var (kind, _) = AssetReference.Parse(reference);
-            if (!string.Equals(kind, AudioAssets.AssetKindId, StringComparison.Ordinal))
-                throw new ArgumentException($"expected {AudioAssets.AssetKindId}, got {kind}");
-            return store.Load(reference);
-        }
-        catch (Exception ex)
-        {
-            throw IcicleError.InvalidParams("clip", $"is invalid: {ex.Message}");
-        }
-    }
+    private static AudioSourceData SourceOf(World world, Entity entity) =>
+        AudioSourceData.FromRecord(world.Get(entity, AudioComponents.AudioSource)
+            ?? throw new IcicleError(IcicleErrorCodes.UnknownName, $"Entity {entity.Raw} has no AudioSource."));
 
     public static InspectionMethodDefinition Status { get; } = InspectionMethodDefinition.DefineSync(
         "audio.status",
@@ -206,7 +138,7 @@ public static class AudioInspectionMethods
             new Dictionary<string, JsonObject>
             {
                 ["bus"] = BusEnumSchema,
-                ["gain"] = JsonSchemaValidator.NumberSchema(),
+                ["gain"] = new JsonObject { ["type"] = "number", ["minimum"] = 0 },
                 ["muted"] = JsonSchemaValidator.BoolSchema(),
             },
             required: ["bus"]),
@@ -214,26 +146,11 @@ public static class AudioInspectionMethods
         static (p, ctx) =>
         {
             var world = ctx.App.World;
-            TryGetString(p["bus"], out var bus);
-            float? gainArg = null;
-            if (p.TryGetPropertyValue("gain", out var gainNode) && gainNode is not null)
-            {
-                if (!TryGetDouble(gainNode, out var g) || g < 0.0 || !double.IsFinite(g))
-                    throw IcicleError.InvalidParams("gain", "must be a finite non-negative number");
-                gainArg = (float)g;
-            }
-            bool? mutedArg = p.TryGetPropertyValue("muted", out var mutedNode) && mutedNode is not null && TryGetBool(mutedNode, out var m)
-                ? m
-                : null;
-
+            var bus = p.String("bus");
             var mixer = AudioMixerData.FromRecord(world.GetResource(AudioResources.AudioMixer));
             var bit = (uint)AudioBuses.MaskOf(bus);
-            var nextMuted = mutedArg is null
-                ? mixer.Muted
-                : mutedArg.Value
-                    ? mixer.Muted | bit
-                    : mixer.Muted & ~bit;
-            var next = mixer.WithBusGain(bus, gainArg ?? mixer.GainOf(bus)) with { Muted = nextMuted };
+            var muted = p.BoolOrNull("muted") switch { true => mixer.Muted | bit, false => mixer.Muted & ~bit, null => mixer.Muted };
+            var next = mixer.WithBusGain(bus, p.FloatOrNull("gain") ?? mixer.GainOf(bus)) with { Muted = muted };
             world.InsertResource(AudioResources.AudioMixer, next.ToRecord());
 
             var updated = AudioMixerData.FromRecord(world.GetResource(AudioResources.AudioMixer));
@@ -266,44 +183,34 @@ public static class AudioInspectionMethods
             var store = ctx.App.Assets;
             var mixer = AudioMixerData.FromRecord(world.GetResource(AudioResources.AudioMixer));
 
-            var hasEntity = p.TryGetPropertyValue("entity", out var entityNode) && entityNode is not null;
-            var clipText = string.Empty;
-            var hasClip = p.TryGetPropertyValue("clip", out var clipNode) && TryGetString(clipNode, out clipText);
-            if (!hasEntity && !hasClip)
-                throw IcicleError.InvalidParams("entity", "provide at least one of entity or clip");
+            if (!p.Has("entity") && !p.Has("clip"))
+                throw p.Invalid("entity", "provide at least one of entity or clip");
 
-            uint? clipHandle = hasClip ? LoadAudioHandle(store, clipText) : null;
-            var busArg = p.TryGetPropertyValue("bus", out var busNode) && TryGetString(busNode, out var bStr) ? bStr : null;
-            float? gainArg = p.TryGetPropertyValue("gain", out var gNode) && TryGetDouble(gNode, out var gVal) ? (float)gVal : null;
-            float? pitchArg = p.TryGetPropertyValue("pitch", out var pNode) && TryGetDouble(pNode, out var pVal) ? (float)pVal : null;
-            bool? loopArg = p.TryGetPropertyValue("loop", out var lNode) && TryGetBool(lNode, out var lVal) ? lVal : null;
-            float? offsetArg = p.TryGetPropertyValue("offset", out var oNode) && TryGetDouble(oNode, out var oVal) ? (float)oVal : null;
+            uint? clip = p.Has("clip") ? p.Parsed("clip", text => LoadClip(store, text)) : null;
+            var bus = p.StringOrNull("bus");
+            var gain = p.FloatOrNull("gain");
+            var pitch = p.FloatOrNull("pitch");
+            var loop = p.BoolOrNull("loop");
+            var offset = MathF.Max(0f, p.FloatOrNull("offset") ?? 0f);
 
-            if (hasEntity)
+            if (p.EntityOrNull(world, "entity") is { } e)
             {
-                var e = ValueCodec.ResolveEntity(world, entityNode, "entity");
-                var prevRec = world.Get(e, AudioComponents.AudioSource)
-                    ?? throw new IcicleError(IcicleErrorCodes.UnknownName, $"Entity {e.Raw} has no AudioSource.");
-                var prev = AudioSourceData.FromRecord(prevRec);
-
-                var flags = prev.Flags;
-                if (loopArg.HasValue)
-                {
-                    flags = loopArg.Value
-                        ? flags | (uint)AudioSourceFlags.Loop
-                        : flags & ~(uint)AudioSourceFlags.Loop;
-                }
-
-                var nextClip = clipHandle ?? prev.Clip;
+                var prev = SourceOf(world, e);
+                var nextClip = clip ?? prev.Clip;
                 var next = prev with
                 {
                     Clip = nextClip,
-                    Bus = busArg ?? prev.Bus,
+                    Bus = bus ?? prev.Bus,
                     State = "playing",
-                    Time = MathF.Max(0f, offsetArg ?? 0f),
-                    Gain = gainArg ?? prev.Gain,
-                    Pitch = pitchArg ?? prev.Pitch,
-                    Flags = flags,
+                    Time = offset,
+                    Gain = gain ?? prev.Gain,
+                    Pitch = pitch ?? prev.Pitch,
+                    Flags = loop switch
+                    {
+                        true => prev.Flags | (uint)AudioSourceFlags.Loop,
+                        false => prev.Flags & ~(uint)AudioSourceFlags.Loop,
+                        null => prev.Flags,
+                    },
                 };
                 world.Insert(e, AudioComponents.AudioSource, next.ToRecord());
 
@@ -319,12 +226,12 @@ public static class AudioInspectionMethods
             var playOpts = new TransientPlayOptions(
                 store,
                 mixer,
-                clipHandle!.Value,
-                busArg ?? AudioBuses.Sfx,
-                gainArg ?? 1f,
-                MathF.Max(0.01f, pitchArg ?? 1f),
-                loopArg ?? false,
-                MathF.Max(0f, offsetArg ?? 0f));
+                clip!.Value,
+                bus ?? AudioBuses.Sfx,
+                gain ?? 1f,
+                MathF.Max(0.01f, pitch ?? 1f),
+                loop ?? false,
+                offset);
             var played = runtime.PlayTransient(in playOpts);
 
             return new JsonObject
@@ -354,11 +261,8 @@ public static class AudioInspectionMethods
         {
             var world = ctx.App.World;
             var runtime = RequireRuntime(world);
-            var e = ValueCodec.ResolveEntity(world, p["entity"], "entity");
-            var prevRec = world.Get(e, AudioComponents.AudioSource)
-                ?? throw new IcicleError(IcicleErrorCodes.UnknownName, $"Entity {e.Raw} has no AudioSource.");
-            var prev = AudioSourceData.FromRecord(prevRec);
-            world.Insert(e, AudioComponents.AudioSource, (prev with { State = "paused" }).ToRecord());
+            var e = p.Entity(world, "entity");
+            world.Insert(e, AudioComponents.AudioSource, (SourceOf(world, e) with { State = "paused" }).ToRecord());
             runtime.PauseEntityVoice(e);
             return new JsonObject
             {
@@ -384,13 +288,10 @@ public static class AudioInspectionMethods
             var world = ctx.App.World;
             var runtime = RequireRuntime(world);
             var state = runtime.ResumeBackend().ToWireName();
-            if (!p.TryGetPropertyValue("entity", out var entityNode) || entityNode is null)
+            if (p.EntityOrNull(world, "entity") is not { } e)
                 return new JsonObject { ["state"] = state };
 
-            var e = ValueCodec.ResolveEntity(world, entityNode, "entity");
-            var prevRec = world.Get(e, AudioComponents.AudioSource)
-                ?? throw new IcicleError(IcicleErrorCodes.UnknownName, $"Entity {e.Raw} has no AudioSource.");
-            var prev = AudioSourceData.FromRecord(prevRec);
+            var prev = SourceOf(world, e);
             if (prev.State == "paused")
                 world.Insert(e, AudioComponents.AudioSource, (prev with { State = "playing" }).ToRecord());
 
@@ -416,17 +317,7 @@ public static class AudioInspectionMethods
         {
             var world = ctx.App.World;
             var runtime = RequireRuntime(world);
-            Entity? entity = p.TryGetPropertyValue("entity", out var entityNode) && entityNode is not null
-                ? ValueCodec.ResolveEntity(world, entityNode, "entity")
-                : null;
-            int? voiceId = p.TryGetPropertyValue("voiceId", out var vNode) && TryGetInt32(vNode, out var vid)
-                ? vid
-                : null;
-            var bus = p.TryGetPropertyValue("bus", out var bNode) && TryGetString(bNode, out var bStr)
-                ? bStr
-                : null;
-
-            var filter = new AudioStopFilter(entity, voiceId, bus);
+            var filter = new AudioStopFilter(p.EntityOrNull(world, "entity"), p.IntegerOrNull("voiceId"), p.StringOrNull("bus"));
             var stopped = runtime.StopMatching(world, in filter);
             return new JsonObject { ["stopped"] = stopped };
         });

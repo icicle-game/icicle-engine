@@ -9,10 +9,8 @@ internal static class ImporterSettings
 {
     public static float PixelsPerUnit(ImportContext ctx)
     {
-        var value = (float)ctx.Settings.Number("pixelsPerUnit");
-        if (!float.IsFinite(value) || value <= 0f)
-            throw new InvalidOperationException($"Import Settings of \"{ctx.Path}\" are invalid: pixelsPerUnit must be positive.");
-        return value;
+        var value = ctx.Settings.Float("pixelsPerUnit");
+        return value > 0f ? value : throw ctx.Settings.Invalid("pixelsPerUnit", "must be positive");
     }
 
     public static (TextureUsage Usage, SamplerKind Sampler, (float X, float Y) Anchor) MainTexture(
@@ -29,8 +27,8 @@ internal static class ImporterSettings
         var sampler = settings.StringOrNull("sampler") is { } s
             ? SamplerKindExtensions.Parse(s)
             : usage == TextureUsage.Wrap ? SamplerKind.LinearRepeat : SamplerKind.LinearClamp;
-        var anchor = settings.Numbers("anchor");
-        return (usage, sampler, ((float)anchor[0], (float)anchor[1]));
+        var anchor = settings.Floats("anchor", 2);
+        return (usage, sampler, (anchor[0], anchor[1]));
     }
 
     public static JsonObject NumbersSchema(int count) => new()

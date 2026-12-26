@@ -229,7 +229,7 @@ public static class ImageImporter
                     Buffer.BlockCopy(image.Pixels, from, cropped, row * rowBytes, rowBytes);
                 }
 
-                (float, float)? sliceAnchor = slice.NumbersOrNull("anchor") is { } sa ? ((float)sa[0], (float)sa[1]) : null;
+                (float, float)? sliceAnchor = slice.FloatsOrNull("anchor", 2) is { } sa ? (sa[0], sa[1]) : null;
                 (int, int, int, int)? sliceNine = ImporterSettings.NineSlice(slice);
 
                 assets[assetName] = BakeTexture(
