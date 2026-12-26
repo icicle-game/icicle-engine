@@ -1235,7 +1235,7 @@ public static class UiPlugin
             ["type"] = "object",
             ["properties"] = new JsonObject
             {
-                ["window"] = new JsonObject { ["type"] = "string" },
+                ["window"] = new JsonObject { ["type"] = "string", ["default"] = "main" },
                 ["image"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0 },
                 ["root"] = new JsonObject { ["type"] = "string" },
                 ["depth"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0 },
@@ -1255,15 +1255,10 @@ public static class UiPlugin
         static (args, ctx) =>
         {
             var runtime = RequireRuntime(ctx.App);
-            var window = OptionalString(args, "window");
-            var image = OptionalNonNegativeInt(args, "image");
-            var root = OptionalString(args, "root");
-            var depth = OptionalNonNegativeInt(args, "depth");
-
-            var label = image.HasValue ? $"image:{image.Value}" : (window ?? "main");
-            var surface = image.HasValue
-                ? runtime.ImageSurface(image.Value)
-                : runtime.WindowSurface(window ?? "main");
+            var image = args.IntegerOrNull("image");
+            var root = args.StringOrNull("root");
+            var label = image is null ? args.String("window") : $"image:{image}";
+            var surface = image is null ? runtime.WindowSurface(label) : runtime.ImageSurface(image.Value);
             if (surface is null)
             {
                 throw new IcicleError(IcicleErrorCodes.UnknownName, $"No GPU UI surface is bound to \"{label}\".");
@@ -1272,7 +1267,7 @@ public static class UiPlugin
             {
                 surface.Tree.Layout(runtime.Atlas.Engine);
             }
-            var payload = UiTreeInfo.DescribeUiTreeJson(surface, root, depth, label);
+            var payload = UiTreeInfo.DescribeUiTreeJson(surface, root, args.IntegerOrNull("depth"), label);
             if (payload is null)
             {
                 throw new IcicleError(
@@ -1367,30 +1362,4 @@ public static class UiPlugin
     private static UiRuntime RequireRuntime(App app) =>
         app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)
         ?? throw new IcicleError(IcicleErrorCodes.BadState, "UiPlugin has not started.");
-
-    private static string? OptionalString(JsonObject? args, string name)
-    {
-        if (args is null || !args.TryGetPropertyValue(name, out var node) || node is null)
-        {
-            return null;
-        }
-        if (node is JsonValue jv && jv.TryGetValue<string>(out var value))
-        {
-            return value;
-        }
-        throw IcicleError.InvalidParams(name, "must be a string");
-    }
-
-    private static int? OptionalNonNegativeInt(JsonObject? args, string name)
-    {
-        if (args is null || !args.TryGetPropertyValue(name, out var node) || node is null)
-        {
-            return null;
-        }
-        if (node is JsonValue jv && jv.TryGetValue<int>(out var value) && value >= 0)
-        {
-            return value;
-        }
-        throw IcicleError.InvalidParams(name, "must be a non-negative integer");
-    }
 }

@@ -22,5 +22,6 @@
     <Compile Include="../Shared/Allocations.cs" Link="Allocations.cs" />
     <Compile Include="../Shared/GpuErrorGuard.cs" Link="GpuErrorGuard.cs" />
     <Compile Include="../Shared/LoseableGpu.cs" Link="LoseableGpu.cs" />
+    <Compile Include="../Shared/ParamForms.cs" Link="ParamForms.cs" />
   </ItemGroup>
 </Project>
