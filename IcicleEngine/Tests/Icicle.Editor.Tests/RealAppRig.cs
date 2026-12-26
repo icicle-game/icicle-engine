@@ -222,7 +222,7 @@ internal sealed class RealAppRig : IAsyncDisposable
         var tokens = CorePanelTestHarness.DefaultTokens();
         var messages = MessageCatalog.EnUs;
         var (width, height) = Window;
-        Tree = new UiTree(ui =>
+        UiNode Build(IUiBuildContext ui)
         {
             var ctx = new BuildContext(tokens, messages, id => new UiTooltip(id), ui);
             return new UiNode
@@ -249,7 +249,16 @@ internal sealed class RealAppRig : IAsyncDisposable
                     new UiNode { Key = "elsewhere", Role = UiRole.Button, Focusable = true, OnClick = static _ => { }, Style = new UiStyle { Width = width, Height = 40 } },
                 ],
             };
-        }, width: width, height: height) { CheckBoundaries = true };
+        }
+        Tree = new UiTree(
+            ui =>
+            {
+                UiNode root = null!;
+                Run(() => root = Build(ui));
+                return root;
+            },
+            width: width,
+            height: height) { CheckBoundaries = true };
         Surface = new UiSurface(Tree, new UiSurfaceOptions(Now: () => Now));
         Run(() =>
         {

@@ -943,7 +943,13 @@ public static class EditorPlugin
             ctx.World.Spawn(cameraComponents);
 
             var tree = new UiTree(
-                buildCtx => _ui is not null ? BuildUi(_ui, buildCtx) : new UiNode { Key = "shell" },
+                buildCtx =>
+                {
+                    // Painting builds too, outside of a Step; what a Panel starts then is the Editor's work all the same.
+                    var root = new UiNode { Key = "shell" };
+                    if (_ui is { } ui) _pump.RunScoped(() => root = BuildUi(ui, buildCtx));
+                    return root;
+                },
                 width: 0.0,
                 height: 0.0,
                 scale: _appearance.Current.UiScale);

@@ -716,6 +716,28 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task AFailureOfWorkThatTheBuildOfAPanelStartedIsLogged()
+    {
+        var apps = await EditedAsync();
+        // Of a file that cannot be loaded the Inspector asks for a picture only once.
+        apps.Files.SetBytes("broken.png", [1, 2, 3]);
+        apps.Faked["render.thumbnail"] = static _ => throw IcicleError.InvalidParams("size", "is wrong");
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), apps: apps);
+        await using (app)
+        {
+            await RunCmdAsync(send, "assets.select", new JsonObject { ["paths"] = new JsonArray("broken.png") });
+            string[] Errors() => [.. app.Log.Read(0, LogLevel.Error).Records.Select(static r => r.Message)];
+            await WaitUntilAsync(() =>
+            {
+                StepAndLayout(app, 1);
+                return Errors().Length > 0;
+            });
+            Assert.StartsWith("[thumbnails.draw]", Assert.Single(Errors()), StringComparison.Ordinal);
+        }
+        _editors.Remove(app);
+    }
+
     // A send without the stepping helper: editor.run_command answers only once something steps the Editor.
     private static ProtocolSend RawSend(App app)
     {
