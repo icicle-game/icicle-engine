@@ -1090,6 +1090,8 @@ public static class CoreInspectionMethods
         Open,
         static async (p, ctx) =>
         {
+            if (JsonSchemaValidator.TryGetString(p["path"], out var to) && !AssetId.EndsIn(to, AssetSuffixes.Scene))
+                throw IcicleError.InvalidParams("path", $"must end in {AssetSuffixes.Scene}");
             var saved = SceneCodec.SaveScene(ctx.App.World);
             var sceneJson = saved.Scene.ToJson();
             var result = new JsonObject
@@ -1657,7 +1659,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AssetConfigure => InspectionMethodDefinition.DefineAsync(
         "asset.configure",
-        "Applies a JSON Merge Patch to a source file's .import sidecar.",
+        "Changes a source file's Import Settings by a JSON Merge Patch of those in effect, where an object patches an array item by item, keyed by index, and writes those that are not defaults to its .import. Returns the settings in effect; the requested Assets it feeds reload at the start of the next Step and are listed.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["path"] = Str, ["patch"] = Open },
@@ -1830,7 +1832,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AssetFileChanges => InspectionMethodDefinition.DefineSync(
         "asset.file_changes",
-        "Reads watcher file change paths since cursor.",
+        "Reads, from a cursor, the Asset Paths of the files added, changed or removed, by the App or, where the Host watches the Project's directories, by another program.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["since"] = Int0 }),
         Open,

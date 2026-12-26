@@ -954,6 +954,9 @@ public sealed partial class AssetStore : IDisposable
     public const string ApplySystemId = "icicle.applyAssetLoads";
     public const int ChangesKept = 2000;
 
+    /// <summary>Held by an operation that reads files to write them again, so that the next one reads what it wrote.</summary>
+    internal SemaphoreSlim Rewriting { get; } = new(1, 1);
+
     public static ObjectResourceDefinition<AssetStore> Resource { get; } =
         ResourceDefinition.DefineObject<AssetStore>("icicle.Assets", state: false, threadSafe: true);
 
@@ -1104,7 +1107,6 @@ public sealed partial class AssetStore : IDisposable
     }
 
     private readonly Lock _gate = new();
-    private readonly Lock _scanning = new();
     private readonly IRegistry _registry;
     private readonly IHostFiles? _hostFiles;
     private readonly Action<string> _warn;
@@ -1116,7 +1118,12 @@ public sealed partial class AssetStore : IDisposable
     private readonly List<MaterialMapperDefinition> _materialMappers = [];
     private readonly List<IAssetSource> _sources = []; // sorted longest prefix first
     private readonly List<string> _authoredEndings = [];
-    private readonly List<IDisposable> _watchSubs = [];
+    private readonly Dictionary<IAssetSource, IDisposable> _watches = [];
+    // What the App itself left at a path, the hash of the bytes or null for no file, until the watch tells of it.
+    private readonly Dictionary<string, string?> _own = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _said = new(StringComparer.Ordinal);
+    private readonly Lock _scan = new();
+    private string? _savedSeen;
 
     private readonly Dictionary<uint, AssetSlot> _byHandle = [];
     private readonly Dictionary<string, AssetSlot> _byRef = new(StringComparer.Ordinal);
@@ -1131,7 +1138,7 @@ public sealed partial class AssetStore : IDisposable
     private bool _disposed;
 
     /// <param name="workQueued">Called from any thread when a finished load or a watched file change waits for the next Step.</param>
-    /// <param name="assignIds">Whether a new file gets an Asset Id even when its write did not ask to create it, as in an editing session.</param>
+    /// <param name="assignIds">Whether this is an editing session, where every file that takes an Asset Id and has none gets one.</param>
     public AssetStore(IRegistry registry, IHostFiles? hostFiles = null, Action<string>? warn = null, Action? workQueued = null, bool assignIds = false)
     {
         ArgumentNullException.ThrowIfNull(registry);
@@ -1159,16 +1166,12 @@ public sealed partial class AssetStore : IDisposable
 
         foreach (var src in _sources)
         {
-            var sub = src.Watch(paths =>
+            var watch = src.Watch(paths =>
             {
-                var full = paths.Select(p => src.Prefix + p).ToArray();
-                lock (_gate)
-                {
-                    foreach (var fp in full) FileChanges.Push(fp);
-                }
-                Wake();
+                var told = ToldAsync([.. paths.Select(p => src.Prefix + p)]);
+                lock (_gate) TrackInflightLocked(told);
             });
-            if (sub is not null) _watchSubs.Add(sub);
+            if (watch is not null) _watches.Add(src, watch);
         }
     }
 
@@ -1271,17 +1274,93 @@ public sealed partial class AssetStore : IDisposable
             }
         }
         RefreshIds();
+        if (_assignIds) await GiveIdsAsync().ConfigureAwait(false);
+    }
+
+    // Gives the files of an editing session the ids they lack, telling once of each it could not settle.
+    private async Task GiveIdsAsync()
+    {
+        var given = await AssetAssigner.AssignIdsAsync(this).ConfigureAwait(false);
+        foreach (var (path, id, copyOf, _) in given.Assigned)
+            if (copyOf is not null) _warn($"\"{path}\" is a copy of \"{copyOf}\", so it got an Asset Id of its own, \"{id}\".");
+        foreach (var (path, problem) in given.Problems)
+        {
+            bool first;
+            lock (_gate) first = _said.Add($"{path} {problem}");
+            if (first) _warn($"\"{path}\" {problem}.");
+        }
+    }
+
+    // A watch tells of files that were added, changed or removed: what the App did not leave there itself is read again.
+    private async Task ToldAsync(IReadOnlyList<string> paths)
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+        }
+        try
+        {
+            var changed = new List<string>(paths.Count);
+            foreach (var path in paths)
+                if (!await IsEchoAsync(path).ConfigureAwait(false)) changed.Add(path);
+            if (changed.Count == 0) return;
+            RefreshIds();
+            FilesChanged(changed);
+            if (_assignIds) await GiveIdsAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _warn($"The changed files {string.Join(", ", paths.Select(static p => $"\"{p}\""))} could not be taken up: {ex.Message}");
+        }
+    }
+
+    // Whether a file is still as the App itself left it. Each record is used once.
+    private async Task<bool> IsEchoAsync(string path)
+    {
+        string? left;
+        lock (_gate)
+        {
+            if (!_own.TryGetValue(path, out left)) return false;
+        }
+        string? now;
+        try { now = ImportPipeline.Sha256Hex(await ReadFileAsync(path).ConfigureAwait(false)); }
+        catch (NotFoundError) { now = null; }
+        lock (_gate)
+        {
+            // One a newer write made stays for its own echo.
+            if (_own.TryGetValue(path, out var latest) && latest == left) _own.Remove(path);
+        }
+        return now == left;
+    }
+
+    // Runs a change of the App's own that leaves these bytes, or no file, at each path.
+    private async Task OwnAsync(IReadOnlyList<(string Path, byte[]? Bytes)> leaves, Func<Task> change)
+    {
+        lock (_gate)
+        {
+            foreach (var (path, bytes) in leaves)
+                if (FindSource(path) is { } found && _watches.ContainsKey(found.Source))
+                    _own[path] = bytes is null ? null : ImportPipeline.Sha256Hex(bytes);
+        }
+        try
+        {
+            await change().ConfigureAwait(false);
+        }
+        catch
+        {
+            lock (_gate)
+            {
+                foreach (var (path, _) in leaves) _own.Remove(path);
+            }
+            throw;
+        }
     }
 
     /// <summary>Re-scans all mounted Asset Sources (respecting longest-prefix masking) into <see cref="Index"/>.</summary>
     public void RefreshIds()
     {
-        // One scan at a time: an older one that ended last would take away the ids a newer one found.
-        lock (_scanning) ScanIds();
-    }
-
-    private void ScanIds()
-    {
+        // A scan that began before a write must not replace what the one after it found.
+        using var scan = _scan.EnterScope();
         var collected = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var src in _sources)
         {
@@ -1339,8 +1418,10 @@ public sealed partial class AssetStore : IDisposable
     public async Task SaveSeenCacheAsync(CancellationToken cancellationToken = default)
     {
         if (_hostFiles is null) return;
-        var bytes = Encoding.UTF8.GetBytes(Index.SeenText());
-        await _hostFiles.WriteAsync(AssetIndex.SeenFile, bytes, cancellationToken).ConfigureAwait(false);
+        var text = Index.SeenText();
+        if (text == _savedSeen) return;
+        await _hostFiles.WriteAsync(AssetIndex.SeenFile, Encoding.UTF8.GetBytes(text), cancellationToken).ConfigureAwait(false);
+        _savedSeen = text;
     }
 
     public AssetKindDefinition? FindKind(string kindId) => _kinds.GetValueOrDefault(kindId);
@@ -1939,10 +2020,13 @@ public sealed partial class AssetStore : IDisposable
         var found = FindSource(path) ?? throw new NotFoundError($"No Asset Source covers \"{path}\".");
         if (!found.Source.CanWrite)
             throw new InvalidOperationException($"Asset Source \"{found.Source.Id}\" is read-only.");
-        if (!create)
-            await found.Source.WriteAsync(found.RelativePath, bytes, cancellationToken).ConfigureAwait(false);
-        else if (!await found.Source.CreateAsync(found.RelativePath, bytes, cancellationToken).ConfigureAwait(false))
-            throw IcicleError.Conflict(path, "already exists");
+        await OwnAsync([(path, bytes)], async () =>
+        {
+            if (!create)
+                await found.Source.WriteAsync(found.RelativePath, bytes, cancellationToken).ConfigureAwait(false);
+            else if (!await found.Source.CreateAsync(found.RelativePath, bytes, cancellationToken).ConfigureAwait(false))
+                throw IcicleError.Conflict(path, "already exists");
+        }).ConfigureAwait(false);
     }
 
     internal async Task<string> ReadTextOrEmptyAsync(string path, CancellationToken cancellationToken = default)
@@ -2000,15 +2084,20 @@ public sealed partial class AssetStore : IDisposable
         var normTo = AssetPath.Normalize(to);
         var srcFrom = FindSource(normFrom) ?? throw new NotFoundError($"No Asset Source covers \"{normFrom}\".");
         var srcTo = FindSource(normTo) ?? throw new NotFoundError($"No Asset Source covers \"{normTo}\".");
-        if (ReferenceEquals(srcFrom.Source, srcTo.Source) && srcFrom.Source.CanMove)
+        var renames = ReferenceEquals(srcFrom.Source, srcTo.Source) && srcFrom.Source.CanMove;
+        // A rename needs the bytes only to know its echo.
+        var data = renames && !_watches.ContainsKey(srcFrom.Source)
+            ? []
+            : await srcFrom.Source.ReadAsync(srcFrom.RelativePath, cancellationToken).ConfigureAwait(false);
+        if (renames)
         {
-            await srcFrom.Source.MoveAsync(srcFrom.RelativePath, srcTo.RelativePath, cancellationToken).ConfigureAwait(false);
+            await OwnAsync([(normFrom, null), (normTo, data)], () =>
+                srcFrom.Source.MoveAsync(srcFrom.RelativePath, srcTo.RelativePath, cancellationToken)).ConfigureAwait(false);
         }
         else
         {
-            var data = await srcFrom.Source.ReadAsync(srcFrom.RelativePath, cancellationToken).ConfigureAwait(false);
             await WriteSourceAsync(normTo, data, create: true, cancellationToken).ConfigureAwait(false);
-            await srcFrom.Source.RemoveAsync(srcFrom.RelativePath, cancellationToken).ConfigureAwait(false);
+            await OwnAsync([(normFrom, null)], () => srcFrom.Source.RemoveAsync(srcFrom.RelativePath, cancellationToken)).ConfigureAwait(false);
         }
         RenameTrackedFile(normFrom, normTo);
         RefreshIds();
@@ -2018,7 +2107,7 @@ public sealed partial class AssetStore : IDisposable
     {
         var norm = AssetPath.Normalize(path);
         var found = FindSource(norm) ?? throw new NotFoundError($"No Asset Source covers \"{norm}\".");
-        await found.Source.RemoveAsync(found.RelativePath, cancellationToken).ConfigureAwait(false);
+        await OwnAsync([(norm, null)], () => found.Source.RemoveAsync(found.RelativePath, cancellationToken)).ConfigureAwait(false);
         RefreshIds();
     }
 
@@ -2248,8 +2337,7 @@ public sealed partial class AssetStore : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
-            subs = _watchSubs.Count > 0 ? [.. _watchSubs] : null;
-            _watchSubs.Clear();
+            subs = _watches.Count > 0 ? [.. _watches.Values] : null;
             _commitQueue.Clear();
             _encodedPages.Clear();
         }
