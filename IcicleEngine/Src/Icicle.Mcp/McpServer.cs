@@ -535,7 +535,7 @@ public sealed partial class McpServer
                     ["name"] = new JsonObject { ["type"] = "string", ["description"] = "Names the file .icicle/out/<name>.png; frame-<frame> by default." },
                     ["view"] = new JsonObject { ["type"] = "string", ["description"] = "A View id from render.view_info; the whole window by default." },
                     ["window"] = new JsonObject { ["type"] = "string", ["description"] = "A Window id from render.view_info; main by default." },
-                    ["messages"] = new JsonObject { ["type"] = "boolean", ["description"] = "Whether to include on-screen debug messages; true by default." },
+                    ["messages"] = new JsonObject { ["type"] = "boolean", ["default"] = false, ["description"] = "Whether to include on-screen debug messages." },
                     ["appId"] = new JsonObject { ["type"] = "string", ["description"] = "Optional target App id from icicle_apps." },
                 },
                 ["additionalProperties"] = false,
@@ -557,7 +557,8 @@ public sealed partial class McpServer
                         ["type"] = "integer",
                         ["minimum"] = 1,
                         ["maximum"] = 256,
-                        ["description"] = "The longest side in pixels; 128 by default.",
+                        ["default"] = 128,
+                        ["description"] = "The longest side in pixels.",
                     },
                     ["file"] = new JsonObject
                     {
@@ -600,7 +601,7 @@ public sealed partial class McpServer
                         ["type"] = "number",
                         ["exclusiveMinimum"] = 0,
                         ["default"] = 1.0 / 60.0,
-                        ["description"] = "Seconds per Step; 1/60 by default.",
+                        ["description"] = "Seconds per Step.",
                     },
                     ["scene"] = new JsonObject { ["type"] = "string", ["description"] = "Scene Asset Path relative to the Project root." },
                     ["mode"] = new JsonObject { ["type"] = "string", ["enum"] = JsonUtil.StringArray(["edit", "play"]) },

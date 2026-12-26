@@ -293,7 +293,9 @@ public sealed class McpTests : IDisposable
         Assert.Equal(
             ["object", "string"],
             byName["icicle_run"]["inputSchema"]!["properties"]!["script"]!["type"]!.AsArray().Select(x => x!.GetValue<string>()).ToArray());
+        string? Default(string tool, string param) => byName[tool]["inputSchema"]!["properties"]![param]!["default"]?.ToJsonString();
         Assert.Equal(1.0 / 60.0, byName["icicle_run"]["inputSchema"]!["properties"]!["dt"]!["default"]!.GetValue<double>());
+        Assert.Equal(("false", "128"), (Default("icicle_screenshot", "messages"), Default("icicle_thumbnail", "size")));
 
         var withoutProject = new McpServer(EchoClient(_ => new JsonObject()));
         var toolsWithout = (await SendAsync(withoutProject, 2, "tools/list"))["result"]!["tools"]!.AsArray();
