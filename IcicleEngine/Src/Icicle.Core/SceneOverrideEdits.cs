@@ -277,12 +277,9 @@ public static partial class SceneOverrides
     /// <see cref="InspectionContext.BetweenSteps{T}(Func{T})"/>; once the App's disposal began it reports the write instead.
     /// </summary>
     private static T AfterWrite<T>(InspectionContext ctx, string path, Func<T> section)
-    {
-        T result = default!;
-        return ctx.App.TryBetweenSteps(() => result = section())
+        => ctx.TryBetweenSteps(section, out var result)
             ? result
             : throw new IcicleError(IcicleErrorCodes.BadState, $"Wrote {path}; the App closed before its reload applied.");
-    }
 
     /// <summary>
     /// <paramref name="error"/>, raised after <paramref name="file"/> was written, with <c>data.file</c> and
