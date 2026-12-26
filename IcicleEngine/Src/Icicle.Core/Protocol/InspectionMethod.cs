@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
@@ -98,6 +99,8 @@ public sealed record InspectionContext(
 /// Registered JSON-RPC 2.0 Inspection Method (<c>icicle.inspection_method</c>).
 /// Replacement is contract-locked: <see cref="Effect"/>, <see cref="WriteParams"/>,
 /// <see cref="ParamsSchema"/>, and <see cref="ResultSchema"/> cannot change.
+/// The handler gets params that passed <see cref="ParamsSchema"/>; one left out reads as the default the Schema gives it
+/// (<see cref="JsonSchemaValidator.WithDefault"/>), which is also what <c>rpc.discover</c> shows.
 /// </summary>
 public sealed partial class InspectionMethodDefinition : IDefinedEntry
 {
@@ -122,6 +125,11 @@ public sealed partial class InspectionMethodDefinition : IDefinedEntry
                         return $"its write param \"{wp}\" is not one of its params";
                 }
             }
+            foreach (var (name, node) in props ?? [])
+            {
+                if (node is JsonObject schema && schema.TryGetPropertyValue("default", out var value) && JsonSchemaValidator.Validate(value, schema) is { } miss)
+                    return $"the default of its param \"{name}\" {miss.Message}";
+            }
             return null;
         },
         checkReplace: static (old, next) =>
@@ -140,8 +148,8 @@ public sealed partial class InspectionMethodDefinition : IDefinedEntry
             return null;
         });
 
-    private readonly Func<JsonObject, InspectionContext, JsonNode?>? _syncHandler;
-    private readonly Func<JsonObject, InspectionContext, ValueTask<JsonNode?>> _asyncHandler;
+    private readonly Func<JsonFields, InspectionContext, JsonNode?>? _syncHandler;
+    private readonly Func<JsonFields, InspectionContext, ValueTask<JsonNode?>> _asyncHandler;
 
     private InspectionMethodDefinition(
         string id,
@@ -150,8 +158,8 @@ public sealed partial class InspectionMethodDefinition : IDefinedEntry
         JsonObject paramsSchema,
         JsonObject resultSchema,
         IReadOnlyList<string>? writeParams,
-        Func<JsonObject, InspectionContext, JsonNode?>? syncHandler,
-        Func<JsonObject, InspectionContext, ValueTask<JsonNode?>> asyncHandler)
+        Func<JsonFields, InspectionContext, JsonNode?>? syncHandler,
+        Func<JsonFields, InspectionContext, ValueTask<JsonNode?>> asyncHandler)
     {
         Id = id;
         Summary = summary;
@@ -172,11 +180,11 @@ public sealed partial class InspectionMethodDefinition : IDefinedEntry
     public bool IsSynchronous => _syncHandler is not null;
 
     public ValueTask<JsonNode?> InvokeAsync(JsonObject parameters, InspectionContext context) =>
-        _asyncHandler(parameters, context);
+        _asyncHandler(new JsonFields(parameters, ParamsSchema), context);
 
     public JsonNode? InvokeSync(JsonObject parameters, InspectionContext context) =>
         _syncHandler is not null
-            ? _syncHandler(parameters, context)
+            ? _syncHandler(new JsonFields(parameters, ParamsSchema), context)
             : throw new InvalidOperationException($"Inspection method \"{Id}\" is asynchronous and cannot be polled synchronously.");
 
     IRegistryKind IDefinedEntry.Kind => Kind;
@@ -188,7 +196,7 @@ public sealed partial class InspectionMethodDefinition : IDefinedEntry
         InspectionEffect effect,
         JsonObject paramsSchema,
         JsonObject resultSchema,
-        Func<JsonObject, InspectionContext, JsonNode?> handler,
+        Func<JsonFields, InspectionContext, JsonNode?> handler,
         IReadOnlyList<string>? writeParams = null) =>
         new(id, summary, effect, paramsSchema, resultSchema, writeParams, handler,
             (p, ctx) => ValueTask.FromResult(handler(p, ctx)));
@@ -199,13 +207,37 @@ public sealed partial class InspectionMethodDefinition : IDefinedEntry
         InspectionEffect effect,
         JsonObject paramsSchema,
         JsonObject resultSchema,
-        Func<JsonObject, InspectionContext, ValueTask<JsonNode?>> handler,
+        Func<JsonFields, InspectionContext, ValueTask<JsonNode?>> handler,
         IReadOnlyList<string>? writeParams = null) =>
         new(id, summary, effect, paramsSchema, resultSchema, writeParams, null, handler);
 
-    public InspectionMethodDefinition WithHandler(Func<JsonObject, InspectionContext, JsonNode?> handler) =>
+    /// <summary>A method whose handler reads the params as JSON itself, and so sees no defaults.</summary>
+    [OverloadResolutionPriority(-1)]
+    public static InspectionMethodDefinition DefineSync(
+        string id,
+        string summary,
+        InspectionEffect effect,
+        JsonObject paramsSchema,
+        JsonObject resultSchema,
+        Func<JsonObject, InspectionContext, JsonNode?> handler,
+        IReadOnlyList<string>? writeParams = null) =>
+        DefineSync(id, summary, effect, paramsSchema, resultSchema, (JsonFields p, InspectionContext ctx) => handler(p.Given, ctx), writeParams);
+
+    /// <inheritdoc cref="DefineSync(string, string, InspectionEffect, JsonObject, JsonObject, Func{JsonObject, InspectionContext, JsonNode}, IReadOnlyList{string})"/>
+    [OverloadResolutionPriority(-1)]
+    public static InspectionMethodDefinition DefineAsync(
+        string id,
+        string summary,
+        InspectionEffect effect,
+        JsonObject paramsSchema,
+        JsonObject resultSchema,
+        Func<JsonObject, InspectionContext, ValueTask<JsonNode?>> handler,
+        IReadOnlyList<string>? writeParams = null) =>
+        DefineAsync(id, summary, effect, paramsSchema, resultSchema, (JsonFields p, InspectionContext ctx) => handler(p.Given, ctx), writeParams);
+
+    public InspectionMethodDefinition WithHandler(Func<JsonFields, InspectionContext, JsonNode?> handler) =>
         DefineSync(Id, Summary, Effect, ParamsSchema, ResultSchema, handler, WriteParams);
 
-    public InspectionMethodDefinition WithAsyncHandler(Func<JsonObject, InspectionContext, ValueTask<JsonNode?>> handler) =>
+    public InspectionMethodDefinition WithAsyncHandler(Func<JsonFields, InspectionContext, ValueTask<JsonNode?>> handler) =>
         DefineAsync(Id, Summary, Effect, ParamsSchema, ResultSchema, handler, WriteParams);
 }

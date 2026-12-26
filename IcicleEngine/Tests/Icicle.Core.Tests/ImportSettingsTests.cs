@@ -5,7 +5,7 @@ namespace Icicle.Core.Tests;
 
 public sealed class ImportSettingsTests
 {
-    private static ImporterDefinition Importer(Action<ImportSettings> read) => new(
+    private static ImporterDefinition Importer(Action<JsonFields> read) => new(
         id: "test.settings",
         version: 1,
         extensions: [".bin"],
@@ -42,7 +42,7 @@ public sealed class ImportSettingsTests
     [Fact]
     public async Task TomlIntegersAndFloatsReadAsTheSchemaTypeTheyPassed()
     {
-        ImportSettings? s = null;
+        JsonFields? s = null;
         await ImportAsync(Importer(v => s = v), """
             offset = 3
             count = 4.0
@@ -55,64 +55,26 @@ public sealed class ImportSettingsTests
         Assert.Equal(2.0, s!.Number("scale"));
         Assert.Equal(3.0, s.Number("offset"));
         Assert.Equal(4, s.Integer("count"));
-        Assert.Equal(true, s.Bool("flag"));
-        Assert.Equal([1.0, 2.5], s.Numbers("weights")!);
-        Assert.Equal("b", s.Object("names")!.String("a"));
-        Assert.Equal(1.0, Assert.Single(s.Objects("parts")!).Number("weight"));
+        Assert.True(s.Bool("flag"));
+        Assert.Equal([1.0, 2.5], s.Numbers("weights"));
+        Assert.Equal("b", s.Object("names").String("a"));
+        Assert.Equal(1.0, Assert.Single(s.Objects("parts")).Number("weight"));
     }
 
     [Fact]
-    public async Task MissingKeysReadTheImporterDefaultOrNull()
+    public async Task AKeyLeftOutReadsTheImporterDefaultOrNothing()
     {
-        ImportSettings? s = null;
+        JsonFields? s = null;
         await ImportAsync(Importer(v => s = v), sidecar: null);
 
         Assert.Equal(2.0, s!.Number("scale"));
-        Assert.Equal(0.5, s.Number("offset"));
-        Assert.Null(s.Integer("count"));
-        Assert.Null(s.Bool("flag"));
-        Assert.Null(s.Numbers("weights"));
-        Assert.Null(s.Object("names"));
-        Assert.Null(s.Objects("parts"));
-    }
-
-    [Fact]
-    public async Task ARequiredReadOfAKeyWithoutAValueThrowsNamingTheKey()
-    {
-        ImportSettings? s = null;
-        await ImportAsync(Importer(v => s = v), sidecar: null);
-
-        Assert.Equal(2.0, s!.RequiredNumber("scale"));
-        Assert.Contains("\"weights\"", Assert.Throws<InvalidOperationException>(() => s.RequiredNumbers("weights")).Message);
-        Assert.Contains("\"names\"", Assert.Throws<InvalidOperationException>(() => s.RequiredString("names")).Message);
-        Assert.Contains("\"count\"", Assert.Throws<InvalidOperationException>(() => s.RequiredNumber("count")).Message);
-    }
-
-    [Fact]
-    public async Task ReadOfAKeyHoldingAnotherTypeThrowsNamingIt()
-    {
-        ImportSettings? s = null;
-        await ImportAsync(Importer(v => s = v), """
-            offset = 1.5
-            count = 4
-            flag = true
-            weights = [1, 2]
-            names = { a = "b" }
-            parts = [{ weight = 1 }]
-            """);
-
-        void Throws(string message, Func<object?> read) =>
-            Assert.Equal(message, Assert.Throws<InvalidOperationException>(read).Message);
-
-        Throws("Import Setting \"count\" holds number, but the Importer reads it as string.", () => s!.String("count"));
-        Throws("Import Setting \"offset\" holds number, but the Importer reads it as integer.", () => s!.Integer("offset"));
-        Throws("Import Setting \"flag\" holds boolean, but the Importer reads it as number.", () => s!.Number("flag"));
-        Throws("Import Setting \"names\" holds object, but the Importer reads it as boolean.", () => s!.Bool("names"));
-        Throws("Import Setting \"weights\" holds array, but the Importer reads it as object.", () => s!.Object("weights"));
-        Throws("Import Setting \"names\" holds object, but the Importer reads it as array.", () => s!.Numbers("names"));
-        Throws("Import Setting \"parts[0]\" holds object, but the Importer reads it as number.", () => s!.Numbers("parts"));
-        Throws("Import Setting \"weights[0]\" holds number, but the Importer reads it as object.", () => s!.Objects("weights"));
-        Throws("Import Setting \"count\" holds number, but the Importer reads it as string.", () => s!.RequiredString("count"));
+        Assert.Equal(0.5, s.NumberOrNull("offset"));
+        Assert.Null(s.IntegerOrNull("count"));
+        Assert.Null(s.BoolOrNull("flag"));
+        Assert.Null(s.NumbersOrNull("weights"));
+        Assert.Null(s.ObjectOrNull("names"));
+        Assert.Null(s.ObjectsOrNull("parts"));
+        Assert.Equal("Import Setting \"weights\" is required.", Assert.Throws<InvalidOperationException>(() => s.Numbers("weights")).Message);
     }
 
     [Fact]

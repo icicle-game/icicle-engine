@@ -1347,7 +1347,7 @@ public static class VrmPlugin
         {
             PosePreview.RequireEditMode(ctx.App);
             var world = ctx.App.World;
-            var e = ValueCodec.ResolveEntity(world, p["entity"], "entity");
+            var e = p.Entity(world, "entity");
             var model = world.Get(e, VrmComponents.Model)
                 ?? throw IcicleError.InvalidParams("entity", $"names Entity {e}, which is not a VRM root");
             SceneCodec.RequireReadyInstance(world, e);
@@ -1356,17 +1356,16 @@ public static class VrmPlugin
 
             var weights = new float[VrmComponents.MaxExpressions];
             var names = data.Expressions.Select(static x => x.Name).ToList();
-            var given = (JsonObject)p["weights"]!;
-            foreach (var (name, value) in given)
+            var given = p.Object("weights");
+            foreach (var name in given.Names)
             {
                 var index = names.IndexOf(name);
-                if (index < 0) throw IcicleError.InvalidParams($"weights.{name}", $"names no Expression of this VRM; it has {string.Join(", ", names)}");
-                JsonSchemaValidator.TryGetDouble(value, out var weight);
-                weights[index] = Math.Clamp((float)weight, 0f, 1f);
+                if (index < 0) throw given.Invalid(name, $"names no Expression of this VRM; it has {string.Join(", ", names)}");
+                weights[index] = Math.Clamp((float)given.Number(name), 0f, 1f);
             }
 
             var pose = PosePreview.GetLiveFor(world, e)?.Pose;
-            PosePreview.Repose(world, e, pose, given.Count == 0 ? null : new ExpressionPreviewLayer(
+            PosePreview.Repose(world, e, pose, !given.Names.Any() ? null : new ExpressionPreviewLayer(
                 weights,
                 (world, write) =>
                 {
@@ -1402,7 +1401,7 @@ public static class VrmPlugin
             required: ["entity"]),
         JsonSchemaValidator.OpenObjectSchema(),
         static (p, ctx) => PosePreview.StateSince(
-            ValueCodec.FindEntity(ctx.App.World, p["entity"]) is { } root ? ExpressionState(ctx.App, root) : null, p["since"]));
+            ValueCodec.FindEntity(ctx.App.World, p.Json("entity")) is { } root ? ExpressionState(ctx.App, root) : null, p.StringOrNull("since")));
 
     private static void IndexTargetsInto(
         Entity e,

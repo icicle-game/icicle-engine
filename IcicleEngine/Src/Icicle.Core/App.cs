@@ -106,6 +106,15 @@ public sealed class App : IAsyncDisposable
             register: items);
     }
 
+    private static readonly JsonObject ConfigSchema = Protocol.JsonSchemaValidator.ObjectSchema(
+        new Dictionary<string, JsonObject>
+        {
+            ["seed"] = new() { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue },
+            ["fixedStep"] = new() { ["type"] = "number", ["minimum"] = 0 },
+            ["maxFixedSteps"] = new() { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue },
+        },
+        additionalProperties: true);
+
     private readonly IReadOnlyList<ResolvedPlugin> _plugins;
     private readonly IReadOnlyList<FrozenSchedule> _schedules;
     private readonly ScheduleReport _scheduleReport;
@@ -181,7 +190,7 @@ public sealed class App : IAsyncDisposable
     public AssetStore Assets { get; }
     public Protocol.InspectionServer? Inspection { get; private set; }
     public EngineLog Log { get; }
-    public uint Seed => ReadUInt(_plugins[0].Config, "seed", 0u);
+    public uint Seed { get; private init; }
     public string ExecutorKind => _executor.Kind;
     public StepProfile Profile => _profile;
     public RingFeed<StepProfileEntry> Profiles { get; }
@@ -273,12 +282,13 @@ public sealed class App : IAsyncDisposable
         var world = new World(assembled.Registry, options.WorldOptions);
         try
         {
-            var appCfg = assembled.Resolution.Plugins[0].Config;
-            var seed = ReadUInt(appCfg, "seed", 0u);
-            var fixedStep = ReadFloat(appCfg, "fixedStep", 1f / 60f);
-            var maxFixedSteps = ReadUInt(appCfg, "maxFixedSteps", 4u);
+            var given = assembled.Resolution.Plugins[0].Config;
+            if (Protocol.JsonSchemaValidator.Validate(given, ConfigSchema) is { } wrong)
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"The config of icicle.app is wrong: \"{wrong.Path}\" {wrong.Message}.", path: wrong.Path);
+            var config = new JsonFields(given);
+            var seed = (uint)config.Long("seed");
 
-            world.InsertResource(CoreResources.FixedTime, ("step", fixedStep), ("maxSteps", maxFixedSteps));
+            world.InsertResource(CoreResources.FixedTime, ("step", (float)config.Number("fixedStep")), ("maxSteps", (uint)config.Long("maxFixedSteps")));
             Xoshiro256StarStar.SeedWorld(world, seed);
             var stepNumber = new StepNumber { Value = -1 };
             world.InsertObjectResource(CoreResources.StepNumber, stepNumber);
@@ -348,7 +358,7 @@ public sealed class App : IAsyncDisposable
             created = new App(
                 mode, host, threads, assembled.Resolution.Plugins,
                 assembled.Registry, world, assets, assembled.Schedules, assembled.ScheduleReport,
-                registryReport, executor, runs, log, screen, stepNumber, collectProfile, profiles);
+                registryReport, executor, runs, log, screen, stepNumber, collectProfile, profiles) { Seed = seed };
             if (assembled.Registry.GetEntries(Protocol.InspectionMethodDefinition.Kind)
                 .Any(static e => string.Equals(e.Plugin, Protocol.InspectionPlugin.Name, StringComparison.Ordinal)))
             {
@@ -393,25 +403,6 @@ public sealed class App : IAsyncDisposable
         }
 
         return new ExecutorChoice("parallel", "The Host supports shared-memory threads and blocking waits.");
-    }
-
-    private static uint ReadUInt(JsonObject obj, string key, uint fallback)
-    {
-        if (obj[key] is not JsonValue v) return fallback;
-        if (v.TryGetValue<uint>(out var u)) return u;
-        if (v.TryGetValue<int>(out var i) && i >= 0) return (uint)i;
-        if (v.TryGetValue<long>(out var l) && l >= 0) return (uint)l;
-        if (v.TryGetValue<double>(out var d) && d >= 0) return (uint)d;
-        return fallback;
-    }
-
-    private static float ReadFloat(JsonObject obj, string key, float fallback)
-    {
-        if (obj[key] is not JsonValue v) return fallback;
-        if (v.TryGetValue<float>(out var f)) return f;
-        if (v.TryGetValue<double>(out var d)) return (float)d;
-        if (v.TryGetValue<int>(out var i)) return i;
-        return fallback;
     }
 
     public async Task StartAsync(CancellationToken cancellationToken = default)

@@ -656,14 +656,7 @@ public static class VolumePlugin
             .ToArray();
     }
 
-    private static Vector3 ReadVec3(JsonNode? node)
-    {
-        var arr = (JsonArray)node!;
-        return new Vector3(
-            (float)arr[0]!.GetValue<double>(),
-            (float)arr[1]!.GetValue<double>(),
-            (float)arr[2]!.GetValue<double>());
-    }
+    private static Vector3 PointOf(JsonFields p) => p.Numbers("point") is var at ? new Vector3((float)at[0], (float)at[1], (float)at[2]) : default;
 
     private static JsonArray FloatArray(ReadOnlySpan<float> values)
     {
@@ -722,17 +715,14 @@ public static class VolumePlugin
             new Dictionary<string, JsonObject>
             {
                 ["point"] = Vec3Schema,
-                ["channelMask"] = JsonSchemaValidator.IntegerSchema(0),
-                ["includeUnbound"] = JsonSchemaValidator.BoolSchema(),
+                ["channelMask"] = new() { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue },
+                ["includeUnbound"] = JsonSchemaValidator.BoolSchema().WithDefault(true),
             },
             required: ["point"]),
         JsonSchemaValidator.OpenObjectSchema(),
         static (p, ctx) =>
         {
-            var pt = ReadVec3(p["point"]);
-            uint? mask = JsonSchemaValidator.TryGetInt64(p["channelMask"], out var m) ? (uint)m : null;
-            var includeUnbound = !JsonSchemaValidator.TryGetBool(p["includeUnbound"], out var iu) || iu;
-            var active = VolumeMath.CollectActiveVolumes(ctx.App.World, pt, mask, includeUnbound);
+            var active = VolumeMath.CollectActiveVolumes(ctx.App.World, PointOf(p), (uint?)p.LongOrNull("channelMask"), p.Bool("includeUnbound"));
             var arr = new JsonArray();
             foreach (var a in active)
             {
@@ -762,8 +752,8 @@ public static class VolumePlugin
         JsonSchemaValidator.OpenObjectSchema(),
         static (p, ctx) =>
         {
-            Entity? fVol = p.ContainsKey("volume") && p["volume"] is not null ? ValueCodec.ResolveEntity(ctx.App.World, p["volume"], "volume") : null;
-            Entity? fTgt = p.ContainsKey("target") && p["target"] is not null ? ValueCodec.ResolveEntity(ctx.App.World, p["target"], "target") : null;
+            var fVol = p.EntityOrNull(ctx.App.World, "volume");
+            var fTgt = p.EntityOrNull(ctx.App.World, "target");
             var state = ctx.App.World.GetObjectResource<VolumeOverlapState>(VolumeOverlapState.Resource);
             var list = new List<VolumeOverlap>();
             if (state is not null)
@@ -807,11 +797,11 @@ public static class VolumePlugin
         JsonSchemaValidator.OpenObjectSchema(),
         static (p, ctx) =>
         {
-            var e = ValueCodec.ResolveEntity(ctx.App.World, p["entity"], "entity");
+            var e = p.Entity(ctx.App.World, "entity");
             var rec = ctx.App.World.Get(e, VolumeComponents.Volume)
                 ?? throw IcicleError.InvalidParams("entity", "Entity does not have an icicle.Volume Component");
             var vol = VolumeData.FromRecord(rec);
-            var pt = ReadVec3(p["point"]);
+            var pt = PointOf(p);
             var mat = TransformMath.CurrentGlobalMatrix(ctx.App.World, e);
             var dist = vol.IsUnbound ? double.NegativeInfinity : VolumeMath.EvaluateVolumeSdf(pt, mat, vol);
             return new JsonObject

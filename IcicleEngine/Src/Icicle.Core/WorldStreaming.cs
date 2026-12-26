@@ -994,9 +994,8 @@ public static class WorldStreamingPlugin
             }
 
             List<Entity> subEntities;
-            if (p.TryGetPropertyValue("entity", out var entNode) && entNode is not null)
+            if (p.EntityOrNull(world, "entity") is { } target)
             {
-                var target = ValueCodec.ResolveEntity(world, entNode, "entity");
                 if (world.Get(target, WorldStreamingComponents.SubScene) is null)
                     throw IcicleError.InvalidParams("entity", "Entity does not have an icicle.SubScene Component");
                 subEntities = [target];
@@ -1099,10 +1098,10 @@ public static class WorldStreamingPlugin
         static (p, ctx) =>
         {
             var world = ctx.App.World;
-            var e = ValueCodec.ResolveEntity(world, p["entity"], "entity");
+            var e = p.Entity(world, "entity");
             if (world.Get(e, WorldStreamingComponents.SubScene) is null)
                 throw IcicleError.InvalidParams("entity", "Entity does not have an icicle.SubScene Component");
-            var pin = p["pin"]!.GetValue<bool>();
+            var pin = p.Bool("pin");
 
             var op = new JsonObject
             {

@@ -1730,7 +1730,7 @@ public static class EditorPlugin
             {
                 if (rawEvents[i] is not JsonObject ev)
                     throw IcicleError.InvalidParams($"events[{i}]", "must be an object");
-                parsed.Add(HostInputCodec.Decode(ev, $"events[{i}]"));
+                parsed.Add(HostInputCodec.Decode(new JsonFields(ev, path: $"events[{i}]")));
             }
             return new JsonObject { ["queued"] = _runtime.QueueInput(parsed) };
         }
