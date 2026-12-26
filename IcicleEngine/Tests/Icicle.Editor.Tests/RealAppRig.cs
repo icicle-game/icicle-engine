@@ -49,7 +49,7 @@ internal sealed class RealAppRig : IAsyncDisposable
     private readonly Dictionary<string, (App App, ProtocolSend Send)> _apps = new(StringComparer.Ordinal);
     private readonly IReadOnlyList<PluginRef> _plugins;
     private readonly Queue<Action<double>> _frames = new();
-    private readonly EditorTaskPump _pump = new();
+    private readonly EditorTaskPump _pump;
     private readonly CorePanelTestHarness.PlayDriver _play;
     private IReadOnlyList<IEditorPanel> _panels = [];
     private string? _impossible;
@@ -78,8 +78,13 @@ internal sealed class RealAppRig : IAsyncDisposable
 
     public List<Call> Calls { get; } = [];
 
+    /// <summary>What failed in the background that the Editor does not expect to; a test that causes one takes it out.</summary>
+    public List<string> Failures { get; } = [];
+
     /// <summary>The App answers a call of this method at once, and the Editor gets the answer only then.</summary>
     public (string Method, Task Until)? Hold { get; set; }
+    /// <summary>The held answers the Editor got.</summary>
+    public List<string> Late { get; } = [];
 
     /// <summary>The method the App refuses.</summary>
     public string? Refused { get; set; }
@@ -102,6 +107,7 @@ internal sealed class RealAppRig : IAsyncDisposable
 
     public RealAppRig(Dictionary<string, string> files, params IReadOnlyList<PluginRef> plugins)
     {
+        _pump = new EditorTaskPump(failure => Failures.Add($"{failure.Context}: {failure.Exception.Message}"));
         Files = MemoryAssetSource.FromText("test.files", files);
         _plugins = plugins;
         foreach (var id in new[] { "main", "play" }) _apps[id] = Create(id);
@@ -250,6 +256,7 @@ internal sealed class RealAppRig : IAsyncDisposable
         {
             var held = await AnswerAsync(id, method, given, request["id"], raw, ct);
             await hold.Until;
+            lock (Late) Late.Add(held!);
             return held;
         }
         return await AnswerAsync(id, method, given, request["id"], raw, ct);
@@ -263,7 +270,13 @@ internal sealed class RealAppRig : IAsyncDisposable
             ["id"] = request?.DeepClone(),
             [key] = value,
         }.ToJsonString();
-        if (Refused == method) return Answer("error", new JsonObject { ["code"] = -32000, ["message"] = "Refused by the App." });
+        string Refuse(IcicleError refused) => Answer("error", new JsonObject
+        {
+            ["code"] = refused.JsonRpcCode,
+            ["message"] = refused.Message,
+            ["data"] = new JsonObject { ["kind"] = refused.Code },
+        });
+        if (Refused == method) return Refuse(new IcicleError(IcicleErrorCodes.Forbidden, "Refused by the App."));
         var (app, send) = _apps[id];
         var faked = method.StartsWith("render.", StringComparison.Ordinal) || method.StartsWith("host.", StringComparison.Ordinal);
         var fake = faked ? Faked.GetValueOrDefault(method) : null;
@@ -277,12 +290,7 @@ internal sealed class RealAppRig : IAsyncDisposable
         }
         catch (IcicleError refused)
         {
-            return Answer("error", new JsonObject
-            {
-                ["code"] = refused.JsonRpcCode,
-                ["message"] = refused.Message,
-                ["data"] = new JsonObject { ["kind"] = refused.Code },
-            });
+            return Refuse(refused);
         }
     }
 
@@ -409,6 +417,7 @@ internal sealed class RealAppRig : IAsyncDisposable
     {
         foreach (var (app, _) in _apps.Values) await app.DisposeAsync();
         Assert.Null(_impossible);
+        Assert.Empty(Failures);
     }
 
     private sealed class RigHost(bool assignIds) : IHost

@@ -283,6 +283,8 @@ public sealed class HierarchyPanelTests
         Assert.Equal(1.0, probe["blendDistance"]!.GetValue<double>());
         Assert.Equal(1, probe["boxProjection"]!.GetValue<int>());
         Assert.Equal(1.0, probe["intensity"]!.GetValue<double>());
+        Assert.Equal(0, probe["priority"]!.GetValue<int>());
+        Assert.Equal([0.0, 0.0, 0.0], probe["captureOffset"]!.AsArray().Select(static n => n!.GetValue<double>()));
     }
 
     private static IEnumerable<MenuCommand> Commands(IEnumerable<MenuEntry> entries) => entries.SelectMany(static e => e switch

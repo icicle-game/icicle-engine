@@ -368,6 +368,8 @@ public sealed class AnimGraphTests
         var (graph, _) = AnimGraphModel.WithAddedState(AnimGraphModel.DefaultGraph(Idle), 0, "run");
         graph = AnimGraphModel.WithUpdatedState(graph, 0, "run", graph.States[1] with { Clip = Idle });
         (graph, _) = AnimGraphModel.WithAddedParameter(graph, "jump", AnimationParameterType.Trigger, 0f);
+        (graph, _) = AnimGraphModel.WithAddedParameter(graph, "aiming", AnimationParameterType.Bool, 0f);
+        (graph, _) = AnimGraphModel.WithAddedParameter(graph, "speed", AnimationParameterType.Float, 3f);
         return graph with { Transitions = [new("idle", "run", 2f, null, [new("jump", AnimationConditionOp.Set, 1f)])] };
     }
 
@@ -386,6 +388,14 @@ public sealed class AnimGraphTests
         await rig.Apps.UntilAsync(() => rig.Find("progress:run") is not null);
         Assert.Equal("jump", Assert.Single(rig.Apps.Sent("animation.controller_set_param", "play"))["name"]!.GetValue<string>());
         await rig.Apps.UntilAsync(() => rig.Find("progress:run") is null);
+
+        async Task<string> ParameterAsync(string name) =>
+            (await rig.Apps.Game.CallAsync("animation.controller_state", new JsonObject { ["entity"] = "hero" }))!["parameters"]![name]!.ToJsonString();
+        Assert.NotNull(rig.Find("ag/live/speed"));
+        Assert.Equal(("false", "3"), (await ParameterAsync("aiming"), await ParameterAsync("speed")));
+        rig.Apps.Click(rig.Apps.Tree.PaintList.Single(n => n.Node is { Role: UiRole.Checkbox, Name: "aiming" }).Id);
+        await rig.Apps.SettleAsync();
+        Assert.Equal("true", await ParameterAsync("aiming"));
 
         await rig.Apps.PlayAsync();
         Assert.Null(rig.Find("trigger:jump"));
@@ -607,6 +617,8 @@ public sealed class AnimGraphTests
         Assert.Equal([change == "active entity" ? "heroB" : "heroA"], rig.RuntimeReads.Skip(reads));
 
         late.SetResult();
+        await rig.Apps.UntilAsync(() => rig.Apps.Late.Count > 0);
+        Assert.Contains("\"transitioning\":true", rig.Apps.Late[0], StringComparison.Ordinal);
         for (var i = 0; i < 20; i++)
         {
             await rig.Apps.FrameAsync();
