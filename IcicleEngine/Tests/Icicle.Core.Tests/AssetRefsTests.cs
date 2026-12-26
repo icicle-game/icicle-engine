@@ -67,7 +67,11 @@ public sealed class AssetRefsTests
             return Task.FromException(new IOException($"no room for \"{path}\""));
         }
 
-        public Task<byte[]> ReadAsync(string path, CancellationToken cancellationToken = default) => _all.ReadAsync(path, cancellationToken);
+        /// <summary>The file that cannot be read.</summary>
+        public string? Locked { get; set; }
+
+        public Task<byte[]> ReadAsync(string path, CancellationToken cancellationToken = default) =>
+            path == Locked ? Task.FromException<byte[]>(new IOException("in use")) : _all.ReadAsync(path, cancellationToken);
         public Task WriteAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default) =>
             At(path, () => ((IAssetSource)_all).WriteAsync(path, bytes, cancellationToken));
         public async Task<bool> CreateAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default)
@@ -335,6 +339,37 @@ public sealed class AssetRefsTests
         Assert.Equal(["assets/props/hero.model", "assets/props/hero.model.import"], Names(deleted["deleted"]));
         Assert.Equal(2, deleted["broken"]!.AsArray().Count);
         Assert.Empty(deleted["mentions"]!.AsArray());
+    }
+
+    [Fact]
+    public async Task DeletingTheFileThatHoldsAnIdBreaksTheReferencesByThatIdOnly()
+    {
+        var (app, client, _) = await OpenAsync();
+        await using var __ = app;
+
+        var deleted = await CallAsync(client, "asset.delete", new() { ["path"] = "assets/props/hero.model.import", ["dryRun"] = true });
+
+        Assert.Equal(["assets/props/hero.model.import"], Names(deleted["deleted"]));
+        Assert.Equal("""[{"file":"assets/user.mat","ref":"game.material:h222222222#body"}]""", deleted["broken"]!.ToJsonString());
+    }
+
+    [Fact]
+    public async Task ACodeFileThatCannotBeReadIsListedAndKeepsNothingFromMoving()
+    {
+        var (app, client, disk) = await OpenAsync();
+        await using var _ = app;
+        disk.Locked = "src/Game.cs";
+
+        var broken = (await CallAsync(client, "asset.broken_refs", []))["broken"]!.AsArray();
+        var moved = await CallAsync(client, "asset.move", new() { ["from"] = "assets/props/box.mat", ["to"] = "assets/box.mat" });
+
+        var unreadable = Assert.Single(broken, static b => b!["reason"]!.GetValue<string>() == "unreadable")!;
+        Assert.Equal("src/Game.cs", unreadable["file"]!.GetValue<string>());
+        Assert.Contains("in use", unreadable["problem"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Contains(broken, static b => b!["reason"]!.GetValue<string>() == "path_ref");
+        Assert.NotNull(disk["assets/box.mat"]);
+        Assert.Equal("src/Game.cs", Assert.Single(moved["unreadable"]!.AsArray())!["file"]!.GetValue<string>());
+        Assert.Equal("src/Game.cs", Assert.Single((await CallAsync(client, "asset.delete", new() { ["path"] = "assets/box.mat" }))["unreadable"]!.AsArray())!["file"]!.GetValue<string>());
     }
 
     [Fact]

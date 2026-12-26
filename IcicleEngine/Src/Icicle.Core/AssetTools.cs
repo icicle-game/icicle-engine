@@ -512,13 +512,15 @@ public sealed record AssetMove(
     IReadOnlyList<(string From, string To)> Moved,
     IReadOnlyList<string> Rewritten,
     bool Project,
-    IReadOnlyList<CodeLine> Mentions);
+    IReadOnlyList<CodeLine> Mentions,
+    IReadOnlyList<UnreadableFile> Unreadable);
 
 /// <summary>What a delete removed, or would, with the references left to it and the lines of code that name it.</summary>
 public sealed record AssetDelete(
     IReadOnlyList<string> Deleted,
     IReadOnlyList<(string File, string Ref)> Broken,
     IReadOnlyList<CodeLine> Mentions,
+    IReadOnlyList<UnreadableFile> Unreadable,
     IReadOnlyList<AssetInfo> Reloaded);
 
 /// <summary>The file an Asset was extracted to, the documents whose references name it now, and the Import Settings of its source file when they do.</summary>
@@ -747,6 +749,10 @@ public static class AssetAuthoring
             rewritten.Add(holder.File);
         }
 
+        string Now(string file) => moving.Contains(file) ? MovedTo(file) : file;
+        var named = isDirectory ? source + "/" : source;
+        var (mentions, unreadable) = await AssetRefScan.CodeLinesAsync(store, all, line => line.Contains(named, StringComparison.Ordinal)).ConfigureAwait(false);
+
         // The id beside code goes ahead of it, so code looked for by its id is never at its old path.
         var moves = files.Concat(created).OrderBy(static f => !AssetId.IsSidecar(f)).ThenBy(static f => f, StringComparer.Ordinal)
             .Select(f => (From: f, To: MovedTo(f))).ToArray();
@@ -765,14 +771,12 @@ public static class AssetAuthoring
         // What an import makes may hold the file's own path.
         store.FilesChanged(touched);
 
-        string Now(string file) => moving.Contains(file) ? MovedTo(file) : file;
-        var named = isDirectory ? source + "/" : source;
-        var mentions = await AssetRefScan.CodeLinesAsync(store, all.Select(Now), line => line.Contains(named, StringComparison.Ordinal)).ConfigureAwait(false);
         return new AssetMove(
             moves,
             [.. rewritten.Where(static f => f != ProjectManifestCodec.FileName).Select(Now).Order(StringComparer.Ordinal)],
             rewritten.Contains(ProjectManifestCodec.FileName),
-            mentions);
+            [.. mentions.Select(m => m with { File = Now(m.File) })],
+            [.. unreadable.Select(u => u with { File = Now(u.File) })]);
     });
 
     /// <summary>
@@ -813,17 +817,22 @@ public static class AssetAuthoring
             throw new IcicleError(IcicleErrorCodes.BadState, $"No Asset Source can delete \"{kept}\".");
         var gone = new HashSet<string>(files, StringComparer.Ordinal);
 
+        // An id goes with the file that holds it, also when the file it belongs to stays.
+        var ids = files.Select(f => store.Index.IdOf(AssetId.IdFileOf(f))).OfType<string>().ToHashSet(StringComparer.Ordinal);
+
         var broken = new List<(string File, string Ref)>();
+        var unreadable = new List<UnreadableFile>();
         foreach (var holder in await RefHolder.ReadAllAsync(store).ConfigureAwait(false))
         {
             if (gone.Contains(holder.File)) continue;
+            if (holder.Problem is { } problem) unreadable.Add(new UnreadableFile(holder.File, problem));
             broken.AddRange(holder.Refs
-                .Where(r => AssetRefScan.FileOf(store, AssetReference.TryParseParts(r)!.Target) is { } named && gone.Contains(named))
+                .Where(r => AssetReference.TryParseParts(r)!.Target is var target && (ids.Contains(target) || gone.Contains(target)))
                 .Select(r => (holder.File, r)));
         }
-        string[] names = [isDirectory ? file + "/" : file, .. files.Select(store.Index.IdOf).OfType<string>()];
-        var mentions = await AssetRefScan.CodeLinesAsync(store, all.Except(gone), line => names.Any(n => line.Contains(n, StringComparison.Ordinal))).ConfigureAwait(false);
-        AssetDelete Told(IReadOnlyList<AssetInfo> reloaded) => new(files, broken, mentions, reloaded);
+        string[] names = [isDirectory ? file + "/" : file, .. ids];
+        var (mentions, unreadCode) = await AssetRefScan.CodeLinesAsync(store, all.Except(gone), line => names.Any(n => line.Contains(n, StringComparison.Ordinal))).ConfigureAwait(false);
+        AssetDelete Told(IReadOnlyList<AssetInfo> reloaded) => new(files, broken, mentions, [.. unreadable, .. unreadCode], reloaded);
         if (dryRun) return Told([]);
 
         var done = new List<string>();

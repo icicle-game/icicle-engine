@@ -1532,6 +1532,9 @@ public static class CoreInspectionMethods
     private static JsonArray Mentions(IReadOnlyList<CodeLine> lines) =>
         new([.. lines.Select(static l => new JsonObject { ["file"] = l.File, ["line"] = l.Line })]);
 
+    private static JsonArray Unreadable(IReadOnlyList<UnreadableFile> files) =>
+        new([.. files.Select(static f => new JsonObject { ["file"] = f.File, ["problem"] = f.Problem })]);
+
     private static InspectionMethodDefinition AssetPreview => InspectionMethodDefinition.DefineAsync(
         "asset.preview",
         "Gives an authored Asset data decoded from JSON in place of its file's, from the start of the next Step until its next reload; the file stays as it is, and JSON that does not decode is refused.",
@@ -1562,7 +1565,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AssetMove => InspectionMethodDefinition.DefineAsync(
         "asset.move",
-        "Moves a file, with its Import Settings and the file of its id, or a directory. Its Asset Id, which a file without one gets first, goes with it, so references hold and running Assets keep their Handles; references to it by path in authored Assets, Import Settings and the Project Manifest become ones by id in place, keeping their formatting. When a step fails, everything is put back. Lists the lines of code that name a moved file by its old path, which it never changes.",
+        "Moves a file, with its Import Settings and the file of its id, or a directory. Its Asset Id, which a file without one gets first, goes with it, so references hold and running Assets keep their Handles; references to it by path in authored Assets, Import Settings and the Project Manifest become ones by id in place, keeping their formatting. When a step fails, everything is put back. Lists the lines of code that name a moved file by its old path, which it never changes, and the code it could not read for that.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["from"] = Str, ["to"] = Str },
@@ -1577,6 +1580,7 @@ public static class CoreInspectionMethods
                 ["rewritten"] = JsonUtil.StringArray(move.Rewritten),
                 ["project"] = move.Project,
                 ["mentions"] = Mentions(move.Mentions),
+                ["unreadable"] = Unreadable(move.Unreadable),
             };
         });
 
@@ -1612,7 +1616,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AssetDelete => InspectionMethodDefinition.DefineAsync(
         "asset.delete",
-        "Deletes a file, with its Import Settings and the file of its id, or a directory, and lists the references to it left in other authored Assets, Import Settings and the Project Manifest, and the lines of code that name it by path or id, which it never changes. With dryRun it only lists. Requested Assets of the deleted files reload, and so fail, at the start of the next Step.",
+        "Deletes a file, with its Import Settings and the file of its id, or a directory, and lists the references to it left in other authored Assets, Import Settings and the Project Manifest, the lines of code that name it by path or id, which it never changes, and the files it could not read for that. With dryRun it only lists. Requested Assets of the deleted files reload, and so fail, at the start of the next Step.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["path"] = Str, ["dryRun"] = Off },
@@ -1626,6 +1630,7 @@ public static class CoreInspectionMethods
                 ["deleted"] = JsonUtil.StringArray(gone.Deleted),
                 ["broken"] = new JsonArray([.. gone.Broken.Select(static b => new JsonObject { ["file"] = b.File, ["ref"] = b.Ref })]),
                 ["mentions"] = Mentions(gone.Mentions),
+                ["unreadable"] = Unreadable(gone.Unreadable),
                 ["reloaded"] = Reloaded(gone.Reloaded),
             };
         });
