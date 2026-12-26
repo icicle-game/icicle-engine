@@ -1696,7 +1696,7 @@ public sealed class AnimGraphTests
             Toast: t => services.Toast(t),
             Rebuild: onRebuild ?? (() => { }),
             Now: now ?? (() => 0.0),
-            Store: activeStore,
+            Store: () => activeStore,
             Selection: () => selection.Current,
             Play: play.Session,
             PickAssetAsync: pickAsset));

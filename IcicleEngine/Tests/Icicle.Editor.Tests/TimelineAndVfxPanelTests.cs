@@ -658,7 +658,7 @@ public sealed class TimelineAndVfxPanelTests
             Toast: t => services.Toast(t),
             Rebuild: () => { },
             Now: () => 0.0,
-            Store: store));
+            Store: () => store));
         panel.Register(registry);
 
         var expectedCommands = new[]
@@ -1124,7 +1124,7 @@ public sealed class TimelineAndVfxPanelTests
             Toast: t => services.Toast(t),
             Rebuild: () => { },
             Now: () => 0.0,
-            Store: store,
+            Store: () => store,
             Selection: () => selection.Current,
             RelistAssets: () => { assets.NotifyChanged(); return Task.CompletedTask; },
             AssetsDir: () => "Assets"));

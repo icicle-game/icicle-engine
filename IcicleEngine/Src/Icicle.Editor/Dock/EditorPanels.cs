@@ -35,6 +35,8 @@ public sealed class EditorPanels(IReadOnlyList<DockPanel> panels, Func<string, b
     /// <summary>Starts every panel's cancel before awaiting any of them.</summary>
     public Task CancelGesturesAsync() => Task.WhenAll([.. panels.Select(static p => p.Content.CancelGesturesAsync())]);
 
+    public Task FlushAsync() => Task.WhenAll([.. panels.Select(static p => p.Content.FlushAsync())]);
+
     public void State(JsonObject state)
     {
         foreach (var p in panels) p.Content.State(state);
