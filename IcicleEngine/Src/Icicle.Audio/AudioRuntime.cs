@@ -360,6 +360,15 @@ public sealed class AudioRuntime : IDisposable
         }
 
         var mixerCopy = mixer;
+        string? silentBus = null;
+        foreach (var name in AudioBuses.AllNames)
+        {
+            var checkedBus = AudioBuses.Parse(name);
+            if (float.IsFinite(ComputeEffectiveBusGain(in mixerCopy, in busMult, checkedBus))) continue;
+            mixerCopy = mixerCopy with { Muted = mixerCopy.Muted | (uint)AudioBuses.MaskOf(checkedBus) };
+            silentBus ??= $"Audio bus \"{name}\" is silent: its gain, from icicle.AudioMixer and every icicle.AudioVolume around the listener, is not a finite number.";
+        }
+
         var hasNewlyAdded = newlyAdded.Count > 0;
         string? stoppedSource = null;
         if (sources.Any())
@@ -515,7 +524,7 @@ public sealed class AudioRuntime : IDisposable
         ThrowOnClipFailure(store);
         StepTransients(dt, in mixerCopy, in busMult, store);
         // In every Step until it is corrected, so it comes after everything else.
-        if (unusedListener is not null) throw new IcicleError(IcicleErrorCodes.BadState, unusedListener);
+        if ((unusedListener ?? silentBus) is { } uncorrected) throw new IcicleError(IcicleErrorCodes.BadState, uncorrected);
     }
 
     private static bool IsFinite((float X, float Y, float Z) v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
@@ -523,7 +532,7 @@ public sealed class AudioRuntime : IDisposable
     private static float ComputeEffectiveBusGain(in AudioMixerData mixer, in AudioBusMultipliers? busMult, AudioBus bus)
     {
         var baseGain = (double)AudioMath.BusGainOf(in mixer, bus);
-        if (busMult is not { } m) return (float)baseGain;
+        if (busMult is not { } m || baseGain == 0.0) return (float)baseGain;
         var factor = (double)m.Master * (bus == AudioBus.Master ? 1.0 : m.GainOf(bus));
         return (float)(baseGain * factor);
     }
@@ -597,10 +606,12 @@ public sealed class AudioRuntime : IDisposable
         if (!_paused && clipData is not null)
         {
             startNow = true;
+            // The next Step reports a bus whose gain is not finite.
+            var busGain = AudioMath.BusGainOf(in mixer, options.Bus);
             UploadClip(options.ClipHandle, clipData, clipInfo?.Generation ?? 1);
             var voiceParams = new AudioVoiceParams(
                 unchecked((int)options.ClipHandle),
-                options.Gain * AudioMath.BusGainOf(in mixer, options.Bus),
+                float.IsFinite(busGain) ? options.Gain * busGain : 0f,
                 options.Pitch,
                 options.Loop,
                 options.Offset,
