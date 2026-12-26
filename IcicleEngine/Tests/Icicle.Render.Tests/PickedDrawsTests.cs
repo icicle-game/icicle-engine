@@ -1,5 +1,7 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Icicle.Gpu;
+using Icicle.Render.Deform;
 using Icicle.Render.OpaqueGeometry;
 using Icicle.Render.Pools;
 
@@ -77,6 +79,58 @@ public sealed class PickedDrawsTests
             Assert.True(pick.MayTouch(Box));
             Assert.True(pick.MayTouch(Vector3.Zero, 10f));
         }
+    }
+
+    [Fact]
+    public void APosedInstanceMayTouchWhereverItsDeformerCanPutAVertex()
+    {
+        var random = new Random(7);
+        float Next(float reach) => (random.NextSingle() * 2f - 1f) * reach;
+        Vector3 NextVector(float reach) => new(Next(reach), Next(reach), Next(reach));
+        Matrix4x4 NextMatrix() => Matrix4x4.CreateScale(NextVector(2f)) *
+            Matrix4x4.CreateFromYawPitchRoll(Next(3f), Next(3f), Next(3f)) * Matrix4x4.CreateTranslation(NextVector(5f));
+
+        const int vertices = 8, jointCount = 3;
+        for (var round = 0; round < 50; round++)
+        {
+            var bind = Enumerable.Range(0, vertices).Select(_ => NextVector(1f)).ToArray();
+            var deltas = Enumerable.Range(0, vertices).Select(_ => NextVector(1f)).ToArray();
+            var inverseBind = Enumerable.Range(0, jointCount).Select(_ => NextMatrix()).ToArray();
+            var joints = Enumerable.Range(0, jointCount).Select(_ => NextMatrix()).ToArray();
+            var share = Enumerable.Range(0, vertices).Select(_ => (ushort)random.Next(65536)).ToArray();
+            var weight = Next(2f);
+            var reach = new PosedReach(BakedMesh.FromMeshData(Primitives.CreateQuad(1f, 1f)) with
+            {
+                Positions = [.. bind.SelectMany(static v => new[] { v.X, v.Y, v.Z })],
+                Joints = [.. Enumerable.Range(0, vertices).SelectMany(static v => new ushort[] { (ushort)(v % jointCount), (ushort)((v + 1) % jointCount), 0, 0 })],
+                Weights = [.. share.SelectMany(static w => new ushort[] { w, (ushort)(65535 - w), 0, 0 })],
+                Skin = new BakedSkin
+                {
+                    Joints = ["a", "b", "c"],
+                    InverseBindMatrices = MemoryMarshal.Cast<Matrix4x4, float>(inverseBind).ToArray(),
+                },
+                MorphDeltas = new BakedMorphDeltas
+                {
+                    Offsets = [.. Enumerable.Range(0, vertices + 1).Select(static v => (uint)v)],
+                    Targets = new byte[vertices],
+                    Positions = [.. deltas.SelectMany(static v => new[] { v.X, v.Y, v.Z })],
+                    Normals = new float[3 * vertices],
+                },
+            });
+
+            var (center, radius) = reach.SphereOf(default, [.. joints.SelectMany(RowMajor3x4)], MathF.Abs(weight));
+            for (var v = 0; v < vertices; v++)
+            {
+                var at = bind[v] + weight * deltas[v];
+                var posed = Vector3.Lerp(
+                    Vector3.Transform(at, inverseBind[(v + 1) % jointCount] * joints[(v + 1) % jointCount]),
+                    Vector3.Transform(at, inverseBind[v % jointCount] * joints[v % jointCount]),
+                    share[v] / 65535f);
+                Assert.True(Vector3.Distance(center, posed) <= radius + 1e-3f, $"Round {round}: vertex {v} at {posed} left ({center}, {radius}).");
+            }
+        }
+
+        static float[] RowMajor3x4(Matrix4x4 m) => [m.M11, m.M21, m.M31, m.M41, m.M12, m.M22, m.M32, m.M42, m.M13, m.M23, m.M33, m.M43];
     }
 
     [Fact]

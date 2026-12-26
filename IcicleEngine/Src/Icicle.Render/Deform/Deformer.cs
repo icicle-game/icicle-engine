@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.InteropServices;
 using Icicle.Core;
 using Icicle.Gpu;
@@ -55,6 +56,9 @@ public sealed class Deformer : IDeformerPlacer, IDisposable
         public GeometryRegion Region { get; } = region;
         public int PrevBase { get; } = prevBase;
         public DeformHistory History;
+        public uint? Joints;
+        public float MorphWeight;
+        public (Vector3 Center, float Radius)? Sphere;
     }
 
     private const string DeformWesl = """
@@ -336,6 +340,7 @@ var<workgroup> hi: array<vec3f, 64>;
     private readonly GrowableBuffer _prevPositions;
     private int _prevCapacity;
     private uint[] _jobWords = [];
+    private ReadOnlyMemory<float> _joints;
     private readonly List<PlacedRegion> _jobPlaced = [];
     private IGpuBuffer? _jobsBuffer;
     private IGpuBuffer? _jointsBuffer;
@@ -358,6 +363,7 @@ var<workgroup> hi: array<vec3f, 64>;
         _session = session;
         _geometry = geometry;
         _instances = instances;
+        instances.PosedSphere = SphereOf;
         _prevPositions = new GrowableBuffer(
             session,
             PublishedResources.PrevDeformPositions,
@@ -601,11 +607,24 @@ var<workgroup> hi: array<vec3f, 64>;
         }
     }
 
+    /// <summary>Around the vertices as the last <see cref="Pose(DeformFrame)"/> moves them, worked out once per Pose.</summary>
+    private (Vector3 Center, float Radius) SphereOf(InstancePick pick)
+    {
+        if (_instances.EntityOf(pick.Slot) is not { } entity ||
+            !_regions.TryGetValue(new Entity(entity), out var placed) || placed.Mesh.Posed is not { } posed)
+        {
+            return (pick.Center, float.PositiveInfinity);
+        }
+        var joints = placed.Joints is { } first ? _joints.Span[(int)(12 * first)..] : [];
+        return placed.Sphere ??= posed.SphereOf(pick, joints, placed.MorphWeight);
+    }
+
+    /// <summary>Keeps <see cref="DeformFrame.Joints"/> until the next Pose.</summary>
     public void Pose(DeformFrame frame) =>
         Pose(frame.Joints, frame.Weights, frame.Instances);
 
     internal void Pose(
-        ReadOnlySpan<float> joints,
+        ReadOnlyMemory<float> joints,
         ReadOnlySpan<float> weights,
         IReadOnlyDictionary<Entity, DeformPose> instances)
     {
@@ -614,6 +633,7 @@ var<workgroup> hi: array<vec3f, 64>;
             _jobWords = new uint[needWords];
         var floats = MemoryMarshal.Cast<uint, float>(_jobWords.AsSpan(0, needWords));
         _jobPlaced.Clear();
+        _joints = joints;
         _jobs = 0u;
         _mostVertices = 0u;
 
@@ -637,11 +657,20 @@ var<workgroup> hi: array<vec3f, 64>;
             _jobWords[at + 20] = (uint)placed.PrevBase;
             _jobWords[at + 21] = 0u;
             _jobPlaced.Add(placed);
+            placed.Sphere = null;
+            placed.Joints = pose.Joints;
+            placed.MorphWeight = 0f;
+            if (pose.Weights is uint first)
+            {
+                var own = weights[(int)first..];
+                foreach (var weight in own[..Math.Min(own.Length, AnimationComponents.MaxMorphWeights)])
+                    placed.MorphWeight = MathF.Max(placed.MorphWeight, MathF.Abs(weight));
+            }
             if ((uint)placed.Mesh.VertexCount > _mostVertices)
                 _mostVertices = (uint)placed.Mesh.VertexCount;
         }
 
-        _jointsBuffer = StorageWords.Upload(_session, "icicle.jointPool", _jointsBuffer, joints);
+        _jointsBuffer = StorageWords.Upload(_session, "icicle.jointPool", _jointsBuffer, joints.Span);
         _weightsBuffer = StorageWords.Upload(_session, "icicle.morphWeights", _weightsBuffer, weights);
     }
 
