@@ -189,14 +189,9 @@ public sealed partial class AssetsPanel : IEditorPanel
 
         try
         {
-            var proj = await _options.Main.CallAsync("host.project") as JsonObject;
-            var manifest = proj?["manifest"] as JsonObject;
-            if (proj is not null &&
-                (JsonNodeHelpers.TryGetString(proj["assets"], out var ad) || JsonNodeHelpers.TryGetString(manifest?["assets"], out ad)) &&
-                (JsonNodeHelpers.TryGetString(proj["code"], out var cd) || JsonNodeHelpers.TryGetString(manifest?["code"], out cd)))
-            {
-                _dirs = (ad, cd);
-            }
+            var manifest = (await _options.Main.CallAsync("host.project"))?["manifest"];
+            if (JsonNodeHelpers.TryGetString(manifest?["assets"], out var assets) && JsonNodeHelpers.TryGetString(manifest?["code"], out var code))
+                _dirs = (assets, code);
         }
         catch (Exception ex)
         {

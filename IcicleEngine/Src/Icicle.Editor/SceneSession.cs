@@ -154,21 +154,12 @@ public sealed partial class SceneSession
         }
         try
         {
-            var manifest = await _options.Call("host.project") as JsonObject;
-            var nested = manifest?["manifest"] as JsonObject;
-            if (manifest is null ||
-                (!JsonNodeHelpers.TryGetString(manifest["assets"], out var dir) &&
-                 !JsonNodeHelpers.TryGetString(nested?["assets"], out dir)))
-            {
-                return;
-            }
+            var info = await _options.Call("host.project");
+            if (!JsonNodeHelpers.TryGetString(info?["manifest"]?["assets"], out var dir)) return;
             _assetsDir = dir;
             try { await _options.Assets.PullAsync(); }
             catch (Exception ex) { EditorAsync.ReportIfUnexpected("scene.assets_pull", ex); }
-            var startScene = JsonNodeHelpers.TryGetString(manifest["startScenePath"], out var sp) ||
-                             JsonNodeHelpers.TryGetString(manifest["startScene"], out sp)
-                ? sp
-                : null;
+            var startScene = JsonNodeHelpers.TryGetString(info!["startScene"], out var path) ? path : null;
             var initial = ProjectPathOf(_options.StartedFrom?.Invoke(), project) ?? startScene;
             _scene = MakeScene(initial, _options.Undo.Position);
         }

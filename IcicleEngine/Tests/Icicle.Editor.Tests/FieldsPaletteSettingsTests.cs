@@ -571,7 +571,7 @@ public sealed class FieldsPaletteSettingsTests
         async Task ClickSwitchAsync(bool turnsOn)
         {
             Switch().OnClick!(new UiPointerEvent("s", "s", null, 0, 0, 0, InputModifier.None, 1, () => { }, _ => { }));
-            for (var i = 0; i < 400 && feed.Upscaling?.Enabled != turnsOn; i++) await Task.Delay(5);
+            await WaitUntilAsync(() => feed.Upscaling?.Enabled == turnsOn);
         }
 
         // Nothing was requested yet: the page still offers the switch, off.

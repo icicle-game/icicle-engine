@@ -214,7 +214,7 @@ public sealed class CacheCodeDocumentTests
         var dismissed = new List<string>();
         var receipts = new List<string>();
 
-        rig.Faked["host.apps"] = _ => HostedMain(codeChanges, buildError);
+        rig.Faked["host.apps"] = _ => RealAppRig.HostedMain(codeChanges, buildError);
         rig.Faked["host.rebuild_app"] = _ =>
         {
             if (buildError is not null) throw new IcicleError(IcicleErrorCodes.MethodFailed, "build failed");
@@ -263,7 +263,7 @@ public sealed class CacheCodeDocumentTests
     public async Task GameCodeIsNotCurrentWhenTheRebuildItWaitedForFailsWithoutABuildError()
     {
         await using var rig = new RealAppRig();
-        rig.Faked["host.apps"] = static _ => HostedMain(1);
+        rig.Faked["host.apps"] = static _ => RealAppRig.HostedMain(1);
         rig.Faked["host.rebuild_app"] = static _ => throw new IcicleError(IcicleErrorCodes.MethodFailed, "The App \"main\" changed during rebuild.");
         var code = new GameCode(new GameCodeOptions(
             Main: rig.Main,
@@ -287,7 +287,7 @@ public sealed class CacheCodeDocumentTests
     {
         await using var rig = new RealAppRig();
         var building = new TaskCompletionSource();
-        rig.Faked["host.apps"] = static _ => HostedMain(1);
+        rig.Faked["host.apps"] = static _ => RealAppRig.HostedMain(1);
         rig.Hold = ("host.rebuild_app", building.Task);
         var code = new GameCode(new GameCodeOptions(
             Main: rig.Main,
@@ -309,12 +309,6 @@ public sealed class CacheCodeDocumentTests
         Assert.True((await byHand).Ok);
         Assert.Equal(2, rig.Sent("host.rebuild_app").Count);
     }
-
-    // What the Host tells of the App main.
-    private static JsonArray HostedMain(int codeChanges, string? buildError = null) => new(new JsonObject
-    {
-        ["appId"] = "main", ["instance"] = "i1", ["codeChanges"] = codeChanges, ["lastError"] = buildError,
-    });
 
     private sealed class DeadlineTransport(Dictionary<string, bool> deadlines) : IInProcessRpcTransport
     {

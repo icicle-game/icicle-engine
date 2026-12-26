@@ -3,20 +3,34 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Editor.AnimGraph;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Dock;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Protocol;
 using Icicle.Editor.Themes;
-using Icicle.Tests;
+using Icicle.Editor.Vfx;
 using Icicle.UI;
 using Icicle.UI.Icons;
 using Icicle.UI.Tokens;
 
 namespace Icicle.Editor.Tests;
 
-public sealed partial class EditorPluginTests
+public sealed partial class EditorPluginTests : IAsyncLifetime
 {
+    private readonly List<RealAppRig> _edited = [];
+    private readonly List<App> _editors = [];
+    private double _now;
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
+    {
+        foreach (var apps in _edited) await apps.DisposeAsync();
+        // A failure in the background is logged under its context in brackets; the other errors are toasts a test asks for.
+        Assert.All(_editors, static editor => Assert.DoesNotContain(editor.Log.Read(0, LogLevel.Error).Records, static r => r.Message.StartsWith('[')));
+    }
+
     private static readonly ImmutableHashSet<string> ProjectSessionCommands =
     [
         "project.open",
@@ -198,12 +212,10 @@ public sealed partial class EditorPluginTests
     [Fact]
     public async Task EditorRpcsKeepEnUsTextUnderZhCnLocaleAndHandleErrorsAndInput()
     {
-        var fakeMain = new FakeMainHost();
         var (app, send) = await StartEditorAsync(
             project: "/fake/project",
             projects: new FakeProjectSession(),
             locale: "zh-CN",
-            mainHost: fakeMain,
             width: 1280,
             height: 720);
         await using (app)
@@ -399,7 +411,7 @@ public sealed partial class EditorPluginTests
                 Assets: stores["assets.toml"],
                 AnimGraph: stores["anim-graph.toml"]),
         };
-        var host = new FakeMainHost { Nested = ("lid", "cube") };
+        var apps = await EditedAsync();
 
         async Task ChangeAsync(ProtocolSend send, App app)
         {
@@ -408,7 +420,7 @@ public sealed partial class EditorPluginTests
             StepAndLayout(app, 3);
         }
 
-        var (app, send) = await StartEditorAsync(project: null, projects: projects, preferences: prefs, mainHost: host);
+        var (app, send) = await StartEditorAsync(project: null, projects: projects, preferences: prefs, apps: apps);
         await using (app)
         {
             StepAndLayout(app, 2);
@@ -430,7 +442,7 @@ public sealed partial class EditorPluginTests
             Assert.Equal(bad, stores[file].Text);
         }
 
-        var (again, sendAgain) = await StartEditorAsync(project: null, projects: projects, preferences: prefs, mainHost: host);
+        var (again, sendAgain) = await StartEditorAsync(project: null, projects: projects, preferences: prefs, apps: apps);
         await using (again)
         {
             StepAndLayout(again, 2);
@@ -639,18 +651,18 @@ public sealed partial class EditorPluginTests
     public async Task ARunCommandWhoseWriteAnswersOnAnotherThreadSelectsAndRecordsUndoOnlyInTheEditorsNextStep()
     {
         var apply = new TaskCompletionSource();
-        var mainHost = new FakeMainHost { WorldApplyGate = apply };
-        var (app, _) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), mainHost: mainHost);
+        var apps = await EditedAsync();
+        apps.Hold = ("world.apply", apply.Task);
+        var (app, _) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), apps: apps);
         await using (app)
         {
             StepAndLayout(app, 3);
             var surface = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!.WindowSurface("main")!;
             var raw = RawSend(app);
-            bool Applying() => mainHost.MainCalls.Any(static c => c["method"]!.GetValue<string>() == "world.apply");
+            bool Applying() => apps.Sent("world.apply").Count > 0;
             var created = RpcAsync(raw, EditorRpcMethods.RunCommand, new JsonObject { ["id"] = "entity.create-empty" });
             StepAndLayout(app, 1);
-            await WaitForAsync(() => !Applying());
-            Assert.True(Applying());
+            await WaitUntilAsync(Applying);
             surface.Tree.Build();
 
             AnswerOnAnotherThread(apply.SetResult);
@@ -681,17 +693,14 @@ public sealed partial class EditorPluginTests
         return (msg, _) => server.HandleMessageAsync(msg);
     }
 
-    private static async Task WaitForAsync(Func<bool> pending)
-    {
-        for (var i = 0; i < 100 && pending(); i++)
-            await Task.Delay(10);
-    }
-
     [Fact]
     public async Task AViewportClickWhosePickAnswersOnAnotherThreadSelectsOnlyInTheEditorsNextStep()
     {
-        var mainHost = new FakeMainHost { HoldPicks = true };
-        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), mainHost: mainHost);
+        var apps = await EditedAsync();
+        var picked = new TaskCompletionSource();
+        apps.Hold = ("render.pick", picked.Task);
+        apps.Faked["render.pick"] = static _ => new JsonObject { ["entity"] = 1, ["sceneId"] = "cube" };
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), apps: apps);
         await using (app)
         {
             var redraw = new CountedRedraws();
@@ -700,11 +709,12 @@ public sealed partial class EditorPluginTests
             var surface = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!.WindowSurface("main")!;
             await ClickAsync(send, surface.Tree.FindKey("viewport-picture-0")!.Rect);
             StepAndLayout(app, 1);
-            Assert.Contains(mainHost.MainCalls, static c => c["method"]!.GetValue<string>() == "render.pick");
+            // Of two calls that wait for the same answer the second would hear of it on another thread again.
+            Assert.Single(apps.Sent("render.pick"));
             surface.Tree.Build();
 
             var asked = redraw.Count;
-            AnswerOnAnotherThread(() => mainHost.AnswerPicks(new JsonObject { ["entity"] = 1, ["sceneId"] = "cube" }));
+            AnswerOnAnotherThread(picked.SetResult);
             Assert.True(redraw.Count > asked, "the pick's answer asked for no frame to apply it");
             Assert.Empty((await RpcAsync(send, EditorRpcMethods.State))!["selection"]!["entities"]!.AsArray());
             Assert.False(surface.Tree.Build(), "the pick's answer invalidated the Editor UI outside a Step");
@@ -821,12 +831,15 @@ public sealed partial class EditorPluginTests
     public async Task PlayRebuildsChangedCodeBeforeCloningMain_AndNoRebuildStartsWhileThePlayAppIsCreatedOrRuns()
     {
         var created = new TaskCompletionSource();
-        var mainHost = new FakeMainHost { CreateAppGate = created };
-        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), mainHost: mainHost);
+        var apps = await EditedAsync();
+        apps.Hold = ("host.create_app", created.Task);
+        var codeChanges = 0;
+        apps.Faked["host.apps"] = _ => RealAppRig.HostedMain(codeChanges);
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), apps: apps);
         await using (app)
         {
             StepAndLayout(app, 3);
-            int Calls(string method) => mainHost.MainCalls.Count(c => c["method"]!.GetValue<string>() == method);
+            int Calls(string method) => apps.Sent(method).Count;
             void StepUntil(Func<bool> done)
             {
                 for (var i = 0; i < 200 && !done(); i++) StepAndLayout(app, 1);
@@ -839,12 +852,12 @@ public sealed partial class EditorPluginTests
                 StepUntil(() => Calls("host.apps") > polled);
             }
 
-            mainHost.CodeChanges = 1;
+            codeChanges = 1;
             var started = RunCmdAsync(RawSend(app), "play.toggle");
             StepUntil(() => Calls("host.create_app") == 1);
             Assert.Equal(1, Calls("host.rebuild_app"));
 
-            mainHost.CodeChanges = 2;
+            codeChanges = 2;
             StepUntilCodeIsPolled();
             Assert.Equal(1, Calls("host.rebuild_app"));
             var asked = await Assert.ThrowsAsync<IcicleError>(() => RunCmdAsync(send, "project.rebuild"));
@@ -869,12 +882,15 @@ public sealed partial class EditorPluginTests
     [Fact]
     public async Task PlayIsRefusedWithTheBuildErrorWhileTheLatestCodeDoesNotBuild()
     {
-        var mainHost = new FakeMainHost { CodeChanges = 1, BuildError = "CS1002: ; expected" };
-        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), mainHost: mainHost);
+        var apps = await EditedAsync();
+        var (codeChanges, error) = (1, (string?)"CS1002: ; expected");
+        apps.Faked["host.apps"] = _ => RealAppRig.HostedMain(codeChanges, error);
+        apps.Faked["host.rebuild_app"] = _ => error is null ? RealAppRig.HostedMain(codeChanges)[0]!.DeepClone() : throw new IcicleError(IcicleErrorCodes.MethodFailed, error);
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), apps: apps);
         await using (app)
         {
             StepAndLayout(app, 3);
-            int Calls(string method) => mainHost.MainCalls.Count(c => c["method"]!.GetValue<string>() == method);
+            int Calls(string method) => apps.Sent(method).Count;
 
             var refused = await Assert.ThrowsAsync<IcicleError>(() => RunCmdAsync(send, "play.toggle"));
             Assert.Equal(CommandErrorCodes.CommandFailed, refused.Code);
@@ -884,8 +900,7 @@ public sealed partial class EditorPluginTests
             Assert.Equal("stopped", state["play"]!.GetValue<string>());
             Assert.Contains(state["toasts"]!.AsArray(), t => t!["detail"]?.GetValue<string>() == "CS1002: ; expected");
 
-            mainHost.BuildError = null;
-            mainHost.CodeChanges = 2;
+            (codeChanges, error) = (2, null);
             await RunCmdAsync(send, "play.toggle");
             Assert.Equal(1, Calls("host.create_app"));
         }
@@ -926,7 +941,6 @@ public sealed partial class EditorPluginTests
         return RpcAsync(send, EditorRpcMethods.Input, new JsonObject
         {
             ["events"] = new JsonArray(
-                (JsonNode)new JsonObject { ["kind"] = "pointer", ["phase"] = "move", ["x"] = x, ["y"] = y },
                 (JsonNode)new JsonObject { ["kind"] = "pointer", ["phase"] = "down", ["x"] = x, ["y"] = y },
                 (JsonNode)new JsonObject { ["kind"] = "pointer", ["phase"] = "up", ["x"] = x, ["y"] = y }),
         });
@@ -935,11 +949,11 @@ public sealed partial class EditorPluginTests
     [Fact]
     public async Task IdleOnDemandEditorSendsTheGridToggleToTheEditedAppWithoutAManualStep()
     {
-        var mainHost = new FakeMainHost();
+        var apps = await EditedAsync();
         var (app, send) = await StartEditorAsync(
             project: "/fake/project",
             projects: new FakeProjectSession(),
-            mainHost: mainHost,
+            apps: apps,
             host: new MultithreadedHost(coreBudget: 1));
         await using (app)
         {
@@ -949,10 +963,7 @@ public sealed partial class EditorPluginTests
             var clock = System.Diagnostics.Stopwatch.StartNew();
             var driver = AppDriver.Start(app, frames.Enqueue, new DriveOptions(OnDemand: true));
 
-            bool GridSent(bool shown) => mainHost.MainCalls.Any(c =>
-                c["method"]!.GetValue<string>() == "render.set_grid" &&
-                c["params"]?["window"]?.GetValue<string>() == "main" &&
-                (c["params"]!["grid"] is not null) == shown);
+            bool GridSent(bool shown) => apps.Sent("render.set_grid").Any(p => p["window"]?.GetValue<string>() == "main" && (p["grid"] is not null) == shown);
             async Task RunUntilAsync(Func<bool> done, int maxMs)
             {
                 var end = clock.ElapsedMilliseconds + maxMs;
@@ -985,20 +996,42 @@ public sealed partial class EditorPluginTests
         }
     }
 
-    private static async Task<(App App, ProtocolSend Send)> StartEditorAsync(
+    /// <summary>A Project in which the Entity <c>lid</c> is a child of <c>cube</c>, as the Editor finds it.</summary>
+    private async Task<RealAppRig> EditedAsync()
+    {
+        var apps = new RealAppRig(new Dictionary<string, string>
+        {
+            ["fx/a.vfx"] = VfxGraphModel.ToToml(VfxGraphModel.DefaultDocument()),
+            ["anims/a.animgraph"] = AnimGraphModel.ToToml(AnimGraphModel.DefaultGraph(null)),
+        });
+        apps.Faked["host.project"] = static _ => RealAppRig.ProjectInfo(startScene: "assets/main.scene");
+        apps.Faked["host.apps"] = static _ => RealAppRig.HostedMain(0);
+        apps.Faked["lightmap.bake"] = static _ => new JsonObject { ["bakedEntities"] = 3, ["probeCount"] = 12 };
+        apps.Faked["lightmap.clear"] = static _ => new JsonObject { ["cleared"] = true };
+        _edited.Add(apps);
+        await apps.StartAsync(static world =>
+        {
+            var cube = world.Spawn(CoreComponents.SceneId.Init("cube"), CoreComponents.Transform.Init());
+            world.Spawn(CoreComponents.SceneId.Init("lid"), CoreComponents.Transform.Init(), CoreComponents.ChildOf.Init(("parent", cube)));
+        });
+        apps.Calls.Clear();
+        return apps;
+    }
+
+    private async Task<(App App, ProtocolSend Send)> StartEditorAsync(
         string? project,
         IProjectSession? projects,
         IUserPreferenceStore? preferences = null,
         string? locale = null,
         string? notAProject = null,
-        FakeMainHost? mainHost = null,
+        RealAppRig? apps = null,
         int width = 1280,
         int height = 720,
         IHost? host = null)
     {
-        mainHost ??= new FakeMainHost();
+        apps ??= await EditedAsync();
         var plugin = EditorPlugin.Create(new EditorPluginOptions(
-            Connect: appId => appId == PanelCatalog.EditedApp ? mainHost.Send : mainHost.SendOther,
+            Connect: apps.Connect,
             Preferences: preferences,
             Locale: locale,
             Project: project,
@@ -1009,6 +1042,7 @@ public sealed partial class EditorPluginTests
             Plugins: [.. CoreAndUiPlugins(), plugin],
             Host: host,
             ExecutorMode: ExecutorMode.Single));
+        _editors.Add(app);
         await app.StartAsync();
 
         var runtime = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;
@@ -1047,12 +1081,14 @@ public sealed partial class EditorPluginTests
         return list;
     }
 
-    private static void StepAndLayout(App app, int frames)
+    private void StepAndLayout(App app, int frames)
     {
         var runtime = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;
         var surface = runtime.WindowSurface("main")!;
         for (var i = 0; i < frames; i++)
         {
+            _now += 1000.0 / 60.0;
+            foreach (var apps in _edited) apps.Step(_now);
             app.Step(1f / 60f);
             surface.Tree.Build();
             surface.Tree.Layout(runtime.Atlas.Engine);
@@ -1082,215 +1118,6 @@ public sealed partial class EditorPluginTests
             dir = dir.Parent;
         }
         throw new InvalidOperationException("Could not locate IcicleEngine.slnx.");
-    }
-
-    private sealed class FakeMainHost
-    {
-        private long _nextEntity = 10;
-        private readonly List<(ulong Id, string SceneId)> _entities = [(1, "cube")];
-
-        /// <summary>One more Entity, under an existing one.</summary>
-        public (string SceneId, string Parent)? Nested
-        {
-            get => _nested;
-            init
-            {
-                _nested = value;
-                if (value is { } nested) _entities.Add((2, nested.SceneId));
-            }
-        }
-
-        private (string SceneId, string Parent)? _nested;
-
-        public System.Collections.Concurrent.ConcurrentQueue<JsonObject> MainCalls { get; } = new();
-
-        private readonly System.Collections.Concurrent.ConcurrentQueue<TaskCompletionSource<JsonObject>> _heldPicks = new();
-
-        /// <summary>When set, every render.pick waits until <see cref="AnswerPicks"/> answers it.</summary>
-        public bool HoldPicks { get; init; }
-
-        /// <summary>Answers every held render.pick with <paramref name="record"/>, completing each reply on the calling thread.</summary>
-        public void AnswerPicks(JsonObject record)
-        {
-            while (_heldPicks.TryDequeue(out var held))
-                held.SetResult((JsonObject)record.DeepClone());
-        }
-
-        /// <summary>When set, world.apply answers only once this completes.</summary>
-        public TaskCompletionSource? WorldApplyGate { get; set; }
-
-        /// <summary>When set, host.create_app answers only once this completes.</summary>
-        public TaskCompletionSource? CreateAppGate { get; init; }
-
-        /// <summary>The code change count host.apps reports for main; zero reports no change.</summary>
-        public int CodeChanges { get; set; }
-
-        /// <summary>When set, host.rebuild_app fails and host.apps reports this as main's last build error.</summary>
-        public string? BuildError { get; set; }
-
-        public async Task<string?> Send(string raw, CancellationToken ct = default)
-        {
-            var call = JsonNode.Parse(raw)!.AsObject();
-            MainCalls.Enqueue(call);
-            var method = call["method"]!.GetValue<string>();
-            if (HoldPicks && method == "render.pick")
-            {
-                // Like a real transport, each reply completes on the answering thread: one completion per call, since
-                // a task's second awaiter runs on the ThreadPool, and no resuming on the calling Editor pump, since
-                // ProtocolClient's ConfigureAwait(false) continuation would then hop through the ThreadPool too.
-                var held = new TaskCompletionSource<JsonObject>();
-                _heldPicks.Enqueue(held);
-                var record = await held.Task.ConfigureAwait(false);
-                return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = call["id"]?.DeepClone(), ["result"] = record.DeepClone() }.ToJsonString();
-            }
-            if (WorldApplyGate is { } applyGate && method == "world.apply")
-                await applyGate.Task;
-            if (CreateAppGate is { } createGate && method == "host.create_app")
-                await createGate.Task;
-            return await HandleAsync(raw);
-        }
-
-        public Task<string?> SendOther(string raw, CancellationToken ct = default) => HandleAsync(raw);
-
-        private Task<string?> HandleAsync(string raw)
-        {
-            var req = JsonNode.Parse(raw)!.AsObject();
-            var id = req["id"]?.DeepClone();
-            var method = req["method"]!.GetValue<string>();
-            var p = req["params"] as JsonObject ?? new JsonObject();
-            CorePanelTestHarness.EngineSchemas.Check(method, p);
-            if (method == "host.rebuild_app" && BuildError is not null)
-            {
-                return Task.FromResult<string?>(new JsonObject
-                {
-                    ["jsonrpc"] = "2.0",
-                    ["id"] = id,
-                    ["error"] = new JsonObject { ["code"] = -32010, ["message"] = "build failed" },
-                }.ToJsonString());
-            }
-
-            JsonNode? result = method switch
-            {
-                "rpc.discover" => new JsonObject
-                {
-                    ["methods"] = new JsonArray(
-                        (JsonNode)new JsonObject { ["name"] = "host.project" },
-                        (JsonNode)new JsonObject { ["name"] = "host.apps" },
-                        (JsonNode)new JsonObject { ["name"] = "host.reveal" }),
-                },
-                "host.project" => new JsonObject
-                {
-                    ["name"] = "FakeProject",
-                    ["assets"] = "assets",
-                    ["code"] = "src",
-                    ["startScene"] = "assets/main.scene",
-                    ["startScenePath"] = "assets/main.scene",
-                },
-                "host.apps" => new JsonArray(
-                    (JsonNode)new JsonObject { ["appId"] = "main", ["instance"] = "i1", ["codeChanges"] = CodeChanges, ["lastError"] = BuildError }),
-                "world.changes" => new JsonObject
-                {
-                    ["cursor"] = "1.0",
-                    ["reset"] = false,
-                    ["spawned"] = new JsonArray(),
-                    ["despawned"] = new JsonArray(),
-                    ["changed"] = new JsonArray(),
-                },
-                "world.list_entities" or "world.query" => BuildEntityList(),
-                "world.hierarchy" => BuildHierarchy(),
-                "world.schema" => new JsonObject
-                {
-                    ["components"] = new JsonArray(),
-                    ["resources"] = new JsonArray(),
-                },
-                "world.get_components" => new JsonObject { ["components"] = new JsonObject() },
-                "world.apply" => HandleWorldApply(p),
-                "asset.list" => new JsonObject { ["assets"] = new JsonArray(), ["files"] = new JsonArray() },
-                "asset.file_changes" => new JsonObject { ["cursor"] = 1, ["paths"] = new JsonArray() },
-                "asset.jobs" => new JsonObject { ["done"] = 0, ["total"] = 0 },
-                "log.read" => new JsonObject { ["cursor"] = 0, ["records"] = new JsonArray() },
-                "render.adapter" => new JsonObject { ["name"] = "llvmpipe", ["tier"] = "software", ["fallback"] = true },
-                "render.view_info" => new JsonObject { ["fps"] = 60.0 },
-                "render.list_windows" => new JsonObject { ["windows"] = new JsonArray("main") },
-                "lightmap.bake" => new JsonObject { ["bakedEntities"] = 3, ["probeCount"] = 12 },
-                "lightmap.clear" => new JsonObject { ["cleared"] = true },
-                _ => new JsonObject(),
-            };
-
-            var resp = new JsonObject
-            {
-                ["jsonrpc"] = "2.0",
-                ["id"] = id,
-                ["result"] = result,
-            };
-            return Task.FromResult<string?>(resp.ToJsonString());
-        }
-
-        private JsonObject BuildEntityList()
-        {
-            var arr = new JsonArray();
-            foreach (var (eid, sid) in _entities)
-            {
-                arr.Add((JsonNode)new JsonObject
-                {
-                    ["entity"] = eid,
-                    ["sceneId"] = sid,
-                    ["components"] = new JsonArray("icicle.Transform"),
-                });
-            }
-            return new JsonObject { ["entities"] = arr };
-        }
-
-        private JsonObject BuildHierarchy()
-        {
-            var arr = new JsonArray();
-            foreach (var (eid, sid) in _entities)
-            {
-                arr.Add((JsonNode)new JsonObject
-                {
-                    ["entity"] = eid,
-                    ["sceneId"] = sid,
-                    ["parent"] = _nested is { } nested && nested.SceneId == sid ? _entities.First(e => e.SceneId == nested.Parent).Id : null,
-                    ["components"] = new JsonArray("icicle.Transform"),
-                });
-            }
-            return new JsonObject { ["entities"] = arr, ["cursor"] = 1 };
-        }
-
-        private JsonObject HandleWorldApply(JsonObject p)
-        {
-            var inverse = new JsonArray();
-            if (p["ops"] is JsonArray ops)
-            {
-                foreach (var item in ops)
-                {
-                    if (item is not JsonObject op) continue;
-                    var kind = op["op"]?.GetValue<string>();
-                    if (kind == "spawn")
-                    {
-                        var eid = (ulong)Interlocked.Increment(ref _nextEntity);
-                        var sid = op["sceneId"]?.GetValue<string>() ?? $"entity-{eid}";
-                        _entities.Add((eid, sid));
-                        inverse.Add((JsonNode)new JsonObject { ["op"] = "despawn", ["entity"] = sid });
-                    }
-                    else if (kind == "despawn")
-                    {
-                        var sid = op["entity"]?.GetValue<string>();
-                        if (sid is not null)
-                        {
-                            _entities.RemoveAll(e => e.SceneId == sid);
-                            inverse.Add((JsonNode)new JsonObject
-                            {
-                                ["op"] = "spawn",
-                                ["sceneId"] = sid,
-                                ["components"] = new JsonObject(),
-                            });
-                        }
-                    }
-                }
-            }
-            return new JsonObject { ["inverse"] = inverse };
-        }
     }
 
     private sealed class FakeProjectSession : IProjectSession

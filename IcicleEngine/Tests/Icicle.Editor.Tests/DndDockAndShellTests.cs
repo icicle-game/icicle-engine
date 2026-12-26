@@ -13,24 +13,11 @@ using Icicle.UI;
 using Icicle.UI.Icons;
 using Icicle.UI.Tokens;
 using Xunit;
-using UiThemes = Icicle.UI.Tokens.Themes;
 
 namespace Icicle.Editor.Tests;
 
 public sealed class DndDockAndShellTests
 {
-    private sealed class StubMenuController : IMenuController
-    {
-        public string? Popup => null;
-        public void Open(MenuSpec spec) { }
-        public void Close() { }
-        public void Context(IReadOnlyList<MenuEntry> entries, double x, double y, bool keyboard = false) { }
-        public MenuButtonHandlers Button(Func<IReadOnlyList<MenuEntry>> entries) =>
-            new(_ => { }, _ => { }, _ => { }, _ => { });
-        public void Frame() { }
-        public IReadOnlyList<UiNode> Nodes(BuildContext ctx) => [];
-    }
-
     private sealed class StubLayoutStore : ILayoutStore
     {
         public string? Stored { get; set; }
@@ -87,81 +74,10 @@ public sealed class DndDockAndShellTests
         }
     }
 
-    private sealed class StubServices(ISelectionStore selection) : IEditorServices
-    {
-        public ISelectionStore Selection => selection;
-        public string World => "default";
-        public Task<JsonNode?> CallAsync(string appId, string method, JsonObject? parameters = null) =>
-            Task.FromResult<JsonNode?>(new JsonObject());
-        public Task<(bool Picked, T? Value)> QuickPickAsync<T>(QuickPickSpec<T> spec) =>
-            Task.FromResult((false, default(T)));
-        public Task<string?> InputBoxAsync(InputBoxSpec spec) => Task.FromResult<string?>(null);
-        public void Status(Func<MessageCatalog, string> receipt) { }
-        public void Toast(EditorToast toast) { }
-    }
+    private static DesignTokens DefaultTokens() => CorePanelTestHarness.DefaultTokens();
 
-    private sealed class StubCatalogue : IAssetCatalogue
-    {
-        private readonly Dictionary<string, AssetEntrySummary> _assets = new(StringComparer.Ordinal);
-        public void Add(string path, string kind) => _assets[path] = new AssetEntrySummary(path, kind);
-        public Task PullAsync() => Task.CompletedTask;
-        public string? RefOf(string kind, string path) => $"{kind}:{path}";
-        public string? PathOf(string reference) => reference;
-        public string NameOf(string path) => Paths.BaseName(path);
-        public string? IdOf(string path) => null;
-        public (string Stem, string Extension) Split(string path)
-        {
-            var dot = path.LastIndexOf('.');
-            return dot > 0 ? (path[..dot], path[dot..]) : (path, string.Empty);
-        }
-        public ShownAsset Shown(string reference) => new(Paths.BaseName(reference));
-        public AssetEntrySummary? AssetOf(string path) => _assets.GetValueOrDefault(path);
-        public AssetKindLook LookOf(string kind, DesignTokens? tokens = null) =>
-            new(kind == "icicle.mesh" ? IconName.Mesh : IconName.File, UiColor.White, kind);
-        public IReadOnlyList<QuickPickItem<JsonObject>> Items(string kind) => [];
-        public void OnChanged(Action listener) { }
-    }
-
-    private sealed class StubFeed : IStatusFeedSnapshot
-    {
-        public int Errors => 2;
-        public int Warnings => 1;
-        public string? Problem => "err";
-        public JobProgress? Jobs => new(1, 4);
-        public double? Fps => 120.0;
-        public GpuStatusInfo? Gpu => new("RTX 4080", "high", false);
-        public ActiveUpscalerInfo? Upscaler => new("tsr", 0.67);
-        public WindowUpscalingInfo? Upscaling => new(true, "tsr", "quality", 0.67);
-        public string? MissingUpscaler => null;
-    }
-
-    private static AppSession Answering(Func<string, JsonNode?> answer) => new(new AppSessionOptions(
-        Id: "main",
-        Connect: _ => (request, _) =>
-        {
-            var parsed = JsonNode.Parse(request)!.AsObject();
-            var id = parsed["id"]?.DeepClone();
-            try
-            {
-                CorePanelTestHarness.EngineSchemas.Check(parsed["method"]!.GetValue<string>(), parsed["params"] as JsonObject);
-                var result = answer(parsed["method"]!.GetValue<string>());
-                return Task.FromResult<string?>(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result }.ToJsonString());
-            }
-            catch (IcicleError err)
-            {
-                return Task.FromResult<string?>(new JsonObject
-                {
-                    ["jsonrpc"] = "2.0",
-                    ["id"] = id,
-                    ["error"] = new JsonObject { ["code"] = -32000, ["message"] = err.Message, ["data"] = new JsonObject { ["kind"] = err.Code } },
-                }.ToJsonString());
-            }
-        },
-        Selection: new SelectionModel(),
-        Now: () => 0.0));
-
-    private static DesignTokens DefaultTokens() =>
-        DesignTokens.Resolve(UiThemes.BuiltinTheme(UiThemes.DefaultThemeId)!, Density.Default);
+    private static CorePanelTestHarness.StubServices ServicesOf(ISelectionStore selection) =>
+        new(selection, static (_, _, _) => Task.FromResult<JsonNode?>(null));
 
     private static BuildContext MakeCtx(IUiBuildContext? ui = null) =>
         new(DefaultTokens(), MessageCatalog.EnUs, id => new UiTooltip(id), ui);
@@ -226,109 +142,93 @@ public sealed class DndDockAndShellTests
         Assert.Null(HierarchyDrop.Compute(rows, ["sibling"], new DropPointer(3, 0.5, 16, 16)));
     }
 
+    private static Drops DropsOf(RealAppRig rig, Func<UiSurface?> surface) => new(new DropOptions(
+        App: rig.Main,
+        Assets: rig.Assets,
+        Run: (_, _) => Task.FromResult(CommandOutcome.Success()),
+        Group: (_, _) => Task.CompletedTask,
+        Status: rig.Services.Status,
+        Toast: rig.Services.Toast,
+        Folder: () => "assets",
+        Surface: surface,
+        Tokens: DefaultTokens));
+
     [Fact]
-    public async Task DropsHandlesImportFilesPreviewAndDndCommands()
+    public async Task ImportingFilesTellsHowManyCameAndWhichFailed()
     {
-        var catalogue = new StubCatalogue();
-        catalogue.Add("assets/hero.glb", "icicle.mesh");
-        var toasts = new List<EditorToast>();
-        var statuses = new List<string>();
+        await using var rig = new RealAppRig();
+        await rig.StartAsync();
+        var drops = DropsOf(rig, () => null);
+        rig.Faked["host.import_files"] = static _ => new JsonObject
+        {
+            ["imported"] = new JsonArray(new JsonObject { ["path"] = "assets/hero.glb" }),
+            ["failed"] = new JsonArray(new JsonObject { ["source"] = "/tmp/bad.xyz", ["error"] = "unsupported" }),
+        };
+        Assert.Equal(["assets/hero.glb"], await drops.ImportFilesAsync(["/tmp/hero.glb", "/tmp/bad.xyz"]));
+        Assert.Equal("unsupported", Assert.Single(rig.Toasts).Detail);
+        Assert.Single(rig.Services.Statuses);
 
-        var drops = new Drops(new DropOptions(
-            App: Answering(method => method == "host.import_files"
-                ? new JsonObject
-                {
-                    ["imported"] = new JsonArray((JsonNode)new JsonObject { ["path"] = "assets/hero.glb" }),
-                    ["failed"] = new JsonArray((JsonNode)new JsonObject { ["source"] = "/tmp/bad.xyz", ["error"] = "unsupported" }),
-                }
-                : new JsonObject()),
-            Assets: catalogue,
-            Run: (_, _) => Task.FromResult(CommandOutcome.Success()),
-            Group: (_, body) => body((_, _) => Task.FromResult(CommandOutcome.Success())),
-            Status: fn => statuses.Add(fn(MessageCatalog.EnUs)),
-            Toast: t => toasts.Add(t),
-            Folder: () => "assets",
-            Surface: () => null,
-            Tokens: DefaultTokens));
+        rig.Faked["host.import_files"] = static _ => throw new IcicleError(IcicleErrorCodes.MethodNotFound, "nope");
+        Assert.Empty(await drops.ImportFilesAsync(["/tmp/a.png"]));
+        Assert.Equal(MessageCatalog.EnUs.Get(I18nKeys.DndImportUnsupported), rig.Toasts[^1].Text(MessageCatalog.EnUs));
 
-        var imported = await drops.ImportFilesAsync(["/tmp/hero.glb", "/tmp/bad.xyz"]);
-        Assert.Equal(["assets/hero.glb"], imported.ToArray());
-        Assert.Single(toasts);
-
-        // Unsupported import emits error toast
-        var unsupported = new Drops(new DropOptions(
-            App: Answering(_ => throw new IcicleError(IcicleErrorCodes.MethodNotFound, "nope")),
-            Assets: catalogue,
-            Run: (_, _) => Task.FromResult(CommandOutcome.Success()),
-            Group: (_, _) => Task.CompletedTask,
-            Status: _ => { },
-            Toast: t => toasts.Add(t),
-            Folder: () => "assets",
-            Surface: () => null,
-            Tokens: DefaultTokens));
-        Assert.Empty(await unsupported.ImportFilesAsync(["/tmp/a.png"]));
-        Assert.Equal(2, toasts.Count);
-
-        // DragPreview shows copy icon and +N badge
-        var preview = DragPreview.Build(MakeCtx(), DragPayloads.Entities(["e1", "e2", "e3"], "Hero"), catalogue, copying: true);
+        // Dragging several with the copy key held shows both.
+        var preview = DragPreview.Build(MakeCtx(), DragPayloads.Entities(["e1", "e2", "e3"], "Hero"), rig.Assets, copying: true);
         Assert.Contains(preview.Children!, c => c.Key == "copy");
         Assert.Contains(preview.Children!, c => c.Key == "more");
+    }
 
-        // DndCommands registers assets.place, assets.apply-material, entity.move-to
-        var selection = new SelectionModel();
-        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection);
-        var services = new StubServices(selection);
-        var registry = new EditorCommandRegistry(() => services, () => undo);
-        var main = new AppSession(new AppSessionOptions(
-            Id: "main",
-            Connect: _ => (req, _) =>
-            {
-                var doc = JsonNode.Parse(req)!.AsObject();
-                return Task.FromResult<string?>(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = doc["id"]?.DeepClone(), ["result"] = new JsonObject() }.ToJsonString());
-            },
-            Selection: selection,
-            Now: () => 0.0));
-        DndCommands.Register(registry, new DndCommandOptions(main, catalogue, () => Task.FromException<EntityIndex>(new InvalidOperationException())));
-        Assert.NotNull(registry.Get("assets.place"));
-        Assert.NotNull(registry.Get("assets.apply-material"));
-        Assert.NotNull(registry.Get("entity.move-to"));
+    [Fact]
+    public async Task AnAssetIsPlacedAMaterialAppliedAndAnEntityMovedWithoutAPointer()
+    {
+        const string wood = "assets/wood.material";
+        await using var rig = new RealAppRig(new Dictionary<string, string>
+        {
+            ["assets/hero.gltf"] = TestFiles.WavingModel,
+            [wood] = "shadingModel = \"icicle.pbr@2\"\n",
+        });
+        await rig.StartAsync();
+        await rig.SpawnAsync("room", new JsonObject { ["icicle.Transform"] = new JsonObject { ["translation"] = new JsonArray(0, 5, 0) } });
+        await rig.SpawnAsync("cube", new JsonObject { ["icicle.Transform"] = new JsonObject(), ["icicle.MeshRenderer"] = new JsonObject() });
+        DndCommands.Register(rig.Registry, new DndCommandOptions(rig.Main, rig.Assets, rig.Main.IndexAsync));
+        async Task<string?> ParentAsync(string id)
+        {
+            var index = await rig.Main.IndexAsync();
+            return index.ParentOf(index.EntityOf(id)!.Value) is { } parent ? index.IdOf(parent) : null;
+        }
+        async Task<string> TranslationAsync(string id) => (await rig.ComponentAsync(id, "icicle.Transform"))!["translation"]!.ToJsonString();
+
+        var hero = new JsonObject { ["path"] = "assets/hero.gltf", ["at"] = new JsonArray(1, 2, 3), ["parent"] = "room" };
+        Assert.Equal("hero", (await rig.RunAsync("assets.place", hero))!["sceneId"]!.GetValue<string>());
+        Assert.Equal(["hero"], rig.Selection.Current.Ids.ToArray());
+        Assert.Equal(("room", "[1,2,3]"), (await ParentAsync("hero"), await TranslationAsync("hero")));
+        Assert.Equal("assets/hero.gltf#scene", rig.Assets.PathOf((await rig.ComponentAsync("hero", "icicle.SceneInstance"))!["scene"]!.GetValue<string>()));
+        Assert.Equal("hero-2", (await rig.RunAsync("assets.place", new JsonObject { ["path"] = "assets/hero.gltf" }))!["sceneId"]!.GetValue<string>());
+        Assert.Contains("icicle.material", (await rig.TryAsync("assets.place", new JsonObject { ["path"] = wood })).Message, StringComparison.Ordinal);
+
+        await rig.RunAsync("assets.apply-material", new JsonObject { ["path"] = wood, ["entity"] = "cube" });
+        Assert.Equal(["cube"], rig.Selection.Current.Ids.ToArray());
+        Assert.Equal(wood, rig.Assets.PathOf((await rig.ComponentAsync("cube", "icicle.MeshRenderer"))!["material"]!.GetValue<string>()));
+        Assert.False((await rig.TryAsync("assets.apply-material", new JsonObject { ["path"] = wood, ["entity"] = "room" })).Ok);
+
+        // It stays where it is in the World, so its own place is told from the new parent.
+        await rig.RunAsync("entity.move-to", new JsonObject { ["parent"] = "room" });
+        Assert.Equal(("room", "[0,-5,0]"), (await ParentAsync("cube"), await TranslationAsync("cube")));
+        await rig.DoAsync(() => rig.Undo.UndoAsync());
+        Assert.Equal((null, "[0,0,0]"), (await ParentAsync("cube"), await TranslationAsync("cube")));
     }
 
     [Fact]
     public async Task ADropMarkerLeftBehindIsClearedAgainAfterATransientFailure()
     {
         var clears = 0;
-        var app = new AppSession(new AppSessionOptions(
-            Id: "main",
-            Connect: _ => (request, _) =>
-            {
-                var parsed = JsonNode.Parse(request)!.AsObject();
-                var id = parsed["id"]?.DeepClone();
-                var isClear = parsed["method"]!.GetValue<string>() == "render.debug_draw" && parsed["params"]?["shapes"] is JsonArray { Count: 0 };
-                if (isClear && Interlocked.Increment(ref clears) == 1)
-                {
-                    return Task.FromResult<string?>(new JsonObject
-                    {
-                        ["jsonrpc"] = "2.0",
-                        ["id"] = id,
-                        ["error"] = new JsonObject { ["code"] = -32000, ["message"] = "stepping", ["data"] = new JsonObject { ["kind"] = IcicleErrorCodes.Busy } },
-                    }.ToJsonString());
-                }
-                return Task.FromResult<string?>(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = new JsonObject() }.ToJsonString());
-            },
-            Selection: new SelectionModel(),
-            Now: () => 0.0));
+        await using var rig = new RealAppRig();
+        rig.Faked["render.debug_draw"] = asked => asked["shapes"] is JsonArray { Count: 0 } && Interlocked.Increment(ref clears) == 1
+            ? throw new IcicleError(IcicleErrorCodes.Busy, "stepping")
+            : new JsonObject();
+        await rig.StartAsync();
         UiSurface? surface = null;
-        var drops = new Drops(new DropOptions(
-            App: app,
-            Assets: new StubCatalogue(),
-            Run: (_, _) => Task.FromResult(CommandOutcome.Success()),
-            Group: (_, _) => Task.CompletedTask,
-            Status: _ => { },
-            Toast: _ => { },
-            Folder: () => "assets",
-            Surface: () => surface,
-            Tokens: DefaultTokens));
+        var drops = DropsOf(rig, () => surface);
         var tree = new UiTree(new UiNode
         {
             Key = "root",
@@ -388,7 +288,7 @@ public sealed class DndDockAndShellTests
             Rebuild: () => rebuilds++,
             Toast: _ => { },
             RequestFrame: () => { },
-            Menus: new StubMenuController(),
+            Menus: new CorePanelTestHarness.StubMenuController(),
             Store: () => store,
             SaveDelayMs: 30,
             Shared: () => shared));
@@ -467,7 +367,7 @@ public sealed class DndDockAndShellTests
         // Commands work: dock.toggle-maximize, dock.close-tab, panel.focus.<id>
         var selection = new SelectionModel();
         var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection);
-        var services = new StubServices(selection);
+        var services = ServicesOf(selection);
         var registry = new EditorCommandRegistry(() => services, () => undo);
         dock.Register(registry);
 
@@ -499,7 +399,7 @@ public sealed class DndDockAndShellTests
 
         var selection = new SelectionModel();
         panels.Register(new EditorCommandRegistry(
-            () => new StubServices(selection),
+            () => ServicesOf(selection),
             () => new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection)));
         panels.Configure(new JsonObject { ["grid"] = true });
 
@@ -511,7 +411,7 @@ public sealed class DndDockAndShellTests
         await opened;
 
         panels.Frame(0.5, 100.0);
-        panels.WorldChanged(Answering(_ => null), new HashSet<string>(StringComparer.Ordinal) { "icicle.Transform" });
+        panels.WorldChanged(new AppSession(new AppSessionOptions("main", static _ => static (_, _) => Task.FromResult<string?>(null), selection, static () => 0.0)), new HashSet<string>(StringComparer.Ordinal) { "icicle.Transform" });
         await panels.CancelGesturesAsync();
         var state = new JsonObject();
         panels.State(state);
@@ -579,7 +479,7 @@ public sealed class DndDockAndShellTests
         var bar = StatusBarView.Build(ctx, new StatusBarViewModel(
             Play: PlayState.Paused,
             Receipt: new StatusReceipt(1, _ => "Saved"),
-            Feed: new StubFeed(),
+            Feed: new CorePanelTestHarness.StubFeed { Errors = 2, Warnings = 1, Problem = "err", Jobs = new(1, 4), Gpu = new("RTX 4080", "high", false), Upscaler = new("tsr", 0.67), Upscaling = new(true, "tsr", "quality", 0.67) },
             Selected: 2,
             Entities: 10,
             UiScale: 1.25,

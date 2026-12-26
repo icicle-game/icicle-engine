@@ -414,7 +414,7 @@ public sealed class SessionsAndAppearanceTests
                 [entities.components."icicle.Transform"]
                 """,
         });
-        rig.Faked["host.project"] = static _ => new JsonObject { ["assets"] = "assets", ["startScenePath"] = MainScene };
+        rig.Faked["host.project"] = static _ => RealAppRig.ProjectInfo(startScene: MainScene);
         var session = new SceneSession(new SceneSessionOptions(
             Project: "/home/dev/demo",
             Recovery: recovery,
