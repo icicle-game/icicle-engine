@@ -530,6 +530,21 @@ public static class SceneCodec
         return state;
     }
 
+    /// <summary>Refuses <paramref name="root"/> unless it is a Scene Instance that has spawned its Scene and every Scene Instance in it.</summary>
+    internal static void RequireReadyInstance(World world, Entity root)
+    {
+        var instance = GetSceneInstanceState(world, root)
+            ?? throw IcicleError.InvalidParams("entity", $"names Entity {root}, which is not a Scene Instance");
+        if (instance.State != "ready")
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.BadState,
+                instance.Reason ?? $"Scene Instance {root} has not spawned its Scene.",
+                hint: "Step the App until its Scene is ready, then call again.",
+                path: "entity");
+        }
+    }
+
     private static SceneInstanceState? OwnInstanceState(World world, Entity e)
     {
         if (!world.Alive(e)) return null;
