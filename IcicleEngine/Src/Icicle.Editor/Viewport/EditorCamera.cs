@@ -392,6 +392,16 @@ public static class CameraMath
         return null;
     }
 
+    /// <summary>The plane the Ground Grid lies in: the one a preset view faces, else the ground, which a flat World has in <c>xy</c>.</summary>
+    public static string GridPlane(EditorCamera? camera, bool flat) =>
+        (camera is { Projection: CameraProjection.Orthographic } ? PresetOf(camera) : null) switch
+        {
+            PresetView.Front or PresetView.Back => "xy",
+            PresetView.Right or PresetView.Left => "yz",
+            PresetView.Top or PresetView.Bottom => "xz",
+            _ => flat ? "xy" : "xz",
+        };
+
     private static (double Yaw, double Pitch) Aim(Vec3D forward) =>
         (Math.Atan2(-forward.X, -forward.Z), Math.Asin(Math.Clamp(forward.Y, -1.0, 1.0)));
 }
