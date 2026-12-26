@@ -11,7 +11,7 @@ public static class GameplayRecordingFile
 {
     public static GameplayRecorder Begin(App app, AppLaunchInputs launch)
     {
-        var source = Identify(launch.GamePath, launch.AssetsDir, launch.Baked == true);
+        var source = Identify(launch);
         var scene = launch.ScenePath ?? source.Scene;
         if (Path.IsPathRooted(scene))
             scene = Path.GetRelativePath(source.Root, scene).Replace('\\', '/');
@@ -26,7 +26,7 @@ public static class GameplayRecordingFile
     internal static RunOptions Apply(RunOptions options, RunRecording recording)
     {
         var launch = options.Launch;
-        var current = Identify(launch.GamePath, launch.AssetsDir, launch.Baked == true);
+        var current = Identify(launch);
         if (recording.Build.Length != 0 && recording.Build != current.Build)
             throw new IcicleError(IcicleErrorCodes.InvalidScript, "Recording build differs from this game.", path: "recording.build");
         if (recording.Content.Length != 0 && recording.Content != current.Content)
@@ -41,9 +41,9 @@ public static class GameplayRecordingFile
         };
     }
 
-    private static (string Root, string Scene, string Build, string Content) Identify(string? game, string? assets, bool baked)
+    private static (string Root, string Scene, string Build, string Content) Identify(AppLaunchInputs launch)
     {
-        var path = Path.GetFullPath(game ?? ".");
+        var path = Path.GetFullPath(launch.GamePath ?? ".");
         bool file = File.Exists(path);
         var root = file ? Path.GetDirectoryName(path)! : path;
         var manifestPath = Path.Combine(root, "project.icicle");
@@ -51,8 +51,11 @@ public static class GameplayRecordingFile
             ? ProjectManifestCodec.FromToml(File.ReadAllText(manifestPath)) : null;
         var sourceFiles = file ? [path] : manifest is null ? Array.Empty<string>() :
             FilesUnder(Path.Combine(root, manifest.Code)).Append(manifestPath);
-        string? contentRoot = assets is not null ? Path.GetFullPath(assets) :
-            manifest is null ? null : Path.Combine(root, baked ? "content" : manifest.Assets);
+        var packs = Path.Combine(root, AssetManifest.ContentDirName);
+        string? contentRoot =
+            manifest is not null && OpenedLaunch.TakesPacks(launch) && ContentPackStore.HasPacks(packs) ? packs :
+            launch.AssetsDir is { } assets ? Path.GetFullPath(assets) :
+            manifest is null ? null : Path.Combine(root, manifest.Assets);
         var build = Digest(root, sourceFiles, typeof(App).Module.ModuleVersionId.ToString("N"));
         var content = contentRoot is null ? "" : Digest(contentRoot, FilesUnder(contentRoot), "");
         return (root, manifest?.StartScene ?? "", build, content);

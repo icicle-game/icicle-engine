@@ -50,6 +50,33 @@ public sealed class PhysicsJointAndCharacterTests
     }
 
     [Fact]
+    public async Task AJointHoldsTheAnchorsOfScaledBodies()
+    {
+        await using var app = await StartAppAsync();
+        var w = app.World;
+        static ComponentInit At(float[] translation, float[] scale) =>
+            CoreComponents.Transform.Init(("translation", translation), ("scale", scale));
+        static ComponentInit Body(string kind) => PhysicsComponents.RigidBody.Init(("kind", kind), ("gravityScale", 0f));
+        var ball = PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", 0.1f));
+
+        var post = w.Spawn(At(Vec3(0f, 5f, 0f), Vec3(1f, 2f, 1f)), Body("static"), ball);
+        var held = w.Spawn(At(Vec3(4f, 5f, 0f), Vec3(3f, 1f, 1f)), Body("dynamic"), ball);
+        w.Spawn(PhysicsJoints.FixedJoint(post, held, anchorA: new Vector3(1f, 0f, 0f), anchorB: new Vector3(-1f, 0f, 0f)));
+        // An anchor on the world is a place in the world.
+        var hung = w.Spawn(At(Vec3(0f, 9f, 4f), Vec3(1f, 2f, 1f)), Body("dynamic"), ball);
+        w.Spawn(PhysicsJoints.PointJoint(Entity.None, hung, anchorA: new Vector3(0f, 10f, 4f), anchorB: new Vector3(0f, 0.5f, 0f), fixedToWorld: true));
+        for (var i = 0; i < 60; i++) app.Step(1.0 / 60.0);
+
+        Assert.True(Vector3.Distance(new Vector3(4f, 5f, 0f), PosOf(w, held)) < 0.02f, $"held at {PosOf(w, held)}");
+        Assert.True(Vector3.Distance(new Vector3(0f, 9f, 4f), PosOf(w, hung)) < 0.02f, $"hung at {PosOf(w, hung)}");
+
+        // A sphere is as large as its largest axis, so this scale leaves the body as it was and still moves the anchor.
+        w.Insert(post, CoreComponents.Transform.Init(("scale", Vec3(2f, 2f, 1f))));
+        for (var i = 0; i < 240; i++) app.Step(1.0 / 60.0);
+        Assert.True(Vector3.Distance(new Vector3(5f, 5f, 0f), PosOf(w, held)) < 0.05f, $"held at {PosOf(w, held)}");
+    }
+
+    [Fact]
     public async Task Joint_WithoutBodyValue_FailsTheStepInsteadOfWaitingForever()
     {
         await using var app = await StartAppAsync();

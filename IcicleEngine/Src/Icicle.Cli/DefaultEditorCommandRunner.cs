@@ -93,59 +93,37 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
 
         var initialW = launch.Window?.Width ?? DefaultServeWidth;
         var initialH = launch.Window?.Height ?? DefaultServeHeight;
-        var appLaunch = launch.App with
+        var appLaunch = _options.Equip(launch.App) with
         {
             GamePath = target.GamePath,
-            ExtraPlugins = _options.RuntimePlugins ?? CliEnginePlugins.Default,
             WrapHost = CreateSizingHostWrapper(_options.WrapHost, initialW, initialH),
-            Gpu = _options.Gpu,
         };
 
         if (launch.Window is null)
         {
             var http = launch.Http ?? throw new ArgumentException("A headless Editor serves over HTTP; the launch names no Http.", nameof(launch));
-            HttpServing? httpServer = null;
-            var appThread = new HeadlessAppThread();
-            await using var appHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
-            {
-                Launch = appLaunch,
-                Editor = BuildEditorPlugin,
-                ReadOnly = launch.ReadOnly,
-                Paused = true,
-                RequestFrame = appThread.RunFrame,
-                SystemFiles = systemFiles,
-                UserThemesDir = UserConfigPaths.UserThemesDir(configDir),
-                OnAppsChanged = () => httpServer?.AppsChanged(),
-            }, cancellationToken).ConfigureAwait(false);
+            await using var serving = await InspectionTransport.ServeInProcessAsync(
+                new NativeAppHostOptions
+                {
+                    Launch = appLaunch,
+                    Editor = BuildEditorPlugin,
+                    ReadOnly = launch.ReadOnly,
+                    SystemFiles = systemFiles,
+                    UserThemesDir = UserConfigPaths.UserThemesDir(configDir),
+                },
+                StepMainAsync,
+                cancellationToken).ConfigureAwait(false);
+            await CliApp.ServeHttpUntilClosedAsync(serving, http, io, cancellationToken).ConfigureAwait(false);
+            return 0;
 
-            try
+            // The Editor's first frame shows a World that has stepped; main's own server takes the step under --read-only too.
+            async Task StepMainAsync(NativeAppHost host)
             {
-                // Step main once via its direct InspectionServer (even under --read-only) before the App Thread runs the initial Editor frame.
-                if (appHost.TryGetApp(PanelCatalog.EditedApp)?.Inspection is { } mainInspection)
+                if (host.TryGetApp(PanelCatalog.EditedApp)?.Inspection is { } main)
                 {
-                    var mainClient = new ProtocolClient(mainInspection.CreateHandler());
-                    await mainClient.CallAsync("app.step", new JsonObject(), cancellationToken).ConfigureAwait(false);
+                    await new ProtocolClient(main.CreateHandler())
+                        .CallAsync("app.step", new JsonObject(), cancellationToken).ConfigureAwait(false);
                 }
-                appThread.Start();
-
-                httpServer = await InspectionTransport.ServeHttpAsync(appHost, http, appThread.Serve, cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    await CliApp.WriteServingInfoAsync(io.Stderr, "Serving at", httpServer.Url).ConfigureAwait(false);
-                    await CliApp.WaitForCancellationOrCloseAsync(httpServer.Closed, cancellationToken).ConfigureAwait(false);
-                }
-                finally
-                {
-                    var closing = httpServer;
-                    httpServer = null;
-                    if (closing is not null)
-                        await closing.CloseAsync().ConfigureAwait(false);
-                }
-                return 0;
-            }
-            finally
-            {
-                await appThread.StopAsync().ConfigureAwait(false);
             }
         }
 

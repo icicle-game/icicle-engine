@@ -1,5 +1,6 @@
 using Icicle.Core;
 using Icicle.Gpu;
+using Icicle.Mcp;
 
 namespace Icicle.Cli.Tests;
 
@@ -20,7 +21,7 @@ public sealed class LaunchTests : IDisposable
     }
 
     [Fact]
-    public async Task RunServeDesktopAndEditorParseSharedAppFlagsIdentically()
+    public async Task EveryCommandThatStartsAnAppReadsTheAppFlagsAlike()
     {
         string[] appArgs =
         [
@@ -43,6 +44,8 @@ public sealed class LaunchTests : IDisposable
         var editor = (await Launch.ParseEditorAsync(appArgs, _tempRoot)).App;
         var editorServe = (await Launch.ParseEditorAsync([.. appArgs, "--serve"], _tempRoot)).App;
 
+        var mcp = McpCli.ParseArgs(appArgs).App!;
+
         Assert.Equal("my-game", run.GamePath);
         Assert.Equal(AppMode.Play, run.Mode);
         Assert.Equal(7u, run.Seed);
@@ -55,7 +58,7 @@ public sealed class LaunchTests : IDisposable
         Assert.Equal(2, run.Configure!["game"]["speed"]!.GetValue<int>());
         Assert.True(run.Baked);
 
-        foreach (var app in new[] { serve, desktop, editor, editorServe })
+        foreach (var app in new[] { serve, desktop, editor, editorServe, mcp })
         {
             Assert.Equal("my-game", app.GamePath);
             Assert.Equal(AppMode.Play, app.Mode);

@@ -288,6 +288,13 @@ public sealed partial class EditorPluginTests
                     (JsonNode)new JsonObject { ["kind"] = "key", ["phase"] = "down", ["code"] = "Escape", ["key"] = "Escape" }),
             }))!.AsObject();
             Assert.Equal(2, queued["queued"]!.GetValue<int>());
+            var typo = await Assert.ThrowsAsync<IcicleError>(() => RpcAsync(send, EditorRpcMethods.Input, new JsonObject
+            {
+                ["events"] = new JsonArray(
+                    (JsonNode)new JsonObject { ["kind"] = "focus", ["focused"] = true },
+                    (JsonNode)new JsonObject { ["kind"] = "ime", ["phase"] = "finish", ["text"] = "a" }),
+            }));
+            Assert.Equal("events[1].phase", typo.Path);
             StepAndLayout(app, 1);
         }
     }

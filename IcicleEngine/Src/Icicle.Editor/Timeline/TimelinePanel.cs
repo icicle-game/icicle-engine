@@ -233,68 +233,25 @@ public sealed class TimelinePanel : IEditorPanel
 
     private async Task<ClipData> DecodeClipAsync(JsonObject info, JsonObject? json)
     {
-        var clipRef = JsonNodeHelpers.TryGetString(info["ref"], out var r) && r.Length > 0 ? r : (_clip ?? string.Empty);
-        var read = await _options.Main.CallAsync("animation.clip_channels", new JsonObject { ["clip"] = clipRef }) as JsonObject;
-        return ParseClipData(read, json);
+        var read = await ReadClipAsync(info["ref"]!.GetValue<string>());
+        var channels = read["channels"]!.AsArray().Select(static c => new ClipChannel(
+            Target: JsonNodeHelpers.TryGetInt64(c!["target"], out var target) ? (uint)target : 0u,
+            Path: c["path"]!.GetValue<string>(),
+            Interpolation: c["interpolation"]!.GetValue<string>(),
+            Times: ReadDoubleArray(c["times"] as JsonArray),
+            Values: ReadDoubleArray(c["values"] as JsonArray)));
+        return new ClipData(
+            JsonNodeHelpers.TryGetDouble(read["duration"], out var duration) ? duration : 0.0,
+            (read["targetPaths"] as JsonObject)?.ToDictionary(static kv => kv.Key, static kv => kv.Value!.GetValue<string>(), StringComparer.Ordinal),
+            [.. channels],
+            read["events"]?.DeepClone() as JsonArray);
     }
 
-    private static ClipData ParseClipData(JsonObject? read, JsonObject? fileJson)
+    private async Task<JsonObject> ReadClipAsync(string reference, double? at = null)
     {
-        var duration = read is not null && JsonNodeHelpers.TryGetDouble(read["duration"], out var d)
-            ? d
-            : fileJson is not null && JsonNodeHelpers.TryGetDouble(fileJson["duration"], out var fd)
-                ? fd
-                : 0.0;
-
-        Dictionary<string, string>? targetPaths = null;
-        void MergeTargetPaths(JsonObject? obj)
-        {
-            if (obj is null) return;
-            targetPaths ??= new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var (k, v) in obj)
-            {
-                if (JsonNodeHelpers.TryGetString(v, out var s))
-                    targetPaths[k] = s;
-            }
-        }
-        MergeTargetPaths(fileJson?["targetPaths"] as JsonObject);
-        MergeTargetPaths(read?["targetPaths"] as JsonObject);
-
-        var readChannels = read?["channels"] as JsonArray;
-        var fileChannels = fileJson?["channels"] as JsonArray;
-        var source = readChannels is { Count: > 0 } ? readChannels : fileChannels;
-        var channels = ImmutableArray.CreateBuilder<ClipChannel>(source?.Count ?? 0);
-
-        if (source is not null)
-        {
-            for (var i = 0; i < source.Count; i++)
-            {
-                if (source[i] is not JsonObject co) continue;
-                var fc = fileChannels is not null && i < fileChannels.Count ? fileChannels[i] as JsonObject : null;
-                var target = JsonNodeHelpers.TryGetInt64(co["target"], out var t) ? (int)t : 0;
-                var path = JsonNodeHelpers.TryGetString(co["path"], out var p) ? p : string.Empty;
-                var interp = JsonNodeHelpers.TryGetString(co["interpolation"], out var interpStr) ? interpStr : "linear";
-                if (JsonNodeHelpers.TryGetString(co["targetPath"], out var tp))
-                {
-                    targetPaths ??= new Dictionary<string, string>(StringComparer.Ordinal);
-                    targetPaths.TryAdd(target.ToString(CultureInfo.InvariantCulture), tp);
-                }
-
-                var timesArr = co["times"] as JsonArray ?? fc?["times"] as JsonArray;
-                var valuesArr = co["values"] as JsonArray ?? fc?["values"] as JsonArray;
-                channels.Add(new ClipChannel(
-                    Target: target,
-                    Path: path,
-                    Interpolation: interp,
-                    Times: ReadDoubleArray(timesArr),
-                    Values: ReadDoubleArray(valuesArr)));
-            }
-        }
-
-        var rawEvents = fileJson?["events"] as JsonArray ?? read?["events"] as JsonArray;
-        var events = rawEvents is { Count: > 0 } ? (JsonArray)rawEvents.DeepClone() : null;
-
-        return new ClipData(duration, targetPaths, channels.ToImmutable(), events);
+        var args = new JsonObject { ["clip"] = reference };
+        if (at is { } time) args["at"] = time;
+        return (await _options.Main.CallAsync("animation.clip_channels", args))!.AsObject();
     }
 
     private static ImmutableArray<double> ReadDoubleArray(JsonArray? arr)
@@ -1527,44 +1484,12 @@ public sealed class TimelinePanel : IEditorPanel
             {
                 var to = _document;
                 if (to is null) return null;
-                JsonObject? read = null;
-                try
-                {
-                    read = await _options.Main.CallAsync("animation.clip_channels", new JsonObject
-                    {
-                        ["clip"] = to.Ref,
-                        ["at"] = _time,
-                    }) as JsonObject;
-                }
-                catch (IcicleError ex) when (string.Equals(ex.Code, IcicleErrorCodes.InvalidParams, StringComparison.Ordinal))
-                {
-                    read = null;
-                }
+                var sampled = (await ReadClipAsync(to.Ref, _time))["channels"]!.AsArray();
                 if (to.File is not { } file) return null;
                 var channelIndices = _rows.Count > 0
                     ? _rows.OrderBy(static i => i).ToArray()
                     : Enumerable.Range(0, file.Channels.Length).ToArray();
-                var sampledChannels = read?["channels"] as JsonArray;
-                var values = new IReadOnlyList<double>[channelIndices.Length];
-                for (var i = 0; i < channelIndices.Length; i++)
-                {
-                    var chIdx = channelIndices[i];
-                    if (sampledChannels is not null &&
-                        chIdx >= 0 && chIdx < sampledChannels.Count &&
-                        sampledChannels[chIdx] is JsonObject co &&
-                        co["value"] is JsonArray valArr)
-                    {
-                        values[i] = ReadDoubleArray(valArr);
-                    }
-                    else if (chIdx >= 0 && chIdx < file.Channels.Length)
-                    {
-                        values[i] = TimelineKeys.SampleChannel(file.Channels[chIdx], _time);
-                    }
-                    else
-                    {
-                        values[i] = [];
-                    }
-                }
+                var values = channelIndices.Select(i => (IReadOnlyList<double>)ReadDoubleArray(sampled[i]!["value"] as JsonArray)).ToArray();
                 var updated = TimelineKeys.InsertKeys(file, channelIndices, TimelineTime.Snap(_time), values);
                 await to.CommitAsync(updated, ctx.Group, new CommitOptions(Rejects: true));
                 return null;

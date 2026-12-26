@@ -1729,11 +1729,11 @@ public static class EditorPlugin
                 throw IcicleError.InvalidParams("events", "must be an array");
 
             var parsed = new List<HostInputEvent>(rawEvents.Count);
-            foreach (var item in rawEvents)
+            for (var i = 0; i < rawEvents.Count; i++)
             {
-                if (item is not JsonObject evObj)
-                    throw IcicleError.InvalidParams("events[]", "must be an object");
-                parsed.Add(EditorInputEvent.Parse(evObj));
+                if (rawEvents[i] is not JsonObject ev)
+                    throw IcicleError.InvalidParams($"events[{i}]", "must be an object");
+                parsed.Add(HostInputCodec.Decode(ev, $"events[{i}]"));
             }
             return new JsonObject { ["queued"] = _runtime.QueueInput(parsed) };
         }

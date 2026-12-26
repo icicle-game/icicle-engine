@@ -83,9 +83,11 @@ public static class NavGeometry
     private static readonly int[] BoxTriangles =
         [2, 6, 7, 2, 7, 3, 0, 1, 5, 0, 5, 4, 1, 3, 7, 1, 7, 5, 0, 4, 6, 0, 6, 2, 4, 5, 7, 4, 7, 6, 0, 2, 3, 0, 3, 1];
 
+    /// <summary>How far, in metres, a flat face may lie inside the round surface it stands for.</summary>
+    private const float RoundTolerance = 0.01f;
+
     /// <summary>
     /// Collects world-space triangles from the static non-sensor 3D bodies of the Physics World in ascending Entity order.
-    /// A sphere, a capsule and a cylinder count as the box around them.
     /// </summary>
     public static float[] CollectStaticColliderTriangles(World world)
     {
@@ -102,24 +104,72 @@ public static class NavGeometry
         var tris = new List<float>(bodies.Count * 12 * 9);
         foreach (var (_, body) in bodies)
         {
-            var isHull = body.Shape3D.Kind == ColliderShapeKind.ConvexHull;
-            var corners = isHull ? body.Shape3D.Vertices ?? [] : BoxCorners(HalfSize(body.Shape3D));
-            foreach (var i in isHull ? ConvexHullFaces.Triangulate(corners) : BoxTriangles)
+            foreach (var corner in Triangulate(body.Shape3D))
             {
-                var p = Vector3.Transform(corners[i], body.Rotation) + body.Position;
+                var p = Vector3.Transform(corner, body.Rotation) + body.Position;
                 tris.AddRange([p.X, p.Y, p.Z]);
             }
         }
         return PhysicsVolumes.FilterNavTrianglesByVolumes(world, tris.ToArray());
     }
 
-    private static Vector3 HalfSize(in QueryShape shape) => shape.Kind switch
+    /// <summary>The surface of a shape as triangles, counter-clockwise from outside.</summary>
+    private static IEnumerable<Vector3> Triangulate(QueryShape shape)
     {
-        ColliderShapeKind.Box => shape.HalfExtents,
-        ColliderShapeKind.Sphere => new Vector3(shape.Radius),
-        ColliderShapeKind.Capsule => new Vector3(shape.Radius, shape.HalfHeight + shape.Radius, shape.Radius),
-        _ => new Vector3(shape.Radius, shape.HalfHeight, shape.Radius),
-    };
+        switch (shape.Kind)
+        {
+            case ColliderShapeKind.Box:
+                var box = BoxCorners(shape.HalfExtents);
+                return BoxTriangles.Select(i => box[i]);
+            case ColliderShapeKind.ConvexHull:
+                var hull = shape.Vertices ?? [];
+                return ConvexHullFaces.Triangulate(hull).Select(i => hull[i]);
+            case ColliderShapeKind.Cylinder:
+                return Turned(shape.Radius, [(0, -shape.HalfHeight), (shape.Radius, -shape.HalfHeight), (shape.Radius, shape.HalfHeight), (0, shape.HalfHeight)]);
+            default:
+                // A sphere is a capsule without a middle. Each half ends at the equator, so the middle joins two full rings.
+                var middle = shape.Kind == ColliderShapeKind.Capsule ? shape.HalfHeight : 0f;
+                var quarter = Segments(shape.Radius) / 4;
+                (float, float) Ring(int i, float y)
+                {
+                    var (sin, cos) = MathF.SinCos(MathF.PI / 2 * i / quarter);
+                    return (shape.Radius * cos, shape.Radius * sin + y);
+                }
+                return Turned(shape.Radius,
+                [
+                    .. Enumerable.Range(-quarter, quarter + 1).Select(i => Ring(i, -middle)),
+                    .. Enumerable.Range(0, quarter + 1).Select(i => Ring(i, middle)),
+                ]);
+        }
+    }
+
+    /// <summary>How many flat sides stand for a circle of this radius: a multiple of four, at most 128.</summary>
+    private static int Segments(float radius)
+    {
+        var sides = MathF.PI / MathF.Acos(1 - MathF.Min(RoundTolerance / MathF.Max(radius, RoundTolerance), 1));
+        return Math.Clamp((int)MathF.Ceiling(sides / 4) * 4, 8, 128);
+    }
+
+    /// <summary>Turns an outline of (distance from the Y axis, height) points, from the bottom up, around the Y axis.</summary>
+    private static IEnumerable<Vector3> Turned(float radius, (float Radius, float Y)[] outline)
+    {
+        var sides = Segments(radius);
+        for (var side = 0; side < sides; side++)
+        {
+            Vector3 At((float Radius, float Y) point, int turn)
+            {
+                var (sin, cos) = MathF.SinCos(2 * MathF.PI * (turn % sides) / sides);
+                return new Vector3(point.Radius * cos, point.Y, point.Radius * sin);
+            }
+            for (var i = 1; i < outline.Length; i++)
+            {
+                var (low, high) = (outline[i - 1], outline[i]);
+                Vector3 a = At(low, side), b = At(low, side + 1), c = At(high, side), d = At(high, side + 1);
+                if (low.Radius > 0) { yield return a; yield return c; yield return b; }
+                if (high.Radius > 0) { yield return b; yield return c; yield return d; }
+            }
+        }
+    }
 
     private static Vector3[] BoxCorners(Vector3 half) =>
         [.. Enumerable.Range(0, 8).Select(i => half * new Vector3((i & 1) * 2 - 1, (i & 2) - 1, (i >> 2) * 2 - 1))];

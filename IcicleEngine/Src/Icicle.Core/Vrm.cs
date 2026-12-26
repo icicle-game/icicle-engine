@@ -1365,9 +1365,48 @@ public static class VrmPlugin
             });
         });
 
+    /// <summary>What <c>vrm.expression_state</c> tells of <paramref name="root"/>, or null when it is no VRM root with a ready Asset.</summary>
+    private static JsonObject? ExpressionState(App app, Entity root)
+    {
+        var world = app.World;
+        if (world.Get(root, VrmComponents.Model) is not { } model ||
+            app.Assets.GetData<VrmModelData>((uint)model["vrm"]!) is not { } data)
+        {
+            return null;
+        }
+        var edit = app.Mode == AppMode.Edit;
+        var layer = edit && PosePreview.GetLive(world) is { } live && live.Entity == root ? live.Expressions : null;
+        var input = new float[VrmComponents.MaxExpressions];
+        if (layer is not null) input = layer.Weights;
+        else if (!edit && world.Get(root, VrmComponents.Expressions) is { } set) input = AnimationCodec.ToFloatArray(set["weights"]!);
+        var effective = EvaluateExpressions(data, input);
+        var expressions = new JsonArray();
+        for (var i = 0; i < data.Expressions.Count; i++)
+        {
+            var e = data.Expressions[i];
+            expressions.Add((JsonNode)new JsonObject
+            {
+                ["name"] = e.Name,
+                ["isBinary"] = e.IsBinary,
+                ["overrideMouth"] = e.OverrideMouth,
+                ["overrideBlink"] = e.OverrideBlink,
+                ["overrideLookAt"] = e.OverrideLookAt,
+                ["input"] = ValueCodec.ShortestF32(Math.Clamp(input[i], 0f, 1f)),
+                ["effective"] = ValueCodec.ShortestF32(effective[i]),
+            });
+        }
+        return new JsonObject
+        {
+            ["entity"] = ValueCodec.EncodeEntityId(root),
+            ["vrm"] = app.Assets.GetInfo((uint)model["vrm"]!)!.Ref,
+            ["preview"] = layer is not null,
+            ["expressions"] = expressions,
+        };
+    }
+
     public static InspectionMethodDefinition PreviewExpressionsMethod { get; } = InspectionMethodDefinition.DefineSync(
         "vrm.preview_expressions",
-        "Applies a temporary VRM expression preview layer in Edit Mode.",
+        "In Edit Mode, sets the Expression layer of the pose preview on a VRM root that is a Scene Instance, from input weights by Expression name. Expressions left out weigh 0; no weights at all end the layer and keep the pose. Returns what vrm.expression_state tells.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
@@ -1379,24 +1418,28 @@ public static class VrmPlugin
         JsonSchemaValidator.OpenObjectSchema(),
         static (p, ctx) =>
         {
-            if (ctx.App.Mode != AppMode.Edit)
-                throw new IcicleError(IcicleErrorCodes.BadState, "VRM expression preview is available only in Edit Mode.");
-            var e = ValueCodec.ResolveEntity(ctx.App.World, p["entity"], "entity");
-            var mRec = ctx.App.World.Get(e, VrmComponents.Model)
-                ?? throw IcicleError.InvalidParams("entity", "Entity does not have an icicle.vrm.Model Component");
-            var data = ctx.App.Assets.GetData<VrmModelData>((uint)mRec["vrm"]!)
-                ?? throw new IcicleError(IcicleErrorCodes.BadState, "VRM asset is not ready.");
+            PosePreview.RequireEditMode(ctx.App);
+            var world = ctx.App.World;
+            var e = ValueCodec.ResolveEntity(world, p["entity"], "entity");
+            var model = world.Get(e, VrmComponents.Model)
+                ?? throw IcicleError.InvalidParams("entity", $"names Entity {e}, which is not a VRM root");
+            SceneCodec.RequireReadyInstance(world, e);
+            var data = ctx.App.Assets.GetData<VrmModelData>((uint)model["vrm"]!)
+                ?? throw new IcicleError(IcicleErrorCodes.BadState, $"The VRM Asset of Entity {e} is not ready.", path: "entity");
 
             var weights = new float[VrmComponents.MaxExpressions];
-            var wObj = (JsonObject)p["weights"]!;
-            for (var i = 0; i < data.Expressions.Count; i++)
+            var names = data.Expressions.Select(static x => x.Name).ToList();
+            var given = (JsonObject)p["weights"]!;
+            foreach (var (name, value) in given)
             {
-                if (wObj.TryGetPropertyValue(data.Expressions[i].Name, out var vn) && JsonSchemaValidator.TryGetDouble(vn, out var v))
-                    weights[i] = Math.Clamp((float)v, 0f, 1f);
+                var index = names.IndexOf(name);
+                if (index < 0) throw IcicleError.InvalidParams($"weights.{name}", $"names no Expression of this VRM; it has {string.Join(", ", names)}");
+                JsonSchemaValidator.TryGetDouble(value, out var weight);
+                weights[index] = Math.Clamp((float)weight, 0f, 1f);
             }
 
-            var existing = PosePreview.GetLiveFor(ctx.App.World, e);
-            var layer = new ExpressionPreviewLayer(
+            var pose = PosePreview.GetLiveFor(world, e)?.Pose;
+            PosePreview.Repose(world, e, pose, given.Count == 0 ? null : new ExpressionPreviewLayer(
                 weights,
                 (world, write) =>
                 {
@@ -1415,39 +1458,24 @@ public static class VrmPlugin
                 world =>
                 {
                     if (world.Alive(e)) world.Remove(e, VrmComponents.ExpressionPreview);
-                });
-
-            PosePreview.Repose(ctx.App.World, e, existing?.Pose, layer);
-            return new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(e), ["active"] = true };
+                }));
+            return ExpressionState(ctx.App, e);
         });
 
     public static InspectionMethodDefinition ExpressionStateMethod { get; } = InspectionMethodDefinition.DefineSync(
         "vrm.expression_state",
-        "Reads the current Edit Mode VRM expression preview state (subscribable via since).",
+        "Reads each Expression of a VRM root (null when entity is none): its input weight, from the Edit Mode preview or from icicle.vrm.Expressions in Play Mode, and its weight after isBinary and the overrides; with the cursor of an earlier read as since, only when they changed (subscribable via since).",
         InspectionEffect.Read,
-        JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
-        {
-            ["since"] = JsonSchemaValidator.IntegerSchema(0),
-        }),
+        JsonSchemaValidator.ObjectSchema(
+            new Dictionary<string, JsonObject>
+            {
+                ["entity"] = ValueCodec.EntityRefSchema,
+                ["since"] = JsonSchemaValidator.StringSchema(),
+            },
+            required: ["entity"]),
         JsonSchemaValidator.OpenObjectSchema(),
-        static (p, ctx) =>
-        {
-            var cur = PosePreview.GetCurrent(ctx.App.World);
-            var cursor = PosePreview.GetCursor(ctx.App.World);
-            var since = JsonSchemaValidator.TryGetInt64(p["since"], out var s) ? s : -1L;
-            var changes = new JsonArray();
-            if ((since < 0 || cursor > since) && cur?.Expressions is not null)
-            {
-                changes.Add((JsonNode?)new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(cur.Entity) });
-            }
-            return new JsonObject
-            {
-                ["active"] = cur?.Expressions is not null,
-                ["entity"] = cur is not null ? ValueCodec.EncodeEntityId(cur.Entity) : null,
-                ["changes"] = changes,
-                ["cursor"] = cursor,
-            };
-        });
+        static (p, ctx) => PosePreview.StateSince(
+            ValueCodec.FindEntity(ctx.App.World, p["entity"]) is { } root ? ExpressionState(ctx.App, root) : null, p["since"]));
 
     private static void IndexTargetsInto(
         Entity e,

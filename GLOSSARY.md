@@ -372,7 +372,7 @@ _Avoid_: Clipboard data, Preset, Prefab（那是 Scene）
 客户端撤销栈里的一项：一次用户手势产生的写操作，连同引擎返回的逆操作。
 
 **World Op Batch**:
-一次 `world.apply` 的有序操作序列。返回的 `inverse` 可直接重放，客户端合并多批逆操作时应保留可选的 `restores` 和 `entityFields`。前者标识一次 `spawn` 重建的旧 Entity，后者列出 Component 或 Resource 中持有 Entity 引用的字段。`WorldOpBatch.Combine` 按重放顺序重排 `~n` 临时引用，将指向已重建 Entity 的旧编号替换为对应引用，保留普通文本、数值和 `expect` 前置条件。
+一次 `world.apply` 的有序操作序列。返回的 `inverse` 可直接重放，客户端合并多批逆操作时应保留可选的 `restores` 和 `entityFields`。前者标识一次 `spawn` 重建的旧 Entity，后者列出 Component 或 Resource 中持有 Entity 引用的字段。`WorldOpBatch.Combine` 按重放顺序重排 `~n` 临时引用，将指向已重建 Entity 的旧编号替换为对应引用，保留普通文本和数值。每条逆操作的 `expect` 是那次写入留下的值：之后有别的客户端改过，重放就以 `icicle.conflict` 失败，去掉 `expect` 则强制执行。
 _Avoid_: Transaction, Undo step, Command（Commands 是 ECS 概念）
 
 **Gizmo**:

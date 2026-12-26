@@ -184,15 +184,15 @@ public static class EditorShot
 
                     await using var appHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
                     {
-                        Launch = new AppLaunchInputs
+                        Launch = (cliOpts ?? new CliAppOptions()).Equip(new AppLaunchInputs
                         {
                             GamePath = projectRoot,
                             Mode = AppMode.Edit,
                             GpuAdapter = options.Adapter,
-                            Gpu = cliOpts?.Gpu,
                             Root = scratchRoot,
                             Configure = renderConfig,
-                            ExtraPlugins = cliOpts?.RuntimePlugins ?? CliEnginePlugins.Default,
+                        }) with
+                        {
                             WrapHost = DefaultEditorCommandRunner.CreateSizingHostWrapper(cliOpts?.WrapHost, run.Width, run.Height),
                         },
                         Paused = true,

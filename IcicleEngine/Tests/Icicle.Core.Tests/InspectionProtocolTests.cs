@@ -44,15 +44,14 @@ public sealed class InspectionProtocolTests
     }
 
     [Fact]
-    public async Task InputSendPreservesReleasesAndRejectsAmbiguousKeyPhases()
+    public async Task InputSendQueuesEveryEventOrNone()
     {
         await using var app = CreateApp();
         await app.StartAsync();
         var client = new ProtocolClient(app.Inspection!.CreateHandler());
-        static JsonObject Key() => new() { ["code"] = "Space", ["kind"] = "key" };
-        var down = Key();
-        var up = Key();
-        up["down"] = false;
+        static JsonObject Key(string phase) => new() { ["code"] = "Space", ["kind"] = "key", ["phase"] = phase };
+        var down = Key("down");
+        var up = Key("up");
         await client.CallAsync("input.send", new JsonObject { ["events"] = new JsonArray(down, up) });
         app.Step(.01);
         var frame = app.World.GetObjectResource<InputFrameStore>(HostInputPlugin.InputFrame)!;
@@ -60,15 +59,15 @@ public sealed class InspectionProtocolTests
             ev => Assert.Equal(KeyPhase.Down, Assert.IsType<KeyInputEvent>(ev).Phase),
             ev => Assert.Equal(KeyPhase.Up, Assert.IsType<KeyInputEvent>(ev).Phase));
 
-        foreach (var invalid in new[] { "hold", "up" })
-        {
-            var key = Key();
-            key["phase"] = invalid;
-            key["down"] = true;
-            await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("input.send",
-                new JsonObject { ["events"] = new JsonArray(Key(), key) }));
-        }
-        app.Step(.01);
+        var ended = new JsonObject { ["kind"] = "touch", ["phase"] = "ended", ["x"] = 1, ["y"] = 2 };
+        var error = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("input.send",
+            new JsonObject { ["events"] = new JsonArray(Key("down"), ended.DeepClone()) }));
+        Assert.Equal("events[1].phase", error.Path);
+
+        var script = new RunScript(RunScript.CurrentFormat, [new RunScriptStep(1, "input.send", new JsonObject { ["events"] = new JsonArray(ended.DeepClone()) })]);
+        var runner = new ScriptRunner(app, script);
+        await runner.StepFrameAsync();
+        Assert.Contains("ended", Assert.Single(runner.GetReport().Steps).Error?.Message);
         Assert.Empty(frame.Events);
     }
 
@@ -875,5 +874,56 @@ public sealed class InspectionProtocolTests
         app.World.InsertResource(cfg, ("enabled", 1u));
         Assert.Equal(true, app.World.GetResource(cfg)["enabled"]);
         Assert.Equal("boolean", FieldSchema.Bool.JsonSchema["type"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task ReadingMessagesTellsHowManyExpiredUnreadAndNeverGoesBack()
+    {
+        var ping = MessageDefinition.Define("test.Ping", ComponentSchema.Create(("count", FieldSchema.U32)));
+        await using var app = CreateApp(extra: new PluginDefinition("test.msg", register: [ping]));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        void Send(uint count) => app.World.Messages.Write(ping, new Dictionary<string, object?> { ["count"] = count });
+        async Task<(uint[] Counts, long Cursor, long Dropped)> ReadAsync(long? since, int? limit = null)
+        {
+            var parameters = new JsonObject { ["message"] = "test.Ping" };
+            if (since is { } from) parameters["since"] = from;
+            if (limit is { } max) parameters["limit"] = max;
+            var read = (await client.CallAsync("world.read_messages", parameters))!;
+            return ([.. read["messages"]!.AsArray().Select(static m => m!["count"]!.GetValue<uint>())], read["cursor"]!.GetValue<long>(), read["dropped"]!.GetValue<long>());
+        }
+
+        for (var i = 0u; i < 3; i++) Send(i);
+        Assert.Equal(([0u], 1, 0), await ReadAsync(null, limit: 1), ReadsAreEqual);
+        Assert.Equal(([1u, 2u], 3, 0), await ReadAsync(1), ReadsAreEqual);
+        Assert.Equal(([], 3, 0), await ReadAsync(9), ReadsAreEqual);
+
+        while (app.World.Messages.Live(ping).First < 3) app.Step(0.01);
+        Send(3);
+        Assert.Equal(([3u], 4, 2), await ReadAsync(1), ReadsAreEqual);
+        Assert.Equal(([3u], 4, 0), await ReadAsync(null), ReadsAreEqual);
+
+        static bool ReadsAreEqual((uint[] Counts, long Cursor, long Dropped) a, (uint[] Counts, long Cursor, long Dropped) b) =>
+            a.Counts.SequenceEqual(b.Counts) && a.Cursor == b.Cursor && a.Dropped == b.Dropped;
+    }
+
+    [Fact]
+    public async Task WorldReadsCheckEveryParamAndPageToTheEnd()
+    {
+        await using var app = CreateApp();
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        for (var i = 0; i < 3; i++) app.World.Spawn();
+
+        var unknown = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("world.changes", new JsonObject { ["components"] = new JsonArray("game.Nope") }));
+        Assert.Equal((IcicleErrorCodes.UnknownName, "components[0]"), (unknown.Code, unknown.Path));
+
+        // Both are more than an int holds.
+        var all = (await client.CallAsync("world.query", new JsonObject { ["cursor"] = 1, ["limit"] = 1L << 32 }))!.AsObject();
+        Assert.Equal(2, all["entities"]!.AsArray().Count);
+        Assert.False(all.ContainsKey("cursor"));
+        var past = (await client.CallAsync("world.query", new JsonObject { ["cursor"] = 1L << 32 }))!.AsObject();
+        Assert.Empty(past["entities"]!.AsArray());
+        Assert.False(past.ContainsKey("cursor"));
     }
 }

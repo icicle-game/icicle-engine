@@ -636,8 +636,7 @@ public static class CoreInspectionMethods
             var with = ResolveComponents(byId, p["with"] as JsonArray, "with");
             var without = ResolveComponents(byId, p["without"] as JsonArray, "without");
             var select = p["select"] is JsonArray sa ? ResolveComponents(byId, sa, "select") : with;
-            var limit = JsonSchemaValidator.TryGetInt64(p["limit"], out var lim) ? (int)lim : 100;
-            var offset = JsonSchemaValidator.TryGetInt64(p["cursor"], out var cur) ? (int)cur : 0;
+            var limit = JsonSchemaValidator.TryGetInt64(p["limit"], out var lim) ? lim : 100;
             var useNames = JsonSchemaValidator.TryGetBool(p["names"], out var un) && un;
 
             var matched = new List<Entity>();
@@ -652,7 +651,8 @@ public static class CoreInspectionMethods
             matched.Sort(static (a, b) => a.Raw.CompareTo(b.Raw));
 
             var page = new JsonArray();
-            var end = Math.Min(matched.Count, offset + limit);
+            var offset = JsonSchemaValidator.TryGetInt64(p["cursor"], out var cur) ? (int)Math.Min(cur, matched.Count) : 0;
+            var end = (int)Math.Min(limit, matched.Count - offset) + offset;
             JsonNode? RefFmt(Entity t) => FormatEntityRef(w, t, useNames);
             for (var i = offset; i < end; i++)
             {
@@ -793,6 +793,7 @@ public static class CoreInspectionMethods
         static (p, ctx) =>
         {
             var feed = ChangeFeed.For(ctx.App.World);
+            var filter = p["components"] is JsonArray ca ? ResolveComponents(ComponentMap(ctx.App.World), ca, "components") : null;
             if (!JsonSchemaValidator.TryGetString(p["since"], out var since))
             {
                 return new JsonObject
@@ -802,15 +803,12 @@ public static class CoreInspectionMethods
                     ["changed"] = new JsonArray(),
                 };
             }
-            List<ComponentDefinition>? filter = null;
-            if (p["components"] is JsonArray ca)
-                filter = ResolveComponents(ComponentMap(ctx.App.World), ca, "components");
             return feed.Read(since, filter, "since").ToJson();
         });
 
     private static InspectionMethodDefinition WorldReadMessages => InspectionMethodDefinition.DefineSync(
         "world.read_messages",
-        "Reads unexpired buffered Messages of a MessageDefinition (subscribable via since).",
+        "Reads unexpired buffered Messages of a MessageDefinition (subscribable via since), and how many since the cursor expired unread (dropped).",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
@@ -828,13 +826,12 @@ public static class CoreInspectionMethods
             var msg = ResolveMessage(w, msgId, "message");
             var (first, end) = w.Messages.Live(msg);
             var since = JsonSchemaValidator.TryGetInt64(p["since"], out var s) ? s : first;
-            var limit = JsonSchemaValidator.TryGetInt64(p["limit"], out var l) ? (int)l : int.MaxValue;
-            var from = since > end ? first : Math.Max(since, first);
-            var to = Math.Min(end, from + limit);
+            var from = Math.Clamp(since, first, end);
+            var to = JsonSchemaValidator.TryGetInt64(p["limit"], out var limit) && limit < end - from ? from + limit : end;
             var arr = new JsonArray();
             foreach (var rec in w.Messages.Read(msg, from, to))
                 arr.Add((JsonNode?)ValueCodec.EncodeMessage(w, msg, rec, static e => ValueCodec.EncodeEntityId(e)));
-            return new JsonObject { ["messages"] = arr, ["cursor"] = to };
+            return new JsonObject { ["messages"] = arr, ["cursor"] = to, ["dropped"] = Math.Max(0, first - since) };
         });
 
     private static InspectionMethodDefinition WorldWriteMessages => InspectionMethodDefinition.DefineSync(
@@ -881,10 +878,10 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition WorldApply => InspectionMethodDefinition.DefineSync(
         "world.apply",
-        "Atomically executes a batch of WorldOps (spawn/despawn/insert/remove/mutate/reparent/set_resource) and returns inverse ops for undo/redo.",
+        "Atomically executes a batch of WorldOps (spawn/despawn/insert/remove/mutate/reparent/set_resource) and returns inverse ops for undo/redo. An op with expect fails with icicle.conflict unless the World holds those values; the inverse ops expect what the batch left, so drop their expect to force them.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
-            new Dictionary<string, JsonObject> { ["ops"] = new JsonObject { ["type"] = "array", ["items"] = Open } },
+            new Dictionary<string, JsonObject> { ["ops"] = JsonSchemaValidator.ArraySchema(WorldOpBatch.OpSchema) },
             required: ["ops"]),
         Open,
         static (p, ctx) => WorldOpBatch.Apply(ctx.App.World, (JsonArray)p["ops"]!));
@@ -1005,7 +1002,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition WorldReparentEntity => InspectionMethodDefinition.DefineSync(
         "world.reparent_entity",
-        "Reparents or reorders an Entity (forbids mutating SceneInstance derived subtrees).",
+        "Puts an Entity under a parent, or among the roots when parent is null, and in front of a sibling when before is given (forbids mutating SceneInstance derived subtrees).",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
@@ -1028,12 +1025,11 @@ public static class CoreInspectionMethods
                 ["keepWorldTransform"] = Bool,
                 ["expect"] = Open,
             },
-            required: ["entity"]),
+            required: ["entity", "parent"]),
         Open,
         static (p, ctx) =>
         {
-            var op = new JsonObject { ["op"] = "reparent", ["entity"] = p["entity"]!.DeepClone() };
-            if (p.TryGetPropertyValue("parent", out var par)) op["parent"] = par?.DeepClone();
+            var op = new JsonObject { ["op"] = "reparent", ["entity"] = p["entity"]!.DeepClone(), ["parent"] = p["parent"]?.DeepClone() };
             if (p.TryGetPropertyValue("before", out var bef)) op["before"] = bef?.DeepClone();
             if (p.TryGetPropertyValue("keepWorldTransform", out var kwt) && kwt is not null) op["keepWorldTransform"] = kwt.DeepClone();
             if (p["expect"] is JsonObject exp) op["expect"] = exp.DeepClone();
@@ -1042,7 +1038,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition WorldDuplicate => InspectionMethodDefinition.DefineSync(
         "world.duplicate",
-        "Duplicates an Entity and its owned subtree (stopping at SceneInstance subtrees).",
+        "Duplicates an Entity and its owned subtree (stopping at SceneInstance subtrees). Each copy of an Entity with a Scene Id gets the first free <id>-<n>.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["entity"] = ValueCodec.EntityRefSchema },
@@ -1059,12 +1055,14 @@ public static class CoreInspectionMethods
             var arr = new JsonArray();
             foreach (var o in ops) arr.Add((JsonNode?)o);
             var applied = WorldOpBatch.Apply(w, arr);
-            return new JsonObject
+            var answer = new JsonObject
             {
                 ["entity"] = applied["results"]![0]!["entity"]!.DeepClone(),
                 ["inverse"] = applied["inverse"]!.DeepClone(),
                 ["cursor"] = applied["cursor"]!.DeepClone(),
             };
+            if (ops[0]["sceneId"] is { } sceneId) answer["sceneId"] = sceneId.DeepClone();
+            return answer;
         });
 
     // -------------------------------------------------------------------------
@@ -1959,7 +1957,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition InputSend => InspectionMethodDefinition.DefineSync(
         "input.send",
-        "Injects synthetic HostInputEvent entries into icicle.InputFrame for the next Step. A key phase is down (default) or up. The boolean down is also accepted.",
+        "Queues Host Input events for the next Step. The kind is pointer (phase down|move|up|cancel, x, y), wheel (x, y), key (key or code; phase down by default, or up), text (text), ime (phase start|update|commit|cancel, text), drop (x, y, paths), focus (focused), gamepad or touch (phase start|move|end|cancel, x, y). modifiers is a list of shift, ctrl, alt and meta, or their bits.",
         InspectionEffect.Control,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["events"] = new JsonObject { ["type"] = "array", ["items"] = Open } },
@@ -1974,7 +1972,7 @@ public static class CoreInspectionMethods
             var evArr = (JsonArray)p["events"]!;
             var parsed = new List<HostInputEvent>(evArr.Count);
             for (var i = 0; i < evArr.Count; i++)
-                parsed.Add(ParseInputEvent((JsonObject)evArr[i]!, $"events[{i}]"));
+                parsed.Add(HostInputCodec.Decode((JsonObject)evArr[i]!, $"events[{i}]"));
             var queued = frame.Queue(parsed);
             return new JsonObject { ["queued"] = parsed.Count, ["pending"] = queued };
         });
@@ -2159,105 +2157,6 @@ public static class CoreInspectionMethods
         var res = new string[arr.Count];
         for (var i = 0; i < arr.Count; i++) res[i] = arr[i]!.GetValue<string>();
         return res;
-    }
-
-    private static KeyPhase ParseKeyPhase(JsonObject ev, string path)
-    {
-        var phase = KeyPhase.Down;
-        if (ev.ContainsKey("phase"))
-        {
-            if (!JsonSchemaValidator.TryGetString(ev["phase"], out var value) || value is not ("up" or "down"))
-                throw IcicleError.InvalidParams($"{path}.phase", "expected up or down");
-            phase = value == "up" ? KeyPhase.Up : KeyPhase.Down;
-        }
-        if (!ev.ContainsKey("down")) return phase;
-        if (!JsonSchemaValidator.TryGetBool(ev["down"], out var down))
-            throw IcicleError.InvalidParams($"{path}.down", "expected a boolean");
-        var requested = down ? KeyPhase.Down : KeyPhase.Up;
-        if (ev.ContainsKey("phase") && requested != phase)
-            throw IcicleError.InvalidParams($"{path}.down", "conflicts with the key phase");
-        return requested;
-    }
-
-    private static HostInputEvent ParseInputEvent(JsonObject o, string path)
-    {
-        var kind = JsonSchemaValidator.TryGetString(o["kind"], out var k)
-            ? k
-            : throw IcicleError.InvalidParams($"{path}.kind", "is required");
-        var window = JsonSchemaValidator.TryGetString(o["window"], out var w) ? w : "main";
-        var mods = JsonSchemaValidator.TryGetInt64(o["modifiers"], out var md) ? (InputModifier)(int)md : InputModifier.None;
-        return kind switch
-        {
-            "key" => new KeyInputEvent(
-                window,
-                ParseKeyPhase(o, path),
-                o["code"]?.GetValue<string>() ?? throw IcicleError.InvalidParams($"{path}.code", "is required"),
-                o["key"]?.GetValue<string>() ?? string.Empty,
-                JsonSchemaValidator.TryGetBool(o["repeat"], out var rep) && rep,
-                mods),
-            "pointer" => new PointerInputEvent(
-                window,
-                (o["phase"]?.GetValue<string>()) switch
-                {
-                    "down" => PointerPhase.Down,
-                    "up" => PointerPhase.Up,
-                    "cancel" => PointerPhase.Cancel,
-                    _ => PointerPhase.Move,
-                },
-                JsonSchemaValidator.TryGetInt64(o["pointerId"], out var pid) ? (int)pid : 0,
-                JsonSchemaValidator.TryGetDouble(o["x"], out var px) ? px : 0,
-                JsonSchemaValidator.TryGetDouble(o["y"], out var py) ? py : 0,
-                JsonSchemaValidator.TryGetInt64(o["button"], out var btn) ? (int)btn : 0,
-                JsonSchemaValidator.TryGetInt64(o["buttons"], out var btns) ? (int)btns : 0,
-                mods,
-                JsonSchemaValidator.TryGetDouble(o["dx"], out var pdx) ? pdx : null,
-                JsonSchemaValidator.TryGetDouble(o["dy"], out var pdy) ? pdy : null),
-            "wheel" => new WheelInputEvent(
-                window,
-                JsonSchemaValidator.TryGetDouble(o["x"], out var wx) ? wx : 0,
-                JsonSchemaValidator.TryGetDouble(o["y"], out var wy) ? wy : 0,
-                JsonSchemaValidator.TryGetDouble(o["dx"], out var wdx) ? wdx : 0,
-                JsonSchemaValidator.TryGetDouble(o["dy"], out var wdy) ? wdy : 0,
-                mods),
-            "text" => new TextInputEvent(window, o["text"]?.GetValue<string>() ?? string.Empty),
-            "focus" => new FocusInputEvent(window, !JsonSchemaValidator.TryGetBool(o["focused"], out var foc) || foc,
-                JsonSchemaValidator.TryGetBool(o["background"], out var background) && background),
-            "touch" => new TouchInputEvent(
-                window,
-                (o["phase"]?.GetValue<string>()) switch
-                {
-                    "start" => TouchPhase.Start,
-                    "end" => TouchPhase.End,
-                    "cancel" => TouchPhase.Cancel,
-                    _ => TouchPhase.Move,
-                },
-                JsonSchemaValidator.TryGetInt64(o["touchId"], out var tid) ? (int)tid : 0,
-                JsonSchemaValidator.TryGetDouble(o["x"], out var tx) ? tx : 0,
-                JsonSchemaValidator.TryGetDouble(o["y"], out var ty) ? ty : 0),
-            "drop" => new DropInputEvent(
-                window,
-                JsonSchemaValidator.TryGetDouble(o["x"], out var dx) ? dx : 0,
-                JsonSchemaValidator.TryGetDouble(o["y"], out var dy) ? dy : 0,
-                ReadStringList(o["paths"] as JsonArray) ?? []),
-            "ime" => new ImeInputEvent(
-                window,
-                (o["phase"]?.GetValue<string>()) switch
-                {
-                    "start" => ImePhase.Start,
-                    "commit" => ImePhase.Commit,
-                    "cancel" => ImePhase.Cancel,
-                    _ => ImePhase.Update,
-                },
-                o["text"]?.GetValue<string>() ?? string.Empty,
-                JsonSchemaValidator.TryGetInt64(o["cursor"], out var cur) ? (int)cur : null),
-            "gamepad" => new GamepadInputEvent(
-                window,
-                JsonSchemaValidator.TryGetInt64(o["gamepadId"], out var gid) ? (int)gid : 0,
-                !JsonSchemaValidator.TryGetBool(o["connected"], out var conn) || conn,
-                (GamepadButton)(JsonSchemaValidator.TryGetInt64(o["buttons"], out var gbtn) ? (int)gbtn : 0),
-                o["axes"] is JsonArray ax ? ax.Select(static n => JsonSchemaValidator.TryGetDouble(n, out var v) ? (float)v : 0f).ToArray() : new float[6]),
-            _ => throw IcicleError.InvalidParams($"{path}.kind", $"unknown input event kind \"{kind}\""),
-        };
     }
 
     private static JsonObject SerializeRegistryReport(RegistryReport r)

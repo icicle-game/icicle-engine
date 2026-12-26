@@ -516,12 +516,9 @@ public static class ProjectBaker
             cancellationToken).ConfigureAwait(false);
 
         // Remove superseded base-*.icpak archives after atomic write so re-baking cannot revive deleted assets.
-        var pathCmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
         foreach (var oldPack in priorBasePacks)
         {
-            if (string.Equals(Path.GetFullPath(oldPack), packPath, pathCmp))
+            if (string.Equals(Path.GetFullPath(oldPack), packPath, PathCase.Comparison))
                 continue;
             File.Delete(oldPack);
         }

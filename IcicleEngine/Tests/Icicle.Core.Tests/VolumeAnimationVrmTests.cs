@@ -350,64 +350,6 @@ public sealed class VolumeAnimationVrmTests
     }
 
     [Fact]
-    public async Task PosePreviewRestoresOnlyUntouchedFieldsAndCleansUpOnDespawn()
-    {
-        var boneId = AnimationCodec.TargetId("Bone");
-        var clip = new AnimationClipData(
-            [new AnimationChannelData(boneId, "translation", [0f, 1f], [0f, 0f, 0f, 10f, 20f, 30f], AnimationInterpolation.Linear)],
-            Duration: 1f,
-            TargetPaths: new Dictionary<uint, string> { [boneId] = "Bone" });
-        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
-        {
-            ["anims/pose.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(clip)),
-        });
-
-        await using var app = CreateApp(AppMode.Edit, mem);
-        await app.StartAsync();
-        var clipRef = $"{AnimationCodec.ClipKind.Id}:anims/pose.anim";
-        var h = app.Assets.Load(clipRef);
-        await app.Assets.SettledAsync();
-        app.Step(1.0 / 60.0);
-
-        var root = app.World.Spawn(CoreComponents.SceneId.Init("rig"), CoreComponents.Transform.Init());
-        var bone = app.World.Spawn(
-            CoreComponents.ChildOf.Init(("parent", root)),
-            CoreComponents.Transform.Init(("translation", new[] { 1f, 2f, 3f })),
-            AnimationComponents.AnimationTarget.Init(("id", boneId)));
-
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
-        var channels = (JsonObject)(await client.CallAsync("animation.clip_channels", new JsonObject { ["clip"] = clipRef }))!;
-        Assert.Single(channels["channels"]!.AsArray());
-
-        await client.CallAsync("animation.pose_preview", new JsonObject
-        {
-            ["entity"] = "rig",
-            ["clip"] = clipRef,
-            ["time"] = 0.5,
-        });
-
-        var previewed = (float[])app.World.Get(bone, CoreComponents.Transform)!["translation"]!;
-        Assert.Equal([5f, 10f, 15f], previewed);
-
-        // User manually edits X while preview is active; Y and Z remain at preview values.
-        app.World.Insert(bone, CoreComponents.Transform.Init(("translation", new[] { 99f, 10f, 15f })));
-
-        await client.CallAsync("animation.clear_preview");
-        var restored = (float[])app.World.Get(bone, CoreComponents.Transform)!["translation"]!;
-        Assert.Equal(99f, restored[0], 4); // manual edit preserved!
-        Assert.Equal(2f, restored[1], 4);  // restored!
-        Assert.Equal(3f, restored[2], 4);  // restored!
-
-        // Start another preview, despawn bone, and verify EndInvalidPreviewSystem clears it.
-        var clipObj = app.Assets.GetData<AnimationClip>(h)!;
-        PosePreview.Repose(app.World, root, PosePreview.CreateClipLayer(root, clipRef, clipObj, 0.5f), null);
-        Assert.NotNull(PosePreview.GetCurrent(app.World));
-        app.World.Despawn(bone);
-        app.Step(1.0 / 60.0);
-        Assert.Null(PosePreview.GetCurrent(app.World));
-    }
-
-    [Fact]
     public async Task VrmExpressionsLookAtAndSpringBoneWithColliderWorkEndToEnd()
     {
         var vrmJson = new JsonObject

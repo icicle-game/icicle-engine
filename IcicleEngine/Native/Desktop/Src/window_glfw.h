@@ -55,10 +55,10 @@ struct HostInputEventData {
   int button = 0;
   int buttons = 0;
   int modifiers = 0;
-  std::string code;
-  std::string key;
+  int glfwKey = 0;  // GLFW_KEY_*; the managed host names the key
+  int scancode = 0;
   bool repeat = false;
-  std::string text;
+  std::string text;  // typed text, IME text, or the layout's name for a key
   bool hasCursor = false;
   int cursor = 0;
   bool focused = false;

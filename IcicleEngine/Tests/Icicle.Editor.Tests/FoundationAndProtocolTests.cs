@@ -122,20 +122,6 @@ public sealed class FoundationAndProtocolTests
         var treeJson = uiTree.ToJson();
         Assert.Equal(2.0, treeJson["scale"]!.GetValue<double>());
         Assert.Equal("shell/header", treeJson["nodes"]![0]!["id"]!.GetValue<string>());
-
-        var inputObj = new JsonObject
-        {
-            ["kind"] = "key",
-            ["phase"] = "down",
-            ["code"] = "KeyS",
-            ["key"] = "s",
-            ["modifiers"] = new JsonArray("ctrl"),
-        };
-        var parsed = EditorInputEvent.Parse(inputObj);
-        var keyEv = Assert.IsType<KeyInputEvent>(parsed);
-        Assert.Equal("main", keyEv.Window);
-        Assert.Equal(KeyPhase.Down, keyEv.Phase);
-        Assert.Equal(InputModifier.Control, keyEv.Modifiers);
     }
 
     [Fact]
