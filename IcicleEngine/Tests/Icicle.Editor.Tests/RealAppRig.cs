@@ -48,7 +48,6 @@ internal sealed class RealAppRig : IAsyncDisposable
     private readonly Dictionary<string, (App App, ProtocolSend Send)> _apps = new(StringComparer.Ordinal);
     private readonly EditorTaskPump _pump = new();
     private readonly CorePanelTestHarness.PlayDriver _play;
-    private readonly AppSession _game;
     private IReadOnlyList<IEditorPanel> _panels = [];
     private string? _impossible;
 
@@ -58,6 +57,7 @@ internal sealed class RealAppRig : IAsyncDisposable
     public CorePanelTestHarness.StubMenuController Menus { get; } = new();
     public EditorCommandRegistry Registry { get; }
     public AppSession Main { get; }
+    public AppSession Game { get; }
     public AssetCatalogue Assets { get; }
     public PlaySession Play => _play.Session;
     public UndoStack Undo => Main.Undo;
@@ -102,9 +102,9 @@ internal sealed class RealAppRig : IAsyncDisposable
         }
         Main = Session("main");
         Assets = new AssetCatalogue(Main);
-        _game = Session("play");
-        _play = new CorePanelTestHarness.PlayDriver(Main, _game, () => Surface);
-        Services = new CorePanelTestHarness.StubServices(Selection, (id, m, p) => (id == _game.Id ? _game : Main).CallAsync(m, p));
+        Game = Session("play");
+        _play = new CorePanelTestHarness.PlayDriver(Main, Game, () => Surface);
+        Services = new CorePanelTestHarness.StubServices(Selection, (id, m, p) => (id == Game.Id ? Game : Main).CallAsync(m, p));
         Registry = new EditorCommandRegistry(() => Services.For(Play.Shown.Id), () => Play.Shown.Undo);
     }
 
@@ -159,7 +159,7 @@ internal sealed class RealAppRig : IAsyncDisposable
     public async Task<JsonNode?> ComponentAsync(string entity, string component) =>
         (await Main.CallAsync("world.get_components", new JsonObject { ["entity"] = entity }))!["components"]![component];
 
-    /// <summary>Shows <paramref name="panels"/> side by side, with one more focusable node under the key <c>elsewhere</c>.</summary>
+    /// <summary>Opens <paramref name="panels"/> side by side, with one more focusable node under the key <c>elsewhere</c>.</summary>
     public void Show(params IReadOnlyList<(string Id, IEditorPanel Panel)> panels)
     {
         _panels = [.. panels.Select(static p => p.Panel)];
@@ -195,6 +195,10 @@ internal sealed class RealAppRig : IAsyncDisposable
             };
         }, width: 960, height: 640) { CheckBoundaries = true };
         Surface = new UiSurface(Tree, new UiSurfaceOptions(Now: () => Now));
+        Run(() =>
+        {
+            foreach (var panel in _panels) _pump.RunBackground(panel.OpenedAsync, "panel.opened");
+        });
         CorePanelTestHarness.BuildTwoFrames(Tree);
     }
 
@@ -250,7 +254,9 @@ internal sealed class RealAppRig : IAsyncDisposable
         {
             await FrameAsync();
             if (met()) return;
-            Assert.True(Environment.TickCount64 < deadline, "The condition was not met in time.");
+            if (Environment.TickCount64 < deadline) continue;
+            var problems = Log.Read(0, LogLevel.Warn).Records.Select(static r => r.Message).Concat(Toasts.Select(static t => t.Detail));
+            Assert.Fail($"The condition was not met in time. {string.Join("; ", problems)}");
         }
     }
 
@@ -268,7 +274,7 @@ internal sealed class RealAppRig : IAsyncDisposable
         Run(() =>
         {
             _pump.RunBackground(Main.Cache.PullAsync, "main.cache.pull");
-            if (Play.Playing) _pump.RunBackground(_game.Cache.PullAsync, "game.cache.pull");
+            if (Play.Playing) _pump.RunBackground(Game.Cache.PullAsync, "game.cache.pull");
             foreach (var panel in _panels) panel.Frame(new PanelFrame(0.016, Now, Visible: true));
         });
         _pump.Drain();
