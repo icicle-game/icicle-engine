@@ -79,137 +79,50 @@ public static class NavResources
 /// <summary>Collects world-space triangles from static non-sensor colliders and filters them by Nav volumes.</summary>
 public static class NavGeometry
 {
-    private static Vector3 ApplyLocalTransform(Vector3 p, IReadOnlyDictionary<string, object?> tf)
-    {
-        var sc = (float[])tf["scale"]!;
-        var rot = (float[])tf["rotation"]!;
-        var tr = (float[])tf["translation"]!;
-        var scaled = new Vector3(p.X * sc[0], p.Y * sc[1], p.Z * sc[2]);
-        var q = new Quaternion(rot[0], rot[1], rot[2], rot[3]);
-        return Vector3.Transform(scaled, q) + new Vector3(tr[0], tr[1], tr[2]);
-    }
+    // Corner i of a box is at +X, +Y, +Z where bit 0, 1, 2 of i is set. Counter-clockwise from outside: +Y, -Y, +X, -X, +Z, -Z.
+    private static readonly int[] BoxTriangles =
+        [2, 6, 7, 2, 7, 3, 0, 1, 5, 0, 5, 4, 1, 3, 7, 1, 7, 5, 0, 4, 6, 0, 6, 2, 4, 5, 7, 4, 7, 6, 0, 2, 3, 0, 3, 1];
 
-    private static Vector3 ToWorldPoint(World world, Entity entity, Vector3 local)
-    {
-        var cur = entity;
-        var pt = local;
-        while (world.Alive(cur))
-        {
-            var tf = world.Get(cur, CoreComponents.Transform);
-            if (tf is not null) pt = ApplyLocalTransform(pt, tf);
-            var parentRec = world.Get(cur, CoreComponents.ChildOf);
-            if (parentRec is null) break;
-            var parent = (Entity)parentRec["parent"]!;
-            if (parent.IsNone || parent == cur) break;
-            cur = parent;
-        }
-        return pt;
-    }
-
-    private static void PushQuad(List<float> dst, Vector3 a, Vector3 b, Vector3 c, Vector3 d)
-    {
-        dst.Add(a.X); dst.Add(a.Y); dst.Add(a.Z);
-        dst.Add(b.X); dst.Add(b.Y); dst.Add(b.Z);
-        dst.Add(c.X); dst.Add(c.Y); dst.Add(c.Z);
-
-        dst.Add(a.X); dst.Add(a.Y); dst.Add(a.Z);
-        dst.Add(c.X); dst.Add(c.Y); dst.Add(c.Z);
-        dst.Add(d.X); dst.Add(d.Y); dst.Add(d.Z);
-    }
-
-    /// <summary>Collects world-space triangles from all static non-sensor 3D colliders in ascending Entity order.</summary>
+    /// <summary>
+    /// Collects world-space triangles from the static non-sensor 3D bodies of the Physics World in ascending Entity order.
+    /// A sphere, a capsule and a cylinder count as the box around them.
+    /// </summary>
     public static float[] CollectStaticColliderTriangles(World world)
     {
         ArgumentNullException.ThrowIfNull(world);
-        var entities = new List<Entity>();
-        foreach (var arch in world.Archetypes)
+        var bodies = new List<(Entity Entity, RigidBodyDesc Body)>();
+        world.Query(new QuerySpec(BodyRows.Terms)).ForEach((entity, row) =>
         {
-            if (!arch.Has(PhysicsComponents.RigidBody) ||
-                !arch.Has(PhysicsComponents.Collider) ||
-                !arch.Has(CoreComponents.Transform))
+            if (!BodyRows.IsRoot(row) || BodyRows.IsDisabled(row)) return;
+            var body = BodyRows.Read(row);
+            if (body.Kind == RigidBodyKind.Static && (body.Surface.Flags & ColliderFlags.Sensor) == 0) bodies.Add((entity, body));
+        });
+        bodies.Sort(static (a, b) => a.Entity.Raw.CompareTo(b.Entity.Raw));
+
+        var tris = new List<float>(bodies.Count * 12 * 9);
+        foreach (var (_, body) in bodies)
+        {
+            var isHull = body.Shape3D.Kind == ColliderShapeKind.ConvexHull;
+            var corners = isHull ? body.Shape3D.Vertices ?? [] : BoxCorners(HalfSize(body.Shape3D));
+            foreach (var i in isHull ? ConvexHullFaces.Triangulate(corners) : BoxTriangles)
             {
-                continue;
-            }
-            foreach (var chunk in arch.Chunks)
-            {
-                foreach (var e in chunk.Entities) entities.Add(e);
+                var p = Vector3.Transform(corners[i], body.Rotation) + body.Position;
+                tris.AddRange([p.X, p.Y, p.Z]);
             }
         }
-        entities.Sort(static (a, b) => a.Raw.CompareTo(b.Raw));
-
-        var tris = new List<float>(entities.Count * 12 * 9);
-        foreach (var entity in entities)
-        {
-            var rb = world.Get(entity, PhysicsComponents.RigidBody);
-            var col = world.Get(entity, PhysicsComponents.Collider);
-            if (rb is null || col is null) continue;
-            if (!string.Equals((string)rb["kind"]!, "static", StringComparison.Ordinal)) continue;
-            if ((((uint)col["flags"]!) & (uint)ColliderFlags.Sensor) != 0u) continue;
-
-            var shape = (string)col["shape"]!;
-            Vector3 minLocal;
-            Vector3 maxLocal;
-            if (string.Equals(shape, "convexHull", StringComparison.Ordinal))
-            {
-                var verts = world.GetObject<Vector3[]>(entity, PhysicsComponents.ConvexHull);
-                if (verts is null || verts.Length == 0) continue;
-                minLocal = verts[0];
-                maxLocal = verts[0];
-                for (var i = 1; i < verts.Length; i++)
-                {
-                    minLocal = Vector3.Min(minLocal, verts[i]);
-                    maxLocal = Vector3.Max(maxLocal, verts[i]);
-                }
-            }
-            else
-            {
-                float hx, hy, hz;
-                if (string.Equals(shape, "box", StringComparison.Ordinal))
-                {
-                    var he = (float[])col["halfExtents"]!;
-                    hx = he[0]; hy = he[1]; hz = he[2];
-                }
-                else if (string.Equals(shape, "sphere", StringComparison.Ordinal))
-                {
-                    var r = (float)col["radius"]!;
-                    hx = hy = hz = r;
-                }
-                else
-                {
-                    var r = (float)col["radius"]!;
-                    var hh = (float)col["halfHeight"]!;
-                    hx = hz = r;
-                    hy = hh + (string.Equals(shape, "capsule", StringComparison.Ordinal) ? r : 0f);
-                }
-                minLocal = new Vector3(-hx, -hy, -hz);
-                maxLocal = new Vector3(hx, hy, hz);
-            }
-
-            var v000 = ToWorldPoint(world, entity, new Vector3(minLocal.X, minLocal.Y, minLocal.Z));
-            var v100 = ToWorldPoint(world, entity, new Vector3(maxLocal.X, minLocal.Y, minLocal.Z));
-            var v110 = ToWorldPoint(world, entity, new Vector3(maxLocal.X, maxLocal.Y, minLocal.Z));
-            var v010 = ToWorldPoint(world, entity, new Vector3(minLocal.X, maxLocal.Y, minLocal.Z));
-            var v001 = ToWorldPoint(world, entity, new Vector3(minLocal.X, minLocal.Y, maxLocal.Z));
-            var v101 = ToWorldPoint(world, entity, new Vector3(maxLocal.X, minLocal.Y, maxLocal.Z));
-            var v111 = ToWorldPoint(world, entity, new Vector3(maxLocal.X, maxLocal.Y, maxLocal.Z));
-            var v011 = ToWorldPoint(world, entity, new Vector3(minLocal.X, maxLocal.Y, maxLocal.Z));
-
-            // +Y top (CCW looking from +Y -> normal = +Y)
-            PushQuad(tris, v010, v011, v111, v110);
-            // -Y bottom
-            PushQuad(tris, v000, v100, v101, v001);
-            // +X right
-            PushQuad(tris, v100, v110, v111, v101);
-            // -X left
-            PushQuad(tris, v000, v001, v011, v010);
-            // +Z front
-            PushQuad(tris, v001, v101, v111, v011);
-            // -Z back
-            PushQuad(tris, v000, v010, v110, v100);
-        }
-
         return PhysicsVolumes.FilterNavTrianglesByVolumes(world, tris.ToArray());
     }
+
+    private static Vector3 HalfSize(in QueryShape shape) => shape.Kind switch
+    {
+        ColliderShapeKind.Box => shape.HalfExtents,
+        ColliderShapeKind.Sphere => new Vector3(shape.Radius),
+        ColliderShapeKind.Capsule => new Vector3(shape.Radius, shape.HalfHeight + shape.Radius, shape.Radius),
+        _ => new Vector3(shape.Radius, shape.HalfHeight, shape.Radius),
+    };
+
+    private static Vector3[] BoxCorners(Vector3 half) =>
+        [.. Enumerable.Range(0, 8).Select(i => half * new Vector3((i & 1) * 2 - 1, (i & 2) - 1, (i >> 2) * 2 - 1))];
 }
 
 /// <summary>
