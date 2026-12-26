@@ -52,13 +52,11 @@ public sealed class LinkedAssetSessionTests
 
         public async Task FollowAsync(Func<bool> until)
         {
-            var deadline = Environment.TickCount64 + 2000;
-            while (!until())
+            await WaitUntilAsync(() =>
             {
                 Session.Frame();
-                if (Environment.TickCount64 >= deadline) throw new TimeoutException("Session did not follow.");
-                await Task.Delay(2);
-            }
+                return until();
+            });
         }
     }
 
@@ -157,13 +155,11 @@ public sealed class LinkedAssetSessionTests
         async Task Follow(string? id, string? expect)
         {
             selection.Set(id is null ? SelectionOps.Empty : SelectionOps.Of([id], id, StringComparer.Ordinal));
-            var deadline = Environment.TickCount64 + 2000;
-            while ((follow.Target is null ? null : $"{follow.Target.App}:{follow.Target.Entity}") != expect)
+            await WaitUntilAsync(() =>
             {
                 follow.Frame();
-                if (Environment.TickCount64 >= deadline) throw new TimeoutException($"Expected {expect}.");
-                await Task.Delay(2);
-            }
+                return (follow.Target is null ? null : $"{follow.Target.App}:{follow.Target.Entity}") == expect;
+            });
         }
 
         await Follow("hero", "main:hero");
@@ -214,13 +210,11 @@ public sealed class LinkedAssetSessionTests
         async Task Follow(string id, Func<bool> until)
         {
             selection.Set(SelectionOps.Of([id], id, StringComparer.Ordinal));
-            var deadline = Environment.TickCount64 + 2000;
-            while (!until())
+            await WaitUntilAsync(() =>
             {
                 follow.Frame();
-                if (Environment.TickCount64 >= deadline) throw new TimeoutException($"Did not follow {id}.");
-                await Task.Delay(2);
-            }
+                return until();
+            });
         }
 
         EditorAsync.UnexpectedError += OnError;
@@ -402,15 +396,5 @@ public sealed class LinkedAssetSessionTests
         await older;
         Assert.Empty(rig.Session.Recent);
         Assert.Null(rig.Session.LayoutOf("fx/a.vfx")["spawn"]);
-    }
-
-    private static async Task WaitUntilAsync(Func<bool> condition)
-    {
-        var deadline = Environment.TickCount64 + 2000;
-        while (!condition())
-        {
-            if (Environment.TickCount64 >= deadline) throw new TimeoutException("Condition was not met before timeout.");
-            await Task.Delay(2);
-        }
     }
 }

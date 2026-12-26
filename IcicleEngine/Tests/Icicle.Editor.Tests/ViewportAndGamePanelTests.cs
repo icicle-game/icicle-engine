@@ -622,17 +622,6 @@ public sealed class ViewportAndGamePanelTests
         AssertTopLeftCollapsed(tree, 0);
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 2000)
-    {
-        var deadline = Environment.TickCount64 + timeoutMs;
-        while (!condition())
-        {
-            if (Environment.TickCount64 >= deadline)
-                Assert.Fail($"Condition was not satisfied within {timeoutMs} ms.");
-            await Task.Delay(5);
-        }
-    }
-
     [Fact]
     public async Task ViewportCameraNavigationReadsTransformHandlesPointerLockedFlyDragWheelAndCompassBoundaries()
     {

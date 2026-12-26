@@ -1034,33 +1034,8 @@ public sealed class PreviewAndPublishTests : IDisposable
 
     private string CreateMinimalCSharpProject(string folderName)
     {
-        var root = Path.Combine(_tempRoot, folderName);
-        Directory.CreateDirectory(Path.Combine(root, "src"));
-        Directory.CreateDirectory(Path.Combine(root, "assets", "scenes"));
+        var root = TestProject.WriteWithIds(Path.Combine(_tempRoot, folderName), "assets", "src");
         Directory.CreateDirectory(Path.Combine(root, "assets", "textures"));
-
-        File.WriteAllText(Path.Combine(root, "project.icicle"), """
-            format = "icicle.project@2"
-            game = "icicle.script:gm00000001"
-            startScene = "icicle.scene:sc00000001"
-            assets = "assets"
-            code = "src"
-            
-            [settings]
-            storageId = "0123456789abcdef0123456789abcdef"
-            """);
-        File.WriteAllText(Path.Combine(root, "src", "SampleGame.cs"), """
-            using Icicle.Core;
-            public static class SampleGame
-            {
-                public static IPlugin CreatePlugin() => new PluginDefinition("game.sample");
-            }
-            """);
-        File.WriteAllText(Path.Combine(root, "src", "SampleGame.cs.uid"), "id = \"gm00000001\"\n");
-        File.WriteAllText(Path.Combine(root, "assets", "scenes", "main.scene"), """
-            id = "sc00000001"
-            format = "icicle.scene@1"
-            """);
         File.WriteAllBytes(
             Path.Combine(root, "assets", "textures", "dot.png"),
             NativePng.Encode(new RgbaImage(2, 2, new byte[16])));

@@ -785,7 +785,7 @@ public sealed class BrowserHostTests
     [Fact]
     public async Task PublishedWebGameLoadsItsStartSceneBeforeTheFirstFrameAndScopesPlayerStorage()
     {
-        const string storageId = "0123456789abcdef0123456789abcdef";
+        const string storageId = TestProject.StorageId;
         using var ms = new MemoryStream();
         await ContentPack.WriteAsync(ms, new ContentPackWriteRequest
         {
@@ -801,16 +801,7 @@ public sealed class BrowserHostTests
             new BrowserFetchResult(200, "OK", "application/json", Encoding.UTF8.GetBytes(ContentPack.FormatPackIndex(["base-1.icpak"])));
         bridge.HttpResponses["https://cdn.test/game/content/base-1.icpak"] =
             new BrowserFetchResult(200, "OK", "application/octet-stream", ms.ToArray());
-        bridge.HttpResponses["https://cdn.test/game/project.icicle"] = new BrowserFetchResult(200, "OK", "text/plain", Encoding.UTF8.GetBytes($"""
-            format = "icicle.project@2"
-            game = "icicle.script:Src/Game.cs"
-            startScene = "icicle.scene:sc00000001"
-            assets = "Assets"
-            code = "Src"
-
-            [settings]
-            storageId = "{storageId}"
-            """));
+        bridge.HttpResponses["https://cdn.test/game/project.icicle"] = new BrowserFetchResult(200, "OK", "text/plain", Encoding.UTF8.GetBytes(TestProject.Manifest(startScene: "sc00000001")));
         World? world = null;
         var entitiesAtFirstFrame = -1;
         bridge.OnRequestFrame = () =>
@@ -846,16 +837,7 @@ public sealed class BrowserHostTests
             new BrowserFetchResult(200, "OK", "application/json", Encoding.UTF8.GetBytes(ContentPack.FormatPackIndex(["base-1.icpak"])));
         bridge.HttpResponses["https://cdn.test/game/content/base-1.icpak"] =
             new BrowserFetchResult(200, "OK", "application/octet-stream", ms.ToArray());
-        bridge.HttpResponses["https://cdn.test/game/project.icicle"] = new BrowserFetchResult(200, "OK", "text/plain", """
-            format = "icicle.project@2"
-            game = "icicle.script:Src/Game.cs"
-            startScene = "icicle.scene:sc00000001"
-            assets = "Assets"
-            code = "Src"
-
-            [settings]
-            storageId = "0123456789abcdef0123456789abcdef"
-            """u8.ToArray());
+        bridge.HttpResponses["https://cdn.test/game/project.icicle"] = new BrowserFetchResult(200, "OK", "text/plain", Encoding.UTF8.GetBytes(TestProject.Manifest(startScene: "sc00000001")));
         var disposed = false;
         var game = new PluginDefinition("test.game", disposeSync: (_, _) => disposed = true);
 
