@@ -262,7 +262,10 @@ public static class DockModel
         }));
     }
 
-    /// <summary>Moves splitter after child <paramref name="boundary"/> by <paramref name="delta"/> respecting <paramref name="mins"/>.</summary>
+    /// <summary>
+    /// Moves splitter after child <paramref name="boundary"/> by <paramref name="delta"/> respecting <paramref name="mins"/>.
+    /// Neighbours with less room than both minimums give the second one its own, and the first what is left.
+    /// </summary>
     public static double[] DragBoundary(
         IReadOnlyList<double> sizes,
         IReadOnlyList<double> mins,
@@ -275,7 +278,7 @@ public static class DockModel
         var b = boundary + 1 >= 0 && boundary + 1 < sizes.Count ? sizes[boundary + 1] : 0.0;
         var minA = boundary >= 0 && boundary < mins.Count ? mins[boundary] : 0.0;
         var minB = boundary + 1 >= 0 && boundary + 1 < mins.Count ? mins[boundary + 1] : 0.0;
-        var d = Math.Clamp(delta, minA - a, b - minB);
+        var d = Math.Max(-Math.Max(0.0, a), Math.Min(b - minB, Math.Max(minA - a, delta)));
 
         var result = new double[sizes.Count];
         for (var i = 0; i < sizes.Count; i++)
