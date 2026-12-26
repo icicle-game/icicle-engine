@@ -1,7 +1,12 @@
+using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Editor.Commands;
 using Icicle.Editor.Fields;
 using Icicle.Editor.Inspector;
+using Icicle.Editor.Selection;
+using Icicle.Editor.Timeline;
 using Icicle.Importers;
 using Icicle.Render;
 using Icicle.Render.Materials;
@@ -128,5 +133,91 @@ public sealed class EditedAppTests
         Assert.Equal("icicle.material:m111111111", await edited.Assets.RefFromAsync("icicle.material", Wood));
         Assert.Equal("icicle.material:m111111111", await edited.Assets.RefFromAsync("icicle.material", "m111111111"));
         Assert.Equal(mesh, await edited.Assets.RefFromAsync("icicle.mesh", "Assets/Tri.gltf"));
+    }
+
+    [Fact]
+    public async Task TheTimelineShowsAModelsKeysAndEditsACopyThatHoldsThemAll()
+    {
+        // Bone moves and grows with the clip Wave: three keys of one Channel and two of the other.
+        float[] numbers = [0, .5f, 1, /* moves */ 0, 0, 0, 1, 2, 3, 4, 5, 6, /* at */ 0, 1, /* grows */ 1, 1, 1, 2, 2, 2];
+        var files = new Dictionary<string, string>
+        {
+            ["Assets/Rig.gltf"] = $$"""
+                {
+                  "asset": { "version": "2.0" },
+                  "scene": 0, "scenes": [{ "nodes": [0] }], "nodes": [{ "name": "Rig", "children": [1] }, { "name": "Bone" }],
+                  "animations": [{
+                    "name": "Wave",
+                    "samplers": [{ "input": 0, "output": 1 }, { "input": 2, "output": 3 }],
+                    "channels": [
+                      { "sampler": 0, "target": { "node": 1, "path": "translation" } },
+                      { "sampler": 1, "target": { "node": 1, "path": "scale" } }
+                    ]
+                  }],
+                  "accessors": [
+                    { "bufferView": 0, "componentType": 5126, "count": 3, "type": "SCALAR", "min": [0], "max": [1] },
+                    { "bufferView": 0, "byteOffset": 12, "componentType": 5126, "count": 3, "type": "VEC3" },
+                    { "bufferView": 0, "byteOffset": 48, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1] },
+                    { "bufferView": 0, "byteOffset": 56, "componentType": 5126, "count": 2, "type": "VEC3" }
+                  ],
+                  "bufferViews": [{ "buffer": 0, "byteLength": 80 }],
+                  "buffers": [{ "byteLength": 80, "uri": "data:application/octet-stream;base64,{{Convert.ToBase64String(MemoryMarshal.AsBytes(numbers.AsSpan()))}}" }]
+                }
+                """,
+        };
+        await using var edited = await EditedApp.StartAsync(files, Render, AnimationPlugin.Instance);
+        var world = edited.App.World;
+        var wave = edited.App.Assets.Load("icicle.animationClip:Assets/Rig.gltf#animation/Wave");
+        var hero = world.Spawn(CoreComponents.SceneId.Init("hero"), CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationPlayer.Init(("clip", new object[] { wave, 0u, 0u, 0u })),
+            SceneComponents.SceneInstance.Init(("scene", edited.App.Assets.Load("icicle.scene:Assets/Rig.gltf#scene"))));
+        edited.Selection.Set(SelectionOps.Of(["hero"]));
+
+        UiSurface? surface = null;
+        var panel = new TimelinePanel(new TimelineOptions(
+            edited.Main, edited.Assets, CorePanelTestHarness.Play(edited.Main, edited.Main), () => edited.Selection.Current,
+            () => surface, _ => { }, () => { }, () => { }));
+        panel.Register(edited.Commands);
+        var tree = new UiTree(ui => panel.Build(Context()), width: 640, height: 220);
+        surface = new UiSurface(tree);
+        void Frame()
+        {
+            edited.Assets.Frame(edited.Now);
+            panel.Frame(default);
+            tree.Invalidate();
+            tree.Build();
+            tree.Layout();
+        }
+        int Keys(int track) => Find(tree.FindKey($"track-{track}")?.Node, "lane")?.Children?.Count ?? 0;
+        float[] Bone() => (float[])world.Get(world.Children(world.Children(hero)[0])[0], CoreComponents.Transform)!["translation"]!;
+        Task UntilOffered(string command) =>
+            edited.UntilAsync(() => edited.Commands.Get(command)!.Enabled!(edited.Commands.CreateContext(CommandSource.Protocol, false)) is null, Frame);
+
+        await edited.UntilAsync(() => Keys(0) == 2 && Keys(1) == 3, Frame);
+        await edited.RunAsync("timeline.seek", new() { ["time"] = 0.25 });
+        await edited.UntilAsync(() => world.Children(hero).Count > 0 && Bone() is [.5f, 1f, 1.5f], Frame);
+
+        await edited.RunAsync("timeline.make-editable");
+        var copy = panel.State().Clip!;
+        var path = edited.Assets.PathOf(copy)!;
+        Assert.Equal("Assets/Rig-Wave.anim", path);
+        JsonArray Channels() => TomlParser.Parse(edited.Text(path))["channels"]!.AsArray();
+        string Move() => $"{Channels()[1]!["times"]!.ToJsonString()} {Channels()[1]!["values"]!.ToJsonString()}";
+        var bone = AnimationCodec.TargetId("Rig/Bone").ToString(CultureInfo.InvariantCulture);
+        Assert.Equal(["scale", "translation"], Channels().Select(static c => c!["path"]!.GetValue<string>()));
+        Assert.All(Channels(), c => Assert.Equal(bone, c!["target"]!.ToJsonString()));
+        Assert.Equal("[0,0.5,1] [0,0,0,1,2,3,4,5,6]", Move());
+
+        // The AnimationPlayer plays the copy now, and the Timeline shows it.
+        await UntilOffered("timeline.add-key");
+        Assert.Equal(edited.App.Assets.Lookup(copy), (uint)((System.Collections.IList)world.Get(hero, AnimationComponents.AnimationPlayer)!["clip"]!)[0]!);
+        await edited.RunAsync("timeline.seek", new() { ["time"] = 0.2 });
+        await edited.RunAsync("timeline.add-key");
+        Assert.Equal("[0,0.2,0.5,1] [0,0,0,0.4,0.8,1.2,1,2,3,4,5,6]", Move());
+        Assert.Equal("[0,0.2,1]", Channels()[0]!["times"]!.ToJsonString());
+        await edited.UntilAsync(() => Keys(0) == 3 && Keys(1) == 4, Frame);
+
+        Assert.NotNull(await edited.Main.Undo.UndoAsync());
+        Assert.Equal("[0,0.5,1] [0,0,0,1,2,3,4,5,6]", Move());
     }
 }

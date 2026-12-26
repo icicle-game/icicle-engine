@@ -679,19 +679,28 @@ public static partial class ValueCodec
     }
 
     /// <summary>Resolves an Entity reference (numeric raw handle, decimal string handle, or SceneId string) against <paramref name="world"/>.</summary>
-    public static Entity ResolveEntity(World world, JsonNode? raw, string path)
+    /// <summary>The live Entity that <paramref name="raw"/>, a Scene Id or an Entity id, names; null when there is none.</summary>
+    public static Entity? FindEntity(World world, JsonNode? raw)
     {
+        long id;
         if (JsonSchemaValidator.TryGetString(raw, out var sid))
         {
-            var found = world.FindBySceneId(sid);
-            if (found.HasValue && world.Alive(found.Value))
-                return found.Value;
-            if (ulong.TryParse(sid, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) &&
-                parsed <= (ulong)long.MaxValue)
-            {
-                var byId = new Entity(parsed);
-                if (world.Alive(byId)) return byId;
-            }
+            if (world.FindBySceneId(sid) is { } found && world.Alive(found)) return found;
+            if (!long.TryParse(sid, NumberStyles.None, CultureInfo.InvariantCulture, out id)) return null;
+        }
+        else if (!JsonSchemaValidator.TryGetInt64(raw, out id) || id < 0)
+        {
+            return null;
+        }
+        var e = new Entity((ulong)id);
+        return world.Alive(e) ? e : null;
+    }
+
+    public static Entity ResolveEntity(World world, JsonNode? raw, string path)
+    {
+        if (FindEntity(world, raw) is { } found) return found;
+        if (JsonSchemaValidator.TryGetString(raw, out var sid))
+        {
             throw new IcicleError(
                 IcicleErrorCodes.NoEntity,
                 $"There is no Entity with Scene Id \"{sid}\".",
@@ -700,16 +709,11 @@ public static partial class ValueCodec
         }
         if (JsonSchemaValidator.TryGetInt64(raw, out var id) && id >= 0)
         {
-            var e = new Entity((ulong)id);
-            if (!world.Alive(e))
-            {
-                throw new IcicleError(
-                    IcicleErrorCodes.NoEntity,
-                    $"Entity {id} is not alive.",
-                    new JsonObject { ["path"] = path },
-                    path: path);
-            }
-            return e;
+            throw new IcicleError(
+                IcicleErrorCodes.NoEntity,
+                $"Entity {id} is not alive.",
+                new JsonObject { ["path"] = path },
+                path: path);
         }
         throw IcicleError.InvalidParams(path, "must be a live Entity id or Scene Id");
     }

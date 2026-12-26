@@ -119,7 +119,7 @@ public sealed class RenderUnitTests
         app.Step(0);
         Assert.True(app.Assets.GetState(walkHandle) == AssetState.Ready, app.Assets.GetInfo(walkHandle)?.Error);
         var clip = Assert.IsType<AnimationClip>(app.Assets.GetData(walkHandle));
-        PosePreview.Repose(world, player, PosePreview.CreateClipLayer(player, "icicle.animationClip:walk.anim", clip, .125f), null);
+        PosePreview.Repose(world, player, PosePreview.CreateClipLayer(world, player, "icicle.animationClip:walk.anim", clip, .125f), null);
         Assert.Equal(atlas.Tiles[2].Rect, Rect());
         PosePreview.Repose(world, player, null, null);
         Assert.Equal(SpriteRow.Default.Rect, Rect());
