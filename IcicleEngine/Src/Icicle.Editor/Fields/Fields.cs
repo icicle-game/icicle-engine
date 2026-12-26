@@ -189,7 +189,6 @@ public sealed record FieldsOptions(
     Func<UiSurface?> Surface,
     double LabelWidth = 100.0,
     Action<string>? Reverted = null,
-    Action<string, UiAnchorTarget, Action<UiColor>, UiColor>? OpenColorPicker = null,
     double? LabelPercent = null,
     double? MinLabelWidth = null,
     double? MaxLabelWidth = null);
@@ -225,9 +224,11 @@ public sealed class EditorFields
     private readonly Dictionary<string, NumberEditState> _editing = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ScrubState> _scrubs = new(StringComparer.Ordinal);
     private string? _badColor;
-    private string? _openDropdown;
-    private string? _openColor;
+    // The field whose popover is open, and the node it hangs from.
+    private (string Key, string Node)? _openDropdown;
+    private (string Key, string Node)? _openColor;
     private UiColor _colorBefore;
+    private UiColor? _colorChosen;
 
     public EditorFields(FieldsOptions options)
     {
@@ -497,7 +498,7 @@ public sealed class EditorFields
             : spec.Options.FirstOrDefault(o => string.Equals(o.Value, spec.Value.Value, StringComparison.Ordinal))?.Label ?? spec.Value.Value;
         var modified = !spec.Value.IsMixed && spec.DefaultValue is not null &&
             !string.Equals(spec.Value.Value, spec.DefaultValue, StringComparison.Ordinal);
-        var isOpen = string.Equals(_openDropdown, spec.Key, StringComparison.Ordinal);
+        var isOpen = string.Equals(_openDropdown?.Key, spec.Key, StringComparison.Ordinal);
 
         var children = new List<UiNode>(3)
         {
@@ -550,7 +551,7 @@ public sealed class EditorFields
             }
             children.Add(Overlays.Popover(t, new PopoverSpec(
                 Key: "menu",
-                Anchor: $"{spec.Key}/select",
+                Anchor: _openDropdown!.Value.Node,
                 OnClose: _ =>
                 {
                     _openDropdown = null;
@@ -576,9 +577,9 @@ public sealed class EditorFields
                 Gap = 4.0,
             },
             Variants = disabled ? new UiVariants() : InputVariants(t, error: false),
-            OnClick = disabled ? null : _ =>
+            OnClick = disabled ? null : e =>
             {
-                _openDropdown = isOpen ? null : spec.Key;
+                _openDropdown = isOpen ? null : (spec.Key, e.NodeId);
                 _options.Rebuild();
             },
             Children = children,
@@ -701,7 +702,7 @@ public sealed class EditorFields
                 : ColorMath.ColorText(spec.Value.Value);
         var modified = !spec.Value.IsMixed && spec.DefaultValue is { } def &&
             !string.Equals(ColorMath.ColorText(spec.Value.Value), ColorMath.ColorText(def), StringComparison.Ordinal);
-        var isOpen = string.Equals(_openColor, spec.Key, StringComparison.Ordinal);
+        var isOpen = string.Equals(_openColor?.Key, spec.Key, StringComparison.Ordinal);
         var isBad = string.Equals(_badColor, spec.Key, StringComparison.Ordinal);
 
         var kids = new List<UiNode>(3)
@@ -724,13 +725,8 @@ public sealed class EditorFields
                 OnClick = disabled ? null : e =>
                 {
                     var current = spec.Value.IsMixed ? UiColor.White : spec.Value.Value;
-                    if (_options.OpenColorPicker is not null)
-                    {
-                        _options.OpenColorPicker(spec.Key, e.NodeId, next => spec.OnEdit(new FieldEdit<UiColor>(FieldPhase.Set, _ => next)), current);
-                        return;
-                    }
-                    _colorBefore = current;
-                    _openColor = isOpen ? null : spec.Key;
+                    (_colorBefore, _colorChosen) = (current, null);
+                    _openColor = isOpen ? null : (spec.Key, e.NodeId);
                     _options.Rebuild();
                 },
             },
@@ -773,27 +769,30 @@ public sealed class EditorFields
 
         if (isOpen && !disabled)
         {
-            var oklch = ColorMath.ToOklch(spec.Value.IsMixed ? _colorBefore : spec.Value.Value);
+            var (l, c, h, a) = ColorMath.ToOklch(spec.Value.IsMixed ? _colorBefore : spec.Value.Value);
+            // From opening to closing it is one gesture, whatever the sliders and their number boxes call theirs.
+            void Choose(UiColor next)
+            {
+                _colorChosen = next;
+                spec.OnEdit(new FieldEdit<UiColor>(FieldPhase.Drag, _ => next));
+            }
             kids.Add(Overlays.Popover(t, new PopoverSpec(
                 Key: "picker",
-                Anchor: $"{spec.Key}/color/swatch",
+                Anchor: _openColor!.Value.Node,
                 OnClose: revert =>
                 {
-                    _openColor = null;
-                    if (revert) spec.OnEdit(new FieldEdit<UiColor>(FieldPhase.Cancel, _ => _colorBefore));
-                    else spec.OnEdit(new FieldEdit<UiColor>(FieldPhase.End, static c => c));
+                    var before = _colorBefore;
+                    if (_colorChosen is { } chosen)
+                        spec.OnEdit(new FieldEdit<UiColor>(revert ? FieldPhase.Cancel : FieldPhase.End, _ => revert ? before : chosen));
+                    (_openColor, _colorChosen) = (null, null);
                     _options.Rebuild();
                 },
                 Children:
                 [
-                    Slider(ctx, new SliderFieldSpec($"{spec.Key}.l", "L", oklch.L, 0, 1,
-                        e => spec.OnEdit(new FieldEdit<UiColor>(e.Phase, _ => ColorMath.FromOklch(e.Apply(oklch.L), oklch.C, oklch.H, oklch.A))))),
-                    Slider(ctx, new SliderFieldSpec($"{spec.Key}.c", "C", oklch.C, 0, 0.4,
-                        e => spec.OnEdit(new FieldEdit<UiColor>(e.Phase, _ => ColorMath.FromOklch(oklch.L, e.Apply(oklch.C), oklch.H, oklch.A))))),
-                    Slider(ctx, new SliderFieldSpec($"{spec.Key}.h", "H", oklch.H, 0, 360,
-                        e => spec.OnEdit(new FieldEdit<UiColor>(e.Phase, _ => ColorMath.FromOklch(oklch.L, oklch.C, e.Apply(oklch.H), oklch.A))))),
-                    Slider(ctx, new SliderFieldSpec($"{spec.Key}.a", "A", oklch.A, 0, 1,
-                        e => spec.OnEdit(new FieldEdit<UiColor>(e.Phase, _ => ColorMath.FromOklch(oklch.L, oklch.C, oklch.H, e.Apply(oklch.A)))))),
+                    Slider(ctx, new SliderFieldSpec($"{spec.Key}.l", "L", l, 0, 1, e => Choose(ColorMath.FromOklch(e.Apply(l), c, h, a)))),
+                    Slider(ctx, new SliderFieldSpec($"{spec.Key}.c", "C", c, 0, 0.4, e => Choose(ColorMath.FromOklch(l, e.Apply(c), h, a)))),
+                    Slider(ctx, new SliderFieldSpec($"{spec.Key}.h", "H", h, 0, 360, e => Choose(ColorMath.FromOklch(l, c, e.Apply(h), a)))),
+                    Slider(ctx, new SliderFieldSpec($"{spec.Key}.a", "A", a, 0, 1, e => Choose(ColorMath.FromOklch(l, c, h, e.Apply(a))))),
                 ])));
         }
 

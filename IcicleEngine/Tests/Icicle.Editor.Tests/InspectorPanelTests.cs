@@ -9,6 +9,8 @@ using Icicle.Editor.I18n;
 using Icicle.Editor.Inspector;
 using Icicle.Editor.Palette;
 using Icicle.Editor.Selection;
+using Icicle.Render;
+using Icicle.Render.Materials;
 using Icicle.UI;
 using Xunit;
 
@@ -350,6 +352,10 @@ public sealed class InspectorPanelTests
 
         public bool IntensityIsReadOnly =>
             FindNodeByKey(Card("icicle.PointLight")!, "icicle.PointLight/intensity")!.Children![1].States?.Disabled == true;
+
+        /// <summary>The first node with a key in a row of the Panel, or in what the row opened.</summary>
+        public LaidOutUiNode? InRow(string row, string key) =>
+            App.Tree.PaintList.FirstOrDefault(n => n.Id.Contains($"/{row}/", StringComparison.Ordinal) && n.Id.EndsWith($"/{key}", StringComparison.Ordinal));
 
         /// <summary>The nodes of the Panel in another language.</summary>
         public UiNode In(MessageCatalog messages) => Panel.Build(new BuildContext(CorePanelTestHarness.DefaultTokens(), messages, id => new UiTooltip(id)));
@@ -815,5 +821,106 @@ public sealed class InspectorPanelTests
             Assert.Contains(score, app.Tree.FindKey("logic-state")!.Node.Text!.PlainText);
         }
         Assert.Empty(app.Sent("asset.write"));
+    }
+
+    private const string Wood = "assets/wood.material";
+    private const string WoodText = """
+        id = "m111111111"
+        shadingModel = "icicle.pbr@2"
+
+        [params]
+        baseColorFactor = [1.0, 0.5, 0.25, 1.0]
+        metallicFactor = 0.75
+
+        """;
+
+    [Fact]
+    public async Task ChangingAMaterialsShadingModelKeepsItsOtherParamsAndUndoBringsBackAll()
+    {
+        await using var rig = await Rig.StartAsync(new() { [Wood] = WoodText });
+        var app = rig.App;
+        var assets = app.World().GetObjectResource(AssetStore.Resource)!;
+        string? Drawn() => assets.Lookup($"icicle.material:{Wood}") is { } handle ? assets.GetData<MaterialData>(handle)?.ShadingModel : null;
+        void ClickInRow(string key) => app.Click(rig.InRow($"{Wood}/shadingModel", key)!.Id);
+        var before = TomlParser.Parse(app.Text(Wood)).ToJsonString();
+
+        rig.Asset = Wood;
+        await app.UntilAsync(() => app.Tree.FindKey($"{Wood}/shadingModel") is not null);
+        ClickInRow("select");
+        await app.FrameAsync();
+        ClickInRow($"icicle.unlit@{BuiltInShadingModels.Unlit.Version}");
+        await app.UntilAsync(() => Drawn() == "icicle.unlit" && app.Undo.CanUndo);
+        var unlit = TomlParser.Parse(app.Text(Wood));
+        Assert.Equal("m111111111", unlit["id"]!.GetValue<string>());
+        Assert.Equal("[1,0.5,0.25,1]", unlit["params"]!["baseColorFactor"]!.ToJsonString());
+
+        await app.DoAsync(() => app.Undo.UndoAsync());
+        await app.UntilAsync(() => Drawn() == "icicle.pbr");
+        Assert.Equal(before, TomlParser.Parse(app.Text(Wood)).ToJsonString());
+    }
+
+    [Fact]
+    public async Task WhatIsChosenInAColorPopoverIsOneUndoStepAndEscapeTakesAllOfItBack()
+    {
+        await using var rig = await Rig.StartAsync();
+        var app = rig.App;
+        await app.SpawnAsync("lamp", Light(5.0));
+        await rig.SelectAsync("lamp");
+        const string row = "icicle.PointLight/color";
+        async Task<string> ColorAsync() => (await app.ComponentAsync("lamp", "icicle.PointLight"))!["color"]!.ToJsonString();
+        var before = await ColorAsync();
+        async Task<string> ChooseAsync()
+        {
+            app.Click(rig.InRow(row, "swatch")!.Id);
+            await app.FrameAsync();
+            foreach (var channel in new[] { "l", "c" })
+            {
+                app.Click(rig.InRow($"{row}.{channel}", "track")!.Id);
+                await app.SettleAsync();
+            }
+            return await ColorAsync();
+        }
+
+        Assert.NotEqual(before, await ChooseAsync());
+        app.Key("Escape");
+        await app.SettleAsync();
+        Assert.Null(rig.InRow(row, "picker"));
+        Assert.Equal((before, false), (await ColorAsync(), app.Undo.CanUndo));
+
+        var chosen = await ChooseAsync();
+        app.Click("elsewhere");
+        await app.SettleAsync();
+        Assert.Null(rig.InRow(row, "picker"));
+        Assert.Equal((chosen, 1), (await ColorAsync(), app.Undo.Depth));
+        await app.DoAsync(() => app.Undo.UndoAsync());
+        Assert.Equal(before, await ColorAsync());
+    }
+
+    [Fact]
+    public async Task AnOpenMaterialFollowsAnEditFromOutsideAndANewFileAppears()
+    {
+        const string stone = "assets/stone.material";
+        await using var rig = await Rig.StartAsync(new() { [Wood] = WoodText });
+        var app = rig.App;
+        bool Shows(string metallic) => app.Tree.PaintList.Any(n =>
+            n.Id.Contains($"/{Wood}/params/metallicFactor/", StringComparison.Ordinal) && n.Node.Text?.PlainText.Contains(metallic, StringComparison.Ordinal) == true);
+        rig.Asset = Wood;
+        await app.UntilAsync(() => Shows("0.75"));
+
+        app.Files.SetText(Wood, app.Text(Wood).Replace("0.75", "0.25", StringComparison.Ordinal));
+        app.Files.SetText(stone, "shadingModel = \"icicle.pbr@2\"\n");
+        app.Files.NotifyChanged(Wood, stone);
+
+        await app.UntilAsync(() => Shows("0.25") && app.Assets.IdOf(stone) is not null);
+    }
+
+    [Theory]
+    [InlineData("assets/hill.terrain", "format = \"icicle.terrain@1\"\nseed = 7\nsamples = [[0, 0, 2.5]]\n", "radius")]
+    [InlineData("assets/level.tilemap", "format = \"icicle.tilemap@1\"\nwidth = 12\nheight = 9\nlayers = [\"ground\"]\ncells = [[0, 1, 1, 3]]\n", "layer")]
+    public async Task TheInspectorOpensAnAuthoredFile(string path, string text, string field)
+    {
+        await using var rig = await Rig.StartAsync(new() { [path] = text });
+        rig.Asset = path;
+        await rig.App.UntilAsync(() => rig.App.Tree.FindKey($"{path}/{field}") is not null);
     }
 }
