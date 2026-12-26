@@ -885,19 +885,21 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.True(File.Exists(Path.Combine(physDeskRes.OutputDir, "LICENSES", "JoltPhysics-MIT.txt")));
     }
 
-    [Fact]
-    public async Task PublishRollsBackPartialOutputOnBrokenAssetRefAndRejectsInvalidTargets()
+    [Theory]
+    [InlineData("icicle.scene:missing999", "names a missing file")]
+    [InlineData("icicle.scene:sc00000001#part", "names an Asset its file does not make")]
+    public async Task PublishRollsBackPartialOutputOnBrokenAssetRefAndRejectsInvalidTargets(string reference, string why)
     {
         var projDir = CreateMinimalCSharpProject("broken-proj");
         await File.WriteAllTextAsync(
             Path.Combine(projDir, "assets", "scenes", "main.scene"),
-            """
+            $"""
             id = "sc00000001"
             format = "icicle.scene@1"
             [[entities]]
             id = "e1"
             [entities."game.Ref"]
-            tex = "icicle.texture:missing999"
+            part = "{reference}"
             """);
 
         var outDir = Path.Combine(_tempRoot, "rollback-out");
@@ -909,7 +911,8 @@ public sealed class PreviewAndPublishTests : IDisposable
             Name = "broken",
             RunProcess = (_, _, _, _) => Task.FromResult(new PublishProcessResult(0, string.Empty, string.Empty)),
         }));
-        Assert.Contains("missing999", err.Message);
+        Assert.Contains($"\"{reference}\"", err.Message);
+        Assert.Contains(why, err.Message);
         Assert.False(Directory.Exists(outDir));
 
         await Assert.ThrowsAsync<IcicleError>(() => Publish.PublishProjectAsync(new PublishProjectOptions

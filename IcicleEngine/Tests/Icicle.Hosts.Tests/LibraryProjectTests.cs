@@ -47,7 +47,7 @@ public sealed class LibraryProjectTests : IDisposable
             """);
         Write("Trail/project.icicle", """
             format = "icicle.project@2"
-            game = "icicle.script:Src/Game.cs"
+            game = "icicle.script:g111111111"
             assets = "Assets"
             code = "Src"
 
@@ -56,6 +56,7 @@ public sealed class LibraryProjectTests : IDisposable
             """);
         Write("Trail/Trail.csproj", References("$(IcicleEngineRoot)Src/Icicle.Core/Icicle.Core.csproj", "../Rules/Rules.csproj"));
         Write("Trail/Src/Game.cs", "public sealed class Game : Rules.BaseGame;");
+        Write("Trail/Src/Game.cs.uid", "id = \"g111111111\"\n");
         Directory.CreateDirectory(Path.Combine(_root, "Trail", "Assets"));
         return Path.Combine(_root, "Trail");
     }

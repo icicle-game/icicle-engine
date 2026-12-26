@@ -1,0 +1,201 @@
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Icicle.Core;
+
+/// <summary>
+/// A document that holds references: an authored Asset, Import Settings or the Project Manifest. One that cannot be read
+/// or parsed holds none and says so in <see cref="Problem"/>.
+/// </summary>
+internal sealed class RefHolder
+{
+    private readonly Lazy<(IReadOnlyList<string> Refs, string? Problem)> _found;
+
+    private RefHolder(string file, string text, string? unreadable = null)
+    {
+        File = file;
+        Text = text;
+        Unreadable = unreadable;
+        _found = new(() =>
+        {
+            if (unreadable is not null) return ([], unreadable);
+            var strings = new HashSet<string>(StringComparer.Ordinal);
+            try { AssetReference.CollectStrings(TomlParser.Parse(text), strings); }
+            catch (TomlSyntaxError ex) { return ([], $"is not TOML: {ex.Message}"); }
+            return ([.. strings.Where(static s => AssetReference.TryParseParts(s) is not null)], null);
+        });
+    }
+
+    public string File { get; }
+    public string Text { get; }
+    public IReadOnlyList<string> Refs => _found.Value.Refs;
+    public string? Problem => _found.Value.Problem;
+
+    /// <summary>Why its text could not be had, when it could not.</summary>
+    public string? Unreadable { get; }
+
+    /// <summary>All of them in the mounted Asset Sources, and the Project Manifest where the Host has one.</summary>
+    public static async Task<IReadOnlyList<RefHolder>> ReadAllAsync(AssetStore store)
+    {
+        static async Task<RefHolder?> ReadAsync(string file, Func<Task<byte[]>> read)
+        {
+            try { return new RefHolder(file, Encoding.UTF8.GetString(await read().ConfigureAwait(false))); }
+            catch (NotFoundError) { return null; }
+            catch (Exception ex) { return new RefHolder(file, string.Empty, $"cannot be read: {ex.Message}"); }
+        }
+
+        var holders = new List<RefHolder?>();
+        foreach (var file in await store.ListFilesAsync().ConfigureAwait(false))
+        {
+            if (AssetId.MayHoldAssetId(file, store.AuthoredEndings) && !AssetId.EndsIn(file, AssetSuffixes.Uid))
+                holders.Add(await ReadAsync(file, () => store.ReadFileAsync(file)).ConfigureAwait(false));
+        }
+        if (store.HostFiles is { } files)
+            holders.Add(await ReadAsync(ProjectManifestCodec.FileName, () => files.ReadAsync(ProjectManifestCodec.FileName)).ConfigureAwait(false));
+        return [.. holders.OfType<RefHolder>()];
+    }
+
+    /// <summary>
+    /// <paramref name="text"/>, by default the document's own, with each reference <paramref name="to"/> maps replaced in
+    /// place; null when none changes.
+    /// </summary>
+    public string? Rewritten(Func<AssetRefParts, string?> to, string? text = null)
+    {
+        try
+        {
+            if (Unreadable is not null) throw new InvalidOperationException(Unreadable);
+            return AssetReference.RewriteStrings(text ?? Text, s => AssetReference.TryParseParts(s) is { } parts ? to(parts) : null);
+        }
+        catch (Exception ex) when (ex is TomlSyntaxError or InvalidOperationException)
+        {
+            throw new IcicleError(IcicleErrorCodes.BadState, $"Cannot rewrite the references in \"{File}\": {ex.Message}");
+        }
+    }
+}
+
+/// <summary>A line of the Game's code.</summary>
+public sealed record CodeLine(string File, int Line);
+
+/// <summary>
+/// A reference that names no Asset, or a file that shares its Asset Id or cannot be read (no <see cref="Ref"/>).
+/// <see cref="Path"/> is the file named, or where its id was last; <see cref="Fix"/> the reference to write instead.
+/// </summary>
+public sealed record BrokenAssetRef(
+    string File,
+    string? Ref,
+    string Reason,
+    int? Line = null,
+    string? Path = null,
+    string? Fix = null,
+    IReadOnlyList<string>? Candidates = null,
+    string? Problem = null);
+
+/// <summary>Finds broken references, and code that names files.</summary>
+internal static partial class AssetRefScan
+{
+    // A reference by Asset Id as a string in code holds it, unless the string is put together at run time.
+    [GeneratedRegex("""(?<![\w.-])(?>[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+:[a-z0-9]{10}(?:#[^"'\s{}]*)?)(?![\w.{-])""")]
+    private static partial Regex CodeRefRegex();
+
+    /// <summary>The Asset Path of the file a reference's target names; null for an Asset Id that names none or several.</summary>
+    public static string? FileOf(AssetStore store, string target) =>
+        AssetId.IsValid(target) ? store.Index.PathOf(target) : target;
+
+    /// <summary>The lines of the Game's code, with their text, that <paramref name="match"/> takes.</summary>
+    public static async Task<IReadOnlyList<(CodeLine Line, string Text)>> CodeLinesAsync(
+        AssetStore store, IEnumerable<string> files, Func<string, bool> match)
+    {
+        var found = new List<(CodeLine, string)>();
+        foreach (var file in files)
+        {
+            if (!CodeAssetKinds.ScriptExtensions.Any(ending => AssetId.EndsIn(file, ending))) continue;
+            var number = 0;
+            foreach (var line in (await store.ReadTextOrEmptyAsync(file).ConfigureAwait(false)).Split('\n'))
+            {
+                number++;
+                if (match(line)) found.Add((new CodeLine(file, number), line));
+            }
+        }
+        return found;
+    }
+
+    public static async Task<IReadOnlyList<BrokenAssetRef>> FindBrokenAsync(AssetStore store)
+    {
+        store.RefreshIds();
+        var files = new SortedSet<string>(await store.ListFilesAsync().ConfigureAwait(false), StringComparer.Ordinal);
+        // The kind of each Asset a source file makes, by name; null for a file whose import fails, which says so itself.
+        var made = new Dictionary<string, Dictionary<string, string>?>(StringComparer.Ordinal);
+
+        async Task<Dictionary<string, string>?> MadeOfAsync(string file)
+        {
+            if (store.FindImporterForFile(file) is not { } importer) return [];
+            if (made.TryGetValue(file, out var known)) return known;
+            var result = (await store.ImportFileAsync(file).ConfigureAwait(false))?.Result;
+            return made[file] = result?.Assets.Keys.ToDictionary(static n => n, importer.ResolveKind, StringComparer.Ordinal);
+        }
+
+        async Task<BrokenAssetRef?> CheckAsync(string file, int? line, string reference)
+        {
+            var (kind, target, name) = AssetReference.TryParseParts(reference)!;
+            BrokenAssetRef Broken(string reason, string? path = null, IReadOnlyList<string>? candidates = null) =>
+                new(file, reference, reason, line, path, Candidates: candidates);
+
+            if (store.FindKind(kind) is null) return Broken("unknown_kind");
+            if (FileOf(store, target) is not { } path)
+            {
+                var holders = store.Index.HoldersOf(target);
+                return holders.Count > 1 ? Broken("duplicate_id", candidates: holders) : Broken("unknown_id", store.Index.LastPathOf(target));
+            }
+            if (!files.Contains(path)) return Broken("missing_file", path);
+            if (name.Length > 0)
+            {
+                if (await MadeOfAsync(path).ConfigureAwait(false) is { } assets)
+                {
+                    if (!assets.TryGetValue(name[1..], out var makes))
+                        return Broken("missing_asset", path, [.. assets.Keys.Where(static n => n.Length > 0).Select(static n => $"#{n}").Order(StringComparer.Ordinal)]);
+                    if (makes != kind) return Broken("wrong_kind", path);
+                }
+            }
+            else if (store.FindKindForFile(path) is { } owner)
+            {
+                if (owner.Id != kind) return Broken("wrong_kind", path);
+            }
+            else if (store.FindImporterForFile(path) is not { } importer)
+            {
+                return Broken("missing_asset", path);
+            }
+            else if (!importer.Produces.Contains(kind, StringComparer.Ordinal))
+            {
+                return Broken("wrong_kind", path);
+            }
+            if (path != target || store.IdHolderOf(path) is null) return null;
+            var fix = store.CanonicalRef(reference);
+            return Broken("path_ref", path) with { Fix = fix == reference ? null : fix };
+        }
+
+        var broken = new List<BrokenAssetRef>();
+        foreach (var id in store.Index.Duplicates())
+        {
+            var holders = store.Index.HoldersOf(id);
+            broken.AddRange(holders.Select(file => new BrokenAssetRef(file, id, "duplicate_id", Candidates: holders)));
+        }
+        foreach (var holder in await RefHolder.ReadAllAsync(store).ConfigureAwait(false))
+        {
+            foreach (var reference in holder.Refs)
+                if (await CheckAsync(holder.File, null, reference).ConfigureAwait(false) is { } bad) broken.Add(bad);
+            if (holder.Problem is { } problem) broken.Add(new BrokenAssetRef(holder.File, null, "unreadable", Problem: problem));
+        }
+        foreach (var (at, text) in await CodeLinesAsync(store, files, CodeRefRegex().IsMatch).ConfigureAwait(false))
+        {
+            foreach (Match match in CodeRefRegex().Matches(text))
+            {
+                if (AssetReference.TryParseParts(match.Value) is { } parts && store.FindKind(parts.Kind) is not null && AssetId.IsValid(parts.Target) &&
+                    await CheckAsync(at.File, at.Line, match.Value).ConfigureAwait(false) is { } bad)
+                {
+                    broken.Add(bad);
+                }
+            }
+        }
+        return broken;
+    }
+}
