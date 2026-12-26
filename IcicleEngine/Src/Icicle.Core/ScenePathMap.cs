@@ -18,15 +18,12 @@ internal enum ScenePathSource
 
 /// <summary>
 /// What one relative Scene Id path refers to: the nested Scene Instances it is inside (<see cref="Owners"/>, as paths,
-/// outermost first), where it comes from, and its definition before the map's overrides: <see cref="Components"/> at
-/// current versions, plus the Components they require without listing them.
+/// outermost first), where it comes from, and its definition before the map's overrides: the <see cref="Components"/> it
+/// lists, at current versions.
 /// </summary>
 internal sealed record ScenePath(string Path, ScenePathSource Source, IReadOnlyList<string> Owners, int AddedIndex = -1)
 {
-    private static readonly IReadOnlySet<string> None = new HashSet<string>(StringComparer.Ordinal);
-
     public JsonObject Components { get; init; } = [];
-    public IReadOnlySet<string> ImplicitRequired { get; init; } = None;
 
     /// <summary>True unless the overrides add this very Entity; inside an instance they add, that instance's Scene defines it.</summary>
     public bool InBase => Source != ScenePathSource.AddedEntity;
@@ -34,9 +31,6 @@ internal sealed record ScenePath(string Path, ScenePathSource Source, IReadOnlyL
     /// <summary>True when this path is <paramref name="owner"/> or, by its own owner chain, inside it.</summary>
     public bool IsAtOrUnder(string owner) =>
         string.Equals(Path, owner, StringComparison.Ordinal) || Owners.Contains(owner, StringComparer.Ordinal);
-
-    /// <summary>True when the definition holds the Component, listed or required without being listed.</summary>
-    public bool Defines(string componentId) => Components.ContainsKey(componentId) || ImplicitRequired.Contains(componentId);
 }
 
 /// <summary>
@@ -429,15 +423,13 @@ internal sealed class ScenePathMap
                 : _variantOwn?.Contains(relPath) == true ? ScenePathSource.Variant
                 : ScenePathSource.Base;
             var migrated = new JsonObject();
-            var implicitRequired = new HashSet<string>(StringComparer.Ordinal);
             foreach (var (cid, raw) in comps)
             {
                 if (_versions is null || !_versions.TryGetValue(cid, out var info)) continue;
                 var (c, version) = info;
                 migrated[cid] = ValueCodec.Migrate(version, c.Version, c.Migrations, raw);
-                foreach (var req in ValueCodec.RequiredBy(c)) implicitRequired.Add(req.Id);
             }
-            return new ScenePath(prefix + relPath, source, owners) { Components = migrated, ImplicitRequired = implicitRequired };
+            return new ScenePath(prefix + relPath, source, owners) { Components = migrated };
         }
 
         // What the overrides make of an instance wins over what this document says it is.
@@ -460,11 +452,7 @@ internal sealed class ScenePathMap
         {
             var compById = SceneOverrides.BuildComponentMap(world.Registry);
             var comps = Entry(id, Entities()[id]).Components;
-            SceneOverrides.ApplyEntityOverrideInPlace(world, compById, comps, overrides.Entities[id], (cid, raw) =>
-            {
-                var c = compById[cid];
-                return ValueCodec.Migrate(overrides.Versions.GetValueOrDefault(cid, c.Version), c.Version, c.Migrations, raw);
-            }, [], $"overrides.entities.{id}");
+            overrides.Entities[id].Migrated(compById, overrides.Versions).ApplyTo(comps, compById, world, $"overrides.entities.{id}");
             return comps;
         }
 

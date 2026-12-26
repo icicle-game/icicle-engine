@@ -1102,7 +1102,7 @@ _Avoid_: Preview（那是截图内联返回的缩小图）, Icon, Snapshot
 _Avoid_: Prefab instance, Nested scene, Model
 
 **Scene Overrides**:
-挂在 Scene Instance 根 Entity 上的不可变状态数据（`icicle.SceneOverrides`），按相对 Scene Id 路径确定性地记录对子树实体的组件改写、新增、移除以及实体的级联移除与附加子实体，支持多层嵌套折叠；清空后自动移除组件以还原精确的 World Hash。
+挂在 Scene Instance 根 Entity 上的不可变状态数据（`icicle.SceneOverrides`），按相对 Scene Id 路径确定性地记录对子树实体的组件改写、新增、移除以及实体的级联移除与附加子实体，支持多层嵌套折叠，折叠后的结果与由内到外逐层应用相同；清空后自动移除组件以还原精确的 World Hash。
 _Avoid_: Prefab overrides, Property overrides, Instance delta
 
 **Scene Variant**:
