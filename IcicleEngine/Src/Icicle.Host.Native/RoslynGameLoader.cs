@@ -10,10 +10,15 @@ using System.Runtime.Loader;
 using Icicle.Generators;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 #endif
 
 namespace Icicle.Host.Native;
+
+/// <summary>
+/// The member that creates a Game's <see cref="IPlugin"/>: its CLR type name (with <c>+</c> for nested types), the member name
+/// (<c>CreatePlugin</c>, <c>Default</c> or <c>.ctor</c>), and the C# expression a published build calls it by.
+/// </summary>
+public sealed record GameEntry(string Type, string Member, string Expression);
 
 /// <summary>One loaded revision of a Game <see cref="IPlugin"/> with its tracked source files and unload hook.</summary>
 public sealed class LoadedGameRevision : IDisposable
@@ -50,13 +55,6 @@ public sealed class LoadedGameRevision : IDisposable
     private static readonly IReadOnlyDictionary<string, string> EmptyFiles =
         new Dictionary<string, string>(StringComparer.Ordinal);
 }
-
-/// <summary>A Project opened with a statically linked <see cref="IPlugin"/> (works under AOT compilation).</summary>
-public sealed record BundledProject(
-    OpenedProject Project,
-    IPlugin Game,
-    IReadOnlyList<AssetMount> Mounts,
-    string? StartSceneFile);
 
 /// <summary>Opens Projects and loads Game plugins from static bindings or dynamic C# sources.</summary>
 public static class GameLoader
@@ -119,106 +117,20 @@ public static class GameLoader
         return Path.GetFullPath(path, project.Root);
     }
 
-    /// <summary>
-    /// Opens the Project at <paramref name="dir"/> bound directly to a statically compiled <paramref name="game"/>
-    /// plugin without dynamic source compilation (supported under <c>PublishAot=true</c>).
-    /// </summary>
-    public static async Task<BundledProject> OpenBundledProjectAsync(
-        string dir,
-        IPlugin game,
-        bool baked = true,
-        string? assetsOverride = null,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(game);
-        var project = await OpenProjectAsync(dir, baked: baked && assetsOverride is null, cancellationToken).ConfigureAwait(false)
-            ?? throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                $"\"{dir}\" is not a Project directory.",
-                hint: ProjectManifestCodec.NoProjectManifestHint);
-
-        var mounts = project.Baked
-            ? AssetMounts.ContentMounts(project.Root, project.Manifest)
-            : AssetMounts.ProjectMounts(project.Root, project.Manifest, assetsOverride is null ? null : Path.GetFullPath(assetsOverride));
-        var startScene = await project.GetStartScenePathAsync().ConfigureAwait(false);
-        var startSceneFile = startScene is null
-            ? null
-            : (project.Baked ? startScene : SceneFileOf(project, startScene));
-        return new BundledProject(project, game, mounts, startSceneFile);
-    }
-
-    /// <summary>Loads a Game <see cref="IPlugin"/> from a C# source directory or single <c>.cs</c> file.</summary>
+    /// <summary>Compiles <paramref name="source"/> and creates its Game <see cref="IPlugin"/>.</summary>
     public static LoadedGameRevision LoadFromSource(
-        string codeRootOrFile,
-        string? entryScriptPath = null,
+        GameSource source,
         int revision = 1,
         CodeRevisionTracker? tracker = null)
     {
 #if ICICLE_ROSLYN
-        return RoslynGameLoader.Load(codeRootOrFile, entryScriptPath, revision, tracker);
+        return RoslynGameLoader.Load(source, revision, tracker);
 #else
-        var stamps = CollectSourceStamps(codeRootOrFile, entryScriptPath);
-        tracker?.Record(revision, stamps);
         throw new IcicleError(
             IcicleErrorCodes.BadState,
             "Dynamic C# compilation is unavailable in ahead-of-time published builds.",
-            hint: "Supply a compiled IPlugin via GameLoader.OpenBundledProjectAsync.");
+            hint: "Pass the compiled Game as an IPlugin.");
 #endif
-    }
-
-    internal static Dictionary<string, string> CollectSourceStamps(string codeRootOrFile, string? entryScriptPath)
-    {
-        var files = new Dictionary<string, string>(StringComparer.Ordinal);
-        var full = Path.GetFullPath(codeRootOrFile);
-        if (File.Exists(full))
-        {
-            files[full] = CodeRevisionTracker.StampOf(full);
-            return files;
-        }
-        if (Directory.Exists(full))
-        {
-            WalkCsFiles(full, files);
-        }
-        if (!string.IsNullOrEmpty(entryScriptPath))
-        {
-            var entryFull = Path.GetFullPath(entryScriptPath);
-            files.TryAdd(entryFull, CodeRevisionTracker.StampOf(entryFull));
-        }
-        return files;
-    }
-
-    /// <summary>Collects sorted <c>.cs</c> source files under <paramref name="codeDir"/>, skipping hidden, <c>bin</c>, and <c>obj</c> directories.</summary>
-    public static IReadOnlyList<string> CollectCSharpSources(string codeDir)
-    {
-        if (string.IsNullOrEmpty(codeDir) || !Directory.Exists(codeDir))
-            return [];
-        var files = new Dictionary<string, string>(StringComparer.Ordinal);
-        WalkCsFiles(codeDir, files);
-        var list = files.Keys.ToList();
-        list.Sort(StringComparer.Ordinal);
-        return list;
-    }
-
-    private static void WalkCsFiles(string dir, Dictionary<string, string> files)
-    {
-        var entries = new DirectoryInfo(dir).GetFileSystemInfos();
-        Array.Sort(entries, static (a, b) => string.CompareOrdinal(a.Name, b.Name));
-        foreach (var entry in entries)
-        {
-            if (entry is DirectoryInfo sub)
-            {
-                if (!AssetId.IsPassedOver(sub.Name) &&
-                    !string.Equals(sub.Name, "bin", StringComparison.Ordinal) &&
-                    !string.Equals(sub.Name, "obj", StringComparison.Ordinal))
-                {
-                    WalkCsFiles(sub.FullName, files);
-                }
-            }
-            else if (entry is FileInfo file && file.Name.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
-            {
-                files[file.FullName] = $"{file.LastWriteTimeUtc.Ticks}:{file.Length}";
-            }
-        }
     }
 
     private static async Task<string> ReadProjectTextAsync(string root, string relative, CancellationToken ct)
@@ -237,19 +149,22 @@ public static class GameLoader
 
 #if ICICLE_ROSLYN
 /// <summary>
-/// Compiles a Project's <c>.cs</c> files in-memory with Roslyn into a collectible
-/// <see cref="AssemblyLoadContext"/> so each <see cref="NativeAppHost.RebuildAsync"/> can hot-reload
-/// and unload earlier revisions.
+/// Decides how a Game's <c>.cs</c> files compile and which member is its entry. <see cref="Load"/> compiles them in memory
+/// into a collectible <see cref="AssemblyLoadContext"/>, so each <see cref="NativeAppHost.RebuildAsync"/> can hot-reload and
+/// unload earlier revisions; <see cref="FindEntry"/> answers the same entry for a published build.
 /// </summary>
 public static class RoslynGameLoader
 {
     private const int MaxCachedTrees = 2048;
 
-    private static readonly StringComparer PathComparer =
-        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-
     private static readonly CSharpParseOptions ParseOptions =
         new(LanguageVersion.Latest, DocumentationMode.None, SourceCodeKind.Regular);
+
+    private static readonly SyntaxTree ImplicitUsings = CSharpSyntaxTree.ParseText(
+        string.Concat(GameCompileSettings.ImplicitUsings.Select(static ns => $"global using {ns};\n")), ParseOptions);
+
+    private static readonly StringComparer PathComparer =
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
     private static ImmutableArray<ISourceGenerator> CreateGenerators() =>
         [new IcicleComponentGenerator().AsSourceGenerator(),
@@ -262,7 +177,7 @@ public static class RoslynGameLoader
     private static readonly ConcurrentDictionary<string, CachedSyntaxTree> s_treeCache = new(PathComparer);
 
     /// <summary>Returns a cached parsed <see cref="SyntaxTree"/> for <paramref name="filePath"/> keyed by file length and last-write timestamp.</summary>
-    public static SyntaxTree GetOrParseSyntaxTree(string filePath)
+    private static SyntaxTree GetOrParseSyntaxTree(string filePath)
     {
         var full = Path.GetFullPath(filePath);
         var info = new FileInfo(full);
@@ -280,266 +195,129 @@ public static class RoslynGameLoader
     }
 
     /// <summary>
-    /// Discovers a zero-reflection C# expression creating the Project's Game <see cref="IPlugin"/>
-    /// (<c>CreatePlugin()</c>, <c>Default</c>, or parameterless constructor) using Roslyn syntax trees
-    /// so comments, string literals, and nested or block-scoped namespaces never produce false matches.
+    /// Finds the entry of the Game: an accessible static <c>CreatePlugin()</c>, else a static <c>Default</c>, else a class with
+    /// a parameterless constructor, each of a type that implements <see cref="IPlugin"/>. A type named after the entry script
+    /// (<c>Game</c> or <c>GamePlugin</c> for <c>Game.cs</c>) goes before all others.
     /// </summary>
-    public static string DiscoverEntryExpression(
-        IReadOnlyList<string> sourceFiles,
-        string? entryScriptPath = null) =>
-        DiscoverEntryTarget(sourceFiles, entryScriptPath).Expr;
-
-    /// <summary>
-    /// Discovers the Game <see cref="IPlugin"/> entry point as a CLR reflection type name (with <c>+</c> for nested types),
-    /// member name (<c>CreatePlugin</c>, <c>Default</c>, or <c>.ctor</c>), and static C# instantiation expression.
-    /// </summary>
-    public static (string ReflectionType, string Member, string Expr) DiscoverEntryTarget(
-        IReadOnlyList<string> sourceFiles,
-        string? entryScriptPath = null)
+    public static GameEntry FindEntry(GameSource source)
     {
-        ArgumentNullException.ThrowIfNull(sourceFiles);
-        var stem = string.IsNullOrEmpty(entryScriptPath) ? null : Path.GetFileNameWithoutExtension(entryScriptPath);
-        var candidates = new List<(int Priority, string TypeName, string ReflectionType, string Member, string Expr)>();
+        ArgumentNullException.ThrowIfNull(source);
+        return FindEntry(CreateCompilation(source, source.CollectFiles(), "IcicleGame"), source);
+    }
 
-        foreach (var file in sourceFiles)
+    private static GameEntry FindEntry(CSharpCompilation compilation, GameSource source)
+    {
+        var pluginType = compilation.GetTypeByMetadataName(typeof(IPlugin).FullName!)
+            ?? throw new IcicleError(IcicleErrorCodes.BadState, $"Cannot find Icicle.Core.dll in \"{AppContext.BaseDirectory}\".");
+        bool IsPlugin(ITypeSymbol type) =>
+            SymbolEqualityComparer.Default.Equals(type, pluginType) || type.AllInterfaces.Contains(pluginType, SymbolEqualityComparer.Default);
+        bool IsAccessible(ISymbol symbol) => compilation.IsSymbolAccessibleWithin(symbol, compilation.Assembly);
+
+        var stem = Path.GetFileNameWithoutExtension(source.EntryScript);
+        var candidates = new List<(int Priority, GameEntry Entry)>();
+        foreach (var type in TypesIn(compilation.Assembly.GlobalNamespace))
         {
-            if (!File.Exists(file)) continue;
-            var root = GetOrParseSyntaxTree(file).GetRoot();
-            foreach (var typeDecl in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
+            if (type.IsGenericType || !IsAccessible(type)) continue;
+            var name = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            int rank;
+            GameEntry entry;
+            if (type.GetMembers("CreatePlugin").Any(m => m is IMethodSymbol { IsStatic: true, IsGenericMethod: false, Parameters.Length: 0 } method &&
+                    IsAccessible(method) && IsPlugin(method.ReturnType)))
             {
-                if (typeDecl is InterfaceDeclarationSyntax ||
-                    typeDecl.TypeParameterList is { Parameters.Count: > 0 } ||
-                    !IsAccessibleFromSameAssembly(typeDecl))
-                {
-                    continue;
-                }
-
-                var typeName = typeDecl.Identifier.ValueText;
-                var fqn = BuildGlobalTypeName(typeDecl);
-                var reflectionType = BuildReflectionTypeName(typeDecl);
-                var isEntryMatch = !string.IsNullOrEmpty(stem) &&
-                    (string.Equals(typeName, stem, StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(typeName, $"{stem}Plugin", StringComparison.OrdinalIgnoreCase));
-                var basePrio = isEntryMatch ? 0 : 10;
-
-                if (HasStaticCreatePlugin(typeDecl))
-                {
-                    candidates.Add((basePrio + 0, fqn, reflectionType, "CreatePlugin", $"{fqn}.CreatePlugin()"));
-                    continue;
-                }
-                if (HasStaticDefault(typeDecl))
-                {
-                    candidates.Add((basePrio + 1, fqn, reflectionType, "Default", $"{fqn}.Default"));
-                    continue;
-                }
-                if (!HasModifier(typeDecl.Modifiers, SyntaxKind.AbstractKeyword) &&
-                    !HasModifier(typeDecl.Modifiers, SyntaxKind.StaticKeyword) &&
-                    ImplementsIPlugin(typeDecl))
-                {
-                    candidates.Add((basePrio + 2, fqn, reflectionType, ".ctor", $"new {fqn}()"));
-                }
+                (rank, entry) = (0, new GameEntry(ReflectionName(type), "CreatePlugin", $"{name}.CreatePlugin()"));
             }
+            else if (type.GetMembers("Default").Any(m => m.IsStatic && m switch
+                {
+                    IPropertySymbol { GetMethod: { } getter } property => IsAccessible(getter) && IsPlugin(property.Type),
+                    IFieldSymbol field => IsAccessible(field) && IsPlugin(field.Type),
+                    _ => false,
+                }))
+            {
+                (rank, entry) = (1, new GameEntry(ReflectionName(type), "Default", $"{name}.Default"));
+            }
+            else if (type is { TypeKind: TypeKind.Class, IsAbstract: false } && IsPlugin(type) &&
+                type.InstanceConstructors.Any(c => c.Parameters.IsEmpty && IsAccessible(c)))
+            {
+                (rank, entry) = (2, new GameEntry(ReflectionName(type), ".ctor", $"new {name}()"));
+            }
+            else
+            {
+                continue;
+            }
+            var named = string.Equals(type.Name, stem, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(type.Name, $"{stem}Plugin", StringComparison.OrdinalIgnoreCase);
+            candidates.Add((named ? rank : rank + 10, entry));
         }
 
         if (candidates.Count == 0)
         {
             throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
-                $"Cannot find a Game IPlugin entry point in \"{entryScriptPath ?? "src"}\".",
-                hint: "Export `public static IPlugin CreatePlugin()`, `public static IPlugin Default`, or a public class implementing IPlugin.");
+                $"Cannot find the entry of the Game \"{source.EntryScript}\": no accessible type implements IPlugin or has a static CreatePlugin() or Default that returns one.",
+                hint: "Export `public static IPlugin CreatePlugin()`, `public static IPlugin Default`, or a public class implementing IPlugin with a parameterless constructor.");
         }
-
-        candidates.Sort(static (a, b) =>
-        {
-            var c = a.Priority.CompareTo(b.Priority);
-            return c != 0 ? c : string.CompareOrdinal(a.TypeName, b.TypeName);
-        });
-        var best = candidates[0];
-        return (best.ReflectionType, best.Member, best.Expr);
-    }
-
-    private static bool IsAccessibleFromSameAssembly(TypeDeclarationSyntax typeDecl)
-    {
-        for (SyntaxNode? cur = typeDecl; cur is not null; cur = cur.Parent)
-        {
-            if (cur is not TypeDeclarationSyntax td) continue;
-            var mods = td.Modifiers;
-            if (HasModifier(mods, SyntaxKind.FileKeyword))
-                return false;
-            var isNested = td.Parent is TypeDeclarationSyntax;
-            if (isNested &&
-                (HasModifier(mods, SyntaxKind.PrivateKeyword) ||
-                 (HasModifier(mods, SyntaxKind.ProtectedKeyword) && !HasModifier(mods, SyntaxKind.InternalKeyword)) ||
-                 (!HasModifier(mods, SyntaxKind.PublicKeyword) && !HasModifier(mods, SyntaxKind.InternalKeyword))))
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static bool IsAccessibleMember(SyntaxTokenList mods) =>
-        !HasModifier(mods, SyntaxKind.PrivateKeyword) &&
-        (HasModifier(mods, SyntaxKind.PublicKeyword) || HasModifier(mods, SyntaxKind.InternalKeyword));
-
-    private static bool HasModifier(SyntaxTokenList mods, SyntaxKind kind)
-    {
-        for (var i = 0; i < mods.Count; i++)
-        {
-            if (mods[i].IsKind(kind))
-                return true;
-        }
-        return false;
-    }
-
-    private static string BuildGlobalTypeName(TypeDeclarationSyntax typeDecl)
-    {
-        var parts = new List<string>(4);
-        for (SyntaxNode? cur = typeDecl; cur is not null; cur = cur.Parent)
-        {
-            if (cur is TypeDeclarationSyntax td)
-                parts.Add(td.Identifier.ValueText);
-            else if (cur is BaseNamespaceDeclarationSyntax ns)
-                parts.Add(ns.Name.ToString());
-        }
-        parts.Reverse();
-        return $"global::{string.Join('.', parts)}";
-    }
-
-    private static string BuildReflectionTypeName(TypeDeclarationSyntax typeDecl)
-    {
-        var types = new List<string>(2);
-        var namespaces = new List<string>(2);
-        for (SyntaxNode? cur = typeDecl; cur is not null; cur = cur.Parent)
-        {
-            if (cur is TypeDeclarationSyntax td)
-                types.Add(td.Identifier.ValueText);
-            else if (cur is BaseNamespaceDeclarationSyntax ns)
-                namespaces.Add(ns.Name.ToString());
-        }
-        types.Reverse();
-        namespaces.Reverse();
-        var typePart = string.Join('+', types);
-        return namespaces.Count == 0 ? typePart : $"{string.Join('.', namespaces)}.{typePart}";
-    }
-
-    private static bool IsPluginReturnType(TypeSyntax type) =>
-        RightmostIdentifier(type) is "IPlugin" or "PluginDefinition";
-
-    private static string? RightmostIdentifier(TypeSyntax type) => type switch
-    {
-        IdentifierNameSyntax id => id.Identifier.ValueText,
-        QualifiedNameSyntax q => q.Right.Identifier.ValueText,
-        AliasQualifiedNameSyntax a => a.Name.Identifier.ValueText,
-        _ => null,
-    };
-
-    private static bool HasStaticCreatePlugin(TypeDeclarationSyntax typeDecl)
-    {
-        foreach (var member in typeDecl.Members)
-        {
-            if (member is MethodDeclarationSyntax m &&
-                m.Identifier.ValueText == "CreatePlugin" &&
-                m.ParameterList.Parameters.Count == 0 &&
-                HasModifier(m.Modifiers, SyntaxKind.StaticKeyword) &&
-                IsAccessibleMember(m.Modifiers) &&
-                IsPluginReturnType(m.ReturnType))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static bool HasStaticDefault(TypeDeclarationSyntax typeDecl)
-    {
-        foreach (var member in typeDecl.Members)
-        {
-            if (member is PropertyDeclarationSyntax p &&
-                p.Identifier.ValueText == "Default" &&
-                HasModifier(p.Modifiers, SyntaxKind.StaticKeyword) &&
-                IsAccessibleMember(p.Modifiers) &&
-                IsPluginReturnType(p.Type))
-            {
-                return true;
-            }
-            if (member is FieldDeclarationSyntax f &&
-                HasModifier(f.Modifiers, SyntaxKind.StaticKeyword) &&
-                IsAccessibleMember(f.Modifiers) &&
-                IsPluginReturnType(f.Declaration.Type))
-            {
-                foreach (var v in f.Declaration.Variables)
-                {
-                    if (v.Identifier.ValueText == "Default")
-                        return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static bool ImplementsIPlugin(TypeDeclarationSyntax typeDecl)
-    {
-        if (typeDecl.BaseList is null) return false;
-        foreach (var bt in typeDecl.BaseList.Types)
-        {
-            if (RightmostIdentifier(bt.Type) == "IPlugin")
-                return true;
-        }
-        return false;
-    }
-
-    /// <summary>Compiles all <c>.cs</c> files under <paramref name="codeRootOrFile"/> and resolves the Game <see cref="IPlugin"/>.</summary>
-    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
-    [UnconditionalSuppressMessage("Trimming", "IL2072", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
-    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
-    [UnconditionalSuppressMessage("SingleFile", "IL3000", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
-    public static LoadedGameRevision Load(
-        string codeRootOrFile,
-        string? entryScriptPath = null,
-        int revision = 1,
-        CodeRevisionTracker? tracker = null)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(codeRootOrFile);
-        var stamps = GameLoader.CollectSourceStamps(codeRootOrFile, entryScriptPath);
-        tracker?.Record(revision, stamps);
-
-        var sourcePaths = stamps
-            .Where(static kv => kv.Value != "none")
-            .Select(static kv => kv.Key)
-            .OrderBy(static p => p, StringComparer.Ordinal)
-            .ToArray();
-
-        if (sourcePaths.Length == 0)
+        var first = candidates.Min(static c => c.Priority);
+        var best = candidates.Where(c => c.Priority == first).Select(static c => c.Entry).ToArray();
+        if (best.Length > 1)
         {
             throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
-                $"Cannot load the Game \"{entryScriptPath ?? codeRootOrFile}\": no .cs source files were found.");
+                $"Cannot choose the entry of the Game \"{source.EntryScript}\" between {string.Join(" and ", best.Select(static e => e.Expression).Order(StringComparer.Ordinal))}.",
+                hint: $"Name the entry type {stem} after the script, or give it a static CreatePlugin().");
         }
+        return best[0];
+    }
 
-        if (!string.IsNullOrEmpty(entryScriptPath))
+    private static IEnumerable<INamedTypeSymbol> TypesIn(INamespaceOrTypeSymbol container)
+    {
+        foreach (var member in container.GetMembers())
         {
-            var entryFull = Path.GetFullPath(entryScriptPath);
-            if (!File.Exists(entryFull))
-            {
-                throw new IcicleError(
-                    IcicleErrorCodes.InvalidInput,
-                    $"Cannot load the Game \"{entryScriptPath}\": file does not exist.");
-            }
+            if (member is not INamespaceOrTypeSymbol inner || inner is INamedTypeSymbol { IsFileLocal: true }) continue;
+            if (inner is INamedTypeSymbol type) yield return type;
+            foreach (var nested in TypesIn(inner)) yield return nested;
         }
+    }
 
-        var trees = new SyntaxTree[sourcePaths.Length];
-        for (var i = 0; i < sourcePaths.Length; i++)
-            trees[i] = GetOrParseSyntaxTree(sourcePaths[i]);
+    private static string ReflectionName(INamedTypeSymbol type) =>
+        type.ContainingType is { } outer ? $"{ReflectionName(outer)}+{type.MetadataName}"
+        : type.ContainingNamespace.IsGlobalNamespace ? type.MetadataName
+        : $"{NamespaceName(type.ContainingNamespace)}.{type.MetadataName}";
 
-        Compilation compilation = CSharpCompilation.Create(
-            $"IcicleGame_Rev{revision}_{Guid.NewGuid():N}",
-            trees,
+    private static string NamespaceName(INamespaceSymbol ns) =>
+        ns.ContainingNamespace.IsGlobalNamespace ? ns.MetadataName : $"{NamespaceName(ns.ContainingNamespace)}.{ns.MetadataName}";
+
+    private static CSharpCompilation CreateCompilation(GameSource source, IEnumerable<string> files, string assemblyName)
+    {
+        if (!File.Exists(source.EntryScript))
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"Cannot load the Game \"{source.EntryScript}\": file does not exist.");
+        }
+        return CSharpCompilation.Create(
+            assemblyName,
+            [ImplicitUsings, .. files.Select(GetOrParseSyntaxTree)],
             CollectMetadataReferences(),
             new CSharpCompilationOptions(
                 OutputKind.DynamicallyLinkedLibrary,
                 optimizationLevel: OptimizationLevel.Debug,
+                allowUnsafe: true,
                 nullableContextOptions: NullableContextOptions.Enable));
+    }
+
+    /// <summary>Compiles <paramref name="source"/> and creates its Game <see cref="IPlugin"/>.</summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
+    [UnconditionalSuppressMessage("SingleFile", "IL3000", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
+    public static LoadedGameRevision Load(
+        GameSource source,
+        int revision = 1,
+        CodeRevisionTracker? tracker = null)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        var stamps = source.CollectStamps();
+        tracker?.Record(revision, stamps);
+        var game = CreateCompilation(source, stamps.Keys.Order(StringComparer.Ordinal), $"IcicleGame_Rev{revision}_{Guid.NewGuid():N}");
+        Compilation compilation = game;
 
         GeneratorDriver driver;
         try
@@ -558,7 +336,7 @@ public static class RoslynGameLoader
         {
             throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
-                $"Cannot compile the Game \"{entryScriptPath ?? codeRootOrFile}\":\n{string.Join('\n', generatorDiagnostics)}");
+                $"Cannot compile the Game \"{source.EntryScript}\":\n{string.Join('\n', generatorDiagnostics)}");
         }
 
         using var peStream = new MemoryStream();
@@ -572,7 +350,7 @@ public static class RoslynGameLoader
                 .ToArray();
             throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
-                $"Cannot compile the Game \"{entryScriptPath ?? codeRootOrFile}\":\n{string.Join('\n', errors)}");
+                $"Cannot compile the Game \"{source.EntryScript}\":\n{string.Join('\n', errors)}");
         }
 
         peStream.Position = 0;
@@ -582,10 +360,7 @@ public static class RoslynGameLoader
         try
         {
             var assembly = alc.LoadFromStream(peStream, pdbStream);
-            var stem = !string.IsNullOrEmpty(entryScriptPath)
-                ? Path.GetFileNameWithoutExtension(entryScriptPath)
-                : (File.Exists(codeRootOrFile) ? Path.GetFileNameWithoutExtension(codeRootOrFile) : null);
-            var plugin = DiscoverPlugin(assembly, stem, entryScriptPath ?? codeRootOrFile);
+            var plugin = CreatePlugin(assembly, FindEntry(game, source), source);
             return new LoadedGameRevision(plugin, revision, stamps, alc.Unload)
             {
                 GeneratorWarnings = generatorDiagnostics.Where(static d => d.Severity == DiagnosticSeverity.Warning)
@@ -689,102 +464,19 @@ public static class RoslynGameLoader
         }
     }
 
-    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
-    [UnconditionalSuppressMessage("Trimming", "IL2072", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
-    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
-    private static IPlugin DiscoverPlugin(Assembly assembly, string? entryStem, string label)
+    private static IPlugin CreatePlugin(Assembly assembly, GameEntry entry, GameSource source)
     {
-        var candidates = new List<(Type Type, int Priority, Func<IPlugin> Create)>();
-        const BindingFlags staticFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
-
-        foreach (var type in assembly.GetTypes())
-        {
-            if (type.IsGenericTypeDefinition || !SplitGameLoader.IsSameAssemblyAccessibleType(type))
-                continue;
-
-            var nameMatch = !string.IsNullOrEmpty(entryStem) &&
-                (string.Equals(type.Name, entryStem, StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(type.Name, $"{entryStem}Plugin", StringComparison.OrdinalIgnoreCase));
-            var basePrio = nameMatch ? 0 : 10;
-
-            var createMethod = type.GetMethod("CreatePlugin", staticFlags, binder: null, Type.EmptyTypes, null);
-            if (createMethod is not null &&
-                SplitGameLoader.IsSameAssemblyAccessible(createMethod) &&
-                typeof(IPlugin).IsAssignableFrom(createMethod.ReturnType))
-            {
-                candidates.Add((type, basePrio + 0, () =>
-                    (IPlugin)(createMethod.Invoke(null, null)
-                        ?? throw new InvalidOperationException($"{type.FullName}.CreatePlugin() returned null."))));
-                continue;
-            }
-
-            var defaultProp = type.GetProperty("Default", staticFlags);
-            if (defaultProp is { GetMethod: { } getter } &&
-                SplitGameLoader.IsSameAssemblyAccessible(getter) &&
-                getter.GetParameters().Length == 0 &&
-                typeof(IPlugin).IsAssignableFrom(defaultProp.PropertyType))
-            {
-                candidates.Add((type, basePrio + 1, () =>
-                    (IPlugin)(defaultProp.GetValue(null)
-                        ?? throw new InvalidOperationException($"{type.FullName}.Default was null."))));
-                continue;
-            }
-
-            var defaultField = type.GetField("Default", staticFlags);
-            if (defaultField is not null &&
-                SplitGameLoader.IsSameAssemblyAccessible(defaultField) &&
-                typeof(IPlugin).IsAssignableFrom(defaultField.FieldType))
-            {
-                candidates.Add((type, basePrio + 1, () =>
-                    (IPlugin)(defaultField.GetValue(null)
-                        ?? throw new InvalidOperationException($"{type.FullName}.Default was null."))));
-                continue;
-            }
-
-            if (!type.IsAbstract && !type.IsInterface && typeof(IPlugin).IsAssignableFrom(type))
-            {
-                var ctor = type.GetConstructor(
-                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
-                    binder: null,
-                    Type.EmptyTypes,
-                    null);
-                if (ctor is not null && SplitGameLoader.IsSameAssemblyAccessible(ctor))
-                {
-                    candidates.Add((type, basePrio + 2, () => (IPlugin)ctor.Invoke(null)));
-                }
-            }
-        }
-
-        if (candidates.Count == 0)
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                $"Cannot load the Game \"{label}\": no type implements IPlugin or exports static CreatePlugin() / Default.");
-        }
-
-        candidates.Sort(static (a, b) =>
-        {
-            var cmp = a.Priority.CompareTo(b.Priority);
-            return cmp != 0 ? cmp : string.CompareOrdinal(a.Type.FullName, b.Type.FullName);
-        });
-
         try
         {
-            return candidates[0].Create();
-        }
-        catch (TargetInvocationException ex) when (ex.InnerException is not null)
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                $"Cannot load the Game \"{label}\": {ex.InnerException.Message}",
-                innerException: ex.InnerException);
+            return SplitGameLoader.InstantiateEntry(assembly, entry.Type, entry.Member);
         }
         catch (Exception ex) when (ex is not IcicleError)
         {
+            var cause = ex is TargetInvocationException { InnerException: { } inner } ? inner : ex;
             throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
-                $"Cannot load the Game \"{label}\": {ex.Message}",
-                innerException: ex);
+                $"Cannot load the Game \"{source.EntryScript}\": {cause.Message}",
+                innerException: cause);
         }
     }
 

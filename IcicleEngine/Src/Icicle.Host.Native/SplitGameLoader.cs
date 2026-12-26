@@ -71,11 +71,7 @@ public static class SplitGameLoader
         {
             var entrySimple = Path.GetFileNameWithoutExtension(entry.Assembly);
             var entryAsm = alc.LoadFromAssemblyName(new AssemblyName(entrySimple));
-            var type = entryAsm.GetType(entry.Type, throwOnError: false, ignoreCase: false)
-                ?? throw new InvalidDataException($"Entry type \"{entry.Type}\" was not found in \"{entry.Assembly}\".");
-
-            IPlugin plugin = InstantiateEntry(type, entry.Member);
-            return new LoadedSplitGame(plugin, alc, entry.Assembly);
+            return new LoadedSplitGame(InstantiateEntry(entryAsm, entry.Type, entry.Member), alc, entry.Assembly);
         }
         catch
         {
@@ -84,13 +80,13 @@ public static class SplitGameLoader
         }
     }
 
-    internal static bool IsSameAssemblyAccessible(MethodBase method) =>
+    private static bool IsSameAssemblyAccessible(MethodBase method) =>
         method.IsPublic || method.IsAssembly || method.IsFamilyOrAssembly;
 
-    internal static bool IsSameAssemblyAccessible(FieldInfo field) =>
+    private static bool IsSameAssemblyAccessible(FieldInfo field) =>
         field.IsPublic || field.IsAssembly || field.IsFamilyOrAssembly;
 
-    internal static bool IsSameAssemblyAccessibleType(Type type)
+    private static bool IsSameAssemblyAccessibleType(Type type)
     {
         for (Type? cur = type; cur is not null; cur = cur.DeclaringType)
         {
@@ -103,10 +99,15 @@ public static class SplitGameLoader
         return true;
     }
 
+    /// <summary>Creates the <see cref="IPlugin"/> of the entry <paramref name="member"/> of the type named <paramref name="typeName"/>.</summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Entry type resides in an unstripped customer assembly.")]
     [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "Entry type resides in an unstripped customer assembly.")]
-    [UnconditionalSuppressMessage("Trimming", "IL2067", Justification = "Entry type constructor is invoked only in split-mode hosts.")]
-    private static IPlugin InstantiateEntry(Type type, string member)
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "Entry type resides in an unstripped customer assembly.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2067", Justification = "Entry type constructor is invoked only on dynamically loaded Games.")]
+    internal static IPlugin InstantiateEntry(Assembly assembly, string typeName, string member)
     {
+        var type = assembly.GetType(typeName, throwOnError: false, ignoreCase: false)
+            ?? throw new InvalidDataException($"Entry type \"{typeName}\" was not found in \"{assembly.GetName().Name}\".");
         if (!IsSameAssemblyAccessibleType(type))
             throw new InvalidDataException($"Entry type \"{type.FullName}\" is not accessible.");
 

@@ -298,7 +298,7 @@ public sealed class LaunchForwardingTests : IDisposable
             }
             """);
 
-        using var rev = GameLoader.LoadFromSource(file, file);
+        using var rev = GameLoader.LoadFromSource(GameSource.OfFile(file));
         Assert.Equal("game.multiref", rev.Plugin.Name);
     }
 
