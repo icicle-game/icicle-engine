@@ -588,6 +588,7 @@ public sealed class AudioRuntimeAndProtocolTests
     [Theory]
     [InlineData("gain", float.NaN)]
     [InlineData("pitch", float.PositiveInfinity)]
+    [InlineData("time", float.NaN)]
     [InlineData("maxDistance", float.PositiveInfinity)]
     [InlineData("position", float.NaN)]
     public async Task AnAudioSourceWithANumberThatIsNotFiniteStopsAndIsReportedOnce(string what, float value)
@@ -614,6 +615,36 @@ public sealed class AudioRuntimeAndProtocolTests
         Assert.Equal("playing", app.World.Get(sound, AudioComponents.AudioSource)!["state"]);
         app.Step(0.1);
         Assert.Single(fake.Played);
+    }
+
+    [Theory]
+    [InlineData("gain", float.NaN)]
+    [InlineData("position", float.NegativeInfinity)]
+    public async Task AnAudioListenerWithANumberThatIsNotFiniteIsReportedAndNotUsed(string what, float value)
+    {
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 48_000) });
+        var fake = new FakeAudioBackend();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [new PluginDefinition("test.files", register: [mem]), TransformPlugin.Instance, AudioPlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+        var clip = app.Assets.Load("icicle.audio:a.wav");
+        await app.Assets.SettledAsync();
+        ComponentInit Place(float x) => CoreComponents.Transform.Init(("translation", new[] { x, 0f, 0f }));
+        var listener = app.World.Spawn(
+            Place(what == "position" ? value : 3f),
+            AudioComponents.AudioListener.Init(("gain", what == "gain" ? value : 1f)));
+        app.World.Spawn(AudioComponents.AudioSource.Init(("clip", clip), ("flags", (uint)(AudioSourceFlags.Loop | AudioSourceFlags.Autoplay))));
+
+        var error = Assert.ThrowsAny<Exception>(() => app.Step(0.1)).ToString();
+        Assert.Contains($"AudioListener on entity {listener} is not used: its {what} is not a finite number", error, StringComparison.Ordinal);
+        Assert.Empty(fake.Listeners);
+        Assert.Single(fake.Played);
+
+        app.World.Insert(listener, Place(3f));
+        app.World.Insert(listener, AudioComponents.AudioListener.Init(("gain", 1f)));
+        app.Step(0.1);
+        Assert.Equal((3f, 0f, 0f), Assert.Single(fake.Listeners).Position);
     }
 
     [Fact]

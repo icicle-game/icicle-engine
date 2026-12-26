@@ -78,8 +78,8 @@ internal sealed class PhysicsSyncState
     public HashSet<Entity> TouchedCharacters { get; } = [];
     public Dictionary<Entity, TrackedBody> Bodies { get; } = [];
     public HashSet<Entity> Kinematics { get; } = [];
-    public Dictionary<Entity, (string Reason, Vector3 Scale)> RefusedBodies { get; } = [];
-    public Dictionary<Entity, (string Reason, Vector3 Scale)> RefusedCharacters { get; } = [];
+    public Dictionary<Entity, (string Reason, Vector3 Translation, Vector3 Scale)> RefusedBodies { get; } = [];
+    public Dictionary<Entity, (string Reason, Vector3 Translation, Vector3 Scale)> RefusedCharacters { get; } = [];
     public HashSet<Entity> PendingJoints { get; } = [];
     public TeleportLedger Teleports { get; } = new();
     public Dictionary<Entity, BodyDynamicProperties> VolumeOverrides { get; } = [];
@@ -449,8 +449,8 @@ public static class PhysicsStep
             void SyncTouchedBodies()
             {
                 if (s.TouchedBodies.Count == 0) return;
-                var ordered = s.TouchedBodies.ToArray();
-                Array.Sort(ordered, static (a, b) => a.Raw.CompareTo(b.Raw));
+                var ordered = InEntityOrder(s.TouchedBodies);
+                var bodyCount = s.Bodies.Count;
 
                 // Pass 1: remove missing/structurally-changed bodies, or update dynamic properties in-place.
                 foreach (var entity in ordered)
@@ -489,6 +489,15 @@ public static class PhysicsStep
                 }
 
                 // Pass 2: create new/rebuilt bodies in ascending Entity order.
+                CreateBodies(ordered);
+
+                // Bodies that went left room in a Physics World that may have been full.
+                if (s.Bodies.Count < bodyCount) CreateBodies(InEntityOrder(s.RefusedBodies.Keys));
+
+                s.TouchedBodies.Clear();
+            }
+            void CreateBodies(Entity[] ordered)
+            {
                 foreach (var entity in ordered)
                 {
                     if (s.Bodies.ContainsKey(entity)) continue;
@@ -499,7 +508,7 @@ public static class PhysicsStep
                     }
                     if (!now.IsRoot)
                     {
-                        WarnOnce(ctx.Logger, s.RefusedBodies, entity, "A RigidBody must be a root Entity; it gets no body in the Physics World.", now.Scale);
+                        WarnOnce(ctx.Logger, s.RefusedBodies, entity, "A RigidBody must be a root Entity; it gets no body in the Physics World.", now.Translation, now.Scale);
                         continue;
                     }
 
@@ -512,7 +521,7 @@ public static class PhysicsStep
                     var handle = pw.CreateBody(entity, in desc);
                     if (handle == PhysicsConstants.NoBodyHandle)
                     {
-                        WarnOnce(ctx.Logger, s.RefusedBodies, entity, "Collider shape is degenerate or Physics World capacity was reached.", now.Scale);
+                        WarnOnce(ctx.Logger, s.RefusedBodies, entity, "Collider shape is degenerate or Physics World capacity was reached.", now.Translation, now.Scale);
                         continue;
                     }
 
@@ -533,8 +542,6 @@ public static class PhysicsStep
                     WriteHandle(handles, entity, handle, ref loc);
                     bodiesChanged = true;
                 }
-
-                s.TouchedBodies.Clear();
             }
             SyncTouchedBodies();
 
@@ -579,16 +586,18 @@ public static class PhysicsStep
                     for (var row = from; row < to; row++)
                     {
                         var entity = entities[row];
-                        var scale = tfCol.Get(TfScale, row);
+                        var (tr, scale) = (tfCol.Get(TfTranslation, row), tfCol.Get(TfScale, row));
                         if (!s.Bodies.TryGetValue(entity, out var tracked))
                         {
-                            // A Collider without a volume, such as a hull at scale zero, may have one now.
-                            if (s.RefusedBodies.TryGetValue(entity, out var refused) && !SameVec3(scale, refused.Scale)) s.TouchedBodies.Add(entity);
+                            // It may have a finite position now, or a Collider with a volume, such as a hull that was at scale zero.
+                            if (s.RefusedBodies.TryGetValue(entity, out var refused) &&
+                                !(SameVec3(tr, refused.Translation) && SameVec3(scale, refused.Scale)))
+                                s.TouchedBodies.Add(entity);
                             continue;
                         }
                         if (!SameVec3(scale, tracked.Scale)) s.TouchedBodies.Add(entity);
                         if (tracked.Kind == RigidBodyKind.Kinematic) continue;
-                        var (tr, rot) = (tfCol.Get(TfTranslation, row), tfCol.Get(TfRotation, row));
+                        var rot = tfCol.Get(TfRotation, row);
                         if (!s.Teleports.BodyMoved(entity, tracked, tr, rot)) continue;
                         var pos = tracked.IsPlanar ? new Vector3(tr.X, tr.Y, 0f) : tr;
                         var quat = tracked.IsPlanar
@@ -816,10 +825,17 @@ public static class PhysicsStep
         }
     }
 
-    private static void WarnOnce(ISystemLogger log, Dictionary<Entity, (string Reason, Vector3 Scale)> refused, Entity entity, string reason, Vector3 scale = default)
+    private static Entity[] InEntityOrder(IReadOnlyCollection<Entity> entities)
+    {
+        var ordered = entities.ToArray();
+        Array.Sort(ordered, static (a, b) => a.Raw.CompareTo(b.Raw));
+        return ordered;
+    }
+
+    private static void WarnOnce(ISystemLogger log, Dictionary<Entity, (string Reason, Vector3 Translation, Vector3 Scale)> refused, Entity entity, string reason, Vector3 translation = default, Vector3 scale = default)
     {
         var isKnown = refused.TryGetValue(entity, out var last) && last.Reason == reason;
-        refused[entity] = (reason, scale);
+        refused[entity] = (reason, translation, scale);
         if (!isKnown) log.Warn(reason);
     }
 
