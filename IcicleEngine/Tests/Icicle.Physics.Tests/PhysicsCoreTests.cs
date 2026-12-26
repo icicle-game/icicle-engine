@@ -6,12 +6,13 @@ namespace Icicle.Physics.Tests;
 
 public sealed class PhysicsCoreTests
 {
-    private static async Task<App> StartPhysicsAppAsync(AppMode mode = AppMode.Play, bool interpolate = true, int workerThreads = 0)
+    private static async Task<App> StartPhysicsAppAsync(AppMode mode = AppMode.Play, bool interpolate = true, int workerThreads = 0, int maxBodies = 10240)
     {
         var cfg = new System.Text.Json.Nodes.JsonObject
         {
             ["interpolate"] = interpolate,
             ["workerThreads"] = workerThreads,
+            ["maxBodies"] = maxBodies,
         };
         var app = App.Create(new AppOptions(
             Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, (JoltPhysicsPlugin.Instance, cfg)],
@@ -376,6 +377,34 @@ public sealed class PhysicsCoreTests
         w.Insert(refused, CoreComponents.Transform.Init(("scale", Vec3(2f, 2f, 2f))));
         app.Step(1.0 / 60.0);
         Assert.NotNull(queries.GetBody(refused));
+    }
+
+    [Fact]
+    public async Task ABodyRefusedForItsPositionOrForWantOfRoomIsTriedAgainWhenThatChanges()
+    {
+        await using var app = await StartPhysicsAppAsync(maxBodies: 1);
+        var w = app.World;
+        ComponentInit At(float x) => CoreComponents.Transform.Init(("translation", Vec3(x, 0f, 0f)));
+        Entity Spawn(float x) => w.Spawn(
+            At(x),
+            PhysicsComponents.RigidBody.Init(("kind", "static")),
+            PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", 0.5f)));
+        var body = Spawn(float.NaN);
+        app.Step(1.0 / 60.0);
+        var queries = w.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+        Assert.Null(queries.GetBody(body));
+        w.Insert(body, At(0f));
+        app.Step(1.0 / 60.0);
+        Assert.NotNull(queries.GetBody(body));
+
+        // Another archetype, so that what happens to the first body does not mark this one as changed.
+        var second = Spawn(5f);
+        w.Insert(second, CoreComponents.SceneId.Init("second"));
+        app.Step(1.0 / 60.0);
+        Assert.Null(queries.GetBody(second));
+        w.Despawn(body);
+        app.Step(1.0 / 60.0);
+        Assert.NotNull(queries.GetBody(second));
     }
 
     [Fact]
