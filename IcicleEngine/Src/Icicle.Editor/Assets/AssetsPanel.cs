@@ -59,9 +59,6 @@ public sealed partial class AssetsPanel : IEditorPanel
     [GeneratedRegex(@"^[A-Za-z][\w-]*$", RegexOptions.CultureInvariant)]
     private static partial Regex ScriptNameRegex();
 
-    [GeneratedRegex(@"-\d+$", RegexOptions.CultureInvariant)]
-    private static partial Regex NumericSuffixRegex();
-
     private readonly AssetsPanelOptions _options;
     private readonly AssetCatalogue _assets;
     private readonly AssetThumbnails _thumbnails;
@@ -371,7 +368,7 @@ public sealed partial class AssetsPanel : IEditorPanel
         var stem = !string.IsNullOrEmpty(trimmed)
             ? (AssetId.EndsIn(trimmed, suffix) ? trimmed : trimmed + suffix)
             : defaultStem + suffix;
-        var path = await WriteNewAsync(ctx, Join(folder ?? Home(), stem), json: json, text: null);
+        var path = Reveal(await _assets.CreateAsync(Join(folder ?? Home(), stem), json));
         if (ctx.Interactive && string.IsNullOrEmpty(trimmed))
             StartRename(path);
         return path;
@@ -875,10 +872,10 @@ public sealed partial class AssetsPanel : IEditorPanel
                 if (!ScriptNameRegex().IsMatch(name))
                     throw new InvalidOperationException($"\"{name}\" is not a name of a Script.");
                 var to = _dirs is { } d && !string.Equals(DirOf(_folder), d.Code, StringComparison.Ordinal) ? d.Code : _folder;
-                var path = FreePath(Join(to, name + ScriptTemplate.Extension));
-                var text = ScriptTemplate.Generate(_assets.Split(path).Stem);
-                var written = await WriteNewAsync(ctx, path, json: null, text: text);
-                return new JsonObject { ["path"] = written };
+                var path = await _assets.CreateAsync(
+                    Join(to, name + ScriptTemplate.Extension),
+                    text: made => ScriptTemplate.Generate(_assets.Split(made).Stem));
+                return new JsonObject { ["path"] = Reveal(path) };
             })
         {
             Icon = IconName.Script,
@@ -1131,18 +1128,9 @@ public sealed partial class AssetsPanel : IEditorPanel
         return moves;
     }
 
-    private async Task<string> WriteNewAsync(CommandContext ctx, string wanted, JsonObject? json, string? text)
+    /// <summary>Shows the folder of a new file and selects it.</summary>
+    private string Reveal(string path)
     {
-        var path = FreePath(wanted);
-        var payload = new JsonObject
-        {
-            ["path"] = path,
-            ["create"] = true,
-        };
-        if (json is not null) payload["json"] = json.DeepClone();
-        if (text is not null) payload["text"] = text;
-        await ctx.CallAsync(PanelCatalog.EditedApp, "asset.write", payload);
-        await _assets.RelistAsync();
         Go(Paths.FolderOf(path));
         Select(SelectionOps.Of([path], comparer: StringComparer.Ordinal));
         return path;
@@ -1222,15 +1210,7 @@ public sealed partial class AssetsPanel : IEditorPanel
     private bool IsTaken(string path) =>
         _assets.Paths.Contains(path, StringComparer.Ordinal) || IsFolder(path);
 
-    private string FreePath(string path)
-    {
-        var (stem, ending) = _assets.Split(path);
-        var baseStem = NumericSuffixRegex().Replace(stem, string.Empty);
-        var next = path;
-        for (var n = 2; IsTaken(next); n++)
-            next = string.Create(CultureInfo.InvariantCulture, $"{baseStem}-{n}{ending}");
-        return next;
-    }
+    private string FreePath(string path) => _assets.NamesLike(path).First(p => !IsTaken(p));
 
     private static string Join(string dir, string name) => dir.Length == 0 ? name : $"{dir}/{name}";
 

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Controls;
 using Icicle.Editor.Dock;
@@ -20,7 +21,7 @@ namespace Icicle.Editor.AnimGraph;
 
 public sealed record AnimGraphOptions(
     AppSession Main,
-    IAssetCatalogue Assets,
+    AssetCatalogue Assets,
     EditorFields Fields,
     IMenuController Menus,
     Func<UiSurface?> Surface,
@@ -29,10 +30,8 @@ public sealed record AnimGraphOptions(
     Action Rebuild,
     Func<double> Now,
     Func<ILayoutStore?>? Store = null,
-    Func<CommandContext, string, string?, string?, Task<(bool Picked, string? Ref)>>? PickAssetAsync = null,
     Func<Selection<string>>? Selection = null,
     PlaySession? Play = null,
-    Func<Task>? RelistAssets = null,
     Func<string?>? AssetsDir = null);
 
 /// <summary>
@@ -583,17 +582,10 @@ public sealed class AnimGraphPanel : IEditorPanel
         return result;
     }
 
-    private string DefaultProjectClipRef()
-    {
-        foreach (var item in _options.Assets.Items(AnimGraphModel.ClipKind))
-        {
-            if (JsonNodeHelpers.TryGetString(item.Value["ref"], out var r) && !string.IsNullOrWhiteSpace(r))
-                return r;
-            if (JsonNodeHelpers.TryGetString(item.Value["path"], out var p) && !string.IsNullOrWhiteSpace(p))
-                return _options.Assets.RefOf(AnimGraphModel.ClipKind, p) ?? $"{AnimGraphModel.ClipKind}:{p}";
-        }
-        return AnimGraphModel.DefaultClipRef;
-    }
+    private string DefaultProjectClipRef() =>
+        _options.Assets.Items(AnimGraphModel.ClipKind) is [var first, ..]
+            ? _options.Assets.RefOf(AnimGraphModel.ClipKind, first.Id)
+            : AnimGraphModel.DefaultClipRef;
 
     private void OpenAsset(string path)
     {
@@ -1877,11 +1869,7 @@ public sealed class AnimGraphPanel : IEditorPanel
             AssetKind: AnimGraphModel.ClipKind,
             Look: look,
             Asset: shown,
-            OnPick: _ =>
-            {
-                if (_options.PickAssetAsync is null || _registry is null) return;
-                EditorAsync.Track(PickClipAsync(label, start, set), "animgraph.pick_clip");
-            },
+            OnPick: anchor => EditorAsync.Track(PickClipAsync(label, start, set, anchor), "animgraph.pick_clip"),
             OnEdit: e => EditorAsync.Track(EditFieldAsync(
                 key,
                 start,
@@ -1890,16 +1878,12 @@ public sealed class AnimGraphPanel : IEditorPanel
                 e), "animgraph.edit_clip")));
     }
 
-    private async Task PickClipAsync(string label, Func<string?> start, Func<string, AnimationGraphData?> set)
+    private async Task PickClipAsync(string label, Func<string?> start, Func<string, AnimationGraphData?> set, string anchor)
     {
-        if (_options.PickAssetAsync is null || _registry is null || Open is not { HasFile: true }) return;
-        var (picked, assetRef) = await _options.PickAssetAsync(
-            _registry.CreateContext(CommandSource.Button, interactive: true),
-            AnimGraphModel.ClipKind,
-            start(),
-            null);
-        if (!picked || string.IsNullOrWhiteSpace(assetRef)) return;
-        if (SetClip(label, assetRef, set) is { } next)
+        if (_registry is null || Open is not { HasFile: true }) return;
+        var (picked, assetRef) = await _options.Assets.PickAsync(
+            _registry.CreateContext(CommandSource.Button, interactive: true), AnimGraphModel.ClipKind, start(), anchor);
+        if (picked && SetClip(label, assetRef, set) is { } next)
             await CommitGraphEditAsync(next, static m => m.Get(I18nKeys.AnimGraphClip));
     }
 
@@ -2740,32 +2724,8 @@ public sealed class AnimGraphPanel : IEditorPanel
                 var stem = raw.EndsWith(AssetSuffixes.AnimGraph, StringComparison.OrdinalIgnoreCase)
                     ? raw[..^AssetSuffixes.AnimGraph.Length]
                     : raw;
-                var fresh = AnimGraphModel.DefaultGraph(DefaultProjectClipRef());
-                string? path = null;
-                for (var n = 1; path is null && n < 100; n++)
-                {
-                    var candidate = n == 1
-                        ? $"{stem}{AssetSuffixes.AnimGraph}"
-                        : string.Create(CultureInfo.InvariantCulture, $"{stem}-{n}{AssetSuffixes.AnimGraph}");
-                    try
-                    {
-                        await _options.Main.CallAsync("asset.write", new JsonObject
-                        {
-                            ["path"] = candidate,
-                            ["json"] = AnimGraphModel.ToJson(fresh),
-                            ["create"] = true,
-                        });
-                        path = candidate;
-                    }
-                    catch (IcicleError ex) when (ex.Code == IcicleErrorCodes.Conflict)
-                    {
-                        // Name taken; try the next numeric suffix.
-                    }
-                }
-                if (path is null)
-                    throw new InvalidOperationException($"Every name like \"{stem}{AssetSuffixes.AnimGraph}\" is taken.");
-                if (_options.RelistAssets is not null)
-                    await _options.RelistAssets();
+                var path = await _options.Assets.CreateAsync(
+                    stem + AssetSuffixes.AnimGraph, AnimGraphModel.ToJson(AnimGraphModel.DefaultGraph(DefaultProjectClipRef())));
                 _session.Load(path);
                 if (commands.Get($"panel.focus.{PanelIds.AnimGraph}") is not null)
                     await commands.RunAsync($"panel.focus.{PanelIds.AnimGraph}", null, ctx.Source, interactive: false);

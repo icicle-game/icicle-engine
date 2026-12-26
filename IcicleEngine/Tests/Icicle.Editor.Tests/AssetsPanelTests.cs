@@ -4,13 +4,16 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Editor.AnimGraph;
 using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Dock;
+using Icicle.Editor.Fields;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Menus;
 using Icicle.Editor.Selection;
 using Icicle.Editor.Themes;
+using Icicle.Editor.Timeline;
 using Icicle.Editor.Undo;
 using Icicle.Editor.Vfx;
 using Icicle.Gpu;
@@ -852,5 +855,54 @@ public sealed class AssetsPanelTests
         await DeleteAsync(Wall);
         Assert.Null(warning);
         Assert.False(rig.Files.ContainsFile(Wall));
+    }
+
+    [Fact]
+    public async Task ANewFileTakesTheNextFreeNameWhoeverMakesIt()
+    {
+        const string mine = "# mine\n";
+        await using var rig = new RealAppRig(new Dictionary<string, string>
+        {
+            ["models/hero.gltf"] = TestFiles.WavingModel,
+            ["models/hero-Wave.anim"] = "duration = 1.0\n",
+            ["assets/new-2.material"] = Wood,
+            ["assets/new-2.vfx"] = VfxGraphModel.ToToml(VfxGraphModel.DefaultDocument()),
+            ["assets/new-2.animgraph"] = AnimGraphModel.ToToml(AnimGraphModel.DefaultGraph()),
+            ["new-2.cs"] = "",
+        });
+        var fields = new EditorFields(new FieldsOptions(static () => { }, () => rig.Surface));
+        await rig.StartAsync();
+        await rig.SpawnAsync("hero", new JsonObject
+        {
+            ["icicle.AnimationPlayer"] = new JsonObject { ["clip"] = new JsonArray("icicle.animationClip:models/hero.gltf#animation/Wave", "", "", "") },
+        });
+        rig.Show(
+            (PanelIds.Assets, new AssetsPanel(new AssetsPanelOptions(
+                rig.Main, rig.Assets, static () => MessageCatalog.EnUs, () => rig.Surface, rig.Menus, static () => { }, static () => { }, rig.Services.Toast))),
+            (PanelIds.VfxGraph, new VfxGraphPanel(new VfxGraphOptions(
+                rig.Main, rig.Assets, fields, rig.Menus, () => rig.Surface, static (_, _) => { }, rig.Services.Status, rig.Services.Toast, static () => { }, () => rig.Now))),
+            (PanelIds.AnimGraph, new AnimGraphPanel(new AnimGraphOptions(
+                rig.Main, rig.Assets, fields, rig.Menus, () => rig.Surface, static (_, _) => { }, rig.Services.Toast, static () => { }, () => rig.Now))),
+            (PanelIds.Timeline, new TimelinePanel(new TimelineOptions(
+                rig.Main, rig.Assets, rig.Play, () => rig.Selection.Current, () => rig.Surface, rig.Services.Toast, static () => { }, static () => { }))));
+        rig.Selection.Set(["hero"], "hero");
+        await rig.UntilAsync(() => rig.Offers("timeline.make-editable"));
+
+        // The Editor knows of the first file that has the name, and has not heard of the second.
+        async Task MakeAsync(string command, JsonObject? args, string known, string unknown, string made)
+        {
+            rig.Files.SetText(unknown, mine);
+            var before = rig.Text(known);
+            Assert.Equal(made, (await rig.RunAsync(command, args))!["path"]!.GetValue<string>());
+            Assert.Equal((before, mine), (rig.Text(known), rig.Text(unknown)));
+            Assert.Contains(made, rig.Assets.Paths);
+        }
+        await MakeAsync("assets.new-material", new() { ["name"] = "new-2", ["folder"] = "assets" }, "assets/new-2.material", "assets/new-3.material", "assets/new-4.material");
+        await MakeAsync("vfx.new", new() { ["name"] = "new-2", ["folder"] = "assets" }, "assets/new-2.vfx", "assets/new-3.vfx", "assets/new-4.vfx");
+        await MakeAsync("animgraph.new", new() { ["path"] = "assets/new-2.animgraph" }, "assets/new-2.animgraph", "assets/new-3.animgraph", "assets/new-4.animgraph");
+        await MakeAsync("timeline.make-editable", null, "models/hero-Wave.anim", "models/hero-Wave-2.anim", "models/hero-Wave-3.anim");
+        await rig.RunAsync("assets.parent-folder");
+        await MakeAsync("assets.new-script", new() { ["name"] = "new-2" }, "new-2.cs", "new-3.cs", "new-4.cs");
+        Assert.Contains("New4", rig.Text("new-4.cs"), StringComparison.Ordinal);
     }
 }

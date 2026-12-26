@@ -1,3 +1,4 @@
+using Icicle.Editor.Assets;
 using Icicle.Editor.Controls;
 using Icicle.Editor.I18n;
 using Icicle.UI;
@@ -65,7 +66,7 @@ public static class DragPreview
         };
     }
 
-    public static UiNode Build(BuildContext ctx, UiDragPayload payload, IAssetCatalogue assets, bool copying = false)
+    public static UiNode Build(BuildContext ctx, UiDragPayload payload, AssetCatalogue assets, bool copying = false)
     {
         ArgumentNullException.ThrowIfNull(ctx);
         ArgumentNullException.ThrowIfNull(assets);

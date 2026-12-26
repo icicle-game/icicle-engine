@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 using Icicle.Editor.I18n;
 using Icicle.UI;
@@ -14,7 +15,7 @@ public readonly record struct ViewportDropHit(ulong Entity, bool Derived);
 
 public sealed record DropOptions(
     AppSession App,
-    IAssetCatalogue Assets,
+    AssetCatalogue Assets,
     DropRunCommand Run,
     DropRunGroup Group,
     Action<Func<MessageCatalog, string>> Status,

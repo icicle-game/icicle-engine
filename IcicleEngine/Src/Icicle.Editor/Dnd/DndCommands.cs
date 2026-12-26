@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Icicle.Core.Protocol;
+using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Selection;
@@ -9,7 +10,7 @@ namespace Icicle.Editor.Dnd;
 
 public sealed record DndCommandOptions(
     AppSession Main,
-    IAssetCatalogue Assets,
+    AssetCatalogue Assets,
     Func<Task<EntityIndex>> Index);
 
 /// <summary>Registers the pointer-free drag-and-drop command equivalents: <c>assets.place</c>, <c>assets.apply-material</c>, <c>entity.move-to</c>.</summary>

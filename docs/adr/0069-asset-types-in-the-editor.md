@@ -20,7 +20,7 @@
 
 ## 其余界面
 
-- 一切指名资产的文字都只写主名：Scene 按钮、Inspector 头、引用字段、选择器、Command Palette、Timeline、VFX Graph、面包屑、拖拽标签、状态栏回执、确认框。源文件里的一个 Asset 写 `props › Box`。名字、类型、外观、id 都由 Editor 的资产目录（`AssetCatalogue`）给出，它是唯一来源；打开着的 Scene、Clip、Effect 按 id 认，文件改名或移动后界面与保存都跟着它。
+- 一切指名资产的文字都只写主名：Scene 按钮、Inspector 头、引用字段、选择器、Command Palette、Timeline、VFX Graph、面包屑、拖拽标签、状态栏回执、确认框。源文件里的一个 Asset 写 `props › Box`。名字、类型、外观、id 都由 Editor 的资产目录（`AssetCatalogue`）给出，它是唯一来源；引用的选取、粘贴与新建文件也只走它，新文件的名字被占时依次改用 `-2`、`-3`，从不覆盖，哪怕占名的文件它还没列到；打开着的 Scene、Clip、Effect 按 id 认，文件改名或移动后界面与保存都跟着它。
 - **同名**：选择器与 Palette 里有同名项时补次级文字 `类型 · 父文件夹`；一览里混有多种类型时写类型。引用字段的类型已由图标与色条说明，同类型另有同名时只补父文件夹，放不下整个不显示。
 - **引用字段**：左缘 3 px 竖色条（字段 kind 的颜色，空值时也在）、类型图标、主名；Tooltip 给完整路径、类型与 id。指不到文件时是危险色的 id，放得下时后面写 `Missing`，引用原样保留。
 - **无障碍名**总带类型：`Material: floor, Material`、`main, Scene`、`floor, Material · materials`。
