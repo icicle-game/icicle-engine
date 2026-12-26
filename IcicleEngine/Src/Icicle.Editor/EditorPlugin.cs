@@ -144,7 +144,7 @@ public static class EditorPlugin
 
         private string? _startedFrom;
         private OpenedSlot? _opened;
-        private bool _toldNotSaved;
+        private readonly HashSet<PreferenceFile> _toldNotSaved = [];
         private UiSurface? _ui;
         private Action? _redraw;
         private UiRuntime? _runtime;
@@ -1511,21 +1511,20 @@ public static class EditorPlugin
         private async Task<bool> SaveSettingAsync(string table, string key, JsonNode? value, PreferenceFile file)
         {
             if (_options.Preferences is null) return false;
-            var toast = new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.SettingsNotSaved));
+            var toast = new EditorToast(ToastKind.Error, m => m.Format(I18nKeys.SettingsNotSaved, ("file", file.ToFileName())));
             try
             {
                 if (await _options.Preferences.WriteSettingAsync(table, key, value, file))
                 {
-                    _toldNotSaved = false;
+                    _toldNotSaved.Remove(file);
                     return true;
                 }
             }
             catch (Exception ex)
             {
-                toast = EditorFile.Unwritable($"{file.ToString().ToLowerInvariant()}.toml", ex);
+                toast = EditorFile.Unwritable(file.ToFileName(), ex);
             }
-            if (!_toldNotSaved) AddToast(toast);
-            _toldNotSaved = true;
+            if (_toldNotSaved.Add(file)) AddToast(toast);
             return false;
         }
 

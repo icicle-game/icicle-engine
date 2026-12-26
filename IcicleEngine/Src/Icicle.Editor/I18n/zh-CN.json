@@ -663,7 +663,7 @@
     "themeNotFound": "主题“{id}”不可用。检查主题文件夹中的文件名。",
     "themeBroken": "“{name}”有 {errors} 处错误。修复主题文件后即可使用。",
     "themeKept": "“{name}”有 {errors} 处错误。修复主题文件前保留它上次的颜色。",
-    "notSaved": "无法保存设置。修复设置文件中的语法错误后即可再次保存。",
+    "notSaved": "无法保存 {file}。修复其中的语法错误后即可再次保存。",
     "notWatched": "在编辑器外对设置、键位映射、布局和主题文件的修改，要重启编辑器后才会生效。",
     "recentUnreadable": "无法读取最近项目文件。重启编辑器前不会保存最近项目。",
     "layoutsUnreadable": "无法读取 layouts.toml。在能重新读取它之前，不会把保存的布局写入其中。删除该文件即可重置。",
