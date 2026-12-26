@@ -373,6 +373,7 @@ public static class NavPlugin
         });
 
     private static readonly JsonObject NumberArraySchema = JsonSchemaValidator.ArraySchema(JsonSchemaValidator.NumberSchema());
+    private static readonly NavBakeParams BakeDefaults = new();
 
     public static InspectionMethodDefinition BakeMethod { get; } = InspectionMethodDefinition.DefineSync(
         "nav.bake",
@@ -380,11 +381,11 @@ public static class NavPlugin
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
-            ["cellSize"] = JsonSchemaValidator.NumberSchema(),
-            ["agentRadius"] = JsonSchemaValidator.NumberSchema(),
-            ["agentHeight"] = JsonSchemaValidator.NumberSchema(),
-            ["maxClimb"] = JsonSchemaValidator.NumberSchema(),
-            ["maxSlopeAngle"] = JsonSchemaValidator.NumberSchema(),
+            ["cellSize"] = JsonSchemaValidator.NumberSchema().WithDefault(BakeDefaults.CellSize),
+            ["agentRadius"] = JsonSchemaValidator.NumberSchema().WithDefault(BakeDefaults.AgentRadius),
+            ["agentHeight"] = JsonSchemaValidator.NumberSchema().WithDefault(BakeDefaults.AgentHeight),
+            ["maxClimb"] = JsonSchemaValidator.NumberSchema().WithDefault(BakeDefaults.MaxClimb),
+            ["maxSlopeAngle"] = JsonSchemaValidator.NumberSchema().WithDefault(BakeDefaults.MaxSlopeRad),
         }),
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
@@ -396,13 +397,12 @@ public static class NavPlugin
             required: ["polygons", "portals", "backend"]),
         static (p, ctx) =>
         {
-            var defaults = new NavBakeParams();
             var settings = new NavBakeParams(
-                CellSize: PhysicsMethods.TryGetDouble(p["cellSize"], out var cs) ? (float)cs : defaults.CellSize,
-                AgentRadius: PhysicsMethods.TryGetDouble(p["agentRadius"], out var ar) ? (float)ar : defaults.AgentRadius,
-                AgentHeight: PhysicsMethods.TryGetDouble(p["agentHeight"], out var ah) ? (float)ah : defaults.AgentHeight,
-                MaxClimb: PhysicsMethods.TryGetDouble(p["maxClimb"], out var mc) ? (float)mc : defaults.MaxClimb,
-                MaxSlopeRad: PhysicsMethods.TryGetDouble(p["maxSlopeAngle"], out var ms) ? (float)ms : defaults.MaxSlopeRad);
+                CellSize: p.Float("cellSize"),
+                AgentRadius: p.Float("agentRadius"),
+                AgentHeight: p.Float("agentHeight"),
+                MaxClimb: p.Float("maxClimb"),
+                MaxSlopeRad: p.Float("maxSlopeAngle"));
             var mesh = BakeFromWorld(ctx.App.World, settings);
             return new JsonObject
             {
@@ -421,7 +421,7 @@ public static class NavPlugin
             {
                 ["start"] = NumberArraySchema,
                 ["goal"] = NumberArraySchema,
-                ["maxPoints"] = JsonSchemaValidator.IntegerSchema(1),
+                ["maxPoints"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = 65536, ["default"] = 512 },
             },
             required: ["start", "goal"]),
         JsonSchemaValidator.ObjectSchema(
@@ -429,14 +429,12 @@ public static class NavPlugin
             required: ["points"]),
         static (p, ctx) =>
         {
+            var (start, goal) = (p.Floats("start", 3), p.Floats("goal", 3));
             var arr = new JsonArray();
             var mesh = ctx.App.World.GetObjectResource<NavMeshStore>(NavResources.NavMeshResource)?.Mesh;
             if (mesh is not null)
             {
-                var s = PhysicsMethods.ReadVec3(p["start"], "start");
-                var g = PhysicsMethods.ReadVec3(p["goal"], "goal");
-                var maxPts = PhysicsMethods.TryGetInt64(p["maxPoints"], out var mp) ? (int)Math.Clamp(mp, 1, 65536) : 512;
-                foreach (var pt in mesh.FindPath(s.X, s.Y, s.Z, g.X, g.Y, g.Z, maxPts))
+                foreach (var pt in mesh.FindPath(start[0], start[1], start[2], goal[0], goal[1], goal[2], p.Integer("maxPoints")))
                 {
                     arr.Add((JsonNode?)PhysicsMethods.FloatArray(pt.X, pt.Y, pt.Z));
                 }
@@ -454,10 +452,8 @@ public static class NavPlugin
         JsonSchemaValidator.OpenObjectSchema(),
         static (p, ctx) =>
         {
-            var mesh = ctx.App.World.GetObjectResource<NavMeshStore>(NavResources.NavMeshResource)?.Mesh;
-            if (mesh is null) return new JsonObject { ["found"] = false };
-            var pt = PhysicsMethods.ReadVec3(p["point"], "point");
-            var hit = mesh.NearestPoint(pt.X, pt.Y, pt.Z);
+            var point = p.Floats("point", 3);
+            var hit = ctx.App.World.GetObjectResource<NavMeshStore>(NavResources.NavMeshResource)?.Mesh?.NearestPoint(point[0], point[1], point[2]);
             if (hit is null) return new JsonObject { ["found"] = false };
             return new JsonObject
             {
