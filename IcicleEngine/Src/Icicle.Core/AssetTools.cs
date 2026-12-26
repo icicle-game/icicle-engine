@@ -765,7 +765,7 @@ public static class AssetAuthoring
             moves,
             [.. rewritten.Where(static f => f != ProjectManifestCodec.FileName).Select(Now).Order(StringComparer.Ordinal)],
             rewritten.Contains(ProjectManifestCodec.FileName),
-            [.. mentions.Select(static m => m.Line)]);
+            mentions);
     });
 
     /// <summary>
@@ -816,7 +816,7 @@ public static class AssetAuthoring
         }
         string[] names = [isDirectory ? file + "/" : file, .. files.Select(store.Index.IdOf).OfType<string>()];
         var mentions = await AssetRefScan.CodeLinesAsync(store, all.Except(gone), line => names.Any(n => line.Contains(n, StringComparison.Ordinal))).ConfigureAwait(false);
-        AssetDelete Told(IReadOnlyList<AssetInfo> reloaded) => new(files, broken, [.. mentions.Select(static m => m.Line)], reloaded);
+        AssetDelete Told(IReadOnlyList<AssetInfo> reloaded) => new(files, broken, mentions, reloaded);
         if (dryRun) return Told([]);
 
         var done = new List<string>();
