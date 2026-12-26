@@ -80,8 +80,11 @@ public interface IUndoGesture : IUndoRecorder
     bool Dropped { get; }
 }
 
-/// <summary>Options when opening an undo group.</summary>
-public sealed record UndoBeginOptions(string? Join = null, Func<Task>? Stop = null);
+/// <summary>
+/// Options when opening an undo group. <paramref name="Toast"/> tells the user when a cancelled group cannot be put back
+/// because what it wrote was changed elsewhere since; the group is then the next one to undo.
+/// </summary>
+public sealed record UndoBeginOptions(string? Join = null, Func<Task>? Stop = null, Action<EditorToast>? Toast = null);
 
 /// <summary>Produces join keys that merge repeated steps occurring within a time window.</summary>
 public static class KeyBurstTracker
@@ -213,7 +216,7 @@ public sealed class UndoStack
             ? null
             : () => stopped ??= stop();
 
-        var fileGesture = _files?.Begin(label, new UndoBeginOptions(options?.Join, stopOnce));
+        var fileGesture = _files?.Begin(label, new UndoBeginOptions(options?.Join, stopOnce, options?.Toast));
         var group = new OpenGroup
         {
             Label = label,
@@ -304,7 +307,9 @@ public sealed class UndoStack
                     catch (Exception ex)
                     {
                         EditorAsync.ReportIfUnexpected("undo.cancel_revert", ex);
-                        if (began == _era) Push(group);
+                        if (began != _era) return;
+                        Push(group);
+                        if (ex is IcicleError { Code: IcicleErrorCodes.Conflict }) options?.Toast?.Invoke(ConflictToast(label, ex, redo: false));
                     }
                 });
             });
@@ -376,12 +381,7 @@ public sealed class UndoStack
             {
                 var label = redo ? undo.RedoLabel : undo.UndoLabel;
                 if (label is null) throw;
-                var key = redo ? "redoConflict" : "undoConflict";
-                throw new CommandException(ex.Message, new EditorToast(
-                    ToastKind.Error,
-                    m => m.Format("commands", key, ("label", label(m))),
-                    Detail: ex.Message,
-                    Actions: [redo ? "edit.force-redo" : "edit.force-undo", "edit.cancel-force"]));
+                throw new CommandException(ex.Message, ConflictToast(label, ex, redo));
             }
         };
 
@@ -429,6 +429,12 @@ public sealed class UndoStack
             Palette = false,
         });
     }
+
+    private static EditorToast ConflictToast(UndoLabel label, Exception conflict, bool redo) => new(
+        ToastKind.Error,
+        m => m.Format("commands", redo ? "redoConflict" : "undoConflict", ("label", label(m))),
+        Detail: conflict.Message,
+        Actions: [redo ? "edit.force-redo" : "edit.force-undo", "edit.cancel-force"]);
 
     private Task<UndoLabel?> StepAsync(bool redo, bool force) => SerialAsync(async () =>
     {
