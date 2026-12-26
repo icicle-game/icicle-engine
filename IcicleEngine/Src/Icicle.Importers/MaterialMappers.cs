@@ -1,7 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Core.Protocol;
 
 namespace Icicle.Importers;
 
@@ -103,7 +103,7 @@ public static class MaterialMappers
                 SetTexCoordIfOne(@params, "shadeMultiplyTextureTexCoord", mtoon["shadeMultiplyTexture"]);
                 SetIfPresent(@params, "shadingShiftTextureScale", ObjOf(mtoon["shadingShiftTexture"])?["scale"]);
 
-                bool transparentWithZWrite = TryGetBool(mtoon["transparentWithZWrite"], out bool tzv) && tzv;
+                bool transparentWithZWrite = JsonSchemaValidator.TryGetBool(mtoon["transparentWithZWrite"], out bool tzv) && tzv;
                 double queueOffset = TryGetNumber(mtoon["renderQueueOffsetNumber"], out double q) ? q : 0.0;
                 if (transparentWithZWrite || queueOffset != 0.0)
                     ctx.Warn("transparentWithZWrite and renderQueueOffsetNumber are not supported; ignored.");
@@ -159,7 +159,7 @@ public static class MaterialMappers
         if (TryTexRef(textures?["_EmissionMap"], out JsonObject? emissiveTex))
             result["emissiveTexture"] = emissiveTex;
 
-        if (TryGetString(tagMap?["RenderType"], out string? renderType))
+        if (JsonSchemaValidator.TryGetString(tagMap?["RenderType"], out string? renderType))
         {
             result["alphaMode"] = renderType switch
             {
@@ -229,7 +229,7 @@ public static class MaterialMappers
 
         if (TryGetNumber(vrm0Prop["renderQueue"], out double rq))
         {
-            int baseQueue = TryGetString(tagMap?["RenderType"], out string rt) ? rt switch
+            int baseQueue = JsonSchemaValidator.TryGetString(tagMap?["RenderType"], out string rt) ? rt switch
             {
                 "TransparentCutout" => 2450,
                 "Transparent" => 3000,
@@ -283,7 +283,7 @@ public static class MaterialMappers
 
     private static JsonObject RenderStateOf(JsonObject m, MaterialMapContext ctx)
     {
-        string rawMode = TryGetString(m["alphaMode"], out string? modeStr) ? modeStr : "OPAQUE";
+        string rawMode = JsonSchemaValidator.TryGetString(m["alphaMode"], out string? modeStr) ? modeStr : "OPAQUE";
         string mappedMode = rawMode switch
         {
             "OPAQUE" => "opaque",
@@ -292,7 +292,7 @@ public static class MaterialMappers
             _ => EmitUnsupportedAlpha(rawMode, ctx),
         };
         double cutoff = TryGetNumber(m["alphaCutoff"], out double c) ? c : 0.5;
-        bool doubleSided = TryGetBool(m["doubleSided"], out bool ds) && ds;
+        bool doubleSided = JsonSchemaValidator.TryGetBool(m["doubleSided"], out bool ds) && ds;
         return new JsonObject
         {
             ["alphaMode"] = mappedMode,
@@ -370,39 +370,6 @@ public static class MaterialMappers
         return arr;
     }
 
-    private static bool TryGetString(JsonNode? node, out string value)
-    {
-        if (node is JsonValue v && v.GetValueKind() == JsonValueKind.String && v.TryGetValue<string>(out string? s))
-        {
-            value = s;
-            return true;
-        }
-        value = string.Empty;
-        return false;
-    }
-
-    private static bool TryGetBool(JsonNode? node, out bool value)
-    {
-        if (node is JsonValue v && v.GetValueKind() is JsonValueKind.True or JsonValueKind.False && v.TryGetValue<bool>(out bool b))
-        {
-            value = b;
-            return true;
-        }
-        value = false;
-        return false;
-    }
-
-    private static bool TryGetNumber(JsonNode? node, out double value)
-    {
-        if (node is JsonValue v && v.GetValueKind() == JsonValueKind.Number)
-        {
-            if (v.TryGetValue<double>(out double d) && double.IsFinite(d)) { value = d; return true; }
-            if (v.TryGetValue<float>(out float f) && float.IsFinite(f)) { value = f; return true; }
-            if (v.TryGetValue<long>(out long l)) { value = l; return true; }
-            if (v.TryGetValue<int>(out int i)) { value = i; return true; }
-            if (v.TryGetValue<uint>(out uint u)) { value = u; return true; }
-        }
-        value = 0.0;
-        return false;
-    }
+    private static bool TryGetNumber(JsonNode? node, out double value) =>
+        JsonSchemaValidator.TryGetDouble(node, out value) && double.IsFinite(value);
 }

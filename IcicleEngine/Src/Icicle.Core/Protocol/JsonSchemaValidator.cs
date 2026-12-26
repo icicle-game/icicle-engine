@@ -247,7 +247,8 @@ public static class JsonSchemaValidator
         return false;
     }
 
-    internal static bool TryGetString(JsonNode? node, out string result)
+    /// <summary>The string of a JSON string, wherever the node came from.</summary>
+    public static bool TryGetString(JsonNode? node, out string result)
     {
         if (node is JsonValue v)
         {
@@ -262,7 +263,8 @@ public static class JsonSchemaValidator
         return false;
     }
 
-    internal static bool TryGetBool(JsonNode? node, out bool result)
+    /// <summary>The value of a JSON true or false.</summary>
+    public static bool TryGetBool(JsonNode? node, out bool result)
     {
         if (node is JsonValue v)
         {
@@ -277,7 +279,8 @@ public static class JsonSchemaValidator
         return false;
     }
 
-    internal static bool TryGetDouble(JsonNode? node, out double result)
+    /// <summary>The value of a JSON number, whichever CLR type it is held in; infinite when a double cannot hold it.</summary>
+    public static bool TryGetDouble(JsonNode? node, out double result)
     {
         if (node is JsonValue v)
         {
@@ -455,7 +458,8 @@ public static class JsonSchemaValidator
             ? m.ToString(CultureInfo.InvariantCulture)
             : fallback.ToString(CultureInfo.InvariantCulture);
 
-    internal static bool TryGetInt64(JsonNode? node, out long result)
+    /// <summary>The value of a JSON number that is a whole number a long can hold, however it is written: 2 and 2.0 are the same.</summary>
+    public static bool TryGetInt64(JsonNode? node, out long result)
     {
         if (TryGetExactInt64(node, out result)) return true;
         // A double or float is left, or a number written beyond what a decimal holds.

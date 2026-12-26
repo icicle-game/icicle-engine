@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Icicle.Core;
+using Icicle.Core.Protocol;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
 
@@ -1426,17 +1427,8 @@ public static partial class GltfImporter
 
     private static bool TryGetInt(JsonNode? node, out int value)
     {
-        if (node is JsonValue v && v.GetValueKind() == JsonValueKind.Number)
-        {
-            if (v.TryGetValue<int>(out int i)) { value = i; return true; }
-            if (v.TryGetValue<long>(out long l) && l is >= int.MinValue and <= int.MaxValue) { value = (int)l; return true; }
-            if (v.TryGetValue<double>(out double d) && double.IsFinite(d) && Math.Truncate(d) == d && d is >= int.MinValue and <= int.MaxValue)
-            {
-                value = (int)d;
-                return true;
-            }
-        }
-        value = 0;
-        return false;
+        var whole = JsonSchemaValidator.TryGetInt64(node, out long l) && l is >= int.MinValue and <= int.MaxValue;
+        value = whole ? (int)l : 0;
+        return whole;
     }
 }
