@@ -323,61 +323,12 @@ public static class WorldStreamingPlugin
     private static float ReadMaskedF32(ReadOnlySpan<uint> words, int off, uint mask) =>
         BitConverter.UInt32BitsToSingle(words[off] ^ mask);
 
-    private static void ReadColumnMatrixInto(
-        bool hasGt,
-        in ColumnView gtCol,
-        bool hasTf,
-        in ColumnView tfCol,
-        int row,
-        ReadOnlySpan<float> zeroGt,
-        Span<float> dst)
+    private static ReadOnlySpan<float> MatrixOf(World world, Entity entity)
     {
-        if (hasGt)
-        {
-            var gtFloats = gtCol.Floats;
-            var gtBase = row * gtCol.StrideWords;
-            var nonZero = false;
-            for (var i = 0; i < 12; i++)
-            {
-                var v = gtFloats[gtBase + i];
-                dst[i] = v;
-                if (v != 0f) nonZero = true;
-            }
-            if (nonZero) return;
-        }
-        if (hasTf)
-        {
-            VolumePlugin.ReadMatrixInto(
-                zeroGt, 0,
-                tfCol.Words, tfCol.Floats, row * tfCol.StrideWords,
-                dst);
-            return;
-        }
-        dst.Clear();
-        dst[0] = 1f;
-        dst[5] = 1f;
-        dst[10] = 1f;
-    }
-
-    internal static void ReadEntityMatrixInto(World world, Entity entity, Span<float> dst)
-    {
-        if (world.TryLocate(entity, out var arch, out var chunk, out var row))
-        {
-            var hasGt = arch.GlobalTransformSlot >= 0;
-            var hasTf = arch.TransformSlot >= 0;
-            if (hasGt || hasTf)
-            {
-                var gtCol = hasGt ? chunk.GetColumn(arch.GlobalTransformSlot) : default;
-                var tfCol = hasTf ? chunk.GetColumn(arch.TransformSlot) : default;
-                Span<float> zeroGt = stackalloc float[12];
-                ReadColumnMatrixInto(hasGt, in gtCol, hasTf, in tfCol, row, zeroGt, dst);
-                return;
-            }
-        }
-        dst.Clear();
-        dst[0] = 1f;
-        dst[5] = 1f;
-        dst[10] = 1f;
+        ReadOnlySpan<float> propagated = world.TryLocate(entity, out var arch, out var chunk, out var row) && arch.GlobalTransformSlot >= 0
+            ? chunk.GetColumn(arch.GlobalTransformSlot).Floats.Slice(row * 12, 12)
+            : default;
+        return TransformMath.CurrentGlobalMatrix(world, entity, propagated);
     }
 
     private static (bool Enabled, uint MaxLoads, uint MaxSpawn, uint MaxDespawn, bool EditModeStream) ReadConfig(World world)
@@ -401,29 +352,23 @@ public static class WorldStreamingPlugin
     private static void GatherSources(World world, List<WorldStreamingRuntime.SourceSnapshot> dst)
     {
         dst.Clear();
-        Span<float> mat = stackalloc float[12];
-        Span<float> zeroGt = stackalloc float[12];
         foreach (var arch in world.Archetypes)
         {
             if (!arch.TryGetSlot(WorldStreamingComponents.StreamingSource, out var ssSlot)) continue;
             var gtSlot = arch.GlobalTransformSlot;
-            var tfSlot = arch.TransformSlot;
             foreach (var chunk in arch.Chunks)
             {
                 var ssCol = chunk.GetColumn(ssSlot);
                 var words = ssCol.Words;
                 var stride = ssCol.StrideWords;
                 var entities = chunk.Entities;
-                var hasGt = gtSlot >= 0;
-                var hasTf = tfSlot >= 0;
-                var gtCol = hasGt ? chunk.GetColumn(gtSlot) : default;
-                var tfCol = hasTf ? chunk.GetColumn(tfSlot) : default;
+                var gtFloats = gtSlot >= 0 ? chunk.GetColumn(gtSlot).Floats : default;
                 for (var row = 0; row < chunk.Length; row++)
                 {
                     var b = row * stride;
                     if ((words[b + SourceEnabledOff] ^ SourceEnabledMask) == 0u) continue;
                     var e = entities[row];
-                    ReadColumnMatrixInto(hasGt, in gtCol, hasTf, in tfCol, row, zeroGt, mat);
+                    var mat = TransformMath.CurrentGlobalMatrix(world, e, gtSlot >= 0 ? gtFloats.Slice(row * 12, 12) : default);
                     var weight = MathF.Max(0f, ReadMaskedF32(words, b + SourceWeightOff, SourceWeightMask));
                     var radiusScale = MathF.Max(0.01f, ReadMaskedF32(words, b + SourceRadiusScaleOff, SourceRadiusScaleMask));
                     var mask = words[b + SourceMaskOff] ^ SourceMaskDefault;
@@ -466,7 +411,7 @@ public static class WorldStreamingPlugin
         }
         if (hasBest)
         {
-            ReadEntityMatrixInto(world, bestEntity, mat);
+            var mat = MatrixOf(world, bestEntity);
             dst.Add(new WorldStreamingRuntime.SourceSnapshot(bestEntity, new Vector3(mat[3], mat[7], mat[11]), 1f, 1f, 0xFFFF_FFFFu, true));
         }
     }
@@ -681,8 +626,6 @@ public static class WorldStreamingPlugin
             candidates.Clear();
             var editGate = ctx.IsEditMode && !editModeStream;
 
-            Span<float> volMat = stackalloc float[12];
-            Span<float> zeroGt = stackalloc float[12];
             foreach (var arch in world.Archetypes)
             {
                 if (!arch.TryGetSlot(WorldStreamingComponents.SubScene, out var subSlot) ||
@@ -691,15 +634,11 @@ public static class WorldStreamingPlugin
                     continue;
                 }
                 var gtSlot = arch.GlobalTransformSlot;
-                var tfSlot = arch.TransformSlot;
-                var hasGt = gtSlot >= 0;
-                var hasTf = tfSlot >= 0;
                 foreach (var chunk in arch.Chunks)
                 {
                     var subCol = chunk.GetColumn(subSlot);
                     var volCol = chunk.GetColumn(volSlot);
-                    var gtCol = hasGt ? chunk.GetColumn(gtSlot) : default;
-                    var tfCol = hasTf ? chunk.GetColumn(tfSlot) : default;
+                    var gtFloats = gtSlot >= 0 ? chunk.GetColumn(gtSlot).Floats : default;
                     var sWords = subCol.Words;
                     var sStride = subCol.StrideWords;
                     var vWords = volCol.Words;
@@ -720,7 +659,7 @@ public static class WorldStreamingPlugin
                         var cascadeRelease = (sWords[sb + SubSceneCascadeOff] ^ SubSceneCascadeMask) != 0u;
 
                         var vol = VolumePlugin.ReadVolumeData(vWords, vFloats, row * vStride);
-                        ReadColumnMatrixInto(hasGt, in gtCol, hasTf, in tfCol, row, zeroGt, volMat);
+                        var volMat = TransformMath.CurrentGlobalMatrix(world, e, gtSlot >= 0 ? gtFloats.Slice(row * 12, 12) : default);
                         var minDist = EvaluateMinDistance(volMat, in vol, sources);
                         var effUnload = Math.Max((double)loadRadius, (double)unloadRadius);
 
@@ -982,7 +921,7 @@ public static class WorldStreamingPlugin
                             {
                                 if (!hasSubMat)
                                 {
-                                    ReadEntityMatrixInto(world, c.Entity, subMat);
+                                    MatrixOf(world, c.Entity).CopyTo(subMat);
                                     hasSubMat = true;
                                 }
                                 TransformMath.PlaceSubtree(entity, nodesQuery, world, subMat);

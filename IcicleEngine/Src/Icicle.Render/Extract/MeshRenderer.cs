@@ -169,22 +169,13 @@ public static class MeshRendererPlugin
         if (region is null) deformer?.Free(entity);
         if (resolved is null || slots is null) return;
 
-        // If GlobalTransform has not been propagated yet (all zero), fall back to Transform.
-        var mat = worldMatrix;
-        var allZero = true;
-        for (var i = 0; i < 12; i++)
-        {
-            if (mat[i] != 0f) { allZero = false; break; }
-        }
-        if (allZero) mat = VolumeMath.MatrixOf(world, entity);
-
         var gm = resolved.Mesh;
         for (var i = 0; i < gm.Sections.Count; i++)
         {
             var s = gm.Sections[i];
             instances.Write(slots.Value.First + i, new InstanceRecord
             {
-                World = mat,
+                World = worldMatrix,
                 Bounds = gm.Bounds,
                 FirstCluster = (uint)s.FirstCluster,
                 ClusterCount = (uint)s.ClusterCount,
@@ -259,7 +250,7 @@ public static class MeshRendererPlugin
                 {
                     return;
                 }
-                gCol.Floats.Slice(r * gCol.StrideWords + GlobalMatrixAt, 12).CopyTo(tracker.MatScratch);
+                TransformMath.CurrentGlobalMatrix(world, e, gCol.Floats.Slice(r * gCol.StrideWords + GlobalMatrixAt, 12)).CopyTo(tracker.MatScratch);
                 var mBase = r * mCol.StrideWords;
                 var shown = VisibilityComponents.Drawn(vCol.Words[r * vCol.StrideWords + VisStateAt], hidden, e);
                 var overrides = shown ? ReadOverrides(chunk, r, tracker) : null;
@@ -302,7 +293,7 @@ public static class MeshRendererPlugin
                 for (var r = from; r < to; r++)
                 {
                     var e = ents[r];
-                    gf.Slice(r * gStride + GlobalMatrixAt, 12).CopyTo(matBuf);
+                    TransformMath.CurrentGlobalMatrix(world, e, gf.Slice(r * gStride + GlobalMatrixAt, 12)).CopyTo(matBuf);
                     var mBase = r * mStride;
                     var shown = VisibilityComponents.Drawn(vu[r * vStride + VisStateAt], hidden, e);
                     MaterialOverridePairs? overrides = null;
@@ -341,7 +332,7 @@ public static class MeshRendererPlugin
                 {
                     var slots = target.Instances.SlotsOf(ents[r].Raw);
                     if (slots is { } s)
-                        target.Instances.WriteWorld(s.First, s.Count, gf.Slice(r * gStride + GlobalMatrixAt, 12));
+                        target.Instances.WriteWorld(s.First, s.Count, TransformMath.CurrentGlobalMatrix(world, ents[r], gf.Slice(r * gStride + GlobalMatrixAt, 12)));
                 }
             });
             done.Clear();

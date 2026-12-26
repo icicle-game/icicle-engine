@@ -1080,6 +1080,37 @@ public sealed class RenderUnitTests
     }
 
     [Fact]
+    public async Task ASpriteSpawnedAfterPropagationIsDrawnWhereItsParentPutsIt()
+    {
+        Entity? parent = null;
+        var late = SystemDefinition.Define(
+            "test.late_spawn",
+            on: CoreSchedules.PostUpdate,
+            after: [TransformPlugin.TransformSetId],
+            paramsMap: new() { ["cmd"] = SystemParam.Commands() },
+            run: ctx =>
+            {
+                if (parent is not { } holder) return;
+                ctx.Commands.Spawn(
+                    CoreComponents.Transform.Init(("translation", new[] { 1f, 2f, 0f })),
+                    CoreComponents.ChildOf.Init(("parent", holder)),
+                    SpriteComponents.Sprite.Init(("size", new[] { 1f, 1f })));
+            });
+        await using var app = App.Create(new AppOptions(
+            Plugins: [RenderAssetsPlugin.Plugin, SpritePlugin.Plugin, new PluginDefinition("test.late", register: [late])],
+            Host: new MinimalCpuHost()));
+        await app.StartAsync();
+        var spawned = app.World.Spawn(CoreComponents.Transform.Init(("translation", new[] { 10f, 0f, 0f })));
+        app.Step(1.0 / 60.0);
+        parent = spawned;
+        app.Step(1.0 / 60.0);
+
+        var pool = app.World.GetObjectResource<SpritePool>(SpritePool.Resource)!;
+        var record = MemoryMarshal.Cast<uint, float>(pool.Records)[..SpritePool.RecordWords];
+        Assert.Equal([1f, 0f, 0f, 11f, 0f, 1f, 0f, 2f, 0f, 0f, 1f, 0f], record.Slice(SpritePool.WordTransform, 12).ToArray());
+    }
+
+    [Fact]
     public async Task SpriteChunkExtractUnmasksDefaultsAndLightingReusesUnchangedBuffer()
     {
         await using var app = App.Create(new AppOptions(

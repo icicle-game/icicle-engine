@@ -495,6 +495,27 @@ public sealed class LightingExtractTests
     }
 
     [Fact]
+    public async Task AChildThatPropagationHasNotReachedIsExtractedWhereItsParentPutsIt()
+    {
+        await using var app = CreateApp();
+        await app.StartAsync();
+        var world = app.World;
+        var parent = world.Spawn(CoreComponents.Transform.Init(("translation", new[] { 10f, 0f, 0f })));
+        app.Step(1.0 / 60.0);
+        ComponentInit[] Child(float x) =>
+            [CoreComponents.Transform.Init(("translation", new[] { x, 0f, 0f })), CoreComponents.ChildOf.Init(("parent", parent))];
+
+        world.Spawn([.. Child(1f), LightingComponents.PointLight.Init(("range", 5f))]);
+        world.Spawn([.. Child(2f), VolumeComponents.Volume.Init(), LightingComponents.PostProcess.Init(("exposure", 3f))]);
+        world.Spawn([.. Child(2f), LightingComponents.ReflectionProbe.Init()]);
+        var extracted = LightingComponents.ExtractFromWorld(world, cameraPosition: new Vector3(12f, 0f, 0f));
+
+        Assert.Equal(11f, BitConverter.ToSingle(extracted.Lights, 16));
+        Assert.Equal(3f, extracted.PostProcess?.Exposure);
+        Assert.Equal(12f, Assert.Single(extracted.ReflectionProbes).WorldPosition.X);
+    }
+
+    [Fact]
     public async Task AnErrorInAResourceTheLightingReadsReachesTheCaller()
     {
         ResourceDefinition[] read =

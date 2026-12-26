@@ -38,7 +38,8 @@ public static class AudioPlugin
             ["removedSources"] = SystemParam.ReadMessages(LifecycleMessage.Removed(AudioComponents.AudioSource)),
             ["sources"] = SystemParam.Query([QueryTerm.Write(AudioComponents.AudioSource), QueryTerm.Opt(CoreComponents.GlobalTransform)]),
             ["listeners"] = SystemParam.Query([QueryTerm.Read(AudioComponents.AudioListener), QueryTerm.Read(CoreComponents.GlobalTransform)]),
-            ["audioVolumes"] = SystemParam.Query([QueryTerm.Read(AudioComponents.AudioVolume), QueryTerm.Read(VolumeComponents.Volume), QueryTerm.Read(CoreComponents.GlobalTransform)]),
+            ["audioVolumes"] = SystemParam.Query([QueryTerm.Read(AudioComponents.AudioVolume), QueryTerm.Read(VolumeComponents.Volume), QueryTerm.Read(CoreComponents.GlobalTransform), QueryTerm.Read(CoreComponents.Transform)]),
+            ["hierarchy"] = SystemParam.Hierarchy(),
             ["finished"] = SystemParam.WriteMessages(AudioMessages.AudioFinished),
         },
         run: static ctx =>

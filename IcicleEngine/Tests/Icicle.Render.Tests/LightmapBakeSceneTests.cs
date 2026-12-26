@@ -58,9 +58,9 @@ public sealed class LightmapBakeSceneTests
         ]);
 
         /// <summary>Mean light baked into the middle of the floor's top face.</summary>
-        public async Task<Vector3> BakeFloorAsync(bool direct, int bounces = 0)
+        public async Task<Vector3> BakeFloorAsync(bool direct, int bounces = 0, bool step = true)
         {
-            App.Step(1.0 / 60.0);
+            if (step) App.Step(1.0 / 60.0);
             var bake = App.Registry.GetEntry(InspectionMethodDefinition.Kind, "lightmap.bake")!.Value;
             await bake.InvokeAsync(
                 new JsonObject
@@ -104,6 +104,32 @@ public sealed class LightmapBakeSceneTests
 
     private static void Near(Vector3 expected, Vector3 actual) =>
         Assert.True(Vector3.Distance(expected, actual) <= Tolerance, $"Expected {expected}, got {actual}.");
+
+    [Fact]
+    public async Task ABakeBetweenStepsSeesTheSceneAsItIsNow()
+    {
+        await using var stage = await Stage.CreateAsync();
+        Entity Rig(float y) => stage.World.Spawn(CoreComponents.Transform.Init(("translation", new[] { 0f, y, 0f })));
+        // Each hangs one meter under a rig that a Step has already placed.
+        var lampRig = Rig(3f);
+        var screenRig = Rig(2f);
+        Near(Vector3.Zero, await stage.BakeFloorAsync(direct: true));
+        stage.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, -1f, 0f })),
+            CoreComponents.ChildOf.Init(("parent", lampRig)),
+            LightingComponents.PointLight.Init(("intensity", 10f), ("range", 10f), ("castShadows", 1u)));
+        var lit = await stage.BakeFloorAsync(direct: true, step: false);
+        Assert.True(lit.X > 0.1f, $"The lamp two meters above the floor gave {lit}.");
+        Near(lit, await stage.BakeFloorAsync(direct: true));
+
+        stage.SpawnBox(new Vector3(0f, -1f, 0f), new Vector3(2f, 0.1f, 2f), stage.White, CoreComponents.ChildOf.Init(("parent", screenRig)));
+        Near(Vector3.Zero, await stage.BakeFloorAsync(direct: true, step: false));
+        Near(Vector3.Zero, await stage.BakeFloorAsync(direct: true));
+
+        // The lamp moves between the screen and the floor with its rig.
+        stage.World.Insert(lampRig, CoreComponents.Transform.Init(("translation", new[] { 0f, 1.5f, 0f })));
+        Assert.True((await stage.BakeFloorAsync(direct: true, step: false)).X > lit.X, "The bake used the lamp's old place.");
+    }
 
     [Fact]
     public async Task GlassNeitherBlocksNorReflectsBakedLight()

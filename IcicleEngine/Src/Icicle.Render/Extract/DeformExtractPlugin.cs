@@ -79,6 +79,7 @@ public static class DeformExtractPlugin
                 }
                 var jw = jCol.Words;
                 var gf = gCol.Floats;
+                var ents = chunk.Entities;
                 var jStride = jCol.StrideWords;
                 var gStride = gCol.StrideWords;
                 var need = (stagedCount + (to - from)) * 12;
@@ -104,7 +105,7 @@ public static class DeformExtractPlugin
                         scratch.JointCounts[skel] = idx + 1;
                     }
                     var matOff = stagedCount * 12;
-                    gf.Slice(r * gStride + GlobalMatrixAt, 12).CopyTo(scratch.StagedMats.AsSpan(matOff, 12));
+                    TransformMath.CurrentGlobalMatrix(world, ents[r], gf.Slice(r * gStride + GlobalMatrixAt, 12)).CopyTo(scratch.StagedMats.AsSpan(matOff, 12));
                     scratch.StagedJoints.Add(new StagedJoint(skel, idx, matOff));
                     stagedCount++;
                 }
@@ -145,7 +146,7 @@ public static class DeformExtractPlugin
                 if (worldMatIdx == scratch.WorldMats.Count)
                     scratch.WorldMats.Add(new float[12]);
                 var worldMat = scratch.WorldMats[worldMatIdx++];
-                gCol.Floats.Slice(row * gCol.StrideWords + GlobalMatrixAt, 12).CopyTo(worldMat);
+                TransformMath.CurrentGlobalMatrix(world, entity, gCol.Floats.Slice(row * gCol.StrideWords + GlobalMatrixAt, 12)).CopyTo(worldMat);
 
                 uint? jointBase = null;
                 if (chunk.TryGetColumn(AnimationComponents.SkinnedMesh, out var sCol))

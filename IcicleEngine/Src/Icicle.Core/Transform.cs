@@ -112,18 +112,40 @@ public static unsafe class TransformMath
         ];
     }
 
-    // Inspection writes can change a parent between Steps, before GlobalTransform is propagated.
-    internal static float[] CurrentGlobalMatrix(World world, Entity entity)
+    /// <summary>
+    /// Where <paramref name="entity"/> is now: its Transform under the Transforms of its parents. That is right between Steps too,
+    /// when a spawn or a write has not reached GlobalTransform yet. An Entity without a Transform is where its GlobalTransform says.
+    /// </summary>
+    public static float[] CurrentGlobalMatrix(World world, Entity entity)
     {
+        ArgumentNullException.ThrowIfNull(world);
         var chain = new Stack<TransformData>();
         for (Entity? current = entity; current is { } e && world.TryGet(e, CoreComponents.Transform, out var local);
              current = ValueCodec.TryGetParent(world, e))
             chain.Push(local);
 
+        if (chain.Count == 0)
+        {
+            return world.Get(entity, CoreComponents.GlobalTransform)?["matrix"] is float[] own && IsPropagated(own)
+                ? own
+                : GlobalMatrix(TransformData.Identity);
+        }
+
         float[] matrix = [];
         while (chain.TryPop(out var local)) matrix = GlobalMatrix(local, matrix);
         return matrix;
     }
+
+    /// <summary>
+    /// The same for a loop over rows, without walking the parents: what <paramref name="propagated"/>, the matrix in the row's
+    /// GlobalTransform, says. Only for an Entity that propagation has not reached yet is it <see cref="CurrentGlobalMatrix(World, Entity)"/>.
+    /// A Rigid Body between two Physics Steps is where interpolation shows it.
+    /// </summary>
+    public static ReadOnlySpan<float> CurrentGlobalMatrix(IHierarchy hierarchy, Entity entity, ReadOnlySpan<float> propagated) =>
+        IsPropagated(propagated) ? propagated : CurrentGlobalMatrix((World)hierarchy, entity);
+
+    // GlobalTransform is all zero until propagation writes it for the first time.
+    private static bool IsPropagated(ReadOnlySpan<float> matrix) => matrix.ContainsAnyExcept(0f);
 
     private static double Det3(ReadOnlySpan<double> m) =>
         m[0] * (m[5] * m[10] - m[6] * m[9]) -

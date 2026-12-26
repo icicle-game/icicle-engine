@@ -120,6 +120,39 @@ public sealed class VolumeAnimationVrmTests
     }
 
     [Fact]
+    public async Task BetweenStepsAVolumeIsWhereItsParentPutsIt()
+    {
+        await using var app = CreateApp();
+        await app.StartAsync();
+        var parent = app.World.Spawn(CoreComponents.Transform.Init(("translation", new[] { 10f, 0f, 0f })));
+        app.Step(1.0 / 60.0);
+        var volume = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 1f, 0f, 0f })),
+            CoreComponents.ChildOf.Init(("parent", parent)),
+            VolumeComponents.Volume.Init(("halfExtents", new[] { 0.5f, 0.5f, 0.5f })));
+
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        async Task AssertAt(double x)
+        {
+            var list = (JsonObject)(await client.CallAsync("volume.list"))!;
+            Assert.Equal(x, Assert.Single(list["volumes"]!.AsArray())!["matrix"]![3]!.GetValue<double>());
+            var here = (JsonObject)(await client.CallAsync("volume.query_point", new JsonObject { ["point"] = new JsonArray(x, 0, 0) }))!;
+            Assert.Single(here["volumes"]!.AsArray());
+            var evaluated = (JsonObject)(await client.CallAsync("volume.evaluate", new JsonObject
+            {
+                ["entity"] = ValueCodec.EncodeEntityId(volume),
+                ["point"] = new JsonArray(x, 0, 0),
+            }))!;
+            Assert.True(evaluated["inside"]!.GetValue<bool>());
+        }
+
+        await AssertAt(11.0);
+        app.Step(1.0 / 60.0);
+        app.World.Insert(parent, CoreComponents.Transform.Init(("translation", new[] { 20f, 0f, 0f })));
+        await AssertAt(21.0);
+    }
+
+    [Fact]
     public async Task TriggerVolumeKillVolumeAndVolumeRpcsWorkDeterministically()
     {
         await using var app = CreateApp();

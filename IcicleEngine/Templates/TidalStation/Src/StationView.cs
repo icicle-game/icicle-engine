@@ -273,7 +273,7 @@ internal sealed partial class StationRenderer : IDisposable
     {
         foreach (var (entity, start, mesh, buffer) in _rotors)
         {
-            Station.Transform(mesh, VolumeMath.MatrixOf(world, entity), buffer);
+            Station.Transform(mesh, TransformMath.CurrentGlobalMatrix(world, entity), buffer);
             _device.Queue.WriteBuffer(_vertices, (ulong)(start * Marshal.SizeOf<Vertex>()), MemoryMarshal.AsBytes(buffer.AsSpan()));
         }
         var format = view.View.Target.Format;

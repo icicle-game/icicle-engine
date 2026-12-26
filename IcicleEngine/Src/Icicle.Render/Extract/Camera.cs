@@ -261,14 +261,6 @@ public static class CameraComponents
         {
             var cam = row.Read(Camera)!;
             var proj = ProjectionData.FromRecord(row.Read(Projection)!);
-            var gt = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
-            // If GlobalTransform has not been propagated yet (all zero), fall back to Transform.
-            var allZero = true;
-            for (var i = 0; i < 12; i++)
-            {
-                if (gt[i] != 0f) { allZero = false; break; }
-            }
-            if (allZero) gt = VolumeMath.MatrixOf(world, e);
 
             var pathId = (string)cam["path"]!;
             RenderPath? path = null;
@@ -326,7 +318,7 @@ public static class CameraComponents
                     ClearColor = clearColor,
                     Layers = layers,
                     Projection = ProjectionMatrix(proj, w, h),
-                    Transform = (float[])gt.Clone(),
+                    Transform = TransformMath.CurrentGlobalMatrix(world, e, row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix")).ToArray(),
                 }));
         });
 

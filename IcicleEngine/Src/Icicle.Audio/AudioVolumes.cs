@@ -42,79 +42,39 @@ public readonly record struct AudioBusMultipliers(
     public float GainOf(string bus) => GainOf(AudioBuses.Parse(bus));
 }
 
-public delegate void AudioVolumeVisitor(
-    in AudioVolumeData audioVolume,
-    in VolumeData volume,
-    ReadOnlySpan<float> matrix,
-    Entity entity);
-
 /// <summary>Evaluates smooth listener-relative <c>icicle.AudioVolume</c> multipliers without mutating <c>icicle.AudioMixer</c>.</summary>
 public static class AudioVolumes
 {
     private static double Lerp(double a, double b, double t) => a + (b - a) * t;
 
-    /// <summary>Evaluates blended per-bus runtime multipliers from an arbitrary entry iterator in ascending <c>(priority, entity)</c> order.</summary>
-    public static AudioBusMultipliers EvaluateEntries(
-        Vector3 listenerPosition,
-        Action<AudioVolumeVisitor> forEach)
-    {
-        ArgumentNullException.ThrowIfNull(forEach);
-        var active = new List<(Entity Entity, int Priority, double Weight, AudioVolumeData Audio)>();
+    private static readonly QuerySpec Volumes = new([QueryTerm.Read(AudioComponents.AudioVolume), QueryTerm.Read(VolumeComponents.Volume)]);
 
-        forEach((in av, in vol, mat, e) =>
-        {
-            if (!vol.IsEnabled) return;
-            var weight = VolumeMath.EvaluateVolumeWeight(listenerPosition, mat, vol);
-            if (weight > 0.0)
-                active.Add((e, vol.Priority, weight, av));
-        });
-
-        if (active.Count == 0) return AudioBusMultipliers.Identity;
-
-        active.Sort(static (a, b) =>
-        {
-            var cmp = a.Priority.CompareTo(b.Priority);
-            return cmp != 0 ? cmp : a.Entity.Raw.CompareTo(b.Entity.Raw);
-        });
-
-        double master = 1.0, music = 1.0, sfx = 1.0, voice = 1.0, ui = 1.0;
-        foreach (var item in active)
-        {
-            var w = item.Weight;
-            master = Lerp(master, Math.Max(0.0, item.Audio.Master), w);
-            music = Lerp(music, Math.Max(0.0, item.Audio.Music), w);
-            sfx = Lerp(sfx, Math.Max(0.0, item.Audio.Sfx), w);
-            voice = Lerp(voice, Math.Max(0.0, item.Audio.Voice), w);
-            ui = Lerp(ui, Math.Max(0.0, item.Audio.Ui), w);
-        }
-
-        return new AudioBusMultipliers((float)master, (float)music, (float)sfx, (float)voice, (float)ui);
-    }
-
-    /// <summary>Evaluates blended per-bus runtime gain multipliers at <paramref name="listenerPosition"/> across <paramref name="world"/>.</summary>
+    /// <summary>Evaluates blended per-bus runtime gain multipliers at <paramref name="listenerPosition"/> across <paramref name="world"/>, as it is now.</summary>
     public static AudioBusMultipliers EvaluateMultipliers(World world, Vector3 listenerPosition)
     {
         ArgumentNullException.ThrowIfNull(world);
-        return EvaluateEntries(listenerPosition, visit =>
-        {
-            foreach (var arch in world.Archetypes)
-            {
-                if (!arch.Has(AudioComponents.AudioVolume) || !arch.Has(VolumeComponents.Volume))
-                    continue;
-                foreach (var chunk in arch.Chunks)
-                {
-                    foreach (var e in chunk.Entities)
-                    {
-                        var vRec = world.Get(e, VolumeComponents.Volume);
-                        var avRec = world.Get(e, AudioComponents.AudioVolume);
-                        if (vRec is null || avRec is null) continue;
-                        var av = AudioVolumeData.FromRecord(avRec);
-                        var vol = VolumeData.FromRecord(vRec);
-                        var mat = VolumeMath.MatrixOf(world, e);
-                        visit(in av, in vol, mat, e);
-                    }
-                }
-            }
-        });
+        return EvaluateMultipliers(world.Query(Volumes), listenerPosition, now: true);
+    }
+
+    internal static AudioBusMultipliers EvaluateMultipliers(Query volumes, Vector3 listenerPosition, bool now = false)
+    {
+        var (master, music, sfx, voice, ui) = VolumeMath.Blend(
+            VolumeMath.Collect<AudioVolumeData>(volumes, Read, now),
+            listenerPosition,
+            (Master: 1.0, Music: 1.0, Sfx: 1.0, Voice: 1.0, Ui: 1.0),
+            static (gains, audio, weight) => (
+                Lerp(gains.Master, Math.Max(0.0, audio.Master), weight),
+                Lerp(gains.Music, Math.Max(0.0, audio.Music), weight),
+                Lerp(gains.Sfx, Math.Max(0.0, audio.Sfx), weight),
+                Lerp(gains.Voice, Math.Max(0.0, audio.Voice), weight),
+                Lerp(gains.Ui, Math.Max(0.0, audio.Ui), weight)));
+        return new AudioBusMultipliers((float)master, (float)music, (float)sfx, (float)voice, (float)ui);
+    }
+
+    private static bool Read(Chunk chunk, int row, out AudioVolumeData audio)
+    {
+        chunk.TryGetColumn(AudioComponents.AudioVolume, out var column);
+        audio = AudioVolumeData.FromRecord(AudioComponents.AudioVolume.Schema.ReadRecord(column.Words, row * column.StrideWords));
+        return true;
     }
 }
