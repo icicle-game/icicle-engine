@@ -1,7 +1,9 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Icicle.Core.Protocol;
 
 namespace Icicle.Core;
 
@@ -54,6 +56,13 @@ public static partial class AssetAssigner
     public static async Task<AssignIdsResult> AssignIdsAsync(AssetStore store, AssignIdsOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(store);
+        await store.Rewriting.WaitAsync().ConfigureAwait(false);
+        try { return await AssignAsync(store, options).ConfigureAwait(false); }
+        finally { store.Rewriting.Release(); }
+    }
+
+    private static async Task<AssignIdsResult> AssignAsync(AssetStore store, AssignIdsOptions? options)
+    {
         store.RefreshIds();
         var files = await store.ListFilesAsync().ConfigureAwait(false);
         var opts = options ?? new AssignIdsOptions();
@@ -65,6 +74,7 @@ public static partial class AssetAssigner
         var assigned = new List<AssignedId>();
         var problems = new List<AssetIdProblem>();
         var given = new HashSet<string>(StringComparer.Ordinal);
+        var written = new List<string>();
         bool Used(string id) => given.Contains(id) || index.HoldersOf(id).Count > 0;
         string Fresh() => AssetId.CreateRandom(x => Used(x) || index.Knows(x));
 
@@ -94,6 +104,7 @@ public static partial class AssetAssigner
             {
                 var holder = store.IdHolderOf(path) ?? path;
                 await store.WriteSourceAsync(holder, Encoding.UTF8.GetBytes(text)).ConfigureAwait(false);
+                written.Add(holder);
                 return true;
             }
             catch (Exception ex)
@@ -227,6 +238,7 @@ public static partial class AssetAssigner
         if (!opts.DryRun)
         {
             store.RefreshIds();
+            if (written.Count > 0) store.FilesChanged(written);
             await store.SaveSeenCacheAsync().ConfigureAwait(false);
         }
 
@@ -606,13 +618,31 @@ public static class AssetAuthoring
         return broken;
     }
 
-    /// <summary>Applies a JSON Merge Patch to a source asset's <c>.import</c> sidecar and reloads the Assets the file makes.</summary>
+    /// <summary>
+    /// Applies a JSON Merge Patch to the Import Settings in effect of a source file, keeps those that are not defaults in
+    /// its <c>.import</c>, and reloads the Assets the file makes. Returns the settings in effect after it.
+    /// </summary>
     public static async Task<(JsonObject Settings, IReadOnlyList<AssetInfo> Reloaded)> ConfigureAsync(AssetStore store, string path, JsonObject patch)
     {
-        var sidecar = AssetPath.Normalize(path) + AssetSuffixes.Import;
-        var doc = TomlParser.Parse(AssetId.WithoutAssetId(await store.ReadTextOrEmptyAsync(sidecar).ConfigureAwait(false)));
-        ApplyMergePatch(doc, patch);
-        return (doc, await store.WriteFileAsync(sidecar, Encoding.UTF8.GetBytes(TomlEmitter.Emit(doc))).ConfigureAwait(false));
+        var file = FilePath(store, path);
+        var importer = store.FindImporterForFile(file) ?? throw IcicleError.InvalidParams("path", "is a file no Importer claims");
+        await store.Rewriting.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var before = await ImportPipeline.ReadImportSettingsAsync(importer, file, p => store.ReadFileAsync(p)).ConfigureAwait(false);
+            var patched = (JsonObject)AssetReference.WithCanonicalRefs(MergePatch(before, patch, "patch"), store.CanonicalRef)!;
+            var own = new JsonObject();
+            foreach (var (key, value) in patched)
+                if (!importer.Defaults.TryGetPropertyValue(key, out var usual) || !JsonNode.DeepEquals(value, usual)) own[key] = value?.DeepClone();
+            var settings = JsonUtil.ShallowMerge(importer.Defaults, own);
+            if (JsonSchemaValidator.Validate(settings, importer.SettingsSchema) is { } mismatch)
+                throw IcicleError.InvalidParams($"patch.{mismatch.Path}", mismatch.Message);
+            return (settings, await store.WriteFileAsync(file + AssetSuffixes.Import, Encoding.UTF8.GetBytes(TomlEmitter.Emit(own))).ConfigureAwait(false));
+        }
+        finally
+        {
+            store.Rewriting.Release();
+        }
     }
 
     public static async Task<IReadOnlyList<string>> MoveAsync(AssetStore store, string from, string to)
@@ -752,22 +782,28 @@ public static class AssetAuthoring
         return (destNorm, newRef, id);
     }
 
-    internal static void ApplyMergePatch(JsonObject target, JsonObject patch)
+    // A JSON Merge Patch, except that an object patches an array item by item, keyed by index.
+    private static JsonNode? MergePatch(JsonNode? target, JsonNode? patch, string path)
     {
-        foreach (var (key, value) in patch)
+        if (patch is not JsonObject changes) return patch?.DeepClone();
+        if (target is JsonArray)
         {
-            if (value is null)
+            var items = (JsonArray)target.DeepClone();
+            foreach (var (key, value) in changes)
             {
-                target.Remove(key);
+                var at = $"{path}[{key}]";
+                if (!int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var i) || i >= items.Count)
+                    throw IcicleError.InvalidParams(at, $"is not an item of the array of {items.Count}");
+                items[i] = MergePatch(items[i], value, at);
             }
-            else if (value is JsonObject patchObj && target[key] is JsonObject existingObj)
-            {
-                ApplyMergePatch(existingObj, patchObj);
-            }
-            else
-            {
-                target[key] = value.DeepClone();
-            }
+            return items;
         }
+        var merged = target is JsonObject ? (JsonObject)target.DeepClone() : new JsonObject();
+        foreach (var (key, value) in changes)
+        {
+            if (value is null) merged.Remove(key);
+            else merged[key] = MergePatch(merged[key], value, $"{path}.{key}");
+        }
+        return merged;
     }
 }

@@ -1,6 +1,6 @@
 # 作者资产的编辑：App 自己的写入立即生效、监听回声按内容跳过；拖动中的实时预览只改内存（asset.preview）
 
-App 经自己的 Asset Source 写入、移动或删除文件（`asset.write`、`asset.configure`、`asset.move`、`asset.delete`）后，立即按“文件变了”处理这些路径：对源文件或导入读入文件涉及这些路径的已请求 Asset 发起重新加载，并把路径写入文件变动流。这样不监听文件的 Host（`icicle serve`、Headless run、内存测试）也是写完即在下一次 Step 开头生效。App 为自己写下的每个路径记下内容 hash（删除记作“不存在”）。之后 dev server 的监听再报告这个路径时，App 读一次文件：内容与记录相同就是自己写入的回声，跳过；不同就按外部改动处理。记录只用一次。
+App 经自己的 Asset Source 写入、移动或删除文件（`asset.write`、`asset.configure`、`asset.move`、`asset.delete`）后，立即按“文件变了”处理这些路径：对源文件或导入读入文件涉及这些路径的已请求 Asset 发起重新加载，并把路径写入文件变动流。这样不监听文件的 Host（Headless run、内存测试）也是写完即在下一次 Step 开头生效。App 为自己写下的每个路径记下内容 hash（删除记作“不存在”）。之后桌面 Host 对 Project 目录的监听再报告这个路径时，App 读一次文件：内容与记录相同就是自己写入的回声，跳过；不同就按外部改动处理。记录只用一次。
 
 作者资产（扩展名被带 `author` 的 Asset Kind 认领的文件）可以用 `asset.preview` 临时换上一份数据，而不写文件。数据由该 Kind 从 JSON 形态解码；它像一次重新加载那样，在下一次 Step 开头按请求顺序生效，Handle 不变，`asset.info` 标为 previewed。之后任何一次重新加载（包括写入该文件引起的那次）都读回文件，预览随之结束。Editor 在一次拖动手势中只发 `asset.preview`，手势结束时才写文件，所以内存与文件的差异只存在于一次手势之内。World Hash 按引用字符串计，不受预览影响。
 

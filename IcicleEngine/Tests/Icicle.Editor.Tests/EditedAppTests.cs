@@ -24,6 +24,7 @@ public sealed class EditedAppTests
         ["Assets/Hill.terrain"] = "format = \"icicle.terrain@1\"\nseed = 7\nsamples = [[0, 0, 2.5]]\n",
         ["Assets/Level.tilemap"] = "format = \"icicle.tilemap@1\"\nwidth = 12\nheight = 9\nlayers = [\"ground\"]\ncells = [[0, 1, 1, 3]]\n",
         ["Assets/Door.logic"] = TomlEmitter.Emit(LogicGraph.ScoringGate(2).ToJson()),
+        ["Assets/Tri.gltf.import"] = "id = \"t222222222\"\n",
         ["Assets/Tri.gltf"] = """
             {
               "asset": { "version": "2.0" },
@@ -82,6 +83,27 @@ public sealed class EditedAppTests
         Assert.Equal(before, TomlParser.Parse(edited.Text(Wood)).ToJsonString());
     }
 
+    [Fact]
+    public async Task AnOpenMaterialFollowsAnEditFromOutsideAndANewFileAppears()
+    {
+        await using var edited = await EditedApp.StartAsync(Project(), Render);
+        var panel = Inspector(edited, () => Wood);
+        string Metallic() => TextOf(Find(panel.Build(Context()), $"{Wood}/params/metallicFactor"));
+        void Frame()
+        {
+            edited.Assets.Frame(edited.Now);
+            panel.Frame(default);
+        }
+        await edited.UntilAsync(() => Metallic().Contains("0.75", StringComparison.Ordinal), Frame);
+
+        edited.Files.SetText(Wood, edited.Text(Wood).Replace("0.75", "0.25", StringComparison.Ordinal));
+        edited.Files.SetText("Assets/Stone.material", "shadingModel = \"icicle.pbr@2\"\n");
+        edited.Files.NotifyChanged(Wood, "Assets/Stone.material");
+
+        await edited.UntilAsync(() => Metallic().Contains("0.25", StringComparison.Ordinal), Frame);
+        await edited.UntilAsync(() => edited.Assets.IdOf("Assets/Stone.material") is not null, Frame);
+    }
+
     [Theory]
     [InlineData("Assets/Hill.terrain", "Assets/Hill.terrain/radius")]
     [InlineData("Assets/Level.tilemap", "Assets/Level.tilemap/layer")]
@@ -98,8 +120,6 @@ public sealed class EditedAppTests
     public async Task ThePickerOffersWhatAModelImportsToAndTakesAPastedPathOrId()
     {
         await using var edited = await EditedApp.StartAsync(Project(), Render);
-        await edited.App.Assets.WriteFileAsync("Assets/Tri.gltf.import", "id = \"t222222222\"\n"u8.ToArray());
-        await edited.Assets.RelistAsync();
 
         var mesh = Assert.Single(await edited.Assets.RefsOfAsync("icicle.mesh"));
         Assert.StartsWith("icicle.mesh:t222222222#", mesh, StringComparison.Ordinal);
