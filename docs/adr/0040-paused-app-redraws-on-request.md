@@ -18,7 +18,7 @@
 
 - `App` 多了 `redraw()`；`onStep` 的语义变为每次 Step 或 Redraw 之后。
 - 按需运行的 App 空闲时不 Step、不渲染；凡是改变它要画的东西的来源都必须请求一帧。
-- 暂停中，`render.pick` 在一次写入之后、下一帧之前仍然报告 `stale`；下一帧的 Redraw 之后不再报告。
+- 暂停中，`render.pick` 在一次写入之后、下一帧之前仍然报告 `stale`；下一帧的 Redraw 之后不再报告。写入指每个 write 与 control 方法的调用，包括只改 Resource、Render Hiding 或 View Override 的；只因 `path` 参数写了文件的 read 方法不算，它不改 App。
 - `render.pick`、`render.view_info`、`render.screenshot` 说的「上一帧」包括 Redraw 画的帧。
 - 以后在 Edit Mode 里运行的派生 System，也会在暂停的 Play App 的 Redraw 里运行，所以它们必须满足 ADR-0027 的不变式。
 - Redraw 画的帧不计 GPU 时间：它沿用上一个 Step 的 Step Number，计时会在同一编号下多出一份 GPU Frame Profile，所以 Redraw 既不产生 GPU Frame Profile，也不进 Frame Stats 的整帧 GPU 时间。暂停中 Profiler 看到的仍是最后几个 Step 的帧。
