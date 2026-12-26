@@ -738,6 +738,33 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
         _editors.Remove(app);
     }
 
+    [Fact]
+    public async Task AnAnswerThatComesOnceTheEditorIsGoneIsDropped()
+    {
+        var apps = await EditedAsync();
+        apps.Files.SetBytes("broken.png", [1, 2, 3]);
+        SynchronizationContext? editor = null;
+        apps.Faked["render.thumbnail"] = _ =>
+        {
+            editor = SynchronizationContext.Current;
+            throw IcicleError.InvalidParams("size", "is wrong");
+        };
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), apps: apps);
+        await using (app)
+        {
+            await RunCmdAsync(send, "assets.select", new JsonObject { ["paths"] = new JsonArray("broken.png") });
+            await WaitUntilAsync(() =>
+            {
+                StepAndLayout(app, 1);
+                return editor is not null;
+            });
+        }
+        _editors.Remove(app);
+
+        // Where the code after an await goes on: what is thrown from here ends the process.
+        editor!.Post(static _ => Assert.Fail("no frame runs any more"), null);
+    }
+
     // A send without the stepping helper: editor.run_command answers only once something steps the Editor.
     private static ProtocolSend RawSend(App app)
     {

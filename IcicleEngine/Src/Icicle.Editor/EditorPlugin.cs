@@ -146,7 +146,8 @@ public static class EditorPlugin
         private OpenedSlot? _opened;
         private readonly HashSet<PreferenceFile> _toldNotSaved = [];
         private UiSurface? _ui;
-        private Action? _redraw;
+        // Taken anew in each Step: frames are asked for from other threads, also once the App and its World are gone.
+        private IRedrawRequest? _redraw;
         private UiRuntime? _runtime;
         private Action? _unwatch;
         private bool _previewCopies;
@@ -571,6 +572,7 @@ public static class EditorPlugin
                     paramsMap: new() { ["world"] = SystemParam.World() },
                     run: ctx =>
                     {
+                        _redraw = ctx.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest);
                         _pump.Drain();
                         _pump.RunScoped(() =>
                         {
@@ -912,8 +914,6 @@ public static class EditorPlugin
             }
             Configure(settings);
 
-            _redraw = () => ctx.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
-
             await Task.WhenAll(
                 _appearance.LoadAsync(settings),
                 _dock.LoadAsync(),
@@ -1171,7 +1171,7 @@ public static class EditorPlugin
         private AppSession CurrentWorld() => _play.Shown;
         private bool OnStart() => _options.Projects is not null && _opened is null;
         private double Now() => _runtime?.Clock() ?? 0.0;
-        private void RequestFrame() => _redraw?.Invoke();
+        private void RequestFrame() => _redraw?.Request();
         private bool IsGestureActive() => _ui?.State.CapturedId is not null || _ui?.State.Drag is not null;
 
         private bool DragCopies()
