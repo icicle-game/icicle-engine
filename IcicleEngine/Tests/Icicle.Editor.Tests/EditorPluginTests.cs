@@ -314,7 +314,7 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
 
     [Fact]
     public Task EveryMethodGivesOneAnswerForEveryFormOfANumber() => ParamForms.AssertOneAnswerAsync(
-        static async () => (await StartEditorAsync(project: null, projects: new FakeProjectSession())).App,
+        async () => (await StartEditorAsync(project: null, projects: new FakeProjectSession())).App,
         new Dictionary<string, JsonObject>
         {
             [EditorRpcMethods.UiTree] = new() { ["depth"] = 1 },
