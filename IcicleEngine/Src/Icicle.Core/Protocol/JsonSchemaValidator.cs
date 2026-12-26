@@ -11,7 +11,7 @@ public sealed record SchemaMismatch(string Path, string Message);
 
 /// <summary>
 /// Lightweight, reflection-free, AOT-safe JSON Schema 2020-12 validator covering
-/// <c>type</c>, <c>enum</c>, <c>const</c>, <c>minimum</c>, <c>maximum</c>,
+/// <c>type</c>, <c>enum</c>, <c>const</c>, <c>minimum</c>, <c>exclusiveMinimum</c>, <c>maximum</c>,
 /// <c>minItems</c>, <c>maxItems</c>, <c>minLength</c>, <c>maxLength</c>,
 /// <c>required</c>, <c>additionalProperties</c>, <c>pattern</c>, <c>properties</c>,
 /// <c>items</c>, <c>anyOf</c>, and <c>oneOf</c>.
