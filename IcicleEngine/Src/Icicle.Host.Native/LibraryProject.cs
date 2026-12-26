@@ -9,8 +9,12 @@ namespace Icicle.Host.Native;
 /// A class library a Game uses through <c>&lt;ProjectReference&gt;</c>. It is compiled from its own <c>.cs</c> files together
 /// with the Game, without MSBuild, so it can only hold what that can compile.
 /// </summary>
-public sealed record LibraryProject(string ProjectFile, bool ImplicitUsings, bool AllowUnsafe)
+/// <param name="Uses">The libraries it references, directly or through another one, each after the ones it uses itself.</param>
+public sealed record LibraryProject(string ProjectFile, bool ImplicitUsings, bool AllowUnsafe, IReadOnlyList<LibraryProject> Uses)
 {
+    /// <summary>The file whose properties MSBuild gives to every project below it.</summary>
+    internal const string SharedProps = "Directory.Build.props";
+
     private const string EngineRootProperty = "$(IcicleEngineRoot)";
 
     // What MSBuild would act on and a compile from the library's own .cs files cannot.
@@ -30,7 +34,7 @@ public sealed record LibraryProject(string ProjectFile, bool ImplicitUsings, boo
     {
         ArgumentException.ThrowIfNullOrEmpty(projectDir);
         var libraries = new List<LibraryProject>();
-        var state = new Dictionary<string, bool>(PathCase.Comparer);
+        var read = new Dictionary<string, LibraryProject?>(PathCase.Comparer); // null while its own references are read
         foreach (var file in System.IO.Directory.EnumerateFiles(Path.GetFullPath(projectDir), "*.csproj").Order(StringComparer.Ordinal))
         {
             visited?.Add(file);
@@ -38,30 +42,32 @@ public sealed record LibraryProject(string ProjectFile, bool ImplicitUsings, boo
         }
         return libraries;
 
-        void VisitReferences(string from, XDocument project)
+        IReadOnlyList<LibraryProject> VisitReferences(string from, XDocument project)
         {
+            var uses = new List<LibraryProject>();
             foreach (var file in References(from, project))
             {
-                if (state.TryGetValue(file, out var done))
+                if (!read.TryGetValue(file, out var library))
                 {
-                    if (!done) throw Invalid($"Library \"{file}\" references itself through \"{from}\".");
-                    continue;
+                    visited?.Add(file);
+                    read[file] = null;
+                    if (!File.Exists(file)) throw Invalid($"Project \"{file}\", referenced by \"{from}\", does not exist.");
+                    var xml = Load(file);
+                    library = Read(file, xml, VisitReferences(file, xml), visited);
+                    libraries.Add(library);
+                    read[file] = library;
                 }
-                visited?.Add(file);
-                state[file] = false;
-                if (!File.Exists(file)) throw Invalid($"Project \"{file}\", referenced by \"{from}\", does not exist.");
-                var library = Load(file);
-                VisitReferences(file, library);
-                libraries.Add(Read(file, library));
-                state[file] = true;
+                if (library is null) throw Invalid($"Library \"{file}\" references itself through \"{from}\".");
+                uses.AddRange([.. library.Uses, library]);
             }
+            return [.. uses.Distinct()];
         }
     }
 
-    private static LibraryProject Read(string file, XDocument project)
+    private static LibraryProject Read(string file, XDocument project, IReadOnlyList<LibraryProject> uses, ICollection<string>? visited)
     {
-        // MSBuild imports the nearest Directory.Build.props before the project, which can override its properties.
-        XDocument[] parts = [.. SharedProps(file), project];
+        // MSBuild imports the nearest shared properties before the project, which can override them.
+        XDocument[] parts = [.. ReadSharedProps(file, visited), project];
         foreach (var element in parts.SelectMany(static p => p.Descendants()))
         {
             if (!Unsupported.Contains(element.Name.LocalName)) continue;
@@ -73,15 +79,17 @@ public sealed record LibraryProject(string ProjectFile, bool ImplicitUsings, boo
         }
         bool IsOn(string property) => parts.SelectMany(p => p.Descendants()).LastOrDefault(e => e.Name.LocalName == property)?.Value.Trim() is { } value &&
             (value.Equals("true", StringComparison.OrdinalIgnoreCase) || value.Equals("enable", StringComparison.OrdinalIgnoreCase));
-        return new LibraryProject(file, IsOn("ImplicitUsings"), IsOn("AllowUnsafeBlocks"));
+        return new LibraryProject(file, IsOn("ImplicitUsings"), IsOn("AllowUnsafeBlocks"), uses);
     }
 
-    private static IEnumerable<XDocument> SharedProps(string file)
+    private static XDocument[] ReadSharedProps(string file, ICollection<string>? visited)
     {
         for (var dir = Path.GetDirectoryName(file); dir is not null; dir = Path.GetDirectoryName(dir))
         {
-            var props = Path.Combine(dir, "Directory.Build.props");
-            if (File.Exists(props)) return [Load(props)];
+            var props = Path.Combine(dir, SharedProps);
+            if (!File.Exists(props)) continue;
+            visited?.Add(props);
+            return [Load(props)];
         }
         return [];
     }

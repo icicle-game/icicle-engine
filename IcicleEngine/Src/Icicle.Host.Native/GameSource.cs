@@ -81,7 +81,9 @@ public sealed record GameSource(string CodeRoot, string EntryScript, string? Pro
                 files[project] = FileStamp.Of(project);
                 var dir = Path.GetDirectoryName(project)!;
                 if (dir == ProjectDir) continue;
-                directories.Add((dir, true));
+                var isShared = Path.GetFileName(project) == LibraryProject.SharedProps;
+                directories.Add((dir, !isShared));
+                if (isShared) continue;
                 foreach (var file in FilesUnder(dir)) files[file] = FileStamp.Of(file);
             }
         }
