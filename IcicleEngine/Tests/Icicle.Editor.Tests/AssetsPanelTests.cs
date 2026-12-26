@@ -770,4 +770,87 @@ public sealed class AssetsPanelTests
         Assert.Empty(rig.Toasts);
         await rig.SettleAsync();
     }
+
+    private const string Wall = "assets/wall.material";
+
+    [Fact]
+    public async Task ThePickerOffersWhatAModelImportsToAndTakesAPastedPathOrId()
+    {
+        await using var rig = new RealAppRig(new Dictionary<string, string>
+        {
+            [Wall] = Wood,
+            ["assets/tri.gltf.import"] = "id = \"t222222222\"\n",
+            ["assets/tri.gltf"] = """
+                {
+                  "asset": { "version": "2.0" },
+                  "scene": 0, "scenes": [{ "nodes": [0] }], "nodes": [{ "name": "Tri", "mesh": 0 }],
+                  "materials": [{ "name": "Paint" }],
+                  "meshes": [{ "name": "Tri", "primitives": [{ "attributes": { "POSITION": 0 }, "material": 0 }] }],
+                  "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0] }],
+                  "bufferViews": [{ "buffer": 0, "byteLength": 36 }],
+                  "buffers": [{ "byteLength": 36, "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA" }]
+                }
+                """,
+        });
+        await rig.StartAsync();
+
+        var mesh = Assert.Single(await rig.Assets.RefsOfAsync("icicle.mesh"));
+        Assert.StartsWith("icicle.mesh:t222222222#", mesh, StringComparison.Ordinal);
+        Assert.Equal(["icicle.material:a1b2c3d4e5", "icicle.material:t222222222#material/Paint"], (await rig.Assets.RefsOfAsync("icicle.material")).Order());
+
+        Assert.Equal("icicle.material:a1b2c3d4e5", await rig.Assets.RefFromAsync("icicle.material", Wall));
+        Assert.Equal("icicle.material:a1b2c3d4e5", await rig.Assets.RefFromAsync("icicle.material", "a1b2c3d4e5"));
+        Assert.Equal(mesh, await rig.Assets.RefFromAsync("icicle.mesh", "assets/tri.gltf"));
+    }
+
+    [Fact]
+    public async Task DeletingAnAssetOthersUseIsAskedAboutWithTheirNames()
+    {
+        await using var rig = new RealAppRig(new Dictionary<string, string>
+        {
+            [Wall] = Wood,
+            ["assets/set/room.scene"] = """
+                id = "r111111111"
+                format = "icicle.scene@1"
+
+                [[entities]]
+                id = "wall"
+                [entities.components."icicle.MeshRenderer"]
+                material = "icicle.material:a1b2c3d4e5"
+                """,
+            ["assets/set/bare.material"] = "shadingModel = \"icicle.pbr@2\"\n",
+        });
+        var panel = new AssetsPanel(new AssetsPanelOptions(
+            Main: rig.Main, Assets: rig.Assets, Messages: () => MessageCatalog.EnUs, Surface: () => rig.Surface,
+            Menus: rig.Menus, Rebuild: () => { }, RequestFrame: () => { }, Toast: rig.Services.Toast));
+        await rig.StartAsync();
+        rig.Show((PanelIds.Assets, panel));
+        string? warning = null;
+        var answer = false;
+        rig.Services.OnQuickPick = asked =>
+        {
+            warning = ((QuickPickSpec<bool>)asked).Items[0].Keys?.Invoke(MessageCatalog.EnUs);
+            return (true, answer);
+        };
+        async Task DeleteAsync(string path)
+        {
+            await rig.RunAsync("assets.select", new() { ["paths"] = new JsonArray(path) });
+            await rig.TryAsync("assets.delete", source: CommandSource.Key, interactive: true);
+        }
+
+        await DeleteAsync(Wall);
+        Assert.Equal("Breaks references in “room (Scene)”", warning);
+        Assert.True(rig.Files.ContainsFile(Wall));
+        await DeleteAsync("assets/set/bare.material");
+        Assert.Null(warning);
+
+        // A folder is deleted with all it holds, the user of the Material too.
+        answer = true;
+        await DeleteAsync("assets/set");
+        Assert.Null(warning);
+        Assert.DoesNotContain(rig.Assets.Paths, static p => p.StartsWith("assets/set", StringComparison.Ordinal));
+        await DeleteAsync(Wall);
+        Assert.Null(warning);
+        Assert.False(rig.Files.ContainsFile(Wall));
+    }
 }

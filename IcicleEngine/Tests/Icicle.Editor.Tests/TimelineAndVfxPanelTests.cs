@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Editor.AnimGraph;
@@ -179,6 +180,42 @@ public sealed class TimelineAndVfxPanelTests
         Assert.False(panel.State().Loop);
         await rig.UntilAsync(() => rig.Sent("animation.preview").Count > 0);
         Assert.Equal("Invalid timeline time: -1.", Assert.Single(rig.Toasts).Detail);
+    }
+
+    [Fact]
+    public async Task TheTimelineShowsAModelsKeysAndEditsACopyThatHoldsThemAll()
+    {
+        var (rig, panel) = await ShowTimelineAsync(WalkText, Run);
+        await using var _ = rig;
+        var world = rig.World();
+        var hero = world.FindBySceneId("hero")!.Value;
+        int Keys(int track) => rig.Tree.FindKey($"track-{track}")?.Node.Children?.FirstOrDefault(static c => c.Key == "lane")?.Children?.Count ?? 0;
+        float[] Bone() => (float[])world.Get(world.Children(world.Children(hero)[0])[0], CoreComponents.Transform)!["translation"]!;
+
+        await rig.UntilAsync(() => Keys(0) == 2 && Keys(1) == 3);
+        await rig.RunAsync("timeline.seek", new() { ["time"] = 0.25 });
+        await rig.UntilAsync(() => world.Children(hero).Count > 0 && Bone() is [.5f, 1f, 1.5f]);
+
+        await rig.RunAsync("timeline.make-editable");
+        var path = rig.Assets.PathOf(panel.State().Clip!)!;
+        Assert.Equal("models/hero-Wave.anim", path);
+        string Move() => $"{Channels(rig, path)[1]!["times"]!.ToJsonString()} {Channels(rig, path)[1]!["values"]!.ToJsonString()}";
+        var bone = AnimationCodec.TargetId("Rig/Bone").ToString(CultureInfo.InvariantCulture);
+        Assert.Equal(["scale", "translation"], Channels(rig, path).Select(static c => c!["path"]!.GetValue<string>()));
+        Assert.All(Channels(rig, path), c => Assert.Equal(bone, c!["target"]!.ToJsonString()));
+        Assert.Equal("[0,0.5,1] [0,0,0,1,2,3,4,5,6]", Move());
+
+        // The AnimationPlayer plays the copy now, and the Timeline shows it.
+        await rig.UntilAsync(() => rig.Offers("timeline.add-key"));
+        Assert.Equal(path, rig.Assets.PathOf((await rig.ComponentAsync("hero", "icicle.AnimationPlayer"))!["clip"]![0]!.GetValue<string>()));
+        await rig.RunAsync("timeline.seek", new() { ["time"] = 0.2 });
+        await rig.RunAsync("timeline.add-key");
+        Assert.Equal("[0,0.2,0.5,1] [0,0,0,0.4,0.8,1.2,1,2,3,4,5,6]", Move());
+        Assert.Equal("[0,0.2,1]", Channels(rig, path)[0]!["times"]!.ToJsonString());
+        await rig.UntilAsync(() => Keys(0) == 3 && Keys(1) == 4);
+
+        await rig.DoAsync(() => rig.Undo.UndoAsync());
+        Assert.Equal("[0,0.5,1] [0,0,0,1,2,3,4,5,6]", Move());
     }
 
     [Fact]
