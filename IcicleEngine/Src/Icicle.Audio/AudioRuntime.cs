@@ -332,6 +332,13 @@ public sealed class AudioRuntime : IDisposable
             });
         }
 
+        string? unusedListener = null;
+        if (bestListener is { } chosen && !(float.IsFinite(chosen.Gain) && IsFinite(chosen.Position)))
+        {
+            unusedListener = $"AudioListener on entity {chosen.Entity} is not used: its {(float.IsFinite(chosen.Gain) ? "position" : "gain")} is not a finite number.";
+            bestListener = null;
+        }
+
         if (bestListener is { } active)
         {
             _hadListener = true;
@@ -410,6 +417,7 @@ public sealed class AudioRuntime : IDisposable
                     var refDist = BitConverter.UInt32BitsToSingle(sWords[sb + SrcRefDistOff] ^ SrcRefDistMask);
                     var maxDist = BitConverter.UInt32BitsToSingle(sWords[sb + SrcMaxDistOff] ^ SrcMaxDistMask);
                     var rolloff = BitConverter.UInt32BitsToSingle(sWords[sb + SrcRolloffOff] ^ SrcRolloffMask);
+                    var curTime = sFloats[sb + SrcTimeOff];
                     (float X, float Y, float Z) pos = default;
                     if (spatial && hasGt)
                     {
@@ -421,8 +429,9 @@ public sealed class AudioRuntime : IDisposable
                     var notFinite =
                         !float.IsFinite(gain) ? "gain" :
                         !float.IsFinite(rawPitch) ? "pitch" :
+                        !float.IsFinite(curTime) ? "time" :
                         !spatial ? null :
-                        !(float.IsFinite(pos.X) && float.IsFinite(pos.Y) && float.IsFinite(pos.Z)) ? "position" :
+                        !IsFinite(pos) ? "position" :
                         !float.IsFinite(refDist) ? "refDistance" :
                         !float.IsFinite(maxDist) ? "maxDistance" :
                         !float.IsFinite(rolloff) ? "rolloff" : null;
@@ -444,7 +453,6 @@ public sealed class AudioRuntime : IDisposable
                         continue;
                     }
                     var pitch = MathF.Max(0.01f, rawPitch);
-                    var curTime = sFloats[sb + SrcTimeOff];
                     var time = (double)curTime + (double)dt * pitch;
                     if (clip is not null && clip.Duration > 0.0)
                     {
@@ -512,7 +520,11 @@ public sealed class AudioRuntime : IDisposable
         if (stoppedSource is not null) throw new IcicleError(IcicleErrorCodes.BadState, stoppedSource);
         ThrowOnClipFailure(store);
         StepTransients(dt, in mixerCopy, in busMult, store);
+        // In every Step until it is corrected, so it comes after everything else.
+        if (unusedListener is not null) throw new IcicleError(IcicleErrorCodes.BadState, unusedListener);
     }
+
+    private static bool IsFinite((float X, float Y, float Z) v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 
     private static float ComputeEffectiveBusGain(in AudioMixerData mixer, in AudioBusMultipliers? busMult, AudioBus bus)
     {
