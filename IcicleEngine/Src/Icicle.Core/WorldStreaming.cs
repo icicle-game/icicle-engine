@@ -290,38 +290,23 @@ public static class WorldStreamingPlugin
 {
     public const string UpdateSystemId = "icicle.streaming.update";
 
-    private static readonly FieldSchema SubSceneSceneField = WorldStreamingComponents.SubScene.Schema.GetField("scene").Field;
-    private static readonly int SubSceneSceneOff = WorldStreamingComponents.SubScene.Schema.GetField("scene").WordOffset;
-    private static readonly int SubSceneLoadOff = WorldStreamingComponents.SubScene.Schema.GetField("loadRadius").WordOffset;
-    private static readonly uint SubSceneLoadMask = WorldStreamingComponents.SubScene.Schema.GetField("loadRadius").Field.Mask![0];
-    private static readonly int SubSceneUnloadOff = WorldStreamingComponents.SubScene.Schema.GetField("unloadRadius").WordOffset;
-    private static readonly uint SubSceneUnloadMask = WorldStreamingComponents.SubScene.Schema.GetField("unloadRadius").Field.Mask![0];
-    private static readonly int SubScenePrioOff = WorldStreamingComponents.SubScene.Schema.GetField("priority").WordOffset;
-    private static readonly int SubScenePinOff = WorldStreamingComponents.SubScene.Schema.GetField("pin").WordOffset;
-    private static readonly int SubSceneCascadeOff = WorldStreamingComponents.SubScene.Schema.GetField("cascadeRelease").WordOffset;
-    private static readonly uint SubSceneCascadeMask = WorldStreamingComponents.SubScene.Schema.GetField("cascadeRelease").Field.Mask![0];
+    private static readonly SchemaField SubSceneScene = WorldStreamingComponents.SubScene.Schema.GetField("scene");
+    private static readonly ColumnField<float> SubSceneLoadRadius = WorldStreamingComponents.SubScene.Schema.Column<float>("loadRadius");
+    private static readonly ColumnField<float> SubSceneUnloadRadius = WorldStreamingComponents.SubScene.Schema.Column<float>("unloadRadius");
+    private static readonly ColumnField<int> SubScenePriority = WorldStreamingComponents.SubScene.Schema.Column<int>("priority");
+    private static readonly ColumnField<bool> SubScenePin = WorldStreamingComponents.SubScene.Schema.Column<bool>("pin");
+    private static readonly ColumnField<bool> SubSceneCascadeRelease = WorldStreamingComponents.SubScene.Schema.Column<bool>("cascadeRelease");
 
-    private static readonly int SourceEnabledOff = WorldStreamingComponents.StreamingSource.Schema.GetField("enabled").WordOffset;
-    private static readonly uint SourceEnabledMask = WorldStreamingComponents.StreamingSource.Schema.GetField("enabled").Field.Mask![0];
-    private static readonly int SourceWeightOff = WorldStreamingComponents.StreamingSource.Schema.GetField("weight").WordOffset;
-    private static readonly uint SourceWeightMask = WorldStreamingComponents.StreamingSource.Schema.GetField("weight").Field.Mask![0];
-    private static readonly int SourceRadiusScaleOff = WorldStreamingComponents.StreamingSource.Schema.GetField("radiusScale").WordOffset;
-    private static readonly uint SourceRadiusScaleMask = WorldStreamingComponents.StreamingSource.Schema.GetField("radiusScale").Field.Mask![0];
-    private static readonly int SourceMaskOff = WorldStreamingComponents.StreamingSource.Schema.GetField("channelMask").WordOffset;
-    private static readonly uint SourceMaskDefault = WorldStreamingComponents.StreamingSource.Schema.GetField("channelMask").Field.Mask![0];
+    private static readonly ColumnField<bool> SourceEnabled = WorldStreamingComponents.StreamingSource.Schema.Column<bool>("enabled");
+    private static readonly ColumnField<float> SourceWeight = WorldStreamingComponents.StreamingSource.Schema.Column<float>("weight");
+    private static readonly ColumnField<float> SourceRadiusScale = WorldStreamingComponents.StreamingSource.Schema.Column<float>("radiusScale");
+    private static readonly ColumnField<uint> SourceChannelMask = WorldStreamingComponents.StreamingSource.Schema.Column<uint>("channelMask");
 
-    private static readonly int CfgEnabledOff = WorldStreamingResources.Config.Schema.GetField("enabled").WordOffset;
-    private static readonly uint CfgEnabledMask = WorldStreamingResources.Config.Schema.GetField("enabled").Field.Mask![0];
-    private static readonly int CfgMaxLoadsOff = WorldStreamingResources.Config.Schema.GetField("maxConcurrentLoads").WordOffset;
-    private static readonly uint CfgMaxLoadsMask = WorldStreamingResources.Config.Schema.GetField("maxConcurrentLoads").Field.Mask![0];
-    private static readonly int CfgMaxSpawnOff = WorldStreamingResources.Config.Schema.GetField("maxSpawnEntitiesPerStep").WordOffset;
-    private static readonly uint CfgMaxSpawnMask = WorldStreamingResources.Config.Schema.GetField("maxSpawnEntitiesPerStep").Field.Mask![0];
-    private static readonly int CfgMaxDespawnOff = WorldStreamingResources.Config.Schema.GetField("maxDespawnEntitiesPerStep").WordOffset;
-    private static readonly uint CfgMaxDespawnMask = WorldStreamingResources.Config.Schema.GetField("maxDespawnEntitiesPerStep").Field.Mask![0];
-    private static readonly int CfgEditModeOff = WorldStreamingResources.Config.Schema.GetField("editModeStream").WordOffset;
-
-    private static float ReadMaskedF32(ReadOnlySpan<uint> words, int off, uint mask) =>
-        BitConverter.UInt32BitsToSingle(words[off] ^ mask);
+    private static readonly ColumnField<bool> CfgEnabled = WorldStreamingResources.Config.Schema.Column<bool>("enabled");
+    private static readonly ColumnField<uint> CfgMaxLoads = WorldStreamingResources.Config.Schema.Column<uint>("maxConcurrentLoads");
+    private static readonly ColumnField<uint> CfgMaxSpawn = WorldStreamingResources.Config.Schema.Column<uint>("maxSpawnEntitiesPerStep");
+    private static readonly ColumnField<uint> CfgMaxDespawn = WorldStreamingResources.Config.Schema.Column<uint>("maxDespawnEntitiesPerStep");
+    private static readonly ColumnField<bool> CfgEditModeStream = WorldStreamingResources.Config.Schema.Column<bool>("editModeStream");
 
     private static void ReadColumnMatrixInto(
         bool hasGt,
@@ -384,11 +369,11 @@ public static class WorldStreamingPlugin
     {
         var w = world.GetResourceWords(WorldStreamingResources.Config);
         return (
-            (w[CfgEnabledOff] ^ CfgEnabledMask) != 0u,
-            Math.Max(1u, w[CfgMaxLoadsOff] ^ CfgMaxLoadsMask),
-            Math.Max(1u, w[CfgMaxSpawnOff] ^ CfgMaxSpawnMask),
-            Math.Max(1u, w[CfgMaxDespawnOff] ^ CfgMaxDespawnMask),
-            w[CfgEditModeOff] != 0u);
+            CfgEnabled.Read(w, 0),
+            Math.Max(1u, CfgMaxLoads.Read(w, 0)),
+            Math.Max(1u, CfgMaxSpawn.Read(w, 0)),
+            Math.Max(1u, CfgMaxDespawn.Read(w, 0)),
+            CfgEditModeStream.Read(w, 0));
     }
 
     private static string CanonicalizeRef(AssetStore assets, string raw)
@@ -411,8 +396,6 @@ public static class WorldStreamingPlugin
             foreach (var chunk in arch.Chunks)
             {
                 var ssCol = chunk.GetColumn(ssSlot);
-                var words = ssCol.Words;
-                var stride = ssCol.StrideWords;
                 var entities = chunk.Entities;
                 var hasGt = gtSlot >= 0;
                 var hasTf = tfSlot >= 0;
@@ -420,14 +403,12 @@ public static class WorldStreamingPlugin
                 var tfCol = hasTf ? chunk.GetColumn(tfSlot) : default;
                 for (var row = 0; row < chunk.Length; row++)
                 {
-                    var b = row * stride;
-                    if ((words[b + SourceEnabledOff] ^ SourceEnabledMask) == 0u) continue;
+                    if (!ssCol.Get(SourceEnabled, row)) continue;
                     var e = entities[row];
                     ReadColumnMatrixInto(hasGt, in gtCol, hasTf, in tfCol, row, zeroGt, mat);
-                    var weight = MathF.Max(0f, ReadMaskedF32(words, b + SourceWeightOff, SourceWeightMask));
-                    var radiusScale = MathF.Max(0.01f, ReadMaskedF32(words, b + SourceRadiusScaleOff, SourceRadiusScaleMask));
-                    var mask = words[b + SourceMaskOff] ^ SourceMaskDefault;
-                    dst.Add(new WorldStreamingRuntime.SourceSnapshot(e, new Vector3(mat[3], mat[7], mat[11]), weight, radiusScale, mask, false));
+                    var weight = MathF.Max(0f, ssCol.Get(SourceWeight, row));
+                    var radiusScale = MathF.Max(0.01f, ssCol.Get(SourceRadiusScale, row));
+                    dst.Add(new WorldStreamingRuntime.SourceSnapshot(e, new Vector3(mat[3], mat[7], mat[11]), weight, radiusScale, ssCol.Get(SourceChannelMask, row), false));
                 }
             }
         }
@@ -700,26 +681,20 @@ public static class WorldStreamingPlugin
                     var volCol = chunk.GetColumn(volSlot);
                     var gtCol = hasGt ? chunk.GetColumn(gtSlot) : default;
                     var tfCol = hasTf ? chunk.GetColumn(tfSlot) : default;
-                    var sWords = subCol.Words;
-                    var sStride = subCol.StrideWords;
-                    var vWords = volCol.Words;
-                    var vFloats = volCol.Floats;
-                    var vStride = volCol.StrideWords;
                     var entities = chunk.Entities;
 
                     for (var row = 0; row < chunk.Length; row++)
                     {
                         var e = entities[row];
-                        var sb = row * sStride;
-                        var rawSceneRef = (string)SubSceneSceneField.Read(sWords, sb + SubSceneSceneOff);
+                        var rawSceneRef = (string)SubSceneScene.Field.Read(subCol.Words, row * subCol.StrideWords + SubSceneScene.WordOffset);
                         var canonRef = CanonicalizeRef(assets, rawSceneRef);
-                        var loadRadius = MathF.Max(0f, ReadMaskedF32(sWords, sb + SubSceneLoadOff, SubSceneLoadMask));
-                        var unloadRadius = MathF.Max(0f, ReadMaskedF32(sWords, sb + SubSceneUnloadOff, SubSceneUnloadMask));
-                        var priority = unchecked((int)sWords[sb + SubScenePrioOff]);
-                        var pin = sWords[sb + SubScenePinOff] != 0u;
-                        var cascadeRelease = (sWords[sb + SubSceneCascadeOff] ^ SubSceneCascadeMask) != 0u;
+                        var loadRadius = MathF.Max(0f, subCol.Get(SubSceneLoadRadius, row));
+                        var unloadRadius = MathF.Max(0f, subCol.Get(SubSceneUnloadRadius, row));
+                        var priority = subCol.Get(SubScenePriority, row);
+                        var pin = subCol.Get(SubScenePin, row);
+                        var cascadeRelease = subCol.Get(SubSceneCascadeRelease, row);
 
-                        var vol = VolumePlugin.ReadVolumeData(vWords, vFloats, row * vStride);
+                        var vol = VolumePlugin.ReadVolumeData(volCol, row);
                         ReadColumnMatrixInto(hasGt, in gtCol, hasTf, in tfCol, row, zeroGt, volMat);
                         var minDist = EvaluateMinDistance(volMat, in vol, sources);
                         var effUnload = Math.Max((double)loadRadius, (double)unloadRadius);
