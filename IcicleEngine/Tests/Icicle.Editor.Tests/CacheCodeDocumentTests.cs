@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -13,70 +14,29 @@ namespace Icicle.Editor.Tests;
 
 public sealed class CacheCodeDocumentTests
 {
-    private static ProtocolSend FakeTransport(Func<string, JsonObject, Task<JsonNode?>> handler) =>
-        async (raw, _) =>
-        {
-            var req = (JsonObject)JsonNode.Parse(raw)!;
-            var id = req["id"]?.DeepClone();
-            var method = req["method"]!.GetValue<string>();
-            var p = req["params"] as JsonObject ?? new JsonObject();
-            try
-            {
-                CorePanelTestHarness.EngineSchemas.Check(method, p);
-                var result = await handler(method, p);
-                var resp = new JsonObject
-                {
-                    ["jsonrpc"] = "2.0",
-                    ["id"] = id,
-                    ["result"] = result?.DeepClone(),
-                };
-                return JsonUtil.ToCompactJson(resp);
-            }
-            catch (IcicleError ex)
-            {
-                var resp = new JsonObject
-                {
-                    ["jsonrpc"] = "2.0",
-                    ["id"] = id,
-                    ["error"] = new JsonObject
-                    {
-                        ["code"] = ex.JsonRpcCode,
-                        ["message"] = ex.Message,
-                        ["data"] = new JsonObject { ["kind"] = ex.Code },
-                    },
-                };
-                return JsonUtil.ToCompactJson(resp);
-            }
-        };
-
     [Fact]
     public async Task LogicGraphWiringAndThresholdChangesAreCheckedAndUndoable()
     {
-        var disk = LogicGraph.ScoringGate(2).ToJson();
-        var sel = new SelectionModel();
-        var main = new AppSession(new AppSessionOptions("main",
-            Connect: _ => FakeTransport((method, p) =>
-            {
-                if (method == "asset.write") disk = TomlCodec.Parse(TomlCodec.Emit(p["json"]!.AsObject()));
-                return Task.FromResult<JsonNode?>(method == "asset.read" ? new JsonObject { ["json"] = disk.DeepClone() } : null);
-            }), Selection: sel, Now: () => 0));
-        var docs = Inspector.LogicEditor.Documents(main, _ => { }, () => { });
-        var doc = docs.At("Assets/Gate.logic");
-        await doc.RefreshAsync();
-        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), sel);
+        const string path = "Assets/Gate.logic";
+        await using var rig = new RealAppRig(new Dictionary<string, string> { [path] = TomlEmitter.Emit(LogicGraph.ScoringGate(2).ToJson()) });
+        await rig.StartAsync();
+        bool Opens() => LogicGraph.Parse(TomlParser.Parse(rig.Text(path))).Evaluate(new(), true).Open;
+        var doc = Inspector.LogicEditor.Documents(rig.Main, _ => { }, () => { }).At(path);
+        await rig.ReadAsync(doc);
+        var undo = rig.Undo;
         var graph = Assert.IsType<LogicGraph>(doc.Doc);
         Assert.Throws<FormatException>(() => Inspector.LogicEditor.Connect(graph, "next", 0, "score"));
         Assert.Throws<FormatException>(() => Inspector.LogicEditor.Connect(graph, "next", 1, "next"));
         var easier = Inspector.LogicEditor.Constant(graph, "threshold", 1);
-        await undo.GroupAsync(_ => "Change", g => doc.CommitAsync(easier, g));
-        Assert.True(LogicGraph.Parse(disk).Evaluate(new(), true).Open);
-        _ = await undo.UndoAsync();
-        Assert.False(LogicGraph.Parse(disk).Evaluate(new(), true).Open);
-        _ = await undo.RedoAsync();
-        Assert.True(LogicGraph.Parse(disk).Evaluate(new(), true).Open);
+        await rig.DoAsync(() => undo.GroupAsync(_ => "Change", g => doc.CommitAsync(easier, g)));
+        Assert.True(Opens());
+        await rig.DoAsync(() => undo.UndoAsync());
+        Assert.False(Opens());
+        await rig.DoAsync(() => undo.RedoAsync());
+        Assert.True(Opens());
         var alternate = Inspector.LogicEditor.Connect(doc.Doc!, "open", 0, "score");
-        await undo.GroupAsync(_ => "Connect", g => doc.CommitAsync(alternate, g));
-        Assert.False(LogicGraph.Parse(disk).Evaluate(new(), true).Open);
+        await rig.DoAsync(() => undo.GroupAsync(_ => "Connect", g => doc.CommitAsync(alternate, g)));
+        Assert.False(Opens());
         var added = Inspector.LogicEditor.Add(alternate, LogicOp.And);
         Assert.Equal(alternate.Nodes.Count + 1, added.Nodes.Count);
         var unlinked = added.Nodes[^1];
@@ -86,109 +46,72 @@ public sealed class CacheCodeDocumentTests
         Assert.Equal(alternate.Nodes, Inspector.LogicEditor.Remove(added, unlinked.Id).Nodes);
     }
 
-
     [Fact]
     public async Task TerrainEditsUndoAcrossBordersAndRoundTripThroughAuthoredToml()
     {
-        var disk = new TerrainField(15).ToJson();
-        var sel = new SelectionModel();
-        var main = new AppSession(new AppSessionOptions("main",
-            Connect: _ => FakeTransport((method, p) =>
-            {
-                if (method == "asset.write") disk = TomlCodec.Parse(TomlCodec.Emit(p["json"]!.AsObject()));
-                return Task.FromResult<JsonNode?>(method == "asset.read" ? new JsonObject { ["json"] = disk.DeepClone() } : null);
-            }), Selection: sel, Now: () => 0));
-        var docs = Inspector.TerrainBrush.Documents(main, _ => { }, () => { });
-        var doc = docs.At("Assets/Valley.terrain");
-        await doc.RefreshAsync();
-        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), sel);
-        await undo.GroupAsync(_ => "Raise", g => Inspector.TerrainBrush.ApplyAsync(doc, g, 8, 0, 3, 2));
-        var raised = TerrainField.Parse(disk);
+        const string path = "Assets/Valley.terrain";
+        await using var rig = new RealAppRig(new Dictionary<string, string> { [path] = TomlEmitter.Emit(new TerrainField(15).ToJson()) });
+        await rig.StartAsync();
+        JsonObject Disk() => TomlParser.Parse(rig.Text(path));
+        var doc = Inspector.TerrainBrush.Documents(rig.Main, _ => { }, () => { }).At(path);
+        await rig.ReadAsync(doc);
+        var undo = rig.Undo;
+        await rig.DoAsync(() => undo.GroupAsync(_ => "Raise", g => Inspector.TerrainBrush.ApplyAsync(doc, g, 8, 0, 3, 2)));
+        var raised = TerrainField.Parse(Disk());
         Assert.Equal(2, raised[8, 0]);
         Assert.True(raised[7, 0] > 0);
         Assert.Equal(raised[7, 0], raised[9, 0]);
-        _ = await undo.UndoAsync();
-        Assert.Equal(0, TerrainField.Parse(disk)[7, 0]);
-        _ = await undo.RedoAsync();
-        Assert.Equal(2, TerrainField.Parse(disk)[8, 0]);
-        await undo.GroupAsync(_ => "Lower", g => Inspector.TerrainBrush.ApplyAsync(doc, g, 8, 0, 3, -2));
-        Assert.Empty(disk["samples"]!.AsArray());
+        await rig.DoAsync(() => undo.UndoAsync());
+        Assert.Equal(0, TerrainField.Parse(Disk())[7, 0]);
+        await rig.DoAsync(() => undo.RedoAsync());
+        Assert.Equal(2, TerrainField.Parse(Disk())[8, 0]);
+        await rig.DoAsync(() => undo.GroupAsync(_ => "Lower", g => Inspector.TerrainBrush.ApplyAsync(doc, g, 8, 0, 3, -2)));
+        Assert.Empty(Disk()["samples"]!.AsArray());
     }
-
 
     [Fact]
     public async Task TileBrushPersistsAcrossUndoRedoAndReopeningTheDocument()
     {
-        var disk = new TileMap(32, 3, ["Ground", "Decoration"]).ToJson();
-        var sel = new SelectionModel();
-        var main = new AppSession(new AppSessionOptions(
-            Id: "main",
-            Connect: _ => FakeTransport((method, p) =>
-            {
-                if (method == "asset.write") disk = (JsonObject)p["json"]!.DeepClone();
-                return Task.FromResult<JsonNode?>(method == "asset.read" ? new JsonObject { ["json"] = disk.DeepClone() } : null);
-            }),
-            Selection: sel,
-            Now: () => 0.0));
-        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), sel);
         const string path = "Assets/Garden.tilemap";
-        var doc = Inspector.TileBrush.Documents(main, _ => { }, () => { }).At(path);
-        await doc.RefreshAsync();
+        await using var rig = new RealAppRig(new Dictionary<string, string> { [path] = TomlEmitter.Emit(new TileMap(32, 3, ["Ground", "Decoration"]).ToJson()) });
+        await rig.StartAsync();
+        TileMap Disk() => TileMap.Parse(TomlParser.Parse(rig.Text(path)));
+        var undo = rig.Undo;
+        var doc = Inspector.TileBrush.Documents(rig.Main, _ => { }, () => { }).At(path);
+        await rig.ReadAsync(doc);
         Assert.True(doc.Editable);
-        await undo.GroupAsync(_ => "Paint", g => Inspector.TileBrush.ApplyAsync(doc, g, 1, new(15, 0, 2, 3), 5));
-        await undo.GroupAsync(_ => "Fill", g => Inspector.TileBrush.ApplyAsync(doc, g, 1, new(0, 0, 1, 1), 7, fill: true));
+        await rig.DoAsync(() => undo.GroupAsync(_ => "Paint", g => Inspector.TileBrush.ApplyAsync(doc, g, 1, new(15, 0, 2, 3), 5)));
+        await rig.DoAsync(() => undo.GroupAsync(_ => "Fill", g => Inspector.TileBrush.ApplyAsync(doc, g, 1, new(0, 0, 1, 1), 7, fill: true)));
         Assert.Equal(7, doc.Doc![1, 14, 2]);
         Assert.Equal(0, doc.Doc[1, 17, 2]);
-        _ = await undo.UndoAsync();
-        Assert.Equal(0, TileMap.Parse(disk)[1, 14, 2]);
-        Assert.Equal(5, TileMap.Parse(disk)[1, 16, 1]);
-        _ = await undo.RedoAsync();
-        await undo.GroupAsync(_ => "Erase", g => Inspector.TileBrush.ApplyAsync(doc, g, 1, new(15, 0, 1, 1), 0));
-        var reopened = Inspector.TileBrush.Documents(main, _ => { }, () => { }).At(path);
-        await reopened.RefreshAsync();
+        await rig.DoAsync(() => undo.UndoAsync());
+        Assert.Equal(0, Disk()[1, 14, 2]);
+        Assert.Equal(5, Disk()[1, 16, 1]);
+        await rig.DoAsync(() => undo.RedoAsync());
+        await rig.DoAsync(() => undo.GroupAsync(_ => "Erase", g => Inspector.TileBrush.ApplyAsync(doc, g, 1, new(15, 0, 1, 1), 0)));
+        var reopened = Inspector.TileBrush.Documents(rig.Main, _ => { }, () => { }).At(path);
+        await rig.ReadAsync(reopened);
         Assert.Equal(0, reopened.Doc![0, 14, 2]);
         Assert.Equal(7, reopened.Doc[1, 14, 2]);
         Assert.Equal(0, reopened.Doc[1, 15, 0]);
         Assert.Equal(5, reopened.Doc[1, 16, 1]);
     }
 
-
     [Fact]
     public async Task WorldCacheReadsInitialFollowsDeltasAndDetectsAppReplacement()
     {
-        var instance = "inst-1";
-        var cursor = "1.1";
-        ulong[] order = [1UL, 2UL];
-        var nextStructural = new JsonArray();
-        var nextChanged = new JsonArray();
-        var logs = new JsonArray();
-        var logCursor = 0L;
-
+        await using var rig = new RealAppRig();
+        await rig.StartAsync(static world =>
+        {
+            world.Spawn(CoreComponents.SceneId.Init("hero"), CoreComponents.Transform.Init());
+            world.Spawn(CoreComponents.SceneId.Init("crate"));
+        });
         var events = new List<string>();
         IReadOnlyList<string>? lastGone = null;
         IReadOnlySet<string>? lastComponents = null;
-
+        var app = rig.Main;
         var cache = new WorldCache(
-            (method, p) => method switch
-            {
-                "app.info" => Task.FromResult<JsonNode?>(new JsonObject { ["instance"] = instance }),
-                "world.changes" => Task.FromResult<JsonNode?>(new JsonObject
-                {
-                    ["cursor"] = cursor,
-                    ["structural"] = nextStructural.DeepClone(),
-                    ["changed"] = nextChanged.DeepClone(),
-                }),
-                "world.hierarchy" => Task.FromResult<JsonNode?>(new JsonObject
-                {
-                    ["entities"] = HierarchyEntities(order),
-                }),
-                "log.read" => Task.FromResult<JsonNode?>(new JsonObject
-                {
-                    ["cursor"] = logCursor,
-                    ["records"] = logs.DeepClone(),
-                }),
-                _ => throw new InvalidOperationException(method),
-            },
+            (method, p) => app.CallAsync(method, p),
             onChange: (gone, comps) =>
             {
                 events.Add("change");
@@ -196,168 +119,112 @@ public sealed class CacheCodeDocumentTests
                 lastComponents = comps;
             },
             onReplaced: () => events.Add("replaced"));
+        ulong[] Roots() => [.. rig.World(app.Id).Roots().Select(static e => e.Raw)];
 
         await cache.PullAsync();
-        Assert.Equal("inst-1", cache.Instance);
-        Assert.Equal([1UL, 2UL], cache.Hierarchy.ToArray());
+        var first = cache.Instance;
+        Assert.Equal(2, cache.Hierarchy.Length);
+        Assert.Equal(Roots(), cache.Hierarchy.ToArray());
         Assert.Equal(1, cache.Structure);
         Assert.Null(lastComponents);
         Assert.Equal(["change"], events);
 
-        // Incremental despawn + respawn of same entity cancels out; entity 2 stays gone.
-        cursor = "2.2";
-        order = [1UL];
-        nextStructural = new JsonArray(
-            (JsonNode)new JsonObject { ["kind"] = "despawn", ["entity"] = 1UL, ["sceneId"] = "hero", ["components"] = new JsonArray() },
-            (JsonNode)new JsonObject { ["kind"] = "spawn", ["entity"] = 1UL, ["sceneId"] = "hero", ["components"] = new JsonArray("icicle.Transform") },
-            (JsonNode)new JsonObject { ["kind"] = "despawn", ["entity"] = 2UL, ["sceneId"] = "crate", ["components"] = new JsonArray() });
-        logs = new JsonArray((JsonNode)new JsonObject { ["frame"] = 1, ["level"] = "warn", ["source"] = "game", ["msg"] = "watch out" });
-        logCursor = 1;
-
+        // An Entity that is despawned and spawned again under its Scene Id is not gone; the other one is.
+        await app.CallAsync("world.apply", new JsonObject
+        {
+            ["ops"] = new JsonArray(
+                new JsonObject { ["op"] = "despawn", ["entity"] = "hero" },
+                new JsonObject { ["op"] = "spawn", ["sceneId"] = "hero", ["components"] = new JsonObject { ["icicle.Transform"] = new JsonObject() } },
+                new JsonObject { ["op"] = "despawn", ["entity"] = "crate" }),
+        });
+        var logged = cache.Log.Count;
+        rig.Log.Write(LogLevel.Warn, "game", "watch out");
         await cache.PullAsync();
         Assert.Equal(["crate"], lastGone!);
         Assert.Contains("icicle.Transform", lastComponents!);
         Assert.Equal(2, cache.Structure);
-        Assert.Single(cache.Log);
-        Assert.Equal("watch out", cache.Log[0].Message);
+        Assert.Equal(Roots(), cache.Hierarchy.ToArray());
+        Assert.Equal("watch out", Assert.Single(cache.Log.Skip(logged)).Message);
 
         // App instance changes -> onReplaced fires strictly before onChange.
         events.Clear();
-        instance = "inst-2";
-        nextStructural = new JsonArray();
-        logs = new JsonArray();
-        logCursor = 0;
-        order = [10UL];
+        app = rig.Game;
         await cache.PullAsync();
         Assert.Equal(["replaced", "change"], events);
-        Assert.Equal("inst-2", cache.Instance);
+        Assert.NotEqual(first, cache.Instance);
         Assert.Equal(3, cache.Structure);
     }
 
     [Fact]
     public async Task AppSessionRewritesEntityRefsCachesViewInfoAndResetsOnReplace()
     {
-        var now = 0.0;
-        var instance = "a1";
-        var viewCalls = 0;
-        var deviceCalls = 0;
-        JsonNode? seenEntityRef = null;
-        var replacedCount = 0;
+        await using var rig = new RealAppRig();
+        await rig.StartAsync(static world =>
+        {
+            var root = world.Spawn(CoreComponents.SceneId.Init("prefab-root"), SceneComponents.SceneInstance.Init());
+            world.Spawn(CoreComponents.ChildOf.Init(("parent", root)));
+        });
+        rig.Show();
+        var session = rig.Main;
+        var replaced = 0;
+        session.OnReplaced(() => replaced++);
+        var index = await session.IndexAsync();
+        var (instance, part) = (index.Order[0], index.Order[1]);
 
-        var session = new AppSession(new AppSessionOptions(
-            Id: "main",
-            Connect: _ => FakeTransport((method, p) =>
-            {
-                switch (method)
-                {
-                    case "app.info":
-                        return Task.FromResult<JsonNode?>(new JsonObject { ["instance"] = instance });
-                    case "world.changes":
-                        return Task.FromResult<JsonNode?>(new JsonObject
-                        {
-                            ["cursor"] = "0.0",
-                            ["structural"] = new JsonArray(),
-                            ["changed"] = new JsonArray(),
-                        });
-                    case "world.hierarchy":
-                        return Task.FromResult<JsonNode?>(new JsonObject
-                        {
-                            ["entities"] = new JsonArray(
-                                new JsonObject { ["entity"] = 1UL, ["parent"] = null, ["sceneId"] = "prefab-root", ["sceneInstance"] = true, ["components"] = new JsonArray("icicle.SceneInstance", "icicle.Transform") },
-                                new JsonObject { ["entity"] = 2UL, ["parent"] = 1UL, ["sceneId"] = "inner-child", ["sceneInstance"] = false, ["components"] = new JsonArray("icicle.ChildOf", "icicle.MeshRenderer") }),
-                        });
-                    case "log.read":
-                        return Task.FromResult<JsonNode?>(new JsonObject { ["cursor"] = 0, ["records"] = new JsonArray() });
-                    case "world.get_components":
-                        seenEntityRef = p["entity"]?.DeepClone();
-                        return Task.FromResult<JsonNode?>(new JsonObject { ["components"] = new JsonObject() });
-                    case "render.view_info":
-                        viewCalls++;
-                        return Task.FromResult<JsonNode?>(new JsonObject { ["views"] = new JsonArray(), ["windows"] = new JsonArray() });
-                    case "render.set_upscaling":
-                        return Task.FromResult<JsonNode?>(null);
-                    case "render.device_info":
-                        deviceCalls++;
-                        return Task.FromResult<JsonNode?>(new JsonObject { ["tier"] = "high" });
-                    default:
-                        return Task.FromResult<JsonNode?>(null);
-                }
-            }),
-            Selection: new SelectionModel(),
-            Now: () => now));
-        session.OnReplaced(() => replacedCount++);
-
-        await session.CallAsync("world.get_components", new JsonObject { ["entity"] = "#42" });
-        Assert.Equal(42UL, seenEntityRef!.GetValue<ulong>());
+        // An Entity without a Scene Id is named by its handle.
+        await session.CallAsync("world.get_components", new JsonObject { ["entity"] = $"#{part}" });
+        Assert.Equal(part, rig.Sent("world.get_components")[^1]["entity"]!.GetValue<ulong>());
 
         // view_info deduped inside STATS_MS window, cleared by set_upscaling.
+        int Asked(string method) => rig.Sent(method).Count;
         _ = await session.CallAsync("render.view_info");
-        now = 100.0;
+        await rig.FrameAsync();
         _ = await session.CallAsync("render.view_info");
-        Assert.Equal(1, viewCalls);
+        Assert.Equal(1, Asked("render.view_info"));
         _ = await session.CallAsync("render.set_upscaling", new JsonObject { ["enabled"] = false });
         _ = await session.CallAsync("render.view_info");
-        Assert.Equal(2, viewCalls);
+        Assert.Equal(2, Asked("render.view_info"));
 
         // OnceAsync caches until replace.
         _ = await session.OnceAsync("render.device_info");
         _ = await session.OnceAsync("render.device_info");
-        Assert.Equal(1, deviceCalls);
+        Assert.Equal(1, Asked("render.device_info"));
 
         // EntityIndex promotes derived SceneInstance child to outermost SceneInstance.
-        var idx = await session.IndexAsync();
-        Assert.Equal(1UL, idx.Promoted(2UL));
-        Assert.Equal([2UL], idx.Derived(1UL).ToArray());
-        Assert.Equal(["prefab-root"], idx.Selectable.ToArray());
+        Assert.Equal(instance, index.Promoted(part));
+        Assert.Equal([part], index.Derived(instance).ToArray());
+        Assert.Equal(["prefab-root"], index.Selectable.ToArray());
 
         // Forget clears facts/undo and fires OnReplaced.
         session.Forget();
-        Assert.Equal(1, replacedCount);
+        Assert.Equal(1, replaced);
         _ = await session.OnceAsync("render.device_info");
-        Assert.Equal(2, deviceCalls);
+        Assert.Equal(2, Asked("render.device_info"));
     }
 
     [Fact]
     public async Task GameCodeIsCurrentOnlyOnceMainBuildsTheLatestCode_AndWaitsForARebuildInFlightWithoutACap()
     {
+        await using var rig = new RealAppRig();
         var codeChanges = 1;
         string? buildError = "CS1002: ; expected";
-        var attempts = 0;
         var rebuilds = 0;
         var building = new TaskCompletionSource();
         var toasts = new List<EditorToast>();
         var dismissed = new List<string>();
         var receipts = new List<string>();
 
-        async Task<JsonNode?> RebuildAsync()
+        rig.Faked["host.apps"] = _ => HostedMain(codeChanges, buildError);
+        rig.Faked["host.rebuild_app"] = _ =>
         {
-            attempts++;
-            await building.Task;
-            return buildError is null
-                ? JsonValue.Create(++rebuilds)
-                : throw new IcicleError(IcicleErrorCodes.MethodFailed, "build failed");
-        }
-
-        var main = new AppSession(new AppSessionOptions(
-            Id: "main",
-            Connect: _ => FakeTransport((method, _) => method switch
-            {
-                "host.apps" => Task.FromResult<JsonNode?>(new JsonArray(
-                    (JsonNode)new JsonObject
-                    {
-                        ["appId"] = "main",
-                        ["instance"] = "i1",
-                        ["codeChanges"] = codeChanges,
-                        ["lastError"] = buildError,
-                    })),
-                "host.rebuild_app" => RebuildAsync(),
-                _ => Task.FromResult<JsonNode?>(null),
-            }),
-            Selection: new SelectionModel(),
-            Now: () => 0.0));
+            if (buildError is not null) throw new IcicleError(IcicleErrorCodes.MethodFailed, "build failed");
+            rebuilds++;
+            return new JsonObject();
+        };
+        rig.Hold = ("host.rebuild_app", building.Task);
 
         var code = new GameCode(new GameCodeOptions(
-            Main: main,
+            Main: rig.Main,
             Ready: () => true,
             Refused: () => null,
             CancelGestures: () => Task.CompletedTask,
@@ -381,7 +248,7 @@ public sealed class CacheCodeDocumentTests
         // The same code is not rebuilt again, and still refuses.
         failed = await Assert.ThrowsAsync<CommandException>(() => code.CurrentAsync());
         Assert.Equal("CS1002: ; expected", failed.Toast.Detail);
-        Assert.Equal(1, attempts);
+        Assert.Single(rig.Sent("host.rebuild_app"));
 
         // Fixed code rebuilds, dismisses the error toast and emits a receipt.
         codeChanges = 2;
@@ -395,20 +262,11 @@ public sealed class CacheCodeDocumentTests
     [Fact]
     public async Task GameCodeIsNotCurrentWhenTheRebuildItWaitedForFailsWithoutABuildError()
     {
-        var codeChanges = 1;
-        var main = new AppSession(new AppSessionOptions(
-            Id: "main",
-            Connect: _ => FakeTransport((method, _) => method switch
-            {
-                "host.apps" => Task.FromResult<JsonNode?>(new JsonArray(
-                    (JsonNode)new JsonObject { ["appId"] = "main", ["instance"] = "i1", ["codeChanges"] = codeChanges })),
-                "host.rebuild_app" => throw new IcicleError(IcicleErrorCodes.MethodFailed, "The App \"main\" changed during rebuild."),
-                _ => Task.FromResult<JsonNode?>(null),
-            }),
-            Selection: new SelectionModel(),
-            Now: () => 0.0));
+        await using var rig = new RealAppRig();
+        rig.Faked["host.apps"] = static _ => HostedMain(1);
+        rig.Faked["host.rebuild_app"] = static _ => throw new IcicleError(IcicleErrorCodes.MethodFailed, "The App \"main\" changed during rebuild.");
         var code = new GameCode(new GameCodeOptions(
-            Main: main,
+            Main: rig.Main,
             Ready: () => true,
             Refused: () => null,
             CancelGestures: () => Task.CompletedTask,
@@ -427,42 +285,36 @@ public sealed class CacheCodeDocumentTests
     [Fact]
     public async Task ProjectRebuildStartsOnlyOnceTheRebuildInFlightEnded()
     {
-        var attempts = 0;
-        var building = new TaskCompletionSource<JsonNode?>();
-        var selection = new SelectionModel();
-        var main = new AppSession(new AppSessionOptions(
-            Id: "main",
-            Connect: _ => FakeTransport((method, _) => method switch
-            {
-                "host.apps" => Task.FromResult<JsonNode?>(new JsonArray(
-                    (JsonNode)new JsonObject { ["appId"] = "main", ["instance"] = "i1", ["codeChanges"] = 1 })),
-                "host.rebuild_app" => ++attempts == 1 ? building.Task : Task.FromResult<JsonNode?>(null),
-                _ => Task.FromResult<JsonNode?>(null),
-            }),
-            Selection: selection,
-            Now: () => 0.0));
+        await using var rig = new RealAppRig();
+        var building = new TaskCompletionSource();
+        rig.Faked["host.apps"] = static _ => HostedMain(1);
+        rig.Hold = ("host.rebuild_app", building.Task);
         var code = new GameCode(new GameCodeOptions(
-            Main: main,
+            Main: rig.Main,
             Ready: () => true,
             Refused: () => null,
             CancelGestures: () => Task.CompletedTask,
             Status: _ => { },
             Toast: _ => { },
             Dismiss: _ => { }));
-        var services = new CorePanelTestHarness.StubServices(selection, (_, m, p) => main.CallAsync(m, p));
-        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
-        code.Register(registry);
+        code.Register(rig.Registry);
 
         code.Frame(0.0);
         Assert.True(code.IsBuilding);
-        var byHand = registry.RunAsync("project.rebuild");
+        var byHand = rig.Registry.RunAsync("project.rebuild");
         await Task.WhenAny(byHand, Task.Delay(100));
-        Assert.Equal(1, attempts);
+        Assert.Single(rig.Sent("host.rebuild_app"));
 
-        building.SetResult(null);
+        building.SetResult();
         Assert.True((await byHand).Ok);
-        Assert.Equal(2, attempts);
+        Assert.Equal(2, rig.Sent("host.rebuild_app").Count);
     }
+
+    // What the Host tells of the App main.
+    private static JsonArray HostedMain(int codeChanges, string? buildError = null) => new(new JsonObject
+    {
+        ["appId"] = "main", ["instance"] = "i1", ["codeChanges"] = codeChanges, ["lastError"] = buildError,
+    });
 
     private sealed class DeadlineTransport(Dictionary<string, bool> deadlines) : IInProcessRpcTransport
     {
@@ -489,181 +341,88 @@ public sealed class CacheCodeDocumentTests
         Assert.True(deadlines["host.apps"]);
     }
 
-    [Fact]
-    public async Task AssetDocumentsLoadPreviewCommitUndoAndDetectCanonicalConflicts()
+    private const string Steel = "mat/steel.material";
+
+    private static string SteelText(double metallic) =>
+        $"id = \"m111111111\"\nshadingModel = \"icicle.pbr@2\"\n\n[params]\nmetallicFactor = {metallic.ToString("0.0###", CultureInfo.InvariantCulture)}\nroughnessFactor = 0.5\n";
+
+    /// <summary>A Project with one material, the document of how metallic it is, and what the file says.</summary>
+    private static async Task<(RealAppRig Rig, AssetDocuments<double> Documents, Func<double> Disk)> OpenSteelAsync()
     {
-        var disk = new JsonObject { ["b"] = 2, ["a"] = 1 };
-        var generation = 1;
-        var previewCalls = 0;
-        var sel = new SelectionModel();
-        var main = new AppSession(new AppSessionOptions(
-            Id: "main",
-            Connect: _ => FakeTransport((method, p) => method switch
-            {
-                "asset.load" => Task.FromResult<JsonNode?>(null),
-                "asset.info" => Task.FromResult<JsonNode?>(new JsonObject
-                {
-                    ["ref"] = "icicle.material:mat/steel.material",
-                    ["pending"] = false,
-                    ["generation"] = generation,
-                }),
-                "asset.read" => Task.FromResult<JsonNode?>(new JsonObject { ["json"] = disk.DeepClone() }),
-                "asset.preview" => Task.FromResult<JsonNode?>(JsonValue.Create(++previewCalls)),
-                "asset.write" => Task.FromResult<JsonNode?>(WriteDisk(p)),
-                "asset.reload" => Task.FromResult<JsonNode?>(null),
-                _ => Task.FromResult<JsonNode?>(null),
-            }),
-            Selection: sel,
-            Now: () => 0.0));
-
-        JsonNode WriteDisk(JsonObject p)
-        {
-            disk = (JsonObject)p["json"]!.DeepClone();
-            generation++;
-            return new JsonObject
-            {
-                ["reloaded"] = new JsonArray((JsonNode)new JsonObject
-                {
-                    ["ref"] = "icicle.material:mat/steel.material",
-                    ["generation"] = generation,
-                }),
-            };
-        }
-
-        var docs = new AssetDocuments<int>(new AssetDocumentsOptions<int>(
-            Main: main,
+        var rig = new RealAppRig(new Dictionary<string, string> { [Steel] = SteelText(0.25) });
+        await rig.StartAsync();
+        static double Metallic(JsonObject? json) => json?["params"]?["metallicFactor"]?.GetValue<double>() ?? 0.0;
+        var documents = new AssetDocuments<double>(new AssetDocumentsOptions<double>(
+            Main: rig.Main,
             Kind: "icicle.material",
             Extension: ".material",
-            Decode: (_, json) => Task.FromResult(json?["a"]?.GetValue<int>() ?? 0),
+            Decode: (_, json) => Task.FromResult(Metallic(json)),
             NameOf: Paths.BaseName,
-            Encode: v => new JsonObject { ["a"] = v, ["b"] = 2 },
-            Toast: _ => { },
+            Encode: static v => new JsonObject { ["shadingModel"] = "icicle.pbr@2", ["params"] = new JsonObject { ["metallicFactor"] = v, ["roughnessFactor"] = 0.5 } },
+            Toast: rig.Services.Toast,
             Rebuild: () => { }));
+        return (rig, documents, () => Metallic(TomlParser.Parse(rig.Text(Steel))));
+    }
 
-        var subDoc = docs.At("models/hero.gltf#mat0");
-        Assert.False(subDoc.Editable);
+    [Fact]
+    public async Task AssetDocumentsLoadCommitUndoAndDetectCanonicalConflicts()
+    {
+        var (rig, docs, disk) = await OpenSteelAsync();
+        await using var _ = rig;
+        Assert.False(docs.At("models/hero.gltf#mat0").Editable);
 
-        var doc = docs.At("mat/steel.material");
+        var doc = docs.At(Steel);
         Assert.True(doc.Editable);
-        await doc.RefreshAsync();
-        Assert.Equal(1, doc.Doc);
+        await rig.ReadAsync(doc);
+        Assert.Equal(0.25, doc.Doc);
         Assert.Equal(AssetDocumentState.Saved, doc.State);
 
         // Key-order permutation on disk must NOT trigger conflict.
-        disk = new JsonObject { ["a"] = 1, ["b"] = 2 };
-        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), sel);
-        await undo.GroupAsync(_ => "Edit Material", g => doc.CommitAsync(5, g, new CommitOptions(Rejects: true)));
-        Assert.Equal(5, disk["a"]!.GetValue<int>());
-        Assert.Equal(5, doc.Doc);
+        rig.Files.SetText(Steel, "id = \"m111111111\"\nshadingModel = \"icicle.pbr@2\"\n\n[params]\nroughnessFactor = 0.5\nmetallicFactor = 0.25\n");
+        await rig.DoAsync(() => rig.Undo.GroupAsync(_ => "Edit Material", g => doc.CommitAsync(0.5, g, new CommitOptions(Rejects: true))));
+        Assert.Equal(0.5, disk());
+        Assert.Equal(0.5, doc.Doc);
 
-        // Undo reverts to 1.
-        _ = await undo.UndoAsync();
-        Assert.Equal(1, disk["a"]!.GetValue<int>());
+        await rig.DoAsync(() => rig.Undo.UndoAsync());
+        Assert.Equal(0.25, disk());
 
         // External write causes icicle.conflict on redo unless forced.
-        disk = new JsonObject { ["a"] = 99, ["b"] = 2 };
-        var ex = await Assert.ThrowsAsync<IcicleError>(() => undo.RedoAsync(force: false));
+        rig.Files.SetText(Steel, SteelText(0.75));
+        var ex = await Assert.ThrowsAsync<IcicleError>(() => rig.DoAsync(() => rig.Undo.RedoAsync(force: false)));
         Assert.Equal(IcicleErrorCodes.Conflict, ex.Code);
 
-        _ = await undo.RedoAsync(force: true);
-        Assert.Equal(5, disk["a"]!.GetValue<int>());
+        await rig.DoAsync(() => rig.Undo.RedoAsync(force: true));
+        Assert.Equal(0.5, disk());
     }
 
     [Fact]
     public async Task AssetDocumentCommitIsolatesThrowingAppliedAndUndoCallbacksAfterSave()
     {
-        var disk = new JsonObject { ["a"] = 1, ["b"] = 2 };
-        var generation = 1;
-        var reloadCalls = 0;
-        var toasts = new List<EditorToast>();
-        var sel = new SelectionModel();
-        var main = new AppSession(new AppSessionOptions(
-            Id: "main",
-            Connect: _ => FakeTransport((method, p) => method switch
-            {
-                "asset.load" => Task.FromResult<JsonNode?>(null),
-                "asset.info" => Task.FromResult<JsonNode?>(new JsonObject
-                {
-                    ["ref"] = "icicle.material:mat/steel.material",
-                    ["pending"] = false,
-                    ["generation"] = generation,
-                }),
-                "asset.read" => Task.FromResult<JsonNode?>(new JsonObject { ["json"] = disk.DeepClone() }),
-                "asset.write" => Task.FromResult<JsonNode?>(WriteDisk(p)),
-                "asset.reload" => Task.FromResult<JsonNode?>(CountReload()),
-                _ => Task.FromResult<JsonNode?>(null),
-            }),
-            Selection: sel,
-            Now: () => 0.0));
+        var (rig, docs, disk) = await OpenSteelAsync();
+        await using var _ = rig;
+        var doc = docs.At(Steel);
+        await rig.ReadAsync(doc);
 
-        JsonNode? CountReload()
-        {
-            reloadCalls++;
-            return null;
-        }
-
-        JsonNode WriteDisk(JsonObject p)
-        {
-            disk = (JsonObject)p["json"]!.DeepClone();
-            generation++;
-            return new JsonObject
-            {
-                ["reloaded"] = new JsonArray((JsonNode)new JsonObject
-                {
-                    ["ref"] = "icicle.material:mat/steel.material",
-                    ["generation"] = generation,
-                }),
-            };
-        }
-
-        var docs = new AssetDocuments<int>(new AssetDocumentsOptions<int>(
-            Main: main,
-            Kind: "icicle.material",
-            Extension: ".material",
-            Decode: (_, json) => Task.FromResult(json?["a"]?.GetValue<int>() ?? 0),
-            NameOf: Paths.BaseName,
-            Encode: v => new JsonObject { ["a"] = v, ["b"] = 2 },
-            Toast: t => toasts.Add(t),
-            Rebuild: () => { }));
-
-        var doc = docs.At("mat/steel.material");
-        await doc.RefreshAsync();
-        Assert.Equal(1, doc.Doc);
-
-        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), sel);
         var committed = false;
-        await undo.GroupAsync(_ => "Edit Material", async g =>
+        await rig.DoAsync(() => rig.Undo.GroupAsync(_ => "Edit Material", async g =>
         {
-            committed = await doc.CommitAsync(7, g, new CommitOptions(
+            committed = await doc.CommitAsync(0.5, g, new CommitOptions(
                 Applied: () => throw new InvalidOperationException("ui applied hook threw"),
                 Undone: () => throw new InvalidOperationException("ui undone hook threw"),
                 Redone: () => throw new InvalidOperationException("ui redone hook threw")));
-        });
+        }));
 
         Assert.True(committed);
-        Assert.Equal(7, disk["a"]!.GetValue<int>());
-        Assert.Equal(7, doc.Doc);
+        Assert.Equal((0.5, 0.5), (disk(), doc.Doc));
         Assert.Equal(AssetDocumentState.Saved, doc.State);
-        Assert.Empty(toasts);
-        Assert.Equal(0, reloadCalls);
+        Assert.Empty(rig.Toasts);
 
         // Undo and Redo also complete on disk without failing when their post-commit UI callbacks throw.
-        _ = await undo.UndoAsync();
-        Assert.Equal(1, disk["a"]!.GetValue<int>());
-        Assert.Equal(1, doc.Doc);
-        Assert.Equal(0, reloadCalls);
-
-        _ = await undo.RedoAsync();
-        Assert.Equal(7, disk["a"]!.GetValue<int>());
-        Assert.Equal(7, doc.Doc);
-        Assert.Equal(0, reloadCalls);
-    }
-
-    private static JsonArray HierarchyEntities(ulong[] values)
-    {
-        var arr = new JsonArray();
-        foreach (var v in values) arr.Add((JsonNode?)new JsonObject { ["entity"] = v, ["parent"] = null, ["components"] = new JsonArray() });
-        return arr;
+        await rig.DoAsync(() => rig.Undo.UndoAsync());
+        Assert.Equal((0.25, 0.25), (disk(), doc.Doc));
+        await rig.DoAsync(() => rig.Undo.RedoAsync());
+        Assert.Equal((0.5, 0.5), (disk(), doc.Doc));
+        Assert.Empty(rig.Sent("asset.reload"));
     }
 
     private sealed class CountingVersionedTransport(Func<string, JsonObject, Task<JsonNode?>> handler) : IVersionedRpcTransport
@@ -781,28 +540,6 @@ public sealed class CacheCodeDocumentTests
             throw new InvalidOperationException("String transport should have been bypassed.");
     }
 
-    private static (AppSession Session, List<(string Method, JsonObject Params)> Calls) LeaseApp(
-        string id,
-        Func<string, JsonObject, int, Task<JsonNode?>>? answer = null)
-    {
-        var calls = new List<(string Method, JsonObject Params)>();
-        var session = new AppSession(new AppSessionOptions(
-            Id: id,
-            Connect: _ => FakeTransport((method, p) =>
-            {
-                int nth;
-                lock (calls)
-                {
-                    calls.Add((method, (JsonObject)p.DeepClone()));
-                    nth = calls.Count(c => c.Method == method);
-                }
-                return answer?.Invoke(method, p, nth) ?? Task.FromResult<JsonNode?>(null);
-            }),
-            Selection: new SelectionModel(),
-            Now: () => 0.0));
-        return (session, calls);
-    }
-
     /// <summary>
     /// Runs <paramref name="body"/> without a <see cref="SynchronizationContext"/>, so completing the task an answer waits
     /// for also runs what the lease does with that answer before <c>SetResult</c> returns.
@@ -815,13 +552,27 @@ public sealed class CacheCodeDocumentTests
         finally { SynchronizationContext.SetSynchronizationContext(context); }
     }
 
+    /// <summary>The first call of <paramref name="method"/> fails, which the caller learns when <paramref name="told"/> completes.</summary>
+    private static void FailFirst(RealAppRig rig, string method, IcicleError failure, Task told)
+    {
+        var failed = false;
+        rig.Hold = (method, told);
+        rig.Faked[method] = _ =>
+        {
+            if (failed) return new JsonObject();
+            failed = true;
+            throw failure;
+        };
+    }
+
     private static readonly EditorCamera LeaseCamera =
         new(new Vec3D(0.0, 2.0, 10.0), 0.0, 0.0, 10.0, CameraProjection.Perspective, Math.PI / 3.0, 0.1, 500.0, 5.0);
 
     [Fact]
-    public void WindowLeaseSendsEachStateOnceAndEverythingAgainToAReplacedApp()
+    public async Task WindowLeaseSendsEachStateOnceAndEverythingAgainToAReplacedApp()
     {
-        var (session, calls) = LeaseApp("play");
+        await using var rig = new RealAppRig();
+        var (session, calls) = (rig.Main, rig.Calls);
         var lease = session.LeaseWindow("viewport", "viewport", add: true);
 
         // A Window the App does not have already draws nothing.
@@ -846,11 +597,11 @@ public sealed class CacheCodeDocumentTests
             "render.set_view_mode", "render.set_grid", "render.set_screen_layout",
         ];
         Assert.Equal(all, calls.Select(static c => c.Method));
-        Assert.All(calls, static c => Assert.Equal("viewport", c.Params["window"]!.GetValue<string>()));
-        Assert.False(calls[1].Params["enabled"]!.GetValue<bool>());
-        Assert.Equal(1, calls[0].Params["width"]!.GetValue<int>());
-        Assert.Equal(64.0, calls[6].Params["inset"]!["bottom"]!.GetValue<double>());
-        Assert.Null(calls[6].Params["inset"]!["left"]);
+        Assert.All(calls, static c => Assert.Equal("viewport", c.Params!["window"]!.GetValue<string>()));
+        Assert.False(calls[1].Params!["enabled"]!.GetValue<bool>());
+        Assert.Equal(1, calls[0].Params!["width"]!.GetValue<int>());
+        Assert.Equal(64.0, calls[6].Params!["inset"]!["bottom"]!.GetValue<double>());
+        Assert.Null(calls[6].Params!["inset"]!["left"]);
         Assert.Same(lease, session.LeaseWindow("viewport", "viewport", add: true));
 
         calls.Clear();
@@ -860,9 +611,10 @@ public sealed class CacheCodeDocumentTests
     }
 
     [Fact]
-    public void WindowLeaseDoesNotSendBackTheViewTheAppAlreadyShows()
+    public async Task WindowLeaseDoesNotSendBackTheViewTheAppAlreadyShows()
     {
-        var (session, calls) = LeaseApp("main");
+        await using var rig = new RealAppRig();
+        var (session, calls) = (rig.Main, rig.Calls);
         var lease = session.LeaseWindow("viewport", "main");
 
         lease.AdoptView(LeaseCamera);
@@ -884,15 +636,12 @@ public sealed class CacheCodeDocumentTests
     [InlineData(IcicleErrorCodes.MethodNotFound, 1)]
     [InlineData(IcicleErrorCodes.Forbidden, 1)]
     [InlineData(IcicleErrorCodes.InvalidParams, 1)]
-    public void LeaseResendsAStateOnlyAfterATransientFailure(string code, int expectedCalls)
+    public async Task LeaseResendsAStateOnlyAfterATransientFailure(string code, int expectedCalls)
     {
         var failing = new TaskCompletionSource();
-        var (session, calls) = LeaseApp("main", async (method, _, nth) =>
-        {
-            if (nth > 1) return null;
-            await failing.Task;
-            throw new IcicleError(code, "the first call fails");
-        });
+        await using var rig = new RealAppRig();
+        var (session, calls) = (rig.Main, rig.Calls);
+        FailFirst(rig, "render.set_window_size", new IcicleError(code, "the first call fails"), failing.Task);
         var lease = session.LeaseWindow("viewport", "main");
         int SizeCalls()
         {
@@ -919,25 +668,21 @@ public sealed class CacheCodeDocumentTests
     [Theory]
     [InlineData(IcicleErrorCodes.Busy, 2)]
     [InlineData(IcicleErrorCodes.BadState, 1)]
-    public void ClearingALayerIsSentAgainOnlyAfterATransientFailure(string code, int expectedClears)
+    public async Task ClearingALayerIsSentAgainOnlyAfterATransientFailure(string code, int expectedClears)
     {
         var failing = new TaskCompletionSource();
-        var cleared = 0;
-        var (session, calls) = LeaseApp("main", async (_, p, _) =>
-        {
-            if (p["shapes"] is not JsonArray { Count: 0 } || Interlocked.Increment(ref cleared) > 1) return null;
-            await failing.Task;
-            throw new IcicleError(code, "the first clear fails");
-        });
+        await using var rig = new RealAppRig();
+        var (session, calls) = (rig.Main, rig.Calls);
         var marker = session.LeaseLayer("drops", "editor.drop:main");
         int Clears()
         {
-            lock (calls) return calls.Count(static c => c.Params["shapes"] is JsonArray { Count: 0 });
+            lock (calls) return calls.Count(static c => c.Params!["shapes"] is JsonArray { Count: 0 });
         }
 
         Inline(() =>
         {
             marker.Draw(["main"], new MarkerKey(1.0), static k => new JsonArray(k.X));
+            FailFirst(rig, "render.debug_draw", new IcicleError(code, "the first clear fails"), failing.Task);
             marker.Clear();
             marker.Clear();
             Assert.Equal(1, Clears());
@@ -949,15 +694,12 @@ public sealed class CacheCodeDocumentTests
     }
 
     [Fact]
-    public void AWindowAddedAgainAfterATransientFailureGetsAllItsStateAgain()
+    public async Task AWindowAddedAgainAfterATransientFailureGetsAllItsStateAgain()
     {
         var failing = new TaskCompletionSource();
-        var (session, calls) = LeaseApp("main", async (method, _, nth) =>
-        {
-            if (method != "render.add_window" || nth > 1) return null;
-            await failing.Task;
-            throw new IcicleError(IcicleErrorCodes.Busy, "The GPU device was lost; the render side is rebuilding on a new one.");
-        });
+        await using var rig = new RealAppRig();
+        var (session, calls) = (rig.Main, rig.Calls);
+        FailFirst(rig, "render.add_window", new IcicleError(IcicleErrorCodes.Busy, "The GPU device was lost; the render side is rebuilding on a new one."), failing.Task);
         var lease = session.LeaseWindow("viewport", "viewport-2", add: true);
         Inline(() =>
         {
@@ -977,9 +719,10 @@ public sealed class CacheCodeDocumentTests
     }
 
     [Fact]
-    public void ASecondOwnerOfTheSameRenderStateThrows()
+    public async Task ASecondOwnerOfTheSameRenderStateThrows()
     {
-        var (session, _) = LeaseApp("play");
+        await using var rig = new RealAppRig();
+        var session = rig.Main;
         session.LeaseWindow("game", "main");
         session.LeaseLayer("viewport", "hover");
         session.LeaseApp("hierarchy");
@@ -994,9 +737,10 @@ public sealed class CacheCodeDocumentTests
     private readonly record struct MarkerKey(double X);
 
     [Fact]
-    public void LayerAndAppLeasesSendOnlyWhatDiffersFromTheAppsDefaultAndResendToAReplacedApp()
+    public async Task LayerAndAppLeasesSendOnlyWhatDiffersFromTheAppsDefaultAndResendToAReplacedApp()
     {
-        var (session, calls) = LeaseApp("main");
+        await using var rig = new RealAppRig();
+        var (session, calls) = (rig.Main, rig.Calls);
         var marker = session.LeaseLayer("drops", "editor.drop:main");
         var outline = session.LeaseLayer("viewport", "selection");
         var hidden = session.LeaseApp("hierarchy");
@@ -1020,9 +764,9 @@ public sealed class CacheCodeDocumentTests
         Drive(1.0);
         outline.Highlight(windows, [3UL, 4UL], 1, UiColor.White);
         Assert.Equal(["render.debug_draw", "render.set_highlight", "render.set_hidden"], calls.Select(static c => c.Method));
-        Assert.Equal("editor.drop:main", calls[0].Params["layer"]!.GetValue<string>());
-        Assert.Equal(1.0, calls[0].Params["shapes"]![0]!.GetValue<double>());
-        Assert.Equal([3UL, 4UL], calls[1].Params["entities"]!.AsArray().Select(static e => e!.GetValue<ulong>()));
+        Assert.Equal("editor.drop:main", calls[0].Params!["layer"]!.GetValue<string>());
+        Assert.Equal(1.0, calls[0].Params!["shapes"]![0]!.GetValue<double>());
+        Assert.Equal([3UL, 4UL], calls[1].Params!["entities"]!.AsArray().Select(static e => e!.GetValue<ulong>()));
 
         calls.Clear();
         marker.Clear();
@@ -1031,8 +775,8 @@ public sealed class CacheCodeDocumentTests
         outline.Highlight(windows, [], 1, UiColor.White);
         hidden.Hide([]);
         Assert.Equal(["render.debug_draw", "render.set_highlight", "render.set_hidden"], calls.Select(static c => c.Method));
-        Assert.Empty(calls[0].Params["shapes"]!.AsArray());
-        Assert.Empty(calls[1].Params["entities"]!.AsArray());
+        Assert.Empty(calls[0].Params!["shapes"]!.AsArray());
+        Assert.Empty(calls[1].Params!["entities"]!.AsArray());
 
         // A replaced App has nothing to clear, and gets everything else again.
         calls.Clear();
@@ -1047,126 +791,82 @@ public sealed class CacheCodeDocumentTests
         Assert.Equal(["render.debug_draw", "render.set_highlight", "render.set_hidden"], calls.Select(static c => c.Method));
     }
 
+    private static void Family(World world)
+    {
+        var root = world.Spawn(CoreComponents.SceneId.Init("root"));
+        world.Spawn(CoreComponents.SceneId.Init("child"), CoreComponents.ChildOf.Init(("parent", root)));
+    }
+
+    private static void AssertFamily(EntityIndex index)
+    {
+        var (root, child) = (index.EntityOf("root")!.Value, index.EntityOf("child")!.Value);
+        Assert.Equal<ulong>([root, child], index.Order);
+        Assert.Equal<ulong>([child], index.ChildrenOf(root));
+    }
+
     [Fact]
     public async Task EntityIndexReusesWorldCacheHierarchyWithoutDuplicateRpc()
     {
-        var hierarchyCalls = 0;
-        var session = new AppSession(new AppSessionOptions(
-            Id: "main",
-            Connect: _ => FakeTransport((method, _) =>
-            {
-                if (method == "world.hierarchy")
-                {
-                    hierarchyCalls++;
-                    return Task.FromResult<JsonNode?>(new JsonObject
-                    {
-                        ["entities"] = new JsonArray(
-                            new JsonObject { ["entity"] = 10UL, ["parent"] = null, ["sceneId"] = "root", ["components"] = new JsonArray("icicle.SceneId") },
-                            new JsonObject { ["entity"] = 20UL, ["parent"] = 10UL, ["sceneId"] = "child", ["components"] = new JsonArray("icicle.ChildOf", "icicle.SceneId") }),
-                    });
-                }
-                return Task.FromResult<JsonNode?>(method switch
-                {
-                    "app.info" => new JsonObject { ["instance"] = "i1" },
-                    "world.changes" => new JsonObject { ["cursor"] = "1.1", ["structural"] = new JsonArray(), ["changed"] = new JsonArray() },
-                    "log.read" => new JsonObject { ["cursor"] = 0, ["records"] = new JsonArray() },
-                    _ => new JsonObject(),
-                });
-            }),
-            Selection: new SelectionModel(),
-            Now: () => 0.0));
+        await using var rig = new RealAppRig();
+        await rig.StartAsync(Family);
+        await rig.Main.Cache.PullAsync();
+        var asked = rig.Sent("world.hierarchy").Count;
 
-        await session.Cache.PullAsync();
-        Assert.Equal(1, hierarchyCalls);
-
-        var index = await session.IndexAsync();
-        Assert.Equal(1, hierarchyCalls);
-        Assert.Equal<ulong>([10UL, 20UL], index.Order);
-        Assert.Equal<ulong>([20UL], index.ChildrenOf(10UL));
+        AssertFamily(await rig.Main.IndexAsync());
+        Assert.Equal(asked, rig.Sent("world.hierarchy").Count);
     }
 
     [Fact]
     public async Task EntityIndexReusesInFlightWorldCachePullAndKeepsStandaloneFallback()
     {
-        var hierarchyGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var hierarchyCalls = 0;
-        Task<JsonNode?> Handle(string method, JsonObject? _)
-        {
-            if (method == "world.hierarchy")
-            {
-                Interlocked.Increment(ref hierarchyCalls);
-                return WaitHierarchyAsync();
-            }
-            return Task.FromResult<JsonNode?>(method switch
-            {
-                "app.info" => new JsonObject { ["instance"] = "i1" },
-                "world.changes" => new JsonObject { ["cursor"] = "1.1", ["structural"] = new JsonArray(), ["changed"] = new JsonArray() },
-                "log.read" => new JsonObject { ["cursor"] = 0, ["records"] = new JsonArray() },
-                _ => new JsonObject(),
-            });
-
-            async Task<JsonNode?> WaitHierarchyAsync()
-            {
-                await hierarchyGate.Task;
-                return new JsonObject
-                {
-                    ["entities"] = new JsonArray(
-                        new JsonObject { ["entity"] = 1UL, ["parent"] = null, ["sceneId"] = "a", ["components"] = new JsonArray("icicle.SceneId") },
-                        new JsonObject { ["entity"] = 2UL, ["parent"] = 1UL, ["sceneId"] = "b", ["components"] = new JsonArray("icicle.ChildOf", "icicle.SceneId") }),
-                };
-            }
-        }
-
-        var session = new AppSession(new AppSessionOptions(
-            Id: "main",
-            Connect: _ => FakeTransport(Handle),
-            Selection: new SelectionModel(),
-            Now: () => 0.0));
+        await using var rig = new RealAppRig();
+        await rig.StartAsync(Family);
+        AppCall call = rig.Main.CallAsync;
+        var asked = rig.Sent("world.hierarchy").Count;
+        int Asked() => rig.Sent("world.hierarchy").Count - asked;
 
         // Overlap PullAsync and IndexAsync before HasHierarchy becomes true.
-        var pullTask = session.Cache.PullAsync();
-        var indexTask = session.IndexAsync();
-        hierarchyGate.SetResult();
-        await pullTask;
-        var index = await indexTask;
-
-        Assert.Equal(1, hierarchyCalls);
-        Assert.Equal<ulong>([1UL, 2UL], index.Order);
-        Assert.Equal<ulong>([2UL], index.ChildrenOf(1UL));
+        var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Hold = ("world.hierarchy", answered.Task);
+        var cache = new WorldCache(call);
+        var pull = cache.PullAsync();
+        var index = new EntityIndexReader(call, cache).IndexAsync();
+        answered.SetResult();
+        await pull;
+        AssertFamily(await index);
+        Assert.Equal(1, Asked());
 
         // Standalone EntityIndexReader without any WorldCache pull still falls back to world.hierarchy.
-        var standaloneCalls = 0;
-        var standaloneCache = new WorldCache((m, p) => Handle(m, p));
-        var reader = new EntityIndexReader((m, p) =>
-        {
-            if (m == "world.hierarchy") standaloneCalls++;
-            return Handle(m, p);
-        }, standaloneCache);
-        var standaloneIndex = await reader.IndexAsync();
-        Assert.Equal(1, standaloneCalls);
-        Assert.Equal<ulong>([1UL, 2UL], standaloneIndex.Order);
+        AssertFamily(await new EntityIndexReader(call, new WorldCache(call)).IndexAsync());
+        Assert.Equal(2, Asked());
     }
+
     [Fact]
     public async Task HierarchyAndSelectionRoundTripHighGenerationEntitiesWithoutAliasingZero()
     {
-        const ulong parent = 9_007_199_254_740_992UL;
-        const ulong child = parent + 1;
-        AppCall call = (method, _) => Task.FromResult<JsonNode?>(method == "world.hierarchy"
-            ? JsonNode.Parse("""
-                {"entities":[
-                    {"entity":0,"parent":null},
-                    {"entity":"9007199254740992","parent":null},
-                    {"entity":"9007199254740993","parent":"9007199254740992"}
-                ]}
-                """)
-            : new JsonObject());
-        var reader = new EntityIndexReader(call, new WorldCache(call));
-        var index = await reader.IndexAsync();
-        Assert.Equal<ulong>([0, parent, child], index.Order);
+        // A handle past 2^53 is a string in JSON; it takes this many Entities in one slot to get there.
+        const uint generations = 1u << 21;
+        await using var rig = new RealAppRig();
+        await rig.StartAsync(static world =>
+        {
+            world.Spawn();
+            var last = world.Spawn();
+            for (var i = 0u; i < generations; i++)
+            {
+                world.Despawn(last);
+                last = world.Spawn();
+            }
+            world.Spawn(CoreComponents.ChildOf.Init(("parent", last)));
+        });
+        var index = await rig.Main.IndexAsync();
+        var (parent, child) = (index.Order[1], index.Order[2]);
+        Assert.Equal(0UL, index.Order[0]);
+        Assert.True(parent >= 1UL << 53, $"{parent} fits in a JSON number.");
         Assert.Equal(parent, index.ParentOf(child));
-        var args = SelectionIds.WithEntityRefs(new JsonObject { ["entity"] = index.IdOf(child), ["parent"] = parent });
-        Assert.Equal("9007199254740993", args!["entity"]!.GetValue<string>());
-        Assert.Equal("9007199254740992", args["parent"]!.GetValue<string>());
+
+        var given = new JsonObject { ["entity"] = index.IdOf(parent), ["parent"] = parent };
+        Assert.True(JsonNode.DeepEquals(
+            new JsonObject { ["entity"] = $"{parent}", ["parent"] = $"{parent}" }, SelectionIds.WithEntityRefs(given)));
     }
 
     [Fact]
@@ -1215,21 +915,16 @@ public sealed class CacheCodeDocumentTests
     [Fact]
     public async Task EntityIndexRetriesAfterAFailedReadWithoutAStructuralChange()
     {
-        var hierarchyCalls = 0;
-        AppCall call = (m, _) =>
-        {
-            if (m != "world.hierarchy") return Task.FromResult<JsonNode?>(new JsonObject());
-            if (++hierarchyCalls == 1) throw new IcicleError(IcicleErrorCodes.Timeout, "The App did not answer in time.");
-            return Task.FromResult<JsonNode?>(new JsonObject
-            {
-                ["entities"] = new JsonArray(new JsonObject { ["entity"] = 7UL, ["parent"] = null, ["components"] = new JsonArray("icicle.SceneId"), ["sceneId"] = "a" }),
-            });
-        };
+        await using var rig = new RealAppRig();
+        await rig.StartAsync(Family);
+        AppCall call = rig.Main.CallAsync;
         var reader = new EntityIndexReader(call, new WorldCache(call));
 
+        rig.Refused = "world.hierarchy";
         await Assert.ThrowsAsync<IcicleError>(reader.IndexAsync);
+        rig.Refused = null;
         var index = await reader.IndexAsync();
-        Assert.Equal(7UL, index.EntityOf("a"));
+        AssertFamily(index);
         Assert.Same(index, reader.Last);
     }
 }
