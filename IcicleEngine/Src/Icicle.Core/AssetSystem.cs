@@ -2109,6 +2109,7 @@ public sealed partial class AssetStore : IDisposable
             {
                 if (slot.Path.StartsWith('#') || slot.PendingRelease || slot.State == AssetState.Released) continue;
                 var (file, _) = AssetReference.SplitName(PathOf(slot.Path));
+                if (file.Length == 0) continue;
                 if (!paths.Contains(file) && !paths.Contains(file + AssetSuffixes.Import) && slot.Import?.Reads.Any(paths.Contains) != true) continue;
                 StartLoadLocked(BeginUpdateLocked(slot.Ref, slot.Kind, slot.Path));
                 reloaded.Add(MakeInfoLocked(slot));
@@ -2168,13 +2169,14 @@ public sealed partial class AssetStore : IDisposable
         return null;
     }
 
-    // Where an Asset's file is, or was last when it is gone, with its "#" name; empty when no file is known.
+    // Where an Asset's file is, or was last when it is gone and no other took its place, with its "#" name; empty when no file is known.
     private string PathOf(string slotPath)
     {
         if (slotPath.StartsWith('#')) return slotPath;
         var (target, name) = AssetReference.SplitName(slotPath);
-        var file = AssetId.IsValid(target) ? Index.PathOf(target) ?? Index.LastPathOf(target) : target;
-        return file is null ? string.Empty : file + name;
+        if (!AssetId.IsValid(target)) return slotPath;
+        var file = Index.PathOf(target) ?? Index.LastPathOf(target);
+        return file is null || (Index.HeldBy(file) ?? target) != target ? string.Empty : file + name;
     }
 
     private AssetInfo MakeInfoLocked(AssetSlot slot)
@@ -2273,7 +2275,7 @@ public sealed partial class AssetStore : IDisposable
         try
         {
             var kind = FindKind(slot.Kind) ?? throw new InvalidOperationException($"Unknown Asset Kind \"{slot.Kind}\".");
-            var (path, bytes) = await ReadSlotAsync(slot, reload, warnings).ConfigureAwait(false);
+            var (path, bytes) = await ReadSlotAsync(slot, generation, reload, warnings).ConfigureAwait(false);
             job.Decode();
             commit = (await DecodeAsync(kind, path, bytes, warnings).ConfigureAwait(false)).CommitTo(slot, generation);
         }
@@ -2287,7 +2289,7 @@ public sealed partial class AssetStore : IDisposable
     }
 
     // The bytes of an Asset, by its import when an Importer makes it, and the Asset Path they decode at.
-    private async Task<(string Path, byte[] Bytes)> ReadSlotAsync(AssetSlot slot, bool reload, List<string> warnings)
+    private async Task<(string Path, byte[] Bytes)> ReadSlotAsync(AssetSlot slot, int generation, bool reload, List<string> warnings)
     {
         if (slot.Path.StartsWith('#'))
             throw new InvalidOperationException($"Anonymous Asset \"{slot.Ref}\" was not created before loading.");
@@ -2303,7 +2305,11 @@ public sealed partial class AssetStore : IDisposable
         lock (_gate) slot.Import ??= new AssetImport(id, null, [], [], Cached: false);
         var (imported, cached) = await ImportFileLocked(file, importer, reload).ConfigureAwait(false);
         lock (_gate)
-            slot.Import = new AssetImport(id, imported.Settings, imported.Reads, [.. imported.Assets.Keys.Where(static n => n.Length > 0)], cached);
+        {
+            // A later request may have finished before this one.
+            if (slot.Generation == generation)
+                slot.Import = new AssetImport(id, imported.Settings, imported.Reads, [.. imported.Assets.Keys.Where(static n => n.Length > 0)], cached);
+        }
         warnings.AddRange(imported.Warnings);
         var sub = name.Length > 0 ? name[1..] : string.Empty;
         return imported.Assets.TryGetValue(sub, out var bytes)
