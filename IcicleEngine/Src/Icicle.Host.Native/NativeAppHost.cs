@@ -7,6 +7,7 @@ using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.IO;
+using Icicle.Render.Extract;
 using Icicle.Render.Upscale;
 
 namespace Icicle.Host.Native;
@@ -742,7 +743,7 @@ public sealed class NativeAppHost : IAsyncDisposable
         Entry next;
         try
         {
-            var extraWindows = await ReadExtraWindowsAsync(old.App, ct).ConfigureAwait(false);
+            var extraWindows = ExtraWindows(old.App);
             CheckSame();
 
             var asked = old.Asked with
@@ -759,7 +760,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 revision: revision,
                 adoptAsync: async newApp =>
                 {
-                    if (extraWindows.Count > 0 && newApp.Inspection is not null)
+                    if (extraWindows.Length > 0 && newApp.Inspection is not null)
                     {
                         var client = new ProtocolClient(newApp.Inspection.CreateHandler());
                         foreach (var id in extraWindows)
@@ -1229,20 +1230,12 @@ public sealed class NativeAppHost : IAsyncDisposable
     };
 
     /// <summary>The Windows clients added to an App. Each keeps its size, which is its Window Texture's.</summary>
-    private static async Task<IReadOnlyList<string>> ReadExtraWindowsAsync(App app, CancellationToken ct)
+    private static string[] ExtraWindows(App app)
     {
-        if (app.Inspection is null) return [];
-        var client = new ProtocolClient(app.Inspection.CreateHandler(new InspectionServeOptions(ReadOnly: true)));
-        try
-        {
-            var info = await client.CallAsync("render.view_info", null, ct).ConfigureAwait(false);
-            return [.. info!["windows"]!.AsArray().Select(static w => w!["id"]!.GetValue<string>()).Where(static id => id != "main")];
-        }
-        catch (IcicleError err) when (err.Code == IcicleErrorCodes.MethodNotFound)
-        {
-            // The App has no render plugin.
-            return [];
-        }
+        string[] ids = [];
+        app.BetweenSteps(() => ids =
+            [.. (app.World.FindObjectResource<RenderViews>(RenderViews.Resource)?.Windows.Keys ?? []).Where(static id => id != "main")]);
+        return ids;
     }
 
     private static HostAppInfo ToInfo(Entry e) =>

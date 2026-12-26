@@ -1370,6 +1370,37 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task ARebuildWaitsForTheStepUnderWay()
+    {
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hold = SystemDefinition.Define("test.hold", _ =>
+        {
+            if (entered.TrySetResult()) release.Wait();
+        });
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            WatchCode = false,
+            Launch = new AppLaunchInputs
+            {
+                GameFactory = _ => new PluginDefinition("test.held", build: (app, _) => app.AddSystems(CoreSchedules.Update, [hold])),
+            },
+        });
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            var rebuild = host.RebuildAsync("main");
+            Assert.NotSame(rebuild, await Task.WhenAny(rebuild, Task.Delay(500)));
+            release.Set();
+            Assert.Equal(2, (await rebuild).Generation);
+        }
+        finally
+        {
+            release.Set();
+        }
+    }
+
+    [Fact]
     public async Task HttpTransport_ServesAppsAndRpc_WritesEndpointFile_AndPinDetectsRebuildAndDispose()
     {
         const string gameSrc = """
