@@ -67,7 +67,7 @@ public sealed class EditorList<T> where T : notnull
             OnPointerDown = e =>
             {
                 if (string.Equals(e.TargetId, e.NodeId, StringComparison.Ordinal) && e.Button == 0)
-                    _selection.Press(default, e.Modifiers);
+                    _selection.PressEmpty(e.Modifiers);
             },
             OnRightClick = _options.Menu is not null
                 ? e =>

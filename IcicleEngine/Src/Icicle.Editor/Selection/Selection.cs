@@ -380,9 +380,12 @@ public sealed class ListSelection<T> where T : notnull
     private readonly Func<Selection<T>> _get;
     private readonly Action<Selection<T>> _set;
     private readonly IEqualityComparer<T> _comparer;
-    private T? _pending;
-
-    public T? Anchor { get; private set; }
+    // A row, for a T whose default value does not tell that there is none.
+    private readonly record struct Row(T Id);
+    // The row a Shift run starts from.
+    private Row? _anchor;
+    // A selected row pressed without a modifier, which a release without a drag selects alone.
+    private Row? _pending;
 
     public ListSelection(
         Func<IReadOnlyList<T>> rows,
@@ -396,15 +399,17 @@ public sealed class ListSelection<T> where T : notnull
         _comparer = comparer ?? EqualityComparer<T>.Default;
     }
 
-    public void Press(T? id, InputModifier modifiers)
+    /// <summary>A press on the empty space of the list.</summary>
+    public void PressEmpty(InputModifier modifiers)
     {
-        _pending = default;
-        if (id is null)
-        {
-            if ((modifiers & (InputModifier.Shift | InputModifier.Control)) == 0)
-                _set(Selection<T>.Empty);
-            return;
-        }
+        _pending = null;
+        if ((modifiers & (InputModifier.Shift | InputModifier.Control)) == 0)
+            _set(Selection<T>.Empty);
+    }
+
+    public void Press(T id, InputModifier modifiers)
+    {
+        _pending = null;
         if ((modifiers & InputModifier.Shift) != 0)
         {
             Extend(id, (modifiers & InputModifier.Control) != 0);
@@ -412,20 +417,20 @@ public sealed class ListSelection<T> where T : notnull
         }
         if ((modifiers & InputModifier.Control) != 0)
         {
-            Anchor = id;
+            _anchor = new Row(id);
             _set(SelectionOps.WithToggled(_get(), id, _comparer));
             return;
         }
         // Wait for release when pressing an already selected row so multi-row drags keep the selection.
-        if (_get().Contains(id, _comparer)) _pending = id;
+        if (_get().Contains(id, _comparer)) _pending = new Row(id);
         else SelectOnly(id);
     }
 
     public void Release(T id, bool dragged)
     {
-        if (_pending is not null && _comparer.Equals(_pending, id) && !dragged)
+        if (_pending is { } pending && _comparer.Equals(pending.Id, id) && !dragged)
             SelectOnly(id);
-        _pending = default;
+        _pending = null;
     }
 
     /// <summary>The keyboard moved the focus to <paramref name="id"/>: selects it, or with Shift the run to it; Ctrl alone leaves the selection.</summary>
@@ -443,19 +448,19 @@ public sealed class ListSelection<T> where T : notnull
             SelectOnly(id);
             return;
         }
-        Anchor = id;
+        _anchor = new Row(id);
         _set(SelectionOps.WithToggled(_get(), id, _comparer));
     }
 
     private void SelectOnly(T id)
     {
-        Anchor = id;
+        _anchor = new Row(id);
         _set(SelectionOps.Of([id], comparer: _comparer));
     }
 
     private void Extend(T id, bool add)
     {
-        Anchor ??= id;
+        _anchor ??= new Row(id);
         var span = RunTo(id);
         _set(add ? SelectionOps.WithAdded(_get(), span, _comparer) : SelectionOps.Of(span, comparer: _comparer));
     }
@@ -467,7 +472,7 @@ public sealed class ListSelection<T> where T : notnull
         var to = -1;
         for (var i = 0; i < shown.Count; i++)
         {
-            if (from < 0 && Anchor is not null && _comparer.Equals(shown[i], Anchor)) from = i;
+            if (from < 0 && _anchor is { } anchor && _comparer.Equals(shown[i], anchor.Id)) from = i;
             if (to < 0 && _comparer.Equals(shown[i], id)) to = i;
         }
         if (from < 0 || to < 0) return [id];
