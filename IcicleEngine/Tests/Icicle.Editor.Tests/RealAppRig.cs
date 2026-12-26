@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -163,7 +164,12 @@ internal sealed class RealAppRig : IAsyncDisposable
     public void Show(params IReadOnlyList<(string Id, IEditorPanel Panel)> panels)
     {
         _panels = [.. panels.Select(static p => p.Panel)];
-        foreach (var panel in _panels) panel.Register(Registry);
+        foreach (var (id, panel) in panels)
+        {
+            panel.Register(Registry);
+            // The Dock's part: here every Panel is always in front.
+            Registry.Register(new EditorCommand($"panel.focus.{id}", m => id, static (_, _) => Task.FromResult<JsonNode?>(null)));
+        }
         var tokens = CorePanelTestHarness.DefaultTokens();
         var messages = MessageCatalog.EnUs;
         Tree = new UiTree(ui =>
@@ -256,7 +262,8 @@ internal sealed class RealAppRig : IAsyncDisposable
             if (met()) return;
             if (Environment.TickCount64 < deadline) continue;
             var problems = Log.Read(0, LogLevel.Warn).Records.Select(static r => r.Message).Concat(Toasts.Select(static t => t.Detail));
-            Assert.Fail($"The condition was not met in time. {string.Join("; ", problems)}");
+            var shown = Tree.PaintList.Select(static n => n.Node.Text?.PlainText).Where(static t => !string.IsNullOrEmpty(t));
+            Assert.Fail($"The condition was not met in time. {string.Join("; ", problems)}\nShown: {string.Join(" | ", shown)}");
         }
     }
 
@@ -275,6 +282,7 @@ internal sealed class RealAppRig : IAsyncDisposable
         {
             _pump.RunBackground(Main.Cache.PullAsync, "main.cache.pull");
             if (Play.Playing) _pump.RunBackground(Game.Cache.PullAsync, "game.cache.pull");
+            Assets.Frame(Now);
             foreach (var panel in _panels) panel.Frame(new PanelFrame(0.016, Now, Visible: true));
         });
         _pump.Drain();
@@ -310,16 +318,19 @@ internal sealed class RealAppRig : IAsyncDisposable
 
     public void Type(string text) => Dispatch(new TextInputEvent("main", text));
 
+    /// <summary>What the pointer does at a point of the window, with its left button.</summary>
+    public void Pointer(PointerPhase phase, double x, double y, double dx = 0.0) =>
+        Dispatch(new PointerInputEvent("main", phase, 1, x, y, phase == PointerPhase.Move ? -1 : 0, phase == PointerPhase.Up ? 0 : 1, Dx: dx, Dy: 0.0));
+
     /// <summary>Presses and releases in the middle of the node with this key or id.</summary>
     public void Click(string node)
     {
         var at = Tree.FindKey(node) ?? Tree.FindLayout(node) ?? throw new InvalidOperationException($"No node \"{node}\".");
-        foreach (var phase in new[] { PointerPhase.Down, PointerPhase.Up })
-        {
-            Dispatch(new PointerInputEvent(
-                "main", phase, 1, at.X + at.Width / 2.0, at.Y + at.Height / 2.0, 0, phase == PointerPhase.Down ? 1 : 0));
-        }
+        foreach (var phase in new[] { PointerPhase.Down, PointerPhase.Up }) Pointer(phase, at.X + at.Width / 2.0, at.Y + at.Height / 2.0);
     }
+
+    /// <summary>Whether a command can run now.</summary>
+    public bool Offers(string command) => Registry.Get(command)!.Enabled?.Invoke(Registry.CreateContext(CommandSource.Protocol, false)) is null;
 
     public async Task PlayAsync()
     {
@@ -341,4 +352,34 @@ internal sealed class RealAppRig : IAsyncDisposable
         public int CoreBudget => 1;
         public bool AssignIds => assignIds;
     }
+}
+
+internal static class TestFiles
+{
+    // Three keys of one Channel and two of the other.
+    private static readonly float[] Keys = [0, .5f, 1, /* moves */ 0, 0, 0, 1, 2, 3, 4, 5, 6, /* at */ 0, 1, /* grows */ 1, 1, 1, 2, 2, 2];
+
+    /// <summary>A glTF model, <c>Rig</c>, whose <c>Bone</c> moves and grows with the clip <c>Wave</c>.</summary>
+    public static string WavingModel { get; } = $$"""
+        {
+          "asset": { "version": "2.0" },
+          "scene": 0, "scenes": [{ "nodes": [0] }], "nodes": [{ "name": "Rig", "children": [1] }, { "name": "Bone" }],
+          "animations": [{
+            "name": "Wave",
+            "samplers": [{ "input": 0, "output": 1 }, { "input": 2, "output": 3 }],
+            "channels": [
+              { "sampler": 0, "target": { "node": 1, "path": "translation" } },
+              { "sampler": 1, "target": { "node": 1, "path": "scale" } }
+            ]
+          }],
+          "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 3, "type": "SCALAR", "min": [0], "max": [1] },
+            { "bufferView": 0, "byteOffset": 12, "componentType": 5126, "count": 3, "type": "VEC3" },
+            { "bufferView": 0, "byteOffset": 48, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1] },
+            { "bufferView": 0, "byteOffset": 56, "componentType": 5126, "count": 2, "type": "VEC3" }
+          ],
+          "bufferViews": [{ "buffer": 0, "byteLength": 80 }],
+          "buffers": [{ "byteLength": 80, "uri": "data:application/octet-stream;base64,{{Convert.ToBase64String(MemoryMarshal.AsBytes(Keys.AsSpan()))}}" }]
+        }
+        """;
 }
