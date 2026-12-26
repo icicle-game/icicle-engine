@@ -886,8 +886,11 @@ public sealed class InspectorPanelTests
         {
             app.Click(rig.InRow(row, "swatch")!.Id);
             await app.FrameAsync();
+            Assert.InRange(rig.InRow(row, "picker")!.Width, 200, 300);
             foreach (var channel in new[] { "l", "c" })
             {
+                var (track, rail) = (rig.InRow($"{row}.{channel}", "track")!, rig.InRow($"{row}.{channel}", "track/rail")!);
+                Assert.Equal((track.X, track.Width, track.Y + track.Height / 2.0), (rail.X, rail.Width, rail.Y + rail.Height / 2.0));
                 app.Click(rig.InRow($"{row}.{channel}", "track")!.Id);
                 await app.SettleAsync();
             }

@@ -203,6 +203,7 @@ public sealed class EditorFields
     private const string Dash = "—";
     private const double ResetSlot = 16.0;
     private const double StripeWidth = 3.0;
+    private const double ColorPopoverWidth = 300.0;
     private static readonly string[] DefaultAxes = ["X", "Y", "Z", "W"];
 
     private sealed class NumberEditState(string initial)
@@ -621,6 +622,7 @@ public sealed class EditorFields
                 FlexGrow = 1,
                 MinWidth = 40,
                 Height = t.Size.Control,
+                FlexDirection = FlexDirection.Column,
                 JustifyContent = JustifyContent.Center,
                 Position = PositionMode.Relative,
                 Cursor = disabled ? "default" : "ew-resize",
@@ -776,7 +778,7 @@ public sealed class EditorFields
                 _colorChosen = next;
                 spec.OnEdit(new FieldEdit<UiColor>(FieldPhase.Drag, _ => next));
             }
-            kids.Add(Overlays.Popover(t, new PopoverSpec(
+            var picker = Overlays.Popover(t, new PopoverSpec(
                 Key: "picker",
                 Anchor: _openColor!.Value.Node,
                 OnClose: revert =>
@@ -793,7 +795,8 @@ public sealed class EditorFields
                     Slider(ctx, new SliderFieldSpec($"{spec.Key}.c", "C", c, 0, 0.4, e => Choose(ColorMath.FromOklch(l, e.Apply(c), h, a)))),
                     Slider(ctx, new SliderFieldSpec($"{spec.Key}.h", "H", h, 0, 360, e => Choose(ColorMath.FromOklch(l, c, e.Apply(h), a)))),
                     Slider(ctx, new SliderFieldSpec($"{spec.Key}.a", "A", a, 0, 1, e => Choose(ColorMath.FromOklch(l, c, h, e.Apply(a))))),
-                ])));
+                ]));
+            kids.Add(picker with { Style = picker.Style! with { Width = ColorPopoverWidth } });
         }
 
         var control = new UiNode
