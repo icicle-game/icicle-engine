@@ -237,7 +237,11 @@ public sealed partial class InspectorPanel : IEditorPanel
         _thumbnails = new AssetThumbnails(options.Main, options.Assets, Invalidate, sharedTexture: options.ThumbnailTexture);
     }
 
-    public Task CancelGesturesAsync() => _gestures.CancelAsync();
+    public Task CancelGesturesAsync()
+    {
+        _options.Fields.EndChoice();
+        return _gestures.CancelAsync();
+    }
 
     public void MarkStale() => _stale = true;
 

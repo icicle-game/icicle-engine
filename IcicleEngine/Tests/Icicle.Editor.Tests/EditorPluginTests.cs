@@ -827,6 +827,62 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
         }
     }
 
+    [Theory]
+    [InlineData("main", "play")]
+    [InlineData("play", "main")]
+    public async Task AColorChosenInAnOpenPopoverStaysInTheAppItWasChosenForWhenPlayStartsOrEnds(string chosenIn, string other)
+    {
+        const string field = "/icicle.PointLight/color";
+        var apps = await EditedAsync();
+        var sessions = new Dictionary<string, AppSession> { ["main"] = apps.Main, ["play"] = apps.Game };
+        foreach (var session in sessions.Values) await RealAppRig.SpawnAsync(session, "lamp", new() { ["icicle.PointLight"] = new JsonObject() });
+        async Task<string> ColorAsync(string id) =>
+            (await sessions[id].CallAsync("world.get_components", new JsonObject { ["entity"] = "lamp" }))!["components"]!["icicle.PointLight"]!["color"]!.ToJsonString();
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), apps: apps, height: 1600);
+        await using (app)
+        {
+            var tree = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!.WindowSurface("main")!.Tree;
+            LaidOutUiNode? Shown(string end) => tree.PaintList.FirstOrDefault(n => n.Id.EndsWith(end, StringComparison.Ordinal) && !tree.Motion.Leaving(n.Id));
+            async Task UntilAsync(Func<bool> met)
+            {
+                for (var i = 0; i < 200 && !met(); i++)
+                {
+                    StepAndLayout(app, 1);
+                    await Task.Delay(2);
+                }
+                Assert.True(met());
+            }
+            async Task PressAsync(string end)
+            {
+                await UntilAsync(() => Shown(end) is not null);
+                // The popover slides in.
+                StepAndLayout(app, 30);
+                await ClickAsync(send, Shown(end)!.Rect);
+                StepAndLayout(app, 1);
+            }
+            Task ToggleAsync() => RunCmdAsync(send, "play.toggle");
+
+            if (chosenIn == "play") await ToggleAsync();
+            await RunCmdAsync(send, "selection.set", new JsonObject { ["entities"] = new JsonArray("lamp") });
+            var before = await ColorAsync(chosenIn);
+            await PressAsync($"{field}/color/swatch");
+            await PressAsync($"{field}.l/slider/track");
+            await UntilAsync(() => ColorAsync(chosenIn).Result != before);
+            var chosen = await ColorAsync(chosenIn);
+
+            await ToggleAsync();
+            StepAndLayout(app, 10);
+            await RunCmdAsync(send, "selection.set", new JsonObject { ["entities"] = new JsonArray("cube") });
+            StepAndLayout(app, 10);
+            Assert.Null(Shown("/picker"));
+            Assert.Equal((chosen, before), (await ColorAsync(chosenIn), await ColorAsync(other)));
+
+            if (chosenIn == "main") await ToggleAsync();
+            StepAndLayout(app, 10);
+            Assert.Equal(chosenIn == "main" ? 1 : 0, (await RpcAsync(send, EditorRpcMethods.State))!["undo"]!["depth"]!.GetValue<int>());
+        }
+    }
+
     [Fact]
     public async Task PlayRebuildsChangedCodeBeforeCloningMain_AndNoRebuildStartsWhileThePlayAppIsCreatedOrRuns()
     {
