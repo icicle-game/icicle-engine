@@ -19,7 +19,7 @@ public static partial class Publish
         foreach (var file in build.Sources)
         {
             ct.ThrowIfCancellationRequested();
-            string to = Destination(Path.Combine("Game", Path.GetRelativePath(build.CodeDir, file)));
+            string to = Destination(Path.Combine("Game", Path.GetRelativePath(build.ProjectDir, file)));
             Directory.CreateDirectory(Path.GetDirectoryName(to)!);
             File.Copy(file, to);
         }

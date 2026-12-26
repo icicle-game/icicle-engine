@@ -239,7 +239,7 @@ public static partial class BrowserInterop
     public static partial void InputSetPointerLock(string windowId, bool locked);
 
     [JSImport("inputTakeRecentPaste", ModuleName)]
-    public static partial string? InputTakeRecentPaste(double maxAgeMs);
+    public static partial string? InputTakeRecentPaste();
 
     [JSImport("clipboardReadText", ModuleName)]
     public static partial Task<string> ClipboardReadTextAsync();
@@ -584,7 +584,7 @@ public static partial class BrowserInterop
         public void InputSetCursor(string windowId, string cursor) => BrowserInterop.InputSetCursor(windowId, cursor);
         public void InputSetPointerLock(string windowId, bool locked) =>
             BrowserInterop.InputSetPointerLock(windowId, locked);
-        public string? InputTakeRecentPaste(double maxAgeMs) => BrowserInterop.InputTakeRecentPaste(maxAgeMs);
+        public string? InputTakeRecentPaste() => BrowserInterop.InputTakeRecentPaste();
         public Task<string> ClipboardReadTextAsync() => BrowserInterop.ClipboardReadTextAsync();
         public Task ClipboardWriteTextAsync(string text) => BrowserInterop.ClipboardWriteTextAsync(text);
 

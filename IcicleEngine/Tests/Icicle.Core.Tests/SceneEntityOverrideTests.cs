@@ -30,6 +30,14 @@ public sealed class SceneEntityOverrideTests
         [Note.Id] = [],
     };
 
+    private static readonly string[] Starts =
+    [
+        .. from spot in new[] { null, """ "game.Spot": {"pos": [1, 1, 1], "size": 2} """ }
+           from lamp in new[] { null, """ "game.Lamp": {"power": 1} """ }
+           from lit in new[] { null, """ "game.Lit": {} """ }
+           select "{" + string.Join(",", new[] { spot, lamp, lit }.OfType<string>()) + "}",
+    ];
+
     private static World NewWorld() =>
         new(App.Assemble([new PluginDefinition("game.entries", register: [Spot, Lamp, Lit, Note])]).Registry);
 
@@ -113,18 +121,11 @@ public sealed class SceneEntityOverrideTests
     public void FoldingTwoEntriesEqualsApplyingThemInTurn(bool added)
     {
         using var world = NewWorld();
-        string[] starts =
-        [
-            .. from spot in new[] { null, """ "game.Spot": {"pos": [1, 1, 1], "size": 2} """ }
-               from lamp in new[] { null, """ "game.Lamp": {"power": 1} """ }
-               from lit in new[] { null, """ "game.Lit": {} """ }
-               select "{" + string.Join(",", new[] { spot, lamp, lit }.OfType<string>()) + "}",
-        ];
         var inners = added ? [SceneEntityOverride.Empty] : Entries("""{"pos": {"1": 5}, "size": 6}""", """{"pos": {"0": 7}}""", 2, 3);
         var outers = Entries("""{"pos": {"2": 8}}""", """{"size": 9}""", 4, 5);
         int same = 0, bothFail = 0;
 
-        foreach (var start in starts)
+        foreach (var start in Starts)
         {
             foreach (var entry in inners)
             {
@@ -218,17 +219,23 @@ public sealed class SceneEntityOverrideTests
         return (app, handle, Spawn(app, "inst", handle, overrides));
     }
 
-    private static Entity Spawn(App app, string id, uint scene, SceneOverrideSet? overrides)
+    private static Entity Spawn(App app, string id, uint scene, SceneOverrideSet? overrides) => Spawn(app, [(id, overrides)], scene)[0];
+
+    private static Entity[] Spawn(App app, (string Id, SceneOverrideSet? Overrides)[] instances, uint scene)
     {
-        var instance = app.World.Spawn(CoreComponents.SceneId.Init(id), SceneComponents.SceneInstance.Init(("scene", scene)));
-        if (overrides is { IsEmpty: false }) app.World.Insert(instance, SceneComponents.SceneOverrides.Init(overrides));
+        var spawned = Array.ConvertAll(instances, i =>
+        {
+            var instance = app.World.Spawn(CoreComponents.SceneId.Init(i.Id), SceneComponents.SceneInstance.Init(("scene", scene)));
+            if (i.Overrides is { IsEmpty: false }) app.World.Insert(instance, SceneComponents.SceneOverrides.Init(i.Overrides));
+            return instance;
+        });
         app.Step(1.0 / 60.0);
-        return instance;
+        return spawned;
     }
 
     private static string Live(App app, string instance)
     {
-        var node = app.World.FindBySceneId($"{instance}/node")!.Value;
+        if (app.World.FindBySceneId($"{instance}/node") is not { } node) return "not spawned";
         string Field(ComponentDefinition c, string field) => string.Join(",", app.World.Get(node, c)![field] is float[] v ? v : [(float)app.World.Get(node, c)![field]!]);
         return string.Join("; ", new[]
         {
@@ -236,6 +243,58 @@ public sealed class SceneEntityOverrideTests
             app.World.Get(node, Lit) is not null ? "Lit" : null,
             app.World.Get(node, Spot) is not null ? $"Spot {Field(Spot, "pos")} {Field(Spot, "size")}" : null,
         }.OfType<string>());
+    }
+
+    /// <summary>Inserts a Component with one field given, as in "game.Spot size 4", or removes one, as in "-game.Spot".</summary>
+    private static Task EditAsync(App app, ProtocolClient client, string instance, string edit)
+    {
+        var words = edit.Split(' ');
+        return client.ApplyWorldOpsAsync(new JsonArray(new JsonObject
+        {
+            ["op"] = edit[0] == '-' ? "remove" : "insert",
+            ["entity"] = app.World.FindBySceneId($"{instance}/node")!.Value.Raw,
+            ["components"] = edit[0] == '-'
+                ? new JsonArray(edit[1..])
+                : new JsonObject { [words[0]] = words.Length == 1 ? new JsonObject() : new JsonObject { [words[1]] = double.Parse(words[2]) } },
+        }));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhateverIsEditedOnAMemberItsRecordedOverridesSpawnTheSame(bool added)
+    {
+        string[] edits = ["game.Spot size 4", "game.Lamp power 3", "game.Lit", "-game.Spot", "-game.Lamp", "-game.Lit"];
+        string[][] sequences = [.. from a in edits from b in edits from c in edits select new[] { a, b, c }];
+        List<string> different = [];
+        var edited = 0;
+        foreach (var start in Starts)
+        {
+            var (app, scene, instance) = await StartAsync(start, added);
+            await using var _ = app;
+            var client = new ProtocolClient(app.Inspection!.CreateHandler());
+            var overrides = app.World.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides);
+            var instances = Spawn(app, [.. sequences.Select((_, i) => ($"i{i}", overrides))], scene);
+            for (var i = 0; i < sequences.Length; i++)
+            {
+                foreach (var edit in sequences[i])
+                {
+                    // A Component that is not there, or that another one requires, cannot be removed.
+                    try { await EditAsync(app, client, $"i{i}", edit); edited++; }
+                    catch (IcicleError error) when (edit[0] == '-') { Assert.Equal(IcicleErrorCodes.InvalidParams, error.Code); }
+                }
+            }
+
+            Spawn(app, [.. instances.Select((e, i) => ($"again{i}", app.World.GetObject<SceneOverrideSet>(e, SceneComponents.SceneOverrides)))], scene);
+
+            for (var i = 0; i < sequences.Length; i++)
+            {
+                if (Live(app, $"i{i}") is var live && Live(app, $"again{i}") is var again && live != again)
+                    different.Add($"{start} then {string.Join(", ", sequences[i])}: edited to \"{live}\", spawned \"{again}\"");
+            }
+        }
+        Assert.True(edited > 3000, $"Only {edited} edits were taken.");
+        Assert.True(different.Count == 0, $"{different.Count} differ:\n{string.Join("\n", different.Take(20))}");
     }
 
     [Theory]
@@ -252,18 +311,7 @@ public sealed class SceneEntityOverrideTests
             var (app, scene, instance) = await StartAsync("""{"game.Lamp": {"power": 1}}""", added);
             await using var _ = app;
             var client = new ProtocolClient(app.Inspection!.CreateHandler());
-            foreach (var edit in edits)
-            {
-                var words = edit.Split(' ');
-                await client.ApplyWorldOpsAsync(new JsonArray(new JsonObject
-                {
-                    ["op"] = edit[0] == '-' ? "remove" : "insert",
-                    ["entity"] = app.World.FindBySceneId("inst/node")!.Value.Raw,
-                    ["components"] = edit[0] == '-'
-                        ? new JsonArray(edit[1..])
-                        : new JsonObject { [words[0]] = new JsonObject { [words[1]] = double.Parse(words[2]) } },
-                }));
-            }
+            foreach (var edit in edits) await EditAsync(app, client, "inst", edit);
             Assert.Equal(expected, Live(app, "inst"));
 
             Spawn(app, "again", scene, app.World.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides));

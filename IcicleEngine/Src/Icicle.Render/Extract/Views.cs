@@ -107,23 +107,22 @@ public sealed class RenderViews
     {
         if (!Enabled) return;
         _editing = editing;
-        var hidden = world.Registry.GetEntry(ResourceDefinition.Kind, VisibilityComponents.RenderHidden.Id) is null
-            ? null : world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
+        var hidden = world.FindObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
         _inspectingVisibility = hidden is { Only: true } or { Entities.Count: > 0 };
         _extracted = CameraComponents.ExtractViews(world, _targets, out _sceneSource);
 
-        if (_cameraModes.Count > 0)
-        {
-            var alive = _cameraModes.Keys.Where(e => !world.Alive(e)).ToArray();
-            foreach (var e in alive) _cameraModes.Remove(e);
-        }
-        if (_cameraUpscaling.Count > 0)
-        {
-            var alive = _cameraUpscaling.Keys.Where(e => !world.Alive(e)).ToArray();
-            foreach (var e in alive) _cameraUpscaling.Remove(e);
-        }
+        // What was set for a Camera goes with it, so an Entity given a Camera again starts fresh.
+        foreach (var camera in _cameraModes.Keys)
+            if (!HasCamera(world, camera)) _cameraModes.Remove(camera);
+        foreach (var camera in _cameraUpscaling.Keys)
+            if (!HasCamera(world, camera)) _cameraUpscaling.Remove(camera);
+        foreach (var (window, ov) in _overrides)
+            if (ov.Camera is { } camera && !HasCamera(world, camera)) _overrides.Remove(window);
         Resolve();
     }
+
+    internal static bool HasCamera(World world, Entity entity) =>
+        world.Alive(entity) && world.Get(entity, CameraComponents.Camera) is not null;
 
     public void SetOverride(string window, ResolvedViewOverride? @override)
     {
@@ -488,7 +487,7 @@ public static class RenderViewsPlugin
         if (window != "main")
             throw IcicleError.InvalidParams(path, $"must be left out for Window \"{window}\": only main has Cameras");
         var entity = ValueCodec.ResolveEntity(world, camera, path);
-        return world.Get(entity, CameraComponents.Camera) is not null
+        return RenderViews.HasCamera(world, entity)
             ? entity
             : throw IcicleError.InvalidParams(path, $"is Entity {entity.Raw}, which has no Camera");
     }

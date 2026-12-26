@@ -1,0 +1,252 @@
+// Runs the shipped icicle-browser.js for the tests, over stand-ins for the parts of a browser it touches.
+// Arguments: the module's URL and "page" or "worker", the place where the game runs. In a worker it gets its canvas from the page.
+// Each line on stdin is a request: ["page", code] runs code beside the page's objects, [name, ...args] calls the game's half of the module.
+import { createInterface } from "node:readline";
+import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
+
+const define = (values) => {
+  for (const [name, value] of Object.entries(values)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+};
+const answer = async (work) => {
+  try { return { result: await work() ?? null }; } catch (err) { return { error: String(err) }; }
+};
+
+// Calls the module where the game runs. JSON carries no bytes, so they travel as base64.
+function gameCall(js) {
+  const withBytes = {
+    inputDrainBin(length) {
+      const bytes = new Uint8Array(length);
+      const written = js.inputDrainBin(bytes);
+      return [written, Buffer.from(bytes.subarray(0, Math.max(0, written))).toString("base64")];
+    },
+    audioLoadClip: (id, clip, data) => js.audioLoadClip(id, clip, Uint8Array.from(Buffer.from(data, "base64"))),
+  };
+  return ([name, ...args]) => answer(() => (withBytes[name] ?? js[name])(...args));
+}
+
+if (!isMainThread) {
+  const scope = new EventTarget();
+  define({
+    addEventListener: scope.addEventListener.bind(scope),
+    removeEventListener: scope.removeEventListener.bind(scope),
+    postMessage: (data, transfer) => parentPort.postMessage(data, transfer),
+    OffscreenCanvas: class { getContext() { return null; } },
+  });
+  const js = await import(workerData);
+  js.receiveCanvas();
+  const call = gameCall(js);
+  parentPort.on("message", async (data) => {
+    if (data.request) {
+      parentPort.postMessage({ answer: await call(data.request) });
+      return;
+    }
+    if (data.canvas) data.canvas = Object.assign(new OffscreenCanvas(), data.canvas);
+    scope.dispatchEvent(Object.assign(new Event("message"), { data }));
+  });
+} else {
+  const [module, place] = process.argv.slice(2);
+  const page = makePage();
+  define(page.globals);
+  const js = await import(module);
+  let call = gameCall(js);
+  if (place === "worker") {
+    const thread = new Worker(new URL(import.meta.url), { workerData: module });
+    page.objects.worker = {
+      addEventListener: (type, listener) => thread.on(type, (data) => listener({ data })),
+      // Node cannot transfer the stand-in for an OffscreenCanvas, so the thread gets a copy.
+      postMessage: (data, transfer = []) => thread.postMessage(data, transfer.filter((item) => item instanceof ArrayBuffer)),
+      fail: () => thread.emit("error", new Error("the worker failed")),
+    };
+    js.giveCanvasToWorker("#icicle-canvas", page.objects.worker, "dotnet.js");
+    let done;
+    thread.on("message", (data) => data.answer && done(data.answer));
+    call = (request) => new Promise((resolve) => {
+      done = resolve;
+      thread.postMessage({ request });
+    });
+  }
+  const run = Object.getPrototypeOf(async () => {}).constructor;
+  for await (const line of createInterface({ input: process.stdin })) {
+    const request = JSON.parse(line);
+    const reply = request[0] === "page"
+      ? await answer(() => new run(...Object.keys(page.objects), "js", request[1])(...Object.values(page.objects), js))
+      : await call(request);
+    console.log(JSON.stringify(reply));
+  }
+  process.exit();
+}
+
+function makePage() {
+  const fire = (target, type, props) => {
+    const event = Object.assign(new Event(type, { cancelable: true }), props);
+    target.dispatchEvent(event);
+    return event;
+  };
+  const observers = new Set(), frames = [], pads = [], failures = [];
+  const clipboard = { text: "", failure: null };
+  const window = new EventTarget();
+  const document = Object.assign(new EventTarget(), {
+    defaultView: window, hidden: false, focused: true, pointerLockElement: null,
+    hasFocus: () => document.focused,
+    exitPointerLock() { this.pointerLockElement = null; },
+    createElement: () => new Element(),
+    getElementById: () => null,
+    querySelector: (selector) => (selector === "#icicle-canvas" ? canvas : null),
+  });
+
+  class Element extends EventTarget {
+    ownerDocument = document;
+    style = {};
+    value = "";
+    children = [];
+    rect = { left: 0, top: 0, width: 0, height: 0 };
+    #attributes = new Map();
+    getAttribute(name) { return this.#attributes.get(name) ?? null; }
+    setAttribute(name, value) { this.#attributes.set(name, value); }
+    getBoundingClientRect() { return this.rect; }
+    appendChild(child) { this.children.push(child); }
+    remove() { document.body.children = document.body.children.filter((child) => child !== this); }
+    focus() { this.#focusMoves(this); }
+    blur() { if (document.activeElement === this) this.#focusMoves(document.body); }
+    #focusMoves(next) {
+      const last = document.activeElement;
+      if (last === next) return;
+      document.activeElement = next;
+      fire(last, "blur", { relatedTarget: next === document.body ? null : next });
+      fire(next, "focus", { relatedTarget: last });
+    }
+  }
+  class Canvas extends Element {
+    #size = { width: 300, height: 150 };
+    #given = false;
+    get width() { return this.#size.width; }
+    get height() { return this.#size.height; }
+    set width(value) { this.#resize("width", value); }
+    set height(value) { this.#resize("height", value); }
+    #resize(side, value) {
+      if (this.#given) throw new DOMException("The canvas was transferred.", "InvalidStateError");
+      this.#size[side] = value;
+    }
+    getContext() {
+      if (this.#given) throw new DOMException("The canvas was transferred.", "InvalidStateError");
+      return null;
+    }
+    setPointerCapture(id) { this.captured = id; }
+    requestPointerLock() { document.pointerLockElement = this; }
+    transferControlToOffscreen() {
+      this.#given = true;
+      return { ...this.#size };
+    }
+  }
+
+  const canvas = new Canvas();
+  canvas.rect = { left: 10, top: 20, width: 400, height: 300 };
+  document.body = document.activeElement = new Element();
+  window.addEventListener("icicle:failure", (e) => failures.push(e.detail));
+  const store = new Map();
+  const localStorage = {
+    get length() { return store.size; },
+    key: (i) => [...store.keys()][i] ?? null,
+    getItem: (key) => store.get(key) ?? null,
+    setItem(key, value) {
+      if (localStorage.full) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      store.set(key, value);
+    },
+    removeItem: (key) => store.delete(key),
+  };
+  const audio = makeAudio();
+
+  return {
+    globals: {
+      document, localStorage,
+      addEventListener: window.addEventListener.bind(window),
+      removeEventListener: window.removeEventListener.bind(window),
+      dispatchEvent: window.dispatchEvent.bind(window),
+      crossOriginIsolated: true,
+      devicePixelRatio: 2,
+      requestAnimationFrame: (callback) => frames.push(callback),
+      ResizeObserver: class {
+        constructor(callback) { this.callback = callback; }
+        observe(target) { observers.add(this); this.target = target; }
+        disconnect() { observers.delete(this); }
+      },
+      navigator: {
+        getGamepads: () => pads,
+        clipboard: {
+          async readText() { if (clipboard.failure) throw new Error(clipboard.failure); return clipboard.text; },
+          async writeText(text) { clipboard.text = text; },
+        },
+      },
+      AudioContext: audio.Context,
+    },
+    objects: {
+      fire, window, document, canvas, pads, clipboard, localStorage, failures, audio,
+      frame: () => { for (const callback of frames.splice(0)) callback(performance.now()); },
+      show(width, height) {
+        Object.assign(canvas.rect, { width, height });
+        for (const observer of observers) observer.callback([{ contentRect: observer.target.rect }]);
+      },
+    },
+  };
+}
+
+function makeAudio() {
+  class Param {
+    #v = 0;
+    get value() { return this.#v; }
+    set value(v) {
+      if (!Number.isFinite(v)) throw new TypeError("The provided float value is non-finite.");
+      this.#v = Math.fround(v);
+    }
+  }
+  // Decodes finish only when asked to, the latest first: a browser promises no order between two of them.
+  const live = new Set(), decodes = [], gains = [];
+  let first = { state: "running", sampleRate: 48000 };
+  const listener = Object.fromEntries(["position", "forward", "up"].flatMap((v) => ["X", "Y", "Z"].map((axis) => [v + axis, new Param()])));
+  class Node {
+    constructor(kind) { this.kind = kind; }
+    connect(node) { this.out = node; return node; }
+    disconnect() { this.out = undefined; }
+  }
+  class Source extends Node {
+    playbackRate = new Param();
+    start() { live.add(this); }
+    stop() { live.delete(this); }
+  }
+  const pathOf = (node) => !node ? [] : [
+    node.kind === "panner" ? `panner(${node.positionX.value},${node.positionY.value},${node.positionZ.value})` : node.kind, ...pathOf(node.out)];
+  return {
+    startsAs: (state, sampleRate) => { first = { state, sampleRate }; },
+    Context: class {
+      state = first.state; sampleRate = first.sampleRate; listener = listener; destination = new Node("destination");
+      createGain() {
+        const node = Object.assign(new Node("gain"), { gain: new Param() });
+        gains.push(node);
+        return node;
+      }
+      createPanner() { return Object.assign(new Node("panner"), { positionX: new Param(), positionY: new Param(), positionZ: new Param() }); }
+      createBufferSource() { return new Source("source"); }
+      decodeAudioData(data) {
+        const isAudio = Buffer.from(data).toString("latin1", 0, 4) === "RIFF";
+        return new Promise((resolve, reject) => decodes.push(() =>
+          isAudio ? resolve({ bytes: data.byteLength }) : reject(new DOMException("Unable to decode audio data", "EncodingError"))));
+      }
+      async #turn(state) {
+        await undefined;
+        this.state = state;
+        this.onstatechange?.();
+      }
+      suspend() { return this.#turn("suspended"); }
+      resume() { return this.#turn("running"); }
+      close() { return this.#turn("closed"); }
+    },
+    async settle() {
+      while (decodes.length) decodes.pop()();
+      await new Promise(setImmediate);
+    },
+    playing: () => [...live].map((s) => ({ rate: s.playbackRate.value, bytes: s.buffer.bytes, path: pathOf(s.out).join(",") })),
+    distances: () => [...live].map((s) => s.out.out).map((p) => [p.refDistance, p.maxDistance, p.rolloffFactor])[0],
+    // The first gain is the master, which every voice goes through.
+    listener: () => [...Object.values(listener), gains[0].gain].map((p) => p.value),
+  };
+}

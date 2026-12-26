@@ -279,7 +279,10 @@ public sealed class ViewportPanel : IEditorPanel
 
     private EditorCamera?[] _savedEditCameras = new EditorCamera?[4];
     private bool _hasSavedEditCameras;
-    private (int Count, int Focused) _savedEditCells = (1, 0);
+    private (int Count, int Focused, bool Flat) _savedEditCells = (1, 0, false);
+
+    // Whether the cameras were read from a View that draws no 3D.
+    private bool _flat;
 
     private DesignTokens? _theme;
     private EditorCommandRegistry? _registry;
@@ -608,7 +611,7 @@ public sealed class ViewportPanel : IEditorPanel
             if (cell.Camera is { } activeCam)
                 window.View(activeCam);
             window.Mode(cell.Mode);
-            window.Grid(_show.Grid);
+            window.Grid(_show.Grid ? CameraMath.GridPlane(cell.Camera, _flat) : null);
 
             if (_theme is { } theme)
             {
@@ -2610,6 +2613,7 @@ public sealed class ViewportPanel : IEditorPanel
                     : IsPlaying ? _savedEditCameras[index] : null;
                 if (cam is not null)
                 {
+                    if (bestTransform is not null) _flat = bestRank < FlatRenderPaths.Length;
                     AdoptCamera(index, cam);
                     Bump();
                 }
@@ -2720,7 +2724,7 @@ public sealed class ViewportPanel : IEditorPanel
     {
         for (var i = 0; i < 4; i++) _savedEditCameras[i] = _cells[i].Camera;
         _hasSavedEditCameras = true;
-        _savedEditCells = (_count, _focused);
+        _savedEditCells = (_count, _focused, _flat);
         (_count, _focused) = (1, 0);
         ForgetShownWorld();
         for (var i = 0; i < 4; i++) _cells[i].Stale = true;
@@ -2730,7 +2734,7 @@ public sealed class ViewportPanel : IEditorPanel
     private void LeavePlay()
     {
         ForgetShownWorld();
-        (_count, _focused) = _savedEditCells;
+        (_count, _focused, _flat) = _savedEditCells;
         if (_hasSavedEditCameras)
         {
             for (var i = 0; i < 4; i++) _cells[i].Camera = _savedEditCameras[i] is { } camera ? camera with { Speed = _defaultSpeed } : null;

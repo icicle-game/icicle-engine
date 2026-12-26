@@ -295,7 +295,7 @@ public static class ParticlePlugin
                 if (extractedFields.Count >= ParticleSimulator.MaxForceFields) return;
                 var ff = row.Read(ParticleForceField)!;
                 if ((uint)ff["enabled"]! == 0u) return;
-                var m = VolumeMath.MatrixOf(world, entity);
+                var m = TransformMath.CurrentGlobalMatrix(world, entity, row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix"));
                 var d = (float[])ff["direction"]!;
                 var ext = (float[])ff["halfExtents"]!;
                 var wdx = m[0] * d[0] + m[1] * d[1] + m[2] * d[2];
@@ -419,7 +419,7 @@ public static class ParticlePlugin
                 burstsByEntity.TryGetValue(entity, out var entityBursts);
                 var vis = row.Read(VisibilityComponents.InheritedVisibility)!;
                 var isVisible = VisibilityComponents.Drawn((string)vis["state"]!, hidden, entity);
-                var worldMat = VolumeMath.MatrixOf(world, entity);
+                var worldMat = TransformMath.CurrentGlobalMatrix(world, entity, row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix")).ToArray();
 
                 for (var i = 0; i < effect.Emitters.Count; i++)
                 {

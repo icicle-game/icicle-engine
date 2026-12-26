@@ -461,6 +461,7 @@ public sealed class AssetAndSceneTests
             extensions: [".glb"],
             produces: ["game.mesh", "game.material"],
             defaults: new JsonObject { ["scale"] = 1.0 },
+            kindOf: static sub => sub.StartsWith("mat/", StringComparison.Ordinal) ? "game.material" : "game.mesh",
             remap: static (sub, newRef) => new JsonObject { ["remap"] = new JsonObject { [sub] = newRef } },
             importAsync: async ctx =>
             {
@@ -522,7 +523,7 @@ public sealed class AssetAndSceneTests
             Assert.Equal("box:8:s=2.5", app.Assets.GetData<string>(hm));
 
             // Extract imported sub-asset material into standalone .mat and remap .import.
-            var (destPath, newRef, newId) = await AssetAuthoring.ExtractAsync(
+            var (destPath, newRef, newId, _, _) = await AssetAuthoring.ExtractAsync(
                 app.Assets,
                 "game.material:assets/cube.glb#mat/Body",
                 "assets/body.mat");
@@ -805,7 +806,7 @@ public sealed class AssetAndSceneTests
         Assert.True(store.TryGetGeneration(handle, out var g2));
         Assert.Equal(2, g2);
 
-        await store.MoveFileAsync("sfx/hit.clip", "sfx/boom.clip");
+        store.RenameTrackedFile("sfx/hit.clip", "sfx/boom.clip");
         Assert.Equal("game.clip:sfx/boom.clip", ValueCodec.RefOf(app.World, handle));
         Assert.Equal(0, describeCalls);
 

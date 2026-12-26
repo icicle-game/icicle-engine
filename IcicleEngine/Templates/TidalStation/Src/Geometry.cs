@@ -46,7 +46,7 @@ internal sealed partial class Station
                 var info = assets.GetInfo(handle);
                 throw new InvalidOperationException($"Missing station mesh {handle} {info?.Ref} {info?.State} {info?.Error}");
             }
-            var matrix = VolumeMath.MatrixOf(world, entity);
+            var matrix = TransformMath.CurrentGlobalMatrix(world, entity);
             var rotor = row.Has(Game.Rotor);
             if (rotor) Rotors.Add((entity, Vertices.Count, mesh, new Vertex[mesh.Positions.Length / 3]));
             Parts.Add(entity, (Vertices.Count, mesh, matrix, rotor));

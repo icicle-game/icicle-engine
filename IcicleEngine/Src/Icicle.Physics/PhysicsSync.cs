@@ -78,14 +78,14 @@ internal sealed class PhysicsSyncState
     public HashSet<Entity> TouchedCharacters { get; } = [];
     public Dictionary<Entity, TrackedBody> Bodies { get; } = [];
     public HashSet<Entity> Kinematics { get; } = [];
-    public Dictionary<Entity, string> RefusedBodies { get; } = [];
-    public Dictionary<Entity, string> RefusedCharacters { get; } = [];
+    public Dictionary<Entity, (string Reason, Vector3 Scale)> RefusedBodies { get; } = [];
+    public Dictionary<Entity, (string Reason, Vector3 Scale)> RefusedCharacters { get; } = [];
     public HashSet<Entity> PendingJoints { get; } = [];
     public TeleportLedger Teleports { get; } = new();
     public Dictionary<Entity, BodyDynamicProperties> VolumeOverrides { get; } = [];
     public bool HadVolumeOverrides { get; set; }
     public Dictionary<Entity, (Vector3 Acceleration, float Drag)> CharacterVolumeForces { get; } = [];
-    public List<PhysicsVolumes.ActivePhysicsVolume> ActiveVolumes { get; } = [];
+    public List<PlacedVolume<PhysicsVolumes.PhysicsVolumeData>> ActiveVolumes { get; set; } = [];
     public List<Entity> OrderedKinematics { get; } = [];
     public bool OwnsWorld { get; set; }
 
@@ -108,120 +108,65 @@ public static class PhysicsStep
     public const string RecordSystemId = "icicle.physics.record";
     public const string InterpolateSystemId = "icicle.physics.interpolate";
 
-    private static readonly int TfTransOff = CoreComponents.Transform.Schema.GetField("translation").WordOffset;
-    private static readonly int TfRotOff = CoreComponents.Transform.Schema.GetField("rotation").WordOffset;
-    private static readonly uint TfRotWMask = CoreComponents.Transform.Schema.GetField("rotation").Field.Mask![3];
-    private static readonly int TfScaleOff = CoreComponents.Transform.Schema.GetField("scale").WordOffset;
-    private static readonly uint TfScaleXMask = CoreComponents.Transform.Schema.GetField("scale").Field.Mask![0];
-    private static readonly uint TfScaleYMask = CoreComponents.Transform.Schema.GetField("scale").Field.Mask![1];
-    private static readonly uint TfScaleZMask = CoreComponents.Transform.Schema.GetField("scale").Field.Mask![2];
-    private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.GetField("matrix").WordOffset;
+    internal static readonly ColumnField<Vector3> TfTranslation = CoreComponents.Transform.Schema.Column<Vector3>("translation");
+    private static readonly ColumnField<Vector4> TfRotation = CoreComponents.Transform.Schema.Column<Vector4>("rotation");
+    private static readonly ColumnField<Vector3> TfScale = CoreComponents.Transform.Schema.Column<Vector3>("scale");
+    private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.UnmaskedOffset("matrix");
 
-    private static readonly int VelLinOff = PhysicsComponents.Velocity.Schema.GetField("linear").WordOffset;
-    private static readonly int VelAngOff = PhysicsComponents.Velocity.Schema.GetField("angular").WordOffset;
-    private static readonly int Vel2LinOff = PhysicsComponents.Velocity2D.Schema.GetField("linear").WordOffset;
-    private static readonly int Vel2AngOff = PhysicsComponents.Velocity2D.Schema.GetField("angular").WordOffset;
+    private static readonly ColumnField<Vector3> VelLinear = PhysicsComponents.Velocity.Schema.Column<Vector3>("linear");
+    private static readonly ColumnField<Vector3> VelAngular = PhysicsComponents.Velocity.Schema.Column<Vector3>("angular");
+    private static readonly ColumnField<Vector2> Vel2Linear = PhysicsComponents.Velocity2D.Schema.Column<Vector2>("linear");
+    private static readonly ColumnField<float> Vel2Angular = PhysicsComponents.Velocity2D.Schema.Column<float>("angular");
 
-    private static readonly int ForceOff = PhysicsComponents.ExternalForce.Schema.GetField("force").WordOffset;
-    private static readonly int TorqueOff = PhysicsComponents.ExternalForce.Schema.GetField("torque").WordOffset;
-    private static readonly int Force2Off = PhysicsComponents.ExternalForce2D.Schema.GetField("force").WordOffset;
-    private static readonly int Torque2Off = PhysicsComponents.ExternalForce2D.Schema.GetField("torque").WordOffset;
+    private static readonly ColumnField<Vector3> Force = PhysicsComponents.ExternalForce.Schema.Column<Vector3>("force");
+    private static readonly ColumnField<Vector3> Torque = PhysicsComponents.ExternalForce.Schema.Column<Vector3>("torque");
+    private static readonly ColumnField<Vector2> Force2 = PhysicsComponents.ExternalForce2D.Schema.Column<Vector2>("force");
+    private static readonly ColumnField<float> Torque2 = PhysicsComponents.ExternalForce2D.Schema.Column<float>("torque");
 
-    private static readonly int ImpLinOff = PhysicsComponents.ExternalImpulse.Schema.GetField("linear").WordOffset;
-    private static readonly int ImpAngOff = PhysicsComponents.ExternalImpulse.Schema.GetField("angular").WordOffset;
-    private static readonly int Imp2LinOff = PhysicsComponents.ExternalImpulse2D.Schema.GetField("linear").WordOffset;
-    private static readonly int Imp2AngOff = PhysicsComponents.ExternalImpulse2D.Schema.GetField("angular").WordOffset;
+    private static readonly ColumnField<Vector3> ImpLinear = PhysicsComponents.ExternalImpulse.Schema.Column<Vector3>("linear");
+    private static readonly ColumnField<Vector3> ImpAngular = PhysicsComponents.ExternalImpulse.Schema.Column<Vector3>("angular");
+    private static readonly ColumnField<Vector2> Imp2Linear = PhysicsComponents.ExternalImpulse2D.Schema.Column<Vector2>("linear");
+    private static readonly ColumnField<float> Imp2Angular = PhysicsComponents.ExternalImpulse2D.Schema.Column<float>("angular");
 
-    private static readonly int RbKindOff = PhysicsComponents.RigidBody.Schema.GetField("kind").WordOffset;
-    private static readonly int RbLinDampOff = PhysicsComponents.RigidBody.Schema.GetField("linearDamping").WordOffset;
-    private static readonly uint RbLinDampMask = PhysicsComponents.RigidBody.Schema.GetField("linearDamping").Field.Mask![0];
-    private static readonly int RbAngDampOff = PhysicsComponents.RigidBody.Schema.GetField("angularDamping").WordOffset;
-    private static readonly uint RbAngDampMask = PhysicsComponents.RigidBody.Schema.GetField("angularDamping").Field.Mask![0];
-    private static readonly int RbGravScaleOff = PhysicsComponents.RigidBody.Schema.GetField("gravityScale").WordOffset;
-    private static readonly uint RbGravScaleMask = PhysicsComponents.RigidBody.Schema.GetField("gravityScale").Field.Mask![0];
+    // RigidBody and RigidBody2D hold one schema, as CharacterController and CharacterController2D do.
+    internal static readonly ColumnField<uint> RbKind = PhysicsComponents.RigidBody.Schema.Column<uint>("kind");
+    internal static readonly ColumnField<float> RbLinearDamping = PhysicsComponents.RigidBody.Schema.Column<float>("linearDamping");
+    internal static readonly ColumnField<float> RbAngularDamping = PhysicsComponents.RigidBody.Schema.Column<float>("angularDamping");
+    internal static readonly ColumnField<float> RbGravityScale = PhysicsComponents.RigidBody.Schema.Column<float>("gravityScale");
+    private static readonly ColumnField<float> CcRadius = PhysicsComponents.CharacterController.Schema.Column<float>("radius");
+    private static readonly ColumnField<float> CcHalfHeight = PhysicsComponents.CharacterController.Schema.Column<float>("halfHeight");
+    private static readonly ColumnField<float> CcMaxSlope = PhysicsComponents.CharacterController.Schema.Column<float>("maxSlopeAngle");
+    private static readonly ColumnField<float> CcStepUp = PhysicsComponents.CharacterController.Schema.Column<float>("stepUpHeight");
+    private static readonly ColumnField<float> CcStick = PhysicsComponents.CharacterController.Schema.Column<float>("stickToFloorDistance");
+    private static readonly ColumnField<float> CcMass = PhysicsComponents.CharacterController.Schema.Column<float>("mass");
+    private static readonly ColumnField<float> CcMaxStrength = PhysicsComponents.CharacterController.Schema.Column<float>("maxStrength");
+    private static readonly ColumnField<float> CcGravityScale = PhysicsComponents.CharacterController.Schema.Column<float>("gravityScale");
+    internal static readonly ColumnField<uint> CcLayers = PhysicsComponents.CharacterController.Schema.Column<uint>("layers");
+    private static readonly ColumnField<uint> CcMask = PhysicsComponents.CharacterController.Schema.Column<uint>("mask");
 
-    private static readonly int HandleOff = PhysicsComponents.PhysicsHandle.Schema.GetField("handle").WordOffset;
-    private static readonly uint HandleMask = PhysicsComponents.PhysicsHandle.Schema.GetField("handle").Field.Mask![0];
+    private static readonly ColumnField<uint> Handle = PhysicsComponents.PhysicsHandle.Schema.Column<uint>("handle");
 
-    private static readonly int SpPrevTrOff = PhysicsComponents.StepPoses.Schema.GetField("previousTranslation").WordOffset;
-    private static readonly int SpPrevRotOff = PhysicsComponents.StepPoses.Schema.GetField("previousRotation").WordOffset;
-    private static readonly int SpTrOff = PhysicsComponents.StepPoses.Schema.GetField("translation").WordOffset;
-    private static readonly int SpRotOff = PhysicsComponents.StepPoses.Schema.GetField("rotation").WordOffset;
+    private static readonly ColumnField<Vector3> SpPreviousTranslation = PhysicsComponents.StepPoses.Schema.Column<Vector3>("previousTranslation");
+    private static readonly ColumnField<Vector4> SpPreviousRotation = PhysicsComponents.StepPoses.Schema.Column<Vector4>("previousRotation");
+    private static readonly ColumnField<Vector3> SpTranslation = PhysicsComponents.StepPoses.Schema.Column<Vector3>("translation");
+    private static readonly ColumnField<Vector4> SpRotation = PhysicsComponents.StepPoses.Schema.Column<Vector4>("rotation");
 
-    private static readonly int CsStateOff = PhysicsComponents.CharacterState.Schema.GetField("groundState").WordOffset;
-    private static readonly int CsNormalOff = PhysicsComponents.CharacterState.Schema.GetField("groundNormal").WordOffset;
-    private static readonly int CsGroundVelOff = PhysicsComponents.CharacterState.Schema.GetField("groundVelocity").WordOffset;
-    private static readonly int CsVelOff = PhysicsComponents.CharacterState.Schema.GetField("velocity").WordOffset;
-    private static readonly int CmFlagsOff = PhysicsComponents.CharacterMove.Schema.GetField("flags").WordOffset;
-    private static readonly int CmVelOff = PhysicsComponents.CharacterMove.Schema.GetField("velocity").WordOffset;
-    private static readonly int Cm2VelOff = PhysicsComponents.CharacterMove2D.Schema.GetField("velocity").WordOffset;
+    private static readonly ColumnField<uint> CsGroundState = PhysicsComponents.CharacterState.Schema.Column<uint>("groundState");
+    private static readonly ColumnField<Vector3> CsGroundNormal = PhysicsComponents.CharacterState.Schema.Column<Vector3>("groundNormal");
+    private static readonly ColumnField<Vector3> CsGroundVelocity = PhysicsComponents.CharacterState.Schema.Column<Vector3>("groundVelocity");
+    private static readonly ColumnField<Vector3> CsVelocity = PhysicsComponents.CharacterState.Schema.Column<Vector3>("velocity");
+    private static readonly ColumnField<uint> CmFlags = PhysicsComponents.CharacterMove.Schema.Column<uint>("flags");
+    internal static readonly ColumnField<Vector3> CmVelocity = PhysicsComponents.CharacterMove.Schema.Column<Vector3>("velocity");
 
-    private static readonly int Cs2StateOff = PhysicsComponents.CharacterState2D.Schema.GetField("groundState").WordOffset;
-    private static readonly int Cs2NormalOff = PhysicsComponents.CharacterState2D.Schema.GetField("groundNormal").WordOffset;
-    private static readonly int Cs2GroundVelOff = PhysicsComponents.CharacterState2D.Schema.GetField("groundVelocity").WordOffset;
-    private static readonly int Cs2VelOff = PhysicsComponents.CharacterState2D.Schema.GetField("velocity").WordOffset;
-    private static readonly int Cm2FlagsOff = PhysicsComponents.CharacterMove2D.Schema.GetField("flags").WordOffset;
+    private static readonly ColumnField<uint> Cs2GroundState = PhysicsComponents.CharacterState2D.Schema.Column<uint>("groundState");
+    private static readonly ColumnField<Vector2> Cs2GroundNormal = PhysicsComponents.CharacterState2D.Schema.Column<Vector2>("groundNormal");
+    private static readonly ColumnField<Vector2> Cs2GroundVelocity = PhysicsComponents.CharacterState2D.Schema.Column<Vector2>("groundVelocity");
+    private static readonly ColumnField<Vector2> Cs2Velocity = PhysicsComponents.CharacterState2D.Schema.Column<Vector2>("velocity");
+    private static readonly ColumnField<uint> Cm2Flags = PhysicsComponents.CharacterMove2D.Schema.Column<uint>("flags");
+    private static readonly ColumnField<Vector2> Cm2Velocity = PhysicsComponents.CharacterMove2D.Schema.Column<Vector2>("velocity");
 
-    private static readonly uint[] GravityMask = PhysicsResources.Gravity.Schema.GetField("value").Field.Mask!;
-    private static readonly uint CollisionStepsMask = PhysicsResources.PhysicsSettings.Schema.GetField("collisionSteps").Field.Mask![0];
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ReadTransformPose(ReadOnlySpan<uint> words, ReadOnlySpan<float> floats, int baseW, out Vector3 tr, out Vector4 rot)
-    {
-        tr = new Vector3(floats[baseW + TfTransOff], floats[baseW + TfTransOff + 1], floats[baseW + TfTransOff + 2]);
-        rot = new Vector4(
-            floats[baseW + TfRotOff],
-            floats[baseW + TfRotOff + 1],
-            floats[baseW + TfRotOff + 2],
-            BitConverter.UInt32BitsToSingle(words[baseW + TfRotOff + 3] ^ TfRotWMask));
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector3 ReadTransformScale(ReadOnlySpan<uint> words, int baseW) => new(
-        BitConverter.UInt32BitsToSingle(words[baseW + TfScaleOff] ^ TfScaleXMask),
-        BitConverter.UInt32BitsToSingle(words[baseW + TfScaleOff + 1] ^ TfScaleYMask),
-        BitConverter.UInt32BitsToSingle(words[baseW + TfScaleOff + 2] ^ TfScaleZMask));
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteTransformTranslation(Span<uint> words, int baseW, float x, float y, float z)
-    {
-        words[baseW + TfTransOff] = FieldSchema.FloatToCanonicalBits(x);
-        words[baseW + TfTransOff + 1] = FieldSchema.FloatToCanonicalBits(y);
-        words[baseW + TfTransOff + 2] = FieldSchema.FloatToCanonicalBits(z);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteTransformRotation(Span<uint> words, int baseW, float x, float y, float z, float w)
-    {
-        words[baseW + TfRotOff] = FieldSchema.FloatToCanonicalBits(x);
-        words[baseW + TfRotOff + 1] = FieldSchema.FloatToCanonicalBits(y);
-        words[baseW + TfRotOff + 2] = FieldSchema.FloatToCanonicalBits(z);
-        words[baseW + TfRotOff + 3] = FieldSchema.FloatToCanonicalBits(w) ^ TfRotWMask;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteVec3(Span<uint> words, int at, Vector3 v)
-    {
-        words[at] = FieldSchema.FloatToCanonicalBits(v.X);
-        words[at + 1] = FieldSchema.FloatToCanonicalBits(v.Y);
-        words[at + 2] = FieldSchema.FloatToCanonicalBits(v.Z);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteVec2(Span<uint> words, int at, float x, float y)
-    {
-        words[at] = FieldSchema.FloatToCanonicalBits(x);
-        words[at + 1] = FieldSchema.FloatToCanonicalBits(y);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteVec4(Span<uint> words, int at, Vector4 v)
-    {
-        words[at] = FieldSchema.FloatToCanonicalBits(v.X);
-        words[at + 1] = FieldSchema.FloatToCanonicalBits(v.Y);
-        words[at + 2] = FieldSchema.FloatToCanonicalBits(v.Z);
-        words[at + 3] = FieldSchema.FloatToCanonicalBits(v.W);
-    }
+    internal static readonly ColumnField<Vector3> GravityValue = PhysicsResources.Gravity.Schema.Column<Vector3>("value");
+    private static readonly ColumnField<uint> CollisionSteps = PhysicsResources.PhysicsSettings.Schema.Column<uint>("collisionSteps");
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool SameVec3(Vector3 a, float[] last, int off) =>
@@ -241,7 +186,7 @@ public static class PhysicsStep
         if (handles.Locate(entity, ref loc) && loc.Chunk is not null &&
             loc.Chunk.TryGetColumn(PhysicsComponents.PhysicsHandle, out var col))
         {
-            col.Words[loc.Row * col.StrideWords + HandleOff] = handle ^ HandleMask;
+            col.Set(Handle, loc.Row, handle);
         }
     }
 
@@ -329,14 +274,13 @@ public static class PhysicsStep
         var row = bodies3d.Get(entity) ?? bodies2d.Get(entity);
         if (row is null || BodyRows.IsDisabled(row)) return false;
         var tf = row.GetColumn(CoreComponents.Transform);
-        ReadTransformPose(tf.Words, tf.Floats, row.Row * tf.StrideWords, out var translation, out var rotation);
         wanted = new WantedBody(
             BodyRows.Read(row),
             BodyRows.IsRoot(row),
             row.GetField<uint>(PhysicsComponents.PhysicsHandle, "handle"),
-            translation,
-            rotation,
-            ReadTransformScale(tf.Words, row.Row * tf.StrideWords));
+            tf.Get(TfTranslation, row.Row),
+            tf.Get(TfRotation, row.Row),
+            tf.Get(TfScale, row.Row));
         return true;
     }
 
@@ -371,38 +315,18 @@ public static class PhysicsStep
         };
     }
 
-    private static (int Off, uint Mask) CcField(string name)
-    {
-        var f = PhysicsComponents.CharacterController.Schema.GetField(name);
-        return (f.WordOffset, f.Field.Mask?[0] ?? 0u);
-    }
-
-    // CharacterController and CharacterController2D share one field layout.
-    private static readonly (int Off, uint Mask) CcRadius = CcField("radius");
-    private static readonly (int Off, uint Mask) CcHalfHeight = CcField("halfHeight");
-    private static readonly (int Off, uint Mask) CcMaxSlope = CcField("maxSlopeAngle");
-    private static readonly (int Off, uint Mask) CcStepUp = CcField("stepUpHeight");
-    private static readonly (int Off, uint Mask) CcStick = CcField("stickToFloorDistance");
-    private static readonly (int Off, uint Mask) CcMass = CcField("mass");
-    private static readonly (int Off, uint Mask) CcMaxStrength = CcField("maxStrength");
-    private static readonly (int Off, uint Mask) CcGravScale = CcField("gravityScale");
-    private static readonly (int Off, uint Mask) CcLayers = CcField("layers");
-    private static readonly (int Off, uint Mask) CcMask = CcField("mask");
-
-    private static float CcF32(Span<uint> w, int b, (int Off, uint Mask) f) => BitConverter.UInt32BitsToSingle(w[b + f.Off] ^ f.Mask);
-
-    private static CharacterDesc ReadCharacterDesc(bool planar, Span<uint> w, int b) =>
+    private static CharacterDesc ReadCharacterDesc(bool planar, in ColumnView cc, int row) =>
         new(
             planar,
-            CcF32(w, b, CcRadius),
-            CcF32(w, b, CcHalfHeight),
-            CcF32(w, b, CcMaxSlope),
-            CcF32(w, b, CcStepUp),
-            CcF32(w, b, CcStick),
-            CcF32(w, b, CcMass),
-            CcF32(w, b, CcMaxStrength),
-            CcF32(w, b, CcGravScale),
-            new CollisionLayers(w[b + CcLayers.Off] ^ CcLayers.Mask, w[b + CcMask.Off] ^ CcMask.Mask));
+            cc.Get(CcRadius, row),
+            cc.Get(CcHalfHeight, row),
+            cc.Get(CcMaxSlope, row),
+            cc.Get(CcStepUp, row),
+            cc.Get(CcStick, row),
+            cc.Get(CcMass, row),
+            cc.Get(CcMaxStrength, row),
+            cc.Get(CcGravityScale, row),
+            new CollisionLayers(cc.Get(CcLayers, row), cc.Get(CcMask, row)));
 
     /// <summary>Captures lifecycle add/remove messages every Step so they never expire between FixedUpdates.</summary>
     public static SystemDefinition CollectSystem { get; } = SystemDefinition.Define(
@@ -506,11 +430,7 @@ public static class PhysicsStep
             var s = ctx.Resource<PhysicsSyncState>("state");
             if (!ctx.TryResource<IPhysicsWorld>("physicsWorld", out var pw)) return;
 
-            var gravWords = ctx.ReadResourceWords("gravity");
-            pw.SetGravity(new Vector3(
-                BitConverter.UInt32BitsToSingle(gravWords[0] ^ GravityMask[0]),
-                BitConverter.UInt32BitsToSingle(gravWords[1] ^ GravityMask[1]),
-                BitConverter.UInt32BitsToSingle(gravWords[2] ^ GravityMask[2])));
+            pw.SetGravity(GravityValue.Read(ctx.ReadResourceWords("gravity"), 0));
             var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("fixed")[0]);
 
             var bodies3d = ctx.Query("bodies");
@@ -580,7 +500,7 @@ public static class PhysicsStep
                     }
                     if (!now.IsRoot)
                     {
-                        WarnOnce(ctx.Logger, s.RefusedBodies, entity, "A RigidBody must be a root Entity; it gets no body in the Physics World.");
+                        WarnOnce(ctx.Logger, s.RefusedBodies, entity, "A RigidBody must be a root Entity; it gets no body in the Physics World.", now.Scale);
                         continue;
                     }
 
@@ -593,7 +513,7 @@ public static class PhysicsStep
                     var handle = pw.CreateBody(entity, in desc);
                     if (handle == PhysicsConstants.NoBodyHandle)
                     {
-                        WarnOnce(ctx.Logger, s.RefusedBodies, entity, "Collider shape is degenerate or Physics World capacity was reached.");
+                        WarnOnce(ctx.Logger, s.RefusedBodies, entity, "Collider shape is degenerate or Physics World capacity was reached.", now.Scale);
                         continue;
                     }
 
@@ -636,12 +556,10 @@ public static class PhysicsStep
                         var rbDef = tracked.IsPlanar ? PhysicsComponents.RigidBody2D : PhysicsComponents.RigidBody;
                         if (!rbQ.Locate(entity, ref loc) || loc.Chunk is null || !loc.Chunk.TryGetColumn(rbDef, out var rbCol))
                             continue;
-                        var rbBase = loc.Row * rbCol.StrideWords;
-                        var rbWords = rbCol.Words;
                         target = new BodyDynamicProperties(
-                            BitConverter.UInt32BitsToSingle(rbWords[rbBase + RbGravScaleOff] ^ RbGravScaleMask),
-                            BitConverter.UInt32BitsToSingle(rbWords[rbBase + RbLinDampOff] ^ RbLinDampMask),
-                            BitConverter.UInt32BitsToSingle(rbWords[rbBase + RbAngDampOff] ^ RbAngDampMask));
+                            rbCol.Get(RbGravityScale, loc.Row),
+                            rbCol.Get(RbLinearDamping, loc.Row),
+                            rbCol.Get(RbAngularDamping, loc.Row));
                     }
                     if (target != tracked.LastDynamic)
                     {
@@ -658,22 +576,20 @@ public static class PhysicsStep
                 q.ForEachChunk((chunk, from, to) =>
                 {
                     if (!chunk.TryGetColumn(CoreComponents.Transform, out var tfCol)) return;
-                    var words = tfCol.Words;
-                    var floats = tfCol.Floats;
-                    var stride = tfCol.StrideWords;
                     var entities = chunk.Entities;
                     for (var row = from; row < to; row++)
                     {
                         var entity = entities[row];
+                        var scale = tfCol.Get(TfScale, row);
                         if (!s.Bodies.TryGetValue(entity, out var tracked))
                         {
                             // A Collider without a volume, such as a hull at scale zero, may have one now.
-                            if (s.RefusedBodies.ContainsKey(entity)) s.TouchedBodies.Add(entity);
+                            if (s.RefusedBodies.TryGetValue(entity, out var refused) && !SameVec3(scale, refused.Scale)) s.TouchedBodies.Add(entity);
                             continue;
                         }
-                        if (!SameVec3(ReadTransformScale(words, row * stride), tracked.Scale)) s.TouchedBodies.Add(entity);
+                        if (!SameVec3(scale, tracked.Scale)) s.TouchedBodies.Add(entity);
                         if (tracked.Kind == RigidBodyKind.Kinematic) continue;
-                        ReadTransformPose(words, floats, row * stride, out var tr, out var rot);
+                        var (tr, rot) = (tfCol.Get(TfTranslation, row), tfCol.Get(TfRotation, row));
                         if (!s.Teleports.BodyMoved(entity, tracked, tr, rot)) continue;
                         var pos = tracked.IsPlanar ? new Vector3(tr.X, tr.Y, 0f) : tr;
                         var quat = tracked.IsPlanar
@@ -693,16 +609,12 @@ public static class PhysicsStep
             ctx.Query("pushed").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(PhysicsComponents.Velocity, out var vCol)) return;
-                var floats = vCol.Floats;
-                var stride = vCol.StrideWords;
                 var entities = chunk.Entities;
                 for (var row = from; row < to; row++)
                 {
                     var e = entities[row];
                     if (!s.Bodies.TryGetValue(e, out var tracked) || tracked.Kind != RigidBodyKind.Dynamic) continue;
-                    var b = row * stride;
-                    var lin = new Vector3(floats[b + VelLinOff], floats[b + VelLinOff + 1], floats[b + VelLinOff + 2]);
-                    var ang = new Vector3(floats[b + VelAngOff], floats[b + VelAngOff + 1], floats[b + VelAngOff + 2]);
+                    var (lin, ang) = (vCol.Get(VelLinear, row), vCol.Get(VelAngular, row));
                     if (SameVec3(lin, tracked.LastVelocity, 0) && SameVec3(ang, tracked.LastVelocity, 3)) continue;
                     StoreLastVelocity(tracked.LastVelocity, lin, ang);
                     pw.SetBodyVelocity(e, lin, ang);
@@ -711,16 +623,13 @@ public static class PhysicsStep
             ctx.Query("pushed2d").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(PhysicsComponents.Velocity2D, out var vCol)) return;
-                var floats = vCol.Floats;
-                var stride = vCol.StrideWords;
                 var entities = chunk.Entities;
                 for (var row = from; row < to; row++)
                 {
                     var e = entities[row];
                     if (!s.Bodies.TryGetValue(e, out var tracked) || tracked.Kind != RigidBodyKind.Dynamic) continue;
-                    var b = row * stride;
-                    var lin = new Vector3(floats[b + Vel2LinOff], floats[b + Vel2LinOff + 1], 0f);
-                    var ang = new Vector3(0f, 0f, floats[b + Vel2AngOff]);
+                    var lin = new Vector3(vCol.Get(Vel2Linear, row), 0f);
+                    var ang = new Vector3(0f, 0f, vCol.Get(Vel2Angular, row));
                     if (SameVec3(lin, tracked.LastVelocity, 0) && SameVec3(ang, tracked.LastVelocity, 3)) continue;
                     StoreLastVelocity(tracked.LastVelocity, lin, ang);
                     pw.SetBodyVelocity(e, lin, ang);
@@ -731,34 +640,25 @@ public static class PhysicsStep
             ctx.Query("forces").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(PhysicsComponents.ExternalForce, out var fCol)) return;
-                var floats = fCol.Floats;
-                var stride = fCol.StrideWords;
                 var entities = chunk.Entities;
                 for (var row = from; row < to; row++)
                 {
                     var e = entities[row];
                     if (!s.Bodies.TryGetValue(e, out var tracked) || tracked.Kind != RigidBodyKind.Dynamic) continue;
-                    var b = row * stride;
-                    var f = new Vector3(floats[b + ForceOff], floats[b + ForceOff + 1], floats[b + ForceOff + 2]);
-                    var t = new Vector3(floats[b + TorqueOff], floats[b + TorqueOff + 1], floats[b + TorqueOff + 2]);
+                    var (f, t) = (fCol.Get(Force, row), fCol.Get(Torque, row));
                     if (f != Vector3.Zero || t != Vector3.Zero) pw.AddForce(e, f, t);
                 }
             });
             ctx.Query("forces2d").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(PhysicsComponents.ExternalForce2D, out var fCol)) return;
-                var floats = fCol.Floats;
-                var stride = fCol.StrideWords;
                 var entities = chunk.Entities;
                 for (var row = from; row < to; row++)
                 {
                     var e = entities[row];
                     if (!s.Bodies.TryGetValue(e, out var tracked) || tracked.Kind != RigidBodyKind.Dynamic) continue;
-                    var b = row * stride;
-                    var fx = floats[b + Force2Off];
-                    var fy = floats[b + Force2Off + 1];
-                    var tz = floats[b + Torque2Off];
-                    if (fx != 0f || fy != 0f || tz != 0f) pw.AddForce(e, new Vector3(fx, fy, 0f), new Vector3(0f, 0f, tz));
+                    var (f, t) = (fCol.Get(Force2, row), fCol.Get(Torque2, row));
+                    if (f != Vector2.Zero || t != 0f) pw.AddForce(e, new Vector3(f, 0f), new Vector3(0f, 0f, t));
                 }
             });
 
@@ -766,42 +666,31 @@ public static class PhysicsStep
             ctx.Query("impulses").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(PhysicsComponents.ExternalImpulse, out var iCol)) return;
-                var floats = iCol.Floats;
-                var words = iCol.Words;
-                var stride = iCol.StrideWords;
                 var entities = chunk.Entities;
                 for (var row = from; row < to; row++)
                 {
                     var e = entities[row];
                     if (!s.Bodies.TryGetValue(e, out var tracked) || tracked.Kind != RigidBodyKind.Dynamic) continue;
-                    var b = row * stride;
-                    var lin = new Vector3(floats[b + ImpLinOff], floats[b + ImpLinOff + 1], floats[b + ImpLinOff + 2]);
-                    var ang = new Vector3(floats[b + ImpAngOff], floats[b + ImpAngOff + 1], floats[b + ImpAngOff + 2]);
+                    var (lin, ang) = (iCol.Get(ImpLinear, row), iCol.Get(ImpAngular, row));
                     if (lin == Vector3.Zero && ang == Vector3.Zero) continue;
                     pw.AddImpulse(e, lin, ang);
-                    words[b + ImpLinOff] = 0u; words[b + ImpLinOff + 1] = 0u; words[b + ImpLinOff + 2] = 0u;
-                    words[b + ImpAngOff] = 0u; words[b + ImpAngOff + 1] = 0u; words[b + ImpAngOff + 2] = 0u;
+                    iCol.Set(ImpLinear, row, Vector3.Zero);
+                    iCol.Set(ImpAngular, row, Vector3.Zero);
                 }
             });
             ctx.Query("impulses2d").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(PhysicsComponents.ExternalImpulse2D, out var iCol)) return;
-                var floats = iCol.Floats;
-                var words = iCol.Words;
-                var stride = iCol.StrideWords;
                 var entities = chunk.Entities;
                 for (var row = from; row < to; row++)
                 {
                     var e = entities[row];
                     if (!s.Bodies.TryGetValue(e, out var tracked) || tracked.Kind != RigidBodyKind.Dynamic) continue;
-                    var b = row * stride;
-                    var lx = floats[b + Imp2LinOff];
-                    var ly = floats[b + Imp2LinOff + 1];
-                    var az = floats[b + Imp2AngOff];
-                    if (lx == 0f && ly == 0f && az == 0f) continue;
-                    pw.AddImpulse(e, new Vector3(lx, ly, 0f), new Vector3(0f, 0f, az));
-                    words[b + Imp2LinOff] = 0u; words[b + Imp2LinOff + 1] = 0u;
-                    words[b + Imp2AngOff] = 0u;
+                    var (lin, ang) = (iCol.Get(Imp2Linear, row), iCol.Get(Imp2Angular, row));
+                    if (lin == Vector2.Zero && ang == 0f) continue;
+                    pw.AddImpulse(e, new Vector3(lin, 0f), new Vector3(0f, 0f, ang));
+                    iCol.Set(Imp2Linear, row, Vector2.Zero);
+                    iCol.Set(Imp2Angular, row, 0f);
                 }
             });
 
@@ -817,7 +706,7 @@ public static class PhysicsStep
                 {
                     if (!s.Bodies.TryGetValue(e, out var tracked)) continue;
                     if (!poses.Locate(e, ref loc) || loc.Chunk is null || !loc.Chunk.TryGetColumn(CoreComponents.Transform, out var tfCol)) continue;
-                    ReadTransformPose(tfCol.Words, tfCol.Floats, loc.Row * tfCol.StrideWords, out var tr, out var rot);
+                    var (tr, rot) = (tfCol.Get(TfTranslation, loc.Row), tfCol.Get(TfRotation, loc.Row));
                     var pos = tracked.IsPlanar ? new Vector3(tr.X, tr.Y, 0f) : tr;
                     var q = tracked.IsPlanar
                         ? AboutZ(TransformMath.Angle2D(in rot))
@@ -909,15 +798,10 @@ public static class PhysicsStep
                 continue;
             }
             s.RefusedCharacters.Remove(e);
-            var tf = row * tfCol.StrideWords + TfTransOff;
-            var tr = new Vector3(tfCol.Floats[tf], tfCol.Floats[tf + 1], tfCol.Floats[tf + 2]);
-            var cm = row * cmCol.StrideWords;
-            var mv = cmCol.Floats;
-            var velocity = planar
-                ? new Vector3(mv[cm + Cm2VelOff], mv[cm + Cm2VelOff + 1], 0f)
-                : new Vector3(mv[cm + CmVelOff], mv[cm + CmVelOff + 1], mv[cm + CmVelOff + 2]);
-            var flags = (CharacterMoveFlags)cmCol.Words[cm + (planar ? Cm2FlagsOff : CmFlagsOff)];
-            var desc = ReadCharacterDesc(planar, ccCol.Words, row * ccCol.StrideWords);
+            var tr = tfCol.Get(TfTranslation, row);
+            var velocity = planar ? new Vector3(cmCol.Get(Cm2Velocity, row), 0f) : cmCol.Get(CmVelocity, row);
+            var flags = (CharacterMoveFlags)cmCol.Get(planar ? Cm2Flags : CmFlags, row);
+            var desc = ReadCharacterDesc(planar, ccCol, row);
             if (s.Teleports.CharacterTeleports(e, tr, planar, (flags & CharacterMoveFlags.Teleport) != 0)) flags |= CharacterMoveFlags.Teleport;
             s.CharacterVolumeForces.TryGetValue(e, out var volume);
             pw.UpsertCharacter(e, in desc, tr);
@@ -933,11 +817,11 @@ public static class PhysicsStep
         }
     }
 
-    private static void WarnOnce(ISystemLogger log, Dictionary<Entity, string> cache, Entity entity, string message)
+    private static void WarnOnce(ISystemLogger log, Dictionary<Entity, (string Reason, Vector3 Scale)> refused, Entity entity, string reason, Vector3 scale = default)
     {
-        if (cache.TryGetValue(entity, out var prev) && string.Equals(prev, message, StringComparison.Ordinal)) return;
-        cache[entity] = message;
-        log.Warn(message);
+        var isKnown = refused.TryGetValue(entity, out var last) && last.Reason == reason;
+        refused[entity] = (reason, scale);
+        if (!isKnown) log.Warn(reason);
     }
 
     /// <summary>Advances the active <see cref="IPhysicsWorld"/> by <c>FixedTime.step</c>.</summary>
@@ -958,7 +842,7 @@ public static class PhysicsStep
         {
             if (!ctx.TryResource<IPhysicsWorld>("physicsWorld", out var pw)) return;
             var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("fixed")[0]);
-            var steps = (int)Math.Max(1u, ctx.ReadResourceWords("settings")[0] ^ CollisionStepsMask);
+            var steps = (int)Math.Max(1u, CollisionSteps.Read(ctx.ReadResourceWords("settings"), 0));
             if (dt > 0f) pw.Step(dt, steps);
         });
 
@@ -1021,23 +905,18 @@ public static class PhysicsStep
                     var r = loc.Row;
                     if (c.TryGetColumn(CoreComponents.Transform, out var tfCol))
                     {
-                        var tb = r * tfCol.StrideWords;
-                        var z = tfCol.Floats[tb + TfTransOff + 2];
-                        WriteTransformTranslation(tfCol.Words, tb, cr.Position.X, cr.Position.Y, z);
+                        tfCol.Set(TfTranslation, r, cr.Position with { Z = tfCol.Get(TfTranslation, r).Z });
                     }
                     if (c.TryGetColumn(PhysicsComponents.CharacterState2D, out var csCol))
                     {
-                        var cb = r * csCol.StrideWords;
-                        var cw = csCol.Words;
-                        cw[cb + Cs2StateOff] = GroundStateWord(cr.GroundState);
-                        WriteVec2(cw, cb + Cs2NormalOff, cr.GroundNormal.X, cr.GroundNormal.Y);
-                        WriteVec2(cw, cb + Cs2GroundVelOff, cr.GroundVelocity.X, cr.GroundVelocity.Y);
-                        WriteVec2(cw, cb + Cs2VelOff, cr.Velocity.X, cr.Velocity.Y);
+                        csCol.Set(Cs2GroundState, r, GroundStateWord(cr.GroundState));
+                        csCol.Set(Cs2GroundNormal, r, cr.GroundNormal.AsVector2());
+                        csCol.Set(Cs2GroundVelocity, r, cr.GroundVelocity.AsVector2());
+                        csCol.Set(Cs2Velocity, r, cr.Velocity.AsVector2());
                     }
                     if (c.TryGetColumn(PhysicsComponents.CharacterMove2D, out var cmCol))
                     {
-                        var fAt = r * cmCol.StrideWords + Cm2FlagsOff;
-                        if (cmCol.Words[fAt] != 0u) cmCol.Words[fAt] = 0u;
+                        cmCol.Set(Cm2Flags, r, 0u);
                     }
                 }
                 else
@@ -1047,21 +926,18 @@ public static class PhysicsStep
                     var r = loc.Row;
                     if (c.TryGetColumn(CoreComponents.Transform, out var tfCol))
                     {
-                        WriteTransformTranslation(tfCol.Words, r * tfCol.StrideWords, cr.Position.X, cr.Position.Y, cr.Position.Z);
+                        tfCol.Set(TfTranslation, r, cr.Position);
                     }
                     if (c.TryGetColumn(PhysicsComponents.CharacterState, out var csCol))
                     {
-                        var cb = r * csCol.StrideWords;
-                        var cw = csCol.Words;
-                        cw[cb + CsStateOff] = GroundStateWord(cr.GroundState);
-                        WriteVec3(cw, cb + CsNormalOff, cr.GroundNormal);
-                        WriteVec3(cw, cb + CsGroundVelOff, cr.GroundVelocity);
-                        WriteVec3(cw, cb + CsVelOff, cr.Velocity);
+                        csCol.Set(CsGroundState, r, GroundStateWord(cr.GroundState));
+                        csCol.Set(CsGroundNormal, r, cr.GroundNormal);
+                        csCol.Set(CsGroundVelocity, r, cr.GroundVelocity);
+                        csCol.Set(CsVelocity, r, cr.Velocity);
                     }
                     if (c.TryGetColumn(PhysicsComponents.CharacterMove, out var cmCol))
                     {
-                        var fAt = r * cmCol.StrideWords + CmFlagsOff;
-                        if (cmCol.Words[fAt] != 0u) cmCol.Words[fAt] = 0u;
+                        cmCol.Set(CmFlags, r, 0u);
                     }
                 }
             }
@@ -1131,8 +1007,7 @@ public static class PhysicsStep
                     var r = loc.Row;
                     if (c.TryGetColumn(CoreComponents.Transform, out var tfCol))
                     {
-                        var tb = r * tfCol.StrideWords;
-                        ReadTransformPose(tfCol.Words, tfCol.Floats, tb, out var tr, out var rot);
+                        var (tr, rot) = (tfCol.Get(TfTranslation, r), tfCol.Get(TfRotation, r));
                         if (snap.Kind == RigidBodyKind.Dynamic)
                         {
                             // 2D physics runs strictly at z = 0; preserve ECS Transform visual depth bit-for-bit.
@@ -1141,20 +1016,16 @@ public static class PhysicsStep
                             var qLen = MathF.Sqrt(qz * qz + qw * qw);
                             var nqz = qLen > 1e-8f ? qz / qLen : 0f;
                             var nqw = qLen > 1e-8f ? qw / qLen : 1f;
-                            WriteTransformTranslation(tfCol.Words, tb, snap.Position.X, snap.Position.Y, tr.Z);
-                            WriteTransformRotation(tfCol.Words, tb, 0f, 0f, nqz, nqw);
-                            tracked.WrotePose(new Vector3(snap.Position.X, snap.Position.Y, tr.Z), new Vector4(0f, 0f, nqz, nqw));
+                            (tr, rot) = (snap.Position with { Z = tr.Z }, new Vector4(0f, 0f, nqz, nqw));
+                            tfCol.Set(TfTranslation, r, tr);
+                            tfCol.Set(TfRotation, r, rot);
                         }
-                        else
-                        {
-                            tracked.WrotePose(tr, rot);
-                        }
+                        tracked.WrotePose(tr, rot);
                     }
                     if (c.TryGetColumn(PhysicsComponents.Velocity2D, out var vCol))
                     {
-                        var vb = r * vCol.StrideWords;
-                        WriteVec2(vCol.Words, vb + Vel2LinOff, snap.LinearVelocity.X, snap.LinearVelocity.Y);
-                        vCol.Words[vb + Vel2AngOff] = FieldSchema.FloatToCanonicalBits(snap.AngularVelocity.Z);
+                        vCol.Set(Vel2Linear, r, snap.LinearVelocity.AsVector2());
+                        vCol.Set(Vel2Angular, r, snap.AngularVelocity.Z);
                     }
                     StoreLastVelocity(tracked.LastVelocity,
                         new Vector3(snap.LinearVelocity.X, snap.LinearVelocity.Y, 0f),
@@ -1167,16 +1038,15 @@ public static class PhysicsStep
                     var r = loc.Row;
                     if (snap.Kind == RigidBodyKind.Dynamic && c.TryGetColumn(CoreComponents.Transform, out var tfCol))
                     {
-                        var tb = r * tfCol.StrideWords;
-                        WriteTransformTranslation(tfCol.Words, tb, snap.Position.X, snap.Position.Y, snap.Position.Z);
-                        WriteTransformRotation(tfCol.Words, tb, snap.Rotation.X, snap.Rotation.Y, snap.Rotation.Z, snap.Rotation.W);
-                        tracked.WrotePose(snap.Position, new Vector4(snap.Rotation.X, snap.Rotation.Y, snap.Rotation.Z, snap.Rotation.W));
+                        var rot = snap.Rotation.AsVector4();
+                        tfCol.Set(TfTranslation, r, snap.Position);
+                        tfCol.Set(TfRotation, r, rot);
+                        tracked.WrotePose(snap.Position, rot);
                     }
                     if (c.TryGetColumn(PhysicsComponents.Velocity, out var vCol))
                     {
-                        var vb = r * vCol.StrideWords;
-                        WriteVec3(vCol.Words, vb + VelLinOff, snap.LinearVelocity);
-                        WriteVec3(vCol.Words, vb + VelAngOff, snap.AngularVelocity);
+                        vCol.Set(VelLinear, r, snap.LinearVelocity);
+                        vCol.Set(VelAngular, r, snap.AngularVelocity);
                     }
                     StoreLastVelocity(tracked.LastVelocity, snap.LinearVelocity, snap.AngularVelocity);
                 }
@@ -1229,43 +1099,31 @@ public static class PhysicsStep
                         return;
                     ColumnView rbCol = default;
                     var hasRb = rbDef is not null && chunk.TryGetColumn(rbDef, out rbCol);
-                    var tfWords = tfCol.Words;
-                    var tfFloats = tfCol.Floats;
-                    var tfStride = tfCol.StrideWords;
-                    var spFloats = spCol.Floats;
-                    var spStride = spCol.StrideWords;
                     var entities = chunk.Entities;
 
                     for (var row = from; row < to; row++)
                     {
-                        if (hasRb && rbCol.Words[row * rbCol.StrideWords + RbKindOff] == 0u)
+                        if (hasRb && rbCol.Get(RbKind, row) == (uint)RigidBodyKind.Static)
                             continue;
 
-                        ReadTransformPose(tfWords, tfFloats, row * tfStride, out var tTr, out var tRot);
-                        var sb = row * spStride;
-                        var pPrevTr = new Vector3(spFloats[sb + SpPrevTrOff], spFloats[sb + SpPrevTrOff + 1], spFloats[sb + SpPrevTrOff + 2]);
-                        var pPrevRot = new Vector4(spFloats[sb + SpPrevRotOff], spFloats[sb + SpPrevRotOff + 1], spFloats[sb + SpPrevRotOff + 2], spFloats[sb + SpPrevRotOff + 3]);
-                        var pTr = new Vector3(spFloats[sb + SpTrOff], spFloats[sb + SpTrOff + 1], spFloats[sb + SpTrOff + 2]);
-                        var pRot = new Vector4(spFloats[sb + SpRotOff], spFloats[sb + SpRotOff + 1], spFloats[sb + SpRotOff + 2], spFloats[sb + SpRotOff + 3]);
+                        var (tTr, tRot) = (tfCol.Get(TfTranslation, row), tfCol.Get(TfRotation, row));
+                        var (pPrevTr, pPrevRot) = (spCol.Get(SpPreviousTranslation, row), spCol.Get(SpPreviousRotation, row));
+                        var (pTr, pRot) = (spCol.Get(SpTranslation, row), spCol.Get(SpRotation, row));
 
                         var atStep = SameVec3(tTr, pTr) && SameVec4(tRot, pRot);
                         var atRest = SameVec3(pPrevTr, pTr) && SameVec4(pPrevRot, pRot);
                         if (atRest && atStep) continue;
 
                         // A teleport starts interpolation at the new pose instead of sweeping from the old one.
-                        var restart = (pRot.X == 0f && pRot.Y == 0f && pRot.Z == 0f && pRot.W == 0f) || s.Teleports.TeleportedThisStep(entities[row]);
-                        var nextPrevTr = restart ? tTr : pTr;
-                        var nextPrevRot = restart ? tRot : pRot;
+                        var restart = pRot == Vector4.Zero || s.Teleports.TeleportedThisStep(entities[row]);
 
                         if (!poses.Locate(entities[row], ref dstLoc) || dstLoc.Chunk is null ||
                             !dstLoc.Chunk.TryGetColumn(PhysicsComponents.StepPoses, out var dstCol))
                             continue;
-                        var db = dstLoc.Row * dstCol.StrideWords;
-                        var dw = dstCol.Words;
-                        WriteVec3(dw, db + SpPrevTrOff, nextPrevTr);
-                        WriteVec4(dw, db + SpPrevRotOff, nextPrevRot);
-                        WriteVec3(dw, db + SpTrOff, tTr);
-                        WriteVec4(dw, db + SpRotOff, tRot);
+                        dstCol.Set(SpPreviousTranslation, dstLoc.Row, restart ? tTr : pTr);
+                        dstCol.Set(SpPreviousRotation, dstLoc.Row, restart ? tRot : pRot);
+                        dstCol.Set(SpTranslation, dstLoc.Row, tTr);
+                        dstCol.Set(SpRotation, dstLoc.Row, tRot);
                     }
                 });
             }
@@ -1319,11 +1177,6 @@ public static class PhysicsStep
                     !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol))
                     return;
 
-                var tfWords = tfCol.Words;
-                var tfFloats = tfCol.Floats;
-                var tfStride = tfCol.StrideWords;
-                var spFloats = spCol.Floats;
-                var spStride = spCol.StrideWords;
                 var gtFloats = gtCol.Floats;
                 var gtStride = gtCol.StrideWords;
                 var entities = chunk.Entities;
@@ -1331,18 +1184,14 @@ public static class PhysicsStep
 
                 for (var row = from; row < to; row++)
                 {
-                    var tb = row * tfStride;
-                    ReadTransformPose(tfWords, tfFloats, tb, out var tTr, out var tRot);
-                    var sb = row * spStride;
-                    var pTr = new Vector3(spFloats[sb + SpTrOff], spFloats[sb + SpTrOff + 1], spFloats[sb + SpTrOff + 2]);
-                    var pRot = new Vector4(spFloats[sb + SpRotOff], spFloats[sb + SpRotOff + 1], spFloats[sb + SpRotOff + 2], spFloats[sb + SpRotOff + 3]);
+                    var (tTr, tRot) = (tfCol.Get(TfTranslation, row), tfCol.Get(TfRotation, row));
+                    var (pTr, pRot) = (spCol.Get(SpTranslation, row), spCol.Get(SpRotation, row));
 
                     // Skip bodies never stepped or teleported since the latest physics step.
                     if (!SameVec3(tTr, pTr) || !SameVec4(tRot, pRot)) continue;
 
-                    var tScale = ReadTransformScale(tfWords, tb);
-                    var pPrevTr = new Vector3(spFloats[sb + SpPrevTrOff], spFloats[sb + SpPrevTrOff + 1], spFloats[sb + SpPrevTrOff + 2]);
-                    var pPrevRot = new Vector4(spFloats[sb + SpPrevRotOff], spFloats[sb + SpPrevRotOff + 1], spFloats[sb + SpPrevRotOff + 2], spFloats[sb + SpPrevRotOff + 3]);
+                    var tScale = tfCol.Get(TfScale, row);
+                    var (pPrevTr, pPrevRot) = (spCol.Get(SpPreviousTranslation, row), spCol.Get(SpPreviousRotation, row));
 
                     Vector3 shownTr;
                     Vector4 shownRot;

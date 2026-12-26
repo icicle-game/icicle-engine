@@ -8,6 +8,7 @@ using Icicle.Render.Features;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Gi;
 using Icicle.Render.Materials;
+using Icicle.Render.Particles;
 using Icicle.Render.Pools;
 using Icicle.Render.Upscale;
 using Icicle.Render.VisibilityBuffer;
@@ -545,12 +546,12 @@ public sealed class TranslucentGpuTests
         new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorTexture"] = JsonValue.Create("icicle.image:1") },
         new RenderState { AlphaMode = alphaMode, DoubleSided = true });
 
-    private static void SpawnImageCamera(App app, int order) => app.World.Spawn(
+    private static void SpawnImageCamera(App app, int order, string pathId = ForwardPlusRenderer.PathId, uint image = 1u) => app.World.Spawn(
         CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 4f })),
         CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
         CameraComponents.Camera.Init(
-            ("path", ForwardPlusRenderer.PathId), ("order", order),
-            ("target", "image"), ("image", 1u), ("width", 16u), ("height", 16u)));
+            ("path", pathId), ("order", order),
+            ("target", "image"), ("image", image), ("width", 16u), ("height", 16u)));
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId, AlphaMode.Blend)]
@@ -565,7 +566,7 @@ public sealed class TranslucentGpuTests
         await app.StartAsync();
         await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
         SpawnShiftedSkinnedQuad(app, ImageMaterial(alphaMode));
-        SpawnMainCamera(app, pathId);
+        SpawnImageCamera(app, order: 0, pathId, image: 2u);
         SpawnImageCamera(app, order: 1);
 
         AssertSamplesImageTooEarly(app);
@@ -588,16 +589,50 @@ public sealed class TranslucentGpuTests
         app.World.Spawn(
             CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 8f })),
             LightingComponents.PointLight.Init(("intensity", 100f), ("range", 9f), ("castShadows", 1u)));
-        SpawnMainCamera(app, ForwardPlusRenderer.PathId);
+        SpawnImageCamera(app, order: 0, image: 2u);
         SpawnImageCamera(app, order: 1);
 
         AssertSamplesImageTooEarly(app);
     }
 
-    private static void SpawnMainCamera(App app, string pathId) => app.World.Spawn(
-        CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 4f })),
-        CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
-        CameraComponents.Camera.Init(("path", pathId)));
+    [Theory]
+    [InlineData(ForwardPlusRenderer.PathId, -1, true)]
+    [InlineData(ForwardPlusRenderer.PathId, 1, true)]
+    [InlineData(ForwardPlusRenderer.PathId, -1, false)]
+    [InlineData(VisibilityBufferRenderer.PathId, -1, true)]
+    [InlineData(VisibilityBufferRenderer.PathId, -1, false)]
+    public async Task AShadowOfACutOutThatShowsAnImageCanFallIntoTheViewThatRendersTheImage(string pathId, int order, bool local)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        await using var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Host: new TestGpuHost(gpu)));
+        await app.StartAsync();
+        await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+        // Beside what the Camera sees, so that only a shadow pass draws it.
+        app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 5f })),
+            MeshRendererComponents.MeshRenderer.Init(
+                ("mesh", app.Assets.Create("icicle.mesh:cutout_caster", BakedMesh.FromMeshData(Primitives.CreateQuad(1f, 1f)))),
+                ("material", app.Assets.Create("icicle.material:cutout_caster", ImageMaterial(AlphaMode.Mask)))));
+        app.World.Spawn(LightingComponents.DirectionalLight.Init(("castShadows", local ? 0u : 1u)));
+        if (local)
+        {
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 7f })),
+                LightingComponents.PointLight.Init(("intensity", 100f), ("range", 9f), ("castShadows", 1u)));
+        }
+        SpawnImageCamera(app, order, pathId);
+
+        var device = Renderer.Of(app).Session.Device;
+        device.PushErrorScope(GpuErrorFilter.Validation);
+        for (var i = 0; i < 3; i++) app.Step(1.0 / 60.0);
+        await CallRpcAsync(app, "render.ready");
+        app.Step(1.0 / 60.0);
+        var error = await device.PopErrorScopeAsync();
+        Assert.True(error is null, $"WebGPU validation error: {error?.Message}");
+        AssertNoFailedPipelines(app);
+    }
 
     private static void AssertSamplesImageTooEarly(App app)
     {
@@ -606,6 +641,7 @@ public sealed class TranslucentGpuTests
             for (var i = 0; i < 3; i++) app.Step(1.0 / 60.0);
         });
         Assert.Contains("samples image 1", error.Message, StringComparison.Ordinal);
+        Assert.Contains("before View", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -882,5 +918,118 @@ public sealed class TranslucentGpuTests
         {
             await app.DisposeAsync();
         }
+    }
+
+    [Theory]
+    [InlineData("linear")]
+    [InlineData("exp2")]
+    public async Task ParticlesFadeIntoDistanceFogLikeTranslucentMeshes(string fogMode)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: host));
+        await app.StartAsync();
+        try
+        {
+            const int size = 64;
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = size, ["height"] = size });
+            var quad = app.Assets.Create("icicle.mesh:fog_particle_quad", BakedMesh.FromMeshData(Primitives.CreateQuad(5f, 5f)));
+
+            // Left column: one mesh particle. Right column: the same quad as a translucent mesh, just as far away.
+            void SpawnPair(string name, float y, float[] color, bool additive)
+            {
+                var effect = app.Assets.Create($"icicle.vfx:{name}", VfxAsset.ParseToml($"""
+                    format = "icicle.vfx@1"
+                    [[emitters]]
+                    name = "quad"
+                    capacity = 4
+                    duration = 5.0
+                    looping = false
+                    [emitters.spawn]
+                    rate = 0.0
+                    [[emitters.spawn.bursts]]
+                    time = 0.0
+                    count = 1
+                    cycles = 1
+                    interval = 1.0
+                    [emitters.shape]
+                    kind = "point"
+                    [emitters.init]
+                    lifetime = [5.0, 5.0]
+                    speed = [0.0, 0.0]
+                    size = [1.0, 1.0]
+                    rotation = [0.0, 0.0]
+                    angularVelocity = [0.0, 0.0]
+                    color = [{color[0]:0.0}, {color[1]:0.0}, {color[2]:0.0}, {color[3]:0.0}]
+                    [emitters.render]
+                    mode = "mesh"
+                    mesh = "icicle.mesh:fog_particle_quad"
+                    blend = "{(additive ? "additive" : "alpha")}"
+                    lit = false
+                    sortMode = "none"
+                    """));
+                app.World.Spawn(
+                    CoreComponents.Transform.Init(("translation", new[] { -4.5f, y, -15f })),
+                    ParticlePlugin.ParticleSystem.Init(("effect", effect), ("seed", 1u)));
+                var material = app.Assets.Create($"icicle.material:{name}", MaterialData.Create(
+                    BuiltInShadingModels.Unlit,
+                    new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorFactor"] = Vec(color[0], color[1], color[2], color[3]) },
+                    new RenderState { AlphaMode = AlphaMode.Blend, Additive = additive, DoubleSided = true }));
+                app.World.Spawn(
+                    CoreComponents.Transform.Init(("translation", new[] { 4.5f, y, -15f })),
+                    MeshRendererComponents.MeshRenderer.Init(("mesh", quad), ("material", material)));
+            }
+
+            SpawnPair("fog_red", 4.5f, [1f, 0f, 0f, 0.8f], additive: false);
+            SpawnPair("fog_green", -4.5f, [0f, 1f, 0f, 1f], additive: true);
+
+            app.World.Spawn(LightingComponents.SkyEnvironment.Init(
+                ("mode", "solid"), ("horizonColor", new[] { 0.1f, 0.2f, 0.8f }), ("ambientIntensity", 0f)));
+            ComponentInit Post(string mode) => LightingComponents.PostProcess.Init(
+                ("tonemap", "none"), ("exposure", 0f), ("fogMode", mode), ("fogColor", new[] { 0.1f, 0.2f, 0.8f }),
+                ("fogStart", 5f), ("fogEnd", 35f), ("fogDensity", 0.06f));
+            var post = app.World.Spawn(Post("none"));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 5f })),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 100f)),
+                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            var particles = app.World.GetObjectResource<ParticleRuntime>(ParticleRuntime.Resource)!;
+            particles.Renderer.WarmAllPipelines();
+            await particles.ReadyAsync();
+
+            async Task<((double R, double G, double B)[] Particles, (double R, double G, double B)[] Meshes)> ShootAsync(string path)
+            {
+                app.Step(1.0 / 60.0);
+                await CallRpcAsync(app, "render.ready");
+                app.Step(1.0 / 60.0);
+                await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = path });
+                var image = host.Images[path];
+                return (
+                    [RegionMeanRgb(image, 16, 16, 23, 23), RegionMeanRgb(image, 16, 41, 23, 48)],
+                    [RegionMeanRgb(image, 41, 16, 48, 23), RegionMeanRgb(image, 41, 41, 48, 48)]);
+            }
+
+            var clear = await ShootAsync("clear.png");
+            app.World.Insert(post, Post(fogMode));
+            var fog = await ShootAsync("fog.png");
+            for (var i = 0; i < 2; i++)
+            {
+                AssertSameColor(clear.Meshes[i], clear.Particles[i]);
+                AssertSameColor(fog.Meshes[i], fog.Particles[i]);
+            }
+            Assert.True(clear.Particles[0].R - fog.Particles[0].R > 40.0, $"Fog did not reach the red particle: {clear.Particles[0]} -> {fog.Particles[0]}.");
+            Assert.True(clear.Particles[1].G - fog.Particles[1].G > 40.0, $"Fog did not reach the green particle: {clear.Particles[1]} -> {fog.Particles[1]}.");
+            AssertNoFailedPipelines(app);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+
+        static void AssertSameColor((double R, double G, double B) mesh, (double R, double G, double B) particle) =>
+            Assert.True(
+                Math.Abs(mesh.R - particle.R) <= 2.0 && Math.Abs(mesh.G - particle.G) <= 2.0 && Math.Abs(mesh.B - particle.B) <= 2.0,
+                $"The mesh is {mesh}, the particle {particle}.");
     }
 }

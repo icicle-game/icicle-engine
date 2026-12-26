@@ -10,7 +10,7 @@ public sealed class AssetWriteTests
 {
     private const string Red = "id = \"m111111111\"\ncolor = \"red\"\n";
 
-    private static readonly AssetKindDefinition Material = AssetKindDefinition.DefineSync(
+    internal static readonly AssetKindDefinition Material = AssetKindDefinition.DefineSync(
         "game.material",
         static (bytes, _) => Encoding.UTF8.GetString(bytes) is var text && text.Contains("\"none\"", StringComparison.Ordinal)
             ? throw new FormatException("needs a color")
@@ -19,8 +19,10 @@ public sealed class AssetWriteTests
         look: new AssetLook("Paint", "brush", "material"),
         author: static (json, _) => Encoding.UTF8.GetBytes(TomlEmitter.Emit(json as JsonObject ?? [])));
 
+    internal static readonly AssetKindDefinition Mesh = AssetKindDefinition.DefineSync("game.mesh", static (bytes, _) => Encoding.UTF8.GetString(bytes));
+
     // Imports to the text of the file, its Import Settings and the file it reads beside it.
-    private static readonly ImporterDefinition Model = new(
+    internal static readonly ImporterDefinition Model = new(
         id: "game.model",
         version: 1,
         extensions: [".model"],
@@ -62,7 +64,7 @@ public sealed class AssetWriteTests
                 new PluginDefinition("game.assets", register:
                 [
                     Material,
-                    AssetKindDefinition.DefineSync("game.mesh", static (bytes, _) => Encoding.UTF8.GetString(bytes)),
+                    Mesh,
                     Model,
                     files,
                     .. more,
@@ -73,8 +75,9 @@ public sealed class AssetWriteTests
         return (app, new ProtocolClient(app.Inspection!.CreateHandler()), files);
     }
 
-    private sealed class EditHost(bool assignIds) : IHost
+    internal sealed class EditHost(bool assignIds, IHostFiles? files = null) : IHost
     {
+        public IHostFiles? Files => files;
         public bool SharedMemory => false;
         public bool Threads => false;
         public bool CanBlock => true;
@@ -307,6 +310,20 @@ public sealed class AssetWriteTests
         Assert.Equal(assignIds, app.Assets.Index.IdOf("assets/new.mat") is not null);
     }
 
+    [Theory]
+    [InlineData("assets/red.mat", "m111111111")]
+    [InlineData("assets/hero.model", "h222222222")]
+    public async Task AFileWrittenWhereOneWasLostHasItsAssetId(string path, string id)
+    {
+        var (app, client, _) = await StartAsync(assignIds: true);
+        await using var __ = app;
+        await client.CallAsync("asset.delete", new JsonObject { ["path"] = path });
+
+        await client.CallAsync("asset.write", new JsonObject { ["path"] = path, ["text"] = "" });
+
+        Assert.Equal(id, app.Assets.Index.IdOf(path));
+    }
+
     [Fact]
     public async Task ATextWhoseIdIsNoAssetIdIsRefused()
     {
@@ -430,7 +447,7 @@ public sealed class AssetWriteTests
         app.Assets.ApplyPending();
         Assert.Equal(AssetState.Failed, app.Assets.GetState(new AssetHandle(missing)));
 
-        await app.Assets.MoveFileAsync("assets/plain.txt", "assets/later.txt");
+        await AssetAuthoring.MoveAsync(app.Assets, "assets/plain.txt", "assets/later.txt");
 
         Assert.Equal("plain", app.Assets.GetData<string>(plain));
         Assert.Equal("plain", app.Assets.GetData<string>(missing));
@@ -534,6 +551,7 @@ public sealed class AssetWriteTests
         IReadOnlyList<string> Recorded() => app.Assets.FileChanges.ReadSince(0).Records;
 
         await client.CallAsync("asset.write", new JsonObject { ["path"] = "assets/red.mat", ["text"] = "color = \"blue\"\n" });
+        await AssertConflictAsync(client, "asset.write", new() { ["path"] = "assets/red.mat", ["text"] = "", ["create"] = true });
         await client.CallAsync("asset.move", new JsonObject { ["from"] = "assets/hero.bin", ["to"] = "assets/hero2.bin" });
         await client.CallAsync("asset.delete", new JsonObject { ["path"] = "assets/hero2.bin" });
         await app.Assets.SettledAsync();

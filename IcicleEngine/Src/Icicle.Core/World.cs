@@ -70,6 +70,14 @@ public readonly unsafe struct ColumnView
             Component.Schema.WriteBlittable(Words, row * StrideWords, in value);
     }
 
+    /// <summary>Reads one field of <paramref name="row"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public T Get<T>(in ColumnField<T> field, int row) where T : unmanaged => field.Read(Words, row * StrideWords);
+
+    /// <summary>Writes one field of <paramref name="row"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Set<T>(in ColumnField<T> field, int row, T value) where T : unmanaged => field.Write(Words, row * StrideWords, value);
+
     public Span<T> AsSpan<T>() where T : unmanaged
     {
         if (_ptr is null) return Span<T>.Empty;
@@ -1514,6 +1522,10 @@ public sealed unsafe class World : IHierarchy, IDisposable
         var dense = DenseOf(resource);
         return (T?)_objectResources[dense];
     }
+
+    /// <summary>The Object Resource, or <see langword="null"/> when this World does not register it or nobody inserted it.</summary>
+    public T? FindObjectResource<T>(ResourceDefinition resource) where T : class =>
+        _resourceDense.ContainsKey(resource) ? GetObjectResource<T>(resource) : null;
 
     public T GetResource<T>(ResourceDefinition<T> resource) where T : unmanaged
     {

@@ -142,41 +142,40 @@ public static class VrmPlugin
     private static readonly int LookUpIndex = 13; // index of "lookUp" in PresetExpressions
     private const string LookAtName = "VRM LookAt";
     private const string SpringBoneName = "VRM Spring Bone";
-    private static readonly int ModelVrmOff = VrmComponents.Model.Schema.GetField("vrm").WordOffset;
-    private static readonly int ExprWeightsOff = VrmComponents.Expressions.Schema.GetField("weights").WordOffset;
-    private static readonly int MorphWeightsOff = AnimationComponents.MorphWeights.Schema.GetField("weights").WordOffset;
-    private static readonly int TargetIdOff = AnimationComponents.AnimationTarget.Schema.GetField("id").WordOffset;
-    private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.GetField("matrix").WordOffset;
-    private static readonly int TxTransOff = CoreComponents.Transform.Schema.GetField("translation").WordOffset;
-    private static readonly int LookAtModeOff = VrmComponents.LookAt.Schema.GetField("mode").WordOffset;
-    private static readonly int LookAtTargetOff = VrmComponents.LookAt.Schema.GetField("target").WordOffset;
-    private static readonly int LookAtPointOff = VrmComponents.LookAt.Schema.GetField("point").WordOffset;
-    private static readonly int ColliderModelOff = VrmComponents.SpringCollider.Schema.GetField("model").WordOffset;
-    private static readonly int ColliderGroupsOff = VrmComponents.SpringCollider.Schema.GetField("groups").WordOffset;
-    private static readonly int ColliderShapeOff = VrmComponents.SpringCollider.Schema.GetField("shape").WordOffset;
-    private static readonly int ColliderOffsetOff = VrmComponents.SpringCollider.Schema.GetField("offset").WordOffset;
-    private static readonly int ColliderTailOff = VrmComponents.SpringCollider.Schema.GetField("tail").WordOffset;
-    private static readonly int ColliderRadiusOff = VrmComponents.SpringCollider.Schema.GetField("radius").WordOffset;
-    private static readonly int ColliderWorldFromOff = VrmComponents.SpringColliderWorld.Schema.GetField("from").WordOffset;
-    private static readonly int ColliderWorldToOff = VrmComponents.SpringColliderWorld.Schema.GetField("to").WordOffset;
-    private static readonly int ColliderWorldRadiusOff = VrmComponents.SpringColliderWorld.Schema.GetField("radius").WordOffset;
-    private static readonly int ChainRootOff = VrmComponents.SpringChain.Schema.GetField("root").WordOffset;
-    private static readonly int ChainModelOff = VrmComponents.SpringChain.Schema.GetField("model").WordOffset;
-    private static readonly int ChainSpaceOff = VrmComponents.SpringChain.Schema.GetField("space").WordOffset;
-    private static readonly int ChainCenterOff = VrmComponents.SpringChain.Schema.GetField("center").WordOffset;
-    private static readonly int ChainGroupsOff = VrmComponents.SpringChain.Schema.GetField("colliderGroups").WordOffset;
-    private static readonly int ChainStatusOff = VrmComponents.SpringChain.Schema.GetField("status").WordOffset;
-    private static readonly int JointNextOff = VrmComponents.SpringJoint.Schema.GetField("next").WordOffset;
-    private static readonly int JointStiffnessOff = VrmComponents.SpringJoint.Schema.GetField("stiffness").WordOffset;
-    private static readonly int JointGravityPowerOff = VrmComponents.SpringJoint.Schema.GetField("gravityPower").WordOffset;
-    private static readonly int JointGravityDirOff = VrmComponents.SpringJoint.Schema.GetField("gravityDir").WordOffset;
-    private static readonly uint[] JointGravityDirMask = VrmComponents.SpringJoint.Schema.GetField("gravityDir").Field.Mask!;
-    private static readonly int JointDragForceOff = VrmComponents.SpringJoint.Schema.GetField("dragForce").WordOffset;
-    private static readonly int JointHitRadiusOff = VrmComponents.SpringJoint.Schema.GetField("hitRadius").WordOffset;
-    private static readonly int JointTailOff = VrmComponents.SpringJoint.Schema.GetField("tail").WordOffset;
-    private static readonly int JointPrevTailOff = VrmComponents.SpringJoint.Schema.GetField("prevTail").WordOffset;
-    private static readonly int JointRestOff = VrmComponents.SpringJoint.Schema.GetField("rest").WordOffset;
-    private static readonly int TimeDtOff = CoreResources.Time.Schema.GetField("dt").WordOffset;
+    private static readonly ColumnField<uint> ModelVrm = VrmComponents.Model.Schema.Column<uint>("vrm");
+    private static readonly int ExprWeightsOff = VrmComponents.Expressions.Schema.UnmaskedOffset("weights");
+    private static readonly int MorphWeightsOff = AnimationComponents.MorphWeights.Schema.UnmaskedOffset("weights");
+    private static readonly ColumnField<uint> TargetId = AnimationComponents.AnimationTarget.Schema.Column<uint>("id");
+    private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.UnmaskedOffset("matrix");
+    private static readonly ColumnField<Vector3> LocalTranslation = CoreComponents.Transform.Schema.Column<Vector3>("translation");
+    private static readonly ColumnField<uint> LookAtMode = VrmComponents.LookAt.Schema.Column<uint>("mode");
+    private static readonly ColumnField<Entity> LookAtTarget = VrmComponents.LookAt.Schema.Column<Entity>("target");
+    private static readonly ColumnField<Vector3> LookAtPoint = VrmComponents.LookAt.Schema.Column<Vector3>("point");
+    private static readonly ColumnField<Entity> ColliderModel = VrmComponents.SpringCollider.Schema.Column<Entity>("model");
+    private static readonly ColumnField<uint> ColliderGroups = VrmComponents.SpringCollider.Schema.Column<uint>("groups");
+    private static readonly ColumnField<uint> ColliderShape = VrmComponents.SpringCollider.Schema.Column<uint>("shape");
+    private static readonly ColumnField<Vector3> ColliderOffset = VrmComponents.SpringCollider.Schema.Column<Vector3>("offset");
+    private static readonly ColumnField<Vector3> ColliderTail = VrmComponents.SpringCollider.Schema.Column<Vector3>("tail");
+    private static readonly ColumnField<float> ColliderRadius = VrmComponents.SpringCollider.Schema.Column<float>("radius");
+    private static readonly ColumnField<Vector3> ColliderWorldFrom = VrmComponents.SpringColliderWorld.Schema.Column<Vector3>("from");
+    private static readonly ColumnField<Vector3> ColliderWorldTo = VrmComponents.SpringColliderWorld.Schema.Column<Vector3>("to");
+    private static readonly ColumnField<float> ColliderWorldRadius = VrmComponents.SpringColliderWorld.Schema.Column<float>("radius");
+    private static readonly ColumnField<Entity> ChainRoot = VrmComponents.SpringChain.Schema.Column<Entity>("root");
+    private static readonly ColumnField<Entity> ChainModel = VrmComponents.SpringChain.Schema.Column<Entity>("model");
+    private static readonly ColumnField<uint> ChainSpace = VrmComponents.SpringChain.Schema.Column<uint>("space");
+    private static readonly ColumnField<Entity> ChainCenter = VrmComponents.SpringChain.Schema.Column<Entity>("center");
+    private static readonly ColumnField<uint> ChainGroups = VrmComponents.SpringChain.Schema.Column<uint>("colliderGroups");
+    private static readonly ColumnField<uint> ChainStatus = VrmComponents.SpringChain.Schema.Column<uint>("status");
+    private static readonly ColumnField<Entity> JointNext = VrmComponents.SpringJoint.Schema.Column<Entity>("next");
+    private static readonly ColumnField<float> JointStiffness = VrmComponents.SpringJoint.Schema.Column<float>("stiffness");
+    private static readonly ColumnField<float> JointGravityPower = VrmComponents.SpringJoint.Schema.Column<float>("gravityPower");
+    private static readonly ColumnField<Vector3> JointGravityDir = VrmComponents.SpringJoint.Schema.Column<Vector3>("gravityDir");
+    private static readonly ColumnField<float> JointDragForce = VrmComponents.SpringJoint.Schema.Column<float>("dragForce");
+    private static readonly ColumnField<float> JointHitRadius = VrmComponents.SpringJoint.Schema.Column<float>("hitRadius");
+    private static readonly ColumnField<Vector3> JointTail = VrmComponents.SpringJoint.Schema.Column<Vector3>("tail");
+    private static readonly ColumnField<Vector3> JointPrevTail = VrmComponents.SpringJoint.Schema.Column<Vector3>("prevTail");
+    private static readonly ColumnField<Vector4> JointRest = VrmComponents.SpringJoint.Schema.Column<Vector4>("rest");
+    private static readonly ColumnField<float> TimeDt = CoreResources.Time.Schema.Column<float>("dt");
     private static readonly string[] ChainStatusNames = ["active", "duplicate", "nested", "invalid"];
 
     private const uint LookAtModeEntity = 1u;
@@ -589,16 +588,6 @@ public static class VrmPlugin
         return len > 1e-12f ? q / len : new Vector4(0f, 0f, 0f, 1f);
     }
 
-    private static Entity ReadEntity(ReadOnlySpan<uint> words, int at) =>
-        new(words[at] | ((ulong)words[at + 1] << 32));
-
-    private static void WriteVec3(Span<uint> words, int at, Vector3 v)
-    {
-        words[at] = FieldSchema.FloatToCanonicalBits(v.X);
-        words[at + 1] = FieldSchema.FloatToCanonicalBits(v.Y);
-        words[at + 2] = FieldSchema.FloatToCanonicalBits(v.Z);
-    }
-
     private sealed record Segment(Entity Head, Entity Tail, List<Entity> Between);
 
     private static (List<Segment> Segments, (Entity Joint, Entity Target)? Invalid) CollectSegments(
@@ -612,7 +601,7 @@ public static class VrmPlugin
             if (!joints.Locate(head, ref jLoc) || jLoc.Chunk is null ||
                 !jLoc.Chunk.TryGetColumn(VrmComponents.SpringJoint, out var jCol))
                 return (segments, null);
-            var tail = ReadEntity(jCol.Words, jLoc.Row * jCol.StrideWords + JointNextOff);
+            var tail = jCol.Get(JointNext, jLoc.Row);
             var between = new List<Entity>();
             var node = JointPose.ParentOf(parents, tail);
             while (node != head)
@@ -760,11 +749,6 @@ public static class VrmPlugin
                     !chunk.TryGetColumn(VrmComponents.Expressions, out var exprCol))
                     return;
 
-                var modelWords = modelCol.Words;
-                var modelStride = modelCol.StrideWords;
-                var lookWords = lookCol.Words;
-                var lookFloats = lookCol.Floats;
-                var lookStride = lookCol.StrideWords;
                 var exprFloats = exprCol.Floats;
                 var exprStride = exprCol.StrideWords;
                 var entities = chunk.Entities;
@@ -772,13 +756,12 @@ public static class VrmPlugin
 
                 for (var row = from; row < to; row++)
                 {
-                    var vh = modelWords[row * modelStride + ModelVrmOff];
+                    var vh = modelCol.Get(ModelVrm, row);
                     var data = assets.GetData<VrmModelData>(vh);
                     if (data is null) continue;
-                    var lb = row * lookStride;
-                    var mode = lookWords[lb + LookAtModeOff];
+                    var mode = lookCol.Get(LookAtMode, row);
                     if (mode is not (LookAtModeEntity or LookAtModePoint)) continue;
-                    if (mode == LookAtModeEntity && ReadEntity(lookWords, lb + LookAtTargetOff).IsNone)
+                    if (mode == LookAtModeEntity && lookCol.Get(LookAtTarget, row).IsNone)
                         throw new InvalidOperationException($"{LookAtName} on {entities[row]} is in \"entity\" mode but has no target Entity.");
 
                     var byId = scratch.TargetsById;
@@ -791,13 +774,12 @@ public static class VrmPlugin
                     Vector3 point;
                     if (mode == LookAtModePoint)
                     {
-                        var pb = lb + LookAtPointOff;
-                        point = new Vector3(lookFloats[pb], lookFloats[pb + 1], lookFloats[pb + 2]);
+                        point = lookCol.Get(LookAtPoint, row);
                         JointPose.RequireFinite(LookAtName, entities[row], "point", point);
                     }
                     else
                     {
-                        if (!JointPose.TryGetWorldPosition(globals, ReadEntity(lookWords, lb + LookAtTargetOff), out point))
+                        if (!JointPose.TryGetWorldPosition(globals, lookCol.Get(LookAtTarget, row), out point))
                             continue;
                         JointPose.RequireFinite(LookAtName, entities[row], "target position", point);
                     }
@@ -884,35 +866,18 @@ public static class VrmPlugin
                     !chunk.TryGetColumn(VrmComponents.SpringColliderWorld, out var worldCol))
                     return;
 
-                var colWords = colCol.Words;
-                var colFloats = colCol.Floats;
-                var colStride = colCol.StrideWords;
                 var gtFloats = gtCol.Floats;
                 var gtStride = gtCol.StrideWords;
-                var worldWords = worldCol.Words;
-                var worldStride = worldCol.StrideWords;
 
                 for (var row = from; row < to; row++)
                 {
                     var m = gtFloats.Slice(row * gtStride + GtMatrixOff, 12);
-                    var cb = row * colStride;
-                    var ob = cb + ColliderOffsetOff;
-                    var fromW = ApplyMatrix(m, new Vector3(colFloats[ob], colFloats[ob + 1], colFloats[ob + 2]));
-                    Vector3 toW;
-                    if (colWords[cb + ColliderShapeOff] == ColliderShapeCapsule)
-                    {
-                        var tb = cb + ColliderTailOff;
-                        toW = ApplyMatrix(m, new Vector3(colFloats[tb], colFloats[tb + 1], colFloats[tb + 2]));
-                    }
-                    else
-                    {
-                        toW = fromW;
-                    }
+                    var fromW = ApplyMatrix(m, colCol.Get(ColliderOffset, row));
+                    var toW = colCol.Get(ColliderShape, row) == ColliderShapeCapsule ? ApplyMatrix(m, colCol.Get(ColliderTail, row)) : fromW;
                     var scale = MathF.Sqrt(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
-                    var wb = row * worldStride;
-                    WriteVec3(worldWords, wb + ColliderWorldFromOff, fromW);
-                    WriteVec3(worldWords, wb + ColliderWorldToOff, toW);
-                    worldWords[wb + ColliderWorldRadiusOff] = FieldSchema.FloatToCanonicalBits(colFloats[cb + ColliderRadiusOff] * scale);
+                    worldCol.Set(ColliderWorldFrom, row, fromW);
+                    worldCol.Set(ColliderWorldTo, row, toW);
+                    worldCol.Set(ColliderWorldRadius, row, colCol.Get(ColliderRadius, row) * scale);
                 }
             });
 
@@ -927,14 +892,12 @@ public static class VrmPlugin
             chains.ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(VrmComponents.SpringChain, out var cCol)) return;
-                var cWords = cCol.Words;
-                var cStride = cCol.StrideWords;
                 var entities = chunk.Entities;
 
                 for (var row = from; row < to; row++)
                 {
                     var e = entities[row];
-                    var root = ReadEntity(cWords, row * cStride + ChainRootOff);
+                    var root = cCol.Get(ChainRoot, row);
                     var (segments, invalid) = CollectSegments(root, joints, parents, ref jLoc);
                     Entity? dup = null;
                     foreach (var seg in segments)
@@ -976,11 +939,10 @@ public static class VrmPlugin
                 if (!chains.Locate(f.Chain, ref cLoc) || cLoc.Chunk is null ||
                     !cLoc.Chunk.TryGetColumn(VrmComponents.SpringChain, out var cCol))
                     continue;
-                var statusIdx = cLoc.Row * cCol.StrideWords + ChainStatusOff;
-                var prevRaw = cCol.Words[statusIdx];
+                var prevRaw = cCol.Get(ChainStatus, cLoc.Row);
                 var prev = prevRaw < (uint)ChainStatusNames.Length ? prevRaw : ChainStatusActive;
                 if (prev == f.Status) continue;
-                cCol.Words[statusIdx] = f.Status;
+                cCol.Set(ChainStatus, cLoc.Row, f.Status);
                 if (f.Joint.HasValue)
                 {
                     ctx.Logger.Warn($"Spring chain {f.Chain} marked {ChainStatusNames[f.Status]} at joint {f.Joint.Value}.");
@@ -1032,7 +994,7 @@ public static class VrmPlugin
         },
         run: static ctx =>
         {
-            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[TimeDtOff]);
+            var dt = TimeDt.Read(ctx.ReadResourceWords("time"), 0);
             var steps = (int)Math.Ceiling(dt * 60.0 - 1e-3);
             if (steps <= 0) return;
             var h = dt / steps;
@@ -1044,23 +1006,14 @@ public static class VrmPlugin
                     !chunk.TryGetColumn(VrmComponents.SpringColliderWorld, out var worldCol))
                     return;
 
-                var colWords = colCol.Words;
-                var colStride = colCol.StrideWords;
-                var worldFloats = worldCol.Floats;
-                var worldStride = worldCol.StrideWords;
                 var entities = chunk.Entities;
 
                 for (var row = from; row < to; row++)
                 {
-                    var cb = row * colStride;
-                    var model = ReadEntity(colWords, cb + ColliderModelOff);
-                    var groups = colWords[cb + ColliderGroupsOff];
-                    var wb = row * worldStride;
-                    var fb = wb + ColliderWorldFromOff;
-                    var tb = wb + ColliderWorldToOff;
-                    var fromW = new Vector3(worldFloats[fb], worldFloats[fb + 1], worldFloats[fb + 2]);
-                    var toW = new Vector3(worldFloats[tb], worldFloats[tb + 1], worldFloats[tb + 2]);
-                    var rad = worldFloats[wb + ColliderWorldRadiusOff];
+                    var model = colCol.Get(ColliderModel, row);
+                    var fromW = worldCol.Get(ColliderWorldFrom, row);
+                    var toW = worldCol.Get(ColliderWorldTo, row);
+                    var rad = worldCol.Get(ColliderWorldRadius, row);
                     JointPose.RequireFinite(SpringBoneName, entities[row], "SpringColliderWorld.from", fromW);
                     JointPose.RequireFinite(SpringBoneName, entities[row], "SpringColliderWorld.to", toW);
                     JointPose.RequireFinite(SpringBoneName, entities[row], "SpringColliderWorld.radius", rad);
@@ -1069,7 +1022,7 @@ public static class VrmPlugin
                         list = [];
                         byModel[model] = list;
                     }
-                    list.Add((groups, fromW, toW, rad));
+                    list.Add((colCol.Get(ColliderGroups, row), fromW, toW, rad));
                 }
             });
 
@@ -1088,22 +1041,19 @@ public static class VrmPlugin
             ctx.Query("chains").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(VrmComponents.SpringChain, out var cCol)) return;
-                var cWords = cCol.Words;
-                var cStride = cCol.StrideWords;
                 var chainEntities = chunk.Entities;
                 Span<float> centerMat = stackalloc float[12];
                 Span<float> topMat = stackalloc float[12];
 
                 for (var row = from; row < to; row++)
                 {
-                    var cb = row * cStride;
-                    var status = cWords[cb + ChainStatusOff];
+                    var status = cCol.Get(ChainStatus, row);
                     if (status is ChainStatusDuplicate or ChainStatusNested) continue;
-                    var root = ReadEntity(cWords, cb + ChainRootOff);
-                    var model = ReadEntity(cWords, cb + ChainModelOff);
-                    var space = cWords[cb + ChainSpaceOff];
-                    var centerEnt = ReadEntity(cWords, cb + ChainCenterOff);
-                    var groupMask = cWords[cb + ChainGroupsOff];
+                    var root = cCol.Get(ChainRoot, row);
+                    var model = cCol.Get(ChainModel, row);
+                    var space = cCol.Get(ChainSpace, row);
+                    var centerEnt = cCol.Get(ChainCenter, row);
+                    var groupMask = cCol.Get(ChainGroups, row);
 
                     shapes.Clear();
                     if (byModel.TryGetValue(model, out var ml))
@@ -1133,9 +1083,7 @@ public static class VrmPlugin
                             !tLoc.Chunk.TryGetColumn(CoreComponents.Transform, out var tTfCol))
                             break;
 
-                        var ttb = tLoc.Row * tTfCol.StrideWords + TxTransOff;
-                        var tFloats = tTfCol.Floats;
-                        var target = new Vector3(tFloats[ttb], tFloats[ttb + 1], tFloats[ttb + 2]);
+                        var target = tTfCol.Get(LocalTranslation, tLoc.Row);
                         JointPose.RequireFinite(SpringBoneName, seg.Tail, "Transform.translation", target);
                         var intermediates = new List<TransformData>(seg.Between.Count);
                         float[]? tailParent = null;
@@ -1153,44 +1101,32 @@ public static class VrmPlugin
 
                         var headTf = hTfCol.Get<TransformData>(hLoc.Row);
                         RequireFiniteTransform(seg.Head, headTf);
-                        var jWords = jCol.Words;
-                        var jFloats = jCol.Floats;
-                        var jb = jLoc.Row * jCol.StrideWords;
-                        var rb = jb + JointRestOff;
-                        JointPose.RequireFinite(SpringBoneName, seg.Head, "rest", jFloats.Slice(rb, 4));
-                        var r0 = jFloats[rb];
-                        var r1 = jFloats[rb + 1];
-                        var r2 = jFloats[rb + 2];
-                        var r3 = jFloats[rb + 3];
-                        var fresh = r0 == 0f && r1 == 0f && r2 == 0f && r3 == 0f;
-                        var rest = fresh ? headTf.Rotation : new Vector4(r0, r1, r2, r3);
+                        var jRow = jLoc.Row;
+                        var rest = jCol.Get(JointRest, jRow);
+                        JointPose.RequireFinite(SpringBoneName, seg.Head, "rest", rest.X, rest.Y, rest.Z, rest.W);
+                        var fresh = rest == Vector4.Zero;
+                        if (fresh) rest = headTf.Rotation;
 
                         Vector3? tailState = null;
                         Vector3? prevState = null;
                         if (!fresh)
                         {
-                            var jtb = jb + JointTailOff;
-                            var tp = new Vector3(jFloats[jtb], jFloats[jtb + 1], jFloats[jtb + 2]);
+                            var tp = jCol.Get(JointTail, jRow);
                             JointPose.RequireFinite(SpringBoneName, seg.Head, "tail", tp);
                             tailState = hasCenter ? ApplyMatrix(centerMat, tp) : tp;
-                            var jpb = jb + JointPrevTailOff;
-                            var pp = new Vector3(jFloats[jpb], jFloats[jpb + 1], jFloats[jpb + 2]);
+                            var pp = jCol.Get(JointPrevTail, jRow);
                             JointPose.RequireFinite(SpringBoneName, seg.Head, "prevTail", pp);
                             prevState = hasCenter ? ApplyMatrix(centerMat, pp) : pp;
                         }
 
-                        var gb = jb + JointGravityDirOff;
                         var x = new JointWork
                         {
                             Head = seg.Head,
-                            Stiffness = jFloats[jb + JointStiffnessOff],
-                            GravityPower = jFloats[jb + JointGravityPowerOff],
-                            GravityDir = new Vector3(
-                                BitConverter.UInt32BitsToSingle(jWords[gb] ^ JointGravityDirMask[0]),
-                                BitConverter.UInt32BitsToSingle(jWords[gb + 1] ^ JointGravityDirMask[1]),
-                                BitConverter.UInt32BitsToSingle(jWords[gb + 2] ^ JointGravityDirMask[2])),
-                            DragForce = jFloats[jb + JointDragForceOff],
-                            HitRadius = jFloats[jb + JointHitRadiusOff],
+                            Stiffness = jCol.Get(JointStiffness, jRow),
+                            GravityPower = jCol.Get(JointGravityPower, jRow),
+                            GravityDir = jCol.Get(JointGravityDir, jRow),
+                            DragForce = jCol.Get(JointDragForce, jRow),
+                            HitRadius = jCol.Get(JointHitRadius, jRow),
                             Translation = headTf.Translation,
                             Scale = headTf.Scale,
                             Axis = tailParent is not null ? ApplyMatrix(tailParent, target) : target,
@@ -1255,22 +1191,16 @@ public static class VrmPlugin
                         if (joints.Locate(x.Head, ref jLoc) && jLoc.Chunk is not null &&
                             jLoc.Chunk.TryGetColumn(VrmComponents.SpringJoint, out var jCol))
                         {
-                            var jWords = jCol.Words;
-                            var jb = jLoc.Row * jCol.StrideWords;
-                            var rb = jb + JointRestOff;
-                            jWords[rb] = FieldSchema.FloatToCanonicalBits(x.Rest.X);
-                            jWords[rb + 1] = FieldSchema.FloatToCanonicalBits(x.Rest.Y);
-                            jWords[rb + 2] = FieldSchema.FloatToCanonicalBits(x.Rest.Z);
-                            jWords[rb + 3] = FieldSchema.FloatToCanonicalBits(x.Rest.W);
+                            jCol.Set(JointRest, jLoc.Row, x.Rest);
                             if (x.Tail.HasValue)
                             {
                                 var t = hasCenter ? ApplyInverseMatrix(centerMat, x.Tail.Value) : x.Tail.Value;
-                                WriteVec3(jWords, jb + JointTailOff, t);
+                                jCol.Set(JointTail, jLoc.Row, t);
                             }
                             if (x.Prev.HasValue)
                             {
                                 var p = hasCenter ? ApplyInverseMatrix(centerMat, x.Prev.Value) : x.Prev.Value;
-                                WriteVec3(jWords, jb + JointPrevTailOff, p);
+                                jCol.Set(JointPrevTail, jLoc.Row, p);
                             }
                         }
                         pose.SetRotation(x.Head, x.Rotation);
@@ -1311,8 +1241,6 @@ public static class VrmPlugin
                     !chunk.TryGetColumn(VrmComponents.Expressions, out var exprCol))
                     return;
 
-                var modelWords = modelCol.Words;
-                var modelStride = modelCol.StrideWords;
                 var exprFloats = exprCol.Floats;
                 var exprStride = exprCol.StrideWords;
                 var entities = chunk.Entities;
@@ -1320,7 +1248,7 @@ public static class VrmPlugin
 
                 for (var row = from; row < to; row++)
                 {
-                    var vh = modelWords[row * modelStride + ModelVrmOff];
+                    var vh = modelCol.Get(ModelVrm, row);
                     var data = assets.GetData<VrmModelData>(vh);
                     if (data is null || data.Expressions.Count == 0) continue;
 
@@ -1488,7 +1416,7 @@ public static class VrmPlugin
         if (targets.Locate(e, ref loc) && loc.Chunk is not null &&
             loc.Chunk.TryGetColumn(AnimationComponents.AnimationTarget, out var tCol))
         {
-            map.TryAdd(tCol.Words[loc.Row * tCol.StrideWords + TargetIdOff], e);
+            map.TryAdd(tCol.Get(TargetId, loc.Row), e);
         }
         if (world is not null && world.Alive(e))
         {

@@ -796,149 +796,13 @@ public static partial class Publish
         if (wasmThreads)
         {
             return """
-                import { serveWorkerStorage, reportFailure, watchWindowFocus } from './icicle-browser.js';
+                import { giveCanvasToWorker, reportFailure } from './icicle-browser.js';
 
                 try {
-                  if (!globalThis.crossOriginIsolated) {
-                    throw new Error('Threaded Web builds require Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp headers.');
-                  }
-                  const canvas = document.querySelector('#icicle-canvas');
-                  if (!(canvas instanceof HTMLCanvasElement)) {
-                    throw new Error('Canvas "#icicle-canvas" was not found.');
-                  }
-                  if (typeof canvas.transferControlToOffscreen !== 'function') {
-                    throw new Error('OffscreenCanvas transferControlToOffscreen is not supported by this browser.');
-                  }
-                  if (canvas.getAttribute('tabindex') === null) {
-                    canvas.setAttribute('tabindex', '0');
-                  }
-
-                  const initRect = canvas.getBoundingClientRect();
-                  const dpr = globalThis.devicePixelRatio || 1;
-                  const shownWidth = initRect.width || canvas.clientWidth || globalThis.innerWidth || 1;
-                  const shownHeight = initRect.height || canvas.clientHeight || globalThis.innerHeight || 1;
-                  const width = Math.max(1, Math.round(shownWidth * dpr));
-                  const height = Math.max(1, Math.round(shownHeight * dpr));
-                  canvas.width = width;
-                  canvas.height = height;
-                  const offscreen = canvas.transferControlToOffscreen();
-
-                  const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-                  serveWorkerStorage(worker);
-                  worker.addEventListener('message', (ev) => {
-                    const data = ev.data;
-                    if (data && data.type === 'icicle:error') reportFailure(data.code);
-                  });
-                  worker.addEventListener('error', () => reportFailure('ICICLE-START'));
-                  worker.addEventListener('messageerror', () => reportFailure('ICICLE-START'));
-
                   // Workers do not inherit the document importmap, so resolve fingerprinted dotnet.js here.
-                  const dotnetUrl = typeof import.meta.resolve === 'function'
-                    ? import.meta.resolve('./_framework/dotnet.js')
-                    : new URL('./_framework/dotnet.js', import.meta.url).href;
-                  worker.postMessage(
-                    { type: 'icicle:offscreen-canvas', windowId: 'main', canvas: offscreen, width, height, shownWidth, shownHeight, dpr, dotnetUrl },
-                    [offscreen],
-                  );
-
-                  const sendResize = (sw, sh) => {
-                    const nextDpr = globalThis.devicePixelRatio || 1;
-                    const nextSw = sw || canvas.clientWidth || 0;
-                    const nextSh = sh || canvas.clientHeight || 0;
-                    if (nextSw <= 0 || nextSh <= 0) return;
-                    worker.postMessage({
-                      type: 'icicle:offscreen-canvas',
-                      windowId: 'main',
-                      resize: true,
-                      width: Math.max(1, Math.round(nextSw * nextDpr)),
-                      height: Math.max(1, Math.round(nextSh * nextDpr)),
-                      shownWidth: nextSw,
-                      shownHeight: nextSh,
-                      dpr: nextDpr,
-                    });
-                  };
-                  if (typeof ResizeObserver === 'function') {
-                    new ResizeObserver((entries) => {
-                      const box = entries[0]?.contentRect;
-                      if (box) sendResize(box.width, box.height);
-                    }).observe(canvas);
-                  }
-                  globalThis.addEventListener('resize', () => {
-                    const r = canvas.getBoundingClientRect();
-                    sendResize(r.width, r.height);
-                  }, { passive: true });
-
-                  const forwardPointer = (type) => (e) => {
-                    if (type === 'pointerdown') {
-                      canvas.focus({ preventScroll: true });
-                      try { canvas.setPointerCapture(e.pointerId); } catch {}
-                    }
-                    const r = canvas.getBoundingClientRect();
-                    worker.postMessage({
-                      type: 'icicle:input',
-                      windowId: 'main',
-                      event: {
-                        type,
-                        pointerId: e.pointerId,
-                        clientX: e.clientX - r.left,
-                        clientY: e.clientY - r.top,
-                        button: e.button,
-                        buttons: e.buttons,
-                        movementX: e.movementX,
-                        movementY: e.movementY,
-                        shiftKey: e.shiftKey,
-                        ctrlKey: e.ctrlKey,
-                        altKey: e.altKey,
-                        metaKey: e.metaKey,
-                      },
-                    });
-                  };
-                  for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
-                    canvas.addEventListener(type, forwardPointer(type));
-                  }
-                  canvas.addEventListener('wheel', (e) => {
-                    const r = canvas.getBoundingClientRect();
-                    worker.postMessage({
-                      type: 'icicle:input',
-                      windowId: 'main',
-                      event: {
-                        type: 'wheel',
-                        clientX: e.clientX - r.left,
-                        clientY: e.clientY - r.top,
-                        deltaX: e.deltaX,
-                        deltaY: e.deltaY,
-                        deltaMode: e.deltaMode,
-                        shiftKey: e.shiftKey,
-                        ctrlKey: e.ctrlKey,
-                        altKey: e.altKey,
-                        metaKey: e.metaKey,
-                      },
-                    });
-                  }, { passive: true });
-                  const forwardKey = (type) => (e) => {
-                    worker.postMessage({
-                      type: 'icicle:input',
-                      windowId: 'main',
-                      event: {
-                        type,
-                        code: e.code,
-                        key: e.key,
-                        repeat: e.repeat,
-                        isComposing: e.isComposing,
-                        keyCode: e.keyCode,
-                        shiftKey: e.shiftKey,
-                        ctrlKey: e.ctrlKey,
-                        altKey: e.altKey,
-                        metaKey: e.metaKey,
-                      },
-                    });
-                  };
-                  canvas.addEventListener('keydown', forwardKey('keydown'));
-                  canvas.addEventListener('keyup', forwardKey('keyup'));
-                  watchWindowFocus(document, (type) => {
-                    if (type !== 'focus' && document.pointerLockElement === canvas) document.exitPointerLock();
-                    worker.postMessage({ type: 'icicle:input', windowId: 'main', event: { type } });
-                  });
+                  const dotnetUrl = import.meta.resolve('./_framework/dotnet.js');
+                  const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+                  giveCanvasToWorker('#icicle-canvas', worker, dotnetUrl);
                 } catch {
                   reportFailure('ICICLE-START');
                 }
@@ -969,31 +833,15 @@ public static partial class Publish
     {
         var (urlLines, bootCall) = BuildWebBootLines(includeTextWasm, includeJoltWasm);
         return $$"""
-            import { attachWorkerCanvasHost, registerOffscreenCanvas } from './icicle-browser.js';
+            import { receiveCanvas, reportFailure } from './icicle-browser.js';
 
-            const reportError = () => self.postMessage({ type: 'icicle:error', code: 'ICICLE-START' });
-
-            self.addEventListener('unhandledrejection', (ev) => reportError(ev.reason));
-            attachWorkerCanvasHost('main');
-
-            const waitForCanvas = () => new Promise((resolve) => {
-              const onInit = (ev) => {
-                const data = ev?.data;
-                if (!data || data.type !== 'icicle:offscreen-canvas' || !data.canvas) return;
-                self.removeEventListener('message', onInit);
-                resolve(data);
-              };
-              self.addEventListener('message', onInit);
-            });
+            self.addEventListener('unhandledrejection', () => reportFailure('ICICLE-START'));
 
             try {
-              const init = await waitForCanvas();
-              registerOffscreenCanvas(String(init.windowId || 'main'), init.canvas, init);
-              self.postMessage({ type: 'icicle:status', status: 'booting' });
+              const { dotnetUrl } = await receiveCanvas();
 
               // Marks this Dedicated Worker as the Mono runtime host instead of a spawned pthread worker.
               globalThis.dotnetSidecar = true;
-              const dotnetUrl = init.dotnetUrl || new URL('./_framework/dotnet.js', import.meta.url).href;
               const { dotnet } = await import(dotnetUrl);
               const poolSize = Math.min(28, Math.max(16, Math.min(globalThis.navigator?.hardwareConcurrency || 4, 10) + 14));
               // Work around .NET 11 dotnet.native.js capturing ENVIRONMENT_IS_WORKER before initializeReplacements,
@@ -1018,9 +866,8 @@ public static partial class Publish
               const rootUrl = new URL('./', import.meta.url).href;
               const bridgeUrl = new URL('./icicle-browser.js', import.meta.url).href;
             {{urlLines}}  {{bootCall}}
-              self.postMessage({ type: 'icicle:ready' });
-            } catch (err) {
-              reportError(err);
+            } catch {
+              reportFailure('ICICLE-START');
             }
             """;
     }

@@ -516,9 +516,7 @@ public sealed class App : IAsyncDisposable
                     var fixedWords = World.GetResourceWords(CoreResources.FixedTime);
                     var fixedStep = (double)GetF32(fixedWords, 0);
                     var maxSteps = fixedWords[2];
-                    var input = Registry.GetEntry(ResourceDefinition.Kind, CoreResources.InputState.Id) is not null
-                        ? World.GetObjectResource<InputStateStore>(CoreResources.InputState)
-                        : null;
+                    var input = World.FindObjectResource<InputStateStore>(CoreResources.InputState);
                     input?.QueueFixedChanges(!stopped && fixedStep > 0.0 && maxSteps > 0);
                     if (stopped) continue;
                     var acc = (double)GetF32(fixedWords, 1) + dt;

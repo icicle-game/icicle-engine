@@ -675,6 +675,17 @@ public sealed class RenderGpuTests
         Assert.InRange(bounds["min"]!.AsArray()[0]!.GetValue<double>(), -0.51, -0.49);
         Assert.InRange(bounds["max"]!.AsArray()[0]!.GetValue<double>(), 0.49, 0.51);
 
+        // Spawned under a parent since the last Step.
+        var holder = app.World.Spawn(CoreComponents.Transform.Init(("translation", new[] { 0f, 100f, 0f })));
+        var child = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 10f, 0f })),
+            CoreComponents.ChildOf.Init(("parent", holder)),
+            MeshRendererComponents.MeshRenderer.Init(("mesh", meshHandle), ("material", matHandle)));
+        var childBounds = (await CallRpcAsync(app, "render.bounds", new JsonObject { ["entities"] = new JsonArray { (JsonNode?)JsonValue.Create(child.Raw) } }))!.AsObject();
+        Assert.Equal(109.5, childBounds["min"]!.AsArray()[1]!.GetValue<double>(), 3);
+        Assert.Equal(110.5, childBounds["max"]!.AsArray()[1]!.GetValue<double>(), 3);
+        app.World.Despawn(holder);
+
         var snap = (await CallRpcAsync(app, "render.graph_snapshot"))!.AsObject();
         var snapPasses = snap["passes"]!.AsArray();
         Assert.True(snapPasses.Count >= 4);

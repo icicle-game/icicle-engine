@@ -57,6 +57,15 @@ public sealed record ActiveVolume(
     double Distance,
     double Weight);
 
+/// <summary>One enabled Volume, where it is, and what a domain keeps on it.</summary>
+public sealed record PlacedVolume<T>(Entity Entity, VolumeData Volume, float[] Matrix, T Data)
+{
+    public double WeightAt(Vector3 point) => VolumeMath.EvaluateVolumeWeight(point, Matrix, Volume);
+}
+
+/// <summary>Reads what a domain keeps on one row; <see langword="false"/> leaves the row out.</summary>
+public delegate bool VolumeReader<T>(Chunk chunk, int row, out T data);
+
 public readonly record struct VolumeOverlap(Entity Volume, Entity Target, uint Channel);
 
 /// <summary>Composable spatial volume components (<c>box</c>, <c>sphere</c>, Y-axis <c>capsule</c>).</summary>
@@ -162,7 +171,6 @@ public sealed class VolumeOverlapState
 public static class VolumeMath
 {
     private const double Eps = 1e-8;
-    private static readonly float[] Identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
 
     private static double Hypot3(double x, double y, double z) =>
         Math.Sqrt(x * x + y * y + z * z);
@@ -262,47 +270,6 @@ public static class VolumeMath
         return [tx - ex, ty - ey, tz - ez, tx + ex, ty + ey, tz + ez];
     }
 
-    public static float[] MatrixOf(World world, Entity entity)
-    {
-        var gt = world.Get(entity, CoreComponents.GlobalTransform);
-        if (gt is not null)
-        {
-            var m = (float[])gt["matrix"]!;
-            for (var i = 0; i < 12; i++)
-            {
-                if (m[i] != 0f) return (float[])m.Clone();
-            }
-        }
-        var tf = world.Get(entity, CoreComponents.Transform);
-        if (tf is not null)
-        {
-            var tr = (float[])tf["translation"]!;
-            var rot = (float[])tf["rotation"]!;
-            var sc = (float[])tf["scale"]!;
-            return TransformMath.GlobalMatrix(new TransformData(
-                new Vector3(tr[0], tr[1], tr[2]),
-                new Vector4(rot[0], rot[1], rot[2], rot[3]),
-                new Vector3(sc[0], sc[1], sc[2])));
-        }
-        return (float[])Identity.Clone();
-    }
-
-    internal static float[] MatrixFromCursor(RowCursor row)
-    {
-        var m = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
-        for (var i = 0; i < 12; i++)
-        {
-            if (m[i] != 0f) return m;
-        }
-        var tr = row.GetField<float[]>(CoreComponents.Transform, "translation");
-        var rot = row.GetField<float[]>(CoreComponents.Transform, "rotation");
-        var sc = row.GetField<float[]>(CoreComponents.Transform, "scale");
-        return TransformMath.GlobalMatrix(new TransformData(
-            new Vector3(tr[0], tr[1], tr[2]),
-            new Vector4(rot[0], rot[1], rot[2], rot[3]),
-            new Vector3(sc[0], sc[1], sc[2])));
-    }
-
     public static IReadOnlyList<Entity> SortedEntitiesWith(World world, ComponentDefinition component)
     {
         var list = new List<Entity>();
@@ -318,35 +285,82 @@ public static class VolumeMath
         return list;
     }
 
+    /// <summary>
+    /// The enabled Volumes among the rows of <paramref name="query"/> in blend order: ascending priority, then Entity.
+    /// <paramref name="read"/> takes what a domain keeps on the row, or leaves the row out.
+    /// </summary>
+    /// <param name="now">
+    /// Places each Volume by the Transforms as they are now: for a question asked between Steps, and for the simulation, which must
+    /// not see the interpolated pose of a Rigid Body. Otherwise a Volume is where its GlobalTransform says.
+    /// </param>
+    public static List<PlacedVolume<T>> Collect<T>(Query query, VolumeReader<T> read, bool now = false)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        ArgumentNullException.ThrowIfNull(read);
+        var volumes = new List<PlacedVolume<T>>();
+        query.ForEachChunk((chunk, from, to) =>
+        {
+            if (!chunk.TryGetColumn(VolumeComponents.Volume, out var volumeCol)) return;
+            var hasGlobal = chunk.TryGetColumn(CoreComponents.GlobalTransform, out var globalCol);
+            var entities = chunk.Entities;
+            for (var row = from; row < to; row++)
+            {
+                var volume = VolumePlugin.ReadVolumeData(volumeCol, row);
+                if (!volume.IsEnabled || !read(chunk, row, out var data)) continue;
+                ReadOnlySpan<float> propagated = hasGlobal && !now ? globalCol.Floats.Slice(row * globalCol.StrideWords, 12) : default;
+                var matrix = TransformMath.CurrentGlobalMatrix(query.World, entities[row], propagated).ToArray();
+                volumes.Add(new PlacedVolume<T>(entities[row], volume, matrix, data));
+            }
+        });
+        volumes.Sort(static (a, b) =>
+        {
+            var byPriority = a.Volume.Priority.CompareTo(b.Volume.Priority);
+            return byPriority != 0 ? byPriority : a.Entity.Raw.CompareTo(b.Entity.Raw);
+        });
+        return volumes;
+    }
+
+    /// <summary>
+    /// Blends what <paramref name="volumes"/> hold over <paramref name="state"/>, one after the other, each by its weight at
+    /// <paramref name="point"/>. Without a point only the Volumes without limits count.
+    /// </summary>
+    public static TState Blend<T, TState>(
+        List<PlacedVolume<T>> volumes,
+        Vector3? point,
+        TState state,
+        Func<TState, T, double, TState> over)
+    {
+        ArgumentNullException.ThrowIfNull(volumes);
+        ArgumentNullException.ThrowIfNull(over);
+        foreach (var volume in volumes)
+        {
+            if (point is null && !volume.Volume.IsUnbound) continue;
+            var weight = volume.WeightAt(point ?? Vector3.Zero);
+            if (weight > 0.0) state = over(state, volume.Data, weight);
+        }
+        return state;
+    }
+
+    private static readonly QuerySpec AllVolumes = new([QueryTerm.Read(VolumeComponents.Volume)]);
+
     /// <summary>Collects all enabled volumes with <c>weight &gt; 0</c> at <paramref name="point"/>, sorted by <c>(priority asc, entity asc)</c>.</summary>
     public static IReadOnlyList<ActiveVolume> CollectActiveVolumes(
         World world,
         Vector3 point,
         uint? channelMask = null,
-        bool includeUnbound = true,
-        Func<Entity, VolumeData, bool>? predicate = null)
+        bool includeUnbound = true)
     {
+        ArgumentNullException.ThrowIfNull(world);
         var active = new List<ActiveVolume>();
-        foreach (var e in SortedEntitiesWith(world, VolumeComponents.Volume))
+        foreach (var (entity, volume, matrix, _) in Collect<bool>(world.Query(AllVolumes), static (_, _, out any) => any = true, now: true))
         {
-            var rec = world.Get(e, VolumeComponents.Volume);
-            if (rec is null) continue;
-            var vol = VolumeData.FromRecord(rec);
-            if (!vol.IsEnabled) continue;
-            if (vol.IsUnbound && !includeUnbound) continue;
-            if (channelMask.HasValue && (vol.Channel & channelMask.Value) == 0u) continue;
-            if (predicate is not null && !predicate(e, vol)) continue;
-            var mat = MatrixOf(world, e);
-            var weight = EvaluateVolumeWeight(point, mat, vol);
+            if (volume.IsUnbound && !includeUnbound) continue;
+            if (channelMask.HasValue && (volume.Channel & channelMask.Value) == 0u) continue;
+            var weight = EvaluateVolumeWeight(point, matrix, volume);
             if (weight <= 0.0) continue;
-            var dist = vol.IsUnbound ? double.NegativeInfinity : EvaluateVolumeSdf(point, mat, vol);
-            active.Add(new ActiveVolume(e, vol, mat, dist, weight));
+            var distance = volume.IsUnbound ? double.NegativeInfinity : EvaluateVolumeSdf(point, matrix, volume);
+            active.Add(new ActiveVolume(entity, volume, matrix, distance, weight));
         }
-        active.Sort(static (a, b) =>
-        {
-            var cmp = a.Volume.Priority.CompareTo(b.Volume.Priority);
-            return cmp != 0 ? cmp : a.Entity.Raw.CompareTo(b.Entity.Raw);
-        });
         return active;
     }
 }
@@ -370,89 +384,35 @@ public static class VolumePlugin
         "icicle.EditorMetadata",
     };
 
-    private static readonly int VolShapeOff = VolumeComponents.Volume.Schema.GetField("shape").WordOffset;
-    private static readonly int VolHeOff = VolumeComponents.Volume.Schema.GetField("halfExtents").WordOffset;
-    private static readonly uint[] VolHeMask = VolumeComponents.Volume.Schema.GetField("halfExtents").Field.Mask!;
-    private static readonly int VolRadiusOff = VolumeComponents.Volume.Schema.GetField("radius").WordOffset;
-    private static readonly uint VolRadiusMask = VolumeComponents.Volume.Schema.GetField("radius").Field.Mask![0];
-    private static readonly int VolHalfHeightOff = VolumeComponents.Volume.Schema.GetField("halfHeight").WordOffset;
-    private static readonly uint VolHalfHeightMask = VolumeComponents.Volume.Schema.GetField("halfHeight").Field.Mask![0];
-    private static readonly int VolPriorityOff = VolumeComponents.Volume.Schema.GetField("priority").WordOffset;
-    private static readonly int VolBlendOff = VolumeComponents.Volume.Schema.GetField("blendRadius").WordOffset;
-    private static readonly int VolWeightOff = VolumeComponents.Volume.Schema.GetField("weight").WordOffset;
-    private static readonly uint VolWeightMask = VolumeComponents.Volume.Schema.GetField("weight").Field.Mask![0];
-    private static readonly int VolChannelOff = VolumeComponents.Volume.Schema.GetField("channel").WordOffset;
-    private static readonly uint VolChannelMask = VolumeComponents.Volume.Schema.GetField("channel").Field.Mask![0];
-    private static readonly int VolFlagsOff = VolumeComponents.Volume.Schema.GetField("flags").WordOffset;
-    private static readonly uint VolFlagsMask = VolumeComponents.Volume.Schema.GetField("flags").Field.Mask![0];
+    private static readonly ColumnField<uint> VolShape = VolumeComponents.Volume.Schema.Column<uint>("shape");
+    private static readonly ColumnField<Vector3> VolHalfExtents = VolumeComponents.Volume.Schema.Column<Vector3>("halfExtents");
+    private static readonly ColumnField<float> VolRadius = VolumeComponents.Volume.Schema.Column<float>("radius");
+    private static readonly ColumnField<float> VolHalfHeight = VolumeComponents.Volume.Schema.Column<float>("halfHeight");
+    private static readonly ColumnField<int> VolPriority = VolumeComponents.Volume.Schema.Column<int>("priority");
+    private static readonly ColumnField<float> VolBlendRadius = VolumeComponents.Volume.Schema.Column<float>("blendRadius");
+    private static readonly ColumnField<float> VolWeight = VolumeComponents.Volume.Schema.Column<float>("weight");
+    private static readonly ColumnField<uint> VolChannel = VolumeComponents.Volume.Schema.Column<uint>("channel");
+    private static readonly ColumnField<uint> VolFlags = VolumeComponents.Volume.Schema.Column<uint>("flags");
+    private static readonly ColumnField<uint> TargetMask = VolumeComponents.VolumeTarget.Schema.Column<uint>("mask");
+    private static readonly ColumnField<uint> TrigFilterMask = VolumeComponents.TriggerVolume.Schema.Column<uint>("filterMask");
+    private static readonly ColumnField<uint> TrigFlags = VolumeComponents.TriggerVolume.Schema.Column<uint>("flags");
+    private static readonly ColumnField<float> TrigCooldown = VolumeComponents.TriggerVolume.Schema.Column<float>("cooldown");
+    private static readonly ColumnField<uint> KillFilterMask = VolumeComponents.KillVolume.Schema.Column<uint>("filterMask");
+    private static readonly ColumnField<float> KillDps = VolumeComponents.KillVolume.Schema.Column<float>("damagePerSecond");
 
-    private static readonly int TargetMaskOff = VolumeComponents.VolumeTarget.Schema.GetField("mask").WordOffset;
-    private static readonly uint TargetMaskDefault = VolumeComponents.VolumeTarget.Schema.GetField("mask").Field.Mask![0];
-
-    private static readonly int TrigFilterOff = VolumeComponents.TriggerVolume.Schema.GetField("filterMask").WordOffset;
-    private static readonly uint TrigFilterMask = VolumeComponents.TriggerVolume.Schema.GetField("filterMask").Field.Mask![0];
-    private static readonly int TrigFlagsOff = VolumeComponents.TriggerVolume.Schema.GetField("flags").WordOffset;
-    private static readonly int TrigCooldownOff = VolumeComponents.TriggerVolume.Schema.GetField("cooldown").WordOffset;
-
-    private static readonly int KillFilterOff = VolumeComponents.KillVolume.Schema.GetField("filterMask").WordOffset;
-    private static readonly uint KillFilterMask = VolumeComponents.KillVolume.Schema.GetField("filterMask").Field.Mask![0];
-    private static readonly int KillDpsOff = VolumeComponents.KillVolume.Schema.GetField("damagePerSecond").WordOffset;
-
-    private static readonly uint TfRotWMask = CoreComponents.Transform.Schema.GetField("rotation").Field.Mask![3];
-    private static readonly uint[] TfScaleMask = CoreComponents.Transform.Schema.GetField("scale").Field.Mask!;
-
-    internal static VolumeData ReadVolumeData(ReadOnlySpan<uint> words, ReadOnlySpan<float> floats, int baseW)
+    internal static VolumeData ReadVolumeData(in ColumnView volumes, int row)
     {
-        var shapeIdx = words[baseW + VolShapeOff];
-        var shape = shapeIdx < (uint)VolumeComponents.Shapes.Count ? VolumeComponents.Shapes[(int)shapeIdx] : "box";
+        var shape = volumes.Get(VolShape, row);
         return new VolumeData(
-            shape,
-            new Vector3(
-                BitConverter.UInt32BitsToSingle(words[baseW + VolHeOff] ^ VolHeMask[0]),
-                BitConverter.UInt32BitsToSingle(words[baseW + VolHeOff + 1] ^ VolHeMask[1]),
-                BitConverter.UInt32BitsToSingle(words[baseW + VolHeOff + 2] ^ VolHeMask[2])),
-            BitConverter.UInt32BitsToSingle(words[baseW + VolRadiusOff] ^ VolRadiusMask),
-            BitConverter.UInt32BitsToSingle(words[baseW + VolHalfHeightOff] ^ VolHalfHeightMask),
-            unchecked((int)words[baseW + VolPriorityOff]),
-            floats[baseW + VolBlendOff],
-            BitConverter.UInt32BitsToSingle(words[baseW + VolWeightOff] ^ VolWeightMask),
-            words[baseW + VolChannelOff] ^ VolChannelMask,
-            words[baseW + VolFlagsOff] ^ VolFlagsMask);
-    }
-
-    internal static void ReadMatrixInto(ReadOnlySpan<float> gtFloats, int gtBase, ReadOnlySpan<uint> tfWords, ReadOnlySpan<float> tfFloats, int tfBase, Span<float> dst)
-    {
-        var nonZero = false;
-        for (var i = 0; i < 12; i++)
-        {
-            var v = gtFloats[gtBase + i];
-            dst[i] = v;
-            if (v != 0f) nonZero = true;
-        }
-        if (nonZero) return;
-
-        var x = tfFloats[tfBase + 4];
-        var y = tfFloats[tfBase + 5];
-        var z = tfFloats[tfBase + 6];
-        var w = BitConverter.UInt32BitsToSingle(tfWords[tfBase + 7] ^ TfRotWMask);
-        var sx = BitConverter.UInt32BitsToSingle(tfWords[tfBase + 8] ^ TfScaleMask[0]);
-        var sy = BitConverter.UInt32BitsToSingle(tfWords[tfBase + 9] ^ TfScaleMask[1]);
-        var sz = BitConverter.UInt32BitsToSingle(tfWords[tfBase + 10] ^ TfScaleMask[2]);
-        float xx = x * x, yy = y * y, zz = z * z;
-        float xy = x * y, xz = x * z, yz = y * z;
-        float wx = w * x, wy = w * y, wz = w * z;
-        dst[0] = (1f - 2f * (yy + zz)) * sx;
-        dst[1] = (2f * (xy - wz)) * sy;
-        dst[2] = (2f * (xz + wy)) * sz;
-        dst[3] = tfFloats[tfBase];
-        dst[4] = (2f * (xy + wz)) * sx;
-        dst[5] = (1f - 2f * (xx + zz)) * sy;
-        dst[6] = (2f * (yz - wx)) * sz;
-        dst[7] = tfFloats[tfBase + 1];
-        dst[8] = (2f * (xz - wy)) * sx;
-        dst[9] = (2f * (yz + wx)) * sy;
-        dst[10] = (1f - 2f * (xx + yy)) * sz;
-        dst[11] = tfFloats[tfBase + 2];
+            shape < (uint)VolumeComponents.Shapes.Count ? VolumeComponents.Shapes[(int)shape] : "box",
+            volumes.Get(VolHalfExtents, row),
+            volumes.Get(VolRadius, row),
+            volumes.Get(VolHalfHeight, row),
+            volumes.Get(VolPriority, row),
+            volumes.Get(VolBlendRadius, row),
+            volumes.Get(VolWeight, row),
+            volumes.Get(VolChannel, row),
+            volumes.Get(VolFlags, row));
     }
 
     public static SystemSetDefinition VolumeSet { get; } = new(
@@ -468,6 +428,7 @@ public static class VolumePlugin
         {
             ["time"] = SystemParam.Res(CoreResources.Time),
             ["state"] = SystemParam.Res(VolumeOverlapState.Resource),
+            ["hierarchy"] = SystemParam.Hierarchy(),
             ["targets"] = SystemParam.Query([QueryTerm.Read(VolumeComponents.VolumeTarget), QueryTerm.Read(CoreComponents.GlobalTransform), QueryTerm.Read(CoreComponents.Transform)]),
             ["triggers"] = SystemParam.Query([QueryTerm.Read(VolumeComponents.TriggerVolume), QueryTerm.Read(VolumeComponents.Volume), QueryTerm.Read(CoreComponents.GlobalTransform), QueryTerm.Read(CoreComponents.Transform)]),
             ["kills"] = SystemParam.Query([QueryTerm.Read(VolumeComponents.KillVolume), QueryTerm.Read(VolumeComponents.Volume), QueryTerm.Read(CoreComponents.GlobalTransform), QueryTerm.Read(CoreComponents.Transform)]),
@@ -497,19 +458,15 @@ public static class VolumePlugin
             ctx.Query("targets").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(VolumeComponents.VolumeTarget, out var vtCol) ||
-                    !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol) ||
-                    !chunk.TryGetColumn(CoreComponents.Transform, out var tfCol))
+                    !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol))
                     return;
-                var vtWords = vtCol.Words; var vtStride = vtCol.StrideWords;
                 var gtFloats = gtCol.Floats; var gtStride = gtCol.StrideWords;
-                var tfWords = tfCol.Words; var tfFloats = tfCol.Floats; var tfStride = tfCol.StrideWords;
                 var entities = chunk.Entities;
                 Span<float> mat = stackalloc float[12];
                 for (var row = from; row < to; row++)
                 {
-                    ReadMatrixInto(gtFloats, row * gtStride, tfWords, tfFloats, row * tfStride, mat);
-                    var mask = vtWords[row * vtStride + TargetMaskOff] ^ TargetMaskDefault;
-                    targets.Add((entities[row], mask, new Vector3(mat[3], mat[7], mat[11])));
+                    TransformMath.CurrentGlobalMatrix(ctx.Hierarchy, entities[row], gtFloats.Slice(row * gtStride, 12)).CopyTo(mat);
+                    targets.Add((entities[row], vtCol.Get(TargetMask, row), new Vector3(mat[3], mat[7], mat[11])));
                 }
             });
             if (targets.Count > 1) targets.Sort(static (a, b) => a.Entity.Raw.CompareTo(b.Entity.Raw));
@@ -525,26 +482,21 @@ public static class VolumePlugin
                 {
                     if (!chunk.TryGetColumn(VolumeComponents.TriggerVolume, out var tvCol) ||
                         !chunk.TryGetColumn(VolumeComponents.Volume, out var vCol) ||
-                        !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol) ||
-                        !chunk.TryGetColumn(CoreComponents.Transform, out var tfCol))
+                        !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol))
                         return;
-                    var tvWords = tvCol.Words; var tvFloats = tvCol.Floats; var tvStride = tvCol.StrideWords;
-                    var vWords = vCol.Words; var vFloats = vCol.Floats; var vStride = vCol.StrideWords;
                     var gtFloats = gtCol.Floats; var gtStride = gtCol.StrideWords;
-                    var tfWords = tfCol.Words; var tfFloats = tfCol.Floats; var tfStride = tfCol.StrideWords;
                     var entities = chunk.Entities;
                     for (var row = from; row < to; row++)
                     {
                         var e = entities[row];
-                        var tb = row * tvStride;
                         var mat = state.RentMatrix(matSlot++);
-                        ReadMatrixInto(gtFloats, row * gtStride, tfWords, tfFloats, row * tfStride, mat);
+                        TransformMath.CurrentGlobalMatrix(ctx.Hierarchy, entities[row], gtFloats.Slice(row * gtStride, 12)).CopyTo(mat);
                         triggers.Add(new VolumeOverlapState.TriggerEntry(
                             e,
-                            tvWords[tb + TrigFilterOff] ^ TrigFilterMask,
-                            tvWords[tb + TrigFlagsOff],
-                            tvFloats[tb + TrigCooldownOff],
-                            ReadVolumeData(vWords, vFloats, row * vStride),
+                            tvCol.Get(TrigFilterMask, row),
+                            tvCol.Get(TrigFlags, row),
+                            tvCol.Get(TrigCooldown, row),
+                            ReadVolumeData(vCol, row),
                             mat));
                         liveTriggers.Add(e);
                     }
@@ -657,24 +609,19 @@ public static class VolumePlugin
             {
                 if (!chunk.TryGetColumn(VolumeComponents.KillVolume, out var kvCol) ||
                     !chunk.TryGetColumn(VolumeComponents.Volume, out var vCol) ||
-                    !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol) ||
-                    !chunk.TryGetColumn(CoreComponents.Transform, out var tfCol))
+                    !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol))
                     return;
-                var kvWords = kvCol.Words; var kvFloats = kvCol.Floats; var kvStride = kvCol.StrideWords;
-                var vWords = vCol.Words; var vFloats = vCol.Floats; var vStride = vCol.StrideWords;
                 var gtFloats = gtCol.Floats; var gtStride = gtCol.StrideWords;
-                var tfWords = tfCol.Words; var tfFloats = tfCol.Floats; var tfStride = tfCol.StrideWords;
                 var entities = chunk.Entities;
                 for (var row = from; row < to; row++)
                 {
-                    var kb = row * kvStride;
                     var mat = state.RentMatrix(matSlot++);
-                    ReadMatrixInto(gtFloats, row * gtStride, tfWords, tfFloats, row * tfStride, mat);
+                    TransformMath.CurrentGlobalMatrix(ctx.Hierarchy, entities[row], gtFloats.Slice(row * gtStride, 12)).CopyTo(mat);
                     kills.Add(new VolumeOverlapState.KillEntry(
                         entities[row],
-                        kvWords[kb + KillFilterOff] ^ KillFilterMask,
-                        kvFloats[kb + KillDpsOff],
-                        ReadVolumeData(vWords, vFloats, row * vStride),
+                        kvCol.Get(KillFilterMask, row),
+                        kvCol.Get(KillDps, row),
+                        ReadVolumeData(vCol, row),
                         mat));
                 }
             });
@@ -760,7 +707,7 @@ public static class VolumePlugin
                     ["channel"] = v.Channel,
                     ["enabled"] = v.IsEnabled,
                     ["unbound"] = v.IsUnbound,
-                    ["matrix"] = FloatArray(VolumeMath.MatrixOf(ctx.App.World, e)),
+                    ["matrix"] = FloatArray(TransformMath.CurrentGlobalMatrix(ctx.App.World, e)),
                     ["kinds"] = JsonUtil.StringArray(DomainKindsOf(ctx.App.World, e)),
                 });
             }
@@ -865,7 +812,7 @@ public static class VolumePlugin
                 ?? throw IcicleError.InvalidParams("entity", "Entity does not have an icicle.Volume Component");
             var vol = VolumeData.FromRecord(rec);
             var pt = ReadVec3(p["point"]);
-            var mat = VolumeMath.MatrixOf(ctx.App.World, e);
+            var mat = TransformMath.CurrentGlobalMatrix(ctx.App.World, e);
             var dist = vol.IsUnbound ? double.NegativeInfinity : VolumeMath.EvaluateVolumeSdf(pt, mat, vol);
             return new JsonObject
             {

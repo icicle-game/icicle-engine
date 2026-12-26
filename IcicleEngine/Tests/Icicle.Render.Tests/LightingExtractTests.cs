@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using Icicle.Core;
 using Icicle.Render.Extract;
+using Icicle.Render.Gi;
 using Icicle.Render.OpaqueGeometry;
 
 namespace Icicle.Render.Tests;
@@ -491,6 +492,92 @@ public sealed class LightingExtractTests
         Assert.Equal(0u, BitConverter.ToUInt32(capped.Lights, 16 + 11 * 64 + 52));
         // The trailing SpotLight (index 12) fits into tile 61 (shadow_slot = 62).
         Assert.Equal(62u, BitConverter.ToUInt32(capped.Lights, 16 + 12 * 64 + 52));
+    }
+
+    [Fact]
+    public async Task AChildThatPropagationHasNotReachedIsExtractedWhereItsParentPutsIt()
+    {
+        await using var app = CreateApp();
+        await app.StartAsync();
+        var world = app.World;
+        var parent = world.Spawn(CoreComponents.Transform.Init(("translation", new[] { 10f, 0f, 0f })));
+        app.Step(1.0 / 60.0);
+        ComponentInit[] Child(float x) =>
+            [CoreComponents.Transform.Init(("translation", new[] { x, 0f, 0f })), CoreComponents.ChildOf.Init(("parent", parent))];
+
+        world.Spawn([.. Child(1f), LightingComponents.PointLight.Init(("range", 5f))]);
+        world.Spawn([.. Child(2f), VolumeComponents.Volume.Init(), LightingComponents.PostProcess.Init(("exposure", 3f))]);
+        world.Spawn([.. Child(2f), LightingComponents.ReflectionProbe.Init()]);
+        var extracted = LightingComponents.ExtractFromWorld(world, cameraPosition: new Vector3(12f, 0f, 0f));
+
+        Assert.Equal(11f, BitConverter.ToSingle(extracted.Lights, 16));
+        Assert.Equal(3f, extracted.PostProcess?.Exposure);
+        Assert.Equal(12f, Assert.Single(extracted.ReflectionProbes).WorldPosition.X);
+    }
+
+    [Fact]
+    public async Task AnErrorInAResourceTheLightingReadsReachesTheCaller()
+    {
+        ResourceDefinition[] read =
+        [
+            SceneLightingResources.SceneLighting,
+            VisibilityComponents.RenderHidden,
+            CoreResources.Assets,
+            ReflectionProbeRuntimeStore.Resource,
+            RenderViews.Resource,
+        ];
+        foreach (var resource in read)
+        {
+            await using var app = CreateApp();
+            await app.StartAsync();
+            app.World.Spawn(VolumeComponents.Volume.Init(), LightingComponents.PostProcess.Init());
+            app.World.Spawn(LightingComponents.SkyEnvironment.Init(("mode", "hdri"), ("envMap", 1u)));
+            var good = app.World.GetObjectResource<object>(resource);
+            app.World.InsertObjectResource<object>(resource, "something else");
+            Assert.True(
+                Record.Exception(() => LightingComponents.ExtractFromWorld(app.World)) is InvalidCastException,
+                $"{resource.Id} was read as if it were missing.");
+            app.World.InsertObjectResource<object?>(resource, good);
+        }
+    }
+
+    [Fact]
+    public async Task LightsPastTheLimitAreReportedOnceWithTheirNumber()
+    {
+        await using var app = CreateApp();
+        await app.StartAsync();
+        void SpawnLights(int count)
+        {
+            for (var i = 0; i < count; i++) app.World.Spawn(LightingComponents.PointLight.Init());
+        }
+        string[] Warnings() => app.Log.Read(minLevel: LogLevel.Warn).Records.Select(static r => r.Message).ToArray();
+
+        SpawnLights(256);
+        app.Step(1.0 / 60.0);
+        Assert.Empty(Warnings());
+
+        SpawnLights(3);
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+        SpawnLights(1);
+        app.Step(1.0 / 60.0);
+        Assert.Equal(["3 of 259 lights are not drawn: a Scene draws at most 256, the first ones by Entity."], Warnings());
+        Assert.Equal(256, app.World.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting)!.LightCount);
+    }
+
+    [Theory]
+    [InlineData(3f, -3f, MathF.PI)]
+    [InlineData(-3f, 3f, MathF.PI)]
+    [InlineData(0.5f, 1.5f, 1f)]
+    [InlineData(1f, 1f + 2f * MathF.Tau, 1f)]
+    public void ASkyBlendTurnsTheShortWay(float from, float to, float halfway)
+    {
+        var angle = LightingComponents.BlendSky(
+            SkySettings.Default with { EnvRotation = from },
+            SkySettings.Default with { EnvRotation = to },
+            0.5f).EnvRotation;
+        Assert.Equal(MathF.Cos(halfway), MathF.Cos(angle), 4);
+        Assert.Equal(MathF.Sin(halfway), MathF.Sin(angle), 4);
     }
 
     private sealed class MinimalCpuHost : IHost

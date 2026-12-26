@@ -585,7 +585,7 @@ public sealed class CacheCodeDocumentTests
             lease.Size(800, 600);
             lease.View(LeaseCamera);
             lease.Mode("lit");
-            lease.Grid(true);
+            lease.Grid("xz");
             lease.Screen(2.0, 40.0, bottom: 64.0);
         }
 

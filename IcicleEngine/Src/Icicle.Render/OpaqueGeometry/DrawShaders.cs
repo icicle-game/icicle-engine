@@ -404,6 +404,7 @@ struct Outline {
 
     private const string TransparentImportsWesl = """
 import icicle_draw::{view, instances, picked_vertex, surface_input, sun_shadow, Varyings};
+import icicle_view::distance_fog;
 import icicle_draw::surface_light::{light_surface, sun_light};
 import icicle_draw::view_mode::{mode_unlit, mode_lighting, neutral_lit};
 import icicle_material_table::header;
@@ -415,26 +416,6 @@ import icicle::gi::{set_hemisphere, lightmap_has_direct};
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
   return picked_vertex(v, i, view.clip_from_world);
-}
-
-fn apply_transparent_fog(rgb: vec3f, alpha_eff: f32, world_pos: vec3f, additive: bool) -> vec3f {
-  let fog_mode = view.mode.z;
-  if (fog_mode == 0u) { return rgb; }
-  let dist = length(world_pos - view.camera.xyz);
-  var fog_factor = 0.0;
-  if (fog_mode == 1u) {
-    let fog_start = view.ground.w;
-    let fog_end = view.shadow.w;
-    fog_factor = saturate((dist - fog_start) / max(fog_end - fog_start, 1e-4));
-  } else {
-    let fd = dist * view.frame.w;
-    fog_factor = 1.0 - exp(-(fd * fd));
-  }
-  if (additive) {
-    return rgb * (1.0 - fog_factor);
-  }
-  let fog_color = vec3f(view.sun_direction.w, view.sun_color.w, view.sky.w);
-  return mix(rgb, fog_color * alpha_eff, fog_factor);
 }
 
 fn shade_transparent(in: Varyings, front: bool) -> vec4f {
@@ -467,7 +448,7 @@ fn shade_transparent(in: Varyings, front: bool) -> vec4f {
     a = saturate(c.a);
     rgb = select(c.rgb * a, c.rgb, model_resolve_premultiplied);
   }
-  rgb = apply_transparent_fog(max(rgb, vec3f(0.0)), a, in.world, h.additive);
+  rgb = distance_fog(view, max(rgb, vec3f(0.0)), a, in.world, h.additive);
   return vec4f(max(rgb, vec3f(0.0)), select(a, 0.0, h.additive));
 }
 

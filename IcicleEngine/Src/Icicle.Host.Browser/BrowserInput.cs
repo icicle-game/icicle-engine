@@ -10,8 +10,6 @@ namespace Icicle.Host.Browser;
 /// </summary>
 public sealed class BrowserInput : IHostInput, IDisposable
 {
-    public const double PasteWaitMs = 1000.0;
-
     private readonly IBrowserBridge _bridge;
     private readonly HashSet<string> _attachedWindows = new(StringComparer.Ordinal);
     private byte[] _binScratch = new byte[4096];
@@ -212,7 +210,7 @@ public sealed class BrowserInput : IHostInput, IDisposable
     public Task<string> ReadClipboardAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var pasted = _bridge.InputTakeRecentPaste(PasteWaitMs);
+        var pasted = _bridge.InputTakeRecentPaste();
         return pasted is not null ? Task.FromResult(pasted) : _bridge.ClipboardReadTextAsync();
     }
 

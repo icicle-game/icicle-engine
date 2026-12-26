@@ -38,7 +38,7 @@ public sealed class WindowLease : RenderLease
     private readonly LeaseSlot<(int Width, int Height)> _size = new();
     private readonly LeaseSlot<CameraKey> _view = new();
     private readonly LeaseSlot<string> _mode = new();
-    private readonly LeaseSlot<bool> _grid = new();
+    private readonly LeaseSlot<string> _grid = new();
     private readonly LeaseSlot<ScreenKey> _screen = new();
     private bool _wantEnabled = true;
 
@@ -103,13 +103,14 @@ public sealed class WindowLease : RenderLease
         });
     }
 
-    public void Grid(bool visible)
+    /// <summary>Draws the Ground Grid in <paramref name="plane"/>, or none without one.</summary>
+    public void Grid(string? plane)
     {
         Ready();
-        _grid.Send(App, "render.set_grid", Window, visible, static (w, on) => new JsonObject
+        _grid.Send(App, "render.set_grid", Window, plane ?? string.Empty, static (w, p) => new JsonObject
         {
             ["window"] = w,
-            ["grid"] = on ? new JsonObject { ["plane"] = "xz" } : null,
+            ["grid"] = p.Length > 0 ? new JsonObject { ["plane"] = p } : null,
         });
     }
 

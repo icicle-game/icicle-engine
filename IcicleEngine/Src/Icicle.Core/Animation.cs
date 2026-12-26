@@ -316,58 +316,62 @@ public static class AnimationComponents
         // One bit per parameter that has a value of its own before the first evaluation. Only a value of 0 needs it.
         ("setParams", FieldSchema.U32));
 
-    private static readonly int AcGraphOff = AnimationControllerSchema.GetField("graph").WordOffset;
-    private static readonly int AcEnabledOff = AnimationControllerSchema.GetField("enabled").WordOffset;
-    private static readonly uint AcEnabledMask = AnimationControllerSchema.GetField("enabled").Field.Mask![0];
-    private static readonly int AcStateIndexOff = AnimationControllerSchema.GetField("stateIndex").WordOffset;
-    private static readonly uint AcStateIndexMask = AnimationControllerSchema.GetField("stateIndex").Field.Mask![0];
-    private static readonly int AcNextStateIndexOff = AnimationControllerSchema.GetField("nextStateIndex").WordOffset;
-    private static readonly uint AcNextStateIndexMask = AnimationControllerSchema.GetField("nextStateIndex").Field.Mask![0];
-    private static readonly int AcStateTimeOff = AnimationControllerSchema.GetField("stateTime").WordOffset;
-    private static readonly int AcTransTimeOff = AnimationControllerSchema.GetField("transitionTime").WordOffset;
-    private static readonly int AcTransDurOff = AnimationControllerSchema.GetField("transitionDuration").WordOffset;
-    private static readonly int AcParam0Off = AnimationControllerSchema.GetField("param0").WordOffset;
-    private static readonly int AcSetParamsOff = AnimationControllerSchema.GetField("setParams").WordOffset;
+    private static readonly ColumnField<uint> AcGraph = AnimationControllerSchema.Column<uint>("graph");
+    private static readonly ColumnField<uint> AcEnabled = AnimationControllerSchema.Column<uint>("enabled");
+    private static readonly ColumnField<int> AcStateIndex = AnimationControllerSchema.Column<int>("stateIndex");
+    private static readonly ColumnField<int> AcNextStateIndex = AnimationControllerSchema.Column<int>("nextStateIndex");
+    private static readonly ColumnField<float> AcStateTime = AnimationControllerSchema.Column<float>("stateTime");
+    private static readonly ColumnField<float> AcTransitionTime = AnimationControllerSchema.Column<float>("transitionTime");
+    private static readonly ColumnField<float> AcTransitionDuration = AnimationControllerSchema.Column<float>("transitionDuration");
+    private static readonly ColumnField<float> AcParam0 = AnimationControllerSchema.Column<float>("param0");
+    private static readonly ColumnField<float> AcParam1 = AnimationControllerSchema.Column<float>("param1");
+    private static readonly ColumnField<float> AcParam2 = AnimationControllerSchema.Column<float>("param2");
+    private static readonly ColumnField<float> AcParam3 = AnimationControllerSchema.Column<float>("param3");
+    private static readonly ColumnField<float> AcParam4 = AnimationControllerSchema.Column<float>("param4");
+    private static readonly ColumnField<float> AcParam5 = AnimationControllerSchema.Column<float>("param5");
+    private static readonly ColumnField<float> AcParam6 = AnimationControllerSchema.Column<float>("param6");
+    private static readonly ColumnField<float> AcParam7 = AnimationControllerSchema.Column<float>("param7");
+    private static readonly ColumnField<uint> AcSetParams = AnimationControllerSchema.Column<uint>("setParams");
 
     public static ComponentDefinition<AnimationControllerData> AnimationController { get; } = ComponentDefinition.Define(
         "icicle.AnimationController",
         AnimationControllerSchema,
         requires: [AnimationPlayer],
-        readRow: static (words, baseWord) => new AnimationControllerData(
-            words[baseWord + AcGraphOff],
-            words[baseWord + AcEnabledOff] ^ AcEnabledMask,
-            unchecked((int)(words[baseWord + AcStateIndexOff] ^ AcStateIndexMask)),
-            unchecked((int)(words[baseWord + AcNextStateIndexOff] ^ AcNextStateIndexMask)),
-            BitConverter.UInt32BitsToSingle(words[baseWord + AcStateTimeOff]),
-            BitConverter.UInt32BitsToSingle(words[baseWord + AcTransTimeOff]),
-            BitConverter.UInt32BitsToSingle(words[baseWord + AcTransDurOff]),
-            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off]),
-            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 1]),
-            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 2]),
-            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 3]),
-            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 4]),
-            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 5]),
-            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 6]),
-            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 7]),
-            words[baseWord + AcSetParamsOff]),
-        writeRow: static (Span<uint> words, int baseWord, in AnimationControllerData v) =>
+        readRow: static (words, row) => new AnimationControllerData(
+            AcGraph.Read(words, row),
+            AcEnabled.Read(words, row),
+            AcStateIndex.Read(words, row),
+            AcNextStateIndex.Read(words, row),
+            AcStateTime.Read(words, row),
+            AcTransitionTime.Read(words, row),
+            AcTransitionDuration.Read(words, row),
+            AcParam0.Read(words, row),
+            AcParam1.Read(words, row),
+            AcParam2.Read(words, row),
+            AcParam3.Read(words, row),
+            AcParam4.Read(words, row),
+            AcParam5.Read(words, row),
+            AcParam6.Read(words, row),
+            AcParam7.Read(words, row),
+            AcSetParams.Read(words, row)),
+        writeRow: static (Span<uint> words, int row, in AnimationControllerData v) =>
         {
-            words[baseWord + AcGraphOff] = v.Graph;
-            words[baseWord + AcEnabledOff] = v.Enabled ^ AcEnabledMask;
-            words[baseWord + AcStateIndexOff] = unchecked((uint)v.StateIndex) ^ AcStateIndexMask;
-            words[baseWord + AcNextStateIndexOff] = unchecked((uint)v.NextStateIndex) ^ AcNextStateIndexMask;
-            words[baseWord + AcStateTimeOff] = FieldSchema.FloatToCanonicalBits(v.StateTime);
-            words[baseWord + AcTransTimeOff] = FieldSchema.FloatToCanonicalBits(v.TransitionTime);
-            words[baseWord + AcTransDurOff] = FieldSchema.FloatToCanonicalBits(v.TransitionDuration);
-            words[baseWord + AcParam0Off] = FieldSchema.FloatToCanonicalBits(v.Param0);
-            words[baseWord + AcParam0Off + 1] = FieldSchema.FloatToCanonicalBits(v.Param1);
-            words[baseWord + AcParam0Off + 2] = FieldSchema.FloatToCanonicalBits(v.Param2);
-            words[baseWord + AcParam0Off + 3] = FieldSchema.FloatToCanonicalBits(v.Param3);
-            words[baseWord + AcParam0Off + 4] = FieldSchema.FloatToCanonicalBits(v.Param4);
-            words[baseWord + AcParam0Off + 5] = FieldSchema.FloatToCanonicalBits(v.Param5);
-            words[baseWord + AcParam0Off + 6] = FieldSchema.FloatToCanonicalBits(v.Param6);
-            words[baseWord + AcParam0Off + 7] = FieldSchema.FloatToCanonicalBits(v.Param7);
-            words[baseWord + AcSetParamsOff] = v.SetParams;
+            AcGraph.Write(words, row, v.Graph);
+            AcEnabled.Write(words, row, v.Enabled);
+            AcStateIndex.Write(words, row, v.StateIndex);
+            AcNextStateIndex.Write(words, row, v.NextStateIndex);
+            AcStateTime.Write(words, row, v.StateTime);
+            AcTransitionTime.Write(words, row, v.TransitionTime);
+            AcTransitionDuration.Write(words, row, v.TransitionDuration);
+            AcParam0.Write(words, row, v.Param0);
+            AcParam1.Write(words, row, v.Param1);
+            AcParam2.Write(words, row, v.Param2);
+            AcParam3.Write(words, row, v.Param3);
+            AcParam4.Write(words, row, v.Param4);
+            AcParam5.Write(words, row, v.Param5);
+            AcParam6.Write(words, row, v.Param6);
+            AcParam7.Write(words, row, v.Param7);
+            AcSetParams.Write(words, row, v.SetParams);
         });
 
     private static readonly ComponentSchema AnimationLayersSchema = ComponentSchema.Create(
@@ -1366,11 +1370,9 @@ public static class AnimationPlugin
     public const string TwoBoneIkSystemId = "icicle.ik.twoBone";
     public const string FabrikIkSystemId = "icicle.ik.fabrik";
 
-    private static readonly int TargetPlayerOff = AnimationComponents.AnimationTarget.Schema.GetField("player").WordOffset;
-    private static readonly uint TargetPlayerMask0 = AnimationComponents.AnimationTarget.Schema.GetField("player").Field.Mask is { } pm ? pm[0] : 0u;
-    private static readonly uint TargetPlayerMask1 = AnimationComponents.AnimationTarget.Schema.GetField("player").Field.Mask is { } pm ? pm[1] : 0u;
-    private static readonly int TargetIdOff = AnimationComponents.AnimationTarget.Schema.GetField("id").WordOffset;
-    private static readonly int ChildOfParentOff = CoreComponents.ChildOf.Schema.GetField("parent").WordOffset;
+    private static readonly ColumnField<Entity> TargetPlayer = AnimationComponents.AnimationTarget.Schema.Column<Entity>("player");
+    private static readonly ColumnField<uint> TargetId = AnimationComponents.AnimationTarget.Schema.Column<uint>("id");
+    private static readonly ColumnField<Entity> ChildOfParent = CoreComponents.ChildOf.Schema.Column<Entity>("parent");
 
     private struct BlendEntry
     {
@@ -1712,17 +1714,12 @@ public static class AnimationPlugin
 
                 for (var row = from; row < to; row++)
                 {
-                    var pAt = row * tStride + TargetPlayerOff;
-                    var curPlayer = new Entity((tWords[pAt] ^ TargetPlayerMask0) | ((ulong)(tWords[pAt + 1] ^ TargetPlayerMask1) << 32));
+                    var curPlayer = TargetPlayer.Read(tWords, row * tStride);
                     if (!curPlayer.IsNone && curPlayer == lastValidPlayer) continue;
                     var player = BindPlayer(ref links, entities[row], curPlayer);
                     // With no Player at or above it, a target keeps what it holds.
                     if (player.IsNone) continue;
-                    if (player != curPlayer)
-                    {
-                        tWords[pAt] = (uint)(player.Raw & 0xFFFF_FFFFUL) ^ TargetPlayerMask0;
-                        tWords[pAt + 1] = (uint)(player.Raw >> 32) ^ TargetPlayerMask1;
-                    }
+                    if (player != curPlayer) TargetPlayer.Write(tWords, row * tStride, player);
                     lastValidPlayer = player;
                 }
             });
@@ -1761,9 +1758,7 @@ public static class AnimationPlugin
         public Entity ParentOf(Entity entity)
         {
             if (!parents.Locate(entity, ref _at) || _at.Chunk is null) return Entity.None;
-            var col = _at.Chunk.GetColumn(_at.Chunk.Archetype.ChildOfSlot);
-            var at = _at.Row * col.StrideWords + ChildOfParentOff;
-            return new Entity(col.Words[at] | ((ulong)col.Words[at + 1] << 32));
+            return _at.Chunk.GetColumn(_at.Chunk.Archetype.ChildOfSlot).Get(ChildOfParent, _at.Row);
         }
     }
 
@@ -2639,10 +2634,7 @@ public static class AnimationPlugin
                     for (var row = from; row < to; row++)
                     {
                         var tBase = row * tStride;
-                        var pAt = tBase + TargetPlayerOff;
-                        var playerEntity = new Entity(
-                            (tWords[pAt] ^ TargetPlayerMask0) |
-                            ((ulong)(tWords[pAt + 1] ^ TargetPlayerMask1) << 32));
+                        var playerEntity = TargetPlayer.Read(tWords, tBase);
                         if (playerEntity.IsNone)
                         {
                             if (compStore.HasEntries && compStore.TryGet(entities[row], out var orphanedRest))
@@ -2738,7 +2730,7 @@ public static class AnimationPlugin
                             continue;
                         }
 
-                        var targetId = tWords[tBase + TargetIdOff];
+                        var targetId = TargetId.Read(tWords, tBase);
 
                         // Unchanged fast path: single active base clip and no overlay layers.
                         if (!hasActiveLayers && activeCount == 1)

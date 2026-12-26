@@ -9,10 +9,7 @@ public static class PhysicsVolumes
     public const string ApplySystemId = "icicle.physics.volumes";
     public const string BlockingSystemId = "icicle.physics.blocking_volumes";
 
-    internal readonly record struct ActivePhysicsVolume(
-        Entity Entity,
-        VolumeData Volume,
-        float[] Matrix,
+    internal readonly record struct PhysicsVolumeData(
         Vector3 Gravity,
         float GravityScale,
         float LinearDrag,
@@ -22,39 +19,28 @@ public static class PhysicsVolumes
         PhysicsVolumeFlags Flags,
         uint FilterMask);
 
-    private static readonly int TfTransOff = CoreComponents.Transform.Schema.GetField("translation").WordOffset;
-    private static readonly int RbKindOff = PhysicsComponents.RigidBody.Schema.GetField("kind").WordOffset;
-    private static readonly int RbLinDampOff = PhysicsComponents.RigidBody.Schema.GetField("linearDamping").WordOffset;
-    private static readonly uint RbLinDampMask = PhysicsComponents.RigidBody.Schema.GetField("linearDamping").Field.Mask![0];
-    private static readonly int RbAngDampOff = PhysicsComponents.RigidBody.Schema.GetField("angularDamping").WordOffset;
-    private static readonly uint RbAngDampMask = PhysicsComponents.RigidBody.Schema.GetField("angularDamping").Field.Mask![0];
-    private static readonly int RbGravScaleOff = PhysicsComponents.RigidBody.Schema.GetField("gravityScale").WordOffset;
-    private static readonly uint RbGravScaleMask = PhysicsComponents.RigidBody.Schema.GetField("gravityScale").Field.Mask![0];
-    private static readonly int ColLayersOff = PhysicsComponents.Collider.Schema.GetField("layers").WordOffset;
-    private static readonly int Col2LayersOff = PhysicsComponents.Collider2D.Schema.GetField("layers").WordOffset;
-    private static readonly uint ColLayersMask = PhysicsComponents.Collider.Schema.GetField("layers").Field.Mask![0];
-    private static readonly int CcLayersOff = PhysicsComponents.CharacterController.Schema.GetField("layers").WordOffset;
-    private static readonly uint CcLayersMask = PhysicsComponents.CharacterController.Schema.GetField("layers").Field.Mask![0];
+    private static readonly ColumnField<uint> ColliderLayers = PhysicsComponents.Collider.Schema.Column<uint>("layers");
+    private static readonly ColumnField<uint> Collider2DLayers = PhysicsComponents.Collider2D.Schema.Column<uint>("layers");
 
-    private static float[] MatrixOf(RowCursor row)
+    private static bool ReadPhysicsVolume(Chunk chunk, int row, out PhysicsVolumeData data)
     {
-        var m = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
-        for (var i = 0; i < 12; i++)
-        {
-            if (m[i] != 0f) return m;
-        }
-        var tr = row.GetField<float[]>(CoreComponents.Transform, "translation");
-        var rot = row.GetField<float[]>(CoreComponents.Transform, "rotation");
-        var sc = row.GetField<float[]>(CoreComponents.Transform, "scale");
-        return TransformMath.GlobalMatrix(new TransformData(
-            new Vector3(tr[0], tr[1], tr[2]),
-            new Vector4(rot[0], rot[1], rot[2], rot[3]),
-            new Vector3(sc[0], sc[1], sc[2])));
+        chunk.TryGetColumn(PhysicsComponents.PhysicsVolume, out var column);
+        var pv = PhysicsComponents.PhysicsVolume.Schema.ReadRecord(column.Words, row * column.StrideWords);
+        var g = (float[])pv["gravity"]!;
+        var f = (float[])pv["force"]!;
+        data = new PhysicsVolumeData(
+            new Vector3(g[0], g[1], g[2]),
+            (float)pv["gravityScale"]!,
+            (float)pv["linearDrag"]!,
+            (float)pv["angularDrag"]!,
+            new Vector3(f[0], f[1], f[2]),
+            (float)pv["buoyancy"]!,
+            (PhysicsVolumeFlags)(uint)pv["flags"]!,
+            (uint)pv["filterMask"]!);
+        return true;
     }
 
     private static float Lerp(float a, float b, float t) => a + (b - a) * t;
-
-    private static float F32(Span<uint> words, int at, uint mask) => BitConverter.UInt32BitsToSingle(words[at] ^ mask);
 
     private static void EvaluateBodies(
         PhysicsSyncState sync,
@@ -64,34 +50,32 @@ public static class PhysicsVolumes
         int to,
         ComponentDefinition rbDef,
         ComponentDefinition colDef,
-        int layersOff,
+        in ColumnField<uint> layersField,
         bool planar)
     {
         if (!chunk.TryGetColumn(rbDef, out var rbCol) || !chunk.TryGetColumn(CoreComponents.Transform, out var tfCol)) return;
         var hasCol = chunk.TryGetColumn(colDef, out var colCol);
-        var rbWords = rbCol.Words;
-        var tfFloats = tfCol.Floats;
         var entities = chunk.Entities;
         var active = sync.ActiveVolumes;
         for (var row = from; row < to; row++)
         {
-            var rb = row * rbCol.StrideWords;
-            if (rbWords[rb + RbKindOff] != (uint)RigidBodyKind.Dynamic) continue;
-            var layers = hasCol ? colCol.Words[row * colCol.StrideWords + layersOff] ^ ColLayersMask : PhysicsConstants.AllLayers;
-            var tf = row * tfCol.StrideWords + TfTransOff;
-            var pos = new Vector3(tfFloats[tf], tfFloats[tf + 1], planar ? 0f : tfFloats[tf + 2]);
+            if (rbCol.Get(PhysicsStep.RbKind, row) != (uint)RigidBodyKind.Dynamic) continue;
+            var layers = hasCol ? colCol.Get(layersField, row) : PhysicsConstants.AllLayers;
+            var pos = tfCol.Get(PhysicsStep.TfTranslation, row);
+            if (planar) pos.Z = 0f;
 
-            var baseGravScale = F32(rbWords, rb + RbGravScaleOff, RbGravScaleMask);
+            var baseGravScale = rbCol.Get(PhysicsStep.RbGravityScale, row);
             var effGrav = wg * baseGravScale;
             var extraAccel = Vector3.Zero;
             var linDrag = 0f;
             var angDrag = 0f;
             var touched = false;
 
-            foreach (var av in active)
+            foreach (var volume in active)
             {
+                var av = volume.Data;
                 if ((layers & av.FilterMask) == 0u) continue;
-                var w = (float)VolumeMath.EvaluateVolumeWeight(pos, av.Matrix, av.Volume);
+                var w = (float)volume.WeightAt(pos);
                 if (w <= 0f) continue;
                 touched = true;
                 var targetGrav = (av.Flags & PhysicsVolumeFlags.OverrideGravity) != 0
@@ -110,8 +94,8 @@ public static class PhysicsVolumes
             if (!touched) continue;
             sync.VolumeOverrides[entities[row]] = new BodyDynamicProperties(
                 GravityScale: baseGravScale,
-                LinearDamping: MathF.Max(0f, F32(rbWords, rb + RbLinDampOff, RbLinDampMask) + linDrag),
-                AngularDamping: MathF.Max(0f, F32(rbWords, rb + RbAngDampOff, RbAngDampMask) + angDrag),
+                LinearDamping: MathF.Max(0f, rbCol.Get(PhysicsStep.RbLinearDamping, row) + linDrag),
+                AngularDamping: MathF.Max(0f, rbCol.Get(PhysicsStep.RbAngularDamping, row) + angDrag),
                 OverrideGravity: true,
                 CustomGravity: effGrav,
                 ExtraAcceleration: extraAccel);
@@ -121,23 +105,23 @@ public static class PhysicsVolumes
     private static void EvaluateCharacters(PhysicsSyncState sync, Vector3 wg, Chunk chunk, int from, int to, ComponentDefinition ccDef, bool planar)
     {
         if (!chunk.TryGetColumn(ccDef, out var ccCol) || !chunk.TryGetColumn(CoreComponents.Transform, out var tfCol)) return;
-        var tfFloats = tfCol.Floats;
         var entities = chunk.Entities;
         var active = sync.ActiveVolumes;
         for (var row = from; row < to; row++)
         {
-            var layers = ccCol.Words[row * ccCol.StrideWords + CcLayersOff] ^ CcLayersMask;
-            var tf = row * tfCol.StrideWords + TfTransOff;
-            var pos = new Vector3(tfFloats[tf], tfFloats[tf + 1], planar ? 0f : tfFloats[tf + 2]);
+            var layers = ccCol.Get(PhysicsStep.CcLayers, row);
+            var pos = tfCol.Get(PhysicsStep.TfTranslation, row);
+            if (planar) pos.Z = 0f;
 
             var accel = Vector3.Zero;
             var linDrag = 0f;
             var touched = false;
-            foreach (var av in active)
+            foreach (var volume in active)
             {
+                var av = volume.Data;
                 if ((av.Flags & PhysicsVolumeFlags.AffectCharacters) == 0) continue;
                 if ((layers & av.FilterMask) == 0u) continue;
-                var w = (float)VolumeMath.EvaluateVolumeWeight(pos, av.Matrix, av.Volume);
+                var w = (float)volume.WeightAt(pos);
                 if (w <= 0f) continue;
                 touched = true;
                 if ((av.Flags & PhysicsVolumeFlags.Fluid) != 0 && av.Buoyancy > 0f)
@@ -167,10 +151,10 @@ public static class PhysicsVolumes
         {
             ["state"] = SystemParam.Res(PhysicsResources.SyncState),
             ["gravity"] = SystemParam.Res(PhysicsResources.Gravity),
+            ["hierarchy"] = SystemParam.Hierarchy(),
             ["volumes"] = SystemParam.Query([
                 QueryTerm.Read(PhysicsComponents.PhysicsVolume),
                 QueryTerm.Read(VolumeComponents.Volume),
-                QueryTerm.Read(CoreComponents.GlobalTransform),
                 QueryTerm.Read(CoreComponents.Transform),
             ]),
             ["bodies"] = SystemParam.Query([
@@ -200,43 +184,15 @@ public static class PhysicsVolumes
             var volQuery = ctx.Query("volumes");
             if (!volQuery.Any()) return;
 
-            var active = sync.ActiveVolumes;
-            active.Clear();
-            volQuery.ForEach((e, r) =>
-            {
-                var vol = VolumeData.FromRecord(r.Read(VolumeComponents.Volume)!);
-                if (!vol.IsEnabled) return;
-                var pv = r.Read(PhysicsComponents.PhysicsVolume)!;
-                var g = (float[])pv["gravity"]!;
-                var f = (float[])pv["force"]!;
-                active.Add(new ActivePhysicsVolume(
-                    e,
-                    vol,
-                    MatrixOf(r),
-                    new Vector3(g[0], g[1], g[2]),
-                    (float)pv["gravityScale"]!,
-                    (float)pv["linearDrag"]!,
-                    (float)pv["angularDrag"]!,
-                    new Vector3(f[0], f[1], f[2]),
-                    (float)pv["buoyancy"]!,
-                    (PhysicsVolumeFlags)(uint)pv["flags"]!,
-                    (uint)pv["filterMask"]!));
-            });
+            sync.ActiveVolumes = VolumeMath.Collect<PhysicsVolumeData>(volQuery, ReadPhysicsVolume, now: true);
+            if (sync.ActiveVolumes.Count == 0) return;
 
-            if (active.Count == 0) return;
-            active.Sort(static (a, b) =>
-            {
-                var c = a.Volume.Priority.CompareTo(b.Volume.Priority);
-                return c != 0 ? c : a.Entity.Raw.CompareTo(b.Entity.Raw);
-            });
-
-            var wgArr = (float[])ctx.ReadResource("gravity")["value"]!;
-            var wg = new Vector3(wgArr[0], wgArr[1], wgArr[2]);
+            var wg = PhysicsStep.GravityValue.Read(ctx.ReadResourceWords("gravity"), 0);
 
             ctx.Query("bodies").ForEachChunk((chunk, from, to) =>
-                EvaluateBodies(sync, wg, chunk, from, to, PhysicsComponents.RigidBody, PhysicsComponents.Collider, ColLayersOff, false));
+                EvaluateBodies(sync, wg, chunk, from, to, PhysicsComponents.RigidBody, PhysicsComponents.Collider, ColliderLayers, false));
             ctx.Query("bodies2d").ForEachChunk((chunk, from, to) =>
-                EvaluateBodies(sync, wg, chunk, from, to, PhysicsComponents.RigidBody2D, PhysicsComponents.Collider2D, Col2LayersOff, true));
+                EvaluateBodies(sync, wg, chunk, from, to, PhysicsComponents.RigidBody2D, PhysicsComponents.Collider2D, Collider2DLayers, true));
             ctx.Query("characters").ForEachChunk((chunk, from, to) =>
                 EvaluateCharacters(sync, wg, chunk, from, to, PhysicsComponents.CharacterController, false));
             ctx.Query("characters2d").ForEachChunk((chunk, from, to) =>
@@ -350,49 +306,24 @@ public static class PhysicsVolumes
         return poly;
     }
 
+    private static readonly QuerySpec NavBounds = new([QueryTerm.Read(VolumeComponents.Volume)], new QueryFilter(With: [PhysicsComponents.NavBoundsVolume]));
+    private static readonly QuerySpec NavModifiers = new([QueryTerm.Read(VolumeComponents.Volume), QueryTerm.Read(PhysicsComponents.NavModifierVolume)]);
+
+    private static bool ReadExcludes(Chunk chunk, int row, out bool excludes)
+    {
+        chunk.TryGetColumn(PhysicsComponents.NavModifierVolume, out var column);
+        var record = PhysicsComponents.NavModifierVolume.Schema.ReadRecord(column.Words, row * column.StrideWords);
+        excludes = string.Equals((string)record["mode"]!, "exclude", StringComparison.Ordinal);
+        return true;
+    }
+
     /// <summary>Clips and filters world-space triangle floats against enabled <c>NavBoundsVolume</c> and <c>NavModifierVolume</c> entities.</summary>
     public static float[] FilterNavTrianglesByVolumes(World world, ReadOnlySpan<float> raw)
     {
         ArgumentNullException.ThrowIfNull(world);
-        var bounds = new List<(Entity Entity, VolumeData Volume, float[] Matrix)>();
-        var modifiers = new List<(Entity Entity, VolumeData Volume, float[] Matrix, bool Exclude)>();
-
-        foreach (var arch in world.Archetypes)
-        {
-            if (!arch.Has(VolumeComponents.Volume)) continue;
-            var isBound = arch.Has(PhysicsComponents.NavBoundsVolume);
-            var isMod = arch.Has(PhysicsComponents.NavModifierVolume);
-            if (!isBound && !isMod) continue;
-
-            foreach (var chunk in arch.Chunks)
-            {
-                foreach (var e in chunk.Entities)
-                {
-                    var vRec = world.Get(e, VolumeComponents.Volume);
-                    if (vRec is null) continue;
-                    var vol = VolumeData.FromRecord(vRec);
-                    if (!vol.IsEnabled) continue;
-                    var mat = VolumeMath.MatrixOf(world, e);
-                    if (isBound) bounds.Add((e, vol, mat));
-                    if (isMod)
-                    {
-                        var mRec = world.Get(e, PhysicsComponents.NavModifierVolume);
-                        if (mRec is not null)
-                        {
-                            modifiers.Add((e, vol, mat, string.Equals((string)mRec["mode"]!, "exclude", StringComparison.Ordinal)));
-                        }
-                    }
-                }
-            }
-        }
-
+        var bounds = VolumeMath.Collect<bool>(world.Query(NavBounds), static (_, _, out any) => any = true, now: true);
+        var modifiers = VolumeMath.Collect<bool>(world.Query(NavModifiers), ReadExcludes, now: true);
         if (bounds.Count == 0 && modifiers.Count == 0) return raw.ToArray();
-        bounds.Sort(static (x, y) => x.Entity.Raw.CompareTo(y.Entity.Raw));
-        modifiers.Sort(static (x, y) =>
-        {
-            var c = x.Volume.Priority.CompareTo(y.Volume.Priority);
-            return c != 0 ? c : x.Entity.Raw.CompareTo(y.Entity.Raw);
-        });
 
         List<float> bounded;
         if (bounds.Count == 0 || bounds.Any(static b => b.Volume.IsUnbound))
@@ -408,7 +339,7 @@ public static class PhysicsVolumes
                 var a = new Vector3(raw[i], raw[i + 1], raw[i + 2]);
                 var b = new Vector3(raw[i + 3], raw[i + 4], raw[i + 5]);
                 var c = new Vector3(raw[i + 6], raw[i + 7], raw[i + 8]);
-                foreach (var (_, vol, mat) in bounds)
+                foreach (var (_, vol, mat, _) in bounds)
                 {
                     if (string.Equals(vol.Shape, "box", StringComparison.Ordinal))
                     {

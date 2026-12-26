@@ -1,6 +1,3 @@
-using System.ComponentModel;
-using System.Diagnostics;
-using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Host.Browser;
 using Icicle.Host.Desktop;
@@ -40,7 +37,7 @@ public abstract class HostAudioContractTests
 
     protected void Play(int voice, int clip) => Audio.PlayVoice(voice, new AudioVoiceParams(clip, 1f, 1f, true, 0f, false));
 
-    private void AssertNotLoaded(int clip) => Assert.Throws<InvalidOperationException>(() => Play(99, clip));
+    protected void AssertNotLoaded(int clip) => Assert.Throws<InvalidOperationException>(() => Play(99, clip));
 
     private string? FailureOfLoading(int clip, byte[] bytes)
     {
@@ -146,21 +143,31 @@ public sealed class DesktopAudioContractTests : HostAudioContractTests, IDisposa
 }
 
 /// <summary>Runs <see cref="BrowserAudio"/> on the shipped <c>icicle-browser.js</c> in Node, over a stand-in for the browser's Web Audio.</summary>
-public sealed class BrowserAudioContractTests : HostAudioContractTests, IDisposable
+public abstract class BrowserAudioContractTests : HostAudioContractTests, IDisposable
 {
-    private readonly NodeAudioBridge _node = new();
+    private protected readonly NodeBridge _node;
 
-    public BrowserAudioContractTests() => Audio = new BrowserAudio(_node);
+    private protected BrowserAudioContractTests(bool threaded)
+    {
+        _node = new NodeBridge(threaded);
+        Audio = new BrowserAudio(_node);
+    }
 
     protected override IHostAudio Audio { get; }
 
-    protected override void Settle() => _node.Settle();
+    protected override void Settle() => _node.Page("return audio.settle()");
 
     public void Dispose()
     {
         Audio.Dispose();
         _node.Dispose();
     }
+
+    /// <summary>The sources that are playing: their rate, the size of the file they were decoded from, and the nodes after them.</summary>
+    private IReadOnlyList<(float Rate, int Bytes, string Path)> Playing() =>
+        [.. _node.Page("return audio.playing()")!.AsArray().Select(static v => ((float)v!["rate"]!.GetValue<double>(), v["bytes"]!.GetValue<int>(), v["path"]!.GetValue<string>()))];
+
+    private double[] Numbers(string code) => [.. _node.Page(code)!.AsArray().Select(static v => (double)v!)];
 
     private void PlayWith(int voice, int clip, float pitch) => Audio.PlayVoice(voice, new AudioVoiceParams(clip, 1f, pitch, true, 0f, false));
 
@@ -177,7 +184,7 @@ public sealed class BrowserAudioContractTests : HostAudioContractTests, IDisposa
 
         Assert.Equal(
             [(1f, first.Length), (2f, second.Length)],
-            _node.Playing().Select(static v => (v.Rate, v.Bytes)).Order());
+            Playing().Select(static v => (v.Rate, v.Bytes)).Order());
     }
 
     [Fact]
@@ -189,7 +196,7 @@ public sealed class BrowserAudioContractTests : HostAudioContractTests, IDisposa
         Audio.StopVoice(10);
         Audio.UpdateVoice(11, new AudioVoiceUpdate(1f, 3f, true, false));
         Settle();
-        Assert.Equal(3f, Assert.Single(_node.Playing()).Rate);
+        Assert.Equal(3f, Assert.Single(Playing()).Rate);
     }
 
     [Theory]
@@ -213,9 +220,9 @@ public sealed class BrowserAudioContractTests : HostAudioContractTests, IDisposa
         Audio.LoadClip(1, Wav(), AudioFormat.Wav);
         Settle();
         PlayWith(10, 1, 0.02f);
-        Assert.Equal(0.02f, Assert.Single(_node.Playing()).Rate);
+        Assert.Equal(0.02f, Assert.Single(Playing()).Rate);
         Audio.UpdateVoice(10, new AudioVoiceUpdate(1f, 0f, true, false));
-        Assert.Equal(0.01f, Assert.Single(_node.Playing()).Rate);
+        Assert.Equal(0.01f, Assert.Single(Playing()).Rate);
     }
 
     [Fact]
@@ -224,125 +231,59 @@ public sealed class BrowserAudioContractTests : HostAudioContractTests, IDisposa
         Audio.LoadClip(1, Wav(), AudioFormat.Wav);
         Settle();
         Play(10, 1);
-        Assert.Equal("gain,gain,destination", Assert.Single(_node.Playing()).Path);
+        Assert.Equal("gain,gain,destination", Assert.Single(Playing()).Path);
 
         Audio.UpdateVoice(10, new AudioVoiceUpdate(1f, 1f, true, true, (1f, 2f, 3f)));
-        var spatial = Assert.Single(_node.Playing());
+        var spatial = Assert.Single(Playing());
         Assert.Equal("gain,panner(1,2,3),gain,destination", spatial.Path);
 
         Audio.UpdateVoice(10, new AudioVoiceUpdate(1f, 1f, true, false));
-        Assert.Equal("gain,gain,destination", Assert.Single(_node.Playing()).Path);
+        Assert.Equal("gain,gain,destination", Assert.Single(Playing()).Path);
+    }
+
+    [Fact]
+    public void ASpatialVoiceIsPlacedAndTheListenerHearsItFromItsOwnPlace()
+    {
+        Audio.LoadClip(1, Wav(), AudioFormat.Wav);
+        Settle();
+        Audio.PlayVoice(10, new AudioVoiceParams(1, 1f, 1f, true, 0f, true, (1f, 2f, 3f), RefDistance: 4f, MaxDistance: 50f, Rolloff: 0.5f));
+        Assert.Equal([4, 50, 0.5], Numbers("return audio.distances()"));
+
+        Audio.SetListener(new AudioListenerPose((1f, 2f, 3f), (4f, 5f, 6f), (7f, 8f, 9f), 0.25f));
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7, 8, 9, 0.25], Numbers("return audio.listener()"));
+    }
+
+    [Fact]
+    public void WithoutWebAudioTheClipsLoadAndTheVoicesAreSilent()
+    {
+        _node.Page("delete globalThis.AudioContext");
+        Audio.LoadClip(1, Wav(), AudioFormat.Wav);
+        Settle();
+        Play(10, 1);
+        Audio.UpdateVoice(10, new AudioVoiceUpdate(1f, 1f, true, true));
+        Audio.StopVoice(10);
+        Audio.Resume();
+        Assert.Equal(AudioBackendState.Headless, Audio.State);
+        Assert.Null(Audio.TakeClipFailure());
+        AssertNotLoaded(2);
+    }
+
+    [Fact]
+    public void TheStateFollowsThePageAndAKeyPressStartsTheSound()
+    {
+        Assert.Equal((AudioBackendState.Suspended, 48000), (Audio.State, Audio.SampleRate));
+        _node.Page("audio.startsAs('suspended', 44100)");
+        Audio.LoadClip(1, Wav(), AudioFormat.Wav);
+        Assert.Equal((AudioBackendState.Suspended, 44100), (Audio.State, Audio.SampleRate));
+
+        _node.Page("""fire(window, "keydown"); await audio.settle();""");
+        Assert.Equal(AudioBackendState.Running, Audio.State);
+        _node.Page("""document.hidden = true; fire(document, "visibilitychange"); await audio.settle();""");
+        Assert.Equal(AudioBackendState.Suspended, Audio.State);
     }
 }
 
-/// <summary>The audio part of the browser bridge, answered by <c>icicle-browser.js</c> in a Node process.</summary>
-internal sealed class NodeAudioBridge : BrowserHostTests.FakeBrowserBridge, IBrowserBridge, IDisposable
-{
-    // Decodes finish only when asked to, the latest first: a browser promises no order between two of them.
-    private const string Rig = """
-        import { createInterface } from "node:readline";
-        class Param {
-          #v = 0;
-          get value() { return this.#v; }
-          set value(v) { if (!Number.isFinite(v)) throw new TypeError("The provided float value is non-finite."); this.#v = Math.fround(v); }
-        }
-        const live = new Set(), decodes = [];
-        class AudioNode {
-          constructor(kind) { this.kind = kind; this.out = undefined; }
-          connect(node) { this.out = node; return node; }
-          disconnect() { this.out = undefined; }
-        }
-        class Source extends AudioNode {
-          constructor() { super("source"); this.playbackRate = new Param(); }
-          start() { live.add(this); }
-          stop() { live.delete(this); }
-        }
-        globalThis.AudioContext = class {
-          state = "running"; sampleRate = 48000; listener = {}; destination = new AudioNode("destination");
-          createGain() { return Object.assign(new AudioNode("gain"), { gain: new Param() }); }
-          createPanner() { return Object.assign(new AudioNode("panner"), { positionX: new Param(), positionY: new Param(), positionZ: new Param() }); }
-          createBufferSource() { return new Source(); }
-          decodeAudioData(data) {
-            const isAudio = Buffer.from(data).toString("latin1", 0, 4) === "RIFF";
-            return new Promise((resolve, reject) => decodes.push(() =>
-              isAudio ? resolve({ bytes: data.byteLength }) : reject(new DOMException("Unable to decode audio data", "EncodingError"))));
-          }
-          async suspend() {} async resume() {} async close() { this.state = "closed"; }
-        };
-        const js = await import(process.argv[1]);
-        const pathOf = (node) => !node ? [] : [
-          node.kind === "panner" ? `panner(${node.positionX.value},${node.positionY.value},${node.positionZ.value})` : node.kind, ...pathOf(node.out)];
-        const rig = {
-          async settle() { while (decodes.length) decodes.pop()(); await new Promise(setImmediate); },
-          playing: () => [...live].map((s) => ({ rate: s.playbackRate.value, bytes: s.buffer.bytes, path: pathOf(s.out).join(",") })),
-        };
-        for await (const line of createInterface({ input: process.stdin })) {
-          const [name, ...args] = JSON.parse(line);
-          if (name === "audioLoadClip") args[2] = Uint8Array.from(Buffer.from(args[2], "base64"));
-          console.log(JSON.stringify({ result: await (rig[name] ?? js[name])(...args) ?? null }));
-        }
-        """;
+public sealed class PageAudioContractTests() : BrowserAudioContractTests(threaded: false);
 
-    private readonly Process _process;
-
-    public NodeAudioBridge()
-    {
-        var root = AppContext.BaseDirectory;
-        while (!File.Exists(Path.Combine(root, "IcicleEngine.slnx"))) root = Path.GetDirectoryName(root)!;
-        var module = new Uri(Path.Combine(root, "Src", "Icicle.Host.Browser", "wwwroot", "icicle-browser.js")).AbsoluteUri;
-        try
-        {
-            _process = Process.Start(new ProcessStartInfo("node", ["--input-type=module", "--eval", Rig, module])
-            {
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-            })!;
-        }
-        catch (Win32Exception ex)
-        {
-            throw new InvalidOperationException("These tests run icicle-browser.js in Node: install Node.js 22 or later and put \"node\" on the PATH.", ex);
-        }
-    }
-
-    private JsonNode? Call(string function, params JsonNode?[] args)
-    {
-        _process.StandardInput.WriteLine(new JsonArray([function, .. args]).ToJsonString());
-        var answer = _process.StandardOutput.ReadLine() ?? throw new InvalidOperationException($"Node ended in {function}; its error is in the test output.");
-        return JsonNode.Parse(answer)!["result"];
-    }
-
-    public void Settle() => Call("settle");
-
-    /// <summary>The sources that are playing: their rate, the size of the file they were decoded from, and the nodes after them.</summary>
-    public IReadOnlyList<(float Rate, int Bytes, string Path)> Playing() =>
-        [.. Call("playing")!.AsArray().Select(static v => ((float)v!["rate"]!.GetValue<double>(), v["bytes"]!.GetValue<int>(), v["path"]!.GetValue<string>()))];
-
-    int IBrowserBridge.AudioCreate() => Call("audioCreate")!.GetValue<int>();
-    string IBrowserBridge.AudioGetState(int audioId) => Call("audioGetState", audioId)!.GetValue<string>();
-    int IBrowserBridge.AudioGetSampleRate(int audioId) => Call("audioGetSampleRate", audioId)!.GetValue<int>();
-    void IBrowserBridge.AudioLoadClip(int audioId, int clipId, ReadOnlySpan<byte> bytes) =>
-        Call("audioLoadClip", audioId, clipId, Convert.ToBase64String(bytes));
-    string? IBrowserBridge.AudioTakeClipFailure(int audioId) => Call("audioTakeClipFailure", audioId)?.GetValue<string>();
-    void IBrowserBridge.AudioUnloadClip(int audioId, int clipId) => Call("audioUnloadClip", audioId, clipId);
-    bool IBrowserBridge.AudioPlayVoice(
-        int audioId, int voiceId, int clipId, float gain, float pitch, bool loop, float offset, bool spatial,
-        float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) =>
-        Call("audioPlayVoice", audioId, voiceId, clipId, gain, pitch, loop, offset, spatial, posX, posY, posZ, refDistance, maxDistance, rolloff)!.GetValue<bool>();
-    void IBrowserBridge.AudioUpdateVoice(
-        int audioId, int voiceId, float gain, float pitch, bool loop, bool spatial,
-        float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) =>
-        Call("audioUpdateVoice", audioId, voiceId, gain, pitch, loop, spatial, posX, posY, posZ, refDistance, maxDistance, rolloff);
-    void IBrowserBridge.AudioStopVoice(int audioId, int voiceId) => Call("audioStopVoice", audioId, voiceId);
-    void IBrowserBridge.AudioSetListener(
-        int audioId, float px, float py, float pz, float fx, float fy, float fz, float ux, float uy, float uz, float gain) =>
-        Call("audioSetListener", audioId, px, py, pz, fx, fy, fz, ux, uy, uz, gain);
-    void IBrowserBridge.AudioResume(int audioId) => Call("audioResume", audioId);
-    void IBrowserBridge.AudioDispose(int audioId) => Call("audioDispose", audioId);
-
-    public void Dispose()
-    {
-        _process.StandardInput.Close();
-        _process.WaitForExit();
-        _process.Dispose();
-    }
-}
+/// <summary>A worker has no Web Audio, so its page makes the sound.</summary>
+public sealed class WorkerAudioContractTests() : BrowserAudioContractTests(threaded: true);

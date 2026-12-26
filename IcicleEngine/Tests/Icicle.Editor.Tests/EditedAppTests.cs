@@ -2,8 +2,10 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Fields;
+using Icicle.Editor.I18n;
 using Icicle.Editor.Inspector;
 using Icicle.Editor.Selection;
 using Icicle.Editor.Timeline;
@@ -219,5 +221,53 @@ public sealed class EditedAppTests
 
         Assert.NotNull(await edited.Main.Undo.UndoAsync());
         Assert.Equal("[0,0.5,1] [0,0,0,1,2,3,4,5,6]", Move());
+    }
+
+    [Fact]
+    public async Task DeletingAnAssetOthersUseIsAskedAboutWithTheirNames()
+    {
+        var files = Project();
+        files["Assets/Set/Room.scene"] = """
+            id = "r111111111"
+            format = "icicle.scene@1"
+
+            [[entities]]
+            id = "wall"
+            [entities.components."icicle.MeshRenderer"]
+            material = "icicle.material:m111111111"
+            """;
+        files["Assets/Set/Bare.material"] = "shadingModel = \"icicle.pbr@2\"\n";
+        await using var edited = await EditedApp.StartAsync(files, Render);
+        var panel = new AssetsPanel(new AssetsPanelOptions(
+            Main: edited.Main, Assets: edited.Assets, Messages: () => MessageCatalog.EnUs, Surface: () => null,
+            Menus: new CorePanelTestHarness.StubMenuController(), Rebuild: () => { }, RequestFrame: () => { }, Toast: edited.Services.Toast));
+        panel.Register(edited.Commands);
+        string? warning = null;
+        var answer = false;
+        edited.Services.OnQuickPick = asked =>
+        {
+            warning = ((QuickPickSpec<bool>)asked).Items[0].Keys?.Invoke(MessageCatalog.EnUs);
+            return (true, answer);
+        };
+        async Task DeleteAsync(string path)
+        {
+            await edited.RunAsync("assets.select", new() { ["paths"] = new JsonArray(path) });
+            await edited.Commands.RunAsync("assets.delete", null, CommandSource.Key, interactive: true);
+        }
+
+        await DeleteAsync(Wood);
+        Assert.Equal("Breaks references in “Room (Scene)”", warning);
+        Assert.True(edited.Files.ContainsFile(Wood));
+        await DeleteAsync("Assets/Set/Bare.material");
+        Assert.Null(warning);
+
+        // A folder is deleted with all it holds, the user of Wood too.
+        answer = true;
+        await DeleteAsync("Assets/Set");
+        Assert.Null(warning);
+        Assert.DoesNotContain(edited.Assets.Paths, static p => p.StartsWith("Assets/Set", StringComparison.Ordinal));
+        await DeleteAsync(Wood);
+        Assert.Null(warning);
+        Assert.False(edited.Files.ContainsFile(Wood));
     }
 }

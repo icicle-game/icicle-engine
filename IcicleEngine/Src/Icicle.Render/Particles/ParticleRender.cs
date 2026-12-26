@@ -67,7 +67,7 @@ public sealed class ParticleRenderer : IDisposable
           pcg_hash, sample_size_curve, sample_color_curve, transform_point, transform_vector
         };
         import icicle_texture::sample;
-        import icicle_view::{View, cascade_shadow};
+        import icicle_view::{View, cascade_shadow, distance_fog};
         import icicle::gi::{set_hemisphere, set_volume_gi_context, irradiance};
 
         struct ParticleViewUniform {
@@ -189,7 +189,7 @@ public sealed class ParticleRenderer : IDisposable
           return min((1.0 - g2) / pow(denom, 1.5), 6.0);
         }
 
-        fn shade_particle(in: Varyings, is_mesh: bool) -> vec4f {
+        fn particle_color(in: Varyings, is_mesh: bool) -> vec4f {
           let cfg = configs[in.emitter_index];
           let tex_handle = cfg.shape_meta.w;
           let uv_dx = dpdx(in.uv);
@@ -280,6 +280,12 @@ public sealed class ParticleRenderer : IDisposable
             return vec4f(rgb * alpha, 0.0);
           }
           return vec4f(rgb * alpha, alpha);
+        }
+
+        fn shade_particle(in: Varyings, is_mesh: bool) -> vec4f {
+          let c = particle_color(in, is_mesh);
+          let additive = (u32(configs[in.emitter_index].render_params.w) & 3u) == 2u;
+          return vec4f(distance_fog(scene_view, c.rgb, c.a, in.world, additive), c.a);
         }
 
         struct ParticleReactiveOut {

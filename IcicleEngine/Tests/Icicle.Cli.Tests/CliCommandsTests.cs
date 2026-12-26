@@ -577,9 +577,10 @@ public sealed class CliCommandsTests : IDisposable
         Directory.CreateDirectory(Path.Combine(project, "Src"));
         Directory.CreateDirectory(Path.Combine(project, "Assets"));
         File.Copy(WriteCounterGame("PackedGame.cs"), Path.Combine(project, "Src", "Game.cs"));
+        await File.WriteAllTextAsync(Path.Combine(project, "Src", "Game.cs.uid"), "id = \"gm00000001\"\n");
         await File.WriteAllTextAsync(Path.Combine(project, "project.icicle"), """
             format = "icicle.project@2"
-            game = "icicle.script:Src/Game.cs"
+            game = "icicle.script:gm00000001"
             assets = "Assets"
             code = "Src"
 

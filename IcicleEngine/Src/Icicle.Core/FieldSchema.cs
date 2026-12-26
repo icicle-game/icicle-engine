@@ -913,6 +913,20 @@ public sealed class ComponentSchema
             ? field
             : throw new KeyNotFoundException($"Field \"{name}\" is not defined on this schema.");
 
+    /// <summary>The field <paramref name="name"/>, to read and write rows with; throws when it does not hold a <typeparamref name="T"/>.</summary>
+    public ColumnField<T> Column<T>(string name) where T : unmanaged
+    {
+        var field = GetField(name);
+        return new ColumnField<T>(name, field.Field, field.WordOffset, field.Field.Mask);
+    }
+
+    /// <summary>
+    /// Where the field <paramref name="name"/> begins in a row, for a loop that reads its words as they are stored: a matrix, an
+    /// array, or a loop that measurably needs it. Throws when the field has a default, because then its words are not its value.
+    /// </summary>
+    public int UnmaskedOffset(string name) =>
+        GetField(name) is { Field.Mask: null, WordOffset: var at } ? at : throw new InvalidOperationException($"Field \"{name}\" has a default, so its words are not its value.");
+
     public static ComponentSchema Create(params (string Name, FieldSchema Field)[] fields)
     {
         if (fields.Length == 0) return Empty;

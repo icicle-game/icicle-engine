@@ -7,15 +7,14 @@ namespace Icicle.Physics;
 /// <summary>ECS Component definitions registered by <see cref="PhysicsPlugin"/> and <see cref="Nav.NavPlugin"/>.</summary>
 public static class PhysicsComponents
 {
-    private static (string Name, FieldSchema Field)[] RigidBodyFields() =>
-    [
+    // The 3D and the 2D Component of a pair hold one schema, so a column of either reads both.
+    private static readonly ComponentSchema RigidBodySchema = ComponentSchema.Create(
         ("kind", FieldSchema.EnumOf("static", "dynamic", "kinematic")),
         ("mass", FieldSchema.F32.Bounds(min: 0)),
         ("linearDamping", FieldSchema.F32.Default(0.05f).Bounds(min: 0)),
         ("angularDamping", FieldSchema.F32.Default(0.05f).Bounds(min: 0)),
         ("gravityScale", FieldSchema.F32.Default(1f)),
-        ("flags", FieldSchema.U32.Default((uint)RigidBodyFlags.CanSleep)),
-    ];
+        ("flags", FieldSchema.U32.Default((uint)RigidBodyFlags.CanSleep)));
 
     private static (string Name, FieldSchema Field)[] SurfaceFields() =>
     [
@@ -27,8 +26,7 @@ public static class PhysicsComponents
         ("flags", FieldSchema.U32),
     ];
 
-    private static (string Name, FieldSchema Field)[] CharacterFields() =>
-    [
+    private static readonly ComponentSchema CharacterSchema = ComponentSchema.Create(
         ("radius", FieldSchema.F32.Default(0.35f).Bounds(min: 0.01)),
         ("halfHeight", FieldSchema.F32.Default(0.55f).Bounds(min: 0.01)),
         ("maxSlopeAngle", FieldSchema.F32.Default(0.7853982f).Bounds(min: 0, max: 1.56)),
@@ -38,8 +36,7 @@ public static class PhysicsComponents
         ("maxStrength", FieldSchema.F32.Default(100f).Bounds(min: 0)),
         ("gravityScale", FieldSchema.F32.Default(1f)),
         ("layers", FieldSchema.U32.Default(1u)),
-        ("mask", FieldSchema.U32.Default(PhysicsConstants.AllLayers)),
-    ];
+        ("mask", FieldSchema.U32.Default(PhysicsConstants.AllLayers)));
 
     private static JsonNode SaveVector3Array(Vector3[]? vertices)
     {
@@ -101,7 +98,7 @@ public static class PhysicsComponents
 
     public static ComponentDefinition RigidBody { get; } = ComponentDefinition.Define(
         "icicle.RigidBody",
-        ComponentSchema.Create(RigidBodyFields()),
+        RigidBodySchema,
         requires: [Velocity, PhysicsHandle, StepPoses],
         track: true);
 
@@ -143,7 +140,7 @@ public static class PhysicsComponents
 
     public static ComponentDefinition RigidBody2D { get; } = ComponentDefinition.Define(
         "icicle.RigidBody2D",
-        ComponentSchema.Create(RigidBodyFields()),
+        RigidBodySchema,
         requires: [Velocity2D, PhysicsHandle, StepPoses],
         track: true);
 
@@ -190,7 +187,7 @@ public static class PhysicsComponents
 
     public static ComponentDefinition CharacterController { get; } = ComponentDefinition.Define(
         "icicle.CharacterController",
-        ComponentSchema.Create(CharacterFields()),
+        CharacterSchema,
         requires: [CharacterMove, CharacterState, StepPoses],
         track: true);
 
@@ -211,7 +208,7 @@ public static class PhysicsComponents
 
     public static ComponentDefinition CharacterController2D { get; } = ComponentDefinition.Define(
         "icicle.CharacterController2D",
-        ComponentSchema.Create(CharacterFields()),
+        CharacterSchema,
         requires: [CharacterMove2D, CharacterState2D, StepPoses],
         track: true);
 

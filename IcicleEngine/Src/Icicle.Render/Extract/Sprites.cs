@@ -710,14 +710,14 @@ public static class SpritePlugin
                 totalRows += chunks[i].To - chunks[i].From;
 
             if (totalRows >= ParallelExtractThreshold && CanParallel)
-                ExtractParallel(pool, hidden, chunks, totalRows);
+                ExtractParallel(ctx.World, pool, hidden, chunks, totalRows);
             else
-                ExtractSerial(pool, hidden, chunks);
+                ExtractSerial(ctx.World, pool, hidden, chunks);
 
             pool.Sort();
         });
 
-    private static void ExtractSerial(SpritePool pool, RenderHiddenState? hidden, IReadOnlyList<QuerySlice> chunks)
+    private static void ExtractSerial(World world, SpritePool pool, RenderHiddenState? hidden, IReadOnlyList<QuerySlice> chunks)
     {
         var texFn = pool.TextureHandle;
         var imgFn = pool.ImageHandle;
@@ -847,7 +847,7 @@ public static class SpritePlugin
                     flags: spu[spBase + SpriteFlagsAt],
                     resolvedMaterial: lastMatSlot,
                     resolvedBucket: lastBucket,
-                    transform: gf.Slice(r * gStride + GlobalMatrixAt, 12),
+                    transform: TransformMath.CurrentGlobalMatrix(world, entity, gf.Slice(r * gStride + GlobalMatrixAt, 12)),
                     key: new SortKeyValue(ku[kBase + SortKeyHiAt], ku[kBase + SortKeyLoAt]));
             }
         }
@@ -867,6 +867,7 @@ public static class SpritePlugin
     }
 
     private static void ExtractParallel(
+        World world,
         SpritePool pool,
         RenderHiddenState? hidden,
         IReadOnlyList<QuerySlice> chunks,
@@ -1038,7 +1039,7 @@ public static class SpritePlugin
                             anchorMask: SpriteAnchorMask,
                             flags: spu[spBase + SpriteFlagsAt],
                             resolvedMaterial: lastMatSlot,
-                            transform: gf.Slice(r * gStride + GlobalMatrixAt, 12)))
+                            transform: TransformMath.CurrentGlobalMatrix(world, entity, gf.Slice(r * gStride + GlobalMatrixAt, 12))))
                         {
                             var dw = slot >>> 5;
                             var db = 1u << (slot & 31);
@@ -1175,7 +1176,7 @@ public static class SpritePlugin
                         flags: spu[spBase + SpriteFlagsAt],
                         resolvedMaterial: resolvedMat,
                         resolvedBucket: resolvedBucket,
-                        transform: gf.Slice(r * gCol.StrideWords + GlobalMatrixAt, 12),
+                        transform: TransformMath.CurrentGlobalMatrix(world, entity, gf.Slice(r * gCol.StrideWords + GlobalMatrixAt, 12)),
                         key: new SortKeyValue(ku[kBase + SortKeyHiAt], ku[kBase + SortKeyLoAt]));
                 }
             }
