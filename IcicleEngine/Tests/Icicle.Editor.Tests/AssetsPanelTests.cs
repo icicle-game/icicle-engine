@@ -100,19 +100,23 @@ internal static class CorePanelTestHarness
     {
         private static readonly Lazy<Dictionary<string, (JsonObject Params, JsonObject Result)>> Declared = new(static () =>
         {
-            Func<JsonObject, ValueTask<JsonNode?>> unused = static _ => default;
-            var host = HostMethods.Create(new HostHandlers
-            {
-                Apps = unused, Project = unused, OpenProject = unused, CloseProject = unused, CreateApp = unused, DisposeApp = unused,
-                RebuildApp = unused, Window = unused, WindowControl = unused,
-                SetInputFocus = unused, ImportFiles = unused, Reveal = unused, OpenCode = unused, PickFiles = unused,
-            });
             return App.Assemble([InspectionPlugin.Instance, Icicle.Render.Extract.RenderPlugins.Default, UiPlugin.Plugin]).Registry
                 .GetEntries(InspectionMethodDefinition.Kind)
                 .Select(static e => (e.Id, e.Value.ParamsSchema, e.Value.ResultSchema))
-                .Concat(host.Select(static m => (m.Id, m.ParamsSchema, m.ResultSchema)))
+                .Concat(Host(static (_, _) => null).Select(static m => (m.Id, m.ParamsSchema, m.ResultSchema)))
                 .ToDictionary(static m => m.Id, static m => (m.ParamsSchema, m.ResultSchema), StringComparer.Ordinal);
         });
+
+        /// <summary>The methods of a Host that can do everything, answered by <paramref name="answer"/>.</summary>
+        public static IReadOnlyList<HostMethodDefinition> Host(Func<string, JsonObject, JsonNode?> answer)
+        {
+            Func<JsonObject, ValueTask<JsonNode?>> can = static _ => default;
+            return [.. HostMethods.Create(new HostHandlers
+            {
+                Apps = can, Project = can, OpenProject = can, CloseProject = can, CreateApp = can, DisposeApp = can, RebuildApp = can,
+                Window = can, WindowControl = can, SetInputFocus = can, ImportFiles = can, Reveal = can, OpenCode = can, PickFiles = can,
+            }).Select(m => new HostMethodDefinition(m.Id, m.Summary, m.Effect, m.ParamsSchema, m.ResultSchema, p => ValueTask.FromResult(answer(m.Id, p))))];
+        }
 
         public static void Check(string method, JsonObject? parameters)
         {
@@ -696,7 +700,7 @@ public sealed class AssetsPanelTests
             ["assets/mat.material"] = Wood,
             ["scripts/boot.cs"] = "",
         });
-        rig.Faked["host.project"] = static _ => new JsonObject { ["assets"] = "assets", ["code"] = "scripts" };
+        rig.Faked["host.project"] = static _ => RealAppRig.ProjectInfo("scripts");
         var imported = new List<(IReadOnlyList<string> Paths, string Folder)>();
         var store = new CorePanelTestHarness.MemoryLayoutStore();
         var panel = new AssetsPanel(new AssetsPanelOptions(

@@ -90,8 +90,8 @@ internal sealed class RealAppRig : IAsyncDisposable
     public string? Refused { get; set; }
 
     /// <summary>
-    /// What the GPU or the Host answers, by <c>render.*</c> or <c>host.*</c> method: by default nothing is drawn, and
-    /// what has no entry answers an empty object.
+    /// What the GPU or the Host answers, by <c>render.*</c>, <c>lightmap.*</c> or <c>host.*</c> method: by default nothing
+    /// is drawn, and what has no entry answers an empty object, or null where the method answers nothing.
     /// </summary>
     public Dictionary<string, Func<JsonObject, JsonNode?>> Faked { get; } = new(StringComparer.Ordinal)
     {
@@ -124,7 +124,7 @@ internal sealed class RealAppRig : IAsyncDisposable
         var app = App.Create(new AppOptions(
             [.. Core, Declared.Value, .. _plugins, new PluginDefinition("test.project", register: [Files])],
             new RigHost(id == "main"), Mode: id == "main" ? AppMode.Edit : AppMode.Play));
-        return (app, new InspectionServer(app).CreateHandler());
+        return (app, HostMethods.ServeHost(CorePanelTestHarness.EngineSchemas.Host(Fake), new InspectionServer(app).CreateHandler()));
     }
 
     private async Task DriveAsync(App app)
@@ -162,7 +162,13 @@ internal sealed class RealAppRig : IAsyncDisposable
 
     /// <summary>The params of every call of <paramref name="method"/> the Editor made to <paramref name="app"/>.</summary>
     public IReadOnlyList<JsonObject> Sent(string method, string app = "main") =>
-        [.. Calls.Where(c => c.App == app && c.Method == method).Select(static c => c.Params ?? [])];
+        [.. AllCalls().Where(c => c.App == app && c.Method == method).Select(static c => c.Params ?? [])];
+
+    // An answer another thread gave may have the Editor call from there.
+    private Call[] AllCalls()
+    {
+        lock (Calls) return [.. Calls];
+    }
 
     /// <summary>The text of a file of the Project.</summary>
     public string Text(string path)
@@ -246,7 +252,8 @@ internal sealed class RealAppRig : IAsyncDisposable
         CorePanelTestHarness.BuildTwoFrames(Tree);
     }
 
-    private ProtocolSend Connect(string id) => async (raw, ct) =>
+    /// <summary>A connection to the App <paramref name="id"/>.</summary>
+    public ProtocolSend Connect(string id) => async (raw, ct) =>
     {
         var request = JsonNode.Parse(raw)!.AsObject();
         var method = request["method"]!.GetValue<string>();
@@ -255,7 +262,8 @@ internal sealed class RealAppRig : IAsyncDisposable
         if (Hold is { } hold && hold.Method == method)
         {
             var held = await AnswerAsync(id, method, given, request["id"], raw, ct);
-            await hold.Until;
+            // Goes on where the answer comes in, as a transport does, not on the frame thread that asked.
+            await hold.Until.ConfigureAwait(false);
             lock (Late) Late.Add(held!);
             return held;
         }
@@ -278,21 +286,39 @@ internal sealed class RealAppRig : IAsyncDisposable
         });
         if (Refused == method) return Refuse(new IcicleError(IcicleErrorCodes.Forbidden, "Refused by the App."));
         var (app, send) = _apps[id];
-        var faked = method.StartsWith("render.", StringComparison.Ordinal) || method.StartsWith("host.", StringComparison.Ordinal);
-        var fake = faked ? Faked.GetValueOrDefault(method) : null;
-        if (fake is null && (!faked || app.Registry.GetEntry(InspectionMethodDefinition.Kind, method) is not null)) return await send(raw, ct);
+        var gpu = method.StartsWith("render.", StringComparison.Ordinal) || method.StartsWith("lightmap.", StringComparison.Ordinal);
+        if (!gpu || (!Faked.ContainsKey(method) && app.Registry.GetEntry(InspectionMethodDefinition.Kind, method) is not null)) return await send(raw, ct);
         try
         {
             CorePanelTestHarness.EngineSchemas.Check(method, given);
-            var answer = fake is null ? new JsonObject() : fake(given ?? []);
-            _impossible ??= CorePanelTestHarness.EngineSchemas.Mismatch(method, answer);
-            return Answer("result", answer);
+            return Answer("result", Fake(method, given ?? []));
         }
         catch (IcicleError refused)
         {
             return Refuse(refused);
         }
     }
+
+    private JsonNode? Fake(string method, JsonObject given)
+    {
+        var answer = Faked.TryGetValue(method, out var fake) ? fake(given) : new JsonObject();
+        if (answer is JsonObject { Count: 0 } && CorePanelTestHarness.EngineSchemas.Mismatch(method, null) is null) answer = null;
+        _impossible ??= CorePanelTestHarness.EngineSchemas.Mismatch(method, answer);
+        return answer;
+    }
+
+    /// <summary>What the Host tells of a Project with its Assets in <c>assets</c>.</summary>
+    public static JsonObject ProjectInfo(string code = "src", string? startScene = null) => new()
+    {
+        ["root"] = "/home/dev/demo",
+        ["manifest"] = new ProjectManifest(ProjectManifest.CurrentFormat, "Game", "assets", code, "demo").ToJson(),
+        ["baked"] = false,
+        ["startScene"] = startScene,
+    };
+
+    /// <summary>What the Host tells of its Apps while only <c>main</c> runs.</summary>
+    public static JsonArray HostedMain(int codeChanges, string? buildError = null) =>
+        [new HostAppInfo("main", "edit", "game", "Game", "single", 1, "i1", "running", buildError, codeChanges).ToJson()];
 
     // One camera, 10 m in front of the origin.
     private static JsonObject ViewInfo() => new()
@@ -328,12 +354,18 @@ internal sealed class RealAppRig : IAsyncDisposable
         for (var i = 0; i < 20; i++) await FrameAsync();
     }
 
+    /// <summary>Gives both Apps the frame they asked for.</summary>
+    public void Step(double now)
+    {
+        for (var due = _frames.Count; due > 0; due--) _frames.Dequeue()(now);
+    }
+
     public async Task FrameAsync()
     {
         if (Surface is null) Show();
         Now += FrameMs;
         Assert.Null(_impossible);
-        for (var due = Stepping ? _frames.Count : 0; due > 0; due--) _frames.Dequeue()(Now);
+        if (Stepping) Step(Now);
         Run(() =>
         {
             _pump.RunBackground(Main.Cache.PullAsync, "main.cache.pull");

@@ -679,14 +679,11 @@ public static class EditorShot
             ["assets"] = OpenFirstAssetFolderAsync,
             ["code"] = async (editor, main, _, ct) =>
             {
-                var proj = (await main.CallAsync("host.project", new JsonObject(), ct).ConfigureAwait(false)) as JsonObject;
-                var code = TryStr(proj?["code"], out var c)
-                    ? c
-                    : TryStr(proj?["manifest"]?["code"], out var mc) ? mc : "src";
+                var proj = await main.CallAsync("host.project", new JsonObject(), ct).ConfigureAwait(false);
+                var code = TryStr(proj?["manifest"]?["code"], out var c) ? c : "src";
                 await RunCommandAsync(editor, "assets.open", new JsonObject { ["path"] = code }, ct).ConfigureAwait(false);
                 var paths = new JsonArray();
-                if (TryStr(proj?["gamePath"], out var gp) || TryStr(proj?["game"], out gp))
-                    paths.Add((JsonNode?)JsonValue.Create(gp));
+                if (TryStr(proj?["game"], out var game)) paths.Add((JsonNode?)JsonValue.Create(game));
                 await RunCommandAsync(editor, "assets.select", new JsonObject { ["paths"] = paths }, ct).ConfigureAwait(false);
             },
             ["prototype"] = async (editor, main, play, ct) =>
