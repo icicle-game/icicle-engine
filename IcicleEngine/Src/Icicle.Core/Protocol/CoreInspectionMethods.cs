@@ -18,7 +18,7 @@ public static class CoreInspectionMethods
     private static JsonObject Since => Int0.WithDefault(0);
     private static JsonObject Off => Bool.WithDefault(false);
 
-    private static uint FrameOf(App app) => (uint)app.World.GetResource(CoreResources.Time)["frame"]!;
+    private static uint FrameOf(App app) => app.World.GetResource(CoreResources.Time).Frame;
 
     public static IReadOnlyList<InspectionMethodDefinition> All { get; } = BuildAll();
 
