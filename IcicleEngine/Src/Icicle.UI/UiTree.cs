@@ -1639,10 +1639,15 @@ public sealed class UiTree
     /// <summary>Handles a primary press on an overlay scrollbar thumb or track; returns a drag handler when hit.</summary>
     public Action<double, double>? PressScrollbar(double x, double y)
     {
+        bool Leaves(int at)
+        {
+            while (at >= 0 && !Motion.Leaving(_paintList[at].Id)) at = _paintList[at].Parent;
+            return at >= 0;
+        }
         for (var i = _paintList.Count - 1; i >= _modalFloor; i--)
         {
             var box = _paintList[i];
-            if (box.Node.Style?.Overflow != OverflowMode.Scroll)
+            if (box.Node.Style?.Overflow != OverflowMode.Scroll || Leaves(i))
             {
                 continue;
             }
