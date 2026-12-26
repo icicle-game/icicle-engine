@@ -288,13 +288,15 @@ public sealed partial class AssetsPanel : IEditorPanel
                     cellHeight: _thumb + 42.0,
                     cell: i => BuildTile(ctx, shown[i]),
                     gap: Gap,
-                    style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 })
+                    style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 },
+                    label: i => SpokenName(msg, shown[i]))
                 : UiTree.VirtualList(
                     key: ItemsKey,
                     count: shown.Count,
                     rowHeight: t.Size.Row,
                     row: i => BuildRow(ctx, shown[i]),
-                    style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 });
+                    style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 },
+                    label: i => SpokenName(msg, shown[i]));
 
             items = _list.Node(virtualNode with
             {
