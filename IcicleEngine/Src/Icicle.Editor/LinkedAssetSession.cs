@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Dock;
 using Icicle.Editor.I18n;
@@ -130,7 +131,7 @@ public sealed record LinkedAssetSessionOptions<TTarget, TDoc, TLayout>(
     AppSession Main,
     PlaySession? Play,
     Func<Selection<string>>? Selection,
-    IAssetCatalogue Assets,
+    AssetCatalogue Assets,
     AssetDocuments<TDoc> Documents,
     LinkedTargetReader<TTarget> Reader,
     Func<JsonObject?, TLayout> ReadLayout,
@@ -349,5 +350,5 @@ public sealed class LinkedAssetSession<TTarget, TDoc, TLayout>
         }
     }
 
-    private string RefOf(string path) => _options.Assets.RefOf(_options.Kind, path) ?? $"{_options.Kind}:{path}";
+    private string RefOf(string path) => _options.Assets.RefOf(_options.Kind, path);
 }

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Controls;
 using Icicle.Editor.Dock;
@@ -19,16 +20,13 @@ namespace Icicle.Editor.Timeline;
 
 public sealed record TimelineOptions(
     AppSession Main,
-    IAssetCatalogue Assets,
+    AssetCatalogue Assets,
     PlaySession Play,
     Func<Selection<string>> Selection,
     Func<UiSurface?> Surface,
     Action<EditorToast> Toast,
     Action Rebuild,
-    Action RequestFrame,
-    Func<Task>? RelistAssets = null,
-    Func<string, Task<IReadOnlyList<string>>>? RefsOf = null,
-    Func<IReadOnlyList<string>, IReadOnlyList<QuickPickItem<string>>>? RefItems = null);
+    Action RequestFrame);
 
 /// <summary>
 /// The Timeline Panel: displays the Active Entity's Animation Clip channels as virtualized tracks,
@@ -180,56 +178,10 @@ public sealed class TimelinePanel : IEditorPanel
     private string PathOf(string reference) => _options.Assets.PathOf(reference) ?? string.Empty;
     private string NameOf(string reference) => _options.Assets.Shown(reference).Name;
 
-    private IReadOnlyList<QuickPickItem<JsonObject>> ClipItems(IReadOnlyList<string> refs)
-    {
-        if (_options.RefItems is not null)
-        {
-            return _options.RefItems(refs)
-                .Select(static item => new QuickPickItem<JsonObject>(
-                    Id: item.Id,
-                    Value: new JsonObject { ["clip"] = item.Value },
-                    Label: item.Label,
-                    Icon: item.Icon,
-                    Keys: item.Keys,
-                    DisabledReason: item.DisabledReason,
-                    Tooltip: item.Tooltip,
-                    Group: item.Group,
-                    Separator: item.Separator))
-                .ToArray();
-        }
-
-        var look = _options.Assets.LookOf(ClipKind);
-        var list = new QuickPickItem<JsonObject>[refs.Count];
-        for (var i = 0; i < refs.Count; i++)
-        {
-            var r = refs[i];
-            var shown = _options.Assets.Shown(r);
-            list[i] = new QuickPickItem<JsonObject>(
-                Id: r,
-                Value: new JsonObject { ["clip"] = r },
-                Label: _ => shown.Name,
-                Icon: look.Icon);
-        }
-        return list;
-    }
-
-    private async Task<IReadOnlyList<string>> AllClipRefsAsync()
-    {
-        if (_options.RefsOf is not null)
-            return await _options.RefsOf(ClipKind);
-        await _options.Assets.PullAsync();
-        var items = _options.Assets.Items(ClipKind);
-        var refs = new List<string>(items.Count);
-        foreach (var item in items)
-        {
-            if (JsonNodeHelpers.TryGetString(item.Value["path"], out var path))
-            {
-                var r = _options.Assets.RefOf(ClipKind, path) ?? $"{ClipKind}:{path}";
-                refs.Add(r);
-            }
-        }
-        return refs;
-    }
+    private IReadOnlyList<QuickPickItem<JsonObject>> ClipItems(IReadOnlyList<string> refs) =>
+        [.. _options.Assets.RefItems(refs).Select(static item => new QuickPickItem<JsonObject>(
+            item.Id, new JsonObject { ["clip"] = item.Value }, item.Label, item.Icon, item.Keys,
+            item.DisabledReason, item.Tooltip, item.Group, item.Separator))];
 
     private async Task<ClipData> DecodeClipAsync(JsonObject info, JsonObject? json)
     {
@@ -1560,34 +1512,8 @@ public sealed class TimelinePanel : IEditorPanel
                 var file = hash < 0 ? path : path[..hash];
                 var (stem, _) = _options.Assets.Split(file);
                 var basePath = hash < 0 ? stem : $"{stem}-{Paths.BaseName(path[(hash + 1)..])}";
-                string? written = null;
-                for (var n = 1; written is null && n < 100; n++)
-                {
-                    var to = n == 1
-                        ? $"{basePath}{AssetSuffixes.Anim}"
-                        : string.Create(CultureInfo.InvariantCulture, $"{basePath}-{n}{AssetSuffixes.Anim}");
-                    try
-                    {
-                        await _options.Main.CallAsync("asset.write", new JsonObject
-                        {
-                            ["path"] = to,
-                            ["json"] = EncodeClip(data),
-                            ["create"] = true,
-                        });
-                        written = to;
-                    }
-                    catch (Exception ex) when (IsErrorCode(ex, IcicleErrorCodes.Conflict))
-                    {
-                        // Name taken; try the next numeric suffix.
-                    }
-                }
-                if (written is null)
-                    throw new InvalidOperationException($"Every name like \"{basePath}{AssetSuffixes.Anim}\" is taken.");
-
-                if (_options.RelistAssets is not null) await _options.RelistAssets();
-                else await _options.Assets.PullAsync();
-
-                var nextRef = _options.Assets.RefOf(ClipKind, written) ?? $"{ClipKind}:{written}";
+                var written = await _options.Assets.CreateAsync(basePath + AssetSuffixes.Anim, EncodeClip(data));
+                var nextRef = _options.Assets.RefOf(ClipKind, written);
                 var read = await _options.Main.CallAsync("world.get_components", new JsonObject
                 {
                     ["entity"] = pt.Player.DeepClone(),
@@ -1692,7 +1618,7 @@ public sealed class TimelinePanel : IEditorPanel
                 : static m => m.Get(I18nKeys.TimelineNoPlayerShown)),
             Ask = async ctx =>
             {
-                var refs = await AllClipRefsAsync();
+                var refs = await _options.Assets.RefsOfAsync(ClipKind);
                 var (picked, val) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
                     Placeholder: static m => m.Get(I18nKeys.CommandsSearchClips),
                     Items: ClipItems(refs)));

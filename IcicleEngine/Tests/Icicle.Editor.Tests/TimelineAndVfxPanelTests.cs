@@ -41,8 +41,7 @@ public sealed class TimelineAndVfxPanelTests
     {
         var rig = new RealAppRig(new Dictionary<string, string> { [Walk] = walk, [Model] = TestFiles.WavingModel });
         var panel = new TimelinePanel(new TimelineOptions(
-            rig.Main, rig.Assets, rig.Play, () => rig.Selection.Current, () => rig.Surface, rig.Services.Toast, static () => { }, static () => { },
-            rig.Assets.RelistAsync, rig.Assets.RefsOfAsync, rig.Assets.RefItems));
+            rig.Main, rig.Assets, rig.Play, () => rig.Selection.Current, () => rig.Surface, rig.Services.Toast, static () => { }, static () => { }));
         await rig.StartAsync();
         await rig.SpawnAsync("hero", new JsonObject
         {
@@ -296,7 +295,7 @@ public sealed class TimelineAndVfxPanelTests
             rig.Main, rig.Assets, new EditorFields(new FieldsOptions(() => panel.Invalidate(), () => rig.Surface)), rig.Menus, () => rig.Surface,
             (id, source) => rig.Run(() => _ = rig.Registry.RunAsync(id, null, source, interactive: true)),
             rig.Services.Status, rig.Services.Toast, static () => { }, () => rig.Now, () => store,
-            Selection: () => rig.Selection.Current, Play: rig.Play, RelistAssets: rig.Assets.RelistAsync, AssetsDir: static () => "fx"));
+            Selection: () => rig.Selection.Current, Play: rig.Play, AssetsDir: static () => "fx"));
         await rig.StartAsync();
         foreach (var (entity, effect) in particles)
             await rig.SpawnAsync(entity, new JsonObject { ["icicle.ParticleSystem"] = new JsonObject { ["effect"] = effect } });

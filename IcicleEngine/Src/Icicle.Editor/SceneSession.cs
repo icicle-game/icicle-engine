@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Protocol;
@@ -30,22 +31,6 @@ public sealed record AssetKindLook(IconName Icon, UiColor Color, string Label);
 /// <summary>Display name and optional disambiguating folder for an asset reference.</summary>
 public sealed record ShownAsset(string Name, Func<MessageCatalog, string>? Folder = null, bool Missing = false);
 
-/// <summary>Read/index seam consumed by sessions, drag-and-drop, and reference pickers.</summary>
-public interface IAssetCatalogue
-{
-    Task PullAsync();
-    string? RefOf(string kind, string path);
-    string? PathOf(string reference);
-    string NameOf(string path);
-    string? IdOf(string path);
-    (string Stem, string Extension) Split(string path);
-    ShownAsset Shown(string reference);
-    AssetEntrySummary? AssetOf(string path);
-    AssetKindLook LookOf(string kind, DesignTokens? tokens = null);
-    IReadOnlyList<QuickPickItem<JsonObject>> Items(string kind);
-    void OnChanged(Action listener);
-}
-
 public sealed record SceneHeaderSummary(
     string Project,
     Func<MessageCatalog, string> Scene,
@@ -56,7 +41,7 @@ public sealed record SceneSessionOptions(
     string? Project,
     Func<IRecoveryStore?> Recovery,
     AppCall Call,
-    IAssetCatalogue Assets,
+    AssetCatalogue Assets,
     UndoStack Undo,
     Func<Task> CancelGestures,
     ISelectionStore Selection,

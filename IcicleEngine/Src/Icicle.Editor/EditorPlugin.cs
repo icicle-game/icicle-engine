@@ -413,10 +413,7 @@ public static class EditorPlugin
                 Surface: () => _ui,
                 Toast: AddToast,
                 Rebuild: RebuildShell,
-                RequestFrame: RequestFrame,
-                RelistAssets: _assets.RelistAsync,
-                RefsOf: _assets.RefsOfAsync,
-                RefItems: _assets.RefItems));
+                RequestFrame: RequestFrame));
 
             var themeFields = new EditorFields(new FieldsOptions(
                 Rebuild: () =>
@@ -457,12 +454,8 @@ public static class EditorPlugin
                 Rebuild: RebuildShell,
                 Now: Now,
                 Store: () => _opened?.VfxGraph,
-                PickAssetAsync: (ctx, kind, current, anchor) => _assets.PickAsync(ctx, kind, current, anchor ?? string.Empty),
-                RefFromTextAsync: _assets.RefFromAsync,
-                AssetMenuEntries: (_, reference) => AssetReferenceMenu.Entries(_assets.ShownDetailed(reference), reference),
                 Selection: () => _selection.Current,
                 Play: _play,
-                RelistAssets: _assets.RelistAsync,
                 AssetsDir: () => _assetBrowser.AssetsDir));
 
             _animGraph = new AnimGraphPanel(new AnimGraphOptions(
@@ -483,10 +476,8 @@ public static class EditorPlugin
                 Rebuild: RebuildShell,
                 Now: Now,
                 Store: () => _opened?.AnimGraph,
-                PickAssetAsync: (ctx, kind, current, anchor) => _assets.PickAsync(ctx, kind, current, anchor ?? string.Empty),
                 Selection: () => _selection.Current,
                 Play: _play,
-                RelistAssets: _assets.RelistAsync,
                 AssetsDir: () => _assetBrowser.AssetsDir));
 
             var profiler = new ProfilerPanel(new ProfilerOptions(

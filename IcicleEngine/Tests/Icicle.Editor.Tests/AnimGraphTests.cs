@@ -781,29 +781,45 @@ public sealed class AnimGraphTests
     }
 
     [Fact]
-    public async Task AnimGraphClipFieldReportsAReferenceToAnotherKindAndWritesNothing()
+    public async Task AClipIsPickedAtItsFieldAndNoneTakesTheProjectsFirst()
     {
+        const string run = "anims/run.anim";
         await using var rig = await Rig.OpenAsync(AnimGraphModel.DefaultGraph(Idle));
-        rig.Picked = "icicle.texture:hero.png";
+        rig.Apps.Files.SetText(run, "duration = 1.0\n");
+        rig.Apps.Files.NotifyChanged(run);
+        await rig.Apps.UntilAsync(() => rig.Apps.Assets.IdOf(run) is not null);
+        var clip = rig.Apps.Assets.RefOf(AnimGraphModel.ClipKind, run);
         await rig.RunAsync("animgraph.add-state", new JsonObject { ["name"] = "run", ["kind"] = "clip" });
         await rig.Apps.UntilAsync(() => rig.Find("ag/state/0/run/clip") is not null);
-        var (before, writes, undo) = (rig.Apps.Text(Hero), rig.Writes, rig.Apps.Undo.Position);
+        var before = rig.Graph().States[1].Clip;
+        Assert.NotEqual(clip, before);
 
-        rig.Apps.Run(() => FindNode(rig.Find("ag/state/0/run/clip")!.Node, "asset")!.OnClick!(
-            new UiPointerEvent("asset", "asset", null, 0, 0, 0, InputModifier.None, 1, () => { }, _ => { })));
-        await rig.Apps.UntilAsync(() => rig.Apps.Toasts.Count > 0);
+        async Task PickAsync(string? choice, string? makes)
+        {
+            rig.Apps.Services.OnQuickPick = asked =>
+            {
+                var spec = (QuickPickSpec<string?>)asked;
+                Assert.NotNull(rig.Apps.Tree.FindLayout(spec.Anchor!));
+                return (true, Assert.Single(spec.Items, i => i.Value == choice).Value);
+            };
+            rig.Apps.Click(rig.Apps.Tree.PaintList.Single(static n => n.Id.EndsWith("/ag/state/0/run/clip/asset", StringComparison.Ordinal)).Id);
+            await rig.Apps.UntilAsync(() => rig.Graph().States[1].Clip == makes);
+        }
+        await PickAsync(clip, clip);
+        await PickAsync(null, before);
+    }
 
-        var toast = Assert.Single(rig.Apps.Toasts);
-        Assert.Equal(ToastKind.Error, toast.Kind);
-        Assert.Contains("icicle.animationClip", toast.Detail, StringComparison.Ordinal);
+    [Fact]
+    public async Task AStateWithAReferenceToAnotherKindIsRefusedAndNothingIsWritten()
+    {
+        await using var rig = await Rig.OpenAsync(AnimGraphModel.DefaultGraph(Idle));
+        var before = rig.Apps.Text(Hero);
 
-        // The add-state command's clip argument goes through the same rule and fails as a command.
-        Assert.False((await rig.Apps.TryAsync("animgraph.add-state", new JsonObject { ["name"] = "hit", ["clip"] = "icicle.texture:hero.png" })).Ok);
+        var refused = await rig.Apps.TryAsync("animgraph.add-state", new JsonObject { ["name"] = "hit", ["clip"] = "icicle.texture:hero.png" });
+        Assert.Contains("icicle.animationClip", refused.Message, StringComparison.Ordinal);
 
         await rig.Apps.SettleAsync();
-        Assert.Equal(writes, rig.Writes);
-        Assert.Equal(undo, rig.Apps.Undo.Position);
-        Assert.Equal(before, rig.Apps.Text(Hero));
+        Assert.Equal((0, false, before), (rig.Writes, rig.Apps.Undo.CanUndo, rig.Apps.Text(Hero)));
     }
 
     private static UiNode? FindNode(UiNode root, string key) =>
@@ -861,8 +877,6 @@ public sealed class AnimGraphTests
         public RealAppRig Apps { get; }
         public AnimGraphPanel Panel { get; }
         public Action Rebuild { get; set; } = static () => { };
-        /// <summary>The reference the asset picker answers with.</summary>
-        public string? Picked { get; set; }
         public int Writes => Apps.Sent("asset.write").Count;
         /// <summary>The Entities whose controller was read in the Play App.</summary>
         public IReadOnlyList<string> RuntimeReads =>
@@ -885,9 +899,7 @@ public sealed class AnimGraphTests
                 Now: () => Apps.Now,
                 Store: () => _store,
                 Selection: () => Apps.Selection.Current,
-                Play: Apps.Play,
-                PickAssetAsync: (_, _, _, _) => Task.FromResult((Picked is not null, Picked)),
-                RelistAssets: Apps.Assets.RelistAsync));
+                Play: Apps.Play));
         }
 
         /// <param name="controllers">Entities of both Apps that the graph <c>hero</c> animates.</param>

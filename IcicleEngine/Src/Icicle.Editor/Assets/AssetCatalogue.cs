@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Icicle.Core;
 using Icicle.Editor.Commands;
 using Icicle.Editor.I18n;
@@ -22,10 +24,13 @@ public sealed record DetailedShownAsset(
 
 /// <summary>
 /// Incremental index of the edited App's Project assets, Asset Ids, registered Asset Kinds, and Importers.
-/// Implements <see cref="IAssetCatalogue"/> for sessions, drag-and-drop, and reference pickers.
+/// The one place that names, picks and resolves Assets, and makes new files.
 /// </summary>
-public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
+public sealed partial class AssetCatalogue : IAssetFileSource
 {
+    [GeneratedRegex(@"-\d+$", RegexOptions.CultureInvariant)]
+    private static partial Regex NumericSuffixRegex();
+
     private sealed record ClaimInfo(
         string Id,
         ImmutableArray<string> Extensions,
@@ -349,7 +354,7 @@ public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
         CommandContext ctx,
         string kind,
         string? current,
-        string anchor)
+        string? anchor)
     {
         ArgumentNullException.ThrowIfNull(ctx);
         IReadOnlyList<string> refs;
@@ -395,6 +400,42 @@ public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
 
     /// <summary>Joins the read in flight, or reads asset changes now.</summary>
     public Task PullAsync() => _poll.PullAsync();
+
+    /// <summary><paramref name="path"/>, then what to call a file instead while that is taken: <c>wood-2</c>, <c>wood-3</c>, …</summary>
+    public IEnumerable<string> NamesLike(string path)
+    {
+        yield return path;
+        var (stem, ending) = Split(path);
+        var bare = NumericSuffixRegex().Replace(stem, string.Empty);
+        for (var n = 2; ; n++) yield return string.Create(CultureInfo.InvariantCulture, $"{bare}-{n}{ending}");
+    }
+
+    /// <summary>
+    /// Writes a new file with <paramref name="json"/>, or with what <paramref name="text"/> makes of its path, under the first of
+    /// <see cref="NamesLike"/> no file has. Answers that path, once it is listed.
+    /// </summary>
+    public async Task<string> CreateAsync(string path, JsonObject? json = null, Func<string, string>? text = null)
+    {
+        foreach (var free in NamesLike(path))
+        {
+            if (_all.Contains(free)) continue;
+            var file = new JsonObject { ["path"] = free, ["create"] = true };
+            if (json is not null) file["json"] = json.DeepClone();
+            if (text is not null) file["text"] = text(free);
+            try
+            {
+                await _main.CallAsync("asset.write", file);
+            }
+            catch (IcicleError taken) when (taken.Code == IcicleErrorCodes.Conflict)
+            {
+                // A file the list does not know yet.
+                continue;
+            }
+            await RelistAsync();
+            return free;
+        }
+        throw new System.Diagnostics.UnreachableException();
+    }
 
     public async Task RelistAsync()
     {

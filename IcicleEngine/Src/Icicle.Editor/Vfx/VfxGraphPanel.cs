@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Controls;
 using Icicle.Editor.Dock;
@@ -20,7 +21,7 @@ namespace Icicle.Editor.Vfx;
 
 public sealed record VfxGraphOptions(
     AppSession Main,
-    IAssetCatalogue Assets,
+    AssetCatalogue Assets,
     EditorFields Fields,
     IMenuController Menus,
     Func<UiSurface?> Surface,
@@ -30,12 +31,8 @@ public sealed record VfxGraphOptions(
     Action Rebuild,
     Func<double> Now,
     Func<ILayoutStore?>? Store = null,
-    Func<CommandContext, string, string?, string?, Task<(bool Picked, string? Ref)>>? PickAssetAsync = null,
-    Func<string, string, Task<string?>>? RefFromTextAsync = null,
-    Func<ShownAsset, string, IReadOnlyList<MenuEntry>>? AssetMenuEntries = null,
     Func<Selection<string>>? Selection = null,
     PlaySession? Play = null,
-    Func<Task>? RelistAssets = null,
     Func<string?>? AssetsDir = null);
 
 /// <summary>
@@ -1609,9 +1606,7 @@ public sealed class VfxGraphPanel : IEditorPanel
                     OnEdit: ApplyRef,
                     OnPaste: text => EditorAsync.Track(PasteAssetForSlotAsync(kind, text, look.Label, ApplyRef), "vfx.paste_asset")));
 
-                var entries = shownAsset is not null && currentRef is not null && _options.AssetMenuEntries is not null
-                    ? _options.AssetMenuEntries(shownAsset, currentRef)
-                    : [];
+                var entries = currentRef is null ? [] : AssetReferenceMenu.Entries(assets.ShownDetailed(currentRef), currentRef);
                 return entries.Count > 0
                     ? node with { OnRightClick = e => _options.Menus.Context(entries, e.X, e.Y, e.Keyboard) }
                     : node;
@@ -1625,40 +1620,13 @@ public sealed class VfxGraphPanel : IEditorPanel
     {
         var from = _registry?.CreateContext(CommandSource.Button, interactive: true);
         if (from is null) return;
-        if (_options.PickAssetAsync is not null)
-        {
-            var (picked, chosen) = await _options.PickAssetAsync(from, kind, currentRef, anchor);
-            if (picked) apply(new FieldEdit<string?>(FieldPhase.Set, _ => chosen ?? string.Empty));
-            return;
-        }
-        await _options.Assets.PullAsync();
-        var items = _options.Assets.Items(kind);
-        var (ok, val) = await from.QuickPickAsync(new QuickPickSpec<JsonObject>(
-            Placeholder: static m => m.Get(I18nKeys.VfxSearchAssets),
-            Items: items,
-            Anchor: anchor));
-        if (ok && val is not null && JsonNodeHelpers.TryGetString(val["path"], out var path))
-        {
-            var nextRef = _options.Assets.RefOf(kind, path) ?? $"{kind}:{path}";
-            apply(new FieldEdit<string?>(FieldPhase.Set, _ => nextRef));
-        }
+        var (picked, chosen) = await _options.Assets.PickAsync(from, kind, currentRef, anchor);
+        if (picked) apply(new FieldEdit<string?>(FieldPhase.Set, _ => chosen ?? string.Empty));
     }
 
     private async Task PasteAssetForSlotAsync(string kind, string text, string kindLabel, Action<FieldEdit<string?>> apply)
     {
-        string? pasted;
-        if (_options.RefFromTextAsync is not null)
-        {
-            pasted = await _options.RefFromTextAsync(kind, text);
-        }
-        else
-        {
-            var trimmed = text.Trim();
-            var path = _options.Assets.PathOf(trimmed);
-            pasted = path is not null && _options.Assets.AssetOf(path)?.Kind == kind
-                ? _options.Assets.RefOf(kind, path) ?? $"{kind}:{path}"
-                : null;
-        }
+        var pasted = await _options.Assets.RefFromAsync(kind, text);
         if (pasted is not null)
             apply(new FieldEdit<string?>(FieldPhase.Set, _ => pasted));
         else
@@ -2153,9 +2121,6 @@ public sealed class VfxGraphPanel : IEditorPanel
     private Func<MessageCatalog, string>? NeedsDoc() =>
         Open is { HasFile: true } ? null : static m => m.Get(I18nKeys.VfxRequiresAsset);
 
-    private static bool IsErrorCode(Exception ex, string code) =>
-        ex is IcicleError ie && string.Equals(ie.Code, code, StringComparison.Ordinal);
-
     /// <summary>Registers all eight <c>vfx.*</c> Editor commands.</summary>
     public void Register(EditorCommandRegistry commands)
     {
@@ -2192,7 +2157,6 @@ public sealed class VfxGraphPanel : IEditorPanel
             Title: static m => m.Get(I18nKeys.VfxNew),
             Run: async (ctx, args) =>
             {
-                await _options.Assets.PullAsync();
                 var obj = args as JsonObject;
                 var rawName = JsonNodeHelpers.TryGetString(obj?["name"], out var n) ? n.Trim() : null;
                 var rawFolder = JsonNodeHelpers.TryGetString(obj?["folder"], out var f) ? f.Trim().Trim('/') : null;
@@ -2202,41 +2166,12 @@ public sealed class VfxGraphPanel : IEditorPanel
                 var baseStem = !string.IsNullOrEmpty(rawName)
                     ? (AssetId.EndsIn(rawName, AssetSuffixes.Vfx) ? rawName[..^AssetSuffixes.Vfx.Length] : rawName)
                     : "new-vfx";
-                var prefix = dir.Length == 0 ? baseStem : $"{dir}/{baseStem}";
-                var toml = VfxGraphModel.ToToml(VfxGraphModel.DefaultDocument());
-                var existing = new HashSet<string>(ProjectVfxPaths(), StringComparer.Ordinal);
-
-                string? written = null;
-                for (var i = 1; written is null && i < 100; i++)
-                {
-                    var candidate = i == 1
-                        ? $"{prefix}{AssetSuffixes.Vfx}"
-                        : string.Create(CultureInfo.InvariantCulture, $"{prefix}-{i}{AssetSuffixes.Vfx}");
-                    if (existing.Contains(candidate)) continue;
-                    try
-                    {
-                        await ctx.CallAsync(PanelCatalog.EditedApp, "asset.write", new JsonObject
-                        {
-                            ["path"] = candidate,
-                            ["text"] = toml,
-                            ["create"] = true,
-                        });
-                        written = candidate;
-                    }
-                    catch (Exception ex) when (IsErrorCode(ex, IcicleErrorCodes.Conflict))
-                    {
-                        // Name taken; try the next numeric suffix.
-                    }
-                }
-                if (written is null)
-                    throw new InvalidOperationException($"Every name like \"{prefix}{AssetSuffixes.Vfx}\" is taken.");
-
-                if (_options.RelistAssets is not null) await _options.RelistAssets();
-                else await _options.Assets.PullAsync();
+                var written = await _options.Assets.CreateAsync(
+                    $"{(dir.Length == 0 ? "" : $"{dir}/")}{baseStem}{AssetSuffixes.Vfx}",
+                    text: static _ => VfxGraphModel.ToToml(VfxGraphModel.DefaultDocument()));
 
                 if (Target is ParticleTarget { EffectPath: null } pt && !IsPlaying)
                 {
-                    var effectRef = _options.Assets.RefOf(VfxKind, written) ?? $"{VfxKind}:{written}";
                     await ctx.CallAsync(_options.Main.Id, "world.apply", new JsonObject
                     {
                         ["ops"] = new JsonArray((JsonNode)new JsonObject
@@ -2247,7 +2182,7 @@ public sealed class VfxGraphPanel : IEditorPanel
                             {
                                 [ParticleSystemComponent] = new JsonObject
                                 {
-                                    ["effect"] = effectRef,
+                                    ["effect"] = _options.Assets.RefOf(VfxKind, written),
                                 },
                             },
                         }),
