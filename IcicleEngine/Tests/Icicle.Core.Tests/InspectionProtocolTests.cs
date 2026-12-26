@@ -616,7 +616,7 @@ public sealed class InspectionProtocolTests
     [Fact]
     public async Task HostMethodsProtocolClientAndEndpointFileWorkCorrectly()
     {
-        Assert.Equal(16, HostMethods.StandardNames.Count);
+        Assert.Equal(14, HostMethods.StandardNames.Count);
         Assert.Equal(".icicle/endpoint.json", ProtocolClient.EndpointFileName);
 
         var ep = new EndpointFile(EndpointFile.CurrentFormat, "http://127.0.0.1:4321", ["main", "editor"]);

@@ -103,7 +103,7 @@ internal static class CorePanelTestHarness
             var host = HostMethods.Create(new HostHandlers
             {
                 Apps = unused, Project = unused, OpenProject = unused, CloseProject = unused, CreateApp = unused, DisposeApp = unused,
-                RebuildApp = unused, AddWindow = unused, RemoveWindow = unused, Window = unused, WindowControl = unused,
+                RebuildApp = unused, Window = unused, WindowControl = unused,
                 SetInputFocus = unused, ImportFiles = unused, Reveal = unused, OpenCode = unused, PickFiles = unused,
             });
             return App.Assemble([InspectionPlugin.Instance, Icicle.Render.Extract.RenderPlugins.Default, UiPlugin.Plugin]).Registry
