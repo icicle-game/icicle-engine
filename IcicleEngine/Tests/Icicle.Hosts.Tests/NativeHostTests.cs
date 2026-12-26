@@ -968,11 +968,6 @@ public sealed class NativeHostTests : IDisposable
 
         var tracker = new CodeRevisionTracker();
         var rev = tracker.NextRevision();
-        var stampA = FileStamp.Of(fileA);
-        Assert.True(stampA.Exists);
-        Assert.Equal(stampA, FileStamp.Parse(CodeRevisionTracker.StampOf(fileA)));
-        Assert.False(FileStamp.Parse("none").Exists);
-
         var loaded = new LoadedCode(rev);
         var notified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // Huge idleMs verifies FileSystemWatcher wakes up debounced detection without waiting on idle polling.
@@ -983,11 +978,7 @@ public sealed class NativeHostTests : IDisposable
             idleMs: 60_000,
             settleMs: 50);
 
-        tracker.Record(rev, new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [fileA] = CodeRevisionTracker.StampOf(fileA),
-            [fileB] = CodeRevisionTracker.StampOf(fileB),
-        });
+        tracker.Record(rev, new GameSource(dir, fileA));
 
         await File.WriteAllTextAsync(fileB, "class B { public int X; }");
         await notified.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -997,6 +988,19 @@ public sealed class NativeHostTests : IDisposable
         var before = loaded.Changes;
         await File.WriteAllTextAsync(fileA, "class A { public int Y; }");
         File.SetLastWriteTimeUtc(fileA, DateTime.UtcNow.AddSeconds(5));
+        watcher.PollOnce();
+        watcher.PollOnce();
+        Assert.True(loaded.Changes > before);
+
+        // A new file is a change, and so is a removed one.
+        before = loaded.Changes;
+        var added = Path.Combine(sub, "C.cs");
+        await File.WriteAllTextAsync(added, "class C {}");
+        watcher.PollOnce();
+        watcher.PollOnce();
+        Assert.True(loaded.Changes > before);
+        before = loaded.Changes;
+        File.Delete(added);
         watcher.PollOnce();
         watcher.PollOnce();
         Assert.True(loaded.Changes > before);

@@ -233,7 +233,7 @@ public sealed class PreparedProjectBuild
             throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Game entry \"{entryRel}\" does not exist.");
 
         var sources = game.CollectFiles();
-        var userRefs = Publish.DiscoverUserProjectReferences(projectDir, repoRoot);
+        var userRefs = game.CollectLibraries().Select(static library => library.ProjectFile).ToArray();
         var allScanSources = Publish.CollectScanSources(sources, userRefs);
         var assetsDir = Path.Combine(projectDir, opened.Manifest.AssetsDir);
         var features = Publish.DetectFeatures(allScanSources, assetsDir, includeImporters, includeFonts);

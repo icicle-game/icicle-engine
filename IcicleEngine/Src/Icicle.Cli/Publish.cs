@@ -3,8 +3,6 @@ using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
 using System.Text.Json.Nodes;
-using System.Xml;
-using System.Xml.Linq;
 using Icicle.Core;
 using Icicle.Host.Native;
 using Icicle.IO;
@@ -416,82 +414,6 @@ public static partial class Publish
         "icicle-mcp.dll",
         "icicle.dll",
     };
-
-    private const int MaxProjectRefDepth = 16;
-
-    /// <summary>Discovers direct and transitive non-engine, non-analyzer <c>&lt;ProjectReference&gt;</c> paths declared by top-level <c>.csproj</c> files in <paramref name="projectDir"/>.</summary>
-    public static IReadOnlyList<string> DiscoverUserProjectReferences(string projectDir, string repoRoot)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(projectDir);
-        ArgumentException.ThrowIfNullOrEmpty(repoRoot);
-        var fullProjectDir = Path.GetFullPath(projectDir);
-        if (!Directory.Exists(fullProjectDir))
-            return [];
-
-        var engineRoot = EnsureTrailingSeparator(Path.GetFullPath(repoRoot));
-        var engineSrcRoot = EnsureTrailingSeparator(Path.GetFullPath(Path.Combine(repoRoot, "Src")));
-        var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
-        var discovered = new SortedSet<string>(StringComparer.Ordinal);
-        var visited = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        var queue = new Queue<(string Path, int Depth)>();
-
-        foreach (var file in new DirectoryInfo(fullProjectDir)
-                     .EnumerateFiles("*.csproj", SearchOption.TopDirectoryOnly)
-                     .OrderBy(static f => f.Name, StringComparer.Ordinal))
-        {
-            if (visited.Add(file.FullName))
-                queue.Enqueue((file.FullName, 0));
-        }
-
-        while (queue.Count > 0)
-        {
-            var (csprojPath, depth) = queue.Dequeue();
-            if (depth >= MaxProjectRefDepth)
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Project reference nesting exceeds maximum depth ({MaxProjectRefDepth}).");
-
-            XDocument doc;
-            try
-            {
-                doc = XDocument.Load(csprojPath);
-            }
-            catch (XmlException ex)
-            {
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid XML in project file \"{Path.GetFileName(csprojPath)}\": {ex.Message}");
-            }
-
-            var baseDir = Path.GetDirectoryName(csprojPath)!;
-            foreach (var elem in doc.Descendants())
-            {
-                if (!string.Equals(elem.Name.LocalName, "ProjectReference", StringComparison.Ordinal))
-                    continue;
-                var refOut = elem.Attribute("ReferenceOutputAssembly")?.Value
-                    ?? elem.Elements().FirstOrDefault(static e => string.Equals(e.Name.LocalName, "ReferenceOutputAssembly", StringComparison.Ordinal))?.Value;
-                if (string.Equals(refOut?.Trim(), "false", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                var include = elem.Attribute("Include")?.Value?.Trim();
-                if (string.IsNullOrEmpty(include))
-                    continue;
-                var expanded = include.Replace("$(IcicleEngineRoot)", engineRoot, StringComparison.Ordinal);
-                var normalized = expanded.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
-                var resolved = Path.GetFullPath(Path.IsPathRooted(normalized) ? normalized : Path.Combine(baseDir, normalized));
-                if (resolved.StartsWith(engineSrcRoot, cmp))
-                    continue;
-                if (!File.Exists(resolved))
-                    throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Referenced project \"{include}\" does not exist.");
-
-                discovered.Add(resolved);
-                if (visited.Add(resolved))
-                    queue.Enqueue((resolved, depth + 1));
-            }
-        }
-
-        return discovered.ToArray();
-    }
-
-    private static string EnsureTrailingSeparator(string path) =>
-        path.EndsWith(Path.DirectorySeparatorChar) ? path : path + Path.DirectorySeparatorChar;
 
     /// <summary>Generates the temporary self-contained NativeAOT Desktop <c>.csproj</c>.</summary>
     public static string GenerateDesktopCsproj(

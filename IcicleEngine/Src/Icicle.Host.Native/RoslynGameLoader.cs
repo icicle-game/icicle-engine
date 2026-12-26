@@ -20,7 +20,7 @@ namespace Icicle.Host.Native;
 /// </summary>
 public sealed record GameEntry(string Type, string Member, string Expression);
 
-/// <summary>One loaded revision of a Game <see cref="IPlugin"/> with its tracked source files and unload hook.</summary>
+/// <summary>One loaded revision of a Game <see cref="IPlugin"/> with its unload hook.</summary>
 public sealed class LoadedGameRevision : IDisposable
 {
     private Action? _unload;
@@ -28,19 +28,16 @@ public sealed class LoadedGameRevision : IDisposable
     public LoadedGameRevision(
         IPlugin plugin,
         int revision,
-        IReadOnlyDictionary<string, string>? files = null,
         Action? unload = null)
     {
         ArgumentNullException.ThrowIfNull(plugin);
         Plugin = plugin;
         Revision = revision;
-        Files = files ?? EmptyFiles;
         _unload = unload;
     }
 
     public IPlugin Plugin { get; }
     public int Revision { get; }
-    public IReadOnlyDictionary<string, string> Files { get; }
     public IReadOnlyList<string> GeneratorWarnings { get; init; } = [];
 
     internal void LogWarnings(App app)
@@ -51,9 +48,6 @@ public sealed class LoadedGameRevision : IDisposable
     public void Unload() => Interlocked.Exchange(ref _unload, null)?.Invoke();
 
     public void Dispose() => Unload();
-
-    private static readonly IReadOnlyDictionary<string, string> EmptyFiles =
-        new Dictionary<string, string>(StringComparer.Ordinal);
 }
 
 /// <summary>Opens Projects and loads Game plugins from static bindings or dynamic C# sources.</summary>
@@ -202,10 +196,10 @@ public static class RoslynGameLoader
     public static GameEntry FindEntry(GameSource source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        return FindEntry(CreateCompilation(source, source.CollectFiles(), "IcicleGame"), source);
+        return FindEntry(Compile(source, "IcicleGame")[^1], source);
     }
 
-    private static GameEntry FindEntry(CSharpCompilation compilation, GameSource source)
+    private static GameEntry FindEntry(Compilation compilation, GameSource source)
     {
         var pluginType = compilation.GetTypeByMetadataName(typeof(IPlugin).FullName!)
             ?? throw new IcicleError(IcicleErrorCodes.BadState, $"Cannot find Icicle.Core.dll in \"{AppContext.BaseDirectory}\".");
@@ -286,7 +280,8 @@ public static class RoslynGameLoader
     private static string NamespaceName(INamespaceSymbol ns) =>
         ns.ContainingNamespace.IsGlobalNamespace ? ns.MetadataName : $"{NamespaceName(ns.ContainingNamespace)}.{ns.MetadataName}";
 
-    private static CSharpCompilation CreateCompilation(GameSource source, IEnumerable<string> files, string assemblyName)
+    /// <summary>The compiled libraries of a Game, each after the ones it uses, then the Game itself.</summary>
+    private static List<Compilation> Compile(GameSource source, string gameName, List<string>? warnings = null)
     {
         if (!File.Exists(source.EntryScript))
         {
@@ -294,35 +289,43 @@ public static class RoslynGameLoader
                 IcicleErrorCodes.InvalidInput,
                 $"Cannot load the Game \"{source.EntryScript}\": file does not exist.");
         }
-        return CSharpCompilation.Create(
-            assemblyName,
-            [ImplicitUsings, .. files.Select(GetOrParseSyntaxTree)],
-            CollectMetadataReferences(),
-            new CSharpCompilationOptions(
-                OutputKind.DynamicallyLinkedLibrary,
-                optimizationLevel: OptimizationLevel.Debug,
-                allowUnsafe: true,
-                nullableContextOptions: NullableContextOptions.Enable));
+        var references = CollectMetadataReferences();
+        var assemblies = new List<Compilation>();
+        foreach (var library in source.CollectLibraries())
+        {
+            Add(library.Name, GameSource.FilesUnder(library.Directory), library.ImplicitUsings, library.AllowUnsafe);
+            references.Add(assemblies[^1].ToMetadataReference());
+        }
+        Add(gameName, source.CollectFiles(), implicitUsings: true, allowUnsafe: true);
+        return assemblies;
+
+        void Add(string name, IReadOnlyList<string> files, bool implicitUsings, bool allowUnsafe)
+        {
+            var parsed = CSharpCompilation.Create(
+                name,
+                [.. implicitUsings ? [ImplicitUsings] : Array.Empty<SyntaxTree>(), .. files.Select(GetOrParseSyntaxTree)],
+                references,
+                new CSharpCompilationOptions(
+                    OutputKind.DynamicallyLinkedLibrary,
+                    optimizationLevel: OptimizationLevel.Debug,
+                    allowUnsafe: allowUnsafe,
+                    nullableContextOptions: NullableContextOptions.Enable));
+            var driver = CreateGeneratorDriver().RunGeneratorsAndUpdateCompilation(parsed, out var compilation, out var diagnostics);
+            if (diagnostics.Any(static d => d.Severity == DiagnosticSeverity.Error)
+                || driver.GetRunResult().Results.Any(static result => result.Exception is not null))
+            {
+                throw CompileFailure(source, diagnostics.Select(static d => d.ToString()));
+            }
+            warnings?.AddRange(diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Warning).Select(static d => d.ToString()));
+            assemblies.Add(compilation);
+        }
     }
 
-    /// <summary>Compiles <paramref name="source"/> and creates its Game <see cref="IPlugin"/>.</summary>
-    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
-    [UnconditionalSuppressMessage("SingleFile", "IL3000", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
-    public static LoadedGameRevision Load(
-        GameSource source,
-        int revision = 1,
-        CodeRevisionTracker? tracker = null)
+    private static GeneratorDriver CreateGeneratorDriver()
     {
-        ArgumentNullException.ThrowIfNull(source);
-        var stamps = source.CollectStamps();
-        tracker?.Record(revision, stamps);
-        var game = CreateCompilation(source, stamps.Keys.Order(StringComparer.Ordinal), $"IcicleGame_Rev{revision}_{Guid.NewGuid():N}");
-        Compilation compilation = game;
-
-        GeneratorDriver driver;
         try
         {
-            driver = CSharpGeneratorDriver.Create(CreateGenerators(), parseOptions: ParseOptions);
+            return CSharpGeneratorDriver.Create(CreateGenerators(), parseOptions: ParseOptions);
         }
         catch (Exception ex) when (ex is FileNotFoundException or FileLoadException or BadImageFormatException or TypeLoadException)
         {
@@ -330,41 +333,46 @@ public static class RoslynGameLoader
                 $"Cannot load source generators from '{AppContext.BaseDirectory}'. Expected Icicle.Generators.dll and System.Text.Json.SourceGeneration.dll. {ex.Message}",
                 innerException: ex);
         }
-        driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out compilation, out var generatorDiagnostics);
-        if (generatorDiagnostics.Any(static d => d.Severity == DiagnosticSeverity.Error)
-            || driver.GetRunResult().Results.Any(static result => result.Exception is not null))
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                $"Cannot compile the Game \"{source.EntryScript}\":\n{string.Join('\n', generatorDiagnostics)}");
-        }
+    }
 
-        using var peStream = new MemoryStream();
-        using var pdbStream = new MemoryStream();
-        var emit = compilation.Emit(peStream, pdbStream);
-        if (!emit.Success)
-        {
-            var errors = generatorDiagnostics.Where(static d => d.Severity == DiagnosticSeverity.Warning)
-                .Concat(emit.Diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error))
-                .Select(static d => d.ToString())
-                .ToArray();
-            throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                $"Cannot compile the Game \"{source.EntryScript}\":\n{string.Join('\n', errors)}");
-        }
+    private static IcicleError CompileFailure(GameSource source, IEnumerable<string> errors) => new(
+        IcicleErrorCodes.InvalidInput,
+        $"Cannot compile the Game \"{source.EntryScript}\":\n{string.Join('\n', errors)}");
 
-        peStream.Position = 0;
-        pdbStream.Position = 0;
+    /// <summary>Compiles <paramref name="source"/> and creates its Game <see cref="IPlugin"/>.</summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
+    public static LoadedGameRevision Load(
+        GameSource source,
+        int revision = 1,
+        CodeRevisionTracker? tracker = null)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        tracker?.Record(revision, source);
+        var warnings = new List<string>();
+        var assemblies = Compile(source, $"IcicleGame_Rev{revision}_{Guid.NewGuid():N}", warnings);
 
         var alc = new CollectibleGameLoadContext(revision);
         try
         {
-            var assembly = alc.LoadFromStream(peStream, pdbStream);
-            var plugin = CreatePlugin(assembly, FindEntry(game, source), source);
-            return new LoadedGameRevision(plugin, revision, stamps, alc.Unload)
+            Assembly? game = null;
+            foreach (var compilation in assemblies)
             {
-                GeneratorWarnings = generatorDiagnostics.Where(static d => d.Severity == DiagnosticSeverity.Warning)
-                    .Select(static d => d.ToString()).ToArray(),
+                using var peStream = new MemoryStream();
+                using var pdbStream = new MemoryStream();
+                var emit = compilation.Emit(peStream, pdbStream);
+                if (!emit.Success)
+                {
+                    throw CompileFailure(source, warnings.Concat(emit.Diagnostics
+                        .Where(static d => d.Severity == DiagnosticSeverity.Error)
+                        .Select(static d => d.ToString())));
+                }
+                peStream.Position = 0;
+                pdbStream.Position = 0;
+                game = alc.LoadFromStream(peStream, pdbStream);
+            }
+            return new LoadedGameRevision(CreatePlugin(game!, FindEntry(assemblies[^1], source), source), revision, alc.Unload)
+            {
+                GeneratorWarnings = warnings,
             };
         }
         catch

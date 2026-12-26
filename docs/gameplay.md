@@ -56,6 +56,7 @@ icicle=IcicleEngine/Src/Icicle.Cli/bin/Release/net11.0/icicle
 - **切关。** 持有一个 `SceneTransition`，请求后在资源提交之后调用 `Update`，用无副作用的校验函数验收候选实体。加载进度为已发现的依赖数。`Cancel`、加载失败或校验失败继续保留原关卡。激活新关时释放原关卡实体和无其他引用的依赖。各关使用局部编号，原本的根实体仍是根，场景自带的父子关系照常生效。常驻相机、音频、设置和会话资源由游戏拥有。运行时新生的独立根实体需要由游戏负责清理。
 - **数据。** 每个 Project 的 `project.icicle` 必须有 `settings.storageId`，新项目由 `icicle new` 写入，缺少时用 `icicle ids --fix` 补写。各平台的存档只按此值定位，与窗口标题和发布名无关。发布更新时保留此值，独立游戏分配不同值。`PlayerStorage` 按档案划分进度与设置。`SaveStore<T>` 会阻止高版本降级覆盖、损坏覆盖和过期的并发替换。显式 `RestorePreviousAsync`、`ResetAsync` 和 `RemoveAsync` 各有不同效果。旧槽位迁移须指定来源，`ImportAsync` 仅导入空目标，保留原数据。多写入者保证见 [Save Slot](../GLOSSARY.md)。
 - **回放。** 对同一构建、项目内容、起始状态和宿主，按 Step 保存 dt、输入、种子和资源提交顺序，用 World Hash 定位第一次差异。外部服务、未记录的文件变化和图像像素不在确定性保证内。录制过滤界面消费的键与文本输入。分享之前检查项目路径、输入和游戏状态。模板的起始存档和设置会影响回放，复测时使用同一初始档案。
+- **类库。** Project 的 `.csproj` 可以用 `<ProjectReference>` 引用自己的类库。`run`、`desktop`、`editor`、`bake` 和 `publish` 都把类库目录下的 `.cs` 文件与游戏一起编译，编辑类库也会触发代码重建。类库不能带 NuGet 包、`<Compile>`、`<Using>` 或自定义编译常量，遇到时报错并指明是哪个类库的哪一项。
 - **故障。** 切关错误可由游戏菜单重试。不可恢复的启动及帧错误显示短诊断码，宿主提供重启或退出路径，避免自动重试。调试时另查本机日志。桌面图形提示已在 Linux X11 流程验证，其他平台需独立核验。
 
 ## 可选玩法模块
