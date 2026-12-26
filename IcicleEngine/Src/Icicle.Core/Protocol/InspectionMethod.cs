@@ -54,18 +54,31 @@ public sealed record InspectionContext(
     App App,
     InspectionConnection Connection)
 {
+    /// <summary>What the call may do: a call that is no Read is refused while the App is held.</summary>
+    internal InspectionEffect Effect { get; init; }
+
     /// <summary>
     /// Runs <paramref name="section"/> on the calling thread as a turn on the World, as the handler was until its first
     /// await. An async handler touches the World or Assets after an await only in here, and re-reads anything it
     /// captured before the await.
-    /// Throws BadState without running it once the App's disposal began.
+    /// Throws BadState without running it once the App's disposal began, and for a write or control while the App is
+    /// being rebuilt.
     /// </summary>
-    public T BetweenSteps<T>(Func<T> section)
+    public T BetweenSteps<T>(Func<T> section) => TryBetweenSteps(section, out var result)
+        ? result
+        : throw InspectionServer.Disposing("the call resumed after that and stopped before it touched the World");
+
+    /// <summary>Runs <paramref name="section"/> like <see cref="BetweenSteps{T}"/>, but returns false instead once disposal began.</summary>
+    internal bool TryBetweenSteps<T>(Func<T> section, out T result)
     {
-        T result = default!;
-        return App.TryBetweenSteps(() => result = section())
-            ? result
-            : throw InspectionServer.Disposing("the call resumed after that and stopped before it touched the World");
+        T value = default!;
+        var ran = App.TryBetweenSteps(() =>
+        {
+            if (Effect != InspectionEffect.Read) AppDriver.TryGet(App)?.RefuseWhileHeld();
+            value = section();
+        });
+        result = value;
+        return ran;
     }
 
     /// <inheritdoc cref="BetweenSteps{T}(Func{T})"/>

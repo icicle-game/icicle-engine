@@ -119,19 +119,14 @@ public sealed class AppDriver : IRedrawRequest
                 hint: "Call Pause first.");
         }
         using var turn = _app.BeginTurn();
-        if (_held)
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.BadState,
-                "The App is held while its next build takes over its World.",
-                hint: "Step the next build, or this App again if the rebuild fails.");
-        }
+        RefuseWhileHeld();
         for (var i = 0; i < frames; i++) _app.Step(dt);
     }
 
     /// <summary>
-    /// Keeps the App from stepping, by frame or by hand, until the result is disposed; <see cref="Paused"/> does not
-    /// change. A turn under way ends first.
+    /// Keeps the App as it is while its next build takes over a copy of its World, until the result is disposed: it steps
+    /// neither by frame nor by hand and refuses Inspection writes and control. <see cref="Paused"/> does not change.
+    /// A turn under way ends first.
     /// </summary>
     public IDisposable Hold()
     {
@@ -148,6 +143,16 @@ public sealed class AppDriver : IRedrawRequest
             driver._lastTimestampMs = null;
             if (!driver._paused) driver.ScheduleLoop();
         });
+    }
+
+    /// <summary>Throws BadState while the App is held. Called in a turn on the World.</summary>
+    internal void RefuseWhileHeld()
+    {
+        if (!_held) return;
+        throw new IcicleError(
+            IcicleErrorCodes.BadState,
+            "The App is being rebuilt, so a change to it now would be lost.",
+            hint: "Try again when the rebuild has ended.");
     }
 
     public void Stop()
