@@ -34,5 +34,5 @@
 - 每个源文件旁多一个 `.import`。模板的 `.gitattributes`（ADR-0067）让 `*.import` 不做行合并：两个分支都加了 id 时是内容冲突，而不是静默合出两行。
 - Scene 文件里看不到资产的名字；要看用 Editor、`asset.resolve` 或 `icicle ids --list`。
 - `AssetManifest` 多了必需的 `ids`，`bakedAssetSource` 多了同步给出 manifest 的参数，`AssetSource` 多了可选的 `ids`。
-- `asset.list` 返回 `files: { path, id?, kind? }[]`；`host.project` 的结果多了 `startScenePath`。
+- `asset.list` 返回 `files: { path, id?, kind? }[]`；`host.project` 的结果多了 `startScene`。
 - 全仓库的 Project（例子、模板、测试）由一条测试用 `icicle ids --check` 保证干净。

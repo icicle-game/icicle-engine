@@ -12,6 +12,7 @@ using Icicle.Editor.Selection;
 using Icicle.Render;
 using Icicle.Render.Materials;
 using Icicle.UI;
+using Icicle.UI.Tokens;
 using Xunit;
 
 namespace Icicle.Editor.Tests;
@@ -463,6 +464,19 @@ public sealed class InspectorPanelTests
     }
 
     [Fact]
+    public async Task TheAppsOwnResourcesAreNoSettingsOfTheScene()
+    {
+        await using var rig = await Rig.StartAsync();
+        var held = (await rig.App.Main.CallAsync("world.get_resources"))!["resources"]!.AsObject();
+        Assert.NotNull(rig.Card("icicle.GlobalIllumination"));
+        foreach (var own in new[] { "icicle.Time", "icicle.FixedTime", "icicle.Rng" })
+        {
+            Assert.True(held.ContainsKey(own), own);
+            Assert.Null(rig.Card(own));
+        }
+    }
+
+    [Fact]
     public async Task ResourcesOfTheSceneAreNamedInTheLanguageOfTheEditor()
     {
         await using var rig = await Rig.StartAsync();
@@ -859,41 +873,204 @@ public sealed class InspectorPanelTests
         Assert.Equal(before, TomlParser.Parse(app.Text(Wood)).ToJsonString());
     }
 
+    /// <summary>The open color popover of the light <c>lamp</c> or of <see cref="Wood"/>, which both begin with <see cref="Orange"/>.</summary>
+    private sealed class ColorRig(Rig rig, bool file) : IAsyncDisposable
+    {
+        private static readonly UiColor Orange = Shown([1.0, 0.5, 0.25]);
+        private readonly string _row = file ? $"{Wood}/params/baseColorFactor" : "icicle.PointLight/color";
+
+        public RealAppRig App => rig.App;
+        public bool Open => rig.InRow(_row, "picker") is not null;
+
+        public static async Task<ColorRig> StartAsync(bool file = false)
+        {
+            var colors = new ColorRig(await Rig.StartAsync(new() { [Wood] = WoodText }), file);
+            await colors.App.SpawnAsync("lamp", new() { ["icicle.PointLight"] = new JsonObject { ["color"] = new JsonArray(1.0, 0.5, 0.25) } });
+            await colors.App.SpawnAsync("other", Light(5.0));
+            await colors.LookAsync(file ? Wood : null, "lamp");
+            await colors.OpenAsync();
+            return colors;
+        }
+
+        public Task LookAsync(string? asset, string entity)
+        {
+            rig.Asset = asset;
+            return rig.SelectAsync(entity);
+        }
+
+        public Task OpenAsync()
+        {
+            App.Click(rig.InRow(_row, "swatch")!.Id);
+            return App.SettleAsync();
+        }
+
+        public LaidOutUiNode Track(string channel) => rig.InRow($"{_row}.{channel}", "track")!;
+        public LaidOutUiNode Rail(string channel) => rig.InRow($"{_row}.{channel}", "track/rail")!;
+        public LaidOutUiNode Popover => rig.InRow(_row, "picker")!;
+
+        /// <summary>Chooses the middle of a slider: 0.5 for L, 0.2 for C.</summary>
+        public Task ChooseMiddleAsync(string channel)
+        {
+            App.Click(Track(channel).Id);
+            return App.SettleAsync();
+        }
+
+        public async Task TypeAsync(string channel, string number)
+        {
+            App.Click(Box(channel).Id);
+            await App.SettleAsync();
+            App.Type(number);
+            await App.SettleAsync();
+        }
+
+        /// <summary>Presses in the middle of a node and moves by each of <paramref name="moves"/>, without letting go.</summary>
+        public async Task DragAsync(LaidOutUiNode node, params double[] moves)
+        {
+            var (x, y) = (node.X + node.Width / 2.0, node.Y + node.Height / 2.0);
+            App.Pointer(PointerPhase.Down, x, y);
+            foreach (var dx in moves)
+            {
+                App.Pointer(PointerPhase.Move, x += dx, y, dx);
+                await App.SettleAsync();
+            }
+        }
+
+        public Task LetGoAsync()
+        {
+            App.Pointer(PointerPhase.Up, App.Surface!.State.PointerX, App.Surface.State.PointerY);
+            return App.SettleAsync();
+        }
+
+        public LaidOutUiNode Box(string channel) => rig.InRow($"{_row}.{channel}", $"{_row}.{channel}.num")!;
+
+        /// <summary>The light, or the file, holds the first color but for these channels, and there are <paramref name="steps"/> undo steps.</summary>
+        public async Task HoldsAsync(int steps, double? l = null, double? c = null, double? a = null)
+        {
+            var now = file
+                ? TomlParser.Parse(App.Text(Wood))["params"]!["baseColorFactor"]!
+                : (await App.ComponentAsync("lamp", "icicle.PointLight"))!["color"]!;
+            var first = ColorMath.ToOklch(Orange);
+            var expected = (l, c, a) == (null, null, null) ? Orange : ColorMath.FromOklch(l ?? first.L, c ?? first.C, first.H, a ?? 1.0);
+            Assert.Equal(
+                (ColorMath.ColorText(expected), steps),
+                (ColorMath.ColorText(Shown([.. now.AsArray().Select(static v => v!.GetValue<double>())])), App.Undo.Depth));
+        }
+
+        // Both hold linear light, and a light no alpha.
+        private static UiColor Shown(double[] held)
+        {
+            double Encoded(int i) => held[i] <= 0.0031308 ? 12.92 * held[i] : 1.055 * Math.Pow(held[i], 1.0 / 2.4) - 0.055;
+            return new UiColor(Encoded(0), Encoded(1), Encoded(2), held.Length > 3 ? held[3] : 1.0);
+        }
+
+        public ValueTask DisposeAsync() => rig.DisposeAsync();
+    }
+
     [Fact]
     public async Task WhatIsChosenInAColorPopoverIsOneUndoStepAndEscapeTakesAllOfItBack()
     {
-        await using var rig = await Rig.StartAsync();
-        var app = rig.App;
-        await app.SpawnAsync("lamp", Light(5.0));
-        await rig.SelectAsync("lamp");
-        const string row = "icicle.PointLight/color";
-        async Task<string> ColorAsync() => (await app.ComponentAsync("lamp", "icicle.PointLight"))!["color"]!.ToJsonString();
-        var before = await ColorAsync();
-        async Task<string> ChooseAsync()
-        {
-            app.Click(rig.InRow(row, "swatch")!.Id);
-            await app.FrameAsync();
-            foreach (var channel in new[] { "l", "c" })
-            {
-                app.Click(rig.InRow($"{row}.{channel}", "track")!.Id);
-                await app.SettleAsync();
-            }
-            return await ColorAsync();
-        }
+        await using var colors = await ColorRig.StartAsync();
+        var app = colors.App;
+        Assert.InRange(colors.Popover.Width, 200, 300);
+        var (track, rail) = (colors.Track("l"), colors.Rail("l"));
+        Assert.Equal((track.X, track.Width, track.Y + track.Height / 2.0), (rail.X, rail.Width, rail.Y + rail.Height / 2.0));
 
-        Assert.NotEqual(before, await ChooseAsync());
+        await colors.ChooseMiddleAsync("l");
+        await colors.ChooseMiddleAsync("c");
+        await colors.HoldsAsync(0, l: 0.5, c: 0.2);
         app.Key("Escape");
         await app.SettleAsync();
-        Assert.Null(rig.InRow(row, "picker"));
-        Assert.Equal((before, false), (await ColorAsync(), app.Undo.CanUndo));
+        Assert.False(colors.Open);
+        await colors.HoldsAsync(0);
 
-        var chosen = await ChooseAsync();
+        await colors.OpenAsync();
+        await colors.ChooseMiddleAsync("l");
+        await colors.ChooseMiddleAsync("c");
         app.Click("elsewhere");
         await app.SettleAsync();
-        Assert.Null(rig.InRow(row, "picker"));
-        Assert.Equal((chosen, 1), (await ColorAsync(), app.Undo.Depth));
+        Assert.False(colors.Open);
+        await colors.HoldsAsync(1, l: 0.5, c: 0.2);
         await app.DoAsync(() => app.Undo.UndoAsync());
-        Assert.Equal(before, await ColorAsync());
+        await colors.HoldsAsync(0);
+    }
+
+    [Theory]
+    [InlineData(false, "a press outside")]
+    [InlineData(false, "a window without focus")]
+    [InlineData(false, "another selection")]
+    [InlineData(true, "a press outside")]
+    [InlineData(true, "Tab")]
+    [InlineData(true, "a window without focus")]
+    [InlineData(true, "another selection")]
+    public async Task ANumberTypedInAColorPopoverIsWrittenHoweverThePopoverCloses(bool file, string by)
+    {
+        await using var colors = await ColorRig.StartAsync(file);
+        var app = colors.App;
+        await colors.ChooseMiddleAsync("l");
+        // A light has no alpha, and only the last box is left by Tab.
+        await colors.TypeAsync(file ? "a" : "c", file ? "0.5" : "0.1");
+
+        if (by == "Tab") app.Key("Tab");
+        else if (by == "a press outside") app.Click("elsewhere");
+        else if (by == "another selection") await colors.LookAsync(null, "other");
+        else app.Dispatch(new FocusInputEvent("main", Focused: false));
+        await app.SettleAsync();
+
+        Assert.False(colors.Open);
+        await colors.HoldsAsync(1, l: 0.5, c: file ? null : 0.1, a: file ? 0.5 : null);
+        await app.DoAsync(() => app.Undo.UndoAsync());
+        await colors.HoldsAsync(0);
+    }
+
+    [Fact]
+    public async Task ASliderOfAColorHeldWhileTheWindowLosesTheFocusKeepsWhatItChose()
+    {
+        await using var colors = await ColorRig.StartAsync();
+        await colors.DragAsync(colors.Track("l"), 0.0);
+        colors.App.Dispatch(new FocusInputEvent("main", Focused: false));
+        await colors.App.SettleAsync();
+        Assert.False(colors.Open);
+        await colors.HoldsAsync(1, l: 0.5);
+        await colors.App.DoAsync(() => colors.App.Undo.UndoAsync());
+        await colors.HoldsAsync(0);
+    }
+
+    [Fact]
+    public async Task TheNumberOfAColorChannelFollowsThePointer()
+    {
+        await using var colors = await ColorRig.StartAsync();
+        await colors.ChooseMiddleAsync("l");
+        // The range of L is 120 pixels of the pointer.
+        await colors.DragAsync(colors.Box("l"), 6.0, 6.0, 6.0, 6.0, -12.0);
+        await colors.HoldsAsync(0, l: 0.6);
+        await colors.LetGoAsync();
+        await colors.HoldsAsync(0, l: 0.6);
+    }
+
+    [Fact]
+    public async Task AColorKeepsItsHueAndChromaWhileItsLightnessPassesBlackAndWhite()
+    {
+        await using var colors = await ColorRig.StartAsync();
+        var track = colors.Track("l");
+        await colors.DragAsync(track, -track.Width, 2.0 * track.Width, -track.Width);
+        await colors.LetGoAsync();
+        await colors.HoldsAsync(0, l: 0.5);
+    }
+
+    [Fact]
+    public async Task EscapeWhileASliderOfAColorIsHeldTakesBackThatSliderOnly()
+    {
+        await using var colors = await ColorRig.StartAsync();
+        await colors.ChooseMiddleAsync("l");
+        await colors.DragAsync(colors.Track("c"), 30.0);
+        colors.App.Key("Escape");
+        await colors.App.SettleAsync();
+        Assert.True(colors.Open);
+        await colors.HoldsAsync(0, l: 0.5);
+        colors.App.Key("Escape");
+        await colors.App.SettleAsync();
+        Assert.False(colors.Open);
+        await colors.HoldsAsync(0);
     }
 
     [Fact]

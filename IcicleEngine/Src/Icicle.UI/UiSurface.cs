@@ -393,12 +393,12 @@ public sealed class UiSurface
     }
 
     /// <summary>
-    /// Ends the inline edit under way in <paramref name="panel"/> as leaving the field does; the field keeps the focus.
+    /// Ends the inline edit under way, or only one in <paramref name="panel"/>, as leaving the field does; the field keeps the focus.
     /// Typing in a field without <see cref="UiTextInput.OnCommit"/>, like a filter, goes on.
     /// </summary>
-    public void EndText(string panel)
+    public void EndText(string? panel = null)
     {
-        if (_text is { Commits: true } && string.Equals(FocusedPanel(), panel, StringComparison.Ordinal)) LeaveText();
+        if (_text is { Commits: true } && (panel is null || string.Equals(FocusedPanel(), panel, StringComparison.Ordinal))) LeaveText();
     }
 
     /// <summary>Visual text for a text input node, including inline IME preedit when composing.</summary>
@@ -1059,9 +1059,12 @@ public sealed class UiSurface
             _scrollbarDrag = Tree.PressScrollbar(e.X, e.Y);
             if (_scrollbarDrag is not null) return true;
         }
+        // A press in the window closes every overlay; one in a modal dialog, those the dialog opened.
+        var root = path.Count > 0 ? path[^1] : null;
         var overlays = Overlays();
-        var target = path.Count > 0 ? path[0] : null;
-        if (overlays.Count > 0 && !(target is not null && RootOf(target).Layer != UiLayer.Base))
+        if (root?.Node.Portal?.Modal == true) overlays.RemoveAll(o => o.Node.Portal!.Modal || o.TreeOrder < root.TreeOrder);
+        else if (root is not null && root.Layer != UiLayer.Base) overlays.Clear();
+        if (overlays.Count > 0)
         {
             for (var i = overlays.Count - 1; i >= 0; i--)
             {

@@ -426,7 +426,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             Toast: options.Toast,
             Switching: () =>
             {
-                options.Surface()?.EndText(PanelIds.VfxGraph);
+                options.Fields.EndEdit(PanelIds.VfxGraph);
                 EditorAsync.Track(_gestures.CancelAsync(), "vfx.cancel_gestures");
                 _selection = Selection<string>.Empty;
                 _selectedWire = null;

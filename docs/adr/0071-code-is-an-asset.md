@@ -30,6 +30,6 @@ ADR-0068 让资产在任何地方移动都不断引用，代码却不在其中�
 
 - Project Manifest 多了必填的 `code`，没有它的 Project 打不开，错误说明要补什么；`game` 必须是 `icicle.script` 引用。格式版本不变。
 - 每个代码文件旁多一个 `.uid`，随代码提交；模板的 `.gitattributes` 让 `*.uid` 不做行合并。
-- `host.project` 的结果多了 `gamePath`；`OpenedProject` 的 `game()`、`startScene()`、`info()` 每次现找。
+- `host.project` 的结果多了 `game`；`OpenedProject` 的 `game()`、`startScene()`、`info()` 每次现找。
 - Game 自带的、挂在根上的内存 Asset Source 不再被 Project 的资产目录盖住。
 - 别名（`paths`、`imports`、`@/…`）与 WESL 模块路径不改写。WESL 的 `super::`、`package::` 相对于模块在 Shader Library 里的名字，这个名字由 Game 注册时给出，与文件在哪里无关；移动文件后改写它们反而会断。Game 按路径读 `.wesl` 的那一行列在 `mentions` 里。

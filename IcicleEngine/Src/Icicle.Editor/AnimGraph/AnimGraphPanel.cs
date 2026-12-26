@@ -286,7 +286,7 @@ public sealed class AnimGraphPanel : IEditorPanel
             Toast: options.Toast,
             Switching: () =>
             {
-                options.Surface()?.EndText(PanelIds.AnimGraph);
+                options.Fields.EndEdit(PanelIds.AnimGraph);
                 EditorAsync.Track(_gestures.CancelAsync(), "animgraph.cancel_gestures");
                 _activeLayer = 0;
                 _selection = Selection<string>.Empty;
@@ -1869,39 +1869,27 @@ public sealed class AnimGraphPanel : IEditorPanel
             AssetKind: AnimGraphModel.ClipKind,
             Look: look,
             Asset: shown,
-            OnPick: anchor => EditorAsync.Track(PickClipAsync(label, start, set, anchor), "animgraph.pick_clip"),
+            OnPick: anchor => EditorAsync.Track(PickClipAsync(start, set, anchor), "animgraph.pick_clip"),
             OnEdit: e => EditorAsync.Track(EditFieldAsync(
                 key,
                 start,
-                v => SetClip(label, v, set),
+                v => SetClip(v, set),
                 _ => label,
                 e), "animgraph.edit_clip")));
     }
 
-    private async Task PickClipAsync(string label, Func<string?> start, Func<string, AnimationGraphData?> set, string anchor)
+    private async Task PickClipAsync(Func<string?> start, Func<string, AnimationGraphData?> set, string anchor)
     {
         if (_registry is null || Open is not { HasFile: true }) return;
         var (picked, assetRef) = await _options.Assets.PickAsync(
             _registry.CreateContext(CommandSource.Button, interactive: true), AnimGraphModel.ClipKind, start(), anchor);
-        if (picked && SetClip(label, assetRef, set) is { } next)
+        if (picked && SetClip(assetRef, set) is { } next)
             await CommitGraphEditAsync(next, static m => m.Get(I18nKeys.AnimGraphClip));
     }
 
-    /// <summary>Empty input takes the project's default clip; a reference the codec rejects is reported on the field and not written.</summary>
-    private AnimationGraphData? SetClip(string label, string? raw, Func<string, AnimationGraphData?> set)
-    {
-        string clip;
-        try
-        {
-            clip = AnimGraphModel.NormalizeClipRef(raw, DefaultProjectClipRef());
-        }
-        catch (FormatException ex)
-        {
-            _options.Toast(EditorToast.Failed(_ => label, ex.Message));
-            return null;
-        }
-        return set(clip);
-    }
+    /// <summary>Empty input takes the project's default clip.</summary>
+    private AnimationGraphData? SetClip(string? raw, Func<string, AnimationGraphData?> set) =>
+        set(AnimGraphModel.NormalizeClipRef(raw, DefaultProjectClipRef()));
 
     private UiNode BuildTransitionSidebar(
         BuildContext ctx,

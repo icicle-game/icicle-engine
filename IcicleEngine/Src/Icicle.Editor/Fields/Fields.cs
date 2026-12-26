@@ -203,6 +203,7 @@ public sealed class EditorFields
     private const string Dash = "—";
     private const double ResetSlot = 16.0;
     private const double StripeWidth = 3.0;
+    private const double ColorPopoverWidth = 300.0;
     private static readonly string[] DefaultAxes = ["X", "Y", "Z", "W"];
 
     private sealed class NumberEditState(string initial)
@@ -220,15 +221,29 @@ public sealed class EditorFields
         public double Delta { get; set; }
     }
 
+    /// <summary>
+    /// The open color popover. It is one gesture from opening to closing, whatever its sliders and their number boxes
+    /// call theirs, and it keeps the channels itself: black and white cannot give back the hue and chroma they had.
+    /// </summary>
+    private sealed class ColorPick(string key, string node, UiColor before, Oklch start)
+    {
+        public string Key { get; } = key;
+        public string Node { get; } = node;
+        public UiColor Before { get; } = before;
+        public double[] Channels { get; } = [start.L, start.C, start.H, start.A];
+        public UiColor? Chosen { get; set; }
+        /// <summary>The channel that is dragged and the choice, as they were when the drag began.</summary>
+        public (double Channel, UiColor? Chosen)? Held { get; set; }
+        public required Action<FieldEdit<UiColor>> OnEdit { get; set; }
+    }
+
     private readonly FieldsOptions _options;
     private readonly Dictionary<string, NumberEditState> _editing = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ScrubState> _scrubs = new(StringComparer.Ordinal);
     private string? _badColor;
-    // The field whose popover is open, and the node it hangs from.
+    // The field whose list is open, and the node it hangs from.
     private (string Key, string Node)? _openDropdown;
-    private (string Key, string Node)? _openColor;
-    private UiColor _colorBefore;
-    private UiColor? _colorChosen;
+    private ColorPick? _pick;
 
     public EditorFields(FieldsOptions options)
     {
@@ -621,6 +636,7 @@ public sealed class EditorFields
                 FlexGrow = 1,
                 MinWidth = 40,
                 Height = t.Size.Control,
+                FlexDirection = FlexDirection.Column,
                 JustifyContent = JustifyContent.Center,
                 Position = PositionMode.Relative,
                 Cursor = disabled ? "default" : "ew-resize",
@@ -702,7 +718,7 @@ public sealed class EditorFields
                 : ColorMath.ColorText(spec.Value.Value);
         var modified = !spec.Value.IsMixed && spec.DefaultValue is { } def &&
             !string.Equals(ColorMath.ColorText(spec.Value.Value), ColorMath.ColorText(def), StringComparison.Ordinal);
-        var isOpen = string.Equals(_openColor?.Key, spec.Key, StringComparison.Ordinal);
+        var pick = string.Equals(_pick?.Key, spec.Key, StringComparison.Ordinal) ? _pick : null;
         var isBad = string.Equals(_badColor, spec.Key, StringComparison.Ordinal);
 
         var kids = new List<UiNode>(3)
@@ -724,9 +740,9 @@ public sealed class EditorFields
                 },
                 OnClick = disabled ? null : e =>
                 {
+                    CloseColor(revert: false);
                     var current = spec.Value.IsMixed ? UiColor.White : spec.Value.Value;
-                    (_colorBefore, _colorChosen) = (current, null);
-                    _openColor = isOpen ? null : (spec.Key, e.NodeId);
+                    if (pick is null) _pick = new ColorPick(spec.Key, e.NodeId, current, ColorMath.ToOklch(current)) { OnEdit = spec.OnEdit };
                     _options.Rebuild();
                 },
             },
@@ -767,33 +783,17 @@ public sealed class EditorFields
             },
         };
 
-        if (isOpen && !disabled)
+        if (pick is not null && !disabled)
         {
-            var (l, c, h, a) = ColorMath.ToOklch(spec.Value.IsMixed ? _colorBefore : spec.Value.Value);
-            // From opening to closing it is one gesture, whatever the sliders and their number boxes call theirs.
-            void Choose(UiColor next)
-            {
-                _colorChosen = next;
-                spec.OnEdit(new FieldEdit<UiColor>(FieldPhase.Drag, _ => next));
-            }
-            kids.Add(Overlays.Popover(t, new PopoverSpec(
+            pick.OnEdit = spec.OnEdit;
+            UiNode Channel(int i, string key, string label, double max) =>
+                Slider(ctx, new SliderFieldSpec($"{spec.Key}.{key}", label, pick.Channels[i], 0, max, e => Choose(pick, i, e)));
+            var picker = Overlays.Popover(t, new PopoverSpec(
                 Key: "picker",
-                Anchor: _openColor!.Value.Node,
-                OnClose: revert =>
-                {
-                    var before = _colorBefore;
-                    if (_colorChosen is { } chosen)
-                        spec.OnEdit(new FieldEdit<UiColor>(revert ? FieldPhase.Cancel : FieldPhase.End, _ => revert ? before : chosen));
-                    (_openColor, _colorChosen) = (null, null);
-                    _options.Rebuild();
-                },
-                Children:
-                [
-                    Slider(ctx, new SliderFieldSpec($"{spec.Key}.l", "L", l, 0, 1, e => Choose(ColorMath.FromOklch(e.Apply(l), c, h, a)))),
-                    Slider(ctx, new SliderFieldSpec($"{spec.Key}.c", "C", c, 0, 0.4, e => Choose(ColorMath.FromOklch(l, e.Apply(c), h, a)))),
-                    Slider(ctx, new SliderFieldSpec($"{spec.Key}.h", "H", h, 0, 360, e => Choose(ColorMath.FromOklch(l, c, e.Apply(h), a)))),
-                    Slider(ctx, new SliderFieldSpec($"{spec.Key}.a", "A", a, 0, 1, e => Choose(ColorMath.FromOklch(l, c, h, e.Apply(a))))),
-                ])));
+                Anchor: pick.Node,
+                OnClose: CloseColor,
+                Children: [Channel(0, "l", "L", 1), Channel(1, "c", "C", 0.4), Channel(2, "h", "H", 360), Channel(3, "a", "A", 1)]));
+            kids.Add(picker with { Style = picker.Style! with { Width = ColorPopoverWidth } });
         }
 
         var control = new UiNode
@@ -805,6 +805,42 @@ public sealed class EditorFields
         return FieldRow(ctx, spec.Key, spec.Label, control, modified && !disabled,
             spec.DefaultValue is { } d ? () => spec.OnEdit(new FieldEdit<UiColor>(FieldPhase.Set, _ => d)) : null,
             spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
+    }
+
+    private void Choose(ColorPick pick, int channel, FieldEdit<double> e)
+    {
+        // A slider that is held while the popover closes is let go of afterwards.
+        if (!ReferenceEquals(_pick, pick)) return;
+        var from = pick.Held ?? (pick.Channels[channel], pick.Chosen);
+        pick.Held = e.Phase == FieldPhase.Drag ? from : null;
+        pick.Channels[channel] = e.Apply(from.Channel);
+        pick.Chosen = e.Phase == FieldPhase.Cancel
+            ? from.Chosen
+            : ColorMath.FromOklch(pick.Channels[0], pick.Channels[1], pick.Channels[2], pick.Channels[3]);
+        var next = pick.Chosen ?? pick.Before;
+        pick.OnEdit(new FieldEdit<UiColor>(pick.Chosen is null ? FieldPhase.Cancel : FieldPhase.Drag, _ => next));
+        _options.Rebuild();
+    }
+
+    private void CloseColor(bool revert)
+    {
+        if (_pick is not { } pick) return;
+        // A number being typed is part of the choice.
+        if (!revert) _options.Surface()?.EndText();
+        _pick = null;
+        if (pick.Chosen is { } chosen)
+            pick.OnEdit(new FieldEdit<UiColor>(revert ? FieldPhase.Cancel : FieldPhase.End, _ => revert ? pick.Before : chosen));
+        _options.Rebuild();
+    }
+
+    /// <summary>
+    /// Ends what is under way in the fields of <paramref name="panel"/> as leaving them does, for a Panel that goes on
+    /// to show something else: to be called while the fields still stand for what is edited.
+    /// </summary>
+    public void EndEdit(string panel)
+    {
+        _options.Surface()?.EndText(panel);
+        CloseColor(revert: false);
     }
 
     public UiNode Asset(BuildContext ctx, AssetFieldSpec spec)
