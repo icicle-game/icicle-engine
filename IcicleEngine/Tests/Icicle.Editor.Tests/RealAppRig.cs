@@ -47,6 +47,8 @@ internal sealed class RealAppRig : IAsyncDisposable
     });
 
     private readonly Dictionary<string, (App App, ProtocolSend Send)> _apps = new(StringComparer.Ordinal);
+    private readonly IReadOnlyList<PluginRef> _plugins;
+    private readonly Queue<Action<double>> _frames = new();
     private readonly EditorTaskPump _pump = new();
     private readonly CorePanelTestHarness.PlayDriver _play;
     private IReadOnlyList<IEditorPanel> _panels = [];
@@ -101,19 +103,38 @@ internal sealed class RealAppRig : IAsyncDisposable
     public RealAppRig(Dictionary<string, string> files, params IReadOnlyList<PluginRef> plugins)
     {
         Files = MemoryAssetSource.FromText("test.files", files);
-        foreach (var mode in new[] { AppMode.Edit, AppMode.Play })
-        {
-            var app = App.Create(new AppOptions(
-                [.. Core, Declared.Value, .. plugins, new PluginDefinition("test.project", register: [Files])],
-                new RigHost(mode == AppMode.Edit), Mode: mode));
-            _apps[mode == AppMode.Edit ? "main" : "play"] = (app, new InspectionServer(app).CreateHandler());
-        }
+        _plugins = plugins;
+        foreach (var id in new[] { "main", "play" }) _apps[id] = Create(id);
         Main = Session("main");
         Assets = new AssetCatalogue(Main);
         Game = Session("play");
         _play = new CorePanelTestHarness.PlayDriver(Main, Game, () => Surface);
         Services = new CorePanelTestHarness.StubServices(Selection, (id, m, p) => (id == Game.Id ? Game : Main).CallAsync(m, p));
         Registry = new EditorCommandRegistry(() => Services.For(Play.Shown.Id), () => Play.Shown.Undo);
+    }
+
+    private (App App, ProtocolSend Send) Create(string id)
+    {
+        var app = App.Create(new AppOptions(
+            [.. Core, Declared.Value, .. _plugins, new PluginDefinition("test.project", register: [Files])],
+            new RigHost(id == "main"), Mode: id == "main" ? AppMode.Edit : AppMode.Play));
+        return (app, new InspectionServer(app).CreateHandler());
+    }
+
+    private async Task DriveAsync(App app)
+    {
+        await app.StartAsync();
+        AppDriver.Start(app, _frames.Enqueue, new DriveOptions(FixedDt: 0.016));
+    }
+
+    /// <summary>Puts a new App with an empty World in the place of <c>main</c>, as a build of the Game's code does.</summary>
+    public async Task ReplaceAsync()
+    {
+        var (left, _) = _apps["main"];
+        var made = Create("main");
+        await DriveAsync(made.App);
+        _apps["main"] = made;
+        await left.DisposeAsync();
     }
 
     // Follows the App as the Editor does: what changed goes to the Panels, and what is gone leaves the Selection.
@@ -149,7 +170,7 @@ internal sealed class RealAppRig : IAsyncDisposable
     {
         foreach (var (app, _) in _apps.Values)
         {
-            await app.StartAsync();
+            await DriveAsync(app);
             spawn?.Invoke(app.World);
         }
         await Main.CurrentAsync();
@@ -304,7 +325,7 @@ internal sealed class RealAppRig : IAsyncDisposable
         if (Surface is null) Show();
         Now += FrameMs;
         Assert.Null(_impossible);
-        if (Stepping) foreach (var (app, _) in _apps.Values) app.Step(0.016);
+        for (var due = Stepping ? _frames.Count : 0; due > 0; due--) _frames.Dequeue()(Now);
         Run(() =>
         {
             _pump.RunBackground(Main.Cache.PullAsync, "main.cache.pull");

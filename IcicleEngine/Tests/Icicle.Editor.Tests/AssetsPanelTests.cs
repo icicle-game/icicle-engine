@@ -175,9 +175,9 @@ internal static class CorePanelTestHarness
                     ["id"] = id,
                     ["error"] = new JsonObject
                     {
-                        ["code"] = err.Code,
+                        ["code"] = err.JsonRpcCode,
                         ["message"] = err.Message,
-                        ["data"] = err.Data?.DeepClone(),
+                        ["data"] = new JsonObject { ["kind"] = err.Code },
                     },
                 }.ToJsonString();
             }
