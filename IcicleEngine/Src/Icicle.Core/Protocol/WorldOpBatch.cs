@@ -131,7 +131,7 @@ public sealed partial class WorldOpBatch
             return resolved;
         }
 
-        void CheckExpect(Entity e, JsonObject expect, string path, bool reattach)
+        void CheckExpect(Entity e, JsonObject expect, string path, bool restore, bool partial)
         {
             foreach (var (cid, expVal) in expect)
             {
@@ -145,7 +145,7 @@ public sealed partial class WorldOpBatch
                 }
                 if (!has) throw IcicleError.Conflict($"{path}.{cid}", "expected component to be present");
                 var actual = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), static t => ValueCodec.EncodeEntityId(t));
-                if (!MatchesExpected(world, c.Schema, ResolveRefs(c.Schema, expVal), actual, reattach))
+                if (!MatchesExpected(world, c.Schema, ResolveRefs(c.Schema, expVal), actual, restore, partial))
                     throw IcicleError.Conflict($"{path}.{cid}", "does not match expected value");
             }
         }
@@ -163,7 +163,7 @@ public sealed partial class WorldOpBatch
                 catch (IcicleError ex) when (ex.Code == IcicleErrorCodes.NoEntity) { throw IcicleError.Conflict($"{at}.entity", "expected entity to be present"); }
                 if (!subtree.Remove(e)) throw IcicleError.Conflict($"{at}.entity", $"expected Entity {e} below Entity {root}");
                 var components = (JsonObject)held["components"]!;
-                CheckExpect(e, components, $"{at}.components", reattach: false);
+                CheckExpect(e, components, $"{at}.components", restore: true, partial: false);
                 foreach (var c in world.LocateOrThrow(e).Archetype.Components)
                     if (ValueCodec.IsRestorable(c) && !components.ContainsKey(c.Id))
                         throw IcicleError.Conflict($"{at}.components.{c.Id}", "expected component to be absent");
@@ -207,7 +207,7 @@ public sealed partial class WorldOpBatch
                         continue;
                     }
                     // A rollback replays right after the writes it takes back: nobody came between.
-                    if (!undoing && opObj["expect"] is JsonObject expected) CheckExpect(e, expected, $"{opPath}.expect", reattach);
+                    if (!undoing && opObj["expect"] is JsonObject expected) CheckExpect(e, expected, $"{opPath}.expect", restore, partial: reattach);
                     else if (!undoing && opObj["expect"] is JsonArray subtree) CheckSubtree(e, subtree, $"{opPath}.expect");
                 }
 
@@ -308,7 +308,7 @@ public sealed partial class WorldOpBatch
                         if (!undoing && opObj["expect"] is { } expNode)
                         {
                             var priorVal = ValueCodec.EncodeResource(world, r, world.GetRawResource(r), static t => ValueCodec.EncodeEntityId(t));
-                            if (!MatchesExpected(world, r.Schema, ResolveRefs(r.Schema, expNode), priorVal, restore))
+                            if (!MatchesExpected(world, r.Schema, ResolveRefs(r.Schema, expNode), priorVal, restore, partial: !r.IsObject))
                                 throw IcicleError.Conflict($"{opPath}.expect", "does not match current resource value");
                         }
 
@@ -621,6 +621,16 @@ public sealed partial class WorldOpBatch
     /// <summary>How an op names an Entity: by Scene Id when it has one, because an undo that spawns it again gives it another number.</summary>
     private static JsonNode NameOf(World world, Entity entity) =>
         ValueCodec.SceneIdOf(world, entity) is { } id ? JsonValue.Create(id) : ValueCodec.EncodeEntityId(entity);
+
+    /// <summary>The inverse ops of <paramref name="edit"/>, which writes the given Components itself instead of taking the steps of a batch.</summary>
+    internal static JsonArray InverseOf(World world, IReadOnlyList<(Entity Entity, IReadOnlyCollection<ComponentDefinition> Components)> written, Action edit)
+    {
+        var batch = new WorldOpBatch(world);
+        foreach (var (entity, components) in written) batch._inverses.Add(RestoreComponents(world, entity, components));
+        edit();
+        for (var i = 0; i < written.Count; i++) batch.Expect(written[i].Entity, batch._inverses[i]);
+        return batch.Commit();
+    }
 
     /// <summary>Returns the inverse ops that undo every executed step, in replay order.</summary>
     internal JsonArray Commit()
@@ -980,11 +990,16 @@ public sealed partial class WorldOpBatch
         }
     }
 
-    private static bool MatchesExpected(World world, ComponentSchema schema, JsonNode? expected, JsonNode? actual, bool reattach)
+    /// <summary>
+    /// Whether <paramref name="actual"/> is what an op expects. A caller's <c>expect</c> may name a part of it. An inverse op,
+    /// which has <paramref name="restore"/>, expects all of what its step left, so that an entry added since counts as a
+    /// change; a <paramref name="partial"/> one writes back, and expects, only some of the fields.
+    /// </summary>
+    private static bool MatchesExpected(World world, ComponentSchema schema, JsonNode? expected, JsonNode? actual, bool restore, bool partial)
     {
-        if (RunScriptCodec.Match(expected, actual).Count == 0) return true;
-        if (!reattach || !schema.HasEntityLeaves || expected is not JsonObject exp || actual is not JsonObject current)
-            return false;
+        if (!restore) return RunScriptCodec.Match(expected, actual).Count == 0;
+        if (JsonSchemaValidator.NodesEqual(expected, actual)) return true;
+        if (!partial || expected is not JsonObject exp || actual is not JsonObject current) return false;
 
         // During a multi-Entity restore, another reference in the same field may still be dead.
         JsonNode? LiveValue(JsonNode? node)
@@ -996,7 +1011,7 @@ public sealed partial class WorldOpBatch
         foreach (var (name, required) in exp)
         {
             if (!current.TryGetPropertyValue(name, out var value)) return false;
-            if (RunScriptCodec.Match(required, value).Count == 0) continue;
+            if (JsonSchemaValidator.NodesEqual(required, value)) continue;
             if (!schema.Fields.Any(f => f.Name == name && ValueCodec.RefersToEntities(f.Field)) ||
                 !JsonSchemaValidator.NodesEqual(LiveValue(required), LiveValue(value))) return false;
         }

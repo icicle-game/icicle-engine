@@ -1603,7 +1603,7 @@ public sealed class ParticleSimulator : IDisposable
                 var cfgBuf = res.Buffer(configsH);
                 var evBuf = res.Buffer(eventsH);
 
-                using var controlGroup = device.CreateBindGroup(new GpuBindGroupDescriptor
+                var controlGroup = res.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Label = "icicle.particles.control.bg",
                     Layout = _controlGroupLayout,
@@ -1615,8 +1615,8 @@ public sealed class ParticleSimulator : IDisposable
                         GpuBindGroupEntry.FromBuffer(3, cBuf),
                         GpuBindGroupEntry.FromBuffer(4, iBuf),
                     ],
-                });
-                using var simGroup0 = device.CreateBindGroup(new GpuBindGroupDescriptor
+                }));
+                var simGroup0 = res.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Label = "icicle.particles.sim.bg0",
                     Layout = _simGroup0Layout,
@@ -1630,10 +1630,9 @@ public sealed class ParticleSimulator : IDisposable
                         GpuBindGroupEntry.FromBuffer(5, cBuf),
                         GpuBindGroupEntry.FromBuffer(6, evBuf),
                     ],
-                });
-                IGpuBindGroup? ownedSdfGroup = null;
+                }));
                 var sdfGroup1 = sdfTexH is { } sTex && sdfUniformH is { } sUni
-                    ? (ownedSdfGroup = device.CreateBindGroup(new GpuBindGroupDescriptor
+                    ? res.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                     {
                         Label = "icicle.particles.sdf.bg1",
                         Layout = _sdfGroup1Layout,
@@ -1645,15 +1644,14 @@ public sealed class ParticleSimulator : IDisposable
                         ],
                     }))
                     : _dummySdfGroup;
-                using var dispatchGroup2 = device.CreateBindGroup(new GpuBindGroupDescriptor
+                var dispatchGroup2 = res.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Label = "icicle.particles.dispatch.bg2",
                     Layout = _dispatchGroup2Layout,
                     Entries = [GpuBindGroupEntry.FromBuffer(0, _bufDispatchUniforms.Buffer, 0, 16)],
-                });
-                IGpuBindGroup? ownedDepthGroup = null;
+                }));
                 var depthGroup3 = prevDepthH is { } pTex
-                    ? (ownedDepthGroup = device.CreateBindGroup(new GpuBindGroupDescriptor
+                    ? res.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                     {
                         Label = "icicle.particles.depth.bg3",
                         Layout = _depthGroup3Layout,
@@ -1665,83 +1663,75 @@ public sealed class ParticleSimulator : IDisposable
                     }))
                     : _dummyDepthGroup;
 
-                try
+                Span<uint> dyn = stackalloc uint[1];
+                var boundSim = false;
+                foreach (var slot in activeList)
                 {
-                    Span<uint> dyn = stackalloc uint[1];
-                    var boundSim = false;
-                    foreach (var slot in activeList)
+                    if (!slot.NeedsInit) continue;
+                    if (!boundSim)
                     {
-                        if (!slot.NeedsInit) continue;
-                        if (!boundSim)
-                        {
-                            pass.SetPipeline(pInit);
-                            pass.SetBindGroup(0, simGroup0);
-                            pass.SetBindGroup(1, sdfGroup1);
-                            pass.SetBindGroup(3, depthGroup3);
-                            boundSim = true;
-                        }
-                        dyn[0] = (uint)(slot.Handle.EmitterSlot * EmitterDispatchStride);
-                        pass.SetBindGroup(2, dispatchGroup2, dyn);
-                        pass.DispatchWorkgroups((uint)((slot.Handle.Capacity + WorkgroupSize - 1) / WorkgroupSize));
-                        slot.NeedsInit = false;
-                    }
-
-                    var ctrlWg = (uint)((maxSlotPlus1 + WorkgroupSize - 1) / WorkgroupSize);
-                    for (var d = 0; d < depthCount; d++)
-                    {
-                        var anyAtDepth = false;
-                        foreach (var s in activeList)
-                            if (s.TopoDepth == d) { anyAtDepth = true; break; }
-                        if (!anyAtDepth) continue;
-
-                        dyn[0] = (uint)(d * EmitterDispatchStride);
-                        pass.SetPipeline(pPrepSpawn);
-                        pass.SetBindGroup(0, controlGroup, dyn);
-                        pass.DispatchWorkgroups(ctrlWg);
-
-                        pass.SetPipeline(pSpawn);
+                        pass.SetPipeline(pInit);
                         pass.SetBindGroup(0, simGroup0);
                         pass.SetBindGroup(1, sdfGroup1);
                         pass.SetBindGroup(3, depthGroup3);
-                        foreach (var slot in activeList)
-                        {
-                            if (slot.TopoDepth != d) continue;
-                            var e = slot.Handle.EmitterSlot;
-                            dyn[0] = (uint)(e * EmitterDispatchStride);
-                            pass.SetBindGroup(2, dispatchGroup2, dyn);
-                            pass.DispatchWorkgroupsIndirect(iBuf, (ulong)(e * EmitterIndirectBytes + 32));
-                        }
-
-                        dyn[0] = (uint)(d * EmitterDispatchStride);
-                        pass.SetPipeline(pPrepSim);
-                        pass.SetBindGroup(0, controlGroup, dyn);
-                        pass.DispatchWorkgroups(ctrlWg);
-
-                        pass.SetPipeline(pSim);
-                        pass.SetBindGroup(0, simGroup0);
-                        pass.SetBindGroup(1, sdfGroup1);
-                        pass.SetBindGroup(3, depthGroup3);
-                        foreach (var slot in activeList)
-                        {
-                            if (slot.TopoDepth != d) continue;
-                            var e = slot.Handle.EmitterSlot;
-                            dyn[0] = (uint)(e * EmitterDispatchStride);
-                            pass.SetBindGroup(2, dispatchGroup2, dyn);
-                            pass.DispatchWorkgroupsIndirect(iBuf, (ulong)(e * EmitterIndirectBytes));
-                        }
+                        boundSim = true;
                     }
+                    dyn[0] = (uint)(slot.Handle.EmitterSlot * EmitterDispatchStride);
+                    pass.SetBindGroup(2, dispatchGroup2, dyn);
+                    pass.DispatchWorkgroups((uint)((slot.Handle.Capacity + WorkgroupSize - 1) / WorkgroupSize));
+                    slot.NeedsInit = false;
+                }
 
-                    dyn[0] = 0u;
-                    pass.SetPipeline(pFinalize);
+                var ctrlWg = (uint)((maxSlotPlus1 + WorkgroupSize - 1) / WorkgroupSize);
+                for (var d = 0; d < depthCount; d++)
+                {
+                    var anyAtDepth = false;
+                    foreach (var s in activeList)
+                        if (s.TopoDepth == d) { anyAtDepth = true; break; }
+                    if (!anyAtDepth) continue;
+
+                    dyn[0] = (uint)(d * EmitterDispatchStride);
+                    pass.SetPipeline(pPrepSpawn);
                     pass.SetBindGroup(0, controlGroup, dyn);
                     pass.DispatchWorkgroups(ctrlWg);
-                    foreach (var slot in activeList) slot.Unspawned = 0;
+
+                    pass.SetPipeline(pSpawn);
+                    pass.SetBindGroup(0, simGroup0);
+                    pass.SetBindGroup(1, sdfGroup1);
+                    pass.SetBindGroup(3, depthGroup3);
+                    foreach (var slot in activeList)
+                    {
+                        if (slot.TopoDepth != d) continue;
+                        var e = slot.Handle.EmitterSlot;
+                        dyn[0] = (uint)(e * EmitterDispatchStride);
+                        pass.SetBindGroup(2, dispatchGroup2, dyn);
+                        pass.DispatchWorkgroupsIndirect(iBuf, (ulong)(e * EmitterIndirectBytes + 32));
+                    }
+
+                    dyn[0] = (uint)(d * EmitterDispatchStride);
+                    pass.SetPipeline(pPrepSim);
+                    pass.SetBindGroup(0, controlGroup, dyn);
+                    pass.DispatchWorkgroups(ctrlWg);
+
+                    pass.SetPipeline(pSim);
+                    pass.SetBindGroup(0, simGroup0);
+                    pass.SetBindGroup(1, sdfGroup1);
+                    pass.SetBindGroup(3, depthGroup3);
+                    foreach (var slot in activeList)
+                    {
+                        if (slot.TopoDepth != d) continue;
+                        var e = slot.Handle.EmitterSlot;
+                        dyn[0] = (uint)(e * EmitterDispatchStride);
+                        pass.SetBindGroup(2, dispatchGroup2, dyn);
+                        pass.DispatchWorkgroupsIndirect(iBuf, (ulong)(e * EmitterIndirectBytes));
+                    }
                 }
-                finally
-                {
-                    ownedSdfGroup?.Dispose();
-                    ownedDepthGroup?.Dispose();
-                }
+
+                dyn[0] = 0u;
+                pass.SetPipeline(pFinalize);
+                pass.SetBindGroup(0, controlGroup, dyn);
+                pass.DispatchWorkgroups(ctrlWg);
+                foreach (var slot in activeList) slot.Unspawned = 0;
             });
 
         graph.Output(countersH);

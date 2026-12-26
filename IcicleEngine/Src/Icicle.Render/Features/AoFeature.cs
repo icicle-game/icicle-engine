@@ -282,7 +282,7 @@ struct AoApplyOut {
                         Targets = [new GpuColorTargetState { Format = GpuTextureFormat.R8Unorm }],
                     },
                     Color = [rawAo],
-                    Bindings = new Dictionary<uint, FullscreenBinding>
+                    Bindings = new Dictionary<uint, PassBinding>
                     {
                         [0] = GraphAccess.Read(uniforms, GraphBufferUsage.Uniform),
                         [1] = GraphAccess.Read(depth.Value, GraphTextureUsage.Sampled),
@@ -322,7 +322,7 @@ struct AoApplyOut {
                         ],
                     },
                     Color = [color.Value, sceneAo],
-                    Bindings = new Dictionary<uint, FullscreenBinding>
+                    Bindings = new Dictionary<uint, PassBinding>
                     {
                         [0] = GraphAccess.Read(uniforms, GraphBufferUsage.Uniform),
                         [1] = GraphAccess.Read(rawAo, GraphTextureUsage.Sampled),

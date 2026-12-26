@@ -43,7 +43,7 @@ public sealed class AssetWriteTests
             var buffer = Encoding.UTF8.GetString(await ctx.ReadAsync("assets/hero.bin"));
             return new Dictionary<string, byte[]>(StringComparer.Ordinal)
             {
-                ["mesh"] = Encoding.UTF8.GetBytes($"{own}+{buffer}@{ctx.Settings.RequiredNumber("scale")}"),
+                ["mesh"] = Encoding.UTF8.GetBytes($"{own}+{buffer}@{ctx.Settings.Number("scale")}"),
                 ["body"] = Encoding.UTF8.GetBytes("{\"color\":\"amber\"}"),
             };
         });

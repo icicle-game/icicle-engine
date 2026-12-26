@@ -420,7 +420,7 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                         },
                         Color = [context.Target],
                         Viewport = view.Viewport,
-                        Bindings = new Dictionary<uint, FullscreenBinding>
+                        Bindings = new Dictionary<uint, PassBinding>
                         {
                             [0] = GraphAccess.Read(scene, GraphTextureUsage.Sampled),
                         },
@@ -473,37 +473,17 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                                 Compute = new ComputeStageState { EntryPoint = "cs" },
                             }));
 
-                    var gx = (vw + 15u) / 16u;
-                    var gy = (vh + 15u) / 16u;
-                    graph.ComputePass(
-                        "auto_exposure_histogram",
-                        new PassDeclaration
+                    ComputePass.Add(graph, new ComputePassSpec
+                    {
+                        Name = "auto_exposure_histogram",
+                        Stages = [new(histPipe, new((vw + 15u) / 16u, (vh + 15u) / 16u))],
+                        Bindings = new Dictionary<uint, PassBinding>
                         {
-                            Reads =
-                            [
-                                GraphAccess.Read(aeParams, GraphBufferUsage.Uniform),
-                                GraphAccess.Read(scene, GraphTextureUsage.Sampled),
-                            ],
-                            Writes = [GraphAccess.Write(histBuf, GraphBufferUsage.Storage)],
+                            [0] = GraphAccess.Read(aeParams, GraphBufferUsage.Uniform),
+                            [1] = GraphAccess.Read(scene, GraphTextureUsage.Sampled),
+                            [2] = GraphAccess.Write(histBuf, GraphBufferUsage.Storage),
                         },
-                        (pass, r) =>
-                        {
-                            var pipeline = histPipe.Pipeline;
-                            if (pipeline is null) return;
-                            pass.SetPipeline(pipeline);
-                            var bg = r.TrackTransient(r.Device.CreateBindGroup(new GpuBindGroupDescriptor
-                            {
-                                Layout = pipeline.GetBindGroupLayout(0),
-                                Entries =
-                                [
-                                    GpuBindGroupEntry.FromBuffer(0, r.Buffer(aeParams)),
-                                    GpuBindGroupEntry.FromTextureView(1, r.Texture(scene).CreateView()),
-                                    GpuBindGroupEntry.FromBuffer(2, r.Buffer(histBuf)),
-                                ],
-                            }));
-                            pass.SetBindGroup(0, bg);
-                            pass.DispatchWorkgroups(gx, gy, 1u);
-                        });
+                    });
 
                     var adaptPipe = session.Pipelines.Compute(
                         "icicle.autoExposure.adapt",
@@ -516,37 +496,18 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                                 Compute = new ComputeStageState { EntryPoint = "cs" },
                             }));
 
-                    graph.ComputePass(
-                        "auto_exposure_adapt",
-                        new PassDeclaration
+                    ComputePass.Add(graph, new ComputePassSpec
+                    {
+                        Name = "auto_exposure_adapt",
+                        Stages = [new(adaptPipe, new(1))],
+                        Bindings = new Dictionary<uint, PassBinding>
                         {
-                            Reads =
-                            [
-                                GraphAccess.Read(aeParams, GraphBufferUsage.Uniform),
-                                GraphAccess.Read(histBuf, GraphBufferUsage.Storage),
-                                GraphAccess.Read(expHist.Previous, GraphBufferUsage.Storage),
-                            ],
-                            Writes = [GraphAccess.Write(expHist.Current, GraphBufferUsage.Storage)],
+                            [0] = GraphAccess.Read(aeParams, GraphBufferUsage.Uniform),
+                            [1] = GraphAccess.Read(histBuf, GraphBufferUsage.Storage),
+                            [2] = GraphAccess.Read(expHist.Previous, GraphBufferUsage.Storage),
+                            [3] = GraphAccess.Write(expHist.Current, GraphBufferUsage.Storage),
                         },
-                        (pass, r) =>
-                        {
-                            var pipeline = adaptPipe.Pipeline;
-                            if (pipeline is null) return;
-                            pass.SetPipeline(pipeline);
-                            var bg = r.TrackTransient(r.Device.CreateBindGroup(new GpuBindGroupDescriptor
-                            {
-                                Layout = pipeline.GetBindGroupLayout(0),
-                                Entries =
-                                [
-                                    GpuBindGroupEntry.FromBuffer(0, r.Buffer(aeParams)),
-                                    GpuBindGroupEntry.FromBuffer(1, r.Buffer(histBuf)),
-                                    GpuBindGroupEntry.FromBuffer(2, r.Buffer(expHist.Previous)),
-                                    GpuBindGroupEntry.FromBuffer(3, r.Buffer(expHist.Current)),
-                                ],
-                            }));
-                            pass.SetBindGroup(0, bg);
-                            pass.DispatchWorkgroups(1u, 1u, 1u);
-                        });
+                    });
 
                     exposureBuf = expHist.Current;
                 }
@@ -591,11 +552,11 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                             Targets = [new GpuColorTargetState { Format = GpuTextureFormat.Rgba16Float }],
                         },
                         Color = [mips[0]],
-                        Bindings = new Dictionary<uint, FullscreenBinding>
+                        Bindings = new Dictionary<uint, PassBinding>
                         {
                             [0] = GraphAccess.Read(prefilterParams, GraphBufferUsage.Uniform),
                             [1] = GraphAccess.Read(scene, GraphTextureUsage.Sampled),
-                            [2] = FullscreenBinding.Of(sampler),
+                            [2] = PassBinding.Of(sampler),
                             [3] = GraphAccess.Read(exposureBuf, GraphBufferUsage.Uniform),
                         },
                     });
@@ -613,10 +574,10 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                                 Targets = [new GpuColorTargetState { Format = GpuTextureFormat.Rgba16Float }],
                             },
                             Color = [mips[i]],
-                            Bindings = new Dictionary<uint, FullscreenBinding>
+                            Bindings = new Dictionary<uint, PassBinding>
                             {
                                 [0] = GraphAccess.Read(mips[i - 1], GraphTextureUsage.Sampled),
-                                [1] = FullscreenBinding.Of(sampler),
+                                [1] = PassBinding.Of(sampler),
                             },
                         });
                     }
@@ -641,10 +602,10 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                                 ],
                             },
                             Color = [mips[i - 1]],
-                            Bindings = new Dictionary<uint, FullscreenBinding>
+                            Bindings = new Dictionary<uint, PassBinding>
                             {
                                 [0] = GraphAccess.Read(mips[i], GraphTextureUsage.Sampled),
-                                [1] = FullscreenBinding.Of(sampler),
+                                [1] = PassBinding.Of(sampler),
                             },
                         });
                     }
@@ -689,12 +650,12 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                     },
                     Color = [context.Target],
                     Viewport = view.Viewport,
-                    Bindings = new Dictionary<uint, FullscreenBinding>
+                    Bindings = new Dictionary<uint, PassBinding>
                     {
                         [0] = GraphAccess.Read(postUniforms, GraphBufferUsage.Uniform),
                         [1] = GraphAccess.Read(scene, GraphTextureUsage.Sampled),
                         [2] = GraphAccess.Read(bloomOutput, GraphTextureUsage.Sampled),
-                        [3] = FullscreenBinding.Of(sampler),
+                        [3] = PassBinding.Of(sampler),
                         [4] = GraphAccess.Read(exposureBuf, GraphBufferUsage.Uniform),
                     },
                 });

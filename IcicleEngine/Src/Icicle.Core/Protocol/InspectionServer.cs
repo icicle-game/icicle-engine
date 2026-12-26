@@ -478,13 +478,13 @@ public sealed class InspectionServer
         };
     }
 
-    internal static JsonObject Subscribe(JsonObject parameters, InspectionContext ctx)
+    internal static JsonObject Subscribe(JsonFields p, InspectionContext ctx)
     {
         if (ctx.Connection.Notify is null)
             throw new IcicleError(IcicleErrorCodes.BadState, "This transport cannot push notifications for rpc.subscribe.");
 
-        var methodName = parameters["method"]!.GetValue<string>();
-        var subParams = parameters["params"] is JsonObject po ? (JsonObject)po.DeepClone() : new JsonObject();
+        var methodName = p.String("method");
+        var subParams = p.Json("params")?.DeepClone().AsObject() ?? [];
 
         var entry = ctx.App.Registry.GetEntry(InspectionMethodDefinition.Kind, methodName)
             ?? throw IcicleError.UnknownMethod(
@@ -524,15 +524,17 @@ public sealed class InspectionServer
         };
     }
 
-    internal static JsonObject Unsubscribe(JsonObject parameters, InspectionContext ctx)
+    internal static JsonObject Unsubscribe(JsonFields p, InspectionContext ctx)
     {
-        var subId = parameters["subscription"]!.GetValue<string>();
-        var removed = false;
+        var subId = p.String("subscription");
         if (Hubs.TryGetValue(ctx.App, out var hub))
         {
-            lock (hub.Gate) removed = hub.Active.Remove(subId);
+            lock (hub.Gate)
+            {
+                if (hub.Active.TryGetValue(subId, out var sub) && ReferenceEquals(sub.Connection, ctx.Connection) && hub.Active.Remove(subId)) return [];
+            }
         }
-        return new JsonObject { ["removed"] = removed };
+        throw p.Invalid("subscription", "is not a subscription of this client");
     }
 
     /// <summary>
@@ -623,7 +625,7 @@ public static class InspectionPlugin
 
     public static InspectionMethodDefinition UnsubscribeMethod { get; } = InspectionMethodDefinition.DefineSync(
         "rpc.unsubscribe",
-        "Cancels an active rpc.subscribe subscription.",
+        "Ends one of this client's subscriptions; no rpc.notify for it follows.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["subscription"] = JsonSchemaValidator.StringSchema() },

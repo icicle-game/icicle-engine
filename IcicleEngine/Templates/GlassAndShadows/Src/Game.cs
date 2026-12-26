@@ -80,7 +80,7 @@ public static class Game
         },
         run: static ctx =>
         {
-            var tSec = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var tSec = ctx.Resource<TimeData>("time").Elapsed;
             ctx.Query("q").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(OrbitSpot, out var spotCol) ||
@@ -117,7 +117,7 @@ public static class Game
         },
         run: static ctx =>
         {
-            var tSec = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var tSec = ctx.Resource<TimeData>("time").Elapsed;
             ctx.Query("q").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(Float, out var fltCol) ||

@@ -78,11 +78,13 @@ public sealed class SplitPublishTests : IDisposable
         var aot = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "demo", features: new PublishFeatures(Physics: true));
         Assert.Contains("PublishedDesktopGame.RunAsync(args, \"demo\", static () => global::Demo.Game.CreatePlugin(),", aot);
         Assert.Contains("JoltPhysicsPlugin.Instance,", aot);
+        Assert.Contains("HostInputPlugin.Instance,", aot);
         Assert.DoesNotContain("AudioPlugin", aot);
         Assert.DoesNotContain("baked: false", aot);
         Assert.Contains("baked: false", Publish.GenerateDesktopProgram("game", "demo", includeImporters: true));
         var web = Publish.GenerateWebProgram("global::Demo.Game.CreatePlugin()", features: new PublishFeatures(Physics: true));
         Assert.Contains("[JSExport]", web);
+        Assert.Contains("HostInputPlugin.Instance,", web);
         Assert.Contains("PublishedWebGame.BootAsync(bridgeUrl, null, rootUrl, global::Demo.Game.CreatePlugin(),", web);
         Assert.Contains("BrowserJoltBridge.LoadAsync(bridgeUrl, joltWasmUrl)", web);
     }
@@ -387,35 +389,7 @@ public sealed class SplitPublishTests : IDisposable
         return dir;
     }
 
-    private string CreateMinimalProject(string name)
-    {
-        var root = Path.Combine(_tempRoot, name);
-        Directory.CreateDirectory(Path.Combine(root, "Src"));
-        Directory.CreateDirectory(Path.Combine(root, "Assets", "Scenes"));
-        File.WriteAllText(Path.Combine(root, "project.icicle"), """
-            format = "icicle.project@2"
-            game = "icicle.script:gm00000001"
-            startScene = "icicle.scene:sc00000001"
-            assets = "Assets"
-            code = "Src"
-            
-            [settings]
-            storageId = "0123456789abcdef0123456789abcdef"
-            """);
-        File.WriteAllText(Path.Combine(root, "Src", "SampleGame.cs"), """
-            using Icicle.Core;
-            public static class SampleGame
-            {
-                public static IPlugin CreatePlugin() => new PluginDefinition("game.sample");
-            }
-            """);
-        File.WriteAllText(Path.Combine(root, "Src", "SampleGame.cs.uid"), "id = \"gm00000001\"\n");
-        File.WriteAllText(Path.Combine(root, "Assets", "Scenes", "main.scene"), """
-            id = "sc00000001"
-            format = "icicle.scene@1"
-            """);
-        return root;
-    }
+    private string CreateMinimalProject(string name) => TestProject.WriteWithIds(Path.Combine(_tempRoot, name));
 
     [Fact]
     public async Task PreparedProjectBuildFiltersAllEngineAssembliesAndPublishStageRollsBackInCli()

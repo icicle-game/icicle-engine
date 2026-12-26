@@ -1,6 +1,6 @@
 # 调度：显式约束加注册顺序得出线性顺序，Commands 只在 Schedule 结束时回放，变更检测到 Chunk × Component
 
-System 是一份数据描述：注册名、参数规格和 `run` 函数。参数规格（Query、Resource 读写、Commands、Message 读写、World 独占）在 App 构建时汇总成 Access。构建时每个 Schedule 都被冻结成一个线性顺序：先满足显式的 `before` / `after` / System Set 约束（`before` / `after` 指向另一个 Schedule 里的 System 时，构建报错），剩下的按注册顺序排，也就是先按 Plugin 的添加顺序，再按 Plugin 内部的添加顺序。两个 Access 冲突的 System 一定按这个线性顺序先后执行；不冲突的可以并发。Single-Thread Executor 直接按线性顺序运行，Parallel Executor 只让互不冲突的 System 重叠，所以任何 Executor 的结果都等于按线性顺序运行的结果。只靠注册顺序定下先后的冲突对，会作为 ambiguity 写进 Schedule Report。默认只报告不报错，可以配置成报错。
+System 是一份数据描述：注册名、参数规格和 `run` 函数。参数规格（Query、Resource 读写、Commands、Message 读写、World 独占）在 App 构建时汇总成 Access。构建时每个 Schedule 都被冻结成一个线性顺序：先满足显式的 `before` / `after` / System Set 约束（`before` / `after` 的两边都有 System，却没有一个共同的 Schedule 时，构建报错；两边都可以是单个 System 或 System Set，空的 Set 不报错），剩下的按注册顺序排，也就是先按 Plugin 的添加顺序，再按 Plugin 内部的添加顺序。两个 Access 冲突的 System 一定按这个线性顺序先后执行；不冲突的可以并发。Single-Thread Executor 直接按线性顺序运行，Parallel Executor 只让互不冲突的 System 重叠，所以任何 Executor 的结果都等于按线性顺序运行的结果。只靠注册顺序定下先后的冲突对，会作为 ambiguity 写进 Schedule Report。默认只报告不报错，可以配置成报错。
 
 结构变更只能通过 Commands 进行。Sync Point 只出现在每次 Schedule 运行结束时（fixed update 每迭代一次算一次运行）和 Exclusive System 的前后。Commands 按（System 在线性顺序中的位置，切片序号，记录序号）排序，然后在 App Thread 上回放。Entity 在回放时分配。Commands 里新生成的 Entity 先拿到一个临时 id（负数），回放时换成真实的 Entity，Component 里 `entity` 类型字段中的临时 id 也一并替换。System 内部按 Chunk 切片并行时，每片包含固定数量的 Chunk，切法与 Worker 数无关。
 

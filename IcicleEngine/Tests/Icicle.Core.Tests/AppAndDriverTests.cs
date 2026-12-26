@@ -92,7 +92,7 @@ public sealed class AppAndDriverTests
         Assert.False(app.Redraw()); // still before first Step
 
         app.Step(0.016);
-        Assert.Equal(1u, (uint)app.World.GetResource(CoreResources.Time)["frame"]!);
+        Assert.Equal(1u, app.World.GetResource(CoreResources.Time).Frame);
         Assert.Equal(0L, app.World.GetObjectResource<StepNumber>(CoreResources.StepNumber)!.Value);
 
         var agg = await Assert.ThrowsAsync<AggregateException>(async () => await app.DisposeAsync());
@@ -172,7 +172,7 @@ public sealed class AppAndDriverTests
                     run: ctx =>
                     {
                         fixedCount++;
-                        fixedDts.Add((float)ctx.ReadResource("t")["dt"]!);
+                        fixedDts.Add(ctx.Resource<TimeData>("t").Dt);
                     }),
                 SystemDefinition.Define("game.update", on: CoreSchedules.Update, run: _ => updateCount++),
                 SystemDefinition.Define("game.post", on: CoreSchedules.PostUpdate, run: _ => postCount++),
@@ -196,8 +196,8 @@ public sealed class AppAndDriverTests
             Assert.Equal(1, updateCount);
             Assert.Equal(1, postCount);
             Assert.All(fixedDts, dt => Assert.InRange(MathF.Abs(dt - 0.05f), 0f, 1e-6f));
-            Assert.InRange(MathF.Abs((float)playApp.World.GetResource(CoreResources.Time)["dt"]! - 0.22f), 0f, 1e-6f);
-            Assert.InRange(MathF.Abs((float)playApp.World.GetResource(CoreResources.FixedTime)["accumulator"]! - 0.02f), 0f, 1e-5f);
+            Assert.InRange(MathF.Abs(playApp.World.GetResource(CoreResources.Time).Dt - 0.22f), 0f, 1e-6f);
+            Assert.InRange(MathF.Abs(playApp.World.GetResource(CoreResources.FixedTime).Accumulator - 0.02f), 0f, 1e-5f);
 
             // Second step does not re-run Startup.
             playApp.Step(0.03); // 0.02 + 0.03 = 0.05 -> 1 fixed step
@@ -206,15 +206,15 @@ public sealed class AppAndDriverTests
             Assert.Equal(2, playApp.Profiles.ReadSince(0).Records.Count);
 
             // Redraw skips Startup, FixedUpdate and Update (edit=skip), runs PostUpdate, preserves Time & Frame.
-            var frameBefore = (uint)playApp.World.GetResource(CoreResources.Time)["frame"]!;
-            var elapsedBefore = (float)playApp.World.GetResource(CoreResources.Time)["elapsed"]!;
+            var frameBefore = playApp.World.GetResource(CoreResources.Time).Frame;
+            var elapsedBefore = playApp.World.GetResource(CoreResources.Time).Elapsed;
             Assert.True(playApp.Redraw());
             Assert.Equal(1, startupCount);
             Assert.Equal(3, fixedCount);
             Assert.Equal(2, updateCount);
             Assert.Equal(3, postCount);
-            Assert.Equal(frameBefore, (uint)playApp.World.GetResource(CoreResources.Time)["frame"]!);
-            Assert.Equal(elapsedBefore, (float)playApp.World.GetResource(CoreResources.Time)["elapsed"]!);
+            Assert.Equal(frameBefore, playApp.World.GetResource(CoreResources.Time).Frame);
+            Assert.Equal(elapsedBefore, playApp.World.GetResource(CoreResources.Time).Elapsed);
         }
 
         // Edit mode skips Startup/FixedUpdate/Update and never advances Time.
@@ -228,8 +228,8 @@ public sealed class AppAndDriverTests
             Assert.Equal(0, fixedCount);
             Assert.Equal(0, updateCount);
             Assert.Equal(1, postCount);
-            Assert.Equal(0u, (uint)editApp.World.GetResource(CoreResources.Time)["frame"]!);
-            Assert.Equal(0f, (float)editApp.World.GetResource(CoreResources.Time)["elapsed"]!);
+            Assert.Equal(0u, editApp.World.GetResource(CoreResources.Time).Frame);
+            Assert.Equal(0f, editApp.World.GetResource(CoreResources.Time).Elapsed);
         }
     }
 
@@ -324,7 +324,7 @@ public sealed class AppAndDriverTests
                     run: ctx =>
                     {
                         if (shouldThrow) throw new InvalidOperationException("step crash");
-                        dts.Add((float)ctx.ReadResource("t")["dt"]!);
+                        dts.Add(ctx.Resource<TimeData>("t").Dt);
                     }),
                 SystemDefinition.Define("game.post", on: CoreSchedules.PostUpdate, run: _ => postRuns++),
             ]);
@@ -511,7 +511,7 @@ public sealed class AppAndDriverTests
                     "game.track",
                     on: CoreSchedules.Update,
                     paramsMap: new() { ["t"] = SystemParam.Res(CoreResources.Time) },
-                    run: ctx => dts.Add((float)ctx.ReadResource("t")["dt"]!)),
+                    run: ctx => dts.Add(ctx.Resource<TimeData>("t").Dt)),
             ]);
         var play = App.Create(new AppOptions(Plugins: [recPlugin]));
         await using (play)
@@ -543,7 +543,7 @@ public sealed class AppAndDriverTests
             var drv = AppDriver.Start(edit, cb => frames.Enqueue(cb));
             frames.Dequeue()(100.0);
             frames.Dequeue()(200.0);
-            Assert.Equal(0f, (float)edit.World.GetResource(CoreResources.Time)["elapsed"]!);
+            Assert.Equal(0f, edit.World.GetResource(CoreResources.Time).Elapsed);
             Assert.Equal(1L, edit.World.GetObjectResource<StepNumber>(CoreResources.StepNumber)!.Value);
             drv.Stop();
         }
@@ -586,7 +586,7 @@ public sealed class AppAndDriverTests
                     paramsMap: new() { ["t"] = SystemParam.Res(CoreResources.Time) },
                     run: ctx =>
                     {
-                        dts.Add((float)ctx.ReadResource("t")["dt"]!);
+                        dts.Add(ctx.Resource<TimeData>("t").Dt);
                         if (keepGoing-- > 0)
                             app!.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)!.Request();
                     }),

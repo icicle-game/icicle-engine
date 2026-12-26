@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
+using Icicle.Render.Features;
 
 namespace Icicle.Render.Upscale;
 
@@ -353,7 +354,6 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
 
     public GraphTexture Encode(IGraphBuilder graph, in TemporalUpscaleDispatch dispatch)
     {
-        var accumulatePipe = GetPipeline();
         var (rw, rh) = dispatch.RenderSize;
         var (dw, dh) = dispatch.DisplaySize;
         var history = graph.History("icicle.tsrHistory", new GraphTextureDescriptor { Format = GpuTextureFormat.Rgba16Float, Size = [dw, dh] });
@@ -373,54 +373,24 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
         uints[8] = dispatch.ResetHistory || !history.HasState ? 1u : 0u;
         var uniform = graph.UploadBuffer("tsrParams", bytes);
 
-        var color = dispatch.Color;
-        var depth = dispatch.Depth;
-        var motion = dispatch.MotionVectors;
-        var reactive = dispatch.ReactiveMask;
-        graph.ComputePass(
-            "upscale.tsr.accumulate",
-            new PassDeclaration
+        ComputePass.Add(graph, new ComputePassSpec
+        {
+            Name = "upscale.tsr.accumulate",
+            Stages = [new(GetPipeline(), new((dw + 7u) / 8u, (dh + 7u) / 8u))],
+            Bindings = new Dictionary<uint, PassBinding>
             {
-                Reads =
-                [
-                    GraphAccess.Read(uniform, GraphBufferUsage.Uniform),
-                    GraphAccess.Read(color, GraphTextureUsage.Sampled),
-                    GraphAccess.Read(depth, GraphTextureUsage.Sampled),
-                    GraphAccess.Read(motion, GraphTextureUsage.Sampled),
-                    GraphAccess.Read(reactive, GraphTextureUsage.Sampled),
-                    GraphAccess.Read(history.Previous, GraphTextureUsage.Sampled),
-                    GraphAccess.Read(metadata.Previous, GraphTextureUsage.Sampled),
-                ],
-                Writes =
-                [
-                    GraphAccess.Write(history.Current, GraphTextureUsage.Storage),
-                    GraphAccess.Write(metadata.Current, GraphTextureUsage.Storage),
-                ],
+                [0] = GraphAccess.Read(uniform, GraphBufferUsage.Uniform),
+                [1] = GraphAccess.Read(dispatch.Color, GraphTextureUsage.Sampled),
+                [2] = GraphAccess.Read(dispatch.Depth, GraphTextureUsage.Sampled),
+                [3] = GraphAccess.Read(dispatch.MotionVectors, GraphTextureUsage.Sampled),
+                [4] = GraphAccess.Read(dispatch.ReactiveMask, GraphTextureUsage.Sampled),
+                [5] = GraphAccess.Read(history.Previous, GraphTextureUsage.Sampled),
+                [6] = GraphAccess.Read(metadata.Previous, GraphTextureUsage.Sampled),
+                [7] = PassBinding.Of(_linearSampler),
+                [8] = GraphAccess.Write(history.Current, GraphTextureUsage.Storage),
+                [9] = GraphAccess.Write(metadata.Current, GraphTextureUsage.Storage),
             },
-            (pass, r) =>
-            {
-                var pipe = accumulatePipe.Pipeline;
-                if (pipe is null) return;
-                pass.SetPipeline(pipe);
-                pass.SetBindGroup(0, r.TrackTransient(r.Device.CreateBindGroup(new GpuBindGroupDescriptor
-                {
-                    Layout = pipe.GetBindGroupLayout(0),
-                    Entries =
-                    [
-                        GpuBindGroupEntry.FromBuffer(0, r.Buffer(uniform)),
-                        GpuBindGroupEntry.FromTextureView(1, r.Texture(color).CreateView()),
-                        GpuBindGroupEntry.FromTextureView(2, r.Texture(depth).CreateView()),
-                        GpuBindGroupEntry.FromTextureView(3, r.Texture(motion).CreateView()),
-                        GpuBindGroupEntry.FromTextureView(4, r.Texture(reactive).CreateView()),
-                        GpuBindGroupEntry.FromTextureView(5, r.Texture(history.Previous).CreateView()),
-                        GpuBindGroupEntry.FromTextureView(6, r.Texture(metadata.Previous).CreateView()),
-                        GpuBindGroupEntry.FromSampler(7, _linearSampler),
-                        GpuBindGroupEntry.FromTextureView(8, r.Texture(history.Current).CreateView()),
-                        GpuBindGroupEntry.FromTextureView(9, r.Texture(metadata.Current).CreateView()),
-                    ],
-                })));
-                pass.DispatchWorkgroups((dw + 7u) / 8u, (dh + 7u) / 8u);
-            });
+        });
 
         if (dispatch.Sharpness <= 1e-4f) return history.Current;
         var sharpened = graph.CreateTexture(

@@ -218,15 +218,6 @@ public static class Game
         stage.Began = now;
     }
 
-    private static uint[] ToUIntArray(object raw)
-    {
-        if (raw is uint[] ua) return ua;
-        var oa = (object[])raw;
-        var res = new uint[oa.Length];
-        for (var i = 0; i < oa.Length; i++) res[i] = Convert.ToUInt32(oa[i], CultureInfo.InvariantCulture);
-        return res;
-    }
-
     private static void Choose(ref WorkAgent a)
     {
         var pick = a.Act == AgentAct.Dance ? 0.4 * NextRandom(ref a.Seed) : NextRandom(ref a.Seed);
@@ -402,7 +393,7 @@ public static class Game
         },
         run: static ctx =>
         {
-            var dt = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
+            var dt = (double)ctx.Resource<TimeData>("time").Dt;
             var stage = ctx.Resource<StageState>("stage");
             var allList = stage.AgentsScratch;
             var beforeList = stage.BeforeScratch;
@@ -568,7 +559,7 @@ public static class Game
         },
         run: static ctx =>
         {
-            var elapsed = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var elapsed = (double)ctx.Resource<TimeData>("time").Elapsed;
             var agents = ctx.Query("agents");
             ctx.Query("crowds").ForEach((_, crow) =>
             {
@@ -645,11 +636,11 @@ public static class Game
 
             ctx.Query("wardrobes").ForEach((_, wrow) =>
             {
-                var from = ToUIntArray(wrow.GetField(Wardrobe, "from"));
-                var skins = ToUIntArray(wrow.GetField(Wardrobe, "skins"));
-                var tops = ToUIntArray(wrow.GetField(Wardrobe, "tops"));
-                var bottoms = ToUIntArray(wrow.GetField(Wardrobe, "bottoms"));
-                var hair = ToUIntArray(wrow.GetField(Wardrobe, "hair"));
+                var from = wrow.GetField<uint[]>(Wardrobe, "from");
+                var skins = wrow.GetField<uint[]>(Wardrobe, "skins");
+                var tops = wrow.GetField<uint[]>(Wardrobe, "tops");
+                var bottoms = wrow.GetField<uint[]>(Wardrobe, "bottoms");
+                var hair = wrow.GetField<uint[]>(Wardrobe, "hair");
 
                 bare.ForEach((e, _) =>
                 {
@@ -702,7 +693,7 @@ public static class Game
         },
         run: static ctx =>
         {
-            var elapsed = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var elapsed = (double)ctx.Resource<TimeData>("time").Elapsed;
             ctx.Query("cameras").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(Orbit, out var oCol) ||
@@ -740,7 +731,7 @@ public static class Game
         run: static ctx =>
         {
             var stage = ctx.Resource<StageState>("stage");
-            var elapsed = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var elapsed = (double)ctx.Resource<TimeData>("time").Elapsed;
             var frame = stage.Frame;
             var step = stage.Step;
             if (stage.Shown.Length == 0 || elapsed >= stage.ShownAt + 0.25)

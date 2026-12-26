@@ -88,11 +88,12 @@ internal abstract class BrowserGpuObject(BrowserGpuDevice device, int handle, st
 }
 
 /// <summary>A pass lives only in the command stream: its handle names a slot there, and there is nothing to release.</summary>
-internal abstract class BrowserGpuPass(BrowserGpuDevice device, BrowserCommandStream? stream, int slot, string label)
+internal abstract class BrowserGpuPass(BrowserGpuDevice device, BrowserGpuEncoder? encoder, int slot, string label)
     : GpuObject(device, slot, label)
 {
-    // A pass without a stream has no slot either, and so writes nothing.
-    protected BrowserCommandStream Stream => stream!;
+    // A pass without an encoder has no slot either, and so writes nothing. The stream is the encoder's only until it
+    // finishes, so every write asks for it.
+    protected BrowserCommandStream Stream => encoder!.Stream;
 
     protected static double SizeOrRest(ulong? size) => BrowserGpuObject.SizeOrRest(size);
 
@@ -713,7 +714,7 @@ internal abstract class BrowserGpuEncoder(BrowserGpuDevice device, BrowserComman
 {
     private BrowserCommandStream? _stream = stream;
 
-    protected BrowserCommandStream Stream
+    internal BrowserCommandStream Stream
     {
         get
         {
@@ -765,7 +766,7 @@ internal sealed class BrowserGpuCommandEncoder(BrowserGpuDevice device, BrowserC
         handles.OfOptional(descriptor.TimestampWrites?.QuerySet);
         if (!handles.Live) return new BrowserGpuRenderPassEncoder(Device, null, 0, descriptor.Label);
         var slot = Stream.WriteBeginRenderPass((int)h, descriptor, static v => (int)HandleOf(v), static q => (int)HandleOf(q));
-        return new BrowserGpuRenderPassEncoder(Device, Stream, slot, descriptor.Label);
+        return new BrowserGpuRenderPassEncoder(Device, this, slot, descriptor.Label);
     }
 
     public IGpuComputePassEncoder BeginComputePass(GpuComputePassDescriptor? descriptor = null)
@@ -776,7 +777,7 @@ internal sealed class BrowserGpuCommandEncoder(BrowserGpuDevice device, BrowserC
         handles.OfOptional(descriptor?.TimestampWrites?.QuerySet);
         if (!handles.Live) return new BrowserGpuComputePassEncoder(Device, null, 0, label);
         var slot = Stream.WriteBeginComputePass((int)h, descriptor, static q => (int)HandleOf(q));
-        return new BrowserGpuComputePassEncoder(Device, Stream, slot, label);
+        return new BrowserGpuComputePassEncoder(Device, this, slot, label);
     }
 
     public void CopyBufferToBuffer(IGpuBuffer source, ulong sourceOffset, IGpuBuffer destination, ulong destinationOffset, ulong size)
@@ -837,8 +838,8 @@ internal sealed class BrowserGpuCommandEncoder(BrowserGpuDevice device, BrowserC
     }
 }
 
-internal sealed class BrowserGpuRenderPassEncoder(BrowserGpuDevice device, BrowserCommandStream? stream, int slot, string label)
-    : BrowserGpuPass(device, stream, slot, label), IGpuRenderPassEncoder
+internal sealed class BrowserGpuRenderPassEncoder(BrowserGpuDevice device, BrowserGpuEncoder? encoder, int slot, string label)
+    : BrowserGpuPass(device, encoder, slot, label), IGpuRenderPassEncoder
 {
     public void SetPipeline(IGpuRenderPipeline pipeline)
     {
@@ -941,8 +942,8 @@ internal sealed class BrowserGpuRenderPassEncoder(BrowserGpuDevice device, Brows
     }
 }
 
-internal sealed class BrowserGpuComputePassEncoder(BrowserGpuDevice device, BrowserCommandStream? stream, int slot, string label)
-    : BrowserGpuPass(device, stream, slot, label), IGpuComputePassEncoder
+internal sealed class BrowserGpuComputePassEncoder(BrowserGpuDevice device, BrowserGpuEncoder? encoder, int slot, string label)
+    : BrowserGpuPass(device, encoder, slot, label), IGpuComputePassEncoder
 {
     public void SetPipeline(IGpuComputePipeline pipeline)
     {

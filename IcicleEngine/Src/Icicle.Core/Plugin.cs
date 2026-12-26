@@ -7,6 +7,9 @@ public interface IPlugin
 {
     string Name { get; }
     JsonObject? Defaults => null;
+
+    /// <summary>The JSON Schema its config must match, or null when any will do.</summary>
+    JsonObject? ConfigSchema => null;
     IReadOnlyList<PluginRef> Requires => [];
     string? Provides => null;
     void Build(IAppBuilder app, JsonObject config);
@@ -27,6 +30,7 @@ public sealed class PluginDefinition : IPlugin
     private readonly Func<PluginContext, JsonObject, CancellationToken, ValueTask>? _start;
     private readonly Func<PluginContext, JsonObject, ValueTask>? _dispose;
 
+    /// <param name="config">The JSON Schema of its config, whose properties' defaults are its <paramref name="defaults"/>.</param>
     public PluginDefinition(
         string name,
         JsonObject? defaults = null,
@@ -40,10 +44,14 @@ public sealed class PluginDefinition : IPlugin
         Func<PluginContext, JsonObject, CancellationToken, ValueTask>? start = null,
         Action<PluginContext, JsonObject>? startSync = null,
         Func<PluginContext, JsonObject, ValueTask>? dispose = null,
-        Action<PluginContext, JsonObject>? disposeSync = null)
+        Action<PluginContext, JsonObject>? disposeSync = null,
+        JsonObject? config = null)
     {
         Name = name;
-        Defaults = defaults;
+        ConfigSchema = config;
+        Defaults = defaults ?? (config?["properties"] is JsonObject fields
+            ? new JsonObject(fields.Where(static f => f.Value!["default"] is not null).Select(static f => KeyValuePair.Create(f.Key, f.Value!["default"]?.DeepClone())))
+            : null);
         _requires = requires;
         _requiresFactory = requiresFactory;
         Provides = provides;
@@ -57,6 +65,7 @@ public sealed class PluginDefinition : IPlugin
 
     public string Name { get; }
     public JsonObject? Defaults { get; }
+    public JsonObject? ConfigSchema { get; }
     public IReadOnlyList<PluginRef> Requires => _requiresFactory is not null ? _requiresFactory() : (_requires ?? []);
     public string? Provides { get; }
 
@@ -463,6 +472,15 @@ public static class PluginResolver
                     [name],
                     $"Config of Plugin \"{name}\" is not JSON data: {jsonProblem}.",
                     "Move behavior into a Registry Entry such as a System.");
+            }
+            else if (Protocol.JsonSchemaValidator.Validate(merged, plugin.ConfigSchema) is { } wrong)
+            {
+                AddIssue(
+                    "plugin/config-invalid",
+                    name,
+                    [name],
+                    $"Config of Plugin \"{name}\" is wrong: \"{wrong.Path}\" {wrong.Message}.",
+                    "Give a value of the Schema, or leave it out for the default.");
             }
 
             var referrers = refs.TryGetValue(name, out var rl) ? rl.Select(x => x.Referrer).ToList() : [];

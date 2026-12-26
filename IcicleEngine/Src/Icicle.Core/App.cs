@@ -97,12 +97,12 @@ public sealed class App : IAsyncDisposable
 
         return new PluginDefinition(
             "icicle.app",
-            defaults: new JsonObject
+            config: Protocol.JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
             {
-                ["seed"] = 0,
-                ["fixedStep"] = 1.0 / 60.0,
-                ["maxFixedSteps"] = 4,
-            },
+                ["seed"] = new() { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue, ["default"] = 0 },
+                ["fixedStep"] = new() { ["type"] = "number", ["minimum"] = 0, ["default"] = 1.0 / 60.0 },
+                ["maxFixedSteps"] = new() { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue, ["default"] = 4 },
+            }),
             register: items);
     }
 
@@ -181,10 +181,13 @@ public sealed class App : IAsyncDisposable
     public AssetStore Assets { get; }
     public Protocol.InspectionServer? Inspection { get; private set; }
     public EngineLog Log { get; }
-    public uint Seed => ReadUInt(_plugins[0].Config, "seed", 0u);
+    public uint Seed { get; private init; }
     public string ExecutorKind => _executor.Kind;
     public StepProfile Profile => _profile;
     public RingFeed<StepProfileEntry> Profiles { get; }
+
+    /// <summary>What <see cref="AppDriver.Pause(App)"/> or its undoing last said while the App had no Driver.</summary>
+    internal bool? PausedUndriven { get; set; }
     public bool Stepping => _turns.SystemsRun;
     public bool IsDisposed => _turns.Closed;
 
@@ -273,17 +276,15 @@ public sealed class App : IAsyncDisposable
         var world = new World(assembled.Registry, options.WorldOptions);
         try
         {
-            var appCfg = assembled.Resolution.Plugins[0].Config;
-            var seed = ReadUInt(appCfg, "seed", 0u);
-            var fixedStep = ReadFloat(appCfg, "fixedStep", 1f / 60f);
-            var maxFixedSteps = ReadUInt(appCfg, "maxFixedSteps", 4u);
+            var config = new JsonFields(assembled.Resolution.Plugins[0].Config);
+            var seed = (uint)config.Long("seed");
 
-            world.InsertResource(CoreResources.FixedTime, ("step", fixedStep), ("maxSteps", maxFixedSteps));
+            world.InsertResource(CoreResources.FixedTime, ("step", config.Float("fixedStep")), ("maxSteps", (uint)config.Long("maxFixedSteps")));
             Xoshiro256StarStar.SeedWorld(world, seed);
             var stepNumber = new StepNumber { Value = -1 };
             world.InsertObjectResource(CoreResources.StepNumber, stepNumber);
 
-            uint ReadFrame() => world.GetResourceWords(CoreResources.Time)[2];
+            uint ReadFrame() => world.GetResource(CoreResources.Time).Frame;
             var log = new EngineLog(ReadFrame);
             var assets = new AssetStore(
                 assembled.Registry,
@@ -348,7 +349,7 @@ public sealed class App : IAsyncDisposable
             created = new App(
                 mode, host, threads, assembled.Resolution.Plugins,
                 assembled.Registry, world, assets, assembled.Schedules, assembled.ScheduleReport,
-                registryReport, executor, runs, log, screen, stepNumber, collectProfile, profiles);
+                registryReport, executor, runs, log, screen, stepNumber, collectProfile, profiles) { Seed = seed };
             if (assembled.Registry.GetEntries(Protocol.InspectionMethodDefinition.Kind)
                 .Any(static e => string.Equals(e.Plugin, Protocol.InspectionPlugin.Name, StringComparison.Ordinal)))
             {
@@ -393,25 +394,6 @@ public sealed class App : IAsyncDisposable
         }
 
         return new ExecutorChoice("parallel", "The Host supports shared-memory threads and blocking waits.");
-    }
-
-    private static uint ReadUInt(JsonObject obj, string key, uint fallback)
-    {
-        if (obj[key] is not JsonValue v) return fallback;
-        if (v.TryGetValue<uint>(out var u)) return u;
-        if (v.TryGetValue<int>(out var i) && i >= 0) return (uint)i;
-        if (v.TryGetValue<long>(out var l) && l >= 0) return (uint)l;
-        if (v.TryGetValue<double>(out var d) && d >= 0) return (uint)d;
-        return fallback;
-    }
-
-    private static float ReadFloat(JsonObject obj, string key, float fallback)
-    {
-        if (obj[key] is not JsonValue v) return fallback;
-        if (v.TryGetValue<float>(out var f)) return f;
-        if (v.TryGetValue<double>(out var d)) return (float)d;
-        if (v.TryGetValue<int>(out var i)) return i;
-        return fallback;
     }
 
     public async Task StartAsync(CancellationToken cancellationToken = default)
@@ -476,7 +458,7 @@ public sealed class App : IAsyncDisposable
         var isEdit = Mode == AppMode.Edit;
         var step = ++_stepNumber.Value;
         var timeWords = World.GetResourceWords(CoreResources.Time);
-        var timeFrame = timeWords[2];
+        var timeFrame = TimeFrame.Read(timeWords, 0);
         var prevScheduleMs = _scheduleMs;
         var prevSystemMs = _systemMs;
         _scheduleMs = _scheduleMsScratch;
@@ -497,8 +479,8 @@ public sealed class App : IAsyncDisposable
             _screen.Step(isEdit ? 0.0 : sourceDelta);
             if (!isEdit)
             {
-                SetF32(timeWords, 0, (float)dt);
-                SetF32(timeWords, 1, GetF32(timeWords, 1) + (float)dt);
+                TimeDt.Write(timeWords, 0, (float)dt);
+                TimeElapsed.Write(timeWords, 0, TimeElapsed.Read(timeWords, 0) + (float)dt);
             }
 
             foreach (var sched in _schedules)
@@ -514,13 +496,13 @@ public sealed class App : IAsyncDisposable
                 {
                     if (isEdit) continue;
                     var fixedWords = World.GetResourceWords(CoreResources.FixedTime);
-                    var fixedStep = (double)GetF32(fixedWords, 0);
-                    var maxSteps = fixedWords[2];
+                    var fixedStep = (double)FixedStep.Read(fixedWords, 0);
+                    var maxSteps = FixedMaxSteps.Read(fixedWords, 0);
                     var input = World.FindObjectResource<InputStateStore>(CoreResources.InputState);
                     input?.QueueFixedChanges(!stopped && fixedStep > 0.0 && maxSteps > 0);
                     if (stopped) continue;
-                    var acc = (double)GetF32(fixedWords, 1) + dt;
-                    SetF32(timeWords, 0, (float)fixedStep);
+                    var acc = FixedAccumulator.Read(fixedWords, 0) + dt;
+                    TimeDt.Write(timeWords, 0, (float)fixedStep);
 
                     for (uint n = 0; fixedStep > 0.0 && acc >= fixedStep - 1e-9; n++)
                     {
@@ -530,18 +512,18 @@ public sealed class App : IAsyncDisposable
                             break;
                         }
                         acc = Math.Max(0.0, acc - fixedStep);
-                        SetF32(fixedWords, 1, (float)acc);
+                        FixedAccumulator.Write(fixedWords, 0, (float)acc);
                         if (recording is not null) recording.Iteration = (int)n;
                         input?.BeginFixedUpdate();
                         try { _runs.Run(_executor, sched.Id, recording); }
                         finally { input?.EndFixedUpdate(); }
                         // Refresh in case a system modified FixedTime.
-                        fixedStep = GetF32(fixedWords, 0);
-                        maxSteps = fixedWords[2];
-                        acc = GetF32(fixedWords, 1);
+                        fixedStep = FixedStep.Read(fixedWords, 0);
+                        maxSteps = FixedMaxSteps.Read(fixedWords, 0);
+                        acc = FixedAccumulator.Read(fixedWords, 0);
                     }
-                    SetF32(fixedWords, 1, (float)acc);
-                    SetF32(timeWords, 0, (float)dt);
+                    FixedAccumulator.Write(fixedWords, 0, (float)acc);
+                    TimeDt.Write(timeWords, 0, (float)dt);
                 }
                 else if (!stopped || sched.Id is CoreSchedules.First or CoreSchedules.Extract or CoreSchedules.Render)
                 {
@@ -572,7 +554,7 @@ public sealed class App : IAsyncDisposable
 
             World.Messages.EndStep();
             _ranStartup = true;
-            if (!isEdit) timeWords[2] = unchecked(timeWords[2] + 1u);
+            if (!isEdit) TimeFrame.Write(timeWords, 0, unchecked(TimeFrame.Read(timeWords, 0) + 1u));
 
             if (spans is not null && schedProfiles is not null && Host.Now() is double doneMs)
             {
@@ -692,8 +674,13 @@ public sealed class App : IAsyncDisposable
         if (errors.Count > 1) throw new AggregateException("Multiple App cleanup steps failed.", errors);
     }
 
-    private static float GetF32(Span<uint> words, int index) => BitConverter.UInt32BitsToSingle(words[index]);
-    private static void SetF32(Span<uint> words, int index, float value) => words[index] = FieldSchema.FloatToCanonicalBits(value);
+    // Written field by field: SetResource would tell every Query that the World changed, at each Step.
+    private static readonly ColumnField<float> TimeDt = CoreResources.Time.Schema.Column<float>("dt");
+    private static readonly ColumnField<float> TimeElapsed = CoreResources.Time.Schema.Column<float>("elapsed");
+    private static readonly ColumnField<uint> TimeFrame = CoreResources.Time.Schema.Column<uint>("frame");
+    private static readonly ColumnField<float> FixedStep = CoreResources.FixedTime.Schema.Column<float>("step");
+    private static readonly ColumnField<float> FixedAccumulator = CoreResources.FixedTime.Schema.Column<float>("accumulator");
+    private static readonly ColumnField<uint> FixedMaxSteps = CoreResources.FixedTime.Schema.Column<uint>("maxSteps");
 
     private sealed class PluginAppBuilder(
         string plugin,

@@ -85,7 +85,7 @@ public sealed class GameplayRecorder
 
     public GameplayRecorder(App app, uint seed, string scene = "", string build = "", string content = "")
     {
-        if (app.Mode != AppMode.Play || app.World.GetResourceWords(CoreResources.Time)[2] != 0)
+        if (app.Mode != AppMode.Play || app.World.GetResource(CoreResources.Time).Frame != 0)
             throw new InvalidOperationException("Recording must start before the first Play Step.");
         _app = app;
         _hasInput = app.Registry.GetEntry(ResourceDefinition.Kind, HostInputPlugin.InputFrame.Id) is not null;

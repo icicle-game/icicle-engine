@@ -1,6 +1,6 @@
 using Icicle.Gpu;
 
-namespace Icicle.Gpu.Tests;
+namespace Icicle.Tests;
 
 internal sealed class FakeGpu(FakeGpuAdapter? adapter) : IGpu
 {
@@ -66,6 +66,7 @@ internal class FakeGpuDevice : IGpuDevice
     public Func<string, IReadOnlyList<GpuCompilationMessage>>? CompileHook { get; set; }
     public bool AbortNextMap { get; set; }
     public List<string> EncodedEvents { get; } = [];
+    public List<(uint X, uint Y, uint Z)> Dispatches { get; } = [];
     public List<FakeGpuTexture> AllTextures { get; } = [];
     public List<FakeGpuBuffer> AllBuffers { get; } = [];
     public List<FakeGpuShaderModule> ShaderModules { get; } = [];
@@ -352,7 +353,7 @@ internal sealed class FakeGpuCommandEncoder(FakeGpuDevice device, string label) 
     public IGpuComputePassEncoder BeginComputePass(GpuComputePassDescriptor? descriptor = null)
     {
         device.EncodedEvents.Add($"compute:{descriptor?.Label}");
-        return new FakeComputePassEncoder(descriptor?.Label ?? string.Empty);
+        return new FakeComputePassEncoder(device, descriptor?.Label ?? string.Empty);
     }
 
     public void CopyBufferToBuffer(IGpuBuffer source, ulong sourceOffset, IGpuBuffer destination, ulong destinationOffset, ulong size)
@@ -433,12 +434,13 @@ internal sealed class FakeRenderPassEncoder(string label) : IGpuRenderPassEncode
     public void Dispose() { }
 }
 
-internal sealed class FakeComputePassEncoder(string label) : IGpuComputePassEncoder
+internal sealed class FakeComputePassEncoder(FakeGpuDevice device, string label) : IGpuComputePassEncoder
 {
     public string Label { get; set; } = label;
     public void SetPipeline(IGpuComputePipeline pipeline) { }
     public void SetBindGroup(uint index, IGpuBindGroup bindGroup, ReadOnlySpan<uint> dynamicOffsets = default) { }
-    public void DispatchWorkgroups(uint workgroupCountX, uint workgroupCountY = 1, uint workgroupCountZ = 1) { }
+    public void DispatchWorkgroups(uint workgroupCountX, uint workgroupCountY = 1, uint workgroupCountZ = 1) =>
+        device.Dispatches.Add((workgroupCountX, workgroupCountY, workgroupCountZ));
     public void DispatchWorkgroupsIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset) { }
     public void End() { }
     public void Dispose() { }

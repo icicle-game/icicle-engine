@@ -583,12 +583,10 @@ public static class EditorPlugin
                         _pump.Drain();
                         _pump.RunScoped(() =>
                         {
-                            var timeWords = ctx.World.GetResourceWords(CoreResources.Time);
-                            var dt = timeWords.Length > 0 ? BitConverter.UInt32BitsToSingle(timeWords[0]) : 0f;
                             _menus.Frame();
                             if (OnStart()) return;
                             _dock.Frame(h => h - _chrome);
-                            _panels.Frame(dt, Now());
+                            _panels.Frame(ctx.World.GetResource(CoreResources.Time).Dt, Now());
                             // Drops write to the Edit App, so they name its Windows.
                             _drops.Frame(
                                 i => ViewportPanel.Windows[i],
@@ -1732,7 +1730,7 @@ public static class EditorPlugin
             {
                 if (rawEvents[i] is not JsonObject ev)
                     throw IcicleError.InvalidParams($"events[{i}]", "must be an object");
-                parsed.Add(HostInputCodec.Decode(ev, $"events[{i}]"));
+                parsed.Add(HostInputCodec.Decode(new JsonFields(ev, path: $"events[{i}]")));
             }
             return new JsonObject { ["queued"] = _runtime.QueueInput(parsed) };
         }

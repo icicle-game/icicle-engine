@@ -434,7 +434,7 @@ public sealed class ImportContext
         Action<string, byte[]> emitChunk)
     {
         Path = path;
-        Settings = new ImportSettings(settings);
+        Settings = new JsonFields(settings, error: static (key, why) => new InvalidOperationException($"Import Setting \"{key}\" {why}."));
         MaterialMappers = materialMappers;
         _read = read;
         _warn = warn;
@@ -443,8 +443,8 @@ public sealed class ImportContext
 
     public string Path { get; }
 
-    /// <summary>Typed read of the Import Settings, which Core validated against the Importer's settings schema.</summary>
-    public ImportSettings Settings { get; }
+    /// <summary>The Import Settings, which passed the Importer's settings schema, with the Importer's defaults for those left out.</summary>
+    public JsonFields Settings { get; }
 
     public IReadOnlyList<MaterialMapperDefinition> MaterialMappers { get; }
 
@@ -919,10 +919,16 @@ public sealed record AssetInfo(
     string? Id = null,
     JsonNode? Details = null);
 
+/// <summary>
+/// The request of <c>Generation</c> took effect: the Asset loaded, failed for <c>Error</c>, reloaded or was released; or the
+/// Asset was renamed from <c>PreviousRef</c>, as its file moved or got its first Asset Id.
+/// </summary>
 public sealed record AssetChange(
     uint Handle,
     string Ref,
+    int Generation,
     string Event,
+    string? Error = null,
     string? PreviousRef = null);
 
 /// <summary>
@@ -1064,6 +1070,10 @@ public sealed partial class AssetStore : IDisposable
         public bool Previewed { get; set; }
         public bool PendingRelease { get; set; }
         public int GenerationBeforeRelease { get; set; }
+
+        /// <summary>The generation whose load counts. A release may still be revoked before the next Step restores or discards that load.</summary>
+        public int LoadGeneration => PendingRelease ? GenerationBeforeRelease : Generation;
+
         public PendingCommit? QueuedCommit { get; set; }
     }
 
@@ -1416,7 +1426,7 @@ public sealed partial class AssetStore : IDisposable
                 if (slot.Path.StartsWith('#')) continue;
                 var (file, sub) = AssetReference.SplitName(slot.Path);
                 if (AssetId.IsValid(file) || Index.IdOf(file) is not { } id) continue;
-                TryRepathLocked(slot, id + sub);
+                RepathLocked(slot, id + sub);
             }
         }
     }
@@ -1425,21 +1435,22 @@ public sealed partial class AssetStore : IDisposable
     /// Makes <paramref name="slot"/> answer to <paramref name="path"/>. An earlier request for that path that failed, before
     /// the file was there, is answered by this slot too; any other request for it keeps the path, and the slot its own.
     /// </summary>
-    private bool TryRepathLocked(AssetSlot slot, string path)
+    private void RepathLocked(AssetSlot slot, string path)
     {
         if (_byRef.TryGetValue($"{slot.Kind}:{path}", out var prior) && prior != slot)
         {
             if (prior.Data is not null || prior.PendingRelease ||
                 (prior.State != AssetState.Failed &&
-                 (prior.QueuedCommit?.Error is null || prior.QueuedCommit.Generation != prior.Generation))) return false;
+                 (prior.QueuedCommit?.Error is null || prior.QueuedCommit.Generation != prior.Generation))) return;
             prior.Generation++;
             _byHandle.Remove(prior.Handle);
             Volatile.Write(ref _slots[prior.Handle], slot);
         }
-        _byRef.Remove(slot.Ref);
+        var was = slot.Ref;
+        _byRef.Remove(was);
         slot.Path = path;
         _byRef[slot.Ref] = slot;
-        return true;
+        Changes.Push(new AssetChange(slot.Handle, slot.Ref, slot.Generation, "renamed", PreviousRef: was));
     }
 
     /// <summary>Keeps where each Asset Id was seen for the next start. Only a cache, so a Project that cannot be written gives a warning.</summary>
@@ -1884,7 +1895,7 @@ public sealed partial class AssetStore : IDisposable
                         eventName = wasReady ? "reloaded" : "loaded";
                     }
                 }
-                Changes.Push(new AssetChange(slot.Handle, slot.Ref, eventName));
+                Changes.Push(new AssetChange(slot.Handle, slot.Ref, item.Generation, eventName, slot.Error));
                 applied++;
             }
 
@@ -2014,8 +2025,7 @@ public sealed partial class AssetStore : IDisposable
                 if (slot.Path.StartsWith('#')) continue;
                 var (file, sub) = AssetReference.SplitName(slot.Path);
                 if (!string.Equals(file, fromPath, StringComparison.Ordinal)) continue;
-                var oldRef = slot.Ref;
-                if (TryRepathLocked(slot, toPath + sub)) Changes.Push(new AssetChange(slot.Handle, slot.Ref, "renamed", oldRef));
+                RepathLocked(slot, toPath + sub);
             }
         }
     }
@@ -2310,7 +2320,7 @@ public sealed partial class AssetStore : IDisposable
         lock (_gate)
         {
             // A later request may have finished before this one.
-            if (slot.Generation == generation)
+            if (slot.LoadGeneration == generation)
                 slot.Import = new AssetImport(id, imported.Settings, imported.Reads, [.. imported.Assets.Keys.Where(static n => n.Length > 0)], cached);
         }
         warnings.AddRange(imported.Warnings);
@@ -2357,9 +2367,7 @@ public sealed partial class AssetStore : IDisposable
         lock (_gate)
         {
             var slot = commit.Slot;
-            // A release may still be revoked before the next Step restores or discards this load.
-            var generation = slot.PendingRelease ? slot.GenerationBeforeRelease : slot.Generation;
-            if (_disposed || generation != commit.Generation) return;
+            if (_disposed || slot.LoadGeneration != commit.Generation) return;
             slot.QueuedCommit = commit;
             _commitQueue.Add(commit);
         }

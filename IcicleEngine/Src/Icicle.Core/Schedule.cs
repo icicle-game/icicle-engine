@@ -300,11 +300,12 @@ public sealed class SystemContext
 
     public Commands CommandsOf(string name) => _commands[name];
 
+    /// <summary>The Resource <paramref name="name"/>: the object an Object Resource holds, or the value of a Resource defined with <typeparamref name="T"/>, which allocates nothing.</summary>
     public T Resource<T>(string name)
     {
         var def = _resources[name];
-        if (!def.IsObject)
-            throw new InvalidOperationException($"Resource \"{def.Id}\" is a POD Resource; use ResourceWords or ReadResource.");
+        if (def is IResourceOf<T> typed) return typed.Of(_world);
+        if (!def.IsObject) throw new InvalidOperationException($"Resource \"{def.Id}\" does not hold a {typeof(T).Name}.");
         var val = _world.GetObjectResource<T>(def);
         if (val is null)
             throw new InvalidOperationException($"Resource \"{def.Id}\" has not been inserted.");
@@ -315,7 +316,7 @@ public sealed class SystemContext
     {
         var def = _resources[name];
         if (!def.IsObject)
-            throw new InvalidOperationException($"Resource \"{def.Id}\" is a POD Resource; use ResourceWords or ReadResource.");
+            throw new InvalidOperationException($"Resource \"{def.Id}\" is not an Object Resource, so it is always there; use Resource<T>.");
         var val = _world.GetObjectResource<T>(def);
         if (val is null)
         {
@@ -328,11 +329,13 @@ public sealed class SystemContext
 
     public Dictionary<string, object?> ReadResource(string name) => _world.GetResource(_resources[name]);
 
-    public Span<uint> ResourceWords(string name)
+    /// <summary>Replaces the value of the Resource <paramref name="name"/>, which is defined with <typeparamref name="T"/>.</summary>
+    public void SetResource<T>(string name, in T value) where T : unmanaged
     {
-        if (!_resourceWritable[name])
-            throw new InvalidOperationException($"Resource parameter \"{name}\" is read-only.");
-        return _world.GetResourceWords(_resources[name]);
+        if (!_resourceWritable[name]) throw new InvalidOperationException($"Resource parameter \"{name}\" is read-only.");
+        var def = _resources[name];
+        if (def is not ResourceDefinition<T> typed) throw new InvalidOperationException($"Resource \"{def.Id}\" does not hold a {typeof(T).Name}.");
+        _world.SetResource(typed, in value);
     }
 
     public ReadOnlySpan<uint> ReadResourceWords(string name) => _world.GetResourceWords(_resources[name]);
@@ -571,23 +574,36 @@ public static class ScheduleBuilder
             }
         }
 
-        // A System of another Schedule is never among the ones an order is made of, so the order would hold for nothing.
-        foreach (var entry in systems)
+        // An order between Systems that never share a Schedule would hold for nothing.
+        var schedulesOf = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+        foreach (var (system, placement) in placements)
         {
-            if (!placements.TryGetValue(entry.Id, out var own)) continue;
-            foreach (var (relation, anchor) in entry.Before.Select(static a => ("before", a)).Concat(entry.After.Select(static a => ("after", a))))
+            foreach (var id in placement.Sets.Prepend(system))
             {
-                if (sets.ContainsKey(anchor) || !placements.TryGetValue(anchor, out var placed) || placed.Schedule == own.Schedule) continue;
+                if (!schedulesOf.TryGetValue(id, out var own)) schedulesOf[id] = own = new SortedSet<string>(StringComparer.Ordinal);
+                own.Add(placement.Schedule);
+            }
+        }
+        string Named(string id) =>
+            $"{(sets.ContainsKey(id) ? "System Set" : "System")} \"{id}\" in Schedule {string.Join(", ", schedulesOf[id].Select(static s => $"\"{s}\""))}";
+        void CheckOrder(string kind, string id, string plugin, IReadOnlyList<string> before, IReadOnlyList<string> after)
+        {
+            if (!schedulesOf.TryGetValue(id, out var own)) return;
+            foreach (var (relation, anchor) in before.Select(static a => ("before", a)).Concat(after.Select(static a => ("after", a))))
+            {
+                if (!schedulesOf.TryGetValue(anchor, out var placed) || own.Overlaps(placed)) continue;
                 issues.Add(new BuildIssue(
                     "schedule/order",
-                    $"System \"{entry.Id}\" (Plugin \"{entry.Plugin}\") in Schedule \"{own.Schedule}\" is ordered {relation} \"{anchor}\", which is in Schedule \"{placed.Schedule}\".",
-                    entry.Plugin,
-                    entry.Id,
-                    SystemDefinition.Kind.Id,
-                    [entry.Plugin],
+                    $"{Named(id)} (Plugin \"{plugin}\") is ordered {relation} {Named(anchor)}.",
+                    plugin,
+                    id,
+                    kind,
+                    [plugin],
                     "Order Systems of one Schedule, or order the Schedules."));
             }
         }
+        foreach (var entry in systems) CheckOrder(SystemDefinition.Kind.Id, entry.Id, entry.Plugin, entry.Before, entry.After);
+        foreach (var entry in sets.Values) CheckOrder(SystemSetDefinition.Kind.Id, entry.Id, entry.Plugin, entry.Before, entry.After);
 
         var frozenSchedules = new List<FrozenSchedule>();
         var reportEntries = new List<ScheduleReportEntry>();

@@ -2,19 +2,6 @@ using Icicle.Gpu;
 
 namespace Icicle.Render.Features;
 
-/// <summary>One binding at <c>@group(0)</c> for a <see cref="FullscreenPass"/>: either a graph resource access or a sampler.</summary>
-public readonly struct FullscreenBinding
-{
-    public GraphAccess? Access { get; }
-    public IGpuSampler? Sampler { get; }
-
-    public FullscreenBinding(GraphAccess access) => Access = access;
-    public FullscreenBinding(IGpuSampler sampler) => Sampler = sampler;
-
-    public static implicit operator FullscreenBinding(GraphAccess access) => new(access);
-    public static FullscreenBinding Of(IGpuSampler sampler) => new(sampler);
-}
-
 public sealed record FullscreenPassSpec
 {
     public required string Name { get; init; }
@@ -29,7 +16,7 @@ public sealed record FullscreenPassSpec
     /// <summary>In pixels of <see cref="Color"/>; all of it when omitted.</summary>
     public (int X, int Y, int Width, int Height)? Scissor { get; init; }
     /// <summary>What the shader's <c>@group(0)</c> binds: a resource the pass reads, or a sampler.</summary>
-    public required IReadOnlyDictionary<uint, FullscreenBinding> Bindings { get; init; }
+    public required IReadOnlyDictionary<uint, PassBinding> Bindings { get; init; }
 }
 
 /// <summary>Shared full-screen triangle helper used by post-processing, sky, grid, highlight, and debug views.</summary>
@@ -82,36 +69,7 @@ struct Fullscreen { @builtin(position) position: vec4f, @location(0) uv: vec2f }
                 if (spec.Scissor is { } sc)
                     pass.SetScissorRect((uint)sc.X, (uint)sc.Y, (uint)sc.Width, (uint)sc.Height);
                 pass.SetPipeline(pipeline);
-
-                var entries = new List<GpuBindGroupEntry>(spec.Bindings.Count);
-                foreach (var (binding, bound) in spec.Bindings)
-                {
-                    if (bound.Sampler is { } sampler)
-                    {
-                        entries.Add(GpuBindGroupEntry.FromSampler(binding, sampler));
-                    }
-                    else if (bound.Access is { } acc)
-                    {
-                        if (acc.Resource.Type == GraphResourceType.Texture)
-                        {
-                            entries.Add(GpuBindGroupEntry.FromTextureView(
-                                binding,
-                                r.Texture(new GraphTexture(acc.Resource.Index)).CreateView()));
-                        }
-                        else
-                        {
-                            entries.Add(GpuBindGroupEntry.FromBuffer(
-                                binding,
-                                r.Buffer(new GraphBuffer(acc.Resource.Index))));
-                        }
-                    }
-                }
-                var layout = pipeline.GetBindGroupLayout(0);
-                pass.SetBindGroup(0, r.TrackTransient(r.Device.CreateBindGroup(new GpuBindGroupDescriptor
-                {
-                    Layout = layout,
-                    Entries = entries,
-                })));
+                pass.SetBindGroup(0, PassBinding.Group(r, spec.Name, pipeline.GetBindGroupLayout(0), spec.Bindings));
                 pass.Draw(3);
             });
     }

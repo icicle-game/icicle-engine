@@ -512,13 +512,15 @@ public sealed record AssetMove(
     IReadOnlyList<(string From, string To)> Moved,
     IReadOnlyList<string> Rewritten,
     bool Project,
-    IReadOnlyList<CodeLine> Mentions);
+    IReadOnlyList<CodeLine> Mentions,
+    IReadOnlyList<UnreadableFile> Unreadable);
 
 /// <summary>What a delete removed, or would, with the references left to it and the lines of code that name it.</summary>
 public sealed record AssetDelete(
     IReadOnlyList<string> Deleted,
     IReadOnlyList<(string File, string Ref)> Broken,
     IReadOnlyList<CodeLine> Mentions,
+    IReadOnlyList<UnreadableFile> Unreadable,
     IReadOnlyList<AssetInfo> Reloaded);
 
 /// <summary>The file an Asset was extracted to, the documents whose references name it now, and the Import Settings of its source file when they do.</summary>
@@ -576,7 +578,7 @@ public static class AssetAuthoring
             try
             {
                 if (holder.Rewritten(r => !AssetId.IsValid(r.Target) && store.Index.IdOf(r.Target) is { } id ? $"{r.Kind}:{id}{r.Name}" : null) is not { } text) continue;
-                await WriteDocumentAsync(store, holder.File, Encoding.UTF8.GetBytes(text)).ConfigureAwait(false);
+                await ReplaceAsync(store, holder.File, holder.Text, text).ConfigureAwait(false);
                 rewritten.Add(holder.File);
             }
             catch (Exception ex)
@@ -588,10 +590,6 @@ public static class AssetAuthoring
         if (rewritten.Count > 0) store.FilesChanged(rewritten);
         return given with { Problems = problems, Rewritten = rewritten };
     });
-
-    // The Project Manifest is no Asset: the Host has it.
-    private static Task WriteDocumentAsync(AssetStore store, string file, byte[] bytes) =>
-        file == ProjectManifestCodec.FileName ? store.HostFiles!.WriteAsync(file, bytes) : store.WriteSourceAsync(file, bytes);
 
     /// <summary>
     /// Runs steps that change <paramref name="files"/> and each return what undoes them. When one fails, those before it are
@@ -623,13 +621,22 @@ public static class AssetAuthoring
         }
     }
 
-    private static Func<Task<Func<Task>>> Writing(AssetStore store, string file, string text) => async () =>
+    // Replaces a document that still says what the new text was made from: what another saved meanwhile is not overwritten.
+    private static async Task ReplaceAsync(AssetStore store, string file, string was, string text)
     {
-        var before = file == ProjectManifestCodec.FileName
+        var now = file == ProjectManifestCodec.FileName
             ? await store.HostFiles!.ReadAsync(file).ConfigureAwait(false)
             : await store.ReadFileAsync(file).ConfigureAwait(false);
-        await WriteDocumentAsync(store, file, Encoding.UTF8.GetBytes(text)).ConfigureAwait(false);
-        return () => WriteDocumentAsync(store, file, before);
+        if (Encoding.UTF8.GetString(now) != was) throw IcicleError.Conflict(file, "was changed meanwhile");
+        // The Project Manifest is no Asset: the Host has it.
+        var bytes = Encoding.UTF8.GetBytes(text);
+        await (file == ProjectManifestCodec.FileName ? store.HostFiles!.WriteAsync(file, bytes) : store.WriteSourceAsync(file, bytes)).ConfigureAwait(false);
+    }
+
+    private static Func<Task<Func<Task>>> Writing(AssetStore store, string file, string was, string text) => async () =>
+    {
+        await ReplaceAsync(store, file, was, text).ConfigureAwait(false);
+        return () => ReplaceAsync(store, file, text, was);
     };
 
     private static Func<Task<Func<Task>>> Creating(AssetStore store, string file, string text) => async () =>
@@ -638,10 +645,11 @@ public static class AssetAuthoring
         return () => store.RemoveSourceAsync(file);
     };
 
-    private static void RefusePassedOver(string path, string key)
+    // The last segment of a file's path names no directory.
+    internal static void RefusePassedOver(string path, bool isDirectory, string key)
     {
-        if (path.Split('/')[..^1].Any(AssetId.IsPassedOver))
-            throw IcicleError.InvalidParams(key, "is in a dot directory or node_modules, where no Asset is found");
+        if (path.Split('/')[..^(isDirectory ? 0 : 1)].FirstOrDefault(AssetId.IsPassedOver) is { } unseen)
+            throw IcicleError.InvalidParams(key, $"is in a \"{unseen}\" directory, where no Asset is found");
     }
 
     /// <summary>The files an operation on <paramref name="path"/> takes: a file with those beside it, or all under a directory.</summary>
@@ -692,7 +700,7 @@ public static class AssetAuthoring
         var (files, isDirectory) = FilesAt(store, all, source, from, "from");
         if (target == source || target.StartsWith(source + "/", StringComparison.Ordinal))
             throw IcicleError.InvalidParams("to", "is where it is, or inside it");
-        RefusePassedOver(target, "to");
+        RefusePassedOver(target, isDirectory, "to");
 
         string MovedTo(string file) => target + file[source.Length..];
         void RefuseTaken(string path)
@@ -711,8 +719,8 @@ public static class AssetAuthoring
                 throw new IcicleError(IcicleErrorCodes.BadState, $"No Asset Source can move \"{file}\" to \"{into}\".");
         }
 
-        // What each document becomes, written where it is before anything moves.
-        var writes = new Dictionary<string, string>(StringComparer.Ordinal);
+        // What each document says and what it becomes, written where it is before anything moves.
+        var writes = new Dictionary<string, (string Was, string Text)>(StringComparer.Ordinal);
         var ids = new Dictionary<string, string>(StringComparer.Ordinal);
         var lacking = files.Where(f => store.IdHolderOf(f) is not null && store.Index.IdOf(f) is null).ToArray();
         if (lacking.Length > 0)
@@ -722,7 +730,8 @@ public static class AssetAuthoring
             {
                 var holder = store.IdHolderOf(path)!;
                 ids[path] = id;
-                writes[holder] = AssetId.WithAssetId(await store.ReadTextOrEmptyAsync(holder).ConfigureAwait(false), id);
+                var was = await store.ReadTextOrEmptyAsync(holder).ConfigureAwait(false);
+                writes[holder] = (was, AssetId.WithAssetId(was, id));
             }
             if (lacking.FirstOrDefault(f => !ids.ContainsKey(f)) is { } without)
                 throw new IcicleError(IcicleErrorCodes.BadState, $"Cannot give \"{without}\" the Asset Id it moves with: {string.Join("; ", plan.Problems.Select(static p => $"\"{p.Path}\" {p.Problem}"))}.");
@@ -733,12 +742,16 @@ public static class AssetAuthoring
         foreach (var holder in await RefHolder.ReadAllAsync(store).ConfigureAwait(false))
         {
             // A document that never spells the path needs no parsing, so one that is torn does not keep files from moving.
-            var text = writes.GetValueOrDefault(holder.File, holder.Text);
+            var (was, text) = writes.GetValueOrDefault(holder.File, (holder.Text, holder.Text));
             if (holder.Unreadable is null && !text.Contains(source, StringComparison.Ordinal)) continue;
             if (holder.Rewritten(r => moving.Contains(r.Target) ? $"{r.Kind}:{ids.GetValueOrDefault(r.Target) ?? store.Index.IdOf(r.Target) ?? MovedTo(r.Target)}{r.Name}" : null, text) is not { } next) continue;
-            writes[holder.File] = next;
+            writes[holder.File] = (was, next);
             rewritten.Add(holder.File);
         }
+
+        string Now(string file) => moving.Contains(file) ? MovedTo(file) : file;
+        var named = isDirectory ? source + "/" : source;
+        var (mentions, unreadable) = await AssetRefScan.CodeLinesAsync(store, all, line => line.Contains(named, StringComparison.Ordinal)).ConfigureAwait(false);
 
         // The id beside code goes ahead of it, so code looked for by its id is never at its old path.
         var moves = files.Concat(created).OrderBy(static f => !AssetId.IsSidecar(f)).ThenBy(static f => f, StringComparer.Ordinal)
@@ -746,7 +759,7 @@ public static class AssetAuthoring
         var touched = new HashSet<string>([.. writes.Keys, .. moves.SelectMany(static m => new[] { m.From, m.To })], StringComparer.Ordinal);
         await WholeAsync(store, "move", touched,
         [
-            .. writes.Select(w => created.Contains(w.Key) ? Creating(store, w.Key, w.Value) : Writing(store, w.Key, w.Value)),
+            .. writes.Select(w => created.Contains(w.Key) ? Creating(store, w.Key, w.Value.Text) : Writing(store, w.Key, w.Value.Was, w.Value.Text)),
             .. moves.Select(m => (Func<Task<Func<Task>>>)(async () =>
             {
                 await store.MoveSourceAsync(m.From, m.To).ConfigureAwait(false);
@@ -758,14 +771,12 @@ public static class AssetAuthoring
         // What an import makes may hold the file's own path.
         store.FilesChanged(touched);
 
-        string Now(string file) => moving.Contains(file) ? MovedTo(file) : file;
-        var named = isDirectory ? source + "/" : source;
-        var mentions = await AssetRefScan.CodeLinesAsync(store, all.Select(Now), line => line.Contains(named, StringComparison.Ordinal)).ConfigureAwait(false);
         return new AssetMove(
             moves,
             [.. rewritten.Where(static f => f != ProjectManifestCodec.FileName).Select(Now).Order(StringComparer.Ordinal)],
             rewritten.Contains(ProjectManifestCodec.FileName),
-            [.. mentions.Select(static m => m.Line)]);
+            [.. mentions.Select(m => m with { File = Now(m.File) })],
+            [.. unreadable.Select(u => u with { File = Now(u.File) })]);
     });
 
     /// <summary>
@@ -774,9 +785,12 @@ public static class AssetAuthoring
     /// </summary>
     public static async Task CopyAsync(AssetStore store, string from, string to)
     {
-        var normFrom = AssetPath.Normalize(from);
-        var normTo = AssetPath.Normalize(to);
         store.RefreshIds();
+        var normFrom = FilePath(store, from, "from");
+        var normTo = FilePath(store, to, "to");
+        RefusePassedOver(normTo, isDirectory: false, "to");
+        var taken = await store.ListFilesAsync().ConfigureAwait(false);
+        if (!taken.Contains(normFrom)) throw IcicleError.UnknownName("file", from, taken, "from");
         var copies = new List<(string To, byte[] Bytes)>();
         // What is beside it first, so the copy imports with it.
         foreach (var suffix in AssetSuffixes.Sidecars)
@@ -785,7 +799,6 @@ public static class AssetAuthoring
             catch (NotFoundError) { }
         }
         copies.Add((normTo, await store.ReadFileAsync(normFrom).ConfigureAwait(false)));
-        var taken = await store.ListFilesAsync().ConfigureAwait(false);
         if (copies.Select(static c => c.To).FirstOrDefault(taken.Contains) is { } name)
             throw IcicleError.Conflict(name, "already exists");
         foreach (var (path, bytes) in copies)
@@ -806,17 +819,22 @@ public static class AssetAuthoring
             throw new IcicleError(IcicleErrorCodes.BadState, $"No Asset Source can delete \"{kept}\".");
         var gone = new HashSet<string>(files, StringComparer.Ordinal);
 
+        // An id goes with the file that holds it, also when the file it belongs to stays.
+        var ids = files.Select(f => store.Index.IdOf(AssetId.IdFileOf(f))).OfType<string>().ToHashSet(StringComparer.Ordinal);
+
         var broken = new List<(string File, string Ref)>();
+        var unreadable = new List<UnreadableFile>();
         foreach (var holder in await RefHolder.ReadAllAsync(store).ConfigureAwait(false))
         {
             if (gone.Contains(holder.File)) continue;
+            if (holder.Problem is { } problem) unreadable.Add(new UnreadableFile(holder.File, problem));
             broken.AddRange(holder.Refs
-                .Where(r => AssetRefScan.FileOf(store, AssetReference.TryParseParts(r)!.Target) is { } named && gone.Contains(named))
+                .Where(r => AssetReference.TryParseParts(r)!.Target is var target && (ids.Contains(target) || gone.Contains(target)))
                 .Select(r => (holder.File, r)));
         }
-        string[] names = [isDirectory ? file + "/" : file, .. files.Select(store.Index.IdOf).OfType<string>()];
-        var mentions = await AssetRefScan.CodeLinesAsync(store, all.Except(gone), line => names.Any(n => line.Contains(n, StringComparison.Ordinal))).ConfigureAwait(false);
-        AssetDelete Told(IReadOnlyList<AssetInfo> reloaded) => new(files, broken, [.. mentions.Select(static m => m.Line)], reloaded);
+        string[] names = [isDirectory ? file + "/" : file, .. ids];
+        var (mentions, unreadCode) = await AssetRefScan.CodeLinesAsync(store, all.Except(gone), line => names.Any(n => line.Contains(n, StringComparison.Ordinal))).ConfigureAwait(false);
+        AssetDelete Told(IReadOnlyList<AssetInfo> reloaded) => new(files, broken, mentions, [.. unreadable, .. unreadCode], reloaded);
         if (dryRun) return Told([]);
 
         var done = new List<string>();
@@ -855,7 +873,7 @@ public static class AssetAuthoring
         var path = FilePath(store, destinationPath);
         if (store.FindKindForFile(path) != kind)
             throw IcicleError.InvalidParams("path", $"must end with {string.Join(" or ", kind.Extensions.Select(static e => $"\"{e}\""))}, as \"{kind.Id}\" files do");
-        RefusePassedOver(path, "path");
+        RefusePassedOver(path, isDirectory: false, "path");
         if ((await store.ListFilesAsync().ConfigureAwait(false)).Contains(path)) throw IcicleError.Conflict(path, "already exists");
 
         var found = await store.ImportFileAsync(file).ConfigureAwait(false) ?? throw IcicleError.InvalidParams("ref", "names no Asset imported from a source file");
@@ -879,25 +897,25 @@ public static class AssetAuthoring
 
         var id = AssetId.Derive(path, authored, store.Index.Knows);
         var made = $"{kind.Id}:{id}";
-        var writes = new Dictionary<string, string>(StringComparer.Ordinal);
+        var writes = new Dictionary<string, (string Was, string Text)>(StringComparer.Ordinal);
         foreach (var holder in await RefHolder.ReadAllAsync(store).ConfigureAwait(false))
         {
             if (holder.Unreadable is null && !holder.Text.Contains(parts.Name, StringComparison.Ordinal)) continue;
             if (holder.Rewritten(r => r.Kind == kind.Id && r.Name == parts.Name && AssetRefScan.FileOf(store, r.Target) == file ? made : null) is { } text)
-                writes[holder.File] = text;
+                writes[holder.File] = (holder.Text, text);
         }
         JsonObject? settings = null;
         var import = file + AssetSuffixes.Import;
         await WholeAsync(store, "extract", [path, .. writes.Keys, import],
         [
             Creating(store, path, AssetId.WithAssetId(Encoding.UTF8.GetString(authored), id)),
-            .. writes.Select(w => Writing(store, w.Key, w.Value)),
+            .. writes.Select(w => Writing(store, w.Key, w.Value.Was, w.Value.Text)),
             async () =>
             {
-                if (found.Importer.Remap?.Invoke(name, made) is not { } patch) return static () => Task.CompletedTask;
-                var before = await store.ReadTextOrEmptyAsync(import).ConfigureAwait(false);
-                (settings, _) = await PatchSettingsAsync(store, found.Importer, file, patch).ConfigureAwait(false);
-                return () => store.WriteSourceAsync(import, Encoding.UTF8.GetBytes(before));
+                if (found.Importer.Remap?.Invoke(name, made) is { } patch)
+                    (settings, _) = await PatchSettingsAsync(store, found.Importer, file, patch).ConfigureAwait(false);
+                // The last step: nothing after it can fail.
+                return static () => Task.CompletedTask;
             },
         ]).ConfigureAwait(false);
         store.RefreshIds();

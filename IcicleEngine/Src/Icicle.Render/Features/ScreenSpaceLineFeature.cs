@@ -118,7 +118,7 @@ struct LineParams {
                         ],
                     },
                     Color = [color.Value],
-                    Bindings = new Dictionary<uint, FullscreenBinding>
+                    Bindings = new Dictionary<uint, PassBinding>
                     {
                         [0] = GraphAccess.Read(uniforms, GraphBufferUsage.Uniform),
                         [1] = GraphAccess.Read(depth.Value, GraphTextureUsage.Sampled),

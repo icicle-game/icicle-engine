@@ -3,6 +3,7 @@
 // Each line on stdin is a request: ["page", code] runs code beside the page's objects, [name, ...args] calls the game's half of the module.
 import { createInterface } from "node:readline";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
+import { gpu, recording } from "./RecordingGpu.mjs";
 
 const define = (values) => {
   for (const [name, value] of Object.entries(values)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
@@ -20,6 +21,11 @@ function gameCall(js) {
       return [written, Buffer.from(bytes.subarray(0, Math.max(0, written))).toString("base64")];
     },
     audioLoadClip: (id, clip, data) => js.audioLoadClip(id, clip, Uint8Array.from(Buffer.from(data, "base64"))),
+    gpuReplayCommands: (data) => js.gpuReplayCommands(Buffer.from(data, "base64")),
+    gpuQueueWriteBuffer: (queue, buffer, offset, data) => js.gpuQueueWriteBuffer(queue, buffer, offset, Buffer.from(data, "base64")),
+    gpuQueueWriteTexture: (queue, descriptor, data) => js.gpuQueueWriteTexture(queue, descriptor, Buffer.from(data, "base64")),
+    gpuBufferReadMappedRange: (...range) => Buffer.from(js.gpuBufferReadMappedRange(...range)).toString("base64"),
+    gpuBufferWriteMappedRange: (buffer, offset, data) => js.gpuBufferWriteMappedRange(buffer, offset, Buffer.from(data, "base64")),
   };
   return ([name, ...args]) => answer(() => (withBytes[name] ?? js[name])(...args));
 }
@@ -171,6 +177,7 @@ function makePage() {
         disconnect() { observers.delete(this); }
       },
       navigator: {
+        gpu,
         getGamepads: () => pads,
         clipboard: {
           async readText() { if (clipboard.failure) throw new Error(clipboard.failure); return clipboard.text; },
@@ -180,7 +187,7 @@ function makePage() {
       AudioContext: audio.Context,
     },
     objects: {
-      fire, window, document, canvas, pads, clipboard, localStorage, failures, audio,
+      fire, window, document, canvas, pads, clipboard, localStorage, failures, audio, gpu: recording,
       frame: () => { for (const callback of frames.splice(0)) callback(performance.now()); },
       show(width, height) {
         Object.assign(canvas.rect, { width, height });

@@ -1,5 +1,5 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
-using Icicle.Core.Protocol;
 
 namespace Icicle.Core;
 
@@ -20,18 +20,20 @@ public sealed partial record ActionMapConfig
 
     public static ActionMapConfig Parse(JsonNode? node)
     {
-        if (node?["actions"] is not JsonObject actions || node["axes2d"] is not JsonObject axes)
-            throw IcicleError.InvalidParams("input", "requires actions and axes2d objects");
+        var config = new JsonFields(node as JsonObject ?? throw IcicleError.InvalidParams("", "must be an object"));
+        var actions = config.Object("actions");
+        var axes = config.Object("axes2d");
         var map = new InputActionsStore();
-        foreach (var (name, bindings) in actions) map.Bind(name, ParseBindings(bindings));
-        foreach (var (name, axis) in axes)
-        {
-            if (axis is not JsonObject pair || !JsonSchemaValidator.TryGetString(pair["x"], out var x)
-                || !JsonSchemaValidator.TryGetString(pair["y"], out var y) || !actions.ContainsKey(x) || !actions.ContainsKey(y))
-                throw IcicleError.InvalidParams("axes2d", $"invalid axis pair '{name}'");
-            map.BindAxis2d(name, new Axis2dBinding(x, y, pair["normalize"]?.GetValue<bool>() ?? true));
-        }
+        foreach (var name in actions.Names) map.Bind(name, ParseBindings(actions.Objects(name)));
+        foreach (var name in axes.Names) map.BindAxis2d(name, ParseAxis2d(axes.Object(name), map));
         return map.Export();
+    }
+
+    /// <summary>A 2D axis of two actions that <paramref name="map"/> has.</summary>
+    internal static Axis2dBinding ParseAxis2d(JsonFields axis, InputActionsStore map)
+    {
+        string Action(string side) => axis.String(side) is var action && map.Names.Contains(action) ? action : throw axis.Invalid(side, $"names no action: \"{action}\"");
+        return new Axis2dBinding(Action("x"), Action("y"), axis.BoolOrNull("normalize") ?? true);
     }
 
     private static JsonObject BindingJson(InputBinding binding)
@@ -50,36 +52,29 @@ public sealed partial record ActionMapConfig
         return json;
     }
 
-    internal static IReadOnlyList<InputBinding> ParseBindings(JsonNode? node)
+    internal static IReadOnlyList<InputBinding> ParseBindings(JsonFields[] bindings) => [.. bindings.Select(ParseBinding)];
+
+    private static InputBinding ParseBinding(JsonFields binding)
     {
-        if (node is not JsonArray array) throw IcicleError.InvalidParams("bindings", "must be an array");
-        var result = new List<InputBinding>(array.Count);
-        foreach (var item in array)
+        int Integer(string name, int min, int max) =>
+            binding.Integer(name) is var value && value >= min && value <= max ? value : throw binding.Invalid(name, $"must be {min} to {max}");
+        var scale = binding.NumberOrNull("scale") ?? 1;
+        int? gamepad = binding.Has("gamepadId") ? Integer("gamepadId", 0, int.MaxValue) : null;
+        var kind = binding.String("kind");
+        return kind switch
         {
-            if (item is not JsonObject b || !JsonSchemaValidator.TryGetString(b["kind"], out var kind))
-                throw IcicleError.InvalidParams("bindings", "each binding requires a kind");
-            double Number(string key, double fallback) => !b.ContainsKey(key) ? fallback :
-                JsonSchemaValidator.TryGetDouble(b[key], out var value) && double.IsFinite(value) ? value :
-                throw IcicleError.InvalidParams("bindings", $"invalid {key}");
-            int Integer(string key) => b[key] is JsonValue v && v.TryGetValue<int>(out var value) && value >= 0
-                ? value : throw IcicleError.InvalidParams("bindings", $"invalid {key}");
-            var scale = Number("scale", 1);
-            int? id = b["gamepadId"] is null ? null : Integer("gamepadId");
-            result.Add(kind switch
-            {
-                "touch" => new TouchBinding(scale),
-                "key" when JsonSchemaValidator.TryGetString(b["code"], out var code) && !string.IsNullOrWhiteSpace(code) =>
-                    new KeyBinding(code, scale),
-                "mouseButton" => new MouseButtonBinding(Integer("button"), scale),
-                "gamepadButton" when Integer("button") is > 0 and <= 32767 =>
-                    new GamepadButtonBinding((GamepadButton)Integer("button"), id, scale),
-                "gamepadAxis" when Integer("axis") <= (int)GamepadAxis.RightTrigger &&
-                    Number("deadzone", InputStateStore.DefaultDeadzone) is >= 0 and <= InputStateStore.MaxDeadzone =>
-                    new GamepadAxisBinding((GamepadAxis)Integer("axis"), id, Number("deadzone", InputStateStore.DefaultDeadzone),
-                        scale, b["invert"]?.GetValue<bool>() ?? false),
-                _ => throw IcicleError.InvalidParams("bindings", $"unknown or invalid binding '{kind}'"),
-            });
-        }
-        return result;
+            "touch" => new TouchBinding(scale),
+            "key" => new KeyBinding(binding.String("code") is var code && !string.IsNullOrWhiteSpace(code) ? code : throw binding.Invalid("code", "must name a key"), scale),
+            "mouseButton" => new MouseButtonBinding(Integer("button", 0, int.MaxValue), scale),
+            "gamepadButton" => new GamepadButtonBinding((GamepadButton)Integer("button", 1, 32767), gamepad, scale),
+            "gamepadAxis" => new GamepadAxisBinding(
+                (GamepadAxis)Integer("axis", 0, (int)GamepadAxis.RightTrigger),
+                gamepad,
+                (binding.NumberOrNull("deadzone") ?? InputStateStore.DefaultDeadzone) is var deadzone and >= 0 and <= InputStateStore.MaxDeadzone
+                    ? deadzone : throw binding.Invalid("deadzone", $"must be 0 to {InputStateStore.MaxDeadzone.ToString(CultureInfo.InvariantCulture)}"),
+                scale,
+                binding.BoolOrNull("invert") ?? false),
+            _ => throw binding.Invalid("kind", $"must be touch, key, mouseButton, gamepadButton or gamepadAxis, not \"{kind}\""),
+        };
     }
 }

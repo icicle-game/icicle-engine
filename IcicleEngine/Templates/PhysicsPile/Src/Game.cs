@@ -104,15 +104,6 @@ public static class Game
 
     private static double Smooth(double shown, double ms) => shown == 0.0 ? ms : shown + (ms - shown) * 0.05;
 
-    private static uint[] ToUIntArray(object raw)
-    {
-        if (raw is uint[] ua) return ua;
-        var oa = (object[])raw;
-        var res = new uint[oa.Length];
-        for (var i = 0; i < oa.Length; i++) res[i] = Convert.ToUInt32(oa[i], CultureInfo.InvariantCulture);
-        return res;
-    }
-
     private static IEnumerable<Placed> Stack(int layers)
     {
         for (var layer = 0; layer < layers; layer++)
@@ -333,17 +324,15 @@ public static class Game
             ctx.Query("piles").ForEach((_, prow) =>
             {
                 var count = prow.GetField<uint>(Pile, "count");
-                var builtWords = ctx.ResourceWords("built");
-                if (count == builtWords[0] && !reset) return;
-                builtWords[0] = count;
-                builtWords[1] = 0u;
+                if (count == ctx.Resource<PileBuiltState>("built").Count && !reset) return;
+                ctx.SetResource("built", new PileBuiltState { Count = count });
 
                 blocks.ForEach((e, _) => cmd.Despawn(e));
                 balls.ForEach((e, _) => cmd.Despawn(e));
 
                 var cube = prow.GetField<uint>(Pile, "cube");
                 var plank = prow.GetField<uint>(Pile, "plank");
-                var materials = ToUIntArray(prow.GetField(Pile, "materials"));
+                var materials = prow.GetField<uint[]>(Pile, "materials");
 
                 foreach (var b in Layout((int)count))
                 {
@@ -403,7 +392,7 @@ public static class Game
             {
                 var ball = prow.GetField<uint>(Pile, "ball");
                 var ballMat = prow.GetField<uint>(Pile, "ballMaterial");
-                var builtWords = ctx.ResourceWords("built");
+                var built = ctx.Resource<PileBuiltState>("built");
                 for (var i = startIdx; i < allAsked.Count; i++)
                 {
                     var (from, dir) = allAsked[i];
@@ -415,7 +404,7 @@ public static class Game
                         (float)(dir.Y / length * LaunchSpeed),
                         (float)(dir.Z / length * LaunchSpeed),
                     };
-                    var serial = builtWords[1]++;
+                    var serial = built.Launched++;
                     cmd.Spawn(
                         CoreComponents.Transform.Init(TransformData.Identity with { Translation = from }),
                         MeshRendererComponents.MeshRenderer.Init(("mesh", ball), ("material", ballMat)),
@@ -429,6 +418,7 @@ public static class Game
                         PhysicsComponents.Velocity.Init(("linear", linear)),
                         Ball.Init(new BallComponent { Serial = serial }));
                 }
+                ctx.SetResource("built", in built);
             });
         });
 
@@ -507,7 +497,7 @@ public static class Game
                 if (clipHandle == 0u) clipHandle = prow.GetField<uint>(Pile, "impactSound");
             });
 
-            var elapsed = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var elapsed = (double)ctx.Resource<TimeData>("time").Elapsed;
             if (clipHandle == 0u || elapsed - audioState.LastGlobalTime < GlobalAudioCooldown)
             {
                 foreach (var _ in collisions.Read()) { }

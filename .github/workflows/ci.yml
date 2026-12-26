@@ -23,7 +23,7 @@ jobs:
         with:
           global-json-file: IcicleEngine/global.json
 
-      # The browser audio tests run icicle-browser.js in Node.
+      # The browser host tests run icicle-browser.js in Node.
       - uses: actions/setup-node@v4
         with:
           node-version: 22

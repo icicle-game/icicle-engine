@@ -177,7 +177,7 @@ public static class ImageImporter
 
     private static async Task<IReadOnlyDictionary<string, byte[]>> ImportAsync(ImportContext ctx)
     {
-        ImportSettings s = ctx.Settings;
+        JsonFields s = ctx.Settings;
         InvalidOperationException Invalid(string why) =>
             new($"Import Settings of \"{ctx.Path}\" are invalid: {why}.");
 
@@ -188,10 +188,10 @@ public static class ImageImporter
         int width = image.Width;
         int height = image.Height;
 
-        TextureColorSpace colorSpace = BakedTextureCodec.ParseColorSpace(s.RequiredString("colorSpace"));
+        TextureColorSpace colorSpace = BakedTextureCodec.ParseColorSpace(s.String("colorSpace"));
         var (usage, sampler, anchor) = ImporterSettings.MainTexture(ctx, width, height, colorSpace);
         (int, int, int, int)? nineSlice = ImporterSettings.NineSlice(s);
-        GpuTextureFormat targetFormat = s.String("compression") is { } compression
+        GpuTextureFormat targetFormat = s.StringOrNull("compression") is { } compression
             ? ResolveCompressionFormat(compression, colorSpace)
             : GpuTextureFormat.Undefined;
 
@@ -200,13 +200,13 @@ public static class ImageImporter
             [""] = BakeTexture(image, colorSpace, usage, sampler, pixelsPerUnit, anchor, nineSlice, targetFormat),
         };
 
-        if (s.Objects("slices") is { } slices)
+        if (s.ObjectsOrNull("slices") is { } slices)
         {
-            for (int i = 0; i < slices.Count; i++)
+            for (int i = 0; i < slices.Length; i++)
             {
                 string at = $"slices[{i}]";
                 var slice = slices[i];
-                string sliceName = slice.RequiredString("name");
+                string sliceName = slice.String("name");
                 if (sliceName.IndexOfAny(ForbiddenSliceNameChars) >= 0)
                     throw Invalid($"{at}.name \"{sliceName}\" cannot hold \"#\", \":\" or \"\\\"");
 
@@ -214,7 +214,7 @@ public static class ImageImporter
                 if (assets.ContainsKey(assetName))
                     throw Invalid($"{at}.name \"{sliceName}\" is taken");
 
-                double[] rect = slice.RequiredNumbers("rect");
+                double[] rect = slice.Numbers("rect");
                 double rx = rect[0], ry = rect[1], rw = rect[2], rh = rect[3];
                 bool allInt = IsWhole(rx) && IsWhole(ry) && IsWhole(rw) && IsWhole(rh);
                 int x = (int)rx, y = (int)ry, w = (int)rw, h = (int)rh;
@@ -229,14 +229,14 @@ public static class ImageImporter
                     Buffer.BlockCopy(image.Pixels, from, cropped, row * rowBytes, rowBytes);
                 }
 
-                (float, float)? sliceAnchor = slice.Numbers("anchor") is { } sa ? ((float)sa[0], (float)sa[1]) : null;
+                (float, float)? sliceAnchor = slice.NumbersOrNull("anchor") is { } sa ? ((float)sa[0], (float)sa[1]) : null;
                 (int, int, int, int)? sliceNine = ImporterSettings.NineSlice(slice);
 
                 assets[assetName] = BakeTexture(
                     new DecodedImage(w, h, cropped),
                     colorSpace,
                     TextureUsage.Atlas,
-                    s.String("sampler") is null ? SamplerKind.LinearClamp : sampler,
+                    s.StringOrNull("sampler") is null ? SamplerKind.LinearClamp : sampler,
                     pixelsPerUnit,
                     sliceAnchor,
                     sliceNine);

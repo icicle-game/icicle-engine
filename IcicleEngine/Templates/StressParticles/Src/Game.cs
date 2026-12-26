@@ -254,7 +254,7 @@ public static class Game
         },
         run: static ctx =>
         {
-            var t = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var t = ctx.Resource<TimeData>("time").Elapsed;
             ctx.Query("q").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(FieldSway, out var swayCol) ||

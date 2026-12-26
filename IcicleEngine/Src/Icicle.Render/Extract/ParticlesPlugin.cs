@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -247,7 +248,7 @@ public static class ParticlePlugin
             var residency = world.GetObjectResource<AssetResidency>(AssetResidency.Resource);
             var hidden = world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
             var stepState = world.GetObjectResource<ParticleStepBuffer>(ParticleEcsPlugin.ParticleStepState);
-            var elapsed = GiResources.ReadFloat(world.GetResource(CoreResources.Time), "elapsed", 0f);
+            var elapsed = world.GetResource(CoreResources.Time).Elapsed;
 
             var renderViews = world.GetObjectResource<RenderViews>(RenderViews.Resource);
             var primary3d = renderViews is not null ? SelectPrimary3dView(renderViews.Views) : null;
@@ -683,25 +684,19 @@ public static class ParticlePlugin
             ["additionalProperties"] = false,
         },
         new JsonObject { ["type"] = "object" },
-        static (args, ctx) =>
+        static (p, ctx) =>
         {
             var world = ctx.App.World;
-            var entity = ValueCodec.ResolveEntity(world, args["entity"], "entity");
+            var entity = p.Entity(world, "entity");
             if (world.Get(entity, ParticleSystem) is null)
                 throw new IcicleError(IcicleErrorCodes.BadState, $"Entity {entity.Raw} does not have an icicle.ParticleSystem component.");
             var stepState = world.GetObjectResource<ParticleStepBuffer>(ParticleEcsPlugin.ParticleStepState)
                 ?? throw new IcicleError(IcicleErrorCodes.BadState, "Particle step buffer is not initialized.");
 
-            object? emitterFilter = null;
-            if (args["emitter"] is JsonValue ev)
-            {
-                if (ev.TryGetValue<string>(out var es)) emitterFilter = es;
-                else if (ev.TryGetValue<int>(out var ei)) emitterFilter = ei;
-            }
-            var count = RenderJson.OptInt(args, "count") ?? 0;
-            var clamped = Math.Max(0, count);
+            object? emitter = p.Json("emitter") is not { } named ? null : named.GetValueKind() == JsonValueKind.String ? p.String("emitter") : p.Integer("emitter");
+            var clamped = Math.Max(0, p.Integer("count"));
             if (clamped > 0)
-                stepState.QueueBurst(new PendingParticleBurst(entity, emitterFilter, clamped));
+                stepState.QueueBurst(new PendingParticleBurst(entity, emitter, clamped));
             return new JsonObject { ["queued"] = clamped };
         });
 

@@ -1185,10 +1185,14 @@ public static class AnimationGraphCodec
     private static float ParseParameterValue(JsonNode? node, AnimationParameterType type, string path, string fieldLabel)
     {
         if (type == AnimationParameterType.Float) return ParseFiniteFloat(node, path, fieldLabel);
-        if (JsonSchemaValidator.TryGetBool(node, out var b)) return b ? 1f : 0f;
-        if (JsonSchemaValidator.TryGetDouble(node, out var d) && d is 0.0 or 1.0) return d == 1.0 ? 1f : 0f;
-        throw new FormatException($"\"{path}\" {fieldLabel} must be true, false, 0 or 1.");
+        return ReadFlag(node) ?? throw new FormatException($"\"{path}\" {fieldLabel} must be true, false, 0 or 1.");
     }
+
+    /// <summary>The value of a bool or trigger parameter, which is written as true, false, 0 or 1.</summary>
+    internal static float? ReadFlag(JsonNode? node) =>
+        JsonSchemaValidator.TryGetBool(node, out var b) ? (b ? 1f : 0f)
+        : JsonSchemaValidator.TryGetDouble(node, out var d) && d is 0.0 or 1.0 ? (float)d
+        : null;
 }
 
 /// <summary>Deterministic state machine and BlendTree evaluator driving <c>icicle.AnimationPlayer</c>.</summary>
@@ -1245,7 +1249,7 @@ public static class AnimationGraphRuntime
         },
         run: static ctx =>
         {
-            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
+            var dt = ctx.Resource<TimeData>("time").Dt;
             var assets = ctx.Resource<AssetStore>("assets");
             var layersQuery = ctx.Query("layers");
 
@@ -1867,7 +1871,7 @@ public static class AnimationGraphRuntime
         static (p, ctx) =>
         {
             var world = ctx.App.World;
-            var e = ValueCodec.ResolveEntity(world, p["entity"], "entity");
+            var e = p.Entity(world, "entity");
             if (!world.TryGet(e, AnimationComponents.AnimationController, out var ctrl))
                 throw new IcicleError(IcicleErrorCodes.UnknownName, $"Entity {e.Raw} has no icicle.AnimationController.");
             if (ctrl.Graph == 0u)
@@ -1875,37 +1879,25 @@ public static class AnimationGraphRuntime
             var graph = ctx.App.Assets.GetData<AnimationGraph>(ctrl.Graph)
                 ?? throw new IcicleError(IcicleErrorCodes.BadState, $"Animation Graph on Entity {e.Raw} is not ready.");
 
-            var paramName = p["name"]!.GetValue<string>();
+            var paramName = p.String("name");
             if (!graph.TryGetParameterIndex(paramName, out var paramIdx))
                 throw IcicleError.InvalidParams("name", $"unknown parameter \"{paramName}\"");
 
             var paramDef = graph.Parameters[paramIdx];
-            var hasValue = p.TryGetPropertyValue("value", out var valueNode) && valueNode is not null;
             float written;
             if (paramDef.Type == AnimationParameterType.Float)
             {
-                if (!hasValue || !JsonSchemaValidator.TryGetDouble(valueNode, out var d))
-                    throw IcicleError.InvalidParams("value", $"float parameter \"{paramName}\" requires a finite number");
-                var f = (float)d;
-                if (!float.IsFinite(f))
-                    throw IcicleError.InvalidParams("value", $"float parameter \"{paramName}\" requires a finite number");
-                written = f;
+                written = p.Float("value");
+                if (!float.IsFinite(written)) throw p.Invalid("value", $"float parameter \"{paramName}\" requires a finite number");
             }
-            else if (!hasValue && paramDef.Type == AnimationParameterType.Trigger)
+            else if (!p.Has("value") && paramDef.Type == AnimationParameterType.Trigger)
             {
                 written = 1f;
             }
-            else if (JsonSchemaValidator.TryGetBool(valueNode, out var b))
-            {
-                written = b ? 1f : 0f;
-            }
-            else if (JsonSchemaValidator.TryGetDouble(valueNode, out var d) && d is 0.0 or 1.0)
-            {
-                written = d == 1.0 ? 1f : 0f;
-            }
             else
             {
-                throw IcicleError.InvalidParams("value", $"{paramDef.Type.ToWireName()} parameter \"{paramName}\" requires true, false, 0 or 1");
+                written = AnimationGraphCodec.ReadFlag(p.Json("value"))
+                    ?? throw p.Invalid("value", $"{paramDef.Type.ToWireName()} parameter \"{paramName}\" requires true, false, 0 or 1");
             }
 
             world.Insert(e, AnimationComponents.AnimationController.Init(ctrl.WithParam(paramIdx, written)));
@@ -1932,7 +1924,7 @@ public static class AnimationGraphRuntime
         static (p, ctx) =>
         {
             var world = ctx.App.World;
-            var e = ValueCodec.ResolveEntity(world, p["entity"], "entity");
+            var e = p.Entity(world, "entity");
             if (!world.TryGet(e, AnimationComponents.AnimationController, out var ctrl))
                 throw new IcicleError(IcicleErrorCodes.UnknownName, $"Entity {e.Raw} has no icicle.AnimationController.");
 

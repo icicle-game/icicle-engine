@@ -64,16 +64,16 @@ public readonly record struct GraphBuffer(int Index)
     public static implicit operator GraphResource(GraphBuffer handle) => handle.AsResource();
 }
 
-public readonly record struct GraphAccess(GraphResource Resource, string Usage)
+public readonly record struct GraphAccess(GraphResource Resource, string Usage, bool Writes = false)
 {
     public static GraphAccess Read(GraphTexture texture, GraphTextureUsage usage) =>
         new(texture, ToUsageName(usage));
     public static GraphAccess Write(GraphTexture texture, GraphTextureUsage usage) =>
-        new(texture, ToUsageName(usage));
+        new(texture, ToUsageName(usage), Writes: true);
     public static GraphAccess Read(GraphBuffer buffer, GraphBufferUsage usage) =>
         new(buffer, ToUsageName(usage));
     public static GraphAccess Write(GraphBuffer buffer, GraphBufferUsage usage) =>
-        new(buffer, ToUsageName(usage));
+        new(buffer, ToUsageName(usage), Writes: true);
 
     internal static string ToUsageName(GraphTextureUsage usage) => usage switch
     {
