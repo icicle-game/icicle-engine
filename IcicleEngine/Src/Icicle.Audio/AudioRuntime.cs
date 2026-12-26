@@ -181,8 +181,8 @@ public sealed class AudioRuntime : IDisposable
     {
         if (_backend.TakeClipFailure() is not { } failure) return;
         var handle = unchecked((uint)failure.ClipId);
-        _uploadedClips.Remove(handle);
         StopVoicesPlaying(handle);
+        UnloadClip(handle);
         throw new IcicleError(IcicleErrorCodes.BadState, $"Audio clip '{store.GetInfo(handle)?.Ref}' could not be decoded: {failure.Error}");
     }
 
@@ -360,7 +360,7 @@ public sealed class AudioRuntime : IDisposable
 
         var mixerCopy = mixer;
         var hasNewlyAdded = newlyAdded.Count > 0;
-        string? unplayable = null;
+        string? stoppedSource = null;
         if (sources.Any())
         {
             sources.ForEachChunk((chunk, from, to) =>
@@ -402,8 +402,36 @@ public sealed class AudioRuntime : IDisposable
                         continue;
                     }
 
+                    var loop = (flags & (uint)AudioSourceFlags.Loop) != 0u;
+                    var spatial = (flags & (uint)AudioSourceFlags.Spatial) != 0u;
+                    var muted = (flags & (uint)AudioSourceFlags.Muted) != 0u;
+                    var rawPitch = BitConverter.UInt32BitsToSingle(sWords[sb + SrcPitchOff] ^ SrcPitchMask);
+                    var gain = BitConverter.UInt32BitsToSingle(sWords[sb + SrcGainOff] ^ SrcGainMask);
+                    var refDist = BitConverter.UInt32BitsToSingle(sWords[sb + SrcRefDistOff] ^ SrcRefDistMask);
+                    var maxDist = BitConverter.UInt32BitsToSingle(sWords[sb + SrcMaxDistOff] ^ SrcMaxDistMask);
+                    var rolloff = BitConverter.UInt32BitsToSingle(sWords[sb + SrcRolloffOff] ^ SrcRolloffMask);
+                    (float X, float Y, float Z) pos = default;
+                    if (spatial && hasGt)
+                    {
+                        var gb = row * gtStride;
+                        pos = (gtFloats[gb + 3], gtFloats[gb + 7], gtFloats[gb + 11]);
+                    }
+
+                    // Backends disagree on such a number, and Web Audio throws in the middle of a call.
+                    var notFinite =
+                        !float.IsFinite(gain) ? "gain" :
+                        !float.IsFinite(rawPitch) ? "pitch" :
+                        !spatial ? null :
+                        !(float.IsFinite(pos.X) && float.IsFinite(pos.Y) && float.IsFinite(pos.Z)) ? "position" :
+                        !float.IsFinite(refDist) ? "refDistance" :
+                        !float.IsFinite(maxDist) ? "maxDistance" :
+                        !float.IsFinite(rolloff) ? "rolloff" : null;
+
                     var clip = store.GetData<AudioClip>(clipHandle);
-                    if (clip is null && UnplayableClip(store, clipHandle) is { } reason)
+                    var reason = notFinite is null
+                        ? clip is null ? UnplayableClip(store, clipHandle) : null
+                        : $"its {notFinite} is not a finite number";
+                    if (reason is not null)
                     {
                         sWords[sb + SrcStateOff] = (uint)AudioPlayState.Stopped;
                         sWords[sb + SrcTimeOff] = 0u;
@@ -412,15 +440,10 @@ public sealed class AudioRuntime : IDisposable
                             _backend.StopVoice(voice.VoiceId);
                             voice.PlayingOnBackend = false;
                         }
-                        unplayable ??= $"AudioSource on entity {e} was stopped: {reason}.";
+                        stoppedSource ??= $"AudioSource on entity {e} was stopped: {reason}.";
                         continue;
                     }
-                    var rawPitch = BitConverter.UInt32BitsToSingle(sWords[sb + SrcPitchOff] ^ SrcPitchMask);
                     var pitch = MathF.Max(0.01f, rawPitch);
-                    var loop = (flags & (uint)AudioSourceFlags.Loop) != 0u;
-                    var spatial = (flags & (uint)AudioSourceFlags.Spatial) != 0u;
-                    var muted = (flags & (uint)AudioSourceFlags.Muted) != 0u;
-
                     var curTime = sFloats[sb + SrcTimeOff];
                     var time = (double)curTime + (double)dt * pitch;
                     if (clip is not null && clip.Duration > 0.0)
@@ -447,17 +470,7 @@ public sealed class AudioRuntime : IDisposable
                     if (clip is null) continue;
                     UploadClip(clipHandle, clip, GenerationOf(store, clipHandle));
                     var bus = (AudioBus)(sWords[sb + SrcBusOff] ^ SrcBusMask);
-                    var gain = BitConverter.UInt32BitsToSingle(sWords[sb + SrcGainOff] ^ SrcGainMask);
-                    var refDist = BitConverter.UInt32BitsToSingle(sWords[sb + SrcRefDistOff] ^ SrcRefDistMask);
-                    var maxDist = BitConverter.UInt32BitsToSingle(sWords[sb + SrcMaxDistOff] ^ SrcMaxDistMask);
-                    var rolloff = BitConverter.UInt32BitsToSingle(sWords[sb + SrcRolloffOff] ^ SrcRolloffMask);
                     var voiceGain = muted ? 0f : gain * ComputeEffectiveBusGain(in mixerCopy, in busMult, bus);
-                    (float X, float Y, float Z) pos = default;
-                    if (spatial && hasGt)
-                    {
-                        var gb = row * gtStride;
-                        pos = (gtFloats[gb + 3], gtFloats[gb + 7], gtFloats[gb + 11]);
-                    }
 
                     var rec = EnsureEntityVoice(e);
                     if (!rec.PlayingOnBackend || rec.ClipHandle != clipHandle)
@@ -496,7 +509,7 @@ public sealed class AudioRuntime : IDisposable
             });
         }
 
-        if (unplayable is not null) throw new IcicleError(IcicleErrorCodes.BadState, unplayable);
+        if (stoppedSource is not null) throw new IcicleError(IcicleErrorCodes.BadState, stoppedSource);
         ThrowOnClipFailure(store);
         StepTransients(dt, in mixerCopy, in busMult, store);
     }

@@ -578,6 +578,42 @@ public sealed class AudioRuntimeAndProtocolTests
         app.Step(0.1);
         Assert.Equal(2, fake.LoadClipCalls.Count);
         Assert.Equal(4, fake.Played.Count);
+
+        // The backend may still hold the data from before the failure.
+        fake.LateFailures.Enqueue(new AudioClipFailure(fake.LoadClipCalls[0], "EncodingError: no audio data"));
+        Assert.ThrowsAny<Exception>(() => app.Step(0.1));
+        Assert.Empty(fake.Clips);
+    }
+
+    [Theory]
+    [InlineData("gain", float.NaN)]
+    [InlineData("pitch", float.PositiveInfinity)]
+    [InlineData("maxDistance", float.PositiveInfinity)]
+    [InlineData("position", float.NaN)]
+    public async Task AnAudioSourceWithANumberThatIsNotFiniteStopsAndIsReportedOnce(string what, float value)
+    {
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 48_000) });
+        var fake = new FakeAudioBackend();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [new PluginDefinition("test.files", register: [mem]), TransformPlugin.Instance, AudioPlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+        var clip = app.Assets.Load("icicle.audio:a.wav");
+        await app.Assets.SettledAsync();
+        Dictionary<string, object?> Source() => new() { ["clip"] = clip, ["state"] = "playing", ["flags"] = (uint)(AudioSourceFlags.Loop | AudioSourceFlags.Spatial) };
+        var source = Source();
+        if (what != "position") source[what] = value;
+        var broken = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { what == "position" ? value : 0f, 0f, 0f })),
+            new ComponentInit(AudioComponents.AudioSource, source));
+        var sound = app.World.Spawn(CoreComponents.Transform.Init(), new ComponentInit(AudioComponents.AudioSource, Source()));
+
+        var error = Assert.ThrowsAny<Exception>(() => app.Step(0.1)).ToString();
+        Assert.Contains($"AudioSource on entity {broken} was stopped: its {what} is not a finite number", error, StringComparison.Ordinal);
+        Assert.Equal("stopped", app.World.Get(broken, AudioComponents.AudioSource)!["state"]);
+        Assert.Equal("playing", app.World.Get(sound, AudioComponents.AudioSource)!["state"]);
+        app.Step(0.1);
+        Assert.Single(fake.Played);
     }
 
     [Fact]

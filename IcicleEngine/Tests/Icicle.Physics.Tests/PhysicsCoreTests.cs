@@ -351,6 +351,34 @@ public sealed class PhysicsCoreTests
     }
 
     [Fact]
+    public async Task ARefusedBodyIsTriedAgainWhenItChangesNotWhenItsNeighbourMoves()
+    {
+        await using var app = await StartPhysicsAppAsync();
+        var w = app.World;
+        Vector3[] points = [Vector3.Zero, Vector3.Zero, Vector3.Zero, Vector3.Zero];
+        Entity Spawn(Vector3[] hull, float x) => w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(x, 0f, 0f))),
+            PhysicsComponents.RigidBody.Init(("kind", "dynamic")),
+            PhysicsComponents.Collider.Init(("shape", "convexHull")),
+            PhysicsComponents.ConvexHull.Init(hull));
+        var refused = Spawn(points, 0f);
+        var falling = Spawn([Vector3.Zero, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ], 5f);
+        app.Step(1.0 / 60.0);
+        var queries = w.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+        Assert.Null(queries.GetBody(refused));
+        Assert.NotNull(queries.GetBody(falling));
+
+        // The World is not told of the new points, so only another try would find them.
+        (points[1], points[2], points[3]) = (Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ);
+        for (var i = 0; i < 3; i++) app.Step(1.0 / 60.0);
+        Assert.Null(queries.GetBody(refused));
+
+        w.Insert(refused, CoreComponents.Transform.Init(("scale", Vec3(2f, 2f, 2f))));
+        app.Step(1.0 / 60.0);
+        Assert.NotNull(queries.GetBody(refused));
+    }
+
+    [Fact]
     public void NavMeshGridIndexMatchesBruteForceNearestPointExactly()
     {
         // Bake 25 disconnected stepped tiles via public NavMeshBaker so Polys.Count >= 16 triggers the 2D uniform grid index.

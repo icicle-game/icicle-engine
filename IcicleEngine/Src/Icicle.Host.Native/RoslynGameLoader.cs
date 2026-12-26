@@ -289,22 +289,24 @@ public static class RoslynGameLoader
                 IcicleErrorCodes.InvalidInput,
                 $"Cannot load the Game \"{source.EntryScript}\": file does not exist.");
         }
-        var references = CollectMetadataReferences();
+        var engine = CollectMetadataReferences();
         var assemblies = new List<Compilation>();
-        foreach (var library in source.CollectLibraries())
+        var compiled = new Dictionary<string, MetadataReference>();
+        var libraries = source.CollectLibraries();
+        foreach (var library in libraries)
         {
-            Add(library.Name, GameSource.FilesUnder(library.Directory), library.ImplicitUsings, library.AllowUnsafe);
-            references.Add(assemblies[^1].ToMetadataReference());
+            Add(library.Name, GameSource.FilesUnder(library.Directory), library.Uses, library.ImplicitUsings, library.AllowUnsafe);
+            compiled[library.ProjectFile] = assemblies[^1].ToMetadataReference();
         }
-        Add(gameName, source.CollectFiles(), implicitUsings: true, allowUnsafe: true);
+        Add(gameName, source.CollectFiles(), libraries, implicitUsings: true, allowUnsafe: true);
         return assemblies;
 
-        void Add(string name, IReadOnlyList<string> files, bool implicitUsings, bool allowUnsafe)
+        void Add(string name, IReadOnlyList<string> files, IReadOnlyList<LibraryProject> uses, bool implicitUsings, bool allowUnsafe)
         {
             var parsed = CSharpCompilation.Create(
                 name,
                 [.. implicitUsings ? [ImplicitUsings] : Array.Empty<SyntaxTree>(), .. files.Select(GetOrParseSyntaxTree)],
-                references,
+                [.. engine, .. uses.Select(used => compiled[used.ProjectFile])],
                 new CSharpCompilationOptions(
                     OutputKind.DynamicallyLinkedLibrary,
                     optimizationLevel: OptimizationLevel.Debug,

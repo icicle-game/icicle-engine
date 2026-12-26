@@ -40,7 +40,7 @@ public abstract class HostAudioContractTests
 
     protected void Play(int voice, int clip) => Audio.PlayVoice(voice, new AudioVoiceParams(clip, 1f, 1f, true, 0f, false));
 
-    private void AssertNotLoaded(int clip) => Assert.Throws<InvalidOperationException>(() => Play(99, clip));
+    protected void AssertNotLoaded(int clip) => Assert.Throws<InvalidOperationException>(() => Play(99, clip));
 
     private string? FailureOfLoading(int clip, byte[] bytes)
     {
@@ -233,6 +233,33 @@ public sealed class BrowserAudioContractTests : HostAudioContractTests, IDisposa
         Audio.UpdateVoice(10, new AudioVoiceUpdate(1f, 1f, true, false));
         Assert.Equal("gain,gain,destination", Assert.Single(_node.Playing()).Path);
     }
+
+    [Fact]
+    public void ASpatialVoiceIsPlacedAndTheListenerHearsItFromItsOwnPlace()
+    {
+        Audio.LoadClip(1, Wav(), AudioFormat.Wav);
+        Settle();
+        Audio.PlayVoice(10, new AudioVoiceParams(1, 1f, 1f, true, 0f, true, (1f, 2f, 3f), RefDistance: 4f, MaxDistance: 50f, Rolloff: 0.5f));
+        Assert.Equal((4, 50, 0.5), _node.Distances());
+
+        Audio.SetListener(new AudioListenerPose((1f, 2f, 3f), (4f, 5f, 6f), (7f, 8f, 9f), 0.25f));
+        Assert.Equal([1, 2, 3, 4, 5, 6, 7, 8, 9, 0.25], _node.Listener());
+    }
+
+    [Fact]
+    public void WithoutWebAudioTheClipsLoadAndTheVoicesAreSilent()
+    {
+        _node.RemoveWebAudio();
+        Audio.LoadClip(1, Wav(), AudioFormat.Wav);
+        Settle();
+        Play(10, 1);
+        Audio.UpdateVoice(10, new AudioVoiceUpdate(1f, 1f, true, true));
+        Audio.StopVoice(10);
+        Audio.Resume();
+        Assert.Equal(AudioBackendState.Headless, Audio.State);
+        Assert.Null(Audio.TakeClipFailure());
+        AssertNotLoaded(2);
+    }
 }
 
 /// <summary>The audio part of the browser bridge, answered by <c>icicle-browser.js</c> in a Node process.</summary>
@@ -246,7 +273,8 @@ internal sealed class NodeAudioBridge : BrowserHostTests.FakeBrowserBridge, IBro
           get value() { return this.#v; }
           set value(v) { if (!Number.isFinite(v)) throw new TypeError("The provided float value is non-finite."); this.#v = Math.fround(v); }
         }
-        const live = new Set(), decodes = [];
+        const live = new Set(), decodes = [], gains = [];
+        const listener = Object.fromEntries(["position", "forward", "up"].flatMap((v) => ["X", "Y", "Z"].map((axis) => [v + axis, new Param()])));
         class AudioNode {
           constructor(kind) { this.kind = kind; this.out = undefined; }
           connect(node) { this.out = node; return node; }
@@ -258,8 +286,8 @@ internal sealed class NodeAudioBridge : BrowserHostTests.FakeBrowserBridge, IBro
           stop() { live.delete(this); }
         }
         globalThis.AudioContext = class {
-          state = "running"; sampleRate = 48000; listener = {}; destination = new AudioNode("destination");
-          createGain() { return Object.assign(new AudioNode("gain"), { gain: new Param() }); }
+          state = "running"; sampleRate = 48000; listener = listener; destination = new AudioNode("destination");
+          createGain() { const node = Object.assign(new AudioNode("gain"), { gain: new Param() }); gains.push(node); return node; }
           createPanner() { return Object.assign(new AudioNode("panner"), { positionX: new Param(), positionY: new Param(), positionZ: new Param() }); }
           createBufferSource() { return new Source(); }
           decodeAudioData(data) {
@@ -274,6 +302,10 @@ internal sealed class NodeAudioBridge : BrowserHostTests.FakeBrowserBridge, IBro
           node.kind === "panner" ? `panner(${node.positionX.value},${node.positionY.value},${node.positionZ.value})` : node.kind, ...pathOf(node.out)];
         const rig = {
           async settle() { while (decodes.length) decodes.pop()(); await new Promise(setImmediate); },
+          removeWebAudio() { delete globalThis.AudioContext; },
+          distances: () => [...live].map((s) => s.out.out).map((p) => [p.refDistance, p.maxDistance, p.rolloffFactor])[0],
+          // The first gain is the master, which every voice goes through.
+          listener: () => [...Object.values(listener), gains[0].gain].map((p) => p.value),
           playing: () => [...live].map((s) => ({ rate: s.playbackRate.value, bytes: s.buffer.bytes, path: pathOf(s.out).join(",") })),
         };
         for await (const line of createInterface({ input: process.stdin })) {
@@ -316,6 +348,15 @@ internal sealed class NodeAudioBridge : BrowserHostTests.FakeBrowserBridge, IBro
     /// <summary>The sources that are playing: their rate, the size of the file they were decoded from, and the nodes after them.</summary>
     public IReadOnlyList<(float Rate, int Bytes, string Path)> Playing() =>
         [.. Call("playing")!.AsArray().Select(static v => ((float)v!["rate"]!.GetValue<double>(), v["bytes"]!.GetValue<int>(), v["path"]!.GetValue<string>()))];
+
+    public void RemoveWebAudio() => Call("removeWebAudio");
+
+    /// <summary>The nearest and farthest distance and the rolloff of the one spatial voice.</summary>
+    public (double Ref, double Max, double Rolloff) Distances() =>
+        Call("distances")!.AsArray() is [var near, var far, var rolloff] ? ((double)near!, (double)far!, (double)rolloff!) : default;
+
+    /// <summary>Position, forward and up of the listener, then the gain of everything it hears.</summary>
+    public double[] Listener() => [.. Call("listener")!.AsArray().Select(static v => (double)v!)];
 
     int IBrowserBridge.AudioCreate() => Call("audioCreate")!.GetValue<int>();
     string IBrowserBridge.AudioGetState(int audioId) => Call("audioGetState", audioId)!.GetValue<string>();

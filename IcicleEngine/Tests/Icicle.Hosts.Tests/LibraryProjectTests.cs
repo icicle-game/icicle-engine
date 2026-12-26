@@ -112,6 +112,39 @@ public sealed class LibraryProjectTests : IDisposable
         Assert.True(Changes() > changes);
         await host.RebuildAsync("main");
         Assert.Contains("rules.n21", await PluginName());
+
+        // What a library takes from the shared properties is part of its code too.
+        Write("Directory.Build.props", "<Project><ItemGroup><Using Include=\"System.Text\" /></ItemGroup></Project>");
+        Write("Numbers/Numbers.cs", "namespace Numbers; public static class Lucky { public const int Number = 34; }");
+        await Assert.ThrowsAsync<IcicleError>(() => host.RebuildAsync("main"));
+        changes = Changes();
+        Write("Directory.Build.props", "<Project />");
+        Assert.True(Changes() > changes);
+        await host.RebuildAsync("main");
+        Assert.Contains("rules.n34", await PluginName());
+    }
+
+    [Fact]
+    public void AGameThatIsOneFileListsNoFolder()
+    {
+        // The name of the file is a folder here, so a source that lists what is under it finds Other.cs.
+        var other = Write("Game.cs/Other.cs", "");
+        var file = Path.GetDirectoryName(other)!;
+        Assert.Equal([file], GameSource.OfFile(file).CollectFiles());
+    }
+
+    [Fact]
+    public void ALibraryUsesOnlyTheLibrariesItsProjectReferences()
+    {
+        var dir = WriteProject();
+        Write("Trail/Trail.csproj", References("../Numbers/Numbers.csproj", "../Rules/Rules.csproj"));
+        var source = new GameSource(Path.Combine(dir, "Src"), Path.Combine(dir, "Src", "Game.cs"), dir);
+        using (var revision = GameLoader.LoadFromSource(source))
+            Assert.Equal("rules.n7", revision.Plugin.Name);
+
+        // Publishing refuses this too: the Game knows Numbers, but Rules does not.
+        Write("Rules/Rules.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><ImplicitUsings>enable</ImplicitUsings></PropertyGroup></Project>");
+        Assert.Contains("'Numbers'", Assert.Throws<IcicleError>(() => GameLoader.LoadFromSource(source)).Message);
     }
 
     [Theory]
@@ -149,9 +182,10 @@ public sealed class LibraryProjectTests : IDisposable
             </Project>
             """);
 
+        var libraries = LibraryProject.ReferencedBy(Path.Combine(_root, "Game"));
         Assert.Equal(
-            [new LibraryProject(util, ImplicitUsings: true, AllowUnsafe: false), new LibraryProject(shared, ImplicitUsings: true, AllowUnsafe: true)],
-            LibraryProject.ReferencedBy(Path.Combine(_root, "Game")));
+            [(util, true, false, ""), (shared, true, true, "Zeta")],
+            libraries.Select(static l => (l.ProjectFile, l.ImplicitUsings, l.AllowUnsafe, string.Join(",", l.Uses.Select(static u => u.Name)))));
     }
 
     [Theory]

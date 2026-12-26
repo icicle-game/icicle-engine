@@ -77,6 +77,29 @@ public sealed class PreviewAndPublishTests : IDisposable
     }
 
     [Fact]
+    public async Task AMobileExportHoldsAnEntryScriptThatIsNotInTheCodeFolder()
+    {
+        var dir = CreateMinimalCSharpProject("mobile-entry");
+        Directory.CreateDirectory(Path.Combine(dir, "code", "game"));
+        File.Move(Path.Combine(dir, "src", "SampleGame.cs"), Path.Combine(dir, "Main.cs"));
+        Directory.Delete(Path.Combine(dir, "src"), recursive: true);
+        await File.WriteAllTextAsync(Path.Combine(dir, "code", "game", "Rules.cs"), "public static class Rules;");
+        var manifest = Path.Combine(dir, "project.icicle");
+        await File.WriteAllTextAsync(manifest, (await File.ReadAllTextAsync(manifest))
+            .Replace("gm00000001", "Main.cs").Replace("code = \"src\"", "code = \"code/game\""));
+        var result = await Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = dir,
+            Target = PublishTarget.Android,
+            OutDir = Path.Combine(_tempRoot, "release-entry"),
+            Name = "Entry",
+            BuildTimestamp = 1,
+        });
+        var game = Path.Combine(result.OutputDir, "Game");
+        Assert.Equal(["Main.cs", "Rules.cs"], Directory.EnumerateFiles(game, "*.cs", SearchOption.AllDirectories).Select(Path.GetFileName).Order());
+    }
+
+    [Fact]
     public async Task MobileAppIdDoesNotFollowName()
     {
         var dir = CreateMinimalCSharpProject("mobile-id");
