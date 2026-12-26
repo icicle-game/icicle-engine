@@ -1515,6 +1515,10 @@ public sealed unsafe class World : IHierarchy, IDisposable
         return (T?)_objectResources[dense];
     }
 
+    /// <summary>The Object Resource, or <see langword="null"/> when this World does not register it or nobody inserted it.</summary>
+    public T? FindObjectResource<T>(ResourceDefinition resource) where T : class =>
+        _resourceDense.ContainsKey(resource) ? GetObjectResource<T>(resource) : null;
+
     public T GetResource<T>(ResourceDefinition<T> resource) where T : unmanaged
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

@@ -127,6 +127,8 @@ public sealed record ExtractedLightingData
     public bool OverridesLighting { get; init; }
     public required byte[] Lights { get; init; }
     public int LightCount { get; init; }
+    /// <summary>How many lights of the Scene are past the limit and left out of <see cref="Lights"/>.</summary>
+    public int LightsNotDrawn { get; init; }
     public bool CastShadows { get; init; } = true;
     public float? ShadowDistance { get; init; }
     public SkySettings? Sky { get; init; }
