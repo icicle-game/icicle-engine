@@ -279,9 +279,8 @@ public sealed class ViewportPanel : IEditorPanel
     private int _volumeFrameCounter;
     private (AppSession? App, long Version)? _lastVolumesStamp;
 
-    private EditorCamera?[] _savedEditCameras = new EditorCamera?[4];
-    private bool _hasSavedEditCameras;
-    private (int Count, int Focused, bool Flat) _savedEditCells = (1, 0, false);
+    /// <summary>During Play, the cells of the Edit App as they were.</summary>
+    private (CellState[] Cells, int Count, int Focused, bool Flat)? _edit;
 
     // Whether the cameras were read from a View that draws no 3D.
     private bool _flat;
@@ -381,13 +380,14 @@ public sealed class ViewportPanel : IEditorPanel
     {
         _gesture = null;
         ForgetShownWorld();
-        _hasSavedEditCameras = false;
-        _savedEditCameras = new EditorCamera?[4];
         _requestedUpscaling = null;
         _upscalingError = null;
         ClearTopLeftReveal();
         ClearTopLeftSurfaceFocus();
-        for (var i = 0; i < _cells.Length; i++) _cells[i] = new CellState { Mode = _cells[i].Mode };
+        foreach (var cells in _edit is { } edit ? new[] { _cells, edit.Cells } : [_cells])
+        {
+            for (var i = 0; i < cells.Length; i++) cells[i] = new CellState { Mode = cells[i].Mode };
+        }
         Bump();
         return Task.CompletedTask;
     }
@@ -2595,10 +2595,10 @@ public sealed class ViewportPanel : IEditorPanel
                         if (rank == FlatRenderPaths.Length) break;
                     }
                 }
-                // A hidden Game panel turns main off during Play, so fall back to the cell's Edit camera.
+                // A hidden Game panel turns main off during Play, so fall back to the camera of the Edit cell in focus.
                 var cam = bestTransform is not null && bestProjection is not null
                     ? CameraMath.FromTransform(bestTransform, bestProjection) with { Speed = _defaultSpeed }
-                    : IsPlaying ? _savedEditCameras[index] : null;
+                    : _edit is { } edit ? edit.Cells[edit.Focused].Camera : null;
                 if (cam is not null)
                 {
                     if (bestTransform is not null) _flat = bestRank < FlatRenderPaths.Length;
@@ -2701,27 +2701,25 @@ public sealed class ViewportPanel : IEditorPanel
 
     // ---- Internal Helpers ----
 
-    // The Play App's single viewport cell starts from the game camera; the Edit cells and cameras wait for Stop.
+    // The Play App's single viewport cell starts from the game camera, in the View Mode of the cell in focus; the Edit cells wait for Stop.
     private void EnterPlay()
     {
-        for (var i = 0; i < 4; i++) _savedEditCameras[i] = _cells[i].Camera;
-        _hasSavedEditCameras = true;
-        _savedEditCells = (_count, _focused, _flat);
+        _edit = ([.. _cells], _count, _focused, _flat);
+        _cells[0] = new CellState { Mode = _cells[_focused].Mode };
         (_count, _focused) = (1, 0);
         ForgetShownWorld();
-        for (var i = 0; i < _cells.Length; i++) _cells[i] = new CellState { Mode = _cells[i].Mode };
         Bump();
     }
 
     private void LeavePlay()
     {
+        if (_edit is not { } edit) return;
+        _edit = null;
+        edit.Cells.CopyTo(_cells, 0);
+        (_count, _focused, _flat) = (edit.Count, edit.Focused, edit.Flat);
         ForgetShownWorld();
-        (_count, _focused, _flat) = _savedEditCells;
-        if (_hasSavedEditCameras)
-        {
-            for (var i = 0; i < 4; i++) _cells[i].Camera = _savedEditCameras[i] is { } camera ? camera with { Speed = _defaultSpeed } : null;
-            _hasSavedEditCameras = false;
-        }
+        // The fly speed is one for all, also when it was set during Play.
+        SetSpeed(_defaultSpeed);
         Bump();
     }
 

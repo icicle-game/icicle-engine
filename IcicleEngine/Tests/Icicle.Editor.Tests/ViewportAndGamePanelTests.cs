@@ -1183,6 +1183,33 @@ public sealed class ViewportAndGamePanelTests
         Assert.DoesNotContain(perspective[1], Cameras());
     }
 
+    [Fact]
+    public async Task PlayTakesTheViewModeOfTheFocusedCellAndStopGivesTheCellsBackAsTheyWere()
+    {
+        var (rig, panel) = await ShowZoneAsync();
+        await using var _ = rig;
+        async Task ModeAsync(string mode) => await rig.RunAsync("viewport.view-mode", new JsonObject { ["mode"] = mode });
+        async Task ViewAsync(string view) => await rig.RunAsync("viewport.view", new JsonObject { ["view"] = view });
+        string[] Cells() => [.. panel.State().Viewports.Select(static v => v.ToJson().ToJsonString())];
+        await rig.RunAsync("viewport.cells", new JsonObject { ["count"] = 2 });
+        await rig.RunAsync("viewport.focus-cell", new JsonObject { ["cell"] = 1 });
+        await ViewAsync("perspective");
+        await rig.RunAsync("viewport.set-camera", new JsonObject { ["translation"] = new JsonArray(4, 5, 6) });
+        await ModeAsync("wireframe");
+        var perspective = Cells();
+        await ViewAsync("top");
+        await rig.SettleAsync();
+        var before = Cells();
+
+        await rig.PlayAsync();
+        Assert.Equal("wireframe", Assert.Single(panel.State().Viewports).Mode);
+        await ModeAsync("normals");
+        await rig.PlayAsync();
+        Assert.Equal(before, Cells());
+        await ViewAsync("perspective");
+        Assert.Equal(perspective, Cells());
+    }
+
     private static IEnumerable<string> WindowsOf(JsonObject? p)
     {
         if (p?["window"] is JsonValue w) yield return w.GetValue<string>();
