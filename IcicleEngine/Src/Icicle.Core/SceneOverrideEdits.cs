@@ -235,24 +235,21 @@ public static partial class SceneOverrides
 
         var sourceBytes = await assets.ReadFileAsync(filePath, cancellationToken).ConfigureAwait(false);
         var sourceText = Encoding.UTF8.GetString(sourceBytes);
-        var existingId = AssetId.AssetIdOf(sourceText);
 
         var toml = ctx.BetweenSteps(() =>
         {
             RequireInstance(world, instance);
             var updatedSourceDoc = Resolving(() => ApplyToSourceDocument(world, SceneCodec.ParseRaw(sourceText), toApply));
-            var text = SceneCodec.SceneText(updatedSourceDoc, world.Registry);
-            return existingId is null ? text : AssetId.WithAssetId(text, existingId);
+            return SceneCodec.SceneText(updatedSourceDoc, world.Registry);
         });
         // The reload decodes the file with ParseRaw, so text that would fail there is never written.
         _ = SceneCodec.ParseRaw(toml);
-        await assets.WriteFileAsync(filePath, Encoding.UTF8.GetBytes(toml), cancellationToken).ConfigureAwait(false);
+        await assets.WriteFileAsync(filePath, Encoding.UTF8.GetBytes(toml), cancellationToken: cancellationToken).ConfigureAwait(false);
 
         // The written file is the commit point: from here the reload runs to its end even when the call is canceled,
         // and every error tells the caller that the file changed.
         try
         {
-            AfterWrite(ctx, filePath, () => assets.Reload(info.Ref));
             await assets.SettledAsync().ConfigureAwait(false);
             return AfterWrite(ctx, filePath, () =>
             {

@@ -276,7 +276,7 @@ public static class ContentPackStore
             full,
             (fs, ct) => ContentPack.WriteAsync(fs, request, ct),
             flushToDisk: true,
-            cancellationToken);
+            cancellationToken: cancellationToken);
     }
 
     /// <summary>Loads the Game of a split-mode bundle from the winning customer assemblies of its <c>content/*.icpak</c> packs.</summary>

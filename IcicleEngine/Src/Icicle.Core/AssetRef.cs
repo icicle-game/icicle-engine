@@ -203,12 +203,6 @@ public sealed class AssetIndex
 {
     public const string SeenFile = ".icicle/cache/asset-ids.json";
 
-    private static readonly JsonWriterOptions IndentedOptions = new()
-    {
-        Indented = true,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-    };
-
     private readonly Lock _gate = new();
     private readonly Dictionary<string, string> _byPath = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HashSet<string>> _byId = new(StringComparer.Ordinal);
@@ -342,12 +336,7 @@ public sealed class AssetIndex
                 obj[id] = path;
             }
         }
-        var buffer = new ArrayBufferWriter<byte>(128);
-        using (var writer = new Utf8JsonWriter(buffer, IndentedOptions))
-        {
-            obj.WriteTo(writer);
-        }
-        return Encoding.UTF8.GetString(buffer.WrittenSpan) + "\n";
+        return JsonUtil.ToIndentedJson(obj) + "\n";
     }
 
     public void Recall(string text)

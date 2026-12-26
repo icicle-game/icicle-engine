@@ -325,7 +325,8 @@ public sealed class App : IAsyncDisposable
                 assembled.Registry,
                 host.Files,
                 msg => log.Write(LogLevel.Warn, "icicle.asset", msg),
-                () => world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request());
+                () => world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request(),
+                host.AssignIds);
             world.InsertObjectResource(CoreResources.Assets, assets);
 
             App? created = null;
