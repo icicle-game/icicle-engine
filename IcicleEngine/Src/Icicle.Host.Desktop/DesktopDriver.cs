@@ -15,6 +15,8 @@ public sealed record DesktopAppHostOptions
     public Func<NativeAppHost, IPlugin>? Editor { get; init; }
     public double? FixedDt { get; init; }
     public Action? OnAppsChanged { get; init; }
+    /// <inheritdoc cref="NativeAppHostOptions.OnStarting"/>
+    internal Func<string, App, Task>? OnStarting { get; init; }
     public ISystemFiles? SystemFiles { get; init; }
     /// <summary>Native upscaler preference (<c>"auto"</c> or wire <see cref="UpscaleKind"/> name).</summary>
     public string Upscaler { get; init; } = "auto";
@@ -204,6 +206,7 @@ public sealed class DesktopAppHost : IAsyncDisposable
                     }
                     options.OnAppsChanged?.Invoke();
                 },
+                OnStarting = options.OnStarting,
                 Lend = appId => new LentHostOptions
                 {
                     Name = "desktop",
@@ -413,35 +416,45 @@ public static class DesktopDriver
                     path: "upscaler");
             }
 
+            var off = pref == "none";
+            async Task UpscaleAsync(string appId, App app)
+            {
+                // "auto" is also the default when no upscaler is named, so it alone leaves upscaling to the Game.
+                if (appId != "main" || (pref == "auto" && options.UpscaleQuality is null && options.UpscaleSharpness is null)) return;
+                var asked = new JsonObject { ["enabled"] = !off, ["backend"] = pref };
+                if (options.UpscaleQuality is { } quality)
+                    asked["quality"] = quality.ToWireName();
+                if (options.UpscaleSharpness is { } sharpness)
+                    asked["sharpness"] = sharpness;
+                try
+                {
+                    await new ProtocolClient((app.Inspection ?? new InspectionServer(app)).CreateHandler())
+                        .CallAsync(RenderViewsPlugin.SetUpscalingMethod.Id, asked, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (IcicleError ex) when (off && ex.Code == IcicleErrorCodes.MethodNotFound)
+                {
+                    // A Game that does not render has nothing to turn off.
+                }
+                catch (IcicleError ex) when (ex.Code == IcicleErrorCodes.MethodNotFound || running is not null)
+                {
+                    // Only the launch itself ends with an upscaler that cannot run; a Project opened later still opens.
+                    var message = $"--upscaler, --quality and --sharpness were not applied: {ex.Message}";
+                    app.Log.Write(LogLevel.Warn, "host", message);
+                    Console.Error.WriteLine($"[icicle] {message}");
+                }
+            }
+
             running = await DesktopAppHost.CreateAsync(hostOpts with
             {
                 Upscaler = pref,
+                OnStarting = UpscaleAsync,
                 OnAppsChanged = () =>
                 {
                     server?.AppsChanged();
                     hostOpts.OnAppsChanged?.Invoke();
                 },
             }, thread, cancellationToken).ConfigureAwait(false);
-
-            // "auto" is also the default when no upscaler is named, so it alone leaves upscaling off.
-            if ((options.UpscaleQuality.HasValue || options.UpscaleSharpness.HasValue ||
-                 !string.Equals(pref, "auto", StringComparison.OrdinalIgnoreCase)) &&
-                !string.Equals(pref, "none", StringComparison.OrdinalIgnoreCase) &&
-                running.AppHost.TryGetApp("main") is { } mainApp &&
-                mainApp.Registry.GetEntries(InspectionMethodDefinition.Kind)
-                    .Any(static e => e.Enabled && string.Equals(e.Id, RenderViewsPlugin.SetUpscalingMethod.Id, StringComparison.Ordinal)) &&
-                mainApp.World.GetObjectResource<RenderViews>(RenderViews.Resource) is { } rv &&
-                rv.Windows.ContainsKey("main"))
-            {
-                var upscaleParams = new JsonObject { ["enabled"] = true, ["backend"] = pref };
-                if (options.UpscaleQuality is { } quality)
-                    upscaleParams["quality"] = quality.ToWireName();
-                if (options.UpscaleSharpness is { } sharpness)
-                    upscaleParams["sharpness"] = sharpness;
-                await new ProtocolClient(running.AppHost.Connect("main"))
-                    .CallAsync(RenderViewsPlugin.SetUpscalingMethod.Id, upscaleParams, cancellationToken)
-                    .ConfigureAwait(false);
-            }
 
             if (options.Http is not null)
             {

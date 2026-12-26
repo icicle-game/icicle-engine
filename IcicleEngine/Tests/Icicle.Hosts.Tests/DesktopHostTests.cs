@@ -961,7 +961,8 @@ public sealed class DesktopHostTests
 
         Assert.Null(seen);
 
-        // Skipping RenderPlugin with UpscaleQuality/UpscaleSharpness set must not throw.
+        // A Game that does not render still runs, and is told that the flags did nothing.
+        App? main = null;
         var noRenderResult = await DesktopDriver.RunAsync(new RunDesktopAppOptions
         {
             Host = new DesktopAppHostOptions
@@ -971,6 +972,11 @@ public sealed class DesktopHostTests
                 {
                     GamePlugin = new PluginDefinition("test.upscale.norender"),
                     GpuAdapter = GpuAdapterPreference.Software,
+                },
+                Editor = host =>
+                {
+                    main = host.TryGetApp("main");
+                    return new PluginDefinition("test.editor");
                 },
                 Window = new DesktopWindowOptions { Title = "No Render Test", Width = 160, Height = 100, Headless = true },
                 FixedDt = 1.0 / 60.0,
@@ -982,6 +988,67 @@ public sealed class DesktopHostTests
             MaxFrames = 1,
         });
         Assert.True(noRenderResult.Ok);
+        Assert.Contains("--upscaler", Assert.Single(main!.Log.Read(minLevel: LogLevel.Warn).Records).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DesktopDriver_GivesTheUpscalingFlagsToEachMainTheHostStarts()
+    {
+        Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
+        var addon = DesktopNativeAddon.Load();
+        addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
+        var project = Directory.CreateTempSubdirectory("icicle-upscale-").FullName;
+        TestProject.Write(project, "public static class Game { public static Icicle.Core.IPlugin CreatePlugin() => new Icicle.Core.PluginDefinition(\"game.opened\"); }");
+        using var stop = new CancellationTokenSource();
+        NativeAppHost? host = null;
+
+        var run = DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs
+                {
+                    GameFactory = static _ => new PluginDefinition("test.game"),
+                    ExtraPlugins = [Icicle.Render.Extract.RenderPlugins.Default],
+                    GpuAdapter = GpuAdapterPreference.Software,
+                    Mode = AppMode.Edit,
+                },
+                Editor = started =>
+                {
+                    host = started;
+                    return new PluginDefinition("test.editor");
+                },
+                Window = new DesktopWindowOptions { Title = "Upscale Again Test", Width = 160, Height = 100, Headless = true },
+                Upscaler = "tsr",
+                WatchCode = false,
+            },
+            UpscaleQuality = UpscaleQuality.Balanced,
+        }, stop.Token);
+        try
+        {
+            await WaitUntilAsync(() => run.IsCompleted || host?.TryGetApp("editor") is not null);
+            (string?, UpscaleQuality?) Asked()
+            {
+                var main = host!.TryGetApp("main")!;
+                Icicle.Render.UpscalingSettings? asked = null;
+                main.BetweenSteps(() => asked = main.World.GetObjectResource<Icicle.Render.Extract.RenderViews>(
+                    Icicle.Render.Extract.RenderViews.Resource)!.UpscalingSetting("main"));
+                return (asked?.Backend, asked?.Quality);
+            }
+
+            await host!.RebuildAsync("main");
+            Assert.Equal(("tsr", UpscaleQuality.Balanced), Asked());
+
+            await host.OpenProjectAsync(project);
+            Assert.Equal(("tsr", UpscaleQuality.Balanced), Asked());
+        }
+        finally
+        {
+            stop.Cancel();
+            await run;
+            Directory.Delete(project, recursive: true);
+        }
     }
 
     [Fact]
@@ -991,11 +1058,14 @@ public sealed class DesktopHostTests
         var addon = DesktopNativeAddon.Load();
         addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
 
-        async Task<Icicle.Render.UpscalingSettings?> RunWith(string upscaler)
+        async Task<Icicle.Render.UpscalingSettings?> RunWith(string upscaler, Icicle.Render.UpscalingSettings? own = null)
         {
             Icicle.Render.UpscalingSettings? seen = null;
             var capture = new PluginDefinition(
                 "test.upscale.named",
+                requires: [Icicle.Render.Extract.RenderPlugins.Default],
+                startSync: (ctx, _) => ctx.World.GetObjectResource<Icicle.Render.Extract.RenderViews>(
+                    Icicle.Render.Extract.RenderViews.Resource)!.SetUpscaling("main", own),
                 build: (app, _) => app.AddSystems(
                     CoreSchedules.Update,
                     [
@@ -1029,6 +1099,9 @@ public sealed class DesktopHostTests
 
         Assert.Equal("tsr", (await RunWith("tsr"))?.Backend);
         Assert.Null(await RunWith("auto"));
+        var own = new Icicle.Render.UpscalingSettings("wgsl-fsr", UpscaleQuality.Quality, 0.5f);
+        Assert.Equal(own, await RunWith("auto", own));
+        Assert.Null(await RunWith("none", own));
     }
 
     [Fact]

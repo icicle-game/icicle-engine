@@ -91,6 +91,8 @@ public sealed record NativeAppHostOptions
     public bool Paused { get; init; }
     public double? FixedDt { get; init; }
     public Action? OnAppsChanged { get; init; }
+    /// <summary>Runs on every App the Host starts, by its App Id, before the App takes a frame or a client.</summary>
+    public Func<string, App, Task>? OnStarting { get; init; }
     /// <summary>Custom frame scheduler receiving <see cref="NativeAppHost.Tick"/>; defaults to a 60 Hz timer.</summary>
     public Action<Action<double>>? RequestFrame { get; init; }
     public ISystemFiles? SystemFiles { get; init; }
@@ -838,7 +840,11 @@ public sealed class NativeAppHost : IAsyncDisposable
                 AssignIds = !_options.ReadOnly,
                 WatchAssets = _options.WatchCode,
                 Lent = lent with { PresentationTargets = lent.PresentationTargets ?? WindowTextures.PresentationTargets(request.AppId) },
-                Adopt = adoptAsync,
+                Adopt = async started =>
+                {
+                    if (_options.OnStarting is { } onStarting) await onStarting(request.AppId, started).ConfigureAwait(false);
+                    if (adoptAsync is not null) await adoptAsync(started).ConfigureAwait(false);
+                },
             }, ct).ConfigureAwait(false);
 
             var startPaused = request.Paused ?? false;
