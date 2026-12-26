@@ -49,7 +49,7 @@ Scene Overrides 已经实现：Scene Instance 根上的 `icicle.SceneOverrides`�
 - `remove` 忽略没有的组件；剩下的组件还依赖它时报错。
 - `set` 的目标没有该组件时报错。附加 Entity 也按这条规则，不会顺带新建组件。
 - 内层条目不知道它作用的 Entity，所以内层条目单独不成立时，外层条目可以补救它；除此之外，合成与先后作用的结果和报错一致。
-- 记录成员的改动是它的逆：移除组件后，World 会留下它依赖的组件，这时把留下的组件记成 `add`，重新生成后两边一样。
+- 记录成员的改动是它的逆：移除组件后，World 会留下它依赖的组件，这时把留下的组件记成 `add`，重新生成后两边一样。反过来，写入一个组件会带回它依赖的组件：先前记成 `remove` 的，这时撤掉那条移除，并记下它现在的值与基底的差别。为 Scene Instance 增加的 Entity 按同一条规则记录，只是基底没有给它列出任何组件。
 - 撤销后剩下的条目若不再成立，撤销报 invalid params，什么都不改。
 
 **撤销与写回的范围。** `scene.instance_revert_override` 和 `scene.instance_apply_to_source` 只处理 target 本身及归它所有的条目。条目（`entities`、`removedEntities` 的键，附加 Entity 的落点或锚）的路径就是 target，或按上面的解析规则（先精确 id，再最长实例前缀；stale 路径也有 owner 链）落在 target 这个实例里，才算归它。只在字符串上共享前缀的 Entity 不算：`zone` 和 `zone/shop` 是同一 Scene 里的两个实例时，对 `zone` 的操作不带上 `zone/shop` 的条目；`shop` 是 `zone` 的 Scene 里的实例时，`zone/shop/…` 归 `zone`。target 不是实例时，只匹配它自己和锚在它上的附加 Entity。外层 Scene Overrides 分给嵌套实例的那一份，以及外层 `removedEntities` 连带去掉的内层条目（附加 Entity 按落点），也按这条归属规则判断，不按字符串前缀。
