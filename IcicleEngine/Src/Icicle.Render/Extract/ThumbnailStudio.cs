@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Render.Features;
 using Icicle.Render.ForwardPlus;
@@ -427,7 +428,7 @@ public static class ThumbnailStudio
         if (node is not JsonArray arr || arr.Count < fallback.Length) return (float[])fallback.Clone();
         var res = new float[fallback.Length];
         for (var i = 0; i < fallback.Length; i++)
-            res[i] = RenderJson.TryGetDouble(arr[i], out var d) ? (float)d : fallback[i];
+            res[i] = JsonSchemaValidator.TryGetDouble(arr[i], out var d) ? (float)d : fallback[i];
         return res;
     }
 
@@ -455,7 +456,7 @@ public static class ThumbnailStudio
             uint HandleOf(JsonNode? node, string kindHint)
             {
                 if (node is null) return 0u;
-                if (RenderJson.TryGetString(node, out var s))
+                if (JsonSchemaValidator.TryGetString(node, out var s))
                 {
                     if (string.IsNullOrEmpty(s)) return 0u;
                     return store.Lookup(s) ?? throw NotResident(s);

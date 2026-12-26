@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
+using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Render.Materials;
 using Icicle.Render.Shaders;
@@ -90,17 +91,17 @@ public sealed record GiSurfaceMaterial
     }
 
     private static float ReadFloat(IReadOnlyDictionary<string, JsonNode?> p, string key, float fallback) =>
-        p.TryGetValue(key, out var node) && RenderJson.TryGetDouble(node, out var d) ? (float)d : fallback;
+        p.TryGetValue(key, out var node) && JsonSchemaValidator.TryGetDouble(node, out var d) ? (float)d : fallback;
 
     private static (float, float) ReadVec2(IReadOnlyDictionary<string, JsonNode?> p, string key, (float, float) fallback) =>
         p.TryGetValue(key, out var node) && node is JsonArray { Count: >= 2 } a &&
-        RenderJson.TryGetDouble(a[0], out var x) && RenderJson.TryGetDouble(a[1], out var y)
+        JsonSchemaValidator.TryGetDouble(a[0], out var x) && JsonSchemaValidator.TryGetDouble(a[1], out var y)
             ? ((float)x, (float)y)
             : fallback;
 
     private static (float R, float G, float B) ReadRgb(IReadOnlyDictionary<string, JsonNode?> p, string key, (float, float, float) fallback) =>
         p.TryGetValue(key, out var node) && node is JsonArray { Count: >= 3 } a &&
-        RenderJson.TryGetDouble(a[0], out var r) && RenderJson.TryGetDouble(a[1], out var g) && RenderJson.TryGetDouble(a[2], out var b)
+        JsonSchemaValidator.TryGetDouble(a[0], out var r) && JsonSchemaValidator.TryGetDouble(a[1], out var g) && JsonSchemaValidator.TryGetDouble(a[2], out var b)
             ? ((float)r, (float)g, (float)b)
             : fallback;
 

@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Core.Protocol;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
 
@@ -184,77 +185,9 @@ internal static class RenderJson
         return arr;
     }
 
-    public static bool TryGetString(JsonNode? node, out string value)
-    {
-        if (node is JsonValue jv && jv.TryGetValue<string>(out var s)) { value = s; return true; }
-        value = string.Empty;
-        return false;
-    }
+    /// <summary>A field of a document that draws without it when it is missing or no string.</summary>
+    public static string? OptString(JsonObject obj, string key) => JsonSchemaValidator.TryGetString(obj[key], out var text) ? text : null;
 
-    public static bool TryGetDouble(JsonNode? node, out double value)
-    {
-        if (node is JsonValue jv)
-        {
-            if (jv.TryGetValue<double>(out var d)) { value = d; return true; }
-            if (jv.TryGetValue<float>(out var f)) { value = f; return true; }
-            if (jv.TryGetValue<int>(out var i)) { value = i; return true; }
-            if (jv.TryGetValue<uint>(out var ui)) { value = ui; return true; }
-            if (jv.TryGetValue<long>(out var l)) { value = l; return true; }
-            if (jv.TryGetValue<ulong>(out var u)) { value = u; return true; }
-            if (jv.TryGetValue<decimal>(out var dec)) { value = (double)dec; return true; }
-        }
-        value = 0;
-        return false;
-    }
-
-    public static bool TryGetInt64(JsonNode? node, out long value)
-    {
-        if (node is JsonValue jv)
-        {
-            if (jv.TryGetValue<long>(out var l)) { value = l; return true; }
-            if (jv.TryGetValue<int>(out var i)) { value = i; return true; }
-            if (jv.TryGetValue<uint>(out var ui)) { value = ui; return true; }
-            if (jv.TryGetValue<ulong>(out var ul) && ul <= long.MaxValue) { value = (long)ul; return true; }
-            if (jv.TryGetValue<double>(out var d) && double.IsFinite(d) && Math.Truncate(d) == d && d >= long.MinValue && d <= long.MaxValue)
-            {
-                value = (long)d;
-                return true;
-            }
-            if (jv.TryGetValue<float>(out var f) && float.IsFinite(f) && MathF.Truncate(f) == f)
-            {
-                value = (long)f;
-                return true;
-            }
-        }
-        value = 0;
-        return false;
-    }
-
-    public static string? OptString(JsonObject? obj, string key) =>
-        obj is not null && obj.TryGetPropertyValue(key, out var n) && n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
-
-    public static bool? OptBool(JsonObject? obj, string key) =>
-        obj is not null && obj.TryGetPropertyValue(key, out var n) && n is JsonValue v && v.TryGetValue<bool>(out var b) ? b : null;
-
-    public static int? OptInt(JsonObject? obj, string key) =>
-        obj is not null && obj.TryGetPropertyValue(key, out var n) && TryGetDouble(n, out var d) ? (int)d : null;
-
-    public static double? OptDouble(JsonObject? obj, string key) =>
-        obj is not null && obj.TryGetPropertyValue(key, out var n) && TryGetDouble(n, out var d) ? d : null;
-
-    public static float? OptFloat(JsonObject? obj, string key) =>
-        obj is not null && obj.TryGetPropertyValue(key, out var n) && TryGetDouble(n, out var d) ? (float)d : null;
-
-    public static float[]? OptFloatArray(JsonObject obj, string key, int expectedLen)
-    {
-        if (!obj.TryGetPropertyValue(key, out var n) || n is not JsonArray arr || arr.Count < expectedLen)
-            return null;
-        var res = new float[expectedLen];
-        for (var i = 0; i < expectedLen; i++)
-        {
-            if (TryGetDouble(arr[i], out var d)) res[i] = (float)d;
-            else return null;
-        }
-        return res;
-    }
+    /// <summary>A field of a document that draws without it when it is missing or no whole number.</summary>
+    public static int? OptInt(JsonObject? obj, string key) => JsonSchemaValidator.TryGetInt64(obj?[key], out var whole) ? (int)whole : null;
 }

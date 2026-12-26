@@ -396,11 +396,11 @@ public static class Thumbnailers
             ["properties"] = new JsonObject
             {
                 ["ref"] = new JsonObject { ["type"] = "string" },
-                ["size"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = CaptureService.PreviewMaxSide },
+                ["size"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = CaptureService.PreviewMaxSide, ["default"] = 128 },
                 ["path"] = new JsonObject { ["type"] = "string" },
                 ["inline"] = new JsonObject { ["const"] = "preview" },
                 ["file"] = new JsonObject { ["const"] = false },
-                ["skipPng"] = new JsonObject { ["type"] = "boolean" },
+                ["skipPng"] = new JsonObject { ["type"] = "boolean", ["default"] = false },
             },
             ["additionalProperties"] = false,
         },
@@ -408,9 +408,9 @@ public static class Thumbnailers
         async (args, ctx) =>
         {
             var app = ctx.App;
-            var write = RenderJson.OptBool(args, "file") ?? true;
-            var inline = RenderJson.OptString(args, "inline");
-            var skipPng = RenderJson.OptBool(args, "skipPng") ?? false;
+            var write = args.BoolOrNull("file") ?? true;
+            var inline = args.StringOrNull("inline");
+            var skipPng = args.Bool("skipPng");
             var wantInline = string.Equals(inline, "preview", StringComparison.Ordinal);
             var needPixels = write || (wantInline && !skipPng);
             if (!write && !wantInline && !skipPng)
@@ -420,22 +420,9 @@ public static class Thumbnailers
 
             var writeImage = write ? CaptureService.ImageWriterOf(app.Host) : null;
 
-            var size = RenderJson.OptInt(args, "size") ?? 128;
-            if (size < 1 || size > CaptureService.PreviewMaxSide)
-                throw IcicleError.InvalidParams("size", $"must be an integer in [1, {CaptureService.PreviewMaxSide}]");
-
-            var rawRef = RenderJson.OptString(args, "ref")
-                ?? throw IcicleError.InvalidParams("ref", "must be a string");
+            var size = args.Integer("size");
             var store = app.Assets;
-            string canonical;
-            try
-            {
-                canonical = store.CanonicalRef(rawRef);
-            }
-            catch (Exception ex)
-            {
-                throw IcicleError.InvalidParams("ref", $"is invalid: {ex.Message}");
-            }
+            var canonical = args.Parsed("ref", store.CanonicalRef);
 
             var colon = canonical.IndexOf(':');
             if (colon <= 0 || colon == canonical.Length - 1)
@@ -459,7 +446,7 @@ public static class Thumbnailers
             var info = store.GetInfo(handle)!;
             var assetPath = info.Path ?? parsedPath;
             string? path = write
-                ? RenderJson.OptString(args, "path") ?? CaptureService.OwnedPath(
+                ? args.StringOrNull("path") ?? CaptureService.OwnedPath(
                     $".icicle/thumbnails/{parsedKind}",
                     $"{assetPath.Replace('#', '/')}.{size}",
                     "ref")

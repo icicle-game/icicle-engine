@@ -352,88 +352,50 @@ struct Out {
                 });
         });
 
-    private static float[] ParseVec(JsonNode? node, int n, string path)
+    private static DebugShape ParseShape(JsonFields shape)
     {
-        if (node is not JsonArray arr || arr.Count != n)
-            throw IcicleError.InvalidParams(path, $"must be an array of {n} numbers");
-        var res = new float[n];
-        for (var i = 0; i < n; i++)
-        {
-            if (!RenderJson.TryGetDouble(arr[i], out var d) || !double.IsFinite(d))
-                throw IcicleError.InvalidParams(path, $"must be an array of {n} numbers");
-            res[i] = (float)d;
-        }
-        return res;
-    }
-
-    private static float ParseWidth(JsonObject obj, string path)
-    {
-        if (!obj.TryGetPropertyValue("width", out var wn) || wn is null) return 1f;
-        if (!RenderJson.TryGetDouble(wn, out var d) || !double.IsFinite(d) || d <= 0.0)
-            throw IcicleError.InvalidParams($"{path}.width", "must be a number above 0");
-        return (float)d;
-    }
-
-    private static DebugShape ParseShape(JsonNode? node, string path)
-    {
-        if (node is not JsonObject obj)
-            throw IcicleError.InvalidParams(path, "must be an object");
-        var kind = RenderJson.OptString(obj, "kind")
-            ?? throw IcicleError.InvalidParams($"{path}.kind", "must be polyline, arc, or mesh");
-        var color = ParseVec(obj["color"], 4, $"{path}.color");
-        var depthTest = RenderJson.OptBool(obj, "depthTest") ?? true;
-
-        switch (kind)
+        var color = shape.Floats("color", 4);
+        var depthTest = shape.Bool("depthTest");
+        switch (shape.String("kind"))
         {
             case "polyline":
-            {
-                if (obj["points"] is not JsonArray pa)
-                    throw IcicleError.InvalidParams($"{path}.points", "must be an array");
-                var pts = new float[pa.Count][];
-                for (var i = 0; i < pa.Count; i++) pts[i] = ParseVec(pa[i], 3, $"{path}.points[{i}]");
-                var closed = RenderJson.OptBool(obj, "closed") ?? false;
-                return new DebugPolyline(pts, color, closed, ParseWidth(obj, path), depthTest);
-            }
+                return new DebugPolyline(shape.FloatRows("points", 3), color, shape.Bool("closed"), shape.Float("width"), depthTest);
             case "arc":
-            {
-                var center = ParseVec(obj["center"], 3, $"{path}.center");
-                var x = ParseVec(obj["x"], 3, $"{path}.x");
-                var y = ParseVec(obj["y"], 3, $"{path}.y");
-                var start = (float)(RenderJson.OptDouble(obj, "start") ?? 0.0);
-                var end = (float)(RenderJson.OptDouble(obj, "end") ?? 2.0 * Math.PI);
-                return new DebugArc(center, x, y, color, start, end, ParseWidth(obj, path), depthTest);
-            }
-            case "mesh":
-            {
-                if (obj["positions"] is not JsonArray pa)
-                    throw IcicleError.InvalidParams($"{path}.positions", "must be an array");
-                var pos = new float[pa.Count][];
-                for (var i = 0; i < pa.Count; i++) pos[i] = ParseVec(pa[i], 3, $"{path}.positions[{i}]");
-                int[]? indices = null;
-                if (obj.TryGetPropertyValue("indices", out var indNode) && indNode is not null)
-                {
-                    if (indNode is not JsonArray ia)
-                        throw IcicleError.InvalidParams($"{path}.indices", "must be an array of integers");
-                    if (ia.Count % 3 != 0)
-                        throw IcicleError.InvalidParams($"{path}.indices", "must hold three per triangle");
-                    indices = new int[ia.Count];
-                    for (var i = 0; i < ia.Count; i++)
-                    {
-                        if (!RenderJson.TryGetInt64(ia[i], out var iv) || iv < 0 || iv >= pos.Length)
-                            throw IcicleError.InvalidParams($"{path}.indices[{i}]", $"must index one of the {pos.Length} positions");
-                        indices[i] = (int)iv;
-                    }
-                }
-                else if (pos.Length % 3 != 0)
-                {
-                    throw IcicleError.InvalidParams($"{path}.positions", "must hold three per triangle");
-                }
-                return new DebugMesh(pos, color, indices, depthTest);
-            }
+                return new DebugArc(
+                    shape.Floats("center", 3), shape.Floats("x", 3), shape.Floats("y", 3), color,
+                    shape.Float("start"), shape.Float("end"), shape.Float("width"), depthTest);
             default:
-                throw IcicleError.InvalidParams($"{path}.kind", "must be polyline, arc, or mesh");
+                var positions = shape.FloatRows("positions", 3);
+                var indices = shape.NumbersOrNull("indices");
+                if ((indices?.Length ?? positions.Length) % 3 != 0)
+                    throw shape.Invalid(indices is null ? "positions" : "indices", "must hold three per triangle");
+                for (var i = 0; i < indices?.Length; i++)
+                {
+                    if (!double.IsInteger(indices[i]) || indices[i] < 0 || indices[i] >= positions.Length)
+                        throw shape.Invalid($"indices[{i}]", $"must index one of the {positions.Length} positions");
+                }
+                return new DebugMesh(positions, color, indices is null ? null : Array.ConvertAll(indices, static at => (int)at), depthTest);
         }
     }
+
+    private static readonly JsonObject ShapeSchema = JsonSchemaValidator.ObjectSchema(
+        new Dictionary<string, JsonObject>
+        {
+            ["kind"] = JsonSchemaValidator.EnumSchema("polyline", "arc", "mesh"),
+            ["color"] = new() { ["type"] = "array" },
+            ["depthTest"] = JsonSchemaValidator.BoolSchema().WithDefault(true),
+            ["points"] = new() { ["type"] = "array" },
+            ["closed"] = JsonSchemaValidator.BoolSchema().WithDefault(false),
+            ["width"] = new() { ["type"] = "number", ["exclusiveMinimum"] = 0, ["default"] = 1 },
+            ["center"] = new() { ["type"] = "array" },
+            ["x"] = new() { ["type"] = "array" },
+            ["y"] = new() { ["type"] = "array" },
+            ["start"] = JsonSchemaValidator.NumberSchema().WithDefault(0),
+            ["end"] = JsonSchemaValidator.NumberSchema().WithDefault(2 * Math.PI),
+            ["positions"] = new() { ["type"] = "array" },
+            ["indices"] = new() { ["type"] = "array" },
+        },
+        ["kind", "color"]);
 
     public static InspectionMethodDefinition DebugDrawMethod { get; } = InspectionMethodDefinition.DefineSync(
         "render.debug_draw",
@@ -446,7 +408,7 @@ struct Out {
             ["properties"] = new JsonObject
             {
                 ["layer"] = new JsonObject { ["type"] = "string" },
-                ["shapes"] = new JsonObject { ["type"] = RenderJson.Strings("array", "null") },
+                ["shapes"] = new JsonObject { ["type"] = RenderJson.Strings("array", "null"), ["items"] = ShapeSchema.DeepClone() },
                 ["windows"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" } },
             },
             ["additionalProperties"] = false,
@@ -455,35 +417,9 @@ struct Out {
         static (args, ctx) =>
         {
             var views = RenderViewsPlugin.ViewsOf(ctx.App);
-            var layer = RenderJson.OptString(args, "layer")
-                ?? throw IcicleError.InvalidParams("layer", "must be a string");
-            List<string>? winList = null;
-            if (args?["windows"] is JsonArray wa)
-            {
-                winList = new List<string>(wa.Count);
-                for (var i = 0; i < wa.Count; i++)
-                {
-                    var w = wa[i]?.GetValue<string>()
-                        ?? throw IcicleError.InvalidParams($"windows[{i}]", "must be a string");
-                    views.KnownWindow(w);
-                    winList.Add(w);
-                }
-            }
-            var shapesNode = args?["shapes"];
-            if (shapesNode is null)
-            {
-                SetLayer(ctx.App.World, layer, null);
-            }
-            else if (shapesNode is JsonArray sa)
-            {
-                var shapes = new DebugShape[sa.Count];
-                for (var i = 0; i < sa.Count; i++) shapes[i] = ParseShape(sa[i], $"shapes[{i}]");
-                SetLayer(ctx.App.World, layer, shapes, winList);
-            }
-            else
-            {
-                throw IcicleError.InvalidParams("shapes", "must be an array or null");
-            }
+            var windows = args.StringsOrNull("windows");
+            foreach (var window in windows ?? []) views.KnownWindow(window);
+            SetLayer(ctx.App.World, args.String("layer"), args.ObjectsOrNull("shapes")?.Select(ParseShape).ToArray(), windows);
             return new JsonObject();
         });
 }

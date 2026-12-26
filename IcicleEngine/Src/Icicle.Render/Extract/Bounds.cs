@@ -40,16 +40,13 @@ public static class BoundsMethod
             var world = ctx.App.World;
             var meshes = world.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract);
             var sprites = world.GetObjectResource<SpritePool>(SpritePool.Resource);
-            var entArr = args?["entities"] as JsonArray
-                ?? throw IcicleError.InvalidParams("entities", "must be an array");
 
             float[]? min = null;
             float[]? max = null;
             var spriteBox = new float[6];
 
-            for (var i = 0; i < entArr.Count; i++)
+            foreach (var entity in args.Entities(world, "entities"))
             {
-                var entity = ValueCodec.ResolveEntity(world, entArr[i], $"entities[{i}]");
                 float[]? aabb = null;
                 if (meshes is not null && world.Get(entity, MeshRendererComponents.MeshRenderer) is { } mRec)
                 {

@@ -23,6 +23,7 @@
     <Compile Include="../Shared/FakeGpu.cs" Link="FakeGpu.cs" />
     <Compile Include="../Shared/GpuErrorGuard.cs" Link="GpuErrorGuard.cs" />
     <Compile Include="../Shared/LoseableGpu.cs" Link="LoseableGpu.cs" />
+    <Compile Include="../Shared/ParamForms.cs" Link="ParamForms.cs" />
     <Compile Include="../Shared/Rpc.cs" Link="Rpc.cs" />
   </ItemGroup>
 </Project>

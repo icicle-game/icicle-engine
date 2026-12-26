@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Core.Protocol;
 using Icicle.Render.Materials;
 
 namespace Icicle.Render.Extract;
@@ -60,7 +61,7 @@ public static class VrmMaterialsPlugin
         {
             var r = new float[ja.Count];
             for (var i = 0; i < ja.Count; i++)
-                r[i] = RenderJson.TryGetDouble(ja[i], out var d) ? (float)d : 0f;
+                r[i] = JsonSchemaValidator.TryGetDouble(ja[i], out var d) ? (float)d : 0f;
             return r;
         }
         if (raw is object[] oa)

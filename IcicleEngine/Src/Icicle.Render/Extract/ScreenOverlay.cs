@@ -433,7 +433,7 @@ public sealed class ScreenOverlay : IDisposable
             ["type"] = "object",
             ["properties"] = new JsonObject
             {
-                ["window"] = new JsonObject { ["type"] = "string" },
+                ["window"] = new JsonObject { ["type"] = "string", ["default"] = "main" },
                 ["scale"] = new JsonObject { ["type"] = "number", ["exclusiveMinimum"] = 0 },
                 ["inset"] = new JsonObject
                 {
@@ -454,29 +454,14 @@ public sealed class ScreenOverlay : IDisposable
         static (args, ctx) =>
         {
             var state = Renderer.StateOf(ctx.App);
-            var winId = RenderJson.OptString(args, "window") ?? "main";
-            var win = state.Windows.GetOrThrow(winId);
-            float? scale = null;
-            if (args is not null && args.TryGetPropertyValue("scale", out var sn) && sn is not null)
-            {
-                if (!RenderJson.TryGetDouble(sn, out var sd) || !double.IsFinite(sd) || sd <= 0.0)
-                    throw IcicleError.InvalidParams("scale", "must be a number above 0");
-                scale = (float)sd;
-            }
-            static float? ParseSide(JsonObject? obj, string name)
-            {
-                if (obj is null || !obj.TryGetPropertyValue(name, out var n) || n is null) return null;
-                if (!RenderJson.TryGetDouble(n, out var d) || !double.IsFinite(d) || d < 0.0)
-                    throw IcicleError.InvalidParams($"inset.{name}", "must be a number >= 0");
-                return (float)d;
-            }
-            var inset = args?["inset"] as JsonObject;
+            var win = state.Windows.GetOrThrow(args.String("window"));
+            var inset = args.ObjectOrNull("inset");
             state.ScreenLayouts[win.Id] = new ScreenLayout(
-                scale,
-                ParseSide(inset, "top"),
-                ParseSide(inset, "right"),
-                ParseSide(inset, "bottom"),
-                ParseSide(inset, "left"));
+                args.FloatOrNull("scale"),
+                inset?.FloatOrNull("top"),
+                inset?.FloatOrNull("right"),
+                inset?.FloatOrNull("bottom"),
+                inset?.FloatOrNull("left"));
             return new JsonObject();
         });
 }

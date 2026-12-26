@@ -36,12 +36,7 @@ internal static class ParamForms
     /// </summary>
     public static async Task AssertOneAnswerAsync(Func<Task<App>> newApp, IReadOnlyDictionary<string, JsonObject> samples, params string[] namespaces)
     {
-        await using (var app = await newApp())
-        {
-            Assert.Empty(app.Inspection!.Methods.Values
-                .Where(m => TakesNumber(m.ParamsSchema) && (namespaces.Length == 0 || namespaces.Contains(m.Id.Split('.')[0])))
-                .Select(static m => m.Id).Except(samples.Keys));
-        }
+        await using (var app = await newApp()) AssertCovered(app, samples.Keys, namespaces);
         var wrong = new List<string>();
         foreach (var (method, sample) in samples)
         {
@@ -58,7 +53,14 @@ internal static class ParamForms
         Assert.True(wrong.Count == 0, string.Join('\n', wrong));
     }
 
-    private static async Task<string> AnswerAsync(App app, string method, JsonObject parameters)
+    /// <summary>Fails for each method of the App, or of <paramref name="namespaces"/> when given, whose params Schema has a number and that is not in <paramref name="sampled"/>.</summary>
+    public static void AssertCovered(App app, IEnumerable<string> sampled, params string[] namespaces) =>
+        Assert.Empty(app.Inspection!.Methods.Values
+            .Where(m => TakesNumber(m.ParamsSchema) && (namespaces.Length == 0 || namespaces.Contains(m.Id.Split('.')[0])))
+            .Select(static m => m.Id).Except(sampled));
+
+    /// <summary>The result of a call as text, with every whole number written the same way, or its error.</summary>
+    public static async Task<string> AnswerAsync(App app, string method, JsonObject parameters)
     {
         try
         {
@@ -71,7 +73,8 @@ internal static class ParamForms
         }
     }
 
-    private static bool TakesNumber(JsonNode? schema) => schema switch
+    /// <summary>Whether <paramref name="schema"/> has a number anywhere.</summary>
+    public static bool TakesNumber(JsonNode? schema) => schema switch
     {
         JsonObject obj => obj["type"] is { } type && JsonUtil.ToCompactJson(type) is var t && (t.Contains("\"number\"") || t.Contains("\"integer\""))
             || obj.Any(static p => TakesNumber(p.Value)),
