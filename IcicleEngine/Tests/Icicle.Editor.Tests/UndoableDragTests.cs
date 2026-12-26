@@ -335,6 +335,21 @@ public sealed class UndoableDragTests
     }
 
     [Fact]
+    public async Task TheGizmoFollowsThePointerOutOfThePicture()
+    {
+        await using var rig = await DragRig.StartAsync("gizmo");
+
+        rig.Press();
+        rig.Drag(400.0);
+        await rig.Apps.SettleAsync();
+        var inside = Assert.Single(rig.Moved());
+        rig.Drag(400.0);
+        await rig.Apps.SettleAsync();
+
+        Assert.InRange(Assert.Single(rig.Moved()), inside * 1.5, inside * 2.5);
+    }
+
+    [Fact]
     public async Task ShiftDraggingTheGizmoMovesACopyInTheSameUndoGroup()
     {
         await using var rig = await DragRig.StartAsync("gizmo");

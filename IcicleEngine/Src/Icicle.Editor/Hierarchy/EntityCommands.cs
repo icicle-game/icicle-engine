@@ -241,14 +241,16 @@ public sealed class EntityCommands
             {
                 var index = await _options.World().CurrentAsync();
                 var ops = new JsonArray();
+                var parts = new List<string>();
                 foreach (var e in TopMost(index, ctx))
                 {
-                    if (index.Promoted(e) != e) continue;
-                    ops.Add((JsonNode)new JsonObject { ["op"] = "despawn", ["entity"] = e });
+                    if (index.Promoted(e) != e) parts.Add(index.IdOf(e));
+                    else ops.Add((JsonNode)new JsonObject { ["op"] = "despawn", ["entity"] = e });
                 }
                 if (ops.Count > 0)
                     await ctx.CallAsync(ctx.World, "world.apply", new JsonObject { ["ops"] = ops });
-                ctx.Selection.Set(SelectionOps.Empty);
+                ctx.Selection.Set(SelectionOps.Of(parts, comparer: StringComparer.Ordinal));
+                if (parts.Count > 0) ctx.Status(static m => m.Get(I18nKeys.CommandsInstancePartsStay));
                 return null;
             })
         {
