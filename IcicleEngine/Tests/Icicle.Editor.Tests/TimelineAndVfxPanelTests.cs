@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Editor.AnimGraph;
+using Icicle.Editor.Commands;
 using Icicle.Editor.Dock;
 using Icicle.Editor.Fields;
 using Icicle.Editor.I18n;
@@ -131,19 +132,31 @@ public sealed class TimelineAndVfxPanelTests
     }
 
     [Fact]
-    public async Task TheTimelineShowsAClipOnceItKnowsThePlayerAndTheFile()
+    public async Task TheTimelineShowsThePlayersClipWhileTheModelsOthersAreStillRead()
     {
         var (rig, panel) = await ShowTimelineAsync(WalkText, [$"{TimelinePanel.ClipKind}:{Walk}"]);
         await using var _ = rig;
         var file = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         rig.Hold = ("asset.file", file.Task);
 
-        await rig.SettleAsync();
-        Assert.Null(panel.State().Clip);
-        Assert.Null(rig.Tree.FindKey("timeline-tracks"));
+        IReadOnlyList<string> offered = [];
+        rig.Services.OnQuickPick = spec =>
+        {
+            offered = [.. ((QuickPickSpec<JsonObject>)spec).Items.Select(i => rig.Assets.PathOf(i.Id)!)];
+            return (false, null);
+        };
+        Task OfferAsync() => rig.TryAsync("timeline.pick-clip", source: CommandSource.Button, interactive: true);
+
+        await rig.UntilAsync(() => rig.Tree.FindKey("timeline-tracks") is not null);
+        Assert.Equal(Walk, rig.Assets.PathOf(panel.State().Clip!));
+        await OfferAsync();
+        Assert.Equal([Walk], offered);
 
         file.SetResult();
-        await rig.UntilAsync(() => rig.Tree.FindKey("timeline-tracks") is not null);
+        await rig.SettleAsync();
+        Assert.Equal(Walk, rig.Assets.PathOf(panel.State().Clip!));
+        await OfferAsync();
+        Assert.Equal([Walk, $"{Model}#animation/Wave"], offered);
         // The selection's Player and Scene Instance come from one animation.find_player call.
         Assert.Equal("hero", Assert.Single(rig.Sent("animation.find_player"))["entity"]!.GetValue<string>());
         Assert.Empty(rig.Sent("world.get_components"));
