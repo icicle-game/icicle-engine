@@ -63,7 +63,6 @@ public sealed class TimelinePanel : IEditorPanel
         JsonNode Player,
         JsonNode? Instance,
         ImmutableArray<string> Slots,
-        ImmutableArray<string> Clips,
         string? File) : TargetState;
 
     private abstract class GestureState;
@@ -97,6 +96,8 @@ public sealed class TimelinePanel : IEditorPanel
 
     private readonly ActiveEntityFollow<TargetState> _follow;
     private EditorCommandRegistry? _registry;
+    // The clips a model file imports to, once its file was read.
+    private (string? File, IReadOnlyList<string> Clips) _model = (null, []);
     private string? _clip;
     private AssetDocument<ClipData>? _document;
     private ClipData? _seen;
@@ -174,6 +175,8 @@ public sealed class TimelinePanel : IEditorPanel
     private double Duration => _document?.Doc?.Duration ?? 0.0;
     private TargetState? Target => _follow.Target;
     private JsonNode? ActiveInstance => Target is PlayerTarget pt ? pt.Instance : null;
+    private IReadOnlyList<string> Clips =>
+        Target is PlayerTarget pt ? [.. pt.Slots.Union(pt.File == _model.File ? _model.Clips : [], StringComparer.Ordinal)] : [];
 
     private string PathOf(string reference) => _options.Assets.PathOf(reference) ?? string.Empty;
     private string NameOf(string reference) => _options.Assets.Shown(reference).Name;
@@ -283,16 +286,7 @@ public sealed class TimelinePanel : IEditorPanel
             var f = Paths.FileOf(PathOf(scene));
             if (f.Length > 0) file = f;
         }
-        var clips = new List<string>(slots);
-        if (file is not null)
-        {
-            var seen = new HashSet<string>(slots, StringComparer.Ordinal);
-            foreach (var r in await ClipsOfFileAsync(file))
-            {
-                if (seen.Add(r)) clips.Add(r);
-            }
-        }
-        return new PlayerTarget(player.DeepClone(), found["sceneInstance"]?.DeepClone(), [.. slots], [.. clips], file);
+        return new PlayerTarget(player.DeepClone(), found["sceneInstance"]?.DeepClone(), [.. slots], file);
     }
 
     private async Task<List<string>> ClipsOfFileAsync(string file)
@@ -327,7 +321,7 @@ public sealed class TimelinePanel : IEditorPanel
     {
         var beforeInstance = previous is PlayerTarget before ? before.Instance : null;
         var file = next is PlayerTarget pt ? pt.File : null;
-        var clips = next is PlayerTarget pt2 ? pt2.Clips : [];
+        var clips = Clips;
 
         bool OfFile(string reference) =>
             file is not null && PathOf(reference).StartsWith($"{file}#", StringComparison.Ordinal);
@@ -339,8 +333,19 @@ public sealed class TimelinePanel : IEditorPanel
         if (!keep)
         {
             if (_posed) EditorAsync.Track(EndPreviewAsync(), "timeline.end_preview");
-            ShowClip(clips.Length > 0 ? clips[0] : null);
+            ShowClip(clips.Count > 0 ? clips[0] : null);
         }
+        Bump();
+        if (file is not null) EditorAsync.Track(ListModelAsync(file, _follow.Generation), "timeline.list_model");
+    }
+
+    // Importing a model afresh can take a while, so its other clips join the list when it is read.
+    private async Task ListModelAsync(string file, int generation)
+    {
+        var clips = await ClipsOfFileAsync(file);
+        if (generation != _follow.Generation) return;
+        _model = (file, clips);
+        if (_clip is null && Clips is [var first, ..]) ShowClip(first);
         Bump();
     }
 
@@ -1197,7 +1202,7 @@ public sealed class TimelinePanel : IEditorPanel
         {
             null => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineNoClip), msg.Get(I18nKeys.TimelineSelectHint)),
             NoPlayerTarget => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineNoPlayer), command: "timeline.add-player"),
-            PlayerTarget pt when pt.Clips.IsEmpty => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineNoClips), command: "timeline.assign-clip"),
+            PlayerTarget when Clips.Count == 0 => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineNoClips), command: "timeline.assign-clip"),
             _ when _document?.Error is not null => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineFailed)),
             _ when _document?.Doc is null => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineLoading)),
             _ => BuildTracks(ctx),
@@ -1482,15 +1487,14 @@ public sealed class TimelinePanel : IEditorPanel
             })
         {
             ParamsSchema = ClipArgsSchema,
-            Enabled = _ => Target is PlayerTarget { Clips.IsEmpty: false }
+            Enabled = _ => Clips.Count > 0
                 ? null
                 : static m => m.Get(I18nKeys.TimelineNoPlayerShown),
             Ask = async ctx =>
             {
-                var clips = Target is PlayerTarget pt ? (IReadOnlyList<string>)pt.Clips : [];
                 var (picked, val) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
                     Placeholder: static m => m.Get(I18nKeys.CommandsSearchClips),
-                    Items: ClipItems(clips),
+                    Items: ClipItems(Clips),
                     ActiveId: _clip));
                 return picked && val is not null ? (true, (JsonNode)val) : (false, null);
             },

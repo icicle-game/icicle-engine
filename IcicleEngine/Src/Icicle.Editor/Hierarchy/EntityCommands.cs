@@ -138,16 +138,15 @@ public sealed class EntityCommands
     {
         ArgumentNullException.ThrowIfNull(registry);
 
-        var pointSchema = JsonSchemaValidator.ArraySchema(JsonSchemaValidator.NumberSchema());
         var atArgs = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
-            ["at"] = pointSchema,
+            ["at"] = CommandArgs.PointSchema(),
         });
         var kindArgs = JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
             {
                 ["component"] = new JsonObject { ["enum"] = JsonUtil.StringArray(AllKinds.Select(static k => k.Component)) },
-                ["at"] = (JsonObject)pointSchema.DeepClone(),
+                ["at"] = CommandArgs.PointSchema(),
             },
             required: ["component"]);
 
@@ -166,7 +165,7 @@ public sealed class EntityCommands
         registry.Register(new EditorCommand(
             Id: "entity.create-empty",
             Title: static m => m.Get(I18nKeys.CommandsEntityCreateEmpty),
-            Run: (ctx, args) => SpawnAsync(ctx, "entity", new JsonObject(), ReadPoint(args), parent: null))
+            Run: (ctx, args) => SpawnAsync(ctx, "entity", new JsonObject(), args?["at"], parent: null))
         {
             Icon = IconName.Entity,
             ParamsSchema = (JsonObject)atArgs.DeepClone(),
@@ -175,7 +174,7 @@ public sealed class EntityCommands
         registry.Register(new EditorCommand(
             Id: "entity.create-child",
             Title: static m => m.Get(I18nKeys.CommandsEntityCreateChild),
-            Run: (ctx, args) => SpawnAsync(ctx, "entity", new JsonObject(), ReadPoint(args), parent: ctx.Selection.Current.Active))
+            Run: (ctx, args) => SpawnAsync(ctx, "entity", new JsonObject(), args?["at"], parent: ctx.Selection.Current.Active))
         {
             Icon = IconName.Entity,
             ParamsSchema = (JsonObject)atArgs.DeepClone(),
@@ -196,7 +195,7 @@ public sealed class EntityCommands
                     foreach (var (k, v) in spec.ExtraComponents())
                         comps[k] = v?.DeepClone();
                 }
-                return SpawnAsync(ctx, spec.Stem, comps, ReadPoint(obj), parent: null);
+                return SpawnAsync(ctx, spec.Stem, comps, obj["at"], parent: null);
             })
         {
             Icon = IconName.Entity,
@@ -463,13 +462,12 @@ public sealed class EntityCommands
         CommandContext ctx,
         string stem,
         JsonObject components,
-        double[]? at,
+        JsonNode? at,
         string? parent)
     {
         var sceneId = $"{stem}-{Guid.NewGuid().ToString("N")[..8]}";
         var transform = new JsonObject();
-        if (at is { Length: >= 3 })
-            transform["translation"] = new JsonArray(at[0], at[1], at[2]);
+        if (at is not null) transform["translation"] = at.DeepClone();
         var allComps = new JsonObject { ["icicle.Transform"] = transform };
         foreach (var (k, v) in components) allComps[k] = v?.DeepClone();
 
@@ -618,17 +616,4 @@ public sealed class EntityCommands
         ["before"] = before,
         ["keepWorldTransform"] = true,
     };
-
-    private static double[]? ReadPoint(JsonNode? args)
-    {
-        if (args is not JsonObject obj || obj["at"] is not JsonArray arr || arr.Count < 3)
-            return null;
-        if (JsonNodeHelpers.TryGetDouble(arr[0], out var x) &&
-            JsonNodeHelpers.TryGetDouble(arr[1], out var y) &&
-            JsonNodeHelpers.TryGetDouble(arr[2], out var z))
-        {
-            return [x, y, z];
-        }
-        return null;
-    }
 }

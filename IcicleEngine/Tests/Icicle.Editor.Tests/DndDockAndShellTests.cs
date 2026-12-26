@@ -5,6 +5,7 @@ using Icicle.Editor.Commands;
 using Icicle.Editor.Controls;
 using Icicle.Editor.Dnd;
 using Icicle.Editor.Dock;
+using Icicle.Editor.Hierarchy;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Menus;
 using Icicle.Editor.Selection;
@@ -216,6 +217,37 @@ public sealed class DndDockAndShellTests
         Assert.Equal(("room", "[0,-5,0]"), (await ParentAsync("cube"), await TranslationAsync("cube")));
         await rig.DoAsync(() => rig.Undo.UndoAsync());
         Assert.Equal((null, "[0,0,0]"), (await ParentAsync("cube"), await TranslationAsync("cube")));
+    }
+
+    [Theory]
+    [InlineData("entity.create-empty")]
+    [InlineData("entity.create-child")]
+    [InlineData("entity.create")]
+    [InlineData("assets.place")]
+    public async Task APlaceThatIsNotThreeNumbersIsRefusedAndNothingIsMade(string command)
+    {
+        await using var rig = new RealAppRig(new Dictionary<string, string> { ["assets/hero.gltf"] = TestFiles.WavingModel });
+        await rig.StartAsync();
+        await rig.SpawnAsync("room", new JsonObject { ["icicle.Transform"] = new JsonObject() });
+        DndCommands.Register(rig.Registry, new DndCommandOptions(rig.Main, rig.Assets, rig.Main.IndexAsync));
+        new EntityCommands(new EntityCommandOptions(
+            () => rig.Main, () => rig.Surface, rig.Menus, static () => Task.FromResult(new EntityAddPoint((0, 0), (0, 0, 0))))).Register(rig.Registry);
+        rig.Selection.Set(["room"], "room");
+        Task<CommandOutcome> AtAsync(params double[] at)
+        {
+            var args = new JsonObject { ["at"] = new JsonArray([.. at.Select(static v => (JsonNode)v)]) };
+            if (command == "entity.create") args["component"] = "icicle.PointLight";
+            if (command == "assets.place") args["path"] = "assets/hero.gltf";
+            return rig.TryAsync(command, args);
+        }
+
+        foreach (var at in new double[][] { [], [5, 2], [5, 2, 1, 0] })
+            Assert.Equal("editor.invalid_args", (await AtAsync(at)).Code);
+        Assert.Single((await rig.Main.IndexAsync()).Order);
+
+        Assert.True((await AtAsync(5, 2, 1)).Ok);
+        var made = Assert.Single(rig.Selection.Current.Ids);
+        Assert.Equal("[5,2,1]", (await rig.ComponentAsync(made, "icicle.Transform"))!["translation"]!.ToJsonString());
     }
 
     [Fact]

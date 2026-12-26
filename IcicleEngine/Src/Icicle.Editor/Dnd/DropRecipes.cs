@@ -33,9 +33,9 @@ public static class DropRecipes
 
     /// <summary>
     /// Builds the initial ECS component table for placing an asset of <paramref name="assetKind"/>
-    /// at <c>(x, y, z)</c>, or <see langword="null"/> when the kind is not placeable.
+    /// at the point <paramref name="at"/> (the origin when left out), or <see langword="null"/> when the kind is not placeable.
     /// </summary>
-    public static JsonObject? Build(string assetKind, string assetPath, double x, double y, double z)
+    public static JsonObject? Build(string assetKind, string assetPath, JsonNode? at)
     {
         ArgumentNullException.ThrowIfNull(assetPath);
         if (!ByAssetKind.TryGetValue(assetKind, out var target))
@@ -45,7 +45,7 @@ public static class DropRecipes
         {
             ["icicle.Transform"] = new JsonObject
             {
-                ["translation"] = new JsonArray(x, y, z),
+                ["translation"] = at?.DeepClone() ?? new JsonArray(0.0, 0.0, 0.0),
             },
             [target.Component] = new JsonObject
             {
