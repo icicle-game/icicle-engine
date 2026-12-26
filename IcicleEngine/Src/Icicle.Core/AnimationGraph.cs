@@ -1276,13 +1276,7 @@ public static class AnimationGraphRuntime
                             throw new InvalidOperationException($"AnimationController on {entities[row]} has non-finite parameter \"{graph.Parameters[i].Name}\" = {p[i].ToString(CultureInfo.InvariantCulture)}.");
                     }
 
-                    if (ctrl.StateIndex < 0 || ctrl.StateIndex >= graph.States.Count)
-                    {
-                        for (var i = 0; i < graph.Parameters.Count; i++)
-                        {
-                            if (p[i] == 0f) p[i] = graph.Parameters[i].DefaultValue;
-                        }
-                    }
+                    for (var i = 0; i < graph.Parameters.Count; i++) p[i] = ctrl.ParamIn(graph, i);
 
                     var consumedTriggers = 0u;
 
@@ -1332,7 +1326,8 @@ public static class AnimationGraphRuntime
                         stateTime,
                         transTime,
                         transDur,
-                        p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
+                        p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7],
+                        ctrl.SetParams);
                     cCol.Set(row, in next);
                 }
             });
@@ -1913,17 +1908,7 @@ public static class AnimationGraphRuntime
                 throw IcicleError.InvalidParams("value", $"{paramDef.Type.ToWireName()} parameter \"{paramName}\" requires true, false, 0 or 1");
             }
 
-            if (ctrl.StateIndex < 0 || ctrl.StateIndex >= graph.States.Count)
-            {
-                ctrl = ctrl with { StateIndex = graph.DefaultStateIndex, NextStateIndex = -1 };
-                for (var i = 0; i < graph.Parameters.Count; i++)
-                {
-                    if (ctrl.GetParam(i) == 0f) ctrl = ctrl.WithParam(i, graph.Parameters[i].DefaultValue);
-                }
-            }
-
-            var updated = ctrl.WithParam(paramIdx, written);
-            world.Insert(e, AnimationComponents.AnimationController.Init(updated));
+            world.Insert(e, AnimationComponents.AnimationController.Init(ctrl.WithParam(paramIdx, written)));
 
             return new JsonObject
             {
@@ -1969,7 +1954,7 @@ public static class AnimationGraphRuntime
                 for (var i = 0; i < graph.Parameters.Count; i++)
                 {
                     var pd = graph.Parameters[i];
-                    var rawVal = ctrl.StateIndex < 0 && ctrl.GetParam(i) == 0f ? pd.DefaultValue : ctrl.GetParam(i);
+                    var rawVal = ctrl.ParamIn(graph, i);
                     paramObj[pd.Name] = pd.Type == AnimationParameterType.Float
                         ? JsonValue.Create((double)rawVal)
                         : JsonValue.Create(rawVal != 0f);
@@ -2018,9 +2003,7 @@ public static class AnimationGraphRuntime
                     var lWeight = stored
                         ? layers.StoredWeight(l)
                         : (lDef.WeightParamIndex >= 0
-                            ? Math.Clamp(ctrl.StateIndex < 0 && ctrl.GetParam(lDef.WeightParamIndex) == 0f
-                                ? graph.Parameters[lDef.WeightParamIndex].DefaultValue
-                                : ctrl.GetParam(lDef.WeightParamIndex), 0f, 1f)
+                            ? Math.Clamp(ctrl.ParamIn(graph, lDef.WeightParamIndex), 0f, 1f)
                             : lDef.Weight);
                     var lBlendMode = (stored ? (AnimationLayerBlendMode)layers.BlendMode(l) : lDef.BlendMode).ToWireName();
 

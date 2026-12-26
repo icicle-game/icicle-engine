@@ -207,8 +207,7 @@ public sealed class DesktopHostTests
             return (off, b.Length);
         }
         var wMain = AddStr("main");
-        var codeA = AddStr("KeyA");
-        var keyA = AddStr("a");
+        var layoutName = AddStr("ß");
         var txt = AddStr("你好");
         var imeTxt = AddStr("ni");
         var p1 = AddStr("/tmp/1.glb");
@@ -218,7 +217,7 @@ public sealed class DesktopHostTests
         [
             new() { Kind = (byte)IcicleDesktopEventKind.Pointer, Phase = 1, Flags = 1, PointerId = 2, Button = 0, Buttons = 1, Modifiers = 3, WindowOffset = wMain.Off, WindowLength = wMain.Len, X = 10, Y = 20, Dx = 1.5, Dy = -2.5 },
             new() { Kind = (byte)IcicleDesktopEventKind.Wheel, Modifiers = 2, WindowOffset = wMain.Off, WindowLength = wMain.Len, X = 5, Y = 6, Dx = 0, Dy = 1.25 },
-            new() { Kind = (byte)IcicleDesktopEventKind.Key, Phase = 0, Flags = 1, Modifiers = 1, WindowOffset = wMain.Off, WindowLength = wMain.Len, Str1Offset = codeA.Off, Str1Length = codeA.Len, Str2Offset = keyA.Off, Str2Length = keyA.Len },
+            new() { Kind = (byte)IcicleDesktopEventKind.Key, Phase = 0, Flags = 1, PointerId = 65, Button = 38, Modifiers = 1, WindowOffset = wMain.Off, WindowLength = wMain.Len, Str1Offset = layoutName.Off, Str1Length = layoutName.Len },
             new() { Kind = (byte)IcicleDesktopEventKind.Text, WindowOffset = wMain.Off, WindowLength = wMain.Len, Str1Offset = txt.Off, Str1Length = txt.Len },
             new() { Kind = (byte)IcicleDesktopEventKind.Ime, Phase = 1, Flags = 2, PointerId = 2, WindowOffset = wMain.Off, WindowLength = wMain.Len, Str1Offset = imeTxt.Off, Str1Length = imeTxt.Len },
             new() { Kind = (byte)IcicleDesktopEventKind.Focus, Flags = 0, WindowOffset = wMain.Off, WindowLength = wMain.Len },
@@ -398,20 +397,11 @@ public sealed class DesktopHostTests
     }
 
     [Fact]
-    public void DesktopAudio_HeadlessNull_DecodesOggVorbisAndThrowsOnUndecodableClipOrUnknownVoiceClip()
+    public void DesktopAudio_HeadlessNull_DecodesOggVorbis()
     {
-        var addon = DesktopNativeAddon.Load();
-        using var audio = DesktopAudio.Create(addon, headlessNull: true);
-        Assert.NotNull(audio);
-
-        var ogg = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Tone.ogg"));
-        audio.LoadClip(1, ogg, AudioFormat.Ogg);
+        using var audio = DesktopAudio.Create(DesktopNativeAddon.Load(), headlessNull: true)!;
+        audio.LoadClip(1, File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Tone.ogg")), AudioFormat.Ogg);
         audio.PlayVoice(10, new AudioVoiceParams(1, 1f, 1f, false, 0f, false));
-
-        var load = Assert.Throws<InvalidOperationException>(() => audio.LoadClip(2, [1, 2, 3, 4], AudioFormat.Ogg));
-        Assert.Contains("clip 2", load.Message, StringComparison.Ordinal);
-        var play = Assert.Throws<InvalidOperationException>(() => audio.PlayVoice(11, new AudioVoiceParams(2, 1f, 1f, false, 0f, false)));
-        Assert.Contains("voice 11", play.Message, StringComparison.Ordinal);
     }
 
     [Fact]

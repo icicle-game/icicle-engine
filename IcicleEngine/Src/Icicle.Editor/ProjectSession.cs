@@ -183,57 +183,56 @@ public sealed class ProjectController
     private string? _hovered;
     private bool _publishing;
     private string? _lastPublishedDir;
-    private bool _recentUnreadable;
+    private readonly EditorFile _recentFile;
 
     public ProjectController(IProjectsHost host)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _template = host.Session.Templates.Count > 0 ? host.Session.Templates[0].Slug : "3d";
+        _recentFile = new EditorFile(new EditorFileOptions(
+            "recent.toml",
+            () => EditorFileStore.Of(host.Preferences, PreferenceFile.Recent),
+            ReadRecent,
+            () => new JsonObject
+            {
+                ["projects"] = new JsonArray([.. _recent.Select(static p => new JsonObject { ["path"] = p.Path, ["opened"] = p.Opened })]),
+            },
+            host.Toast,
+            static m => m.Get(I18nKeys.SettingsRecentUnreadable)));
     }
 
     public bool IsPublishing => _publishing;
     public string? LastPublishedDir => _lastPublishedDir;
 
-    /// <summary>
-    /// Loads <c>recent.toml</c>, records any currently open project first, and probes path existence.
-    /// An unreadable file is reported and never written over; the list then lives in memory only.
-    /// </summary>
+    /// <summary>Reads <c>recent.toml</c>, puts any currently open Project first, and probes path existence.</summary>
     public async Task LoadAsync()
     {
-        JsonObject doc;
-        _recentUnreadable = false;
-        try
-        {
-            doc = _host.Preferences is not null
-                ? await _host.Preferences.ReadSettingsAsync(PreferenceFile.Recent)
-                : new JsonObject();
-        }
-        catch (Exception ex)
-        {
-            _recentUnreadable = true;
-            _host.Toast(new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.SettingsRecentUnreadable), Detail: ex.Message));
-            doc = new JsonObject();
-        }
-
         _recent.Clear();
-        if (doc["projects"] is JsonArray arr)
-        {
-            foreach (var item in arr)
-            {
-                if (_recent.Count >= MaxRecent) break;
-                if (item is JsonObject obj &&
-                    JsonNodeHelpers.TryGetString(obj["path"], out var path) &&
-                    JsonNodeHelpers.TryGetString(obj["opened"], out var opened))
-                {
-                    _recent.Add(new RecentProject(path, opened));
-                }
-            }
-        }
-
+        await _recentFile.LoadAsync();
         if (_host.Current() is { } current)
             Remember(current);
 
         await LookAsync();
+    }
+
+    /// <inheritdoc cref="EditorFile.FlushAsync"/>
+    public Task FlushAsync() => _recentFile.FlushAsync();
+
+    // A Project opened while the file was read stays in front.
+    private void ReadRecent(JsonObject doc)
+    {
+        if (doc["projects"] is not JsonArray projects) return;
+        foreach (var item in projects)
+        {
+            if (_recent.Count >= MaxRecent) break;
+            if (item is JsonObject obj &&
+                JsonNodeHelpers.TryGetString(obj["path"], out var path) &&
+                JsonNodeHelpers.TryGetString(obj["opened"], out var opened) &&
+                !_recent.Exists(p => string.Equals(p.Path, path, StringComparison.Ordinal)))
+            {
+                _recent.Add(new RecentProject(path, opened));
+            }
+        }
     }
 
     /// <summary>Records an initial open failure for <paramref name="path"/> shown on the Start Screen.</summary>
@@ -832,7 +831,7 @@ public sealed class ProjectController
                 var at = ((JsonObject)args!)["path"]!.GetValue<string>();
                 _recent.RemoveAll(p => string.Equals(p.Path, at, StringComparison.Ordinal));
                 if (string.Equals(_hovered, at, StringComparison.Ordinal)) _hovered = null;
-                Save();
+                _recentFile.Save();
                 _host.Rebuild();
                 return Task.FromResult<JsonNode?>(null);
             })
@@ -864,22 +863,6 @@ public sealed class ProjectController
             !string.Equals(p.Path, current, StringComparison.Ordinal));
     }
 
-    private void Save()
-    {
-        if (_host.Preferences is null || _recentUnreadable) return;
-        var arr = new JsonArray();
-        foreach (var p in _recent)
-        {
-            arr.Add((JsonNode)new JsonObject
-            {
-                ["path"] = p.Path,
-                ["opened"] = p.Opened,
-            });
-        }
-        var doc = new JsonObject { ["projects"] = arr };
-        EditorAsync.Track(_host.Preferences.WriteSettingsAsync(doc, PreferenceFile.Recent), "projects.save_recent");
-    }
-
     private async Task LookAsync()
     {
         IReadOnlyList<bool> there;
@@ -901,7 +884,7 @@ public sealed class ProjectController
         if (_recent.Count > MaxRecent)
             _recent.RemoveRange(MaxRecent, _recent.Count - MaxRecent);
         _found[path] = true;
-        Save();
+        _recentFile.Save();
     }
 
     private async Task OpenInternalAsync(string path, StartProblemLocation at)

@@ -45,7 +45,7 @@ public sealed class McpForwardingTests : IDisposable
         var bundle = new PluginGroup("game.bundle", [opt, main]);
         var root = new PluginDefinition("game.root", requires: [bundle]);
 
-        var inputs = new McpAppInputs
+        var inputs = new AppLaunchInputs
         {
             GamePlugin = root,
             Mode = AppMode.Edit,
@@ -154,7 +154,7 @@ public sealed class McpForwardingTests : IDisposable
             Project = _dummyGameFile,
             Input = input,
             Output = output,
-            App = new McpAppInputs
+            App = new AppLaunchInputs
             {
                 GamePlugin = root,
                 Mode = AppMode.Edit,

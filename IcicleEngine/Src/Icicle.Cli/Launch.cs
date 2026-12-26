@@ -10,35 +10,6 @@ using UiThemes = Icicle.UI.Tokens.Themes;
 
 namespace Icicle.Cli;
 
-public sealed record ParsedAppFlags(
-    AppMode? Mode = null,
-    IReadOnlyList<string>? Without = null,
-    IReadOnlyDictionary<string, JsonObject>? Configure = null,
-    string? ScenePath = null,
-    string? AssetsDir = null,
-    uint? Seed = null,
-    ExecutorMode? ExecutorMode = null,
-    int? Threads = null,
-    GpuAdapterPreference? Adapter = null,
-    bool Baked = false)
-{
-    public AppLaunchInputs ToLaunchInputs(string? gamePath, GpuAdapterPreference defaultAdapter = GpuAdapterPreference.Software) =>
-        new()
-        {
-            GamePath = gamePath,
-            ScenePath = ScenePath,
-            AssetsDir = AssetsDir,
-            Mode = Mode ?? AppMode.Play,
-            Without = Without,
-            Configure = Configure,
-            ExecutorMode = ExecutorMode,
-            Threads = Threads,
-            Seed = Seed ?? 0u,
-            GpuAdapter = Adapter ?? defaultAdapter,
-            Baked = Baked ? true : null,
-        };
-}
-
 public sealed record StudioLaunch(
     string? Theme = null,
     string? Density = null,
@@ -125,26 +96,6 @@ public static partial class Launch
         new("stress-ui-animation", IconName.Avatar),
     ];
 
-    public static IReadOnlyList<FlagSpec> AppFlags { get; } =
-    [
-        new("mode", "Runs Simulation Systems in play only", "edit|play"),
-        new("without", "Leaves a Plugin out", "<plugin>", Multiple: true),
-        new("config", "A Plugin's config", "<plugin>=<JSON object>", Multiple: true),
-        new("configure", "Alias for --config", "<plugin>=<JSON object>", Multiple: true, AliasOf: "config"),
-    ];
-
-    public static IReadOnlyList<FlagSpec> StartFlags { get; } =
-    [
-        .. AppFlags,
-        LaunchFlags.Scene,
-        new("assets", "The directory of the assets, from the working directory; the Project's by default", "<dir>"),
-        new("baked", "Requires pre-packaged content/*.icpak archives", IsBoolean: true),
-        new("seed", "The random seed; 0 by default", "<n>"),
-        LaunchFlags.Executor,
-        LaunchFlags.Threads,
-        LaunchFlags.Adapter,
-    ];
-
     public static IReadOnlyList<FlagSpec> HttpFlags { get; } =
     [
         new("http", "Serves the Inspection Protocol on this machine; port 15710 by default, 0 picks a free one", "[[host:]port]"),
@@ -161,7 +112,7 @@ public static partial class Launch
 
     public static IReadOnlyList<FlagSpec> RunFlags { get; } =
     [
-        .. StartFlags,
+        .. LaunchFlags.Start,
         new("frames", "Steps to run; the Run Script's last frame by default, or 1", "<n>"),
         new("dt", "Seconds per Step; 1/60 by default", "<seconds>"),
         new("script", "A Run Script", "<file>"),
@@ -179,14 +130,14 @@ public static partial class Launch
 
     public static IReadOnlyList<FlagSpec> ServeFlags { get; } =
     [
-        .. StartFlags,
+        .. LaunchFlags.Start,
         .. HttpFlags,
         new("stdio", "Serves over stdio, as without --http", IsBoolean: true),
     ];
 
     public static IReadOnlyList<FlagSpec> DesktopFlags { get; } =
     [
-        .. StartFlags,
+        .. LaunchFlags.Start,
         .. LaunchFlags.Window,
         .. HttpFlags,
         new("record", "Records Play input, timing and World Hashes in a Run Script", "<file.run>"),
@@ -194,7 +145,7 @@ public static partial class Launch
 
     public static IReadOnlyList<FlagSpec> HeadlessEditorFlags { get; } =
     [
-        .. StartFlags,
+        .. LaunchFlags.Start,
         .. HttpFlags,
         .. StudioFlags,
         new("serve", "Serves the Editor over HTTP without a window, so it takes no window flags", IsBoolean: true),
@@ -223,7 +174,7 @@ public static partial class Launch
 
     public static IReadOnlyList<FlagSpec> SchemaFlags { get; } =
     [
-        .. AppFlags,
+        .. LaunchFlags.App,
         new("out", "Writes the schema JSON to a file instead of stdout", "<file>"),
     ];
 
@@ -296,7 +247,7 @@ public static partial class Launch
 
     public static IReadOnlyList<FlagSpec> BenchFlags { get; } =
     [
-        .. StartFlags,
+        .. LaunchFlags.Start,
         new("suite", "Micro-benchmark id, category prefix (e.g. ecs, physics, importer, ui, text), or all", "<name|all>", Multiple: true),
         new("templates", "Stress Project Template slug (comma-separated) or all", "<slug|all>", Multiple: true),
         new("tier", "Pressure tier: smoke, heavy or extreme; smoke by default", "smoke|heavy|extreme"),
@@ -402,27 +353,10 @@ public static partial class Launch
         return new ImageTolerance(threshold, ratio);
     }
 
-    public static ParsedAppFlags ParseAppFlags(ParsedFlagBag bag)
-    {
-        var threads = CliFlagParser.ParseThreads(bag.GetString("threads"));
-        return new ParsedAppFlags(
-            Mode: CliFlagParser.ParseMode(bag.GetString("mode")),
-            Without: bag.GetList("without"),
-            Configure: CliFlagParser.ParseConfigs(bag.GetList("config")),
-            ScenePath: bag.GetString("scene"),
-            AssetsDir: bag.GetString("assets"),
-            Seed: CliFlagParser.ParseSeed(bag.GetString("seed")),
-            ExecutorMode: CliFlagParser.ParseExecutorMode(bag.GetString("executor"), threads),
-            Threads: threads,
-            Adapter: CliFlagParser.ParseAdapter(bag.GetString("adapter")),
-            Baked: bag.GetBool("baked"));
-    }
-
     public static ParsedRunCommand ParseRun(IReadOnlyList<string> args)
     {
         var bag = CliFlagParser.ParseArgs(args, RunFlags);
-        var app = ParseAppFlags(bag);
-        var game = GameOf(bag.Positionals);
+        var launch = LaunchFlags.ParseStart(bag, GameOf(bag.Positionals));
         var hashEvery = CliFlagParser.WholeInt32("hash-every", bag.GetString("hash-every"));
         if (hashEvery == 0)
             throw CliFlagParser.UsageError("--hash-every must be at least 1.");
@@ -434,7 +368,7 @@ public static partial class Launch
 
         var options = new RunOptions
         {
-            Launch = app.ToLaunchInputs(game),
+            Launch = launch,
             Frames = CliFlagParser.WholeInt32("frames", bag.GetString("frames")),
             Dt = dt,
             ScriptPath = bag.GetString("script"),
@@ -458,7 +392,7 @@ public static partial class Launch
         var http = ParseHttp(bag);
         if (stdio && http is not null)
             throw CliFlagParser.UsageError("Pick one of --stdio and --http.");
-        var app = ParseAppFlags(bag).ToLaunchInputs(GameOf(bag.Positionals));
+        var app = LaunchFlags.ParseStart(bag, GameOf(bag.Positionals));
         return new ParsedServeCommand(app, http, bag.GetBool("read-only"));
     }
 
@@ -476,7 +410,7 @@ public static partial class Launch
             game = GameOf(bag.Positionals);
         }
 
-        var app = ParseAppFlags(bag).ToLaunchInputs(game, defaultAdapter: GpuAdapterPreference.Hardware);
+        var app = LaunchFlags.ParseStart(bag, game, defaultAdapter: GpuAdapterPreference.Hardware);
         var window = LaunchFlags.ParseWindow(bag);
         var record = bag.GetString("record");
         if (record is not null && (!record.EndsWith(".run", StringComparison.OrdinalIgnoreCase) || app.Mode != AppMode.Play))
@@ -502,10 +436,11 @@ public static partial class Launch
             ? new HttpServeOptions(InspectionTransport.DefaultHttpPort, readOnly)
             : (noHttp || (window?.Headless ?? false) ? null : new HttpServeOptions(0, readOnly));
 
-        var parsedApp = ParseAppFlags(bag);
-        var defaultAdapter = isServe ? GpuAdapterPreference.Software : GpuAdapterPreference.Hardware;
-        var launchInputs = (parsedApp with { Mode = parsedApp.Mode ?? AppMode.Edit })
-            .ToLaunchInputs(ProjectDirOf(bag.Positionals), defaultAdapter);
+        var launchInputs = LaunchFlags.ParseStart(
+            bag,
+            ProjectDirOf(bag.Positionals),
+            AppMode.Edit,
+            isServe ? GpuAdapterPreference.Software : GpuAdapterPreference.Hardware);
 
         var studio = await ParseStudioAsync(bag, configDir, cancellationToken).ConfigureAwait(false);
         return new EditorLaunch(launchInputs, http ?? defaultHttp, readOnly, studio, window);

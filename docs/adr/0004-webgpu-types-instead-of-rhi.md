@@ -23,3 +23,7 @@ Capability Tier 在设备创建时确定，并且可以通过配置强制降级�
 bindless 或 multi-draw 正式发布时，改动只落在 GPU Session 的 tier 辅助函数和 T2 的 Pass 变体里；别的地方没有被包装，也就不用跟着改。将来 WebGPU 支持跨线程共享设备时，它以 WebGPU API 的形式出现，不需要改引擎的抽象层。
 
 GPU Session 后来还接管了派生 GPU 对象的 lifetime，这不是 RHI：它没有新包装任何 WebGPU 类型，只决定对象什么时候释放。一种是 session 级共享对象，每个 session 按类型只建一份，session 结束时按创建的逆序释放。另一种是建在某个 buffer 或 texture 上的 view、bind group，这个资源被销毁时随之释放。在 Render Feature 里各自维护的静态表、锁和存活扫描因此收进了同一处。
+
+WebGPU 规范没有“已释放的对象”，因为 JavaScript 靠垃圾回收；C# 里 GPU 对象要显式 `Dispose`，用错了必须有一个答案。这个答案写在 `Icicle.Gpu` 的 `GpuObject` 里，桌面（wgpu-native）与浏览器两个 adapter 造出的对象都继承它：使用已释放的对象抛 `ObjectDisposedException`。设备已丢失、销毁或释放时例外：对象在使用者手里失效是正常的，所以这时任何调用都不再到达 GPU，新造的对象也是空的。默认视图与 pipeline 的 bind group layout 由所有调用者共用，随父对象一起释放，这也由 `Icicle.Gpu` 负责。原先桌面 adapter 静默丢弃这类调用，陈旧的 bind group 会让 pass 沿用上一个而没有任何报告；浏览器 adapter 则在回放中途抛错并丢掉整帧。`GpuContractTests` 用同一套测试检查两个 adapter。
+
+设备只有一个错误作用域栈，而 Editor 与 Game 的 App 共用一个设备，所以桌面 adapter 让每次“压入作用域、创建、弹出”连续完成，中间不让别的线程插入；着色器代码里的错误只从 `GetCompilationInfoAsync` 得到，不进入调用者的作用域。

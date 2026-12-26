@@ -78,8 +78,8 @@ public sealed class GameplayRecordingTests
         var input = app.World.GetObjectResource<InputFrameStore>(HostInputPlugin.InputFrame)!;
         var recording = new GameplayRecorder(app, seed: 17);
         input.Queue([
-            new KeyInputEvent("main", KeyPhase.Down, "ArrowUp", "private-key"),
-            new KeyInputEvent("main", KeyPhase.Up, "ArrowUp", "private-key"),
+            new KeyInputEvent("main", KeyPhase.Down, "KeyE", "é"),
+            new KeyInputEvent("main", KeyPhase.Up, "KeyE", "é"),
             new TextInputEvent("main", "private-text"),
             new ImeInputEvent("main", ImePhase.Commit, "private-ime"),
             new DropInputEvent("main", 1, 2, ["private-file"]),
@@ -101,8 +101,8 @@ public sealed class GameplayRecordingTests
         var runner = new ScriptRunner(play, restored);
         await runner.StepFrameAsync();
         Assert.Collection(frames.Events,
-            e => Assert.Equal(KeyPhase.Down, Assert.IsType<KeyInputEvent>(e).Phase),
-            e => Assert.Equal(KeyPhase.Up, Assert.IsType<KeyInputEvent>(e).Phase));
+            e => Assert.Equal(new KeyInputEvent("main", KeyPhase.Down, "KeyE", "é"), e),
+            e => Assert.Equal(new KeyInputEvent("main", KeyPhase.Up, "KeyE", "é"), e));
         await runner.StepFrameAsync();
         Assert.Equal(.03125, play.Clock.UnscaledDelta);
         Assert.Equal(4, Assert.IsType<GamepadInputEvent>(Assert.Single(frames.Events)).GamepadId);

@@ -642,9 +642,7 @@ ICICLE_API int32_t icicle_desktop_poll_events_bin(
       if (kind == ICICLE_EV_NONE) continue;
       ++totalEvents;
       totalText += e.window.size();
-      if (kind == ICICLE_EV_KEY) {
-        totalText += e.code.size() + e.key.size();
-      } else if (kind == ICICLE_EV_TEXT || kind == ICICLE_EV_IME) {
+      if (kind == ICICLE_EV_KEY || kind == ICICLE_EV_TEXT || kind == ICICLE_EV_IME) {
         totalText += e.text.size();
       }
     }
@@ -716,9 +714,10 @@ ICICLE_API int32_t icicle_desktop_poll_events_bin(
         case ICICLE_EV_KEY:
           rec.phase = (e.phase == "up") ? 1 : 0;
           rec.flags = e.repeat ? 1 : 0;
+          rec.pointerId = e.glfwKey;
+          rec.button = e.scancode;
           rec.modifiers = e.modifiers;
-          appendUtf8(e.code, outTextBuf, txtPos, rec.str1Offset, rec.str1Length);
-          appendUtf8(e.key, outTextBuf, txtPos, rec.str2Offset, rec.str2Length);
+          appendUtf8(e.text, outTextBuf, txtPos, rec.str1Offset, rec.str1Length);
           break;
         case ICICLE_EV_TEXT:
           appendUtf8(e.text, outTextBuf, txtPos, rec.str1Offset, rec.str1Length);

@@ -838,12 +838,8 @@ public static class BenchRunner
                 "Specify a Project/Game path, --suite <name|all>, --templates <slug|all>, or --list.");
         }
 
-        var appFlags = Launch.ParseAppFlags(bag);
-        var adapter = appFlags.Adapter ?? GpuAdapterPreference.Software;
-        var threads = appFlags.Threads;
-        var execMode = appFlags.ExecutorMode ?? ExecutorMode.Auto;
-        var seed = appFlags.Seed ?? 0u;
-        var appMode = appFlags.Mode ?? AppMode.Play;
+        var app = opts.Equip(LaunchFlags.ParseStart(bag, gamePath: null));
+        app = app with { ExecutorMode = app.ExecutorMode ?? ExecutorMode.Auto };
 
         var results = new List<BenchCaseResult>();
         string? gpuVendor = null;
@@ -856,7 +852,7 @@ public static class BenchRunner
             foreach (var spec in selected)
             {
                 ct.ThrowIfCancellationRequested();
-                results.Add(spec.Run(tier, warmup, iterations, threads, ct));
+                results.Add(spec.Run(tier, warmup, iterations, app.Threads, ct));
             }
         }
 
@@ -896,27 +892,9 @@ public static class BenchRunner
         foreach (var (id, path) in projectTargets)
         {
             ct.ThrowIfCancellationRequested();
-            var launch = new AppLaunchInputs
-            {
-                GamePath = path,
-                ScenePath = appFlags.ScenePath,
-                AssetsDir = appFlags.AssetsDir,
-                Mode = appMode,
-                Without = appFlags.Without,
-                Configure = appFlags.Configure,
-                ExecutorMode = execMode,
-                Threads = threads,
-                Seed = seed,
-                GpuAdapter = adapter,
-                Baked = appFlags.Baked ? true : null,
-                ExtraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default,
-                WrapHost = opts.WrapHost,
-                Gpu = opts.Gpu,
-            };
-
             var (caseRes, devInfo) = await RunProjectAsync(
                 id,
-                launch,
+                app with { GamePath = path },
                 dt,
                 tier,
                 warmup ?? defaultWarmup,
@@ -933,9 +911,9 @@ public static class BenchRunner
             Format: BenchReport.FormatVersion,
             TimestampUtc: DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
             Tier: tier.ToSlug(),
-            Adapter: adapter == GpuAdapterPreference.Hardware ? "hardware" : "software",
-            Executor: execMode.ToString().ToLowerInvariant(),
-            Threads: threads,
+            Adapter: app.GpuAdapter == GpuAdapterPreference.Hardware ? "hardware" : "software",
+            Executor: app.ExecutorMode.ToString()!.ToLowerInvariant(),
+            Threads: app.Threads,
             Host: BenchHostInfo.Current(gpuVendor, gpuDevice, gpuTier),
             Cases: results);
 

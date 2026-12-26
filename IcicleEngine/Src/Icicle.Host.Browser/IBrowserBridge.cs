@@ -114,8 +114,13 @@ public interface IBrowserBridge
     string AudioGetState(int audioId);
     int AudioGetSampleRate(int audioId);
     void AudioLoadClip(int audioId, int clipId, ReadOnlySpan<byte> bytes);
+
+    /// <summary>The next failed decode as "clipId error", or null.</summary>
+    string? AudioTakeClipFailure(int audioId);
     void AudioUnloadClip(int audioId, int clipId);
-    void AudioPlayVoice(
+
+    /// <summary>False when the clip is not loaded.</summary>
+    bool AudioPlayVoice(
         int audioId,
         int voiceId,
         int clipId,

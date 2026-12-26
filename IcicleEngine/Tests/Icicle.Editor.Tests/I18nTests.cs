@@ -19,7 +19,7 @@ public sealed class I18nTests
         ("profiler", 13),
         ("dock", 35),
         ("menus", 10),
-        ("commands", 203),
+        ("commands", 204),
         ("descriptions", 220),
         ("settings", 55),
         ("palette", 7),
@@ -43,7 +43,7 @@ public sealed class I18nTests
         ("vfxParams", 54),
         ("animGraph", 72),
         ("components", 77),
-        ("inspectorFields", 312),
+        ("inspectorFields", 313),
     ];
 
     [Fact]

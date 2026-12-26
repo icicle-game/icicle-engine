@@ -29,7 +29,7 @@ public sealed record VfxGraphOptions(
     Action<EditorToast> Toast,
     Action Rebuild,
     Func<double> Now,
-    ILayoutStore? Store = null,
+    Func<ILayoutStore?>? Store = null,
     Func<CommandContext, string, string?, string?, Task<(bool Picked, string? Ref)>>? PickAssetAsync = null,
     Func<string, string, Task<string?>>? RefFromTextAsync = null,
     Func<ShownAsset, string, IReadOnlyList<MenuEntry>>? AssetMenuEntries = null,
@@ -429,6 +429,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             Toast: options.Toast,
             Switching: () =>
             {
+                options.Surface()?.EndText(PanelIds.VfxGraph);
                 EditorAsync.Track(_gestures.CancelAsync(), "vfx.cancel_gestures");
                 _selection = Selection<string>.Empty;
                 _selectedWire = null;
@@ -479,6 +480,9 @@ public sealed class VfxGraphPanel : IEditorPanel
         _hoverPin = null;
         return _session.OpenedAsync();
     }
+
+    /// <inheritdoc />
+    public Task FlushAsync() => _session.FlushAsync();
 
     private AssetDocument<JsonObject>? Open => _session.Open;
 

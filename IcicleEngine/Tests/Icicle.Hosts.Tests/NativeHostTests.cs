@@ -674,7 +674,7 @@ public sealed class NativeHostTests : IDisposable
             new JsonObject
             {
                 ["op"] = "spawn",
-                ["id"] = "hero",
+                ["sceneId"] = "hero",
                 ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = 10 } },
             }));
 
@@ -771,7 +771,7 @@ public sealed class NativeHostTests : IDisposable
         await main.ApplyWorldOpsAsync(new JsonArray(new JsonObject
         {
             ["op"] = "spawn",
-            ["id"] = "probe",
+            ["sceneId"] = "probe",
             ["components"] = new JsonObject { ["test.Probe"] = "x" },
         }));
 
@@ -795,7 +795,7 @@ public sealed class NativeHostTests : IDisposable
     private static JsonArray CounterEntity(string id, double value) => new(new JsonObject
     {
         ["op"] = "spawn",
-        ["id"] = id,
+        ["sceneId"] = id,
         ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = value } },
     });
 
@@ -835,7 +835,7 @@ public sealed class NativeHostTests : IDisposable
             new JsonObject
             {
                 ["op"] = "spawn",
-                ["id"] = "unit",
+                ["sceneId"] = "unit",
                 ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = 7 } },
             }));
         var beforeInfo = (await client.AppInfoAsync())!.AsObject();
@@ -968,6 +968,39 @@ public sealed class NativeHostTests : IDisposable
         Assert.Contains(app.Registry.GetEntries(ComponentDefinition.Kind), static e => e.Value.Id == "game.Unit");
     }
 
+    [Theory]
+    [InlineData("public float Speed { get; set; }", "ICICLE006", "Speed")]
+    [InlineData("public float Speed; public int Level { get; init; }", "ICICLE006", "Level")]
+    [InlineData("[IcicleField(Default = 1f)] public Vector3 Heading;", "ICICLE007", "Heading")]
+    [InlineData("[IcicleField(Default = new float[] { 1f, 2f })] public Vector3 Heading;", "ICICLE007", "Heading")]
+    [InlineData("[IcicleField(Default = new float[] { 1f })] public float Speed;", "ICICLE007", "Speed")]
+    [InlineData("[IcicleField(Default = \"fast\")] public float Speed;", "ICICLE007", "Speed")]
+    [InlineData("[IcicleField(Default = 1.5)] public int Level;", "ICICLE007", "Level")]
+    [InlineData("[IcicleField(Default = -1)] public uint Level;", "ICICLE007", "Level")]
+    [InlineData("[IcicleField(Default = 1)] public bool On;", "ICICLE007", "On")]
+    public void RoslynGameLoader_ReportsWhatAComponentStructCannotDeclare(string member, string id, string name)
+    {
+        var dir = MakeDir("component-diagnostics");
+        var file = Path.Combine(dir, "Game.cs");
+        File.WriteAllText(file, $$"""
+            using System.Numerics;
+            using Icicle.Core;
+
+            [IcicleComponent("game.Unit")]
+            public partial struct Unit { {{member}} }
+
+            public static class Game
+            {
+                public static IPlugin CreatePlugin() => new PluginDefinition("game.unit", register: [Unit.Definition]);
+            }
+            """);
+
+        var error = Assert.Throws<IcicleError>(() => RoslynGameLoader.Load(GameSource.OfFile(file), revision: 1));
+
+        Assert.Contains(id, error.Message);
+        Assert.Contains($"'{name}'", error.Message);
+    }
+
     [Fact]
     public async Task RoslynGameLoader_HotReloadsV1ToV2_AndRecoversFromCompileError()
     {
@@ -1027,7 +1060,7 @@ public sealed class NativeHostTests : IDisposable
             new JsonObject
             {
                 ["op"] = "spawn",
-                ["id"] = "player",
+                ["sceneId"] = "player",
                 ["components"] = new JsonObject { ["demo.Score"] = new JsonObject { ["points"] = 10 } },
             }));
         await client.CallAsync("app.step", new JsonObject { ["frames"] = 1 });
@@ -1599,7 +1632,7 @@ public sealed class NativeHostTests : IDisposable
                 ["ops"] = new JsonArray(new JsonObject
                 {
                     ["op"] = "spawn",
-                    ["id"] = "e1",
+                    ["sceneId"] = "e1",
                     ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = 1 } },
                 }),
             }),
@@ -1610,7 +1643,7 @@ public sealed class NativeHostTests : IDisposable
                 ["ops"] = new JsonArray(new JsonObject
                 {
                     ["op"] = "spawn",
-                    ["id"] = "e1",
+                    ["sceneId"] = "e1",
                     ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = 99 } },
                 }),
             }),

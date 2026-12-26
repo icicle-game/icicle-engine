@@ -1964,6 +1964,20 @@ function writeInputBinStr(pos, value) {
   return pos + 4 + written;
 }
 
+// A phase is sent as its place in the list, which is its value in the engine's enum of that kind.
+const inputPhases = {
+  pointer: ["down", "move", "up", "cancel"],
+  key: ["down", "up"],
+  ime: ["start", "update", "commit", "cancel"],
+  touch: ["start", "move", "end", "cancel"],
+};
+
+function inputPhaseByte(ev) {
+  const at = inputPhases[ev.kind].indexOf(ev.phase);
+  if (at < 0) throw new Error(`A ${ev.kind} event has no phase "${ev.phase}".`);
+  return at;
+}
+
 export function encodeInputEventsBin(events) {
   let pos = 0;
   for (let i = 0; i < events.length; i++) {
@@ -1976,7 +1990,7 @@ export function encodeInputEventsBin(events) {
         pos = writeInputBinStr(pos, ev.window);
         const hasDelta = typeof ev.dx === "number" && typeof ev.dy === "number";
         ensureInputBin(pos, hasDelta ? 50 : 34);
-        inputBinBuf[pos++] = ev.phase === "down" ? 1 : ev.phase === "up" ? 2 : ev.phase === "cancel" ? 3 : 0;
+        inputBinBuf[pos++] = inputPhaseByte(ev);
         inputBinBuf[pos++] = hasDelta ? 1 : 0;
         inputBinDv.setInt32(pos, ev.pointerId ?? 1, true); pos += 4;
         inputBinDv.setFloat64(pos, ev.x ?? 0, true); pos += 8;
@@ -2007,7 +2021,7 @@ export function encodeInputEventsBin(events) {
         inputBinBuf[pos++] = 3;
         pos = writeInputBinStr(pos, ev.window);
         ensureInputBin(pos, 1);
-        inputBinBuf[pos++] = ev.phase === "up" ? 1 : 0;
+        inputBinBuf[pos++] = inputPhaseByte(ev);
         pos = writeInputBinStr(pos, ev.code);
         pos = writeInputBinStr(pos, ev.key);
         ensureInputBin(pos, 5);
@@ -2028,7 +2042,7 @@ export function encodeInputEventsBin(events) {
         pos = writeInputBinStr(pos, ev.window);
         const hasCursor = typeof ev.cursor === "number";
         ensureInputBin(pos, hasCursor ? 6 : 2);
-        inputBinBuf[pos++] = ev.phase === "start" ? 0 : ev.phase === "update" ? 1 : ev.phase === "commit" ? 2 : 3;
+        inputBinBuf[pos++] = inputPhaseByte(ev);
         inputBinBuf[pos++] = hasCursor ? 1 : 0;
         if (hasCursor) {
           inputBinDv.setInt32(pos, ev.cursor | 0, true); pos += 4;
@@ -2076,7 +2090,7 @@ export function encodeInputEventsBin(events) {
         inputBinBuf[pos++] = 9;
         pos = writeInputBinStr(pos, ev.window);
         ensureInputBin(pos, 21);
-        inputBinBuf[pos++] = ev.phase === "start" ? 0 : ev.phase === "move" ? 1 : ev.phase === "end" ? 2 : 3;
+        inputBinBuf[pos++] = inputPhaseByte(ev);
         inputBinDv.setInt32(pos, ev.touchId ?? 0, true); pos += 4;
         inputBinDv.setFloat64(pos, ev.x ?? 0, true); pos += 8;
         inputBinDv.setFloat64(pos, ev.y ?? 0, true); pos += 8;
@@ -2140,7 +2154,7 @@ export async function clipboardWriteText(text) {
 }
 
 // ---------------------------------------------------------------------------
-// Web Audio Bridge (lazy AudioContext, autoplay unlock, pendingPlays, HRTF)
+// Web Audio Bridge (lazy AudioContext, autoplay unlock, voices that wait for their decode, HRTF)
 // ---------------------------------------------------------------------------
 
 let nextAudioId = 1;
@@ -2151,10 +2165,11 @@ export function audioCreate() {
   let ctx = undefined;
   let masterGain = undefined;
   let closed = false;
-  const decodedClips = new Map();
-  const decodingClips = new Map();
+  const clips = new Map(); // clip id -> decoded data, null without an AudioContext
+  const loads = new Map(); // clip id -> the running decode of its latest data
+  const failures = new Map(); // clip id -> why its latest data did not decode, until taken
   const voices = new Map();
-  const pendingPlays = new Map();
+  const waiting = new Map(); // voice id -> { load, params }: started, but its data is still being decoded
 
   function getState() {
     if (closed) return "closed";
@@ -2183,7 +2198,7 @@ export function audioCreate() {
   }
 
   function stopVoice(voiceId) {
-    pendingPlays.delete(voiceId);
+    waiting.delete(voiceId);
     const active = voices.get(voiceId);
     if (!active) return;
     voices.delete(voiceId);
@@ -2195,36 +2210,37 @@ export function audioCreate() {
     } catch {}
   }
 
-  function startVoiceNow(voiceId, params, buffer) {
-    const audio = ensureContext();
-    if (!audio || !masterGain) return;
-    stopVoice(voiceId);
-    const source = audio.createBufferSource();
-    source.buffer = buffer;
-    source.loop = Boolean(params.loop);
-    source.playbackRate.value = Math.max(0.05, Number(params.pitch ?? 1));
-    const gain = audio.createGain();
-    gain.gain.value = Math.max(0, Number(params.gain ?? 1));
-    source.connect(gain);
-    let panner = undefined;
-    if (params.spatial) {
-      panner = audio.createPanner();
-      panner.panningModel = "HRTF";
-      panner.distanceModel = "inverse";
-      panner.refDistance = Math.max(0.001, Number(params.refDistance ?? 1));
-      panner.maxDistance = Math.max(panner.refDistance, Number(params.maxDistance ?? 100));
-      panner.rolloffFactor = Math.max(0, Number(params.rolloff ?? 1));
-      const pos = params.position ?? [0, 0, 0];
-      panner.positionX.value = pos[0];
-      panner.positionY.value = pos[1];
-      panner.positionZ.value = pos[2];
-      gain.connect(panner);
-      panner.connect(masterGain);
-    } else {
-      gain.connect(masterGain);
+  function applyVoice(voice, params) {
+    voice.gain.gain.value = Math.max(0, params.gain);
+    voice.source.playbackRate.value = Math.max(0.01, params.pitch);
+    voice.source.loop = params.loop;
+    if (params.spatial !== Boolean(voice.panner)) {
+      voice.gain.disconnect();
+      voice.panner?.disconnect();
+      voice.panner = params.spatial ? ctx.createPanner() : undefined;
+      if (voice.panner) {
+        voice.panner.panningModel = "HRTF";
+        voice.panner.distanceModel = "inverse";
+        voice.panner.connect(masterGain);
+      }
+      voice.gain.connect(voice.panner ?? masterGain);
     }
-    voices.set(voiceId, { source, gain, panner });
-    source.start(0, Math.max(0, Number(params.offset ?? 0)));
+    if (voice.panner) {
+      voice.panner.refDistance = Math.max(0.001, params.refDistance);
+      voice.panner.maxDistance = Math.max(voice.panner.refDistance, params.maxDistance);
+      voice.panner.rolloffFactor = Math.max(0, params.rolloff);
+      [voice.panner.positionX.value, voice.panner.positionY.value, voice.panner.positionZ.value] = params.position;
+    }
+  }
+
+  function startVoice(voiceId, params, buffer) {
+    const voice = { source: ctx.createBufferSource(), gain: ctx.createGain(), panner: undefined };
+    voice.source.buffer = buffer;
+    voice.source.connect(voice.gain);
+    voice.gain.connect(masterGain);
+    applyVoice(voice, params);
+    voices.set(voiceId, voice);
+    voice.source.start(0, Math.max(0, params.offset));
   }
 
   let background = false;
@@ -2246,58 +2262,54 @@ export function audioCreate() {
     getSampleRate: () => (closed ? 0 : Number(ctx?.sampleRate ?? 48000)),
     loadClip(clipId, bytes) {
       const audio = ensureContext();
-      if (!audio) return;
-      const copy = unsharedBytes(bytes).slice().buffer;
-      const task = audio
-        .decodeAudioData(copy)
-        .then((decoded) => {
-          if (closed) return;
-          decodedClips.set(clipId, decoded);
-          decodingClips.delete(clipId);
-          for (const [vid, pending] of [...pendingPlays]) {
-            if (pending.clipId === clipId) {
-              pendingPlays.delete(vid);
-              startVoiceNow(vid, pending, decoded);
-            }
-          }
-        })
-        .catch(() => {
-          decodingClips.delete(clipId);
-        });
-      decodingClips.set(clipId, task);
+      if (!audio) {
+        clips.set(clipId, null);
+        return;
+      }
+      const load = audio.decodeAudioData(unsharedBytes(bytes).slice().buffer);
+      loads.set(clipId, load);
+      failures.delete(clipId);
+      const finish = (buffer, error) => {
+        if (closed) return;
+        if (loads.get(clipId) === load) {
+          loads.delete(clipId);
+          if (buffer) clips.set(clipId, buffer);
+          else failures.set(clipId, error);
+        }
+        for (const [voiceId, voice] of [...waiting]) {
+          if (voice.load !== load) continue;
+          waiting.delete(voiceId);
+          if (buffer) startVoice(voiceId, voice.params, buffer);
+        }
+      };
+      load.then((buffer) => finish(buffer), (error) => finish(undefined, error));
+    },
+    takeClipFailure() {
+      for (const [clipId, error] of failures) {
+        failures.delete(clipId);
+        return `${clipId} ${error}`;
+      }
+      return null;
     },
     unloadClip(clipId) {
-      decodedClips.delete(clipId);
-      decodingClips.delete(clipId);
+      clips.delete(clipId);
+      loads.delete(clipId);
+      failures.delete(clipId);
     },
-    playVoice(voiceId, params) {
-      const buffer = decodedClips.get(params.clipId);
-      if (buffer !== undefined) {
-        startVoiceNow(voiceId, params, buffer);
-      } else if (decodingClips.has(params.clipId)) {
-        pendingPlays.set(voiceId, params);
-      }
+    playVoice(voiceId, clipId, params) {
+      const load = loads.get(clipId);
+      const buffer = clips.get(clipId);
+      if (!load && buffer === undefined) return false;
+      stopVoice(voiceId);
+      if (load) waiting.set(voiceId, { load, params });
+      else if (buffer) startVoice(voiceId, params, buffer);
+      return true;
     },
-    updateVoice(voiceId, update) {
-      const active = voices.get(voiceId);
-      if (active) {
-        active.gain.gain.value = Math.max(0, Number(update.gain ?? 1));
-        active.source.playbackRate.value = Math.max(0.05, Number(update.pitch ?? 1));
-        active.source.loop = Boolean(update.loop);
-        if (active.panner) {
-          active.panner.refDistance = Math.max(0.001, Number(update.refDistance ?? 1));
-          active.panner.maxDistance = Math.max(active.panner.refDistance, Number(update.maxDistance ?? 100));
-          active.panner.rolloffFactor = Math.max(0, Number(update.rolloff ?? 1));
-          if (update.position) {
-            active.panner.positionX.value = update.position[0];
-            active.panner.positionY.value = update.position[1];
-            active.panner.positionZ.value = update.position[2];
-          }
-        }
-      } else {
-        const pending = pendingPlays.get(voiceId);
-        if (pending) pendingPlays.set(voiceId, { ...pending, ...update });
-      }
+    updateVoice(voiceId, params) {
+      const voice = voices.get(voiceId);
+      const waiter = waiting.get(voiceId);
+      if (voice) applyVoice(voice, params);
+      else if (waiter) Object.assign(waiter.params, params);
     },
     stopVoice,
     setListener(pose) {
@@ -2325,9 +2337,9 @@ export function audioCreate() {
       win?.removeEventListener("pointerdown", unlock);
       win?.removeEventListener("keydown", unlock);
       for (const vid of [...voices.keys()]) stopVoice(vid);
-      decodedClips.clear();
-      decodingClips.clear();
-      pendingPlays.clear();
+      clips.clear();
+      loads.clear();
+      waiting.clear();
       if (ctx) {
         const closing = ctx;
         ctx = undefined;
@@ -2351,6 +2363,10 @@ export function audioLoadClip(id, clipId, bytes) {
   audioInstances.get(id)?.loadClip(clipId, bytes);
 }
 
+export function audioTakeClipFailure(id) {
+  return audioInstances.get(id).takeClipFailure();
+}
+
 export function audioUnloadClip(id, clipId) {
   audioInstances.get(id)?.unloadClip(clipId);
 }
@@ -2359,28 +2375,18 @@ export function audioPlayVoice(
   id, voiceId, clipId, gain, pitch, loop, offset, spatial,
   posX, posY, posZ, refDistance, maxDistance, rolloff,
 ) {
-  const params = { clipId, gain, pitch, loop: Boolean(loop), offset, spatial: Boolean(spatial) };
-  if (Number.isFinite(posX) && Number.isFinite(posY) && Number.isFinite(posZ)) {
-    params.position = [posX, posY, posZ];
-  }
-  if (Number.isFinite(refDistance)) params.refDistance = refDistance;
-  if (Number.isFinite(maxDistance)) params.maxDistance = maxDistance;
-  if (Number.isFinite(rolloff)) params.rolloff = rolloff;
-  audioInstances.get(id)?.playVoice(voiceId, params);
+  return audioInstances.get(id).playVoice(voiceId, clipId, {
+    gain, pitch, loop, offset, spatial, position: [posX, posY, posZ], refDistance, maxDistance, rolloff,
+  });
 }
 
 export function audioUpdateVoice(
   id, voiceId, gain, pitch, loop, spatial,
   posX, posY, posZ, refDistance, maxDistance, rolloff,
 ) {
-  const update = { gain, pitch, loop: Boolean(loop), spatial: Boolean(spatial) };
-  if (Number.isFinite(posX) && Number.isFinite(posY) && Number.isFinite(posZ)) {
-    update.position = [posX, posY, posZ];
-  }
-  if (Number.isFinite(refDistance)) update.refDistance = refDistance;
-  if (Number.isFinite(maxDistance)) update.maxDistance = maxDistance;
-  if (Number.isFinite(rolloff)) update.rolloff = rolloff;
-  audioInstances.get(id)?.updateVoice(voiceId, update);
+  audioInstances.get(id)?.updateVoice(voiceId, {
+    gain, pitch, loop, spatial, position: [posX, posY, posZ], refDistance, maxDistance, rolloff,
+  });
 }
 
 export function audioStopVoice(id, voiceId) {

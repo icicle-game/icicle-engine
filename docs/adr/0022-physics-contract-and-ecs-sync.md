@@ -6,6 +6,8 @@ Physics World 是派生数据：它由 Rigid Body 与 Collider 组件建出来�
 
 每次 fixed update 迭代里，`icicle.physics` 依次做三件事：**写入**（ECS → Physics World）、**步进**（Physics Step，Exclusive System）、**写回**（Physics World → ECS）。谁是 Transform 的权威取决于 Rigid Body 的种类：static 与 kinematic 由 ECS 决定，写入阶段把 ECS 的 Transform 应用到 Physics World（kinematic 走"在一个步长内移动到目标"，所以会推开别人），写回阶段不碰它们的 Transform；dynamic 由模拟决定，写回阶段把位姿和速度写进 Transform 和 Velocity。dynamic 刚体上 gameplay 或 agent 的改写（Teleport、直接改速度）靠**与上次写回值逐位比较**来发现，而不是靠变更检测：变更检测是 Chunk 粒度的，带写访问的 Query 迭代到就算改过，用它判断会把同一 Chunk 里的其他刚体都当成被 Teleport，平白唤醒它们、清掉接触缓存。外力和冲量是普通 Component 字段：力一直生效直到被改掉，冲量在下一次步进时应用后清零，所以它们也在 World 里，跟着 Scene 和 World Hash 走。碰撞事件由 Backend 收集，按刚体对去重，再按（较小 Entity，较大 Entity）排序后写成 Message，不提供在步进中途回调 gameplay 的入口。
 
+Collider 的尺寸跟随 Transform 的缩放（Unity 与 Unreal 的形状也是如此），缩放在描述交给 Backend 之前乘好，所以 Backend 只见到最终尺寸；写入阶段发现缩放变了就重建刚体。Joint 的锚点是所连刚体的局部坐标，同样乘以那个刚体的缩放；固定到世界的一端是世界坐标，不乘。"一个 Entity 有没有刚体、形状是什么"只在 `BodyRows` 里定一次，Physics World 与 NavMesh 都从那里读，球、胶囊和圆柱在 NavMesh 里按真实外形三角化（弦高至多 1 厘米）：有父级的 Entity 和关闭的 `BlockingVolume` 两边都没有。
+
 渲染用的 Physics Interpolation 只写 GlobalTransform：在 `icicle.transform` 传播之后，按 FixedTime 的剩余比例，在前后两次步进的位姿之间插值，并把同一个偏移施加到这个刚体的整棵子树上。Transform 永远是最近一次步进的真值，World Hash 不受显示帧率影响，写入阶段的逐位比较也不会把插值误判成 Teleport。
 
 ## Considered Options

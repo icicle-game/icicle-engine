@@ -75,15 +75,15 @@ public sealed partial class MobileAudio : IHostAudio
 
     [StructLayout(LayoutKind.Sequential)]
     private readonly struct Voice(int clip, float gain, float pitch, bool loop, float offset, bool spatial,
-        (float X, float Y, float Z)? pos, float? min, float? max, float? rolloff)
+        (float X, float Y, float Z) pos, float min, float max, float rolloff)
     {
         public readonly uint Clip = (uint)clip;
         public readonly float Gain = gain, Pitch = pitch;
         public readonly int Loop = loop ? 1 : 0;
         public readonly float Offset = offset;
         public readonly int Spatial = spatial ? 1 : 0;
-        public readonly float X = pos?.X ?? 0, Y = pos?.Y ?? 0, Z = pos?.Z ?? 0;
-        public readonly float Min = min ?? 1, Max = max ?? 100, Rolloff = rolloff ?? 1;
+        public readonly float X = pos.X, Y = pos.Y, Z = pos.Z;
+        public readonly float Min = min, Max = max, Rolloff = rolloff;
     }
 
     [LibraryImport(Library, EntryPoint = "createNativeAudioEngine")]

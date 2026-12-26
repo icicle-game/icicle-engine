@@ -1,5 +1,6 @@
 using System.IO.Enumeration;
 using Icicle.Core;
+using Icicle.IO;
 
 namespace Icicle.Host.Native;
 
@@ -29,7 +30,7 @@ public sealed record GameSource(string CodeRoot, string EntryScript, string? Pro
     /// <summary>The sorted paths of the Game's own files.</summary>
     public IReadOnlyList<string> CollectFiles()
     {
-        var files = new SortedSet<string>(FilesUnder(CodeRoot), OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal) { EntryScript };
+        var files = new SortedSet<string>(FilesUnder(CodeRoot), PathCase.Comparer) { EntryScript };
         return [.. files];
     }
 

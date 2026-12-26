@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Host.Native;
+using Icicle.IO;
 
 namespace Icicle.Cli;
 
@@ -53,9 +54,6 @@ public sealed record BuildPatchResult(
 /// <summary>Builds incremental or selective <c>.icpak</c> packs stamped with positive 64-bit build timestamps (code is packaged strictly per <c>.dll</c> assembly).</summary>
 public static class Patch
 {
-    private static readonly StringComparison PathCmp =
-        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
     /// <summary>Builds a single immutable incremental or selective <c>.icpak</c> archive.</summary>
     public static async Task<BuildPatchResult> BuildPatchAsync(
         BuildPatchOptions options,
@@ -254,7 +252,7 @@ public static class Patch
 
         foreach (var baseFile in basePackPaths)
         {
-            if (string.Equals(outFile, baseFile, PathCmp))
+            if (string.Equals(outFile, baseFile, PathCase.Comparison))
                 throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Patch output file \"{outFile}\" must not overwrite a base content pack.");
         }
 

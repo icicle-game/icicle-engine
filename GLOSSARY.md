@@ -372,7 +372,7 @@ _Avoid_: Clipboard data, Preset, Prefab（那是 Scene）
 客户端撤销栈里的一项：一次用户手势产生的写操作，连同引擎返回的逆操作。
 
 **World Op Batch**:
-一次 `world.apply` 的有序操作序列。返回的 `inverse` 可直接重放，客户端合并多批逆操作时应保留可选的 `restores` 和 `entityFields`。前者标识一次 `spawn` 重建的旧 Entity，后者列出 Component 或 Resource 中持有 Entity 引用的字段。`WorldOpBatch.Combine` 按重放顺序重排 `~n` 临时引用，将指向已重建 Entity 的旧编号替换为对应引用，保留普通文本、数值和 `expect` 前置条件。
+一次 `world.apply` 的有序操作序列。返回的 `inverse` 可直接重放，客户端合并多批逆操作时应保留可选的 `restores` 和 `entityFields`。前者标识一次 `spawn` 重建的旧 Entity，后者列出 Component 或 Resource 中持有 Entity 引用的字段。`WorldOpBatch.Combine` 按重放顺序重排 `~n` 临时引用，将指向已重建 Entity 的旧编号替换为对应引用，保留普通文本和数值。每条逆操作的 `expect` 是那次写入留下的值：之后有别的客户端改过，重放就以 `icicle.conflict` 失败，去掉 `expect` 则强制执行。
 _Avoid_: Transaction, Undo step, Command（Commands 是 ECS 概念）
 
 **Gizmo**:
@@ -822,7 +822,7 @@ _Avoid_: Animator, Mixer, State machine（状态机由 Animation Controller 承�
 _Avoid_: Animator controller, Blend tree asset, State machine graph
 
 **Animation Controller**:
-挂在 Entity 上、持有 Animation Graph 引用、当前状态、过渡进度与参数值的 Component；它按确定性规则驱动同一个 Entity 上的 Animation Player。
+挂在 Entity 上、持有 Animation Graph 引用、当前状态、过渡进度与参数值的 Component；首次求值前没有设置过的参数取 Animation Graph 里的默认值，设置成 0 的参数就是 0；它按确定性规则驱动同一个 Entity 上的 Animation Player。
 _Avoid_: Animator, State machine component, Animation player（那是底层的片段播放组件）
 
 **Animation Layer**:
@@ -908,7 +908,7 @@ _Avoid_: Physics scene, Space, Simulation, PhysicsSystem（Jolt 里的同名类�
 _Avoid_: Physics object, Actor, Body（单独使用时）
 
 **Collider**:
-Rigid Body 用来碰撞的形状，连同它的表面属性（摩擦、弹性、密度）和 Collision Layers。
+Rigid Body 用来碰撞的形状，连同它的表面属性（摩擦、弹性、密度）和 Collision Layers。尺寸跟随 Transform 的缩放：盒子逐轴，凸包逐顶点，球取最大轴，胶囊和圆柱的半径取 X 与 Z 中较大的，2D 只用 X 与 Y；运行中改缩放会重建刚体。NavMesh 用同一个形状烘焙，没有进入 Physics World 的 Collider（例如有父级，或属于关闭的 `BlockingVolume`）也不进 NavMesh。
 _Avoid_: Shape（形状只是 Collider 的一部分）, Hitbox, Fixture
 
 **Sensor**:
@@ -1102,7 +1102,7 @@ _Avoid_: Preview（那是截图内联返回的缩小图）, Icon, Snapshot
 _Avoid_: Prefab instance, Nested scene, Model
 
 **Scene Overrides**:
-挂在 Scene Instance 根 Entity 上的不可变状态数据（`icicle.SceneOverrides`），按相对 Scene Id 路径确定性地记录对子树实体的组件改写、新增、移除以及实体的级联移除与附加子实体，支持多层嵌套折叠；清空后自动移除组件以还原精确的 World Hash。
+挂在 Scene Instance 根 Entity 上的不可变状态数据（`icicle.SceneOverrides`），按相对 Scene Id 路径确定性地记录对子树实体的组件改写、新增、移除以及实体的级联移除与附加子实体，支持多层嵌套折叠，折叠后的结果与由内到外逐层应用相同；清空后自动移除组件以还原精确的 World Hash。
 _Avoid_: Prefab overrides, Property overrides, Instance delta
 
 **Scene Variant**:

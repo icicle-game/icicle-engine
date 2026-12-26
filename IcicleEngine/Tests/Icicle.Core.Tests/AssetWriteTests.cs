@@ -384,6 +384,75 @@ public sealed class AssetWriteTests
         Assert.Equal(Red, Text(files, "assets/red.mat"));
     }
 
+    /// <summary>Files whose scan for Asset Ids can be held once, after it has read them.</summary>
+    private sealed class SlowScan(MemoryAssetSource files) : IAssetSource
+    {
+        private int _hold;
+        private readonly TaskCompletionSource _scanned = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ManualResetEventSlim _resume = new();
+
+        public string Id => files.Id;
+        public string Prefix => files.Prefix;
+        public Task<byte[]> ReadAsync(string relativePath, CancellationToken cancellationToken = default) => files.ReadAsync(relativePath, cancellationToken);
+
+        public Task HoldNext()
+        {
+            _hold = 1;
+            return _scanned.Task;
+        }
+
+        public void Resume() => _resume.Set();
+
+        public IEnumerable<(string Path, string Id)> GetIds(IReadOnlyList<string> authoredEndings)
+        {
+            var ids = files.GetIds(authoredEndings).ToArray();
+            if (Interlocked.Exchange(ref _hold, 0) == 1)
+            {
+                _scanned.SetResult();
+                _resume.Wait();
+            }
+            return ids;
+        }
+    }
+
+    [Fact]
+    public async Task AnOlderScanDoesNotTakeAwayTheIdANewerOneFound()
+    {
+        var files = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string> { ["assets/red.mat"] = Red });
+        var source = new SlowScan(files);
+        await using var app = App.Create(new AppOptions(Plugins: [new PluginDefinition("game.assets", register: [Material, source])]));
+        await app.StartAsync();
+
+        var scanned = source.HoldNext();
+        var older = Task.Run(app.Assets.RefreshIds);
+        await scanned;
+        await files.WriteAsync("assets/blue.mat", Encoding.UTF8.GetBytes("id = \"b333333333\"\ncolor = \"blue\"\n"));
+        var newer = Task.Run(app.Assets.RefreshIds);
+        await Task.WhenAny(newer, Task.Delay(200)); // It either overtakes the older one here or waits for it.
+        source.Resume();
+        await Task.WhenAll(older, newer);
+
+        Assert.Equal("assets/blue.mat", app.Assets.Index.PathOf("b333333333"));
+    }
+
+    [Fact]
+    public async Task AFileMovedToAPathWhoseRequestFailedAnswersThatRequest()
+    {
+        var (app, _, files) = await StartAsync();
+        await using var running = app;
+        await files.WriteAsync("assets/plain.txt", Encoding.UTF8.GetBytes("plain"));
+        var missing = app.Assets.Load("game.mesh:assets/later.txt");
+        var plain = app.Assets.Load("game.mesh:assets/plain.txt");
+        await app.Assets.SettledAsync();
+        app.Assets.ApplyPending();
+        Assert.Equal(AssetState.Failed, app.Assets.GetState(new AssetHandle(missing)));
+
+        await AssetAuthoring.MoveAsync(app.Assets, "assets/plain.txt", "assets/later.txt");
+
+        Assert.Equal("plain", app.Assets.GetData<string>(plain));
+        Assert.Equal("plain", app.Assets.GetData<string>(missing));
+    }
+
     [Fact]
     public async Task ConfiguringMergesIntoTheSettingsInEffectAndWritesOnlyWhatIsNotADefault()
     {

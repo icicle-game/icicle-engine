@@ -71,7 +71,7 @@ public sealed class BrowserInput : IHostInput, IDisposable
                     (InputModifier)ReadI32(bytes, ref pos)),
                 3 => new KeyInputEvent(
                     window,
-                    bytes[pos++] == 1 ? KeyPhase.Up : KeyPhase.Down,
+                    Known((KeyPhase)bytes[pos++]),
                     ReadBinString(bytes, ref pos),
                     ReadBinString(bytes, ref pos),
                     bytes[pos++] != 0,
@@ -87,13 +87,7 @@ public sealed class BrowserInput : IHostInput, IDisposable
                 8 => ParseBinGamepad(window, bytes, ref pos),
                 9 => new TouchInputEvent(
                     window,
-                    bytes[pos++] switch
-                    {
-                        0 => TouchPhase.Start,
-                        1 => TouchPhase.Move,
-                        2 => TouchPhase.End,
-                        _ => TouchPhase.Cancel,
-                    },
+                    Known((TouchPhase)bytes[pos++]),
                     ReadI32(bytes, ref pos),
                     ReadF64(bytes, ref pos),
                     ReadF64(bytes, ref pos)),
@@ -104,15 +98,13 @@ public sealed class BrowserInput : IHostInput, IDisposable
         return list;
     }
 
+    /// <summary>A phase travels as the value of its enum.</summary>
+    private static T Known<T>(T phase) where T : struct, Enum =>
+        Enum.IsDefined(phase) ? phase : throw new InvalidDataException($"The browser sent a {typeof(T).Name} the engine does not know: phase {phase}.");
+
     private static PointerInputEvent ParseBinPointer(string window, ReadOnlySpan<byte> b, ref int pos)
     {
-        var phase = b[pos++] switch
-        {
-            1 => PointerPhase.Down,
-            2 => PointerPhase.Up,
-            3 => PointerPhase.Cancel,
-            _ => PointerPhase.Move,
-        };
+        var phase = Known((PointerPhase)b[pos++]);
         var hasDelta = b[pos++] != 0;
         var pointerId = ReadI32(b, ref pos);
         var x = ReadF64(b, ref pos);
@@ -127,13 +119,7 @@ public sealed class BrowserInput : IHostInput, IDisposable
 
     private static ImeInputEvent ParseBinIme(string window, ReadOnlySpan<byte> b, ref int pos)
     {
-        var phase = b[pos++] switch
-        {
-            0 => ImePhase.Start,
-            1 => ImePhase.Update,
-            2 => ImePhase.Commit,
-            _ => ImePhase.Cancel,
-        };
+        var phase = Known((ImePhase)b[pos++]);
         var hasCursor = b[pos++] != 0;
         int? cursor = hasCursor ? ReadI32(b, ref pos) : null;
         var text = ReadBinString(b, ref pos);

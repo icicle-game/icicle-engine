@@ -150,15 +150,8 @@ internal class FakeGpuDevice : IGpuDevice
     public IGpuQuerySet CreateQuerySet(GpuQuerySetDescriptor descriptor) =>
         new FakeQuerySet(descriptor);
 
-    public int PushErrorScopeCount { get; private set; }
-    public int PopErrorScopeCount { get; private set; }
-
-    public void PushErrorScope(GpuErrorFilter filter) => PushErrorScopeCount++;
-    public Task<GpuError?> PopErrorScopeAsync()
-    {
-        PopErrorScopeCount++;
-        return Task.FromResult<GpuError?>(null);
-    }
+    public void PushErrorScope(GpuErrorFilter filter) { }
+    public Task<GpuError?> PopErrorScopeAsync() => Task.FromResult<GpuError?>(null);
 
     public void Destroy()
     {

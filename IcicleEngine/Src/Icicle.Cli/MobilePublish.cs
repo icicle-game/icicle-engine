@@ -60,7 +60,7 @@ public static partial class Publish
                 {
             {{fontReg}}        return game.StartAsync(root, storage, {{gameExpr}},
                     [
-            {{BuildExtraPluginLines(features, "            ")}}        ], audio: {{audio}}, ct);
+            {{CliEnginePlugins.PublishedLines(features, "            ")}}        ], audio: {{audio}}, ct);
                 }
             }
             """;

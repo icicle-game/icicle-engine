@@ -58,8 +58,11 @@ fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
 """;
 
     private static readonly string DrawLibWesl = $$"""
-import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal, tangent, outline_direction, uv, uv1, color};
-import icicle_instance_pool::Instance;
+import icicle_geometry::{
+  cluster, cluster_vertex, vertex_bases, position, normal, tangent, outline_direction, uv, uv1, color,
+  cluster_lod, cluster_lod_is_leaf, page_is_resident, no_page_base,
+};
+import icicle_instance_pool::{Instance, instance_deformed};
 import icicle_view::{View, cascade_shadow};
 import icicle::shading::{SurfaceInput, LightSample, light_directional, light_point};
 import icicle::light::{GpuLight, LightBuffer, light_kind, arriving};
@@ -124,6 +127,22 @@ fn vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> V
   out.material = inst.material;
   @if(icicle_vis_id) out.vis_id = ((index << 7u) | (vertex_index / 3u)) + 1u;
   return out;
+}
+
+// `vertex` for a list picked on the CPU: it holds every cluster of a streamed instance, of which the finest loaded ones draw.
+fn picked_vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> Varyings {
+  let entry = visible[first_visible() + instance_index];
+  let inst = instances[entry.x];
+  if ((inst.flags & instance_deformed) == 0u && inst.page_base != no_page_base) {
+    let lod = cluster_lod(entry.y);
+    let child_local = lod.packed_pages >> 16u;
+    let refined = (lod.packed_meta & cluster_lod_is_leaf) == 0u && child_local != 0xffffu && page_is_resident(inst.page_base + child_local);
+    if (refined || !page_is_resident(inst.page_base + (lod.packed_pages & 0xffffu))) {
+      var empty: Varyings;
+      return empty;
+    }
+  }
+  return vertex(vertex_index, instance_index, clip_from_world);
 }
 
 fn outward(vertex_index: u32, instance_index: u32) -> vec3f {
@@ -304,33 +323,17 @@ fn neutral_lit(
     }
 
     private const string ShadowEntryWesl = """
-import icicle_draw::{view, instances, visible, first_visible, vertex, surface_input, Varyings};
-import icicle_geometry::{cluster_lod, cluster_lod_is_leaf, page_is_resident, no_page_base};
-import icicle_instance_pool::instance_deformed;
+import icicle_draw::{view, vertex, picked_vertex, surface_input, Varyings};
 import icicle_material_table::header;
 import icicle::shading::SurfaceInput;
 """ + AlphaTest + """
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
-  let entry = visible[first_visible() + i];
-  let inst = instances[entry.x];
-  if ((inst.flags & instance_deformed) == 0u && inst.page_base != no_page_base) {
-    let lod = cluster_lod(entry.y);
-    let local_page = lod.packed_pages & 0xffffu;
-    if (!page_is_resident(inst.page_base + local_page)) {
-      var empty: Varyings;
-      return empty;
-    }
-    if (view.mode.w != 0u) {
-      let is_leaf = (lod.packed_meta & cluster_lod_is_leaf) != 0u;
-      let child_local = (lod.packed_pages >> 16u) & 0xffffu;
-      if (!is_leaf && child_local != 0xffffu && page_is_resident(inst.page_base + child_local)) {
-        var empty: Varyings;
-        return empty;
-      }
-    }
-  }
   return vertex(v, i, view.light_clip_from_world);
+}
+
+@vertex fn vs_picked(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
+  return picked_vertex(v, i, view.light_clip_from_world);
 }
 
 @fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) {
@@ -400,11 +403,9 @@ struct Outline {
 """;
 
     private const string TransparentImportsWesl = """
-import icicle_draw::{view, instances, visible, first_visible, vertex, surface_input, sun_shadow, Varyings};
+import icicle_draw::{view, instances, picked_vertex, surface_input, sun_shadow, Varyings};
 import icicle_draw::surface_light::{light_surface, sun_light};
 import icicle_draw::view_mode::{mode_unlit, mode_lighting, neutral_lit};
-import icicle_geometry::{cluster_lod, cluster_lod_is_leaf, page_is_resident, no_page_base};
-import icicle_instance_pool::instance_deformed;
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, LightSample};
 import icicle::gi::{set_hemisphere, lightmap_has_direct};
@@ -413,23 +414,7 @@ import icicle::gi::{set_hemisphere, lightmap_has_direct};
     private const string TransparentBodyWesl = Shade + """
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
-  let entry = visible[first_visible() + i];
-  let inst = instances[entry.x];
-  if ((inst.flags & instance_deformed) == 0u && inst.page_base != no_page_base) {
-    let lod = cluster_lod(entry.y);
-    let local_page = lod.packed_pages & 0xffffu;
-    if (!page_is_resident(inst.page_base + local_page)) {
-      var empty: Varyings;
-      return empty;
-    }
-    let is_leaf = (lod.packed_meta & cluster_lod_is_leaf) != 0u;
-    let child_local = (lod.packed_pages >> 16u) & 0xffffu;
-    if (!is_leaf && child_local != 0xffffu && page_is_resident(inst.page_base + child_local)) {
-      var empty: Varyings;
-      return empty;
-    }
-  }
-  return vertex(v, i, view.clip_from_world);
+  return picked_vertex(v, i, view.clip_from_world);
 }
 
 fn apply_transparent_fog(rgb: vec3f, alpha_eff: f32, world_pos: vec3f, additive: bool) -> vec3f {

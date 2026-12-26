@@ -368,4 +368,101 @@ public sealed class UiTextSessionTests
         msurf.Dispatch(KeyDown("Enter", "Enter", InputModifier.Control), mhost);
         Assert.Equal(["ab\ncd"], msubmits);
     }
+
+    /// <summary>An inline edit of <c>value</c> in a Portal, which is closed while <c>open</c> is false.</summary>
+    private sealed class PortalField
+    {
+        private readonly UiSurface _surface;
+        private readonly UiTree _tree;
+        public string Value { get; set; } = "old";
+        public List<string> Committed { get; } = [];
+        private bool _open = true;
+
+        public PortalField()
+        {
+            _tree = new UiTree(_ => new UiNode
+            {
+                Key = "root",
+                Style = new UiStyle { Width = 400, Height = 200 },
+                Children = !_open ? [] :
+                [
+                    new UiNode
+                    {
+                        Key = "popover",
+                        Portal = new UiPortal(UiLayer.Overlay, OnDismiss: _ => _open = false),
+                        Style = new UiStyle { Width = 200, Height = 60 },
+                        Children =
+                        [
+                            new UiNode
+                            {
+                                Key = "field",
+                                Style = new UiStyle { Width = 180, Height = 30 },
+                                TextInput = new UiTextInput
+                                {
+                                    Value = Value,
+                                    Style = new TextStyle("ui", 12, 16),
+                                    OnCommit = text =>
+                                    {
+                                        Committed.Add(text);
+                                        return true;
+                                    },
+                                },
+                            },
+                        ],
+                    },
+                ],
+            }, 400, 200);
+            _surface = new UiSurface(_tree);
+            Frame();
+            _surface.Focus(_tree.FindKey("field")!.Id);
+            _surface.Dispatch(new TextInputEvent("main", "new"));
+            Frame();
+        }
+
+        public string Shown => _surface.DisplayTextFor(_tree.FindKey("field")!);
+
+        public void Frame()
+        {
+            _tree.Invalidate();
+            _tree.Build();
+            _tree.Layout(Engine);
+            _surface.Update();
+        }
+
+        public void Escape() => _surface.Dispatch(KeyDown("Escape"));
+
+        public void PressOutside() =>
+            _surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 1, 390.0, 190.0, 0, 1));
+    }
+
+    [Fact]
+    public void EscapeThatClosesTheOverlayOfAnInlineEditCommitsNothing()
+    {
+        var field = new PortalField();
+        field.Escape();
+        field.Frame();
+        field.Frame();
+        Assert.Empty(field.Committed);
+    }
+
+    [Fact]
+    public void APressOutsideTheOverlayOfAnInlineEditCommitsItsDraftOnce()
+    {
+        var field = new PortalField();
+        field.PressOutside();
+        field.Frame();
+        field.Frame();
+        Assert.Equal(["new"], field.Committed);
+    }
+
+    [Fact]
+    public void AValueThatChangesUnderAnInlineEditLeavesTheDraftAlone()
+    {
+        var field = new PortalField { Value = "changed meanwhile" };
+        field.Frame();
+        Assert.Equal("new", field.Shown);
+        field.PressOutside();
+        field.Frame();
+        Assert.Equal(["new"], field.Committed);
+    }
 }

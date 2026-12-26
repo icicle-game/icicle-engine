@@ -187,12 +187,6 @@ public static class EditorPlugin
                     options.CodeDir,
                     options.AnimGraph);
 
-            var projectHierarchy = new DelegatingLayoutStore(() => _opened?.Hierarchy);
-            var projectVfxGraph = new DelegatingLayoutStore(() => _opened?.VfxGraph);
-            var projectAnimGraph = new DelegatingLayoutStore(() => _opened?.AnimGraph);
-            var projectAssets = new DelegatingLayoutStore(() => _opened?.Assets);
-            var projectRecovery = new DelegatingRecoveryStore(() => _opened?.Recovery);
-
             var overrides = options.Theme is not null || options.Density is not null || options.UiScale is not null
                 ? new AppearancePatch(Theme: options.Theme, Density: options.Density, UiScale: options.UiScale)
                 : null;
@@ -254,7 +248,7 @@ public static class EditorPlugin
 
             _sceneSession = new SceneSession(new SceneSessionOptions(
                 Project: _opened?.Path,
-                Recovery: projectRecovery,
+                Recovery: () => _opened?.Recovery,
                 Call: _main.CallAsync,
                 Assets: _assets,
                 Undo: _main.Undo,
@@ -317,7 +311,7 @@ public static class EditorPlugin
                 Rebuild: RebuildShell,
                 RequestFrame: RequestFrame,
                 Toast: AddToast,
-                Store: projectHierarchy));
+                Store: () => _opened?.Hierarchy));
 
             _assetBrowser = new AssetsPanel(new AssetsPanelOptions(
                 Main: _main,
@@ -343,7 +337,7 @@ public static class EditorPlugin
                 Can: method => _hostCan.Contains(method),
                 ProjectName: () => _opened?.Path is { } path ? Paths.BaseName(path) : null,
                 ImportFiles: ImportDroppedFilesAsync,
-                Store: projectAssets,
+                Store: () => _opened?.Assets,
                 ThumbnailTexture: options.ThumbnailTexture));
 
             _drops = new Drops(new DropOptions(
@@ -387,7 +381,7 @@ public static class EditorPlugin
                     RebuildShell();
                 },
                 Surface: () => _ui,
-                Reverted: field => SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field))),
+                Reverted: TellReverted,
                 LabelPercent: 38.0,
                 MinLabelWidth: 108.0,
                 MaxLabelWidth: 168.0));
@@ -428,7 +422,8 @@ public static class EditorPlugin
                     _themeEditor?.Invalidate();
                     RebuildShell();
                 },
-                Surface: () => _ui));
+                Surface: () => _ui,
+                Reverted: TellReverted));
             _themeEditor = new ThemeEditorPanel(new ThemeEditorHost(
                 Fields: themeFields,
                 Theme: () => _appearance.Theme,
@@ -451,7 +446,7 @@ public static class EditorPlugin
                         RebuildShell();
                     },
                     Surface: () => _ui,
-                    Reverted: field => SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field))))),
+                    Reverted: TellReverted)),
                 Menus: _menus,
                 Surface: () => _ui,
                 Run: (id, source) => _pump.TrackOnPump(_registry.RunAsync(id, null, source, interactive: true), $"cmd:{id}"),
@@ -459,7 +454,7 @@ public static class EditorPlugin
                 Toast: AddToast,
                 Rebuild: RebuildShell,
                 Now: Now,
-                Store: projectVfxGraph,
+                Store: () => _opened?.VfxGraph,
                 PickAssetAsync: (ctx, kind, current, anchor) => _assets.PickAsync(ctx, kind, current, anchor ?? string.Empty),
                 RefFromTextAsync: _assets.RefFromAsync,
                 AssetMenuEntries: (_, reference) => AssetReferenceMenu.Entries(_assets.ShownDetailed(reference), reference),
@@ -478,14 +473,14 @@ public static class EditorPlugin
                         RebuildShell();
                     },
                     Surface: () => _ui,
-                    Reverted: field => SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field))))),
+                    Reverted: TellReverted)),
                 Menus: _menus,
                 Surface: () => _ui,
                 Run: (id, source) => _pump.TrackOnPump(_registry.RunAsync(id, null, source, interactive: true), $"cmd:{id}"),
                 Toast: AddToast,
                 Rebuild: RebuildShell,
                 Now: Now,
-                Store: projectAnimGraph,
+                Store: () => _opened?.AnimGraph,
                 PickAssetAsync: (ctx, kind, current, anchor) => _assets.PickAsync(ctx, kind, current, anchor ?? string.Empty),
                 Selection: () => _selection.Current,
                 Play: _play,
@@ -715,11 +710,15 @@ public static class EditorPlugin
                     async (p, _) => await HandleRunCommandAsync(p)),
             ],
             start: StartAsync,
-            disposeSync: (_, _) =>
+            dispose: async (_, _) =>
             {
                 _wakeTimer?.Dispose();
                 _unwatch?.Invoke();
-                _dock.Dispose();
+                // No frame runs any more, so nothing here may wait for one.
+                await Task.WhenAll(
+                    _dock.FlushAsync(),
+                    _panels.FlushAsync(),
+                    _projects?.FlushAsync() ?? Task.CompletedTask).ConfigureAwait(false);
             });
 
         private void RegisterTopLevelCommands()
@@ -1456,6 +1455,9 @@ public static class EditorPlugin
             _panels.Configure(settings);
         }
 
+        private void TellReverted(string field) =>
+            SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field)));
+
         private void CommitField()
         {
             if (_committing || _ui is null) return;
@@ -1475,6 +1477,8 @@ public static class EditorPlugin
 
         private async Task MoveToAsync(Func<Task<OpenedProject?>> swap)
         {
+            // Text being typed belongs to the Project that is left, never to the next one.
+            _ui?.Focus(null);
             await CancelGesturesAsync();
             _moving = true;
             OpenedProject? next;
@@ -1714,11 +1718,11 @@ public static class EditorPlugin
                 throw IcicleError.InvalidParams("events", "must be an array");
 
             var parsed = new List<HostInputEvent>(rawEvents.Count);
-            foreach (var item in rawEvents)
+            for (var i = 0; i < rawEvents.Count; i++)
             {
-                if (item is not JsonObject evObj)
-                    throw IcicleError.InvalidParams("events[]", "must be an object");
-                parsed.Add(EditorInputEvent.Parse(evObj));
+                if (rawEvents[i] is not JsonObject ev)
+                    throw IcicleError.InvalidParams($"events[{i}]", "must be an object");
+                parsed.Add(HostInputCodec.Decode(ev, $"events[{i}]"));
             }
             return new JsonObject { ["queued"] = _runtime.QueueInput(parsed) };
         }
@@ -1911,30 +1915,9 @@ public static class EditorPlugin
         }
     }
 
-    private sealed class DelegatingLayoutStore(Func<ILayoutStore?> target) : ILayoutStore
-    {
-        public Task<string?> ReadAsync() =>
-            target()?.ReadAsync() ?? Task.FromResult<string?>(null);
-
-        public Task WriteAsync(string text) =>
-            target()?.WriteAsync(text) ?? Task.CompletedTask;
-    }
-
-    private sealed class DelegatingRecoveryStore(Func<IRecoveryStore?> target) : IRecoveryStore
-    {
-        public Task<string?> ReadAsync() =>
-            target()?.ReadAsync() ?? Task.FromResult<string?>(null);
-
-        public Task WriteAsync(string text) =>
-            target()?.WriteAsync(text) ?? Task.CompletedTask;
-
-        public Task RemoveAsync() =>
-            target()?.RemoveAsync() ?? Task.CompletedTask;
-    }
-
     /// <summary>
-    /// Manages preset and saved user Named Layouts (<c>layout.*</c> commands, header badge, Window menu). A
-    /// <c>layouts.toml</c> that fails to read or parse is toasted once and never written until a later read succeeds.
+    /// Manages preset and saved user Named Layouts (<c>layout.*</c> commands, header badge, Window menu). The
+    /// preference store refuses to write one into a <c>layouts.toml</c> that does not parse, and the command says so.
     /// </summary>
     private sealed class LayoutsController(
         DockView dock,
@@ -1945,23 +1928,19 @@ public static class EditorPlugin
         Action<string, JsonObject?> run)
     {
         private readonly List<(string Name, DockLayout Layout)> _named = [];
-        private bool _unreadable;
+        private EditorFile? _file;
 
-        public async Task LoadAsync()
+        public Task LoadAsync()
         {
+            _file ??= new EditorFile(new EditorFileOptions(
+                "layouts.toml",
+                () => EditorFileStore.Of(preferences, PreferenceFile.Layouts),
+                doc => _named.AddRange(NamedLayouts.ReadLayouts(doc, isKnown).Where(entry => FindNamed(entry.Name) is null)),
+                Write: null,
+                toast,
+                static m => m.Get(I18nKeys.SettingsLayoutsUnreadable)));
             _named.Clear();
-            _unreadable = false;
-            if (preferences is null) return;
-            JsonObject doc;
-            try { doc = await preferences.ReadSettingsAsync(PreferenceFile.Layouts); }
-            catch (Exception ex)
-            {
-                _unreadable = true;
-                toast(new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.SettingsLayoutsUnreadable), Detail: ex.Message));
-                return;
-            }
-            foreach (var entry in NamedLayouts.ReadLayouts(doc, isKnown))
-                _named.Add(entry);
+            return _file.LoadAsync();
         }
 
         public EditorLayoutState State()
@@ -2105,7 +2084,7 @@ public static class EditorPlugin
                     var given = ((JsonObject)args!)["name"]!.GetValue<string>();
                     var name = NamedLayouts.ValidateName(given)!;
                     var layout = dock.Layout ?? throw new InvalidOperationException("The Dock has no Layout yet.");
-                    if (preferences is not null && !_unreadable)
+                    if (preferences is not null)
                     {
                         var written = await preferences.WriteSettingAsync("layouts", name, DockModel.ToDoc(layout), PreferenceFile.Layouts);
                         if (!written)
@@ -2149,7 +2128,7 @@ public static class EditorPlugin
                 Run: async (_, args) =>
                 {
                     var name = ((JsonObject)args!)["name"]!.GetValue<string>();
-                    if (preferences is not null && !_unreadable)
+                    if (preferences is not null)
                     {
                         var written = await preferences.WriteSettingAsync("layouts", name, null, PreferenceFile.Layouts);
                         if (!written)

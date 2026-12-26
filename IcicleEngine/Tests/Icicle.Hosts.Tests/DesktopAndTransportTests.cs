@@ -118,7 +118,7 @@ public sealed class DesktopAndTransportTests : IDisposable
         {
             Launch = new AppLaunchInputs { GamePlugin = gate.Plugin },
             WatchCode = false,
-        }, cts.Token);
+        }, cancellationToken: cts.Token);
         await new ProtocolClient(served.Send).CallAsync("app.resume", new JsonObject(), cts.Token);
         await gate.WriteMidStepAsync(served.Send, cts.Token);
     }

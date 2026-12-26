@@ -62,9 +62,6 @@ public sealed class PublishStageContext(
 /// <summary>Validates a publish target, builds into a staging directory, and swaps it in only on success so a failed publish leaves any previous release untouched.</summary>
 public static class PublishStage
 {
-    internal static readonly StringComparison PathCmp =
-        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
     public static bool ContainsPath(string parent, string child) => RootFs.IsWithin(parent, child);
 
     private const string StagingTag = ".staging-";
@@ -82,7 +79,7 @@ public static class PublishStage
         if (name.Length <= 33 || name[0] != '.' || !Guid.TryParseExact(name.AsSpan(name.Length - 32), "N", out _))
             return false;
         var head = name.AsSpan(1, name.Length - 33);
-        return head.EndsWith(StagingTag, PathCmp) || head.EndsWith(PreviousTag, PathCmp);
+        return head.EndsWith(StagingTag, PathCase.Comparison) || head.EndsWith(PreviousTag, PathCase.Comparison);
     }
 
     public static async Task<T> WithPublishTargetAsync<T>(

@@ -526,21 +526,6 @@ public static partial class Publish
         return usings.ToString();
     }
 
-    private static string BuildExtraPluginLines(PublishFeatures feat, string indent)
-    {
-        var sb = new StringBuilder();
-        sb.Append(indent).Append("RenderPlugins.Default,\n");
-        if (feat.Audio) sb.Append(indent).Append("AudioPlugin.Instance,\n");
-        if (feat.Physics)
-        {
-            sb.Append(indent).Append("PhysicsPlugin.Instance,\n");
-            sb.Append(indent).Append("JoltPhysicsPlugin.Instance,\n");
-        }
-        if (feat.Ui) sb.Append(indent).Append("UiPlugin.Plugin,\n");
-        if (feat.Importers) sb.Append(indent).Append("ImportersPlugin.Instance,\n");
-        return sb.ToString();
-    }
-
     /// <summary>Generates the desktop split-mode entry point, whose Game comes from the Content Packs' assemblies.</summary>
     public static string GenerateDesktopSplitProgram(
         string appTitle,
@@ -578,7 +563,7 @@ public static partial class Publish
                 {
             {{fontReg}}        return PublishedDesktopGame.RunAsync(args, {{title}}, {{gameFactory}},
                     [
-            {{BuildExtraPluginLines(feat, "            ")}}        ]{{baked}});
+            {{CliEnginePlugins.PublishedLines(feat, "            ")}}        ]{{baked}});
                 }
             }
             """;
@@ -707,7 +692,7 @@ public static partial class Publish
                 {
             {{joltInit}}{{fontReg}}        await PublishedWebGame.BootAsync(bridgeUrl, {{(includeText ? "textWasmUrl" : "null")}}, rootUrl, {{gameExpr}},
                     [
-            {{BuildExtraPluginLines(feat, "            ")}}        ]).ConfigureAwait(false);
+            {{CliEnginePlugins.PublishedLines(feat, "            ")}}        ]).ConfigureAwait(false);
                 }
             }
             """;

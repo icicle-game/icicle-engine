@@ -260,11 +260,14 @@ public static partial class BrowserInterop
     [JSImport("audioLoadClip", ModuleName)]
     public static partial void AudioLoadClip(int audioId, int clipId, [JSMarshalAs<JSType.MemoryView>] Span<byte> bytes);
 
+    [JSImport("audioTakeClipFailure", ModuleName)]
+    public static partial string? AudioTakeClipFailure(int audioId);
+
     [JSImport("audioUnloadClip", ModuleName)]
     public static partial void AudioUnloadClip(int audioId, int clipId);
 
     [JSImport("audioPlayVoice", ModuleName)]
-    public static partial void AudioPlayVoice(
+    public static partial bool AudioPlayVoice(
         int audioId,
         int voiceId,
         int clipId,
@@ -590,8 +593,9 @@ public static partial class BrowserInterop
         public int AudioGetSampleRate(int audioId) => BrowserInterop.AudioGetSampleRate(audioId);
         public void AudioLoadClip(int audioId, int clipId, ReadOnlySpan<byte> bytes) =>
             BrowserInterop.AudioLoadClip(audioId, clipId, AsReadOnlyView(bytes));
+        public string? AudioTakeClipFailure(int audioId) => BrowserInterop.AudioTakeClipFailure(audioId);
         public void AudioUnloadClip(int audioId, int clipId) => BrowserInterop.AudioUnloadClip(audioId, clipId);
-        public void AudioPlayVoice(
+        public bool AudioPlayVoice(
             int audioId, int voiceId, int clipId, float gain, float pitch, bool loop, float offset, bool spatial,
             float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) =>
             BrowserInterop.AudioPlayVoice(

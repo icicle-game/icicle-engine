@@ -36,7 +36,8 @@ public enum UiTextKeyResult : byte
 /// <summary>
 /// Single/multi-line text editing session owning caret blink (530 ms / 5000 ms steady), horizontal scroll
 /// (<see cref="UiTree.CaretRoom"/> = 2 px), IME composition/preedit, clipboard shortcuts, undo/redo,
-/// word movement/deletion, double/triple-click selection, Escape revert, and Host IME rectangle updates.
+/// word movement/deletion, double/triple-click selection, Escape revert, the draft of an inline edit
+/// (<see cref="UiTextInput.OnCommit"/>), and Host IME rectangle updates.
 /// </summary>
 public sealed partial class UiTextSession
 {
@@ -57,6 +58,11 @@ public sealed partial class UiTextSession
     private bool _hasSentIme;
     private bool _ended;
 
+    // An inline edit: the field as last laid out, since it may be gone or show something else when the edit ends.
+    private UiTextInput _input;
+    private string? _draft;
+    private bool _editing = true;
+
     public string Id { get; }
 
     public UiTextSession(UiTree tree, LaidOutUiNode entry, IUiTextSessionHost host, bool selectAll)
@@ -68,10 +74,51 @@ public sealed partial class UiTextSession
         _tree = tree;
         _host = host;
         _caretAt = host.Now();
-        _start = FieldText(tree, entry);
+        _input = entry.Node.TextInput ?? throw new ArgumentException($"Node \"{entry.Id}\" has no text input.", nameof(entry));
+        _start = TextOf(entry);
         _caret = _start.Length;
         _anchor = (entry.Node.TextInput?.SelectOnFocus ?? selectAll) ? 0 : _caret;
         Reveal(entry);
+    }
+
+    /// <summary>Takes over how the field was laid out just now.</summary>
+    public void Follow(LaidOutUiNode entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (entry.Node.TextInput is { } input) _input = input;
+        PlaceIme(ifMoved: true);
+    }
+
+    private string TextOf(LaidOutUiNode entry) =>
+        entry.Node.TextInput is { OnCommit: not null } input ? _draft ?? input.Value : FieldText(_tree, entry);
+
+    /// <summary>Ends an inline edit without handing over its draft.</summary>
+    public void CancelEdit() => EndEdit(commit: false, byKey: true);
+
+    // Whether the edit is over: a bad draft stays in the field when a key asked for it.
+    private bool EndEdit(bool commit, bool byKey)
+    {
+        if (_input.OnCommit is not { } take || !_editing) return true;
+        // Taken first, since committing may run a command, and that commits the focused field.
+        var draft = _draft;
+        _draft = null;
+        if (draft is not null && !(commit && string.Equals(draft, _input.Value, StringComparison.Ordinal)))
+        {
+            var taken = commit && take(draft);
+            if (!taken && commit && byKey)
+            {
+                _draft = draft;
+                return false;
+            }
+            if (!taken)
+            {
+                _input.OnChange?.Invoke(_input.Value);
+                if (commit) _input.OnReverted?.Invoke();
+            }
+        }
+        _editing = false;
+        _input.OnEnded?.Invoke(byKey);
+        return true;
     }
 
     /// <summary>Returns the text field's active draft until the owner rebuilds with a changed <see cref="UiTextInput.Value"/>.</summary>
@@ -107,9 +154,10 @@ public sealed partial class UiTextSession
         return (text, edit.Focus + preedit.Cursor);
     }
 
-    /// <summary>Ends the session, clears horizontal scroll, and clears Host IME state.</summary>
+    /// <summary>Ends the session as leaving the field does, clears horizontal scroll, and clears Host IME state.</summary>
     public void End()
     {
+        EndEdit(commit: true, byKey: false);
         _ended = true;
         _tree.State.Delete(Id, "scrollX");
         _host.SetIme(null);
@@ -207,10 +255,13 @@ public sealed partial class UiTextSession
     {
         var entry = CurrentEntry;
         var input = entry?.Node.TextInput;
-        if (entry is not null && input is not null && !input.Multiline)
-        {
-            input.OnSubmit?.Invoke(CurrentEdit(entry).Text);
-        }
+        if (entry is not null && input is not null && !input.Multiline) Submit(input, CurrentEdit(entry).Text);
+    }
+
+    private void Submit(UiTextInput input, string text)
+    {
+        if (input.OnCommit is null) input.OnSubmit?.Invoke(text);
+        else EndEdit(commit: true, byKey: true);
     }
 
     /// <summary>Processes an editing key-down event; printable bare keys are consumed so <see cref="Type"/> inserts them.</summary>
@@ -260,9 +311,14 @@ public sealed partial class UiTextSession
                 return UiTextKeyResult.Handled;
             case "Enter":
                 if (multiline && !ctrl) Apply(entry, TextEditHelpers.ReplaceSelection(edit, "\n"), TextEditKind.Other);
-                else input.OnSubmit?.Invoke(edit.Text);
+                else Submit(input, edit.Text);
                 return UiTextKeyResult.Handled;
             case "Escape":
+                if (input.OnCommit is not null)
+                {
+                    CancelEdit();
+                    return input.OnEnded is null ? UiTextKeyResult.Leave : UiTextKeyResult.Handled;
+                }
                 if (input.OnEscape is not null)
                 {
                     input.OnEscape();
@@ -331,7 +387,7 @@ public sealed partial class UiTextSession
 
     private UiTextEdit CurrentEdit(LaidOutUiNode entry)
     {
-        var text = FieldText(_tree, entry);
+        var text = TextOf(entry);
         return new UiTextEdit(
             text,
             Math.Clamp(_anchor, 0, text.Length),
@@ -363,7 +419,8 @@ public sealed partial class UiTextSession
         _caret = next.Focus;
         if (changed)
         {
-            _tree.State.Set(entry.Id, "text", new UiTextDraft(entry.Node.TextInput?.Value ?? string.Empty, next.Text));
+            if (entry.Node.TextInput is { OnCommit: not null }) (_draft, _editing) = (next.Text, true);
+            else _tree.State.Set(entry.Id, "text", new UiTextDraft(entry.Node.TextInput?.Value ?? string.Empty, next.Text));
             entry.Node.TextInput?.OnChange?.Invoke(next.Text);
             if (_ended) return;
         }
@@ -391,7 +448,7 @@ public sealed partial class UiTextSession
 
     private int IndexAt(LaidOutUiNode entry, double x, double y)
     {
-        var text = FieldText(_tree, entry);
+        var text = TextOf(entry);
         return LayoutField(entry, text) is { } f
             ? f.Layout.HitTest(x - f.X, y - f.Y)
             : text.Length;

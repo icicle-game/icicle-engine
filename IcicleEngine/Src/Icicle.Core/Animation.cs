@@ -46,7 +46,8 @@ public readonly record struct AnimationControllerData(
     float Param4,
     float Param5,
     float Param6,
-    float Param7)
+    float Param7,
+    uint SetParams = 0u)
 {
     public static AnimationControllerData Default => new(0u, 1u, -1, -1, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f);
 
@@ -63,7 +64,8 @@ public readonly record struct AnimationControllerData(
         _ => throw new ArgumentOutOfRangeException(nameof(index)),
     };
 
-    public AnimationControllerData WithParam(int index, float value) => index switch
+    /// <summary>These values with parameter <paramref name="index"/> set, in <see cref="SetParams"/> too: a parameter set to 0 is 0, not its default.</summary>
+    public AnimationControllerData WithParam(int index, float value) => (index switch
     {
         0 => this with { Param0 = value },
         1 => this with { Param1 = value },
@@ -74,7 +76,19 @@ public readonly record struct AnimationControllerData(
         6 => this with { Param6 = value },
         7 => this with { Param7 = value },
         _ => throw new ArgumentOutOfRangeException(nameof(index)),
-    };
+    }) with { SetParams = SetParams | (1u << index) };
+
+    /// <summary>
+    /// The value parameter <paramref name="index"/> has in <paramref name="graph"/>: its default when nothing set it before
+    /// the first evaluation, which is while the controller is in no State of the graph.
+    /// </summary>
+    internal float ParamIn(AnimationGraph graph, int index)
+    {
+        var value = GetParam(index);
+        return value == 0f && (SetParams & (1u << index)) == 0u && (StateIndex < 0 || StateIndex >= graph.States.Count)
+            ? graph.Parameters[index].DefaultValue
+            : value;
+    }
 }
 
 public enum AnimationInterpolation
@@ -298,7 +312,9 @@ public static class AnimationComponents
         ("param4", FieldSchema.F32),
         ("param5", FieldSchema.F32),
         ("param6", FieldSchema.F32),
-        ("param7", FieldSchema.F32));
+        ("param7", FieldSchema.F32),
+        // One bit per parameter that has a value of its own before the first evaluation. Only a value of 0 needs it.
+        ("setParams", FieldSchema.U32));
 
     private static readonly int AcGraphOff = AnimationControllerSchema.GetField("graph").WordOffset;
     private static readonly int AcEnabledOff = AnimationControllerSchema.GetField("enabled").WordOffset;
@@ -311,6 +327,7 @@ public static class AnimationComponents
     private static readonly int AcTransTimeOff = AnimationControllerSchema.GetField("transitionTime").WordOffset;
     private static readonly int AcTransDurOff = AnimationControllerSchema.GetField("transitionDuration").WordOffset;
     private static readonly int AcParam0Off = AnimationControllerSchema.GetField("param0").WordOffset;
+    private static readonly int AcSetParamsOff = AnimationControllerSchema.GetField("setParams").WordOffset;
 
     public static ComponentDefinition<AnimationControllerData> AnimationController { get; } = ComponentDefinition.Define(
         "icicle.AnimationController",
@@ -331,7 +348,8 @@ public static class AnimationComponents
             BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 4]),
             BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 5]),
             BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 6]),
-            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 7])),
+            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 7]),
+            words[baseWord + AcSetParamsOff]),
         writeRow: static (Span<uint> words, int baseWord, in AnimationControllerData v) =>
         {
             words[baseWord + AcGraphOff] = v.Graph;
@@ -349,6 +367,7 @@ public static class AnimationComponents
             words[baseWord + AcParam0Off + 5] = FieldSchema.FloatToCanonicalBits(v.Param5);
             words[baseWord + AcParam0Off + 6] = FieldSchema.FloatToCanonicalBits(v.Param6);
             words[baseWord + AcParam0Off + 7] = FieldSchema.FloatToCanonicalBits(v.Param7);
+            words[baseWord + AcSetParamsOff] = v.SetParams;
         });
 
     private static readonly ComponentSchema AnimationLayersSchema = ComponentSchema.Create(

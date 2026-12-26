@@ -25,6 +25,6 @@ WebGPU 的设备不能跨线程，共享内存要求页面 cross-origin isolated
 - 渲染代码（Render Feature、GPU Session 上的辅助函数）不能引用 World，只能消费 Extract 的产物。这条在骨架里就要守住，即使渲染和模拟在同一线程上。
 - 输入、Host IO 的完成回调、检查协议的请求都在 App Thread 的两次 Step 之间处理，在下一次 Step 开始时作为输入进入 World；Step 进行中不处理。截图读回等异步 GPU 操作同样在 Step 之外完成。
 - 异步的回调不一定回到 App Thread，所以"两次 Step 之间"由 **World Turn** 保证，而不是由线程保证：谁碰 World 谁先取得 turn，turn 互不重叠。一次 Step 或 Redraw 连同监听者、一个 handler 第一次挂起之前的部分、它挂起之后碰 World 的每一段、调用的收尾，各是一个 turn。挂起的调用不占 turn，它可能正在等一次 Step。持有 turn 的线程可以在里面再取，handler 因此能 Step 自己的 App；System 运行期间不行，那时 World 只走了半个 Step。两个 App 的 turn 只朝一个方向嵌套：Editor App 的 turn 里取被编辑 App 的 turn，反过来不行，否则两个线程会互相等待。
-- 重建 App 时，旧 App 的 World 在一个 turn 里存成快照，之后旧 App 不再 Step，直到换成新 App 或重建失败；否则快照之后走的那几步会丢。
+- 重建 App 时，旧 App 的 World 在一个 turn 里存成快照，之后旧 App 不再 Step，也以 BadState 拒绝 Inspection 的 write 与 control 调用（read 照常），直到换成新 App 或重建失败；否则快照之后的那些改动会丢。
 - Task Pool 属于单个 App：App 构建时启动，销毁时终止。默认大小是 `max(1, coreBudget − 2)`（扣掉页面主线程和 App Thread），`coreBudget` 由 Host 给出、可被配置覆盖。物理后端声明它自己的内部线程数，它们只在物理步进独占运行时工作，所以不从 Task Pool 里扣。
 - 引擎代码不自行检测 `crossOriginIsolated` 或是否在主线程，只看 Host 报告的能力：能否生成线程、共享内存是否可用、当前线程能否阻塞、核数预算。Node Host 可以按配置谎报这些能力，模拟非 isolated 的浏览器和「App 在浏览器主线程」两种情形，测试据此覆盖降级路径。

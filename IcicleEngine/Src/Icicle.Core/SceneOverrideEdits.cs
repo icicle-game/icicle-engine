@@ -86,35 +86,23 @@ public static partial class SceneOverrides
 
         // Plan every target and check RequiredBy constraints before changing anything.
         var compById = BuildComponentMap(world.Registry);
-        var plan = new List<(Entity Entity, SceneMemberRecord Rec, List<ComponentDefinition> Comps, ScenePath? BaseEnt, SceneEntityOverride? RemOv)>();
+        var plan = new List<(Entity Entity, SceneMemberRecord Rec, List<ComponentDefinition> Comps, JsonObject Left)>();
         foreach (var (relPath, targetEnt, rec, exOv) in inPlace)
         {
-            var baseEnt = Resolving(() => paths.Find(relPath));
-            var inBase = baseEnt is { InBase: true };
-            var remOv = remaining.Entities.GetValueOrDefault(relPath);
-            var affectedIds = new SortedSet<string>(StringComparer.Ordinal);
-            foreach (var k in exOv.Set.Keys) affectedIds.Add(k);
-            foreach (var k in exOv.Add.Keys) affectedIds.Add(k);
-            foreach (var k in exOv.Remove) affectedIds.Add(k);
-
-            var comps = new List<ComponentDefinition>(affectedIds.Count);
-            var removing = new List<ComponentDefinition>();
-            foreach (var cid in affectedIds)
+            // What the Entity spawns with once only the remaining overrides are left.
+            var left = Resolving(() =>
             {
-                if (!compById.TryGetValue(cid, out var c)) continue;
-                comps.Add(c);
-                var keptByRemAdd = remOv is not null &&
-                    (remOv.Add.ContainsKey(cid) || IsImplicitlyRequiredByAdd(compById, remOv, cid));
-                var willRemove =
-                    (remOv is not null && remOv.Remove.Contains(cid, StringComparer.Ordinal)) ||
-                    (!inBase && !keptByRemAdd) ||
-                    (inBase &&
-                     !baseEnt!.Defines(cid) &&
-                     !keptByRemAdd);
-                if (willRemove) removing.Add(c);
-            }
-            ValidateDerivedRemoveRequired(world, targetEnt, removing, "component");
-            plan.Add((targetEnt, rec, comps, baseEnt, remOv));
+                var listed = (JsonObject)(paths.Find(relPath)?.Components.DeepClone() ?? new JsonObject());
+                remaining.Entities.GetValueOrDefault(relPath)?.Migrated(compById, remaining.Versions)
+                    .ApplyTo(listed, compById, world, $"overrides.entities.{relPath}");
+                return listed;
+            });
+            foreach (var id in SceneEntityOverride.Implied(compById, left.Select(static kv => kv.Key))) left[id] = new JsonObject();
+
+            var comps = exOv.Set.Keys.Concat(exOv.Add.Keys).Concat(exOv.Remove).Order(StringComparer.Ordinal).Distinct()
+                .Where(compById.ContainsKey).Select(id => compById[id]).ToList();
+            ValidateDerivedRemoveRequired(world, targetEnt, [.. comps.Where(c => !left.ContainsKey(c.Id))], "component");
+            plan.Add((targetEnt, rec, comps, left));
         }
 
         var snapshot = new EditSnapshot(world);
@@ -122,12 +110,12 @@ public static partial class SceneOverrides
         var touchedMembers = new List<SceneMemberRecord>(plan.Count);
         try
         {
-            foreach (var (targetEnt, rec, comps, baseEnt, remOv) in plan)
+            foreach (var (targetEnt, rec, comps, left) in plan)
             {
                 snapshot.CaptureOwners(rec);
                 foreach (var c in comps) undo.Add(snapshot.Capture(targetEnt, c));
                 foreach (var c in comps)
-                    RestoreDerivedComponentInPlace(world, targetEnt, rec, c, baseEnt, remOv, $"entities.{rec.RelativePath}.{c.Id}");
+                    RestoreDerivedComponentInPlace(world, targetEnt, rec, c, left, $"entities.{rec.RelativePath}.{c.Id}");
                 touchedMembers.Add(rec);
             }
             ApplyUpdatedOverrideSetToRoot(world, paths, instance, touchedMembers, remaining);
@@ -289,12 +277,9 @@ public static partial class SceneOverrides
     /// <see cref="InspectionContext.BetweenSteps{T}(Func{T})"/>; once the App's disposal began it reports the write instead.
     /// </summary>
     private static T AfterWrite<T>(InspectionContext ctx, string path, Func<T> section)
-    {
-        T result = default!;
-        return ctx.App.TryBetweenSteps(() => result = section())
+        => ctx.TryBetweenSteps(section, out var result)
             ? result
             : throw new IcicleError(IcicleErrorCodes.BadState, $"Wrote {path}; the App closed before its reload applied.");
-    }
 
     /// <summary>
     /// <paramref name="error"/>, raised after <paramref name="file"/> was written, with <c>data.file</c> and
