@@ -83,6 +83,56 @@ public sealed class AssetReadTests
     }
 
     [Fact]
+    public async Task AFileInThePlaceOfADeletedOneHasOnlyItsOwnAssets()
+    {
+        var (app, client, _) = await StartAsync();
+        await using var __ = app;
+        await LoadedAsync(app, "game.mesh:h222222222#mesh");
+        await client.CallAsync("asset.delete", new JsonObject { ["path"] = "assets/hero.model" });
+        await client.CallAsync("asset.write", new JsonObject { ["path"] = "assets/hero.model", ["text"] = "next", ["create"] = true });
+        var mesh = $"game.mesh:{app.Assets.Index.IdOf("assets/hero.model")}#mesh";
+        await LoadedAsync(app, mesh);
+
+        var file = await CallAsync(client, "asset.file", new() { ["path"] = "assets/hero.model" });
+        var written = await CallAsync(client, "asset.write", new() { ["path"] = "assets/hero.model", ["text"] = "later" });
+
+        Assert.Equal((mesh, "ready"), Assert.Single(file["assets"]!.AsArray().Where(static a => a!["state"] is not null)
+            .Select(static a => (a!["ref"]!.GetValue<string>(), a["state"]!.GetValue<string>()))));
+        Assert.Equal(mesh, Assert.Single(written["reloaded"]!.AsArray())!["ref"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task AnImportThatANewerOneOvertookTellsNothingOfItself()
+    {
+        var held = new TaskCompletionSource();
+        var reel = new ImporterDefinition(
+            id: "game.reel",
+            version: 1,
+            extensions: [".reel"],
+            produces: ["game.mesh"],
+            settingsSchema: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["speed"] = JsonSchemaValidator.NumberSchema() }),
+            defaults: new JsonObject { ["speed"] = 1.0 },
+            kindOf: static _ => "game.mesh",
+            importAsync: async ctx =>
+            {
+                if (ctx.Settings.RequiredNumber("speed") == 5) await held.Task;
+                return new Dictionary<string, byte[]>(StringComparer.Ordinal) { ["mesh"] = await ctx.ReadAsync(ctx.Path) };
+            });
+        var (app, client, files) = await StartAsync(more: reel);
+        await using var _ = app;
+        files.SetText("assets/a.reel", "a");
+        await LoadedAsync(app, "game.mesh:assets/a.reel#mesh");
+
+        foreach (var speed in new JsonNode?[] { 5.0, null })
+            await client.CallAsync("asset.configure", new JsonObject { ["path"] = "assets/a.reel", ["patch"] = new JsonObject { ["speed"] = speed } });
+        held.SetResult();
+        await app.Assets.SettledAsync();
+
+        var info = app.Assets.GetEntries("game.mesh").Single();
+        Assert.Equal("""{"speed":1}""", info.Import!.Settings!.ToJsonString());
+    }
+
+    [Fact]
     public async Task AssetInfoSaysWhereTheFileIsWhatMadeTheAssetAndWhetherARequestIsPending()
     {
         var (app, client, _) = await StartAsync();

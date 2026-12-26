@@ -89,6 +89,28 @@ public sealed class AssetWatchTests : IDisposable
     }
 
     [Fact]
+    public async Task AFolderMovesWithAllThatIsInItAndTheMoveIsToldOnce()
+    {
+        Write("Assets/Old/Hill.terrain", Hill(1));
+        Write("Assets/Old/Deep/Note.txt", "note");
+        // Longer than an array can be, so the App cannot read it whole.
+        using (var film = File.Create(Path.Combine(_root, "Assets", "Old", "Film.bin"))) film.SetLength(1L << 31);
+        var (host, client) = await StartAsync();
+        await using var _ = host;
+
+        await client.CallAsync("asset.move", new JsonObject { ["from"] = "Assets/Old", ["to"] = "Assets/New/Place" });
+        Write("Assets/Later.txt", "later");
+        await UntilAsync(async () => (await ChangedAsync(client)).Contains("Assets/Later.txt"));
+
+        Assert.False(Directory.Exists(Path.Combine(_root, "Assets", "Old")));
+        Assert.Equal(1L << 31, new FileInfo(Path.Combine(_root, "Assets", "New", "Place", "Film.bin")).Length);
+        Assert.Equal("Assets/New/Place/Hill.terrain", (string?)(await client.CallAsync("asset.resolve", new JsonObject { ["ref"] = "h222222222" }))!["path"]);
+        var told = await ChangedAsync(client);
+        foreach (var path in new[] { "Assets/Old/Hill.terrain", "Assets/New/Place/Hill.terrain", "Assets/New/Place/Deep/Note.txt" })
+            Assert.Single(told, path);
+    }
+
+    [Fact]
     public async Task AnAssetsFolderMadeLaterIsWatchedToo()
     {
         var (host, client) = await StartAsync();

@@ -806,7 +806,7 @@ public sealed class AssetAndSceneTests
         Assert.True(store.TryGetGeneration(handle, out var g2));
         Assert.Equal(2, g2);
 
-        await store.MoveFileAsync("sfx/hit.clip", "sfx/boom.clip");
+        store.RenameTrackedFile("sfx/hit.clip", "sfx/boom.clip");
         Assert.Equal("game.clip:sfx/boom.clip", ValueCodec.RefOf(app.World, handle));
         Assert.Equal(0, describeCalls);
 

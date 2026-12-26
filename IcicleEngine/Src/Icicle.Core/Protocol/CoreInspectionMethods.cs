@@ -1872,12 +1872,13 @@ public static class CoreInspectionMethods
                 var made = (import?.Result?.Assets.Keys ?? []).Select(name => (Path: name.Length == 0 ? path : $"{path}#{name}", Kind: import!.Importer.ResolveKind(name))).ToList();
                 if (kind is not null) made.Add((path, kind));
                 // Then what is requested of the file that the import did not make, as when it fails.
-                var requested = assets.GetEntries().Where(a => AssetReference.SplitName(a.Path).File == path).ToDictionary(static a => (a.Path, a.Kind));
+                var requested = assets.GetEntries().Where(a => AssetReference.SplitName(a.Path).File == path).Select(static a => (a.Path, a.Kind));
                 var listed = new JsonArray();
-                foreach (var asset in made.Union(requested.Keys))
+                foreach (var asset in made.Union(requested))
                 {
-                    var o = new JsonObject { ["ref"] = $"{asset.Kind}:{id ?? path}{asset.Path[path.Length..]}", ["path"] = asset.Path, ["kind"] = asset.Kind };
-                    if (requested.TryGetValue(asset, out var info)) o["state"] = info.State.ToWireName();
+                    var reference = $"{asset.Kind}:{id ?? path}{asset.Path[path.Length..]}";
+                    var o = new JsonObject { ["ref"] = reference, ["path"] = asset.Path, ["kind"] = asset.Kind };
+                    if (assets.GetInfo(reference) is { } info) o["state"] = info.State.ToWireName();
                     listed.Add((JsonNode?)o);
                 }
                 var obj = new JsonObject { ["path"] = path, ["exists"] = exists, ["assets"] = listed };

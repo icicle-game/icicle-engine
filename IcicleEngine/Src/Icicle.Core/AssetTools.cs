@@ -593,8 +593,11 @@ public static class AssetAuthoring
     private static Task WriteDocumentAsync(AssetStore store, string file, byte[] bytes) =>
         file == ProjectManifestCodec.FileName ? store.HostFiles!.WriteAsync(file, bytes) : store.WriteSourceAsync(file, bytes);
 
-    /// <summary>Runs steps that each return what undoes them. When one fails, those before it are undone, last first, and the failure is told.</summary>
-    private static async Task WholeAsync(string verb, IEnumerable<Func<Task<Func<Task>>>> steps)
+    /// <summary>
+    /// Runs steps that change <paramref name="files"/> and each return what undoes them. When one fails, those before it are
+    /// undone, last first, and the failure is told.
+    /// </summary>
+    private static async Task WholeAsync(AssetStore store, string verb, IReadOnlyCollection<string> files, IEnumerable<Func<Task<Func<Task>>>> steps)
     {
         var undo = new Stack<Func<Task>>();
         try
@@ -609,6 +612,9 @@ public static class AssetAuthoring
                 try { await back().ConfigureAwait(false); }
                 catch (Exception e) { left.Add(e.Message); }
             }
+            // A load meanwhile may have read what is undone, and what could not be undone is as it is now.
+            store.RefreshIds();
+            store.FilesChanged(files);
             var code = (ex as IcicleError)?.Code ?? IcicleErrorCodes.BadState;
             throw left.Count == 0
                 ? new IcicleError(code, $"The {verb} failed and changed nothing: {ex.Message}", innerException: ex)
@@ -737,7 +743,8 @@ public static class AssetAuthoring
         // The id beside code goes ahead of it, so code looked for by its id is never at its old path.
         var moves = files.Concat(created).OrderBy(static f => !AssetId.IsSidecar(f)).ThenBy(static f => f, StringComparer.Ordinal)
             .Select(f => (From: f, To: MovedTo(f))).ToArray();
-        await WholeAsync("move",
+        var touched = new HashSet<string>([.. writes.Keys, .. moves.SelectMany(static m => new[] { m.From, m.To })], StringComparer.Ordinal);
+        await WholeAsync(store, "move", touched,
         [
             .. writes.Select(w => created.Contains(w.Key) ? Creating(store, w.Key, w.Value) : Writing(store, w.Key, w.Value)),
             .. moves.Select(m => (Func<Task<Func<Task>>>)(async () =>
@@ -749,7 +756,7 @@ public static class AssetAuthoring
         foreach (var (was, now) in moves) store.RenameTrackedFile(was, now);
         store.RefreshIds();
         // What an import makes may hold the file's own path.
-        store.FilesChanged(new HashSet<string>([.. writes.Keys, .. moves.SelectMany(static m => new[] { m.From, m.To })], StringComparer.Ordinal));
+        store.FilesChanged(touched);
 
         string Now(string file) => moving.Contains(file) ? MovedTo(file) : file;
         var named = isDirectory ? source + "/" : source;
@@ -881,7 +888,7 @@ public static class AssetAuthoring
         }
         JsonObject? settings = null;
         var import = file + AssetSuffixes.Import;
-        await WholeAsync("extract",
+        await WholeAsync(store, "extract", [path, .. writes.Keys, import],
         [
             Creating(store, path, AssetId.WithAssetId(Encoding.UTF8.GetString(authored), id)),
             .. writes.Select(w => Writing(store, w.Key, w.Value)),
