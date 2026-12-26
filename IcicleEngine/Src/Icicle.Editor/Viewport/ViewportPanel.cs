@@ -2201,7 +2201,8 @@ public sealed class ViewportPanel : IEditorPanel
             {
                 // The copies are about to go, unless something else is selected by now.
                 if (!ReferenceEquals(copies, before) && SameSelection(copies, _options.Selection.Current)) _options.Selection.Set(before);
-                if (_gesture?.Kind == GestureKind.Gizmo) _gesture = null;
+                // The next drag may have begun while this one was put back.
+                if (ReferenceEquals(_grab, grab) && _gesture?.Kind == GestureKind.Gizmo) _gesture = null;
                 InvalidateGizmoCache();
                 Bump();
                 return Task.CompletedTask;

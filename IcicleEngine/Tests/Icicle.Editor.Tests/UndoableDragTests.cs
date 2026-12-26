@@ -415,6 +415,32 @@ public sealed class UndoableDragTests
     }
 
     [Fact]
+    public async Task ANewGizmoDragGoesOnWhileTheCancelledOneIsBeingPutBack()
+    {
+        await using var rig = await DragRig.StartAsync("gizmo");
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Apps.Hold = (rig.LiveMethod, held.Task);
+
+        rig.Press();
+        rig.Drag(40.0);
+        rig.Escape();
+        rig.Release();
+        rig.Press();
+        held.SetResult();
+        await rig.Apps.SettleAsync();
+        Assert.Empty(rig.Moved());
+        rig.Drag(80.0);
+        await rig.Apps.SettleAsync();
+        Assert.True(Assert.Single(rig.Moved()) > 0.0, "The new drag does not follow the pointer.");
+        rig.Release();
+        await rig.Apps.UntilAsync(() => rig.Undo.CanUndo);
+
+        Assert.Equal(1, rig.Undo.Depth);
+        Assert.NotNull(await rig.Undo.UndoAsync());
+        Assert.Empty(rig.Moved());
+    }
+
+    [Fact]
     public async Task ACopyTheAppRefusesToMakeCancelsTheDrag()
     {
         await using var rig = await DragRig.StartAsync("gizmo");
