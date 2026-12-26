@@ -224,17 +224,6 @@ public sealed class TimelineAndVfxPanelTests
             Ui: ui);
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 2000)
-    {
-        var deadline = Environment.TickCount64 + timeoutMs;
-        while (!condition())
-        {
-            if (Environment.TickCount64 >= deadline)
-                throw new TimeoutException("Condition was not met before timeout.");
-            await Task.Delay(5);
-        }
-    }
-
     [Fact]
     public async Task AddingAPlayerInTheTimelineCanBeUndoneAndRebuildsThePanelOnTheFrameThread()
     {

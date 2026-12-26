@@ -908,17 +908,12 @@ public sealed class AnimGraphTests
                     ? stale.Task
                     : Task.FromResult<JsonNode?>(new JsonObject { ["ready"] = true, ["state"] = "idle" });
             });
-        async Task PumpUntilAsync(Func<bool> done)
+        Task PumpUntilAsync(Func<bool> done) => WaitUntilAsync(() =>
         {
-            var deadline = Environment.TickCount64 + 3000;
-            while (!done())
-            {
-                pump.RunScoped(() => harness.PumpFrames(1));
-                pump.Drain();
-                if (Environment.TickCount64 >= deadline) throw new TimeoutException($"Only {string.Join(", ", polled)} was read.");
-                await Task.Delay(2);
-            }
-        }
+            pump.RunScoped(() => harness.PumpFrames(1));
+            pump.Drain();
+            return done();
+        });
 
         await harness.Panel.OpenedAsync();
         await harness.Play.ToggleAsync();
@@ -1043,15 +1038,13 @@ public sealed class AnimGraphTests
         Assert.True((await harness.Registry.RunAsync("animgraph.open", new JsonObject { ["path"] = "anims/big.animgraph" })).Ok);
 
         // Wait for document load while ONLY building (before Layout gives CanvasBox its real 1296x870 size).
-        var deadline = Environment.TickCount64 + 3000;
-        while (Environment.TickCount64 < deadline)
+        await WaitUntilAsync(() =>
         {
             harness.Panel.Frame(default);
             harness.Tree.Invalidate();
             harness.Tree.Build();
-            if (harness.Tree.Root is not null && FindNode(harness.Tree.Root, "node:idle") is not null) break;
-            await Task.Delay(10);
-        }
+            return harness.Tree.Root is not null && FindNode(harness.Tree.Root, "node:idle") is not null;
+        });
         var nodeBeforeLayout = FindNode(harness.Tree.Root!, "node:idle");
         Assert.NotNull(nodeBeforeLayout);
         var leftBeforeLayout = nodeBeforeLayout!.Style?.Left?.Value ?? 0.0;
@@ -1462,18 +1455,11 @@ public sealed class AnimGraphTests
             PumpFrames(1);
         }
 
-        public async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs = 3000)
+        public Task WaitUntilAsync(Func<bool> condition) => TestWait.WaitUntilAsync(() =>
         {
-            var deadline = Environment.TickCount64 + timeoutMs;
-            while (Environment.TickCount64 < deadline)
-            {
-                PumpFrames(1);
-                if (predicate()) return;
-                await Task.Delay(10);
-            }
             PumpFrames(1);
-            Assert.True(predicate(), "Timed out waiting for AnimGraphPanel condition.");
-        }
+            return condition();
+        });
     }
 
     private sealed class MemoryAnimLayoutStore : ILayoutStore

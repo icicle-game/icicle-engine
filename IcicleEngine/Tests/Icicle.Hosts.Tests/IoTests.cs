@@ -44,7 +44,7 @@ public sealed class IoTests : IDisposable
         var root = CreateTempDir();
         var source = Directory.CreateDirectory(Path.Combine(root, "templates", "example")).FullName;
         var manifest = new ProjectManifest(ProjectManifest.CurrentFormat, "icicle.script:Src/Game.cs", "Assets", "Src",
-            "0123456789abcdef0123456789abcdef", Settings: new JsonObject { ["lang"] = "zh" });
+            TestProject.StorageId, Settings: new JsonObject { ["lang"] = "zh" });
         File.WriteAllText(Path.Combine(source, "project.icicle"), ProjectManifestCodec.ToToml(manifest));
         async Task<string> Copy(string name)
         {
@@ -389,17 +389,6 @@ public sealed class IoTests : IDisposable
             .WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Empty(found);
-    }
-
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 30_000)
-    {
-        var deadline = Environment.TickCount64 + timeoutMs;
-        while (!condition())
-        {
-            if (Environment.TickCount64 >= deadline)
-                Assert.Fail($"Condition was not met within {timeoutMs} ms.");
-            await Task.Delay(25);
-        }
     }
 
     private static void ReplaceFile(string path, string text)

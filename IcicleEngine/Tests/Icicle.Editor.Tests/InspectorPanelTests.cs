@@ -1790,13 +1790,11 @@ public sealed class InspectorPanelTests
         var (tree, surf) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Inspector);
         surface = surf;
         panel.Frame(default);
-        var deadline = Environment.TickCount64 + 2000;
-        do
+        await WaitUntilAsync(() =>
         {
             CorePanelTestHarness.BuildTwoFrames(tree);
-            if (tree.FindKey("logic-step") is not null) break;
-            await Task.Delay(10);
-        } while (Environment.TickCount64 < deadline);
+            return tree.FindKey("logic-step") is not null;
+        });
         string Read() => tree.FindKey("logic-state")!.Node.Text!.PlainText;
         void Click(string key)
         {
@@ -1883,14 +1881,12 @@ public sealed class InspectorPanelTests
         var (tree, surf) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Inspector);
         surface = surf;
 
-        // First build triggers thumbnail request; wait briefly for async thumbnail decode then rebuild.
-        CorePanelTestHarness.BuildTwoFrames(tree);
-        var deadline = Environment.TickCount64 + 2000;
-        while (Environment.TickCount64 < deadline && tree.FindKey("texture-preview") is null)
+        // The first build asks for the thumbnail, a later one shows it.
+        await WaitUntilAsync(() =>
         {
-            await Task.Delay(10);
             CorePanelTestHarness.BuildTwoFrames(tree);
-        }
+            return tree.FindKey("texture-preview") is not null;
+        });
 
         Assert.Contains("icicle.envMap:assets/sky.hdr", thumbnailRefs);
         Assert.NotNull(tree.FindKey("texture-preview"));

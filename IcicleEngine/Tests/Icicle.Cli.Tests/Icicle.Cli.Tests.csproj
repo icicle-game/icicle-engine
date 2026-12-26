@@ -17,7 +17,9 @@
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="Icicle.Tests" />
     <Compile Include="../Shared/GpuErrorGuard.cs" Link="GpuErrorGuard.cs" />
     <Compile Include="../Shared/StepGate.cs" Link="StepGate.cs" />
+    <Compile Include="../Shared/TestProject.cs" Link="TestProject.cs" />
   </ItemGroup>
 </Project>

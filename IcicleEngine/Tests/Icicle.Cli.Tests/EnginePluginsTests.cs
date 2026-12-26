@@ -11,19 +11,8 @@ public sealed class EnginePluginsTests : IDisposable
     public EnginePluginsTests()
     {
         _written = Path.Combine(_root, "registry.json");
-        Directory.CreateDirectory(Path.Combine(_root, "Src"));
-        Directory.CreateDirectory(Path.Combine(_root, "Assets"));
-        File.WriteAllText(Path.Combine(_root, "project.icicle"), """
-            format = "icicle.project@2"
-            game = "icicle.script:Src/Game.cs"
-            assets = "Assets"
-            code = "Src"
-
-            [settings]
-            storageId = "0123456789abcdef0123456789abcdef"
-            """);
         // The Game writes the ids its App registered once that App starts.
-        File.WriteAllText(Path.Combine(_root, "Src", "Game.cs"), $$"""
+        TestProject.Write(_root, $$"""
             using System.Linq;
             using System.Text.Json.Nodes;
             using Icicle.Core;

@@ -23,16 +23,7 @@ public sealed class AssetWatchTests : IDisposable
 
     private async Task<(NativeAppHost Host, ProtocolClient Client)> StartAsync()
     {
-        Write("project.icicle", """
-            format = "icicle.project@2"
-            game = "icicle.script:Src/Game.cs"
-            assets = "Assets"
-            code = "Src"
-
-            [settings]
-            storageId = "0123456789abcdef0123456789abcdef"
-            """);
-        Write("Src/Game.cs", """
+        TestProject.Write(_root, """
             public sealed class Game : Icicle.Core.IPlugin
             {
                 public string Name => "game.watched";

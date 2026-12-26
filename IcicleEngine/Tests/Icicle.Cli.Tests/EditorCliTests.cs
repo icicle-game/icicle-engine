@@ -88,16 +88,7 @@ public sealed class EditorCliTests : IDisposable
     public async Task CliProjectSessionForwardsOptionalPublishOptionsAndRejectsUnknownProfile()
     {
         var projectDir = CreateMinimalProject("session-pub-proj");
-        await File.WriteAllTextAsync(Path.Combine(projectDir, "project.icicle"), """
-            format = "icicle.project@2"
-            game = "icicle.script:gm00000001"
-            startScene = "icicle.scene:sc00000001"
-            assets = "assets"
-            code = "src"
-            
-            [settings]
-            storageId = "0123456789abcdef0123456789abcdef"
-            """);
+        await File.WriteAllTextAsync(Path.Combine(projectDir, "project.icicle"), TestProject.Manifest("gm00000001", startScene: "sc00000001", assets: "assets", code: "src"));
         await File.WriteAllTextAsync(Path.Combine(projectDir, "src", "Game.cs.uid"), "id = \"gm00000001\"\n");
         await File.WriteAllTextAsync(Path.Combine(projectDir, "assets", "scenes", "main.scene"), """
             id = "sc00000001"
@@ -600,26 +591,14 @@ public sealed class EditorCliTests : IDisposable
 
     private string CreateMinimalProject(string name)
     {
-        var root = Path.Combine(_tempRoot, name);
-        Directory.CreateDirectory(Path.Combine(root, "src"));
-        Directory.CreateDirectory(Path.Combine(root, "assets", "scenes"));
-        File.WriteAllText(Path.Combine(root, "project.icicle"), """
-            format = "icicle.project@2"
-            game = "icicle.script:src/Game.cs"
-            startScene = "icicle.scene:assets/scenes/main.scene"
-            assets = "assets"
-            code = "src"
-            
-            [settings]
-            storageId = "0123456789abcdef0123456789abcdef"
-            """);
-        File.WriteAllText(Path.Combine(root, "src", "Game.cs"), """
+        var root = TestProject.Write(Path.Combine(_tempRoot, name), """
             using Icicle.Core;
             public static class Game
             {
                 public static IPlugin CreatePlugin() => new PluginDefinition("game.test");
             }
-            """);
+            """, "assets/scenes/main.scene", "assets", "src");
+        Directory.CreateDirectory(Path.Combine(root, "assets", "scenes"));
         File.WriteAllText(Path.Combine(root, "assets", "scenes", "main.scene"), """
             format = "icicle.scene@1"
 
