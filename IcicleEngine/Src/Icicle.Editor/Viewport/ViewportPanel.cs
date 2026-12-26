@@ -2733,7 +2733,7 @@ public sealed class ViewportPanel : IEditorPanel
         (_count, _focused) = _savedEditCells;
         if (_hasSavedEditCameras)
         {
-            for (var i = 0; i < 4; i++) _cells[i].Camera = _savedEditCameras[i];
+            for (var i = 0; i < 4; i++) _cells[i].Camera = _savedEditCameras[i] is { } camera ? camera with { Speed = _defaultSpeed } : null;
             _hasSavedEditCameras = false;
         }
         Bump();
@@ -2800,7 +2800,9 @@ public sealed class ViewportPanel : IEditorPanel
     private (int X, int Y) PixelAt(DeviceRect picture, double x, double y)
     {
         var scale = _options.Surface()!.Tree.Scale;
-        return ((int)(Math.Floor(x * scale) - picture.X), (int)(Math.Floor(y * scale) - picture.Y));
+        // A whole pixel divided by the scale and multiplied again may end just below itself.
+        int On(double at, double origin) => (int)(Math.Floor(at * scale + 1e-6) - origin);
+        return (On(x, picture.X), On(y, picture.Y));
     }
 
     /// <summary>Like <see cref="PixelAt"/>, and nothing outside the cell's picture.</summary>

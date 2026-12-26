@@ -65,6 +65,9 @@ public sealed partial class UiTextSession
 
     public string Id { get; }
 
+    /// <summary>Whether this is an inline edit, which hands over its draft when it ends.</summary>
+    public bool Commits => _input.OnCommit is not null;
+
     public UiTextSession(UiTree tree, LaidOutUiNode entry, IUiTextSessionHost host, bool selectAll)
     {
         ArgumentNullException.ThrowIfNull(tree);

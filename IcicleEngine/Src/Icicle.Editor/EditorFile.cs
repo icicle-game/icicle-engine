@@ -41,7 +41,7 @@ public sealed record EditorFileOptions(
 /// State the Editor reads once from a file and writes back as it changes. A file that fails to read is toasted once
 /// with the reason and left alone until a later load reads it. A change made while the file is read is written after
 /// what the file holds was taken over. Writes land in the order of the changes, in the store the state was read from.
-/// The first of several failed writes in a row is toasted with the reason; the next change writes again.
+/// The first of several failed writes in a row since a load is toasted with the reason; the next change writes again.
 /// </summary>
 public sealed class EditorFile(EditorFileOptions options)
 {
@@ -63,6 +63,7 @@ public sealed class EditorFile(EditorFileOptions options)
         _store = null;
         _changed = false;
         await FlushAsync();
+        _unwritten = false;
         if (store is null) return;
         try
         {

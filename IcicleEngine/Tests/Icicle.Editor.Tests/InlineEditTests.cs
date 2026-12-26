@@ -268,6 +268,21 @@ public sealed class InlineEditTests
     }
 
     [Fact]
+    public async Task TypingInTheFilterGoesOnWhilePlayStartsAndEnds()
+    {
+        await using var rig = await Rig.StartAsync("name");
+        await rig.App.RunAsync("hierarchy.filter");
+        await rig.App.SettleAsync();
+        rig.App.Type("h");
+        await rig.App.PlayAsync();
+        rig.App.Type("e");
+        await rig.App.PlayAsync();
+        rig.App.Type("r");
+        await rig.App.SettleAsync();
+        Assert.Equal("her", rig.App.Tree.FindKey("hierarchy-filter")!.Node.TextInput!.Value);
+    }
+
+    [Fact]
     public async Task ArrowsStepAnIntegerWithoutAStepByOne()
     {
         await using var rig = await Rig.StartAsync("number");
