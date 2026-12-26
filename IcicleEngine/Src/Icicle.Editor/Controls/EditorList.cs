@@ -36,11 +36,7 @@ public sealed class EditorList<T> where T : notnull
 {
     private sealed record BuildSnapshot(int Number, IReadOnlyList<T> Ids);
     private sealed record PendingTarget(bool HasId, T? Id, bool Focus, int After);
-    private sealed class RenameState(T id, string draft)
-    {
-        public T Id { get; } = id;
-        public string Draft { get; set; } = draft;
-    }
+    private sealed record RenameState(T Id, string Name);
 
     private readonly EditorListOptions<T> _options;
     private readonly IEqualityComparer<T> _comparer;
@@ -152,7 +148,6 @@ public sealed class EditorList<T> where T : notnull
     public void StartRename(T id)
     {
         if (_options.Rename is null) return;
-        EndRename(keep: true, refocus: false);
         _renaming = new RenameState(id, _options.Rename.Name(id));
         Want(hasId: true, id, focus: false);
         _options.Rebuild();
@@ -182,34 +177,32 @@ public sealed class EditorList<T> where T : notnull
             AutoFocus = true,
             TextInput = new UiTextInput
             {
-                Value = now.Draft,
+                Value = now.Name,
                 Style = EditorControls.TextStyleOf(caption ? t.Type.Caption : t.Type.Body),
                 SelectOnFocus = true,
                 SelectionColor = t.Color.Selection.Focused,
-                OnChange = text =>
+                OnCommit = text =>
                 {
-                    now.Draft = text;
+                    if (text.Length > 0) _options.Rename.Commit(now.Id, text);
+                    return true;
+                },
+                OnEnded = byKey =>
+                {
+                    if (byKey) Want(hasId: true, now.Id, focus: true);
+                    if (ReferenceEquals(_renaming, now)) _renaming = null;
                     _options.Rebuild();
                 },
-                OnSubmit = _ => EndRename(keep: true, refocus: true),
-                OnEscape = () => EndRename(keep: false, refocus: true),
             },
             Style = EditorControls.MergeStyle(baseStyle, style),
-            OnBlur = () =>
-            {
-                if (ReferenceEquals(_renaming, now))
-                    EndRename(keep: true, refocus: false);
-            },
         };
     }
 
     public void Frame()
     {
-        if (_renaming is not null)
+        if (_renaming is not null && (_options.Get().Active is not { } active || !_comparer.Equals(active, _renaming.Id)))
         {
-            var active = _options.Get().Active;
-            if (active is null || !_comparer.Equals(active, _renaming.Id))
-                EndRename(keep: false, refocus: false);
+            _renaming = null;
+            _options.Rebuild();
         }
         if (_wanted is not null && Settle(_wanted))
             _wanted = null;
@@ -270,17 +263,6 @@ public sealed class EditorList<T> where T : notnull
         if (_wanted is null) return;
         _options.Rebuild();
         _options.RequestFrame();
-    }
-
-    private void EndRename(bool keep, bool refocus)
-    {
-        var was = _renaming;
-        if (was is null || _options.Rename is null) return;
-        _renaming = null;
-        if (refocus) Want(hasId: true, was.Id, focus: true);
-        if (keep && was.Draft.Length > 0 && !string.Equals(was.Draft, _options.Rename.Name(was.Id), StringComparison.Ordinal))
-            _options.Rename.Commit(was.Id, was.Draft);
-        _options.Rebuild();
     }
 
     private void OpenMenu(T? id, UiPointerEvent e)

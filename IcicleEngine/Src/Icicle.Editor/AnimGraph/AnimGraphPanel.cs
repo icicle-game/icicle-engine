@@ -289,6 +289,7 @@ public sealed class AnimGraphPanel : IEditorPanel
             Toast: options.Toast,
             Switching: () =>
             {
+                options.Surface()?.EndText(PanelIds.AnimGraph);
                 EditorAsync.Track(_gestures.CancelAsync(), "animgraph.cancel_gestures");
                 _activeLayer = 0;
                 _selection = Selection<string>.Empty;

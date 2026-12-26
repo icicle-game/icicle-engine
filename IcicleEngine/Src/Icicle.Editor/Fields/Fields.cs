@@ -206,11 +206,9 @@ public sealed class EditorFields
     private const double StripeWidth = 3.0;
     private static readonly string[] DefaultAxes = ["X", "Y", "Z", "W"];
 
-    private sealed class NumberEditState(string text, string initial)
+    private sealed class NumberEditState(string initial)
     {
-        public string Text { get; set; } = text;
         public string Initial { get; } = initial;
-        public bool Typed { get; set; }
         public NumberExpressionError? Error { get; set; }
     }
 
@@ -226,6 +224,7 @@ public sealed class EditorFields
     private readonly FieldsOptions _options;
     private readonly Dictionary<string, NumberEditState> _editing = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ScrubState> _scrubs = new(StringComparer.Ordinal);
+    private string? _badColor;
     private string? _openDropdown;
     private string? _openColor;
     private UiColor _colorBefore;
@@ -256,7 +255,11 @@ public sealed class EditorFields
                 Placeholder = spec.Value.IsMixed ? Dash : spec.Placeholder,
                 Style = EditorControls.TextStyleOf(t.Type.Body),
                 SelectionColor = t.Color.Selection.Focused,
-                OnSubmit = text => spec.OnEdit(new FieldEdit<string>(FieldPhase.Set, _ => text)),
+                OnCommit = text =>
+                {
+                    spec.OnEdit(new FieldEdit<string>(FieldPhase.Set, _ => text));
+                    return true;
+                },
             },
             Style = InputBoxStyle(t, disabled, error: false) with
             {
@@ -699,6 +702,7 @@ public sealed class EditorFields
         var modified = !spec.Value.IsMixed && spec.DefaultValue is { } def &&
             !string.Equals(ColorMath.ColorText(spec.Value.Value), ColorMath.ColorText(def), StringComparison.Ordinal);
         var isOpen = string.Equals(_openColor, spec.Key, StringComparison.Ordinal);
+        var isBad = string.Equals(_badColor, spec.Key, StringComparison.Ordinal);
 
         var kids = new List<UiNode>(3)
         {
@@ -742,16 +746,22 @@ public sealed class EditorFields
                     Placeholder = spec.Value.IsMixed ? Dash : (spec.Format == ColorFormat.Oklch ? "oklch(0.7 0.14 235)" : "#rrggbbaa"),
                     Style = EditorControls.TextStyleOf(t.Type.Mono),
                     SelectionColor = t.Color.Selection.Focused,
-                    OnSubmit = text =>
+                    OnChange = text =>
                     {
-                        var parsed = ColorMath.ParseColor(text);
-                        if (parsed is { } c)
-                            spec.OnEdit(new FieldEdit<UiColor>(FieldPhase.Set, _ => c));
-                        else
-                            _options.Reverted?.Invoke(spec.Label);
+                        var bad = !string.Equals(text, formatted, StringComparison.Ordinal) && ColorMath.ParseColor(text) is null;
+                        if (bad == isBad) return;
+                        _badColor = bad ? spec.Key : null;
+                        _options.Rebuild();
                     },
+                    OnCommit = text =>
+                    {
+                        if (ColorMath.ParseColor(text) is not { } c) return false;
+                        spec.OnEdit(new FieldEdit<UiColor>(FieldPhase.Set, _ => c));
+                        return true;
+                    },
+                    OnReverted = () => _options.Reverted?.Invoke(spec.Label),
                 },
-                Style = InputBoxStyle(t, disabled, error: false) with
+                Style = InputBoxStyle(t, disabled, error: isBad) with
                 {
                     FlexGrow = 1,
                     MinWidth = 0,
@@ -1128,29 +1138,15 @@ public sealed class EditorFields
         var isEditing = _editing.TryGetValue(cellKey, out var draft);
         var hasError = draft?.Error is not null;
 
-        void Commit(string raw, bool fromBlur)
+        bool Commit(string raw)
         {
-            _editing.Remove(cellKey);
             var trimmed = raw.Trim();
-            if (trimmed.Length == 0)
-            {
-                _options.Rebuild();
-                return;
-            }
+            if (trimmed.Length == 0) return true;
             var res = NumberFieldMath.Evaluate(trimmed, value.IsMixed ? null : value.Value, spec.Unit);
-            if (!res.IsSuccess)
-            {
-                if (fromBlur) _options.Reverted?.Invoke(name);
-                else
-                {
-                    _editing[cellKey] = new NumberEditState(raw, draft?.Initial ?? raw) { Typed = true, Error = res.Error };
-                }
-                _options.Rebuild();
-                return;
-            }
+            if (!res.IsSuccess) return false;
             var settled = NumberFieldMath.TypedValue(spec, res.Value);
             onEdit(new FieldEdit<double>(FieldPhase.Set, _ => settled));
-            _options.Rebuild();
+            return true;
         }
 
         if (isEditing && !disabled)
@@ -1163,34 +1159,23 @@ public sealed class EditorFields
                 AutoFocus = true,
                 TextInput = new UiTextInput
                 {
-                    Value = draft!.Text,
+                    Value = draft!.Initial,
                     Style = EditorControls.TextStyleOf(t.Type.Mono),
                     SelectOnFocus = true,
                     SelectionColor = t.Color.Selection.Focused,
                     OnChange = text =>
                     {
-                        draft.Text = text;
-                        draft.Typed = true;
                         var check = NumberFieldMath.Evaluate(text, value.IsMixed ? null : value.Value, spec.Unit);
                         draft.Error = check.Error;
                         _options.Rebuild();
                     },
-                    OnSubmit = text => Commit(text, fromBlur: false),
-                    OnEscape = () =>
+                    OnCommit = Commit,
+                    OnReverted = () => _options.Reverted?.Invoke(name),
+                    OnEnded = _ =>
                     {
                         _editing.Remove(cellKey);
                         _options.Rebuild();
                     },
-                },
-                OnBlur = () =>
-                {
-                    if (_editing.TryGetValue(cellKey, out var cur) && cur.Typed)
-                        Commit(cur.Text, fromBlur: true);
-                    else
-                    {
-                        _editing.Remove(cellKey);
-                        _options.Rebuild();
-                    }
                 },
                 Style = InputBoxStyle(t, disabled: false, error: hasError) with
                 {
@@ -1287,7 +1272,7 @@ public sealed class EditorFields
                 else
                 {
                     var initial = value.IsMixed ? string.Empty : NumberFieldMath.EditText(value.Value, spec);
-                    _editing[cellKey] = new NumberEditState(initial, initial);
+                    _editing[cellKey] = new NumberEditState(initial);
                     _options.Rebuild();
                 }
             },
@@ -1308,7 +1293,7 @@ public sealed class EditorFields
                 {
                     e.Stop();
                     var initial = value.IsMixed ? string.Empty : NumberFieldMath.EditText(value.Value, spec);
-                    _editing[cellKey] = new NumberEditState(initial, initial);
+                    _editing[cellKey] = new NumberEditState(initial);
                     _options.Rebuild();
                 }
             },

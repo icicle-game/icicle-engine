@@ -510,27 +510,6 @@ public sealed class AnimGraphTests
     [Fact]
     public async Task AnimGraphPanelStateAndLayerRenamePreservesPlacesSelectionAndUndoRedo()
     {
-        static UiTextInput FindFieldInput(UiTree tree, string fieldKey)
-        {
-            var row = tree.FindKey(fieldKey);
-            Assert.NotNull(row);
-            static UiTextInput? Walk(UiNode n)
-            {
-                if (n.TextInput is { } ti) return ti;
-                if (n.Children is not null)
-                {
-                    foreach (var c in n.Children)
-                    {
-                        if (Walk(c) is { } found) return found;
-                    }
-                }
-                return null;
-            }
-            var input = Walk(row!.Node);
-            Assert.NotNull(input);
-            return input!;
-        }
-
         var harness = CreateHarness(
             initialGraphs: new Dictionary<string, AnimationGraphData>(StringComparer.Ordinal)
             {
@@ -561,8 +540,8 @@ public sealed class AnimGraphTests
         harness.PumpFrames(2);
 
         // Rename "run" -> "sprint" via the sidebar state name text input.
-        var stateInput = FindFieldInput(harness.Tree, "ag/state/0/run/name");
-        stateInput.OnSubmit!.Invoke("sprint");
+        harness.Type("ag/state/0/run/name", "sprint");
+        harness.Key("Enter");
         await harness.WaitUntilAsync(() => harness.Graph("anims/hero.animgraph").States.Any(s => s.Name == "sprint"));
         harness.PumpFrames(2);
 
@@ -607,8 +586,8 @@ public sealed class AnimGraphTests
         harness.PumpFrames(2);
         Assert.Equal(new AnimVec2(520.0, 260.0), harness.Panel.GetNodePosition(layerState));
 
-        var layerInput = FindFieldInput(harness.Tree, "ag/layer/1/name");
-        layerInput.OnSubmit!.Invoke("upper_body");
+        harness.Type("ag/layer/1/name", "upper_body");
+        harness.Key("Tab");
         await harness.WaitUntilAsync(() => harness.Graph("anims/hero.animgraph").Layers[0].Name == "upper_body");
         harness.PumpFrames(2);
         Assert.Equal(new AnimVec2(520.0, 260.0), harness.Panel.GetNodePosition(layerState));
@@ -1101,25 +1080,19 @@ public sealed class AnimGraphTests
         Assert.True((await harness.Registry.RunAsync("animgraph.open", new JsonObject { ["path"] = "anims/safe.animgraph" })).Ok);
         await harness.WaitUntilAsync(() => harness.Tree.FindKey("node:run") is not null);
 
-        // Select "dash", start a drag gesture, cancel gestures cleanly, and verify stale sidebar callback no-ops after Undo.
+        // Select "dash", start a drag gesture, cancel gestures cleanly, and type a name into a field that Undo takes away.
         Assert.True((await harness.Registry.RunAsync("animgraph.add-state", new JsonObject { ["name"] = "dash", ["kind"] = "clip" })).Ok);
         harness.PumpFrames(2);
         await harness.Panel.EditStateNameAsync(0, "base", "dash", new FieldEdit<string>(FieldPhase.Drag, _ => "temp"));
         await harness.Panel.CancelGesturesAsync();
         harness.PumpFrames(2);
 
-        // Capture stale sidebar callback for "dash" name input, then delete "dash" via Undo.
-        var dashNameRow = harness.Tree.FindKey("ag/state/0/dash/name");
-        Assert.NotNull(dashNameRow);
-        var nameInput = FindTextInput(dashNameRow!.Node);
-        Assert.NotNull(nameInput);
-
+        harness.Type("ag/state/0/dash/name", "renamed_ghost");
         await harness.Main.Undo.UndoAsync();
         harness.PumpFrames(2);
         Assert.DoesNotContain(harness.Graph("anims/safe.animgraph").States, s => s.Name == "dash");
 
-        // Invoking the stale sidebar callback after "dash" was deleted must cleanly no-op without throwing!
-        nameInput!.OnSubmit!.Invoke("renamed_ghost");
+        // The text was typed for a state that is gone, so committing it does nothing.
         await Task.Delay(30);
         harness.PumpFrames(2);
         Assert.DoesNotContain(harness.Graph("anims/safe.animgraph").States, s => s.Name == "renamed_ghost");
@@ -1273,23 +1246,17 @@ public sealed class AnimGraphTests
         await harness.WaitUntilAsync(() => harness.Tree.FindKey("ag/layer/1/mask/inc/0") is not null);
         harness.PumpFrames(2);
 
-        // Capture stale input callback for pattern #0, then delete pattern #0.
-        var maskInput = FindTextInput(harness.Tree.FindKey("ag/layer/1/mask/inc/0")!.Node);
-        Assert.NotNull(maskInput);
+        // Type into pattern #0 and delete it: the text has nowhere to go, so only the deletion is written.
+        var writesBefore = Volatile.Read(ref writes);
+        var undoBefore = harness.Main.Undo.Depth;
+        harness.Type("ag/layer/1/mask/inc/0", "Spine*");
         harness.Tree.FindKey("rm-mask-inc:0")!.Node.OnClick!.Invoke(default!);
         await harness.WaitUntilAsync(() => harness.Graph("anims/hero.animgraph").Layers[0].Mask is null);
-        harness.PumpFrames(2);
-
-        var writesBefore = Volatile.Read(ref writes);
-        var undoBefore = harness.Main.Undo.Position;
-
-        // Invoking the stale callback after pattern deletion must no-op (no write, no empty undo entry).
-        maskInput!.OnSubmit!.Invoke("Spine*");
         await Task.Delay(50);
         harness.PumpFrames(2);
 
-        Assert.Equal(writesBefore, Volatile.Read(ref writes));
-        Assert.Equal(undoBefore, harness.Main.Undo.Position);
+        Assert.Equal(writesBefore + 1, Volatile.Read(ref writes));
+        Assert.Equal(undoBefore + 1, harness.Main.Undo.Depth);
         Assert.Null(harness.Graph("anims/hero.animgraph").Layers[0].Mask);
     }
 
@@ -1380,28 +1347,13 @@ public sealed class AnimGraphTests
         var before = harness.Docs["anims/hero.animgraph"].DeepClone();
         var (writesBefore, undoBefore) = (writes, harness.Main.Undo.Position);
 
-        static UiNode? FindKeyDown(UiNode node)
-        {
-            if (node.OnKeyDown is not null) return node;
-            foreach (var c in node.Children ?? [])
-            {
-                if (FindKeyDown(c) is { } found) return found;
-            }
-            return null;
-        }
-        void Submit(string key, string text)
-        {
-            FindKeyDown(harness.Tree.FindKey(key)!.Node)!.OnKeyDown!(
-                new UiKeyEvent("n", "Enter", "Enter", InputModifier.None, false, "Enter", () => { }));
-            harness.PumpFrames(2);
-            FindTextInput(harness.Tree.FindKey(key)!.Node)!.OnSubmit!(text);
-        }
-
         // 1e39 is a finite double that becomes infinity as a float.
-        Submit("ag/param/speed/def", "1e39");
+        harness.Type("ag/param/speed/def", "1e39");
+        harness.Key("Enter");
         await harness.WaitUntilAsync(() => harness.Toasts.Count == 1);
         harness.PumpFrames(2);
-        Submit("ag/trans/0/0/cond/0/val", "1e39");
+        harness.Type("ag/trans/0/0/cond/0/val", "1e39");
+        harness.Key("Enter");
         await harness.WaitUntilAsync(() => harness.Toasts.Count == 2);
 
         Assert.All(harness.Toasts, t => Assert.Equal(ToastKind.Error, t.Kind));
@@ -1411,17 +1363,26 @@ public sealed class AnimGraphTests
         Assert.True(JsonNode.DeepEquals(before, harness.Docs["anims/hero.animgraph"]));
     }
 
-    private static UiTextInput? FindTextInput(UiNode node)
+    [Fact]
+    public async Task OpeningAnotherGraphCommitsTheNameTypedForTheFirst()
     {
-        if (node.TextInput is { } ti) return ti;
-        if (node.Children is not null)
-        {
-            foreach (var c in node.Children)
+        var harness = CreateHarness(
+            initialGraphs: new Dictionary<string, AnimationGraphData>(StringComparer.Ordinal)
             {
-                if (FindTextInput(c) is { } found) return found;
-            }
-        }
-        return null;
+                ["anims/hero.animgraph"] = AnimGraphModel.DefaultGraph("icicle.animationClip:anims/idle.anim"),
+                ["anims/other.animgraph"] = AnimGraphModel.DefaultGraph("icicle.animationClip:anims/idle.anim"),
+            });
+        await harness.Panel.OpenedAsync();
+        Assert.True((await harness.Registry.RunAsync("animgraph.open", new JsonObject { ["path"] = "anims/hero.animgraph" })).Ok);
+        await harness.WaitUntilAsync(() => harness.Tree.FindKey("node:idle") is not null);
+        Assert.True((await harness.Registry.RunAsync("animgraph.add-state", new JsonObject { ["name"] = "run", ["kind"] = "clip" })).Ok);
+        harness.PumpFrames(2);
+
+        harness.Type("ag/state/0/run/name", "sprint");
+        Assert.True((await harness.Registry.RunAsync("animgraph.open", new JsonObject { ["path"] = "anims/other.animgraph" })).Ok);
+        await harness.WaitUntilAsync(() => harness.Graph("anims/hero.animgraph").States.Any(static s => s.Name == "sprint"));
+
+        Assert.DoesNotContain(harness.Graph("anims/other.animgraph").States, static s => s.Name == "sprint");
     }
 
     private static AnimGraphLayout StoredLayout(string? storeText, string path) =>
@@ -1446,6 +1407,7 @@ public sealed class AnimGraphTests
         public required EditorCommandRegistry Registry { get; init; }
         public required AnimGraphPanel Panel { get; init; }
         public required UiTree Tree { get; init; }
+        public required UiSurface Surface { get; init; }
         public required MemoryAnimLayoutStore Store { get; init; }
         public required Dictionary<string, JsonObject> Docs { get; init; }
         public required CorePanelTestHarness.PlayDriver Play { get; init; }
@@ -1465,7 +1427,24 @@ public sealed class AnimGraphTests
                 Tree.Invalidate();
                 Tree.Build();
                 Tree.Layout();
+                Surface.Update();
             }
+        }
+
+        public void Key(string key, InputModifier modifiers = InputModifier.None) =>
+            Surface.Dispatch(new KeyInputEvent("main", KeyPhase.Down, key, key, Modifiers: modifiers));
+
+        /// <summary>Opens the field under <paramref name="key"/> for editing and types over what it holds.</summary>
+        public void Type(string key, string text)
+        {
+            var field = Tree.FindKey(key)!.Id;
+            Surface.Focus(Tree.PaintList.First(n => n.Node.Role == UiRole.Textbox && n.Id.StartsWith(field + "/", StringComparison.Ordinal)).Id);
+            // A number opens on Enter; a text field has nothing to commit yet.
+            Key("Enter");
+            PumpFrames(2);
+            Key("a", InputModifier.Control);
+            Surface.Dispatch(new TextInputEvent("main", text));
+            PumpFrames(1);
         }
 
         public async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs = 3000)
@@ -1719,7 +1698,7 @@ public sealed class AnimGraphTests
                     return new UiTooltip(cmd?.Title(MessageCatalog.EnUs) ?? id, Reason: reason);
                 },
                 Ui: ui);
-            return ui.Memo("panel:anim-graph", [ctx.Tokens, ctx.Messages, panel.Version], () => panel.Build(ctx));
+            return ui.Memo("panel:anim-graph", [ctx.Tokens, ctx.Messages, panel.Version], () => panel.Build(ctx) with { Panel = PanelIds.AnimGraph });
         }, width: treeWidth, height: treeHeight);
         tree.CheckBoundaries = true;
         surface = new UiSurface(tree);
@@ -1732,6 +1711,7 @@ public sealed class AnimGraphTests
             Registry = registry,
             Panel = panel,
             Tree = tree,
+            Surface = surface,
             Store = store,
             Docs = docs,
             Play = play,
