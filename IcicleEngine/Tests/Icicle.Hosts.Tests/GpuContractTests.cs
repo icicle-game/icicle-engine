@@ -172,6 +172,8 @@ public sealed class GpuContractTests : IDisposable
         Pass("render pass: the indexed indirect buffer", k => k.Buffer(), (p, used) => p.DrawIndexedIndirect(used, 0)),
         Pass("render pass: the multi draw buffer", k => k.Buffer(), (p, used) => p.MultiDrawIndirect(used, 0, 1)),
         Using("render pass: the draw count buffer", k => k.Buffer(), (k, b) => k.RenderPass().MultiDrawIndirect(k.Buffer(), 0, 1, b)),
+        Pass("render pass: the indexed multi draw buffer", k => k.Buffer(), (p, used) => p.MultiDrawIndexedIndirect(used, 0, 1)),
+        Using("render pass: the indexed draw count buffer", k => k.Buffer(), (k, b) => k.RenderPass().MultiDrawIndexedIndirect(k.Buffer(), 0, 1, b)),
         Pass("render pass: the bundle", k => k.BundleEncoder().Finish(), (p, used) => p.ExecuteBundles([used])),
 
         // The bundle encoder and what it is given.
@@ -206,6 +208,21 @@ public sealed class GpuContractTests : IDisposable
         buffer.Dispose();
         await Assert.ThrowsAsync<ObjectDisposedException>(() => buffer.MapAsync(GpuMapMode.Read));
         Assert.Throws<ObjectDisposedException>(() => buffer.GetMappedMemory());
+    }
+
+    [Fact]
+    public async Task ATextureTransitionOnTheDesktopKeepsTheSameRule()
+    {
+        using var device = await DeviceAsync(Adapter.Native);
+        var kit = new Kit(device);
+        var (texture, disposed) = (kit.Texture(), kit.Texture());
+        disposed.Dispose();
+        var encoder = (INativeGpuCommandEncoder)kit.Encoder();
+        encoder.TransitionTextures([texture], []);
+        Assert.Throws<ObjectDisposedException>(() => encoder.TransitionTextures([disposed], []));
+        Assert.Throws<ObjectDisposedException>(() => encoder.TransitionTextures([], [disposed]));
+        encoder.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => encoder.TransitionTextures([texture], []));
     }
 
     [Theory]
