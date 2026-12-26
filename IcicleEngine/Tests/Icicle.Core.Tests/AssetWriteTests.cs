@@ -75,8 +75,9 @@ public sealed class AssetWriteTests
         return (app, new ProtocolClient(app.Inspection!.CreateHandler()), files);
     }
 
-    private sealed class EditHost(bool assignIds) : IHost
+    internal sealed class EditHost(bool assignIds, IHostFiles? files = null) : IHost
     {
+        public IHostFiles? Files => files;
         public bool SharedMemory => false;
         public bool Threads => false;
         public bool CanBlock => true;

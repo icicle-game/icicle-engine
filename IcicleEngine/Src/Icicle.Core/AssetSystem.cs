@@ -1279,7 +1279,8 @@ public sealed partial class AssetStore : IDisposable
             try
             {
                 var seenBytes = await _hostFiles.ReadAsync(AssetIndex.SeenFile, cancellationToken).ConfigureAwait(false);
-                Index.Recall(Encoding.UTF8.GetString(seenBytes));
+                _savedSeen = Encoding.UTF8.GetString(seenBytes);
+                Index.Recall(_savedSeen);
             }
             catch
             {
@@ -1296,12 +1297,16 @@ public sealed partial class AssetStore : IDisposable
         var given = await AssetAssigner.AssignIdsAsync(this).ConfigureAwait(false);
         foreach (var (path, id, copyOf, _) in given.Assigned)
             if (copyOf is not null) _warn($"\"{path}\" is a copy of \"{copyOf}\", so it got an Asset Id of its own, \"{id}\".");
-        foreach (var (path, problem) in given.Problems)
+        foreach (var (path, problem) in given.Problems) WarnOnce($"\"{path}\" {problem}.");
+    }
+
+    private void WarnOnce(string message)
+    {
+        lock (_gate)
         {
-            bool first;
-            lock (_gate) first = _said.Add($"{path} {problem}");
-            if (first) _warn($"\"{path}\" {problem}.");
+            if (!_said.Add(message)) return;
         }
+        _warn(message);
     }
 
     // A watch tells of files that were added, changed or removed: what the App did not leave there itself is read again.
@@ -1431,13 +1436,21 @@ public sealed partial class AssetStore : IDisposable
         }
     }
 
-    public async Task SaveSeenCacheAsync(CancellationToken cancellationToken = default)
+    /// <summary>Keeps where each Asset Id was seen for the next start. Only a cache, so a Project that cannot be written gives a warning.</summary>
+    internal async Task SaveSeenCacheAsync()
     {
         if (_hostFiles is null) return;
         var text = Index.SeenText();
         if (text == _savedSeen) return;
-        await _hostFiles.WriteAsync(AssetIndex.SeenFile, Encoding.UTF8.GetBytes(text), cancellationToken).ConfigureAwait(false);
-        _savedSeen = text;
+        try
+        {
+            await _hostFiles.WriteAsync(AssetIndex.SeenFile, Encoding.UTF8.GetBytes(text)).ConfigureAwait(false);
+            _savedSeen = text;
+        }
+        catch (Exception ex)
+        {
+            WarnOnce($"\"{AssetIndex.SeenFile}\" could not be written: {ex.Message}");
+        }
     }
 
     public AssetKindDefinition? FindKind(string kindId) => _kinds.GetValueOrDefault(kindId);

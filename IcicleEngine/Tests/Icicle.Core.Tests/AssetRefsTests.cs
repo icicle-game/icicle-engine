@@ -38,8 +38,8 @@ public sealed class AssetRefsTests
     {
         private readonly MemoryAssetSource _all = MemoryAssetSource.FromText("game.disk", files);
 
-        /// <summary>The path at which the next write, move or removal fails, once.</summary>
-        public string? Fails { get; set; }
+        /// <summary>The paths at which the next write, move or removal fails, each once.</summary>
+        public HashSet<string> Fails { get; } = [];
 
         public string Id => "game.disk";
         public string Prefix => "";
@@ -55,8 +55,7 @@ public sealed class AssetRefsTests
 
         private Task At(string path, Func<Task> act)
         {
-            if (Fails != path) return act();
-            Fails = null;
+            if (!Fails.Remove(path)) return act();
             return Task.FromException(new IOException($"no room for \"{path}\""));
         }
 
@@ -79,18 +78,19 @@ public sealed class AssetRefsTests
             At(path, () => ((IAssetSource)_all).RemoveAsync(path, cancellationToken));
     }
 
-    private static async Task<(App App, ProtocolClient Client, Disk Disk)> OpenAsync(Action<Dictionary<string, string>>? change = null)
+    private static async Task<(App App, ProtocolClient Client, Disk Disk)> OpenAsync(Action<Dictionary<string, string>>? change = null, bool assignIds = false, string? fails = null)
     {
         var files = Project();
         change?.Invoke(files);
         var disk = new Disk(files);
+        if (fails is not null) disk.Fails.Add(fails);
         var app = App.Create(new AppOptions(
             Plugins:
             [
                 InspectionPlugin.Instance,
                 new PluginDefinition("game.assets", register: [Material, Mesh, Model, disk]),
             ],
-            Host: new MultithreadedHost(files: disk)));
+            Host: new EditHost(assignIds, disk)));
         await app.StartAsync();
         return (app, new ProtocolClient(app.Inspection!.CreateHandler()), disk);
     }
@@ -149,15 +149,40 @@ public sealed class AssetRefsTests
         await using var _ = app;
         var gray = await LoadedAsync(app, "game.material:assets/props/raw.mat");
         var before = await disk.AllAsync();
-        disk.Fails = failing;
+        disk.Fails.Add(failing);
 
         var err = await RefusedAsync(client, "asset.move", new() { ["from"] = "assets/props", ["to"] = "assets/set" }, IcicleErrorCodes.BadState);
 
         Assert.Contains(failing, err.Message, StringComparison.Ordinal);
-        Assert.Null(disk.Fails);
+        Assert.Empty(disk.Fails);
         Assert.Equal(before, await disk.AllAsync());
         Assert.Equal("assets/props/box.mat", app.Assets.Index.PathOf("b111111111"));
         Assert.Equal(gray, await LoadedAsync(app, "game.material:assets/props/raw.mat"));
+    }
+
+    [Fact]
+    public async Task AnEditingSessionStartsThoughTheIdsItSawCannotBeKept()
+    {
+        var (app, _, disk) = await OpenAsync(assignIds: true, fails: AssetIndex.SeenFile);
+        await using var _1 = app;
+
+        Assert.Empty(disk.Fails);
+        Assert.Single(app.Log.Read().Records, static r => r.Level == LogLevel.Warn && r.Message.Contains(AssetIndex.SeenFile, StringComparison.Ordinal));
+        Assert.NotNull(app.Assets.Index.IdOf("assets/props/raw.mat"));
+    }
+
+    [Fact]
+    public async Task IdsSeenBeforeAreNotWrittenAgainAtTheStart()
+    {
+        var (first, _, disk) = await OpenAsync(assignIds: true);
+        await first.DisposeAsync();
+        var files = await disk.AllAsync();
+        files[AssetIndex.SeenFile] = disk[AssetIndex.SeenFile]!;
+
+        var (app, _, again) = await OpenAsync(all => { foreach (var (path, text) in files) all[path] = text; }, assignIds: true, fails: AssetIndex.SeenFile);
+        await using var _1 = app;
+
+        Assert.Equal([AssetIndex.SeenFile], again.Fails);
     }
 
     [Theory]
@@ -266,7 +291,7 @@ public sealed class AssetRefsTests
         var (app, client, disk) = await OpenAsync();
         await using var _ = app;
         var before = await disk.AllAsync();
-        disk.Fails = failing;
+        disk.Fails.Add(failing);
 
         await RefusedAsync(client, "asset.extract", new() { ["ref"] = "game.material:h222222222#body", ["path"] = "assets/body.mat" }, IcicleErrorCodes.BadState);
 
