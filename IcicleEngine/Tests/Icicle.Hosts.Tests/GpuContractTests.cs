@@ -5,20 +5,24 @@ using Icicle.WebGpu.Native;
 
 namespace Icicle.Hosts.Tests;
 
-/// <summary>What every adapter of the WebGPU seam promises, checked against the desktop one and the C# half of the browser one.</summary>
-public sealed class GpuContractTests
+/// <summary>What every adapter of the WebGPU seam promises, checked against the desktop one and the browser one, which runs its script in Node.</summary>
+public sealed class GpuContractTests : IDisposable
 {
     public enum Adapter { Native, Browser }
 
-    private const string GoodShader = "@group(0) @binding(0) var<storage, read> a: array<u32>; @compute @workgroup_size(1) fn cs() { _ = a[0]; } @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0); } @fragment fn fs() -> @location(0) vec4f { return vec4f(1); }";
-    internal const string BadShader = "this is no shader";
+    private NodeBridge? _node;
 
-    private static async Task<IGpuDevice> DeviceAsync(Adapter kind)
+    public void Dispose() => _node?.Dispose();
+
+    private const string GoodShader = "@group(0) @binding(0) var<storage, read> a: array<u32>; @compute @workgroup_size(1) fn cs() { _ = a[0]; } @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0); } @fragment fn fs() -> @location(0) vec4f { return vec4f(1); }";
+    private const string BadShader = "this is no shader";
+
+    private async Task<IGpuDevice> DeviceAsync(Adapter kind)
     {
         // A device outlives the entry and the adapter it came from.
         using IGpu gpu = kind == Adapter.Native
             ? NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software)
-            : new BrowserWebGpu(new BrowserHostTests.FakeBrowserBridge());
+            : new BrowserWebGpu(_node = new NodeBridge());
         using var adapter = await gpu.RequestAdapterAsync();
         return await adapter!.RequestDeviceAsync();
     }
