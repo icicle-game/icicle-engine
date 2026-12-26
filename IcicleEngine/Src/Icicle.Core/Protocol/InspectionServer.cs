@@ -221,11 +221,12 @@ public sealed class InspectionServer
             {
                 JsonNode? result = null;
                 Task<JsonNode?>? suspended = null;
-                var ran = _app.TryBetweenSteps(() =>
+                var ctx = new InspectionContext(_app, conn) { Effect = effect };
+                var ran = ctx.TryBetweenSteps(() =>
                 {
                     try
                     {
-                        var running = def.InvokeAsync(parameters, new InspectionContext(_app, conn));
+                        var running = def.InvokeAsync(parameters, ctx);
                         if (running.IsCompleted) result = running.GetAwaiter().GetResult();
                         else suspended = running.AsTask();
                     }
@@ -233,7 +234,8 @@ public sealed class InspectionServer
                     {
                         if (suspended is null) EndCall(effect);
                     }
-                });
+                    return true;
+                }, out _);
                 if (!ran) throw Disposing($"\"{def.Id}\" did not run");
                 if (suspended is null) return result;
 

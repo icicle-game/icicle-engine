@@ -62,53 +62,40 @@ public static class IkRuntime
         ("weight", FieldSchema.F32.Default(1f).Bounds(min: 0, max: 1).Slider(0, 1)),
         ("enabled", FieldSchema.Bool.Default(true)));
 
-    private static readonly int TbRootOff = TwoBoneIkSchema.GetField("rootJoint").WordOffset;
-    private static readonly int TbMidOff = TwoBoneIkSchema.GetField("midJoint").WordOffset;
-    private static readonly int TbEndOff = TwoBoneIkSchema.GetField("endJoint").WordOffset;
-    private static readonly int TbTargetEntOff = TwoBoneIkSchema.GetField("targetEntity").WordOffset;
-    private static readonly int TbTargetPosOff = TwoBoneIkSchema.GetField("targetPos").WordOffset;
-    private static readonly int TbPoleEntOff = TwoBoneIkSchema.GetField("poleEntity").WordOffset;
-    private static readonly int TbPolePosOff = TwoBoneIkSchema.GetField("polePos").WordOffset;
-    private static readonly uint[] TbPolePosMask = TwoBoneIkSchema.GetField("polePos").Field.Mask!;
-    private static readonly int TbWeightOff = TwoBoneIkSchema.GetField("weight").WordOffset;
-    private static readonly uint TbWeightMask = TwoBoneIkSchema.GetField("weight").Field.Mask![0];
-    private static readonly int TbEnabledOff = TwoBoneIkSchema.GetField("enabled").WordOffset;
-    private static readonly uint TbEnabledMask = TwoBoneIkSchema.GetField("enabled").Field.Mask![0];
+    private static readonly ColumnField<Entity> TbRoot = TwoBoneIkSchema.Column<Entity>("rootJoint");
+    private static readonly ColumnField<Entity> TbMid = TwoBoneIkSchema.Column<Entity>("midJoint");
+    private static readonly ColumnField<Entity> TbEnd = TwoBoneIkSchema.Column<Entity>("endJoint");
+    private static readonly ColumnField<Entity> TbTargetEntity = TwoBoneIkSchema.Column<Entity>("targetEntity");
+    private static readonly ColumnField<Vector3> TbTargetPos = TwoBoneIkSchema.Column<Vector3>("targetPos");
+    private static readonly ColumnField<Entity> TbPoleEntity = TwoBoneIkSchema.Column<Entity>("poleEntity");
+    private static readonly ColumnField<Vector3> TbPolePos = TwoBoneIkSchema.Column<Vector3>("polePos");
+    private static readonly ColumnField<float> TbWeight = TwoBoneIkSchema.Column<float>("weight");
+    private static readonly ColumnField<bool> TbEnabled = TwoBoneIkSchema.Column<bool>("enabled");
 
     public static ComponentDefinition<TwoBoneIkData> TwoBoneIk { get; } = ComponentDefinition.Define(
         "icicle.TwoBoneIk",
         TwoBoneIkSchema,
-        readRow: static (words, baseWord) => new TwoBoneIkData(
-            ReadEntity(words, baseWord + TbRootOff),
-            ReadEntity(words, baseWord + TbMidOff),
-            ReadEntity(words, baseWord + TbEndOff),
-            ReadEntity(words, baseWord + TbTargetEntOff),
-            new Vector3(
-                BitConverter.UInt32BitsToSingle(words[baseWord + TbTargetPosOff]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + TbTargetPosOff + 1]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + TbTargetPosOff + 2])),
-            ReadEntity(words, baseWord + TbPoleEntOff),
-            new Vector3(
-                BitConverter.UInt32BitsToSingle(words[baseWord + TbPolePosOff] ^ TbPolePosMask[0]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + TbPolePosOff + 1] ^ TbPolePosMask[1]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + TbPolePosOff + 2] ^ TbPolePosMask[2])),
-            BitConverter.UInt32BitsToSingle(words[baseWord + TbWeightOff] ^ TbWeightMask),
-            (words[baseWord + TbEnabledOff] ^ TbEnabledMask) != 0u),
-        writeRow: static (Span<uint> words, int baseWord, in TwoBoneIkData v) =>
+        readRow: static (words, row) => new TwoBoneIkData(
+            TbRoot.Read(words, row),
+            TbMid.Read(words, row),
+            TbEnd.Read(words, row),
+            TbTargetEntity.Read(words, row),
+            TbTargetPos.Read(words, row),
+            TbPoleEntity.Read(words, row),
+            TbPolePos.Read(words, row),
+            TbWeight.Read(words, row),
+            TbEnabled.Read(words, row)),
+        writeRow: static (Span<uint> words, int row, in TwoBoneIkData v) =>
         {
-            WriteEntity(words, baseWord + TbRootOff, v.RootJoint);
-            WriteEntity(words, baseWord + TbMidOff, v.MidJoint);
-            WriteEntity(words, baseWord + TbEndOff, v.EndJoint);
-            WriteEntity(words, baseWord + TbTargetEntOff, v.TargetEntity);
-            words[baseWord + TbTargetPosOff] = FieldSchema.FloatToCanonicalBits(v.TargetPos.X);
-            words[baseWord + TbTargetPosOff + 1] = FieldSchema.FloatToCanonicalBits(v.TargetPos.Y);
-            words[baseWord + TbTargetPosOff + 2] = FieldSchema.FloatToCanonicalBits(v.TargetPos.Z);
-            WriteEntity(words, baseWord + TbPoleEntOff, v.PoleEntity);
-            words[baseWord + TbPolePosOff] = FieldSchema.FloatToCanonicalBits(v.PolePos.X) ^ TbPolePosMask[0];
-            words[baseWord + TbPolePosOff + 1] = FieldSchema.FloatToCanonicalBits(v.PolePos.Y) ^ TbPolePosMask[1];
-            words[baseWord + TbPolePosOff + 2] = FieldSchema.FloatToCanonicalBits(v.PolePos.Z) ^ TbPolePosMask[2];
-            words[baseWord + TbWeightOff] = FieldSchema.FloatToCanonicalBits(v.Weight) ^ TbWeightMask;
-            words[baseWord + TbEnabledOff] = (v.Enabled ? 1u : 0u) ^ TbEnabledMask;
+            TbRoot.Write(words, row, v.RootJoint);
+            TbMid.Write(words, row, v.MidJoint);
+            TbEnd.Write(words, row, v.EndJoint);
+            TbTargetEntity.Write(words, row, v.TargetEntity);
+            TbTargetPos.Write(words, row, v.TargetPos);
+            TbPoleEntity.Write(words, row, v.PoleEntity);
+            TbPolePos.Write(words, row, v.PolePos);
+            TbWeight.Write(words, row, v.Weight);
+            TbEnabled.Write(words, row, v.Enabled);
         });
 
     private static readonly ComponentSchema FabrikIkSchema = ComponentSchema.Create(
@@ -121,47 +108,37 @@ public static class IkRuntime
         ("weight", FieldSchema.F32.Default(1f).Bounds(min: 0, max: 1).Slider(0, 1)),
         ("enabled", FieldSchema.Bool.Default(true)));
 
-    private static readonly int FkEndOff = FabrikIkSchema.GetField("endJoint").WordOffset;
-    private static readonly int FkLenOff = FabrikIkSchema.GetField("chainLength").WordOffset;
-    private static readonly uint FkLenMask = FabrikIkSchema.GetField("chainLength").Field.Mask![0];
-    private static readonly int FkTargetEntOff = FabrikIkSchema.GetField("targetEntity").WordOffset;
-    private static readonly int FkTargetPosOff = FabrikIkSchema.GetField("targetPos").WordOffset;
-    private static readonly int FkIterOff = FabrikIkSchema.GetField("iterations").WordOffset;
-    private static readonly uint FkIterMask = FabrikIkSchema.GetField("iterations").Field.Mask![0];
-    private static readonly int FkTolOff = FabrikIkSchema.GetField("tolerance").WordOffset;
-    private static readonly uint FkTolMask = FabrikIkSchema.GetField("tolerance").Field.Mask![0];
-    private static readonly int FkWeightOff = FabrikIkSchema.GetField("weight").WordOffset;
-    private static readonly uint FkWeightMask = FabrikIkSchema.GetField("weight").Field.Mask![0];
-    private static readonly int FkEnabledOff = FabrikIkSchema.GetField("enabled").WordOffset;
-    private static readonly uint FkEnabledMask = FabrikIkSchema.GetField("enabled").Field.Mask![0];
+    private static readonly ColumnField<Entity> FkEnd = FabrikIkSchema.Column<Entity>("endJoint");
+    private static readonly ColumnField<uint> FkChainLength = FabrikIkSchema.Column<uint>("chainLength");
+    private static readonly ColumnField<Entity> FkTargetEntity = FabrikIkSchema.Column<Entity>("targetEntity");
+    private static readonly ColumnField<Vector3> FkTargetPos = FabrikIkSchema.Column<Vector3>("targetPos");
+    private static readonly ColumnField<uint> FkIterations = FabrikIkSchema.Column<uint>("iterations");
+    private static readonly ColumnField<float> FkTolerance = FabrikIkSchema.Column<float>("tolerance");
+    private static readonly ColumnField<float> FkWeight = FabrikIkSchema.Column<float>("weight");
+    private static readonly ColumnField<bool> FkEnabled = FabrikIkSchema.Column<bool>("enabled");
 
     public static ComponentDefinition<FabrikIkData> FabrikIk { get; } = ComponentDefinition.Define(
         "icicle.FabrikIk",
         FabrikIkSchema,
-        readRow: static (words, baseWord) => new FabrikIkData(
-            ReadEntity(words, baseWord + FkEndOff),
-            words[baseWord + FkLenOff] ^ FkLenMask,
-            ReadEntity(words, baseWord + FkTargetEntOff),
-            new Vector3(
-                BitConverter.UInt32BitsToSingle(words[baseWord + FkTargetPosOff]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + FkTargetPosOff + 1]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + FkTargetPosOff + 2])),
-            words[baseWord + FkIterOff] ^ FkIterMask,
-            BitConverter.UInt32BitsToSingle(words[baseWord + FkTolOff] ^ FkTolMask),
-            BitConverter.UInt32BitsToSingle(words[baseWord + FkWeightOff] ^ FkWeightMask),
-            (words[baseWord + FkEnabledOff] ^ FkEnabledMask) != 0u),
-        writeRow: static (Span<uint> words, int baseWord, in FabrikIkData v) =>
+        readRow: static (words, row) => new FabrikIkData(
+            FkEnd.Read(words, row),
+            FkChainLength.Read(words, row),
+            FkTargetEntity.Read(words, row),
+            FkTargetPos.Read(words, row),
+            FkIterations.Read(words, row),
+            FkTolerance.Read(words, row),
+            FkWeight.Read(words, row),
+            FkEnabled.Read(words, row)),
+        writeRow: static (Span<uint> words, int row, in FabrikIkData v) =>
         {
-            WriteEntity(words, baseWord + FkEndOff, v.EndJoint);
-            words[baseWord + FkLenOff] = v.ChainLength ^ FkLenMask;
-            WriteEntity(words, baseWord + FkTargetEntOff, v.TargetEntity);
-            words[baseWord + FkTargetPosOff] = FieldSchema.FloatToCanonicalBits(v.TargetPos.X);
-            words[baseWord + FkTargetPosOff + 1] = FieldSchema.FloatToCanonicalBits(v.TargetPos.Y);
-            words[baseWord + FkTargetPosOff + 2] = FieldSchema.FloatToCanonicalBits(v.TargetPos.Z);
-            words[baseWord + FkIterOff] = v.Iterations ^ FkIterMask;
-            words[baseWord + FkTolOff] = FieldSchema.FloatToCanonicalBits(v.Tolerance) ^ FkTolMask;
-            words[baseWord + FkWeightOff] = FieldSchema.FloatToCanonicalBits(v.Weight) ^ FkWeightMask;
-            words[baseWord + FkEnabledOff] = (v.Enabled ? 1u : 0u) ^ FkEnabledMask;
+            FkEnd.Write(words, row, v.EndJoint);
+            FkChainLength.Write(words, row, v.ChainLength);
+            FkTargetEntity.Write(words, row, v.TargetEntity);
+            FkTargetPos.Write(words, row, v.TargetPos);
+            FkIterations.Write(words, row, v.Iterations);
+            FkTolerance.Write(words, row, v.Tolerance);
+            FkWeight.Write(words, row, v.Weight);
+            FkEnabled.Write(words, row, v.Enabled);
         });
 
     private readonly record struct TwoBoneWork(int Depth, Entity Owner, TwoBoneIkData Data);
@@ -172,17 +149,6 @@ public static class IkRuntime
 
     [ThreadStatic]
     private static List<FabrikWork>? t_fabrikWork;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Entity ReadEntity(ReadOnlySpan<uint> words, int offset) =>
-        new(words[offset] | ((ulong)words[offset + 1] << 32));
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteEntity(Span<uint> words, int offset, Entity e)
-    {
-        words[offset] = (uint)(e.Raw & 0xFFFF_FFFFUL);
-        words[offset + 1] = (uint)(e.Raw >> 32);
-    }
 
     private static int HierarchyDepth(Entity e, Query parents)
     {

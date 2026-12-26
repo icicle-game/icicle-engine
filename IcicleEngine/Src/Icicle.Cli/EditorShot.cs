@@ -1229,10 +1229,10 @@ public static class EditorShot
         public Task<bool> WriteSettingAsync(string table, string key, JsonNode? value, Editor.PreferenceFile file = Editor.PreferenceFile.Settings) =>
             Task.FromResult(true);
 
-        public Task<bool> WriteSettingsAsync(JsonObject doc, Editor.PreferenceFile file)
+        public Task WriteSettingsAsync(JsonObject doc, Editor.PreferenceFile file)
         {
             _files[file] = (JsonObject)doc.DeepClone();
-            return Task.FromResult(true);
+            return Task.CompletedTask;
         }
 
         public Task<IReadOnlyList<UserThemeFile>> ListThemesAsync() =>

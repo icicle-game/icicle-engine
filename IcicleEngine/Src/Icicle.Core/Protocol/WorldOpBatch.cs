@@ -1,6 +1,8 @@
 using System.Collections.Frozen;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Icicle.Core.Protocol;
 
@@ -9,11 +11,53 @@ namespace Icicle.Core.Protocol;
 /// values, remove, reparent, set a Resource) and then commit or roll back. Each step checks writability, captures
 /// its inverse ops, records Scene Overrides for Scene Instance members, and snapshots the Scene Instances it touches.
 /// </summary>
-public sealed class WorldOpBatch
+public sealed partial class WorldOpBatch
 {
+    /// <summary>
+    /// One World Op, told apart by <c>op</c>. The inverse ops of a batch are World Ops as well: they carry <c>restore</c>,
+    /// and <c>restores</c> and <c>entityFields</c> for <see cref="Combine"/>.
+    /// </summary>
+    public static JsonObject OpSchema { get; } = DescribeOps();
+
+    private static JsonObject DescribeOps()
+    {
+        var values = JsonSchemaValidator.OpenObjectSchema();
+        var names = JsonSchemaValidator.ArraySchema(JsonSchemaValidator.StringSchema());
+        var entity = ValueCodec.EntityRefSchema;
+        var place = new JsonObject
+        {
+            ["anyOf"] = new JsonArray([.. entity["anyOf"]!.AsArray().Select(static s => s!.DeepClone()), new JsonObject { ["type"] = "null" }]),
+        };
+        var held = JsonSchemaValidator.ObjectSchema(
+            new Dictionary<string, JsonObject> { ["entity"] = entity, ["components"] = values, ["entityFields"] = values },
+            ["entity", "components"]);
+        var subtree = new JsonObject { ["anyOf"] = new JsonArray(values.DeepClone(), JsonSchemaValidator.ArraySchema(held)) };
+
+        JsonObject Op(string op, string[] required, params (string Name, JsonObject Schema)[] fields)
+        {
+            var all = new Dictionary<string, JsonObject>(StringComparer.Ordinal) { ["op"] = new() { ["const"] = op } };
+            foreach (var (name, schema) in fields) all[name] = schema;
+            all["restore"] = JsonSchemaValidator.BoolSchema();
+            return JsonSchemaValidator.ObjectSchema(all, ["op", .. required]);
+        }
+
+        return new JsonObject
+        {
+            ["oneOf"] = new JsonArray(
+                Op("spawn", [], ("sceneId", JsonSchemaValidator.StringSchema()), ("components", values), ("restores", entity), ("entityFields", values)),
+                Op("despawn", ["entity"], ("entity", entity), ("expect", subtree)),
+                Op("insert", ["entity", "components"], ("entity", entity), ("components", values), ("expect", values), ("entityFields", values)),
+                Op("mutate", ["entity", "components"], ("entity", entity), ("components", values), ("expect", values), ("entityFields", values)),
+                Op("remove", ["entity", "components"], ("entity", entity), ("components", names), ("expect", values), ("entityFields", values)),
+                Op("reparent", ["entity", "parent"], ("entity", entity), ("parent", place), ("before", place), ("keepWorldTransform", JsonSchemaValidator.BoolSchema()), ("expect", values)),
+                Op("set_resource", ["resource", "value"], ("resource", JsonSchemaValidator.StringSchema()), ("value", new JsonObject()), ("expect", new JsonObject()), ("entityFields", names))),
+        };
+    }
+
     private readonly World _world;
     private readonly List<List<JsonObject>> _inverses = [];
-    private readonly HashSet<Entity> _created = [];
+    // What the despawn that undoes a spawn expects, shared by every Entity spawned below the one it despawns.
+    private readonly Dictionary<Entity, JsonArray> _created = [];
     private readonly SceneOverrides.EditSnapshot _instances;
     private readonly bool _undoing;
 
@@ -28,8 +72,8 @@ public sealed class WorldOpBatch
         _undoing = undoing;
     }
 
-    /// <summary>Decodes JSON World Ops into steps, executes them atomically, and returns results, exact inverse ops and the cursor.</summary>
-    public static JsonObject Apply(World world, JsonArray ops) => Apply(world, ops, undoing: false);
+    /// <summary>Decodes JSON World Ops, each valid by <see cref="OpSchema"/>, into steps, executes them atomically, and returns results, exact inverse ops and the cursor.</summary>
+    internal static JsonObject Apply(World world, JsonArray ops) => Apply(world, ops, undoing: false);
 
     private static JsonObject Apply(World world, JsonArray ops, bool undoing)
     {
@@ -37,15 +81,6 @@ public sealed class WorldOpBatch
         var compById = maps.Components;
         var resById = maps.Resources;
         var feed = ChangeFeed.For(world);
-
-        // Reject unknown operations before executing any writes.
-        for (var i = 0; i < ops.Count; i++)
-        {
-            if (ops[i] is not JsonObject opObj || !JsonSchemaValidator.TryGetString(opObj["op"], out var kind))
-                throw IcicleError.InvalidParams($"ops[{i}].op", "must be a valid WorldOp name");
-            if (kind is not ("spawn" or "despawn" or "insert" or "remove" or "mutate" or "reparent" or "set_resource"))
-                throw IcicleError.InvalidParams($"ops[{i}].op", $"unknown op \"{kind}\"");
-        }
 
         var batch = new WorldOpBatch(world, undoing);
         var spawnedByOp = new Dictionary<int, Entity>();
@@ -77,9 +112,27 @@ public sealed class WorldOpBatch
             catch (IcicleError ex) when (restore && ex.Code == IcicleErrorCodes.NoEntity) { return Entity.None; }
         }
 
-        void CheckExpect(Entity e, JsonObject? expect, string path, bool reattach)
+        // An expected Entity field names its Entity as any other does; one that names nobody stays as it is and matches nothing.
+        JsonNode? ResolveRefs(ComponentSchema schema, JsonNode? expected)
         {
-            if (expect is null) return;
+            if (!schema.HasEntityLeaves || expected is not JsonObject) return expected;
+            JsonNode? Resolve(JsonNode? node)
+            {
+                if (node is JsonArray array) return new JsonArray([.. array.Select(Resolve)]);
+                try { return JsonSchemaValidator.TryGetString(node, out var s) && s.Length > 0 ? ValueCodec.EncodeEntityId(ResolveOpEntity(node, "")) : node?.DeepClone(); }
+                catch (IcicleError) { return node!.DeepClone(); }
+            }
+            var resolved = (JsonObject)expected.DeepClone();
+            foreach (var field in schema.Fields)
+            {
+                if (ValueCodec.RefersToEntities(field.Field) && resolved.TryGetPropertyValue(field.Name, out var value))
+                    resolved[field.Name] = Resolve(value);
+            }
+            return resolved;
+        }
+
+        void CheckExpect(Entity e, JsonObject expect, string path, bool reattach)
+        {
             foreach (var (cid, expVal) in expect)
             {
                 if (!compById.TryGetValue(cid, out var c))
@@ -92,9 +145,30 @@ public sealed class WorldOpBatch
                 }
                 if (!has) throw IcicleError.Conflict($"{path}.{cid}", "expected component to be present");
                 var actual = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), static t => ValueCodec.EncodeEntityId(t));
-                if (!MatchesExpected(world, c.Schema, expVal, actual, reattach))
+                if (!MatchesExpected(world, c.Schema, ResolveRefs(c.Schema, expVal), actual, reattach))
                     throw IcicleError.Conflict($"{path}.{cid}", "does not match expected value");
             }
+        }
+
+        // A list names every Entity a despawn takes with it and all that each holds, so nothing added since goes unnoticed.
+        void CheckSubtree(Entity root, JsonArray expect, string path)
+        {
+            var subtree = ValueCodec.CollectOwnedSubtree(world, root).ToHashSet();
+            for (var i = 0; i < expect.Count; i++)
+            {
+                var at = $"{path}[{i}]";
+                var held = (JsonObject)expect[i]!;
+                Entity e;
+                try { e = ResolveOpEntity(held["entity"], $"{at}.entity"); }
+                catch (IcicleError ex) when (ex.Code == IcicleErrorCodes.NoEntity) { throw IcicleError.Conflict($"{at}.entity", "expected entity to be present"); }
+                if (!subtree.Remove(e)) throw IcicleError.Conflict($"{at}.entity", $"expected Entity {e} below Entity {root}");
+                var components = (JsonObject)held["components"]!;
+                CheckExpect(e, components, $"{at}.components", reattach: false);
+                foreach (var c in world.LocateOrThrow(e).Archetype.Components)
+                    if (ValueCodec.IsRestorable(c) && !components.ContainsKey(c.Id))
+                        throw IcicleError.Conflict($"{at}.components.{c.Id}", "expected component to be absent");
+            }
+            if (subtree.Count > 0) throw IcicleError.Conflict(path, $"did not expect Entity {subtree.First()} below Entity {root}");
         }
 
         object? DecodeValue(ComponentDefinition c, JsonNode? value, string path, bool restore)
@@ -132,7 +206,9 @@ public sealed class WorldOpBatch
                         results.Add(null);
                         continue;
                     }
-                    CheckExpect(e, opObj["expect"] as JsonObject, $"{opPath}.expect", reattach);
+                    // A rollback replays right after the writes it takes back: nobody came between.
+                    if (!undoing && opObj["expect"] is JsonObject expected) CheckExpect(e, expected, $"{opPath}.expect", reattach);
+                    else if (!undoing && opObj["expect"] is JsonArray subtree) CheckSubtree(e, subtree, $"{opPath}.expect");
                 }
 
                 switch (opKind)
@@ -165,9 +241,7 @@ public sealed class WorldOpBatch
                     case "mutate":
                     {
                         var mutate = opKind == "mutate";
-                        if (opObj["components"] is not JsonObject cObj)
-                            throw IcicleError.InvalidParams($"{opPath}.components", "must be an object");
-
+                        var cObj = (JsonObject)opObj["components"]!;
                         var values = new List<(ComponentDefinition Component, object? Value)>(cObj.Count);
                         foreach (var (cid, cVal) in cObj)
                         {
@@ -194,8 +268,7 @@ public sealed class WorldOpBatch
 
                     case "remove":
                     {
-                        if (opObj["components"] is not JsonArray cArr)
-                            throw IcicleError.InvalidParams($"{opPath}.components", "must be an array");
+                        var cArr = (JsonArray)opObj["components"]!;
                         var components = new List<ComponentDefinition>(cArr.Count);
                         for (var k = 0; k < cArr.Count; k++)
                             components.Add(ResolveComponent(compById, cArr[k]!.GetValue<string>(), $"{opPath}.components[{k}]"));
@@ -206,9 +279,7 @@ public sealed class WorldOpBatch
 
                     case "reparent":
                     {
-                        Entity? newParent = opObj.TryGetPropertyValue("parent", out var pNode) && pNode is not null
-                            ? ResolveOpEntity(pNode, $"{opPath}.parent")
-                            : null;
+                        Entity? newParent = opObj["parent"] is { } pNode ? ResolveOpEntity(pNode, $"{opPath}.parent") : null;
                         var before = Optional<Entity?>.None;
                         if (opObj.TryGetPropertyValue("before", out var bNode))
                         {
@@ -228,17 +299,16 @@ public sealed class WorldOpBatch
 
                     case "set_resource":
                     {
-                        if (!JsonSchemaValidator.TryGetString(opObj["resource"], out var rid))
-                            throw IcicleError.InvalidParams($"{opPath}.resource", "must be a Resource id");
+                        var rid = opObj["resource"]!.GetValue<string>();
                         if (!resById.TryGetValue(rid, out var r))
                             throw IcicleError.UnknownName("Resource", rid, resById.Keys, $"{opPath}.resource");
                         if (r.IsObject && r.Serializer is null)
                             throw IcicleError.InvalidParams($"{opPath}.resource", $"Resource \"{rid}\" is not serializable");
 
-                        if (opObj.TryGetPropertyValue("expect", out var expNode) && expNode is not null)
+                        if (!undoing && opObj["expect"] is { } expNode)
                         {
                             var priorVal = ValueCodec.EncodeResource(world, r, world.GetRawResource(r), static t => ValueCodec.EncodeEntityId(t));
-                            if (!MatchesExpected(world, r.Schema, expNode, priorVal, restore))
+                            if (!MatchesExpected(world, r.Schema, ResolveRefs(r.Schema, expNode), priorVal, restore))
                                 throw IcicleError.Conflict($"{opPath}.expect", "does not match current resource value");
                         }
 
@@ -313,9 +383,18 @@ public sealed class WorldOpBatch
         }
         var spawned = _world.Spawn([.. inits]);
         // An earlier spawn's inverse will already remove its owned subtree.
-        if (ValueCodec.TryGetParent(_world, spawned) is not { } parent || !_created.Contains(parent))
-            _inverses.Add([new JsonObject { ["op"] = "despawn", ["entity"] = ValueCodec.EncodeEntityId(spawned), ["restore"] = true }]);
-        _created.Add(spawned);
+        if (ValueCodec.TryGetParent(_world, spawned) is not { } parent || !_created.TryGetValue(parent, out var subtree))
+        {
+            subtree = [];
+            _inverses.Add([new JsonObject { ["op"] = "despawn", ["entity"] = NameOf(_world, spawned), ["expect"] = subtree, ["restore"] = true }]);
+        }
+        _created.Add(spawned, subtree);
+        if (!_undoing)
+        {
+            var held = new JsonObject { ["entity"] = NameOf(_world, spawned) };
+            Hold(held, "components", spawned, _world.LocateOrThrow(spawned).Archetype.Components);
+            subtree.Add((JsonNode)held);
+        }
         return spawned;
     }
 
@@ -349,7 +428,7 @@ public sealed class WorldOpBatch
             if (ReferenceEquals(c, SceneComponents.SceneOverrides)) directOverridesTouched = true;
         }
 
-        var inverse = RestoreComponents(_world, entity, writes.Select(static w => w.Component));
+        var inverse = RestoreComponents(_world, entity, [.. writes.Select(static w => w.Component)]);
         if (member.HasValue) _instances.CaptureOwners(member.Value);
         else if (directOverridesTouched) _instances.CaptureInstance(entity);
         _inverses.Add(inverse);
@@ -368,6 +447,7 @@ public sealed class WorldOpBatch
         }
         else if (directOverridesTouched)
             RespawnIfSceneInstance(entity);
+        Expect(entity, inverse);
     }
 
     /// <summary>Removes the present ones of <paramref name="components"/> from <paramref name="entity"/>.</summary>
@@ -408,7 +488,8 @@ public sealed class WorldOpBatch
         }
         if (instanceRemoved) _instances.CaptureInstance(entity);
 
-        _inverses.Add(RestoreComponents(_world, entity, toRemove));
+        var inverse = RestoreComponents(_world, entity, toRemove);
+        _inverses.Add(inverse);
         foreach (var c in toRemove) _world.Remove(entity, c);
         // The subtree is derived, so it is not in the inverse: putting the Scene Instance back spawns it again.
         if (instanceRemoved) SceneSpawn.Unspawn(_world, entity);
@@ -419,6 +500,7 @@ public sealed class WorldOpBatch
         }
         else if (directOverridesRemoved)
             RespawnIfSceneInstance(entity);
+        Expect(entity, inverse);
     }
 
     /// <summary>
@@ -443,7 +525,7 @@ public sealed class WorldOpBatch
 
         if (keepWorldTransform && parent != oldParent && _world.Get(entity, CoreComponents.Transform) is { } tfRec)
         {
-            oldTransformJson = ValueCodec.EncodeComponent(_world, CoreComponents.Transform, tfRec, static t => ValueCodec.EncodeEntityId(t));
+            oldTransformJson = ValueCodec.EncodeComponent(_world, CoreComponents.Transform, tfRec, ValueCodec.EncodeEntityId);
             var worldMat = TransformMath.CurrentGlobalMatrix(_world, entity);
             var parentMat = parent.HasValue ? TransformMath.CurrentGlobalMatrix(_world, parent.Value) : [];
             var local = TransformMath.TransformUnder(worldMat, parentMat);
@@ -480,22 +562,73 @@ public sealed class WorldOpBatch
                 ["restore"] = true,
             });
         }
-        if (parent != oldParent || !_created.Contains(entity)) _inverses.Add(inverse);
+        if (parent == oldParent && _created.ContainsKey(entity)) return;
+        _inverses.Add(inverse);
+        Expect(entity, inverse);
     }
 
     /// <summary>Replaces the value of <paramref name="resource"/> with a decoded record or a loaded Object Resource.</summary>
     internal void SetResource(ResourceDefinition resource, object? value)
     {
-        var prior = ValueCodec.EncodeResource(_world, resource, _world.GetRawResource(resource), static t => ValueCodec.EncodeEntityId(t));
+        var prior = ValueCodec.EncodeResource(_world, resource, _world.GetRawResource(resource), t => NameOf(_world, t));
         if (resource.IsObject)
             _world.InsertObjectResource(resource, value);
         else
             _world.InsertResource(resource, (Dictionary<string, object?>)value!);
-        _inverses.Add([RestoreResource(resource, prior)]);
+        var inverse = RestoreResource(resource, prior);
+        if (!_undoing) inverse["expect"] = ValueCodec.EncodeResource(_world, resource, _world.GetRawResource(resource), t => NameOf(_world, t));
+        _inverses.Add([inverse]);
     }
 
+    /// <summary>
+    /// Completes the inverse ops of a step on <paramref name="entity"/>, once it is done: they name the Entity as it is
+    /// called now, and expect the Components they write to hold what they hold now.
+    /// </summary>
+    private void Expect(Entity entity, List<JsonObject> inverse)
+    {
+        if (_undoing) return;
+        var byId = RegistryMaps.Of(_world.Registry).Components;
+        foreach (var op in inverse)
+        {
+            op["entity"] = NameOf(_world, entity);
+            Hold(op, "expect", entity, op["components"] switch
+            {
+                JsonObject values => values.Select(pair => byId[pair.Key]),
+                JsonArray ids => ids.Select(id => byId[id!.GetValue<string>()]),
+                _ => [CoreComponents.ChildOf],
+            });
+        }
+    }
+
+    /// <summary>Writes to <paramref name="record"/> what <paramref name="entity"/> holds of <paramref name="components"/>, null for one it lacks, and which fields of it name Entities.</summary>
+    private void Hold(JsonObject record, string key, Entity entity, IEnumerable<ComponentDefinition> components)
+    {
+        var values = new JsonObject();
+        var fields = record["entityFields"] as JsonObject;
+        foreach (var c in components)
+        {
+            if (!ValueCodec.IsRestorable(c)) continue;
+            values[c.Id] = _world.LocateOrThrow(entity).Archetype.Has(c)
+                ? ValueCodec.EncodeComponent(_world, c, _world.GetRaw(entity, c), t => NameOf(_world, t))
+                : null;
+            RecordEntityFields(ref fields, c);
+        }
+        record[key] = values;
+        if (fields is { Parent: null }) record["entityFields"] = fields;
+    }
+
+    /// <summary>How an op names an Entity: by Scene Id when it has one, because an undo that spawns it again gives it another number.</summary>
+    private static JsonNode NameOf(World world, Entity entity) =>
+        ValueCodec.SceneIdOf(world, entity) is { } id ? JsonValue.Create(id) : ValueCodec.EncodeEntityId(entity);
+
     /// <summary>Returns the inverse ops that undo every executed step, in replay order.</summary>
-    internal JsonArray Commit() => new([.. Combine(_inverses.AsEnumerable().Reverse())]);
+    internal JsonArray Commit()
+    {
+        _inverses.Reverse();
+        var inverse = new JsonArray([.. Combine(_inverses, static op => op)]);
+        _inverses.Clear();
+        return inverse;
+    }
 
     /// <summary>
     /// Undoes every executed step after <paramref name="failure"/> and restores the snapshotted Scene Instances.
@@ -615,12 +748,12 @@ public sealed class WorldOpBatch
         }
     }
 
-    internal static JsonObject RestorePosition(World world, Entity entity, JsonNode? target = null) => new()
+    private static JsonObject RestorePosition(World world, Entity entity, JsonNode? target = null) => new()
     {
         ["op"] = "reparent",
         ["entity"] = target ?? ValueCodec.EncodeEntityId(entity),
-        ["parent"] = ValueCodec.TryGetParent(world, entity) is { } parent ? ValueCodec.EncodeEntityId(parent) : null,
-        ["before"] = world.NextSibling(entity) is { } next ? ValueCodec.EncodeEntityId(next) : null,
+        ["parent"] = ValueCodec.TryGetParent(world, entity) is { } parent ? NameOf(world, parent) : null,
+        ["before"] = world.NextSibling(entity) is { } next ? NameOf(world, next) : null,
         ["restore"] = true,
     };
 
@@ -634,7 +767,7 @@ public sealed class WorldOpBatch
         (fields ??= new JsonObject())[component.Id] = EntityFields(component.Schema);
     }
 
-    internal static JsonObject RestoreResource(ResourceDefinition resource, JsonNode? value)
+    private static JsonObject RestoreResource(ResourceDefinition resource, JsonNode? value)
     {
         var op = new JsonObject
         {
@@ -644,13 +777,14 @@ public sealed class WorldOpBatch
         return op;
     }
 
-    internal static List<JsonObject> RestoreComponents(
-        World world, Entity entity, IEnumerable<ComponentDefinition> components)
+    // The ops name the Entity by number, which holds for a rollback whatever the write does; Expect names it for a later undo.
+    private static List<JsonObject> RestoreComponents(
+        World world, Entity entity, IReadOnlyCollection<ComponentDefinition> components)
     {
         var (arch, _, _) = world.LocateOrThrow(entity);
         var inverse = new List<JsonObject>();
         var present = new JsonObject();
-        JsonObject? fields = null;
+        var renamed = components.Contains(CoreComponents.SceneId);
         var absent = new List<string>();
         HashSet<ComponentDefinition>? seen = null;
 
@@ -669,8 +803,8 @@ public sealed class WorldOpBatch
                 RecordAddition(c);
             else if (ValueCodec.IsRestorable(c))
             {
-                present[c.Id] = ValueCodec.EncodeComponent(world, c, world.GetRaw(entity, c), ValueCodec.EncodeEntityId);
-                RecordEntityFields(ref fields, c);
+                present[c.Id] = ValueCodec.EncodeComponent(world, c, world.GetRaw(entity, c),
+                    t => renamed && t == entity ? ValueCodec.EncodeEntityId(t) : NameOf(world, t));
             }
         }
         // Removing a dependency first would leave it required by its dependents.
@@ -683,19 +817,30 @@ public sealed class WorldOpBatch
             });
         if (present.Count > 0)
         {
-            var insert = new JsonObject
+            inverse.Add(new JsonObject
             {
                 ["op"] = "insert", ["entity"] = ValueCodec.EncodeEntityId(entity),
                 ["components"] = present, ["restore"] = true,
-            };
-            if (fields is not null) insert["entityFields"] = fields;
-            inverse.Add(insert);
+            });
         }
         return inverse;
     }
 
+    /// <summary>
+    /// The ops that spawn copies of <paramref name="subtree"/>, its root first, right where the original is: a duplicate,
+    /// whose Scene Ids are the free ones after the originals', or with <paramref name="restore"/> what undoes a despawn.
+    /// </summary>
     internal static List<JsonObject> SpawnSubtree(World world, List<Entity> subtree, bool restore)
     {
+        Dictionary<string, int>? lastCopies = null;
+        string CopyOf(string id)
+        {
+            var stem = CopySuffix().Replace(id, "");
+            ref var n = ref CollectionsMarshal.GetValueRefOrAddDefault(lastCopies ??= new(StringComparer.Ordinal), stem, out _);
+            do n++; while (world.FindBySceneId($"{stem}-{n}") is not null);
+            return $"{stem}-{n}";
+        }
+
         var indexOf = new Dictionary<Entity, int>(subtree.Count);
         for (var i = 0; i < subtree.Count; i++) indexOf[subtree[i]] = i;
 
@@ -717,7 +862,8 @@ public sealed class WorldOpBatch
                 if (!ValueCodec.IsRestorable(c)) continue;
                 if (ReferenceEquals(c, CoreComponents.SceneId))
                 {
-                    if (restore) sceneId = world.GetObject<string>(e, CoreComponents.SceneId);
+                    sceneId = world.GetObject<string>(e, CoreComponents.SceneId);
+                    if (!restore && sceneId is not null) sceneId = CopyOf(sceneId);
                     continue;
                 }
                 var later = false;
@@ -729,7 +875,7 @@ public sealed class WorldOpBatch
                         return JsonValue.Create($"~{j}");
                     }
                     if (restore && !target.IsNone && !ReferenceEquals(c, CoreComponents.ChildOf)) later = true;
-                    return ValueCodec.EncodeEntityId(target);
+                    return NameOf(world, target);
                 });
                 (later ? ahead : comps)[c.Id] = json;
                 if (later) RecordEntityFields(ref insertRefs, c);
@@ -784,13 +930,15 @@ public sealed class WorldOpBatch
                     var changed = false;
                     var replacement = ValueCodec.EncodeField(world, field.Field, value, (target, _) =>
                     {
-                        if (!subtree.TryGetValue(target, out var index)) return ValueCodec.EncodeEntityId(target);
+                        if (!subtree.TryGetValue(target, out var index)) return NameOf(world, target);
                         changed = true;
                         return JsonValue.Create($"~{index}");
                     });
                     if (!changed) continue;
                     patch[field.Name] = replacement;
-                    expect[field.Name] = ValueCodec.EncodeField(world, field.Field, value, static (e, _) => ValueCodec.EncodeEntityId(e));
+                    // What refers to the subtree goes on holding the numbers that died with it.
+                    expect[field.Name] = ValueCodec.EncodeField(world, field.Field, value,
+                        (e, _) => subtree.ContainsKey(e) ? ValueCodec.EncodeEntityId(e) : NameOf(world, e));
                 }
                 return (patch, expect);
             }
@@ -812,7 +960,7 @@ public sealed class WorldOpBatch
                     if (Capture(c.Schema, col.Words.Slice(row * col.StrideWords, col.StrideWords)) is not { } captured) continue;
                     ops.Add(new JsonObject
                     {
-                        ["op"] = "mutate", ["entity"] = ValueCodec.EncodeEntityId(e), ["restore"] = true,
+                        ["op"] = "mutate", ["entity"] = NameOf(world, e), ["restore"] = true,
                         ["components"] = new JsonObject { [c.Id] = captured.Patch },
                         ["entityFields"] = new JsonObject { [c.Id] = EntityFields(c.Schema) },
                         ["expect"] = new JsonObject { [c.Id] = captured.Expect },
@@ -831,7 +979,7 @@ public sealed class WorldOpBatch
         }
     }
 
-    internal static bool MatchesExpected(World world, ComponentSchema schema, JsonNode? expected, JsonNode? actual, bool reattach)
+    private static bool MatchesExpected(World world, ComponentSchema schema, JsonNode? expected, JsonNode? actual, bool reattach)
     {
         if (RunScriptCodec.Match(expected, actual).Count == 0) return true;
         if (!reattach || !schema.HasEntityLeaves || expected is not JsonObject exp || actual is not JsonObject current)
@@ -855,7 +1003,10 @@ public sealed class WorldOpBatch
     }
 
     /// <summary>Combines inverse batches in replay order, preserving references to recreated Entities.</summary>
-    public static List<JsonObject> Combine(IEnumerable<IReadOnlyList<JsonObject>> batches)
+    public static List<JsonObject> Combine(IEnumerable<IReadOnlyList<JsonObject>> batches) =>
+        Combine(batches, static op => (JsonObject)op.DeepClone());
+
+    private static List<JsonObject> Combine(IEnumerable<IReadOnlyList<JsonObject>> batches, Func<JsonObject, JsonObject> take)
     {
         var result = new List<JsonObject>();
         Dictionary<Entity, int>? recreated = null;
@@ -864,12 +1015,14 @@ public sealed class WorldOpBatch
             var offset = result.Count;
             foreach (var op in batch)
             {
-                var copy = (JsonObject)op.DeepClone();
-                if (offset > 0) Rebase(copy, offset, recreated);
-                if (ValueCodec.TryDecodeEntityId(copy["restores"], out var original))
-                    (recreated ??= [])[original] = result.Count;
-                result.Add(copy);
+                var taken = take(op);
+                if (offset > 0) Rebase(taken, offset, recreated);
+                result.Add(taken);
             }
+            // Not before: a number this batch holds of an Entity it spawns itself is one it expects to find dead.
+            for (var i = offset; i < result.Count; i++)
+                if (ValueCodec.TryDecodeEntityId(result[i]["restores"], out var original))
+                    (recreated ??= [])[original] = i;
         }
         return result;
     }
@@ -887,7 +1040,9 @@ public sealed class WorldOpBatch
             if (JsonSchemaValidator.TryGetString(value, out var s) && s.StartsWith('~') &&
                 int.TryParse(s.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var iRef))
                 return JsonValue.Create($"~{checked(iRef + offset).ToString(CultureInfo.InvariantCulture)}");
+            // A string is a number only when no JSON number holds it; any other is a Scene Id.
             if (recreated is not null && ValueCodec.TryDecodeEntityId(value, out var id) &&
+                (s.Length == 0 || id.Raw > Entity.MaxSafeJsonInteger) &&
                 recreated.TryGetValue(id, out var index))
                 return JsonValue.Create($"~{index.ToString(CultureInfo.InvariantCulture)}");
             return null;
@@ -898,18 +1053,38 @@ public sealed class WorldOpBatch
             if (Shift(record[field]) is { } replacement) record[field] = replacement;
         }
 
+        void ShiftValue(JsonNode? value, JsonNode? names)
+        {
+            if (value is JsonObject record && names is JsonArray list)
+                foreach (var name in list) ShiftField(record, name!.GetValue<string>());
+        }
+
+        void ShiftComponents(JsonNode? values, JsonNode? fields)
+        {
+            if (values is not JsonObject components) return;
+            if (components["icicle.ChildOf"] is JsonObject childOf) ShiftField(childOf, "parent");
+            if (fields is JsonObject byComponent)
+                foreach (var (id, names) in byComponent) ShiftValue(components[id], names);
+        }
+
         ShiftField(copy, "entity");
         ShiftField(copy, "parent");
         ShiftField(copy, "before");
-        if (copy["value"] is JsonObject value && copy["entityFields"] is JsonArray resourceFields)
-            foreach (var field in resourceFields) ShiftField(value, field!.GetValue<string>());
-        if (copy["components"] is not JsonObject components) return;
-        if (components["icicle.ChildOf"] is JsonObject childOf) ShiftField(childOf, "parent");
-        if (copy["entityFields"] is JsonObject fields)
+        var entityFields = copy["entityFields"];
+        ShiftValue(copy["value"], entityFields);
+        ShiftComponents(copy["components"], entityFields);
+        switch (copy["expect"])
         {
-            foreach (var (id, names) in fields)
-                if (components[id] is JsonObject record && names is JsonArray list)
-                    foreach (var name in list) ShiftField(record, name!.GetValue<string>());
+            case JsonArray subtree:
+                foreach (var held in subtree) Rebase((JsonObject)held!, offset, recreated);
+                break;
+            case { } expect:
+                ShiftValue(expect, entityFields);
+                ShiftComponents(expect, entityFields);
+                break;
         }
     }
+
+    [GeneratedRegex(@"-\d+$", RegexOptions.CultureInvariant)]
+    private static partial Regex CopySuffix();
 }

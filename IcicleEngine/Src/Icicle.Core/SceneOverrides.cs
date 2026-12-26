@@ -1192,81 +1192,42 @@ public static partial class SceneOverrides
         bool HasNow(ComponentDefinition c) => hasArch && entityArch!.Has(c);
         ComponentDefinition[] touched = [.. touchedComponents.Where(static c => !IsForbiddenComponent(c))];
 
-        // The World keeps what a removed Component required, so below, a Component that was only there because of that one is
-        // recorded on its own.
-        HashSet<string> Implied(IEnumerable<string> listed) => SceneEntityOverride.Implied(compById, listed);
-
-        if (baseEntity is { InBase: false })
-        {
-            var nextAdded = new List<SceneAddedEntity>(currentRootOv.AddedEntities.Count);
-            var versions = new Dictionary<string, int>(currentRootOv.Versions, StringComparer.Ordinal);
-            for (var i = 0; i < currentRootOv.AddedEntities.Count; i++)
-            {
-                var added = currentRootOv.AddedEntities[i];
-                if (i != baseEntity.AddedIndex)
-                {
-                    nextAdded.Add(added);
-                    continue;
-                }
-                var comps = (JsonObject)added.Components.DeepClone();
-                string[] given = [.. comps.Select(static kv => kv.Key)];
-                var gone = touched.Where(c => !HasNow(c)).Select(static c => c.Id);
-                foreach (var id in Implied(given).Except(Implied(given.Except(gone)))) comps[id] = new JsonObject();
-                foreach (var c in touched)
-                {
-                    if (!HasNow(c))
-                    {
-                        comps.Remove(c.Id);
-                    }
-                    else
-                    {
-                        comps[c.Id] = EncodeComponentForSceneOverrideAdd(world, c, world.GetRaw(entity, c), member.DirectOwner, $"{errorPath}.{c.Id}");
-                        versions[c.Id] = c.Version;
-                    }
-                }
-                nextAdded.Add(new SceneAddedEntity(added.Id, added.Parent, comps));
-            }
-            var updated = new SceneOverrideSet(versions, currentRootOv.Entities, currentRootOv.RemovedEntities, nextAdded);
-            ApplyUpdatedOverrideSetToRoot(world, paths, rootOwner, [member], updated);
-            return;
-        }
-
+        // An added Entity lists nothing of its own: what it was given is what an entry adds.
+        var given = baseEntity is { InBase: false } ? currentRootOv.AddedEntities[baseEntity.AddedIndex] : null;
         var nextVersions = new Dictionary<string, int>(currentRootOv.Versions, StringComparer.Ordinal);
         var nextEntities = new Dictionary<string, SceneEntityOverride>(currentRootOv.Entities, StringComparer.Ordinal);
-        var existingEntOv = nextEntities.GetValueOrDefault(relPath) ?? SceneEntityOverride.Empty;
-        var setMap = new Dictionary<string, JsonNode?>(existingEntOv.Set, StringComparer.Ordinal);
-        var addMap = new Dictionary<string, JsonNode?>(existingEntOv.Add, StringComparer.Ordinal);
-        var remSet = new SortedSet<string>(existingEntOv.Remove, StringComparer.Ordinal);
+        var entry = given?.AsEntry() ?? nextEntities.GetValueOrDefault(relPath) ?? SceneEntityOverride.Empty;
+        List<string> listed = baseEntity is null or { InBase: false } ? [] : [.. baseEntity.Components.Select(static kv => kv.Key)];
 
-        List<string> listed = baseEntity is null ? [] : [.. baseEntity.Components.Select(static kv => kv.Key)];
-        var implied = Implied(listed);
-        foreach (var c in touched)
+        // What the Entity has: a Component brings those it requires, and when it goes, the World keeps them.
+        HashSet<string> WithRequired(IEnumerable<string> ids) => [.. ids, .. SceneEntityOverride.Implied(compById, ids)];
+        var gone = touched.Where(c => !HasNow(c)).Select(static c => c.Id).ToHashSet(StringComparer.Ordinal);
+        var has = WithRequired(listed.Except(entry.Remove).Concat(entry.Add.Keys));
+        has = WithRequired(has.Concat(touched.Where(HasNow).Select(static c => c.Id)));
+        has.ExceptWith(gone);
+
+        // What this entry has to say, so that the Entity spawns with exactly those.
+        string[] removed = [.. entry.Remove.Where(id => !has.Contains(id)), .. WithRequired(listed).Where(gone.Contains)];
+        var fromBase = WithRequired(listed.Except(removed));
+        var setMap = entry.Set.Where(kv => !gone.Contains(kv.Key)).ToDictionary(StringComparer.Ordinal);
+        var addMap = entry.Add.Where(kv => !gone.Contains(kv.Key)).ToDictionary(StringComparer.Ordinal);
+        foreach (var id in has.Except(listed))
         {
-            remSet.Remove(c.Id);
-            if (HasNow(c)) continue;
-            setMap.Remove(c.Id);
-            addMap.Remove(c.Id);
-            if (listed.Contains(c.Id) || implied.Contains(c.Id)) remSet.Add(c.Id);
+            var (from, to) = fromBase.Contains(id) ? (addMap, setMap) : (setMap, addMap);
+            if (from.Remove(id, out var value)) to[id] = value;
+        }
+        foreach (var id in has.Except(WithRequired(fromBase.Concat(addMap.Keys).Concat(touched.Where(HasNow).Select(static c => c.Id)))))
+        {
+            addMap[id] = new JsonObject();
+            nextVersions.TryAdd(id, compById[id].Version);
         }
 
-        var stillImplied = Implied(listed.Except(remSet));
-        foreach (var id in implied.Except(remSet))
-        {
-            if (stillImplied.Contains(id))
-            {
-                if (addMap.Remove(id, out var value)) setMap[id] = value;
-            }
-            else if (!addMap.ContainsKey(id))
-            {
-                addMap[id] = setMap.Remove(id, out var patch) ? patch : new JsonObject();
-                nextVersions.TryAdd(id, compById[id].Version);
-            }
-        }
-
-        foreach (var c in touched.Where(HasNow))
+        // One that a removal had taken comes back with its defaults, which need not be what the base gives it.
+        var back = entry.Remove.Where(id => has.Contains(id) && compById.ContainsKey(id)).Select(id => compById[id]);
+        foreach (var c in touched.Union(back).Where(HasNow))
         {
             var inBaseExplicit = listed.Contains(c.Id);
-            if (inBaseExplicit || stillImplied.Contains(c.Id))
+            if (fromBase.Contains(c.Id))
             {
                 addMap.Remove(c.Id);
                 var rawNow = world.GetRaw(entity, c);
@@ -1316,11 +1277,20 @@ public static partial class SceneOverrides
             }
         }
 
-        var nextEntOv = new SceneEntityOverride(setMap, addMap, [.. remSet]);
-        if (nextEntOv.IsEmpty) nextEntities.Remove(relPath);
-        else nextEntities[relPath] = nextEntOv;
+        var nextAdded = currentRootOv.AddedEntities;
+        if (given is not null)
+        {
+            var components = new JsonObject(addMap.Select(static kv => KeyValuePair.Create(kv.Key, kv.Value?.DeepClone())));
+            nextAdded = [.. nextAdded.Select(a => ReferenceEquals(a, given) ? new SceneAddedEntity(a.Id, a.Parent, components) : a)];
+        }
+        else
+        {
+            var nextEntOv = new SceneEntityOverride(setMap, addMap, removed);
+            if (nextEntOv.IsEmpty) nextEntities.Remove(relPath);
+            else nextEntities[relPath] = nextEntOv;
+        }
 
-        var nextRootOv = new SceneOverrideSet(nextVersions, nextEntities, currentRootOv.RemovedEntities, currentRootOv.AddedEntities);
+        var nextRootOv = new SceneOverrideSet(nextVersions, nextEntities, currentRootOv.RemovedEntities, nextAdded);
         ApplyUpdatedOverrideSetToRoot(world, paths, rootOwner, [member], nextRootOv);
     }
 

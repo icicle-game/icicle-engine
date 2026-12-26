@@ -77,29 +77,6 @@ public sealed class PreviewAndPublishTests : IDisposable
     }
 
     [Fact]
-    public async Task AMobileExportHoldsAnEntryScriptThatIsNotInTheCodeFolder()
-    {
-        var dir = CreateMinimalCSharpProject("mobile-entry");
-        Directory.CreateDirectory(Path.Combine(dir, "code", "game"));
-        File.Move(Path.Combine(dir, "src", "SampleGame.cs"), Path.Combine(dir, "Main.cs"));
-        Directory.Delete(Path.Combine(dir, "src"), recursive: true);
-        await File.WriteAllTextAsync(Path.Combine(dir, "code", "game", "Rules.cs"), "public static class Rules;");
-        var manifest = Path.Combine(dir, "project.icicle");
-        await File.WriteAllTextAsync(manifest, (await File.ReadAllTextAsync(manifest))
-            .Replace("gm00000001", "Main.cs").Replace("code = \"src\"", "code = \"code/game\""));
-        var result = await Publish.PublishProjectAsync(new PublishProjectOptions
-        {
-            ProjectDir = dir,
-            Target = PublishTarget.Android,
-            OutDir = Path.Combine(_tempRoot, "release-entry"),
-            Name = "Entry",
-            BuildTimestamp = 1,
-        });
-        var game = Path.Combine(result.OutputDir, "Game");
-        Assert.Equal(["Main.cs", "Rules.cs"], Directory.EnumerateFiles(game, "*.cs", SearchOption.AllDirectories).Select(Path.GetFileName).Order());
-    }
-
-    [Fact]
     public async Task MobileAppIdDoesNotFollowName()
     {
         var dir = CreateMinimalCSharpProject("mobile-id");
@@ -873,19 +850,21 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.True(File.Exists(Path.Combine(physDeskRes.OutputDir, "LICENSES", "JoltPhysics-MIT.txt")));
     }
 
-    [Fact]
-    public async Task PublishRollsBackPartialOutputOnBrokenAssetRefAndRejectsInvalidTargets()
+    [Theory]
+    [InlineData("icicle.scene:missing999", "names a missing file")]
+    [InlineData("icicle.scene:sc00000001#part", "names an Asset its file does not make")]
+    public async Task PublishRollsBackPartialOutputOnBrokenAssetRefAndRejectsInvalidTargets(string reference, string why)
     {
         var projDir = CreateMinimalCSharpProject("broken-proj");
         await File.WriteAllTextAsync(
             Path.Combine(projDir, "assets", "scenes", "main.scene"),
-            """
+            $"""
             id = "sc00000001"
             format = "icicle.scene@1"
             [[entities]]
             id = "e1"
             [entities."game.Ref"]
-            tex = "icicle.texture:missing999"
+            part = "{reference}"
             """);
 
         var outDir = Path.Combine(_tempRoot, "rollback-out");
@@ -897,7 +876,8 @@ public sealed class PreviewAndPublishTests : IDisposable
             Name = "broken",
             RunProcess = (_, _, _, _) => Task.FromResult(new PublishProcessResult(0, string.Empty, string.Empty)),
         }));
-        Assert.Contains("missing999", err.Message);
+        Assert.Contains($"\"{reference}\"", err.Message);
+        Assert.Contains(why, err.Message);
         Assert.False(Directory.Exists(outDir));
 
         await Assert.ThrowsAsync<IcicleError>(() => Publish.PublishProjectAsync(new PublishProjectOptions

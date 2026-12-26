@@ -68,10 +68,10 @@ internal static class CorePanelTestHarness
             else tbl[key] = value.DeepClone();
             return Task.FromResult(true);
         }
-        public Task<bool> WriteSettingsAsync(JsonObject doc, PreferenceFile file)
+        public Task WriteSettingsAsync(JsonObject doc, PreferenceFile file)
         {
             Settings = (JsonObject)doc.DeepClone();
-            return Task.FromResult(true);
+            return Task.CompletedTask;
         }
         public Task<IReadOnlyList<UserThemeFile>> ListThemesAsync() => Task.FromResult<IReadOnlyList<UserThemeFile>>([]);
         public Task<string> WriteThemeAsync(string id, string text) => Task.FromResult(id);
@@ -91,10 +91,13 @@ internal static class CorePanelTestHarness
         public string? MissingUpscaler { get; set; }
     }
 
-    /// <summary>The params Schemas the engine's own methods declare, so a call the real App or Host would reject is rejected by a fake too.</summary>
+    /// <summary>
+    /// The Schemas the engine's own methods declare: a call the real App or Host would reject is rejected by a fake
+    /// too, and a fake answers what the method says it answers.
+    /// </summary>
     internal static class EngineSchemas
     {
-        private static readonly Lazy<Dictionary<string, JsonObject>> Params = new(static () =>
+        private static readonly Lazy<Dictionary<string, (JsonObject Params, JsonObject Result)>> Declared = new(static () =>
         {
             Func<JsonObject, ValueTask<JsonNode?>> unused = static _ => default;
             var host = HostMethods.Create(new HostHandlers
@@ -105,17 +108,23 @@ internal static class CorePanelTestHarness
             });
             return App.Assemble([InspectionPlugin.Instance, Icicle.Render.Extract.RenderPlugins.Default, UiPlugin.Plugin]).Registry
                 .GetEntries(InspectionMethodDefinition.Kind)
-                .Select(static e => (e.Id, e.Value.ParamsSchema))
-                .Concat(host.Select(static m => (m.Id, m.ParamsSchema)))
-                .ToDictionary(static m => m.Id, static m => m.ParamsSchema, StringComparer.Ordinal);
+                .Select(static e => (e.Id, e.Value.ParamsSchema, e.Value.ResultSchema))
+                .Concat(host.Select(static m => (m.Id, m.ParamsSchema, m.ResultSchema)))
+                .ToDictionary(static m => m.Id, static m => (m.ParamsSchema, m.ResultSchema), StringComparer.Ordinal);
         });
 
         public static void Check(string method, JsonObject? parameters)
         {
-            if (Params.Value.TryGetValue(method, out var schema) &&
-                JsonSchemaValidator.Validate(parameters ?? new JsonObject(), schema) is { } mismatch)
+            if (Declared.Value.TryGetValue(method, out var schemas) &&
+                JsonSchemaValidator.Validate(parameters ?? new JsonObject(), schemas.Params) is { } mismatch)
                 throw IcicleError.InvalidParams(mismatch.Path, $"{mismatch.Message} ({method})");
         }
+
+        /// <summary>What is wrong with <paramref name="answer"/> as a result of <paramref name="method"/>, if anything.</summary>
+        public static string? Mismatch(string method, JsonNode? answer) =>
+            JsonSchemaValidator.Validate(answer, Declared.Value[method].Result) is { } mismatch
+                ? $"{method} never answers {JsonUtil.ToCompactJson(answer)}: {mismatch.Path} {mismatch.Message}"
+                : null;
     }
 
     internal sealed class RecordingRpc
@@ -189,14 +198,15 @@ internal static class CorePanelTestHarness
     {
         private readonly EditorCommandRegistry _registry;
 
-        public PlayDriver(AppSession main, AppSession game)
+        public PlayDriver(AppSession main, AppSession game, Func<UiSurface?>? surface = null)
         {
             Session = new PlaySession(new PlaySessionOptions(
                 main,
                 game,
                 Save: static (_, _, _, _) => Task.FromResult(true),
                 Changed: static () => { },
-                Leaving: static () => Task.CompletedTask));
+                Leaving: static () => Task.CompletedTask,
+                Surface: surface));
             var selection = new SelectionModel();
             var services = new StubServices(selection, (_, m, p) => main.CallAsync(m, p));
             _registry = new EditorCommandRegistry(() => services, () => main.Undo);
@@ -217,13 +227,20 @@ internal static class CorePanelTestHarness
         ISelectionStore selection,
         Func<string, string, JsonObject?, Task<JsonNode?>> call) : IEditorServices
     {
-        public List<string> Statuses { get; } = [];
-        public List<EditorToast> Toasts { get; } = [];
+        public List<string> Statuses { get; private init; } = [];
+        public List<EditorToast> Toasts { get; private init; } = [];
         public Func<InputBoxSpec, string?>? OnInputBox { get; set; }
         public Func<object, (bool Picked, object? Value)>? OnQuickPick { get; set; }
 
         public ISelectionStore Selection => selection;
-        public string World => "default";
+        public string World { get; private init; } = "default";
+
+        /// <summary>The same services for a command that starts while the Editor shows <paramref name="app"/>.</summary>
+        public StubServices For(string app) => new(selection, call)
+        {
+            World = app, Statuses = Statuses, Toasts = Toasts, OnInputBox = OnInputBox, OnQuickPick = OnQuickPick,
+        };
+
         public Task<JsonNode?> CallAsync(string appId, string method, JsonObject? parameters = null) =>
             call(appId, method, parameters);
         public Task<(bool Picked, T? Value)> QuickPickAsync<T>(QuickPickSpec<T> spec)

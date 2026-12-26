@@ -42,7 +42,7 @@ public sealed class AppDriver : IRedrawRequest
     private readonly Action<bool, string?>? _onPausedChange;
     private readonly bool _onDemand;
     private bool _paused;
-    private bool _held; // touched only in a turn on the App's World
+    private int _holds; // touched only in a turn on the App's World
     private Action<double>? _loopFrame;
     private int _stepPending;
     private double? _lastTimestampMs;
@@ -119,35 +119,43 @@ public sealed class AppDriver : IRedrawRequest
                 hint: "Call Pause first.");
         }
         using var turn = _app.BeginTurn();
-        if (_held)
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.BadState,
-                "The App is held while its next build takes over its World.",
-                hint: "Step the next build, or this App again if the rebuild fails.");
-        }
+        RefuseWhileHeld();
         for (var i = 0; i < frames; i++) _app.Step(dt);
     }
 
     /// <summary>
-    /// Keeps the App from stepping, by frame or by hand, until the result is disposed; <see cref="Paused"/> does not
-    /// change. A turn under way ends first.
+    /// Keeps the App as it is while its next build takes over a copy of its World, until every hold on it is disposed: it steps
+    /// neither by frame nor by hand and refuses Inspection writes and control. <see cref="Paused"/> does not change.
+    /// A turn under way ends first.
     /// </summary>
     public IDisposable Hold()
     {
-        _app.BetweenSteps(() => _held = true);
+        _app.BetweenSteps(() => _holds++);
         return new Holding(this);
     }
 
     private sealed class Holding(AppDriver driver) : IDisposable
     {
+        private bool _ended;
+
         public void Dispose() => driver._app.TryBetweenSteps(() =>
         {
-            if (!driver._held) return;
-            driver._held = false;
+            if (_ended) return;
+            _ended = true;
+            if (--driver._holds > 0) return;
             driver._lastTimestampMs = null;
             if (!driver._paused) driver.ScheduleLoop();
         });
+    }
+
+    /// <summary>Throws BadState while the App is held. Called in a turn on the World.</summary>
+    internal void RefuseWhileHeld()
+    {
+        if (_holds == 0) return;
+        throw new IcicleError(
+            IcicleErrorCodes.BadState,
+            "The App is being rebuilt, so a change to it now would be lost.",
+            hint: "Try again when the rebuild has ended.");
     }
 
     public void Stop()
@@ -179,7 +187,7 @@ public sealed class AppDriver : IRedrawRequest
             try
             {
                 using var turn = _app.BeginTurn();
-                if (_held) return;
+                if (_holds > 0) return;
                 var realDt = _lastTimestampMs.HasValue
                     ? Math.Min(MaxStep, Math.Max(0.0, (nowMs - _lastTimestampMs.Value) / 1000.0))
                     : 0.0;

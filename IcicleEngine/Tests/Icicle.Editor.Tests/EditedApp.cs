@@ -43,7 +43,8 @@ internal sealed class EditedApp : IAsyncDisposable
         var source = MemoryAssetSource.FromText("test.files", files);
         var app = App.Create(new AppOptions(
             Plugins: [InspectionPlugin.Instance, .. plugins, new PluginDefinition("test.project", register: [source])],
-            Host: new EditHost()));
+            Host: new EditHost(),
+            Mode: AppMode.Edit));
         await app.StartAsync();
         var edited = new EditedApp(app, source);
         await edited.Assets.PullAsync();

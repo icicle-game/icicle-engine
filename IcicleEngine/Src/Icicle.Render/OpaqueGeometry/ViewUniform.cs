@@ -53,6 +53,25 @@ fn cascade_shadow(
   if (any(at < vec2f(0.0)) || any(at > vec2f(1.0)) || p.z < 0.0 || p.z > 1.0) { return 1.0; }
   return textureSampleCompareLevel(map, compare, at, 0, p.z + shadow.y);
 }
+
+// Distance fog over a premultiplied color. Additive light has nothing behind it to take the fog color, so it fades to black.
+fn distance_fog(view: View, rgb: vec3f, alpha: f32, world: vec3f, additive: bool) -> vec3f {
+  let fog_mode = view.mode.z;
+  if (fog_mode == 0u) { return rgb; }
+  let dist = length(world - view.camera.xyz);
+  var fog_factor = 0.0;
+  if (fog_mode == 1u) {
+    let fog_start = view.ground.w;
+    let fog_end = view.shadow.w;
+    fog_factor = saturate((dist - fog_start) / max(fog_end - fog_start, 1e-4));
+  } else {
+    let fd = dist * view.frame.w;
+    fog_factor = 1.0 - exp(-(fd * fd));
+  }
+  if (additive) { return rgb * (1.0 - fog_factor); }
+  let fog_color = vec3f(view.sun_direction.w, view.sun_color.w, view.sky.w);
+  return mix(rgb, fog_color * alpha, fog_factor);
+}
 """,
         });
 

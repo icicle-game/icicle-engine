@@ -441,44 +441,23 @@ public sealed class ListSelection<T> where T : notnull
         _pending = default;
     }
 
-    /// <summary>Handles arrow/Home/End/PageUp/PageDown/Space keys; returns the next focus index or null.</summary>
-    public int? Key(string key, InputModifier modifiers, int focus, int page)
+    /// <summary>The keyboard moved the focus to <paramref name="id"/>: selects it, or with Shift the run to it; Ctrl alone leaves the selection.</summary>
+    public void Focused(T id, InputModifier modifiers)
     {
-        var shown = _rows();
-        var last = shown.Count - 1;
-        int? rawTarget = key switch
-        {
-            "ArrowUp" => focus - 1,
-            "ArrowDown" => focus + 1,
-            "Home" => 0,
-            "End" => last,
-            "PageUp" => focus - page,
-            "PageDown" => focus + page,
-            _ => null,
-        };
-        if (rawTarget is { } to)
-        {
-            if (last < 0) return null;
-            var at = Math.Clamp(to, 0, last);
-            var targetId = shown[at];
-            if ((modifiers & InputModifier.Shift) != 0) Extend(targetId, (modifiers & InputModifier.Control) != 0);
-            else if ((modifiers & InputModifier.Control) == 0) SelectOnly(targetId);
-            return at;
-        }
+        if ((modifiers & InputModifier.Shift) != 0) Extend(id, (modifiers & InputModifier.Control) != 0);
+        else if ((modifiers & InputModifier.Control) == 0) SelectOnly(id);
+    }
 
-        if (key != " " || focus < 0 || focus >= shown.Count || (modifiers & InputModifier.Shift) != 0)
-            return null;
-        var current = shown[focus];
-        if ((modifiers & InputModifier.Control) != 0)
+    /// <summary>Space on the focused <paramref name="id"/>: selects it, or with Ctrl toggles it.</summary>
+    public void Space(T id, InputModifier modifiers)
+    {
+        if ((modifiers & InputModifier.Control) == 0)
         {
-            Anchor = current;
-            _set(SelectionOps.WithToggled(_get(), current, _comparer));
+            SelectOnly(id);
+            return;
         }
-        else
-        {
-            SelectOnly(current);
-        }
-        return focus;
+        Anchor = id;
+        _set(SelectionOps.WithToggled(_get(), id, _comparer));
     }
 
     private void SelectOnly(T id)

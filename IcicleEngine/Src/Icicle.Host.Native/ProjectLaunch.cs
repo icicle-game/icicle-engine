@@ -78,6 +78,9 @@ internal sealed record AppStart
     /// <summary>Lets an Edit-mode Game App on loose assets assign Asset Ids.</summary>
     public bool AssignIds { get; init; }
 
+    /// <summary>Whether a Game App on loose assets takes up what other programs change in them.</summary>
+    public bool WatchAssets { get; init; }
+
     public LentHostOptions? Lent { get; init; }
 
     /// <summary>Runs once the App has started; a failure aborts the start.</summary>
@@ -331,7 +334,7 @@ public sealed class OpenedLaunch : IDisposable
             });
 
             List<PluginRef> plugins = [InspectionPlugin.Instance, StoragePlugin.Instance];
-            if (game && AssetPlugin() is { } assets)
+            if (game && AssetPlugin(start.WatchAssets) is { } assets)
                 plugins.Add(assets);
             plugins.Add(PluginRef.From(plugin));
             if (game && _request.ExtraPlugins is { Count: > 0 } extras)
@@ -460,12 +463,12 @@ public sealed class OpenedLaunch : IDisposable
             ? _packSet.CreateHostFiles()
             : null);
 
-    private PluginRef? AssetPlugin()
+    private PluginRef? AssetPlugin(bool watch)
     {
         if (_mounts is not { Count: > 0 })
             return null;
         if (!Baked)
-            return AssetDirectoryPlugin.Create(_mounts);
+            return AssetDirectoryPlugin.Create(_mounts, watch);
         if (ContentExcluded)
             return new PluginDefinition(ContentDirectoryPlugin.PluginName);
         return _packSet is not null

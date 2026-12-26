@@ -97,6 +97,7 @@ public sealed record NativeAppHostOptions
     public Func<string, LentHostOptions>? Lend { get; init; }
     public Action? BeforeDeviceDestroy { get; init; }
     public NativeWindowBridge? NativeWindow { get; init; }
+    /// <summary>Whether the Host takes up what other programs change in the Project: Game code counts as changed, Assets load again.</summary>
     public bool WatchCode { get; init; } = true;
 }
 
@@ -834,6 +835,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 Revision = revision,
                 Revisions = _revisions,
                 AssignIds = !_options.ReadOnly,
+                WatchAssets = _options.WatchCode,
                 Lent = lent with { PresentationTargets = lent.PresentationTargets ?? WindowTextures.PresentationTargets(request.AppId) },
                 Adopt = adoptAsync,
             }, ct).ConfigureAwait(false);

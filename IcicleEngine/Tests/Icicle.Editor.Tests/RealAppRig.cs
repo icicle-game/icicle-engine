@@ -1,31 +1,64 @@
+using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Dock;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Selection;
 using Icicle.Editor.Undo;
+using Icicle.Importers;
+using Icicle.Render.Extract;
+using Icicle.Render.Materials;
 using Icicle.UI;
 
 namespace Icicle.Editor.Tests;
 
 /// <summary>
-/// Editor Panels on a real <c>main</c> and <c>play</c> App, driven with input events through one
-/// <see cref="UiSurface"/>. Only what needs a GPU or a host is canned.
+/// Editor Panels on a real <c>main</c> and <c>play</c> App whose Project is in memory, driven with input events through
+/// one <see cref="UiSurface"/>. A test says which files and Entities there are; only what needs a GPU or a Host is faked.
 /// </summary>
 internal sealed class RealAppRig : IAsyncDisposable
 {
+    /// <summary>One call the Editor made.</summary>
+    internal sealed record Call(string App, string Method, JsonObject? Params);
+
+    // The Plugins of the engine that need no GPU.
+    private static readonly PluginRef[] Core =
+    [
+        InspectionPlugin.Instance, TransformPlugin.Instance, AnimationPlugin.Instance, VolumePlugin.Instance,
+        WorldStreamingPlugin.Instance, VrmPlugin.Instance, LogicPlugin.Instance,
+    ];
+
+    // What the others declare, without the Systems and methods that do.
+    private static readonly Lazy<PluginDefinition> Declared = new(static () =>
+    {
+        var core = App.Assemble(Core).Registry;
+        var all = App.Assemble([.. Core, RenderPlugins.Default, ImportersPlugin.Instance]).Registry;
+        IEnumerable<IRegistrable> New<T>(RegistryKind<T> kind) where T : class, IIdentified =>
+            all.GetEntries(kind).Where(e => core.GetEntry(kind, e.Id) is null).Select(e => kind.Define(e.Value));
+        return new PluginDefinition("icicle.withoutGpu", register:
+        [
+            .. New(ComponentDefinition.Kind), .. New(AssetKindDefinition.Kind), .. New(ImporterDefinition.Kind),
+            .. New(MaterialMapperDefinition.Kind), .. New(ShadingModelDefinition.RegistryKind), RenderPlugin.ShadingModelsMethod, BoundsMethod.Definition,
+        ]);
+    });
+
     private readonly Dictionary<string, (App App, ProtocolSend Send)> _apps = new(StringComparer.Ordinal);
     private readonly EditorTaskPump _pump = new();
     private readonly CorePanelTestHarness.PlayDriver _play;
     private IReadOnlyList<IEditorPanel> _panels = [];
+    private string? _impossible;
 
+    public MemoryAssetSource Files { get; }
     public SelectionModel Selection { get; } = new();
     public CorePanelTestHarness.StubServices Services { get; }
     public CorePanelTestHarness.StubMenuController Menus { get; } = new();
     public EditorCommandRegistry Registry { get; }
     public AppSession Main { get; }
+    public AppSession Game { get; }
+    public AssetCatalogue Assets { get; }
     public PlaySession Play => _play.Session;
     public UndoStack Undo => Main.Undo;
     public List<EditorToast> Toasts => Services.Toasts;
@@ -33,7 +66,7 @@ internal sealed class RealAppRig : IAsyncDisposable
     public UiSurface? Surface { get; private set; }
     public double Now { get; private set; }
 
-    public List<(string App, string Method)> Calls { get; } = [];
+    public List<Call> Calls { get; } = [];
 
     /// <summary>Awaited before the App sees a call of this method.</summary>
     public (string Method, Task Until)? Hold { get; set; }
@@ -41,37 +74,92 @@ internal sealed class RealAppRig : IAsyncDisposable
     /// <summary>The method the App refuses.</summary>
     public string? Refused { get; set; }
 
-    /// <summary>Answers a call in place of the App, or nothing to let the App answer.</summary>
-    public Func<string, JsonObject?, JsonNode?> Canned { get; set; } = static (method, _) =>
-        method.StartsWith("render.", StringComparison.Ordinal) || method.StartsWith("host.", StringComparison.Ordinal) ? new JsonObject() : null;
-
-    public RealAppRig(params IReadOnlyList<PluginRef> plugins)
+    /// <summary>
+    /// What the GPU or the Host answers, by <c>render.*</c> or <c>host.*</c> method: by default nothing is drawn, and
+    /// what has no entry answers an empty object.
+    /// </summary>
+    public Dictionary<string, Func<JsonObject, JsonNode?>> Faked { get; } = new(StringComparer.Ordinal)
     {
-        foreach (var id in new[] { "main", "play" })
+        ["render.view_info"] = static _ => ViewInfo(),
+        ["render.pick"] = static _ => null,
+        ["host.dispose_app"] = static _ => null,
+        ["render.pick_rect"] = static _ => new JsonObject { ["entities"] = new JsonArray() },
+    };
+
+    public RealAppRig(params IReadOnlyList<PluginRef> plugins) : this([], plugins)
+    {
+    }
+
+    public RealAppRig(Dictionary<string, string> files, params IReadOnlyList<PluginRef> plugins)
+    {
+        Files = MemoryAssetSource.FromText("test.files", files);
+        foreach (var mode in new[] { AppMode.Edit, AppMode.Play })
         {
-            var app = App.Create(new AppOptions([InspectionPlugin.Instance, .. plugins]));
-            _apps[id] = (app, new InspectionServer(app).CreateHandler());
+            var app = App.Create(new AppOptions(
+                [.. Core, Declared.Value, .. plugins, new PluginDefinition("test.project", register: [Files])],
+                new RigHost(mode == AppMode.Edit), Mode: mode));
+            _apps[mode == AppMode.Edit ? "main" : "play"] = (app, new InspectionServer(app).CreateHandler());
         }
-        Main = new AppSession(new AppSessionOptions("main", Connect, Selection, () => Now));
-        _play = new CorePanelTestHarness.PlayDriver(Main, new AppSession(new AppSessionOptions("play", Connect, Selection, () => Now)));
-        Services = new CorePanelTestHarness.StubServices(Selection, (_, m, p) => Main.CallAsync(m, p));
-        Registry = new EditorCommandRegistry(() => Services, () => Main.Undo);
+        Main = Session("main");
+        Assets = new AssetCatalogue(Main);
+        Game = Session("play");
+        _play = new CorePanelTestHarness.PlayDriver(Main, Game, () => Surface);
+        Services = new CorePanelTestHarness.StubServices(Selection, (id, m, p) => (id == Game.Id ? Game : Main).CallAsync(m, p));
+        Registry = new EditorCommandRegistry(() => Services.For(Play.Shown.Id), () => Play.Shown.Undo);
+    }
+
+    // Follows the App as the Editor does: what changed goes to the Panels, and what is gone leaves the Selection.
+    private AppSession Session(string id)
+    {
+        AppSession session = null!;
+        return session = new AppSession(new AppSessionOptions(id, Connect, Selection, () => Now, Changed: (gone, components) =>
+        {
+            foreach (var panel in _panels) panel.WorldChanged(session, components);
+            if (!ReferenceEquals(session, Play.Shown)) return;
+            _pump.RunBackground(session.IndexAsync, "world.index");
+            Selection.Prune(gone);
+        }));
     }
 
     public World World(string id = "main") => _apps[id].App.World;
+    public EngineLog Log => _apps["main"].App.Log;
+
+    /// <summary>The params of every call of <paramref name="method"/> the Editor made to <paramref name="app"/>.</summary>
+    public IReadOnlyList<JsonObject> Sent(string method, string app = "main") =>
+        [.. Calls.Where(c => c.App == app && c.Method == method).Select(static c => c.Params ?? [])];
+
+    /// <summary>The text of a file of the Project.</summary>
+    public string Text(string path)
+    {
+        Assert.True(Files.TryGetText(path, out var text), $"There is no \"{path}\".");
+        return text;
+    }
 
     /// <summary>Starts both Apps with what <paramref name="spawn"/> puts in their Worlds.</summary>
-    public async Task StartAsync(Action<World> spawn)
+    public async Task StartAsync(Action<World>? spawn = null)
     {
         foreach (var (app, _) in _apps.Values)
         {
             await app.StartAsync();
-            spawn(app.World);
+            spawn?.Invoke(app.World);
         }
         await Main.CurrentAsync();
+        await Assets.PullAsync();
     }
 
-    /// <summary>Shows <paramref name="panels"/> side by side, with one more focusable node under the key <c>elsewhere</c>.</summary>
+    /// <summary>Puts an Entity in the World of <c>main</c>, as another client of the App would.</summary>
+    public Task SpawnAsync(string id, JsonObject? components = null, string? parent = null)
+    {
+        var ops = new JsonArray(new JsonObject { ["op"] = "spawn", ["sceneId"] = id, ["components"] = components ?? [] });
+        if (parent is not null) ops.Add((JsonNode)new JsonObject { ["op"] = "reparent", ["entity"] = id, ["parent"] = parent });
+        return Main.CallAsync("world.apply", new JsonObject { ["ops"] = ops });
+    }
+
+    /// <summary>What one Component of an Entity of <c>main</c> holds, or null when the Entity has none.</summary>
+    public async Task<JsonNode?> ComponentAsync(string entity, string component) =>
+        (await Main.CallAsync("world.get_components", new JsonObject { ["entity"] = entity }))!["components"]![component];
+
+    /// <summary>Opens <paramref name="panels"/> side by side, with one more focusable node under the key <c>elsewhere</c>.</summary>
     public void Show(params IReadOnlyList<(string Id, IEditorPanel Panel)> panels)
     {
         _panels = [.. panels.Select(static p => p.Panel)];
@@ -107,6 +195,10 @@ internal sealed class RealAppRig : IAsyncDisposable
             };
         }, width: 960, height: 640) { CheckBoundaries = true };
         Surface = new UiSurface(Tree, new UiSurfaceOptions(Now: () => Now));
+        Run(() =>
+        {
+            foreach (var panel in _panels) _pump.RunBackground(panel.OpenedAsync, "panel.opened");
+        });
         CorePanelTestHarness.BuildTwoFrames(Tree);
     }
 
@@ -114,18 +206,44 @@ internal sealed class RealAppRig : IAsyncDisposable
     {
         var request = JsonNode.Parse(raw)!.AsObject();
         var method = request["method"]!.GetValue<string>();
-        Calls.Add((id, method));
+        var given = request["params"] as JsonObject;
+        lock (Calls) Calls.Add(new Call(id, method, given));
         if (Hold is { } hold && hold.Method == method) await hold.Until;
-        string Answer(string key, JsonNode value) => new JsonObject
+        string Answer(string key, JsonNode? value) => new JsonObject
         {
             ["jsonrpc"] = "2.0",
             ["id"] = request["id"]?.DeepClone(),
             [key] = value,
         }.ToJsonString();
         if (Refused == method) return Answer("error", new JsonObject { ["code"] = -32000, ["message"] = "Refused by the App." });
-        return Canned(method, request["params"] as JsonObject) is { } canned
-            ? Answer("result", canned)
-            : await _apps[id].Send(raw, ct);
+        var (app, send) = _apps[id];
+        var faked = method.StartsWith("render.", StringComparison.Ordinal) || method.StartsWith("host.", StringComparison.Ordinal);
+        var fake = faked ? Faked.GetValueOrDefault(method) : null;
+        if (fake is null && (!faked || app.Registry.GetEntry(InspectionMethodDefinition.Kind, method) is not null)) return await send(raw, ct);
+        try
+        {
+            CorePanelTestHarness.EngineSchemas.Check(method, given);
+            var answer = fake is null ? new JsonObject() : fake(given ?? []);
+            _impossible ??= CorePanelTestHarness.EngineSchemas.Mismatch(method, answer);
+            return Answer("result", answer);
+        }
+        catch (IcicleError refused)
+        {
+            return Answer("error", new JsonObject { ["code"] = refused.Code, ["message"] = refused.Message });
+        }
+    };
+
+    // One camera, 10 m in front of the origin.
+    private static JsonObject ViewInfo() => new()
+    {
+        ["views"] = new JsonArray(new JsonObject
+        {
+            ["window"] = "main",
+            ["path"] = "icicle.forwardPlus",
+            ["transform"] = new JsonArray([.. TransformMath.GlobalMatrix(new TransformData(
+                new Vector3(0, 0, 10), new Vector4(0, 0, 0, 1), Vector3.One)).Select(static v => (JsonNode)v)]),
+            ["projection"] = new JsonArray(1, 0, 0, 0, 0, 1.732, 0, 0, 0, 0, 0.0002, -1, 0, 0, 0.1, 0),
+        }),
     };
 
     /// <summary>Runs Editor frames, and the Apps with them, until <paramref name="met"/>.</summary>
@@ -136,7 +254,9 @@ internal sealed class RealAppRig : IAsyncDisposable
         {
             await FrameAsync();
             if (met()) return;
-            Assert.True(Environment.TickCount64 < deadline, "The condition was not met in time.");
+            if (Environment.TickCount64 < deadline) continue;
+            var problems = Log.Read(0, LogLevel.Warn).Records.Select(static r => r.Message).Concat(Toasts.Select(static t => t.Detail));
+            Assert.Fail($"The condition was not met in time. {string.Join("; ", problems)}");
         }
     }
 
@@ -149,9 +269,12 @@ internal sealed class RealAppRig : IAsyncDisposable
     private async Task FrameAsync()
     {
         Now += 100.0;
+        Assert.Null(_impossible);
         foreach (var (app, _) in _apps.Values) app.Step(0.016);
         Run(() =>
         {
+            _pump.RunBackground(Main.Cache.PullAsync, "main.cache.pull");
+            if (Play.Playing) _pump.RunBackground(Game.Cache.PullAsync, "game.cache.pull");
             foreach (var panel in _panels) panel.Frame(new PanelFrame(0.016, Now, Visible: true));
         });
         _pump.Drain();
@@ -162,6 +285,23 @@ internal sealed class RealAppRig : IAsyncDisposable
 
     /// <summary>Runs <paramref name="work"/> as the Editor's own thread does, so what it awaits resumes in a frame.</summary>
     public void Run(Action work) => _pump.RunScoped(work);
+
+    /// <summary>Runs a command as another client of the Editor does, and frames until it is done.</summary>
+    public async Task<CommandOutcome> TryAsync(string command, JsonObject? args = null, CommandSource source = CommandSource.Protocol, bool interactive = false)
+    {
+        Task<CommandOutcome> running = null!;
+        Run(() => running = Registry.RunAsync(command, args, source, interactive));
+        await UntilAsync(() => running.IsCompleted);
+        return await running;
+    }
+
+    /// <inheritdoc cref="TryAsync"/>
+    public async Task<JsonNode?> RunAsync(string command, JsonObject? args = null)
+    {
+        var outcome = await TryAsync(command, args);
+        Assert.True(outcome.Ok, $"{command}: {outcome.Message}");
+        return outcome.Result;
+    }
 
     public void Dispatch(HostInputEvent e) => Run(() => Surface!.Dispatch(e));
 
@@ -190,5 +330,15 @@ internal sealed class RealAppRig : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         foreach (var (app, _) in _apps.Values) await app.DisposeAsync();
+        Assert.Null(_impossible);
+    }
+
+    private sealed class RigHost(bool assignIds) : IHost
+    {
+        public bool SharedMemory => false;
+        public bool Threads => false;
+        public bool CanBlock => true;
+        public int CoreBudget => 1;
+        public bool AssignIds => assignIds;
     }
 }

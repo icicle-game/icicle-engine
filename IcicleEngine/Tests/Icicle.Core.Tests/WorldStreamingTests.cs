@@ -141,7 +141,7 @@ public sealed class WorldStreamingTests
             lazyAssetOf: appA.Assets.CanonicalRef);
         Assert.Equal(string.Empty, clearedEmpty["scene"]);
 
-        // 5. AssetAuthoring.MoveAsync rewrites path-based LazyAssetRef in authored .scene files.
+        // 5. AssetAuthoring.MoveAsync makes a path-based LazyAssetRef in an authored .scene file one by id.
         var srcMove = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
         {
             ["Assets/ZoneLoose.scene"] = "format = \"icicle.scene@1\"\nentities = []\n",
@@ -162,10 +162,10 @@ public sealed class WorldStreamingTests
         var pluginMove = new PluginDefinition("game.lazytest", requires: [TransformPlugin.Instance], register: [lazyComp, srcMove]);
         await using var appMove = App.Create(new AppOptions(Plugins: [pluginMove]));
         await appMove.StartAsync();
-        var rewritten = await AssetAuthoring.MoveAsync(appMove.Assets, "Assets/ZoneLoose.scene", "Assets/Sub/ZoneMoved.scene");
-        Assert.Contains("Assets/World.scene", rewritten);
+        var move = await AssetAuthoring.MoveAsync(appMove.Assets, "Assets/ZoneLoose.scene", "Assets/Sub/ZoneMoved.scene");
+        Assert.Equal(["Assets/World.scene"], move.Rewritten);
         var updatedText = Encoding.UTF8.GetString(await appMove.Assets.ReadFileAsync("Assets/World.scene"));
-        Assert.Contains("icicle.scene:Assets/Sub/ZoneMoved.scene", updatedText, StringComparison.Ordinal);
+        Assert.Contains($"icicle.scene:{appMove.Assets.Index.IdOf("Assets/Sub/ZoneMoved.scene")}", updatedText, StringComparison.Ordinal);
     }
 
     private sealed class CountingRedraw : IRedrawRequest

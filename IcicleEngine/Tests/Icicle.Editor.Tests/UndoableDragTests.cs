@@ -37,14 +37,14 @@ public sealed class UndoableDragTests
     private sealed class DragRig : IAsyncDisposable
     {
         private readonly string _owner;
-        private readonly MemoryAssetSource _files =
-            MemoryAssetSource.FromText("test.files", new Dictionary<string, string> { [ClipPath] = ClipText });
         private readonly IEditorPanel _panel;
         private (double X, double Y) _at;
 
         public RealAppRig Apps { get; }
         public int LiveWrites => Apps.Calls.Count(c => c.Method == LiveMethod);
         public bool GizmoShown { get; private set; }
+        /// <summary>The world X the arrows of the gizmo point from.</summary>
+        public double GizmoX { get; private set; }
         public UndoStack Undo => Apps.Undo;
         public string LiveMethod => _owner == "timeline" ? "asset.preview" : "world.apply";
         public string FinalMethod => _owner == "timeline" ? "asset.write" : "world.apply";
@@ -53,15 +53,8 @@ public sealed class UndoableDragTests
         private DragRig(string owner)
         {
             _owner = owner;
-            Apps = new RealAppRig(AnimationPlugin.Instance, new PluginDefinition("test.files", register: [_files]));
-            var others = Apps.Canned;
-            Apps.Canned = (method, given) => method switch
-            {
-                "render.debug_draw" => DebugDraw(given!),
-                "render.view_info" => ViewInfo(),
-                "asset.read" => new JsonObject { ["json"] = Clip() },
-                _ => others(method, given),
-            };
+            Apps = new RealAppRig(new Dictionary<string, string> { [ClipPath] = ClipText });
+            Apps.Faked["render.debug_draw"] = DebugDraw;
             new EntityCommands(new EntityCommandOptions(
                 () => Apps.Main, () => Apps.Surface, Apps.Menus, () => Task.FromResult(new EntityAddPoint((0, 0), (0, 0, 0))))).Register(Apps.Registry);
             switch (owner)
@@ -71,14 +64,12 @@ public sealed class UndoableDragTests
                         Apps.Play, Apps.Selection, () => Apps.Surface, () => { }, () => { }, new CorePanelTestHarness.StubFeed()));
                     break;
                 case "timeline":
-                    var clips = new TimelineAndVfxPanelTests.FakeAssetCatalogue();
-                    clips.Add(TimelinePanel.ClipKind, ClipPath);
                     _panel = new TimelinePanel(new TimelineOptions(
-                        Apps.Main, clips, Apps.Play, () => Apps.Selection.Current, () => Apps.Surface, Apps.Services.Toast, () => { }, () => { }));
+                        Apps.Main, Apps.Assets, Apps.Play, () => Apps.Selection.Current, () => Apps.Surface, Apps.Services.Toast, () => { }, () => { }));
                     break;
                 default:
                     _panel = new InspectorPanel(new InspectorPanelOptions(
-                        Apps.Main, new AssetCatalogue(Apps.Main), () => Apps.Play.Shown, () => Apps.Selection.Current, () => null,
+                        Apps.Main, Apps.Assets, () => Apps.Play.Shown, () => Apps.Selection.Current, () => null,
                         new EditorFields(new FieldsOptions(() => { }, () => Apps.Surface)), Apps.Menus, () => Apps.Surface, () => { }, () => Apps.Now));
                     break;
             }
@@ -113,21 +104,17 @@ public sealed class UndoableDragTests
         private JsonObject DebugDraw(JsonObject given)
         {
             if (given["layer"]!.GetValue<string>().StartsWith("editor.gizmo:", StringComparison.Ordinal))
-                GizmoShown = given["shapes"]!.AsArray().Count > 0;
+            {
+                var shapes = given["shapes"]!.AsArray();
+                GizmoShown = shapes.Count > 0;
+                // The arrow of the Y axis, drawn straight up from the middle.
+                var up = shapes.Where(static s => s!["kind"]!.GetValue<string>() == "polyline")
+                    .Select(static s => s!["points"]!.AsArray().Select(static p => p![0]!.GetValue<double>()).Distinct().ToArray())
+                    .FirstOrDefault(static xs => xs.Length == 1);
+                if (up is not null) GizmoX = up[0];
+            }
             return new JsonObject();
         }
-
-        private static JsonObject ViewInfo() => new()
-        {
-            ["views"] = new JsonArray(new JsonObject
-            {
-                ["window"] = "main",
-                ["path"] = "icicle.forwardPlus",
-                ["transform"] = new JsonArray([.. TransformMath.GlobalMatrix(new TransformData(
-                    new Vector3(0, 0, 10), new Vector4(0, 0, 0, 1), Vector3.One)).Select(static v => (JsonNode)v)]),
-                ["projection"] = new JsonArray(1, 0, 0, 0, 0, 1.732, 0, 0, 0, 0, 0.0002, -1, 0, 0, 0.1, 0),
-            }),
-        };
 
         // Where a press takes hold of what this owner drags.
         private (double X, double Y)? Handle()
@@ -135,7 +122,7 @@ public sealed class UndoableDragTests
             if (_owner == "gizmo")
             {
                 // The camera looks at the hero, so its Move gizmo is in the middle and the X arrow to the right.
-                return Apps.Calls.Contains(("main", "render.bounds")) && Apps.Tree.FindKey("viewport-picture-0") is { } pic
+                return Apps.Sent("render.bounds").Count > 0 && Apps.Tree.FindKey("viewport-picture-0") is { } pic
                     ? (pic.X + pic.Width / 2.0 + 48.0, pic.Y + pic.Height / 2.0)
                     : null;
             }
@@ -186,11 +173,7 @@ public sealed class UndoableDragTests
                 .Where(static x => x != 0.0)];
         }
 
-        private JsonNode Clip()
-        {
-            Assert.True(_files.TryGetText(ClipPath, out var text));
-            return TomlParser.Parse(text);
-        }
+        private JsonNode Clip() => TomlParser.Parse(Apps.Text(ClipPath));
 
         public ValueTask DisposeAsync() => Apps.DisposeAsync();
     }
@@ -286,8 +269,90 @@ public sealed class UndoableDragTests
         await rig.Apps.UntilAsync(() => rig.Undo.CanUndo);
 
         Assert.Single(rig.Moved());
-        Assert.DoesNotContain(("play", rig.LiveMethod), rig.Apps.Calls);
+        Assert.Empty(rig.Apps.Sent(rig.LiveMethod, "play"));
         Assert.Empty(rig.Apps.Toasts);
+    }
+
+    [Fact]
+    public async Task TheGizmoIsDrawnWhereTheDragTakesItAndStaysThereWhenReleased()
+    {
+        await using var rig = await DragRig.StartAsync("gizmo");
+        Assert.Equal(0.0, rig.GizmoX, 6);
+
+        rig.Press();
+        rig.Drag(80.0);
+        await rig.Apps.SettleAsync();
+        var taken = Assert.Single(rig.Moved());
+        Assert.Equal(taken, rig.GizmoX, 3);
+
+        // The App does not tell yet where the Entity is now.
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Apps.Hold = ("world.get_components", held.Task);
+        rig.Release();
+        await rig.Apps.SettleAsync();
+        Assert.Equal(taken, rig.GizmoX, 3);
+        held.SetResult();
+        await rig.Apps.SettleAsync();
+        Assert.Equal(taken, rig.GizmoX, 3);
+    }
+
+    [Fact]
+    public async Task UndoingADragAsksFirstWhenAnotherClientMovedTheEntitySinceAndCanBeForced()
+    {
+        await using var rig = await DragRig.StartAsync("gizmo");
+        UndoStack.RegisterCommands(rig.Apps.Registry, rig.Undo, static () => false);
+        rig.Press();
+        rig.Drag(40.0);
+        await rig.Apps.SettleAsync();
+        rig.Drag(40.0);
+        rig.Release();
+        await rig.Apps.UntilAsync(() => rig.Undo.CanUndo);
+        await rig.Apps.Main.CallAsync("world.mutate_components", new JsonObject
+        {
+            ["entity"] = "hero",
+            ["components"] = new JsonObject { ["icicle.Transform"] = new JsonObject { ["translation"] = new JsonArray(7, 0, 0) } },
+        });
+
+        Assert.False((await rig.Apps.Registry.RunAsync("edit.undo")).Ok);
+        Assert.Contains("edit.force-undo", Assert.Single(rig.Apps.Toasts).Actions!);
+        Assert.Equal([7.0], rig.Moved());
+
+        Assert.True((await rig.Apps.Registry.RunAsync("edit.force-undo")).Ok);
+        Assert.Empty(rig.Moved());
+        Assert.False(rig.Undo.CanUndo);
+        Assert.True((await rig.Apps.Registry.RunAsync("edit.redo")).Ok);
+        Assert.Equal([7.0], rig.Moved());
+    }
+
+    [Fact]
+    public async Task ADuplicateCopiesAndPastesAsItsOriginalDoes()
+    {
+        await using var rig = await DragRig.StartAsync("gizmo");
+        async Task<string> RunAsync(string command)
+        {
+            Assert.True((await rig.Apps.Registry.RunAsync(command)).Ok);
+            return Assert.Single(rig.Apps.Selection.Current.Ids);
+        }
+
+        Assert.Equal("hero-1", await RunAsync("entity.duplicate"));
+        Assert.Equal("hero-1", await RunAsync("entity.copy"));
+        Assert.Equal("hero-2", await RunAsync("entity.paste"));
+        Assert.Equal(3, rig.EntityCount);
+    }
+
+    [Fact]
+    public async Task TheGizmoFollowsThePointerOutOfThePicture()
+    {
+        await using var rig = await DragRig.StartAsync("gizmo");
+
+        rig.Press();
+        rig.Drag(400.0);
+        await rig.Apps.SettleAsync();
+        var inside = Assert.Single(rig.Moved());
+        rig.Drag(400.0);
+        await rig.Apps.SettleAsync();
+
+        Assert.InRange(Assert.Single(rig.Moved()), inside * 1.5, inside * 2.5);
     }
 
     [Fact]
@@ -317,7 +382,7 @@ public sealed class UndoableDragTests
         rig.Apps.Hold = ("world.duplicate", held.Task);
 
         rig.Press(InputModifier.Shift);
-        await rig.Apps.UntilAsync(() => rig.Apps.Calls.Contains(("main", "world.duplicate")));
+        await rig.Apps.UntilAsync(() => rig.Apps.Sent("world.duplicate").Count > 0);
         rig.Release();
         held.SetResult();
         await rig.Apps.UntilAsync(() => rig.Undo.CanUndo);
@@ -349,7 +414,7 @@ public sealed class UndoableDragTests
         rig.Apps.Hold = ("world.duplicate", held.Task);
 
         rig.Press(InputModifier.Shift);
-        await rig.Apps.UntilAsync(() => rig.Apps.Calls.Contains(("main", "world.duplicate")));
+        await rig.Apps.UntilAsync(() => rig.Apps.Sent("world.duplicate").Count > 0);
         rig.Escape();
         held.SetResult();
         await rig.Apps.SettleAsync();
@@ -364,6 +429,32 @@ public sealed class UndoableDragTests
         rig.Apps.Selection.Clear();
         await rig.Apps.SettleAsync();
         Assert.False(rig.GizmoShown);
+    }
+
+    [Fact]
+    public async Task ANewGizmoDragGoesOnWhileTheCancelledOneIsBeingPutBack()
+    {
+        await using var rig = await DragRig.StartAsync("gizmo");
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Apps.Hold = (rig.LiveMethod, held.Task);
+
+        rig.Press();
+        rig.Drag(40.0);
+        rig.Escape();
+        rig.Release();
+        rig.Press();
+        held.SetResult();
+        await rig.Apps.SettleAsync();
+        Assert.Empty(rig.Moved());
+        rig.Drag(80.0);
+        await rig.Apps.SettleAsync();
+        Assert.True(Assert.Single(rig.Moved()) > 0.0, "The new drag does not follow the pointer.");
+        rig.Release();
+        await rig.Apps.UntilAsync(() => rig.Undo.CanUndo);
+
+        Assert.Equal(1, rig.Undo.Depth);
+        Assert.NotNull(await rig.Undo.UndoAsync());
+        Assert.Empty(rig.Moved());
     }
 
     [Fact]

@@ -59,7 +59,10 @@ public sealed class RootFs : IHostFiles
     public Task<bool> CreateAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default) =>
         AtomicFile.CreateWholeAsync(Inside(path), bytes, cancellationToken);
 
-    public Task<IReadOnlyList<string>> ListAsync(string dir = "", CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<string>> ListAsync(string dir = "", CancellationToken cancellationToken = default) =>
+        Task.FromResult(List(dir, cancellationToken));
+
+    public IReadOnlyList<string> List(string dir = "", CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(dir);
         cancellationToken.ThrowIfCancellationRequested();
@@ -69,12 +72,12 @@ public sealed class RootFs : IHostFiles
             throw OutsideError(dir);
 
         if (!Directory.Exists(target))
-            return Task.FromResult<IReadOnlyList<string>>([]);
+            return [];
 
         var found = new List<string>();
         Walk(target, string.Empty, found, cancellationToken);
         found.Sort(StringComparer.Ordinal);
-        return Task.FromResult<IReadOnlyList<string>>(found);
+        return found;
     }
 
     public Task MoveAsync(string from, string to, CancellationToken cancellationToken = default)

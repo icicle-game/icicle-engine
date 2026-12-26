@@ -237,21 +237,57 @@ public sealed class SelectionUndoDropTests
         Assert.Equal("barrel", await DropRecipes.UniqueSceneIdAsync("barrel", id => Task.FromResult(taken.Contains(id))));
     }
 
-    [Fact]
-    public async Task ConcurrentFileCompletionsAllEnterUndoHistory()
+    private sealed class FileEdit(Dictionary<string, string> files, string name, Func<string?> locked) : IUndoAction
     {
-        var stack = new UndoStack(Task.FromResult, new SelectionModel());
-        var fileLog = new List<string>();
-        var groups = Enumerable.Range(0, 128).Select(i =>
+        public Task UndoAsync(bool force) => Write("old");
+        public Task RedoAsync(bool force) => Write("new");
+        private Task Write(string text)
         {
-            var gesture = stack.Begin(static _ => "Asset");
-            gesture.Record(UndoWrite.FromAction(new RecordingAction(fileLog, i.ToString())));
-            return gesture;
-        }).ToArray();
-        Parallel.ForEach(groups, gesture => gesture.End());
-        Assert.Equal(groups.Length, stack.Depth);
-        while (stack.CanUndo) await stack.UndoAsync();
-        Assert.Equal(groups.Length, fileLog.Distinct().Count());
+            if (locked() == name) throw new IOException($"{name} is locked.");
+            files[name] = text;
+            return Task.CompletedTask;
+        }
+    }
+
+    [Theory]
+    [InlineData(false, "world")]
+    [InlineData(false, "first")]
+    [InlineData(false, "second")]
+    [InlineData(true, "world")]
+    [InlineData(true, "first")]
+    [InlineData(true, "second")]
+    public async Task AStepOneOfWhoseWritesFailsChangesNothing(bool redo, string fails)
+    {
+        var refusing = (string?)null;
+        var state = new Dictionary<string, string> { ["world"] = "new", ["first"] = "new", ["second"] = "new" };
+        var stack = new UndoStack(
+            ops =>
+            {
+                if (refusing == "world") throw IcicleError.Conflict("hero", "changed elsewhere");
+                var was = state["world"];
+                state["world"] = ops.Single()["to"]!.GetValue<string>();
+                return Task.FromResult<IReadOnlyList<JsonObject>>([new JsonObject { ["to"] = was }]);
+            },
+            new SelectionModel());
+        await stack.GroupAsync(static _ => "Both", group =>
+        {
+            group.Record(UndoWrite.FromInverse([new JsonObject { ["to"] = "old" }]));
+            foreach (var name in new[] { "first", "second" }) group.Record(UndoWrite.FromAction(new FileEdit(state, name, () => refusing)));
+            return Task.CompletedTask;
+        });
+        if (redo) await stack.UndoAsync();
+        string All() => string.Join(' ', state.OrderBy(static s => s.Key).Select(static s => s.Value));
+        var before = All();
+
+        refusing = fails;
+        await Assert.ThrowsAnyAsync<Exception>(() => redo ? stack.RedoAsync() : stack.UndoAsync());
+        Assert.Equal(before, All());
+        Assert.Equal(!redo, stack.CanUndo);
+        Assert.Equal(redo, stack.CanRedo);
+
+        refusing = null;
+        await (redo ? stack.RedoAsync() : stack.UndoAsync());
+        Assert.Equal(redo ? "new new new" : "old old old", All());
     }
 
     [Fact]

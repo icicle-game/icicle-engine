@@ -519,4 +519,184 @@ public sealed class WorldApplyTests
         Assert.Equal(first, app.World.Get(target, render)!["scene"]);
         Assert.Equal(1f, app.World.Get(target, render)!["weight"]);
     }
+
+    private static readonly ComponentDefinition Health = ComponentDefinition.Define("game.Health", ComponentSchema.Create(("hp", FieldSchema.U32.Default(5u))));
+    private static readonly ComponentDefinition Link = ComponentDefinition.Define("game.Link", ComponentSchema.Create(("to", FieldSchema.EntityRef), ("note", FieldSchema.U32)));
+    private static readonly ResourceDefinition Score = ResourceDefinition.Define("game.Score", ComponentSchema.Create(("best", FieldSchema.U32)));
+
+    private static async Task<(App App, ProtocolClient Client)> StartGameAsync()
+    {
+        var game = new PluginDefinition("game.test", requires: [TransformPlugin.Instance, InspectionPlugin.Instance], register: [Health, Link, Score]);
+        var app = App.Create(new AppOptions(Plugins: [game]));
+        await app.StartAsync();
+        return (app, new ProtocolClient(app.Inspection!.CreateHandler()));
+    }
+
+    private static async Task<string> HashAsync(ProtocolClient client) => (await client.WorldHashAsync())!["hash"]!.GetValue<string>();
+
+    private static async Task<JsonArray> ApplyAsync(ProtocolClient client, string ops) => await ApplyAsync(client, JsonNode.Parse(ops)!.AsArray());
+
+    private static async Task<JsonArray> ApplyAsync(ProtocolClient client, JsonArray ops) =>
+        (JsonArray)(await client.ApplyWorldOpsAsync((JsonArray)ops.DeepClone()))!["inverse"]!.DeepClone();
+
+    [Theory]
+    [InlineData("""{"op":"insert","entity":"a","components":{"game.Health":{"hp":2}}}""", """{"op":"insert","entity":"a","components":{"game.Health":{"hp":3}}}""")]
+    [InlineData("""{"op":"mutate","entity":"a","components":{"game.Health":{"hp":2}}}""", """{"op":"remove","entity":"a","components":["game.Health"]}""")]
+    [InlineData("""{"op":"insert","entity":"a","components":{"game.Link":{"to":"b"}}}""", """{"op":"mutate","entity":"a","components":{"game.Link":{"to":"a"}}}""")]
+    [InlineData("""{"op":"remove","entity":"a","components":["game.Health"]}""", """{"op":"insert","entity":"a","components":{"game.Health":{"hp":3}}}""")]
+    [InlineData("""{"op":"reparent","entity":"a","parent":"b"}""", """{"op":"reparent","entity":"a","parent":"c"}""")]
+    [InlineData("""{"op":"reparent","entity":"a","parent":"b","keepWorldTransform":true}""", """{"op":"mutate","entity":"a","components":{"icicle.Transform":{"translation":[7,7,7]}}}""")]
+    [InlineData("""{"op":"insert","entity":"a","components":{"icicle.ChildOf":{"parent":"b"}}}""", """{"op":"reparent","entity":"a","parent":"c"}""")]
+    [InlineData("""{"op":"set_resource","resource":"game.Score","value":{"best":2}}""", """{"op":"set_resource","resource":"game.Score","value":{"best":3}}""")]
+    [InlineData("""{"op":"spawn","sceneId":"new","components":{"game.Health":{}}}""", """{"op":"mutate","entity":"new","components":{"game.Health":{"hp":3}}}""")]
+    [InlineData("""{"op":"spawn","sceneId":"new","components":{}}""", """{"op":"insert","entity":"new","components":{"game.Health":{}}}""")]
+    [InlineData("""{"op":"spawn","sceneId":"new","components":{}}""", """{"op":"spawn","sceneId":"below","components":{"icicle.ChildOf":{"parent":"new"}}}""")]
+    [InlineData("""{"op":"spawn","sceneId":"new","components":{}},{"op":"spawn","sceneId":"below","components":{"icicle.ChildOf":{"parent":"~0"}}}""", """{"op":"insert","entity":"below","components":{"game.Health":{}}}""")]
+    [InlineData("""{"op":"insert","entity":"a","components":{"game.Health":{"hp":2}}}""", """{"op":"despawn","entity":"a"}""")]
+    public async Task UndoingWhatAnotherClientChangedSinceIsAConflictUnlessForced(string edit, string since)
+    {
+        var (app, client) = await StartGameAsync();
+        await using var _ = app;
+        await ApplyAsync(client, """
+            [{"op":"spawn","sceneId":"a","components":{"icicle.Transform":{"translation":[1,0,0]},"game.Health":{"hp":1}}},
+             {"op":"spawn","sceneId":"b","components":{"icicle.Transform":{"translation":[0,2,0]}}},
+             {"op":"spawn","sceneId":"c","components":{"icicle.Transform":{}}}]
+            """);
+
+        var undo = await ApplyAsync(client, $"[{edit}]");
+        await ApplyAsync(client, $"[{since}]");
+        var changed = await HashAsync(client);
+        var error = await Assert.ThrowsAsync<IcicleError>(() => ApplyAsync(client, undo));
+
+        Assert.Equal(IcicleErrorCodes.Conflict, error.Code);
+        Assert.Equal(changed, await HashAsync(client));
+
+        foreach (var op in undo) op!.AsObject().Remove("expect");
+        await ApplyAsync(client, undo);
+        Assert.Null(app.World.FindBySceneId("new"));
+        Assert.Null(app.World.FindBySceneId("below"));
+        Assert.Equal(0u, app.World.GetResource(Score)["best"]);
+        if (app.World.FindBySceneId("a") is { } a)
+            Assert.Equal(1u, app.World.Get(a, Health)!["hp"]);
+    }
+
+    [Theory]
+    [InlineData("""{"op":"mutate","entity":"a","components":{"game.Health":{"hp":2}}}""")]
+    [InlineData("""{"op":"insert","entity":"a","components":{"game.Link":{"to":"b","note":1}}}""")]
+    [InlineData("""{"op":"mutate","entity":"b","components":{"game.Link":{"to":"b","note":1}}}""")]
+    [InlineData("""{"op":"insert","entity":"a","components":{"icicle.SceneId":"renamed"}},{"op":"mutate","entity":"renamed","components":{"game.Health":{"hp":2}}}""")]
+    [InlineData("""{"op":"reparent","entity":"b","parent":"a"}""")]
+    [InlineData("""{"op":"spawn","sceneId":"new","components":{"icicle.ChildOf":{"parent":"a"},"game.Link":{"to":"a"}}}""")]
+    [InlineData("""{"op":"set_resource","resource":"game.Score","value":{"best":2}},{"op":"spawn","sceneId":"new","components":{"game.Link":{"to":"b"}}},{"op":"spawn","sceneId":"below","components":{"icicle.ChildOf":{"parent":"~1"}}}""")]
+    public async Task EditsOfNamedEntitiesUndoAndRedoInOrderAcrossTheirDespawns(string edit)
+    {
+        var (app, client) = await StartGameAsync();
+        await using var _ = app;
+        await ApplyAsync(client, """
+            [{"op":"spawn","sceneId":"a","components":{"icicle.Transform":{},"game.Health":{"hp":1}}},
+             {"op":"spawn","sceneId":"b","components":{"icicle.Transform":{},"game.Link":{"to":"a"}}}]
+            """);
+        var hashes = new List<string> { await HashAsync(client) };
+        var steps = new List<JsonArray>();
+        foreach (var ops in new[] { $"[{edit}]", """[{"op":"despawn","entity":"b"}]""", null })
+        {
+            var gone = app.World.FindBySceneId("a") is null ? "renamed" : "a";
+            steps.Add(await ApplyAsync(client, ops ?? $$"""[{"op":"despawn","entity":"{{gone}}"}]"""));
+            hashes.Add(await HashAsync(client));
+        }
+
+        for (var cycle = 0; cycle < 3; cycle++)
+        {
+            for (var i = steps.Count - 1; i >= 0; i--)
+            {
+                steps[i] = await ApplyAsync(client, steps[i]);
+                Assert.Equal(hashes[i], await HashAsync(client));
+            }
+            for (var i = 0; i < steps.Count; i++)
+            {
+                steps[i] = await ApplyAsync(client, steps[i]);
+                Assert.Equal(hashes[i + 1], await HashAsync(client));
+            }
+        }
+    }
+
+    [Fact]
+    public async Task OneBatchUndoesAcrossTheDespawnsOfEntitiesWithoutSceneIds()
+    {
+        var (app, client) = await StartGameAsync();
+        await using var _ = app;
+        var x = app.World.Spawn();
+        var y = app.World.Spawn(Link.Init(("to", x)));
+        var before = await HashAsync(client);
+
+        var undo = await ApplyAsync(client, $$"""
+            [{"op":"mutate","entity":{{y.Raw}},"components":{"game.Link":{"note":1} } },
+             {"op":"spawn","components":{"game.Link":{"to":{{x.Raw}} } } },
+             {"op":"insert","entity":"~1","components":{"game.Health":{} } },
+             {"op":"insert","entity":{{x.Raw}},"components":{"game.Link":{"to":{{x.Raw}} } } },
+             {"op":"despawn","entity":{{x.Raw}} },
+             {"op":"despawn","entity":"~1"}]
+            """);
+        for (var cycle = 0; cycle < 3; cycle++)
+        {
+            var redo = await ApplyAsync(client, undo);
+            Assert.Equal(before, await HashAsync(client));
+            undo = await ApplyAsync(client, redo);
+        }
+    }
+
+    [Fact]
+    public async Task ADuplicateIsNamedAfterItsOriginalAndCanBeDuplicatedItself()
+    {
+        var (app, client) = await StartGameAsync();
+        await using var _ = app;
+        await ApplyAsync(client, """
+            [{"op":"spawn","sceneId":"lamp","components":{}},
+             {"op":"spawn","sceneId":"bulb-7","components":{"icicle.ChildOf":{"parent":"~0"}}},
+             {"op":"spawn","components":{"icicle.ChildOf":{"parent":"~0"}}},
+             {"op":"spawn","sceneId":"lamp-2","components":{}}]
+            """);
+        async Task<string> DuplicateAsync(string id)
+        {
+            var answer = (await client.CallAsync("world.duplicate", new JsonObject { ["entity"] = id }))!;
+            var copy = answer["sceneId"]!.GetValue<string>();
+            Assert.Equal(app.World.FindBySceneId(copy)!.Value.Raw, answer["entity"]!.GetValue<ulong>());
+            return copy;
+        }
+
+        Assert.Equal("lamp-1", await DuplicateAsync("lamp"));
+        Assert.Equal("lamp-3", await DuplicateAsync("lamp-1"));
+        var children = app.World.Children(app.World.FindBySceneId("lamp-3")!.Value);
+        Assert.Equal(["bulb-2", null], children.Select(e => ValueCodec.SceneIdOf(app.World, e)));
+        var unnamed = (await client.CallAsync("world.duplicate", new JsonObject { ["entity"] = children[1].Raw }))!.AsObject();
+        Assert.False(unnamed.ContainsKey("sceneId"));
+    }
+
+    [Theory]
+    [InlineData("""{"op":"reparent","entity":"a","parnet":"b"}""", "ops[0].parnet")]
+    [InlineData("""{"op":"reparent","entity":"a"}""", "ops[0].parent")]
+    [InlineData("""{"op":"insert","entity":"a","component":{}}""", "ops[0].component")]
+    [InlineData("""{"op":"despawn","entity":"a","expects":{}}""", "ops[0].expects")]
+    [InlineData("""{"op":"set_resource","resource":"game.Score"}""", "ops[0].value")]
+    [InlineData("""{"op":"move","entity":"a"}""", "ops[0].op")]
+    [InlineData("""{"entity":"a"}""", "ops[0].op")]
+    public async Task AWorldOpWithAKeyItDoesNotKnowOrWithoutOneItNeedsIsRefused(string op, string path)
+    {
+        var (app, client) = await StartGameAsync();
+        await using var _ = app;
+        await ApplyAsync(client, """[{"op":"spawn","sceneId":"b","components":{}},{"op":"spawn","sceneId":"a","components":{"icicle.ChildOf":{"parent":"b"}}}]""");
+        var before = await HashAsync(client);
+
+        var error = await Assert.ThrowsAsync<IcicleError>(() => ApplyAsync(client, $"[{op}]"));
+
+        Assert.Equal((IcicleErrorCodes.InvalidParams, path), (error.Code, error.Path));
+        Assert.Equal(before, await HashAsync(client));
+        if (op.Contains("reparent"))
+        {
+            var fields = JsonNode.Parse(op)!.AsObject();
+            fields.Remove("op");
+            var one = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("world.reparent_entity", fields));
+            Assert.Equal((IcicleErrorCodes.InvalidParams, path["ops[0].".Length..]), (one.Code, one.Path));
+        }
+    }
 }

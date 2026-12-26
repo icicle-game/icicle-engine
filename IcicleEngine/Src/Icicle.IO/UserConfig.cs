@@ -208,9 +208,9 @@ public sealed class UserPreferenceStore
 
     /// <summary>
     /// Writes <paramref name="doc"/> whole to <paramref name="file"/>, emitting top-level arrays of
-    /// tables as <c>[[name]]</c> entries. Returns <see langword="false"/> if serialization or I/O fails.
+    /// tables as <c>[[name]]</c> entries. Throws when it cannot be written.
     /// </summary>
-    public Task<bool> WriteSettingsAsync(
+    public Task WriteSettingsAsync(
         JsonObject doc,
         PreferenceFile file,
         CancellationToken cancellationToken = default)
@@ -234,17 +234,10 @@ public sealed class UserPreferenceStore
 
         return EnqueueAsync(async () =>
         {
-            try
-            {
-                var text = TomlEmitter.Emit(snapshot, schema);
-                _known[file] = text;
-                await AtomicFile.WriteWholeAsync(PathOf(file), Encoding.UTF8.GetBytes(text), cancellationToken).ConfigureAwait(false);
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
+            var text = TomlEmitter.Emit(snapshot, schema);
+            _known[file] = text;
+            await AtomicFile.WriteWholeAsync(PathOf(file), Encoding.UTF8.GetBytes(text), cancellationToken).ConfigureAwait(false);
+            return true;
         });
     }
 

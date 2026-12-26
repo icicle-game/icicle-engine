@@ -62,12 +62,6 @@ public sealed partial class AssetsPanel : IEditorPanel
     [GeneratedRegex(@"-\d+$", RegexOptions.CultureInvariant)]
     private static partial Regex NumericSuffixRegex();
 
-    private sealed class UndoMoveAction(Func<Task> undo, Func<Task> redo) : IUndoAction
-    {
-        public Task UndoAsync(bool force) => undo();
-        public Task RedoAsync(bool force) => redo();
-    }
-
     private readonly AssetsPanelOptions _options;
     private readonly AssetCatalogue _assets;
     private readonly AssetThumbnails _thumbnails;
@@ -288,13 +282,15 @@ public sealed partial class AssetsPanel : IEditorPanel
                     cellHeight: _thumb + 42.0,
                     cell: i => BuildTile(ctx, shown[i]),
                     gap: Gap,
-                    style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 })
+                    style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 },
+                    label: i => SpokenName(msg, shown[i]))
                 : UiTree.VirtualList(
                     key: ItemsKey,
                     count: shown.Count,
                     rowHeight: t.Size.Row,
                     row: i => BuildRow(ctx, shown[i]),
-                    style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 });
+                    style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 },
+                    label: i => SpokenName(msg, shown[i]));
 
             items = _list.Node(virtualNode with
             {
@@ -1099,48 +1095,32 @@ public sealed partial class AssetsPanel : IEditorPanel
         IReadOnlyList<string> chosen,
         Func<string, string> destination)
     {
-        async Task MoveOne((string From, string To) pair)
+        async Task MoveAsync(string from, string to)
         {
-            bool Under(string p) => string.Equals(p, pair.From, StringComparison.Ordinal) ||
-                                    p.StartsWith(pair.From + "/", StringComparison.Ordinal);
+            bool Under(string p) => string.Equals(p, from, StringComparison.Ordinal) ||
+                                    p.StartsWith(from + "/", StringComparison.Ordinal);
             if (_assets.Paths.Any(Under))
             {
                 await ctx.CallAsync(PanelCatalog.EditedApp, "asset.move", new JsonObject
                 {
-                    ["from"] = pair.From,
-                    ["to"] = pair.To,
+                    ["from"] = from,
+                    ["to"] = to,
                 });
             }
-            _made = _made.Select(f => Under(f) ? pair.To + f[pair.From.Length..] : f).ToList();
+            _made = _made.Select(f => Under(f) ? to + f[from.Length..] : f).ToList();
             _mutation++;
             await _assets.RelistAsync();
         }
 
-        async Task RunPairs(IReadOnlyList<(string From, string To)> pairs)
-        {
-            foreach (var p in pairs) await MoveOne(p);
-        }
-
         var moves = new List<(string From, string To)>(chosen.Count);
-        try
+        foreach (var from in chosen)
         {
-            foreach (var from in chosen)
-            {
-                var pair = (from, destination(from));
-                await MoveOne(pair);
-                moves.Add(pair);
-            }
-        }
-        finally
-        {
-            if (moves.Count > 0)
-            {
-                var forward = moves.ToArray();
-                var backward = moves.Select(static m => (m.To, m.From)).Reverse().ToArray();
-                ctx.Group.Record(UndoWrite.FromAction(new UndoMoveAction(
-                    undo: () => RunPairs(backward),
-                    redo: () => RunPairs(forward))));
-            }
+            var to = destination(from);
+            await MoveAsync(from, to);
+            moves.Add((from, to));
+            ctx.Group.Record(UndoWrite.FromAction(new DelegateUndoAction(
+                undo: () => MoveAsync(to, from),
+                redo: () => MoveAsync(from, to))));
         }
 
         string Swap(string id)

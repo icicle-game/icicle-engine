@@ -32,18 +32,12 @@ public static class FootIk
         ("maxWeight", FieldSchema.F32.Default(1f).Bounds(min: 0, max: 1).Slider(0, 1)),
         ("enabled", FieldSchema.Bool.Default(true)));
 
-    private static readonly int RayOriginOff = FootIkSchema.GetField("rayOriginOffset").WordOffset;
-    private static readonly uint RayOriginMask = FootIkSchema.GetField("rayOriginOffset").Field.Mask![0];
-    private static readonly int RayDistOff = FootIkSchema.GetField("rayDistance").WordOffset;
-    private static readonly uint RayDistMask = FootIkSchema.GetField("rayDistance").Field.Mask![0];
-    private static readonly int FootHeightOff = FootIkSchema.GetField("footHeightOffset").WordOffset;
-    private static readonly uint FootHeightMask = FootIkSchema.GetField("footHeightOffset").Field.Mask![0];
-    private static readonly int LayerMaskOff = FootIkSchema.GetField("layerMask").WordOffset;
-    private static readonly uint LayerMaskMask = FootIkSchema.GetField("layerMask").Field.Mask![0];
-    private static readonly int MaxWeightOff = FootIkSchema.GetField("maxWeight").WordOffset;
-    private static readonly uint MaxWeightMask = FootIkSchema.GetField("maxWeight").Field.Mask![0];
-    private static readonly int EnabledOff = FootIkSchema.GetField("enabled").WordOffset;
-    private static readonly uint EnabledMask = FootIkSchema.GetField("enabled").Field.Mask![0];
+    private static readonly ColumnField<float> RayOriginOffset = FootIkSchema.Column<float>("rayOriginOffset");
+    private static readonly ColumnField<float> RayDistance = FootIkSchema.Column<float>("rayDistance");
+    private static readonly ColumnField<float> FootHeightOffset = FootIkSchema.Column<float>("footHeightOffset");
+    private static readonly ColumnField<uint> LayerMask = FootIkSchema.Column<uint>("layerMask");
+    private static readonly ColumnField<float> MaxWeight = FootIkSchema.Column<float>("maxWeight");
+    private static readonly ColumnField<bool> Enabled = FootIkSchema.Column<bool>("enabled");
 
     [ThreadStatic]
     private static List<Entity>? t_exclude;
@@ -52,21 +46,21 @@ public static class FootIk
         "icicle.FootIk",
         FootIkSchema,
         requires: [AnimationComponents.TwoBoneIk],
-        readRow: static (words, baseWord) => new FootIkData(
-            BitConverter.UInt32BitsToSingle(words[baseWord + RayOriginOff] ^ RayOriginMask),
-            BitConverter.UInt32BitsToSingle(words[baseWord + RayDistOff] ^ RayDistMask),
-            BitConverter.UInt32BitsToSingle(words[baseWord + FootHeightOff] ^ FootHeightMask),
-            words[baseWord + LayerMaskOff] ^ LayerMaskMask,
-            BitConverter.UInt32BitsToSingle(words[baseWord + MaxWeightOff] ^ MaxWeightMask),
-            (words[baseWord + EnabledOff] ^ EnabledMask) != 0u),
-        writeRow: static (Span<uint> words, int baseWord, in FootIkData v) =>
+        readRow: static (words, row) => new FootIkData(
+            RayOriginOffset.Read(words, row),
+            RayDistance.Read(words, row),
+            FootHeightOffset.Read(words, row),
+            LayerMask.Read(words, row),
+            MaxWeight.Read(words, row),
+            Enabled.Read(words, row)),
+        writeRow: static (Span<uint> words, int row, in FootIkData v) =>
         {
-            words[baseWord + RayOriginOff] = FieldSchema.FloatToCanonicalBits(v.RayOriginOffset) ^ RayOriginMask;
-            words[baseWord + RayDistOff] = FieldSchema.FloatToCanonicalBits(v.RayDistance) ^ RayDistMask;
-            words[baseWord + FootHeightOff] = FieldSchema.FloatToCanonicalBits(v.FootHeightOffset) ^ FootHeightMask;
-            words[baseWord + LayerMaskOff] = v.LayerMask ^ LayerMaskMask;
-            words[baseWord + MaxWeightOff] = FieldSchema.FloatToCanonicalBits(v.MaxWeight) ^ MaxWeightMask;
-            words[baseWord + EnabledOff] = (v.Enabled ? 1u : 0u) ^ EnabledMask;
+            RayOriginOffset.Write(words, row, v.RayOriginOffset);
+            RayDistance.Write(words, row, v.RayDistance);
+            FootHeightOffset.Write(words, row, v.FootHeightOffset);
+            LayerMask.Write(words, row, v.LayerMask);
+            MaxWeight.Write(words, row, v.MaxWeight);
+            Enabled.Write(words, row, v.Enabled);
         });
 
     public static SystemDefinition System { get; } = SystemDefinition.Define(

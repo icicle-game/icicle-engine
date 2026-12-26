@@ -510,14 +510,23 @@ public sealed record UiTooltip(
     string? Doc = null,
     UiPlacement? Placement = null);
 
-/// <summary>Virtualization descriptor for fixed-height lists or fixed-cell grids.</summary>
+/// <summary>
+/// Virtualization descriptor for fixed-height lists or fixed-cell grids: which items there are, not which are built.
+/// </summary>
+/// <param name="Label">The text that typing its first letters finds an item by; <see langword="null"/> when typing finds none.</param>
+/// <param name="OnMove">
+/// A key or typed letters moved the focus to this item, with these modifiers held. With it, the keys also move while
+/// Ctrl is held.
+/// </param>
 public sealed record UiVirtual(
     int Count,
     double RowHeight,
     Func<int, UiNode> Item,
     double? CellWidth = null,
     double? Gap = null,
-    int? Overscan = null);
+    int? Overscan = null,
+    Func<int, string>? Label = null,
+    Action<int, InputModifier>? OnMove = null);
 
 /// <summary>Immutable description of a UI node; mounted into a slash-separated path id during layout.</summary>
 public sealed record UiNode
@@ -1143,7 +1152,8 @@ public sealed class UiTree
         double rowHeight,
         Func<int, UiNode> row,
         int? overscan = null,
-        UiStyle? style = null)
+        UiStyle? style = null,
+        Func<int, string>? label = null)
     {
         ArgumentNullException.ThrowIfNull(row);
         var baseStyle = style ?? UiStyle.Empty;
@@ -1157,7 +1167,7 @@ public sealed class UiTree
                 Overflow = OverflowMode.Scroll,
                 ScrollAxis = ScrollAxis.Y,
             },
-            Virtual = new UiVirtual(count, rowHeight, row, Overscan: overscan),
+            Virtual = new UiVirtual(count, rowHeight, row, Overscan: overscan, Label: label),
         };
     }
 
@@ -1170,7 +1180,8 @@ public sealed class UiTree
         Func<int, UiNode> cell,
         double gap = 0.0,
         int? overscan = null,
-        UiStyle? style = null)
+        UiStyle? style = null,
+        Func<int, string>? label = null)
     {
         ArgumentNullException.ThrowIfNull(cell);
         var baseStyle = style ?? UiStyle.Empty;
@@ -1184,7 +1195,7 @@ public sealed class UiTree
                 Overflow = OverflowMode.Scroll,
                 ScrollAxis = ScrollAxis.Y,
             },
-            Virtual = new UiVirtual(count, cellHeight, cell, CellWidth: cellWidth, Gap: gap, Overscan: overscan),
+            Virtual = new UiVirtual(count, cellHeight, cell, CellWidth: cellWidth, Gap: gap, Overscan: overscan, Label: label),
         };
     }
 
@@ -1606,22 +1617,24 @@ public sealed class UiTree
     public int? VirtualIndexOf(string id) =>
         _virtualIndex.TryGetValue(id, out var idx) ? idx : null;
 
-    public void ScrollToIndex(string id, int index)
+    /// <summary>Brings an item of a virtual list or grid into view; one in view stays where it is.</summary>
+    public void ScrollToIndex(string id, int index, UiScrollAlign align = UiScrollAlign.Nearest)
     {
-        if (FindLayout(id) is not { } entry || entry.Node.Virtual is not { } v)
-        {
-            return;
-        }
-        var gap = v.CellWidth.HasValue ? v.Gap ?? 0.0 : 0.0;
-        var columns = _virtualBuilt.TryGetValue(v, out var cache) ? cache.Columns : 1;
-        var top = Math.Floor((double)index / columns) * (v.RowHeight + gap);
-        var (sx, sy) = ScrollPosition(id);
-        var y = top < sy ? top : Math.Max(sy, top + v.RowHeight - entry.Height);
-        if (y != sy)
-        {
-            ScrollTo(id, sx, y);
-        }
+        if (FindLayout(id) is not { Node.Virtual: { } v } entry) return;
+        var (x, y) = ScrollPosition(id);
+        var to = GeometryOf(v, entry).Reveal(index, y, align);
+        if (to != y) ScrollTo(id, x, to);
     }
+
+    /// <summary>The geometry of <paramref name="v"/> in the box <paramref name="entry"/> last had; none before the first layout.</summary>
+    internal static VirtualGeometry GeometryOf(UiVirtual v, LaidOutUiNode? entry) =>
+        new(v, entry?.ContentWidth ?? 0.0, entry?.Height ?? 0.0);
+
+    /// <summary>Item <paramref name="index"/> of a virtual list or grid, or <see langword="null"/> while it is not built.</summary>
+    internal LaidOutUiNode? VirtualItem(LaidOutUiNode list, int index) =>
+        list.Node.Virtual is { } v && _virtualBuilt.TryGetValue(v, out var built) && built.Rows.TryGetValue(index, out var row)
+            ? FindLayout($"{list.Id}/{row.Placed.Key}")
+            : null;
 
     /// <summary>Handles a primary press on an overlay scrollbar thumb or track; returns a drag handler when hit.</summary>
     public Action<double, double>? PressScrollbar(double x, double y)
@@ -1809,21 +1822,11 @@ public sealed class UiTree
 
     private IReadOnlyList<UiNode> VirtualRows(UiNode node, UiVirtual v, string id)
     {
-        var last = FindLayout(id);
         var pad = Icicle.UI.Layout.ResolveEdges(node.Style?.Padding);
-        var padH = pad.Left + pad.Right;
-        var viewW = Math.Max(0.0, (last?.Width ?? 0.0) - padH);
-        var viewH = last?.Height ?? 0.0;
-        var gap = v.CellWidth.HasValue ? v.Gap ?? 0.0 : 0.0;
-        var columns = v.CellWidth.HasValue
-            ? Math.Max(1, (int)Math.Floor((viewW + gap) / (v.CellWidth.Value + gap)))
-            : 1;
-        var pitch = Math.Max(1e-6, v.RowHeight + gap);
-        var rowCount = (int)Math.Ceiling((double)v.Count / columns);
-        var overscan = v.Overscan ?? (v.CellWidth.HasValue ? 2 : 6);
-        var top = ScrollPosition(id).Y;
-        var first = Math.Max(0, (int)Math.Floor(top / pitch) - overscan);
-        var end = Math.Min(rowCount, (int)Math.Ceiling((top + viewH) / pitch) + overscan);
+        var geometry = GeometryOf(v, FindLayout(id));
+        var columns = geometry.Columns;
+        var extent = geometry.Extent;
+        var (first, end) = geometry.RowsAt(ScrollPosition(id).Y);
 
         if (!_virtualBuilt.TryGetValue(v, out var built) || built.Columns != columns)
         {
@@ -1838,8 +1841,8 @@ public sealed class UiTree
                 Key = "virtual:extent",
                 Style = new UiStyle
                 {
-                    Width = v.CellWidth.HasValue ? columns * (v.CellWidth.Value + gap) - gap : 0.0,
-                    Height = Math.Max(0.0, rowCount * pitch - gap),
+                    Width = extent.Width,
+                    Height = extent.Height,
                     FlexShrink = 0.0,
                 },
             },
@@ -1863,15 +1866,15 @@ public sealed class UiTree
                         ? itemStyle with
                         {
                             Position = PositionMode.Absolute,
-                            Top = pad.Top + row * pitch,
+                            Top = pad.Top + row * geometry.RowPitch,
                             Height = v.RowHeight,
-                            Left = pad.Left + col * (v.CellWidth.Value + gap),
+                            Left = pad.Left + col * geometry.ColumnPitch,
                             Width = v.CellWidth.Value,
                         }
                         : itemStyle with
                         {
                             Position = PositionMode.Absolute,
-                            Top = pad.Top + row * pitch,
+                            Top = pad.Top + row * geometry.RowPitch,
                             Height = v.RowHeight,
                             Left = pad.Left,
                             Right = pad.Right,
@@ -1884,7 +1887,7 @@ public sealed class UiTree
             }
         }
         built.Rows = rows;
-        _virtualSizes.Add((id, viewW, viewH, padH));
+        _virtualSizes.Add((id, geometry.Width, geometry.Height, pad.Left + pad.Right));
         if (node.Children is not null)
         {
             for (var i = 0; i < node.Children.Count; i++)
@@ -2253,7 +2256,7 @@ public sealed class UiTree
             {
                 box = InWindow(portal, static s => s);
             }
-            if (spec.Modal && portal.Ui.Visible != false)
+            if (spec.Modal && portal.Ui.Visible != false && !Motion.Leaving(portal.Id))
             {
                 modalFloor = flat.Count;
             }
@@ -2958,8 +2961,15 @@ public sealed class UiTree
             ?? DiffValue(a.CellWidth, b.CellWidth, "cellWidth")
             ?? DiffValue(a.Gap, b.Gap, "gap")
             ?? DiffValue(a.Overscan, b.Overscan, "overscan")
-            ?? DiffDelegate(a.Item, b.Item, "item");
+            ?? DiffDelegate(a.Item, b.Item, "item")
+            ?? DiffDelegate(a.Label, b.Label, "label")
+            ?? DiffDelegate(a.OnMove, b.OnMove, "onMove");
         if (basic is not null) return basic;
+        for (var i = 0; a.Label is not null && i < a.Count; i++)
+        {
+            var found = DiffValue(a.Label(i), b.Label!(i), string.Create(CultureInfo.InvariantCulture, $"label {i}"));
+            if (found is not null) return found;
+        }
         if (_virtualBuilt.TryGetValue(a, out var cache))
         {
             foreach (var (index, row) in cache.Rows)

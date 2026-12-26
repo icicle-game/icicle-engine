@@ -48,29 +48,33 @@ public readonly record struct InstancePick
     /// <summary>World center of the bounding sphere; of the bind pose for a deformed Instance.</summary>
     public Vector3 Center { get; init; }
     internal float Radius { get; init; }
+    internal float Scale { get; init; }
     internal bool Deformed { get; init; }
+    internal Func<InstancePick, (Vector3 Center, float Radius)>? PosedSphere { get; init; }
 
-    // Only the GPU knows where a deformer moved the vertices, and a mesh without a radius says nothing about its size.
-    private bool Unbounded => Deformed || Radius <= 0f;
+    // Nobody knows where vertices are that no deformer posed, and a mesh without a radius says nothing about its size.
+    private (Vector3 Center, float Radius) Sphere =>
+        Deformed ? PosedSphere?.Invoke(this) ?? (Center, float.PositiveInfinity)
+        : (Center, Radius > 0f ? Radius : float.PositiveInfinity);
 
     /// <summary>Whether the Instance may have a part inside six inward planes.</summary>
-    public bool MayTouch(ReadOnlySpan<float> planes) => Unbounded || SphereInside(planes);
+    public bool MayTouch(ReadOnlySpan<float> planes)
+    {
+        var (center, radius) = Sphere;
+        for (var p = 0; p < 24; p += 4)
+        {
+            if (planes[p] * center.X + planes[p + 1] * center.Y + planes[p + 2] * center.Z + planes[p + 3] < -radius)
+                return false;
+        }
+        return true;
+    }
 
     /// <summary>Whether the Instance may have a part inside a sphere.</summary>
     public bool MayTouch(Vector3 center, float radius)
     {
-        var reach = radius + Radius;
-        return Unbounded || !(Vector3.DistanceSquared(Center, center) > reach * reach);
-    }
-
-    internal bool SphereInside(ReadOnlySpan<float> planes)
-    {
-        for (var p = 0; p < 24; p += 4)
-        {
-            if (planes[p] * Center.X + planes[p + 1] * Center.Y + planes[p + 2] * Center.Z + planes[p + 3] < -Radius)
-                return false;
-        }
-        return true;
+        var (own, ownRadius) = Sphere;
+        var reach = radius + ownRadius;
+        return !(Vector3.DistanceSquared(own, center) > reach * reach);
     }
 }
 
@@ -142,6 +146,9 @@ struct Instance {
 
     /// <summary>Whether a material slot draws in the transparent pass; set by the OpaqueGeometry drawing this pool so the Deformer skips such draws.</summary>
     internal Func<int, bool>? IsTransparentMaterial { get; set; }
+
+    /// <summary>The world sphere around a deformed Instance as it is posed; set by the Deformer that poses this pool.</summary>
+    internal Func<InstancePick, (Vector3 Center, float Radius)>? PosedSphere { get; set; }
 
     public InstancePool(GpuSession? session = null)
     {
@@ -218,6 +225,7 @@ struct Instance {
         var deformed = (_words[at + 19] & FlagDeformed) != 0u;
         var streamed = !deformed && _words[at + 25] != GeometryPool.NoStreamingPageBase;
         var leaves = _words[at + 23];
+        var scale = MathF.Sqrt(MathF.Max(squares.X, MathF.Max(squares.Y, squares.Z)));
         pick = new InstancePick
         {
             Slot = slot,
@@ -225,16 +233,15 @@ struct Instance {
             FirstCluster = _words[at + 16],
             ClusterCount = streamed || leaves == 0u ? clusters : leaves,
             Center = new Vector3(Vector3.Dot(r0, center) + f32[3], Vector3.Dot(r1, center) + f32[7], Vector3.Dot(r2, center) + f32[11]),
-            Radius = f32[15] * MathF.Sqrt(MathF.Max(squares.X, MathF.Max(squares.Y, squares.Z))),
+            Radius = f32[15] * scale,
+            Scale = scale,
             Deformed = deformed,
+            PosedSphere = PosedSphere,
         };
         return true;
     }
 
-    /// <summary>
-    /// The slots of <paramref name="materials"/> the GPU culler may draw inside <paramref name="planes"/>. It tests the
-    /// bind-pose sphere of a deformed Instance, so this does too; a pass that picks on the CPU asks its own picks.
-    /// </summary>
+    /// <summary>The slots of <paramref name="materials"/> the GPU culler may draw inside <paramref name="planes"/>.</summary>
     public HashSet<int> MaterialsInside(ReadOnlySpan<float> planes, IReadOnlySet<int> materials)
     {
         var found = new HashSet<int>();
@@ -242,7 +249,7 @@ struct Instance {
         {
             var material = (int)_words[s * RecordWords + 18];
             if (!materials.Contains(material) || found.Contains(material)) continue;
-            if (TryPick(s, out var pick) && pick.SphereInside(planes)) found.Add(material);
+            if (TryPick(s, out var pick) && pick.MayTouch(planes)) found.Add(material);
         }
         return found;
     }

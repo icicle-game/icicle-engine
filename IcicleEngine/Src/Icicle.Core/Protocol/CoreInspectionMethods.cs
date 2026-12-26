@@ -636,8 +636,7 @@ public static class CoreInspectionMethods
             var with = ResolveComponents(byId, p["with"] as JsonArray, "with");
             var without = ResolveComponents(byId, p["without"] as JsonArray, "without");
             var select = p["select"] is JsonArray sa ? ResolveComponents(byId, sa, "select") : with;
-            var limit = JsonSchemaValidator.TryGetInt64(p["limit"], out var lim) ? (int)lim : 100;
-            var offset = JsonSchemaValidator.TryGetInt64(p["cursor"], out var cur) ? (int)cur : 0;
+            var limit = JsonSchemaValidator.TryGetInt64(p["limit"], out var lim) ? lim : 100;
             var useNames = JsonSchemaValidator.TryGetBool(p["names"], out var un) && un;
 
             var matched = new List<Entity>();
@@ -652,7 +651,8 @@ public static class CoreInspectionMethods
             matched.Sort(static (a, b) => a.Raw.CompareTo(b.Raw));
 
             var page = new JsonArray();
-            var end = Math.Min(matched.Count, offset + limit);
+            var offset = JsonSchemaValidator.TryGetInt64(p["cursor"], out var cur) ? (int)Math.Min(cur, matched.Count) : 0;
+            var end = (int)Math.Min(limit, matched.Count - offset) + offset;
             JsonNode? RefFmt(Entity t) => FormatEntityRef(w, t, useNames);
             for (var i = offset; i < end; i++)
             {
@@ -793,6 +793,7 @@ public static class CoreInspectionMethods
         static (p, ctx) =>
         {
             var feed = ChangeFeed.For(ctx.App.World);
+            var filter = p["components"] is JsonArray ca ? ResolveComponents(ComponentMap(ctx.App.World), ca, "components") : null;
             if (!JsonSchemaValidator.TryGetString(p["since"], out var since))
             {
                 return new JsonObject
@@ -802,15 +803,12 @@ public static class CoreInspectionMethods
                     ["changed"] = new JsonArray(),
                 };
             }
-            List<ComponentDefinition>? filter = null;
-            if (p["components"] is JsonArray ca)
-                filter = ResolveComponents(ComponentMap(ctx.App.World), ca, "components");
             return feed.Read(since, filter, "since").ToJson();
         });
 
     private static InspectionMethodDefinition WorldReadMessages => InspectionMethodDefinition.DefineSync(
         "world.read_messages",
-        "Reads unexpired buffered Messages of a MessageDefinition (subscribable via since).",
+        "Reads unexpired buffered Messages of a MessageDefinition (subscribable via since), and how many since the cursor expired unread (dropped).",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
@@ -828,13 +826,12 @@ public static class CoreInspectionMethods
             var msg = ResolveMessage(w, msgId, "message");
             var (first, end) = w.Messages.Live(msg);
             var since = JsonSchemaValidator.TryGetInt64(p["since"], out var s) ? s : first;
-            var limit = JsonSchemaValidator.TryGetInt64(p["limit"], out var l) ? (int)l : int.MaxValue;
-            var from = since > end ? first : Math.Max(since, first);
-            var to = Math.Min(end, from + limit);
+            var from = Math.Clamp(since, first, end);
+            var to = JsonSchemaValidator.TryGetInt64(p["limit"], out var limit) && limit < end - from ? from + limit : end;
             var arr = new JsonArray();
             foreach (var rec in w.Messages.Read(msg, from, to))
                 arr.Add((JsonNode?)ValueCodec.EncodeMessage(w, msg, rec, static e => ValueCodec.EncodeEntityId(e)));
-            return new JsonObject { ["messages"] = arr, ["cursor"] = to };
+            return new JsonObject { ["messages"] = arr, ["cursor"] = to, ["dropped"] = Math.Max(0, first - since) };
         });
 
     private static InspectionMethodDefinition WorldWriteMessages => InspectionMethodDefinition.DefineSync(
@@ -881,10 +878,10 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition WorldApply => InspectionMethodDefinition.DefineSync(
         "world.apply",
-        "Atomically executes a batch of WorldOps (spawn/despawn/insert/remove/mutate/reparent/set_resource) and returns inverse ops for undo/redo.",
+        "Atomically executes a batch of WorldOps (spawn/despawn/insert/remove/mutate/reparent/set_resource) and returns inverse ops for undo/redo. An op with expect fails with icicle.conflict unless the World holds those values; the inverse ops expect what the batch left, so drop their expect to force them.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
-            new Dictionary<string, JsonObject> { ["ops"] = new JsonObject { ["type"] = "array", ["items"] = Open } },
+            new Dictionary<string, JsonObject> { ["ops"] = JsonSchemaValidator.ArraySchema(WorldOpBatch.OpSchema) },
             required: ["ops"]),
         Open,
         static (p, ctx) => WorldOpBatch.Apply(ctx.App.World, (JsonArray)p["ops"]!));
@@ -1005,7 +1002,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition WorldReparentEntity => InspectionMethodDefinition.DefineSync(
         "world.reparent_entity",
-        "Reparents or reorders an Entity (forbids mutating SceneInstance derived subtrees).",
+        "Puts an Entity under a parent, or among the roots when parent is null, and in front of a sibling when before is given (forbids mutating SceneInstance derived subtrees).",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
@@ -1028,12 +1025,11 @@ public static class CoreInspectionMethods
                 ["keepWorldTransform"] = Bool,
                 ["expect"] = Open,
             },
-            required: ["entity"]),
+            required: ["entity", "parent"]),
         Open,
         static (p, ctx) =>
         {
-            var op = new JsonObject { ["op"] = "reparent", ["entity"] = p["entity"]!.DeepClone() };
-            if (p.TryGetPropertyValue("parent", out var par)) op["parent"] = par?.DeepClone();
+            var op = new JsonObject { ["op"] = "reparent", ["entity"] = p["entity"]!.DeepClone(), ["parent"] = p["parent"]?.DeepClone() };
             if (p.TryGetPropertyValue("before", out var bef)) op["before"] = bef?.DeepClone();
             if (p.TryGetPropertyValue("keepWorldTransform", out var kwt) && kwt is not null) op["keepWorldTransform"] = kwt.DeepClone();
             if (p["expect"] is JsonObject exp) op["expect"] = exp.DeepClone();
@@ -1042,7 +1038,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition WorldDuplicate => InspectionMethodDefinition.DefineSync(
         "world.duplicate",
-        "Duplicates an Entity and its owned subtree (stopping at SceneInstance subtrees).",
+        "Duplicates an Entity and its owned subtree (stopping at SceneInstance subtrees). Each copy of an Entity with a Scene Id gets the first free <id>-<n>.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["entity"] = ValueCodec.EntityRefSchema },
@@ -1059,12 +1055,14 @@ public static class CoreInspectionMethods
             var arr = new JsonArray();
             foreach (var o in ops) arr.Add((JsonNode?)o);
             var applied = WorldOpBatch.Apply(w, arr);
-            return new JsonObject
+            var answer = new JsonObject
             {
                 ["entity"] = applied["results"]![0]!["entity"]!.DeepClone(),
                 ["inverse"] = applied["inverse"]!.DeepClone(),
                 ["cursor"] = applied["cursor"]!.DeepClone(),
             };
+            if (ops[0]["sceneId"] is { } sceneId) answer["sceneId"] = sceneId.DeepClone();
+            return answer;
         });
 
     // -------------------------------------------------------------------------
@@ -1090,6 +1088,8 @@ public static class CoreInspectionMethods
         Open,
         static async (p, ctx) =>
         {
+            if (JsonSchemaValidator.TryGetString(p["path"], out var to) && !AssetId.EndsIn(to, AssetSuffixes.Scene))
+                throw IcicleError.InvalidParams("path", $"must end in {AssetSuffixes.Scene}");
             var saved = SceneCodec.SaveScene(ctx.App.World);
             var sceneJson = saved.Scene.ToJson();
             var result = new JsonObject
@@ -1510,11 +1510,11 @@ public static class CoreInspectionMethods
         Open,
         static (p, ctx) =>
         {
-            var r = p["ref"]!.GetValue<string>();
-            var info = ctx.App.Assets.GetInfo(r)
-                ?? throw IcicleError.UnknownName("Asset", r, ctx.App.Assets.GetEntries().Select(static a => a.Ref), "ref");
-            return SerializeAssetInfo(info);
+            return SerializeAssetInfo(Requested(ctx.App.Assets, p["ref"]!.GetValue<string>()));
         });
+
+    private static AssetInfo Requested(AssetStore assets, string reference) =>
+        assets.GetInfo(reference) ?? throw IcicleError.UnknownName("Asset", reference, assets.GetEntries().Select(static a => a.Ref), "ref");
 
     private static InspectionMethodDefinition AssetLoad => InspectionMethodDefinition.DefineSync(
         "asset.load",
@@ -1550,15 +1550,14 @@ public static class CoreInspectionMethods
         Open,
         static (p, ctx) =>
         {
-            var r = p["ref"]!.GetValue<string>();
+            var asset = Requested(ctx.App.Assets, p["ref"]!.GetValue<string>()).Ref;
             var cascade = JsonSchemaValidator.TryGetBool(p["cascade"], out var c) && c;
-            if (cascade)
+            return new JsonObject
             {
-                var queued = AssetReferrers.CascadeRelease(ctx.App.World, r);
-                return new JsonObject { ["released"] = JsonUtil.StringArray(queued) };
-            }
-            var ok = ctx.App.Assets.Release(r);
-            return new JsonObject { ["released"] = JsonUtil.StringArray(ok ? [ctx.App.Assets.CanonicalRef(r)] : []) };
+                ["released"] = JsonUtil.StringArray(
+                    cascade ? AssetReferrers.CascadeRelease(ctx.App.World, asset)
+                    : ctx.App.Assets.Release(asset) ? [asset] : []),
+            };
         });
 
     private static InspectionMethodDefinition AssetRead => InspectionMethodDefinition.DefineAsync(
@@ -1641,6 +1640,9 @@ public static class CoreInspectionMethods
     private static JsonArray Reloaded(IReadOnlyList<AssetInfo> assets) =>
         new([.. assets.Select(static a => new JsonObject { ["ref"] = a.Ref, ["generation"] = a.Generation })]);
 
+    private static JsonArray Mentions(IReadOnlyList<CodeLine> lines) =>
+        new([.. lines.Select(static l => new JsonObject { ["file"] = l.File, ["line"] = l.Line })]);
+
     private static InspectionMethodDefinition AssetPreview => InspectionMethodDefinition.DefineAsync(
         "asset.preview",
         "Gives an authored Asset data decoded from JSON in place of its file's, from the start of the next Step until its next reload; the file stays as it is, and JSON that does not decode is refused.",
@@ -1657,7 +1659,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AssetConfigure => InspectionMethodDefinition.DefineAsync(
         "asset.configure",
-        "Applies a JSON Merge Patch to a source file's .import sidecar.",
+        "Changes a source file's Import Settings by a JSON Merge Patch of those in effect, where an object patches an array item by item, keyed by index, and writes those that are not defaults to its .import. Returns the settings in effect; the requested Assets it feeds reload at the start of the next Step and are listed.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["path"] = Str, ["patch"] = Open },
@@ -1671,7 +1673,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AssetMove => InspectionMethodDefinition.DefineAsync(
         "asset.move",
-        "Moves an Asset file and its sidecars, rewriting path references in authored TOML files.",
+        "Moves a file, with its Import Settings and the file of its id, or a directory. Its Asset Id, which a file without one gets first, goes with it, so references hold and running Assets keep their Handles; references to it by path in authored Assets, Import Settings and the Project Manifest become ones by id in place, keeping their formatting. When a step fails, everything is put back. Lists the lines of code that name a moved file by its old path, which it never changes.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["from"] = Str, ["to"] = Str },
@@ -1679,8 +1681,14 @@ public static class CoreInspectionMethods
         Open,
         static async (p, ctx) =>
         {
-            var rewritten = await AssetAuthoring.MoveAsync(ctx.App.Assets, p["from"]!.GetValue<string>(), p["to"]!.GetValue<string>()).ConfigureAwait(false);
-            return new JsonObject { ["rewritten"] = JsonUtil.StringArray(rewritten) };
+            var move = await AssetAuthoring.MoveAsync(ctx.App.Assets, p["from"]!.GetValue<string>(), p["to"]!.GetValue<string>()).ConfigureAwait(false);
+            return new JsonObject
+            {
+                ["moved"] = new JsonArray([.. move.Moved.Select(static m => new JsonObject { ["from"] = m.From, ["to"] = m.To })]),
+                ["rewritten"] = JsonUtil.StringArray(move.Rewritten),
+                ["project"] = move.Project,
+                ["mentions"] = Mentions(move.Mentions),
+            };
         });
 
     private static InspectionMethodDefinition AssetCopy => InspectionMethodDefinition.DefineAsync(
@@ -1699,7 +1707,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AssetExtract => InspectionMethodDefinition.DefineAsync(
         "asset.extract",
-        "Extracts an imported sub-asset into a standalone authored file and remaps .import when supported.",
+        "Writes an Asset imported from a source file as an authored file, which must not exist and must end as files of its Asset Kind do, and points the references to it in authored Assets, Import Settings and the Project Manifest at the file, and the source file's import where its Importer can. When a step fails, everything is put back.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["ref"] = Str, ["path"] = Str },
@@ -1707,13 +1715,15 @@ public static class CoreInspectionMethods
         Open,
         static async (p, ctx) =>
         {
-            var (path, newRef, id) = await AssetAuthoring.ExtractAsync(ctx.App.Assets, p["ref"]!.GetValue<string>(), p["path"]!.GetValue<string>()).ConfigureAwait(false);
-            return new JsonObject { ["path"] = path, ["ref"] = newRef, ["id"] = id };
+            var made = await AssetAuthoring.ExtractAsync(ctx.App.Assets, p["ref"]!.GetValue<string>(), p["path"]!.GetValue<string>()).ConfigureAwait(false);
+            var result = new JsonObject { ["path"] = made.Path, ["ref"] = made.Ref, ["id"] = made.Id, ["rewritten"] = JsonUtil.StringArray(made.Rewritten) };
+            if (made.Settings is { } settings) result["settings"] = settings;
+            return result;
         });
 
     private static InspectionMethodDefinition AssetDelete => InspectionMethodDefinition.DefineAsync(
         "asset.delete",
-        "Deletes an Asset file and its sidecars (supports dryRun).",
+        "Deletes a file, with its Import Settings and the file of its id, or a directory, and lists the references to it left in other authored Assets, Import Settings and the Project Manifest, and the lines of code that name it by path or id, which it never changes. With dryRun it only lists. Requested Assets of the deleted files reload, and so fail, at the start of the next Step.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["path"] = Str, ["dryRun"] = Bool },
@@ -1722,8 +1732,14 @@ public static class CoreInspectionMethods
         static async (p, ctx) =>
         {
             var dry = JsonSchemaValidator.TryGetBool(p["dryRun"], out var d) && d;
-            var (removed, reloaded) = await AssetAuthoring.DeleteAsync(ctx.App.Assets, p["path"]!.GetValue<string>(), dry).ConfigureAwait(false);
-            return new JsonObject { ["removed"] = JsonUtil.StringArray(removed), ["dryRun"] = dry, ["reloaded"] = Reloaded(reloaded) };
+            var gone = await AssetAuthoring.DeleteAsync(ctx.App.Assets, p["path"]!.GetValue<string>(), dry).ConfigureAwait(false);
+            return new JsonObject
+            {
+                ["deleted"] = JsonUtil.StringArray(gone.Deleted),
+                ["broken"] = new JsonArray([.. gone.Broken.Select(static b => new JsonObject { ["file"] = b.File, ["ref"] = b.Ref })]),
+                ["mentions"] = Mentions(gone.Mentions),
+                ["reloaded"] = Reloaded(gone.Reloaded),
+            };
         });
 
     private static InspectionMethodDefinition AssetIds => InspectionMethodDefinition.DefineSync(
@@ -1747,7 +1763,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AssetAssignIds => InspectionMethodDefinition.DefineAsync(
         "asset.assign_ids",
-        "Assigns missing Asset Ids and splits duplicated copies.",
+        "Gives files their missing Asset Ids and copies one of their own, then makes the references by path in authored Assets, Import Settings and the Project Manifest ones by id. With paths it only gives those files ids; with dryRun it writes nothing.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
@@ -1759,7 +1775,7 @@ public static class CoreInspectionMethods
         Open,
         static async (p, ctx) =>
         {
-            var res = await AssetAssigner.AssignIdsAsync(ctx.App.Assets, new AssignIdsOptions(
+            var res = await AssetAuthoring.AssignIdsAsync(ctx.App.Assets, new AssignIdsOptions(
                 Paths: ReadStringList(p["paths"] as JsonArray),
                 Random: JsonSchemaValidator.TryGetBool(p["random"], out var r) && r,
                 DryRun: JsonSchemaValidator.TryGetBool(p["dryRun"], out var d) && d,
@@ -1775,25 +1791,19 @@ public static class CoreInspectionMethods
             var probArr = new JsonArray();
             foreach (var pr in res.Problems)
                 probArr.Add((JsonNode?)new JsonObject { ["path"] = pr.Path, ["problem"] = pr.Problem });
-            return new JsonObject { ["assigned"] = assignedArr, ["problems"] = probArr };
+            return new JsonObject { ["assigned"] = assignedArr, ["problems"] = probArr, ["rewritten"] = JsonUtil.StringArray(res.Rewritten) };
         });
 
     private static InspectionMethodDefinition AssetReferrersMethod => InspectionMethodDefinition.DefineSync(
         "asset.referrers",
-        "Lists all Entities, Resources, and Assets referencing an Asset.",
+        "Lists all Entities, Resources, and Assets referencing a requested Asset.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["ref"] = Str }, ["ref"]),
         Open,
         static (p, ctx) =>
         {
-            var handle = ctx.App.Assets.Lookup(p["ref"]!.GetValue<string>());
-            var arr = new JsonArray();
-            if (handle.HasValue)
-            {
-                foreach (var r in AssetReferrers.GetReferrers(ctx.App.World, handle.Value))
-                    arr.Add((JsonNode?)r.ToJson());
-            }
-            return new JsonObject { ["referrers"] = arr };
+            var asset = Requested(ctx.App.Assets, p["ref"]!.GetValue<string>());
+            return new JsonObject { ["referrers"] = new JsonArray([.. AssetReferrers.GetReferrers(ctx.App.World, asset.Handle).Select(static r => r.ToJson())]) };
         });
 
     private static InspectionMethodDefinition AssetUnreferenced => InspectionMethodDefinition.DefineSync(
@@ -1805,6 +1815,8 @@ public static class CoreInspectionMethods
         static (p, ctx) =>
         {
             var kind = JsonSchemaValidator.TryGetString(p["kind"], out var k) ? k : null;
+            if (kind is not null && ctx.App.Assets.FindKind(kind) is null)
+                throw IcicleError.UnknownName("Asset Kind", kind, ctx.App.Assets.Kinds.Select(static x => x.Id), "kind");
             return new JsonObject { ["assets"] = JsonUtil.StringArray(AssetReferrers.GetUnreferenced(ctx.App.World, kind)) };
         });
 
@@ -1830,7 +1842,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AssetFileChanges => InspectionMethodDefinition.DefineSync(
         "asset.file_changes",
-        "Reads watcher file change paths since cursor.",
+        "Reads, from a cursor, the Asset Paths of the files added, changed or removed, by the App or, where the Host watches the Project's directories, by another program.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["since"] = Int0 }),
         Open,
@@ -1860,12 +1872,13 @@ public static class CoreInspectionMethods
                 var made = (import?.Result?.Assets.Keys ?? []).Select(name => (Path: name.Length == 0 ? path : $"{path}#{name}", Kind: import!.Importer.ResolveKind(name))).ToList();
                 if (kind is not null) made.Add((path, kind));
                 // Then what is requested of the file that the import did not make, as when it fails.
-                var requested = assets.GetEntries().Where(a => AssetReference.SplitName(a.Path).File == path).ToDictionary(static a => (a.Path, a.Kind));
+                var requested = assets.GetEntries().Where(a => AssetReference.SplitName(a.Path).File == path).Select(static a => (a.Path, a.Kind));
                 var listed = new JsonArray();
-                foreach (var asset in made.Union(requested.Keys))
+                foreach (var asset in made.Union(requested))
                 {
-                    var o = new JsonObject { ["ref"] = $"{asset.Kind}:{id ?? path}{asset.Path[path.Length..]}", ["path"] = asset.Path, ["kind"] = asset.Kind };
-                    if (requested.TryGetValue(asset, out var info)) o["state"] = info.State.ToWireName();
+                    var reference = $"{asset.Kind}:{id ?? path}{asset.Path[path.Length..]}";
+                    var o = new JsonObject { ["ref"] = reference, ["path"] = asset.Path, ["kind"] = asset.Kind };
+                    if (assets.GetInfo(reference) is { } info) o["state"] = info.State.ToWireName();
                     listed.Add((JsonNode?)o);
                 }
                 var obj = new JsonObject { ["path"] = path, ["exists"] = exists, ["assets"] = listed };
@@ -1938,7 +1951,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AssetBrokenRefs => InspectionMethodDefinition.DefineAsync(
         "asset.broken_refs",
-        "Scans authored TOML files for broken Asset references.",
+        "Lists what keeps references in authored Assets, Import Settings, the Project Manifest and the Game's code from naming an Asset: ones of no registered kind, of an id no file or several have, to no file, or to no Asset of their kind that their file makes, and ones by the path of a file that takes an id. Also the files that share an Asset Id, and those that cannot be read.",
         InspectionEffect.Read,
         Empty,
         Open,
@@ -1947,7 +1960,17 @@ public static class CoreInspectionMethods
             var broken = await AssetAuthoring.FindBrokenRefsAsync(ctx.App.Assets).ConfigureAwait(false);
             var arr = new JsonArray();
             foreach (var b in broken)
-                arr.Add((JsonNode?)new JsonObject { ["file"] = b.File, ["ref"] = b.Ref, ["reason"] = b.Reason });
+            {
+                var entry = new JsonObject { ["file"] = b.File };
+                if (b.Line is { } line) entry["line"] = line;
+                if (b.Ref is not null) entry["ref"] = b.Ref;
+                entry["reason"] = b.Reason;
+                if (b.Path is not null) entry["path"] = b.Path;
+                if (b.Fix is not null) entry["fix"] = b.Fix;
+                if (b.Candidates is { Count: > 0 }) entry["candidates"] = JsonUtil.StringArray(b.Candidates);
+                if (b.Problem is not null) entry["problem"] = b.Problem;
+                arr.Add((JsonNode)entry);
+            }
             return new JsonObject { ["broken"] = arr };
         });
 
@@ -1985,9 +2008,7 @@ public static class CoreInspectionMethods
         Open,
         static (_, ctx) =>
         {
-            var state = ctx.App.World.Registry.GetEntry(ResourceDefinition.Kind, InputPlugin.InputState.Id) is not null
-                ? ctx.App.World.GetObjectResource<InputStateStore>(InputPlugin.InputState)
-                : null;
+            var state = ctx.App.World.FindObjectResource<InputStateStore>(InputPlugin.InputState);
             if (state is null)
                 throw new IcicleError(IcicleErrorCodes.BadState, "InputPlugin is not installed on this App.");
             var btns = new JsonArray();
@@ -2010,9 +2031,7 @@ public static class CoreInspectionMethods
         Open,
         static (_, ctx) =>
         {
-            var actions = ctx.App.World.Registry.GetEntry(ResourceDefinition.Kind, InputPlugin.InputActions.Id) is not null
-                ? ctx.App.World.GetObjectResource<InputActionsStore>(InputPlugin.InputActions)
-                : null;
+            var actions = ctx.App.World.FindObjectResource<InputActionsStore>(InputPlugin.InputActions);
             if (actions is null)
                 throw new IcicleError(IcicleErrorCodes.BadState, "InputPlugin is not installed on this App.");
             return new JsonObject { ["actions"] = JsonUtil.StringArray(actions.ActionNames().OrderBy(static a => a, StringComparer.Ordinal)) };
@@ -2032,9 +2051,7 @@ public static class CoreInspectionMethods
         Open,
         static (p, ctx) =>
         {
-            var actions = ctx.App.World.Registry.GetEntry(ResourceDefinition.Kind, InputPlugin.InputActions.Id) is not null
-                ? ctx.App.World.GetObjectResource<InputActionsStore>(InputPlugin.InputActions)
-                : null;
+            var actions = ctx.App.World.FindObjectResource<InputActionsStore>(InputPlugin.InputActions);
             if (actions is null)
                 throw new IcicleError(IcicleErrorCodes.BadState, "InputPlugin is not installed on this App.");
             actions.Bind(p["action"]!.GetValue<string>(), ActionMapConfig.ParseBindings(p["bindings"]));

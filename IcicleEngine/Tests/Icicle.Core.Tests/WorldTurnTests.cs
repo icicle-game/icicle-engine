@@ -347,4 +347,51 @@ public sealed class WorldTurnTests
         await StepAsync();
         Assert.Equal(2u, Frame());
     }
+
+    [Fact]
+    public async Task AHeldAppRefusesWhatWouldChangeItAndGoesOnAnsweringReads()
+    {
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        InspectionMethodDefinition Suspended(string id, InspectionEffect effect) => InspectionMethodDefinition.DefineAsync(
+            id, "For a test.", effect, JsonSchemaValidator.EmptyObjectSchema(), JsonSchemaValidator.OpenObjectSchema(),
+            async (_, ctx) =>
+            {
+                await resume.Task;
+                return ctx.BetweenSteps(() => new JsonObject { ["entity"] = effect == InspectionEffect.Read ? 0u : ctx.App.World.Spawn().Index });
+            });
+        await using var app = App.Create(new AppOptions(Plugins:
+        [
+            InspectionPlugin.Instance,
+            new PluginDefinition("test.held", register: [Suspended("test.read", InspectionEffect.Read), Suspended("test.write", InspectionEffect.Write)]),
+        ]));
+        await app.StartAsync();
+        var driver = AppDriver.Start(app, static _ => { }, new DriveOptions(Paused: true));
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        async Task<string?> CodeAsync(Task<JsonNode?> call) => (await Record.ExceptionAsync(() => call) as IcicleError)?.Code;
+        var reading = client.CallAsync("test.read");
+        var writing = client.CallAsync("test.write");
+
+        var held = driver.Hold();
+        var entities = app.World.AliveEntityCount;
+        resume.SetResult();
+        Assert.Null(await CodeAsync(reading));
+        Assert.Equal(IcicleErrorCodes.BadState, await CodeAsync(writing));
+        Assert.Null(await CodeAsync(client.CallAsync("world.entities")));
+        var refused = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("world.spawn_entity", new JsonObject { ["components"] = new JsonObject() }));
+        Assert.Equal(IcicleErrorCodes.BadState, refused.Code);
+        Assert.Contains("being rebuilt", refused.Message);
+        Assert.Equal(IcicleErrorCodes.BadState, await CodeAsync(client.CallAsync("app.resume")));
+        Assert.True(driver.Paused);
+        Assert.Equal(entities, app.World.AliveEntityCount);
+
+        // Two rebuilds at once: the one that fails gives up only its own hold.
+        var other = driver.Hold();
+        held.Dispose();
+        held.Dispose();
+        Assert.Equal(IcicleErrorCodes.BadState, await CodeAsync(client.CallAsync("world.spawn_entity", new JsonObject { ["components"] = new JsonObject() })));
+
+        other.Dispose();
+        Assert.Null(await CodeAsync(client.CallAsync("world.spawn_entity", new JsonObject { ["components"] = new JsonObject() })));
+        Assert.Equal(entities + 1, app.World.AliveEntityCount);
+    }
 }

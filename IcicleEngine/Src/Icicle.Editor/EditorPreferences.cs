@@ -38,16 +38,32 @@ public interface IUserPreferenceStore
 
     /// <summary>
     /// Re-reads <paramref name="file"/>, sets <c>[table].key</c> (or removes it when <paramref name="value"/>
-    /// is <see langword="null"/>), and writes back; returns <see langword="false"/> if the file cannot be written
-    /// or failed to parse.
+    /// is <see langword="null"/>), and writes back; returns <see langword="false"/> when the file does not parse and
+    /// throws when it cannot be written.
     /// </summary>
     Task<bool> WriteSettingAsync(string table, string key, JsonNode? value, PreferenceFile file = PreferenceFile.Settings);
 
-    Task<bool> WriteSettingsAsync(JsonObject doc, PreferenceFile file);
+    /// <summary>Replaces <paramref name="file"/>; throws when it cannot be written.</summary>
+    Task WriteSettingsAsync(JsonObject doc, PreferenceFile file);
     Task<IReadOnlyList<UserThemeFile>> ListThemesAsync();
     Task<string> WriteThemeAsync(string id, string text);
     Task DeleteThemeAsync(string id);
     Action? Watch(Action listener) => null;
+}
+
+/// <summary><paramref name="inner"/> with <paramref name="save"/> in place of its single-setting write.</summary>
+internal sealed class SavingPreferenceStore(
+    IUserPreferenceStore inner,
+    Func<string, string, JsonNode?, PreferenceFile, Task<bool>> save) : IUserPreferenceStore
+{
+    public Task<JsonObject> ReadSettingsAsync(PreferenceFile file = PreferenceFile.Settings) => inner.ReadSettingsAsync(file);
+    public Task<bool> WriteSettingAsync(string table, string key, JsonNode? value, PreferenceFile file = PreferenceFile.Settings) =>
+        save(table, key, value, file);
+    public Task WriteSettingsAsync(JsonObject doc, PreferenceFile file) => inner.WriteSettingsAsync(doc, file);
+    public Task<IReadOnlyList<UserThemeFile>> ListThemesAsync() => inner.ListThemesAsync();
+    public Task<string> WriteThemeAsync(string id, string text) => inner.WriteThemeAsync(id, text);
+    public Task DeleteThemeAsync(string id) => inner.DeleteThemeAsync(id);
+    public Action? Watch(Action listener) => inner.Watch(listener);
 }
 
 /// <summary>Effective <c>[appearance]</c> preferences.</summary>

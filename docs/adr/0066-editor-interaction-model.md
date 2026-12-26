@@ -41,7 +41,7 @@ ADR-0062 定了 Tab 次序、roving、焦点可见与 F6。在此之上：
 - **Tab / Shift+Tab** 只在当前 Panel 里循环，到头回绕；**F6 / Shift+F6** 按版面次序（左列 → 中上 → 中下 → 右列，头部与状态栏不在内）在 Panel 间移动；**Ctrl+1…9** 直接到某个 Panel（ADR-0061）。浮层与模态框里 Tab 的行为见 ADR-0062。
 - **"激活"与"改名"在所有列表里同义**：Enter ≡ 双击（激活：Hierarchy 里是 Frame Selection，Assets 里是打开），F2 = 改名。
 - **列表与树的方向键**：Up / Down 移动并选中（替换），Shift+Up / Down 扩展区间，Ctrl+Up / Down 只移焦点不改选择，Space 选中焦点行（替换），Ctrl+Space 切换焦点行，Home / End、PageUp / PageDown 同 ADR-0062；树里 Left 折叠、已折叠时到父项，Right 展开、已展开时到第一个子项，Shift+Left / Right 递归折叠 / 展开。
-- **首字母跳转**（ADR-0062，500 ms 前缀）在 Hierarchy、Assets、Console 与所有菜单里开着。因为焦点节点先于 Panel 快捷键收到按键，**有列表焦点的 Panel 里不绑无修饰的字母键**：Hierarchy 里没有 F（用 Enter 或双击对焦），Q/W/E/R、F、X、Shift+A 只在 Viewport 生效。
+- **首字母跳转**（ADR-0062，500 ms 前缀）在 Hierarchy、Assets（网格与列表两种视图）、Console 与所有菜单里开着；前三者在全部行里找，跳到的行同时被选中（替换）。因为焦点节点先于 Panel 快捷键收到按键，**有列表焦点的 Panel 里不绑无修饰的字母键**：Hierarchy 里没有 F（用 Enter 或双击对焦），Q/W/E/R、F、X、Shift+A 只在 Viewport 生效。
 - **Esc 的含义按次序取第一个适用的**：取消进行中的手势（拖动、拖改、框选、Gizmo，值还原）→ 关最上层浮层（一层）→ 退出文本编辑并还原 → 清空焦点所在的过滤框 → 在 Viewport / Hierarchy 里清空 Selection（`selection.none`）。Esc 不停止 Play（Game View 拿着输入时 Esc 属于游戏）。
 - **窗口失去系统焦点**：关掉所有菜单与 Tooltip；拖放取消；拖改、Gizmo、滑条按"松开"结束并提交；所有按住的键视为抬起（飞行不会卡住）。
 
@@ -400,9 +400,11 @@ Selection 是 Editor App 里按 SceneId 存的有序集合，最后选中的是 
   - 在已选中的项上无修饰按下：松开时没有拖动才替换为该项（这样才能拖动多选）。
   - 折叠父项时，选中的后代保持选中；过滤时，被滤掉的选中项保持选中，状态栏的计数照算。
 - **视口**：
-  - 单击：`render.pick`；命中的 Entity 若在某个 Scene Instance 的子树里，提升为那个 Scene Instance 的根（"改了也会丢"已不成立：子树成员的改动记入 Scene Overrides，见 ADR-0079）；无修饰替换，Shift 加入（已在选择里则改成 Active），Ctrl 切换；点空处无修饰时清空。
+  - 单击：`render.pick`；命中的 Entity 若在某个 Scene Instance 的子树里，提升为那个 Scene Instance 的根（"改了也会丢"已不成立：子树成员的改动记入 Scene Overrides，见 ADR-0079）；双击子树里的部件进入这个 Scene Instance 并选中部件，之后的单击与框选直接选部件，直到 Selection 里不再有它的部件；无修饰替换，Shift 加入（已在选择里则改成 Active），Ctrl 切换；点空处无修饰时清空。
   - 框选：替换 / Shift 加入 / Ctrl 减去；只选可见的（矩形里至少有一个可见像素），经新的 `render.pick_rect`；Active 若仍在选择里就保持，否则取结果的第一个。框画在 Editor 界面里：1 px `accent.base` 边加 `accent.muted` 底。
-  - 悬停预选：选择工具或指针不在 Gizmo 上时，每帧至多一次 `render.pick`，命中物画 `viewport.hover` 轮廓。
+  - 悬停预选：选择工具或指针不在 Gizmo 上时，每帧至多一次 `render.pick`，单击会选中的对象画 `viewport.hover` 轮廓。Scene Instance 的轮廓与按 F 的取景都含它的全部部件。
+  - Scene Instance 的部件不能删除（结构由它的 Scene 决定）：Delete 保留它们的选中状态，并在状态栏说明原因。
+  - 指针位置只在一处换算成画面像素（取整，超出画面的点不拾取）；拖动 Gizmo 与框选时指针可以离开画面，框选取画面内的部分。
 - **同步**：Hierarchy 与 Viewport 读同一个 Selection。在视口里选中时，Hierarchy 展开 Active Entity 的祖先，若它不在可见范围就 `scrollIntoView(id, "center")`；在 Hierarchy 里选中时视口相机不动（要看就按 F）。视口里三种轮廓分三层下发（新的 `render.set_highlight` 图层）：`hover`（`viewport.hover`）、`selection`（`viewport.selection`）、`active`（`viewport.active`），后者压前者。
 - **别处的删除**：Change Feed 报告 Entity 被删时（agent、另一个客户端），它从 Selection 里静默移除。
 - **agent**：读 `editor.state.selection`；写用命令 `selection.set {entities: string[]}`、`selection.add`、`selection.remove`。
@@ -425,6 +427,7 @@ ADR-0059 定了 Undo Group 存逆操作、只记 `main` 上的写、冲突时提
 - **深度** 256 个组；新组清空重做栈；Scene 保存时记下栈位置。
 - **手势没结束就换了 World**（Play、Stop、Play App 没了、载入另一个 Scene、换 Project）：手势被**取消**，和 Esc 一样写回手势前的值、不入栈；已经松手的手势照常写完入栈。取消时写不回去（被别的客户端改过）的组留在栈上。撤销、重做与取消一个接一个做，按住 Ctrl+Z 不会把同一组撤两次。
 - **拖动自己的写入**：一次拖动只写它开始时的那个 App 或文件，不论 Editor 此刻显示哪个 World；起拖时按着 Shift 的复制记进这次拖动的组，复制不成就取消拖动；写入被拒绝时弹一条错误 Toast 说明原因，同一次拖动只说一次。
+- **一组全部成功或全部不动**：撤销与重做先改 World 再动文件；其中一处失败时，已改的部分退回去，组留在原来的栈上。
 - **选择随撤销恢复**：每个组记下前后的 Selection；撤销恢复"之前"、重做恢复"之后"。单纯的选择变化不入栈。
 - **Play 期间** `edit.undo` / `edit.redo` 不可用，原因 "Available while not playing"：Play App 上的改动本来不入栈，而在 Play 时撤销 Edit App 上看不见的改动只会让人困惑。
 - **冲突**：撤销遇到 `icicle.conflict`（被别的客户端改过）时弹错误 Toast，带 `Force Undo` 与 `Cancel` 两个动作。

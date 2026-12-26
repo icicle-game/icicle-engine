@@ -29,8 +29,8 @@ public sealed record EditorListOptions<T>(
     InlineRenameSpec<T>? Rename = null) where T : notnull;
 
 /// <summary>
-/// Virtualized list, tree, or grid controller uniting <see cref="ListSelection{T}"/>,
-/// keyboard navigation, context menus, scroll reveal, and inline rename.
+/// Virtualized list, tree, or grid controller uniting <see cref="ListSelection{T}"/>, which follows the focus the
+/// <see cref="UiSurface"/> moves, with context menus, scroll reveal, and inline rename.
 /// </summary>
 public sealed class EditorList<T> where T : notnull
 {
@@ -57,8 +57,10 @@ public sealed class EditorList<T> where T : notnull
     public UiNode Node(UiNode list, Func<UiKeyEvent, T, int, bool>? keys = null)
     {
         ArgumentNullException.ThrowIfNull(list);
+        var rows = _options.Rows();
         var wrapped = list with
         {
+            Virtual = list.Virtual is { } items ? items with { OnMove = (i, modifiers) => _selection.Focused(rows[i], modifiers) } : null,
             Focusable = true,
             DefaultFocus = true,
             OnKeyDown = e => HandleKeyDown(e, keys),
@@ -75,7 +77,7 @@ public sealed class EditorList<T> where T : notnull
                 }
                 : list.OnRightClick,
         };
-        _builds.Add(wrapped, new BuildSnapshot(++_built, _options.Rows()));
+        _builds.Add(wrapped, new BuildSnapshot(++_built, rows));
         return wrapped;
     }
 
@@ -208,23 +210,22 @@ public sealed class EditorList<T> where T : notnull
             _wanted = null;
     }
 
-    private (UiSurface Surface, LaidOutUiNode Box, UiVirtual? Virtual, BuildSnapshot Build)? Laid()
+    private (UiSurface Surface, LaidOutUiNode Box, BuildSnapshot Build)? Laid()
     {
         var s = _options.Surface();
         var box = s?.Tree.FindKey(_options.Key);
         if (s is null || box is null || !_builds.TryGetValue(box.Node, out var build))
             return null;
-        return (s, box, box.Node.Virtual, build);
+        return (s, box, build);
     }
 
-    private (UiSurface Surface, LaidOutUiNode Box, UiVirtual Virtual, int Index, T Id)? FocusedRow()
+    private (int Index, T Id)? FocusedRow()
     {
-        var now = Laid();
-        if (now is not { Virtual: { } virt } n) return null;
+        if (Laid() is not { Box.Node.Virtual: not null } n) return null;
         var focused = n.Surface.State.FocusedId;
         var at = focused is null ? null : n.Surface.Tree.VirtualIndexOf(focused);
         if (!at.HasValue || at.Value < 0 || at.Value >= n.Build.Ids.Count) return null;
-        return (n.Surface, n.Box, virt, at.Value, n.Build.Ids[at.Value]);
+        return (at.Value, n.Build.Ids[at.Value]);
     }
 
     private bool Settle(PendingTarget target)
@@ -237,22 +238,14 @@ public sealed class EditorList<T> where T : notnull
         }
         if (now is not { } laid) return false;
         var at = IndexOf(laid.Build.Ids, target.Id!);
-        if (at < 0 || laid.Virtual is null) return laid.Build.Number > target.After;
+        if (at < 0 || laid.Box.Node.Virtual is null) return laid.Build.Number > target.After;
         if (target.Focus)
         {
             laid.Surface.FocusIndex(laid.Box.Id, at);
             return true;
         }
-        var (columns, pitch) = Spacing(laid.Virtual, laid.Box.ContentWidth);
-        var top = (at / columns) * pitch;
-        var (x, y) = laid.Surface.Tree.ScrollPosition(laid.Box.Id);
-        if (top < y || top + laid.Virtual.RowHeight > y + laid.Box.Height)
-        {
-            var middle = top + (laid.Virtual.RowHeight - laid.Box.Height) / 2.0;
-            var clamped = Math.Max(0.0, Math.Min(laid.Box.ScrollHeight - laid.Box.Height, middle));
-            laid.Surface.Tree.ScrollTo(laid.Box.Id, x, clamped);
-            _options.RequestFrame();
-        }
+        laid.Surface.Tree.ScrollToIndex(laid.Box.Id, at, UiScrollAlign.Center);
+        _options.RequestFrame();
         return true;
     }
 
@@ -280,25 +273,8 @@ public sealed class EditorList<T> where T : notnull
             e.Stop();
             return;
         }
-        var (columns, pitch) = Spacing(n.Virtual, n.Box.ContentWidth);
-        var page = Math.Max(1, (int)Math.Floor(n.Box.Height / pitch) - 1) * columns;
-        var pressed = e.Key;
-        var by = page;
-        if (n.Virtual.CellWidth.HasValue)
-        {
-            if (pressed is "ArrowUp" or "ArrowDown")
-            {
-                pressed = pressed == "ArrowUp" ? "PageUp" : "PageDown";
-                by = columns;
-            }
-            else if (pressed is "ArrowLeft" or "ArrowRight")
-            {
-                pressed = pressed == "ArrowLeft" ? "ArrowUp" : "ArrowDown";
-            }
-        }
-        var to = _selection.Key(pressed, e.Modifiers, n.Index, by);
-        if (!to.HasValue) return;
-        n.Surface.FocusIndex(n.Box.Id, to.Value);
+        if (e.Key != " " || (e.Modifiers & InputModifier.Shift) != 0) return;
+        _selection.Space(n.Id, e.Modifiers);
         e.Stop();
     }
 
@@ -309,13 +285,5 @@ public sealed class EditorList<T> where T : notnull
             if (_comparer.Equals(list[i], target)) return i;
         }
         return -1;
-    }
-
-    private static (int Columns, double Pitch) Spacing(UiVirtual virt, double width)
-    {
-        if (!virt.CellWidth.HasValue) return (1, virt.RowHeight);
-        var gap = virt.Gap ?? 0.0;
-        var cols = Math.Max(1, (int)Math.Floor((width + gap) / (virt.CellWidth.Value + gap)));
-        return (cols, virt.RowHeight + gap);
     }
 }

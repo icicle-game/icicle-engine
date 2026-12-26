@@ -251,7 +251,8 @@ public sealed partial class HierarchyPanel : IEditorPanel
                         into: drop is { Kind: HierarchyDropKind.Into } && drop.Row == i,
                         isDragged: dragged.Contains(r.Key));
                 },
-                style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0, Padding = new Edges(0.0, 0.0, 8.0, 0.0) });
+                style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0, Padding = new Edges(0.0, 0.0, 8.0, 0.0) },
+                label: i => NameOf(msg, shown[i]));
 
             body = _list.Node(vlist with
             {
@@ -423,7 +424,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
                     }),
                 });
                 var cur = ctx.Selection.Current;
-                if (cur.Contains(entity, StringComparer.Ordinal))
+                if (string.Equals(_options.World().Id, ctx.World, StringComparison.Ordinal) && cur.Contains(entity, StringComparer.Ordinal))
                     ctx.Selection.Set(SelectionOps.WithRenamed(cur, id => string.Equals(id, entity, StringComparison.Ordinal) ? name : id, StringComparer.Ordinal));
                 return null;
             })
@@ -637,7 +638,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
         var msg = ctx.Messages;
         var background = _list.Background(t, r.Key);
         var selected = background.HasValue;
-        var name = r.SceneId ?? msg.Format(I18nKeys.HierarchyUnnamed, ("entity", r.Entity));
+        var name = NameOf(msg, r);
         var isHidden = _hidden.Has(r.Key);
         var showEye = isHidden || selected || string.Equals(_hovered, r.Key, StringComparison.Ordinal);
 
@@ -794,6 +795,9 @@ public sealed partial class HierarchyPanel : IEditorPanel
         var y = tree.Y - panel.Y + drop.Boundary * _rowHeight - scrollY;
         return HierarchyDnd.InsertionLine(ctx.Tokens, x, y, Math.Max(0.0, tree.X - panel.X + tree.Width - 4.0 - x));
     }
+
+    private static string NameOf(MessageCatalog msg, HierarchyRow row) =>
+        row.SceneId ?? msg.Format(I18nKeys.HierarchyUnnamed, ("entity", row.Entity));
 
     private bool HandleTreeKey(UiKeyEvent e, string id, int at)
     {

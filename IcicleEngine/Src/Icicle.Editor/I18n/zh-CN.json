@@ -41,7 +41,8 @@
     "upscalingTitle": "超分辨率",
     "upscalingHint": "超分辨率算法及其渲染分辨率占输出分辨率的比例",
     "uiScale": "{ratio}%",
-    "fileUnreadable": "无法读取“{file}”。重新打开项目前，对它的更改不会保存。删除该文件即可重置。"
+    "fileUnreadable": "无法读取“{file}”。重新打开项目前，对它的更改不会保存。删除该文件即可重置。",
+    "fileUnwritable": "无法保存“{file}”。对它的更改只保留到编辑器关闭。"
   },
   "start": {
     "templateCliffGate": "山门",
@@ -210,6 +211,7 @@
     "entityMoveDown": "下移",
     "searchEntityKinds": "搜索实体种类",
     "copiedEntities": "已复制 {n} 个实体",
+    "instancePartsStay": "无法删除场景实例的一部分：它由场景定义。",
     "hierarchyFilter": "筛选实体",
     "hierarchyToggleHidden": "在视口中隐藏",
     "requiresSelection": "需要先选中实体",

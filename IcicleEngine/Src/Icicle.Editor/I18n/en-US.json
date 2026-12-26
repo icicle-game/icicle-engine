@@ -41,7 +41,8 @@
     "upscalingTitle": "Upscaling",
     "upscalingHint": "The upscaler and the share of the output resolution it renders at",
     "uiScale": "{ratio}%",
-    "fileUnreadable": "Couldn't read “{file}”. Changes to it won't be saved until the project is opened again. Delete the file to reset it."
+    "fileUnreadable": "Couldn't read “{file}”. Changes to it won't be saved until the project is opened again. Delete the file to reset it.",
+    "fileUnwritable": "Couldn't save “{file}”. Changes to it last until the editor closes."
   },
   "start": {
     "templateCliffGate": "Cliff Gate",
@@ -210,6 +211,7 @@
     "entityMoveDown": "Move Down",
     "searchEntityKinds": "Search kinds of entity",
     "copiedEntities": "Copied {n} entities",
+    "instancePartsStay": "Can't delete part of a scene instance: its scene defines it.",
     "hierarchyFilter": "Filter Entities",
     "hierarchyToggleHidden": "Hide in Viewport",
     "requiresSelection": "Requires a selection",

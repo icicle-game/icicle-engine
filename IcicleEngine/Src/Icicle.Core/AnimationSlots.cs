@@ -22,12 +22,12 @@ internal static class AnimationSlots
     private static readonly uint[] StateIndexMask = LayersSchema.GetField("stateIndex").Field.Mask!;
     private static readonly int NextStateIndexOff = LayersSchema.GetField("nextStateIndex").WordOffset;
     private static readonly uint[] NextStateIndexMask = LayersSchema.GetField("nextStateIndex").Field.Mask!;
-    private static readonly int StateTimeOff = LayersSchema.GetField("stateTime").WordOffset;
-    private static readonly int TransTimeOff = LayersSchema.GetField("transitionTime").WordOffset;
-    private static readonly int TransDurOff = LayersSchema.GetField("transitionDuration").WordOffset;
+    private static readonly int StateTimeOff = LayersSchema.UnmaskedOffset("stateTime");
+    private static readonly int TransTimeOff = LayersSchema.UnmaskedOffset("transitionTime");
+    private static readonly int TransDurOff = LayersSchema.UnmaskedOffset("transitionDuration");
     private static readonly int LayerWeightOff = LayersSchema.GetField("layerWeight").WordOffset;
     private static readonly uint[] LayerWeightMask = LayersSchema.GetField("layerWeight").Field.Mask!;
-    private static readonly int BlendModeOff = LayersSchema.GetField("blendMode").WordOffset;
+    private static readonly int BlendModeOff = LayersSchema.UnmaskedOffset("blendMode");
     private static readonly FieldSchema BlendModeItem = LayersSchema.GetField("blendMode").Field.Element!;
 
     /// <summary>True when a slot holding <paramref name="clip"/> at <paramref name="weight"/> is sampled and emits events.</summary>
@@ -131,13 +131,13 @@ internal static class AnimationSlots
 
     internal sealed class Layout(ComponentSchema schema)
     {
-        public readonly int Clip = schema.GetField("clip").WordOffset;
-        public readonly int Time = schema.GetField("time").WordOffset;
+        public readonly int Clip = schema.UnmaskedOffset("clip");
+        public readonly int Time = schema.UnmaskedOffset("time");
         public readonly int Speed = schema.GetField("speed").WordOffset;
         public readonly uint[] SpeedMask = schema.GetField("speed").Field.Mask!;
-        public readonly int Weight = schema.GetField("weight").WordOffset;
-        public readonly int Rate = schema.TryGetField("weightRate", out var rate) ? rate.WordOffset : -1;
-        public readonly int Mode = schema.GetField("mode").WordOffset;
+        public readonly int Weight = schema.UnmaskedOffset("weight");
+        public readonly int Rate = schema.TryGetField("weightRate", out _) ? schema.UnmaskedOffset("weightRate") : -1;
+        public readonly int Mode = schema.UnmaskedOffset("mode");
         public readonly FieldSchema ModeItem = schema.GetField("mode").Field.Element!;
     }
 
