@@ -68,10 +68,10 @@ internal static class CorePanelTestHarness
             else tbl[key] = value.DeepClone();
             return Task.FromResult(true);
         }
-        public Task<bool> WriteSettingsAsync(JsonObject doc, PreferenceFile file)
+        public Task WriteSettingsAsync(JsonObject doc, PreferenceFile file)
         {
             Settings = (JsonObject)doc.DeepClone();
-            return Task.FromResult(true);
+            return Task.CompletedTask;
         }
         public Task<IReadOnlyList<UserThemeFile>> ListThemesAsync() => Task.FromResult<IReadOnlyList<UserThemeFile>>([]);
         public Task<string> WriteThemeAsync(string id, string text) => Task.FromResult(id);

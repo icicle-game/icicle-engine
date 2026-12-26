@@ -140,6 +140,7 @@ public static class EditorPlugin
         private readonly List<EditorToast> _toLog = [];
         private readonly List<Func<MessageCatalog, string>> _toWarn = [];
         private readonly EditorTaskPump _pump;
+        private readonly IUserPreferenceStore? _preferences;
 
         private string? _startedFrom;
         private OpenedSlot? _opened;
@@ -191,6 +192,7 @@ public static class EditorPlugin
                 ? new AppearancePatch(Theme: options.Theme, Density: options.Density, UiScale: options.UiScale)
                 : null;
 
+            _preferences = options.Preferences is { } preferences ? new SavingPreferenceStore(preferences, SaveSettingAsync) : null;
             _appearance = new AppearanceController(new AppearanceOptions(
                 Save: SaveSettingAsync,
                 Toast: AddToast,
@@ -237,8 +239,7 @@ public static class EditorPlugin
             _shortcuts = new Shortcuts(new ShortcutsOptions(
                 Registry: _registry,
                 ContextKeys: ComputeContextKeys,
-                Preferences: options.Preferences,
-                Save: SaveSettingAsync,
+                Preferences: _preferences,
                 Toast: AddToast,
                 Warn: text => _toWarn.Add(text),
                 Rebuild: Rebuild,
@@ -369,7 +370,7 @@ public static class EditorPlugin
                         var cell = _ui?.Tree.FindKey(string.Create(CultureInfo.InvariantCulture, $"viewport-cell-{i}"));
                         if (cell is not null) _ui?.Focus(cell.Id, UiInputModality.Pointer);
                     }),
-                Preferences: options.Preferences,
+                Preferences: _preferences,
                 PullFeed: () => _feed.PullAsync(),
                 Stats: statGroups));
 
@@ -399,7 +400,7 @@ public static class EditorPlugin
                 Surface: () => _ui,
                 Rebuild: RebuildShell,
                 Now: Now,
-                Preferences: options.Preferences,
+                Preferences: _preferences,
                 SceneName: msg => _sceneSession.Name(msg),
                 ThumbnailTexture: options.ThumbnailTexture));
 
@@ -1509,13 +1510,22 @@ public static class EditorPlugin
         private async Task<bool> SaveSettingAsync(string table, string key, JsonNode? value, PreferenceFile file)
         {
             if (_options.Preferences is null) return false;
-            var saved = await _options.Preferences.WriteSettingAsync(table, key, value, file);
-            if (!saved && !_toldNotSaved)
+            var toast = new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.SettingsNotSaved));
+            try
             {
-                _toldNotSaved = true;
-                AddToast(new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.SettingsNotSaved)));
+                if (await _options.Preferences.WriteSettingAsync(table, key, value, file))
+                {
+                    _toldNotSaved = false;
+                    return true;
+                }
             }
-            return saved;
+            catch (Exception ex)
+            {
+                toast = EditorFile.Unwritable($"{file.ToString().ToLowerInvariant()}.toml", ex);
+            }
+            if (!_toldNotSaved) AddToast(toast);
+            _toldNotSaved = true;
+            return false;
         }
 
         private void AddToast(EditorToast given)
@@ -1795,7 +1805,7 @@ public static class EditorPlugin
                     if (next.Count >= 50) break;
                 }
                 owner._recent = next;
-                if (owner._options.Preferences is { } prefs)
+                if (owner._preferences is { } prefs)
                     owner._pump.RunBackground(() => prefs.WriteSettingAsync("palette", "recent", JsonUtil.StringArray(next), PreferenceFile.History), "palette.save_recent");
                 owner._pump.TrackOnPump(owner._registry.RunAsync(commandId, null, CommandSource.Palette, interactive: true), $"cmd:{commandId}");
             }

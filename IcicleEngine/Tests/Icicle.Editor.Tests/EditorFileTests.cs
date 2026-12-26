@@ -157,6 +157,33 @@ public sealed class EditorFileTests
     }
 
     [Fact]
+    public async Task OfFailedWritesInARowOnlyTheFirstIsToastedWithTheReason()
+    {
+        var owner = new Owner();
+        await owner.OpenAsync();
+        async Task FailAsync(string name)
+        {
+            owner.Disk.Writes.Enqueue(Task.FromException(new UnauthorizedAccessException("Denied.")));
+            owner.Add(name);
+            await owner.File.FlushAsync();
+        }
+
+        await FailAsync("a");
+        await FailAsync("b");
+        Assert.Null(owner.Disk.Text);
+        var toast = Assert.Single(owner.Toasts);
+        Assert.Equal((ToastKind.Error, "Denied."), (toast.Kind, toast.Detail));
+        Assert.Equal("Couldn't save “names.toml”. Changes to it last until the editor closes.", toast.Text(MessageCatalog.EnUs));
+
+        owner.Add("c");
+        await owner.File.FlushAsync();
+        Assert.Equal(["a", "b", "c"], owner.Disk.Names);
+        Assert.Single(owner.Toasts);
+        await FailAsync("d");
+        Assert.Equal(2, owner.Toasts.Count);
+    }
+
+    [Fact]
     public async Task ADelayedWriteGoesToTheProjectTheChangeWasMadeIn()
     {
         var owner = new Owner(delayMs: 60_000);

@@ -236,6 +236,32 @@ public sealed class TimelineAndVfxPanelTests
     }
 
     [Fact]
+    public async Task ATimelineButtonRebuildsThePanelOnTheFrameThread()
+    {
+        await using var rig = new RealAppRig(AnimationPlugin.Instance);
+        var (rebuilds, strays) = (0, 0);
+        var panel = new TimelinePanel(new TimelineOptions(
+            rig.Main, new FakeAssetCatalogue(), rig.Play, () => rig.Selection.Current, () => rig.Surface, rig.Services.Toast,
+            Rebuild: () =>
+            {
+                Interlocked.Increment(ref rebuilds);
+                if (EditorTaskPump.Current is null) Interlocked.Increment(ref strays);
+            },
+            RequestFrame: static () => { }));
+        await rig.StartAsync(static world => world.Spawn(CoreComponents.SceneId.Init("hero"), CoreComponents.Transform.Init()));
+        rig.Show((PanelIds.Timeline, panel));
+        rig.Selection.Set(["hero"], "hero");
+        await rig.UntilAsync(() => rig.Tree.FindKey("timeline.add-player") is not null);
+        (rebuilds, strays) = (0, 0);
+
+        rig.Click("timeline.add-player");
+        await rig.UntilAsync(() => rig.Tree.FindKey("timeline.add-player") is null);
+
+        Assert.True(rebuilds > 0);
+        Assert.Equal(0, strays);
+    }
+
+    [Fact]
     public void TimelineTimeAndKeysMathMatchesSpec()
     {
         var view = TimelineTime.FrameAll(2.0, 432.0);

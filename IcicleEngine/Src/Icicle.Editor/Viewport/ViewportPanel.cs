@@ -2258,9 +2258,19 @@ public sealed class ViewportPanel : IEditorPanel
     {
         if (Grab is not { } grab) return;
         EditorAsync.Track(grab.Drag!.ReleaseAsync(), "viewport.release_grab");
+        // Until the next read tells where they are, they are where the drag left them.
+        var (moving, change) = (grab.Moving, grab.Gizmo.Change);
+        _cachedGizmo = moving with
+        {
+            Targets = [.. moving.Targets.Select((t, i) => moving.Nested[i] ? t : t with { Local = TransformGizmo.ApplyChange(change, t) })],
+        };
+        if (_cachedBoxCenter is { } center) _cachedBoxCenter = Taken(center, change);
         InvalidateGizmoCache();
         _options.RequestFrame();
     }
+
+    /// <summary>Where a drag took the middle of what it moves: a turn or scale is about it.</summary>
+    private static Vec3D Taken(Vec3D middle, GizmoChange change) => change is MoveGizmoChange move ? middle + move.Delta : middle;
 
     private void LeaseGizmoLayers(double now, double dpr)
     {
@@ -2292,7 +2302,9 @@ public sealed class ViewportPanel : IEditorPanel
         }
 
         var grab = Grab;
-        var placement = grab is not null ? grab.Gizmo.Gizmo : CurrentGizmoPlacement();
+        var placement = grab is not null
+            ? grab.Gizmo.Gizmo with { Origin = Taken(grab.Gizmo.Gizmo.Origin, grab.Gizmo.Change) }
+            : CurrentGizmoPlacement();
         var gizmoColors = _theme?.Color.Gizmo;
 
         for (var i = 0; i < _count; i++)

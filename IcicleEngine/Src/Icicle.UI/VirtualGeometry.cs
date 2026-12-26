@@ -23,9 +23,10 @@ internal readonly record struct VirtualGeometry(UiVirtual Items, double Width, d
     public (double Width, double Height) Extent =>
         (IsGrid ? Columns * ColumnPitch - Gap : 0.0, Math.Max(0.0, Rows * RowPitch - Gap));
 
-    /// <summary>The rows to build at this scroll position.</summary>
+    /// <summary>The rows to build at this scroll position, or at the last one there is when the items end before it.</summary>
     public (int First, int End) RowsAt(double scroll)
     {
+        scroll = Math.Min(scroll, Math.Max(0.0, Extent.Height - Height));
         var overscan = Items.Overscan ?? (IsGrid ? 2 : 6);
         return (
             Math.Max(0, (int)Math.Floor(scroll / RowPitch) - overscan),

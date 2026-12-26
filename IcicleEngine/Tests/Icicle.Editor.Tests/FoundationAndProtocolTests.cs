@@ -168,15 +168,11 @@ public sealed class FoundationAndProtocolTests
                 return Task.FromResult<JsonNode?>(null);
             }));
 
-        string? savedKey = null;
+        var preferences = new CorePanelTestHarness.MemoryPreferences();
         var shortcuts = new Shortcuts(new ShortcutsOptions(
             Registry: registry,
             ContextKeys: static () => new EditorContextSnapshot().ToDictionary(),
-            Save: (_, key, _, _) =>
-            {
-                savedKey = key;
-                return Task.FromResult(true);
-            }));
+            Preferences: preferences));
         shortcuts.Register();
         Assert.True(shortcuts.Run("Ctrl+0", panelStage: false, repeat: false));
         Assert.True(ran);
@@ -189,7 +185,7 @@ public sealed class FoundationAndProtocolTests
                 ["keys"] = new JsonArray("ctrl+alt+0"),
             });
         Assert.True(outcome.Ok);
-        Assert.Equal("view.zoom-reset", savedKey);
+        Assert.Equal((PreferenceFile.Keymap, "bindings", "view.zoom-reset"), Assert.Single(preferences.Written).Key);
         Assert.True(shortcuts.IsRebound("view.zoom-reset"));
         Assert.Equal("Ctrl+Alt+0", Assert.Single(shortcuts.KeysOf(registry.Get("view.zoom-reset")!)));
     }

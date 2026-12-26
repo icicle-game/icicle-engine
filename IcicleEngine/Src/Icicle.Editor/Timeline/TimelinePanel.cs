@@ -345,11 +345,13 @@ public sealed class TimelinePanel : IEditorPanel
     private static bool SameEntityRef(JsonNode? a, JsonNode? b) =>
         a is null && b is null || (a is not null && b is not null && JsonNode.DeepEquals(a, b));
 
-    private void RunCommand(string id, JsonNode? args = null)
+    private void RunCommand(string id) => EditorAsync.Track(RunCommandAsync(id), $"cmd:{id}");
+
+    private async Task RunCommandAsync(string id)
     {
-        var task = _registry?.RunAsync(id, args, CommandSource.Button, interactive: true);
-        if (task is not null)
-            _ = task.ContinueWith(_ => Bump(), TaskScheduler.Default);
+        if (_registry is null) return;
+        await _registry.RunAsync(id, null, CommandSource.Button, interactive: true);
+        Bump();
     }
 
     // ---- Target & clip resolution ----

@@ -320,7 +320,7 @@ public sealed class CliProjectSession : IProjectSession
             EditorPreferenceFile file = EditorPreferenceFile.Settings) =>
             inner.WriteSettingAsync(table, key, value, MapFile(file));
 
-        public Task<bool> WriteSettingsAsync(JsonObject doc, EditorPreferenceFile file) =>
+        public Task WriteSettingsAsync(JsonObject doc, EditorPreferenceFile file) =>
             inner.WriteSettingsAsync(doc, MapFile(file));
 
         public async Task<IReadOnlyList<UserThemeFile>> ListThemesAsync()

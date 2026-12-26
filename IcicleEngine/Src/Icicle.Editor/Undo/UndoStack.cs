@@ -438,25 +438,11 @@ public sealed class UndoStack
 
         var group = from[^1];
         var at = _era;
-        var ops = force ? StripExpect(group.Ops) : CloneOps(group.Ops);
         _joinable = null;
         _stepping = true;
         try
         {
-            if (!redo)
-            {
-                for (var i = group.Actions.Length - 1; i >= 0; i--)
-                    await group.Actions[i].UndoAsync(force);
-            }
-
-            var inverse = ops.Count > 0 ? await _apply(ops) : [];
-
-            if (redo)
-            {
-                for (var i = 0; i < group.Actions.Length; i++)
-                    await group.Actions[i].RedoAsync(force);
-            }
-
+            var inverse = await StepWritesAsync(group, redo, force);
             if (at != _era) return group.Label;
             from.RemoveAt(from.Count - 1);
             to.Add(group with { Ops = [.. CloneOps(inverse)] });
@@ -470,14 +456,31 @@ public sealed class UndoStack
         return group.Label;
     });
 
-    private void Push(OpenGroup group)
+    /// <summary>Steps all writes of <paramref name="group"/> and answers the inverse of its World ops; when one fails, steps the others back and throws.</summary>
+    private async Task<IReadOnlyList<JsonObject>> StepWritesAsync(UndoGroup group, bool redo, bool force)
     {
-        // Independent file saves can complete on different threads. Reading the
-        // previous position and appending or joining a group must be atomic.
-        lock (_undos) PushLocked(group);
+        static Task Step(IUndoAction action, bool redo, bool force) => redo ? action.RedoAsync(force) : action.UndoAsync(force);
+
+        // The World is what conflicts most, so it is asked before any file changes.
+        var ops = force ? StripExpect(group.Ops) : CloneOps(group.Ops);
+        var inverse = ops.Count > 0 ? await _apply(ops) : [];
+        IUndoAction[] actions = [.. group.Actions];
+        if (!redo) Array.Reverse(actions);
+        var stepped = 0;
+        try
+        {
+            for (; stepped < actions.Length; stepped++) await Step(actions[stepped], redo, force);
+        }
+        catch
+        {
+            while (stepped-- > 0) await Step(actions[stepped], !redo, force: true);
+            if (inverse.Count > 0) await _apply(CloneOps(inverse));
+            throw;
+        }
+        return inverse;
     }
 
-    private void PushLocked(OpenGroup group)
+    private void Push(OpenGroup group)
     {
         var ops = group.Writes.Ops;
         var actions = group.Writes.Actions;

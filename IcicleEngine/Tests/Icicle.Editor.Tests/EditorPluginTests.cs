@@ -417,6 +417,37 @@ public sealed partial class EditorPluginTests
     }
 
     [Theory]
+    [InlineData("viewport.camera-speed", """{ "speed": 7 }""")]
+    [InlineData("viewport.toggle-grid", "{}")]
+    [InlineData("view.ui-scale", """{ "scale": 1.25 }""")]
+    public async Task ASettingThatCannotBeWrittenIsToastedOnceWithTheReasonUntilOneIsWritten(string change, string args)
+    {
+        var prefs = new InMemoryPreferenceStore { Unwritable = new UnauthorizedAccessException("Denied.") };
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), preferences: prefs);
+        await using (app)
+        {
+            async Task<JsonObject[]> ChangeAsync()
+            {
+                await RunCmdAsync(send, change, JsonNode.Parse(args)!.AsObject());
+                StepAndLayout(app, 3);
+                return [.. (await RpcAsync(send, EditorRpcMethods.State))!["toasts"]!.AsArray().Select(static t => t!.AsObject())];
+            }
+
+            StepAndLayout(app, 2);
+            await ChangeAsync();
+            var toast = Assert.Single(await ChangeAsync());
+            Assert.Null(toast["count"]);
+            Assert.Equal("Couldn't save “settings.toml”. Changes to it last until the editor closes.", toast["text"]!.GetValue<string>());
+            Assert.Equal("Denied.", toast["detail"]!.GetValue<string>());
+
+            prefs.Unwritable = null;
+            await ChangeAsync();
+            prefs.Unwritable = new UnauthorizedAccessException("Denied.");
+            Assert.Equal(2, Assert.Single(await ChangeAsync())["count"]!.GetValue<int>());
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task SavingALayoutFailsWhileTheLayoutsFileCannotBeRead(bool io)
@@ -1244,6 +1275,7 @@ public sealed partial class EditorPluginTests
 
         public Exception? WatchFailure { get; init; }
         public Dictionary<PreferenceFile, Exception> Unreadable { get; } = [];
+        public Exception? Unwritable { get; set; }
         public List<PreferenceFile> Reads { get; } = [];
         public List<PreferenceFile> Writes { get; } = [];
         public Action? Listener { get; private set; }
@@ -1268,6 +1300,7 @@ public sealed partial class EditorPluginTests
             // Like the real store, which reads the file again before it sets one entry in it.
             if (Unreadable.TryGetValue(file, out var error))
                 return error is TomlSyntaxError ? Task.FromResult(false) : Task.FromException<bool>(error);
+            if (Unwritable is not null) return Task.FromException<bool>(Unwritable);
             Writes.Add(file);
             if (!_docs.TryGetValue(file, out var doc))
             {
@@ -1284,11 +1317,11 @@ public sealed partial class EditorPluginTests
             return Task.FromResult(true);
         }
 
-        public Task<bool> WriteSettingsAsync(JsonObject doc, PreferenceFile file)
+        public Task WriteSettingsAsync(JsonObject doc, PreferenceFile file)
         {
             Writes.Add(file);
             _docs[file] = (JsonObject)doc.DeepClone();
-            return Task.FromResult(true);
+            return Task.CompletedTask;
         }
 
         public Task<IReadOnlyList<UserThemeFile>> ListThemesAsync() =>

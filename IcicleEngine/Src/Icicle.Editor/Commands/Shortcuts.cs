@@ -12,7 +12,6 @@ public sealed record ShortcutsOptions(
     EditorCommandRegistry Registry,
     Func<IReadOnlyDictionary<string, ContextValue>> ContextKeys,
     IUserPreferenceStore? Preferences = null,
-    Func<string, string, JsonNode?, PreferenceFile, Task<bool>>? Save = null,
     Action<EditorToast>? Toast = null,
     Action<Func<MessageCatalog, string>>? Warn = null,
     Action? Rebuild = null,
@@ -20,7 +19,7 @@ public sealed record ShortcutsOptions(
 
 /// <summary>
 /// Effective keyboard shortcuts backed by <see cref="ShortcutManager"/>, bridging <see cref="UiSurface"/>
-/// <see cref="UiKeyRouting"/> and optional custom save callbacks.
+/// <see cref="UiKeyRouting"/>.
 /// </summary>
 public sealed class Shortcuts
 {
@@ -29,13 +28,10 @@ public sealed class Shortcuts
     public Shortcuts(ShortcutsOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var store = options.Save is not null
-            ? new SavingPreferenceStore(options.Preferences, options.Save)
-            : options.Preferences;
         _manager = new ShortcutManager(
             options.Registry,
             options.ContextKeys,
-            store,
+            options.Preferences,
             options.Toast,
             options.Warn,
             options.Rebuild,
@@ -64,27 +60,4 @@ public sealed class Shortcuts
     public UiKeyRouting ToKeyRouting() => new(
         Panel: (_, chord, ev) => Run(chord, panelStage: true, ev.Repeat),
         Global: (chord, ev) => Run(chord, panelStage: false, ev.Repeat));
-
-    private sealed class SavingPreferenceStore(
-        IUserPreferenceStore? inner,
-        Func<string, string, JsonNode?, PreferenceFile, Task<bool>> save) : IUserPreferenceStore
-    {
-        public Task<JsonObject> ReadSettingsAsync(PreferenceFile file = PreferenceFile.Settings) =>
-            inner is not null ? inner.ReadSettingsAsync(file) : Task.FromResult(new JsonObject());
-
-        public Task<bool> WriteSettingAsync(string table, string key, JsonNode? value, PreferenceFile file = PreferenceFile.Settings) =>
-            save(table, key, value, file);
-
-        public Task<bool> WriteSettingsAsync(JsonObject doc, PreferenceFile file) =>
-            inner is not null ? inner.WriteSettingsAsync(doc, file) : Task.FromResult(true);
-
-        public Task<IReadOnlyList<UserThemeFile>> ListThemesAsync() =>
-            inner is not null ? inner.ListThemesAsync() : Task.FromResult<IReadOnlyList<UserThemeFile>>([]);
-
-        public Task<string> WriteThemeAsync(string id, string text) =>
-            inner is not null ? inner.WriteThemeAsync(id, text) : Task.FromResult(string.Empty);
-
-        public Task DeleteThemeAsync(string id) =>
-            inner is not null ? inner.DeleteThemeAsync(id) : Task.CompletedTask;
-    }
 }
