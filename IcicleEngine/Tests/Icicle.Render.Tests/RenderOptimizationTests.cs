@@ -124,13 +124,6 @@ public sealed class RenderOptimizationTests
         public void Setup(IGraphBuilder graph, ViewContext view) => setup(graph, view);
     }
 
-    private static async Task<JsonNode?> CallRpcAsync(App app, string methodId, JsonObject? parameters = null)
-    {
-        var entry = app.Registry.GetEntry(InspectionMethodDefinition.Kind, methodId)
-            ?? throw new InvalidOperationException($"RPC method \"{methodId}\" is not registered.");
-        return await entry.Value.InvokeAsync(parameters ?? new JsonObject(), new InspectionContext(app, new InspectionConnection()));
-    }
-
     [Fact]
     public async Task VisibilityBufferSkipsUndrawnOpaqueCapacityAndSizesCullWorkFromPrimary()
     {
@@ -138,7 +131,7 @@ public sealed class RenderOptimizationTests
         var gpu = new RecordingGpu(rawGpu);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -298,7 +291,7 @@ public sealed class RenderOptimizationTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try

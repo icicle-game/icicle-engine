@@ -1126,7 +1126,7 @@ public static partial class RenderPlugin
                     screenLayouts)
                 {
                     ScreenOverlay = new ScreenOverlay(session, world, screenText, screenLayouts),
-                    IsStale = () => !string.Equals(feed.Cursor, steppedCursor, StringComparison.Ordinal),
+                    IsStale = () => feed.HasChangedSince(steppedCursor),
                 };
 
                 var renderer = new Renderer(world, session, pages, textures, state, async setup =>

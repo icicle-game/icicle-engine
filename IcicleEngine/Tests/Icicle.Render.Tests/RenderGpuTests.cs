@@ -39,13 +39,6 @@ public sealed class RenderGpuTests
         };
     }
 
-    private static async Task<JsonNode?> CallRpcAsync(App app, string methodId, JsonObject? parameters = null)
-    {
-        var entry = app.Registry.GetEntry(InspectionMethodDefinition.Kind, methodId)
-            ?? throw new InvalidOperationException($"RPC method \"{methodId}\" is not registered.");
-        return await entry.Value.InvokeAsync(parameters ?? new JsonObject(), new InspectionContext(app, new InspectionConnection()));
-    }
-
     /// <summary>A Host that gives a GPU and cannot write files.</summary>
     private sealed class ReadOnlyGpuHost(IGpu gpu) : IRenderHost
     {
@@ -61,7 +54,7 @@ public sealed class RenderGpuTests
     public async Task AHostThatCannotWriteFilesRefusesAScreenshotAndAThumbnailFile()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        await using var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new ReadOnlyGpuHost(gpu)));
+        await using var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: new ReadOnlyGpuHost(gpu)));
         await app.StartAsync();
         app.Assets.Create("icicle.mesh:test/cube.mesh", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
         app.Step(1.0 / 60.0);
@@ -105,7 +98,7 @@ public sealed class RenderGpuTests
     private static async Task<App> StartRenderAppAsync(TestGpuHost host, int width = 96, int height = 96)
     {
         var app = App.Create(new AppOptions(
-            Plugins: [RenderPlugins.Default],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default],
             Host: host));
         await app.StartAsync();
         await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = width, ["height"] = height });
@@ -420,7 +413,7 @@ public sealed class RenderGpuTests
                 """);
         }
         var source = new MemoryAssetSource("game.files", files);
-        await using var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default,
+        await using var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default,
             new PluginDefinition("game.level", register: [source])], Host: new TestGpuHost(gpu)));
         await app.StartAsync();
         await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
@@ -547,6 +540,7 @@ public sealed class RenderGpuTests
         }))!.AsObject();
         Assert.False(shotJson["likelyBlank"]!.GetValue<bool>());
         Assert.Null(shotJson["failedPipelines"]);
+        Assert.Null(shotJson["stale"]);
         Assert.Equal(96, shotJson["width"]!.GetValue<int>());
         Assert.Equal(96, shotJson["height"]!.GetValue<int>());
         Assert.NotNull(shotJson["preview"]?["base64"]?.GetValue<string>());
@@ -570,6 +564,16 @@ public sealed class RenderGpuTests
 
         var miss = await CallRpcAsync(app, "render.pick", new JsonObject { ["x"] = 2, ["y"] = 2 });
         Assert.Null(miss);
+
+        // What a write changed is drawn by the next Step; until then an answer from the last frame says so.
+        await CallRpcAsync(app, "world.mutate_components", new JsonObject
+        {
+            ["entity"] = "hero-cube",
+            ["components"] = new JsonObject { ["icicle.Transform"] = new JsonObject { ["translation"] = new JsonArray(0, 0, 0) } },
+        });
+        Assert.True((await CallRpcAsync(app, "render.pick", new JsonObject { ["x"] = 48, ["y"] = 48 }))!["stale"]!.GetValue<bool>());
+        app.Step(1.0 / 60.0);
+        Assert.Null((await CallRpcAsync(app, "render.pick", new JsonObject { ["x"] = 48, ["y"] = 48 }))!["stale"]);
 
         // 3. render.pick_rect finds cube.
         var rectRes = (await CallRpcAsync(app, "render.pick_rect", new JsonObject

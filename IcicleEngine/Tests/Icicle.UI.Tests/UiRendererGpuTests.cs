@@ -1163,15 +1163,6 @@ public sealed class UiRendererGpuTests
         public void Request() => Count++;
     }
 
-    private static async Task<JsonNode?> CallRpcAsync(App app, string methodId, JsonObject? parameters = null)
-    {
-        var entry = app.Registry.GetEntry(InspectionMethodDefinition.Kind, methodId)
-            ?? throw new InvalidOperationException($"RPC method \"{methodId}\" is not registered.");
-        return await entry.Value.InvokeAsync(
-            parameters ?? new JsonObject(),
-            new InspectionContext(app, new InspectionConnection()));
-    }
-
     [Fact]
     public async Task UiUsesUnscaledTimeDuringSlowMotionAndPause()
     {
@@ -1201,7 +1192,7 @@ public sealed class UiRendererGpuTests
         var host = new TestUiGpuHost(gpu, hostInput);
 
         var app = App.Create(new AppOptions(
-            Plugins: [RenderPlugins.Default, HostInputPlugin.Instance, UiPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, HostInputPlugin.Instance, UiPlugin.Plugin],
             Host: host));
         await app.StartAsync();
 
