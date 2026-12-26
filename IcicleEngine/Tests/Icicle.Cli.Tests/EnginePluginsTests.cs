@@ -76,4 +76,29 @@ public sealed class EnginePluginsTests : IDisposable
         Assert.True(code == 0, $"{stdout}{stderr.Dump()}");
         Assert.Equal(printed.ToJsonString(), await File.ReadAllTextAsync(_written));
     }
+
+    [Fact]
+    public async Task WithoutLeavesOutThePluginItNamesAndNoOther()
+    {
+        async Task<string?> RunAsync(params string[] without)
+        {
+            var stdout = new StringWriter();
+            await CliApp.RunAsync(
+                ["run", _root, "--frames", "1", .. without.SelectMany(static name => new[] { "--without", name })],
+                new CliIo(stdout, TextWriter.Null, TextReader.Null));
+            return JsonNode.Parse(stdout.ToString())!["errors"]!.AsArray().SingleOrDefault()?["message"]!.GetValue<string>();
+        }
+        async Task<string[]> ResourcesAsync() =>
+            [.. JsonNode.Parse(await File.ReadAllTextAsync(_written))!["resources"]!.AsArray().Select(static id => id!.GetValue<string>())];
+
+        // A Game without UI still gets the input frame.
+        Assert.Null(await RunAsync("icicle.ui"));
+        Assert.DoesNotContain("icicle.UiRuntime", await ResourcesAsync());
+        Assert.Contains("icicle.InputFrame", await ResourcesAsync());
+
+        Assert.Null(await RunAsync("icicle.ui", "icicle.hostInput"));
+        Assert.DoesNotContain("icicle.InputFrame", await ResourcesAsync());
+
+        Assert.Contains("\"icicle.hostInput\" was removed, but \"icicle.ui\" requires it.", await RunAsync("icicle.hostInput"), StringComparison.Ordinal);
+    }
 }
