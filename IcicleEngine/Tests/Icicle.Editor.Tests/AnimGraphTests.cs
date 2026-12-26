@@ -353,6 +353,21 @@ public sealed class AnimGraphTests
     }
 
     [Fact]
+    public async Task ANewGraphWhoseNameIsTakenGetsTheNextFreeNameAndLeavesTheOthers()
+    {
+        var (hero, _) = AnimGraphModel.WithAddedState(AnimGraphModel.DefaultGraph("icicle.animationClip:anims/idle.anim"), 0, "sprint");
+        var harness = CreateHarness(new Dictionary<string, AnimationGraphData>(StringComparer.Ordinal) { ["anims/hero.animgraph"] = hero });
+        var before = harness.Docs["anims/hero.animgraph"].ToJsonString();
+
+        var second = await harness.Registry.RunAsync("animgraph.new", new JsonObject { ["path"] = "anims/hero.animgraph" });
+        var third = await harness.Registry.RunAsync("animgraph.new", new JsonObject { ["path"] = "anims/hero" });
+
+        Assert.Equal("anims/hero-2.animgraph", second.Result!["path"]!.GetValue<string>());
+        Assert.Equal("anims/hero-3.animgraph", third.Result!["path"]!.GetValue<string>());
+        Assert.Equal(before, harness.Docs["anims/hero.animgraph"].ToJsonString());
+    }
+
+    [Fact]
     public async Task AnimGraphPanelFollowsTheGraphOfTheActiveEntitysController()
     {
         var hero = AnimGraphModel.DefaultGraph("icicle.animationClip:anims/idle.anim");
@@ -1626,6 +1641,8 @@ public sealed class AnimGraphTests
                 case "asset.write":
                 {
                     var path = p!["path"]!.GetValue<string>();
+                    if (p["create"]?.GetValue<bool>() == true && docs.ContainsKey(path))
+                        throw IcicleError.Conflict(path, "already exists");
                     docs[path] = (JsonObject)p["json"]!.DeepClone();
                     var gen = generations.GetValueOrDefault(path, 0L) + 1L;
                     generations[path] = gen;

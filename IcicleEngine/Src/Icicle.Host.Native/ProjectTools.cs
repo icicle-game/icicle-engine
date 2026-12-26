@@ -198,7 +198,7 @@ public static class ProjectIds
             });
             if (updated is not null && !string.Equals(updated, text, StringComparison.Ordinal))
             {
-                await store.WriteFileAsync(file, Encoding.UTF8.GetBytes(updated), cancellationToken).ConfigureAwait(false);
+                await store.WriteFileAsync(file, Encoding.UTF8.GetBytes(updated), cancellationToken: cancellationToken).ConfigureAwait(false);
                 rewritten.Add(file);
             }
         }
