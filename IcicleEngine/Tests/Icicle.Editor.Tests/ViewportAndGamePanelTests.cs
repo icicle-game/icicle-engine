@@ -226,6 +226,9 @@ public sealed class ViewportAndGamePanelTests
         surface = surf;
         CorePanelTestHarness.BuildTwoFrames(tree);
 
+        var fresh = panel.State();
+        Assert.Equal(("move", 0.5, 15.0, false), (fresh.Tool, fresh.Snap.Move.Step, fresh.Snap.Rotate.Step, fresh.Snap.Move.Enabled));
+
         // Read initial camera in Frame
         panel.Frame(Shown(0.016, 100.0));
         await Task.Delay(20);
@@ -360,14 +363,14 @@ public sealed class ViewportAndGamePanelTests
         CorePanelTestHarness.BuildTwoFrames(tree);
         Assert.Equal(cell.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
 
-        // Clicking tool-move with the mouse switches tools without pinning the bar open once the pointer leaves.
-        var moveBtn = tree.FindKey("tool-move")!;
-        var moveX = moveBtn.X + moveBtn.Width * 0.5;
-        var moveY = moveBtn.Y + moveBtn.Height * 0.5;
-        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 0, moveX, moveY, 0, 1));
-        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 0, moveX, moveY, 0, 0));
+        // Clicking tool-rotate with the mouse switches tools without pinning the bar open once the pointer leaves.
+        var button = tree.FindKey("tool-rotate")!;
+        var buttonX = button.X + button.Width * 0.5;
+        var buttonY = button.Y + button.Height * 0.5;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 0, buttonX, buttonY, 0, 1));
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 0, buttonX, buttonY, 0, 0));
         CorePanelTestHarness.BuildTwoFrames(tree);
-        Assert.Equal("move", panel.ActiveTool);
+        Assert.Equal("rotate", panel.ActiveTool);
 
         surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, cell.X + 300.0, cell.Y + 300.0, 0, 0));
         CorePanelTestHarness.BuildTwoFrames(tree);

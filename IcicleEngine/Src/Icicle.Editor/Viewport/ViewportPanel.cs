@@ -229,7 +229,7 @@ public sealed class ViewportPanel : IEditorPanel
     private readonly ViewportPanelOptions _options;
     private JsonObject _stored = [];
     private readonly CellState[] _cells = [new(), new(), new(), new()];
-    private readonly SnapAxis _snap = new(false, 1.0);
+    private readonly SnapAxis _snap = new(false, 0.5);
     private readonly SnapAxis _angleSnap = new(false, 15.0);
     private readonly ShowState _show = new();
     private readonly StatGroups _stats;
@@ -238,7 +238,7 @@ public sealed class ViewportPanel : IEditorPanel
     private readonly FrameStatsOverlay _gameStats;
 
     private string _lastFeedSignature = string.Empty;
-    private string _tool = "select";
+    private string _tool = "move";
     private GizmoSpace _space = GizmoSpace.World;
     private GizmoPivot _pivot = GizmoPivot.Center;
     private string _defaultMode = DefaultMode;
