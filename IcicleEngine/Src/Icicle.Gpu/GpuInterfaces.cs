@@ -38,6 +38,9 @@ public interface IGpuAdapter : IDisposable
     Task<IGpuDevice> RequestDeviceAsync(GpuDeviceDescriptor? descriptor = null);
 }
 
+/// <summary>
+/// A WebGPU device. Every adapter makes its objects from <see cref="GpuObject"/>, which says what using a disposed one does.
+/// </summary>
 public interface IGpuDevice : IDisposable
 {
     string Label { get; set; }
@@ -54,6 +57,7 @@ public interface IGpuDevice : IDisposable
     IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor);
     IGpuPipelineLayout CreatePipelineLayout(GpuPipelineLayoutDescriptor descriptor);
     IGpuBindGroup CreateBindGroup(GpuBindGroupDescriptor descriptor);
+    /// <summary>Mistakes in the code reach <see cref="IGpuShaderModule.GetCompilationInfoAsync"/> only, never an error scope or <see cref="UncapturedError"/>.</summary>
     IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor);
     IGpuComputePipeline CreateComputePipeline(GpuComputePipelineDescriptor descriptor);
     Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor);

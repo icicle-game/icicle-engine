@@ -482,18 +482,7 @@ public sealed class PipelineCache : IDisposable
             if (_disposed) throw new ObjectDisposedException(nameof(PipelineCache), SessionEnded);
             if (!_modules.TryGetValue(hash, out var cached))
             {
-                IGpuShaderModule made;
-                // Native devices push their own validation error scope inside CreateShaderModule to feed GetCompilationInfoAsync.
-                if (GpuUnwrap.Unwrap<IGpuDevice>(_device) is INativeGpuDevice)
-                {
-                    made = _device.CreateShaderModule(new GpuShaderModuleDescriptor { Code = shader.Code });
-                }
-                else
-                {
-                    _device.PushErrorScope(GpuErrorFilter.Validation);
-                    made = _device.CreateShaderModule(new GpuShaderModuleDescriptor { Code = shader.Code });
-                    _ = SuppressScopeAsync(_device.PopErrorScopeAsync());
-                }
+                var made = _device.CreateShaderModule(new GpuShaderModuleDescriptor { Code = shader.Code });
                 _modules.Add(hash, cached = new CachedModule(made));
             }
             cached.Builds++;
@@ -533,18 +522,6 @@ public sealed class PipelineCache : IDisposable
 
         if (errors is { Count: > 0 })
             throw new ShaderCompileException(errors);
-    }
-
-    private static async Task SuppressScopeAsync(Task<GpuError?> task)
-    {
-        try
-        {
-            await task.ConfigureAwait(false);
-        }
-        catch
-        {
-            // Device-loss errors surface through compilation info or pipeline creation.
-        }
     }
 
     private static IReadOnlyList<ShaderDiagnostic> DiagnosticsOf(Exception ex) =>
