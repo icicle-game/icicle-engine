@@ -527,7 +527,8 @@ public sealed partial class WorldOpBatch
         {
             oldTransformJson = ValueCodec.EncodeComponent(_world, CoreComponents.Transform, tfRec, ValueCodec.EncodeEntityId);
             var worldMat = TransformMath.CurrentGlobalMatrix(_world, entity);
-            var parentMat = parent.HasValue ? TransformMath.CurrentGlobalMatrix(_world, parent.Value) : [];
+            // A child of a parent without a Transform is placed as a root.
+            var parentMat = parent is { } p && _world.TryGet(p, CoreComponents.Transform, out _) ? TransformMath.CurrentGlobalMatrix(_world, p) : [];
             var local = TransformMath.TransformUnder(worldMat, parentMat);
             if (!local.HasValue)
                 throw IcicleError.InvalidParams($"{path}.parent", "cannot preserve world transform under a singular transform");

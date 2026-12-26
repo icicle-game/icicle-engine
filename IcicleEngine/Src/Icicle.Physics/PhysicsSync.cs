@@ -85,7 +85,7 @@ internal sealed class PhysicsSyncState
     public Dictionary<Entity, BodyDynamicProperties> VolumeOverrides { get; } = [];
     public bool HadVolumeOverrides { get; set; }
     public Dictionary<Entity, (Vector3 Acceleration, float Drag)> CharacterVolumeForces { get; } = [];
-    public List<PhysicsVolumes.ActivePhysicsVolume> ActiveVolumes { get; } = [];
+    public List<PlacedVolume<PhysicsVolumes.PhysicsVolumeData>> ActiveVolumes { get; set; } = [];
     public List<Entity> OrderedKinematics { get; } = [];
     public bool OwnsWorld { get; set; }
 

@@ -1946,19 +1946,11 @@ public sealed class WorldStreamingTests
         var markerMat = (float[])app.World.Get(marker, CoreComponents.GlobalTransform)!["matrix"]!;
         Assert.Equal(203f, markerMat[3], 3);
 
-        // 2. Direct ReadEntityMatrixInto parity with VolumeMath.MatrixOf for GlobalTransform-only and all-zero GlobalTransform entities.
+        // 2. An Entity with only a GlobalTransform is where that says, and at the origin while it is all zero.
         var gtOnly = app.World.Spawn(CoreComponents.GlobalTransform.Init(("matrix", TranslateMatrix(42f, -7f, 9f))));
         var zeroGtOnly = app.World.Spawn(CoreComponents.GlobalTransform.Init(("matrix", new float[12])));
-        var mat = new float[12];
-
-        WorldStreamingPlugin.ReadEntityMatrixInto(app.World, gtOnly, mat);
-        Assert.Equal(VolumeMath.MatrixOf(app.World, gtOnly), mat);
-        Assert.Equal(42f, mat[3]);
-
-        WorldStreamingPlugin.ReadEntityMatrixInto(app.World, zeroGtOnly, mat);
-        Assert.Equal(VolumeMath.MatrixOf(app.World, zeroGtOnly), mat);
-        Assert.Equal(1f, mat[0]);
-        Assert.Equal(0f, mat[3]);
+        Assert.Equal(TranslateMatrix(42f, -7f, 9f), TransformMath.CurrentGlobalMatrix(app.World, gtOnly));
+        Assert.Equal(TranslateMatrix(0f, 0f, 0f), TransformMath.CurrentGlobalMatrix(app.World, zeroGtOnly));
 
         // 3. Explicit GlobalTransform on StreamingSource and SubScene takes precedence over local Transform when Transform is not dirty.
         var source = app.World.Spawn(

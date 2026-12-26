@@ -744,7 +744,7 @@ Entity 相对父 Entity 的平移、旋转和缩放，2D 与 3D 共用同一个�
 _Avoid_: Transform2D, Position, Node2D
 
 **GlobalTransform**:
-由 Transform 沿 Hierarchy 传播得到的世界空间仿射变换，属于派生数据。
+由 Transform 沿 Hierarchy 传播得到的世界空间仿射变换，属于派生数据：两次 Step 之间的改动要到下一次传播才写进来，还没传播过的 Entity 是全零，运动中的 Rigid Body 是显示用的插值位姿。要问“这个 Entity 现在在哪”，用 `TransformMath.CurrentGlobalMatrix`，不直接读这个 Component。
 _Avoid_: World matrix, Model matrix, Absolute transform
 
 **Visibility**:
@@ -1180,7 +1180,7 @@ UI 树里一棵按依赖复用的子树：依赖没变时重建整棵树也直�
 _Avoid_: Memo, Component, Dirty region
 
 **Volume**:
-由实体挂载的共享三维空间区域（盒、球或沿 Y 轴的胶囊，亦可标记为无界），携带优先级、平滑过渡半径与通道掩码；不同子系统各自把领域组件组合到同一 Volume 上，按世界空间距离与优先级协同生效，而不再重复定义几何范围。
+由实体挂载的共享三维空间区域（盒、球或沿 Y 轴的胶囊，亦可标记为无界），携带优先级、平滑过渡半径与通道掩码；不同子系统各自把领域组件组合到同一 Volume 上，按世界空间距离与优先级协同生效，而不再重复定义几何范围。收集、按 `(priority, entity)` 排序和按权重混合只有 Core 里的一份（`VolumeMath.Collect` 与 `VolumeMath.Blend`）。
 _Avoid_: Zone, Region box, Bounding area
 
 **Trigger Volume**:

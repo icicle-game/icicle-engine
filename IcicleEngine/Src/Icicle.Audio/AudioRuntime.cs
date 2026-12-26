@@ -349,13 +349,7 @@ public sealed class AudioRuntime : IDisposable
             var listenerPos = bestListener is { } l
                 ? new Vector3(l.Position.X, l.Position.Y, l.Position.Z)
                 : Vector3.Zero;
-            busMult = AudioVolumes.EvaluateEntries(listenerPos, visit => audioVolumes.ForEach((e, row) =>
-            {
-                var av = AudioVolumeData.FromRecord(row.Read(AudioComponents.AudioVolume)!);
-                var vol = VolumeData.FromRecord(row.Read(VolumeComponents.Volume)!);
-                var m = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
-                visit(in av, in vol, m, e);
-            }));
+            busMult = AudioVolumes.EvaluateMultipliers(audioVolumes, listenerPos);
         }
 
         var mixerCopy = mixer;
@@ -698,8 +692,7 @@ public sealed class AudioRuntime : IDisposable
                 .ForEach((e, row) =>
                 {
                     var l = AudioListenerData.FromRecord(row.Read(AudioComponents.AudioListener)!);
-                    var m = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
-                    visit(in l, m, e);
+                    visit(in l, TransformMath.CurrentGlobalMatrix(world, e), e);
                 });
         });
 

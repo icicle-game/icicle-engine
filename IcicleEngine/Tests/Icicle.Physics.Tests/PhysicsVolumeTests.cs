@@ -111,6 +111,37 @@ public sealed class PhysicsVolumeTests
         Assert.InRange(ballY, 0.35f, 0.65f);
     }
     [Fact]
+    public async Task AVolumeCarriedByABodyPushesTheSameAtEveryFrameRate()
+    {
+        async Task<float[]> PushedTo(int framesPerStep)
+        {
+            await using var app = await StartAppAsync();
+            var w = app.World;
+            w.InsertResource(CoreResources.FixedTime, ("step", 1f / 64f), ("maxSteps", 4u));
+            var carrier = w.Spawn(
+                CoreComponents.Transform.Init(),
+                PhysicsComponents.RigidBody.Init(("kind", "dynamic"), ("gravityScale", 0f)),
+                PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", 0.1f)),
+                PhysicsComponents.Velocity.Init(("linear", new[] { 6f, 0f, 0f })));
+            w.Spawn(
+                CoreComponents.Transform.Init(),
+                CoreComponents.ChildOf.Init(("parent", carrier)),
+                VolumeComponents.Volume.Init(("shape", "sphere"), ("radius", 1f), ("blendRadius", 2f)),
+                PhysicsComponents.PhysicsVolume.Init(("force", new[] { 0f, 20f, 0f })));
+            var pushed = w.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 3f, 0f, 2f })),
+                PhysicsComponents.RigidBody.Init(("kind", "dynamic"), ("gravityScale", 0f)),
+                PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", 0.1f)));
+            for (var i = 0; i < 60 * framesPerStep; i++) app.Step(1.0 / 64.0 / framesPerStep);
+            return (float[])w.Get(pushed, CoreComponents.Transform)!["translation"]!;
+        }
+
+        var once = await PushedTo(framesPerStep: 1);
+        Assert.True(once[1] > 0.1f, $"The volume passed without pushing: {once[1]}.");
+        Assert.Equal(once, await PushedTo(framesPerStep: 4));
+    }
+
+    [Fact]
     public async Task PhysicsVolume_OverManyBodiesAndCharacters_StepsWithoutPerBodyAllocations()
     {
         await using var app = await StartAppAsync();

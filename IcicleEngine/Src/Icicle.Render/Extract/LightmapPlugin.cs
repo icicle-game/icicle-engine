@@ -255,7 +255,7 @@ public static class LightmapPlugin
             {
                 Id = e.Raw,
                 Mesh = baked,
-                World = VolumeMath.MatrixOf(world, e),
+                World = TransformMath.CurrentGlobalMatrix(world, e),
                 SectionMaterials = materials,
                 CastShadow = ls is null || GiResources.ReadBool(ls, "castShadow", true),
                 ReceiveLightmap = ls is null || GiResources.ReadBool(ls, "receiveLightmap", true),
@@ -270,7 +270,7 @@ public static class LightmapPlugin
             if (!vol.IsEnabled || vol.IsUnbound) return;
             var iv = row.Read(LightmapImportanceVolume)!;
             importance.Add(new LightmapImportanceRegion(
-                VolumeMath.VolumeWorldAabb(VolumeMath.MatrixOf(world, e), in vol),
+                VolumeMath.VolumeWorldAabb(TransformMath.CurrentGlobalMatrix(world, e), in vol),
                 GiResources.ReadFloat(iv, "texelScale", 1f),
                 GiResources.ReadFloat(iv, "probeSpacing", 0f)));
         });
@@ -484,6 +484,7 @@ public static class LightmapPlugin
             ctx.Query("renderers").ForEachChunk((chunk, from, to) =>
             {
                 var ents = chunk.Entities;
+                chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol);
                 var hasLm = chunk.TryGetColumn(BakedLightmap, out var lmCol);
                 ReadOnlySpan<uint> lmWords = hasLm ? lmCol.Words : default;
                 var lmStride = hasLm ? lmCol.StrideWords : 0;
@@ -521,7 +522,7 @@ public static class LightmapPlugin
 
                     if (probes is not null)
                     {
-                        var m = VolumeMath.MatrixOf(world, e);
+                        var m = TransformMath.CurrentGlobalMatrix(world, e, gtCol.Floats.Slice(r * gtCol.StrideWords, 12));
                         var sample = LightmapBaker.SampleProbeGrid(probes, (m[3], m[7], m[11]));
                         var p = PackLightmapParams(globalIntensity, hasProbe: true, hybrid: hybrid, bakedDirect: false);
                         if (instances.WriteLightmap(sl.First, sl.Count, 0u, p, sample.Irradiance.R, sample.Irradiance.G, sample.Irradiance.B, 1f))
