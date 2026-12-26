@@ -2035,16 +2035,24 @@ public sealed partial class AssetStore : IDisposable
         if (AssetId.MayHoldAssetId(norm, _authoredEndings))
             bytes = await WithIdAsync(norm, bytes, create, cancellationToken).ConfigureAwait(false);
         await WriteSourceAsync(norm, bytes, create, cancellationToken).ConfigureAwait(false);
-        RefreshIds();
-
-        // The id of any other file is in the one beside it, which the App may have to make.
-        if ((create || _assignIds) && IdHolderOf(norm) is { } holder && holder != norm && Index.HeldBy(norm) is null)
+        IReadOnlyList<AssetInfo> reloaded;
+        try
         {
-            var beside = Encoding.UTF8.GetBytes(await ReadTextOrEmptyAsync(holder, CancellationToken.None).ConfigureAwait(false));
-            await WriteSourceAsync(holder, await WithIdAsync(holder, beside, create: true, CancellationToken.None).ConfigureAwait(false)).ConfigureAwait(false);
             RefreshIds();
+            // The id of any other file is in the one beside it, which the App may have to make.
+            if ((create || _assignIds) && IdHolderOf(norm) is { } holder && holder != norm && Index.HeldBy(norm) is null)
+            {
+                var beside = Encoding.UTF8.GetBytes(await ReadTextOrEmptyAsync(holder, CancellationToken.None).ConfigureAwait(false));
+                await WriteSourceAsync(holder, await WithIdAsync(holder, beside, create, CancellationToken.None).ConfigureAwait(false)).ConfigureAwait(false);
+                RefreshIds();
+            }
         }
-        return FilesChanged([norm]);
+        finally
+        {
+            // The file is written, whatever became of the one beside it.
+            reloaded = FilesChanged([norm]);
+        }
+        return reloaded;
     }
 
     internal async Task WriteSourceAsync(string path, byte[] bytes, bool create = false, CancellationToken cancellationToken = default)

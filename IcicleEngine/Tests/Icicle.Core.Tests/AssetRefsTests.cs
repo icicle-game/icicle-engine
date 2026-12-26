@@ -161,6 +161,39 @@ public sealed class AssetRefsTests
     }
 
     [Fact]
+    public async Task WhatAFailedMoveCouldNotPutBackIsKnownWhereItIs()
+    {
+        var (app, client, disk) = await OpenAsync();
+        await using var _ = app;
+        disk.Fails.UnionWith(["assets/props/hero.model", "assets/set/box.mat"]);
+
+        var err = await RefusedAsync(client, "asset.move", new() { ["from"] = "assets/props", ["to"] = "assets/set" }, IcicleErrorCodes.BadState);
+
+        Assert.Contains("assets/set/box.mat", err.Message, StringComparison.Ordinal);
+        Assert.Equal("assets/set/box.mat", app.Assets.Index.PathOf("b111111111"));
+        Assert.Contains("assets/set/box.mat", app.Assets.FileChanges.ReadSince(0).Records);
+        Assert.NotNull(disk["assets/props/hero.model.import"]);
+    }
+
+    [Fact]
+    public async Task AFileWrittenWithoutTheIdBesideItIsLoadedAllTheSame()
+    {
+        var (app, client, disk) = await OpenAsync();
+        await using var _ = app;
+        var mesh = app.Assets.Load("game.mesh:assets/new.model#mesh");
+        await app.Assets.SettledAsync();
+        app.Step(0);
+        Assert.Equal(AssetState.Failed, app.Assets.GetState(mesh));
+        disk.Fails.Add("assets/new.model.import");
+
+        await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("asset.write", new JsonObject { ["path"] = "assets/new.model", ["text"] = "new", ["create"] = true }));
+
+        await app.Assets.SettledAsync();
+        app.Step(0);
+        Assert.Equal("new+one@1", app.Assets.GetData<string>(mesh));
+    }
+
+    [Fact]
     public async Task AnEditingSessionStartsThoughTheIdsItSawCannotBeKept()
     {
         var (app, _, disk) = await OpenAsync(assignIds: true, fails: AssetIndex.SeenFile);

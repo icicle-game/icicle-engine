@@ -310,6 +310,20 @@ public sealed class AssetWriteTests
         Assert.Equal(assignIds, app.Assets.Index.IdOf("assets/new.mat") is not null);
     }
 
+    [Theory]
+    [InlineData("assets/red.mat", "m111111111")]
+    [InlineData("assets/hero.model", "h222222222")]
+    public async Task AFileWrittenWhereOneWasLostHasItsAssetId(string path, string id)
+    {
+        var (app, client, _) = await StartAsync(assignIds: true);
+        await using var __ = app;
+        await client.CallAsync("asset.delete", new JsonObject { ["path"] = path });
+
+        await client.CallAsync("asset.write", new JsonObject { ["path"] = path, ["text"] = "" });
+
+        Assert.Equal(id, app.Assets.Index.IdOf(path));
+    }
+
     [Fact]
     public async Task ATextWhoseIdIsNoAssetIdIsRefused()
     {
