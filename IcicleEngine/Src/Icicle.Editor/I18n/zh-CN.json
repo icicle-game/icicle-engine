@@ -1453,6 +1453,7 @@
     "param5": "参数 5",
     "param6": "参数 6",
     "param7": "参数 7",
+    "setParams": "已设置的参数",
     "layerWeight": "层权重",
     "blendMode": "混合模式",
     "rootJoint": "根关节",
