@@ -237,7 +237,11 @@ public sealed partial class InspectorPanel : IEditorPanel
         _thumbnails = new AssetThumbnails(options.Main, options.Assets, Invalidate, sharedTexture: options.ThumbnailTexture);
     }
 
-    public Task CancelGesturesAsync() => _gestures.CancelAsync();
+    public Task CancelGesturesAsync()
+    {
+        _options.Fields.EndChoice();
+        return _gestures.CancelAsync();
+    }
 
     public void MarkStale() => _stale = true;
 
@@ -1627,10 +1631,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                 var isMixed = merged.IsMixed || merged.HasElementMix;
                 var refStr = !isMixed && JsonNodeHelpers.TryGetString(merged.Uniform, out var rs) && rs.Length > 0 ? rs : null;
                 var detailed = refStr is not null ? _options.Assets.ShownDetailed(refStr) : null;
-                var thumbRef = detailed?.Path is not null && !detailed.Missing
-                    ? AssetThumbnails.ReferenceFor(af.AssetKind, detailed.Path)
-                    : null;
-                var thumbImg = thumbRef is null ? null : _thumbnails.Get(thumbRef)?.ToImageSource();
+                var thumbImg = detailed is { Path: { } file, Missing: false } ? _thumbnails.Get(af.AssetKind, file)?.ToImageSource() : null;
                 return _options.Fields.Asset(ctx, new AssetFieldSpec(
                     Key: key,
                     Label: displayLabel,
@@ -2314,8 +2315,8 @@ public sealed partial class InspectorPanel : IEditorPanel
         }
         else if (isTexture || isEnvMap)
         {
-            var reference = $"{(isEnvMap ? "icicle.envMap" : "icicle.texture")}:{path}";
-            var thumb = _thumbnails.Get(reference);
+            var shownKind = isEnvMap ? "icicle.envMap" : "icicle.texture";
+            var thumb = _thumbnails.Get(shownKind, path);
             var list = new List<UiNode>(2);
             if (thumb is not null)
             {
@@ -2347,7 +2348,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                 if (!ReferenceEquals(_textureSize.Of, thumb))
                 {
                     _textureSize = (thumb, null);
-                    EditorAsync.Track(ReadTextureSizeAsync(reference, thumb), "inspector.texture_size");
+                    EditorAsync.Track(ReadTextureSizeAsync($"{shownKind}:{path}", thumb), "inspector.texture_size");
                 }
                 if (_textureSize.Text is { } size) list.Add(Padded(Caption(ctx, "texture-size", size, verbatim: true)));
             }

@@ -100,6 +100,7 @@ public sealed class ViewportPanel : IEditorPanel
     private static readonly UiColor CompassInk = new(0.05, 0.06, 0.08, 1.0);
     private static readonly UiColor GizmoCenterColor = new(0.95, 0.96, 0.98, 1.0);
 
+    private const string DefaultMode = "lit";
     private const double TurnRadPerPx = 0.005;
     private const double WheelDollyFactor = 0.15;
     private const double DragDollyFactor = 0.005;
@@ -155,11 +156,13 @@ public sealed class ViewportPanel : IEditorPanel
 
     private sealed class CellState
     {
-        public string Mode { get; set; } = "lit";
+        public string Mode { get; set; } = DefaultMode;
         public EditorCamera? Camera { get; set; }
         public EditorCamera? PerspectiveBackup { get; set; }
         public bool ReadingCamera { get; set; }
-        public bool Stale { get; set; } = true;
+
+        /// <summary>Whether the camera is the Edit one, taken because the Play App showed none to start from.</summary>
+        public bool Guessed { get; set; }
     }
 
     private sealed class SnapAxis
@@ -224,8 +227,9 @@ public sealed class ViewportPanel : IEditorPanel
     }
 
     private readonly ViewportPanelOptions _options;
+    private JsonObject _stored = [];
     private readonly CellState[] _cells = [new(), new(), new(), new()];
-    private readonly SnapAxis _snap = new(false, 1.0);
+    private readonly SnapAxis _snap = new(false, 0.5);
     private readonly SnapAxis _angleSnap = new(false, 15.0);
     private readonly ShowState _show = new();
     private readonly StatGroups _stats;
@@ -234,10 +238,10 @@ public sealed class ViewportPanel : IEditorPanel
     private readonly FrameStatsOverlay _gameStats;
 
     private string _lastFeedSignature = string.Empty;
-    private string _tool = "select";
+    private string _tool = "move";
     private GizmoSpace _space = GizmoSpace.World;
     private GizmoPivot _pivot = GizmoPivot.Center;
-    private string _defaultMode = "lit";
+    private string _defaultMode = DefaultMode;
     private double _defaultSpeed = CameraMath.DefaultSpeed;
     private int _count = 1;
     private int _focused;
@@ -277,9 +281,8 @@ public sealed class ViewportPanel : IEditorPanel
     private int _volumeFrameCounter;
     private (AppSession? App, long Version)? _lastVolumesStamp;
 
-    private EditorCamera?[] _savedEditCameras = new EditorCamera?[4];
-    private bool _hasSavedEditCameras;
-    private (int Count, int Focused, bool Flat) _savedEditCells = (1, 0, false);
+    /// <summary>During Play, the cells of the Edit App as they were.</summary>
+    private (CellState[] Cells, int Count, int Focused, bool Flat)? _edit;
 
     // Whether the cameras were read from a View that draws no 3D.
     private bool _flat;
@@ -338,45 +341,29 @@ public sealed class ViewportPanel : IEditorPanel
             play == PlayState.Running ? tokens.Color.Play.Running : tokens.Color.Play.Paused);
     }
 
-    /// <summary>Applies persisted <c>[viewport]</c> settings from <c>settings.toml</c>.</summary>
+    /// <summary>
+    /// Takes the <c>[viewport]</c> table of <c>settings.toml</c>, at start and after each edit of the file: only the keys that
+    /// differ from what was last read or written. A deleted key goes back to its default, and a value that is none is left out.
+    /// </summary>
     public void Configure(JsonObject settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        var table = settings["viewport"] as JsonObject;
-        if (table is null) return;
+        var (before, table) = (_stored, settings["viewport"] as JsonObject ?? []);
+        _stored = (JsonObject)table.DeepClone();
+        bool Changed(string key) => !JsonNode.DeepEquals(table[key], before[key]);
 
-        var changed = false;
-        if (JsonNodeHelpers.TryGetString(table["viewMode"], out var mode) && IsValidViewMode(mode))
+        foreach (var (flag, _) in ShowFlags)
+        {
+            if (Changed(flag) && JsonNodeHelpers.TryGetBool(table[flag] ?? DefaultShow(flag), out var shown)) SetShowFlag(flag, shown);
+        }
+        if (Changed("statGroups") && (table["statGroups"] ?? new StatGroups().ToJson()) is JsonArray groups) _stats.Load(groups);
+        if (Changed("viewMode") && JsonNodeHelpers.TryGetString(table["viewMode"] ?? DefaultMode, out var mode) && IsValidViewMode(mode))
         {
             _defaultMode = mode;
             foreach (var cell in _cells) cell.Mode = mode;
-            changed = true;
         }
-        if (JsonNodeHelpers.TryGetBool(table["grid"], out var grid)) { _show.Grid = grid; changed = true; }
-        if (JsonNodeHelpers.TryGetBool(table["gizmos"], out var gizmos)) { _show.Gizmos = gizmos; changed = true; }
-        if (JsonNodeHelpers.TryGetBool(table["outline"], out var outline)) { _show.Outline = outline; changed = true; }
-        if (JsonNodeHelpers.TryGetBool(table["stats"], out var stats)) { _show.Stats = stats; changed = true; }
-        if (table["statGroups"] is JsonArray groups) { _stats.Load(groups); changed = true; }
-        if (JsonNodeHelpers.TryGetDouble(table["cameraSpeed"], out var speed) && speed > 0.0)
-        {
+        if (Changed("cameraSpeed") && JsonNodeHelpers.TryGetDouble(table["cameraSpeed"] ?? CameraMath.DefaultSpeed, out var speed) && speed > 0.0)
             SetSpeed(speed);
-            changed = true;
-        }
-        if (changed) Bump();
-    }
-
-    /// <summary>Marks every cell's camera, gizmo cache, and volume cache as needing a fresh read.</summary>
-    public void MarkStale()
-    {
-        foreach (var cell in _cells)
-        {
-            cell.Camera = null;
-            cell.PerspectiveBackup = null;
-            cell.Stale = true;
-        }
-        _cachedGizmo = GizmoTargets.None;
-        _cachedBoxCenter = null;
-        MarkWorldChanged();
         Bump();
     }
 
@@ -389,27 +376,36 @@ public sealed class ViewportPanel : IEditorPanel
         _lastVolumesStamp = null;
     }
 
-    /// <summary>Resets transient session state when another Project opens.</summary>
+    /// <summary>Resets transient session state when another Project opens; its Scene gives the cameras.</summary>
     public Task OpenedAsync()
     {
         _gesture = null;
         ForgetShownWorld();
-        _hasSavedEditCameras = false;
-        _savedEditCameras = new EditorCamera?[4];
         _requestedUpscaling = null;
         _upscalingError = null;
         ClearTopLeftReveal();
         ClearTopLeftSurfaceFocus();
-        MarkStale();
+        foreach (var cells in _edit is { } edit ? new[] { _cells, edit.Cells } : [_cells])
+        {
+            for (var i = 0; i < cells.Length; i++) cells[i] = new CellState { Mode = cells[i].Mode };
+        }
+        Bump();
         return Task.CompletedTask;
     }
 
-    /// <summary>Rereads cameras and overlays when the shown App's World changed (all of them when <paramref name="components"/> is null).</summary>
+    /// <summary>Rereads the overlays when the shown App's World changed; the cameras stay where the user left them.</summary>
     public void WorldChanged(AppSession app, IReadOnlySet<string>? components)
     {
         if (!ReferenceEquals(app, App)) return;
-        if (components is null) MarkStale();
-        else MarkWorldChanged();
+        MarkWorldChanged();
+        if (components is not null) return;
+        _cachedGizmo = GizmoTargets.None;
+        _cachedBoxCenter = null;
+        foreach (var cell in _cells)
+        {
+            if (cell.Guessed) cell.Camera = null;
+        }
+        Bump();
     }
 
     /// <inheritdoc />
@@ -587,12 +583,11 @@ public sealed class ViewportPanel : IEditorPanel
                 if (i == 0 || _cells[0].Camera is null)
                 {
                     cell.ReadingCamera = true;
-                    EditorAsync.Track(ReadCameraAsync(i), "viewport.read_camera");
+                    EditorAsync.Track(ReadCameraAsync(i, cell), "viewport.read_camera");
                 }
                 else if (_cells[0].Camera is { } mainCam)
                 {
                     cell.Camera = CameraMath.Preset(mainCam, CellPresets[i - 1]);
-                    cell.Stale = false;
                     Bump();
                 }
             }
@@ -2570,7 +2565,7 @@ public sealed class ViewportPanel : IEditorPanel
 
     // ---- Camera Helpers ----
 
-    private async Task ReadCameraAsync(int index)
+    private async Task ReadCameraAsync(int index, CellState cell)
     {
         var targetApp = App;
         try
@@ -2601,14 +2596,17 @@ public sealed class ViewportPanel : IEditorPanel
                         if (rank == FlatRenderPaths.Length) break;
                     }
                 }
-                // A hidden Game panel turns main off during Play, so fall back to the cell's Edit camera.
+                // A hidden Game panel turns main off during Play, so fall back to the camera of the Edit cell in focus.
                 var cam = bestTransform is not null && bestProjection is not null
                     ? CameraMath.FromTransform(bestTransform, bestProjection) with { Speed = _defaultSpeed }
-                    : IsPlaying ? _savedEditCameras[index] : null;
+                    : _edit is { } edit ? edit.Cells[edit.Focused].Camera : null;
                 if (cam is not null)
                 {
                     if (bestTransform is not null) _flat = bestRank < FlatRenderPaths.Length;
-                    AdoptCamera(index, cam);
+                    // During Play the camera was read from main, so the viewport Window still needs it sent.
+                    if (!IsPlaying) WindowLeaseOf(index).AdoptView(cam);
+                    cell.Camera = cam;
+                    cell.Guessed = bestTransform is null;
                     Bump();
                 }
             }
@@ -2616,16 +2614,8 @@ public sealed class ViewportPanel : IEditorPanel
         catch (Exception ex) { EditorAsync.ReportIfUnexpected("viewport.read_camera", ex); }
         finally
         {
-            _cells[index].ReadingCamera = false;
+            cell.ReadingCamera = false;
         }
-    }
-
-    private void AdoptCamera(int index, EditorCamera camera)
-    {
-        // During Play the camera was read from main, so the viewport Window still needs it sent.
-        if (!IsPlaying) WindowLeaseOf(index).AdoptView(camera);
-        _cells[index].Camera = camera;
-        _cells[index].Stale = false;
     }
 
     private EditorCamera? FocusedCamera() => _cells[_focused].Camera;
@@ -2633,7 +2623,7 @@ public sealed class ViewportPanel : IEditorPanel
     private void SetCamera(int index, EditorCamera camera, bool rebuild = true)
     {
         _cells[index].Camera = camera;
-        _cells[index].Stale = false;
+        _cells[index].Guessed = false;
         if (rebuild) Bump();
         else _options.RequestFrame();
     }
@@ -2675,7 +2665,6 @@ public sealed class ViewportPanel : IEditorPanel
             {
                 cell.Camera = CameraMath.Preset(first, CellPresets[i - 1]);
                 cell.Mode = _defaultMode;
-                cell.Stale = false;
             }
         }
         _count = next;
@@ -2713,27 +2702,25 @@ public sealed class ViewportPanel : IEditorPanel
 
     // ---- Internal Helpers ----
 
-    // The Play App's single viewport cell starts from the game camera; the Edit cells and cameras wait for Stop.
+    // The Play App's single viewport cell starts from the game camera, in the View Mode of the cell in focus; the Edit cells wait for Stop.
     private void EnterPlay()
     {
-        for (var i = 0; i < 4; i++) _savedEditCameras[i] = _cells[i].Camera;
-        _hasSavedEditCameras = true;
-        _savedEditCells = (_count, _focused, _flat);
+        _edit = ([.. _cells], _count, _focused, _flat);
+        _cells[0] = new CellState { Mode = _cells[_focused].Mode };
         (_count, _focused) = (1, 0);
         ForgetShownWorld();
-        for (var i = 0; i < 4; i++) _cells[i].Stale = true;
         Bump();
     }
 
     private void LeavePlay()
     {
+        if (_edit is not { } edit) return;
+        _edit = null;
+        edit.Cells.CopyTo(_cells, 0);
+        (_count, _focused, _flat) = (edit.Count, edit.Focused, edit.Flat);
         ForgetShownWorld();
-        (_count, _focused, _flat) = _savedEditCells;
-        if (_hasSavedEditCameras)
-        {
-            for (var i = 0; i < 4; i++) _cells[i].Camera = _savedEditCameras[i] is { } camera ? camera with { Speed = _defaultSpeed } : null;
-            _hasSavedEditCameras = false;
-        }
+        // The fly speed is one for all, also when it was set during Play.
+        SetSpeed(_defaultSpeed);
         Bump();
     }
 
@@ -2755,7 +2742,7 @@ public sealed class ViewportPanel : IEditorPanel
     {
         if (!ReferenceEquals(session, App)) return;
         ForgetShownWorld();
-        MarkStale();
+        Bump();
     }
 
     private void InvalidateGizmoCache()
@@ -2855,6 +2842,7 @@ public sealed class ViewportPanel : IEditorPanel
 
     private void Remember(string key, JsonNode value)
     {
+        _stored[key] = value.DeepClone();
         if (_options.Preferences is { } prefs)
             EditorAsync.Track(prefs.WriteSettingAsync("viewport", key, value), $"viewport.save:{key}");
     }
@@ -2868,12 +2856,16 @@ public sealed class ViewportPanel : IEditorPanel
         _ => "statMemory",
     };
 
-    private bool GetShowFlag(string flag) => flag switch
+    private bool GetShowFlag(string flag) => ShownIn(_show, flag);
+
+    private static bool DefaultShow(string flag) => ShownIn(new ShowState(), flag);
+
+    private static bool ShownIn(ShowState show, string flag) => flag switch
     {
-        "grid" => _show.Grid,
-        "gizmos" => _show.Gizmos,
-        "outline" => _show.Outline,
-        _ => _show.Stats,
+        "grid" => show.Grid,
+        "gizmos" => show.Gizmos,
+        "outline" => show.Outline,
+        _ => show.Stats,
     };
 
     private void SetShowFlag(string flag, bool value)

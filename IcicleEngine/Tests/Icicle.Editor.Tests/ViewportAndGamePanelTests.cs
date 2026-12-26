@@ -226,6 +226,9 @@ public sealed class ViewportAndGamePanelTests
         surface = surf;
         CorePanelTestHarness.BuildTwoFrames(tree);
 
+        var fresh = panel.State();
+        Assert.Equal(("move", 0.5, 15.0, false), (fresh.Tool, fresh.Snap.Move.Step, fresh.Snap.Rotate.Step, fresh.Snap.Move.Enabled));
+
         // Read initial camera in Frame
         panel.Frame(Shown(0.016, 100.0));
         await Task.Delay(20);
@@ -360,14 +363,14 @@ public sealed class ViewportAndGamePanelTests
         CorePanelTestHarness.BuildTwoFrames(tree);
         Assert.Equal(cell.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
 
-        // Clicking tool-move with the mouse switches tools without pinning the bar open once the pointer leaves.
-        var moveBtn = tree.FindKey("tool-move")!;
-        var moveX = moveBtn.X + moveBtn.Width * 0.5;
-        var moveY = moveBtn.Y + moveBtn.Height * 0.5;
-        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 0, moveX, moveY, 0, 1));
-        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 0, moveX, moveY, 0, 0));
+        // Clicking tool-rotate with the mouse switches tools without pinning the bar open once the pointer leaves.
+        var button = tree.FindKey("tool-rotate")!;
+        var buttonX = button.X + button.Width * 0.5;
+        var buttonY = button.Y + button.Height * 0.5;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 0, buttonX, buttonY, 0, 1));
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 0, buttonX, buttonY, 0, 0));
         CorePanelTestHarness.BuildTwoFrames(tree);
-        Assert.Equal("move", panel.ActiveTool);
+        Assert.Equal("rotate", panel.ActiveTool);
 
         surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, cell.X + 300.0, cell.Y + 300.0, 0, 0));
         CorePanelTestHarness.BuildTwoFrames(tree);
@@ -497,7 +500,7 @@ public sealed class ViewportAndGamePanelTests
         Assert.Equal(0, panel.FocusedCell);
         AssertTopLeftCollapsed(tree, 0);
 
-        // OpenedAsync() clears keyboard focus on UiSurface and bumps Version once (via MarkStale).
+        // OpenedAsync() clears keyboard focus on UiSurface and bumps Version once.
         surface.Focus(tree.FindKey("tool-move")!.Id, UiInputModality.Keyboard);
         CorePanelTestHarness.BuildTwoFrames(tree);
         Assert.Equal(tree.FindKey("viewport-cell-0")!.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
@@ -832,7 +835,7 @@ public sealed class ViewportAndGamePanelTests
         // Splitting to 2 cells and clearing cell cameras adopts preset on cell 1 without stale boundaries.
         Assert.True((await registry.RunAsync("viewport.cells", new JsonObject { ["count"] = 2 }, CommandSource.Protocol)).Ok);
         nowMs = 1000.0;
-        panel.MarkStale();
+        await panel.OpenedAsync();
         CorePanelTestHarness.BuildTwoFrames(tree);
         panel.Frame(Shown(0.016, 1000.0));
         await WaitUntilAsync(() => panel.State().Viewports[0].Camera is not null);
@@ -843,7 +846,7 @@ public sealed class ViewportAndGamePanelTests
         // Without 3D views, selects icicle.2d over icicle.ui and preserves negative orthographic near (-1000..1000).
         only2d = true;
         nowMs = 2000.0;
-        panel.MarkStale();
+        await panel.OpenedAsync();
         panel.Frame(Shown(0.016, 2000.0));
         await WaitUntilAsync(() => panel.State().Viewports[0].Camera is not null);
         var ortho = panel.State().Viewports[0].Camera!;
@@ -1150,6 +1153,96 @@ public sealed class ViewportAndGamePanelTests
         Assert.Contains(layers, static p => p["layer"]!.GetValue<string>() == "editor.gizmo:main" && p["shapes"]!.AsArray().Count > 0);
         Assert.Contains(layers, static p => p["layer"]!.GetValue<string>() == "editor.volumes:main" && p["shapes"]!.AsArray().Count > 0);
         Assert.All(layers, static p => Assert.Equal("main", p["windows"]!.AsArray().Single()!.GetValue<string>()));
+    }
+
+    [Fact]
+    public async Task TheCamerasStayWhereTheyWereWhenTheAppIsReplacedAndAreReadAgainForAnotherProject()
+    {
+        var (rig, panel) = await ShowZoneAsync();
+        await using var _ = rig;
+        string[] Cameras() => [.. panel.State().Viewports.Select(static v => v.ToJson()["camera"]?.ToJsonString() ?? "none")];
+        var ofTheScene = Cameras()[0];
+        await rig.RunAsync("viewport.set-camera", new JsonObject { ["translation"] = new JsonArray(1, 2, 3) });
+        await rig.RunAsync("viewport.cells", new JsonObject { ["count"] = 2 });
+        await rig.RunAsync("viewport.focus-cell", new JsonObject { ["cell"] = 1 });
+        await rig.RunAsync("viewport.view", new JsonObject { ["view"] = "perspective" });
+        await rig.RunAsync("viewport.set-camera", new JsonObject { ["translation"] = new JsonArray(4, 5, 6), ["rotation"] = new JsonArray(0, 0, 0, 1) });
+        var perspective = Cameras();
+        await rig.RunAsync("viewport.view", new JsonObject { ["view"] = "top" });
+        await rig.SettleAsync();
+        var before = Cameras();
+
+        rig.Calls.Clear();
+        await rig.ReplaceAsync();
+        await rig.SettleAsync();
+        Assert.Equal(before, Cameras());
+        Assert.Equal(["main", "viewport-2"], rig.Sent("render.set_view_override").Select(static p => p["window"]!.GetValue<string>()));
+        await rig.RunAsync("viewport.view", new JsonObject { ["view"] = "perspective" });
+        Assert.Equal(perspective, Cameras());
+
+        await rig.DoAsync(panel.OpenedAsync);
+        await rig.SettleAsync();
+        Assert.Equal(ofTheScene, Cameras()[0]);
+        Assert.DoesNotContain(perspective[1], Cameras());
+    }
+
+    [Fact]
+    public async Task PlayTakesTheViewModeOfTheFocusedCellAndStopGivesTheCellsBackAsTheyWere()
+    {
+        var (rig, panel) = await ShowZoneAsync();
+        await using var _ = rig;
+        async Task ModeAsync(string mode) => await rig.RunAsync("viewport.view-mode", new JsonObject { ["mode"] = mode });
+        async Task ViewAsync(string view) => await rig.RunAsync("viewport.view", new JsonObject { ["view"] = view });
+        string[] Cells() => [.. panel.State().Viewports.Select(static v => v.ToJson().ToJsonString())];
+        await rig.RunAsync("viewport.cells", new JsonObject { ["count"] = 2 });
+        await rig.RunAsync("viewport.focus-cell", new JsonObject { ["cell"] = 1 });
+        await ViewAsync("perspective");
+        await rig.RunAsync("viewport.set-camera", new JsonObject { ["translation"] = new JsonArray(4, 5, 6) });
+        await ModeAsync("wireframe");
+        var perspective = Cells();
+        await ViewAsync("top");
+        await rig.SettleAsync();
+        var before = Cells();
+
+        await rig.PlayAsync();
+        Assert.Equal("wireframe", Assert.Single(panel.State().Viewports).Mode);
+        await ModeAsync("normals");
+        await rig.PlayAsync();
+        Assert.Equal(before, Cells());
+        await ViewAsync("perspective");
+        Assert.Equal(perspective, Cells());
+    }
+
+    [Fact]
+    public async Task AnEditOfTheSettingsFileChangesOnlyWhatItChangedAndADeletedKeyGoesBackToItsDefault()
+    {
+        var (rig, panel) = await ShowZoneAsync();
+        await using var _ = rig;
+        (string Mode, double Speed, bool Grid, bool Outline) Now()
+        {
+            var state = panel.State();
+            return (state.Viewports[0].Mode, state.Viewports[0].Camera!.Speed, state.Show.Grid, state.Show.Outline);
+        }
+        var standard = Now();
+        void Edit(string viewport) => rig.Run(() => panel.Configure(JsonNode.Parse($$"""{"viewport":{{viewport}}}""")!.AsObject()));
+
+        Edit("""{"viewMode":"wireframe","cameraSpeed":9,"grid":false}""");
+        Assert.Equal(("wireframe", 9.0, false, true), Now());
+
+        // What the Panel wrote itself comes back with the next edit from outside.
+        await rig.RunAsync("viewport.view-mode", new JsonObject { ["mode"] = "normals" });
+        await rig.RunAsync("viewport.cells", new JsonObject { ["count"] = 2 });
+        await rig.RunAsync("viewport.focus-cell", new JsonObject { ["cell"] = 1 });
+        await rig.RunAsync("viewport.view-mode", new JsonObject { ["mode"] = "lit" });
+        Edit("""{"viewMode":"lit","cameraSpeed":9,"grid":false,"outline":false}""");
+        Assert.Equal(("normals", 9.0, false, false), Now());
+
+        // A value that is none is left out.
+        Edit("""{"viewMode":"none","cameraSpeed":-1,"grid":3,"outline":false}""");
+        Assert.Equal(("normals", 9.0, false, false), Now());
+
+        Edit("{}");
+        Assert.Equal(standard, Now());
     }
 
     private static IEnumerable<string> WindowsOf(JsonObject? p)

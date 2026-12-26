@@ -89,7 +89,6 @@ public sealed partial class AssetsPanel : IEditorPanel
     private IReadOnlyList<AssetEntry>? _cachedEntries;
 
     public int Version => _version;
-    public IAssetThumbnails Thumbnails => _thumbnails;
 
     public AssetsPanel(AssetsPanelOptions options)
     {
@@ -634,17 +633,7 @@ public sealed partial class AssetsPanel : IEditorPanel
                 if (targets.Count == 0)
                     throw new InvalidOperationException("Requires at least one asset path to duplicate.");
                 var copies = new List<string>(targets.Count);
-                foreach (var from in targets)
-                {
-                    var to = FreePath(from);
-                    await ctx.CallAsync(PanelCatalog.EditedApp, "asset.copy", new JsonObject
-                    {
-                        ["from"] = from,
-                        ["to"] = to,
-                    });
-                    await _assets.RelistAsync();
-                    copies.Add(to);
-                }
+                foreach (var from in targets) copies.Add(await _assets.DuplicateAsync(from));
                 Select(SelectionOps.Of(copies, comparer: StringComparer.Ordinal));
                 return new JsonObject { ["paths"] = JsonUtil.StringArray(copies) };
             })
@@ -1447,8 +1436,7 @@ public sealed partial class AssetsPanel : IEditorPanel
     {
         var t = ctx.Tokens;
         var type = e.Folder ? null : _assets.KindLookOf(e.Kind);
-        var refStr = e.Folder ? null : AssetThumbnails.ReferenceFor(e.Kind, e.Path);
-        var image = refStr is null ? null : _thumbnails.Get(refStr);
+        var image = e.Folder ? null : _thumbnails.Get(e.Kind, e.Path);
         var selected = _selection.Contains(e.Path, StringComparer.Ordinal);
 
         var thumbKids = new List<UiNode>(3)

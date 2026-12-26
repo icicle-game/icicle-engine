@@ -414,17 +414,26 @@ public sealed partial class AssetCatalogue : IAssetFileSource
     /// Writes a new file with <paramref name="json"/>, or with what <paramref name="text"/> makes of its path, under the first of
     /// <see cref="NamesLike"/> no file has. Answers that path, once it is listed.
     /// </summary>
-    public async Task<string> CreateAsync(string path, JsonObject? json = null, Func<string, string>? text = null)
+    public Task<string> CreateAsync(string path, JsonObject? json = null, Func<string, string>? text = null) => TakeNameAsync(path, free =>
+    {
+        var file = new JsonObject { ["path"] = free, ["create"] = true };
+        if (json is not null) file["json"] = json.DeepClone();
+        if (text is not null) file["text"] = text(free);
+        return _main.CallAsync("asset.write", file);
+    });
+
+    /// <summary>Copies a file to the first of its <see cref="NamesLike"/> no file has. Answers that path, once it is listed.</summary>
+    public Task<string> DuplicateAsync(string path) => TakeNameAsync(path, free =>
+        _main.CallAsync("asset.copy", new JsonObject { ["from"] = path, ["to"] = free }));
+
+    private async Task<string> TakeNameAsync(string path, Func<string, Task> make)
     {
         foreach (var free in NamesLike(path))
         {
             if (_all.Contains(free)) continue;
-            var file = new JsonObject { ["path"] = free, ["create"] = true };
-            if (json is not null) file["json"] = json.DeepClone();
-            if (text is not null) file["text"] = text(free);
             try
             {
-                await _main.CallAsync("asset.write", file);
+                await make(free);
             }
             catch (IcicleError taken) when (taken.Code == IcicleErrorCodes.Conflict)
             {

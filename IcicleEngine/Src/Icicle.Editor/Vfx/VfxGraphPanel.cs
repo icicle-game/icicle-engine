@@ -445,6 +445,7 @@ public sealed class VfxGraphPanel : IEditorPanel
     public Task CancelGesturesAsync()
     {
         DropGesture();
+        _options.Fields.EndChoice();
         return _gestures.CancelAsync();
     }
 

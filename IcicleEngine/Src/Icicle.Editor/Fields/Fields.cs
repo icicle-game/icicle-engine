@@ -840,8 +840,14 @@ public sealed class EditorFields
     public void EndEdit(string panel)
     {
         _options.Surface()?.EndText(panel);
-        CloseColor(revert: false);
+        EndChoice();
     }
+
+    /// <summary>
+    /// Closes the color popover and keeps what was chosen in it. To be called before the gestures of the fields are
+    /// cancelled: a choice is made when its slider is let go of, though its gesture lasts until the popover closes.
+    /// </summary>
+    public void EndChoice() => CloseColor(revert: false);
 
     public UiNode Asset(BuildContext ctx, AssetFieldSpec spec)
     {

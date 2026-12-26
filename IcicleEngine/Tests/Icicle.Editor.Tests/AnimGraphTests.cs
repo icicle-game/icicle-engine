@@ -809,6 +809,29 @@ public sealed class AnimGraphTests
         await PickAsync(null, before);
     }
 
+    [Theory]
+    [InlineData("add-state", """{ "name": "jump" }""")]
+    [InlineData("add-transition", """{ "from": "run", "to": "run" }""")]
+    [InlineData("delete", """{ "transition": 0 }""")]
+    [InlineData("delete", """{ "states": ["run"] }""")]
+    [InlineData("delete", "{}")]
+    [InlineData("set-default-state", """{ "state": "run" }""")]
+    public async Task ACommandWhoseWriteFailsFailsAndChangesNothing(string command, string args)
+    {
+        await using var rig = await Rig.OpenAsync(AnimGraphModel.DefaultGraph(Idle));
+        var idle = rig.Graph().States[0].Name;
+        await rig.RunAsync("animgraph.add-transition", new JsonObject { ["from"] = AnimGraphModel.AnyStateId, ["to"] = idle });
+        await rig.RunAsync("animgraph.add-state", new JsonObject { ["name"] = "run" });
+        var (before, undo) = (rig.Apps.Text(Hero), rig.Apps.Undo.Depth);
+
+        rig.Apps.Refused = "asset.write";
+        var refused = await rig.Apps.TryAsync($"animgraph.{command}", JsonNode.Parse(args)!.AsObject());
+
+        Assert.False(refused.Ok);
+        Assert.Contains("Refused by the App.", refused.Message, StringComparison.Ordinal);
+        Assert.Equal((before, undo), (rig.Apps.Text(Hero), rig.Apps.Undo.Depth));
+    }
+
     [Fact]
     public async Task AStateWithAReferenceToAnotherKindIsRefusedAndNothingIsWritten()
     {

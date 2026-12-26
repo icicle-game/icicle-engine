@@ -893,14 +893,14 @@ public static class EditorPlugin
         {
             _ = config;
             _ = cancellationToken;
-            var settingsTask = ReadPrefsOrEmptyAsync(PreferenceFile.Settings);
-            var historyTask = ReadPrefsOrEmptyAsync(PreferenceFile.History);
+            var settingsTask = ReadPrefsAsync(PreferenceFile.Settings);
+            var historyTask = ReadPrefsAsync(PreferenceFile.History);
             var shortcutsTask = _shortcuts.LoadAsync();
             await Task.WhenAll(settingsTask, historyTask, shortcutsTask);
 
-            var settings = await settingsTask;
+            var settings = await settingsTask ?? [];
             var history = await historyTask;
-            if (history["palette"] is JsonObject paletteTable && paletteTable["recent"] is JsonArray ids)
+            if (history?["palette"] is JsonObject paletteTable && paletteTable["recent"] is JsonArray ids)
             {
                 var recent = new List<string>(ids.Count);
                 foreach (var item in ids)
@@ -910,8 +910,7 @@ public static class EditorPlugin
                 }
                 _recent = recent;
             }
-            if (settings.Count > 0)
-                Configure(settings);
+            Configure(settings);
 
             _redraw = () => ctx.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
 
@@ -1418,26 +1417,26 @@ public static class EditorPlugin
             }
         }
 
-        private async Task<JsonObject> ReadPrefsOrEmptyAsync(PreferenceFile file)
+        // Nothing of a file that cannot be read.
+        private async Task<JsonObject?> ReadPrefsAsync(PreferenceFile file)
         {
-            if (_options.Preferences is null) return new JsonObject();
+            if (_options.Preferences is null) return null;
             try { return await _options.Preferences.ReadSettingsAsync(file); }
             catch (Exception ex)
             {
                 EditorAsync.ReportIfUnexpectedParseOrIo("prefs.read", ex);
-                return new JsonObject();
+                return null;
             }
         }
 
         private async Task ReloadPreferencesAsync(IUserPreferenceStore store)
         {
-            var settingsTask = ReadPrefsOrEmptyAsync(PreferenceFile.Settings);
+            var settingsTask = ReadPrefsAsync(PreferenceFile.Settings);
             await Task.WhenAll(settingsTask, _shortcuts.LoadAsync(), _layouts.LoadAsync());
             var settings = await settingsTask;
-            var hasSettings = settings.Count > 0;
-            if (hasSettings)
+            if (settings is not null)
                 Configure(settings);
-            await _appearance.LoadAsync(hasSettings ? settings : null);
+            await _appearance.LoadAsync(settings);
         }
 
         private void Configure(JsonObject settings)
