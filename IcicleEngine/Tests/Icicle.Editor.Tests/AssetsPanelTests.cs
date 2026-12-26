@@ -228,7 +228,8 @@ internal static class CorePanelTestHarness
         ISelectionStore selection,
         Func<string, string, JsonObject?, Task<JsonNode?>> call) : IEditorServices
     {
-        public List<string> Statuses { get; private init; } = [];
+        public List<Func<MessageCatalog, string>> Receipts { get; private init; } = [];
+        public IReadOnlyList<string> Statuses => [.. Receipts.Select(static r => r(MessageCatalog.EnUs))];
         public List<EditorToast> Toasts { get; private init; } = [];
         public Func<InputBoxSpec, string?>? OnInputBox { get; set; }
         public Func<object, (bool Picked, object? Value)>? OnQuickPick { get; set; }
@@ -239,7 +240,7 @@ internal static class CorePanelTestHarness
         /// <summary>The same services for a command that starts while the Editor shows <paramref name="app"/>.</summary>
         public StubServices For(string app) => new(selection, call)
         {
-            World = app, Statuses = Statuses, Toasts = Toasts, OnInputBox = OnInputBox, OnQuickPick = OnQuickPick,
+            World = app, Receipts = Receipts, Toasts = Toasts, OnInputBox = OnInputBox, OnQuickPick = OnQuickPick,
         };
 
         public Task<JsonNode?> CallAsync(string appId, string method, JsonObject? parameters = null) =>
@@ -255,7 +256,7 @@ internal static class CorePanelTestHarness
         }
         public Task<string?> InputBoxAsync(InputBoxSpec spec) =>
             Task.FromResult(OnInputBox?.Invoke(spec));
-        public void Status(Func<MessageCatalog, string> receipt) => Statuses.Add(receipt(MessageCatalog.EnUs));
+        public void Status(Func<MessageCatalog, string> receipt) => Receipts.Add(receipt);
         public void Toast(EditorToast toast) => Toasts.Add(toast);
     }
 
@@ -376,46 +377,6 @@ internal static class CorePanelTestHarness
         var crc = new byte[4];
         WriteBe32(crc, 0, 0);
         s.Write(crc);
-    }
-
-    internal static JsonObject DefaultAssetKindsResponse() => new()
-    {
-        ["kinds"] = new JsonArray(
-            new JsonObject { ["id"] = "icicle.scene", ["extensions"] = new JsonArray(".scene") },
-            new JsonObject { ["id"] = "icicle.material", ["extensions"] = new JsonArray(".material") },
-            new JsonObject { ["id"] = "icicle.vfx", ["extensions"] = new JsonArray(".vfx") },
-            new JsonObject { ["id"] = "icicle.animation", ["extensions"] = new JsonArray(".anim") },
-            new JsonObject { ["id"] = "icicle.script", ["extensions"] = new JsonArray(".cs") }),
-    };
-
-    internal static JsonObject DefaultAssetImportersResponse() => new()
-    {
-        ["importers"] = new JsonArray(
-            new JsonObject
-            {
-                ["id"] = "icicle.gltf",
-                ["extensions"] = new JsonArray(".glb", ".gltf"),
-                ["produces"] = new JsonArray("icicle.mesh", "icicle.material"),
-            },
-            new JsonObject
-            {
-                ["id"] = "icicle.image",
-                ["extensions"] = new JsonArray(".png", ".jpg"),
-                ["produces"] = new JsonArray("icicle.texture"),
-            }),
-    };
-
-    internal static JsonObject AssetListResponse(IEnumerable<string> paths, IReadOnlyDictionary<string, string>? ids = null)
-    {
-        var arr = new JsonArray();
-        foreach (var p in paths)
-        {
-            var obj = new JsonObject { ["path"] = p };
-            if (ids is not null && ids.TryGetValue(p, out var id))
-                obj["id"] = id;
-            arr.Add((JsonNode)obj);
-        }
-        return new JsonObject { ["files"] = arr };
     }
 }
 

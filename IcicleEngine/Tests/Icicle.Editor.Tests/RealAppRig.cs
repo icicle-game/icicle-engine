@@ -41,7 +41,7 @@ internal sealed class RealAppRig : IAsyncDisposable
             all.GetEntries(kind).Where(e => core.GetEntry(kind, e.Id) is null).Select(e => kind.Define(e.Value));
         return new PluginDefinition("icicle.withoutGpu", register:
         [
-            .. New(ComponentDefinition.Kind), .. New(AssetKindDefinition.Kind), .. New(ImporterDefinition.Kind),
+            .. New(ComponentDefinition.Kind), .. New(ResourceDefinition.Kind), .. New(AssetKindDefinition.Kind), .. New(ImporterDefinition.Kind),
             .. New(MaterialMapperDefinition.Kind), .. New(ShadingModelDefinition.RegistryKind), RenderPlugin.ShadingModelsMethod, BoundsMethod.Definition,
         ]);
     });
