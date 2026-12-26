@@ -1059,9 +1059,12 @@ public sealed class UiSurface
             _scrollbarDrag = Tree.PressScrollbar(e.X, e.Y);
             if (_scrollbarDrag is not null) return true;
         }
+        // A press in the window closes every overlay; one in a modal dialog, those the dialog opened.
+        var root = path.Count > 0 ? path[^1] : null;
         var overlays = Overlays();
-        var target = path.Count > 0 ? path[0] : null;
-        if (overlays.Count > 0 && !(target is not null && RootOf(target).Layer != UiLayer.Base))
+        if (root?.Node.Portal?.Modal == true) overlays.RemoveAll(o => o.Node.Portal!.Modal || o.TreeOrder < root.TreeOrder);
+        else if (root is not null && root.Layer != UiLayer.Base) overlays.Clear();
+        if (overlays.Count > 0)
         {
             for (var i = overlays.Count - 1; i >= 0; i--)
             {

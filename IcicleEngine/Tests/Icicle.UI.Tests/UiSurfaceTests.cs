@@ -1033,6 +1033,46 @@ public sealed class UiSurfaceTests
     }
 
     [Fact]
+    public void APressInAModalDismissesOnlyWhatIsOpenAboveIt()
+    {
+        var told = new List<string>();
+        var tree = new UiTree(new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = 300, Height = 200 },
+            Children =
+            [
+                Overlay("below", 0),
+                Overlay("dialog", 50, modal: true),
+                Overlay("list", 100),
+            ],
+        }, 300, 200);
+        tree.Layout();
+        var surface = new UiSurface(tree);
+
+        Press(110);
+        Assert.Equal(["click list"], told);
+        told.Clear();
+        Press(60);
+        Assert.Equal(["dismiss list: Outside"], told);
+
+        UiNode Overlay(string key, double top, bool modal = false) => new()
+        {
+            Key = key,
+            Role = UiRole.Button,
+            Style = new UiStyle { Position = PositionMode.Absolute, Left = 0, Top = top, Width = 100, Height = 40 },
+            Portal = new UiPortal(UiLayer.Overlay, Modal: modal, OnDismiss: reason => told.Add($"dismiss {key}: {reason}")),
+            OnClick = _ => told.Add($"click {key}"),
+        };
+
+        void Press(double y)
+        {
+            Assert.True(surface.Dispatch(Ptr(PointerPhase.Down, 10, y, 0, 1)));
+            surface.Dispatch(Ptr(PointerPhase.Up, 10, y, 0, 0));
+        }
+    }
+
+    [Fact]
     public void RemainingCompositeRolesSupportWrappingAndBothAxes()
     {
         var tree = new UiTree(new UiNode
