@@ -393,12 +393,12 @@ public sealed class UiSurface
     }
 
     /// <summary>
-    /// Ends the inline edit under way in <paramref name="panel"/> as leaving the field does; the field keeps the focus.
+    /// Ends the inline edit under way, or only one in <paramref name="panel"/>, as leaving the field does; the field keeps the focus.
     /// Typing in a field without <see cref="UiTextInput.OnCommit"/>, like a filter, goes on.
     /// </summary>
-    public void EndText(string panel)
+    public void EndText(string? panel = null)
     {
-        if (_text is { Commits: true } && string.Equals(FocusedPanel(), panel, StringComparison.Ordinal)) LeaveText();
+        if (_text is { Commits: true } && (panel is null || string.Equals(FocusedPanel(), panel, StringComparison.Ordinal))) LeaveText();
     }
 
     /// <summary>Visual text for a text input node, including inline IME preedit when composing.</summary>

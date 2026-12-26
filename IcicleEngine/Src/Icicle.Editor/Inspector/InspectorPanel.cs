@@ -992,13 +992,10 @@ public sealed partial class InspectorPanel : IEditorPanel
         if (lastSel is not null && string.Equals(asset, lastAsset, StringComparison.Ordinal) && locked == lastLocked &&
             (ReferenceEquals(sel, lastSel) || sel.SequenceEquals(lastSel, StringComparer.Ordinal)))
             return;
-        EndFieldEdit();
+        _options.Fields.EndEdit(PanelIds.Inspector);
         _frameTarget = (asset, sel, locked);
         Invalidate();
     }
-
-    // While the fields still stand for what the text was typed for.
-    private void EndFieldEdit() => _options.Surface()?.EndText(PanelIds.Inspector);
 
     private string? InspectedAsset() =>
         _locked is not null ? _locked.Asset : _options.Asset();
