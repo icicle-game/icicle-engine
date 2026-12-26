@@ -101,24 +101,26 @@ public sealed class AssetReadTests
         Assert.Equal(mesh, Assert.Single(written["reloaded"]!.AsArray())!["ref"]!.GetValue<string>());
     }
 
+    // Imports a file to a mesh of its text once the hold for its speed is over.
+    private static ImporterDefinition Reel(Func<double, Task> hold) => new(
+        id: "game.reel",
+        version: 1,
+        extensions: [".reel"],
+        produces: ["game.mesh"],
+        settingsSchema: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["speed"] = JsonSchemaValidator.NumberSchema() }),
+        defaults: new JsonObject { ["speed"] = 1.0 },
+        kindOf: static _ => "game.mesh",
+        importAsync: async ctx =>
+        {
+            await hold(ctx.Settings.RequiredNumber("speed"));
+            return new Dictionary<string, byte[]>(StringComparer.Ordinal) { ["mesh"] = await ctx.ReadAsync(ctx.Path) };
+        });
+
     [Fact]
     public async Task AnImportThatANewerOneOvertookTellsNothingOfItself()
     {
         var held = new TaskCompletionSource();
-        var reel = new ImporterDefinition(
-            id: "game.reel",
-            version: 1,
-            extensions: [".reel"],
-            produces: ["game.mesh"],
-            settingsSchema: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["speed"] = JsonSchemaValidator.NumberSchema() }),
-            defaults: new JsonObject { ["speed"] = 1.0 },
-            kindOf: static _ => "game.mesh",
-            importAsync: async ctx =>
-            {
-                if (ctx.Settings.RequiredNumber("speed") == 5) await held.Task;
-                return new Dictionary<string, byte[]>(StringComparer.Ordinal) { ["mesh"] = await ctx.ReadAsync(ctx.Path) };
-            });
-        var (app, client, files) = await StartAsync(more: reel);
+        var (app, client, files) = await StartAsync(more: Reel(speed => speed == 5 ? held.Task : Task.CompletedTask));
         await using var _ = app;
         files.SetText("assets/a.reel", "a");
         await LoadedAsync(app, "game.mesh:assets/a.reel#mesh");
@@ -130,6 +132,24 @@ public sealed class AssetReadTests
 
         var info = app.Assets.GetEntries("game.mesh").Single();
         Assert.Equal("""{"speed":1}""", info.Import!.Settings!.ToJsonString());
+    }
+
+    [Fact]
+    public async Task AnImportThatEndsBetweenAReleaseAndTheNextRequestIsKnownWithTheAssetItMade()
+    {
+        var held = new TaskCompletionSource();
+        var (app, _, files) = await StartAsync(more: Reel(_ => held.Task));
+        await using var __ = app;
+        files.SetText("assets/a.reel", "a");
+        const string mesh = "game.mesh:assets/a.reel#mesh";
+        app.Assets.Load(mesh);
+
+        Assert.True(app.Assets.Release(mesh));
+        held.SetResult();
+        await app.Assets.SettledAsync();
+        await LoadedAsync(app, mesh);
+
+        Assert.Equal(["assets/a.reel"], app.Assets.GetInfo(mesh)!.Import!.Reads);
     }
 
     [Fact]

@@ -1064,6 +1064,10 @@ public sealed partial class AssetStore : IDisposable
         public bool Previewed { get; set; }
         public bool PendingRelease { get; set; }
         public int GenerationBeforeRelease { get; set; }
+
+        /// <summary>The generation whose load counts. A release may still be revoked before the next Step restores or discards that load.</summary>
+        public int LoadGeneration => PendingRelease ? GenerationBeforeRelease : Generation;
+
         public PendingCommit? QueuedCommit { get; set; }
     }
 
@@ -2310,7 +2314,7 @@ public sealed partial class AssetStore : IDisposable
         lock (_gate)
         {
             // A later request may have finished before this one.
-            if (slot.Generation == generation)
+            if (slot.LoadGeneration == generation)
                 slot.Import = new AssetImport(id, imported.Settings, imported.Reads, [.. imported.Assets.Keys.Where(static n => n.Length > 0)], cached);
         }
         warnings.AddRange(imported.Warnings);
@@ -2357,9 +2361,7 @@ public sealed partial class AssetStore : IDisposable
         lock (_gate)
         {
             var slot = commit.Slot;
-            // A release may still be revoked before the next Step restores or discards this load.
-            var generation = slot.PendingRelease ? slot.GenerationBeforeRelease : slot.Generation;
-            if (_disposed || generation != commit.Generation) return;
+            if (_disposed || slot.LoadGeneration != commit.Generation) return;
             slot.QueuedCommit = commit;
             _commitQueue.Add(commit);
         }
