@@ -80,7 +80,7 @@ public sealed class RowCursor
         return field.Field.Read(col.Words, Row * col.StrideWords + field.WordOffset);
     }
 
-    /// <summary>One field as a <typeparamref name="T"/>; an array of numbers, enums or asset handles as a <c>float[]</c>, <c>int[]</c> or <c>uint[]</c>.</summary>
+    /// <summary>One field as a <typeparamref name="T"/>; an array of numbers or asset handles as a <c>float[]</c>, <c>int[]</c> or <c>uint[]</c>.</summary>
     public T GetField<T>(ComponentDefinition component, string fieldName)
     {
         var value = GetField(component, fieldName);
