@@ -60,19 +60,30 @@ public enum SkyMode
     Hdri = 3,
 }
 
-public sealed record SkySettings
+/// <summary>The fields of <c>icicle.SkyEnvironment</c>.</summary>
+public sealed record SkySettings() : SettingsRow(LightingComponents.SkyEnvironment)
 {
-    public static readonly SkySettings Default = new();
+    private static readonly ColumnField<uint> ModeField = LightingComponents.SkyEnvironment.Schema.Column<uint>("mode");
+    private static readonly ColumnField<Vector3> ZenithColorField = LightingComponents.SkyEnvironment.Schema.Column<Vector3>("zenithColor");
+    private static readonly ColumnField<Vector3> HorizonColorField = LightingComponents.SkyEnvironment.Schema.Column<Vector3>("horizonColor");
+    private static readonly ColumnField<Vector3> GroundColorField = LightingComponents.SkyEnvironment.Schema.Column<Vector3>("groundColor");
+    private static readonly ColumnField<float> SunDiscSizeField = LightingComponents.SkyEnvironment.Schema.Column<float>("sunDiscSize");
+    private static readonly ColumnField<float> SunDiscIntensityField = LightingComponents.SkyEnvironment.Schema.Column<float>("sunDiscIntensity");
+    private static readonly ColumnField<float> AmbientIntensityField = LightingComponents.SkyEnvironment.Schema.Column<float>("ambientIntensity");
+    private static readonly ColumnField<uint> EnvMapField = LightingComponents.SkyEnvironment.Schema.Column<uint>("envMap");
+    private static readonly ColumnField<float> EnvRotationField = LightingComponents.SkyEnvironment.Schema.Column<float>("envRotation");
 
-    public SkyMode Mode { get; init; } = SkyMode.Procedural;
-    public float[] ZenithColor { get; init; } = [0.16f, 0.34f, 0.72f];
-    public float[] HorizonColor { get; init; } = [0.62f, 0.76f, 0.92f];
-    public float[] GroundColor { get; init; } = [0.14f, 0.12f, 0.10f];
-    public float SunDiscSize { get; init; } = 0.02f;
-    public float SunDiscIntensity { get; init; } = 20f;
-    public float AmbientIntensity { get; init; } = 1f;
-    public uint EnvMap { get; init; }
-    public float EnvRotation { get; init; }
+    public SkyMode Mode { get => (SkyMode)Get(ModeField); init => Set(ModeField, (uint)value); }
+    public Vector3 ZenithColor { get => Get(ZenithColorField); init => Set(ZenithColorField, value); }
+    public Vector3 HorizonColor { get => Get(HorizonColorField); init => Set(HorizonColorField, value); }
+    public Vector3 GroundColor { get => Get(GroundColorField); init => Set(GroundColorField, value); }
+    public float SunDiscSize { get => Get(SunDiscSizeField); init => Set(SunDiscSizeField, value); }
+    public float SunDiscIntensity { get => Get(SunDiscIntensityField); init => Set(SunDiscIntensityField, value); }
+    public float AmbientIntensity { get => Get(AmbientIntensityField); init => Set(AmbientIntensityField, value); }
+    public uint EnvMap { get => Get(EnvMapField); init => Set(EnvMapField, value); }
+    public float EnvRotation { get => Get(EnvRotationField); init => Set(EnvRotationField, value); }
+
+    /// <summary>The loaded asset of <see cref="EnvMap"/>, when the mode draws it.</summary>
     public BakedEnvMap? ResolvedEnvMap { get; init; }
 }
 
@@ -92,32 +103,54 @@ public enum FogMode
     Exp2 = 2,
 }
 
-public sealed record PostProcessSettings
+/// <summary>The fields of <c>icicle.PostProcess</c>.</summary>
+public sealed record PostProcessSettings() : SettingsRow(LightingComponents.PostProcess)
 {
-    public static readonly PostProcessSettings Default = new();
+    private static readonly ColumnField<uint> TonemapField = LightingComponents.PostProcess.Schema.Column<uint>("tonemap");
+    private static readonly ColumnField<float> ExposureField = LightingComponents.PostProcess.Schema.Column<float>("exposure");
+    private static readonly ColumnField<uint> BloomEnabledField = LightingComponents.PostProcess.Schema.Column<uint>("bloomEnabled");
+    private static readonly ColumnField<float> BloomThresholdField = LightingComponents.PostProcess.Schema.Column<float>("bloomThreshold");
+    private static readonly ColumnField<float> BloomIntensityField = LightingComponents.PostProcess.Schema.Column<float>("bloomIntensity");
+    private static readonly ColumnField<float> BloomKneeField = LightingComponents.PostProcess.Schema.Column<float>("bloomKnee");
+    private static readonly ColumnField<uint> FogModeField = LightingComponents.PostProcess.Schema.Column<uint>("fogMode");
+    private static readonly ColumnField<Vector3> FogColorField = LightingComponents.PostProcess.Schema.Column<Vector3>("fogColor");
+    private static readonly ColumnField<float> FogStartField = LightingComponents.PostProcess.Schema.Column<float>("fogStart");
+    private static readonly ColumnField<float> FogEndField = LightingComponents.PostProcess.Schema.Column<float>("fogEnd");
+    private static readonly ColumnField<float> FogDensityField = LightingComponents.PostProcess.Schema.Column<float>("fogDensity");
+    private static readonly ColumnField<float> VignetteIntensityField = LightingComponents.PostProcess.Schema.Column<float>("vignetteIntensity");
+    private static readonly ColumnField<float> VignetteSmoothnessField = LightingComponents.PostProcess.Schema.Column<float>("vignetteSmoothness");
+    private static readonly ColumnField<uint> AutoExposureField = LightingComponents.PostProcess.Schema.Column<uint>("autoExposure");
+    private static readonly ColumnField<float> AutoExposureMinEvField = LightingComponents.PostProcess.Schema.Column<float>("autoExposureMinEv");
+    private static readonly ColumnField<float> AutoExposureMaxEvField = LightingComponents.PostProcess.Schema.Column<float>("autoExposureMaxEv");
+    private static readonly ColumnField<float> AutoExposureSpeedUpField = LightingComponents.PostProcess.Schema.Column<float>("autoExposureSpeedUp");
+    private static readonly ColumnField<float> AutoExposureSpeedDownField = LightingComponents.PostProcess.Schema.Column<float>("autoExposureSpeedDown");
+    private static readonly ColumnField<uint> AoEnabledField = LightingComponents.PostProcess.Schema.Column<uint>("aoEnabled");
+    private static readonly ColumnField<float> AoRadiusField = LightingComponents.PostProcess.Schema.Column<float>("aoRadius");
+    private static readonly ColumnField<float> AoIntensityField = LightingComponents.PostProcess.Schema.Column<float>("aoIntensity");
+    private static readonly ColumnField<float> AoPowerField = LightingComponents.PostProcess.Schema.Column<float>("aoPower");
 
-    public TonemapOperator Tonemap { get; init; } = TonemapOperator.PbrNeutral;
-    public float Exposure { get; init; }
-    public bool BloomEnabled { get; init; }
-    public float BloomThreshold { get; init; } = 1f;
-    public float BloomIntensity { get; init; } = 0.35f;
-    public float BloomKnee { get; init; } = 0.5f;
-    public FogMode FogMode { get; init; } = FogMode.None;
-    public float[] FogColor { get; init; } = [0.62f, 0.74f, 0.88f];
-    public float FogStart { get; init; } = 20f;
-    public float FogEnd { get; init; } = 120f;
-    public float FogDensity { get; init; } = 0.015f;
-    public float VignetteIntensity { get; init; }
-    public float VignetteSmoothness { get; init; } = 0.5f;
-    public bool AutoExposure { get; init; }
-    public float AutoExposureMinEv { get; init; } = -4f;
-    public float AutoExposureMaxEv { get; init; } = 6f;
-    public float AutoExposureSpeedUp { get; init; } = 3f;
-    public float AutoExposureSpeedDown { get; init; } = 1.5f;
-    public bool AoEnabled { get; init; }
-    public float AoRadius { get; init; } = 0.75f;
-    public float AoIntensity { get; init; } = 1f;
-    public float AoPower { get; init; } = 1.5f;
+    public TonemapOperator Tonemap { get => (TonemapOperator)Get(TonemapField); init => Set(TonemapField, (uint)value); }
+    public float Exposure { get => Get(ExposureField); init => Set(ExposureField, value); }
+    public bool BloomEnabled { get => Get(BloomEnabledField) != 0u; init => Set(BloomEnabledField, value ? 1u : 0u); }
+    public float BloomThreshold { get => Get(BloomThresholdField); init => Set(BloomThresholdField, value); }
+    public float BloomIntensity { get => Get(BloomIntensityField); init => Set(BloomIntensityField, value); }
+    public float BloomKnee { get => Get(BloomKneeField); init => Set(BloomKneeField, value); }
+    public FogMode FogMode { get => (FogMode)Get(FogModeField); init => Set(FogModeField, (uint)value); }
+    public Vector3 FogColor { get => Get(FogColorField); init => Set(FogColorField, value); }
+    public float FogStart { get => Get(FogStartField); init => Set(FogStartField, value); }
+    public float FogEnd { get => Get(FogEndField); init => Set(FogEndField, value); }
+    public float FogDensity { get => Get(FogDensityField); init => Set(FogDensityField, value); }
+    public float VignetteIntensity { get => Get(VignetteIntensityField); init => Set(VignetteIntensityField, value); }
+    public float VignetteSmoothness { get => Get(VignetteSmoothnessField); init => Set(VignetteSmoothnessField, value); }
+    public bool AutoExposure { get => Get(AutoExposureField) != 0u; init => Set(AutoExposureField, value ? 1u : 0u); }
+    public float AutoExposureMinEv { get => Get(AutoExposureMinEvField); init => Set(AutoExposureMinEvField, value); }
+    public float AutoExposureMaxEv { get => Get(AutoExposureMaxEvField); init => Set(AutoExposureMaxEvField, value); }
+    public float AutoExposureSpeedUp { get => Get(AutoExposureSpeedUpField); init => Set(AutoExposureSpeedUpField, value); }
+    public float AutoExposureSpeedDown { get => Get(AutoExposureSpeedDownField); init => Set(AutoExposureSpeedDownField, value); }
+    public bool AoEnabled { get => Get(AoEnabledField) != 0u; init => Set(AoEnabledField, value ? 1u : 0u); }
+    public float AoRadius { get => Get(AoRadiusField); init => Set(AoRadiusField, value); }
+    public float AoIntensity { get => Get(AoIntensityField); init => Set(AoIntensityField, value); }
+    public float AoPower { get => Get(AoPowerField); init => Set(AoPowerField, value); }
 }
 
 /// <summary>Extracted dynamic light buffer, sky, and post-processing snapshot populated during Extract.</summary>

@@ -1,5 +1,7 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Render.Extract;
@@ -25,8 +27,7 @@ public sealed class LightingExtractTests
         var point = world.Spawn(LightingComponents.PointLight.Init());
         var spot = world.Spawn(LightingComponents.SpotLight.Init());
         var sky = world.Spawn(LightingComponents.SkyEnvironment.Init());
-        var post = world.Spawn(LightingComponents.PostProcess.Init());
-        Assert.True(world.Alive(dir) && world.Alive(sky) && world.Alive(post));
+        Assert.True(world.Alive(dir) && world.Alive(sky));
 
         // Do NOT run Transform propagate yet: all GlobalTransform matrices remain all-zero,
         // verifying fallback to Transform (default identity matrix).
@@ -39,41 +40,8 @@ public sealed class LightingExtractTests
         Assert.Equal(50f, extracted.ShadowDistance);
 
         // Sky ambient = ((zenith + horizon) * 0.5) * ambientIntensity (defaults: [0.16,0.34,0.72], [0.62,0.76,0.92], 1.0).
-        Assert.NotNull(extracted.Sky);
-        Assert.Equal(SkyMode.Procedural, extracted.Sky.Mode);
-        Assert.Equal([0.16f, 0.34f, 0.72f], extracted.Sky.ZenithColor);
-        Assert.Equal([0.62f, 0.76f, 0.92f], extracted.Sky.HorizonColor);
-        Assert.Equal([0.14f, 0.12f, 0.10f], extracted.Sky.GroundColor);
-        Assert.Equal(0.02f, extracted.Sky.SunDiscSize);
-        Assert.Equal(20f, extracted.Sky.SunDiscIntensity);
-        Assert.Equal(1f, extracted.Sky.AmbientIntensity);
         Assert.Equal([0.39f, 0.55f, 0.82f], extracted.Lighting.Sky.Select(static v => MathF.Round(v, 5)).ToArray());
         Assert.Equal([0.14f, 0.12f, 0.10f], extracted.Lighting.Ground);
-
-        // PostProcess defaults.
-        Assert.NotNull(extracted.PostProcess);
-        Assert.Equal(TonemapOperator.PbrNeutral, extracted.PostProcess.Tonemap);
-        Assert.Equal(0f, extracted.PostProcess.Exposure);
-        Assert.False(extracted.PostProcess.BloomEnabled);
-        Assert.Equal(1f, extracted.PostProcess.BloomThreshold);
-        Assert.Equal(0.35f, extracted.PostProcess.BloomIntensity);
-        Assert.Equal(0.5f, extracted.PostProcess.BloomKnee);
-        Assert.Equal(FogMode.None, extracted.PostProcess.FogMode);
-        Assert.Equal([0.62f, 0.74f, 0.88f], extracted.PostProcess.FogColor);
-        Assert.Equal(20f, extracted.PostProcess.FogStart);
-        Assert.Equal(120f, extracted.PostProcess.FogEnd);
-        Assert.Equal(0.015f, extracted.PostProcess.FogDensity);
-        Assert.Equal(0f, extracted.PostProcess.VignetteIntensity);
-        Assert.Equal(0.5f, extracted.PostProcess.VignetteSmoothness);
-        Assert.False(extracted.PostProcess.AutoExposure);
-        Assert.Equal(-4f, extracted.PostProcess.AutoExposureMinEv);
-        Assert.Equal(6f, extracted.PostProcess.AutoExposureMaxEv);
-        Assert.Equal(3f, extracted.PostProcess.AutoExposureSpeedUp);
-        Assert.Equal(1.5f, extracted.PostProcess.AutoExposureSpeedDown);
-        Assert.False(extracted.PostProcess.AoEnabled);
-        Assert.Equal(0.75f, extracted.PostProcess.AoRadius);
-        Assert.Equal(1f, extracted.PostProcess.AoIntensity);
-        Assert.Equal(1.5f, extracted.PostProcess.AoPower);
 
         // Dynamic lights (point + spot), by Entity.
         Assert.Equal(2, extracted.LightCount);
@@ -168,40 +136,13 @@ public sealed class LightingExtractTests
 
         world.Spawn(LightingComponents.PostProcess.Init(
             ("tonemap", "reinhard"),
-            ("exposure", 1.0f),
-            ("bloomEnabled", 1u),
-            ("fogMode", "exp2"),
-            ("fogColor", new[] { 0.2f, 0.3f, 0.4f }),
-            ("fogStart", 10f),
-            ("fogEnd", 80f),
-            ("fogDensity", 0.05f),
-            ("vignetteIntensity", 0.4f),
-            ("vignetteSmoothness", 0.8f),
-            ("autoExposure", 0u),
-            ("autoExposureMinEv", -2f),
-            ("autoExposureMaxEv", 4f),
-            ("autoExposureSpeedUp", 2f),
-            ("autoExposureSpeedDown", 1f),
-            ("aoEnabled", 0u),
-            ("aoRadius", 0.5f),
-            ("aoIntensity", 0.8f),
-            ("aoPower", 1.0f)));
+            ("exposure", 1.0f)));
         world.Spawn(
             CoreComponents.Transform.Init(("translation", new[] { 10f, 0f, 0f })),
             VolumeComponents.Volume.Init(("priority", 5), ("weight", 0.5f)),
             LightingComponents.PostProcess.Init(
                 ("tonemap", "none"),
-                ("exposure", 3.0f),
-                ("fogMode", "linear"),
-                ("autoExposure", 1u),
-                ("autoExposureMinEv", -6f),
-                ("autoExposureMaxEv", 8f),
-                ("autoExposureSpeedUp", 6f),
-                ("autoExposureSpeedDown", 3f),
-                ("aoEnabled", 1u),
-                ("aoRadius", 1.5f),
-                ("aoIntensity", 1.6f),
-                ("aoPower", 2.0f)));
+                ("exposure", 3.0f)));
 
         app.Step(1.0 / 60.0);
 
@@ -242,23 +183,13 @@ public sealed class LightingExtractTests
         // Blended Sky (w = 0.5 => selects volume mode Solid, averages zenith [0.1,0.2,0.3] and [0.9,0.8,0.7] => [0.5,0.5,0.5]).
         Assert.NotNull(extracted.Sky);
         Assert.Equal(SkyMode.Solid, extracted.Sky.Mode);
-        Assert.Equal([0.5f, 0.5f, 0.5f], extracted.Sky.ZenithColor.Select(static v => MathF.Round(v, 5)).ToArray());
+        Assert.True(Vector3.Distance(new Vector3(0.5f), extracted.Sky.ZenithColor) < 1e-5f);
         Assert.Equal(3f, extracted.Sky.AmbientIntensity, 5);
 
-        // Blended PostProcess (w = 0.5 => None tonemap, exposure 2.0, Linear fog, default bloomEnabled=false on volume).
+        // Blended PostProcess (w = 0.5 => None tonemap, exposure 2.0).
         Assert.NotNull(extracted.PostProcess);
         Assert.Equal(TonemapOperator.None, extracted.PostProcess.Tonemap);
         Assert.Equal(2f, extracted.PostProcess.Exposure, 5);
-        Assert.Equal(FogMode.Linear, extracted.PostProcess.FogMode);
-        Assert.True(extracted.PostProcess.AutoExposure);
-        Assert.Equal(-4f, extracted.PostProcess.AutoExposureMinEv, 5);
-        Assert.Equal(6f, extracted.PostProcess.AutoExposureMaxEv, 5);
-        Assert.Equal(4f, extracted.PostProcess.AutoExposureSpeedUp, 5);
-        Assert.Equal(2f, extracted.PostProcess.AutoExposureSpeedDown, 5);
-        Assert.True(extracted.PostProcess.AoEnabled);
-        Assert.Equal(1.0f, extracted.PostProcess.AoRadius, 5);
-        Assert.Equal(1.2f, extracted.PostProcess.AoIntensity, 5);
-        Assert.Equal(1.5f, extracted.PostProcess.AoPower, 5);
 
         // Second extraction reuses byte[] reference when unchanged.
         var second = LightingComponents.ExtractFromWorld(world, extracted, cameraPosition: new Vector3(10.5f, 0f, 0f));
@@ -289,81 +220,113 @@ public sealed class LightingExtractTests
     }
 
     [Fact]
-    public async Task AutoExposurePostProcessChangeReplacesExtractedLightingAndReportsLightingInfoAndDeltaTime()
+    public async Task TheFrameInputsHaveTheTimeOfTheStep()
     {
         await using var app = CreateApp();
         await app.StartAsync();
-        var world = app.World;
-        var post = world.Spawn(LightingComponents.PostProcess.Init(
-            ("autoExposure", 1u),
-            ("autoExposureMinEv", -3f),
-            ("autoExposureMaxEv", 5f),
-            ("autoExposureSpeedUp", 4f),
-            ("autoExposureSpeedDown", 2f)));
         app.Step(1.0 / 30.0);
-
-        var inputs = SceneLightingResources.FromWorld(world);
-        Assert.Equal(1f / 30f, inputs.DeltaTime, 5);
-
-        var before = world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting);
-        var rev = world.Revision;
-        app.Step(1.0 / 30.0);
-        Assert.Same(before, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting));
-        Assert.Equal(rev, world.Revision);
-
-        var info = await CallRpcAsync(app, "render.lighting_info");
-        var pp = info!["postProcess"]!.AsObject();
-        Assert.True(pp["autoExposure"]!.GetValue<bool>());
-        Assert.Equal(-3f, pp["autoExposureMinEv"]!.GetValue<float>(), 5);
-        Assert.Equal(5f, pp["autoExposureMaxEv"]!.GetValue<float>(), 5);
-        Assert.Equal(4f, pp["autoExposureSpeedUp"]!.GetValue<float>(), 5);
-        Assert.Equal(2f, pp["autoExposureSpeedDown"]!.GetValue<float>(), 5);
-
-        world.Insert(post, LightingComponents.PostProcess.Init(
-            ("autoExposure", 1u),
-            ("autoExposureMinEv", -5f),
-            ("autoExposureMaxEv", 5f),
-            ("autoExposureSpeedUp", 4f),
-            ("autoExposureSpeedDown", 2f)));
-        app.Step(1.0 / 30.0);
-        Assert.NotSame(before, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting));
-        Assert.Equal(-5f, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting)!.PostProcess!.AutoExposureMinEv);
+        Assert.Equal(1f / 30f, SceneLightingResources.FromWorld(app.World).DeltaTime, 5);
     }
 
-    [Fact]
-    public async Task AoPostProcessChangeReplacesExtractedLightingAndReportsLightingInfo()
+    /// <summary>The Schema is the only list of the fields: one that is added to it is covered here without a change.</summary>
+    [Theory]
+    [InlineData("sky")]
+    [InlineData("postProcess")]
+    public async Task EveryFieldOfTheSettingsIsReadBlendedAndReportedAsItsSchemaSays(string settings)
     {
         await using var app = CreateApp();
         await app.StartAsync();
         var world = app.World;
-        var post = world.Spawn(LightingComponents.PostProcess.Init(
-            ("aoEnabled", 1u),
-            ("aoRadius", 1.25f),
-            ("aoIntensity", 1.4f),
-            ("aoPower", 2.0f)));
-        app.Step(1.0 / 60.0);
+        var component = settings == "sky" ? LightingComponents.SkyEnvironment : LightingComponents.PostProcess;
+        var envMap = app.Assets.Create("icicle.envMap:other", new object());
+        var everywhere = world.Spawn();
+        var volume = world.Spawn();
+        ExtractedLightingData Extracted() => world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting)!;
 
-        var before = world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting);
-        var rev = world.Revision;
-        app.Step(1.0 / 60.0);
-        Assert.Same(before, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting));
-        Assert.Equal(rev, world.Revision);
+        async Task AssertIs(string field, object expected)
+        {
+            app.Step(1.0 / 60.0);
+            var extracted = Extracted();
+            app.Step(1.0 / 60.0);
+            Assert.Same(extracted, Extracted());
 
-        var info = await CallRpcAsync(app, "render.lighting_info");
-        var pp = info!["postProcess"]!.AsObject();
-        Assert.True(pp["aoEnabled"]!.GetValue<bool>());
-        Assert.Equal(1.25f, pp["aoRadius"]!.GetValue<float>(), 5);
-        Assert.Equal(1.4f, pp["aoIntensity"]!.GetValue<float>(), 5);
-        Assert.Equal(2.0f, pp["aoPower"]!.GetValue<float>(), 5);
+            object typed = settings == "sky" ? extracted.Sky! : extracted.PostProcess!;
+            typed = typed.GetType().GetProperty(char.ToUpperInvariant(field[0]) + field[1..])!.GetValue(typed)!;
+            AssertSame(expected, typed switch
+            {
+                bool on => on ? 1u : 0u,
+                Vector3 v => new[] { v.X, v.Y, v.Z },
+                Enum named => JsonNamingPolicy.CamelCase.ConvertName(named.ToString()),
+                _ => typed,
+            });
 
-        world.Insert(post, LightingComponents.PostProcess.Init(
-            ("aoEnabled", 1u),
-            ("aoRadius", 0.6f),
-            ("aoIntensity", 1.4f),
-            ("aoPower", 2.0f)));
-        app.Step(1.0 / 60.0);
-        Assert.NotSame(before, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting));
-        Assert.Equal(0.6f, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting)!.PostProcess!.AoRadius);
+            var json = (await CallRpcAsync(app, "render.lighting_info"))![settings]!.AsObject().Single(f => f.Key == field).Value;
+            AssertSame(expected, expected switch
+            {
+                uint handle when component.Schema.GetField(field).Field.IsAsset => json is null ? 0u : (string?)json == "icicle.envMap:other" ? envMap : handle + 1u,
+                uint => json!.GetValue<uint>(),
+                string => json!.GetValue<string>(),
+                float => json!.GetValue<float>(),
+                _ => json!.AsArray().Select(static x => x!.GetValue<float>()).ToArray(),
+            });
+
+            void AssertSame(object wanted, object actual)
+            {
+                if (wanted is float[] or float)
+                    Assert.All(Floats(wanted).Zip(Floats(actual)), pair => Assert.True(MathF.Abs(pair.First - pair.Second) < 1e-4f, $"{field}: expected {pair.First}, got {pair.Second}."));
+                else
+                    Assert.True(wanted.Equals(actual), $"{field}: expected {wanted}, got {actual}.");
+            }
+        }
+
+        foreach (var (field, schema, _, _) in component.Schema.Fields)
+        {
+            foreach (var name in schema.EnumNames ?? [])
+            {
+                world.Insert(everywhere, component.Init((field, name)));
+                await AssertIs(field, name);
+            }
+
+            world.Remove(everywhere, component);
+            world.Insert(everywhere, component.Init());
+            var fallback = world.Get(everywhere, component)![field]!;
+            await AssertIs(field, fallback);
+
+            object other = schema switch
+            {
+                { IsAsset: true } => envMap,
+                { EnumNames: { } names } => names[^1],
+                { Kind: FieldKind.U32 } => 1u - (uint)fallback,
+                { Kind: FieldKind.F32 } => ((float)fallback + (float)schema.Maximum!) / 2f,
+                _ => new[] { 0.25f, 0.5f, 1f },
+            };
+            var before = Extracted();
+            world.Insert(everywhere, component.Init((field, other)));
+            await AssertIs(field, other);
+            Assert.False(ReferenceEquals(before, Extracted()), $"{field}: a change of {fallback} to {other} did not replace what was extracted.");
+
+            object Blended(object under, object over, float weight) =>
+                under is not (float or float[]) ? weight < 0.5f ? under : over :
+                Floats(under).Zip(Floats(over), (a, b) => a + (b - a) * weight).ToArray() is var mixed && under is float ? mixed[0] : mixed;
+            void InsertVolume(float weight, ComponentInit init)
+            {
+                world.Insert(volume, VolumeComponents.Volume.Init(("flags", 3u), ("weight", weight)));
+                world.Insert(volume, init);
+            }
+
+            InsertVolume(0.25f, component.Init());
+            await AssertIs(field, Blended(other, fallback, 0.25f));
+            InsertVolume(0.75f, component.Init());
+            await AssertIs(field, Blended(other, fallback, 0.75f));
+
+            // Without settings that count everywhere the Volume blends over the defaults.
+            world.Remove(everywhere, component);
+            InsertVolume(0.75f, component.Init((field, other)));
+            await AssertIs(field, Blended(fallback, other, 0.75f));
+            world.Remove(volume, component);
+        }
+
+        static float[] Floats(object value) => value as float[] ?? [(float)value];
     }
 
     [Fact]
@@ -565,12 +528,13 @@ public sealed class LightingExtractTests
     [InlineData(-3f, 3f, MathF.PI)]
     [InlineData(0.5f, 1.5f, 1f)]
     [InlineData(1f, 1f + 2f * MathF.Tau, 1f)]
-    public void ASkyBlendTurnsTheShortWay(float from, float to, float halfway)
+    public async Task ASkyBlendTurnsTheShortWay(float from, float to, float halfway)
     {
-        var angle = LightingComponents.BlendSky(
-            SkySettings.Default with { EnvRotation = from },
-            SkySettings.Default with { EnvRotation = to },
-            0.5f).EnvRotation;
+        await using var app = CreateApp();
+        var world = app.World;
+        world.Spawn(LightingComponents.SkyEnvironment.Init(("envRotation", from)));
+        world.Spawn(VolumeComponents.Volume.Init(("flags", 3u), ("weight", 0.5f)), LightingComponents.SkyEnvironment.Init(("envRotation", to)));
+        var angle = LightingComponents.ExtractFromWorld(world).Sky!.EnvRotation;
         Assert.Equal(MathF.Cos(halfway), MathF.Cos(angle), 4);
         Assert.Equal(MathF.Sin(halfway), MathF.Sin(angle), 4);
     }

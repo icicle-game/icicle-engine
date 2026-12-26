@@ -198,9 +198,9 @@ public sealed class EnvMapCache : IDisposable
     /// <summary>Bakes a 256x256 octahedral linear RGBM (<c>maxRange = 32</c>) GGX-prefiltered mip chain (mips 0..8).</summary>
     public static BakedTexture BakeSkyEnvMap(SkySettings sky, Vector3 sunDirection, Vector3 sunColor)
     {
-        var zenith = ToVec3(sky.ZenithColor);
-        var horizon = ToVec3(sky.HorizonColor);
-        var ground = ToVec3(sky.GroundColor);
+        var zenith = sky.ZenithColor;
+        var horizon = sky.HorizonColor;
+        var ground = sky.GroundColor;
         var sunDir = NormalizeOr(sunDirection, Vector3.UnitY);
         var sunTint = sky.Mode == SkyMode.Procedural ? SunTintFromColor(sunColor) : Vector3.Zero;
         var hasSun = sky.Mode == SkyMode.Procedural && (sunTint.X > 1e-5f || sunTint.Y > 1e-5f || sunTint.Z > 1e-5f);
