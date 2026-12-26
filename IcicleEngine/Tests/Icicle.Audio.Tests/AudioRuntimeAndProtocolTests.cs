@@ -33,6 +33,8 @@ public sealed class AudioRuntimeAndProtocolTests
 
         public bool FailLoad { get; set; }
         public bool FailPlay { get; set; }
+        public Queue<AudioClipFailure> LateFailures { get; } = [];
+        public AudioClipFailure? TakeClipFailure() => LateFailures.TryDequeue(out var failure) ? failure : null;
 
         public void LoadClip(int clipId, ReadOnlySpan<byte> bytes, AudioFormat format)
         {
@@ -551,6 +553,34 @@ public sealed class AudioRuntimeAndProtocolTests
     }
 
     [Fact]
+    public async Task AClipThatFailsToDecodeAfterItsUploadFailsTheStepAndIsRetriedLikeOneThatFailsAtOnce()
+    {
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 48_000) });
+        var fake = new FakeAudioBackend();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [InspectionPlugin.Instance, new PluginDefinition("test.files", register: [mem]), AudioPlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+        var clip = app.Assets.Load("icicle.audio:a.wav");
+        await app.Assets.SettledAsync();
+        app.World.Spawn(AudioComponents.AudioSource.Init(("clip", clip), ("state", "playing"), ("flags", (uint)AudioSourceFlags.Loop)));
+        var client = new ProtocolClient(new InspectionServer(app).CreateHandler());
+        await client.CallAsync("audio.play", new JsonObject { ["clip"] = "a.wav", ["loop"] = true });
+        app.Step(0.1);
+        Assert.Equal(2, fake.Played.Count);
+
+        fake.LateFailures.Enqueue(new AudioClipFailure(fake.LoadClipCalls.Single(), "EncodingError: no audio data"));
+        var error = Assert.ThrowsAny<Exception>(() => app.Step(0.1)).ToString();
+        Assert.Contains("a.wav", error, StringComparison.Ordinal);
+        Assert.Contains("EncodingError: no audio data", error, StringComparison.Ordinal);
+        Assert.Equal(0, (await client.CallAsync("audio.status"))!["loadedClips"]!.GetValue<int>());
+
+        app.Step(0.1);
+        Assert.Equal(2, fake.LoadClipCalls.Count);
+        Assert.Equal(4, fake.Played.Count);
+    }
+
+    [Fact]
     public async Task HotReloadedClipRestartsVoicesPlayingItAtTheirCurrentTime()
     {
         var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 48_000) });
@@ -673,6 +703,7 @@ public sealed class AudioRuntimeAndProtocolTests
         Assert.Equal(1, nullBackend.StopVoiceCount);
 
         nullBackend.UnloadClip(1);
+        Assert.Throws<InvalidOperationException>(() => nullBackend.PlayVoice(8, new AudioVoiceParams(1, 1f, 1f, false, 0f, false)));
         Assert.Empty(nullBackend.LoadedClips);
         Assert.Equal(1, nullBackend.UnloadClipCount);
 
