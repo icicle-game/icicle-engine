@@ -11,7 +11,7 @@
 _Avoid_: Engine instance, Game instance, Runtime, Context
 
 **Plugin**:
-向 App 登记 Registry Entry 的最小单元，以带 Namespace 的名字标识，可以依赖别的 Plugin，并接受一份纯数据的配置。引擎自带的子系统和 Game 本身都是 Plugin。
+向 App 登记 Registry Entry 的最小单元，以带 Namespace 的名字标识，可以依赖别的 Plugin，并接受一份纯数据的配置；它可以声明这份配置的 JSON Schema，构建 App 时据此补上默认值、拒绝不认识的键和错误的值。引擎自带的子系统和 Game 本身都是 Plugin。
 _Avoid_: Module, Addon, Extension, Mod
 
 **Step**:

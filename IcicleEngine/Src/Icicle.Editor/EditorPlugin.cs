@@ -703,7 +703,7 @@ public static class EditorPlugin
                         {
                             ["id"] = JsonSchemaValidator.StringSchema(),
                             ["args"] = new JsonObject(),
-                            ["interactive"] = JsonSchemaValidator.BoolSchema(),
+                            ["interactive"] = JsonSchemaValidator.BoolSchema().WithDefault(false),
                         },
                         required: ["id"]),
                     new JsonObject { ["type"] = "object" },
@@ -1680,11 +1680,9 @@ public static class EditorPlugin
             return arr;
         }
 
-        private JsonObject HandleTheme(JsonObject parameters)
+        private JsonObject HandleTheme(JsonFields parameters)
         {
-            var id = JsonNodeHelpers.TryGetString(parameters["id"], out var given)
-                ? given
-                : _appearance.Theme.Id;
+            var id = parameters.StringOrNull("id") ?? _appearance.Theme.Id;
             var entry = _appearance.Find(id);
             var draft = _themeEditor.Shown();
             if (entry is not null && string.Equals(id, draft.Id, StringComparison.Ordinal) && _themeEditor.Unsaved)
@@ -1700,13 +1698,13 @@ public static class EditorPlugin
             return EditorThemes.ThemeInfo(entry).ToJson();
         }
 
-        private JsonObject HandleUiTree(JsonObject parameters)
+        private JsonObject HandleUiTree(JsonFields parameters)
         {
             if (_ui is null || _runtime is null)
                 throw new IcicleError(IcicleErrorCodes.BadState, "The Editor has not started.");
 
-            var root = JsonNodeHelpers.TryGetString(parameters["root"], out var r) ? r : null;
-            int? depth = JsonNodeHelpers.TryGetInt64(parameters["depth"], out var d) ? (int)d : null;
+            var root = parameters.StringOrNull("root");
+            var depth = parameters.IntegerOrNull("depth");
             _ui.Tree.Layout(_runtime.Atlas.Engine);
             var tree = EditorUiTree.FromSurface(_ui, root, depth);
             if (tree is null)
@@ -1718,29 +1716,18 @@ public static class EditorPlugin
             return tree.ToJson();
         }
 
-        private JsonObject HandleInput(JsonObject parameters)
+        private JsonObject HandleInput(JsonFields parameters)
         {
             if (_runtime is null)
                 throw new IcicleError(IcicleErrorCodes.BadState, "The Editor has not started.");
-            if (parameters["events"] is not JsonArray rawEvents)
-                throw IcicleError.InvalidParams("events", "must be an array");
-
-            var parsed = new List<HostInputEvent>(rawEvents.Count);
-            for (var i = 0; i < rawEvents.Count; i++)
-            {
-                if (rawEvents[i] is not JsonObject ev)
-                    throw IcicleError.InvalidParams($"events[{i}]", "must be an object");
-                parsed.Add(HostInputCodec.Decode(new JsonFields(ev, path: $"events[{i}]")));
-            }
-            return new JsonObject { ["queued"] = _runtime.QueueInput(parsed) };
+            return new JsonObject { ["queued"] = _runtime.QueueInput([.. parameters.Objects("events").Select(HostInputCodec.Decode)]) };
         }
 
-        private async ValueTask<JsonObject> HandleRunCommandAsync(JsonObject parameters)
+        private async ValueTask<JsonObject> HandleRunCommandAsync(JsonFields parameters)
         {
-            if (!JsonNodeHelpers.TryGetString(parameters["id"], out var id))
-                throw IcicleError.InvalidParams("id", "must be a string");
-            var args = parameters.TryGetPropertyValue("args", out var rawArgs) ? rawArgs : null;
-            var interactive = JsonNodeHelpers.TryGetBool(parameters["interactive"], out var iv) && iv;
+            var id = parameters.String("id");
+            var args = parameters.Json("args");
+            var interactive = parameters.Bool("interactive");
             var outcome = await _pump.RunAsync(() => _registry.RunAsync(id, args, CommandSource.Protocol, interactive));
             if (!outcome.Ok)
             {

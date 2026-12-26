@@ -651,7 +651,7 @@ public static class LightingPlugin
             ["type"] = "object",
             ["properties"] = new JsonObject
             {
-                ["entity"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1 },
+                ["entity"] = ValueCodec.EntityRefSchema,
                 ["faceSize"] = new JsonObject { ["type"] = "integer", ["minimum"] = 16, ["maximum"] = 1024, ["default"] = ReflectionProbeBaker.DefaultFaceSize },
             },
             ["additionalProperties"] = false,
@@ -660,7 +660,7 @@ public static class LightingPlugin
         static async (p, ctx) =>
         {
             var (bakedCount, usedSize, entities) = await ReflectionProbeBaker
-                .BakeAsync(ctx, (ulong?)p.LongOrNull("entity"), p.Integer("faceSize"))
+                .BakeAsync(ctx, p.EntityOrNull(ctx.App.World, "entity")?.Raw, p.Integer("faceSize"))
                 .ConfigureAwait(false);
             var arr = new JsonArray();
             foreach (var e in entities) arr.Add((JsonNode?)JsonValue.Create((long)e));
@@ -681,7 +681,7 @@ public static class LightingPlugin
             ["type"] = "object",
             ["properties"] = new JsonObject
             {
-                ["entity"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1 },
+                ["entity"] = ValueCodec.EntityRefSchema,
             },
             ["additionalProperties"] = false,
         },
@@ -689,7 +689,7 @@ public static class LightingPlugin
         static (p, ctx) =>
         {
             var store = ctx.App.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource);
-            var removed = store?.Clear((ulong?)p.LongOrNull("entity")) ?? 0;
+            var removed = store?.Clear(p.EntityOrNull(ctx.App.World, "entity")?.Raw) ?? 0;
             ctx.App.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.InputsChanged();
             ctx.App.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
             return new JsonObject

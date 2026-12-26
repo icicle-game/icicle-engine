@@ -476,7 +476,7 @@ public static class AssetResidencyPlugin
             }
 
             var assets = rep.Assets;
-            if (RenderJson.OptString(args, "ref") is { } reference)
+            if (args.StringOrNull("ref") is { } reference)
             {
                 // A reference that is not even valid is just one no Asset has.
                 var canonical = AssetReference.TryParseParts(reference) is null ? reference : ctx.App.Assets.CanonicalRef(reference);
@@ -552,7 +552,10 @@ public static class AssetResidencyPlugin
 
     public static PluginDefinition Plugin { get; } = new(
         "icicle.assetResidency",
-        defaults: new JsonObject { ["budgets"] = new JsonObject() },
+        config: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+        {
+            ["budgets"] = new() { ["type"] = "object", ["additionalProperties"] = JsonSchemaValidator.IntegerSchema(0), ["default"] = new JsonObject() },
+        }),
         requires: [RenderAssetsPlugin.Plugin, RenderPlugin.Plugin],
         register: [AssetResidency.Resource, SyncSystem, ResidencyMethod],
         start: static async (ctx, config, _) =>
@@ -560,15 +563,8 @@ public static class AssetResidencyPlugin
             var renderer = ctx.World.GetObjectResource<Renderer>(Renderer.Resource);
             if (renderer is null) return;
             var assets = ctx.World.GetObjectResource<AssetStore>(CoreResources.Assets)!;
-            var budgets = new Dictionary<string, ulong>(StringComparer.Ordinal);
-            if (config["budgets"] is JsonObject bObj)
-            {
-                foreach (var (k, v) in bObj)
-                {
-                    if (v is JsonValue jv && jv.TryGetValue<double>(out var d) && d >= 0)
-                        budgets[k] = (ulong)d;
-                }
-            }
+            var given = new JsonFields(config).Object("budgets");
+            var budgets = given.Names.ToDictionary(static pool => pool, pool => (ulong)given.Long(pool), StringComparer.Ordinal);
             await renderer.OnSession(r =>
             {
                 r.Own(AssetResidency.Resource, new AssetResidency(

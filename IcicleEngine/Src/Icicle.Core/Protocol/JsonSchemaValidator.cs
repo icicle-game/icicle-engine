@@ -144,6 +144,9 @@ public static class JsonSchemaValidator
             var minNode = schema["minimum"];
             if (TryGetDouble(minNode, out var min) && !double.IsNaN(min) && CompareNumbers(value, num, minNode, min) < 0)
                 return new SchemaMismatch(path, $"must be >= {FormatBound(minNode, min)}");
+            var aboveNode = schema["exclusiveMinimum"];
+            if (TryGetDouble(aboveNode, out var above) && !double.IsNaN(above) && CompareNumbers(value, num, aboveNode, above) <= 0)
+                return new SchemaMismatch(path, $"must be > {FormatBound(aboveNode, above)}");
             var maxNode = schema["maximum"];
             if (TryGetDouble(maxNode, out var max) && !double.IsNaN(max) && CompareNumbers(value, num, maxNode, max) > 0)
                 return new SchemaMismatch(path, $"must be <= {FormatBound(maxNode, max)}");

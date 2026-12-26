@@ -125,7 +125,7 @@ public static class VisibilityPlugin
             ["properties"] = new JsonObject
             {
                 ["entities"] = new JsonObject { ["type"] = "array", ["items"] = ValueCodec.EntityRefSchema },
-                ["only"] = new JsonObject { ["type"] = "boolean" },
+                ["only"] = new JsonObject { ["type"] = "boolean", ["default"] = false },
             },
             ["required"] = RenderJson.Strings(["entities"]),
             ["additionalProperties"] = false,
@@ -133,12 +133,8 @@ public static class VisibilityPlugin
         new JsonObject { ["type"] = "object" },
         static (parameters, ctx) =>
         {
-            var arr = parameters["entities"] as JsonArray
-                ?? throw IcicleError.InvalidParams("entities", "must be an array");
-            var set = new HashSet<Entity>(arr.Count);
-            for (var i = 0; i < arr.Count; i++)
-                set.Add(ValueCodec.ResolveEntity(ctx.App.World, arr[i], $"entities[{i}]"));
-            var only = RenderJson.OptBool(parameters, "only") ?? false;
+            var set = parameters.Entities(ctx.App.World, "entities").ToHashSet();
+            var only = parameters.Bool("only");
             var prev = ctx.App.World.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
             ctx.App.World.InsertObjectResource(
                 VisibilityComponents.RenderHidden,

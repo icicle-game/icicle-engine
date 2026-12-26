@@ -795,6 +795,8 @@ public sealed class RenderUnitTests
             }));
         Assert.Single(loadedLayers);
         Assert.Equal([0f, 0f, 1f], loadedLayers[0].Axis);
+        var flat = Assert.Throws<IcicleError>(() => SpriteComponents.SortingLayers.Serializer!.Load(new JsonArray(new JsonObject { ["axis"] = new JsonArray(0, 1) })));
+        Assert.Equal("[0].axis", flat.Path);
     }
 
     [Fact]

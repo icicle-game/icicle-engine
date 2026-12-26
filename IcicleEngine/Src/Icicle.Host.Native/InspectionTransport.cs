@@ -555,10 +555,10 @@ public static class HttpRpcClient
             {
                 foreach (var item in list)
                 {
-                    if (item is not JsonObject obj || !JsonNodeRead.TryGetString(obj["appId"], out var id))
+                    if (item is not JsonObject obj || !JsonSchemaValidator.TryGetString(obj["appId"], out var id))
                         continue;
                     chosenAny = id;
-                    var role = JsonNodeRead.TryGetString(obj["role"], out var r) ? r : null;
+                    var role = JsonSchemaValidator.TryGetString(obj["role"], out var r) ? r : null;
                     if (!string.Equals(role, "editor", StringComparison.Ordinal))
                         chosenGame = id;
                 }
@@ -651,10 +651,10 @@ public static class HttpRpcClient
                 if (parsed is JsonObject errWrap &&
                     errWrap["error"] is JsonObject errObj &&
                     errObj["data"] is JsonObject dataObj &&
-                    JsonNodeRead.TryGetString(dataObj["kind"], out var kind) &&
+                    JsonSchemaValidator.TryGetString(dataObj["kind"], out var kind) &&
                     string.Equals(kind, IcicleErrorCodes.UnknownName, StringComparison.Ordinal))
                 {
-                    var errMsg = JsonNodeRead.TryGetString(errObj["message"], out var em) ? em : string.Empty;
+                    var errMsg = JsonSchemaValidator.TryGetString(errObj["message"], out var em) ? em : string.Empty;
                     throw new IcicleError(
                         IcicleErrorCodes.Disconnected,
                         $"The App \"{target.appId}\" this client is pinned to is gone: {errMsg}",
@@ -668,7 +668,7 @@ public static class HttpRpcClient
             foreach (var item in arr)
             {
                 if (item is JsonObject obj &&
-                    JsonNodeRead.TryGetString(obj["id"], out var rid) &&
+                    JsonSchemaValidator.TryGetString(obj["id"], out var rid) &&
                     string.Equals(rid, PinId, StringComparison.Ordinal))
                 {
                     pinReply = obj;
@@ -680,7 +680,7 @@ public static class HttpRpcClient
             }
 
             var currentInstance = pinReply?["result"] is JsonObject resObj &&
-                JsonNodeRead.TryGetString(resObj["instance"], out var inst)
+                JsonSchemaValidator.TryGetString(resObj["instance"], out var inst)
                 ? inst
                 : null;
 

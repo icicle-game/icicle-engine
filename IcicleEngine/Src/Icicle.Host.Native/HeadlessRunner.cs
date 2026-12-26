@@ -204,60 +204,28 @@ public static class HeadlessRunner
         return obj;
     }
 
-    public static RunResult RunResultFromJson(
-        JsonObject obj,
-        IReadOnlyList<PluginRef>? extraPlugins = null,
-        Func<NativeHost, IHost>? wrapHost = null)
-    {
-        ArgumentNullException.ThrowIfNull(obj);
-        var ok = JsonNodeRead.TryGetBool(obj["ok"], out var okVal) && okVal;
-        var exitCode = ReadInt(obj["exitCode"]) ?? (ok ? 0 : 1);
-        var game = JsonNodeRead.TryGetString(obj["game"], out var g) ? g : string.Empty;
-        var seed = (uint)(ReadInt64(obj["seed"]) ?? 0L);
-        var dt = ReadDouble(obj["dt"]) ?? (1.0 / 60.0);
-        var frames = ReadInt(obj["frames"]) ?? 0;
-        var worldHash = JsonNodeRead.TryGetString(obj["worldHash"], out var wh) ? wh : null;
-        var executor = JsonNodeRead.TryGetString(obj["executor"], out var ex) ? ex : null;
-        var threads = ReadInt(obj["threads"]);
-
-        List<FrameHash>? hashes = null;
-        if (obj["hashes"] is JsonArray hashArr)
-        {
-            hashes = new List<FrameHash>(hashArr.Count);
-            foreach (var item in hashArr)
-            {
-                if (item is JsonObject ho &&
-                    ReadInt(ho["frame"]) is { } hf &&
-                    JsonNodeRead.TryGetString(ho["hash"], out var hh))
-                {
-                    hashes.Add(new FrameHash(hf, hh));
-                }
-            }
-        }
-
-        RunOptions? inputs = null;
-        if (obj["inputs"] is JsonObject inObj)
-            inputs = RunInputsFromJson(inObj, seed, dt, extraPlugins, wrapHost);
-
-        return new RunResult(
-            Ok: ok,
-            ExitCode: exitCode,
-            Game: game,
-            Seed: seed,
-            Dt: dt,
-            Frames: frames,
-            WorldHash: worldHash,
+    private static RunResult RunResultFromJson(JsonFields file, IReadOnlyList<PluginRef>? extraPlugins, Func<NativeHost, IHost>? wrapHost) =>
+        new(
+            Ok: file.Bool("ok"),
+            ExitCode: file.Integer("exitCode"),
+            Game: file.String("game"),
+            Seed: SeedOf(file),
+            Dt: file.Number("dt"),
+            Frames: file.Integer("frames"),
+            WorldHash: file.StringOrNull("worldHash"),
             Uncovered: [],
             Shots: [],
             Expects: [],
             Errors: [],
             LogCounts: new LogCounts(0, 0, 0, 0),
-            Perf: obj["perf"]?.DeepClone(),
-            Executor: executor,
-            Threads: threads,
-            Hashes: hashes,
-            Inputs: inputs);
-    }
+            Perf: file.Json("perf")?.DeepClone(),
+            Executor: file.StringOrNull("executor"),
+            Threads: file.IntegerOrNull("threads"),
+            Hashes: file.ObjectsOrNull("hashes")?.Select(static h => new FrameHash(h.Integer("frame"), h.String("hash"))).ToArray(),
+            Inputs: file.ObjectOrNull("inputs") is { } inputs ? RunInputsFromJson(inputs, extraPlugins, wrapHost) : null);
+
+    private static uint SeedOf(JsonFields file) =>
+        file.Long("seed") is >= 0 and <= uint.MaxValue and var seed ? (uint)seed : throw file.Invalid("seed", "must be an unsigned 32-bit integer");
 
     /// <summary>Loads two JSON Run Results written by <c>--hash-every</c> and compares them.</summary>
     public static async Task<RunDivergence> DiffRunFilesAsync(
@@ -307,7 +275,9 @@ public static class HeadlessRunner
         if (parsed is null)
             throw new IcicleError(IcicleErrorCodes.InvalidInput, $"The Run Result \"{path}\" must be a JSON object.");
 
-        return RunResultFromJson(parsed, extraPlugins, wrapHost);
+        var fields = new JsonFields(parsed, error: (key, why) =>
+            new IcicleError(IcicleErrorCodes.InvalidInput, $"The Run Result \"{path}\" is wrong: \"{key}\" {why}."));
+        return RunResultFromJson(fields, extraPlugins, wrapHost);
     }
 
     private static JsonObject RunInputsToJson(RunOptions o)
@@ -346,84 +316,38 @@ public static class HeadlessRunner
         return obj;
     }
 
-    private static RunOptions RunInputsFromJson(
-        JsonObject o,
-        uint fallbackSeed,
-        double fallbackDt,
-        IReadOnlyList<PluginRef>? extraPlugins,
-        Func<NativeHost, IHost>? wrapHost)
-    {
-        List<string>? without = null;
-        if (o["without"] is JsonArray wArr)
-        {
-            without = new List<string>(wArr.Count);
-            foreach (var item in wArr)
-            {
-                if (JsonNodeRead.TryGetString(item, out var s))
-                    without.Add(s);
-            }
-        }
-
-        Dictionary<string, JsonObject>? configure = null;
-        if (o["configure"] is JsonObject cObj)
-        {
-            configure = new Dictionary<string, JsonObject>(cObj.Count, StringComparer.Ordinal);
-            foreach (var (k, v) in cObj)
-            {
-                if (v is JsonObject vo)
-                    configure[k] = (JsonObject)vo.DeepClone();
-            }
-        }
-
-        var mode = JsonNodeRead.TryGetString(o["mode"], out var ms) && string.Equals(ms, "edit", StringComparison.Ordinal)
-            ? AppMode.Edit
-            : AppMode.Play;
-        var exec = JsonNodeRead.TryGetString(o["executor"], out var es)
-            ? es switch
-            {
-                "auto" => ExecutorMode.Auto,
-                "parallel" => ExecutorMode.Parallel,
-                _ => ExecutorMode.Single,
-            }
-            : ExecutorMode.Single;
-        var gpu = JsonNodeRead.TryGetString(o["gpu"], out var gs) && string.Equals(gs, "hardware", StringComparison.Ordinal)
-            ? GpuAdapterPreference.Hardware
-            : GpuAdapterPreference.Software;
-
-        return new RunOptions
+    private static RunOptions RunInputsFromJson(JsonFields inputs, IReadOnlyList<PluginRef>? extraPlugins, Func<NativeHost, IHost>? wrapHost) =>
+        new()
         {
             Launch = new AppLaunchInputs
             {
-                GamePath = JsonNodeRead.TryGetString(o["game"], out var gp) ? gp : null,
-                ScenePath = JsonNodeRead.TryGetString(o["scene"], out var sp) ? sp : null,
-                AssetsDir = JsonNodeRead.TryGetString(o["assets"], out var ap) ? ap : null,
-                Root = JsonNodeRead.TryGetString(o["root"], out var rp) ? rp : null,
-                Seed = (uint)(ReadInt64(o["seed"]) ?? fallbackSeed),
-                Mode = mode,
-                Without = without,
-                Configure = configure,
-                ExecutorMode = exec,
-                Threads = ReadInt(o["workers"]) ?? ReadInt(o["threads"]),
-                Baked = JsonNodeRead.TryGetBool(o["baked"], out var bk) ? bk : null,
-                GpuAdapter = gpu,
+                GamePath = inputs.StringOrNull("game"),
+                ScenePath = inputs.StringOrNull("scene"),
+                AssetsDir = inputs.StringOrNull("assets"),
+                Root = inputs.StringOrNull("root"),
+                Seed = SeedOf(inputs),
+                Mode = NativeAppHost.ModeOf(inputs),
+                Without = inputs.StringsOrNull("without"),
+                Configure = inputs.ObjectOrNull("configure") is { } configs
+                    ? configs.Names.ToDictionary(static id => id, id => (configs.Json(id) as JsonObject ?? throw configs.Invalid(id, "must be an object")).DeepClone().AsObject(), StringComparer.Ordinal)
+                    : null,
+                ExecutorMode = NativeAppHost.ExecutorOf(inputs),
+                Threads = inputs.IntegerOrNull("workers"),
+                Baked = inputs.BoolOrNull("baked"),
+                GpuAdapter = inputs.String("gpu") switch
+                {
+                    "hardware" => GpuAdapterPreference.Hardware,
+                    "software" => GpuAdapterPreference.Software,
+                    _ => throw inputs.Invalid("gpu", "must be hardware or software"),
+                },
                 ExtraPlugins = extraPlugins,
                 WrapHost = wrapHost,
             },
-            ScriptPath = JsonNodeRead.TryGetString(o["script"], out var scp) ? scp : null,
-            Frames = ReadInt(o["frames"]),
-            Dt = ReadDouble(o["dt"]) ?? fallbackDt,
-            ReadOnly = JsonNodeRead.TryGetBool(o["readOnly"], out var ro) && ro,
+            ScriptPath = inputs.StringOrNull("script"),
+            Frames = inputs.IntegerOrNull("frames"),
+            Dt = inputs.Number("dt"),
+            ReadOnly = inputs.BoolOrNull("readOnly") ?? false,
         };
-    }
-
-    private static int? ReadInt(JsonNode? node) =>
-        node is JsonValue jv && jv.TryGetValue<int>(out var v) ? v : null;
-
-    private static long? ReadInt64(JsonNode? node) =>
-        node is JsonValue jv && jv.TryGetValue<long>(out var v) ? v : null;
-
-    private static double? ReadDouble(JsonNode? node) =>
-        node is JsonValue jv && jv.TryGetValue<double>(out var v) ? v : null;
 
     public static RunError ToRunError(Exception ex)
     {
@@ -573,10 +497,10 @@ public static class HeadlessRunner
                     continue;
 
                 var shotReq = shotReqs[shotIdx];
-                var shotName = JsonNodeRead.TryGetString(resObj["name"], out var sn)
+                var shotName = JsonSchemaValidator.TryGetString(resObj["name"], out var sn)
                     ? sn
                     : (shotReq.Name ?? $"frame-{shotReq.Frame}");
-                var shotPath = JsonNodeRead.TryGetString(resObj["path"], out var sp)
+                var shotPath = JsonSchemaValidator.TryGetString(resObj["path"], out var sp)
                     ? sp
                     : $"{options.OutDir.TrimEnd('/', '\\')}/{shotName}.png";
 

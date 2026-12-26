@@ -38,7 +38,7 @@ public static class ForwardPlusPlugin
         new JsonObject { ["type"] = "object" },
         static async (args, ctx) =>
         {
-            var requested = RenderJson.OptString(args, "view");
+            var requested = args.StringOrNull("view");
             var views = ctx.App.World.GetObjectResource<RenderViews>(RenderViews.Resource);
             CameraView? chosen = null;
             if (views is not null)

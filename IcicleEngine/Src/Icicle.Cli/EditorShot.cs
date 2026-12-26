@@ -229,8 +229,8 @@ public static class EditorShot
                             WindowControl = _ => ValueTask.FromResult<JsonNode?>(new JsonObject()),
                             SetInputFocus = p =>
                             {
-                                focusApp = TryStr(p["appId"], out var a) ? a : EditorPlugin.EditorApp;
-                                focusWin = TryStr(p["window"], out var w) ? w : "main";
+                                focusApp = p.StringOrNull("appId") ?? EditorPlugin.EditorApp;
+                                focusWin = p.StringOrNull("window") ?? "main";
                                 return ValueTask.FromResult<JsonNode?>(null);
                             },
                         },
@@ -323,10 +323,10 @@ public static class EditorShot
                         {
                             foreach (var e in ents)
                             {
-                                if (TryStr(e, out var sid)) selection.Add(sid);
+                                if (JsonSchemaValidator.TryGetString(e, out var sid)) selection.Add(sid);
                             }
                         }
-                        var playState = TryStr(st["play"], out var ps) ? ps : "stopped";
+                        var playState = JsonSchemaValidator.TryGetString(st["play"], out var ps) ? ps : "stopped";
                         results.Add(new EditorShotResult(locale, theme, stateName, run.UiScale, destFull, selection, playState));
                     }
                 }
@@ -389,7 +389,7 @@ public static class EditorShot
                     var pw = Dbl(pic["width"]);
                     return nodes.LastOrDefault(n =>
                         StrEq(n["role"], "button") &&
-                        !(TryStr(n["id"], out var id) && id.Contains("/top-left/", StringComparison.Ordinal)) &&
+                        !(JsonSchemaValidator.TryGetString(n["id"], out var id) && id.Contains("/top-left/", StringComparison.Ordinal)) &&
                         n["tooltip"] is JsonObject tip &&
                         tip["shortcut"] is not null &&
                         n["rect"] is JsonObject r &&
@@ -465,7 +465,7 @@ public static class EditorShot
 
                 await RunCommandAsync(editor, "animgraph.open", new JsonObject { ["path"] = paths[0] }, ct).ConfigureAwait(false);
                 static JsonObject? FindStateNode(IReadOnlyList<JsonObject> nodes) =>
-                    nodes.FirstOrDefault(n => TryStr(n["id"], out var id) && id.Contains("/node:", StringComparison.Ordinal));
+                    nodes.FirstOrDefault(n => JsonSchemaValidator.TryGetString(n["id"], out var id) && id.Contains("/node:", StringComparison.Ordinal));
                 for (var i = 0; i < 100; i++)
                 {
                     await main.CallAsync("app.step", new JsonObject(), ct).ConfigureAwait(false);
@@ -501,7 +501,7 @@ public static class EditorShot
                 }
                 await RunCommandAsync(editor, "vfx.open", new JsonObject { ["path"] = chosen }, ct).ConfigureAwait(false);
                 static JsonObject? FindSpawn(IReadOnlyList<JsonObject> nodes) =>
-                    nodes.FirstOrDefault(n => TryStr(n["id"], out var id) && id.EndsWith("/node:0:spawn", StringComparison.Ordinal));
+                    nodes.FirstOrDefault(n => JsonSchemaValidator.TryGetString(n["id"], out var id) && id.EndsWith("/node:0:spawn", StringComparison.Ordinal));
                 for (var i = 0; i < 100; i++)
                 {
                     await main.CallAsync("app.step", new JsonObject(), ct).ConfigureAwait(false);
@@ -546,7 +546,7 @@ public static class EditorShot
                         ? null
                         : nodes.FirstOrDefault(n =>
                             StrEq(n["role"], "group") &&
-                            TryStr(n["id"], out var gid) &&
+                            JsonSchemaValidator.TryGetString(n["id"], out var gid) &&
                             hierId.StartsWith($"{gid}/", StringComparison.Ordinal));
                 }, ct).ConfigureAwait(false);
                 await SendInputAsync(editor,
@@ -585,7 +585,7 @@ public static class EditorShot
                     ["limit"] = 1,
                 }, ct).ConfigureAwait(false) as JsonObject;
                 var first = queried?["entities"] is JsonArray arr && arr.Count > 0 ? arr[0] as JsonObject : null;
-                if (!TryStr(first?["sceneId"], out var id))
+                if (!JsonSchemaValidator.TryGetString(first?["sceneId"], out var id))
                     throw new IcicleError(IcicleErrorCodes.InvalidInput, "The \"timeline\" state needs an Entity with an Animation Player and a Scene Id.");
 
                 await RunCommandAsync(editor, "layout.apply", new JsonObject { ["id"] = "animate" }, ct).ConfigureAwait(false);
@@ -670,7 +670,7 @@ public static class EditorShot
                     await Task.Delay(10, ct).ConfigureAwait(false);
                 }
                 var (x, y) = await CenterOfAsync(editor, "textbox", nodes =>
-                    nodes.FirstOrDefault(n => StrEq(n["role"], "textbox") && TryStr(n["id"], out var id) && id.Contains("/inspector-body/", StringComparison.Ordinal)), ct).ConfigureAwait(false);
+                    nodes.FirstOrDefault(n => StrEq(n["role"], "textbox") && JsonSchemaValidator.TryGetString(n["id"], out var id) && id.Contains("/inspector-body/", StringComparison.Ordinal)), ct).ConfigureAwait(false);
                 var scale = await ReadScaleAsync(editor, ct).ConfigureAwait(false);
                 // Onto the field's label, left of its first number box.
                 var rx = x - 80.0 * scale;
@@ -680,12 +680,12 @@ public static class EditorShot
             ["code"] = async (editor, main, _, ct) =>
             {
                 var proj = (await main.CallAsync("host.project", new JsonObject(), ct).ConfigureAwait(false)) as JsonObject;
-                var code = TryStr(proj?["code"], out var c)
+                var code = JsonSchemaValidator.TryGetString(proj?["code"], out var c)
                     ? c
-                    : TryStr(proj?["manifest"]?["code"], out var mc) ? mc : "src";
+                    : JsonSchemaValidator.TryGetString(proj?["manifest"]?["code"], out var mc) ? mc : "src";
                 await RunCommandAsync(editor, "assets.open", new JsonObject { ["path"] = code }, ct).ConfigureAwait(false);
                 var paths = new JsonArray();
-                if (TryStr(proj?["gamePath"], out var gp) || TryStr(proj?["game"], out gp))
+                if (JsonSchemaValidator.TryGetString(proj?["gamePath"], out var gp) || JsonSchemaValidator.TryGetString(proj?["game"], out gp))
                     paths.Add((JsonNode?)JsonValue.Create(gp));
                 await RunCommandAsync(editor, "assets.select", new JsonObject { ["paths"] = paths }, ct).ConfigureAwait(false);
             },
@@ -746,7 +746,7 @@ public static class EditorShot
         {
             for (var i = entities.Count - 1; i >= 0; i--)
             {
-                if (entities[i] is JsonObject eo && TryStr(eo["id"], out var eid) && !eid.StartsWith('~'))
+                if (entities[i] is JsonObject eo && JsonSchemaValidator.TryGetString(eo["id"], out var eid) && !eid.StartsWith('~'))
                 {
                     picked = eid;
                     break;
@@ -842,7 +842,7 @@ public static class EditorShot
         {
             foreach (var item in arr)
             {
-                if (item is JsonObject fo && TryStr(fo["path"], out var path))
+                if (item is JsonObject fo && JsonSchemaValidator.TryGetString(fo["path"], out var path))
                     list.Add(path);
             }
         }
@@ -893,25 +893,14 @@ public static class EditorShot
         return (cx, cy);
     }
 
-    private static bool TryStr(JsonNode? node, out string value)
-    {
-        if (node is JsonValue jv && jv.TryGetValue<string>(out var s))
-        {
-            value = s;
-            return true;
-        }
-        value = string.Empty;
-        return false;
-    }
-
     private static double Dbl(JsonNode? node, double fallback = 0.0) =>
-        node is JsonValue jv && jv.TryGetValue<double>(out var d) ? d : fallback;
+        JsonSchemaValidator.TryGetDouble(node, out var d) ? d : fallback;
 
     private static bool StrEq(JsonNode? node, string expected) =>
-        TryStr(node, out var s) && string.Equals(s, expected, StringComparison.Ordinal);
+        JsonSchemaValidator.TryGetString(node, out var s) && string.Equals(s, expected, StringComparison.Ordinal);
 
     private static bool EndsWithId(JsonObject node, string suffix) =>
-        TryStr(node["id"], out var id) && id.EndsWith(suffix, StringComparison.Ordinal);
+        JsonSchemaValidator.TryGetString(node["id"], out var id) && id.EndsWith(suffix, StringComparison.Ordinal);
 
     /// <summary>Creates a self-contained C# 3D demo project inside <paramref name="dir"/> without touching <c>examples/</c> or <c>templates/</c>.</summary>
     internal static string WriteSelfContainedDemoProject(string dir)

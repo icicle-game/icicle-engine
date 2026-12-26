@@ -92,8 +92,8 @@ public sealed class McpTests : IDisposable
             JsonSchemaValidator.OpenObjectSchema(),
             async (p, ctx) =>
             {
-                var name = p["name"]?.GetValue<string>() ?? "frame-0";
-                var relPath = p["path"]?.GetValue<string>() ?? $".icicle/out/{name}.png";
+                var name = p.StringOrNull("name") ?? "frame-0";
+                var relPath = p.StringOrNull("path") ?? $".icicle/out/{name}.png";
                 var png = NativePng.Encode(new RgbaImage(2, 2, new byte[2 * 2 * 4]));
                 if (ctx.App.Host.Files is not null)
                     await ctx.App.Host.Files.WriteAsync(relPath, png, ctx.Connection.CancellationToken);
@@ -105,8 +105,8 @@ public sealed class McpTests : IDisposable
                     ["height"] = 2,
                     ["preview"] = new JsonObject { ["base64"] = "cHJldmlldw==" },
                 };
-                if (p["window"] is not null) result["window"] = p["window"]!.DeepClone();
-                if (p["messages"] is not null) result["messages"] = p["messages"]!.DeepClone();
+                if (p.Json("window") is { } window) result["window"] = window.DeepClone();
+                if (p.Json("messages") is { } messages) result["messages"] = messages.DeepClone();
                 return result;
             },
             writeParams: ["path"]);
@@ -130,8 +130,8 @@ public sealed class McpTests : IDisposable
             JsonSchemaValidator.OpenObjectSchema(),
             async (p, ctx) =>
             {
-                var assetRef = p["ref"]!.GetValue<string>();
-                var writeFile = p["file"]?.GetValue<bool>() ?? true;
+                var assetRef = p.String("ref");
+                var writeFile = p.BoolOrNull("file") ?? true;
                 var result = new JsonObject
                 {
                     ["ref"] = assetRef,
@@ -293,6 +293,7 @@ public sealed class McpTests : IDisposable
         Assert.Equal(
             ["object", "string"],
             byName["icicle_run"]["inputSchema"]!["properties"]!["script"]!["type"]!.AsArray().Select(x => x!.GetValue<string>()).ToArray());
+        Assert.Equal(1.0 / 60.0, byName["icicle_run"]["inputSchema"]!["properties"]!["dt"]!["default"]!.GetValue<double>());
 
         var withoutProject = new McpServer(EchoClient(_ => new JsonObject()));
         var toolsWithout = (await SendAsync(withoutProject, 2, "tools/list"))["result"]!["tools"]!.AsArray();

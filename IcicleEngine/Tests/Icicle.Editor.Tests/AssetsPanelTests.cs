@@ -100,7 +100,7 @@ internal static class CorePanelTestHarness
     {
         private static readonly Lazy<Dictionary<string, (JsonObject Params, JsonObject Result)>> Declared = new(static () =>
         {
-            Func<JsonObject, ValueTask<JsonNode?>> unused = static _ => default;
+            Func<JsonFields, ValueTask<JsonNode?>> unused = static _ => default;
             var host = HostMethods.Create(new HostHandlers
             {
                 Apps = unused, Project = unused, OpenProject = unused, CloseProject = unused, CreateApp = unused, DisposeApp = unused,

@@ -172,10 +172,10 @@ public static partial class RenderPlugin
             map[k] = v switch
             {
                 null => null,
-                JsonValue jv when jv.TryGetValue<bool>(out var b) => b,
-                JsonValue jv when jv.TryGetValue<long>(out var l) => l,
-                JsonValue jv when jv.TryGetValue<double>(out var d) => d,
-                JsonValue jv when jv.TryGetValue<string>(out var s) => s,
+                _ when JsonSchemaValidator.TryGetBool(v, out var b) => b,
+                _ when JsonSchemaValidator.TryGetInt64(v, out var l) => l,
+                _ when JsonSchemaValidator.TryGetDouble(v, out var d) => d,
+                _ when JsonSchemaValidator.TryGetString(v, out var s) => s,
                 _ => v.DeepClone(),
             };
         }
@@ -434,7 +434,7 @@ public static partial class RenderPlugin
             ["required"] = RenderJson.Strings("width", "height"),
             ["properties"] = new JsonObject
             {
-                ["window"] = new JsonObject { ["type"] = "string" },
+                ["window"] = new JsonObject { ["type"] = "string", ["default"] = "main" },
                 ["width"] = new JsonObject { ["type"] = "integer" },
                 ["height"] = new JsonObject { ["type"] = "integer" },
             },
@@ -444,10 +444,8 @@ public static partial class RenderPlugin
         static (args, ctx) =>
         {
             var state = Renderer.StateOf(ctx.App);
-            var w = RenderJson.OptInt(args, "width") ?? throw IcicleError.InvalidParams("width", "must be an integer");
-            var h = RenderJson.OptInt(args, "height") ?? throw IcicleError.InvalidParams("height", "must be an integer");
-            var size = CheckSize(state, w, h);
-            var win = state.Windows.GetOrThrow(RenderJson.OptString(args, "window") ?? "main");
+            var size = CheckSize(state, args.Integer("width"), args.Integer("height"));
+            var win = state.Windows.GetOrThrow(args.String("window"));
             win.PendingResize = size;
             win.Presented?.RequestResize((uint)size.Width, (uint)size.Height);
             return new JsonObject();
@@ -472,8 +470,8 @@ public static partial class RenderPlugin
         static (args, ctx) =>
         {
             var state = Renderer.StateOf(ctx.App);
-            var enabled = RenderJson.OptBool(args, "enabled") ?? throw IcicleError.InvalidParams("enabled", "must be a boolean");
-            var win = RenderJson.OptString(args, "window");
+            var enabled = args.Bool("enabled");
+            var win = args.StringOrNull("window");
             if (win is null) state.Enabled = enabled;
             else state.Windows.GetOrThrow(win).Enabled = enabled;
             return new JsonObject();
@@ -499,7 +497,7 @@ public static partial class RenderPlugin
         static (args, ctx) =>
         {
             var state = Renderer.StateOf(Renderer.LiveOf(ctx.App));
-            var id = RenderJson.OptString(args, "window") ?? throw IcicleError.InvalidParams("window", "must be a string");
+            var id = args.String("window");
             if (!WindowIdRegex().IsMatch(id))
                 throw IcicleError.InvalidParams("window", "must match ^[a-z0-9][a-z0-9-]{0,31}$");
             if (state.Windows.TryGet(id, out _)) return new JsonObject();
@@ -519,8 +517,8 @@ public static partial class RenderPlugin
                 : (main.PendingResize ?? main.Size);
             var size = CheckSize(
                 state,
-                RenderJson.OptInt(args, "width") ?? fallback.Width,
-                RenderJson.OptInt(args, "height") ?? fallback.Height);
+                args.IntegerOrNull("width") ?? fallback.Width,
+                args.IntegerOrNull("height") ?? fallback.Height);
             presented?.RequestResize((uint)size.Width, (uint)size.Height);
             ConfigurePresentation(presented, state.Session);
             state.Windows.Add(id, size, presented);
@@ -542,7 +540,7 @@ public static partial class RenderPlugin
         static (args, ctx) =>
         {
             var state = Renderer.StateOf(ctx.App);
-            var id = RenderJson.OptString(args, "window") ?? throw IcicleError.InvalidParams("window", "must be a string");
+            var id = args.String("window");
             if (id == "main")
                 throw IcicleError.InvalidParams("window", "is the main Window, which cannot be removed");
             var win = state.Windows.GetOrThrow(id);
@@ -680,7 +678,7 @@ public static partial class RenderPlugin
             ["type"] = "object",
             ["properties"] = new JsonObject
             {
-                ["since"] = new JsonObject { ["type"] = "integer" },
+                ["since"] = new JsonObject { ["type"] = "integer", ["default"] = 0 },
                 ["limit"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1 },
             },
             ["additionalProperties"] = false,
@@ -689,9 +687,7 @@ public static partial class RenderPlugin
         static (args, ctx) =>
         {
             var state = Renderer.StateOf(ctx.App);
-            var since = RenderJson.OptInt(args, "since") ?? 0;
-            var limit = RenderJson.OptInt(args, "limit") ?? int.MaxValue;
-            var read = state.GpuProfiles.Kept.ReadSince(since, limit);
+            var read = state.GpuProfiles.Kept.ReadSince(args.Integer("since"), args.IntegerOrNull("limit") ?? int.MaxValue);
             var arr = new JsonArray();
             foreach (var r in read.Records)
             {
@@ -744,8 +740,7 @@ public static partial class RenderPlugin
         new JsonObject { ["type"] = "object" },
         static (args, ctx) =>
         {
-            var enabled = RenderJson.OptBool(args, "enabled") ?? throw IcicleError.InvalidParams("enabled", "must be a boolean");
-            Renderer.StateOf(ctx.App).GpuProfiles.PassTiming = enabled;
+            Renderer.StateOf(ctx.App).GpuProfiles.PassTiming = args.Bool("enabled");
             return new JsonObject();
         });
 
@@ -764,7 +759,7 @@ public static partial class RenderPlugin
         static (args, ctx) =>
         {
             var state = Renderer.StateOf(ctx.App);
-            var id = RenderJson.OptString(args, "id") ?? throw IcicleError.InvalidParams("id", "must be a string");
+            var id = args.String("id");
             if (!state.Paths.TryGetValue(id, out var path))
                 throw IcicleError.UnknownName("Render Path", id, state.Paths.Keys, "id");
             return SerializePath(path);
@@ -790,19 +785,16 @@ public static partial class RenderPlugin
         static (args, ctx) =>
         {
             var state = Renderer.StateOf(ctx.App);
-            var id = RenderJson.OptString(args, "id") ?? throw IcicleError.InvalidParams("id", "must be a string");
+            var id = args.String("id");
             if (!state.Paths.ContainsKey(id))
                 throw IcicleError.UnknownName("Render Path", id, state.Paths.Keys, "id");
-            var fArr = args?["features"] as JsonArray ?? throw IcicleError.InvalidParams("features", "must be an array");
-            var features = new string[fArr.Count];
-            for (var i = 0; i < fArr.Count; i++)
+            var features = args.Strings("features");
+            for (var i = 0; i < features.Length; i++)
             {
-                var f = fArr[i]?.GetValue<string>() ?? throw IcicleError.InvalidParams($"features[{i}]", "must be a string");
-                if (!state.Features.Contains(f, StringComparer.Ordinal))
-                    throw IcicleError.UnknownName("Render Feature", f, state.Features, $"features[{i}]");
-                features[i] = f;
+                if (!state.Features.Contains(features[i], StringComparer.Ordinal))
+                    throw IcicleError.UnknownName("Render Feature", features[i], state.Features, $"features[{i}]");
             }
-            var options = ParseOptions(args?["options"]);
+            var options = ParseOptions(args.Json("options"));
             var next = new RenderPath(id, features, options);
             state.Paths[id] = next;
             return SerializePath(next);
@@ -875,7 +867,11 @@ public static partial class RenderPlugin
     public static PluginDefinition Plugin { get; } = new(
         "icicle.render",
         requires: [RenderViewsPlugin.Plugin],
-        defaults: new JsonObject { ["width"] = 1280, ["height"] = 720 },
+        config: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+        {
+            ["width"] = JsonSchemaValidator.IntegerSchema(1).WithDefault(1280),
+            ["height"] = JsonSchemaValidator.IntegerSchema(1).WithDefault(720),
+        }),
         register:
         [
             Renderer.Resource,
@@ -956,8 +952,7 @@ public static partial class RenderPlugin
             var rh = ctx.Host as IRenderHost;
             if (rh is null || (rh.Gpu is null && rh.SharedDeviceFactory is null)) return;
 
-            var cfgWidth = RenderJson.OptInt(config, "width") ?? 1280;
-            var cfgHeight = RenderJson.OptInt(config, "height") ?? 720;
+            var size = new JsonFields(config);
             var features = ctx.Registry.GetEntries(RenderFeatureEntry.RegistryKind).ToArray();
             var paths = new Dictionary<string, RenderPath>(StringComparer.Ordinal);
             foreach (var e in ctx.Registry.GetEntries(RenderPathEntry.RegistryKind))
@@ -968,7 +963,7 @@ public static partial class RenderPlugin
             rh.PresentationTargets?.TryGetValue("main", out mainPresented);
             var mainSize = mainPresented is { Width: > 0, Height: > 0 }
                 ? new WindowSize((int)mainPresented.Width, (int)mainPresented.Height)
-                : new WindowSize(cfgWidth, cfgHeight);
+                : new WindowSize(size.Integer("width"), size.Integer("height"));
             windows.Add("main", mainSize, mainPresented);
 
             var gpuProfiles = new GpuProfileLog();

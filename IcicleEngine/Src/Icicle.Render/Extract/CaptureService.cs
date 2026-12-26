@@ -450,7 +450,7 @@ fn picked(position: vec4f) -> u32 {
                 ["view"] = new JsonObject { ["type"] = "string" },
                 ["window"] = new JsonObject { ["type"] = "string" },
                 ["inline"] = new JsonObject { ["const"] = "preview" },
-                ["messages"] = new JsonObject { ["type"] = "boolean" },
+                ["messages"] = new JsonObject { ["type"] = "boolean", ["default"] = false },
             },
             ["additionalProperties"] = false,
         },
@@ -461,18 +461,18 @@ fn picked(position: vec4f) -> u32 {
             var writeImage = ImageWriterOf(app.Host);
             var state = Renderer.StateOf(app);
             var frame = CurrentFrame(app.World);
-            var viewId = RenderJson.OptString(args, "view");
-            var windowId = RenderJson.OptString(args, "window");
+            var viewId = args.StringOrNull("view");
+            var windowId = args.StringOrNull("window");
             var view = viewId is null ? null : ViewOf(app, state, viewId);
             var window = WindowFor(state, view, windowId);
-            var name = RenderJson.OptString(args, "name") ?? (view is not null
+            var name = args.StringOrNull("name") ?? (view is not null
                 ? $"frame-{frame}-{view.Id}"
                 : window.Id == "main"
                     ? $"frame-{frame}"
                     : $"frame-{frame}-{window.Id}");
-            var path = RenderJson.OptString(args, "path") ?? OwnedPath(".icicle/out", name, "name");
-            var inline = RenderJson.OptString(args, "inline");
-            var messages = RenderJson.OptBool(args, "messages") ?? false;
+            var path = args.StringOrNull("path") ?? OwnedPath(".icicle/out", name, "name");
+            var inline = args.StringOrNull("inline");
+            var messages = args.Bool("messages");
 
             static GpuTextureRegion RegionOf((int X, int Y, int Width, int Height) vp) =>
                 new((uint)vp.X, (uint)vp.Y, (uint)vp.Width, (uint)vp.Height);
@@ -588,10 +588,10 @@ fn picked(position: vec4f) -> u32 {
         {
             var app = ctx.App;
             var state = Renderer.StateOf(app);
-            var x = RenderJson.OptInt(args, "x") ?? throw IcicleError.InvalidParams("x", "must be an integer");
-            var y = RenderJson.OptInt(args, "y") ?? throw IcicleError.InvalidParams("y", "must be an integer");
-            var viewId = RenderJson.OptString(args, "view");
-            var windowId = RenderJson.OptString(args, "window");
+            var x = args.Integer("x");
+            var y = args.Integer("y");
+            var viewId = args.StringOrNull("view");
+            var windowId = args.StringOrNull("window");
             var only = viewId is null ? null : ViewOf(app, state, viewId);
             var window = WindowFor(state, only, windowId);
             var target = only?.Target ?? LastTarget(state, window);
@@ -639,7 +639,7 @@ fn picked(position: vec4f) -> u32 {
             ["required"] = RenderJson.Strings("x", "y", "width", "height"),
             ["properties"] = new JsonObject
             {
-                ["window"] = new JsonObject { ["type"] = "string" },
+                ["window"] = new JsonObject { ["type"] = "string", ["default"] = "main" },
                 ["x"] = new JsonObject { ["type"] = "integer" },
                 ["y"] = new JsonObject { ["type"] = "integer" },
                 ["width"] = new JsonObject { ["type"] = "integer" },
@@ -652,11 +652,11 @@ fn picked(position: vec4f) -> u32 {
         {
             var app = ctx.App;
             var state = Renderer.StateOf(app);
-            var x = RenderJson.OptInt(args, "x") ?? throw IcicleError.InvalidParams("x", "must be an integer");
-            var y = RenderJson.OptInt(args, "y") ?? throw IcicleError.InvalidParams("y", "must be an integer");
-            var width = RenderJson.OptInt(args, "width") ?? throw IcicleError.InvalidParams("width", "must be an integer");
-            var height = RenderJson.OptInt(args, "height") ?? throw IcicleError.InvalidParams("height", "must be an integer");
-            var window = state.Windows.GetOrThrow(RenderJson.OptString(args, "window") ?? "main");
+            var x = args.Integer("x");
+            var y = args.Integer("y");
+            var width = args.Integer("width");
+            var height = args.Integer("height");
+            var window = state.Windows.GetOrThrow(args.String("window"));
             var target = LastTarget(state, window);
 
             if (x < 0 || x >= (int)target.Width)

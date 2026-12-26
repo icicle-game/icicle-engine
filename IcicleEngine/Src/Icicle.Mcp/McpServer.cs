@@ -129,7 +129,7 @@ public sealed partial class McpServer
         bool ReadOnlyHint,
         bool DestructiveHint,
         JsonObject InputSchema,
-        Func<JsonObject, CancellationToken, Task<JsonObject>> Handler);
+        Func<JsonFields, CancellationToken, Task<JsonObject>> Handler);
 
     /// <summary>The <c>rpc.discover</c> document of one App instance; a rebuilt App is another instance.</summary>
     private sealed record Discovered(string? Instance, JsonObject Document);
@@ -232,9 +232,9 @@ public sealed partial class McpServer
             return JsonUtil.ToCompactJson(ErrorEnvelope(null, -32600, "Invalid Request"));
 
         var hasId = req.TryGetPropertyValue("id", out var idNode);
-        if (!TryGetString(req["jsonrpc"], out var version) ||
+        if (!JsonSchemaValidator.TryGetString(req["jsonrpc"], out var version) ||
             !string.Equals(version, "2.0", StringComparison.Ordinal) ||
-            !TryGetString(req["method"], out var method) ||
+            !JsonSchemaValidator.TryGetString(req["method"], out var method) ||
             method.Length == 0)
         {
             return hasId
@@ -351,19 +351,19 @@ public sealed partial class McpServer
     {
         try
         {
-            if (JsonNode.Parse(rawLine) is not JsonObject req || !TryGetString(req["method"], out var method))
+            if (JsonNode.Parse(rawLine) is not JsonObject req || !JsonSchemaValidator.TryGetString(req["method"], out var method))
                 return false;
             if (method is "initialize" or "ping" or "tools/list")
                 return true;
-            if (method == "tools/call" && req["params"] is JsonObject p && TryGetString(p["name"], out var toolName))
+            if (method == "tools/call" && req["params"] is JsonObject p && JsonSchemaValidator.TryGetString(p["name"], out var toolName))
             {
                 if (toolName is "icicle_apps" or "icicle_discover")
                     return true;
                 if (toolName == "icicle_call" &&
                     p["arguments"] is JsonObject args &&
-                    TryGetString(args["method"], out var rpcMethod))
+                    JsonSchemaValidator.TryGetString(args["method"], out var rpcMethod))
                 {
-                    var key = TryGetString(args["appId"], out var appId) ? appId : string.Empty;
+                    var key = JsonSchemaValidator.TryGetString(args["appId"], out var appId) ? appId : string.Empty;
                     return _discoverCache.TryGetValue(key, out var known) &&
                         TryGetDeclaredEffect(known.Document, rpcMethod, args["params"] as JsonObject, out var effect) &&
                         effect == InspectionEffect.Read;
@@ -381,7 +381,7 @@ public sealed partial class McpServer
     {
         var negotiated = LatestProtocolVersion;
         if (paramsNode is JsonObject obj &&
-            TryGetString(obj["protocolVersion"], out var requested) &&
+            JsonSchemaValidator.TryGetString(obj["protocolVersion"], out var requested) &&
             (string.Equals(requested, LatestProtocolVersion, StringComparison.Ordinal) ||
              string.Equals(requested, LegacyProtocolVersion, StringComparison.Ordinal)))
         {
@@ -425,7 +425,7 @@ public sealed partial class McpServer
 
     private async Task<JsonObject> HandleToolsCallAsync(JsonNode? idNode, JsonNode? paramsNode, CancellationToken ct)
     {
-        if (paramsNode is not JsonObject callObj || !TryGetString(callObj["name"], out var toolName))
+        if (paramsNode is not JsonObject callObj || !JsonSchemaValidator.TryGetString(callObj["name"], out var toolName))
             return ErrorEnvelope(idNode, -32602, "Invalid params: \"name\" must be a string.");
 
         if (!_toolsByName.TryGetValue(toolName, out var tool))
@@ -450,7 +450,7 @@ public sealed partial class McpServer
             var mismatch = JsonSchemaValidator.Validate(arguments, tool.InputSchema);
             if (mismatch is not null)
                 throw IcicleError.InvalidParams(mismatch.Path, mismatch.Message);
-            return await tool.Handler(arguments, ct).ConfigureAwait(false);
+            return await tool.Handler(new JsonFields(arguments, tool.InputSchema), ct).ConfigureAwait(false);
         }).ConfigureAwait(false);
 
         return ResultEnvelope(idNode, result);
@@ -461,7 +461,7 @@ public sealed partial class McpServer
         string description,
         InspectionEffect effect,
         JsonObject inputSchema,
-        Func<JsonObject, CancellationToken, Task<JsonObject>> handler)
+        Func<JsonFields, CancellationToken, Task<JsonObject>> handler)
     {
         var entry = new ToolEntry(
             name,
@@ -520,13 +520,8 @@ public sealed partial class McpServer
                 },
                 ["required"] = JsonUtil.StringArray(["method"]),
             },
-            async (args, ct) =>
-            {
-                var method = args["method"]!.GetValue<string>();
-                var parameters = args["params"] as JsonObject;
-                var appId = OptionalString(args["appId"]);
-                return TextJsonResult(await CallClientAsync(appId, method, parameters, ct).ConfigureAwait(false));
-            });
+            async (args, ct) => TextJsonResult(await CallClientAsync(
+                args.StringOrNull("appId"), args.String("method"), args.Json("params") as JsonObject, ct).ConfigureAwait(false)));
 
         RegisterTool(
             "icicle_screenshot",
@@ -599,11 +594,12 @@ public sealed partial class McpServer
                         ["minimum"] = 0,
                         ["description"] = "The script's last frame by default.",
                     },
-                    ["seed"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0 },
+                    ["seed"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue },
                     ["dt"] = new JsonObject
                     {
                         ["type"] = "number",
                         ["exclusiveMinimum"] = 0,
+                        ["default"] = 1.0 / 60.0,
                         ["description"] = "Seconds per Step; 1/60 by default.",
                     },
                     ["scene"] = new JsonObject { ["type"] = "string", ["description"] = "Scene Asset Path relative to the Project root." },
@@ -711,7 +707,7 @@ public sealed partial class McpServer
         foreach (var item in methods)
         {
             if (item is not JsonObject m ||
-                !TryGetString(m["name"], out var name) ||
+                !JsonSchemaValidator.TryGetString(m["name"], out var name) ||
                 !string.Equals(name, method, StringComparison.Ordinal))
             {
                 continue;
@@ -726,7 +722,7 @@ public sealed partial class McpServer
                 writeParams = new List<string>(wpArr.Count);
                 foreach (var wp in wpArr)
                 {
-                    if (TryGetString(wp, out var s))
+                    if (JsonSchemaValidator.TryGetString(wp, out var s))
                         writeParams.Add(s);
                 }
             }
@@ -740,17 +736,20 @@ public sealed partial class McpServer
     private static IEnumerable<string> MethodNames(JsonObject? doc) =>
         (doc?["methods"] as JsonArray ?? []).Select(static m => OptionalString(m?["name"])).OfType<string>();
 
-    private async Task<JsonObject> HandleRunAsync(JsonObject args, CancellationToken ct)
+    private async Task<JsonObject> HandleRunAsync(JsonFields args, CancellationToken ct)
     {
-        var scriptNode = args["script"];
         RunScript script;
-        if (TryGetString(scriptNode, out var scriptPath))
+        if (args.Json("script") is JsonObject steps)
         {
-            var fullPath = Path.GetFullPath(scriptPath, _root);
+            script = RunScriptCodec.FromJson(steps);
+        }
+        else
+        {
+            var scriptPath = args.String("script");
             string text;
             try
             {
-                text = await File.ReadAllTextAsync(fullPath, Encoding.UTF8, ct).ConfigureAwait(false);
+                text = await File.ReadAllTextAsync(Path.GetFullPath(scriptPath, _root), Encoding.UTF8, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -761,56 +760,20 @@ public sealed partial class McpServer
             }
             script = RunScriptCodec.Read(text);
         }
-        else if (scriptNode is JsonObject scriptObj)
-        {
-            script = RunScriptCodec.FromJson(scriptObj);
-        }
-        else
-        {
-            throw IcicleError.InvalidParams("script", "must be an object or string");
-        }
-
-        int? frames = null;
-        if (args.TryGetPropertyValue("frames", out var framesNode) && framesNode is not null)
-        {
-            if (!TryGetInt64(framesNode, out var f) || f < 0 || f > int.MaxValue)
-                throw IcicleError.InvalidParams("frames", "must be a non-negative 32-bit integer");
-            frames = (int)f;
-        }
 
         var app = _options.App ?? new AppLaunchInputs();
-        var seed = app.Seed;
-        if (args.TryGetPropertyValue("seed", out var seedNode) && seedNode is not null)
-        {
-            if (!TryGetInt64(seedNode, out var s) || s < 0 || s > uint.MaxValue)
-                throw IcicleError.InvalidParams("seed", "must be a non-negative 32-bit unsigned integer");
-            seed = (uint)s;
-        }
-
-        var dt = 1.0 / 60.0;
-        if (args.TryGetPropertyValue("dt", out var dtNode) && dtNode is not null)
-        {
-            if (!TryGetDouble(dtNode, out var d) || !(d > 0 && double.IsFinite(d)))
-                throw IcicleError.InvalidParams("dt", "must be a positive finite number");
-            dt = d;
-        }
-
-        var scene = OptionalString(args["scene"]) ?? app.ScenePath;
-
-        var mode = app.Mode;
-        if (args.TryGetPropertyValue("mode", out var modeNode) && modeNode is not null)
-        {
-            if (!TryGetString(modeNode, out var modeStr) || modeStr is not ("edit" or "play"))
-                throw IcicleError.InvalidParams("mode", "must be \"edit\" or \"play\"");
-            mode = modeStr == "edit" ? AppMode.Edit : AppMode.Play;
-        }
-
         var runOptions = new RunOptions
         {
-            Launch = app with { GamePath = _options.Project, ScenePath = scene, Seed = seed, Mode = mode },
+            Launch = app with
+            {
+                GamePath = _options.Project,
+                ScenePath = args.StringOrNull("scene") ?? app.ScenePath,
+                Seed = args.LongOrNull("seed") is { } seed ? (uint)seed : app.Seed,
+                Mode = args.StringOrNull("mode") switch { null => app.Mode, "edit" => AppMode.Edit, _ => AppMode.Play },
+            },
             Script = script,
-            Frames = frames,
-            Dt = dt,
+            Frames = args.IntegerOrNull("frames"),
+            Dt = args.Number("dt"),
             ReadOnly = _options.ReadOnly,
         };
 
@@ -836,10 +799,10 @@ public sealed partial class McpServer
         return toolResult;
     }
 
-    private async Task<JsonObject> HandleDiscoverAsync(JsonObject args, CancellationToken ct)
+    private async Task<JsonObject> HandleDiscoverAsync(JsonFields args, CancellationToken ct)
     {
-        var method = OptionalString(args["method"]);
-        var appId = OptionalString(args["appId"]);
+        var method = args.StringOrNull("method");
+        var appId = args.StringOrNull("appId");
         var doc = await CallClientAsync(appId, "rpc.discover", null, ct).ConfigureAwait(false) as JsonObject;
         var methods = doc?["methods"] as JsonArray ?? [];
 
@@ -865,7 +828,7 @@ public sealed partial class McpServer
 
         foreach (var item in methods)
         {
-            if (item is JsonObject m && TryGetString(m["name"], out var name) && string.Equals(name, method, StringComparison.Ordinal))
+            if (item is JsonObject m && JsonSchemaValidator.TryGetString(m["name"], out var name) && string.Equals(name, method, StringComparison.Ordinal))
                 return TextJsonResult(m.DeepClone());
         }
 
@@ -875,19 +838,13 @@ public sealed partial class McpServer
             hint: "Call icicle_discover without method to list every method.");
     }
 
-    private async Task<JsonObject> CallImageToolAsync(string rpcMethod, JsonObject args, CancellationToken ct)
+    private async Task<JsonObject> CallImageToolAsync(string rpcMethod, JsonFields args, CancellationToken ct)
     {
-        var appId = OptionalString(args["appId"]);
-        var callParams = new JsonObject();
-        foreach (var (key, value) in args)
-        {
-            if (string.Equals(key, "appId", StringComparison.Ordinal))
-                continue;
-            callParams[key] = value?.DeepClone();
-        }
+        var callParams = new JsonObject(args.Names.Where(static name => name != "appId")
+            .Select(name => KeyValuePair.Create(name, args.Json(name)?.DeepClone())));
         callParams["inline"] = "preview";
 
-        var result = await CallClientAsync(appId, rpcMethod, callParams, ct).ConfigureAwait(false);
+        var result = await CallClientAsync(args.StringOrNull("appId"), rpcMethod, callParams, ct).ConfigureAwait(false);
         return FormatImageResult(result);
     }
 
@@ -899,7 +856,7 @@ public sealed partial class McpServer
         var written = (JsonObject)obj.DeepClone();
         var preview = written["preview"] as JsonObject;
         written.Remove("preview");
-        if (preview is null || !TryGetString(preview["base64"], out var base64))
+        if (preview is null || !JsonSchemaValidator.TryGetString(preview["base64"], out var base64))
             throw new IcicleError(IcicleErrorCodes.MethodFailed, "Image result is missing preview.base64.");
 
         var content = new JsonArray
@@ -912,7 +869,7 @@ public sealed partial class McpServer
             },
         };
 
-        if (TryGetString(written["path"], out var relPath))
+        if (JsonSchemaValidator.TryGetString(written["path"], out var relPath))
         {
             var fullPath = Path.GetFullPath(relPath, _root);
             content.Add((JsonNode?)new JsonObject
@@ -938,7 +895,7 @@ public sealed partial class McpServer
     }
 
     private static string? OptionalString(JsonNode? node) =>
-        TryGetString(node, out var s) ? s : null;
+        JsonSchemaValidator.TryGetString(node, out var s) ? s : null;
 
     [GeneratedRegex(@"/__icicle/rpc(?:/[^/]+)?$")]
     private static partial Regex RpcEndpointSuffixRegex();
@@ -1003,24 +960,9 @@ public sealed partial class McpServer
             },
         };
 
-    private static bool TryGetString(JsonNode? node, out string result)
-    {
-        if (node is JsonValue v)
-        {
-            if (v.TryGetValue<string>(out var s)) { result = s; return true; }
-            if (v.TryGetValue<JsonElement>(out var el) && el.ValueKind == JsonValueKind.String)
-            {
-                result = el.GetString()!;
-                return true;
-            }
-        }
-        result = string.Empty;
-        return false;
-    }
-
     private static bool TryParseEffect(JsonNode? node, out InspectionEffect effect)
     {
-        if (TryGetString(node, out var wire))
+        if (JsonSchemaValidator.TryGetString(node, out var wire))
         {
             switch (wire)
             {
@@ -1030,53 +972,6 @@ public sealed partial class McpServer
             }
         }
         effect = default;
-        return false;
-    }
-
-    private static bool TryGetInt64(JsonNode? node, out long result)
-    {
-        if (node is JsonValue v)
-        {
-            if (v.TryGetValue<long>(out var l)) { result = l; return true; }
-            if (v.TryGetValue<int>(out var i)) { result = i; return true; }
-            if (v.TryGetValue<uint>(out var u)) { result = u; return true; }
-            if (v.TryGetValue<ulong>(out var ul) && ul <= long.MaxValue) { result = (long)ul; return true; }
-            if (v.TryGetValue<double>(out var d) && double.IsFinite(d) && Math.Truncate(d) == d && d >= long.MinValue && d <= long.MaxValue)
-            {
-                result = (long)d;
-                return true;
-            }
-            if (v.TryGetValue<JsonElement>(out var el) && el.ValueKind == JsonValueKind.Number)
-            {
-                if (el.TryGetInt64(out var elL)) { result = elL; return true; }
-                if (el.TryGetDouble(out var ed) && double.IsFinite(ed) && Math.Truncate(ed) == ed && ed >= long.MinValue && ed <= long.MaxValue)
-                {
-                    result = (long)ed;
-                    return true;
-                }
-            }
-        }
-        result = 0;
-        return false;
-    }
-
-    private static bool TryGetDouble(JsonNode? node, out double result)
-    {
-        if (node is JsonValue v)
-        {
-            if (v.TryGetValue<double>(out var d)) { result = d; return true; }
-            if (v.TryGetValue<float>(out var f)) { result = f; return true; }
-            if (v.TryGetValue<long>(out var l)) { result = l; return true; }
-            if (v.TryGetValue<int>(out var i)) { result = i; return true; }
-            if (v.TryGetValue<uint>(out var u)) { result = u; return true; }
-            if (v.TryGetValue<decimal>(out var m)) { result = (double)m; return true; }
-            if (v.TryGetValue<JsonElement>(out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out var ed))
-            {
-                result = ed;
-                return true;
-            }
-        }
-        result = 0;
         return false;
     }
 }

@@ -499,7 +499,7 @@ public static class ParticlePlugin
             ["properties"] = new JsonObject
             {
                 ["entity"] = ValueCodec.EntityRefSchema,
-                ["readback"] = new JsonObject { ["type"] = "boolean" },
+                ["readback"] = new JsonObject { ["type"] = "boolean", ["default"] = false },
             },
             ["additionalProperties"] = false,
         },
@@ -523,10 +523,8 @@ public static class ParticlePlugin
                 };
             }
 
-            Entity? targetEntity = args.ContainsKey("entity") && args["entity"] is not null
-                ? ValueCodec.ResolveEntity(world, args["entity"], "entity")
-                : null;
-            var readback = RenderJson.OptBool(args, "readback") ?? false;
+            var targetEntity = args.EntityOrNull(world, "entity");
+            var readback = args.Bool("readback");
             var assets = world.GetObjectResource<AssetStore>(CoreResources.Assets);
             var details = new JsonArray();
             var reads = new List<(JsonObject Item, Task<ParticleCounterSnapshot> Counters)>();
@@ -596,7 +594,7 @@ public static class ParticlePlugin
                 ["entity"] = ValueCodec.EntityRefSchema,
                 ["time"] = new JsonObject { ["type"] = "number" },
                 ["playing"] = new JsonObject { ["type"] = "boolean" },
-                ["reset"] = new JsonObject { ["type"] = "boolean" },
+                ["reset"] = new JsonObject { ["type"] = "boolean", ["default"] = false },
             },
             ["additionalProperties"] = false,
         },
@@ -609,13 +607,12 @@ public static class ParticlePlugin
                 ?? throw new IcicleError(IcicleErrorCodes.BadState, "Particle runtime is not initialized.");
             var preview = runtime.Preview;
 
-            var timeVal = RenderJson.OptFloat(args, "time");
-            var playing = RenderJson.OptBool(args, "playing");
-            var reset = RenderJson.OptBool(args, "reset") ?? false;
+            var timeVal = args.FloatOrNull("time");
+            var playing = args.BoolOrNull("playing");
+            var reset = args.Bool("reset");
 
-            if (args.ContainsKey("entity") && args["entity"] is not null)
+            if (args.EntityOrNull(world, "entity") is { } entity)
             {
-                var entity = ValueCodec.ResolveEntity(world, args["entity"], "entity");
                 if (world.Get(entity, ParticleSystem) is null)
                     throw new IcicleError(IcicleErrorCodes.BadState, $"Entity {entity.Raw} does not have an icicle.ParticleSystem component.");
                 if (preview.Entity != entity)
@@ -703,6 +700,7 @@ public static class ParticlePlugin
     public static PluginDefinition Plugin { get; } = new(
         "icicle.particles",
         requires: [RenderPlugin.Plugin, ParticleEcsPlugin.Plugin, RenderAssetsPlugin.Plugin, AssetResidencyPlugin.Plugin],
+        config: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["budget"] = JsonSchemaValidator.IntegerSchema(1) }),
         register:
         [
             ParticleRuntime.Resource,
@@ -723,9 +721,7 @@ public static class ParticlePlugin
         ],
         start: static async (ctx, config, _) =>
         {
-            ulong? budget = null;
-            if (config is JsonObject cfg && cfg["budget"] is JsonValue bv && bv.TryGetValue<long>(out var bl) && bl > 0)
-                budget = (ulong)bl;
+            var budget = (ulong?)new JsonFields(config).LongOrNull("budget");
 
             var world = ctx.World;
             var renderer = world.GetObjectResource<Renderer>(Renderer.Resource);

@@ -479,12 +479,10 @@ public static class SpriteComponents
         {
             if (node is not JsonArray arr) return new[] { new SortingLayer("default", [0f, 0f, 1f]) };
             var result = new List<SortingLayer>(arr.Count);
-            foreach (var item in arr)
+            for (var i = 0; i < arr.Count; i++)
             {
-                if (item is not JsonObject obj) continue;
-                var name = obj["name"]?.GetValue<string>() ?? "default";
-                var axis = RenderJson.OptFloatArray(obj, "axis", 3) ?? [0f, 0f, 1f];
-                result.Add(new SortingLayer(name, axis));
+                var layer = new JsonFields(arr[i] as JsonObject ?? throw IcicleError.InvalidParams($"[{i}]", "must be an object"), path: $"[{i}]");
+                result.Add(new SortingLayer(layer.StringOrNull("name") ?? "default", layer.FloatsOrNull("axis", 3) ?? [0f, 0f, 1f]));
             }
             return result.Count > 0 ? result.ToArray() : new[] { new SortingLayer("default", [0f, 0f, 1f]) };
         }

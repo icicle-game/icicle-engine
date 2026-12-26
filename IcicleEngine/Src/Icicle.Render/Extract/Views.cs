@@ -477,19 +477,18 @@ public static class RenderViewsPlugin
         });
 
     /// <summary>The optional <c>window</c> param of the methods that act on one Window; <c>main</c> by default.</summary>
-    private static string WindowOf(RenderViews views, JsonObject parameters) =>
-        views.KnownWindow(RenderJson.OptString(parameters, "window") ?? "main");
+    private static string WindowOf(RenderViews views, JsonFields parameters) => views.KnownWindow(parameters.String("window"));
 
-    /// <summary>The Camera <paramref name="camera"/> names for a View of <paramref name="window"/>: only <c>main</c> has Cameras, and the Entity must have one.</summary>
-    private static Entity? CameraOf(World world, string window, JsonNode? camera, string path)
+    /// <summary>The Camera that <c>camera</c> of <paramref name="fields"/> names for a View of <paramref name="window"/>: only <c>main</c> has Cameras, and the Entity must have one.</summary>
+    private static Entity? CameraOf(World world, string window, JsonFields fields)
     {
-        if (camera is null) return null;
+        if (!fields.Has("camera")) return null;
         if (window != "main")
-            throw IcicleError.InvalidParams(path, $"must be left out for Window \"{window}\": only main has Cameras");
-        var entity = ValueCodec.ResolveEntity(world, camera, path);
+            throw fields.Invalid("camera", $"must be left out for Window \"{window}\": only main has Cameras");
+        var entity = fields.Entity(world, "camera");
         return RenderViews.HasCamera(world, entity)
             ? entity
-            : throw IcicleError.InvalidParams(path, $"is Entity {entity.Raw}, which has no Camera");
+            : throw fields.Invalid("camera", $"is Entity {entity.Raw}, which has no Camera");
     }
 
     private static JsonObject OrNull(JsonObject objectSchema)
@@ -523,7 +522,7 @@ public static class RenderViewsPlugin
         static (parameters, ctx) =>
         {
             var rv = ViewsOf(ctx.App);
-            var filterWin = RenderJson.OptString(parameters, "window");
+            var filterWin = parameters.StringOrNull("window");
             if (filterWin is not null) rv.KnownWindow(filterWin);
 
             var windowsArr = new JsonArray();
@@ -606,7 +605,7 @@ public static class RenderViewsPlugin
         InspectionEffect.Control,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
-            ["window"] = JsonSchemaValidator.StringSchema(),
+            ["window"] = JsonSchemaValidator.StringSchema().WithDefault("main"),
             ["override"] = OrNull(JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
             {
                 ["camera"] = ValueCodec.EntityRefSchema,
@@ -628,27 +627,27 @@ public static class RenderViewsPlugin
         {
             var rv = ViewsOf(ctx.App);
             var win = WindowOf(rv, parameters);
-            if (parameters["override"] is not JsonObject ov)
+            if (parameters.ObjectOrNull("override") is not { } ov)
             {
                 rv.SetOverride(win, null);
                 return new JsonObject();
             }
-            var camera = CameraOf(ctx.App.World, win, ov["camera"], "override.camera");
-            var transform = (JsonObject)ov["transform"]!;
-            var projection = (JsonObject)ov["projection"]!;
-            var near = RenderJson.OptFloat(projection, "near")!.Value;
-            var far = RenderJson.OptFloat(projection, "far")!.Value;
-            if (far <= near) throw IcicleError.InvalidParams("override.projection.far", "must exceed near");
+            var camera = CameraOf(ctx.App.World, win, ov);
+            var transform = ov.Object("transform");
+            var projection = ov.Object("projection");
+            var near = projection.Float("near");
+            var far = projection.Float("far");
+            if (far <= near) throw projection.Invalid("far", "must exceed near");
             rv.SetOverride(win, new ResolvedViewOverride(
                 new ViewOverrideTransform(
-                    RenderJson.OptFloatArray(transform, "translation", 3)!,
-                    RenderJson.OptFloatArray(transform, "rotation", 4)!),
+                    transform.Floats("translation", 3),
+                    transform.Floats("rotation", 4)),
                 new ViewOverrideProjection(
-                    RenderJson.OptString(projection, "kind")!,
+                    projection.String("kind"),
                     near,
                     far,
-                    RenderJson.OptFloat(projection, "fovY"),
-                    RenderJson.OptFloat(projection, "height")),
+                    projection.FloatOrNull("fovY"),
+                    projection.FloatOrNull("height")),
                 camera));
             return new JsonObject();
         });
@@ -659,7 +658,7 @@ public static class RenderViewsPlugin
         InspectionEffect.Control,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
-            ["window"] = JsonSchemaValidator.StringSchema(),
+            ["window"] = JsonSchemaValidator.StringSchema().WithDefault("main"),
             ["camera"] = ValueCodec.EntityRefSchema,
             ["mode"] = JsonSchemaValidator.EnumSchema([.. ViewModeExtensions.WireNames]),
         }, ["mode"]),
@@ -670,8 +669,8 @@ public static class RenderViewsPlugin
             var win = WindowOf(rv, parameters);
             rv.SetMode(
                 win,
-                ViewModeExtensions.Parse(RenderJson.OptString(parameters, "mode")!),
-                CameraOf(ctx.App.World, win, parameters["camera"], "camera"));
+                ViewModeExtensions.Parse(parameters.String("mode")),
+                CameraOf(ctx.App.World, win, parameters));
             return new JsonObject();
         });
 
@@ -681,26 +680,25 @@ public static class RenderViewsPlugin
         InspectionEffect.Control,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
-            ["window"] = JsonSchemaValidator.StringSchema(),
+            ["window"] = JsonSchemaValidator.StringSchema().WithDefault("main"),
             ["grid"] = OrNull(JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
             {
                 ["plane"] = JsonSchemaValidator.EnumSchema("xz", "xy", "yz"),
-                ["cell"] = new JsonObject { ["type"] = "number", ["minimum"] = 0.001 },
-                ["subdivisions"] = JsonSchemaValidator.IntegerSchema(2),
+                ["cell"] = new JsonObject { ["type"] = "number", ["minimum"] = 0.001, ["default"] = 1 },
+                ["subdivisions"] = JsonSchemaValidator.IntegerSchema(2).WithDefault(10),
             }, ["plane"])),
         }, ["grid"]),
         JsonSchemaValidator.OpenObjectSchema(),
         static (parameters, ctx) =>
         {
             var rv = ViewsOf(ctx.App);
-            rv.SetGrid(WindowOf(rv, parameters), parameters["grid"] is JsonObject grid
-                ? new GridSettings(
-                    RenderJson.OptString(grid, "plane")!,
-                    RenderJson.OptFloat(grid, "cell") ?? 1f,
-                    RenderJson.OptInt(grid, "subdivisions") ?? 10)
+            rv.SetGrid(WindowOf(rv, parameters), parameters.ObjectOrNull("grid") is { } grid
+                ? new GridSettings(grid.String("plane"), grid.Float("cell"), grid.Integer("subdivisions"))
                 : null);
             return new JsonObject();
         });
+
+    private static readonly UpscalingSettings UpscalingDefaults = new();
 
     public static InspectionMethodDefinition SetUpscalingMethod { get; } = InspectionMethodDefinition.DefineSync(
         "render.set_upscaling",
@@ -708,23 +706,22 @@ public static class RenderViewsPlugin
         InspectionEffect.Control,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
-            ["window"] = JsonSchemaValidator.StringSchema(),
+            ["window"] = JsonSchemaValidator.StringSchema().WithDefault("main"),
             ["camera"] = ValueCodec.EntityRefSchema,
             ["enabled"] = JsonSchemaValidator.BoolSchema(),
-            ["backend"] = JsonSchemaValidator.EnumSchema([.. UpscaleMath.PreferenceNames]),
-            ["quality"] = JsonSchemaValidator.EnumSchema([.. UpscaleMath.QualityNames]),
+            ["backend"] = JsonSchemaValidator.EnumSchema([.. UpscaleMath.PreferenceNames]).WithDefault(UpscalingDefaults.Backend),
+            ["quality"] = JsonSchemaValidator.EnumSchema([.. UpscaleMath.QualityNames]).WithDefault(UpscalingDefaults.Quality.ToWireName()),
             ["renderScale"] = new JsonObject { ["type"] = "number", ["minimum"] = 0.1, ["maximum"] = 1 },
-            ["sharpness"] = new JsonObject { ["type"] = "number", ["minimum"] = 0, ["maximum"] = 1 },
+            ["sharpness"] = new JsonObject { ["type"] = "number", ["minimum"] = 0, ["maximum"] = 1, ["default"] = UpscalingDefaults.Sharpness },
         }, ["enabled"]),
         JsonSchemaValidator.OpenObjectSchema(),
         static (parameters, ctx) =>
         {
             var rv = ViewsOf(ctx.App);
             var win = WindowOf(rv, parameters);
-            var camera = CameraOf(ctx.App.World, win, parameters["camera"], "camera");
-            var defaults = new UpscalingSettings();
-            var backend = RenderJson.OptString(parameters, "backend") ?? defaults.Backend;
-            if (RenderJson.OptBool(parameters, "enabled") != true || backend == "none")
+            var camera = CameraOf(ctx.App.World, win, parameters);
+            var backend = parameters.String("backend");
+            if (!parameters.Bool("enabled") || backend == "none")
             {
                 rv.SetUpscaling(win, null, camera);
                 return new JsonObject();
@@ -742,9 +739,9 @@ public static class RenderViewsPlugin
                 win,
                 new UpscalingSettings(
                     backend,
-                    RenderJson.OptString(parameters, "quality") is { } quality ? UpscaleMath.ParseQuality(quality) : defaults.Quality,
-                    RenderJson.OptFloat(parameters, "sharpness") ?? defaults.Sharpness,
-                    RenderJson.OptFloat(parameters, "renderScale")),
+                    UpscaleMath.ParseQuality(parameters.String("quality")),
+                    parameters.Float("sharpness"),
+                    parameters.FloatOrNull("renderScale")),
                 camera);
             return new JsonObject();
         });

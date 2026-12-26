@@ -308,8 +308,8 @@ fn entry(id: u32) -> i32 {
             ["properties"] = new JsonObject
             {
                 ["entities"] = new JsonObject { ["type"] = "array", ["items"] = ValueCodec.EntityRefSchema },
-                ["layer"] = new JsonObject { ["type"] = "string" },
-                ["order"] = new JsonObject { ["type"] = "number" },
+                ["layer"] = new JsonObject { ["type"] = "string", ["default"] = "selection" },
+                ["order"] = new JsonObject { ["type"] = "number", ["default"] = 0 },
                 ["color"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "number" }, ["minItems"] = 4, ["maxItems"] = 4 },
                 ["windows"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" } },
             },
@@ -319,41 +319,9 @@ fn entry(id: u32) -> i32 {
         (args, ctx) =>
         {
             var views = RenderViewsPlugin.ViewsOf(ctx.App);
-            List<string>? winList = null;
-            if (args?["windows"] is JsonArray wa)
-            {
-                winList = new List<string>(wa.Count);
-                for (var i = 0; i < wa.Count; i++)
-                {
-                    var w = wa[i]?.GetValue<string>()
-                        ?? throw IcicleError.InvalidParams($"windows[{i}]", "must be a string");
-                    views.KnownWindow(w);
-                    winList.Add(w);
-                }
-            }
-
-            float[]? color = null;
-            if (args?["color"] is JsonArray ca)
-            {
-                if (ca.Count != 4) throw IcicleError.InvalidParams("color", "must be an array of 4 numbers");
-                color = new float[4];
-                for (var i = 0; i < 4; i++)
-                {
-                    if (!RenderJson.TryGetDouble(ca[i], out var d) || !double.IsFinite(d))
-                        throw IcicleError.InvalidParams("color", "must be an array of 4 numbers");
-                    color[i] = Convert.ToSingle(d, CultureInfo.InvariantCulture);
-                }
-            }
-
-            var entArr = args?["entities"] as JsonArray
-                ?? throw IcicleError.InvalidParams("entities", "must be an array");
-            var entities = new Entity[entArr.Count];
-            for (var i = 0; i < entArr.Count; i++)
-                entities[i] = ValueCodec.ResolveEntity(ctx.App.World, entArr[i], $"entities[{i}]");
-
-            var layer = RenderJson.OptString(args, "layer") ?? "selection";
-            var order = RenderJson.OptDouble(args, "order") ?? 0.0;
-            SetLayer(ctx.App.World, layer, entities, color, winList, order);
+            var windows = args.StringsOrNull("windows");
+            foreach (var window in windows ?? []) views.KnownWindow(window);
+            SetLayer(ctx.App.World, args.String("layer"), args.Entities(ctx.App.World, "entities"), args.FloatsOrNull("color", 4), windows, args.Number("order"));
             return new JsonObject();
         });
 }

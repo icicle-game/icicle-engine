@@ -505,7 +505,7 @@ public sealed partial class AssetsPanel : IEditorPanel
             Title: static m => m.Get(I18nKeys.AssetsSelect),
             Run: (_, args) =>
             {
-                var chosen = ReadStrings(((JsonObject)args!)["paths"]);
+                var chosen = JsonNodeHelpers.Strings(((JsonObject)args!)["paths"]);
                 Select(SelectionOps.Of(chosen, comparer: StringComparer.Ordinal));
                 return Task.FromResult<JsonNode?>(null);
             })
@@ -567,7 +567,7 @@ public sealed partial class AssetsPanel : IEditorPanel
                     if (JsonNodeHelpers.TryGetString(obj["text"], out var text))
                         _filter.Text = text;
                     if (obj["types"] is JsonArray)
-                        _types = new HashSet<string>(ReadStrings(obj["types"]), StringComparer.Ordinal);
+                        _types = new HashSet<string>(JsonNodeHelpers.Strings(obj["types"]), StringComparer.Ordinal);
                     _mutation++;
                 }
                 await _filter.FocusAsync(commands, ctx.Source);
@@ -637,7 +637,7 @@ public sealed partial class AssetsPanel : IEditorPanel
             Title: static m => m.Get(I18nKeys.AssetsDuplicate),
             Run: async (ctx, args) =>
             {
-                IReadOnlyList<string> raw = args is JsonObject obj && obj["paths"] is JsonArray ? ReadStrings(obj["paths"]) : _selection.Ids;
+                IReadOnlyList<string> raw = args is JsonObject obj && obj["paths"] is JsonArray ? JsonNodeHelpers.Strings(obj["paths"]) : _selection.Ids;
                 var targets = raw.Where(p => !IsFolder(p)).ToList();
                 if (targets.Count == 0)
                     throw new InvalidOperationException("Requires at least one asset path to duplicate.");
@@ -668,7 +668,7 @@ public sealed partial class AssetsPanel : IEditorPanel
             Run: async (ctx, args) =>
             {
                 var gone = args is JsonObject obj && obj["paths"] is JsonArray
-                    ? ReadStrings(obj["paths"])
+                    ? JsonNodeHelpers.Strings(obj["paths"])
                     : _selection.Ids.ToList();
                 if (gone.Count == 0)
                     throw new InvalidOperationException("Requires at least one asset path to delete.");
@@ -738,7 +738,7 @@ public sealed partial class AssetsPanel : IEditorPanel
             Run: async (_, args) =>
             {
                 var obj = (JsonObject)args!;
-                var chosen = ReadStrings(obj["paths"]);
+                var chosen = JsonNodeHelpers.Strings(obj["paths"]);
                 var to = JsonNodeHelpers.TryGetString(obj["folder"], out var f) ? f : Home();
                 if (_options.ImportFiles is not null)
                     await _options.ImportFiles(chosen, to);
@@ -756,7 +756,7 @@ public sealed partial class AssetsPanel : IEditorPanel
             Ask = async ctx =>
             {
                 var picked = await ctx.CallAsync(PanelCatalog.EditedApp, "host.pick_files", new JsonObject { ["multiple"] = true }) as JsonObject;
-                var list = ReadStrings(picked?["paths"]);
+                var list = JsonNodeHelpers.Strings(picked?["paths"]);
                 return list.Count == 0 ? (false, null) : (true, new JsonObject { ["paths"] = JsonUtil.StringArray(list) });
             },
         });
@@ -767,7 +767,7 @@ public sealed partial class AssetsPanel : IEditorPanel
             Run: async (ctx, args) =>
             {
                 var obj = (JsonObject)args!;
-                var chosen = ReadStrings(obj["paths"]);
+                var chosen = JsonNodeHelpers.Strings(obj["paths"]);
                 var to = obj["folder"]!.GetValue<string>();
                 var moves = await RelocateAsync(ctx, chosen, from => FreePath(Join(to, Paths.BaseName(from))));
                 var arr = new JsonArray();
@@ -1019,7 +1019,7 @@ public sealed partial class AssetsPanel : IEditorPanel
         foreach (var r in dryRuns)
         {
             if (r is null) continue;
-            foreach (var d in ReadStrings(r["deleted"])) deleted.Add(d);
+            foreach (var d in JsonNodeHelpers.Strings(r["deleted"])) deleted.Add(d);
             if (r["broken"] is JsonArray br)
             {
                 foreach (var b in br)
@@ -1918,18 +1918,4 @@ public sealed partial class AssetsPanel : IEditorPanel
         }
         return list;
     }
-
-    private static List<string> ReadStrings(JsonNode? node)
-    {
-        var list = new List<string>();
-        if (node is JsonArray arr)
-        {
-            foreach (var item in arr)
-            {
-                if (JsonNodeHelpers.TryGetString(item, out var s)) list.Add(s);
-            }
-        }
-        return list;
-    }
-
 }

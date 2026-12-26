@@ -422,28 +422,3 @@ public sealed class WindowTextures
         targets.ReleaseAll();
     }
 }
-
-internal static class JsonNodeRead
-{
-    public static bool TryGetString(System.Text.Json.Nodes.JsonNode? node, out string value)
-    {
-        if (node is System.Text.Json.Nodes.JsonValue jv && jv.TryGetValue<string>(out var s))
-        {
-            value = s;
-            return true;
-        }
-        value = string.Empty;
-        return false;
-    }
-
-    public static bool TryGetBool(System.Text.Json.Nodes.JsonNode? node, out bool value)
-    {
-        if (node is System.Text.Json.Nodes.JsonValue jv && jv.TryGetValue<bool>(out var b))
-        {
-            value = b;
-            return true;
-        }
-        value = false;
-        return false;
-    }
-}

@@ -1,4 +1,9 @@
 using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Core.Protocol;
+using Icicle.Editor;
+using Icicle.Physics.Nav;
+using Icicle.Tests;
 
 namespace Icicle.Cli.Tests;
 
@@ -40,6 +45,31 @@ public sealed class EnginePluginsTests : IDisposable
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
     private static string Literal(string text) => $"@\"{text.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+
+    /// <summary>
+    /// The tests of each package hold the methods of its namespaces that take a number to one answer for every form of it
+    /// (<see cref="ParamForms"/>). A namespace that is missing here needs such a test.
+    /// </summary>
+    [Fact]
+    public void EveryMethodThatTakesANumberIsInANamespaceWhoseNumbersAreTestedInEveryForm()
+    {
+        var editor = EditorPlugin.Create(new EditorPluginOptions(Connect: static _ => static (_, _) => Task.FromResult<string?>(null)));
+        var methods = App.Assemble([InspectionPlugin.Instance, NavPlugin.Instance, .. CliEnginePlugins.Default, editor]).Registry
+            .GetEntries(InspectionMethodDefinition.Kind).Select(static e => (e.Id, e.Value.ParamsSchema));
+        Func<JsonFields, ValueTask<JsonNode?>> unused = static _ => default;
+        var host = HostMethods.Create(new HostHandlers
+        {
+            Apps = unused, Project = unused, OpenProject = unused, CloseProject = unused, CreateApp = unused, DisposeApp = unused, RebuildApp = unused,
+            Window = unused, WindowControl = unused, SetInputFocus = unused, ImportFiles = unused, Reveal = unused, OpenCode = unused, PickFiles = unused,
+        }).Select(static m => (m.Id, m.ParamsSchema));
+        string[] tested =
+        [
+            "animation", "app", "asset", "audio", "editor", "host", "lightmap", "log", "nav", "particles",
+            "perf", "physics", "render", "scene", "screen", "ui", "volume", "vrm", "world",
+        ];
+        var taken = methods.Concat(host).Where(static m => ParamForms.TakesNumber(m.ParamsSchema)).Select(static m => m.Id.Split('.')[0]).ToHashSet();
+        Assert.Equal((string.Empty, string.Empty), (string.Join(' ', taken.Except(tested)), string.Join(' ', tested.Except(taken))));
+    }
 
     [Theory]
     [InlineData("run", "--frames", "1")]

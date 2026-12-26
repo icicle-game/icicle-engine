@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Core.Protocol;
 using Icicle.Render.Shaders;
 
 namespace Icicle.Render.Materials;
@@ -171,17 +172,17 @@ public sealed class MaterialField
     }
 
     private static float ReadFloat(JsonNode? node) =>
-        RenderJson.TryGetDouble(node, out var d) ? (float)d : (node is JsonValue jv && jv.TryGetValue<float>(out var fv) ? fv : 0f);
+        JsonSchemaValidator.TryGetDouble(node, out var d) ? (float)d : (node is JsonValue jv && jv.TryGetValue<float>(out var fv) ? fv : 0f);
 
     private static int ReadInt(JsonNode? node) =>
-        RenderJson.TryGetInt64(node, out var l) ? (int)l : (RenderJson.TryGetDouble(node, out var d) ? (int)d : 0);
+        JsonSchemaValidator.TryGetInt64(node, out var l) ? (int)l : (JsonSchemaValidator.TryGetDouble(node, out var d) ? (int)d : 0);
 
     private static uint ReadUInt(JsonNode? node)
     {
         if (node is JsonValue jv && jv.TryGetValue<uint>(out var u)) return u;
         if (node is JsonValue jv2 && jv2.TryGetValue<ulong>(out var ul)) return (uint)ul;
-        if (RenderJson.TryGetInt64(node, out var l)) return unchecked((uint)l);
-        return RenderJson.TryGetDouble(node, out var d) ? unchecked((uint)(long)d) : 0u;
+        if (JsonSchemaValidator.TryGetInt64(node, out var l)) return unchecked((uint)l);
+        return JsonSchemaValidator.TryGetDouble(node, out var d) ? unchecked((uint)(long)d) : 0u;
     }
 }
 

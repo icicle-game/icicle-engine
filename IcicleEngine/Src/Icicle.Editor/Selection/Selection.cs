@@ -296,7 +296,7 @@ public sealed class SelectionModel : ISelectionStore
             Run: static (ctx, args) =>
             {
                 var obj = (JsonObject)args!;
-                var ids = ReadStringArray(obj["entities"]);
+                var ids = JsonNodeHelpers.Strings(obj["entities"]);
                 var active = JsonNodeHelpers.TryGetString(obj["active"], out var a) ? a : null;
                 ctx.Selection.Set(SelectionOps.Of(ids, active, StringComparer.Ordinal));
                 return Task.FromResult<JsonNode?>(null);
@@ -318,7 +318,7 @@ public sealed class SelectionModel : ISelectionStore
             Run: static (ctx, args) =>
             {
                 var obj = (JsonObject)args!;
-                ctx.Selection.Set(SelectionOps.WithAdded(ctx.Selection.Current, ReadStringArray(obj["entities"]), StringComparer.Ordinal));
+                ctx.Selection.Set(SelectionOps.WithAdded(ctx.Selection.Current, JsonNodeHelpers.Strings(obj["entities"]), StringComparer.Ordinal));
                 return Task.FromResult<JsonNode?>(null);
             })
         {
@@ -334,7 +334,7 @@ public sealed class SelectionModel : ISelectionStore
             Run: static (ctx, args) =>
             {
                 var obj = (JsonObject)args!;
-                ctx.Selection.Set(SelectionOps.WithRemoved(ctx.Selection.Current, ReadStringArray(obj["entities"]), StringComparer.Ordinal));
+                ctx.Selection.Set(SelectionOps.WithRemoved(ctx.Selection.Current, JsonNodeHelpers.Strings(obj["entities"]), StringComparer.Ordinal));
                 return Task.FromResult<JsonNode?>(null);
             })
         {
@@ -370,19 +370,6 @@ public sealed class SelectionModel : ISelectionStore
                 ctx.Selection.Set(SelectionOps.Inverted(ctx.Selection.Current, await AllAsync(), StringComparer.Ordinal));
                 return null;
             }));
-    }
-
-    private static List<string> ReadStringArray(JsonNode? node)
-    {
-        var result = new List<string>();
-        if (node is JsonArray arr)
-        {
-            foreach (var item in arr)
-            {
-                if (JsonNodeHelpers.TryGetString(item, out var s)) result.Add(s);
-            }
-        }
-        return result;
     }
 }
 

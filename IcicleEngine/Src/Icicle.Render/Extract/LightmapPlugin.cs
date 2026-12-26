@@ -543,7 +543,7 @@ public static class LightmapPlugin
                 ["intensity"] = new JsonObject { ["type"] = "number", ["minimum"] = 0, ["maximum"] = 16 },
                 ["probeSpacing"] = new JsonObject { ["type"] = "number", ["minimum"] = 0.25, ["maximum"] = 64 },
                 ["denoise"] = new JsonObject { ["type"] = "boolean" },
-                ["includeAllStatic"] = new JsonObject { ["type"] = "boolean" },
+                ["includeAllStatic"] = new JsonObject { ["type"] = "boolean", ["default"] = false },
             },
             ["additionalProperties"] = false,
         },
@@ -552,15 +552,15 @@ public static class LightmapPlugin
         {
             var ov = new LightmapBakeOverrides
             {
-                Bounces = RenderJson.OptInt(args, "bounces"),
-                Samples = RenderJson.OptInt(args, "samples"),
-                TexelsPerUnit = RenderJson.OptFloat(args, "texelsPerUnit"),
-                AtlasSize = RenderJson.OptInt(args, "atlasSize"),
-                BakeDirect = RenderJson.OptBool(args, "bakeDirect"),
-                Intensity = RenderJson.OptFloat(args, "intensity"),
-                ProbeSpacing = RenderJson.OptFloat(args, "probeSpacing"),
-                Denoise = RenderJson.OptBool(args, "denoise"),
-                IncludeAllStatic = RenderJson.OptBool(args, "includeAllStatic") ?? false,
+                Bounces = args.IntegerOrNull("bounces"),
+                Samples = args.IntegerOrNull("samples"),
+                TexelsPerUnit = args.FloatOrNull("texelsPerUnit"),
+                AtlasSize = args.IntegerOrNull("atlasSize"),
+                BakeDirect = args.BoolOrNull("bakeDirect"),
+                Intensity = args.FloatOrNull("intensity"),
+                ProbeSpacing = args.FloatOrNull("probeSpacing"),
+                Denoise = args.BoolOrNull("denoise"),
+                IncludeAllStatic = args.Bool("includeAllStatic"),
             };
             return SerializeStats(Bake(ctx.App, ov));
         });
@@ -616,13 +616,7 @@ public static class LightmapPlugin
         new JsonObject { ["type"] = "object" },
         static (args, ctx) =>
         {
-            if (args["position"] is not JsonArray arr || arr.Count != 3 ||
-                arr[0] is not JsonValue v0 || !v0.TryGetValue<double>(out var x) || !double.IsFinite(x) ||
-                arr[1] is not JsonValue v1 || !v1.TryGetValue<double>(out var y) || !double.IsFinite(y) ||
-                arr[2] is not JsonValue v2 || !v2.TryGetValue<double>(out var z) || !double.IsFinite(z))
-            {
-                throw IcicleError.InvalidParams("position", "must be a 3-number array [x, y, z]");
-            }
+            var at = args.Floats("position", 3);
             var grid = ctx.App.World.GetObjectResource<LightmapRuntimeStore>(RuntimeResource)?.Probes;
             if (grid is null)
             {
@@ -633,7 +627,7 @@ public static class LightmapPlugin
                     ["irradiance"] = RenderJson.Floats([0f, 0f, 0f]),
                 };
             }
-            var s = LightmapBaker.SampleProbeGrid(grid, ((float)x, (float)y, (float)z));
+            var s = LightmapBaker.SampleProbeGrid(grid, (at[0], at[1], at[2]));
             return new JsonObject
             {
                 ["hasProbes"] = true,
