@@ -66,10 +66,15 @@ internal sealed class RealAppRig : IAsyncDisposable
     public UiTree Tree { get; private set; } = null!;
     public UiSurface? Surface { get; private set; }
     public double Now { get; private set; }
+    /// <summary>How far the clock of the Editor goes on in a frame.</summary>
+    public double FrameMs { get; set; } = 100.0;
+    /// <summary>Whether the Dock shows the Panels.</summary>
+    public bool Shown { get; set; } = true;
+    public (double Width, double Height) Window { get; init; } = (960, 640);
 
     public List<Call> Calls { get; } = [];
 
-    /// <summary>Awaited before the App sees a call of this method.</summary>
+    /// <summary>The App answers a call of this method at once, and the Editor gets the answer only then.</summary>
     public (string Method, Task Until)? Hold { get; set; }
 
     /// <summary>The method the App refuses.</summary>
@@ -149,11 +154,13 @@ internal sealed class RealAppRig : IAsyncDisposable
     }
 
     /// <summary>Puts an Entity in the World of <c>main</c>, as another client of the App would.</summary>
-    public Task SpawnAsync(string id, JsonObject? components = null, string? parent = null)
+    public Task SpawnAsync(string id, JsonObject? components = null, string? parent = null) => SpawnAsync(Main, id, components, parent);
+
+    public static Task SpawnAsync(AppSession app, string id, JsonObject? components = null, string? parent = null)
     {
         var ops = new JsonArray(new JsonObject { ["op"] = "spawn", ["sceneId"] = id, ["components"] = components ?? [] });
         if (parent is not null) ops.Add((JsonNode)new JsonObject { ["op"] = "reparent", ["entity"] = id, ["parent"] = parent });
-        return Main.CallAsync("world.apply", new JsonObject { ["ops"] = ops });
+        return app.CallAsync("world.apply", new JsonObject { ["ops"] = ops });
     }
 
     /// <summary>What one Component of an Entity of <c>main</c> holds, or null when the Entity has none.</summary>
@@ -172,34 +179,35 @@ internal sealed class RealAppRig : IAsyncDisposable
         }
         var tokens = CorePanelTestHarness.DefaultTokens();
         var messages = MessageCatalog.EnUs;
+        var (width, height) = Window;
         Tree = new UiTree(ui =>
         {
             var ctx = new BuildContext(tokens, messages, id => new UiTooltip(id), ui);
             return new UiNode
             {
                 Key = "root",
-                Style = new UiStyle { Width = 960, Height = 640, FlexDirection = FlexDirection.Column },
+                Style = new UiStyle { Width = width, Height = height, FlexDirection = FlexDirection.Column },
                 Children =
                 [
                     new UiNode
                     {
                         Key = "panels",
-                        Style = new UiStyle { Width = 960, Height = 600, FlexDirection = FlexDirection.Row },
+                        Style = new UiStyle { Width = width, Height = height - 40, FlexDirection = FlexDirection.Row },
                         Children =
                         [
                             .. panels.Select(p => new UiNode
                             {
                                 Key = p.Id,
                                 Panel = p.Id,
-                                Style = new UiStyle { Width = 960.0 / panels.Count, Height = 600 },
+                                Style = new UiStyle { Width = width / panels.Count, Height = height - 40 },
                                 Children = [ui.Memo($"panel:{p.Id}", [tokens, messages, p.Panel.Version, Selection.Current, Surface?.FocusedPanel()], () => p.Panel.Build(ctx))],
                             }),
                         ],
                     },
-                    new UiNode { Key = "elsewhere", Role = UiRole.Button, Focusable = true, OnClick = static _ => { }, Style = new UiStyle { Width = 960, Height = 40 } },
+                    new UiNode { Key = "elsewhere", Role = UiRole.Button, Focusable = true, OnClick = static _ => { }, Style = new UiStyle { Width = width, Height = 40 } },
                 ],
             };
-        }, width: 960, height: 640) { CheckBoundaries = true };
+        }, width: width, height: height) { CheckBoundaries = true };
         Surface = new UiSurface(Tree, new UiSurfaceOptions(Now: () => Now));
         Run(() =>
         {
@@ -214,11 +222,21 @@ internal sealed class RealAppRig : IAsyncDisposable
         var method = request["method"]!.GetValue<string>();
         var given = request["params"] as JsonObject;
         lock (Calls) Calls.Add(new Call(id, method, given));
-        if (Hold is { } hold && hold.Method == method) await hold.Until;
+        if (Hold is { } hold && hold.Method == method)
+        {
+            var held = await AnswerAsync(id, method, given, request["id"], raw, ct);
+            await hold.Until;
+            return held;
+        }
+        return await AnswerAsync(id, method, given, request["id"], raw, ct);
+    };
+
+    private async Task<string?> AnswerAsync(string id, string method, JsonObject? given, JsonNode? request, string raw, CancellationToken ct)
+    {
         string Answer(string key, JsonNode? value) => new JsonObject
         {
             ["jsonrpc"] = "2.0",
-            ["id"] = request["id"]?.DeepClone(),
+            ["id"] = request?.DeepClone(),
             [key] = value,
         }.ToJsonString();
         if (Refused == method) return Answer("error", new JsonObject { ["code"] = -32000, ["message"] = "Refused by the App." });
@@ -237,7 +255,7 @@ internal sealed class RealAppRig : IAsyncDisposable
         {
             return Answer("error", new JsonObject { ["code"] = refused.Code, ["message"] = refused.Message });
         }
-    };
+    }
 
     // One camera, 10 m in front of the origin.
     private static JsonObject ViewInfo() => new()
@@ -273,9 +291,9 @@ internal sealed class RealAppRig : IAsyncDisposable
         for (var i = 0; i < 20; i++) await FrameAsync();
     }
 
-    private async Task FrameAsync()
+    public async Task FrameAsync()
     {
-        Now += 100.0;
+        Now += FrameMs;
         Assert.Null(_impossible);
         foreach (var (app, _) in _apps.Values) app.Step(0.016);
         Run(() =>
@@ -283,7 +301,7 @@ internal sealed class RealAppRig : IAsyncDisposable
             _pump.RunBackground(Main.Cache.PullAsync, "main.cache.pull");
             if (Play.Playing) _pump.RunBackground(Game.Cache.PullAsync, "game.cache.pull");
             Assets.Frame(Now);
-            foreach (var panel in _panels) panel.Frame(new PanelFrame(0.016, Now, Visible: true));
+            foreach (var panel in _panels) panel.Frame(new PanelFrame(0.016, Now, Shown));
         });
         _pump.Drain();
         CorePanelTestHarness.BuildTwoFrames(Tree);
@@ -298,9 +316,17 @@ internal sealed class RealAppRig : IAsyncDisposable
     public async Task<CommandOutcome> TryAsync(string command, JsonObject? args = null, CommandSource source = CommandSource.Protocol, bool interactive = false)
     {
         Task<CommandOutcome> running = null!;
-        Run(() => running = Registry.RunAsync(command, args, source, interactive));
-        await UntilAsync(() => running.IsCompleted);
+        await DoAsync(() => running = Registry.RunAsync(command, args, source, interactive));
         return await running;
+    }
+
+    /// <summary>Starts <paramref name="work"/> as the Editor's own thread does, and runs frames until it is done.</summary>
+    public async Task DoAsync(Func<Task> work)
+    {
+        Task running = null!;
+        Run(() => running = work());
+        await UntilAsync(() => running.IsCompleted);
+        await running;
     }
 
     /// <inheritdoc cref="TryAsync"/>
