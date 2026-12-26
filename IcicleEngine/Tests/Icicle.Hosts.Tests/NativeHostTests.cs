@@ -1342,7 +1342,7 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
-    public async Task NativeAppHost_ConnectIsVersionedHonorsReadOnlyAndResizesWindowTexturesWithoutCliSniffing()
+    public async Task NativeAppHost_ConnectIsVersionedHonorsReadOnlyResizesWindowTexturesAndKeepsWindowsOverARebuild()
     {
         // 1) ReadOnly host enforces read-only through direct IVersionedRpcTransport.CallNodeAsync.
         await using (var roHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
@@ -1392,6 +1392,8 @@ public sealed class NativeHostTests : IDisposable
 
             await rwHost.RebuildAsync("main");
             Assert.True(rwTransport.ChangeVersion > v0);
+            var windows = (await rawClient.CallAsync("render.view_info"))!["windows"]!.AsArray();
+            Assert.Equal(["main 640x360", "aux 320x240"], windows.Select(static w => $"{w!["id"]} {w["width"]}x{w["height"]}"));
             Assert.False(new ProtocolClient(rwHost.TryGetApp("main")!.Inspection!.CreateHandler()).IsDirectInProcess);
         }
     }
@@ -1770,30 +1772,13 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
-    public async Task Connect_ForwardsRpcSubscribeNotifications_AndPreservesExtraWindowsOnRebuild()
+    public async Task Connect_ForwardsRpcSubscribeNotifications()
     {
-        var addedWindows = new List<string>();
-        var listWin = InspectionMethodDefinition.DefineSync(
-            "render.windows", "lists windows", InspectionEffect.Read,
-            JsonSchemaValidator.EmptyObjectSchema(), JsonSchemaValidator.OpenObjectSchema(),
-            (_, _) => new JsonArray(
-                new JsonObject { ["window"] = "main" },
-                new JsonObject { ["window"] = "inspector", ["width"] = 320, ["height"] = 240 }));
-        var addWin = InspectionMethodDefinition.DefineSync(
-            "render.add_window", "adds window", InspectionEffect.Control,
-            JsonSchemaValidator.OpenObjectSchema(), JsonSchemaValidator.OpenObjectSchema(),
-            (p, _) =>
-            {
-                addedWindows.Add(p["window"]!.GetValue<string>());
-                return new JsonObject { ["ok"] = true };
-            });
-        var fakeRender = new PluginDefinition("icicle.render_fake", register: [listWin, addWin]);
-
         await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
         {
             Launch = new AppLaunchInputs
             {
-                GameFactory = _ => new PluginDefinition("test.win", requires: [fakeRender]),
+                GamePlugin = new PluginDefinition("test.log"),
             },
             Paused = true,
             RequestFrame = _ => { },
@@ -1809,9 +1794,6 @@ public sealed class NativeHostTests : IDisposable
         host.TryGetApp("main")!.Log.Write(LogLevel.Info, "test", "hello");
         await client.CallAsync("app.step", new JsonObject { ["frames"] = 1 });
         Assert.Contains(pushed, msg => msg.Contains("rpc.notify", StringComparison.Ordinal) && msg.Contains("hello", StringComparison.Ordinal));
-
-        await host.RebuildAsync("main");
-        Assert.Equal(["inspector"], addedWindows);
     }
 
     internal sealed class FakeGpu(Func<IGpuDevice> makeDevice) : IGpu

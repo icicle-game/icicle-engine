@@ -762,8 +762,8 @@ public sealed class NativeAppHost : IAsyncDisposable
                     if (extraWindows.Count > 0 && newApp.Inspection is not null)
                     {
                         var client = new ProtocolClient(newApp.Inspection.CreateHandler());
-                        foreach (var win in extraWindows)
-                            await client.CallAsync("render.add_window", win, ct).ConfigureAwait(false);
+                        foreach (var id in extraWindows)
+                            await client.CallAsync("render.add_window", new JsonObject { ["window"] = id }, ct).ConfigureAwait(false);
                     }
                     CheckSame();
                     if (keepWorld)
@@ -1235,31 +1235,21 @@ public sealed class NativeAppHost : IAsyncDisposable
         _ => ExecutorMode.Auto,
     };
 
-    private static async Task<List<JsonObject>> ReadExtraWindowsAsync(App app, CancellationToken ct)
+    /// <summary>The Windows clients added to an App. Each keeps its size, which is its Window Texture's.</summary>
+    private static async Task<IReadOnlyList<string>> ReadExtraWindowsAsync(App app, CancellationToken ct)
     {
-        var extra = new List<JsonObject>();
-        if (app.Inspection is null) return extra;
+        if (app.Inspection is null) return [];
         var client = new ProtocolClient(app.Inspection.CreateHandler(new InspectionServeOptions(ReadOnly: true)));
         try
         {
-            var res = await client.CallAsync("render.windows", null, ct).ConfigureAwait(false);
-            var list = res as JsonArray ?? (res as JsonObject)?["windows"] as JsonArray;
-            if (list is null) return extra;
-            foreach (var item in list)
-            {
-                if (item is JsonObject wo &&
-                    JsonNodeRead.TryGetString(wo["id"] ?? wo["window"], out var wid) &&
-                    !string.Equals(wid, "main", StringComparison.Ordinal))
-                {
-                    extra.Add((JsonObject)wo.DeepClone());
-                }
-            }
+            var info = await client.CallAsync("render.view_info", null, ct).ConfigureAwait(false);
+            return [.. info!["windows"]!.AsArray().Select(static w => w!["id"]!.GetValue<string>()).Where(static id => id != "main")];
         }
         catch (IcicleError err) when (err.Code == IcicleErrorCodes.MethodNotFound)
         {
-            // App has no render plugin.
+            // The App has no render plugin.
+            return [];
         }
-        return extra;
     }
 
     private static HostAppInfo ToInfo(Entry e) =>
