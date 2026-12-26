@@ -128,6 +128,10 @@ internal static class CorePanelTestHarness
                 : null;
     }
 
+    /// <summary>
+    /// An App of which only what it draws, measures or asks its Host matters. <see cref="Handler"/> answers an empty object
+    /// where it has nothing to say, and nothing the engine would not answer.
+    /// </summary>
     internal sealed class RecordingRpc
     {
         public List<(string App, string Method, JsonObject? Params)> Calls { get; } = [];
@@ -154,6 +158,8 @@ internal static class CorePanelTestHarness
                     throw;
                 }
                 var result = await Handler(appId, method, parameters);
+                if (result is JsonObject { Count: 0 } && EngineSchemas.Mismatch(method, null) is null) result = null;
+                if (EngineSchemas.Mismatch(method, result) is { } impossible) throw new InvalidOperationException(impossible);
                 return new JsonObject
                 {
                     ["jsonrpc"] = "2.0",
