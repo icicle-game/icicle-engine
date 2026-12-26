@@ -678,37 +678,25 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.True(File.Exists(workerJsPath));
 
         var mainJs = await File.ReadAllTextAsync(mainJsPath);
-        Assert.Contains("transferControlToOffscreen", mainJs);
-        Assert.Contains("./worker.js", mainJs);
-        Assert.Contains("type: 'module'", mainJs);
-        Assert.Contains("[offscreen]", mainJs);
-        Assert.Contains("ResizeObserver", mainJs);
-        foreach (var ev in new[] { "pointerdown", "pointermove", "pointerup", "pointercancel", "wheel", "keydown", "keyup" })
-            Assert.Contains(ev, mainJs);
-        Assert.Contains("icicle:error", mainJs);
-        Assert.DoesNotContain("import { dotnet }", mainJs);
-        Assert.Contains("import.meta.resolve('./_framework/dotnet.js')", mainJs);
-        // The worker has no localStorage: the page answers its storage requests.
-        Assert.Contains("from './icicle-browser.js';", mainJs);
-        Assert.Contains("reportFailure(data.code)", mainJs);
-        Assert.Contains("watchWindowFocus(document", mainJs);
-        Assert.Contains("event: { type }", mainJs);
-        Assert.Contains("serveWorkerStorage(worker);", mainJs);
-
         var workerJs = await File.ReadAllTextAsync(workerJsPath);
-        Assert.Contains("./icicle-browser.js", workerJs);
-        Assert.Contains("attachWorkerCanvasHost", workerJs);
-        Assert.Contains("registerOffscreenCanvas", workerJs);
-        Assert.Contains("./_framework/dotnet.js", workerJs);
-        Assert.Contains("init.dotnetUrl", workerJs);
+        // The two scripts only name files; both halves of the page live in icicle-browser.js, next to them.
+        var browserJs = await File.ReadAllTextAsync(Path.Combine(threadedRes.OutputDir, "icicle-browser.js"));
+        foreach (var (script, imports) in new[] { (mainJs, "giveCanvasToWorker, reportFailure"), (workerJs, "receiveCanvas, reportFailure") })
+        {
+            Assert.StartsWith($"import {{ {imports} }} from './icicle-browser.js';", script);
+            foreach (var name in imports.Split(", ")) Assert.Contains($"export function {name}(", browserJs);
+        }
+        Assert.Contains("giveCanvasToWorker('#icicle-canvas', worker, dotnetUrl)", mainJs);
+        Assert.Contains("new URL('./worker.js', import.meta.url), { type: 'module' }", mainJs);
+        Assert.Contains("import.meta.resolve('./_framework/dotnet.js')", mainJs);
+
+        // The runtime takes this worker for its host only when the mark is set before dotnet.js is imported.
         var sidecarIdx = workerJs.IndexOf("dotnetSidecar", StringComparison.Ordinal);
         var importIdx = workerJs.IndexOf("await import(dotnetUrl)", StringComparison.Ordinal);
         Assert.True(sidecarIdx >= 0 && importIdx > sidecarIdx, "globalThis.dotnetSidecar must be set before importing dotnet.js in a Dedicated Worker.");
         Assert.Contains("DangerousAllowBlockingWait", workerJs);
         Assert.Contains("pthreadPoolInitialSize", workerJs);
         Assert.Contains("WorkerGlobalScope", workerJs);
-        Assert.Contains("icicle:ready", workerJs);
-        Assert.Contains("icicle:error", workerJs);
         Assert.DoesNotContain("document.", workerJs);
         Assert.DoesNotContain("window.", workerJs);
         Assert.DoesNotContain("icicle-text.wasm", workerJs);

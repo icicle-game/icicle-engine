@@ -5,6 +5,7 @@ const BUTTON_BITS = [1, 4, 2];
 const PIXELS_PER_NOTCH = 100;
 const LINES_PER_NOTCH = 3;
 const AXIS_EPSILON = 1e-4;
+const PASTE_WAIT_MS = 1000;
 
 // Standard W3C Gamepad button index -> Icicle.Core.GamepadButton bitmask bit.
 const W3C_BUTTON_MAP = [
@@ -83,74 +84,102 @@ function decodeUtf8Slice(view, offset, length) {
   return textDecoder.decode(sub.buffer instanceof ArrayBuffer ? sub : sub.slice());
 }
 
-const offscreenCanvases = new Map();
-const offscreenHints = new Map();
-let lastWorkerDpr = 0;
+// ---------------------------------------------------------------------------
+// A game in a Dedicated Worker: the page gives it the canvas and does for it what only a page can.
+// The worker posts "icicle:call"; the page posts "icicle:canvas", "icicle:shown", "icicle:input" and "icicle:answer".
+// ---------------------------------------------------------------------------
 
-function applyOffscreenHint(id, hint) {
-  if (!hint) return;
-  const dpr = Number(hint.dpr || 0);
-  if (dpr > 0) lastWorkerDpr = dpr;
-  const prev = offscreenHints.get(id);
-  offscreenHints.set(id, {
-    shownWidth: Number(hint.shownWidth || prev?.shownWidth || 0),
-    shownHeight: Number(hint.shownHeight || prev?.shownHeight || 0),
-    dpr: dpr > 0 ? dpr : (prev?.dpr || 0),
-  });
-}
+const GIVEN_WINDOW = "main";
 
-export function registerOffscreenCanvas(id, canvas, hint) {
-  if (!id || !canvas) return;
-  const key = String(id);
-  offscreenCanvases.set(key, canvas);
-  if (hint) {
-    if (hint.width > 0) canvas.width = hint.width | 0;
-    if (hint.height > 0) canvas.height = hint.height | 0;
-    applyOffscreenHint(key, hint);
+// What the worker may call on the page.
+const pageCalls = {
+  reportFailure, storageLocal, clipboardReadText, clipboardWriteText, givenCanvasSized,
+  inputAttach, inputDetach, inputSetImeState, inputSetCursor, inputSetPointerLock,
+};
+
+// On the page: the canvas it gave away, whose size only the worker can read, and the way to that worker.
+let given = null; // { canvas, width, height, post }
+// In the worker: the canvas it got with its size on the page, and the way back.
+let received = null; // { canvas, shownWidth, shownHeight, dpr }
+let page = null; // { tell, ask }
+
+/** Page: lets a worker that called receiveCanvas run the game on this canvas. */
+export function giveCanvasToWorker(selector, worker, dotnetUrl) {
+  if (!globalThis.crossOriginIsolated) {
+    throw new Error("Threaded Web builds require Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp headers.");
   }
-}
+  const canvas = resolveCanvas(selector);
+  if (!canvas) throw new Error(`Canvas "${selector}" was not found.`);
+  if (typeof canvas.transferControlToOffscreen !== "function") throw new Error("This browser has no OffscreenCanvas.");
 
-export function unregisterOffscreenCanvas(id) {
-  if (!id) return;
-  const key = String(id);
-  offscreenCanvases.delete(key);
-  offscreenHints.delete(key);
-}
-
-export function attachWorkerCanvasHost(defaultWindowId = "main") {
-  if (typeof globalThis.addEventListener !== "function") return () => {};
-  const onMessage = (ev) => {
-    const data = ev?.data;
-    if (!data || typeof data !== "object") return;
-    const id = String(data.windowId || defaultWindowId);
-    if (data.type === "icicle:offscreen-canvas") {
-      if (data.canvas) {
-        registerOffscreenCanvas(id, data.canvas, data);
-        const entry = attachedCanvases.get(id);
-        if (entry && entry.canvas === data.canvas) {
-          updateCanvasMetricsFromHint(entry, data.shownWidth, data.shownHeight, data.dpr, true);
-        }
-      } else if (data.resize) {
-        applyOffscreenHint(id, data);
-        const entry = attachedCanvases.get(id);
-        if (entry) {
-          if (data.width > 0) entry.canvas.width = data.width | 0;
-          if (data.height > 0) entry.canvas.height = data.height | 0;
-          updateCanvasMetricsFromHint(entry, data.shownWidth, data.shownHeight, data.dpr, true);
-        } else {
-          const pendingCanvas = offscreenCanvases.get(id);
-          if (pendingCanvas) {
-            if (data.width > 0) pendingCanvas.width = data.width | 0;
-            if (data.height > 0) pendingCanvas.height = data.height | 0;
-          }
-        }
-      }
-    } else if (data.type === "icicle:input" && data.event) {
-      inputWindows.get(id)?.dispatchForwarded(data.event);
+  worker.addEventListener("message", async ({ data }) => {
+    if (data?.type !== "icicle:call") return;
+    const { id, name, args } = data;
+    if (id === undefined) {
+      pageCalls[name](...args);
+      return;
     }
+    try {
+      worker.postMessage({ type: "icicle:answer", id, value: await pageCalls[name](...args) });
+    } catch (err) {
+      worker.postMessage({ type: "icicle:answer", id, error: String(err) });
+    }
+  });
+  worker.addEventListener("error", () => reportFailure("ICICLE-START"));
+  worker.addEventListener("messageerror", () => reportFailure("ICICLE-START"));
+
+  const shown = () => {
+    const { width, height } = canvas.getBoundingClientRect();
+    return { shownWidth: width, shownHeight: height, dpr: globalThis.devicePixelRatio };
   };
-  globalThis.addEventListener("message", onMessage);
-  return () => globalThis.removeEventListener("message", onMessage);
+  const offscreen = canvas.transferControlToOffscreen();
+  given = { canvas, width: offscreen.width, height: offscreen.height, post: (message) => worker.postMessage(message) };
+  worker.postMessage({ type: "icicle:canvas", canvas: offscreen, dotnetUrl, ...shown() }, [offscreen]);
+  const sendShown = () => given.post({ type: "icicle:shown", ...shown() });
+  new ResizeObserver(sendShown).observe(canvas);
+  globalThis.addEventListener("resize", sendShown, { passive: true });
+}
+
+function givenCanvasSized(width, height) {
+  Object.assign(given, { width, height });
+}
+
+/** Worker: resolves with what the page sent along with its canvas. Call it before the first await; the page sends at once. */
+export function receiveCanvas() {
+  const answers = new Map();
+  let lastId = 0;
+  const post = (message) => globalThis.postMessage({ type: "icicle:call", ...message });
+  page = {
+    tell: (name, ...args) => post({ name, args }),
+    ask: (name, ...args) => new Promise((resolve, reject) => {
+      answers.set(++lastId, { resolve, reject });
+      post({ id: lastId, name, args });
+    }),
+  };
+  return new Promise((resolve) => globalThis.addEventListener("message", ({ data }) => {
+    switch (data?.type) {
+      case "icicle:canvas":
+        received = data;
+        resolve(data);
+        break;
+      case "icicle:shown": {
+        Object.assign(received, data);
+        const entry = attachedCanvases.get(GIVEN_WINDOW);
+        if (entry) updateCanvasMetricsFromHint(entry, data.shownWidth, data.shownHeight, data.dpr, true);
+        break;
+      }
+      case "icicle:input":
+        readyInputEvents.push(data.event);
+        break;
+      case "icicle:answer": {
+        const { resolve: succeed, reject: fail } = answers.get(data.id);
+        answers.delete(data.id);
+        if (data.error === undefined) succeed(data.value);
+        else fail(new Error(data.error));
+        break;
+      }
+    }
+  }));
 }
 
 function isOffscreenCanvas(canvas) {
@@ -158,8 +187,7 @@ function isOffscreenCanvas(canvas) {
 }
 
 function resolveCanvas(selectorOrId, windowId) {
-  if (windowId && offscreenCanvases.has(windowId)) return offscreenCanvases.get(windowId);
-  if (selectorOrId && offscreenCanvases.has(selectorOrId)) return offscreenCanvases.get(selectorOrId);
+  if (windowId === GIVEN_WINDOW && (received ?? given)) return (received ?? given).canvas;
   if (typeof document === "undefined") return null;
   if (!selectorOrId) return document.querySelector("canvas");
   return document.getElementById(selectorOrId) ?? document.querySelector(selectorOrId);
@@ -170,11 +198,8 @@ function resolveCanvas(selectorOrId, windowId) {
 // ---------------------------------------------------------------------------
 
 export function reportFailure(code) {
-  if (globalThis.document) {
-    globalThis.dispatchEvent(new CustomEvent("icicle:failure", { detail: code }));
-  } else {
-    globalThis.postMessage({ type: "icicle:error", code });
-  }
+  if (page) page.tell("reportFailure", code);
+  else globalThis.dispatchEvent(new CustomEvent("icicle:failure", { detail: code }));
 }
 
 export function envInfo() {
@@ -190,7 +215,7 @@ export function envInfo() {
     hasWorker: typeof globalThis.Worker === "function",
     hasGpu: Boolean(nav?.gpu),
     timeOrigin: Number(perf?.timeOrigin ?? 0),
-    devicePixelRatio: Number(globalThis.devicePixelRatio || lastWorkerDpr || 1),
+    devicePixelRatio: Number(globalThis.devicePixelRatio || received?.dpr || 1),
     isWorker,
   });
 }
@@ -1086,7 +1111,7 @@ function buildCanvasMetrics(entry, shownWidth, shownHeight, dpr) {
   const { canvas, syncDpr } = entry;
   const nextDpr = Number(dpr || 0);
   if (nextDpr > 0) entry.dpr = nextDpr;
-  const effDpr = Number(entry.dpr || globalThis.devicePixelRatio || lastWorkerDpr || 1);
+  const effDpr = Number(entry.dpr || globalThis.devicePixelRatio || received?.dpr || 1);
   const sw = Number(shownWidth || entry.shownWidth || 0);
   const sh = Number(shownHeight || entry.shownHeight || 0);
   if (syncDpr && sw > 0 && sh > 0) {
@@ -1106,6 +1131,9 @@ function buildCanvasMetrics(entry, shownWidth, shownHeight, dpr) {
     scaleFactor: Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1,
     devicePixelRatio: effDpr,
   };
+  if (page && (entry.metrics?.width !== metrics.width || entry.metrics.height !== metrics.height)) {
+    page.tell("givenCanvasSized", metrics.width, metrics.height);
+  }
   entry.metrics = metrics;
   entry.metricsJson = JSON.stringify(metrics);
   return entry.metricsJson;
@@ -1136,15 +1164,14 @@ export function canvasAttach(windowId, selectorOrId, syncDpr) {
   if (!canvas) throw new Error(`Canvas "${selectorOrId}" was not found for window "${windowId}".`);
   const ctx = canvas.getContext?.("webgpu") ?? null;
   const contextHandle = ctx ? allocGpu(ctx) : 0;
-  const hint = offscreenHints.get(windowId) ?? offscreenHints.get(selectorOrId);
   const entry = {
     canvas,
     ctx,
     contextHandle,
     syncDpr: Boolean(syncDpr),
-    shownWidth: hint?.shownWidth ?? 0,
-    shownHeight: hint?.shownHeight ?? 0,
-    dpr: hint?.dpr ?? 0,
+    shownWidth: received?.shownWidth ?? 0,
+    shownHeight: received?.shownHeight ?? 0,
+    dpr: received?.dpr ?? 0,
     metrics: null,
     metricsJson: "",
     onResize: null,
@@ -1215,10 +1242,10 @@ export function canvasGetMetrics(windowId) {
       height: 0,
       shownWidth: 0,
       scaleFactor: 1,
-      devicePixelRatio: Number(globalThis.devicePixelRatio || lastWorkerDpr || 1),
+      devicePixelRatio: Number(globalThis.devicePixelRatio || received?.dpr || 1),
     });
   }
-  const dpr = Number(globalThis.devicePixelRatio || entry.dpr || lastWorkerDpr || 1);
+  const dpr = Number(globalThis.devicePixelRatio || entry.dpr || received?.dpr || 1);
   if (!entry.metrics ||
       entry.metrics.width !== (entry.canvas.width >>> 0) ||
       entry.metrics.height !== (entry.canvas.height >>> 0) ||
@@ -1518,8 +1545,8 @@ const inputWindows = new Map();
 const readyInputEvents = [];
 let recentPaste = null;
 
-// Keep foreground/background transitions identical for the canvas and OffscreenCanvas hosts.
-export function watchWindowFocus(doc, dispatch) {
+// Calls dispatch with "focus", "blur" or "background" whenever that changes.
+function watchWindowFocus(doc, dispatch) {
   const view = doc.defaultView;
   let state = "focus";
   const set = (next) => {
@@ -1551,16 +1578,22 @@ export function inputAttach(windowId, selectorOrId) {
   const canvas = resolveCanvas(selectorOrId, windowId);
   if (!canvas) throw new Error(`Canvas "${selectorOrId}" was not found for input window "${windowId}".`);
 
+  if (page) {
+    page.tell("inputAttach", windowId, selectorOrId);
+    return;
+  }
+
   if (typeof canvas.getAttribute === "function" && canvas.getAttribute("tabindex") === null) {
     canvas.setAttribute?.("tabindex", "0");
   }
 
-  const pending = [];
+  const isGiven = given?.canvas === canvas;
+  const backing = isGiven ? given : canvas;
   const cleanups = [];
   const held = createHeldTracker();
   const gamepads = createGamepadDiffTracker();
-  let flushScheduled = false;
   let disposed = false;
+  let pollingGamepads = false;
   let composing = false;
   let imeOn = false;
   let pasteKey = false;
@@ -1568,10 +1601,14 @@ export function inputAttach(windowId, selectorOrId) {
   let lastPointer = [0, 0];
   let lockPoint = null;
 
-  const scheduleFlush =
-    typeof globalThis.requestAnimationFrame === "function"
-      ? (fn) => globalThis.requestAnimationFrame(fn)
-      : (fn) => queueMicrotask(fn);
+  const send = (event) => {
+    if (disposed) return;
+    if (isGiven) given.post({ type: "icicle:input", event });
+    else readyInputEvents.push(event);
+  };
+  const enqueue = (ev) => {
+    if (held.track(ev)) send(ev);
+  };
 
   const pollGamepads = () => {
     if (typeof navigator?.getGamepads !== "function") return;
@@ -1598,41 +1635,25 @@ export function inputAttach(windowId, selectorOrId) {
         ],
       });
     }
-    const changed = gamepads.diff(windowId, snapshots);
-    pending.push(...changed);
+    gamepads.diff(windowId, snapshots).forEach(send);
   };
 
-  const ensureFlush = () => {
-    if (disposed || flushScheduled) return;
-    flushScheduled = true;
-    scheduleFlush(flushPending);
-  };
-
-  const flushPending = () => {
-    flushScheduled = false;
-    if (disposed) return;
+  // A game on the page polls when it takes its input. For one in a worker the page looks once a frame while a pad is there.
+  const pollGamepadsEachFrame = () => {
+    if (disposed || pollingGamepads) return;
     pollGamepads();
-    if (pending.length > 0) {
-      readyInputEvents.push(...pending.splice(0, pending.length));
-    }
-    if (!disposed && typeof globalThis.requestAnimationFrame === "function" && gamepads.hasConnected()) {
-      ensureFlush();
-    }
-  };
-
-  const send = (ev) => {
-    if (disposed) return;
-    pending.push(ev);
-    ensureFlush();
-  };
-  const enqueue = (ev) => {
-    if (held.track(ev)) send(ev);
+    if (!gamepads.hasConnected()) return;
+    pollingGamepads = true;
+    globalThis.requestAnimationFrame(() => {
+      pollingGamepads = false;
+      pollGamepadsEachFrame();
+    });
   };
 
   let cachedRect = { left: 0, top: 0, width: 0, height: 0 };
   let rectDirty = true;
   const markRectDirty = () => { rectDirty = true; };
-  const canObserveRect = !isOffscreenCanvas(canvas) && typeof globalThis.ResizeObserver === "function";
+  const canObserveRect = typeof globalThis.ResizeObserver === "function";
   if (canObserveRect) {
     const ro = new globalThis.ResizeObserver(markRectDirty);
     ro.observe(canvas);
@@ -1641,22 +1662,11 @@ export function inputAttach(windowId, selectorOrId) {
   const shown = () => {
     if (rectDirty || !canObserveRect) {
       const r = canvas.getBoundingClientRect?.();
-      if (r) {
-        cachedRect = { left: Number(r.left || 0), top: Number(r.top || 0), width: Number(r.width || 0), height: Number(r.height || 0) };
-      } else {
-        const attached = attachedCanvases.get(windowId);
-        const hint = offscreenHints.get(windowId) ?? offscreenHints.get(selectorOrId);
-        cachedRect = {
-          left: 0,
-          top: 0,
-          width: Number(attached?.shownWidth || hint?.shownWidth || 0),
-          height: Number(attached?.shownHeight || hint?.shownHeight || 0),
-        };
-      }
+      cachedRect = { left: Number(r?.left || 0), top: Number(r?.top || 0), width: Number(r?.width || 0), height: Number(r?.height || 0) };
       rectDirty = false;
     }
-    const sx = cachedRect.width > 0 ? canvas.width / cachedRect.width : 1;
-    const sy = cachedRect.height > 0 ? canvas.height / cachedRect.height : 1;
+    const sx = cachedRect.width > 0 ? backing.width / cachedRect.width : 1;
+    const sy = cachedRect.height > 0 ? backing.height / cachedRect.height : 1;
     return { left: cachedRect.left, top: cachedRect.top, width: cachedRect.width, sx, sy };
   };
   const pointOf = (e) => {
@@ -1890,33 +1900,15 @@ export function inputAttach(windowId, selectorOrId) {
     listen(view, "resize", markRectDirty, { passive: true });
     listen(view, "scroll", markRectDirty, { capture: true, passive: true });
     cleanups.push(watchWindowFocus(canvas.ownerDocument, focusEvent));
-    listen(view, "gamepadconnected", () => {
-      pollGamepads();
-      if (pending.length > 0 || gamepads.hasConnected()) ensureFlush();
-    });
-    listen(view, "gamepaddisconnected", () => {
-      pollGamepads();
-      if (pending.length > 0) ensureFlush();
-    });
+    if (isGiven) {
+      listen(view, "gamepadconnected", pollGamepadsEachFrame);
+      pollGamepadsEachFrame();
+    }
   }
 
   inputWindows.set(windowId, {
-    flush: flushPending,
+    pollGamepads,
     applyImeState,
-    dispatchForwarded(e) {
-      switch (e.type) {
-        case "pointerdown": pointerEvent("down", e); break;
-        case "pointermove": onPointerMove(e); break;
-        case "pointerup": pointerEvent("up", e); break;
-        case "pointercancel": pointerEvent("cancel", e); break;
-        case "wheel": onWheel(e); break;
-        case "keydown": keyEvent("down", e); break;
-        case "keyup": keyEvent("up", e); break;
-        case "background":
-        case "blur":
-        case "focus": focusEvent(e.type); break;
-      }
-    },
     setCursor(cursor) {
       if (canvas.style) canvas.style.cursor = cursor;
     },
@@ -1925,7 +1917,6 @@ export function inputAttach(windowId, selectorOrId) {
       if (disposed) return;
       setPointerLock(false);
       disposed = true;
-      pending.length = 0;
       for (const cleanup of cleanups.splice(0)) cleanup();
       textarea?.remove();
       textarea = null;
@@ -1934,6 +1925,7 @@ export function inputAttach(windowId, selectorOrId) {
 }
 
 export function inputDetach(windowId) {
+  page?.tell("inputDetach", windowId);
   const handle = inputWindows.get(windowId);
   if (!handle) return;
   inputWindows.delete(windowId);
@@ -2107,7 +2099,7 @@ export function inputDrainBin(destView) {
   const dest = asByteView(destView);
   let len = stashedInputBinLen;
   if (len === 0) {
-    for (const handle of inputWindows.values()) handle.flush();
+    for (const handle of inputWindows.values()) handle.pollGamepads();
     if (readyInputEvents.length === 0) return 0;
     len = encodeInputEventsBin(readyInputEvents);
     readyInputEvents.length = 0;
@@ -2122,31 +2114,37 @@ export function inputDrainBin(destView) {
 }
 
 export function inputSetImeState(windowId, active, x, y, width, height) {
+  page?.tell("inputSetImeState", windowId, active, x, y, width, height);
   inputWindows.get(windowId)?.applyImeState(active, x, y, width, height);
 }
 
 export function inputSetCursor(windowId, cursor) {
+  page?.tell("inputSetCursor", windowId, cursor);
   inputWindows.get(windowId)?.setCursor(cursor);
 }
 
 export function inputSetPointerLock(windowId, locked) {
+  page?.tell("inputSetPointerLock", windowId, locked);
   inputWindows.get(windowId)?.setPointerLock(Boolean(locked));
 }
 
-export function inputTakeRecentPaste(maxAgeMs) {
+export function inputTakeRecentPaste() {
   const paste = recentPaste;
   recentPaste = null;
-  if (!paste) return null;
-  return perfNow() - paste.at < maxAgeMs ? paste.text : null;
+  return paste && perfNow() - paste.at < PASTE_WAIT_MS ? paste.text : null;
 }
 
 export async function clipboardReadText() {
+  if (page) return page.ask("clipboardReadText");
+  const paste = inputTakeRecentPaste();
+  if (paste !== null) return paste;
   const clip = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
   if (!clip) throw new Error("Only a page in a secure context has the clipboard.");
   return await clip.readText();
 }
 
 export async function clipboardWriteText(text) {
+  if (page) return page.ask("clipboardWriteText", text);
   recentPaste = null;
   const clip = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
   if (!clip) throw new Error("Only a page in a secure context has the clipboard.");
@@ -2415,14 +2413,7 @@ export function audioDispose(id) {
 
 // ---------------------------------------------------------------------------
 // Storage Bridge (localStorage with "icicle.save:" prefix; failures reject to the caller)
-// A Dedicated Worker has no localStorage: it posts "icicle:storage" requests to the page, which answers
-// them from its own localStorage via serveWorkerStorage.
 // ---------------------------------------------------------------------------
-
-const storageInWorker =
-  typeof globalThis.WorkerGlobalScope === "function" && globalThis instanceof globalThis.WorkerGlobalScope;
-let storageReplies = null;
-let nextStorageRequest = 1;
 
 function storageLocal(op, key, value) {
   const ls = globalThis.localStorage;
@@ -2457,24 +2448,7 @@ function storageLocal(op, key, value) {
 }
 
 function storageCall(op, key, value) {
-  if (!storageInWorker) return new Promise((resolve) => resolve(storageLocal(op, key, value)));
-  if (!storageReplies) {
-    storageReplies = new Map();
-    globalThis.addEventListener("message", (ev) => {
-      const data = ev?.data;
-      if (data?.type !== "icicle:storage-result") return;
-      const pending = storageReplies.get(data.id);
-      if (!pending) return;
-      storageReplies.delete(data.id);
-      if (data.ok) pending.resolve(data.value);
-      else pending.reject(new Error(data.error));
-    });
-  }
-  const id = nextStorageRequest++;
-  return new Promise((resolve, reject) => {
-    storageReplies.set(id, { resolve, reject });
-    globalThis.postMessage({ type: "icicle:storage", id, op, key, value });
-  });
+  return page ? page.ask("storageLocal", op, key, value) : new Promise((resolve) => resolve(storageLocal(op, key, value)));
 }
 
 export function storageGet(key) {
@@ -2497,21 +2471,6 @@ export function storageRemove(key) {
 
 export function storageKeys(prefix) {
   return storageCall("keys", prefix);
-}
-
-/** Answers a Dedicated Worker's "icicle:storage" requests from this page's localStorage. */
-export function serveWorkerStorage(worker) {
-  worker.addEventListener("message", (ev) => {
-    const data = ev?.data;
-    if (data?.type !== "icicle:storage") return;
-    try {
-      const value = storageLocal(data.op, data.key, data.value);
-      worker.postMessage({ type: "icicle:storage-result", id: data.id, ok: true, value });
-    } catch (err) {
-      const error = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-      worker.postMessage({ type: "icicle:storage-result", id: data.id, ok: false, error });
-    }
-  });
 }
 
 // ---------------------------------------------------------------------------
