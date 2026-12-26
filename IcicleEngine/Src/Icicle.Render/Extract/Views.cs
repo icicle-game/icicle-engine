@@ -107,8 +107,7 @@ public sealed class RenderViews
     {
         if (!Enabled) return;
         _editing = editing;
-        var hidden = world.Registry.GetEntry(ResourceDefinition.Kind, VisibilityComponents.RenderHidden.Id) is null
-            ? null : world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
+        var hidden = world.FindObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
         _inspectingVisibility = hidden is { Only: true } or { Entities.Count: > 0 };
         _extracted = CameraComponents.ExtractViews(world, _targets, out _sceneSource);
 

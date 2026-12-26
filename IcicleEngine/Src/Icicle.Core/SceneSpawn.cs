@@ -289,9 +289,7 @@ internal static class SceneSpawn
     }
 
     private static WorldStreamingRuntime? StreamingOf(World world) =>
-        world.Registry.GetEntry(ResourceDefinition.Kind, WorldStreamingResources.Runtime.Id) is not null
-            ? world.GetObjectResource<WorldStreamingRuntime>(WorldStreamingResources.Runtime)
-            : null;
+        world.FindObjectResource<WorldStreamingRuntime>(WorldStreamingResources.Runtime);
 
     private static bool HasSceneInstanceComponent(World world, Entity e) =>
         world.TryLocate(e, out var arch, out _, out _) && arch.Has(SceneComponents.SceneInstance);

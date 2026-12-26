@@ -386,8 +386,7 @@ public static class AssetReferrers
             }
         }
 
-        if (world.Registry.GetEntry(ResourceDefinition.Kind, WorldStreamingResources.Runtime.Id) is not null &&
-            world.GetObjectResource<WorldStreamingRuntime>(WorldStreamingResources.Runtime) is { } streaming &&
+        if (world.FindObjectResource<WorldStreamingRuntime>(WorldStreamingResources.Runtime) is { } streaming &&
             streaming.Tracked.Count > 0)
         {
             var activeTracked = new List<(Entity Entity, SubSceneLifecycle Tracked)>();

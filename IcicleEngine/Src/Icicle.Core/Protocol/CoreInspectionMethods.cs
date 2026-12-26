@@ -1985,9 +1985,7 @@ public static class CoreInspectionMethods
         Open,
         static (_, ctx) =>
         {
-            var state = ctx.App.World.Registry.GetEntry(ResourceDefinition.Kind, InputPlugin.InputState.Id) is not null
-                ? ctx.App.World.GetObjectResource<InputStateStore>(InputPlugin.InputState)
-                : null;
+            var state = ctx.App.World.FindObjectResource<InputStateStore>(InputPlugin.InputState);
             if (state is null)
                 throw new IcicleError(IcicleErrorCodes.BadState, "InputPlugin is not installed on this App.");
             var btns = new JsonArray();
@@ -2010,9 +2008,7 @@ public static class CoreInspectionMethods
         Open,
         static (_, ctx) =>
         {
-            var actions = ctx.App.World.Registry.GetEntry(ResourceDefinition.Kind, InputPlugin.InputActions.Id) is not null
-                ? ctx.App.World.GetObjectResource<InputActionsStore>(InputPlugin.InputActions)
-                : null;
+            var actions = ctx.App.World.FindObjectResource<InputActionsStore>(InputPlugin.InputActions);
             if (actions is null)
                 throw new IcicleError(IcicleErrorCodes.BadState, "InputPlugin is not installed on this App.");
             return new JsonObject { ["actions"] = JsonUtil.StringArray(actions.ActionNames().OrderBy(static a => a, StringComparer.Ordinal)) };
@@ -2032,9 +2028,7 @@ public static class CoreInspectionMethods
         Open,
         static (p, ctx) =>
         {
-            var actions = ctx.App.World.Registry.GetEntry(ResourceDefinition.Kind, InputPlugin.InputActions.Id) is not null
-                ? ctx.App.World.GetObjectResource<InputActionsStore>(InputPlugin.InputActions)
-                : null;
+            var actions = ctx.App.World.FindObjectResource<InputActionsStore>(InputPlugin.InputActions);
             if (actions is null)
                 throw new IcicleError(IcicleErrorCodes.BadState, "InputPlugin is not installed on this App.");
             actions.Bind(p["action"]!.GetValue<string>(), ActionMapConfig.ParseBindings(p["bindings"]));

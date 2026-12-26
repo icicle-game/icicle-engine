@@ -1190,9 +1190,7 @@ public sealed partial class AssetStore : IDisposable
     public AssetJobs Jobs => _jobs.Read();
 
     public static AssetStore? Of(World world) =>
-        world.Registry.GetEntry(ResourceDefinition.Kind, Resource.Id) is not null
-            ? world.GetObjectResource<AssetStore>(Resource)
-            : null;
+        world.FindObjectResource<AssetStore>(Resource);
 
     private void ValidateAndCollectExtensions(IRegistry registry)
     {

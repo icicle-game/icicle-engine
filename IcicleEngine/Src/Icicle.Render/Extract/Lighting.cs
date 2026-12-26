@@ -294,7 +294,7 @@ public static class LightingComponents
             SunDiscIntensity = Lerp(a.SunDiscIntensity, b.SunDiscIntensity, w),
             AmbientIntensity = Lerp(a.AmbientIntensity, b.AmbientIntensity, w),
             EnvMap = w >= 0.5f ? b.EnvMap : a.EnvMap,
-            EnvRotation = Lerp(a.EnvRotation, b.EnvRotation, w),
+            EnvRotation = a.EnvRotation + MathF.IEEERemainder(b.EnvRotation - a.EnvRotation, MathF.Tau) * w,
             ResolvedEnvMap = w >= 0.5f ? b.ResolvedEnvMap : a.ResolvedEnvMap,
         };
     }
@@ -330,11 +330,6 @@ public static class LightingComponents
         };
     }
 
-    private static RenderHiddenState? HiddenOf(World world)
-    {
-        try { return world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden); } catch { return null; }
-    }
-
     /// <summary>
     /// Reads what shines in the Scene, the same for drawing and for the lightmap bake. Sky Volumes blend over the base sky by
     /// <c>(priority, entity)</c>, as seen from <paramref name="viewpoint"/>; without one only the Volumes without limits count,
@@ -342,10 +337,8 @@ public static class LightingComponents
     /// </summary>
     public static SceneIllumination ReadIllumination(World world, Func<Vector3>? viewpoint)
     {
-        Lighting? baseLighting = null;
-        try { baseLighting = world.GetObjectResource<Lighting>(SceneLightingResources.SceneLighting); } catch { }
-        var fallback = baseLighting ?? Lighting.Default;
-        var hidden = HiddenOf(world);
+        var fallback = world.FindObjectResource<Lighting>(SceneLightingResources.SceneLighting) ?? Lighting.Default;
+        var hidden = world.FindObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
 
         var lights = new List<SceneLight>();
         world.Query(DirectionalLightQuerySpec).ForEachChunk((chunk, from, to) =>
@@ -534,9 +527,7 @@ public static class LightingComponents
         {
             if (sky.Mode == SkyMode.Hdri && sky.EnvMap != 0u)
             {
-                AssetStore? assets = null;
-                try { assets = world.GetObjectResource<AssetStore>(CoreResources.Assets); } catch { }
-                if (assets?.GetData(sky.EnvMap) is BakedEnvMap bakedEnv)
+                if (world.FindObjectResource<AssetStore>(CoreResources.Assets)?.GetData(sky.EnvMap) is BakedEnvMap bakedEnv)
                     sky = sky with { ResolvedEnvMap = bakedEnv };
             }
             var a = sky.AmbientIntensity;
@@ -574,7 +565,7 @@ public static class LightingComponents
         ExtractedLightingData? previous = null,
         Vector3? cameraPosition = null)
     {
-        var hidden = HiddenOf(world);
+        var hidden = world.FindObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
         Vector3? cachedPos = cameraPosition;
         Vector3 SamplePos() => cachedPos ??= ResolveSamplePosition(world, hidden);
 
@@ -714,6 +705,7 @@ public static class LightingComponents
             OverridesLighting = illumination.FromScene,
             Lights = lightBuf,
             LightCount = count,
+            LightsNotDrawn = illumination.Lights.Count - 1 - count,
             CastShadows = sun.CastShadows,
             ShadowDistance = sun.ShadowDistance,
             Sky = illumination.Sky,
@@ -726,13 +718,9 @@ public static class LightingComponents
     /// <summary>Extracts visible local <c>icicle.ReflectionProbe</c> entities sorted deterministically by <c>(priority DESC, volume ASC, entity ASC)</c>.</summary>
     public static List<ExtractedReflectionProbe> ExtractReflectionProbes(World world, RenderHiddenState? hidden = null)
     {
-        if (hidden is null)
-        {
-            try { hidden = world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden); } catch { }
-        }
-        AssetStore? assets = null;
-        try { assets = world.GetObjectResource<AssetStore>(CoreResources.Assets); } catch { }
-        try { world.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)?.PruneDead(world); } catch { }
+        hidden ??= world.FindObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
+        var assets = world.FindObjectResource<AssetStore>(CoreResources.Assets);
+        world.FindObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)?.PruneDead(world);
 
         var probes = new List<ExtractedReflectionProbe>();
         world.Query(ReflectionProbeQuerySpec).ForEachChunk((chunk, from, to) =>
@@ -915,17 +903,12 @@ public static class LightingComponents
 
     private static Vector3 ResolveSamplePosition(World world, RenderHiddenState? hidden)
     {
-        try
+        if (world.FindObjectResource<RenderViews>(RenderViews.Resource) is { Views.Count: > 0 } rv)
         {
-            var rv = world.GetObjectResource<RenderViews>(RenderViews.Resource);
-            if (rv is not null && rv.Views.Count > 0)
-            {
-                var view = rv.Views.FirstOrDefault(v => v.Window == "main") ?? rv.Views[0];
-                if (view.Transform.Length >= 12)
-                    return new Vector3(view.Transform[3], view.Transform[7], view.Transform[11]);
-            }
+            var view = rv.Views.FirstOrDefault(v => v.Window == "main") ?? rv.Views[0];
+            if (view.Transform.Length >= 12)
+                return new Vector3(view.Transform[3], view.Transform[7], view.Transform[11]);
         }
-        catch { }
 
         var bestEntity = ulong.MaxValue;
         var bestPos = Vector3.Zero;
@@ -1019,11 +1002,17 @@ public static class LightingPlugin
         on: CoreSchedules.Extract,
         after: ["icicle.views.extract"],
         pinned: true,
-        paramsMap: new() { ["world"] = SystemParam.World() },
+        paramsMap: new() { ["world"] = SystemParam.World(), ["log"] = SystemParam.Log() },
         run: static ctx =>
         {
             var prev = ctx.World.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting);
             var next = LightingComponents.ExtractFromWorld(ctx.World, prev);
+            if (next.LightsNotDrawn > 0 && prev is not { LightsNotDrawn: > 0 })
+            {
+                ctx.Logger.Warn(
+                    $"{next.LightsNotDrawn} of {next.LightCount + next.LightsNotDrawn} lights are not drawn: " +
+                    $"a Scene draws at most {LightingComponents.MaxDynamicLights}, the first ones by Entity.");
+            }
             // Inserting moves World.Revision, so an unchanged scene must not write it again.
             if (prev is null || !SameContent(prev, next))
                 ctx.World.InsertObjectResource(SceneLightingResources.ExtractedLighting, next);
