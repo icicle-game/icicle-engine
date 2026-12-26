@@ -8,6 +8,7 @@ using Icicle.Editor.Dock;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Protocol;
 using Icicle.Editor.Themes;
+using Icicle.Tests;
 using Icicle.UI;
 using Icicle.UI.Icons;
 using Icicle.UI.Tokens;
@@ -296,6 +297,27 @@ public sealed partial class EditorPluginTests
             }));
             Assert.Equal("events[1].phase", typo.Path);
             StepAndLayout(app, 1);
+        }
+    }
+
+    [Fact]
+    public Task EveryMethodGivesOneAnswerForEveryFormOfANumber() => ParamForms.AssertOneAnswerAsync(
+        static async () => (await StartEditorAsync(project: null, projects: new FakeProjectSession())).App,
+        new Dictionary<string, JsonObject>
+        {
+            [EditorRpcMethods.UiTree] = new() { ["depth"] = 1 },
+            [EditorRpcMethods.Input] = new() { ["events"] = new JsonArray(new JsonObject { ["kind"] = "pointer", ["phase"] = "move", ["x"] = 64, ["y"] = 16 }) },
+        },
+        "editor");
+
+    [Fact]
+    public async Task ADepthAUiTreeCannotHoldIsRefused()
+    {
+        var (app, send) = await StartEditorAsync(project: null, projects: new FakeProjectSession());
+        await using (app)
+        {
+            var error = await Assert.ThrowsAsync<IcicleError>(() => RpcAsync(send, EditorRpcMethods.UiTree, new JsonObject { ["depth"] = 1L << 32 }));
+            Assert.Equal((IcicleErrorCodes.InvalidParams, "depth"), (error.Code, error.Path));
         }
     }
 

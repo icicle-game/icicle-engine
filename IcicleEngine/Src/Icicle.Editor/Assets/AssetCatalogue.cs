@@ -434,7 +434,7 @@ public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
         await Task.WhenAll(kindsTask, importersTask, changesTask);
 
         var changesObj = changesTask.Result as JsonObject;
-        var changedPaths = ReadStrings(changesObj?["paths"]);
+        var changedPaths = JsonNodeHelpers.Strings(changesObj?["paths"]);
         var due = !_cursor.HasValue || changedPaths.Count > 0;
         var listObj = due ? await _main.CallAsync("asset.list") as JsonObject : null;
         return new Changes(kindsTask.Result, importersTask.Result, changesObj, changedPaths, listObj);
@@ -570,8 +570,8 @@ public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
         {
             if (item is not JsonObject obj || !JsonNodeHelpers.TryGetString(obj["id"], out var id))
                 continue;
-            var exts = ReadStrings(obj["extensions"]);
-            var produces = isImporter ? ReadStrings(obj["produces"]) : [];
+            var exts = JsonNodeHelpers.Strings(obj["extensions"]);
+            var produces = isImporter ? JsonNodeHelpers.Strings(obj["produces"]) : [];
             AssetLook? look = null;
             if (obj["look"] is JsonObject lo)
             {
@@ -583,18 +583,5 @@ public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
             builder.Add(new ClaimInfo(id, [.. exts], [.. produces], look));
         }
         return builder.ToImmutable();
-    }
-
-    private static List<string> ReadStrings(JsonNode? node)
-    {
-        var list = new List<string>();
-        if (node is JsonArray arr)
-        {
-            foreach (var item in arr)
-            {
-                if (JsonNodeHelpers.TryGetString(item, out var s)) list.Add(s);
-            }
-        }
-        return list;
     }
 }
