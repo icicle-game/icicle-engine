@@ -674,7 +674,7 @@ public sealed class NativeHostTests : IDisposable
             new JsonObject
             {
                 ["op"] = "spawn",
-                ["id"] = "hero",
+                ["sceneId"] = "hero",
                 ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = 10 } },
             }));
 
@@ -771,7 +771,7 @@ public sealed class NativeHostTests : IDisposable
         await main.ApplyWorldOpsAsync(new JsonArray(new JsonObject
         {
             ["op"] = "spawn",
-            ["id"] = "probe",
+            ["sceneId"] = "probe",
             ["components"] = new JsonObject { ["test.Probe"] = "x" },
         }));
 
@@ -795,7 +795,7 @@ public sealed class NativeHostTests : IDisposable
     private static JsonArray CounterEntity(string id, double value) => new(new JsonObject
     {
         ["op"] = "spawn",
-        ["id"] = id,
+        ["sceneId"] = id,
         ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = value } },
     });
 
@@ -835,7 +835,7 @@ public sealed class NativeHostTests : IDisposable
             new JsonObject
             {
                 ["op"] = "spawn",
-                ["id"] = "unit",
+                ["sceneId"] = "unit",
                 ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = 7 } },
             }));
         var beforeInfo = (await client.AppInfoAsync())!.AsObject();
@@ -1060,7 +1060,7 @@ public sealed class NativeHostTests : IDisposable
             new JsonObject
             {
                 ["op"] = "spawn",
-                ["id"] = "player",
+                ["sceneId"] = "player",
                 ["components"] = new JsonObject { ["demo.Score"] = new JsonObject { ["points"] = 10 } },
             }));
         await client.CallAsync("app.step", new JsonObject { ["frames"] = 1 });
@@ -1632,7 +1632,7 @@ public sealed class NativeHostTests : IDisposable
                 ["ops"] = new JsonArray(new JsonObject
                 {
                     ["op"] = "spawn",
-                    ["id"] = "e1",
+                    ["sceneId"] = "e1",
                     ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = 1 } },
                 }),
             }),
@@ -1643,7 +1643,7 @@ public sealed class NativeHostTests : IDisposable
                 ["ops"] = new JsonArray(new JsonObject
                 {
                     ["op"] = "spawn",
-                    ["id"] = "e1",
+                    ["sceneId"] = "e1",
                     ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = 99 } },
                 }),
             }),

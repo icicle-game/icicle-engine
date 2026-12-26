@@ -49,7 +49,7 @@ internal sealed class RealAppRig : IAsyncDisposable
     {
         foreach (var id in new[] { "main", "play" })
         {
-            var app = App.Create(new AppOptions([InspectionPlugin.Instance, .. plugins]));
+            var app = App.Create(new AppOptions([InspectionPlugin.Instance, .. plugins], Mode: id == "main" ? AppMode.Edit : AppMode.Play));
             _apps[id] = (app, new InspectionServer(app).CreateHandler());
         }
         Main = new AppSession(new AppSessionOptions("main", Connect, Selection, () => Now));
