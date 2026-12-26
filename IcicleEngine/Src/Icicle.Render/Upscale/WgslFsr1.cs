@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
+using Icicle.Render.Features;
 
 namespace Icicle.Render.Upscale;
 
@@ -103,7 +104,6 @@ fn rcas(
         (uint Width, uint Height) displaySize,
         float sharpness)
     {
-        var pipeline = GetPipeline();
         var (dw, dh) = displaySize;
         var bytes = new byte[16];
         var u32 = MemoryMarshal.Cast<byte, uint>(bytes.AsSpan());
@@ -113,34 +113,17 @@ fn rcas(
         f32[2] = sharpness;
         var uniform = graph.UploadBuffer("rcasParams", bytes);
 
-        graph.ComputePass(
-            "upscale.rcas",
-            new PassDeclaration
+        ComputePass.Add(graph, new ComputePassSpec
+        {
+            Name = "upscale.rcas",
+            Stages = [new(GetPipeline(), new((dw + 7u) / 8u, (dh + 7u) / 8u))],
+            Bindings = new Dictionary<uint, PassBinding>
             {
-                Reads =
-                [
-                    GraphAccess.Read(uniform, GraphBufferUsage.Uniform),
-                    GraphAccess.Read(input, GraphTextureUsage.Sampled),
-                ],
-                Writes = [GraphAccess.Write(output, GraphTextureUsage.Storage)],
+                [0] = GraphAccess.Read(uniform, GraphBufferUsage.Uniform),
+                [1] = GraphAccess.Read(input, GraphTextureUsage.Sampled),
+                [2] = GraphAccess.Write(output, GraphTextureUsage.Storage),
             },
-            (pass, r) =>
-            {
-                var pipe = pipeline.Pipeline;
-                if (pipe is null) return;
-                pass.SetPipeline(pipe);
-                pass.SetBindGroup(0, r.TrackTransient(r.Device.CreateBindGroup(new GpuBindGroupDescriptor
-                {
-                    Layout = pipe.GetBindGroupLayout(0),
-                    Entries =
-                    [
-                        GpuBindGroupEntry.FromBuffer(0, r.Buffer(uniform)),
-                        GpuBindGroupEntry.FromTextureView(1, r.Texture(input).CreateView()),
-                        GpuBindGroupEntry.FromTextureView(2, r.Texture(output).CreateView()),
-                    ],
-                })));
-                pass.DispatchWorkgroups((dw + 7u) / 8u, (dh + 7u) / 8u);
-            });
+        });
     }
 }
 
@@ -344,7 +327,6 @@ fn easu(@builtin(global_invocation_id) gid: vec3u) {
         (uint Width, uint Height) displaySize,
         float sharpness)
     {
-        var easuPipe = GetPipeline();
         var (dw, dh) = displaySize;
         var useRcas = sharpness > 1e-4f;
         var easuOut = graph.CreateTexture(
@@ -352,34 +334,17 @@ fn easu(@builtin(global_invocation_id) gid: vec3u) {
             new GraphTextureDescriptor { Format = GpuTextureFormat.Rgba16Float, Size = [dw, dh] });
         var uniform = graph.UploadBuffer("fsr1Params", PackEasuParams(renderSize, displaySize));
 
-        graph.ComputePass(
-            "upscale.fsr1.easu",
-            new PassDeclaration
+        ComputePass.Add(graph, new ComputePassSpec
+        {
+            Name = "upscale.fsr1.easu",
+            Stages = [new(GetPipeline(), new((dw + 7u) / 8u, (dh + 7u) / 8u))],
+            Bindings = new Dictionary<uint, PassBinding>
             {
-                Reads =
-                [
-                    GraphAccess.Read(uniform, GraphBufferUsage.Uniform),
-                    GraphAccess.Read(input, GraphTextureUsage.Sampled),
-                ],
-                Writes = [GraphAccess.Write(easuOut, GraphTextureUsage.Storage)],
+                [0] = GraphAccess.Read(uniform, GraphBufferUsage.Uniform),
+                [1] = GraphAccess.Read(input, GraphTextureUsage.Sampled),
+                [2] = GraphAccess.Write(easuOut, GraphTextureUsage.Storage),
             },
-            (pass, r) =>
-            {
-                var pipe = easuPipe.Pipeline;
-                if (pipe is null) return;
-                pass.SetPipeline(pipe);
-                pass.SetBindGroup(0, r.TrackTransient(r.Device.CreateBindGroup(new GpuBindGroupDescriptor
-                {
-                    Layout = pipe.GetBindGroupLayout(0),
-                    Entries =
-                    [
-                        GpuBindGroupEntry.FromBuffer(0, r.Buffer(uniform)),
-                        GpuBindGroupEntry.FromTextureView(1, r.Texture(input).CreateView()),
-                        GpuBindGroupEntry.FromTextureView(2, r.Texture(easuOut).CreateView()),
-                    ],
-                })));
-                pass.DispatchWorkgroups((dw + 7u) / 8u, (dh + 7u) / 8u);
-            });
+        });
 
         if (!useRcas) return easuOut;
         var sharpened = graph.CreateTexture(

@@ -50,9 +50,6 @@ public static class BoundsMethod
             for (var i = 0; i < entArr.Count; i++)
             {
                 var entity = ValueCodec.ResolveEntity(world, entArr[i], $"entities[{i}]");
-                var gRec = world.Get(entity, CoreComponents.GlobalTransform);
-                if (gRec is null) continue;
-
                 float[]? aabb = null;
                 if (meshes is not null && world.Get(entity, MeshRendererComponents.MeshRenderer) is { } mRec)
                 {
@@ -74,7 +71,7 @@ public static class BoundsMethod
                 }
 
                 if (aabb is null) continue;
-                var m = (float[])gRec["matrix"]!;
+                var m = TransformMath.CurrentGlobalMatrix(world, entity);
                 float hx = (aabb[3] - aabb[0]) * 0.5f;
                 float hy = (aabb[4] - aabb[1]) * 0.5f;
                 float hz = (aabb[5] - aabb[2]) * 0.5f;

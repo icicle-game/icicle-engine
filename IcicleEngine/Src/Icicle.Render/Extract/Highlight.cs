@@ -66,7 +66,7 @@ fn entry(id: u32) -> i32 {
 }
 """ + FullscreenPass.VertexShader);
 
-    private static void AddQuadCorners(List<(float X, float Y, float Z)> dst, float[] m, float[] anchor, float w, float h)
+    private static void AddQuadCorners(List<(float X, float Y, float Z)> dst, ReadOnlySpan<float> m, float[] anchor, float w, float h)
     {
         var ax = anchor.Length > 0 ? anchor[0] : 0f;
         var ay = anchor.Length > 1 ? anchor[1] : 0f;
@@ -195,7 +195,7 @@ fn entry(id: u32) -> i32 {
                                     if (r.Value.Screen > screen) screen = r.Value.Screen;
                                 }
                                 if (!ok) corners = null;
-                                else AddBoxCorners(corners, (float[])gRec["matrix"]!, resolved.Mesh.Aabb, grow);
+                                else AddBoxCorners(corners, TransformMath.CurrentGlobalMatrix(ctx.World, e, (float[])gRec["matrix"]!), resolved.Mesh.Aabb, grow);
                             }
                         }
 
@@ -214,7 +214,7 @@ fn entry(id: u32) -> i32 {
                                 var sz = (float[])sRec["size"]!;
                                 var rect = (float[])sRec["rect"]!;
                                 var (sw, sh) = SpritePool.ResolveSpriteSize(sz[0], sz[1], (uint)sRec["texture"]!, rect, sprites!.TextureSize);
-                                AddQuadCorners(corners, (float[])gRec["matrix"]!, (float[])sRec["anchor"]!, sw, sh);
+                                AddQuadCorners(corners, TransformMath.CurrentGlobalMatrix(ctx.World, e, (float[])gRec["matrix"]!), (float[])sRec["anchor"]!, sw, sh);
                             }
                         }
                     }
@@ -273,7 +273,7 @@ fn entry(id: u32) -> i32 {
                     Color = [context.Target],
                     Viewport = view.Viewport,
                     Scissor = scissor,
-                    Bindings = new Dictionary<uint, FullscreenBinding>
+                    Bindings = new Dictionary<uint, PassBinding>
                     {
                         [0] = GraphAccess.Read(buf, GraphBufferUsage.Storage),
                         [1] = GraphAccess.Read(sceneId.Value, GraphTextureUsage.Sampled),

@@ -367,17 +367,21 @@ public static class Game
                         }
                     }
 
-                    var words = ctx.ResourceWords("state");
-                    words[0] = tier;
-                    words[1] = spec.Occluders;
-                    words[2] = spec.DynamicLights;
-                    words[3] = rt.TsrEnabled ? 1u : 0u;
+                    ctx.SetResource("state", new GiStressState
+                    {
+                        Tier = tier,
+                        Occluders = spec.Occluders,
+                        DynamicLights = spec.DynamicLights,
+                        TsrEnabled = rt.TsrEnabled ? 1u : 0u,
+                    });
                 }
 
                 if (toggleTsr)
                 {
                     ApplyTsr(world, rt, !rt.TsrEnabled);
-                    ctx.ResourceWords("state")[3] = rt.TsrEnabled ? 1u : 0u;
+                    var state = ctx.Resource<GiStressState>("state");
+                    state.TsrEnabled = rt.TsrEnabled ? 1u : 0u;
+                    ctx.SetResource("state", in state);
                 }
             });
         });
@@ -393,7 +397,7 @@ public static class Game
         },
         run: static ctx =>
         {
-            var elapsed = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var elapsed = ctx.Resource<TimeData>("time").Elapsed;
             ctx.Query("q").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(Occluder, out var occCol) ||
@@ -431,7 +435,7 @@ public static class Game
         },
         run: static ctx =>
         {
-            var elapsed = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var elapsed = ctx.Resource<TimeData>("time").Elapsed;
             ctx.Query("lights").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(DynamicLight, out var lCol) ||
@@ -473,7 +477,7 @@ public static class Game
         },
         run: static ctx =>
         {
-            var elapsed = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var elapsed = ctx.Resource<TimeData>("time").Elapsed;
             var sunRot = Quaternion.CreateFromAxisAngle(Vector3.UnitY, elapsed * 0.32f + 0.4f) *
                          Quaternion.CreateFromAxisAngle(Vector3.UnitX, -0.92f + MathF.Sin(elapsed * 0.2f) * 0.14f);
             ctx.Query("suns").ForEach((_, row) =>
@@ -496,10 +500,10 @@ public static class Game
         run: static ctx =>
         {
             var rt = ctx.Resource<RuntimeState>("runtime");
-            var words = ctx.ReadResourceWords("state");
-            var tier = ClampTier(words[0]);
+            var state = ctx.Resource<GiStressState>("state");
+            var tier = ClampTier(state.Tier);
             var spec = Tiers[tier];
-            var tsr = words[3] != 0u ? "ON" : "OFF";
+            var tsr = state.TsrEnabled != 0u ? "ON" : "OFF";
             var timing = rt.FrameMs > 0.0
                 ? string.Create(CultureInfo.InvariantCulture, $" | {rt.FrameMs:F1} ms")
                 : string.Empty;

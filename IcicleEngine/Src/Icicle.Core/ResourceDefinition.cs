@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 
 namespace Icicle.Core;
@@ -73,9 +74,17 @@ public class ResourceDefinition : IDefinedEntry
     public override string ToString() => Id;
 }
 
-/// <summary>Strongly-typed unmanaged POD <see cref="ResourceDefinition"/>.</summary>
-public sealed class ResourceDefinition<T> : ResourceDefinition where T : unmanaged
+/// <summary>A Resource that a System reads as a <typeparamref name="T"/>. Without a constraint, so that one method reads every kind of Resource.</summary>
+internal interface IResourceOf<T>
 {
+    T Of(World world);
+}
+
+/// <summary>Strongly-typed unmanaged POD <see cref="ResourceDefinition"/>.</summary>
+public sealed class ResourceDefinition<T> : ResourceDefinition, IResourceOf<T> where T : unmanaged
+{
+    T IResourceOf<T>.Of(World world) => world.GetResource(this);
+
     internal ResourceDefinition(
         string id,
         int version,
@@ -84,6 +93,8 @@ public sealed class ResourceDefinition<T> : ResourceDefinition where T : unmanag
         IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations)
         : base(id, version, schema, isObject: false, isState, threadSafe: false, serializer: null, migrations)
     {
+        if (Unsafe.SizeOf<T>() != schema.Size || schema.Fields.Sum(static f => f.Field.Size) != schema.Size)
+            throw new ArgumentException($"Resource \"{id}\" cannot be read as a {typeof(T).Name} of {Unsafe.SizeOf<T>()} bytes: its schema takes {schema.Size}, and its fields must follow each other without a gap, which a vec2, vec3 or vec4 can leave.", nameof(schema));
     }
 }
 

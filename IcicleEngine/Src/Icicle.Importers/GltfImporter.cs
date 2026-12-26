@@ -143,9 +143,9 @@ public static partial class GltfImporter
 
         string RefOf(string kind, string name) => $"{kind}:{ctx.Path}#{name}";
 
-        var matOverrides = ctx.Settings.Object("materials");
+        var matOverrides = ctx.Settings.ObjectOrNull("materials");
         string MaterialRef(string name) =>
-            matOverrides?.String(name["material/".Length..]) is { Length: > 0 } remapped
+            matOverrides?.StringOrNull(name["material/".Length..]) is { Length: > 0 } remapped
                 ? remapped
                 : RefOf("icicle.material", name);
 
@@ -314,9 +314,9 @@ public static partial class GltfImporter
                 meshNodes[mi].Add(node.Index);
         }
 
-        bool bakeOutlineNormals = ctx.Settings.Bool("outlineNormals") ?? isVrm;
-        bool streaming = ctx.Settings.Bool("streaming") ?? true;
-        int? sdfResolution = ctx.Settings.Integer("sdfResolution");
+        bool bakeOutlineNormals = ctx.Settings.BoolOrNull("outlineNormals") ?? isVrm;
+        bool streaming = ctx.Settings.BoolOrNull("streaming") ?? true;
+        int? sdfResolution = ctx.Settings.IntegerOrNull("sdfResolution");
 
         var renderers = new Dictionary<int, (string MeshRef, int MorphCount)>();
         for (int mi = 0; mi < doc.Meshes.Count; mi++)

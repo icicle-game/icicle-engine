@@ -300,11 +300,12 @@ public sealed class SystemContext
 
     public Commands CommandsOf(string name) => _commands[name];
 
+    /// <summary>The Resource <paramref name="name"/>: the object an Object Resource holds, or the value of a Resource defined with <typeparamref name="T"/>, which allocates nothing.</summary>
     public T Resource<T>(string name)
     {
         var def = _resources[name];
-        if (!def.IsObject)
-            throw new InvalidOperationException($"Resource \"{def.Id}\" is a POD Resource; use ResourceWords or ReadResource.");
+        if (def is IResourceOf<T> typed) return typed.Of(_world);
+        if (!def.IsObject) throw new InvalidOperationException($"Resource \"{def.Id}\" does not hold a {typeof(T).Name}.");
         var val = _world.GetObjectResource<T>(def);
         if (val is null)
             throw new InvalidOperationException($"Resource \"{def.Id}\" has not been inserted.");
@@ -315,7 +316,7 @@ public sealed class SystemContext
     {
         var def = _resources[name];
         if (!def.IsObject)
-            throw new InvalidOperationException($"Resource \"{def.Id}\" is a POD Resource; use ResourceWords or ReadResource.");
+            throw new InvalidOperationException($"Resource \"{def.Id}\" is not an Object Resource, so it is always there; use Resource<T>.");
         var val = _world.GetObjectResource<T>(def);
         if (val is null)
         {
@@ -328,11 +329,13 @@ public sealed class SystemContext
 
     public Dictionary<string, object?> ReadResource(string name) => _world.GetResource(_resources[name]);
 
-    public Span<uint> ResourceWords(string name)
+    /// <summary>Replaces the value of the Resource <paramref name="name"/>, which is defined with <typeparamref name="T"/>.</summary>
+    public void SetResource<T>(string name, in T value) where T : unmanaged
     {
-        if (!_resourceWritable[name])
-            throw new InvalidOperationException($"Resource parameter \"{name}\" is read-only.");
-        return _world.GetResourceWords(_resources[name]);
+        if (!_resourceWritable[name]) throw new InvalidOperationException($"Resource parameter \"{name}\" is read-only.");
+        var def = _resources[name];
+        if (def is not ResourceDefinition<T> typed) throw new InvalidOperationException($"Resource \"{def.Id}\" does not hold a {typeof(T).Name}.");
+        _world.SetResource(typed, in value);
     }
 
     public ReadOnlySpan<uint> ReadResourceWords(string name) => _world.GetResourceWords(_resources[name]);

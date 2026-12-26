@@ -884,8 +884,9 @@ public sealed class UiRuntime : IDisposable
                 var gt = _world.Get(entity, CoreComponents.GlobalTransform);
                 if (gt is not null && gt.TryGetValue("matrix", out var raw) && raw is float[] mat && mat.Length >= 12)
                 {
+                    var placed = TransformMath.CurrentGlobalMatrix(_world, entity, mat);
                     transform = new double[12];
-                    for (var i = 0; i < 12; i++) transform[i] = mat[i];
+                    for (var i = 0; i < 12; i++) transform[i] = placed[i];
                 }
             }
         }

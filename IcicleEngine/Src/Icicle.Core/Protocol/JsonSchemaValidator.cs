@@ -283,9 +283,7 @@ public static class JsonSchemaValidator
         {
             if (v.TryGetValue<double>(out var d)) { result = d; return true; }
             if (v.TryGetValue<float>(out var f)) { result = f; return true; }
-            if (v.TryGetValue<long>(out var l)) { result = l; return true; }
-            if (v.TryGetValue<int>(out var i)) { result = i; return true; }
-            if (v.TryGetValue<uint>(out var u)) { result = u; return true; }
+            if (TryGetHeldInt64(v, out var l)) { result = l; return true; }
             if (v.TryGetValue<ulong>(out var ul)) { result = ul; return true; }
             if (v.TryGetValue<decimal>(out var m)) { result = (double)m; return true; }
             if (v.TryGetValue<JsonElement>(out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out var ed))
@@ -295,6 +293,19 @@ public static class JsonSchemaValidator
             }
         }
         result = 0;
+        return false;
+    }
+
+    // A value made in this process holds the one CLR type it was made from: every integer type but ulong, here.
+    private static bool TryGetHeldInt64(JsonValue v, out long result)
+    {
+        if (v.TryGetValue(out result)) return true;
+        if (v.TryGetValue<int>(out var i)) { result = i; return true; }
+        if (v.TryGetValue<uint>(out var u)) { result = u; return true; }
+        if (v.TryGetValue<short>(out var s)) { result = s; return true; }
+        if (v.TryGetValue<ushort>(out var us)) { result = us; return true; }
+        if (v.TryGetValue<byte>(out var b)) { result = b; return true; }
+        if (v.TryGetValue<sbyte>(out var sb)) { result = sb; return true; }
         return false;
     }
 
@@ -328,9 +339,7 @@ public static class JsonSchemaValidator
                 result = 0;
                 return false;
             }
-            if (v.TryGetValue<long>(out var l)) { result = l; return true; }
-            if (v.TryGetValue<int>(out var i)) { result = i; return true; }
-            if (v.TryGetValue<uint>(out var u)) { result = u; return true; }
+            if (TryGetHeldInt64(v, out result)) return true;
             if (v.TryGetValue<ulong>(out var ul))
             {
                 if (ul <= (ulong)long.MaxValue) { result = (long)ul; return true; }
@@ -367,9 +376,7 @@ public static class JsonSchemaValidator
                 return false;
             }
             if (v.TryGetValue<ulong>(out var ul)) { result = ul; return true; }
-            if (v.TryGetValue<uint>(out var u)) { result = u; return true; }
-            if (v.TryGetValue<long>(out var l) && l >= 0) { result = (ulong)l; return true; }
-            if (v.TryGetValue<int>(out var i) && i >= 0) { result = (ulong)i; return true; }
+            if (TryGetHeldInt64(v, out var l) && l >= 0) { result = (ulong)l; return true; }
             if (v.TryGetValue<decimal>(out var m) && decimal.Truncate(m) == m && m >= 0m && m <= ulong.MaxValue)
             {
                 result = (ulong)m;
@@ -395,9 +402,7 @@ public static class JsonSchemaValidator
                 return false;
             }
             if (v.TryGetValue<decimal>(out var m)) { result = m; return true; }
-            if (v.TryGetValue<long>(out var l)) { result = l; return true; }
-            if (v.TryGetValue<int>(out var i)) { result = i; return true; }
-            if (v.TryGetValue<uint>(out var u)) { result = u; return true; }
+            if (TryGetHeldInt64(v, out var l)) { result = l; return true; }
             if (v.TryGetValue<ulong>(out var ul)) { result = ul; return true; }
         }
         result = 0m;
@@ -405,10 +410,10 @@ public static class JsonSchemaValidator
     }
 
     private static bool DoubleEqualsInt64(double d, long value) =>
-        double.IsFinite(d) && Math.Truncate(d) == d && d >= MinInt64AsDouble && d < MaxInt64ExclusiveAsDouble && (long)d == value;
+        IsWhole(d) && d >= MinInt64AsDouble && d < MaxInt64ExclusiveAsDouble && (long)d == value;
 
     private static bool DoubleEqualsUInt64(double d, ulong value) =>
-        double.IsFinite(d) && Math.Truncate(d) == d && d >= 0.0 && d < MaxUInt64ExclusiveAsDouble && (ulong)d == value;
+        IsWhole(d) && d >= 0.0 && d < MaxUInt64ExclusiveAsDouble && (ulong)d == value;
 
     private static int CompareDoubleToInt64(double d, long value)
     {
@@ -453,52 +458,17 @@ public static class JsonSchemaValidator
     internal static bool TryGetInt64(JsonNode? node, out long result)
     {
         if (TryGetExactInt64(node, out result)) return true;
-        if (node is JsonValue v)
-        {
-            if (v.TryGetValue<JsonElement>(out var el))
-            {
-                if (el.ValueKind == JsonValueKind.Number &&
-                    !el.TryGetUInt64(out _) && !TryGetNonUnderflowDecimal(el, out _) &&
-                    el.TryGetDouble(out var ed) && double.IsFinite(ed) && Math.Truncate(ed) == ed &&
-                    ed >= MinInt64AsDouble && ed < MaxInt64ExclusiveAsDouble)
-                {
-                    result = (long)ed;
-                    return true;
-                }
-                result = 0;
-                return false;
-            }
-            if (v.TryGetValue<double>(out var d) && double.IsFinite(d) && Math.Truncate(d) == d &&
-                d >= MinInt64AsDouble && d < MaxInt64ExclusiveAsDouble)
-            {
-                result = (long)d;
-                return true;
-            }
-        }
-        result = 0;
-        return false;
+        // A double or float is left, or a number written beyond what a decimal holds.
+        if (TryGetExactDecimal(node, out _) || !TryGetDouble(node, out var d) || !IsWhole(d) || d < MinInt64AsDouble || d >= MaxInt64ExclusiveAsDouble)
+            return false;
+        result = (long)d;
+        return true;
     }
 
-    internal static bool IsInteger(JsonNode? node)
-    {
-        if (node is not JsonValue v) return false;
-        if (v.TryGetValue<JsonElement>(out var el))
-        {
-            return el.ValueKind == JsonValueKind.Number &&
-                   (el.TryGetInt64(out _) || el.TryGetUInt64(out _) ||
-                    (TryGetNonUnderflowDecimal(el, out var em) ? decimal.Truncate(em) == em :
-                     el.TryGetDouble(out var ed) && double.IsFinite(ed) && Math.Truncate(ed) == ed));
-        }
-        if (v.TryGetValue<long>(out _) || v.TryGetValue<int>(out _) || v.TryGetValue<uint>(out _) || v.TryGetValue<ulong>(out _))
-            return true;
-        if (v.TryGetValue<decimal>(out var m))
-            return decimal.Truncate(m) == m;
-        if (v.TryGetValue<double>(out var d))
-            return double.IsFinite(d) && Math.Truncate(d) == d && Math.Abs(d) <= 9007199254740991.0;
-        if (v.TryGetValue<float>(out var f))
-            return float.IsFinite(f) && MathF.Truncate(f) == f;
-        return false;
-    }
+    internal static bool IsInteger(JsonNode? node) =>
+        TryGetExactDecimal(node, out var m) ? decimal.Truncate(m) == m : TryGetDouble(node, out var d) && IsWhole(d);
+
+    private static bool IsWhole(double d) => double.IsFinite(d) && Math.Truncate(d) == d;
 
     internal static bool NodesEqual(JsonNode? a, JsonNode? b)
     {
@@ -561,5 +531,12 @@ public static class JsonSchemaValidator
         return obj;
     }
     public static JsonObject EnumSchema(params string[] values) => new() { ["enum"] = JsonUtil.StringArray(values) };
+    /// <summary>Gives <paramref name="schema"/> the value a property of it has when it is left out, as <see cref="JsonFields"/> reads it.</summary>
+    public static JsonObject WithDefault(this JsonObject schema, JsonNode value)
+    {
+        schema["default"] = value;
+        return schema;
+    }
+
     public static JsonObject ArraySchema(JsonObject items) => new() { ["type"] = "array", ["items"] = items.DeepClone() };
 }

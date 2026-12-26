@@ -402,7 +402,8 @@ public static class PhysicsResources
         "icicle.Gravity",
         ComponentSchema.Create(("value", FieldSchema.Vec3f.Default(new[] { 0f, -9.81f, 0f }))));
 
-    public static ResourceDefinition PhysicsSettings { get; } = ResourceDefinition.Define(
+    /// <summary>How many collision steps each FixedUpdate takes.</summary>
+    public static ResourceDefinition<uint> PhysicsSettings { get; } = ResourceDefinition.Define<uint>(
         "icicle.PhysicsSettings",
         ComponentSchema.Create(("collisionSteps", FieldSchema.U32.Default(1u))));
 

@@ -393,6 +393,34 @@ public sealed class InspectionProtocolTests
     }
 
     [Fact]
+    public async Task AWriteAfterACursorWasReadIsAfterThatCursorWithoutAStepBetween()
+    {
+        await using var app = CreateApp(AppMode.Edit);
+        await app.StartAsync();
+        app.World.Spawn(CoreComponents.SceneId.Init("hero"), CoreComponents.Transform.Init());
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        async Task<(string Cursor, string[] Changed)> ReadAsync(string? since)
+        {
+            var read = (await client.CallAsync("world.changes", since is null ? null : new JsonObject { ["since"] = since }))!;
+            return (read["cursor"]!.GetValue<string>(),
+                [.. read["changed"]!.AsArray().SelectMany(static c => c!["components"]!.AsArray()).Select(static c => c!.GetValue<string>())]);
+        }
+        app.Step(0);
+        var (cursor, _) = await ReadAsync(null);
+        for (var x = 1; x <= 2; x++)
+        {
+            Assert.Empty((await ReadAsync(cursor)).Changed);
+            await client.CallAsync("world.mutate_components", new JsonObject
+            {
+                ["entity"] = "hero",
+                ["components"] = new JsonObject { ["icicle.Transform"] = new JsonObject { ["translation"] = new JsonArray(x, 0, 0) } },
+            });
+            (cursor, var changed) = await ReadAsync(cursor);
+            Assert.Contains("icicle.Transform", changed);
+        }
+    }
+
+    [Fact]
     public async Task WorldApplySupportsForwardRefsUndoRedoRollbackAndProtectsSceneInstanceSubtrees()
     {
         var prefabScene = """

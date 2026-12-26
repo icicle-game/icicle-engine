@@ -1306,7 +1306,7 @@ fn tap(uv: vec2f) -> vec4f {
                 },
                 Color = [context.Target],
                 Viewport = view.Viewport,
-                Bindings = new Dictionary<uint, FullscreenBinding>
+                Bindings = new Dictionary<uint, PassBinding>
                 {
                     [0] = GraphAccess.Read(overlay, GraphTextureUsage.Sampled),
                 },

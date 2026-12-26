@@ -478,13 +478,13 @@ public sealed class InspectionServer
         };
     }
 
-    internal static JsonObject Subscribe(JsonObject parameters, InspectionContext ctx)
+    internal static JsonObject Subscribe(JsonFields p, InspectionContext ctx)
     {
         if (ctx.Connection.Notify is null)
             throw new IcicleError(IcicleErrorCodes.BadState, "This transport cannot push notifications for rpc.subscribe.");
 
-        var methodName = parameters["method"]!.GetValue<string>();
-        var subParams = parameters["params"] is JsonObject po ? (JsonObject)po.DeepClone() : new JsonObject();
+        var methodName = p.String("method");
+        var subParams = p.Json("params")?.DeepClone().AsObject() ?? [];
 
         var entry = ctx.App.Registry.GetEntry(InspectionMethodDefinition.Kind, methodName)
             ?? throw IcicleError.UnknownMethod(
@@ -524,9 +524,9 @@ public sealed class InspectionServer
         };
     }
 
-    internal static JsonObject Unsubscribe(JsonObject parameters, InspectionContext ctx)
+    internal static JsonObject Unsubscribe(JsonFields p, InspectionContext ctx)
     {
-        var subId = parameters["subscription"]!.GetValue<string>();
+        var subId = p.String("subscription");
         var removed = false;
         if (Hubs.TryGetValue(ctx.App, out var hub))
         {

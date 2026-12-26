@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Render.Extract;
+using Icicle.Render.Features;
 using Icicle.Render.OpaqueGeometry;
 using Icicle.Render.Pools;
 using Icicle.Render.Shaders;
@@ -119,8 +120,13 @@ fn data_affine(i: u32) -> Affine {
 }
 fn put(stream: u32, i: u32, value: u32) { geometry[geometry[stream] + i] = value; }
 
-@compute @workgroup_size(64) fn deform(@builtin(global_invocation_id) id: vec3u) {
-  let j = id.y * job_words;
+@compute @workgroup_size(64) fn deform(
+  @builtin(global_invocation_id) id: vec3u,
+  @builtin(num_workgroups) groups: vec3u,
+) {
+  let job = id.z * groups.y + id.y;
+  if (job >= arrayLength(&jobs) / job_words) { return; }
+  let j = job * job_words;
   let count = jobs[j + 2u];
   let v = id.x;
   if (v >= count) { return; }
@@ -204,9 +210,12 @@ var<workgroup> hi: array<vec3f, 64>;
 
 @compute @workgroup_size(64) fn bounds(
   @builtin(workgroup_id) group: vec3u,
+  @builtin(num_workgroups) groups: vec3u,
   @builtin(local_invocation_index) i: u32,
 ) {
-  let j = group.x * 22u;
+  let job = group.y * groups.x + group.x;
+  if (job >= arrayLength(&jobs) / 22u) { return; }
+  let j = job * 22u;
   let count = jobs[j + 2u];
   let base = jobs[j + 1u];
   var a = vec3f(3.4e38);
@@ -436,30 +445,20 @@ var<workgroup> hi: array<vec3f, 64>;
                 graph.Publish(PublishedResources.DeformJobs, jobBuf);
                 graph.Publish(PublishedResources.DeformedGeometry, pool);
                 graph.Publish(PublishedResources.PrevDeformPositions, prevPos);
-                var maxVerts = _mostVertices;
-                graph.ComputePass(
-                    "deform",
-                    new PassDeclaration
+                var jobRows = Workgroups.Folded(jobsCount);
+                ComputePass.Add(graph, new ComputePassSpec
+                {
+                    Name = "deform",
+                    Stages = [new(_deformPipeline, new((_mostVertices + 63u) / 64u, jobRows.X, jobRows.Y))],
+                    Bindings = new Dictionary<uint, PassBinding>
                     {
-                        Reads =
-                        [
-                            GraphAccess.Read(jobBuf, GraphBufferUsage.Storage),
-                            GraphAccess.Read(joints, GraphBufferUsage.Storage),
-                            GraphAccess.Read(weights, GraphBufferUsage.Storage),
-                        ],
-                        Writes =
-                        [
-                            GraphAccess.Write(pool, GraphBufferUsage.Storage),
-                            GraphAccess.Write(prevPos, GraphBufferUsage.Storage),
-                        ],
+                        [0] = Jobs(jobBuf),
+                        [1] = GraphAccess.Write(pool, GraphBufferUsage.Storage),
+                        [2] = GraphAccess.Read(joints, GraphBufferUsage.Storage),
+                        [3] = GraphAccess.Read(weights, GraphBufferUsage.Storage),
+                        [4] = GraphAccess.Write(prevPos, GraphBufferUsage.Storage),
                     },
-                    (pass, r) =>
-                    {
-                        if (ready is null) return;
-                        pass.SetPipeline(ready);
-                        pass.SetBindGroup(0, Bind(ready, r, [jobBuf, pool, joints, weights, prevPos]));
-                        pass.DispatchWorkgroups((maxVerts + 63u) / 64u, jobsCount);
-                    });
+                });
                 graph.Output(pool);
                 graph.Output(prevPos);
             });
@@ -474,43 +473,26 @@ var<workgroup> hi: array<vec3f, 64>;
                 var jobBuf = graph.Published<GraphBuffer>(PublishedResources.DeformJobs);
                 var pool = graph.Published<GraphBuffer>(PublishedResources.DeformedGeometry);
                 var records = graph.ImportBuffer(PublishedResources.InstancePool, _instances.Upload(_session));
-                var jobsCount = _jobs;
-                graph.ComputePass(
-                    "bounds",
-                    new PassDeclaration
+                ComputePass.Add(graph, new ComputePassSpec
+                {
+                    Name = "bounds",
+                    Stages = [new(_boundsPipeline, Workgroups.Folded(_jobs))],
+                    Bindings = new Dictionary<uint, PassBinding>
                     {
-                        Reads =
-                        [
-                            GraphAccess.Read(jobBuf, GraphBufferUsage.Storage),
-                            GraphAccess.Read(pool, GraphBufferUsage.Storage),
-                        ],
-                        Writes = [GraphAccess.Write(records, GraphBufferUsage.Storage)],
+                        [0] = Jobs(jobBuf),
+                        [1] = GraphAccess.Read(pool, GraphBufferUsage.Storage),
+                        [2] = GraphAccess.Write(records, GraphBufferUsage.Storage),
                     },
-                    (pass, r) =>
-                    {
-                        var ready = _boundsPipeline.Pipeline;
-                        if (ready is null) return;
-                        pass.SetPipeline(ready);
-                        pass.SetBindGroup(0, Bind(ready, r, [jobBuf, pool, records]));
-                        pass.DispatchWorkgroups(jobsCount);
-                    });
+                });
                 graph.Output(records);
             });
 
         Features = [deformFeature, boundsFeature];
     }
 
-    private IGpuBindGroup Bind(IGpuComputePipeline pipeline, IPassResources r, ReadOnlySpan<GraphBuffer> handles)
-    {
-        var entries = new GpuBindGroupEntry[handles.Length];
-        for (var i = 0; i < handles.Length; i++)
-            entries[i] = GpuBindGroupEntry.FromBuffer((uint)i, r.Buffer(handles[i]));
-        return r.TrackTransient(_session.Device.CreateBindGroup(new GpuBindGroupDescriptor
-        {
-            Layout = pipeline.GetBindGroupLayout(0),
-            Entries = entries,
-        }));
-    }
+    /// <summary>The jobs of this frame alone: the shaders count them, and the buffer can hold older ones behind them.</summary>
+    private PassBinding Jobs(GraphBuffer jobs) =>
+        new(GraphAccess.Read(jobs, GraphBufferUsage.Storage)) { Size = (ulong)_jobs * JobWords * sizeof(uint) };
 
     private void EnsurePrevCapacity(int needVertices)
     {

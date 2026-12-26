@@ -58,7 +58,6 @@ public sealed class AnimGraphPanel : IEditorPanel
         double TransitionProgress);
 
     private sealed record RuntimeSnapshot(
-        string? Entity,
         string? Graph,
         bool Ready,
         LayerRuntimeState BaseLayer,
@@ -75,8 +74,7 @@ public sealed class AnimGraphPanel : IEditorPanel
         public bool ContentEquals(RuntimeSnapshot? other)
         {
             if (other is null) return false;
-            if (!string.Equals(Entity, other.Entity, StringComparison.Ordinal) ||
-                !string.Equals(Graph, other.Graph, StringComparison.Ordinal) ||
+            if (!string.Equals(Graph, other.Graph, StringComparison.Ordinal) ||
                 Ready != other.Ready ||
                 BaseLayer != other.BaseLayer ||
                 OverlayLayers.Length != other.OverlayLayers.Length ||
@@ -449,13 +447,6 @@ public sealed class AnimGraphPanel : IEditorPanel
     private static RuntimeSnapshot? ParseRuntimeSnapshot(JsonObject? obj)
     {
         if (obj is null) return null;
-        string? entity = null;
-        if (JsonNodeHelpers.TryGetString(obj["entity"], out var e))
-            entity = e;
-        else if (JsonNodeHelpers.TryGetInt64(obj["entity"], out var eInt))
-            entity = eInt.ToString(CultureInfo.InvariantCulture);
-        else if (obj["entity"] is JsonValue ev && ev.TryGetValue<ulong>(out var eUlong))
-            entity = eUlong.ToString(CultureInfo.InvariantCulture);
         var graph = JsonNodeHelpers.TryGetString(obj["graph"], out var g) ? g : null;
         var ready = JsonNodeHelpers.TryGetBool(obj["ready"], out var r) && r;
         var baseLayer = ParseLayerRuntime(obj);
@@ -482,7 +473,7 @@ public sealed class AnimGraphPanel : IEditorPanel
             }
         }
 
-        return new RuntimeSnapshot(entity, graph, ready, baseLayer, overlays.ToImmutable(), paramBuilder.ToImmutable());
+        return new RuntimeSnapshot(graph, ready, baseLayer, overlays.ToImmutable(), paramBuilder.ToImmutable());
     }
 
     private static LayerRuntimeState ParseLayerRuntime(JsonObject obj)

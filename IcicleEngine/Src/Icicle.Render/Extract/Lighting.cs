@@ -117,18 +117,6 @@ public static class LightingComponents
         QueryTerm.Read(VisibilityComponents.InheritedVisibility),
     ]);
 
-    private static readonly QuerySpec SkyEnvironmentQuerySpec = new(
-    [
-        QueryTerm.Read(SkyEnvironment),
-        QueryTerm.Read(VisibilityComponents.InheritedVisibility),
-    ]);
-
-    private static readonly QuerySpec PostProcessQuerySpec = new(
-    [
-        QueryTerm.Read(PostProcess),
-        QueryTerm.Read(VisibilityComponents.InheritedVisibility),
-    ]);
-
     private static readonly QuerySpec PointLightQuerySpec = new(
     [
         QueryTerm.Read(PointLight),
@@ -248,23 +236,6 @@ public static class LightingComponents
     private static readonly int PostAoPowerOff = PostProcess.Schema.GetField("aoPower").WordOffset;
     private static readonly uint PostAoPowerMask = PostProcess.Schema.GetField("aoPower").Field.Mask![0];
 
-    private static readonly int VolShapeOff = VolumeComponents.Volume.Schema.GetField("shape").WordOffset;
-    private static readonly int VolHeOff = VolumeComponents.Volume.Schema.GetField("halfExtents").WordOffset;
-    private static readonly uint[] VolHeMask = VolumeComponents.Volume.Schema.GetField("halfExtents").Field.Mask!;
-    private static readonly int VolRadiusOff = VolumeComponents.Volume.Schema.GetField("radius").WordOffset;
-    private static readonly uint VolRadiusMask = VolumeComponents.Volume.Schema.GetField("radius").Field.Mask![0];
-    private static readonly int VolHalfHeightOff = VolumeComponents.Volume.Schema.GetField("halfHeight").WordOffset;
-    private static readonly uint VolHalfHeightMask = VolumeComponents.Volume.Schema.GetField("halfHeight").Field.Mask![0];
-    private static readonly int VolPriorityOff = VolumeComponents.Volume.Schema.GetField("priority").WordOffset;
-    private static readonly uint VolPriorityMask = VolumeComponents.Volume.Schema.GetField("priority").Field.Mask![0];
-    private static readonly int VolBlendOff = VolumeComponents.Volume.Schema.GetField("blendRadius").WordOffset;
-    private static readonly uint VolBlendMask = VolumeComponents.Volume.Schema.GetField("blendRadius").Field.Mask![0];
-    private static readonly int VolWeightOff = VolumeComponents.Volume.Schema.GetField("weight").WordOffset;
-    private static readonly uint VolWeightMask = VolumeComponents.Volume.Schema.GetField("weight").Field.Mask![0];
-    private static readonly int VolChannelOff = VolumeComponents.Volume.Schema.GetField("channel").WordOffset;
-    private static readonly uint VolChannelMask = VolumeComponents.Volume.Schema.GetField("channel").Field.Mask![0];
-    private static readonly int VolFlagsOff = VolumeComponents.Volume.Schema.GetField("flags").WordOffset;
-    private static readonly uint VolFlagsMask = VolumeComponents.Volume.Schema.GetField("flags").Field.Mask![0];
 
     private static readonly int RpEnvMapOff = ReflectionProbe.Schema.GetField("envMap").WordOffset;
     private static readonly int RpHalfExtentsOff = ReflectionProbe.Schema.GetField("halfExtents").WordOffset;
@@ -330,15 +301,70 @@ public static class LightingComponents
         };
     }
 
+    private delegate T RowReader<T>(ReadOnlySpan<uint> words, int at);
+
+    /// <summary>
+    /// Settings a Scene gives once for everything, by the lowest Entity that has them and is no Volume, with those of the Volumes
+    /// blended over them.
+    /// </summary>
+    private sealed class SceneSettings<T>(ComponentDefinition component, RowReader<T> read, T whenOnlyVolumes, Func<T, T, float, T> blend)
+        where T : class
+    {
+        private static readonly QueryTerm Visibility = QueryTerm.Read(VisibilityComponents.InheritedVisibility);
+        private readonly QuerySpec _all = new([QueryTerm.Read(component), Visibility]);
+        private readonly QuerySpec _volumes = new(
+            [QueryTerm.Read(component), Visibility, QueryTerm.Read(VolumeComponents.Volume), QueryTerm.Read(CoreComponents.GlobalTransform)]);
+
+        public T? Read(World world, RenderHiddenState? hidden, Func<Vector3>? viewpoint)
+        {
+            bool ReadRow(Chunk chunk, int row, out T settings)
+            {
+                chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visibility);
+                chunk.TryGetColumn(component, out var column);
+                var drawn = VisibilityComponents.Drawn(visibility.Words[row * visibility.StrideWords + VisStateOff], hidden, chunk.Entities[row]);
+                settings = drawn ? read(column.Words, row * column.StrideWords) : null!;
+                return drawn;
+            }
+
+            var lowest = ulong.MaxValue;
+            T? everywhere = null;
+            var anyVolume = false;
+            world.Query(_all).ForEachChunk((chunk, from, to) =>
+            {
+                if (chunk.Archetype.Has(VolumeComponents.Volume))
+                {
+                    anyVolume = true;
+                    return;
+                }
+                for (var row = from; row < to; row++)
+                {
+                    if (chunk.Entities[row].Raw >= lowest || !ReadRow(chunk, row, out var settings)) continue;
+                    lowest = chunk.Entities[row].Raw;
+                    everywhere = settings;
+                }
+            });
+            if (!anyVolume) return everywhere;
+            var volumes = VolumeMath.Collect<T>(world.Query(_volumes), ReadRow, now: viewpoint is null);
+            return volumes.Count == 0
+                ? everywhere
+                : VolumeMath.Blend(volumes, viewpoint?.Invoke(), everywhere, (under, over, weight) => blend(under ?? whenOnlyVolumes, over, (float)weight));
+        }
+    }
+
+    private static readonly SceneSettings<SkySettings> SceneSky = new(SkyEnvironment, ReadSky, SkySettings.Default, BlendSky);
+    private static readonly SceneSettings<PostProcessSettings> ScenePostProcess = new(PostProcess, ReadPostProcess, PostProcessSettings.Default, BlendPostProcess);
+
     /// <summary>
     /// Reads what shines in the Scene, the same for drawing and for the lightmap bake. Sky Volumes blend over the base sky by
-    /// <c>(priority, entity)</c>, as seen from <paramref name="viewpoint"/>; without one only the Volumes without limits count,
-    /// so the answer does not depend on a camera.
+    /// <c>(priority, entity)</c>, as seen from <paramref name="viewpoint"/>. The bake has none: then only the Volumes without limits
+    /// count, so the answer does not depend on a camera, and everything is where its Transforms put it now, not at the last Step.
     /// </summary>
     public static SceneIllumination ReadIllumination(World world, Func<Vector3>? viewpoint)
     {
         var fallback = world.FindObjectResource<Lighting>(SceneLightingResources.SceneLighting) ?? Lighting.Default;
         var hidden = world.FindObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
+        ReadOnlySpan<float> Placed(Entity entity, ReadOnlySpan<float> propagated) =>
+            TransformMath.CurrentGlobalMatrix(world, entity, viewpoint is null ? default : propagated);
 
         var lights = new List<SceneLight>();
         world.Query(DirectionalLightQuerySpec).ForEachChunk((chunk, from, to) =>
@@ -348,7 +374,6 @@ public static class LightingComponents
                 !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
                 return;
 
-            var hasTf = chunk.TryGetColumn(CoreComponents.Transform, out var tfCol);
             var dlWords = dlCol.Words;
             var dlStride = dlCol.StrideWords;
             var gtFloats = gtCol.Floats;
@@ -356,7 +381,6 @@ public static class LightingComponents
             var visWords = visCol.Words;
             var visStride = visCol.StrideWords;
             var entities = chunk.Entities;
-            Span<float> matScratch = stackalloc float[12];
 
             for (var row = from; row < to; row++)
             {
@@ -364,7 +388,7 @@ public static class LightingComponents
                 if (!VisibilityComponents.Drawn(visWords[row * visStride + VisStateOff], hidden, e))
                     continue;
                 var db = row * dlStride;
-                var m = ReadMatrixSpan(true, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
+                var m = Placed(e, gtFloats.Slice(row * gtStride + GtMatrixOff, 12));
                 lights.Add(SceneLight.Directional(
                     new Vector3(m[2], m[6], m[10]),
                     ReadVec3(dlWords, db + DirColorOff, DirColorMask) * ReadF32(dlWords, db + DirIntensityOff, DirIntensityMask),
@@ -380,7 +404,6 @@ public static class LightingComponents
                 !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
                 return;
 
-            var hasTf = chunk.TryGetColumn(CoreComponents.Transform, out var tfCol);
             var plWords = plCol.Words;
             var plStride = plCol.StrideWords;
             var gtFloats = gtCol.Floats;
@@ -388,7 +411,6 @@ public static class LightingComponents
             var visWords = visCol.Words;
             var visStride = visCol.StrideWords;
             var entities = chunk.Entities;
-            Span<float> matScratch = stackalloc float[12];
 
             for (var row = from; row < to; row++)
             {
@@ -401,7 +423,7 @@ public static class LightingComponents
                 if (intensity <= 0f || range <= 0f) continue;
                 var col = ReadVec3(plWords, pb + PointColorOff, PointColorMask);
                 var ptCastShadows = (plWords[pb + PointCastShadowsOff] ^ PointCastShadowsMask) != 0u;
-                var m = ReadMatrixSpan(true, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
+                var m = Placed(e, gtFloats.Slice(row * gtStride + GtMatrixOff, 12));
                 lights.Add(SceneLight.Point(
                     new Vector3(m[3], m[7], m[11]),
                     col * intensity,
@@ -418,7 +440,6 @@ public static class LightingComponents
                 !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
                 return;
 
-            var hasTf = chunk.TryGetColumn(CoreComponents.Transform, out var tfCol);
             var slWords = slCol.Words;
             var slStride = slCol.StrideWords;
             var gtFloats = gtCol.Floats;
@@ -426,7 +447,6 @@ public static class LightingComponents
             var visWords = visCol.Words;
             var visStride = visCol.StrideWords;
             var entities = chunk.Entities;
-            Span<float> matScratch = stackalloc float[12];
 
             for (var row = from; row < to; row++)
             {
@@ -441,7 +461,7 @@ public static class LightingComponents
                 var innerAngle = ReadF32(slWords, sb + SpotInnerOff, SpotInnerMask);
                 var outerAngle = ReadF32(slWords, sb + SpotOuterOff, SpotOuterMask);
                 var spCastShadows = (slWords[sb + SpotCastShadowsOff] ^ SpotCastShadowsMask) != 0u;
-                var m = ReadMatrixSpan(true, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
+                var m = Placed(e, gtFloats.Slice(row * gtStride + GtMatrixOff, 12));
                 lights.Add(SceneLight.Spot(
                     new Vector3(m[3], m[7], m[11]),
                     new Vector3(-m[2], -m[6], -m[10]),
@@ -463,64 +483,7 @@ public static class LightingComponents
         if (sunAt >= 0) lights.RemoveAt(sunAt);
         lights.Insert(0, sun);
 
-        var skyEntity = ulong.MaxValue;
-        SkySettings? sky = null;
-        var skyVolumes = new List<(ulong Entity, int Priority, float Weight, SkySettings Settings)>();
-        world.Query(SkyEnvironmentQuerySpec).ForEachChunk((chunk, from, to) =>
-        {
-            if (!chunk.TryGetColumn(SkyEnvironment, out var skyCol) ||
-                !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
-                return;
-
-            var hasVol = chunk.TryGetColumn(VolumeComponents.Volume, out var volCol);
-            ColumnView gtCol = default;
-            ColumnView tfCol = default;
-            var hasGt = hasVol && chunk.TryGetColumn(CoreComponents.GlobalTransform, out gtCol);
-            var hasTf = hasVol && chunk.TryGetColumn(CoreComponents.Transform, out tfCol);
-            var skyWords = skyCol.Words;
-            var skyStride = skyCol.StrideWords;
-            var visWords = visCol.Words;
-            var visStride = visCol.StrideWords;
-            var volWords = hasVol ? volCol.Words : default;
-            var volStride = hasVol ? volCol.StrideWords : 0;
-            var gtFloats = hasGt ? gtCol.Floats : default;
-            var gtStride = hasGt ? gtCol.StrideWords : 0;
-            var entities = chunk.Entities;
-            Span<float> matScratch = stackalloc float[12];
-
-            for (var row = from; row < to; row++)
-            {
-                var e = entities[row];
-                if (!VisibilityComponents.Drawn(visWords[row * visStride + VisStateOff], hidden, e))
-                    continue;
-                if (hasVol)
-                {
-                    var vol = ReadVolume(volWords, row * volStride);
-                    if (viewpoint is null && !vol.IsUnbound) continue;
-                    var m = ReadMatrixSpan(hasGt, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
-                    var w = (float)VolumeMath.EvaluateVolumeWeight(viewpoint?.Invoke() ?? Vector3.Zero, m, vol);
-                    if (w > 0f) skyVolumes.Add((e.Raw, vol.Priority, w, ReadSky(skyWords, row * skyStride)));
-                    continue;
-                }
-                if (e.Raw < skyEntity)
-                {
-                    skyEntity = e.Raw;
-                    sky = ReadSky(skyWords, row * skyStride);
-                }
-            }
-        });
-        if (skyVolumes.Count > 0)
-        {
-            skyVolumes.Sort(static (a, b) =>
-            {
-                var c = a.Priority.CompareTo(b.Priority);
-                return c != 0 ? c : a.Entity.CompareTo(b.Entity);
-            });
-            var cur = sky ?? SkySettings.Default;
-            foreach (var v in skyVolumes) cur = BlendSky(cur, v.Settings, v.Weight);
-            sky = cur;
-        }
-
+        var sky = SceneSky.Read(world, hidden, viewpoint);
         var skyAmbient = fallback.Sky;
         var groundAmbient = fallback.Ground;
         if (sky is not null)
@@ -570,62 +533,7 @@ public static class LightingComponents
         Vector3 SamplePos() => cachedPos ??= ResolveSamplePosition(world, hidden);
 
         // 1. PostProcess + Volume blending
-        var postEntity = ulong.MaxValue;
-        PostProcessSettings? post = null;
-        var postVolumes = new List<(ulong Entity, int Priority, float Weight, PostProcessSettings Settings)>();
-        world.Query(PostProcessQuerySpec).ForEachChunk((chunk, from, to) =>
-        {
-            if (!chunk.TryGetColumn(PostProcess, out var ppCol) ||
-                !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
-                return;
-
-            var hasVol = chunk.TryGetColumn(VolumeComponents.Volume, out var volCol);
-            ColumnView gtCol = default;
-            ColumnView tfCol = default;
-            var hasGt = hasVol && chunk.TryGetColumn(CoreComponents.GlobalTransform, out gtCol);
-            var hasTf = hasVol && chunk.TryGetColumn(CoreComponents.Transform, out tfCol);
-            var ppWords = ppCol.Words;
-            var ppStride = ppCol.StrideWords;
-            var visWords = visCol.Words;
-            var visStride = visCol.StrideWords;
-            var volWords = hasVol ? volCol.Words : default;
-            var volStride = hasVol ? volCol.StrideWords : 0;
-            var gtFloats = hasGt ? gtCol.Floats : default;
-            var gtStride = hasGt ? gtCol.StrideWords : 0;
-            var entities = chunk.Entities;
-            Span<float> matScratch = stackalloc float[12];
-
-            for (var row = from; row < to; row++)
-            {
-                var e = entities[row];
-                if (!VisibilityComponents.Drawn(visWords[row * visStride + VisStateOff], hidden, e))
-                    continue;
-                if (hasVol)
-                {
-                    var vol = ReadVolume(volWords, row * volStride);
-                    var m = ReadMatrixSpan(hasGt, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
-                    var w = (float)VolumeMath.EvaluateVolumeWeight(SamplePos(), m, vol);
-                    if (w > 0f) postVolumes.Add((e.Raw, vol.Priority, w, ReadPostProcess(ppWords, row * ppStride)));
-                    continue;
-                }
-                if (e.Raw < postEntity)
-                {
-                    postEntity = e.Raw;
-                    post = ReadPostProcess(ppWords, row * ppStride);
-                }
-            }
-        });
-        if (postVolumes.Count > 0)
-        {
-            postVolumes.Sort(static (a, b) =>
-            {
-                var c = a.Priority.CompareTo(b.Priority);
-                return c != 0 ? c : a.Entity.CompareTo(b.Entity);
-            });
-            var cur = post ?? PostProcessSettings.Default;
-            foreach (var v in postVolumes) cur = BlendPostProcess(cur, v.Settings, v.Weight);
-            post = cur;
-        }
+        var post = ScenePostProcess.Read(world, hidden, SamplePos);
 
         // 2. Lights and sky
         var illumination = ReadIllumination(world, SamplePos);
@@ -730,7 +638,6 @@ public static class LightingComponents
                 !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
                 return;
 
-            var hasTf = chunk.TryGetColumn(CoreComponents.Transform, out var tfCol);
             var rpWords = rpCol.Words;
             var rpStride = rpCol.StrideWords;
             var gtFloats = gtCol.Floats;
@@ -738,7 +645,6 @@ public static class LightingComponents
             var visWords = visCol.Words;
             var visStride = visCol.StrideWords;
             var entities = chunk.Entities;
-            Span<float> matScratch = stackalloc float[12];
 
             for (var row = from; row < to; row++)
             {
@@ -747,7 +653,7 @@ public static class LightingComponents
                     continue;
 
                 var rb = row * rpStride;
-                var m = ReadMatrixSpan(true, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
+                var m = TransformMath.CurrentGlobalMatrix(world, e, gtFloats.Slice(row * gtStride + GtMatrixOff, 12));
 
                 var colX = new Vector3(m[0], m[4], m[8]);
                 var colY = new Vector3(m[1], m[5], m[9]);
@@ -843,64 +749,6 @@ public static class LightingComponents
         BitConverter.UInt32BitsToSingle(words[at + 2] ^ mask[2]),
     ];
 
-    private static VolumeData ReadVolume(ReadOnlySpan<uint> words, int baseW)
-    {
-        var shapeIdx = words[baseW + VolShapeOff];
-        var shape = shapeIdx < (uint)VolumeComponents.Shapes.Count ? VolumeComponents.Shapes[(int)shapeIdx] : "box";
-        return new VolumeData(
-            shape,
-            ReadVec3(words, baseW + VolHeOff, VolHeMask),
-            ReadF32(words, baseW + VolRadiusOff, VolRadiusMask),
-            ReadF32(words, baseW + VolHalfHeightOff, VolHalfHeightMask),
-            unchecked((int)(words[baseW + VolPriorityOff] ^ VolPriorityMask)),
-            ReadF32(words, baseW + VolBlendOff, VolBlendMask),
-            ReadF32(words, baseW + VolWeightOff, VolWeightMask),
-            words[baseW + VolChannelOff] ^ VolChannelMask,
-            words[baseW + VolFlagsOff] ^ VolFlagsMask);
-    }
-
-    private static ReadOnlySpan<float> ReadMatrixSpan(
-        bool hasGt, ReadOnlySpan<float> gtFloats, int gtStride,
-        bool hasTf, ColumnView tfCol, int row,
-        Span<float> scratch)
-    {
-        if (hasGt)
-        {
-            var gt = gtFloats.Slice(row * gtStride + GtMatrixOff, 12);
-            for (var i = 0; i < 12; i++)
-            {
-                if (gt[i] != 0f) return gt;
-            }
-        }
-        if (hasTf)
-        {
-            var tf = tfCol.Get<TransformData>(row);
-            float x = tf.Rotation.X, y = tf.Rotation.Y, z = tf.Rotation.Z, w = tf.Rotation.W;
-            float sx = tf.Scale.X, sy = tf.Scale.Y, sz = tf.Scale.Z;
-            float xx = x * x, yy = y * y, zz = z * z;
-            float xy = x * y, xz = x * z, yz = y * z;
-            float wx = w * x, wy = w * y, wz = w * z;
-            scratch[0] = (1f - 2f * (yy + zz)) * sx;
-            scratch[1] = (2f * (xy - wz)) * sy;
-            scratch[2] = (2f * (xz + wy)) * sz;
-            scratch[3] = tf.Translation.X;
-            scratch[4] = (2f * (xy + wz)) * sx;
-            scratch[5] = (1f - 2f * (xx + zz)) * sy;
-            scratch[6] = (2f * (yz - wx)) * sz;
-            scratch[7] = tf.Translation.Y;
-            scratch[8] = (2f * (xz - wy)) * sx;
-            scratch[9] = (2f * (yz + wx)) * sy;
-            scratch[10] = (1f - 2f * (xx + yy)) * sz;
-            scratch[11] = tf.Translation.Z;
-            return scratch;
-        }
-        scratch.Clear();
-        scratch[0] = 1f;
-        scratch[5] = 1f;
-        scratch[10] = 1f;
-        return scratch;
-    }
-
     private static Vector3 ResolveSamplePosition(World world, RenderHiddenState? hidden)
     {
         if (world.FindObjectResource<RenderViews>(RenderViews.Resource) is { Views.Count: > 0 } rv)
@@ -924,7 +772,7 @@ public static class LightingComponents
                     if (e.Raw < bestEntity)
                     {
                         bestEntity = e.Raw;
-                        var m = VolumeMath.MatrixOf(world, e);
+                        var m = TransformMath.CurrentGlobalMatrix(world, e);
                         bestPos = new Vector3(m[3], m[7], m[11]);
                     }
                 }
@@ -1052,23 +900,15 @@ public static class LightingPlugin
             ["properties"] = new JsonObject
             {
                 ["entity"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1 },
-                ["faceSize"] = new JsonObject { ["type"] = "integer", ["minimum"] = 16, ["maximum"] = 1024 },
+                ["faceSize"] = new JsonObject { ["type"] = "integer", ["minimum"] = 16, ["maximum"] = 1024, ["default"] = ReflectionProbeBaker.DefaultFaceSize },
             },
             ["additionalProperties"] = false,
         },
         new JsonObject { ["type"] = "object" },
-        static async (args, ctx) =>
+        static async (p, ctx) =>
         {
-            ulong? onlyEntity = null;
-            if (args?["entity"] is JsonValue ev)
-            {
-                var raw = ev.GetValue<long>();
-                if (raw <= 0) throw IcicleError.InvalidParams("entity", "must be a positive integer");
-                onlyEntity = (ulong)raw;
-            }
-            var faceSize = RenderJson.OptInt(args, "faceSize") ?? ReflectionProbeBaker.DefaultFaceSize;
             var (bakedCount, usedSize, entities) = await ReflectionProbeBaker
-                .BakeAsync(ctx, onlyEntity, faceSize)
+                .BakeAsync(ctx, (ulong?)p.LongOrNull("entity"), p.Integer("faceSize"))
                 .ConfigureAwait(false);
             var arr = new JsonArray();
             foreach (var e in entities) arr.Add((JsonNode?)JsonValue.Create((long)e));
@@ -1094,17 +934,10 @@ public static class LightingPlugin
             ["additionalProperties"] = false,
         },
         new JsonObject { ["type"] = "object" },
-        static (args, ctx) =>
+        static (p, ctx) =>
         {
-            ulong? onlyEntity = null;
-            if (args?["entity"] is JsonValue ev)
-            {
-                var raw = ev.GetValue<long>();
-                if (raw <= 0) throw IcicleError.InvalidParams("entity", "must be a positive integer");
-                onlyEntity = (ulong)raw;
-            }
             var store = ctx.App.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource);
-            var removed = store?.Clear(onlyEntity) ?? 0;
+            var removed = store?.Clear((ulong?)p.LongOrNull("entity")) ?? 0;
             ctx.App.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.InputsChanged();
             ctx.App.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
             return new JsonObject

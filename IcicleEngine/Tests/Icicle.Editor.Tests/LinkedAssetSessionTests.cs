@@ -5,15 +5,14 @@ using Icicle.Editor.Dock;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Selection;
 using Icicle.Editor.Undo;
+using Icicle.Editor.Vfx;
 using Xunit;
-using FakeAssets = Icicle.Editor.Tests.TimelineAndVfxPanelTests.FakeAssetCatalogue;
-using Store = Icicle.Editor.Tests.TimelineAndVfxPanelTests.MemoryLayoutStore;
+using Store = Icicle.Editor.Tests.CorePanelTestHarness.MemoryLayoutStore;
 
 namespace Icicle.Editor.Tests;
 
 public sealed class LinkedAssetSessionTests
 {
-    private const string Kind = "test.fx";
     private const string LinkComponent = "test.Link";
 
     private sealed record Linked(string Entity, string App, string? Path);
@@ -29,19 +28,27 @@ public sealed class LinkedAssetSessionTests
         }
     }
 
-    private sealed class Rig
+    private sealed class Rig : IAsyncDisposable
     {
-        public required SelectionModel Selection { get; init; }
-        public required AppSession Main { get; init; }
-        public required FakeAssets Assets { get; init; }
+        public required RealAppRig Apps { get; init; }
+        public SelectionModel Selection => Apps.Selection;
+        public AppSession Main => Apps.Main;
         public required Dictionary<string, string?> Links { get; init; }
         public required List<string> Reads { get; init; }
         public required LinkedAssetSession<Linked, JsonObject, JsonObject> Session { get; init; }
-        public required List<EditorToast> Toasts { get; init; }
         public int Switches { get; set; }
 
         public void Select(string? id) =>
             Selection.Set(id is null ? SelectionOps.Empty : SelectionOps.Of([id], id, StringComparer.Ordinal));
+
+        /// <summary>Changes the files of the Project and shows the session what is there now.</summary>
+        public async Task ChangeAsync(params (string Method, JsonObject Params)[] calls)
+        {
+            foreach (var (method, given) in calls) await Main.CallAsync(method, given);
+            await Apps.Assets.PullAsync();
+        }
+
+        public ValueTask DisposeAsync() => Apps.DisposeAsync();
 
         public async Task FollowAsync(Func<bool> until)
         {
@@ -65,99 +72,86 @@ public sealed class LinkedAssetSessionTests
         static (a, b) => a == b,
         static t => t.Path);
 
-    private static Rig CreateRig(ILayoutStore? store = null, params string[] paths)
+    private static async Task<Rig> StartAsync(ILayoutStore? store = null, params string[] paths)
     {
-        var selection = new SelectionModel();
-        var main = TimelineAndVfxPanelTests.CreateSession("main", selection, static (_, _) => Task.FromResult<JsonNode?>(new JsonObject()));
-        var assets = new FakeAssets();
-        foreach (var p in paths) assets.Add(Kind, p);
+        var apps = new RealAppRig(paths.ToDictionary(static p => p, static _ => VfxGraphModel.ToToml(VfxGraphModel.DefaultDocument())));
+        await apps.StartAsync();
         var links = new Dictionary<string, string?>(StringComparer.Ordinal);
         var reads = new List<string>();
-        var toasts = new List<EditorToast>();
         Rig? rig = null;
         var documents = new AssetDocuments<JsonObject>(new AssetDocumentsOptions<JsonObject>(
-            main, Kind, ".fx",
+            apps.Main, VfxGraphPanel.VfxKind, AssetSuffixes.Vfx,
             static (_, json) => Task.FromResult(json ?? new JsonObject()),
-            assets.NameOf, static doc => doc, static _ => { }, static () => { }));
+            apps.Assets.NameOf, static doc => doc, static _ => { }, static () => { }));
         var session = new LinkedAssetSession<Linked, JsonObject, JsonObject>(new LinkedAssetSessionOptions<Linked, JsonObject, JsonObject>(
-            "test", Kind, main, null, () => selection.Current, assets, documents, Reader(links, reads),
+            "test", VfxGraphPanel.VfxKind, apps.Main, null, () => apps.Selection.Current, apps.Assets, documents, Reader(links, reads),
             ReadLayout: static t => (JsonObject?)t?.DeepClone() ?? new JsonObject(),
             WriteLayout: static l => (JsonObject)l.DeepClone(),
             Store: () => store,
             File: "test.toml",
-            Toast: toasts.Add,
+            Toast: apps.Services.Toast,
             Switching: () => rig!.Switches++,
             Rebuild: static () => { }));
-        rig = new Rig
-        {
-            Selection = selection,
-            Main = main,
-            Assets = assets,
-            Links = links,
-            Reads = reads,
-            Session = session,
-            Toasts = toasts,
-        };
-        return rig;
+        return rig = new Rig { Apps = apps, Links = links, Reads = reads, Session = session };
     }
 
     [Fact]
     public async Task OpensTheAssetTheActiveEntityLinksUntilOneIsOpenedByHand()
     {
-        var rig = CreateRig(null, "fx/a.fx", "fx/b.fx", "fx/c.fx");
-        rig.Links["ea"] = "fx/a.fx";
-        rig.Links["eb"] = "fx/b.fx";
+        await using var rig = await StartAsync(null, "fx/a.vfx", "fx/b.vfx", "fx/c.vfx");
+        rig.Links["ea"] = "fx/a.vfx";
+        rig.Links["eb"] = "fx/b.vfx";
         rig.Links["plain"] = null;
         var session = rig.Session;
 
         rig.Select("ea");
-        await rig.FollowAsync(() => session.Open?.Path == "fx/a.fx");
+        await rig.FollowAsync(() => session.Open?.Path == "fx/a.vfx");
 
         // An Entity that links nothing leaves the open asset alone.
         rig.Select("plain");
         await rig.FollowAsync(() => session.Target?.Entity == "plain");
-        Assert.Equal("fx/a.fx", session.Open?.Path);
+        Assert.Equal("fx/a.vfx", session.Open?.Path);
 
         rig.Select("eb");
-        await rig.FollowAsync(() => session.Open?.Path == "fx/b.fx");
+        await rig.FollowAsync(() => session.Open?.Path == "fx/b.vfx");
 
         // Reopening the auto-linked asset by hand pins it: the link no longer moves it.
-        session.Load("fx/b.fx");
+        session.Load("fx/b.vfx");
         rig.Select("ea");
         await rig.FollowAsync(() => session.Target?.Entity == "ea");
-        Assert.Equal("fx/b.fx", session.Open?.Path);
+        Assert.Equal("fx/b.vfx", session.Open?.Path);
 
         // Opened by hand: the link no longer moves it, and a hand-opened link stays put too.
-        session.Load("fx/c.fx");
+        session.Load("fx/c.vfx");
         rig.Select("ea");
         await rig.FollowAsync(() => session.Target?.Entity == "ea");
-        Assert.Equal("fx/c.fx", session.Open?.Path);
-        session.Load("fx/a.fx");
+        Assert.Equal("fx/c.vfx", session.Open?.Path);
+        session.Load("fx/a.vfx");
         rig.Select("eb");
         await rig.FollowAsync(() => session.Target?.Entity == "eb");
-        Assert.Equal("fx/a.fx", session.Open?.Path);
+        Assert.Equal("fx/a.vfx", session.Open?.Path);
 
         // Reopening the open asset reads it again but switches nothing.
-        session.Load("fx/a.fx");
+        session.Load("fx/a.vfx");
         Assert.Equal(4, rig.Switches);
-        Assert.Equal(["fx/a.fx", "fx/c.fx", "fx/b.fx"], session.Recent);
+        Assert.Equal(["fx/a.vfx", "fx/c.vfx", "fx/b.vfx"], session.Recent);
 
         rig.Select(null);
         await rig.FollowAsync(() => session.Target is null);
-        Assert.Equal("fx/a.fx", session.Open?.Path);
+        Assert.Equal("fx/a.vfx", session.Open?.Path);
     }
 
     [Fact]
     public async Task ReadsTheActiveEntityInTheAppThatShowsIt()
     {
-        var selection = new SelectionModel();
-        var main = TimelineAndVfxPanelTests.CreateSession("main", selection, static (_, _) => Task.FromResult<JsonNode?>(new JsonObject()));
-        var game = TimelineAndVfxPanelTests.CreateSession("play", selection, static (_, _) => Task.FromResult<JsonNode?>(new JsonObject()));
-        var play = new CorePanelTestHarness.PlayDriver(main, game);
+        await using var apps = new RealAppRig();
+        var (selection, main) = (apps.Selection, apps.Main);
+        await apps.StartAsync();
+        apps.Show();
         var reads = new List<string>();
         var followed = new List<(string? From, string? To)>();
         var follow = new ActiveEntityFollow<Linked>(new ActiveEntityFollowOptions<Linked>(
-            "test", main, play.Session, () => selection.Current, Reader([], reads),
+            "test", main, apps.Play, () => selection.Current, Reader([], reads),
             (from, to) => followed.Add((from?.App + ":" + from?.Entity, to?.App + ":" + to?.Entity))));
 
         async Task Follow(string? id, string? expect)
@@ -173,14 +167,14 @@ public sealed class LinkedAssetSessionTests
         }
 
         await Follow("hero", "main:hero");
-        await play.ToggleAsync();
+        await apps.PlayAsync();
 
         // Play starting reads the same Active Entity again.
         follow.Frame();
         await WaitUntilAsync(() => { lock (reads) return reads.Count == 2; });
         await Follow("#3", "play:#3");
         await Follow("hero", "main:hero");
-        await play.ToggleAsync();
+        await apps.PlayAsync();
         await Follow("#3", "main:#3");
         await Follow(null, null);
         Assert.Equal(["main:hero", "main:hero", "play:#3", "main:hero", "main:#3"], reads);
@@ -191,8 +185,8 @@ public sealed class LinkedAssetSessionTests
     [Fact]
     public async Task AFailedReadIsNeverShown_ATransientOneIsReadAgainAndAnotherIsReported()
     {
-        var selection = new SelectionModel();
-        var main = TimelineAndVfxPanelTests.CreateSession("main", selection, static (_, _) => Task.FromResult<JsonNode?>(new JsonObject()));
+        await using var apps = new RealAppRig();
+        var (selection, main) = (apps.Selection, apps.Main);
         var reads = new List<string>();
         var busyOnce = true;
         var follow = new ActiveEntityFollow<Linked>(new ActiveEntityFollowOptions<Linked>(
@@ -248,10 +242,10 @@ public sealed class LinkedAssetSessionTests
     }
 
     [Fact]
-    public void DropsAReadThatAnswersAfterANewerOneStarted()
+    public async Task DropsAReadThatAnswersAfterANewerOneStarted()
     {
-        var selection = new SelectionModel();
-        var main = TimelineAndVfxPanelTests.CreateSession("main", selection, static (_, _) => Task.FromResult<JsonNode?>(new JsonObject()));
+        await using var apps = new RealAppRig();
+        var (selection, main) = (apps.Selection, apps.Main);
         // Answers resume their read only when the test drains the pump, so a drained answer has had its say.
         var pump = new EditorTaskPump();
         var pending = new Dictionary<string, TaskCompletionSource<Linked?>>(StringComparer.Ordinal);
@@ -293,7 +287,7 @@ public sealed class LinkedAssetSessionTests
     [Fact]
     public async Task ReadsAgainOnUndoAndOnlyForTheReadersOwnComponents()
     {
-        var rig = CreateRig();
+        await using var rig = await StartAsync();
         rig.Select("hero");
         await rig.FollowAsync(() => rig.Session.Target is not null);
         int Reads() { lock (rig.Reads) return rig.Reads.Count; }
@@ -301,8 +295,7 @@ public sealed class LinkedAssetSessionTests
         rig.Session.Changed(rig.Main, new HashSet<string>(StringComparer.Ordinal) { "test.Other" });
         rig.Session.Frame();
         // A change in the Play App says nothing about what the Edit App shows.
-        var game = TimelineAndVfxPanelTests.CreateSession("play", rig.Selection, static (_, _) => Task.FromResult<JsonNode?>(new JsonObject()));
-        rig.Session.Changed(game, null);
+        rig.Session.Changed(rig.Apps.Game, null);
         rig.Session.Frame();
         Assert.Equal(1, Reads());
 
@@ -326,42 +319,44 @@ public sealed class LinkedAssetSessionTests
     public async Task FollowsARenamedOpenAssetWithItsLayoutAndRecentEntry()
     {
         var store = new Store();
-        var rig = CreateRig(store, "fx/a.fx", "fx/b.fx");
+        await using var rig = await StartAsync(store, "fx/a.vfx", "fx/b.vfx");
         var session = rig.Session;
         await session.OpenedAsync();
-        session.Load("fx/b.fx");
-        session.LayoutOf("fx/b.fx")["stale"] = 1.0;
-        session.Load("fx/a.fx");
-        session.LayoutOf("fx/a.fx")["spawn"] = 2.0;
+        session.Load("fx/b.vfx");
+        session.LayoutOf("fx/b.vfx")["stale"] = 1.0;
+        session.Load("fx/a.vfx");
+        session.LayoutOf("fx/a.vfx")["spawn"] = 2.0;
         session.Save();
-        Assert.Equal(["fx/a.fx", "fx/b.fx"], session.Recent);
+        Assert.Equal(["fx/a.vfx", "fx/b.vfx"], session.Recent);
 
         // Renamed onto a path that was in the recent list: one entry, carrying the open asset's layout.
-        rig.Assets.Move(Kind, "fx/a.fx", "fx/b.fx");
-        Assert.Equal("fx/b.fx", session.Open?.Path);
-        Assert.Equal(["fx/b.fx"], session.Recent);
-        Assert.Equal(2.0, session.LayoutOf("fx/b.fx")["spawn"]!.GetValue<double>());
-        Assert.Null(session.LayoutOf("fx/b.fx")["stale"]);
+        await rig.ChangeAsync(
+            ("asset.delete", new JsonObject { ["path"] = "fx/b.vfx" }),
+            ("asset.move", new JsonObject { ["from"] = "fx/a.vfx", ["to"] = "fx/b.vfx" }));
+        Assert.Equal("fx/b.vfx", session.Open?.Path);
+        Assert.Equal(["fx/b.vfx"], session.Recent);
+        Assert.Equal(2.0, session.LayoutOf("fx/b.vfx")["spawn"]!.GetValue<double>());
+        Assert.Null(session.LayoutOf("fx/b.vfx")["stale"]);
 
         var stored = TomlCodec.Parse(store.Text!);
-        Assert.Equal(["fx/b.fx"], stored["recent"]!.AsArray().Select(static n => n!.GetValue<string>()));
-        Assert.Null(stored["fx/a.fx"]);
-        Assert.Equal(2.0, stored["fx/b.fx"]!["spawn"]!.GetValue<double>());
+        Assert.Equal(["fx/b.vfx"], stored["recent"]!.AsArray().Select(static n => n!.GetValue<string>()));
+        Assert.Null(stored["fx/a.vfx"]);
+        Assert.Equal(2.0, stored["fx/b.vfx"]!["spawn"]!.GetValue<double>());
     }
 
     [Fact]
     public async Task KeepsTheSixLatestInRecentAndPrunesDeletedAssets()
     {
         var store = new Store();
-        var paths = Enumerable.Range(1, 8).Select(static i => $"fx/{i}.fx").ToArray();
-        var rig = CreateRig(store, paths);
+        var paths = Enumerable.Range(1, 8).Select(static i => $"fx/{i}.vfx").ToArray();
+        await using var rig = await StartAsync(store, paths);
         await rig.Session.OpenedAsync();
         foreach (var p in paths) rig.Session.Load(p);
-        rig.Session.Load("fx/4.fx");
-        Assert.Equal(["fx/4.fx", "fx/8.fx", "fx/7.fx", "fx/6.fx", "fx/5.fx", "fx/3.fx"], rig.Session.Recent);
+        rig.Session.Load("fx/4.vfx");
+        Assert.Equal(["fx/4.vfx", "fx/8.vfx", "fx/7.vfx", "fx/6.vfx", "fx/5.vfx", "fx/3.vfx"], rig.Session.Recent);
 
-        rig.Assets.Remove("fx/7.fx");
-        Assert.Equal(["fx/4.fx", "fx/8.fx", "fx/6.fx", "fx/5.fx", "fx/3.fx"], rig.Session.Recent);
+        await rig.ChangeAsync(("asset.delete", new JsonObject { ["path"] = "fx/7.vfx" }));
+        Assert.Equal(["fx/4.vfx", "fx/8.vfx", "fx/6.vfx", "fx/5.vfx", "fx/3.vfx"], rig.Session.Recent);
         Assert.Equal(rig.Session.Recent, TomlCodec.Parse(store.Text!)["recent"]!.AsArray().Select(static n => n!.GetValue<string>()));
     }
 
@@ -369,11 +364,11 @@ public sealed class LinkedAssetSessionTests
     public async Task OpenedReadsLayoutsAndRecentBackAndIgnoresAStaleRead()
     {
         var store = new Store();
-        var first = CreateRig(store, "fx/a.fx", "fx/b.fx");
+        await using var first = await StartAsync(store, "fx/a.vfx", "fx/b.vfx");
         await first.Session.OpenedAsync();
-        first.Session.Load("fx/b.fx");
-        first.Session.Load("fx/a.fx");
-        first.Session.LayoutOf("fx/a.fx")["spawn"] = 3.0;
+        first.Session.Load("fx/b.vfx");
+        first.Session.Load("fx/a.vfx");
+        first.Session.LayoutOf("fx/a.vfx")["spawn"] = 3.0;
         first.Session.Save();
 
         var reads = new Queue<TaskCompletionSource<string?>>();
@@ -383,7 +378,7 @@ public sealed class LinkedAssetSessionTests
         reads.Enqueue(current);
         reads.Enqueue(stale);
         reads.Enqueue(latest);
-        var rig = CreateRig(new SlowStore(reads), "fx/a.fx", "fx/b.fx");
+        await using var rig = await StartAsync(new SlowStore(reads), "fx/a.vfx", "fx/b.vfx");
         rig.Select("hero");
 
         // Following the Active Entity while the store is read does not drop the read.
@@ -394,8 +389,8 @@ public sealed class LinkedAssetSessionTests
         Assert.Null(rig.Session.Open);
         // The Panel drops its gestures and selection as when it switches to another asset.
         Assert.Equal(1, rig.Switches);
-        Assert.Equal(["fx/a.fx", "fx/b.fx"], rig.Session.Recent);
-        Assert.Equal(3.0, rig.Session.LayoutOf("fx/a.fx")["spawn"]!.GetValue<double>());
+        Assert.Equal(["fx/a.vfx", "fx/b.vfx"], rig.Session.Recent);
+        Assert.Equal(3.0, rig.Session.LayoutOf("fx/a.vfx")["spawn"]!.GetValue<double>());
 
         // Of two Projects opened in a row, only the later read lands.
         var older = rig.Session.OpenedAsync();
@@ -406,7 +401,7 @@ public sealed class LinkedAssetSessionTests
         stale.SetResult(store.Text);
         await older;
         Assert.Empty(rig.Session.Recent);
-        Assert.Null(rig.Session.LayoutOf("fx/a.fx")["spawn"]);
+        Assert.Null(rig.Session.LayoutOf("fx/a.vfx")["spawn"]);
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition)

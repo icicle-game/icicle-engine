@@ -52,13 +52,13 @@ public sealed class GameClockTests
         app.Step(5);
         Assert.Equal((2, 0, 1, 1), (menu, fixedSteps, simulation, animation));
         Assert.Equal(5.01, app.Clock.UnscaledElapsed, 6);
-        Assert.Equal(0.01f, (float)app.World.GetResource(CoreResources.Time)["elapsed"]!, 6);
-        Assert.Equal(0f, (float)app.World.GetResource(CoreResources.Time)["dt"]!);
+        Assert.Equal(0.01f, app.World.GetResource(CoreResources.Time).Elapsed, 6);
+        Assert.Equal(0f, app.World.GetResource(CoreResources.Time).Dt);
         app.Clock.Paused = false;
         app.Clock.Scale = 0.5;
         app.Step(0.02);
         Assert.Equal((3, 1, 2, 2), (menu, fixedSteps, simulation, animation));
-        Assert.Equal(0.02f, (float)app.World.GetResource(CoreResources.Time)["elapsed"]!, 6);
+        Assert.Equal(0.02f, app.World.GetResource(CoreResources.Time).Elapsed, 6);
         Assert.Equal(5.03, app.Clock.UnscaledElapsed, 6);
         app.Redraw();
         Assert.Equal(5.03, app.Clock.UnscaledElapsed, 6);

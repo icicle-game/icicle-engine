@@ -34,11 +34,17 @@ public sealed class GameClock
     }
 }
 
+/// <summary>The value of <c>icicle.Time</c>: the delta of the running schedule and the elapsed time, in seconds, and how many Play Steps have ended.</summary>
+public readonly record struct TimeData(float Dt, float Elapsed, uint Frame);
+
+/// <summary>The value of <c>icicle.FixedTime</c>: the timestep and what is left over for the next Step, in seconds, and the most FixedUpdate runs in one Step.</summary>
+public readonly record struct FixedTimeData(float Step, float Accumulator, uint MaxSteps);
+
 /// <summary>Core built-in ECS Resource definitions.</summary>
 public static class CoreResources
 {
     /// <summary>Frame delta (s), cumulative elapsed time (s), and completed Play Step count.</summary>
-    public static ResourceDefinition Time { get; } = ResourceDefinition.Define(
+    public static ResourceDefinition<TimeData> Time { get; } = ResourceDefinition.Define<TimeData>(
         "icicle.Time",
         ComponentSchema.Create(
             ("dt", FieldSchema.F32),
@@ -47,7 +53,7 @@ public static class CoreResources
         state: true);
 
     /// <summary>Fixed-update timestep configuration and carry-over accumulator.</summary>
-    public static ResourceDefinition FixedTime { get; } = ResourceDefinition.Define(
+    public static ResourceDefinition<FixedTimeData> FixedTime { get; } = ResourceDefinition.Define<FixedTimeData>(
         "icicle.FixedTime",
         ComponentSchema.Create(
             ("step", FieldSchema.F32),

@@ -90,15 +90,6 @@ public static class Game
 
     private static double Smooth(double shown, double ms) => shown == 0.0 ? ms : shown + (ms - shown) * 0.05;
 
-    private static uint[] ToUIntArray(object raw)
-    {
-        if (raw is uint[] ua) return ua;
-        var oa = (object[])raw;
-        var res = new uint[oa.Length];
-        for (var i = 0; i < oa.Length; i++) res[i] = Convert.ToUInt32(oa[i], CultureInfo.InvariantCulture);
-        return res;
-    }
-
     private static Vector4 LookAtQuat(double ex, double ey, double ez, double tx, double ty, double tz)
     {
         var zx = ex - tx;
@@ -226,7 +217,7 @@ public static class Game
                 knot = row.GetField<uint>(Assets, "knot");
                 sphere = row.GetField<uint>(Assets, "sphere");
                 box = row.GetField<uint>(Assets, "box");
-                mats = ToUIntArray(row.GetField(Assets, "materials"));
+                mats = row.GetField<uint[]>(Assets, "materials");
             });
 
             if (targetTier < 0 || targetTier == state.BuiltTier || mats.Length < MaterialCount) return;
@@ -408,7 +399,7 @@ public static class Game
         },
         run: static ctx =>
         {
-            var elapsed = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var elapsed = ctx.Resource<TimeData>("time").Elapsed;
             ctx.Query("q").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(Spin, out var spinCol) ||
@@ -441,7 +432,7 @@ public static class Game
         run: static ctx =>
         {
             var state = ctx.Resource<StressState>("state");
-            var elapsed = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var elapsed = (double)ctx.Resource<TimeData>("time").Elapsed;
             var minR = Math.Max(8.0, state.CitadelRadius * 0.42);
             var maxR = Math.Max(22.0, state.CitadelRadius * 1.48);
 

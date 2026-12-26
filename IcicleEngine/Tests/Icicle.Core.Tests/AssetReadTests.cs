@@ -112,7 +112,7 @@ public sealed class AssetReadTests
         kindOf: static _ => "game.mesh",
         importAsync: async ctx =>
         {
-            await hold(ctx.Settings.RequiredNumber("speed"));
+            await hold(ctx.Settings.Number("speed"));
             return new Dictionary<string, byte[]>(StringComparer.Ordinal) { ["mesh"] = await ctx.ReadAsync(ctx.Path) };
         });
 

@@ -38,14 +38,15 @@ public static class AudioPlugin
             ["removedSources"] = SystemParam.ReadMessages(LifecycleMessage.Removed(AudioComponents.AudioSource)),
             ["sources"] = SystemParam.Query([QueryTerm.Write(AudioComponents.AudioSource), QueryTerm.Opt(CoreComponents.GlobalTransform)]),
             ["listeners"] = SystemParam.Query([QueryTerm.Read(AudioComponents.AudioListener), QueryTerm.Read(CoreComponents.GlobalTransform)]),
-            ["audioVolumes"] = SystemParam.Query([QueryTerm.Read(AudioComponents.AudioVolume), QueryTerm.Read(VolumeComponents.Volume), QueryTerm.Read(CoreComponents.GlobalTransform)]),
+            ["audioVolumes"] = SystemParam.Query([QueryTerm.Read(AudioComponents.AudioVolume), QueryTerm.Read(VolumeComponents.Volume), QueryTerm.Read(CoreComponents.GlobalTransform), QueryTerm.Read(CoreComponents.Transform)]),
+            ["hierarchy"] = SystemParam.Hierarchy(),
             ["finished"] = SystemParam.WriteMessages(AudioMessages.AudioFinished),
         },
         run: static ctx =>
         {
             var runtime = ctx.Resource<AudioRuntime>("runtime");
             var store = ctx.Resource<AssetStore>("assets");
-            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
+            var dt = ctx.Resource<TimeData>("time").Dt;
             var mixer = AudioRuntime.ReadMixer(ctx.ReadResourceWords("mixer"));
 
             runtime.SyncStepDirect(

@@ -144,7 +144,7 @@ public static class EditorPlugin
 
         private string? _startedFrom;
         private OpenedSlot? _opened;
-        private bool _toldNotSaved;
+        private readonly HashSet<PreferenceFile> _toldNotSaved = [];
         private UiSurface? _ui;
         private Action? _redraw;
         private UiRuntime? _runtime;
@@ -583,12 +583,10 @@ public static class EditorPlugin
                         _pump.Drain();
                         _pump.RunScoped(() =>
                         {
-                            var timeWords = ctx.World.GetResourceWords(CoreResources.Time);
-                            var dt = timeWords.Length > 0 ? BitConverter.UInt32BitsToSingle(timeWords[0]) : 0f;
                             _menus.Frame();
                             if (OnStart()) return;
                             _dock.Frame(h => h - _chrome);
-                            _panels.Frame(dt, Now());
+                            _panels.Frame(ctx.World.GetResource(CoreResources.Time).Dt, Now());
                             // Drops write to the Edit App, so they name its Windows.
                             _drops.Frame(
                                 i => ViewportPanel.Windows[i],
@@ -1511,21 +1509,20 @@ public static class EditorPlugin
         private async Task<bool> SaveSettingAsync(string table, string key, JsonNode? value, PreferenceFile file)
         {
             if (_options.Preferences is null) return false;
-            var toast = new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.SettingsNotSaved));
+            var toast = new EditorToast(ToastKind.Error, m => m.Format(I18nKeys.SettingsNotSaved, ("file", file.ToFileName())));
             try
             {
                 if (await _options.Preferences.WriteSettingAsync(table, key, value, file))
                 {
-                    _toldNotSaved = false;
+                    _toldNotSaved.Remove(file);
                     return true;
                 }
             }
             catch (Exception ex)
             {
-                toast = EditorFile.Unwritable($"{file.ToString().ToLowerInvariant()}.toml", ex);
+                toast = EditorFile.Unwritable(file.ToFileName(), ex);
             }
-            if (!_toldNotSaved) AddToast(toast);
-            _toldNotSaved = true;
+            if (_toldNotSaved.Add(file)) AddToast(toast);
             return false;
         }
 
@@ -1733,7 +1730,7 @@ public static class EditorPlugin
             {
                 if (rawEvents[i] is not JsonObject ev)
                     throw IcicleError.InvalidParams($"events[{i}]", "must be an object");
-                parsed.Add(HostInputCodec.Decode(ev, $"events[{i}]"));
+                parsed.Add(HostInputCodec.Decode(new JsonFields(ev, path: $"events[{i}]")));
             }
             return new JsonObject { ["queued"] = _runtime.QueueInput(parsed) };
         }

@@ -6,7 +6,7 @@ namespace Icicle.Core.Tests;
 /// <summary>A Host Input event has one JSON form.</summary>
 public sealed class HostInputCodecTests
 {
-    private static HostInputEvent Read(string json) => HostInputCodec.Decode(JsonNode.Parse(json)!.AsObject(), "events[0]");
+    private static HostInputEvent Read(string json) => HostInputCodec.Decode(new JsonFields(JsonNode.Parse(json)!.AsObject(), path: "events[0]"));
 
     public static TheoryData<HostInputEvent> EveryKindInEveryPhase()
     {
@@ -35,7 +35,7 @@ public sealed class HostInputCodecTests
     {
         var script = new RunScript(RunScript.CurrentFormat, [new RunScriptStep(0, "input.send", new JsonObject { ["events"] = new JsonArray(HostInputCodec.Encode(sent)) })]);
         var written = RunScriptCodec.Read(RunScriptCodec.Emit(script)).Steps[0].Params!["events"]![0]!.AsObject();
-        var back = HostInputCodec.Decode(written, "events[0]");
+        var back = HostInputCodec.Decode(new JsonFields(written, path: "events[0]"));
         switch (sent, back)
         {
             // Records compare their lists by reference.

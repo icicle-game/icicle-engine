@@ -595,52 +595,31 @@ struct Out {
         var sorted = graph.Published<GraphBuffer>(PublishedResources.SortedSprites);
         var segmentTable = graph.Published<GraphBuffer>(PublishedResources.SpriteSegments);
 
-        graph.ComputePass(
-            "cull",
-            new PassDeclaration
+        ComputePass.Add(graph, new ComputePassSpec
+        {
+            Name = "cull",
+            Stages = segments == 0
+                ? []
+                :
+                [
+                    new(_culling[0], new(blockCount)),
+                    new(_culling[1], new(1)),
+                    new(_culling[2], new(blockCount)),
+                    new(_culling[3], new((uint)((segments + (int)WorkgroupSize - 1) / (int)WorkgroupSize))),
+                ],
+            Layout = _cullLayout,
+            Bindings = new Dictionary<uint, PassBinding>
             {
-                Reads =
-                [
-                    GraphAccess.Read(records, GraphBufferUsage.Storage),
-                    GraphAccess.Read(sorted, GraphBufferUsage.Storage),
-                    GraphAccess.Read(segmentTable, GraphBufferUsage.Storage),
-                    GraphAccess.Read(uniform, GraphBufferUsage.Uniform),
-                ],
-                Writes =
-                [
-                    GraphAccess.Write(visible, GraphBufferUsage.Storage),
-                    GraphAccess.Write(offsets, GraphBufferUsage.Storage),
-                    GraphAccess.Write(draws, GraphBufferUsage.Storage),
-                    GraphAccess.Write(blocks, GraphBufferUsage.Storage),
-                ],
+                [0] = GraphAccess.Read(records, GraphBufferUsage.Storage),
+                [1] = GraphAccess.Read(sorted, GraphBufferUsage.Storage),
+                [2] = GraphAccess.Read(segmentTable, GraphBufferUsage.Storage),
+                [3] = GraphAccess.Read(uniform, GraphBufferUsage.Uniform),
+                [4] = GraphAccess.Write(visible, GraphBufferUsage.Storage),
+                [5] = GraphAccess.Write(offsets, GraphBufferUsage.Storage),
+                [6] = GraphAccess.Write(draws, GraphBufferUsage.Storage),
+                [7] = GraphAccess.Write(blocks, GraphBufferUsage.Storage),
             },
-            (pass, r) =>
-            {
-                var mark = _culling[0].Pipeline;
-                var scan = _culling[1].Pipeline;
-                var pack = _culling[2].Pipeline;
-                var writeDraws = _culling[3].Pipeline;
-                if (mark is null || scan is null || pack is null || writeDraws is null || segments == 0) return;
-
-                pass.SetBindGroup(0, BindBuffers(r, _cullLayout,
-                    GpuBindGroupEntry.FromBuffer(0, r.Buffer(records)),
-                    GpuBindGroupEntry.FromBuffer(1, r.Buffer(sorted)),
-                    GpuBindGroupEntry.FromBuffer(2, r.Buffer(segmentTable)),
-                    GpuBindGroupEntry.FromBuffer(3, r.Buffer(uniform)),
-                    GpuBindGroupEntry.FromBuffer(4, r.Buffer(visible)),
-                    GpuBindGroupEntry.FromBuffer(5, r.Buffer(offsets)),
-                    GpuBindGroupEntry.FromBuffer(6, r.Buffer(draws)),
-                    GpuBindGroupEntry.FromBuffer(7, r.Buffer(blocks))));
-
-                pass.SetPipeline(mark);
-                pass.DispatchWorkgroups(blockCount);
-                pass.SetPipeline(scan);
-                pass.DispatchWorkgroups(1);
-                pass.SetPipeline(pack);
-                pass.DispatchWorkgroups(blockCount);
-                pass.SetPipeline(writeDraws);
-                pass.DispatchWorkgroups((uint)((segments + (int)WorkgroupSize - 1) / (int)WorkgroupSize));
-            });
+        });
 
         graph.Publish(PublishedResources.VisibleSprites, visible);
         graph.Publish(PublishedResources.SpriteDraws, draws);

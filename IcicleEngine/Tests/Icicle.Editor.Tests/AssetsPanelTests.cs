@@ -12,6 +12,7 @@ using Icicle.Editor.Menus;
 using Icicle.Editor.Selection;
 using Icicle.Editor.Themes;
 using Icicle.Editor.Undo;
+using Icicle.Editor.Vfx;
 using Icicle.Gpu;
 using Icicle.UI;
 using Icicle.UI.Icons;
@@ -420,6 +421,8 @@ internal static class CorePanelTestHarness
 
 public sealed class AssetsPanelTests
 {
+    private const string Wood = "id = \"a1b2c3d4e5\"\nshadingModel = \"icicle.pbr@2\"\n";
+
     [Fact]
     public void ScriptTemplateGeneratesCSharpComponentAndSystemAndEscapesKeywords()
     {
@@ -448,36 +451,18 @@ public sealed class AssetsPanelTests
     [Fact]
     public async Task AssetCatalogueResolvesKindsLongestClaimIdsDisambiguationAndEntries()
     {
-        var rpc = new CorePanelTestHarness.RecordingRpc();
-        var files = new List<string>
+        await using var rig = new RealAppRig(new Dictionary<string, string>
         {
-            "assets/scenes/main.scene",
-            "assets/materials/wood.material",
-            "assets/materials/sub/wood.material",
-            "assets/textures/wood.png",
-            "assets/textures/wood.jpg",
-            "assets/models/hero.glb",
-            "scripts/mover.cs",
-        };
-        var ids = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["assets/materials/wood.material"] = "a1b2c3d4e5",
-            ["assets/textures/wood.png"] = "b2c3d4e5f6",
-        };
-
-        rpc.Handler = (_, method, _) => Task.FromResult<JsonNode?>(method switch
-        {
-            "asset.kinds" => CorePanelTestHarness.DefaultAssetKindsResponse(),
-            "asset.importers" => CorePanelTestHarness.DefaultAssetImportersResponse(),
-            "asset.file_changes" => new JsonObject { ["cursor"] = 1, ["paths"] = new JsonArray() },
-            "asset.list" => CorePanelTestHarness.AssetListResponse(files, ids),
-            _ => new JsonObject(),
+            ["assets/scenes/main.scene"] = "format = \"icicle.scene@1\"\n",
+            ["assets/materials/wood.material"] = Wood,
+            ["assets/materials/sub/wood.material"] = "shadingModel = \"icicle.pbr@2\"\n",
+            ["assets/textures/wood.png"] = "",
+            ["assets/textures/wood.jpg"] = "",
+            ["assets/models/hero.glb"] = "",
+            ["scripts/mover.cs"] = "",
         });
-
-        var sel = new SelectionModel();
-        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
-        var catalogue = new AssetCatalogue(main);
-        await catalogue.PullAsync();
+        await rig.StartAsync();
+        var catalogue = rig.Assets;
 
         Assert.Equal("icicle.scene", catalogue.KindOf("assets/scenes/main.scene"));
         Assert.Equal("icicle.texture", catalogue.KindOf("assets/textures/wood.png"));
@@ -536,40 +521,15 @@ public sealed class AssetsPanelTests
             0, 0, 255, 255, 255, 255, 255, 255,
         ]);
         var b64 = Convert.ToBase64String(png);
-        var thumbCalls = 0;
-        var rpc = new CorePanelTestHarness.RecordingRpc
-        {
-            Handler = (_, method, _) =>
-            {
-                if (method == "asset.kinds") return Task.FromResult<JsonNode?>(CorePanelTestHarness.DefaultAssetKindsResponse());
-                if (method == "asset.importers") return Task.FromResult<JsonNode?>(CorePanelTestHarness.DefaultAssetImportersResponse());
-                if (method == "asset.file_changes") return Task.FromResult<JsonNode?>(new JsonObject { ["cursor"] = 1, ["paths"] = new JsonArray() });
-                if (method == "asset.list")
-                    return Task.FromResult<JsonNode?>(CorePanelTestHarness.AssetListResponse(["assets/mat.material"]));
-                if (method == "render.thumbnail")
-                {
-                    thumbCalls++;
-                    if (thumbCalls == 1)
-                        return Task.FromException<JsonNode?>(new InvalidOperationException("still loading"));
-                    return Task.FromResult<JsonNode?>(new JsonObject
-                    {
-                        ["preview"] = new JsonObject { ["base64"] = b64 },
-                        ["pixelHash"] = "h1",
-                    });
-                }
-                if (method == "asset.info")
-                    return Task.FromResult<JsonNode?>(new JsonObject { ["state"] = "loading" });
-                return Task.FromResult<JsonNode?>(new JsonObject());
-            },
-        };
-
-        var sel = new SelectionModel();
-        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
-        var cat = new AssetCatalogue(main);
-        await cat.PullAsync();
+        var drawn = 0;
+        await using var rig = new RealAppRig(new Dictionary<string, string> { ["assets/mat.material"] = Wood });
+        rig.Faked["render.thumbnail"] = _ => ++drawn == 1
+            ? throw new IcicleError(IcicleErrorCodes.BadState, "still loading")
+            : new JsonObject { ["preview"] = new JsonObject { ["base64"] = b64 }, ["pixelHash"] = "h1" };
+        await rig.StartAsync();
 
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var thumbs = new AssetThumbnails(main, cat, () => ready.TrySetResult(), maxTries: 3, retryDelayMs: 0);
+        var thumbs = new AssetThumbnails(rig.Main, rig.Assets, () => ready.TrySetResult(), maxTries: 3, retryDelayMs: 0);
 
         Assert.Equal("icicle.material:assets/mat.material", AssetThumbnails.ReferenceFor("icicle.material", "assets/mat.material"));
         Assert.Null(AssetThumbnails.ReferenceFor("icicle.script", "scripts/a.cs"));
@@ -581,10 +541,10 @@ public sealed class AssetsPanelTests
         Assert.Equal(2, img!.Pixels.Width);
         Assert.Equal(2, img.Pixels.Height);
         Assert.Equal(255, img.Pixels.Data[0]);
-        Assert.Equal(2, thumbCalls);
+        Assert.Equal(2, drawn);
 
         // App replacement clears cache
-        main.Forget();
+        rig.Main.Forget();
         Assert.Null(thumbs.Get("icicle.material:assets/mat.material"));
     }
 
@@ -609,31 +569,12 @@ public sealed class AssetsPanelTests
     [Fact]
     public async Task AssetThumbnailsReusesSharedGpuTextureWithoutPngRpcRoundTrip()
     {
-        var rpcCalls = 0;
-        var rpc = new CorePanelTestHarness.RecordingRpc
-        {
-            Handler = (_, method, _) =>
-            {
-                if (method == "asset.kinds") return Task.FromResult<JsonNode?>(CorePanelTestHarness.DefaultAssetKindsResponse());
-                if (method == "asset.importers") return Task.FromResult<JsonNode?>(CorePanelTestHarness.DefaultAssetImportersResponse());
-                if (method == "asset.file_changes") return Task.FromResult<JsonNode?>(new JsonObject { ["cursor"] = 1, ["paths"] = new JsonArray() });
-                if (method == "asset.list")
-                    return Task.FromResult<JsonNode?>(CorePanelTestHarness.AssetListResponse(["assets/tex.png"]));
-                if (method == "render.thumbnail")
-                    rpcCalls++;
-                return Task.FromResult<JsonNode?>(new JsonObject());
-            },
-        };
-
-        var sel = new SelectionModel();
-        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
-        var cat = new AssetCatalogue(main);
-        await cat.PullAsync();
-
+        await using var rig = new RealAppRig(new Dictionary<string, string> { ["assets/tex.png"] = "" });
+        await rig.StartAsync();
         var shared = new FakeGpuTexture(64, 64);
         var thumbs = new AssetThumbnails(
-            main,
-            cat,
+            rig.Main,
+            rig.Assets,
             () => { },
             sharedTexture: r => r == "icicle.texture:assets/tex.png" ? shared : null);
 
@@ -641,7 +582,7 @@ public sealed class AssetsPanelTests
         Assert.NotNull(img);
         Assert.Same(shared, img!.Texture);
         Assert.Same(shared, img.ToImageSource().Texture);
-        Assert.Equal(0, rpcCalls);
+        Assert.Empty(rig.Sent("render.thumbnail"));
     }
 
     [Fact]
@@ -650,44 +591,20 @@ public sealed class AssetsPanelTests
         const string assetRef = "icicle.material:assets/mat.material";
         var published = new Dictionary<string, IGpuTexture>(StringComparer.Ordinal);
         var rendered = new List<FakeGpuTexture>();
-        var requests = new List<JsonObject>();
-        var rpc = new CorePanelTestHarness.RecordingRpc
+        await using var rig = new RealAppRig(new Dictionary<string, string> { ["assets/mat.material"] = Wood });
+        rig.Faked["render.thumbnail"] = _ =>
         {
-            Handler = (_, method, p) =>
-            {
-                if (method == "asset.kinds") return Task.FromResult<JsonNode?>(CorePanelTestHarness.DefaultAssetKindsResponse());
-                if (method == "asset.importers") return Task.FromResult<JsonNode?>(CorePanelTestHarness.DefaultAssetImportersResponse());
-                if (method == "asset.file_changes") return Task.FromResult<JsonNode?>(new JsonObject { ["cursor"] = 1, ["paths"] = new JsonArray() });
-                if (method == "asset.list")
-                    return Task.FromResult<JsonNode?>(CorePanelTestHarness.AssetListResponse(["assets/mat.material"]));
-                if (method == "render.thumbnail")
-                {
-                    requests.Add((JsonObject)p!.DeepClone());
-                    var tex = new FakeGpuTexture(128, 128);
-                    rendered.Add(tex);
-                    published[$"thumbnail:{assetRef}"] = tex;
-                    return Task.FromResult<JsonNode?>(new JsonObject
-                    {
-                        ["ref"] = assetRef,
-                        ["generation"] = rendered.Count,
-                        ["width"] = 128,
-                        ["height"] = 128,
-                        ["shared"] = true,
-                    });
-                }
-                return Task.FromResult<JsonNode?>(new JsonObject());
-            },
+            var tex = new FakeGpuTexture(128, 128);
+            rendered.Add(tex);
+            published[$"thumbnail:{assetRef}"] = tex;
+            return new JsonObject { ["ref"] = assetRef, ["generation"] = rendered.Count, ["width"] = 128, ["height"] = 128, ["shared"] = true };
         };
-
-        var sel = new SelectionModel();
-        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
-        var cat = new AssetCatalogue(main);
-        await cat.PullAsync();
+        await rig.StartAsync();
 
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thumbs = new AssetThumbnails(
-            main,
-            cat,
+            rig.Main,
+            rig.Assets,
             () => ready.TrySetResult(),
             maxTries: 2,
             retryDelayMs: 0,
@@ -700,10 +617,10 @@ public sealed class AssetsPanelTests
         Assert.NotNull(first);
         Assert.Same(rendered[0], first!.Texture);
         Assert.Empty(first.Pixels.Data);
-        Assert.Single(requests);
-        Assert.True(requests[0]["skipPng"]?.GetValue<bool>());
-        Assert.False(requests[0]["file"]?.GetValue<bool>());
-        Assert.Null(requests[0]["inline"]);
+        var asked = Assert.Single(rig.Sent("render.thumbnail"));
+        Assert.True(asked["skipPng"]?.GetValue<bool>());
+        Assert.False(asked["file"]?.GetValue<bool>());
+        Assert.Null(asked["inline"]);
 
         // Simulate bounded GPU LRU eviction: Get must not return the evicted texture and must re-request.
         ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -714,7 +631,7 @@ public sealed class AssetsPanelTests
         var second = thumbs.Get(assetRef);
         Assert.NotNull(second);
         Assert.Same(rendered[1], second!.Texture);
-        Assert.Equal(2, requests.Count);
+        Assert.Equal(2, rig.Sent("render.thumbnail").Count);
     }
 
     [Fact]
@@ -726,41 +643,16 @@ public sealed class AssetsPanelTests
             70, 80, 90, 255, 100, 110, 120, 255,
         ]);
         var b64 = Convert.ToBase64String(png);
-        var requests = new List<JsonObject>();
-        var rpc = new CorePanelTestHarness.RecordingRpc
-        {
-            Handler = (_, method, p) =>
-            {
-                if (method == "asset.kinds") return Task.FromResult<JsonNode?>(CorePanelTestHarness.DefaultAssetKindsResponse());
-                if (method == "asset.importers") return Task.FromResult<JsonNode?>(CorePanelTestHarness.DefaultAssetImportersResponse());
-                if (method == "asset.file_changes") return Task.FromResult<JsonNode?>(new JsonObject { ["cursor"] = 1, ["paths"] = new JsonArray() });
-                if (method == "asset.list")
-                    return Task.FromResult<JsonNode?>(CorePanelTestHarness.AssetListResponse(["assets/mat.material"]));
-                if (method == "render.thumbnail")
-                {
-                    var req = (JsonObject)p!.DeepClone();
-                    requests.Add(req);
-                    if (req["skipPng"]?.GetValue<bool>() == true)
-                        return Task.FromResult<JsonNode?>(new JsonObject { ["ref"] = assetRef, ["width"] = 2, ["height"] = 2, ["shared"] = false });
-                    return Task.FromResult<JsonNode?>(new JsonObject
-                    {
-                        ["preview"] = new JsonObject { ["base64"] = b64 },
-                        ["pixelHash"] = "fallback1",
-                    });
-                }
-                return Task.FromResult<JsonNode?>(new JsonObject());
-            },
-        };
-
-        var sel = new SelectionModel();
-        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
-        var cat = new AssetCatalogue(main);
-        await cat.PullAsync();
+        await using var rig = new RealAppRig(new Dictionary<string, string> { ["assets/mat.material"] = Wood });
+        rig.Faked["render.thumbnail"] = asked => asked["skipPng"]?.GetValue<bool>() == true
+            ? new JsonObject { ["ref"] = assetRef, ["width"] = 2, ["height"] = 2, ["shared"] = false }
+            : new JsonObject { ["preview"] = new JsonObject { ["base64"] = b64 }, ["pixelHash"] = "fallback1" };
+        await rig.StartAsync();
 
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thumbs = new AssetThumbnails(
-            main,
-            cat,
+            rig.Main,
+            rig.Assets,
             () => ready.TrySetResult(),
             maxTries: 2,
             retryDelayMs: 0,
@@ -774,6 +666,7 @@ public sealed class AssetsPanelTests
         Assert.Null(img!.Texture);
         Assert.Equal(2, img.Pixels.Width);
         Assert.Equal(10, img.Pixels.Data[0]);
+        var requests = rig.Sent("render.thumbnail");
         Assert.Equal(2, requests.Count);
         Assert.True(requests[0]["skipPng"]?.GetValue<bool>());
         Assert.Equal("preview", requests[1]["inline"]?.GetValue<string>());
@@ -826,160 +719,80 @@ public sealed class AssetsPanelTests
     [Fact]
     public async Task AssetsPanelCommandsNavigationAuthoringAndMemoBoundariesWork()
     {
-        var files = new List<string> { "assets/hero.scene", "assets/mat.material", "scripts/boot.cs" };
-        var written = new Dictionary<string, string>(StringComparer.Ordinal);
-
-        var rpc = new CorePanelTestHarness.RecordingRpc();
-        rpc.Handler = (_, method, p) =>
+        await using var rig = new RealAppRig(new Dictionary<string, string>
         {
-            switch (method)
-            {
-                case "asset.kinds":
-                    return Task.FromResult<JsonNode?>(CorePanelTestHarness.DefaultAssetKindsResponse());
-                case "asset.importers":
-                    return Task.FromResult<JsonNode?>(CorePanelTestHarness.DefaultAssetImportersResponse());
-                case "asset.file_changes":
-                    return Task.FromResult<JsonNode?>(new JsonObject { ["cursor"] = files.Count, ["paths"] = new JsonArray() });
-                case "host.project":
-                    return Task.FromResult<JsonNode?>(new JsonObject
-                    {
-                        ["assets"] = "assets",
-                        ["code"] = "scripts",
-                    });
-                case "asset.list":
-                    return Task.FromResult<JsonNode?>(CorePanelTestHarness.AssetListResponse(
-                        files,
-                        new Dictionary<string, string>(StringComparer.Ordinal)
-                        {
-                            ["assets/mat.material"] = "a1b2c3d4e5",
-                        }));
-                case "asset.write":
-                {
-                    var path = p!["path"]!.GetValue<string>();
-                    written[path] = p["text"]?.GetValue<string>() ?? p["json"]?.ToJsonString() ?? string.Empty;
-                    if (!files.Contains(path)) files.Add(path);
-                    return Task.FromResult<JsonNode?>(new JsonObject { ["path"] = path });
-                }
-                case "asset.copy":
-                {
-                    var to = p!["to"]!.GetValue<string>();
-                    if (!files.Contains(to)) files.Add(to);
-                    return Task.FromResult<JsonNode?>(new JsonObject());
-                }
-                case "asset.move":
-                {
-                    var from = p!["from"]!.GetValue<string>();
-                    var to = p["to"]!.GetValue<string>();
-                    files.Remove(from);
-                    files.Add(to);
-                    return Task.FromResult<JsonNode?>(new JsonObject());
-                }
-                case "asset.delete":
-                {
-                    var path = p!["path"]!.GetValue<string>();
-                    files.Remove(path);
-                    return Task.FromResult<JsonNode?>(new JsonObject());
-                }
-                case "host.open_dialog":
-                    return Task.FromResult<JsonNode?>(new JsonObject { ["paths"] = new JsonArray("/tmp/a.png") });
-                case "host.pick_files":
-                    return Task.FromResult<JsonNode?>(new JsonObject { ["paths"] = new JsonArray("/tmp/a.png") });
-                default:
-                    return Task.FromResult<JsonNode?>(new JsonObject());
-            }
-        };
-
-        var sel = new SelectionModel();
-        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
-        var cat = new AssetCatalogue(main);
-        var store = new CorePanelTestHarness.MemoryLayoutStore();
-        var menus = new CorePanelTestHarness.StubMenuController();
+            ["assets/hero.scene"] = "format = \"icicle.scene@1\"\n",
+            ["assets/mat.material"] = Wood,
+            ["scripts/boot.cs"] = "",
+        });
+        rig.Faked["host.project"] = static _ => new JsonObject { ["assets"] = "assets", ["code"] = "scripts" };
         var imported = new List<(IReadOnlyList<string> Paths, string Folder)>();
-        UiSurface? surface = null;
+        var store = new CorePanelTestHarness.MemoryLayoutStore();
         var panel = new AssetsPanel(new AssetsPanelOptions(
-            Main: main,
-            Assets: cat,
+            Main: rig.Main,
+            Assets: rig.Assets,
             Messages: () => MessageCatalog.EnUs,
-            Surface: () => surface,
-            Menus: menus,
+            Surface: () => rig.Surface,
+            Menus: rig.Menus,
             Rebuild: () => { },
             RequestFrame: () => { },
-            Toast: _ => { },
+            Toast: rig.Services.Toast,
             Can: _ => true,
             ProjectName: () => "Demo",
             ImportFiles: (ps, folder) => { imported.Add((ps, folder)); return Task.CompletedTask; },
             Store: () => store));
-
-        var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
-        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
-        panel.Register(registry);
-
-        await cat.PullAsync();
-        await panel.OpenedAsync();
-        var (tree, surf) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Assets);
-        surface = surf;
-        CorePanelTestHarness.BuildTwoFrames(tree);
+        await rig.StartAsync();
+        rig.Show((PanelIds.Assets, panel));
+        await rig.SettleAsync();
 
         // Toggle view & sort
-        Assert.True((await registry.RunAsync("assets.toggle-view", null, CommandSource.Protocol)).Ok);
+        await rig.RunAsync("assets.toggle-view");
         Assert.Equal("list", panel.State().View);
-        Assert.True((await registry.RunAsync("assets.sort-type", null, CommandSource.Protocol)).Ok);
+        await rig.RunAsync("assets.sort-type");
         Assert.Equal("type", panel.State().Sort);
-        Assert.True((await registry.RunAsync("assets.sort-name", null, CommandSource.Protocol)).Ok);
+        await rig.RunAsync("assets.sort-name");
         Assert.Equal("name", panel.State().Sort);
 
         // Select, copy id/ref/path
-        Assert.True((await registry.RunAsync("assets.select", new JsonObject { ["paths"] = new JsonArray("assets/mat.material") }, CommandSource.Protocol)).Ok);
+        async Task<string> CopiedAsync(string command) => (await rig.RunAsync(command))!["text"]!.GetValue<string>();
+        await rig.RunAsync("assets.select", new JsonObject { ["paths"] = new JsonArray("assets/mat.material") });
         Assert.Equal(["assets/mat.material"], panel.Selected());
-        var copyId = await registry.RunAsync("assets.copy-id", null, CommandSource.Protocol);
-        Assert.True(copyId.Ok, copyId.Message);
-        Assert.Equal("a1b2c3d4e5", copyId.Result!["text"]!.GetValue<string>());
-        var copyPath = await registry.RunAsync("assets.copy-path", null, CommandSource.Protocol);
-        Assert.True(copyPath.Ok, copyPath.Message);
-        Assert.Equal("assets/mat.material", copyPath.Result!["text"]!.GetValue<string>());
-        var copyRef = await registry.RunAsync("assets.copy-reference", null, CommandSource.Protocol);
-        Assert.True(copyRef.Ok, copyRef.Message);
-        Assert.Equal("icicle.material:a1b2c3d4e5", copyRef.Result!["text"]!.GetValue<string>());
+        Assert.Equal("a1b2c3d4e5", await CopiedAsync("assets.copy-id"));
+        Assert.Equal("assets/mat.material", await CopiedAsync("assets.copy-path"));
+        Assert.Equal("icicle.material:a1b2c3d4e5", await CopiedAsync("assets.copy-reference"));
 
         // Create folder, navigate, back/forward/parent
-        Assert.True((await registry.RunAsync("assets.new-folder", new JsonObject { ["name"] = "props" }, CommandSource.Protocol)).Ok);
-        Assert.True((await registry.RunAsync("assets.open", new JsonObject { ["path"] = "assets/props" }, CommandSource.Protocol)).Ok);
+        await rig.RunAsync("assets.new-folder", new JsonObject { ["name"] = "props" });
+        await rig.RunAsync("assets.open", new JsonObject { ["path"] = "assets/props" });
         Assert.Equal("assets/props", panel.State().Folder);
-        Assert.True((await registry.RunAsync("assets.back", null, CommandSource.Protocol)).Ok);
-        Assert.True((await registry.RunAsync("assets.forward", null, CommandSource.Protocol)).Ok);
-        Assert.True((await registry.RunAsync("assets.parent-folder", null, CommandSource.Protocol)).Ok);
+        await rig.RunAsync("assets.back");
+        await rig.RunAsync("assets.forward");
+        await rig.RunAsync("assets.parent-folder");
         Assert.Equal("assets", panel.State().Folder);
 
-        // Create C# script (.cs) routes into code dir, then return to assets for authored files
-        Assert.True((await registry.RunAsync("assets.new-script", new JsonObject { ["name"] = "spinner" }, CommandSource.Protocol)).Ok);
-        Assert.Contains("scripts/spinner.cs", written.Keys);
-        Assert.Contains("public static class Spinner", written["scripts/spinner.cs"]);
+        // A script goes to the folder of the code, wherever it is made.
+        await rig.RunAsync("assets.new-script", new JsonObject { ["name"] = "spinner" });
+        Assert.Contains("public static class Spinner", rig.Text("scripts/spinner.cs"));
         Assert.Equal("scripts", panel.State().Folder);
 
-        Assert.True((await registry.RunAsync("assets.open", new JsonObject { ["path"] = "assets" }, CommandSource.Protocol)).Ok);
-        Assert.True((await registry.RunAsync("assets.new-material", new JsonObject { ["name"] = "gold" }, CommandSource.Protocol)).Ok);
-        Assert.Contains("assets/gold.material", files);
+        await rig.RunAsync("assets.open", new JsonObject { ["path"] = "assets" });
+        await rig.RunAsync("assets.new-material", new JsonObject { ["name"] = "gold" });
+        await rig.RunAsync("assets.new-scene", new JsonObject { ["name"] = "level2" });
+        Assert.Contains("icicle.scene@", rig.Text("assets/level2.scene"));
+        var ctx = rig.Registry.CreateContext(CommandSource.Protocol, interactive: false);
+        Assert.Equal("assets/spark.vfx", await panel.CreateAuthoredAsync(ctx, "effect", AssetSuffixes.Vfx, VfxGraphModel.DefaultDocument(), name: "spark"));
 
-        Assert.True((await registry.RunAsync("assets.new-scene", new JsonObject { ["name"] = "level2" }, CommandSource.Protocol)).Ok);
-        Assert.Contains("assets/level2.scene", files);
+        await rig.RunAsync("assets.duplicate", new JsonObject { ["paths"] = new JsonArray("assets/gold.material") });
+        await rig.RunAsync("assets.rename", new JsonObject { ["path"] = "assets/gold-2.material", ["name"] = "silver" });
+        Assert.False(rig.Files.ContainsFile("assets/gold-2.material"));
+        var (gold, silver) = (TomlParser.Parse(rig.Text("assets/gold.material")), TomlParser.Parse(rig.Text("assets/silver.material")));
+        Assert.NotEqual(gold["id"]!.GetValue<string>(), silver["id"]!.GetValue<string>());
+        await rig.RunAsync("assets.delete", new JsonObject { ["paths"] = new JsonArray("assets/silver.material") });
+        Assert.False(rig.Files.ContainsFile("assets/silver.material"));
 
-        var ctx = registry.CreateContext(CommandSource.Protocol, interactive: false);
-        var vfxPath = await panel.CreateAuthoredAsync(ctx, "effect", AssetSuffixes.Vfx, new JsonObject { ["version"] = 1 }, name: "spark");
-        Assert.Equal("assets/spark.vfx", vfxPath);
-
-        Assert.True((await registry.RunAsync("assets.duplicate", new JsonObject { ["paths"] = new JsonArray("assets/gold.material") }, CommandSource.Protocol)).Ok);
-        Assert.Contains("assets/gold-2.material", files);
-
-        Assert.True((await registry.RunAsync("assets.rename", new JsonObject { ["path"] = "assets/gold-2.material", ["name"] = "silver" }, CommandSource.Protocol)).Ok);
-        Assert.Contains("assets/silver.material", files);
-
-        Assert.True((await registry.RunAsync("assets.delete", new JsonObject { ["paths"] = new JsonArray("assets/silver.material") }, CommandSource.Protocol)).Ok);
-        Assert.DoesNotContain("assets/silver.material", files);
-
-        Assert.True((await registry.RunAsync("assets.import", new JsonObject { ["paths"] = new JsonArray("/tmp/a.png") }, CommandSource.Protocol)).Ok);
-        Assert.Single(imported);
-
-        // Memoized build boundary passes two consecutive frames after mutations
-        CorePanelTestHarness.BuildTwoFrames(tree);
+        await rig.RunAsync("assets.import", new JsonObject { ["paths"] = new JsonArray("/tmp/a.png") });
+        Assert.Equal("/tmp/a.png", Assert.Single(Assert.Single(imported).Paths));
+        Assert.Empty(rig.Toasts);
+        await rig.SettleAsync();
     }
 }

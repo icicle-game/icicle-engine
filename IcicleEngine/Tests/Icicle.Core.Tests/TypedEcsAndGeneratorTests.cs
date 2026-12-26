@@ -254,6 +254,70 @@ public sealed class TypedEcsAndGeneratorTests
         Assert.Equal(99, (int)read["n"]!);
     }
 
+    private readonly record struct Speeds(float Walk, uint Gears, float Wind);
+
+    [Fact]
+    public async Task ASystemReadsAndWritesAPlainResourceAsItsValue()
+    {
+        var speeds = ResourceDefinition.Define<Speeds>("test.Speeds", ComponentSchema.Create(
+            ("walk", FieldSchema.F32.Default(1.5f)), ("gears", FieldSchema.U32.Default(5u)), ("wind", FieldSchema.F32.Default(-2f))));
+        var untyped = ResourceDefinition.Define("test.Untyped", ComponentSchema.Create(("n", FieldSchema.U32)));
+        var crate = ComponentDefinition.Define("test.Crate", ComponentSchema.Create(
+            ("materials", FieldSchema.Array(FieldSchema.AssetRef("icicle.scene"), 2)), ("sizes", FieldSchema.Array(FieldSchema.F32, 2).Default(new[] { 1f, 2f }))));
+        List<Speeds> read = [];
+        var allocated = -1L;
+        var system = SystemDefinition.Define(
+            "test.read",
+            on: CoreSchedules.Update,
+            paramsMap: new()
+            {
+                ["speeds"] = SystemParam.ResMut(speeds),
+                ["untyped"] = SystemParam.Res(untyped),
+                ["fixed"] = SystemParam.Res(CoreResources.FixedTime),
+                ["crates"] = SystemParam.Query([QueryTerm.Read(crate)]),
+            },
+            run: ctx =>
+            {
+                read.Add(ctx.Resource<Speeds>("speeds"));
+                var before = GC.GetAllocatedBytesForCurrentThread();
+                for (var i = 0; i < 100; i++) _ = ctx.Resource<Speeds>("speeds");
+                allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+                Assert.Contains("\"test.Speeds\" does not hold a Single", Assert.Throws<InvalidOperationException>(() => ctx.Resource<float>("speeds")).Message);
+                Assert.Contains("\"test.Untyped\" does not hold a UInt32", Assert.Throws<InvalidOperationException>(() => ctx.Resource<uint>("untyped")).Message);
+
+                ctx.SetResource("speeds", read[^1] with { Walk = read[^1].Walk * 2f });
+                Assert.Contains("read-only", Assert.Throws<InvalidOperationException>(() => ctx.SetResource("fixed", new FixedTimeData(1f, 0f, 1u))).Message);
+                ctx.Query("crates").ForEach((_, row) =>
+                {
+                    Assert.Equal([3u, 4u], row.GetField<uint[]>(crate, "materials"));
+                    Assert.Equal([1f, 2f], row.GetField<float[]>(crate, "sizes"));
+                });
+            });
+        await using var app = App.Create(new AppOptions(Plugins: [new PluginDefinition("test", register: [speeds, untyped, crate, system])]));
+        await app.StartAsync();
+
+        app.World.Spawn(crate.Init(("materials", new object[] { 3u, 4u })));
+        app.Step(0.1);
+        app.Step(0.1);
+        app.World.InsertResource(speeds, ("gears", 7u));
+        app.Step(0.1);
+
+        Assert.Equal([new Speeds(1.5f, 5u, -2f), new Speeds(3f, 5u, -2f), new Speeds(1.5f, 7u, -2f)], read);
+        Assert.Equal(0, allocated);
+    }
+
+    private readonly record struct Place(uint Kind, Vector2 At);
+
+    [Fact]
+    public void AResourceWhoseFieldsLieElsewhereInItsTypeIsRefusedWhenDefined()
+    {
+        var schema = ComponentSchema.Create(("kind", FieldSchema.U32), ("at", FieldSchema.Vec2f));
+
+        Assert.Contains("\"test.Place\"", Assert.Throws<ArgumentException>(() => ResourceDefinition.Define<Place>("test.Place", schema)).Message);
+        Assert.Throws<ArgumentException>(() => ResourceDefinition.Define<Vector4>("test.Place", schema));
+        Assert.Throws<ArgumentException>(() => ResourceDefinition.Define<uint>("test.Place", ComponentSchema.Create(("a", FieldSchema.F32), ("b", FieldSchema.F32))));
+    }
+
     [Fact]
     public async Task ThreadSafeObjectResourceReadDoesNotPinSystemWhileWriteStillPins()
     {

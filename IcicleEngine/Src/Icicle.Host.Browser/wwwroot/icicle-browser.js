@@ -86,7 +86,7 @@ function decodeUtf8Slice(view, offset, length) {
 
 // ---------------------------------------------------------------------------
 // A game in a Dedicated Worker: the page gives it the canvas and does for it what only a page can.
-// The worker posts "icicle:call"; the page posts "icicle:canvas", "icicle:shown", "icicle:input" and "icicle:answer".
+// The worker posts "icicle:call"; the page posts "icicle:canvas", "icicle:shown", "icicle:input", "icicle:audio" and "icicle:answer".
 // ---------------------------------------------------------------------------
 
 const GIVEN_WINDOW = "main";
@@ -94,7 +94,7 @@ const GIVEN_WINDOW = "main";
 // What the worker may call on the page.
 const pageCalls = {
   reportFailure, storageLocal, clipboardReadText, clipboardWriteText, givenCanvasSized,
-  inputAttach, inputDetach, inputSetImeState, inputSetCursor, inputSetPointerLock,
+  inputAttach, inputDetach, inputSetImeState, inputSetCursor, inputSetPointerLock, workerAudioCall,
 };
 
 // On the page: the canvas it gave away, whose size only the worker can read, and the way to that worker.
@@ -148,7 +148,7 @@ function givenCanvasSized(width, height) {
 export function receiveCanvas() {
   const answers = new Map();
   let lastId = 0;
-  const post = (message) => globalThis.postMessage({ type: "icicle:call", ...message });
+  const post = (message) => globalThis.postMessage({ type: "icicle:call", ...message }, message.args.filter((arg) => arg instanceof ArrayBuffer));
   page = {
     tell: (name, ...args) => post({ name, args }),
     ask: (name, ...args) => new Promise((resolve, reject) => {
@@ -170,6 +170,9 @@ export function receiveCanvas() {
       }
       case "icicle:input":
         readyInputEvents.push(data.event);
+        break;
+      case "icicle:audio":
+        audioInstances.get(data.id)?.heard[data.name](...data.values);
         break;
       case "icicle:answer": {
         const { resolve: succeed, reject: fail } = answers.get(data.id);
@@ -2155,26 +2158,20 @@ export async function clipboardWriteText(text) {
 // Web Audio Bridge (lazy AudioContext, autoplay unlock, voices that wait for their decode, HRTF)
 // ---------------------------------------------------------------------------
 
-let nextAudioId = 1;
-const audioInstances = new Map();
-
-export function audioCreate() {
-  const id = nextAudioId++;
+// The half that makes the sound, on the page. Each load of a clip has its own data number, so a voice keeps the data it
+// started with while the clip already has other data.
+function createAudioOutput(decoded, statusChanged) {
   let ctx = undefined;
   let masterGain = undefined;
   let closed = false;
-  const clips = new Map(); // clip id -> decoded data, null without an AudioContext
-  const loads = new Map(); // clip id -> the running decode of its latest data
-  const failures = new Map(); // clip id -> why its latest data did not decode, until taken
+  const sounds = new Map(); // data -> { buffer }: undefined while it is being decoded, null when there is nothing to play
   const voices = new Map();
-  const waiting = new Map(); // voice id -> { load, params }: started, but its data is still being decoded
+  const waiting = new Map(); // voice id -> { sound, params }: started, but its data is still being decoded
 
-  function getState() {
-    if (closed) return "closed";
-    if (!ctx) return typeof globalThis.AudioContext === "function" ? "suspended" : "headless";
-    if (ctx.state === "running") return "running";
-    if (ctx.state === "closed") return "closed";
-    return "suspended";
+  function status() {
+    if (!ctx) return { state: typeof globalThis.AudioContext === "function" ? "suspended" : "headless", sampleRate: 48000 };
+    const state = ctx.state === "running" || ctx.state === "closed" ? ctx.state : "suspended";
+    return { state, sampleRate: ctx.sampleRate };
   }
 
   function ensureContext() {
@@ -2184,6 +2181,7 @@ export function audioCreate() {
       if (typeof Ctor !== "function") return undefined;
       try {
         ctx = new Ctor();
+        ctx.onstatechange = statusChanged;
         if (background) ctx.suspend().catch(() => {});
         masterGain = ctx.createGain();
         masterGain.gain.value = 1;
@@ -2255,53 +2253,34 @@ export function audioCreate() {
   win?.addEventListener("pointerdown", unlock, { passive: true });
   win?.addEventListener("keydown", unlock, { passive: true });
 
-  audioInstances.set(id, {
-    getState,
-    getSampleRate: () => (closed ? 0 : Number(ctx?.sampleRate ?? 48000)),
-    loadClip(clipId, bytes) {
-      const audio = ensureContext();
-      if (!audio) {
-        clips.set(clipId, null);
-        return;
-      }
-      const load = audio.decodeAudioData(unsharedBytes(bytes).slice().buffer);
-      loads.set(clipId, load);
-      failures.delete(clipId);
+  return {
+    status,
+    load(clipId, data, bytes) {
+      const sound = { buffer: undefined };
+      sounds.set(data, sound);
       const finish = (buffer, error) => {
         if (closed) return;
-        if (loads.get(clipId) === load) {
-          loads.delete(clipId);
-          if (buffer) clips.set(clipId, buffer);
-          else failures.set(clipId, error);
-        }
+        sound.buffer = buffer ?? null;
+        decoded(clipId, data, error);
         for (const [voiceId, voice] of [...waiting]) {
-          if (voice.load !== load) continue;
+          if (voice.sound !== sound) continue;
           waiting.delete(voiceId);
           if (buffer) startVoice(voiceId, voice.params, buffer);
         }
       };
-      load.then((buffer) => finish(buffer), (error) => finish(undefined, error));
+      const audio = ensureContext();
+      if (audio) audio.decodeAudioData(bytes).then((buffer) => finish(buffer), (error) => finish(undefined, String(error)));
+      else finish(null);
     },
-    takeClipFailure() {
-      for (const [clipId, error] of failures) {
-        failures.delete(clipId);
-        return `${clipId} ${error}`;
-      }
-      return null;
+    drop(data) {
+      sounds.delete(data);
     },
-    unloadClip(clipId) {
-      clips.delete(clipId);
-      loads.delete(clipId);
-      failures.delete(clipId);
-    },
-    playVoice(voiceId, clipId, params) {
-      const load = loads.get(clipId);
-      const buffer = clips.get(clipId);
-      if (!load && buffer === undefined) return false;
+    playVoice(voiceId, data, params) {
       stopVoice(voiceId);
-      if (load) waiting.set(voiceId, { load, params });
-      else if (buffer) startVoice(voiceId, params, buffer);
-      return true;
+      const sound = sounds.get(data);
+      if (!sound) return;
+      if (sound.buffer) startVoice(voiceId, params, sound.buffer);
+      else if (sound.buffer === undefined) waiting.set(voiceId, { sound, params });
     },
     updateVoice(voiceId, params) {
       const voice = voices.get(voiceId);
@@ -2335,8 +2314,7 @@ export function audioCreate() {
       win?.removeEventListener("pointerdown", unlock);
       win?.removeEventListener("keydown", unlock);
       for (const vid of [...voices.keys()]) stopVoice(vid);
-      clips.clear();
-      loads.clear();
+      sounds.clear();
       waiting.clear();
       if (ctx) {
         const closing = ctx;
@@ -2345,16 +2323,106 @@ export function audioCreate() {
         closing.close().catch(() => {});
       }
     },
+  };
+}
+
+// The outputs of a game in a worker, on its page. The game is told each new status, since it cannot look.
+const workerAudio = new Map(); // audio id -> { output, tellStatus }
+
+function connectWorkerAudio(id) {
+  const post = (name, ...values) => given.post({ type: "icicle:audio", id, name, values });
+  let told = {};
+  const tellStatus = () => {
+    const now = output.status();
+    if (now.state === told.state && now.sampleRate === told.sampleRate) return;
+    told = now;
+    post("status", now);
+  };
+  const output = createAudioOutput((...values) => post("decoded", ...values), tellStatus);
+  return { output, tellStatus };
+}
+
+function workerAudioCall(id, name, ...args) {
+  if (!workerAudio.has(id)) workerAudio.set(id, connectWorkerAudio(id));
+  const { output, tellStatus } = workerAudio.get(id);
+  output[name](...args);
+  if (name === "dispose") workerAudio.delete(id);
+  else tellStatus();
+}
+
+let nextAudioId = 1;
+const audioInstances = new Map();
+
+// The half that answers at once, where the game runs: which clips have data, and which failed.
+export function audioCreate() {
+  const id = nextAudioId++;
+  const clips = new Map(); // clip id -> its decoded data
+  const loads = new Map(); // clip id -> its latest data, while that is being decoded
+  const failures = new Map(); // clip id -> why its latest data did not decode, until taken
+  let lastData = 0;
+  let status = { state: "suspended", sampleRate: 48000 };
+
+  const heard = {
+    decoded(clipId, data, error) {
+      if (loads.get(clipId) !== data) return;
+      loads.delete(clipId);
+      if (error === undefined) {
+        drop(clips.get(clipId));
+        clips.set(clipId, data);
+      } else {
+        drop(data);
+        failures.set(clipId, error);
+      }
+    },
+    status(value) { status = value; },
+  };
+  const output = page
+    ? new Proxy({}, { get: (_, name) => (...args) => page.tell("workerAudioCall", id, name, ...args) })
+    : createAudioOutput(heard.decoded, () => {});
+  const drop = (data) => { if (data !== undefined) output.drop(data); };
+
+  if (page) output.status(); // The page answers with its first status.
+
+  audioInstances.set(id, {
+    heard,
+    output,
+    status: page ? () => status : output.status,
+    loadClip(clipId, bytes) {
+      drop(loads.get(clipId));
+      failures.delete(clipId);
+      loads.set(clipId, ++lastData);
+      output.load(clipId, lastData, unsharedBytes(bytes).slice().buffer);
+    },
+    takeClipFailure() {
+      for (const [clipId, error] of failures) {
+        failures.delete(clipId);
+        return `${clipId} ${error}`;
+      }
+      return null;
+    },
+    unloadClip(clipId) {
+      drop(clips.get(clipId));
+      drop(loads.get(clipId));
+      clips.delete(clipId);
+      loads.delete(clipId);
+      failures.delete(clipId);
+    },
+    playVoice(voiceId, clipId, params) {
+      const data = loads.get(clipId) ?? clips.get(clipId);
+      if (data === undefined) return false;
+      output.playVoice(voiceId, data, params);
+      return true;
+    },
   });
   return id;
 }
 
 export function audioGetState(id) {
-  return audioInstances.get(id)?.getState() ?? "closed";
+  return audioInstances.get(id)?.status().state ?? "closed";
 }
 
 export function audioGetSampleRate(id) {
-  return audioInstances.get(id)?.getSampleRate() ?? 0;
+  return audioInstances.get(id)?.status().sampleRate ?? 0;
 }
 
 export function audioLoadClip(id, clipId, bytes) {
@@ -2382,17 +2450,17 @@ export function audioUpdateVoice(
   id, voiceId, gain, pitch, loop, spatial,
   posX, posY, posZ, refDistance, maxDistance, rolloff,
 ) {
-  audioInstances.get(id)?.updateVoice(voiceId, {
+  audioInstances.get(id)?.output.updateVoice(voiceId, {
     gain, pitch, loop, spatial, position: [posX, posY, posZ], refDistance, maxDistance, rolloff,
   });
 }
 
 export function audioStopVoice(id, voiceId) {
-  audioInstances.get(id)?.stopVoice(voiceId);
+  audioInstances.get(id)?.output.stopVoice(voiceId);
 }
 
 export function audioSetListener(id, px, py, pz, fx, fy, fz, ux, uy, uz, gain) {
-  audioInstances.get(id)?.setListener({
+  audioInstances.get(id)?.output.setListener({
     position: [px, py, pz],
     forward: [fx, fy, fz],
     up: [ux, uy, uz],
@@ -2401,14 +2469,14 @@ export function audioSetListener(id, px, py, pz, fx, fy, fz, ux, uy, uz, gain) {
 }
 
 export function audioResume(id) {
-  audioInstances.get(id)?.resume();
+  audioInstances.get(id)?.output.resume();
 }
 
 export function audioDispose(id) {
   const inst = audioInstances.get(id);
   if (!inst) return;
   audioInstances.delete(id);
-  inst.dispose();
+  inst.output.dispose();
 }
 
 // ---------------------------------------------------------------------------

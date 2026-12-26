@@ -48,19 +48,27 @@ public static class Game
     /// <summary>Marks the Entity that shows where the school gathers.</summary>
     public static ComponentDefinition Lure { get; } = ComponentDefinition.DefineTag("swarm.Lure");
 
+    /// <summary>What <see cref="Pointer"/> holds: 0 for none, 1 to gather or 2 to scatter, and where.</summary>
+    public readonly record struct PointerState(uint State, float X, float Y);
+
+    /// <summary>What <see cref="Call"/> holds: 0 to gather or 1 to scatter, and where.</summary>
+    public readonly record struct CallState(uint State, float X, float Y);
+
     /// <summary>What the player wants, in world meters; <c>none</c> lets the lure wander by itself.</summary>
-    public static ResourceDefinition Pointer { get; } = ResourceDefinition.Define(
+    public static ResourceDefinition<PointerState> Pointer { get; } = ResourceDefinition.Define<PointerState>(
         "swarm.Pointer",
         ComponentSchema.Create(
             ("state", FieldSchema.EnumOf("none", "gather", "scatter")),
-            ("at", FieldSchema.Vec2f)));
+            ("x", FieldSchema.F32),
+            ("y", FieldSchema.F32)));
 
     /// <summary>Where the school goes to, or flees from, this Step.</summary>
-    public static ResourceDefinition Call { get; } = ResourceDefinition.Define(
+    public static ResourceDefinition<CallState> Call { get; } = ResourceDefinition.Define<CallState>(
         "swarm.Call",
         ComponentSchema.Create(
             ("state", FieldSchema.EnumOf("gather", "scatter")),
-            ("at", FieldSchema.Vec2f)));
+            ("x", FieldSchema.F32),
+            ("y", FieldSchema.F32)));
 
     /// <summary>A row of the grid around the origin on which creatures sense one another.</summary>
     public static ComponentDefinition Currents { get; } = ComponentDefinition.Define(
@@ -80,10 +88,6 @@ public static class Game
     private static readonly ObjectResourceDefinition<ConsoleState> ConsoleRes =
         ResourceDefinition.DefineObject<ConsoleState>("swarm.Console", state: false);
 
-    private static readonly int PtrStateOff = Pointer.Schema.GetField("state").WordOffset;
-    private static readonly int PtrAtOff = Pointer.Schema.GetField("at").WordOffset;
-    private static readonly int CallStateOff = Call.Schema.GetField("state").WordOffset;
-    private static readonly int CallAtOff = Call.Schema.GetField("at").WordOffset;
 
     private static readonly Vector3[] Tints =
     [
@@ -151,7 +155,6 @@ public static class Game
             var input = ctx.Resource<InputFrameStore>("input");
             var events = input.Events;
             var schools = ctx.Query("schools");
-            var ptrWords = ctx.ResourceWords("pointer");
 
             for (var i = 0; i < events.Count; i++)
             {
@@ -185,7 +188,7 @@ public static class Game
                 }
                 else if (ev is FocusInputEvent { Focused: false })
                 {
-                    ptrWords[PtrStateOff] = 0u; // none
+                    ctx.SetResource("pointer", ctx.Resource<PointerState>("pointer") with { State = 0u });
                 }
                 else if (ev is PointerInputEvent pe)
                 {
@@ -200,9 +203,10 @@ public static class Game
                     var (vx, vy, vw, vh) = view.Viewport;
                     var p = view.Projection;
                     var t = view.Transform;
-                    ptrWords[PtrStateOff] = pe.Buttons != 0 ? 2u : 1u; // scatter : gather
-                    ptrWords[PtrAtOff] = BitConverter.SingleToUInt32Bits((float)((((pe.X - vx) / vw) * 2.0 - 1.0) / p[0] + t[3]));
-                    ptrWords[PtrAtOff + 1] = BitConverter.SingleToUInt32Bits((float)((1.0 - ((pe.Y - vy) / vh) * 2.0) / p[5] + t[7]));
+                    ctx.SetResource("pointer", new PointerState(
+                        pe.Buttons != 0 ? 2u : 1u,
+                        (float)((((pe.X - vx) / vw) * 2.0 - 1.0) / p[0] + t[3]),
+                        (float)((1.0 - ((pe.Y - vy) / vh) * 2.0) / p[5] + t[7])));
                 }
             }
         });
@@ -294,30 +298,22 @@ public static class Game
         },
         run: static ctx =>
         {
-            var t = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
-            var ptrWords = ctx.ReadResourceWords("pointer");
-            var callWords = ctx.ResourceWords("call");
-            var ptrState = ptrWords[PtrStateOff];
+            var t = (double)ctx.Resource<TimeData>("time").Elapsed;
+            var pointer = ctx.Resource<PointerState>("pointer");
             float x, y;
             bool scatters;
-            if (ptrState == 0u)
+            if (pointer.State == 0u)
             {
                 scatters = (t % 9.0) > 8.5;
-                callWords[CallStateOff] = scatters ? 1u : 0u;
                 x = (float)(9.0 * Math.Sin(t * 0.21));
                 y = (float)(3.4 * Math.Sin(t * 0.34 + 1.0));
-                callWords[CallAtOff] = BitConverter.SingleToUInt32Bits(x);
-                callWords[CallAtOff + 1] = BitConverter.SingleToUInt32Bits(y);
             }
             else
             {
-                scatters = ptrState == 2u;
-                callWords[CallStateOff] = scatters ? 1u : 0u;
-                callWords[CallAtOff] = ptrWords[PtrAtOff];
-                callWords[CallAtOff + 1] = ptrWords[PtrAtOff + 1];
-                x = BitConverter.UInt32BitsToSingle(ptrWords[PtrAtOff]);
-                y = BitConverter.UInt32BitsToSingle(ptrWords[PtrAtOff + 1]);
+                scatters = pointer.State == 2u;
+                (x, y) = (pointer.X, pointer.Y);
             }
+            ctx.SetResource("call", new CallState(scatters ? 1u : 0u, x, y));
 
             var size = (float)((scatters ? 4.6 : 2.6) * (1.0 + 0.06 * Math.Sin(t * 5.0)));
             var color = scatters
@@ -394,13 +390,13 @@ public static class Game
         run: static ctx =>
         {
             if (!TryGetCells(ctx.Query("rows"), out var cellsCol)) return;
-            var timeWords = ctx.ReadResourceWords("time");
-            var dt = Math.Min((double)BitConverter.UInt32BitsToSingle(timeWords[0]), 1.0 / 30.0);
-            var now = (double)BitConverter.UInt32BitsToSingle(timeWords[1]);
-            var callWords = ctx.ReadResourceWords("call");
-            var scatters = callWords[CallStateOff] == 1u;
-            double lureX = BitConverter.UInt32BitsToSingle(callWords[CallAtOff]);
-            double lureY = BitConverter.UInt32BitsToSingle(callWords[CallAtOff + 1]);
+            var time = ctx.Resource<TimeData>("time");
+            var dt = Math.Min((double)time.Dt, 1.0 / 30.0);
+            var now = (double)time.Elapsed;
+            var call = ctx.Resource<CallState>("call");
+            var scatters = call.State == 1u;
+            double lureX = call.X;
+            double lureY = call.Y;
 
             double reachX = 17.0, reachY = 9.2;
             uint count = 1u;
