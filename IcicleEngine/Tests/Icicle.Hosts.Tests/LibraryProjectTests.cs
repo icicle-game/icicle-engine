@@ -114,6 +114,15 @@ public sealed class LibraryProjectTests : IDisposable
         Assert.Contains("rules.n21", await PluginName());
     }
 
+    [Fact]
+    public void AGameThatIsOneFileListsNoFolder()
+    {
+        // The name of the file is a folder here, so a source that lists what is under it finds Other.cs.
+        var other = Write("Game.cs/Other.cs", "");
+        var file = Path.GetDirectoryName(other)!;
+        Assert.Equal([file], GameSource.OfFile(file).CollectFiles());
+    }
+
     [Theory]
     [InlineData("<PackageReference Include=\"Newtonsoft.Json\" Version=\"13.0.3\" />", "<PackageReference Include=\"Newtonsoft.Json\">")]
     [InlineData("<Compile Remove=\"Old/**\" />", "<Compile Remove=\"Old/**\">")]

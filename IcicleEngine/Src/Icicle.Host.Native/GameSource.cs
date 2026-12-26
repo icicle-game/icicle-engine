@@ -27,12 +27,11 @@ public sealed record GameSource(string CodeRoot, string EntryScript, string? Pro
         return new GameSource(full, full);
     }
 
+    private bool IsOneFile => CodeRoot == EntryScript;
+
     /// <summary>The sorted paths of the Game's own files.</summary>
-    public IReadOnlyList<string> CollectFiles()
-    {
-        var files = new SortedSet<string>(FilesUnder(CodeRoot), PathCase.Comparer) { EntryScript };
-        return [.. files];
-    }
+    public IReadOnlyList<string> CollectFiles() =>
+        IsOneFile ? [EntryScript] : [.. new SortedSet<string>(FilesUnder(CodeRoot), PathCase.Comparer) { EntryScript }];
 
     /// <summary>The libraries to compile before the Game, each after the ones it references itself.</summary>
     public IReadOnlyList<LibraryProject> CollectLibraries() =>
@@ -68,7 +67,7 @@ public sealed record GameSource(string CodeRoot, string EntryScript, string? Pro
     {
         var files = new Dictionary<string, FileStamp>(StringComparer.Ordinal);
         var directories = new HashSet<(string Path, bool Recursive)> { (Path.GetDirectoryName(EntryScript)!, false) };
-        if (CodeRoot != EntryScript) directories.Add((CodeRoot, true));
+        if (!IsOneFile) directories.Add((CodeRoot, true));
         foreach (var file in CollectFiles()) files[file] = FileStamp.Of(file);
 
         if (ProjectDir is not null)
