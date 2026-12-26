@@ -26,13 +26,17 @@ public static class VisibilityComponents
     public static ResourceDefinition RenderHidden { get; } =
         ResourceDefinition.DefineObject<RenderHiddenState>("icicle.RenderHidden", state: false);
 
-    public static bool Drawn(string inheritedState, RenderHiddenState? hidden, Entity entity) =>
-        inheritedState == "visible" &&
-        (hidden is null || (hidden.Entities.Count == 0 ? !hidden.Only : hidden.Entities.Contains(entity) == hidden.Only));
+    private static readonly ColumnField<uint> InheritedState = InheritedVisibility.Schema.Column<uint>("state");
 
-    public static bool Drawn(uint inheritedWord, RenderHiddenState? hidden, Entity entity) =>
-        inheritedWord == 0u &&
-        (hidden is null || (hidden.Entities.Count == 0 ? !hidden.Only : hidden.Entities.Contains(entity) == hidden.Only));
+    public static bool Drawn(string inheritedState, RenderHiddenState? hidden, Entity entity) =>
+        inheritedState == "visible" && !IsHidden(hidden, entity);
+
+    /// <summary>The same for a row of the <see cref="InheritedVisibility"/> column.</summary>
+    public static bool Drawn(in ColumnView inherited, int row, RenderHiddenState? hidden, Entity entity) =>
+        inherited.Get(InheritedState, row) == 0u && !IsHidden(hidden, entity);
+
+    private static bool IsHidden(RenderHiddenState? hidden, Entity entity) =>
+        hidden is not null && (hidden.Entities.Count == 0 ? hidden.Only : hidden.Entities.Contains(entity) != hidden.Only);
 }
 
 public static class VisibilityPlugin

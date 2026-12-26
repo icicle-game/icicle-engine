@@ -246,14 +246,10 @@ public sealed class SpritePool : IDisposable
     internal void WriteRaw(
         Entity entity,
         uint resolvedTexture,
-        ReadOnlySpan<uint> rectWords,
-        ReadOnlySpan<uint> rectMask,
-        ReadOnlySpan<uint> colorWords,
-        ReadOnlySpan<uint> colorMask,
-        float resolvedSizeW,
-        float resolvedSizeH,
-        ReadOnlySpan<uint> anchorWords,
-        ReadOnlySpan<uint> anchorMask,
+        Vector4 rect,
+        Vector4 color,
+        Vector2 resolvedSize,
+        Vector2 anchor,
         uint flags,
         uint resolvedMaterial,
         int resolvedBucket,
@@ -262,8 +258,7 @@ public sealed class SpritePool : IDisposable
     {
         var slot = Allocate(entity);
         if (WriteRecordWords(
-            slot, resolvedTexture, rectWords, rectMask, colorWords, colorMask,
-            resolvedSizeW, resolvedSizeH, anchorWords, anchorMask, flags, resolvedMaterial, transform))
+            slot, resolvedTexture, rect, color, resolvedSize, anchor, flags, resolvedMaterial, transform))
         {
             _dirty.MarkDirty(slot);
         }
@@ -273,51 +268,20 @@ public sealed class SpritePool : IDisposable
     internal bool WriteRecordWords(
         int slot,
         uint resolvedTexture,
-        ReadOnlySpan<uint> rectWords,
-        ReadOnlySpan<uint> rectMask,
-        ReadOnlySpan<uint> colorWords,
-        ReadOnlySpan<uint> colorMask,
-        float resolvedSizeW,
-        float resolvedSizeH,
-        ReadOnlySpan<uint> anchorWords,
-        ReadOnlySpan<uint> anchorMask,
+        Vector4 rect,
+        Vector4 color,
+        Vector2 resolvedSize,
+        Vector2 anchor,
         uint flags,
         uint resolvedMaterial,
         ReadOnlySpan<float> transform)
     {
         var dst = _words.AsSpan(slot * RecordWords, RecordWords);
-        var tfWords = MemoryMarshal.Cast<float, uint>(transform.Slice(0, 12));
-        var changed = 0u;
-        for (var i = 0; i < 12; i++)
-        {
-            var w = tfWords[i];
-            changed |= dst[WordTransform + i] ^ w;
-            dst[WordTransform + i] = w;
-        }
-        for (var i = 0; i < 4; i++)
-        {
-            var w = colorWords[i] ^ colorMask[i];
-            changed |= dst[WordColor + i] ^ w;
-            dst[WordColor + i] = w;
-        }
-        for (var i = 0; i < 4; i++)
-        {
-            var w = rectWords[i] ^ rectMask[i];
-            changed |= dst[WordRect + i] ^ w;
-            dst[WordRect + i] = w;
-        }
-        var swBits = BitConverter.SingleToUInt32Bits(resolvedSizeW);
-        var shBits = BitConverter.SingleToUInt32Bits(resolvedSizeH);
-        changed |= dst[WordSize] ^ swBits;
-        dst[WordSize] = swBits;
-        changed |= dst[WordSize + 1] ^ shBits;
-        dst[WordSize + 1] = shBits;
-        for (var i = 0; i < 2; i++)
-        {
-            var w = anchorWords[i] ^ anchorMask[i];
-            changed |= dst[WordAnchor + i] ^ w;
-            dst[WordAnchor + i] = w;
-        }
+        var changed = Store(dst.Slice(WordTransform, 12), MemoryMarshal.Cast<float, uint>(transform[..12]));
+        changed |= Store(dst.Slice(WordColor, 4), MemoryMarshal.Cast<Vector4, uint>(new ReadOnlySpan<Vector4>(in color)));
+        changed |= Store(dst.Slice(WordRect, 4), MemoryMarshal.Cast<Vector4, uint>(new ReadOnlySpan<Vector4>(in rect)));
+        changed |= Store(dst.Slice(WordSize, 2), MemoryMarshal.Cast<Vector2, uint>(new ReadOnlySpan<Vector2>(in resolvedSize)));
+        changed |= Store(dst.Slice(WordAnchor, 2), MemoryMarshal.Cast<Vector2, uint>(new ReadOnlySpan<Vector2>(in anchor)));
         changed |= dst[WordTexture] ^ resolvedTexture;
         dst[WordTexture] = resolvedTexture;
         changed |= dst[WordMaterial] ^ resolvedMaterial;
@@ -329,18 +293,23 @@ public sealed class SpritePool : IDisposable
         return changed != 0u;
     }
 
+    /// <summary>Copies the words; not 0 when one of them is new.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Store(Span<uint> to, ReadOnlySpan<uint> from)
+    {
+        var changed = 0u;
+        for (var i = 0; i < to.Length; i++)
+        {
+            changed |= to[i] ^ from[i];
+            to[i] = from[i];
+        }
+        return changed;
+    }
+
     private void Put(Entity entity, uint material, SortKeyValue key)
     {
         var slot = Allocate(entity);
-        var at = slot * RecordWords;
-        var changed = 0u;
-        for (var i = 0; i < RecordWords; i++)
-        {
-            var w = _scratch[i];
-            changed |= _words[at + i] ^ w;
-            _words[at + i] = w;
-        }
-        if (changed != 0u) _dirty.MarkDirty(slot);
+        if (Store(_words.AsSpan(slot * RecordWords, RecordWords), _scratch) != 0u) _dirty.MarkDirty(slot);
         Sorted.Set(slot, key, DrawBucket(material));
     }
 
@@ -449,65 +418,42 @@ public static class SpriteComponents
         ("flags", FieldSchema.U32),
         ("material", FieldSchema.AssetRef("icicle.material")));
 
-    private static readonly int SpSourceOff = SpriteSchema.GetField("source").WordOffset;
-    private static readonly int SpTextureOff = SpriteSchema.GetField("texture").WordOffset;
-    private static readonly int SpImageOff = SpriteSchema.GetField("image").WordOffset;
-    private static readonly int SpRectOff = SpriteSchema.GetField("rect").WordOffset;
-    private static readonly uint[] SpRectMask = SpriteSchema.GetField("rect").Field.Mask!;
-    private static readonly int SpColorOff = SpriteSchema.GetField("color").WordOffset;
-    private static readonly uint[] SpColorMask = SpriteSchema.GetField("color").Field.Mask!;
-    private static readonly int SpSizeOff = SpriteSchema.GetField("size").WordOffset;
-    private static readonly int SpAnchorOff = SpriteSchema.GetField("anchor").WordOffset;
-    private static readonly uint[] SpAnchorMask = SpriteSchema.GetField("anchor").Field.Mask!;
-    private static readonly int SpFlagsOff = SpriteSchema.GetField("flags").WordOffset;
-    private static readonly int SpMaterialOff = SpriteSchema.GetField("material").WordOffset;
+    internal static readonly ColumnField<uint> SpriteSource = SpriteSchema.Column<uint>("source");
+    internal static readonly ColumnField<uint> SpriteTexture = SpriteSchema.Column<uint>("texture");
+    internal static readonly ColumnField<uint> SpriteImage = SpriteSchema.Column<uint>("image");
+    internal static readonly ColumnField<Vector4> SpriteRect = SpriteSchema.Column<Vector4>("rect");
+    internal static readonly ColumnField<Vector4> SpriteColor = SpriteSchema.Column<Vector4>("color");
+    internal static readonly ColumnField<Vector2> SpriteSize = SpriteSchema.Column<Vector2>("size");
+    internal static readonly ColumnField<Vector2> SpriteAnchor = SpriteSchema.Column<Vector2>("anchor");
+    internal static readonly ColumnField<uint> SpriteFlags = SpriteSchema.Column<uint>("flags");
+    internal static readonly ColumnField<uint> SpriteMaterial = SpriteSchema.Column<uint>("material");
 
     public static ComponentDefinition<SpriteRow> Sprite { get; } = ComponentDefinition.Define(
         "icicle.Sprite",
         SpriteSchema,
-        readRow: static (words, baseWord) => new SpriteRow
+        readRow: static (words, row) => new SpriteRow
         {
-            Source = words[baseWord + SpSourceOff],
-            Texture = words[baseWord + SpTextureOff],
-            Image = words[baseWord + SpImageOff],
-            Rect = new System.Numerics.Vector4(
-                BitConverter.UInt32BitsToSingle(words[baseWord + SpRectOff] ^ SpRectMask[0]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + SpRectOff + 1] ^ SpRectMask[1]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + SpRectOff + 2] ^ SpRectMask[2]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + SpRectOff + 3] ^ SpRectMask[3])),
-            Color = new System.Numerics.Vector4(
-                BitConverter.UInt32BitsToSingle(words[baseWord + SpColorOff] ^ SpColorMask[0]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + SpColorOff + 1] ^ SpColorMask[1]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + SpColorOff + 2] ^ SpColorMask[2]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + SpColorOff + 3] ^ SpColorMask[3])),
-            Size = new System.Numerics.Vector2(
-                BitConverter.UInt32BitsToSingle(words[baseWord + SpSizeOff]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + SpSizeOff + 1])),
-            Anchor = new System.Numerics.Vector2(
-                BitConverter.UInt32BitsToSingle(words[baseWord + SpAnchorOff] ^ SpAnchorMask[0]),
-                BitConverter.UInt32BitsToSingle(words[baseWord + SpAnchorOff + 1] ^ SpAnchorMask[1])),
-            Flags = words[baseWord + SpFlagsOff],
-            Material = words[baseWord + SpMaterialOff],
+            Source = SpriteSource.Read(words, row),
+            Texture = SpriteTexture.Read(words, row),
+            Image = SpriteImage.Read(words, row),
+            Rect = SpriteRect.Read(words, row),
+            Color = SpriteColor.Read(words, row),
+            Size = SpriteSize.Read(words, row),
+            Anchor = SpriteAnchor.Read(words, row),
+            Flags = SpriteFlags.Read(words, row),
+            Material = SpriteMaterial.Read(words, row),
         },
-        writeRow: static (Span<uint> words, int baseWord, in SpriteRow v) =>
+        writeRow: static (Span<uint> words, int row, in SpriteRow v) =>
         {
-            words[baseWord + SpSourceOff] = v.Source;
-            words[baseWord + SpTextureOff] = v.Texture;
-            words[baseWord + SpImageOff] = v.Image;
-            words[baseWord + SpRectOff] = BitConverter.SingleToUInt32Bits(v.Rect.X) ^ SpRectMask[0];
-            words[baseWord + SpRectOff + 1] = BitConverter.SingleToUInt32Bits(v.Rect.Y) ^ SpRectMask[1];
-            words[baseWord + SpRectOff + 2] = BitConverter.SingleToUInt32Bits(v.Rect.Z) ^ SpRectMask[2];
-            words[baseWord + SpRectOff + 3] = BitConverter.SingleToUInt32Bits(v.Rect.W) ^ SpRectMask[3];
-            words[baseWord + SpColorOff] = BitConverter.SingleToUInt32Bits(v.Color.X) ^ SpColorMask[0];
-            words[baseWord + SpColorOff + 1] = BitConverter.SingleToUInt32Bits(v.Color.Y) ^ SpColorMask[1];
-            words[baseWord + SpColorOff + 2] = BitConverter.SingleToUInt32Bits(v.Color.Z) ^ SpColorMask[2];
-            words[baseWord + SpColorOff + 3] = BitConverter.SingleToUInt32Bits(v.Color.W) ^ SpColorMask[3];
-            words[baseWord + SpSizeOff] = BitConverter.SingleToUInt32Bits(v.Size.X);
-            words[baseWord + SpSizeOff + 1] = BitConverter.SingleToUInt32Bits(v.Size.Y);
-            words[baseWord + SpAnchorOff] = BitConverter.SingleToUInt32Bits(v.Anchor.X) ^ SpAnchorMask[0];
-            words[baseWord + SpAnchorOff + 1] = BitConverter.SingleToUInt32Bits(v.Anchor.Y) ^ SpAnchorMask[1];
-            words[baseWord + SpFlagsOff] = v.Flags;
-            words[baseWord + SpMaterialOff] = v.Material;
+            SpriteSource.Write(words, row, v.Source);
+            SpriteTexture.Write(words, row, v.Texture);
+            SpriteImage.Write(words, row, v.Image);
+            SpriteRect.Write(words, row, v.Rect);
+            SpriteColor.Write(words, row, v.Color);
+            SpriteSize.Write(words, row, v.Size);
+            SpriteAnchor.Write(words, row, v.Anchor);
+            SpriteFlags.Write(words, row, v.Flags);
+            SpriteMaterial.Write(words, row, v.Material);
         },
         track: true,
         requires: [CoreComponents.Transform, Sorting, VisibilityComponents.InheritedVisibility]);
@@ -564,25 +510,11 @@ public static class SpriteComponents
 /// <summary>Sprites and their Sort Keys, and the Sprite Pool that Extract keeps in step with them.</summary>
 public static class SpritePlugin
 {
-    private static readonly int SortingLayerAt = SpriteComponents.Sorting.Schema.GetField("layer").WordOffset;
-    private static readonly int SortingOrderAt = SpriteComponents.Sorting.Schema.GetField("order").WordOffset;
-    private static readonly int GlobalMatrixAt = CoreComponents.GlobalTransform.Schema.GetField("matrix").WordOffset;
-    private static readonly int SortKeyHiAt = SpriteComponents.SortKey.Schema.GetField("hi").WordOffset;
-    private static readonly int SortKeyLoAt = SpriteComponents.SortKey.Schema.GetField("lo").WordOffset;
-    private static readonly int VisStateAt = VisibilityComponents.InheritedVisibility.Schema.GetField("state").WordOffset;
-
-    private static readonly int SpriteSourceAt = SpriteComponents.Sprite.Schema.GetField("source").WordOffset;
-    private static readonly int SpriteTextureAt = SpriteComponents.Sprite.Schema.GetField("texture").WordOffset;
-    private static readonly int SpriteImageAt = SpriteComponents.Sprite.Schema.GetField("image").WordOffset;
-    private static readonly int SpriteRectAt = SpriteComponents.Sprite.Schema.GetField("rect").WordOffset;
-    private static readonly uint[] SpriteRectMask = SpriteComponents.Sprite.Schema.GetField("rect").Field.Mask!;
-    private static readonly int SpriteColorAt = SpriteComponents.Sprite.Schema.GetField("color").WordOffset;
-    private static readonly uint[] SpriteColorMask = SpriteComponents.Sprite.Schema.GetField("color").Field.Mask!;
-    private static readonly int SpriteSizeAt = SpriteComponents.Sprite.Schema.GetField("size").WordOffset;
-    private static readonly int SpriteAnchorAt = SpriteComponents.Sprite.Schema.GetField("anchor").WordOffset;
-    private static readonly uint[] SpriteAnchorMask = SpriteComponents.Sprite.Schema.GetField("anchor").Field.Mask!;
-    private static readonly int SpriteFlagsAt = SpriteComponents.Sprite.Schema.GetField("flags").WordOffset;
-    private static readonly int SpriteMaterialAt = SpriteComponents.Sprite.Schema.GetField("material").WordOffset;
+    private static readonly ColumnField<uint> SortingLayerField = SpriteComponents.Sorting.Schema.Column<uint>("layer");
+    private static readonly ColumnField<int> SortingOrder = SpriteComponents.Sorting.Schema.Column<int>("order");
+    private static readonly ColumnField<uint> SortKeyHi = SpriteComponents.SortKey.Schema.Column<uint>("hi");
+    private static readonly ColumnField<uint> SortKeyLo = SpriteComponents.SortKey.Schema.Column<uint>("lo");
+    private static readonly int GlobalMatrixAt = CoreComponents.GlobalTransform.Schema.UnmaskedOffset("matrix");
 
     public static SystemDefinition KeysSystem { get; } = SystemDefinition.Define(
         "icicle.sort2d.keys",
@@ -632,34 +564,27 @@ public static class SpritePlugin
                 continue;
             }
             var ents = chunk.Entities;
-            var su = sCol.Words;
-            var si = sCol.Ints;
             var gf = gCol.Floats;
-            var ku = kCol.Words;
-            var sStride = sCol.StrideWords;
             var gStride = gCol.StrideWords;
-            var kStride = kCol.StrideWords;
             var stamped = false;
 
             for (var r = slice.From; r < slice.To; r++)
             {
-                var sBase = r * sStride;
-                var layer = su[sBase + SortingLayerAt];
-                var order = si[sBase + SortingOrderAt];
+                var layer = sCol.Get(SortingLayerField, r);
+                var order = sCol.Get(SortingOrder, r);
                 var axis = layer < (uint)axes.Length ? axes[(int)layer] : defaultAxis;
                 var gBase = r * gStride + GlobalMatrixAt;
                 var projection = gf[gBase + 3] * axis.X + gf[gBase + 7] * axis.Y + gf[gBase + 11] * axis.Z;
                 var key = SortKeyPacker.Pack((int)Math.Min(layer, 255u), order, projection);
-                var kBase = r * kStride;
-                if (ku[kBase + SortKeyHiAt] == key.Hi && ku[kBase + SortKeyLoAt] == key.Lo)
+                if (kCol.Get(SortKeyHi, r) == key.Hi && kCol.Get(SortKeyLo, r) == key.Lo)
                     continue;
                 if (!stamped)
                 {
                     if (!keys.Locate(ents[r], ref loc)) continue;
                     stamped = true;
                 }
-                ku[kBase + SortKeyHiAt] = key.Hi;
-                ku[kBase + SortKeyLoAt] = key.Lo;
+                kCol.Set(SortKeyHi, r, key.Hi);
+                kCol.Set(SortKeyLo, r, key.Lo);
             }
         }
     }
@@ -753,32 +678,23 @@ public static class SpritePlugin
                 continue;
             }
             var ents = chunk.Entities;
-            var spu = spCol.Words;
-            var spf = spCol.Floats;
             var gf = gCol.Floats;
-            var ku = kCol.Words;
-            var vu = vCol.Words;
-            var spStride = spCol.StrideWords;
             var gStride = gCol.StrideWords;
-            var kStride = kCol.StrideWords;
-            var vStride = vCol.StrideWords;
 
             for (var r = slice.From; r < slice.To; r++)
             {
                 var entity = ents[r];
-                if (!VisibilityComponents.Drawn(vu[r * vStride + VisStateAt], hidden, entity))
+                if (!VisibilityComponents.Drawn(vCol, r, hidden, entity))
                 {
                     pool.Free(entity);
                     continue;
                 }
-                var spBase = r * spStride;
-                var kBase = r * kStride;
-                var isImage = spu[spBase + SpriteSourceAt] == 1u;
-                var texture = spu[spBase + SpriteTextureAt];
+                var isImage = spCol.Get(SpriteComponents.SpriteSource, r) == 1u;
+                var texture = spCol.Get(SpriteComponents.SpriteTexture, r);
                 uint resolvedTex;
                 if (isImage)
                 {
-                    var img = spu[spBase + SpriteImageAt];
+                    var img = spCol.Get(SpriteComponents.SpriteImage, r);
                     if (!hasLastImg || img != lastImg)
                     {
                         lastImg = img;
@@ -798,7 +714,7 @@ public static class SpritePlugin
                     resolvedTex = lastTexHandle;
                 }
 
-                var matHandle = spu[spBase + SpriteMaterialAt];
+                var matHandle = spCol.Get(SpriteComponents.SpriteMaterial, r);
                 if (!hasLastMat || matHandle != lastMat)
                 {
                     lastMat = matHandle;
@@ -812,11 +728,9 @@ public static class SpritePlugin
                     hasLastBucket = true;
                 }
 
-                var rectWords = spu.Slice(spBase + SpriteRectAt, 4);
-                var sizeW = spf[spBase + SpriteSizeAt];
-                var sizeH = spf[spBase + SpriteSizeAt + 1];
-                float sw, sh;
-                if (sizeW == 0f && sizeH == 0f)
+                var rect = spCol.Get(SpriteComponents.SpriteRect, r);
+                var size = spCol.Get(SpriteComponents.SpriteSize, r);
+                if (size == Vector2.Zero)
                 {
                     if (!hasLastTexSize || texture != lastTexSizeKey)
                     {
@@ -824,31 +738,21 @@ public static class SpritePlugin
                         lastTexSizeKey = texture;
                         hasLastTexSize = true;
                     }
-                    sw = lastTexW * BitConverter.UInt32BitsToSingle(rectWords[2] ^ SpriteRectMask[2]);
-                    sh = lastTexH * BitConverter.UInt32BitsToSingle(rectWords[3] ^ SpriteRectMask[3]);
-                }
-                else
-                {
-                    sw = sizeW != 0f ? sizeW : 0f;
-                    sh = sizeH != 0f ? sizeH : 0f;
+                    size = new Vector2(lastTexW * rect.Z, lastTexH * rect.W);
                 }
 
                 pool.WriteRaw(
                     entity,
                     resolvedTexture: resolvedTex,
-                    rectWords: rectWords,
-                    rectMask: SpriteRectMask,
-                    colorWords: spu.Slice(spBase + SpriteColorAt, 4),
-                    colorMask: SpriteColorMask,
-                    resolvedSizeW: sw,
-                    resolvedSizeH: sh,
-                    anchorWords: spu.Slice(spBase + SpriteAnchorAt, 2),
-                    anchorMask: SpriteAnchorMask,
-                    flags: spu[spBase + SpriteFlagsAt],
+                    rect: rect,
+                    color: spCol.Get(SpriteComponents.SpriteColor, r),
+                    resolvedSize: size,
+                    anchor: spCol.Get(SpriteComponents.SpriteAnchor, r),
+                    flags: spCol.Get(SpriteComponents.SpriteFlags, r),
                     resolvedMaterial: lastMatSlot,
                     resolvedBucket: lastBucket,
                     transform: TransformMath.CurrentGlobalMatrix(world, entity, gf.Slice(r * gStride + GlobalMatrixAt, 12)),
-                    key: new SortKeyValue(ku[kBase + SortKeyHiAt], ku[kBase + SortKeyLoAt]));
+                    key: new SortKeyValue(kCol.Get(SortKeyHi, r), kCol.Get(SortKeyLo, r)));
             }
         }
     }
@@ -939,20 +843,13 @@ public static class SpritePlugin
                         continue;
                     }
                     var ents = chunk.Entities;
-                    var spu = spCol.Words;
-                    var spf = spCol.Floats;
                     var gf = gCol.Floats;
-                    var ku = kCol.Words;
-                    var vu = vCol.Words;
-                    var spStride = spCol.StrideWords;
                     var gStride = gCol.StrideWords;
-                    var kStride = kCol.StrideWords;
-                    var vStride = vCol.StrideWords;
 
                     for (var r = slice.From; r < slice.To; r++)
                     {
                         var entity = ents[r];
-                        if (!VisibilityComponents.Drawn(vu[r * vStride + VisStateAt], hidden, entity))
+                        if (!VisibilityComponents.Drawn(vCol, r, hidden, entity))
                         {
                             if (pool.TryGetSlot(entity, out _))
                                 deferred.Add(new SpriteExtractScratch.DeferredOp(chunk, r, IsFree: true));
@@ -964,14 +861,12 @@ public static class SpritePlugin
                             continue;
                         }
 
-                        var spBase = r * spStride;
-                        var kBase = r * kStride;
-                        var isImage = spu[spBase + SpriteSourceAt] == 1u;
-                        var texture = spu[spBase + SpriteTextureAt];
+                        var isImage = spCol.Get(SpriteComponents.SpriteSource, r) == 1u;
+                        var texture = spCol.Get(SpriteComponents.SpriteTexture, r);
                         uint resolvedTex;
                         if (isImage)
                         {
-                            var img = spu[spBase + SpriteImageAt];
+                            var img = spCol.Get(SpriteComponents.SpriteImage, r);
                             if (!hasLastImg || img != lastImg)
                             {
                                 lastImg = img;
@@ -991,7 +886,7 @@ public static class SpritePlugin
                             resolvedTex = lastTexHandle;
                         }
 
-                        var matHandle = spu[spBase + SpriteMaterialAt];
+                        var matHandle = spCol.Get(SpriteComponents.SpriteMaterial, r);
                         if (!hasLastMat || matHandle != lastMat)
                         {
                             lastMat = matHandle;
@@ -1005,11 +900,9 @@ public static class SpritePlugin
                             hasLastBucket = true;
                         }
 
-                        var rectWords = spu.Slice(spBase + SpriteRectAt, 4);
-                        var sizeW = spf[spBase + SpriteSizeAt];
-                        var sizeH = spf[spBase + SpriteSizeAt + 1];
-                        float sw, sh;
-                        if (sizeW == 0f && sizeH == 0f)
+                        var rect = spCol.Get(SpriteComponents.SpriteRect, r);
+                        var size = spCol.Get(SpriteComponents.SpriteSize, r);
+                        if (size == Vector2.Zero)
                         {
                             if (!hasLastTexSize || texture != lastTexSizeKey)
                             {
@@ -1017,27 +910,17 @@ public static class SpritePlugin
                                 lastTexSizeKey = texture;
                                 hasLastTexSize = true;
                             }
-                            sw = lastTexW * BitConverter.UInt32BitsToSingle(rectWords[2] ^ SpriteRectMask[2]);
-                            sh = lastTexH * BitConverter.UInt32BitsToSingle(rectWords[3] ^ SpriteRectMask[3]);
-                        }
-                        else
-                        {
-                            sw = sizeW != 0f ? sizeW : 0f;
-                            sh = sizeH != 0f ? sizeH : 0f;
+                            size = new Vector2(lastTexW * rect.Z, lastTexH * rect.W);
                         }
 
                         if (pool.WriteRecordWords(
                             slot,
                             resolvedTexture: resolvedTex,
-                            rectWords: rectWords,
-                            rectMask: SpriteRectMask,
-                            colorWords: spu.Slice(spBase + SpriteColorAt, 4),
-                            colorMask: SpriteColorMask,
-                            resolvedSizeW: sw,
-                            resolvedSizeH: sh,
-                            anchorWords: spu.Slice(spBase + SpriteAnchorAt, 2),
-                            anchorMask: SpriteAnchorMask,
-                            flags: spu[spBase + SpriteFlagsAt],
+                            rect: rect,
+                            color: spCol.Get(SpriteComponents.SpriteColor, r),
+                            resolvedSize: size,
+                            anchor: spCol.Get(SpriteComponents.SpriteAnchor, r),
+                            flags: spCol.Get(SpriteComponents.SpriteFlags, r),
                             resolvedMaterial: lastMatSlot,
                             transform: TransformMath.CurrentGlobalMatrix(world, entity, gf.Slice(r * gStride + GlobalMatrixAt, 12))))
                         {
@@ -1060,7 +943,7 @@ public static class SpritePlugin
                             }
                         }
 
-                        var key = new SortKeyValue(ku[kBase + SortKeyHiAt], ku[kBase + SortKeyLoAt]);
+                        var key = new SortKeyValue(kCol.Get(SortKeyHi, r), kCol.Get(SortKeyLo, r));
                         if (sorted.WriteEntryUnchecked(slot, key, lastBucket))
                         {
                             var cw = slot >>> 5;
@@ -1134,50 +1017,33 @@ public static class SpritePlugin
                     {
                         continue;
                     }
-                    var spu = spCol.Words;
-                    var spf = spCol.Floats;
                     var gf = gCol.Floats;
-                    var ku = kCol.Words;
-                    var spBase = r * spCol.StrideWords;
-                    var kBase = r * kCol.StrideWords;
-                    var isImage = spu[spBase + SpriteSourceAt] == 1u;
-                    var texture = spu[spBase + SpriteTextureAt];
+                    var isImage = spCol.Get(SpriteComponents.SpriteSource, r) == 1u;
+                    var texture = spCol.Get(SpriteComponents.SpriteTexture, r);
                     var resolvedTex = isImage
-                        ? scratch.ResolveImg(spu[spBase + SpriteImageAt], imgFn)
+                        ? scratch.ResolveImg(spCol.Get(SpriteComponents.SpriteImage, r), imgFn)
                         : scratch.ResolveTex(texture, texFn);
-                    var resolvedMat = scratch.ResolveMat(spu[spBase + SpriteMaterialAt], matFn);
+                    var resolvedMat = scratch.ResolveMat(spCol.Get(SpriteComponents.SpriteMaterial, r), matFn);
                     var resolvedBucket = scratch.ResolveBucket(resolvedMat, bucketFn);
-                    var rectWords = spu.Slice(spBase + SpriteRectAt, 4);
-                    var sizeW = spf[spBase + SpriteSizeAt];
-                    var sizeH = spf[spBase + SpriteSizeAt + 1];
-                    float sw, sh;
-                    if (sizeW == 0f && sizeH == 0f)
+                    var rect = spCol.Get(SpriteComponents.SpriteRect, r);
+                    var size = spCol.Get(SpriteComponents.SpriteSize, r);
+                    if (size == Vector2.Zero)
                     {
                         var (tw, th) = scratch.ResolveTexSize(texture, texSizeFn);
-                        sw = tw * BitConverter.UInt32BitsToSingle(rectWords[2] ^ SpriteRectMask[2]);
-                        sh = th * BitConverter.UInt32BitsToSingle(rectWords[3] ^ SpriteRectMask[3]);
-                    }
-                    else
-                    {
-                        sw = sizeW != 0f ? sizeW : 0f;
-                        sh = sizeH != 0f ? sizeH : 0f;
+                        size = new Vector2(tw * rect.Z, th * rect.W);
                     }
                     pool.WriteRaw(
                         entity,
                         resolvedTexture: resolvedTex,
-                        rectWords: rectWords,
-                        rectMask: SpriteRectMask,
-                        colorWords: spu.Slice(spBase + SpriteColorAt, 4),
-                        colorMask: SpriteColorMask,
-                        resolvedSizeW: sw,
-                        resolvedSizeH: sh,
-                        anchorWords: spu.Slice(spBase + SpriteAnchorAt, 2),
-                        anchorMask: SpriteAnchorMask,
-                        flags: spu[spBase + SpriteFlagsAt],
+                        rect: rect,
+                        color: spCol.Get(SpriteComponents.SpriteColor, r),
+                        resolvedSize: size,
+                        anchor: spCol.Get(SpriteComponents.SpriteAnchor, r),
+                        flags: spCol.Get(SpriteComponents.SpriteFlags, r),
                         resolvedMaterial: resolvedMat,
                         resolvedBucket: resolvedBucket,
                         transform: TransformMath.CurrentGlobalMatrix(world, entity, gf.Slice(r * gCol.StrideWords + GlobalMatrixAt, 12)),
-                        key: new SortKeyValue(ku[kBase + SortKeyHiAt], ku[kBase + SortKeyLoAt]));
+                        key: new SortKeyValue(kCol.Get(SortKeyHi, r), kCol.Get(SortKeyLo, r)));
                 }
             }
         }
