@@ -2654,7 +2654,7 @@ public sealed class ViewportPanel : IEditorPanel
         if (view == "perspective")
         {
             if (cam.Projection == CameraProjection.Perspective) return;
-            SetCamera(_focused, cell.PerspectiveBackup ?? cam with { Projection = CameraProjection.Perspective });
+            SetCamera(_focused, (cell.PerspectiveBackup ?? cam with { Projection = CameraProjection.Perspective }) with { Speed = cam.Speed });
             cell.PerspectiveBackup = null;
             return;
         }
