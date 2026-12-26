@@ -403,7 +403,7 @@ Selection 是 Editor App 里按 SceneId 存的有序集合，最后选中的是 
   - 单击：`render.pick`；命中的 Entity 若在某个 Scene Instance 的子树里，提升为那个 Scene Instance 的根（"改了也会丢"已不成立：子树成员的改动记入 Scene Overrides，见 ADR-0079）；双击子树里的部件进入这个 Scene Instance 并选中部件，之后的单击与框选直接选部件，直到 Selection 里不再有它的部件；无修饰替换，Shift 加入（已在选择里则改成 Active），Ctrl 切换；点空处无修饰时清空。
   - 框选：替换 / Shift 加入 / Ctrl 减去；只选可见的（矩形里至少有一个可见像素），经新的 `render.pick_rect`；Active 若仍在选择里就保持，否则取结果的第一个。框画在 Editor 界面里：1 px `accent.base` 边加 `accent.muted` 底。
   - 悬停预选：选择工具或指针不在 Gizmo 上时，每帧至多一次 `render.pick`，单击会选中的对象画 `viewport.hover` 轮廓。Scene Instance 的轮廓与按 F 的取景都含它的全部部件。
-  - Scene Instance 的部件不能删除（结构由它的 Scene 决定）：Delete 保留它们的选中状态，并在状态栏说明原因。
+  - Scene Instance 的部件不能删除（结构由它的 Scene 决定）：Delete 保留它们的选中状态，并在状态栏说明原因。也不能改名（名字同样由它的 Scene 决定）：菜单与 Palette 里 `entity.rename` 不可用并给原因，按 F2 在状态栏说明。
   - 指针位置只在一处换算成画面像素（取整，超出画面的点不拾取）；拖动 Gizmo 与框选时指针可以离开画面，框选取画面内的部分。
 - **同步**：Hierarchy 与 Viewport 读同一个 Selection。在视口里选中时，Hierarchy 展开 Active Entity 的祖先，若它不在可见范围就 `scrollIntoView(id, "center")`；在 Hierarchy 里选中时视口相机不动（要看就按 F）。视口里三种轮廓分三层下发（新的 `render.set_highlight` 图层）：`hover`（`viewport.hover`）、`selection`（`viewport.selection`）、`active`（`viewport.active`），后者压前者。
 - **别处的删除**：Change Feed 报告 Entity 被删时（agent、另一个客户端），它从 Selection 里静默移除。
