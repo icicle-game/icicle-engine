@@ -864,13 +864,6 @@ public sealed class ExtractHotPathGpuTests
         public Func<string, RgbaImage, Task> WriteImageAsync => (_, _) => Task.CompletedTask;
     }
 
-    private static async Task<JsonNode?> CallRpcAsync(App app, string methodId, JsonObject? parameters = null)
-    {
-        var entry = app.Registry.GetEntry(InspectionMethodDefinition.Kind, methodId)
-            ?? throw new InvalidOperationException($"RPC method \"{methodId}\" is not registered.");
-        return await entry.Value.InvokeAsync(parameters ?? new JsonObject(), new InspectionContext(app, new InspectionConnection()));
-    }
-
     private static BakedTexture SolidTexture(byte r, byte g, byte b)
     {
         var bytes = new byte[4 * 4 * 4];
@@ -1019,7 +1012,7 @@ public sealed class ExtractHotPathGpuTests
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: host));
         await app.StartAsync();
         try
         {

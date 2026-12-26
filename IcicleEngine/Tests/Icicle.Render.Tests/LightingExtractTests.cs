@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Icicle.Core;
+using Icicle.Core.Protocol;
 using Icicle.Render.Extract;
 using Icicle.Render.Gi;
 using Icicle.Render.OpaqueGeometry;
@@ -10,7 +11,7 @@ namespace Icicle.Render.Tests;
 public sealed class LightingExtractTests
 {
     private static App CreateApp() => App.Create(new AppOptions(
-        Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, VisibilityPlugin.Plugin, LightingPlugin.Plugin],
+        Plugins: [InspectionPlugin.Instance, TransformPlugin.Instance, VolumePlugin.Instance, VisibilityPlugin.Plugin, LightingPlugin.Plugin],
         Host: new MinimalCpuHost()));
 
     [Fact]
@@ -310,10 +311,7 @@ public sealed class LightingExtractTests
         Assert.Same(before, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting));
         Assert.Equal(rev, world.Revision);
 
-        var infoMethod = app.Registry.GetEntry(Icicle.Core.Protocol.InspectionMethodDefinition.Kind, "render.lighting_info")!.Value;
-        var info = (System.Text.Json.Nodes.JsonObject?)await infoMethod.InvokeAsync(
-            new System.Text.Json.Nodes.JsonObject(),
-            new Icicle.Core.Protocol.InspectionContext(app, new Icicle.Core.Protocol.InspectionConnection()));
+        var info = await CallRpcAsync(app, "render.lighting_info");
         var pp = info!["postProcess"]!.AsObject();
         Assert.True(pp["autoExposure"]!.GetValue<bool>());
         Assert.Equal(-3f, pp["autoExposureMinEv"]!.GetValue<float>(), 5);
@@ -351,10 +349,7 @@ public sealed class LightingExtractTests
         Assert.Same(before, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting));
         Assert.Equal(rev, world.Revision);
 
-        var infoMethod = app.Registry.GetEntry(Icicle.Core.Protocol.InspectionMethodDefinition.Kind, "render.lighting_info")!.Value;
-        var info = (System.Text.Json.Nodes.JsonObject?)await infoMethod.InvokeAsync(
-            new System.Text.Json.Nodes.JsonObject(),
-            new Icicle.Core.Protocol.InspectionContext(app, new Icicle.Core.Protocol.InspectionConnection()));
+        var info = await CallRpcAsync(app, "render.lighting_info");
         var pp = info!["postProcess"]!.AsObject();
         Assert.True(pp["aoEnabled"]!.GetValue<bool>());
         Assert.Equal(1.25f, pp["aoRadius"]!.GetValue<float>(), 5);

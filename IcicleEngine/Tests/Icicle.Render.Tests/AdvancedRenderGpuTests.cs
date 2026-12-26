@@ -63,20 +63,13 @@ public sealed class AdvancedRenderGpuTests
         };
     }
 
-    private static async Task<JsonNode?> CallRpcAsync(App app, string methodId, JsonObject? parameters = null)
-    {
-        var entry = app.Registry.GetEntry(InspectionMethodDefinition.Kind, methodId)
-            ?? throw new InvalidOperationException($"RPC method \"{methodId}\" is not registered.");
-        return await entry.Value.InvokeAsync(parameters ?? new JsonObject(), new InspectionContext(app, new InspectionConnection()));
-    }
-
     [Fact]
     public async Task VisibilityBufferRendersCubeMatchingForwardPlusCenterHit()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -148,7 +141,7 @@ public sealed class AdvancedRenderGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -218,7 +211,7 @@ public sealed class AdvancedRenderGpuTests
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu) { Upscaler = new FailingNativeUpscaler(failCreate) };
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: host));
         await app.StartAsync();
         try
         {
@@ -250,7 +243,7 @@ public sealed class AdvancedRenderGpuTests
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: host));
         await app.StartAsync();
         try
         {
@@ -319,7 +312,7 @@ public sealed class AdvancedRenderGpuTests
     public async Task IdleEditModeGiSceneAsksForFramesUntilDdgiHistoryConvergesThenStops_AndAnyChangeRestartsTheCount()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default, GiPlugin.Plugin], Host: new TestGpuHost(gpu), Mode: AppMode.Edit));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, GiPlugin.Plugin], Host: new TestGpuHost(gpu), Mode: AppMode.Edit));
         await app.StartAsync();
         try
         {
@@ -396,7 +389,7 @@ public sealed class AdvancedRenderGpuTests
     public async Task IdleEditModeViewWithTemporalUpscalingAsksForOneFullJitterCycleThenStops()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new TestGpuHost(gpu), Mode: AppMode.Edit));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: new TestGpuHost(gpu), Mode: AppMode.Edit));
         await app.StartAsync();
         try
         {
@@ -431,7 +424,7 @@ public sealed class AdvancedRenderGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [RenderPlugins.Default, GiPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, GiPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -500,7 +493,7 @@ public sealed class AdvancedRenderGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [RenderPlugins.Default],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default],
             Host: host));
         await app.StartAsync();
         try
@@ -601,7 +594,7 @@ public sealed class AdvancedRenderGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [RenderPlugins.Default],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default],
             Host: host));
         await app.StartAsync();
         try
@@ -744,7 +737,7 @@ public sealed class AdvancedRenderGpuTests
     public async Task PlayingParticlePreviewInEditModeAsksForTheNextFrameOnEveryFrame()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new TestGpuHost(gpu), Mode: AppMode.Edit));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: new TestGpuHost(gpu), Mode: AppMode.Edit));
         await app.StartAsync();
         try
         {
@@ -789,7 +782,7 @@ public sealed class AdvancedRenderGpuTests
     public async Task ParticleEffectSwitchFromRibbonToBillboardOfSameCapacityRestartsEmitterCounters()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new TestGpuHost(gpu)));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: new TestGpuHost(gpu)));
         await app.StartAsync();
         try
         {
@@ -1293,7 +1286,7 @@ public sealed class AdvancedRenderGpuTests
 
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default, capturePlugin], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, capturePlugin], Host: host));
         await app.StartAsync();
         try
         {
@@ -1499,7 +1492,7 @@ public sealed class AdvancedRenderGpuTests
 
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default, capturePlugin], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, capturePlugin], Host: host));
         await app.StartAsync();
         try
         {
@@ -1592,7 +1585,7 @@ public sealed class AdvancedRenderGpuTests
     public async Task RigidOnlySceneWithUpscalingEmitsZeroDeformMotionPasses()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new TestGpuHost(gpu)));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: new TestGpuHost(gpu)));
         await app.StartAsync();
         try
         {

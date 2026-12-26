@@ -36,7 +36,7 @@ public sealed class LightmapBakeSceneTests
         public static async Task<Stage> CreateAsync(params ShadingModelDefinition[] models)
         {
             var app = App.Create(new AppOptions(
-                Plugins: [RenderPlugins.Default, new PluginDefinition("test.models", register: [.. models])],
+                Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, new PluginDefinition("test.models", register: [.. models])],
                 Host: new CpuHost()));
             await app.StartAsync();
             app.World.InsertObjectResource(SceneLightingResources.SceneLighting, new Lighting([0f, 1f, 0f], [0f, 0f, 0f], [0f, 0f, 0f], [0f, 0f, 0f]));
@@ -61,18 +61,15 @@ public sealed class LightmapBakeSceneTests
         public async Task<Vector3> BakeFloorAsync(bool direct, int bounces = 0, bool step = true)
         {
             if (step) App.Step(1.0 / 60.0);
-            var bake = App.Registry.GetEntry(InspectionMethodDefinition.Kind, "lightmap.bake")!.Value;
-            await bake.InvokeAsync(
-                new JsonObject
-                {
-                    ["atlasSize"] = 64,
-                    ["texelsPerUnit"] = 8,
-                    ["samples"] = 32,
-                    ["bounces"] = bounces,
-                    ["bakeDirect"] = direct,
-                    ["denoise"] = false,
-                },
-                new InspectionContext(App, new InspectionConnection()));
+            await CallRpcAsync(App, "lightmap.bake", new JsonObject
+            {
+                ["atlasSize"] = 64,
+                ["texelsPerUnit"] = 8,
+                ["samples"] = 32,
+                ["bounces"] = bounces,
+                ["bakeDirect"] = direct,
+                ["denoise"] = false,
+            });
             var rec = World.Get(Floor, LightmapPlugin.BakedLightmap)!;
             var st = (float[])rec["st"]!;
             var atlas = World.GetObjectResource<LightmapRuntimeStore>(LightmapPlugin.RuntimeResource)!.Atlases[(int)(uint)rec["atlas"]!];
