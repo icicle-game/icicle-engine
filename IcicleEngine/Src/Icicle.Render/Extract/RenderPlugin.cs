@@ -615,7 +615,7 @@ public static partial class RenderPlugin
 
     public static InspectionMethodDefinition FrameStatsMethod { get; } = InspectionMethodDefinition.DefineSync(
         "render.frame_stats",
-        "Frame rate and GPU frame time over the last second of window frames, live GPU buffer and texture memory (estimated), and Capability Tier.",
+        "Frame rate and GPU frame time over the last second of window frames, or gpuUnavailable when there is none (unsupported or no_samples), live GPU buffer and texture memory (estimated), and Capability Tier.",
         InspectionEffect.Read,
         new JsonObject { ["type"] = "object", ["additionalProperties"] = false },
         new JsonObject { ["type"] = "object" },
@@ -633,6 +633,7 @@ public static partial class RenderPlugin
             };
             if (s.RequestedFps is double rf) obj["requestedFps"] = rf;
             if (s.GpuFrameMs is double gt) obj["gpuFrameMs"] = gt;
+            if (s.GpuUnavailable is { } why) obj["gpuUnavailable"] = why == GpuUnavailableReason.Unsupported ? "unsupported" : "no_samples";
             var memory = state.Session.Stats();
             obj["gpuMemory"] = new JsonObject
             {

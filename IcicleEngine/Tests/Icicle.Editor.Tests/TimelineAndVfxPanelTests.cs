@@ -166,6 +166,7 @@ public sealed class TimelineAndVfxPanelTests
             var parameters = req["params"] as JsonObject;
             try
             {
+                CorePanelTestHarness.EngineSchemas.Check(method, parameters);
                 var result = await handler(method, parameters);
                 return (string?)new JsonObject
                 {

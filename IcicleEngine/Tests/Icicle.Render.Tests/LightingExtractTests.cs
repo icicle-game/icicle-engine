@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Icicle.Core;
 using Icicle.Render.Extract;
 using Icicle.Render.OpaqueGeometry;
@@ -72,30 +73,21 @@ public sealed class LightingExtractTests
         Assert.Equal(1f, extracted.PostProcess.AoIntensity);
         Assert.Equal(1.5f, extracted.PostProcess.AoPower);
 
-        // Dynamic lights (point + spot) match PackLightBuffer byte-for-byte.
+        // Dynamic lights (point + spot), by Entity.
         Assert.Equal(2, extracted.LightCount);
-        var expected = new List<(ulong Entity, PackedLight Light)>
+        Assert.True(point.Raw < spot.Raw);
+        AssertRecord(extracted.Lights, 0, [0f, 0f, 0f, 10f, 0f, -1f, 0f, 1f, 10f, 10f, 10f, 1f, 1f, 0f, 0f, 0f]);
+        AssertRecord(extracted.Lights, 1, [0f, 0f, 0f, 15f, 0f, 0f, -1f, 2f, 20f, 20f, 20f, MathF.Cos(0.35f), MathF.Cos(0.55f), 0f, 0f, 0f]);
+    }
+
+    /// <summary>One 64-byte record: position, range | direction, kind | color, cos(inner) | cos(outer), shadow slot, bias, span.</summary>
+    private static void AssertRecord(byte[] lights, int index, float[] expected)
+    {
+        for (var i = 0; i < 16; i++)
         {
-            (point.Raw, new PackedLight(
-                LightingComponents.KindPoint,
-                Vector3.Zero,
-                10f,
-                -Vector3.UnitY,
-                new Vector3(10f, 10f, 10f),
-                1f,
-                1f)),
-            (spot.Raw, new PackedLight(
-                LightingComponents.KindSpot,
-                Vector3.Zero,
-                15f,
-                -Vector3.UnitZ,
-                new Vector3(20f, 20f, 20f),
-                MathF.Cos(0.35f),
-                MathF.Cos(0.55f))),
-        };
-        expected.Sort(static (a, b) => a.Entity.CompareTo(b.Entity));
-        var expectedBytes = LightingComponents.PackLightBuffer(expected.Select(static x => x.Light).ToArray());
-        Assert.Equal(expectedBytes, extracted.Lights);
+            var actual = BitConverter.ToSingle(lights, 16 + index * 64 + i * 4);
+            Assert.True(MathF.Abs(expected[i] - actual) < 1e-5f, $"Light {index}, float {i}: expected {expected[i]}, got {actual}.");
+        }
     }
 
     [Fact]
@@ -226,35 +218,24 @@ public sealed class LightingExtractTests
         Assert.Equal(120f, extracted.ShadowDistance);
 
         Assert.Equal(3, extracted.LightCount);
-        var expected = new List<(ulong Entity, PackedLight Light)>
+        Assert.True(dirExtra.Raw < point.Raw && point.Raw < spot.Raw);
+        AssertRecord(extracted.Lights, 0, [0f, 0f, 0f, 0f, dirExtraToward.X, dirExtraToward.Y, dirExtraToward.Z, 0f, 0.4f, 0.8f, 1.6f, 1f, 1f, 0f, 0f, 0f]);
+        AssertRecord(extracted.Lights, 1, [3f, 4f, -5f, 25f, 0f, -1f, 0f, 1f, 4f, 8f, 2f, 1f, 1f, 0f, 0f, 0f]);
+        AssertRecord(extracted.Lights, 2, [-2f, 6f, 1f, 18f, spotEmit.X, spotEmit.Y, spotEmit.Z, 2f, 12f, 2.4f, 1.2f, MathF.Cos(0.4f), MathF.Cos(0.4f + 1e-4f), 0f, 0f, 0f]);
+
+        // The bake reads the same lights, the sun first.
+        var baked = LightingComponents.ReadIllumination(world, viewpoint: null).Lights;
+        Assert.Equal(dirPrimary.Raw, baked[0].Entity);
+        Assert.Equal(extracted.LightCount, baked.Count - 1);
+        for (var i = 1; i < baked.Count; i++)
         {
-            (dirExtra.Raw, new PackedLight(
-                LightingComponents.KindDirectional,
-                Vector3.Zero,
-                0f,
-                dirExtraToward,
-                new Vector3(0.4f, 0.8f, 1.6f),
-                1f,
-                1f)),
-            (point.Raw, new PackedLight(
-                LightingComponents.KindPoint,
-                new Vector3(3f, 4f, -5f),
-                25f,
-                -Vector3.UnitY,
-                new Vector3(4f, 8f, 2f),
-                1f,
-                1f)),
-            (spot.Raw, new PackedLight(
-                LightingComponents.KindSpot,
-                new Vector3(-2f, 6f, 1f),
-                18f,
-                spotEmit,
-                new Vector3(12f, 2.4f, 1.2f),
-                MathF.Cos(0.4f),
-                MathF.Cos(0.4f + 1e-4f))),
-        };
-        expected.Sort(static (a, b) => a.Entity.CompareTo(b.Entity));
-        Assert.Equal(LightingComponents.PackLightBuffer(expected.Select(static x => x.Light).ToArray()), extracted.Lights);
+            var l = baked[i];
+            AssertRecord(extracted.Lights, i - 1,
+            [
+                l.Position.X, l.Position.Y, l.Position.Z, l.Range, l.Direction.X, l.Direction.Y, l.Direction.Z, l.Kind,
+                l.Color.X, l.Color.Y, l.Color.Z, l.CosInner, l.CosOuter, 0f, 0f, 0f,
+            ]);
+        }
 
         // Blended Sky (w = 0.5 => selects volume mode Solid, averages zenith [0.1,0.2,0.3] and [0.9,0.8,0.7] => [0.5,0.5,0.5]).
         Assert.NotNull(extracted.Sky);
@@ -390,36 +371,27 @@ public sealed class LightingExtractTests
     }
 
     [Fact]
-    public void PackLightBufferNormalizesSpotAndDirectionalDirectionsWithZeroFallback()
+    public async Task ScaledAndFlattenedLightsKeepUnitDirections()
     {
-        var bytes = LightingComponents.PackLightBuffer(
-        [
-            new PackedLight(LightingComponents.KindSpot, Vector3.Zero, 10f, new Vector3(0f, -3f, 4f), Vector3.One, 0.9f, 0.8f),
-            new PackedLight(LightingComponents.KindSpot, Vector3.Zero, 10f, Vector3.Zero, Vector3.One, 0.9f, 0.8f),
-            new PackedLight(LightingComponents.KindDirectional, Vector3.Zero, 0f, new Vector3(3f, 4f, 0f), Vector3.One, 1f, 1f),
-            new PackedLight(LightingComponents.KindDirectional, Vector3.Zero, 0f, Vector3.Zero, Vector3.One, 1f, 1f),
-        ]);
+        await using var app = CreateApp();
+        await app.StartAsync();
+        ComponentInit Scaled(float z) => CoreComponents.Transform.Init(
+            ("rotation", new[] { MathF.Sin(MathF.PI / 4f), 0f, 0f, MathF.Cos(MathF.PI / 4f) }),
+            ("scale", new[] { 1f, 1f, z }));
+        app.World.Spawn(LightingComponents.DirectionalLight.Init());
+        app.World.Spawn(Scaled(5f), LightingComponents.DirectionalLight.Init());
+        app.World.Spawn(Scaled(0f), LightingComponents.DirectionalLight.Init());
+        app.World.Spawn(Scaled(5f), LightingComponents.SpotLight.Init());
+        app.World.Spawn(Scaled(0f), LightingComponents.SpotLight.Init());
+        app.Step(1.0 / 60.0);
 
-        static Vector3 DirAt(byte[] buf, int i)
-        {
-            var off = 16 + i * 64 + 16;
-            return new Vector3(
-                BitConverter.ToSingle(buf, off),
-                BitConverter.ToSingle(buf, off + 4),
-                BitConverter.ToSingle(buf, off + 8));
-        }
-
-        var s0 = DirAt(bytes, 0);
-        Assert.Equal(0f, s0.X, 5);
-        Assert.Equal(-0.6f, s0.Y, 5);
-        Assert.Equal(0.8f, s0.Z, 5);
-        Assert.Equal(-Vector3.UnitY, DirAt(bytes, 1));
-
-        var d0 = DirAt(bytes, 2);
-        Assert.Equal(0.6f, d0.X, 5);
-        Assert.Equal(0.8f, d0.Y, 5);
-        Assert.Equal(0f, d0.Z, 5);
-        Assert.Equal(Vector3.UnitY, DirAt(bytes, 3));
+        var lights = LightingComponents.ExtractFromWorld(app.World).Lights;
+        Vector3 DirAt(int i) => new(MemoryMarshal.Cast<byte, float>(lights.AsSpan(16 + i * 64 + 16, 12)));
+        // Local +Z, turned 90 degrees about X, points down; a light scaled flat has no direction and gets the default one.
+        Assert.True(Vector3.Distance(-Vector3.UnitY, DirAt(0)) < 1e-5f, $"{DirAt(0)}");
+        Assert.Equal(Vector3.UnitY, DirAt(1));
+        Assert.True(Vector3.Distance(Vector3.UnitY, DirAt(2)) < 1e-5f, $"{DirAt(2)}");
+        Assert.Equal(-Vector3.UnitY, DirAt(3));
     }
 
     [Fact]

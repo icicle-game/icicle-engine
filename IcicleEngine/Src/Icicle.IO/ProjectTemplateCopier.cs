@@ -254,10 +254,7 @@ public static class ProjectTemplateCopier
         sb.AppendLine("<Project Sdk=\"Microsoft.NET.Sdk\">");
         sb.AppendLine("  <PropertyGroup>");
         sb.AppendLine("    <TargetFramework>net11.0</TargetFramework>");
-        sb.AppendLine("    <LangVersion>latest</LangVersion>");
-        sb.AppendLine("    <Nullable>enable</Nullable>");
-        sb.AppendLine("    <ImplicitUsings>enable</ImplicitUsings>");
-        sb.AppendLine("    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>");
+        sb.AppendLine(GameCompileSettings.MsBuildProperties);
         sb.AppendLine("    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>");
         if (repoRoot is not null)
         {

@@ -503,6 +503,92 @@ public sealed class TranslucentGpuTests
         }
     }
 
+    /// <summary>A quad whose bind-pose vertices sit 20 units left of its Entity, with a Joint that brings them back to it.</summary>
+    private static void SpawnShiftedSkinnedQuad(App app, MaterialData material, params float[] at)
+    {
+        var quad = Primitives.CreateQuad(2.5f, 2.5f);
+        var positions = (float[])quad.Positions.Clone();
+        for (var i = 0; i < positions.Length; i += 3) positions[i] -= 20f;
+        var bounds = (float[])quad.Bounds.Clone();
+        bounds[0] -= 20f;
+        bounds[3] -= 20f;
+        var clusterBounds = (float[])quad.ClusterBounds.Clone();
+        for (var i = 0; i < clusterBounds.Length; i += 4) clusterBounds[i] -= 20f;
+        var vCount = positions.Length / 3;
+        var ibm = new float[16];
+        ibm[0] = ibm[5] = ibm[10] = ibm[15] = 1f;
+        var weights = new ushort[vCount * 4];
+        for (var v = 0; v < vCount; v++) weights[v * 4] = 65535;
+        var baked = BakedMesh.FromMeshData(quad with { Positions = positions, Bounds = bounds, ClusterBounds = clusterBounds }) with
+        {
+            Skin = new BakedSkin { Joints = ["j0"], InverseBindMatrices = ibm, SkeletonIndices = [0u] },
+            Joints = new ushort[vCount * 4],
+            Weights = weights,
+        };
+        float[] origin = at.Length == 3 ? at : [0f, 0f, 0f];
+        var skeleton = app.World.Spawn(
+            AnimationComponents.Skeleton.Init(),
+            CoreComponents.Transform.Init(("translation", origin)));
+        app.World.Spawn(
+            AnimationComponents.Joint.Init(("skeleton", skeleton), ("index", 0u)),
+            CoreComponents.Transform.Init(("translation", new[] { origin[0] + 20f, origin[1], origin[2] })));
+        app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", origin)),
+            MeshRendererComponents.MeshRenderer.Init(
+                ("mesh", app.Assets.Create("icicle.mesh:shifted_skinned_quad", baked)),
+                ("material", app.Assets.Create("icicle.material:shifted_skinned_quad", material))),
+            AnimationComponents.SkinnedMesh.Init(("skeleton", skeleton)));
+    }
+
+    private static MaterialData ImageMaterial(AlphaMode alphaMode) => MaterialData.Create(
+        BuiltInShadingModels.Unlit,
+        new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorTexture"] = JsonValue.Create("icicle.image:1") },
+        new RenderState { AlphaMode = alphaMode, DoubleSided = true });
+
+    private static void SpawnImageCamera(App app, int order) => app.World.Spawn(
+        CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 4f })),
+        CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+        CameraComponents.Camera.Init(
+            ("path", ForwardPlusRenderer.PathId), ("order", order),
+            ("target", "image"), ("image", 1u), ("width", 16u), ("height", 16u)));
+
+    [Fact]
+    public async Task ASkinnedMeshPosedIntoViewReadsTheImageTargetItsTranslucentMaterialSamples()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        await using var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new TestGpuHost(gpu)));
+        await app.StartAsync();
+        await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+        SpawnShiftedSkinnedQuad(app, ImageMaterial(AlphaMode.Blend));
+        app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 4f })),
+            CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+            CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId)));
+        SpawnImageCamera(app, order: 1);
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+        {
+            for (var i = 0; i < 3; i++) app.Step(1.0 / 60.0);
+        });
+        Assert.Contains("samples image 1", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ASkinnedMeshCanShowTheImageOfACameraThatDoesNotSeeIt()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        await using var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new TestGpuHost(gpu)));
+        await app.StartAsync();
+        await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+        SpawnShiftedSkinnedQuad(app, ImageMaterial(AlphaMode.Opaque), 0f, 0f, 30f);
+        SpawnImageCamera(app, order: -1);
+
+        for (var i = 0; i < 3; i++) app.Step(1.0 / 60.0);
+        await CallRpcAsync(app, "render.ready");
+        app.Step(1.0 / 60.0);
+        AssertNoFailedPipelines(app);
+    }
+
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
     [InlineData(VisibilityBufferRenderer.PathId)]
@@ -519,45 +605,13 @@ public sealed class TranslucentGpuTests
             const int size = 64;
             await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = size, ["height"] = size });
 
-            // Build a quad whose bind-pose vertices sit far off-screen at x = -20 (outside camera frustum),
-            // then skin it +20 along X into the center of the view!
-            var quad = Primitives.CreateQuad(2.5f, 2.5f);
-            var shiftedPos = (float[])quad.Positions.Clone();
-            for (var i = 0; i < shiftedPos.Length; i += 3) shiftedPos[i] -= 20f;
-            var shiftedQuad = quad with { Positions = shiftedPos };
-            var vCount = shiftedPos.Length / 3;
-            var ibm = new float[16];
-            ibm[0] = ibm[5] = ibm[10] = ibm[15] = 1f;
-            var joints = new ushort[vCount * 4];
-            var weights = new ushort[vCount * 4];
-            for (var v = 0; v < vCount; v++) weights[v * 4] = 65535;
-
-            var baked = BakedMesh.FromMeshData(shiftedQuad) with
-            {
-                Skin = new BakedSkin { Joints = ["j0"], InverseBindMatrices = ibm, SkeletonIndices = [0u] },
-                Joints = joints,
-                Weights = weights,
-            };
-            var meshH = app.Assets.Create("icicle.mesh:skinned_glass_quad", baked);
-            var matH = app.Assets.Create("icicle.material:skinned_glass_mat", MaterialData.Create(
+            SpawnShiftedSkinnedQuad(app, MaterialData.Create(
                 BuiltInShadingModels.Unlit,
                 new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
                 {
                     ["baseColorFactor"] = Vec(1.0, 0.15, 0.15, 0.65),
                 },
                 new RenderState { AlphaMode = AlphaMode.Blend, DoubleSided = true }));
-
-            var skeleton = app.World.Spawn(
-                AnimationComponents.Skeleton.Init(),
-                CoreComponents.Transform.Init());
-            app.World.Spawn(
-                AnimationComponents.Joint.Init(("skeleton", skeleton), ("index", 0u)),
-                CoreComponents.Transform.Init(("translation", new[] { 20f, 0f, 0f })));
-
-            app.World.Spawn(
-                CoreComponents.Transform.Init(),
-                MeshRendererComponents.MeshRenderer.Init(("mesh", meshH), ("material", matH)),
-                AnimationComponents.SkinnedMesh.Init(("skeleton", skeleton)));
 
             app.World.Spawn(LightingComponents.PostProcess.Init(("tonemap", "none"), ("exposure", 0f)));
             app.World.Spawn(

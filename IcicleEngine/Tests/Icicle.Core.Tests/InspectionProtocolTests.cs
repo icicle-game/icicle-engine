@@ -616,7 +616,7 @@ public sealed class InspectionProtocolTests
     [Fact]
     public async Task HostMethodsProtocolClientAndEndpointFileWorkCorrectly()
     {
-        Assert.Equal(16, HostMethods.StandardNames.Count);
+        Assert.Equal(14, HostMethods.StandardNames.Count);
         Assert.Equal(".icicle/endpoint.json", ProtocolClient.EndpointFileName);
 
         var ep = new EndpointFile(EndpointFile.CurrentFormat, "http://127.0.0.1:4321", ["main", "editor"]);
@@ -677,6 +677,67 @@ public sealed class InspectionProtocolTests
             timeout: TimeSpan.FromMilliseconds(30));
         var timedOut = await Assert.ThrowsAsync<IcicleError>(() => slowClient.CallAsync("app.info"));
         Assert.Equal(IcicleErrorCodes.Timeout, timedOut.Code);
+    }
+
+    [Theory]
+    [InlineData("host.set_input_focus", """{"appId":"play","window":"main","rect":{"x":10.5,"y":20,"width":640,"height":360}}""")]
+    [InlineData("host.set_input_focus", """{"appId":"editor","window":"main"}""")]
+    [InlineData("host.set_input_focus", """{"appId":null}""")]
+    [InlineData("host.import_files", """{"paths":["/tmp/hero.glb"],"folder":"assets/props"}""")]
+    [InlineData("host.window", "{}")]
+    [InlineData("host.window_control", """{"action":"start_resize","edge":"se"}""")]
+    [InlineData("host.open_code", """{"path":"src/Game.cs"}""")]
+    [InlineData("host.rebuild_app", """{"appId":"main"}""")]
+    [InlineData("host.rebuild_app", """{"appId":"main","executor":"single"}""")]
+    public async Task AHostMethodHandsWhatTheEditorSendsToTheHost(string method, string parameters)
+    {
+        var seen = new List<string>();
+        await HostRecordingInto(seen).CallAsync(method, JsonNode.Parse(parameters)!.AsObject());
+        Assert.Equal([parameters], seen);
+    }
+
+    [Theory]
+    [InlineData("host.set_input_focus", """{"appId":"play"}""", "window")]
+    [InlineData("host.set_input_focus", """{"appId":null,"window":"main"}""", "window")]
+    [InlineData("host.set_input_focus", """{"appId":null,"rect":{"x":0,"y":0,"width":1,"height":1}}""", "rect")]
+    [InlineData("host.set_input_focus", """{"appId":"play","window":"main","rect":{"x":0,"y":0,"width":1}}""", "rect.height")]
+    [InlineData("host.import_files", """{"paths":["/tmp/hero.glb"]}""", "folder")]
+    [InlineData("host.import_files", """{"paths":["/tmp/hero.glb"],"destination":"assets"}""", "destination")]
+    [InlineData("host.window", """{"appId":"main"}""", "appId")]
+    [InlineData("host.window_control", """{"action":"minimize","window":"main"}""", "window")]
+    [InlineData("host.window_control", """{"action":"start_resize","edge":"corner"}""", "edge")]
+    [InlineData("host.open_code", """{"path":"src/Game.cs","line":3}""", "line")]
+    [InlineData("host.rebuild_app", """{"appId":"main","executor":"fast"}""", "executor")]
+    [InlineData("host.create_app", """{"appId":"play","mode":"play","executor":{"module":"a","export":"b"}}""", "executor")]
+    public async Task AHostMethodRefusesAParamTheHostWouldNotRead(string method, string parameters, string path)
+    {
+        var seen = new List<string>();
+        var refused = await Assert.ThrowsAsync<IcicleError>(() =>
+            HostRecordingInto(seen).CallAsync(method, JsonNode.Parse(parameters)!.AsObject()));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, refused.Code);
+        Assert.Contains($"\"{path}\"", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(seen);
+    }
+
+    private static ProtocolClient HostRecordingInto(List<string> seen)
+    {
+        ValueTask<JsonNode?> Take(JsonObject p)
+        {
+            seen.Add(p.ToJsonString());
+            return ValueTask.FromResult<JsonNode?>(null);
+        }
+        return new ProtocolClient(HostMethods.ServeHost(HostMethods.Create(new HostHandlers
+        {
+            Apps = Take,
+            Project = Take,
+            CreateApp = Take,
+            RebuildApp = Take,
+            Window = Take,
+            WindowControl = Take,
+            SetInputFocus = Take,
+            ImportFiles = Take,
+            OpenCode = Take,
+        }), app: null));
     }
 
     [Fact]

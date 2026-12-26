@@ -142,9 +142,10 @@ public sealed class AnimGraphPanel : IEditorPanel
             var value = apply(from);
             return (from, value, set(value));
         }
-        public void Preview((T From, T Value, AnimationGraphData? Graph) next, IUndoRecorder group)
+        public Task PreviewAsync((T From, T Value, AnimationGraphData? Graph) next, IUndoRecorder group)
         {
             if (previewDocument && next.Graph is { } graph) document.Preview(graph);
+            return Task.CompletedTask;
         }
         public async Task WriteAsync((T From, T Value, AnimationGraphData? Graph) next, IUndoRecorder group)
         {
@@ -242,6 +243,7 @@ public sealed class AnimGraphPanel : IEditorPanel
         _runtimePoll = options.Play?.Game.Poll("animgraph.poll_runtime", RuntimePollIntervalMs, ReadRuntimeAsync, ApplyRuntime);
         _gestures = new FieldGestures(
             options.Now,
+            options.Toast,
             () => _tokens?.Motion.Delay.KeyBurst ?? KeyBurstTracker.DefaultWindowMs);
 
         var documents = new AssetDocuments<AnimationGraphData>(new AssetDocumentsOptions<AnimationGraphData>(
@@ -287,6 +289,7 @@ public sealed class AnimGraphPanel : IEditorPanel
             Toast: options.Toast,
             Switching: () =>
             {
+                options.Surface()?.EndText(PanelIds.AnimGraph);
                 EditorAsync.Track(_gestures.CancelAsync(), "animgraph.cancel_gestures");
                 _activeLayer = 0;
                 _selection = Selection<string>.Empty;
@@ -739,10 +742,7 @@ public sealed class AnimGraphPanel : IEditorPanel
         }
         catch (ArgumentOutOfRangeException ex)
         {
-            _options.Toast(new EditorToast(
-                ToastKind.Error,
-                m => m.Format(I18nKeys.CommandsFailed, ("title", label(m))),
-                Detail: ex.Message));
+            _options.Toast(EditorToast.Failed(label.Invoke, ex.Message));
             return null;
         }
     }
@@ -1919,10 +1919,7 @@ public sealed class AnimGraphPanel : IEditorPanel
         }
         catch (FormatException ex)
         {
-            _options.Toast(new EditorToast(
-                ToastKind.Error,
-                m => m.Format(I18nKeys.CommandsFailed, ("title", label)),
-                Detail: ex.Message));
+            _options.Toast(EditorToast.Failed(_ => label, ex.Message));
             return null;
         }
         return set(clip);

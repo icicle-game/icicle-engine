@@ -1,0 +1,119 @@
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Core.Protocol;
+using Icicle.Render.Extract;
+
+namespace Icicle.Render.Tests;
+
+/// <summary>The Window and View methods over the protocol, on an App whose Windows exist without a GPU.</summary>
+public sealed class ViewMethodTests
+{
+    /// <summary>Params, with POSE and LENS standing for a valid transform and projection.</summary>
+    private static JsonObject Params(string json) => JsonNode.Parse(json
+        .Replace("POSE", """{"translation":[0,0,5],"rotation":[0,0,0,1]}""", StringComparison.Ordinal)
+        .Replace("LENS", """{"kind":"perspective","fovY":1.0,"near":0.1,"far":100}""", StringComparison.Ordinal))!.AsObject();
+
+    private static async Task<(App App, ProtocolClient Client)> StartAsync()
+    {
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderViewsPlugin.Plugin]));
+        await app.StartAsync();
+        app.World.GetObjectResource<RenderViews>(RenderViews.Resource)!.WindowSummariesProvider = static () =>
+            new Dictionary<string, WindowSummary>(StringComparer.Ordinal)
+            {
+                ["main"] = new(320, 180, true, false),
+                ["viewport"] = new(320, 180, true, false),
+            };
+        app.World.Spawn([
+            new ComponentInit(CoreComponents.SceneId, "eye"),
+            .. CameraComponents.Camera2d(new Dictionary<string, object?> { ["path"] = "icicle.forwardPlus" }),
+        ]);
+        app.World.Spawn(new ComponentInit(CoreComponents.SceneId, "rock"));
+        return (app, new ProtocolClient(app.Inspection!.CreateHandler()));
+    }
+
+    private static async Task<JsonObject> WindowAsync(ProtocolClient client, string id) =>
+        (await client.CallAsync("render.view_info"))!["windows"]!.AsArray().Single(w => w!["id"]!.GetValue<string>() == id)!.AsObject();
+
+    [Theory]
+    [InlineData("render.set_view_override", """{"override":{"transform":POSE,"projection":{"kind":"perspective","fovY":1.0,"far":100}}}""", "override.projection.near")]
+    [InlineData("render.set_view_override", """{"override":{"transform":POSE,"projection":{"kind":"perspective","fovY":1.0,"near":0.1}}}""", "override.projection.far")]
+    [InlineData("render.set_view_override", """{"override":{"transform":POSE,"projection":{"kind":"perspective","near":5,"far":5}}}""", "override.projection.far")]
+    [InlineData("render.set_view_override", """{"override":{"transform":POSE,"projection":{"kind":"fisheye","near":0.1,"far":100}}}""", "override.projection.kind")]
+    [InlineData("render.set_view_override", """{"override":{"transform":{"translation":[0,0],"rotation":[0,0,0,1]},"projection":LENS}}""", "override.transform.translation")]
+    [InlineData("render.set_view_override", """{"override":{"camera":"rock","transform":POSE,"projection":LENS}}""", "override.camera")]
+    [InlineData("render.set_view_override", """{"window":"viewport","override":{"camera":"eye","transform":POSE,"projection":LENS}}""", "override.camera")]
+    [InlineData("render.set_view_override", "{}", "override")]
+    [InlineData("render.set_view_mode", """{"mode":"depth","camera":"rock"}""", "camera")]
+    [InlineData("render.set_view_mode", """{"mode":"depth","window":"viewport","camera":"eye"}""", "camera")]
+    [InlineData("render.set_upscaling", """{"enabled":true,"camera":"rock"}""", "camera")]
+    [InlineData("render.set_upscaling", """{"enabled":true,"window":"viewport","camera":"eye"}""", "camera")]
+    [InlineData("render.set_upscaling", """{"enabled":true,"quality":"ultra"}""", "quality")]
+    [InlineData("render.set_upscaling", """{"enabled":true,"backend":"dsls"}""", "backend")]
+    [InlineData("render.set_upscaling", """{"backend":"tsr"}""", "enabled")]
+    [InlineData("render.set_grid", """{"grid":{"plane":"zz"}}""", "grid.plane")]
+    [InlineData("render.set_grid", """{"grid":{"plane":"xz","cell":0}}""", "grid.cell")]
+    [InlineData("render.set_grid", """{"grid":{"plane":"xz","subdivisions":1}}""", "grid.subdivisions")]
+    [InlineData("render.set_grid", """{"grid":{"plane":"xz","spacing":2}}""", "grid.spacing")]
+    [InlineData("render.set_grid", "{}", "grid")]
+    public async Task AWrongParamIsRefusedByItsPathAndChangesNothing(string method, string parameters, string path)
+    {
+        var (app, client) = await StartAsync();
+        await using var _ = app;
+        var before = (await client.CallAsync("render.view_info"))!.ToJsonString();
+
+        var refused = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync(method, Params(parameters)));
+
+        Assert.Equal(IcicleErrorCodes.InvalidParams, refused.Code);
+        Assert.Contains($"\"{path}\"", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(before, (await client.CallAsync("render.view_info"))!.ToJsonString());
+    }
+
+    [Fact]
+    public async Task TheGridIsReportedAsItWasAskedForWithItsDefaultsFilledIn()
+    {
+        var (app, client) = await StartAsync();
+        await using var _ = app;
+        Assert.Null((await WindowAsync(client, "main"))["grid"]);
+
+        await client.CallAsync("render.set_grid", Params("""{"grid":{"plane":"xy"}}"""));
+        await client.CallAsync("render.set_grid", Params("""{"window":"viewport","grid":{"plane":"yz","cell":0.5,"subdivisions":4}}"""));
+        Assert.Equal("""{"plane":"xy","cell":1,"subdivisions":10}""", (await WindowAsync(client, "main"))["grid"]!.ToJsonString());
+        Assert.Equal("""{"plane":"yz","cell":0.5,"subdivisions":4}""", (await WindowAsync(client, "viewport"))["grid"]!.ToJsonString());
+
+        await client.CallAsync("render.set_grid", new JsonObject { ["grid"] = null });
+        Assert.True((await WindowAsync(client, "main")).TryGetPropertyValue("grid", out var cleared));
+        Assert.Null(cleared);
+    }
+
+    [Fact]
+    public async Task EachWindowReportsTheUpscalingAskedOfItAndIsOffUntilThen()
+    {
+        var (app, client) = await StartAsync();
+        await using var _ = app;
+        const string off = """{"enabled":false,"backend":"auto","quality":"quality","sharpness":0}""";
+        Assert.Equal(off, (await WindowAsync(client, "main"))["upscaling"]!.ToJsonString());
+
+        await client.CallAsync("render.set_upscaling", Params(
+            """{"enabled":true,"backend":"tsr","quality":"ultraPerformance","renderScale":0.5,"sharpness":0.25}"""));
+        Assert.Equal(
+            """{"enabled":true,"backend":"tsr","quality":"ultraPerformance","sharpness":0.25,"renderScale":0.5}""",
+            (await WindowAsync(client, "main"))["upscaling"]!.ToJsonString());
+        Assert.Equal(off, (await WindowAsync(client, "viewport"))["upscaling"]!.ToJsonString());
+
+        await client.CallAsync("render.set_upscaling", new JsonObject { ["enabled"] = false });
+        Assert.Equal(off, (await WindowAsync(client, "main"))["upscaling"]!.ToJsonString());
+    }
+
+    [Fact]
+    public async Task ACameraOfTheMainWindowTakesAModeAndAnOverride()
+    {
+        var (app, client) = await StartAsync();
+        await using var _ = app;
+        await client.CallAsync("render.set_view_mode", Params("""{"mode":"depth","camera":"eye"}"""));
+        await client.CallAsync("render.set_view_override", Params(
+            """{"override":{"camera":"eye","transform":POSE,"projection":LENS}}"""));
+        Assert.True((await WindowAsync(client, "main"))["overridden"]!.GetValue<bool>());
+        await client.CallAsync("render.set_view_override", new JsonObject { ["override"] = null });
+        Assert.False((await WindowAsync(client, "main"))["overridden"]!.GetValue<bool>());
+    }
+}

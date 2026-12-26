@@ -1,6 +1,8 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
+using Icicle.Render.Extract;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
 
@@ -12,9 +14,13 @@ public sealed record LightmapBakeMaterial
     public (float R, float G, float B) Emissive { get; init; } = (0f, 0f, 0f);
     public BakedTexture? BaseColorTexture { get; init; }
     public BakedTexture? EmissiveTexture { get; init; }
+    public uint BaseColorUvSet { get; init; }
+    public uint EmissiveUvSet { get; init; }
     public (float X, float Y) UvScale { get; init; } = (1f, 1f);
     public (float X, float Y) UvOffset { get; init; } = (0f, 0f);
     public bool DoubleSided { get; init; }
+    /// <summary>Light passes as if the surface were not there. It still receives a lightmap.</summary>
+    public bool Transparent { get; init; }
 }
 
 public sealed record LightmapBakeInstance
@@ -29,24 +35,6 @@ public sealed record LightmapBakeInstance
     public bool ReceiveLightmap { get; init; } = true;
     public float Scale { get; init; } = 1f;
 }
-
-public readonly record struct LightmapDirectionalLight(
-    (float X, float Y, float Z) Direction,
-    (float R, float G, float B) Color,
-    bool CastShadows);
-
-public readonly record struct LightmapPointLight(
-    (float X, float Y, float Z) Position,
-    (float R, float G, float B) Color,
-    float Range);
-
-public readonly record struct LightmapSpotLight(
-    (float X, float Y, float Z) Position,
-    (float X, float Y, float Z) Direction,
-    (float R, float G, float B) Color,
-    float Range,
-    float CosInner,
-    float CosOuter);
 
 public sealed record LightmapImportanceRegion(float[] Bounds, float TexelScale, float ProbeSpacing);
 
@@ -67,9 +55,7 @@ public sealed record LightmapBakeSettings
 public sealed record LightmapBakeInput
 {
     public required IReadOnlyList<LightmapBakeInstance> Instances { get; init; }
-    public IReadOnlyList<LightmapDirectionalLight> DirectionalLights { get; init; } = [];
-    public IReadOnlyList<LightmapPointLight> PointLights { get; init; } = [];
-    public IReadOnlyList<LightmapSpotLight> SpotLights { get; init; } = [];
+    public IReadOnlyList<SceneLight> Lights { get; init; } = [];
     public (float R, float G, float B) SkyColor { get; init; } = (0.2f, 0.25f, 0.35f);
     public (float R, float G, float B) GroundColor { get; init; } = (0.08f, 0.07f, 0.06f);
     public IReadOnlyList<LightmapImportanceRegion> ImportanceVolumes { get; init; } = [];
@@ -143,6 +129,7 @@ public static class LightmapBaker
         BakedTexture? emissiveTex,
         double uvScaleX, double uvScaleY,
         double uvOffsetX, double uvOffsetY,
+        bool baseColorUv1, bool emissiveUv1,
         bool doubleSided)
     {
         public readonly double Ar = ar, Ag = ag, Ab = ab;
@@ -151,6 +138,7 @@ public static class LightmapBaker
         public readonly BakedTexture? EmissiveTexture = emissiveTex;
         public readonly double UvScaleX = uvScaleX, UvScaleY = uvScaleY;
         public readonly double UvOffsetX = uvOffsetX, UvOffsetY = uvOffsetY;
+        public readonly bool BaseColorUv1 = baseColorUv1, EmissiveUv1 = emissiveUv1;
         public readonly bool DoubleSided = doubleSided;
         public readonly bool HasAlbedo = ar > 0.0 || ag > 0.0 || ab > 0.0;
         public readonly bool IsEmissive = er > 0.0 || eg > 0.0 || eb > 0.0;
@@ -608,14 +596,25 @@ public static class LightmapBaker
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static (double U, double V) TextureUv(
+        ref readonly WorldTriangle tri,
+        ref readonly BakeMaterial mat,
+        bool uv1,
+        double b0, double b1, double b2)
+    {
+        var u = uv1 ? tri.U0 * b0 + tri.U1 * b1 + tri.U2 * b2 : tri.Uv0x0 * b0 + tri.Uv0x1 * b1 + tri.Uv0x2 * b2;
+        var v = uv1 ? tri.V0 * b0 + tri.V1 * b1 + tri.V2 * b2 : tri.Uv0y0 * b0 + tri.Uv0y1 * b1 + tri.Uv0y2 * b2;
+        return (u * mat.UvScaleX + mat.UvOffsetX, v * mat.UvScaleY + mat.UvOffsetY);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static (double R, double G, double B) EvalTriangleAlbedo(
         ref readonly WorldTriangle tri,
         ref readonly BakeMaterial mat,
         double b0, double b1, double b2)
     {
         if (mat.BaseColorTexture is null) return (mat.Ar, mat.Ag, mat.Ab);
-        var u = (tri.Uv0x0 * b0 + tri.Uv0x1 * b1 + tri.Uv0x2 * b2) * mat.UvScaleX + mat.UvOffsetX;
-        var v = (tri.Uv0y0 * b0 + tri.Uv0y1 * b1 + tri.Uv0y2 * b2) * mat.UvScaleY + mat.UvOffsetY;
+        var (u, v) = TextureUv(in tri, in mat, mat.BaseColorUv1, b0, b1, b2);
         var t = SampleBakedTexture(mat.BaseColorTexture, u, v);
         return (mat.Ar * t.R, mat.Ag * t.G, mat.Ab * t.B);
     }
@@ -627,8 +626,7 @@ public static class LightmapBaker
         double b0, double b1, double b2)
     {
         if (mat.EmissiveTexture is null) return (mat.Er, mat.Eg, mat.Eb);
-        var u = (tri.Uv0x0 * b0 + tri.Uv0x1 * b1 + tri.Uv0x2 * b2) * mat.UvScaleX + mat.UvOffsetX;
-        var v = (tri.Uv0y0 * b0 + tri.Uv0y1 * b1 + tri.Uv0y2 * b2) * mat.UvScaleY + mat.UvOffsetY;
+        var (u, v) = TextureUv(in tri, in mat, mat.EmissiveUv1, b0, b1, b2);
         var t = SampleBakedTexture(mat.EmissiveTexture, u, v);
         return (mat.Er * t.R, mat.Eg * t.G, mat.Eb * t.B);
     }
@@ -872,6 +870,7 @@ public static class LightmapBaker
 
             var secCount = Math.Max(1, mesh.Sections.Count);
             var secMatIndices = new int[secCount];
+            var secTransparent = new bool[secCount];
             var secMats = inst.SectionMaterials;
             for (var secIdx = 0; secIdx < secCount; secIdx++)
             {
@@ -886,11 +885,13 @@ public static class LightmapBaker
                         EnsureDecodedMip0(sm.EmissiveTexture),
                         sm.UvScale.X, sm.UvScale.Y,
                         sm.UvOffset.X, sm.UvOffset.Y,
+                        sm.BaseColorUvSet == 1u, sm.EmissiveUvSet == 1u,
                         sm.DoubleSided)
                     : new BakeMaterial(
                         Math.Max(0.0, inst.Albedo.R), Math.Max(0.0, inst.Albedo.G), Math.Max(0.0, inst.Albedo.B),
                         Math.Max(0.0, inst.Emissive.R), Math.Max(0.0, inst.Emissive.G), Math.Max(0.0, inst.Emissive.B),
-                        null, null, 1.0, 1.0, 0.0, 0.0, false);
+                        null, null, 1.0, 1.0, 0.0, 0.0, false, false, false);
+                secTransparent[secIdx] = sm is { Transparent: true };
                 secMatIndices[secIdx] = materialsList.Count;
                 materialsList.Add(bm);
             }
@@ -955,8 +956,11 @@ public static class LightmapBaker
                 }
 
                 var secIdx = triSections[i / 3];
-                var matIdx = secMatIndices[Math.Min(secIdx, secMatIndices.Length - 1)];
-                var isEmissive = materialsList[matIdx].IsEmissive;
+                secIdx = Math.Min(secIdx, secMatIndices.Length - 1);
+                var matIdx = secMatIndices[secIdx];
+                // Rays meet only what casts shadows or glows, so a transparent section is neither.
+                var transparent = secTransparent[secIdx];
+                var isEmissive = !transparent && materialsList[matIdx].IsEmissive;
 
                 var tri = new WorldTriangle(
                     p0x, p0y, p0z, e1x, e1y, e1z, e2x, e2y, e2z,
@@ -968,7 +972,7 @@ public static class LightmapBaker
                     uv0x0, uv0y0, uv0x1, uv0y1, uv0x2, uv0y2,
                     matIdx,
                     triArea,
-                    inst.CastShadow,
+                    inst.CastShadow && !transparent,
                     isEmissive,
                     minX, minY, minZ, maxX, maxY, maxZ,
                     (p0x + p1x + p2x) / 3.0, (p0y + p1y + p2y) / 3.0, (p0z + p1z + p2z) / 3.0);
@@ -1107,58 +1111,27 @@ public static class LightmapBaker
             return (er * scale, eg * scale, eb * scale);
         }
 
-        (double R, double G, double B) EvalDirect(double px, double py, double pz, double nx, double ny, double nz, int[] stack, ref RayHit hit)
+        var lights = input.Lights.ToArray();
+
+        // Bounced light stays behind a wall whatever the light's castShadows says, as in DDGI.
+        (double R, double G, double B) EvalDirect(double px, double py, double pz, double nx, double ny, double nz, bool bounced, int[] stack, ref RayHit hit)
         {
             double dr = 0, dg = 0, db = 0;
             double ox = px + nx * 2e-3, oy = py + ny * 2e-3, oz = pz + nz * 2e-3;
-            foreach (var dl in input.DirectionalLights)
+            var point = new Vector3((float)px, (float)py, (float)pz);
+            for (var i = 0; i < lights.Length; i++)
             {
-                double lx = dl.Direction.X, ly = dl.Direction.Y, lz = dl.Direction.Z;
+                ref readonly var light = ref lights[i];
+                var l = light.Arriving(point);
+                if (!l.Any) continue;
+                double lx = l.Toward.X, ly = l.Toward.Y, lz = l.Toward.Z;
                 var ndl = nx * lx + ny * ly + nz * lz;
                 if (ndl <= 0.0) continue;
-                if (dl.CastShadows && TraceBvh(rayTris, rayCastShadow, nodes, order, ox, oy, oz, lx, ly, lz, 1e6, true, -1, stack, ref hit))
+                var reach = Math.Min(l.Distance - 2e-3, 1e6);
+                if ((bounced || light.CastShadows) && TraceBvh(rayTris, rayCastShadow, nodes, order, ox, oy, oz, lx, ly, lz, reach, true, -1, stack, ref hit))
                     continue;
                 var f = ndl * InvPi;
-                dr += dl.Color.R * f; dg += dl.Color.G * f; db += dl.Color.B * f;
-            }
-            foreach (var pl in input.PointLights)
-            {
-                double vx = pl.Position.X - px, vy = pl.Position.Y - py, vz = pl.Position.Z - pz;
-                var d2 = vx * vx + vy * vy + vz * vz;
-                if (d2 <= 1e-8 || d2 >= (double)pl.Range * pl.Range) continue;
-                var dist = Math.Sqrt(d2);
-                double lx = vx / dist, ly = vy / dist, lz = vz / dist;
-                var ndl = nx * lx + ny * ly + nz * lz;
-                if (ndl <= 0.0) continue;
-                if (TraceBvh(rayTris, rayCastShadow, nodes, order, ox, oy, oz, lx, ly, lz, dist - 2e-3, true, -1, stack, ref hit))
-                    continue;
-                var ratio = dist / pl.Range;
-                var r2 = ratio * ratio;
-                var win = Math.Max(0.0, 1.0 - r2 * r2);
-                var atten = (win * win) / Math.Max(d2, 0.01);
-                var f = ndl * atten * InvPi;
-                dr += pl.Color.R * f; dg += pl.Color.G * f; db += pl.Color.B * f;
-            }
-            foreach (var sl in input.SpotLights)
-            {
-                double vx = sl.Position.X - px, vy = sl.Position.Y - py, vz = sl.Position.Z - pz;
-                var d2 = vx * vx + vy * vy + vz * vz;
-                if (d2 <= 1e-8 || d2 >= (double)sl.Range * sl.Range) continue;
-                var dist = Math.Sqrt(d2);
-                double lx = vx / dist, ly = vy / dist, lz = vz / dist;
-                var ndl = nx * lx + ny * ly + nz * lz;
-                if (ndl <= 0.0) continue;
-                var cosTheta = -(lx * sl.Direction.X + ly * sl.Direction.Y + lz * sl.Direction.Z);
-                if (cosTheta <= sl.CosOuter) continue;
-                if (TraceBvh(rayTris, rayCastShadow, nodes, order, ox, oy, oz, lx, ly, lz, dist - 2e-3, true, -1, stack, ref hit))
-                    continue;
-                var cone = Math.Clamp((cosTheta - sl.CosOuter) / Math.Max(sl.CosInner - sl.CosOuter, 1e-4), 0.0, 1.0);
-                var ratio = dist / sl.Range;
-                var r2 = ratio * ratio;
-                var win = Math.Max(0.0, 1.0 - r2 * r2);
-                var atten = (win * win * cone * cone) / Math.Max(d2, 0.01);
-                var f = ndl * atten * InvPi;
-                dr += sl.Color.R * f; dg += sl.Color.G * f; db += sl.Color.B * f;
+                dr += l.Color.X * f; dg += l.Color.Y * f; db += l.Color.Z * f;
             }
             return (dr, dg, db);
         }
@@ -1244,7 +1217,7 @@ public static class LightmapBaker
                     var (ar, ag, ab) = EvalTriangleAlbedo(in hTri, in hMat, w0, hu, hv);
                     if (ar > 0.0 || ag > 0.0 || ab > 0.0)
                     {
-                        var dir = EvalDirect(hx, hy, hz, hnx, hny, hnz, stack, ref hit);
+                        var dir = EvalDirect(hx, hy, hz, hnx, hny, hnz, bounced: true, stack, ref hit);
                         if (emissiveTris.Length > 0)
                         {
                             var nee = SampleEmissiveNee(
@@ -1411,7 +1384,7 @@ public static class LightmapBaker
                     var (outR, outG, outB) = EvalIndirect(bt.Wx, bt.Wy, bt.Wz, bt.Nx, bt.Ny, bt.Nz, seedId, bt.Ty * atlasSize + bt.Tx, samples, localStack, ref localHit);
                     if (bakeDirect)
                     {
-                        var dir = EvalDirect(bt.Wx, bt.Wy, bt.Wz, bt.Nx, bt.Ny, bt.Nz, localStack, ref localHit);
+                        var dir = EvalDirect(bt.Wx, bt.Wy, bt.Wz, bt.Nx, bt.Ny, bt.Nz, bounced: false, localStack, ref localHit);
                         outR += dir.R; outG += dir.G; outB += dir.B;
                     }
                     var o = bt.AtlasIdx * 3;
@@ -1537,7 +1510,7 @@ public static class LightmapBaker
                         var (ar, ag, ab) = EvalTriangleAlbedo(in hTri, in hMat, w0, hu, hv);
                         if (ar > 0.0 || ag > 0.0 || ab > 0.0)
                         {
-                            var dir = EvalDirect(hx, hy, hz, hnx, hny, hnz, localStack, ref localHit);
+                            var dir = EvalDirect(hx, hy, hz, hnx, hny, hnz, bounced: true, localStack, ref localHit);
                             if (emissiveTris.Length > 0 && bounces > 0)
                             {
                                 var nee = SampleEmissiveNee(

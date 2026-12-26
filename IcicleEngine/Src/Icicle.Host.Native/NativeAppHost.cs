@@ -1102,16 +1102,6 @@ public sealed class NativeAppHost : IAsyncDisposable
                 var scene = JsonNodeRead.TryGetString(p["scene"], out var s) ? s : null;
                 var sceneFrom = JsonNodeRead.TryGetString(p["sceneFrom"], out var sf) ? sf : null;
                 bool? paused = JsonNodeRead.TryGetBool(p["paused"], out var pb) ? pb : null;
-                ExecutorMode? exec = null;
-                if (JsonNodeRead.TryGetString(p["executor"], out var es))
-                {
-                    exec = es switch
-                    {
-                        "single" => ExecutorMode.Single,
-                        "parallel" => ExecutorMode.Parallel,
-                        _ => ExecutorMode.Auto,
-                    };
-                }
 
                 if (scene is not null)
                 {
@@ -1128,7 +1118,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                     ScenePath = scene,
                     SceneFrom = sceneFrom,
                     Paused = paused,
-                    ExecutorMode = exec,
+                    ExecutorMode = ExecutorOf(p),
                 }).ConfigureAwait(false);
                 return created.ToJson();
             },
@@ -1141,7 +1131,7 @@ public sealed class NativeAppHost : IAsyncDisposable
             {
                 var appId = p["appId"]!.GetValue<string>();
                 var keepWorld = !JsonNodeRead.TryGetBool(p["keepWorld"], out var kw) || kw;
-                var rebuilt = await RebuildAsync(appId, keepWorld: keepWorld).ConfigureAwait(false);
+                var rebuilt = await RebuildAsync(appId, ExecutorOf(p), keepWorld).ConfigureAwait(false);
                 return rebuilt.ToJson();
             },
             Window = nw?.Window,
@@ -1152,9 +1142,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 var proj = RequireProject();
                 var pathsArr = (JsonArray)p["paths"]!;
                 var paths = pathsArr.Select(static n => n!.GetValue<string>()).ToArray();
-                var folder = JsonNodeRead.TryGetString(p["destination"], out var dest)
-                    ? dest
-                    : (JsonNodeRead.TryGetString(p["folder"], out var fld) ? fld : proj.Manifest.AssetsDir);
+                var folder = p["folder"]!.GetValue<string>();
 
                 var main = TryGetApp("main");
                 IReadOnlyList<string>? endings = null;
@@ -1236,6 +1224,14 @@ public sealed class NativeAppHost : IAsyncDisposable
                 },
         });
     }
+
+    private static ExecutorMode? ExecutorOf(JsonObject p) => p["executor"]?.GetValue<string>() switch
+    {
+        null => null,
+        "single" => ExecutorMode.Single,
+        "parallel" => ExecutorMode.Parallel,
+        _ => ExecutorMode.Auto,
+    };
 
     private static async Task<List<JsonObject>> ReadExtraWindowsAsync(App app, CancellationToken ct)
     {

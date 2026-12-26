@@ -136,7 +136,6 @@ fn cascade_shadow(
         u32[72] = (uint)mode;
         u32[73] = envTextureHandle;
         u32[74] = fogMode;
-        u32[75] = 0u;
 
         f32[76] = time;
         f32[77] = (float)view.Viewport.Width / Math.Max(1, view.Viewport.Height);
@@ -149,5 +148,17 @@ fn cascade_shadow(
         f32[83] = envRotSin;
 
         return bytes;
+    }
+
+    /// <summary>The View a local light draws one shadow tile with: the tile's clip matrix, the light as the eye, a square target.</summary>
+    internal static void PackLocalShadow(Span<float> into, ReadOnlySpan<float> clipFromWorld, Vector3 light, float time)
+    {
+        into.Clear();
+        clipFromWorld.CopyTo(into.Slice(32, 16));
+        light.CopyTo(into.Slice(48, 3));
+        into[51] = 1f;
+        into[76] = time;
+        into[77] = 1f;
+        into[78] = 1f;
     }
 }

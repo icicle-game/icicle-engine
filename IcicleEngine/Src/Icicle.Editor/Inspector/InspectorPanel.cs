@@ -79,7 +79,7 @@ public sealed partial class InspectorPanel : IEditorPanel
         UndoStack undo,
         Func<TStart> start,
         Func<TStart, Func<T, T>, TNext> next,
-        Action<TNext, IUndoRecorder> preview,
+        Func<TNext, IUndoRecorder, Task> preview,
         Func<TNext, IUndoRecorder, Task> write,
         Func<Task> revert) : IFieldTarget<T, TStart, TNext>
     {
@@ -88,7 +88,7 @@ public sealed partial class InspectorPanel : IEditorPanel
         public UndoStack Undo => undo;
         public TStart Start() => start();
         public TNext Next(TStart from, Func<T, T> apply) => next(from, apply);
-        public void Preview(TNext value, IUndoRecorder group) => preview(value, group);
+        public Task PreviewAsync(TNext value, IUndoRecorder group) => preview(value, group);
         public Task WriteAsync(TNext value, IUndoRecorder group) => write(value, group);
         public Task RevertAsync() => revert();
     }
@@ -201,10 +201,9 @@ public sealed partial class InspectorPanel : IEditorPanel
     private bool _scaleLock;
     private double _keyBurst = KeyBurstTracker.DefaultWindowMs;
     private CopiedComponent? _copied;
-    private string? _nameDraft;
+    // The name an Entity is being given, shown until the App has renamed it or refused.
+    private (string From, string To)? _renaming;
     private string? _addFromNodeId;
-    private Func<Task>? _pendingDrag;
-    private Task? _pumpingDrag;
     private EntityIndex? _seenIndex;
     private int _version;
     private (string? Asset, Selection<string>? Selection, bool Locked) _frameTarget;
@@ -215,7 +214,7 @@ public sealed partial class InspectorPanel : IEditorPanel
     public InspectorPanel(InspectorPanelOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
-        _gestures = new FieldGestures(options.Now, () => _keyBurst);
+        _gestures = new FieldGestures(options.Now, t => Context()?.Toast(t), () => _keyBurst);
         _materials = new MaterialFiles(new MaterialFilesOptions(
             Main: options.Main,
             NameOf: options.Assets.NameOf,
@@ -271,6 +270,8 @@ public sealed partial class InspectorPanel : IEditorPanel
         }
         if (_locked?.Entities is { } le)
             _locked = new LockTarget(follow(le), null);
+        // Renamed is still the same Entity, so an edit under way goes on.
+        if (_frameTarget.Selection is { } shown) _frameTarget.Selection = follow(shown);
         Invalidate();
     }
 
@@ -278,7 +279,6 @@ public sealed partial class InspectorPanel : IEditorPanel
     {
         _locked = null;
         _mainLock = null;
-        _nameDraft = null;
         _stale = true;
         Invalidate();
         return Task.CompletedTask;
@@ -320,6 +320,7 @@ public sealed partial class InspectorPanel : IEditorPanel
         var world = _options.World();
         if (!ReferenceEquals(world, _inspectedApp))
         {
+            EndFieldEdit();
             var was = _locked;
             _locked = (ReferenceEquals(world, _options.Main) ? _mainLock : null) ?? LockElsewhere(_locked);
             _mainLock = ReferenceEquals(world, _options.Main) ? null : was;
@@ -990,9 +991,13 @@ public sealed partial class InspectorPanel : IEditorPanel
         if (lastSel is not null && string.Equals(asset, lastAsset, StringComparison.Ordinal) && locked == lastLocked &&
             (ReferenceEquals(sel, lastSel) || sel.SequenceEquals(lastSel, StringComparer.Ordinal)))
             return;
+        EndFieldEdit();
         _frameTarget = (asset, sel, locked);
         Invalidate();
     }
+
+    // While the fields still stand for what the text was typed for.
+    private void EndFieldEdit() => _options.Surface()?.EndText(PanelIds.Inspector);
 
     private string? InspectedAsset() =>
         _locked is not null ? _locked.Asset : _options.Asset();
@@ -1327,46 +1332,20 @@ public sealed partial class InspectorPanel : IEditorPanel
         return kept.Length == 0 ? null : new LockTarget(SelectionOps.Of(kept, sel.Active, StringComparer.Ordinal), null);
     }
 
-    private async Task SendOpsAsync(AppSession app, JsonArray ops, UndoLabel label, IUndoRecorder group)
+    // What the panel shows is ahead of the World, so it rereads when the App refuses or a Scene Override moves with it.
+    private async Task SendOpsAsync(AppSession app, JsonArray ops, IUndoRecorder group)
     {
         if (ops.Count == 0) return;
         try
         {
-            var resp = await app.CallAsync("world.apply", new JsonObject { ["ops"] = ops }) as JsonObject;
-            if (resp?["inverse"] is JsonArray inv)
-                group.Record(UndoWrite.FromInverse(inv));
+            await app.ApplyAsync(ops, group);
             if (IsSelectionDerived(Target()))
                 _stale = true;
         }
-        catch (Exception ex)
+        catch
         {
             _stale = true;
-            Context()?.Toast(new EditorToast(
-                ToastKind.Error,
-                m => m.Format(I18nKeys.CommandsFailed, ("title", label(m))),
-                Detail: ex.Message));
-        }
-    }
-
-    private void EnqueueDrag(Func<Task> batch)
-    {
-        _pendingDrag = batch;
-        _pumpingDrag ??= PumpDragAsync();
-    }
-
-    private async Task PumpDragAsync()
-    {
-        try
-        {
-            while (_pendingDrag is { } next)
-            {
-                _pendingDrag = null;
-                await next();
-            }
-        }
-        finally
-        {
-            _pumpingDrag = null;
+            throw;
         }
     }
 
@@ -1425,7 +1404,11 @@ public sealed partial class InspectorPanel : IEditorPanel
                 undo: _options.Main.Undo,
                 start: () => ToDisplay(shape, GetIn(doc.File, bound.Path) ?? bound.Default),
                 next: (from, apply) => (JsonObject)(SetIn(doc.File, bound.Path, ToWire(shape, apply(from?.DeepClone()))) ?? new JsonObject()),
-                preview: (nextDoc, _) => doc.Preview(nextDoc),
+                preview: (nextDoc, _) =>
+                {
+                    doc.Preview(nextDoc);
+                    return Task.CompletedTask;
+                },
                 write: (nextDoc, group) => doc.CommitAsync(nextDoc, group),
                 revert: () => doc.RevertAsync());
             var matTask = _gestures.EditAsync(matTarget, edit, into);
@@ -1433,7 +1416,7 @@ public sealed partial class InspectorPanel : IEditorPanel
             return matTask;
         }
 
-        var world = _options.World();
+        var world = _inspectedApp ?? _options.World();
         var ids = OwnerIds(bound.Owner);
         var worldTarget = new DelegateFieldTarget<JsonNode?, Dictionary<string, JsonNode?>, JsonArray>(
             key: bound.Key,
@@ -1447,19 +1430,13 @@ public sealed partial class InspectorPanel : IEditorPanel
                 return snap;
             },
             next: (from, apply) => BuildWorldOps(bound, id => ToWire(shape, apply(from.GetValueOrDefault(id)?.DeepClone()))),
-            preview: (ops, group) => EnqueueDrag(() => SendOpsAsync(world, ops, label, group)),
-            write: async (ops, group) =>
+            preview: (ops, group) => SendOpsAsync(world, ops, group),
+            write: (ops, group) => SendOpsAsync(world, ops, group),
+            revert: () =>
             {
-                _pendingDrag = null;
-                if (_pumpingDrag is { } p) await p;
-                await SendOpsAsync(world, ops, label, group);
-            },
-            revert: async () =>
-            {
-                _pendingDrag = null;
-                if (_pumpingDrag is { } p) await p;
                 _stale = true;
                 Invalidate();
+                return Task.CompletedTask;
             });
         var task = _gestures.EditAsync(worldTarget, edit, into);
         Invalidate();
@@ -1956,13 +1933,6 @@ public sealed partial class InspectorPanel : IEditorPanel
         var mergedHidden = InspectorSchema.Merge(visStates);
         var allHidden = !mergedHidden.IsMixed && JsonNodeHelpers.TryGetBool(mergedHidden.Uniform, out var hb) && hb;
 
-        void CommitRename(string text)
-        {
-            _nameDraft = null;
-            if (single is null || string.Equals(text, single, StringComparison.Ordinal)) return;
-            EditorAsync.Track(RenameEntityAsync(single, text), "inspector.rename");
-        }
-
         var kids = new List<UiNode>(3)
         {
             EditorControls.IconNode("icon", Icons.EntityIcon(firstComps), t.Size.Icon,
@@ -1975,15 +1945,14 @@ public sealed partial class InspectorPanel : IEditorPanel
                     Name = msg.Get(I18nKeys.InspectorName),
                     TextInput = new UiTextInput
                     {
-                        Value = single,
+                        Value = _renaming is { } now && string.Equals(now.From, single, StringComparison.Ordinal) ? now.To : single,
                         Style = EditorControls.TextStyleOf(t.Type.Body),
                         SelectionColor = t.Color.Selection.Focused,
-                        OnChange = text => _nameDraft = text,
-                        OnSubmit = CommitRename,
-                    },
-                    OnBlur = () =>
-                    {
-                        if (_nameDraft is not null) CommitRename(_nameDraft);
+                        OnCommit = text =>
+                        {
+                            EditorAsync.Track(RenameEntityAsync(single, text), "inspector.rename");
+                            return true;
+                        },
                     },
                     Style = new UiStyle
                     {
@@ -2035,7 +2004,8 @@ public sealed partial class InspectorPanel : IEditorPanel
                     EditorAsync.Track(app.Undo.GroupAsync(lbl, async group =>
                     {
                         _writes++;
-                        await SendOpsAsync(app, ops, lbl, group);
+                        try { await SendOpsAsync(app, ops, group); }
+                        catch (Exception ex) { Context()?.Toast(EditorToast.Failed(lbl.Invoke, ex.Message)); }
                         _stale = true;
                     }), "inspector.toggle_visibility");
                 }));
@@ -2068,11 +2038,15 @@ public sealed partial class InspectorPanel : IEditorPanel
     private async Task RenameEntityAsync(string from, string to)
     {
         if (_registry is null) return;
+        _renaming = (from, to);
+        Invalidate();
         var outcome = await _registry.RunAsync(
             "entity.rename",
             new JsonObject { ["entity"] = from, ["name"] = to },
             CommandSource.Button,
             interactive: false);
+        _renaming = null;
+        Invalidate();
         if (!outcome.Ok) return;
         _writes++;
         if (_data.TryGetValue(from, out var was)) _data[to] = was;

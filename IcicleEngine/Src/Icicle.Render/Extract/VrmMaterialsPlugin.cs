@@ -73,7 +73,7 @@ public static class VrmMaterialsPlugin
         return null;
     }
 
-    private static uint[] ReadUIntArray(object? raw)
+    internal static uint[] ReadUIntArray(object? raw)
     {
         if (raw is uint[] ua) return ua;
         if (raw is object[] oa)

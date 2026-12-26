@@ -1,0 +1,386 @@
+using System.Numerics;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Core.Protocol;
+using Icicle.Editor.Assets;
+using Icicle.Editor.Commands;
+using Icicle.Editor.Dock;
+using Icicle.Editor.Fields;
+using Icicle.Editor.Hierarchy;
+using Icicle.Editor.Inspector;
+using Icicle.Editor.Selection;
+using Icicle.Editor.Timeline;
+using Icicle.Editor.Undo;
+using Icicle.Editor.Viewport;
+using Icicle.UI;
+
+namespace Icicle.Editor.Tests;
+
+/// <summary>The gizmo, Timeline keys and Inspector number fields, dragged with the pointer against real Apps.</summary>
+public sealed class UndoableDragTests
+{
+    private const string ClipPath = "anims/walk.anim";
+    private const string ClipText =
+        """
+        duration = 2.0
+        targetPaths = { 0 = "Root" }
+
+        [[channels]]
+        target = 0
+        path = "translation"
+        interpolation = "linear"
+        times = [0.0, 0.5, 2.0]
+        values = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0]
+        """;
+
+    /// <summary>The Panel that owns one kind of drag, and the pointer that holds its handle.</summary>
+    private sealed class DragRig : IAsyncDisposable
+    {
+        private readonly string _owner;
+        private readonly MemoryAssetSource _files =
+            MemoryAssetSource.FromText("test.files", new Dictionary<string, string> { [ClipPath] = ClipText });
+        private readonly IEditorPanel _panel;
+        private (double X, double Y) _at;
+
+        public RealAppRig Apps { get; }
+        public int LiveWrites => Apps.Calls.Count(c => c.Method == LiveMethod);
+        public bool GizmoShown { get; private set; }
+        public UndoStack Undo => Apps.Undo;
+        public string LiveMethod => _owner == "timeline" ? "asset.preview" : "world.apply";
+        public string FinalMethod => _owner == "timeline" ? "asset.write" : "world.apply";
+        public int EntityCount => Apps.World().Roots().Count;
+
+        private DragRig(string owner)
+        {
+            _owner = owner;
+            Apps = new RealAppRig(AnimationPlugin.Instance, new PluginDefinition("test.files", register: [_files]));
+            var others = Apps.Canned;
+            Apps.Canned = (method, given) => method switch
+            {
+                "render.debug_draw" => DebugDraw(given!),
+                "render.view_info" => ViewInfo(),
+                "asset.read" => new JsonObject { ["json"] = Clip() },
+                _ => others(method, given),
+            };
+            new EntityCommands(new EntityCommandOptions(
+                () => Apps.Main, () => Apps.Surface, Apps.Menus, () => Task.FromResult(new EntityAddPoint((0, 0), (0, 0, 0))))).Register(Apps.Registry);
+            switch (owner)
+            {
+                case "gizmo":
+                    _panel = new ViewportPanel(new ViewportPanelOptions(
+                        Apps.Play, Apps.Selection, () => Apps.Surface, () => { }, () => { }, new CorePanelTestHarness.StubFeed()));
+                    break;
+                case "timeline":
+                    var clips = new TimelineAndVfxPanelTests.FakeAssetCatalogue();
+                    clips.Add(TimelinePanel.ClipKind, ClipPath);
+                    _panel = new TimelinePanel(new TimelineOptions(
+                        Apps.Main, clips, Apps.Play, () => Apps.Selection.Current, () => Apps.Surface, Apps.Services.Toast, () => { }, () => { }));
+                    break;
+                default:
+                    _panel = new InspectorPanel(new InspectorPanelOptions(
+                        Apps.Main, new AssetCatalogue(Apps.Main), () => Apps.Play.Shown, () => Apps.Selection.Current, () => null,
+                        new EditorFields(new FieldsOptions(() => { }, () => Apps.Surface)), Apps.Menus, () => Apps.Surface, () => { }, () => Apps.Now));
+                    break;
+            }
+        }
+
+        public static async Task<DragRig> StartAsync(string owner)
+        {
+            var rig = new DragRig(owner);
+            var apps = rig.Apps;
+            await apps.StartAsync(static world => world.Spawn(CoreComponents.SceneId.Init("hero"), CoreComponents.Transform.Init()));
+            await apps.Main.CallAsync("world.apply", new JsonObject
+            {
+                ["ops"] = new JsonArray(new JsonObject
+                {
+                    ["op"] = "insert",
+                    ["entity"] = "hero",
+                    ["components"] = new JsonObject
+                    {
+                        ["icicle.AnimationPlayer"] = new JsonObject { ["clip"] = new JsonArray($"{TimelinePanel.ClipKind}:{ClipPath}", "", "", "") },
+                    },
+                }),
+            });
+            apps.Show((owner, rig._panel));
+            if (owner == "gizmo") Assert.True((await apps.Registry.RunAsync("tool.move")).Ok);
+            await apps.Main.CurrentAsync();
+            apps.Selection.Set(["hero"], "hero");
+            await apps.UntilAsync(() => rig.Handle() is not null);
+            await apps.SettleAsync();
+            return rig;
+        }
+
+        private JsonObject DebugDraw(JsonObject given)
+        {
+            if (given["layer"]!.GetValue<string>().StartsWith("editor.gizmo:", StringComparison.Ordinal))
+                GizmoShown = given["shapes"]!.AsArray().Count > 0;
+            return new JsonObject();
+        }
+
+        private static JsonObject ViewInfo() => new()
+        {
+            ["views"] = new JsonArray(new JsonObject
+            {
+                ["window"] = "main",
+                ["path"] = "icicle.forwardPlus",
+                ["transform"] = new JsonArray([.. TransformMath.GlobalMatrix(new TransformData(
+                    new Vector3(0, 0, 10), new Vector4(0, 0, 0, 1), Vector3.One)).Select(static v => (JsonNode)v)]),
+                ["projection"] = new JsonArray(1, 0, 0, 0, 0, 1.732, 0, 0, 0, 0, 0.0002, -1, 0, 0, 0.1, 0),
+            }),
+        };
+
+        // Where a press takes hold of what this owner drags.
+        private (double X, double Y)? Handle()
+        {
+            if (_owner == "gizmo")
+            {
+                // The camera looks at the hero, so its Move gizmo is in the middle and the X arrow to the right.
+                return Apps.Calls.Contains(("main", "render.bounds")) && Apps.Tree.FindKey("viewport-picture-0") is { } pic
+                    ? (pic.X + pic.Width / 2.0 + 48.0, pic.Y + pic.Height / 2.0)
+                    : null;
+            }
+            return Apps.Tree.FindKey(_owner == "timeline" ? "key-1" : "icicle.Transform/translation.0") is { Width: > 0.0 } at
+                ? (at.X + at.Width / 2.0, at.Y + at.Height / 2.0)
+                : null;
+        }
+
+        public void Press(InputModifier modifiers = InputModifier.None)
+        {
+            _at = Handle()!.Value;
+            Send(PointerPhase.Down, modifiers);
+        }
+
+        public void Drag(double dx)
+        {
+            for (var i = 0; i < 4; i++)
+            {
+                _at.X += dx / 4.0;
+                Send(PointerPhase.Move, dx: dx / 4.0);
+            }
+        }
+
+        public void Release() => Send(PointerPhase.Up);
+
+        /// <summary>What Esc does while the pointer holds something.</summary>
+        public void Escape() => Apps.Run(() =>
+        {
+            Apps.Surface!.CancelGesture();
+            EditorAsync.Track(_panel.CancelGesturesAsync(), "test.cancel");
+        });
+
+        private void Send(PointerPhase phase, InputModifier modifiers = InputModifier.None, double? dx = null) =>
+            Apps.Dispatch(new PointerInputEvent(
+                "main", phase, 1, _at.X, _at.Y, phase == PointerPhase.Move ? -1 : 0, phase == PointerPhase.Up ? 0 : 1, modifiers, dx, 0.0));
+
+        /// <summary>The X of every Entity that is off the origin, or how far the dragged key is from where it began.</summary>
+        public double[] Moved()
+        {
+            if (_owner == "timeline")
+            {
+                var time = Clip()["channels"]![0]!["times"]![1]!.GetValue<double>();
+                return time == 0.5 ? [] : [time - 0.5];
+            }
+            var world = Apps.World();
+            return [.. world.Roots()
+                .Select(e => world.TryGet(e, CoreComponents.Transform, out var at) ? (double)at.Translation.X : 0.0)
+                .Where(static x => x != 0.0)];
+        }
+
+        private JsonNode Clip()
+        {
+            Assert.True(_files.TryGetText(ClipPath, out var text));
+            return TomlParser.Parse(text);
+        }
+
+        public ValueTask DisposeAsync() => Apps.DisposeAsync();
+    }
+
+    [Theory]
+    [InlineData("gizmo")]
+    [InlineData("timeline")]
+    [InlineData("field")]
+    public async Task ADragIsOneUndoGroupFromPressToRelease(string owner)
+    {
+        await using var rig = await DragRig.StartAsync(owner);
+
+        rig.Press();
+        var before = rig.LiveWrites;
+        rig.Drag(40.0);
+        await rig.Apps.SettleAsync();
+        var first = rig.LiveWrites;
+        Assert.True(first > before, "The first move does not show while the pointer is down.");
+        rig.Drag(40.0);
+        await rig.Apps.SettleAsync();
+        Assert.True(rig.LiveWrites > first, "A later move does not show while the pointer is down.");
+        rig.Release();
+        await rig.Apps.UntilAsync(() => rig.Undo.CanUndo);
+
+        Assert.True(Assert.Single(rig.Moved()) > 0.0);
+        Assert.Equal(1, rig.Undo.Depth);
+        Assert.NotNull(await rig.Undo.UndoAsync());
+        Assert.Empty(rig.Moved());
+        Assert.False(rig.Undo.CanUndo);
+        Assert.Empty(rig.Apps.Toasts);
+    }
+
+    [Theory]
+    [InlineData("gizmo")]
+    [InlineData("timeline")]
+    [InlineData("field")]
+    public async Task EscapeDuringADragPutsBackWhatItChanged(string owner)
+    {
+        await using var rig = await DragRig.StartAsync(owner);
+
+        rig.Press();
+        rig.Drag(40.0);
+        await rig.Apps.SettleAsync();
+        rig.Escape();
+        rig.Drag(40.0);
+        rig.Release();
+        await rig.Apps.SettleAsync();
+
+        Assert.Empty(rig.Moved());
+        Assert.False(rig.Undo.CanUndo);
+        Assert.Empty(rig.Apps.Toasts);
+    }
+
+    [Theory]
+    [InlineData("gizmo")]
+    [InlineData("timeline")]
+    [InlineData("field")]
+    public async Task ADragTheAppRefusesTellsTheReasonOnce(string owner)
+    {
+        await using var rig = await DragRig.StartAsync(owner);
+        rig.Apps.Refused = rig.FinalMethod;
+
+        rig.Press();
+        rig.Drag(40.0);
+        await rig.Apps.SettleAsync();
+        rig.Drag(40.0);
+        rig.Release();
+        await rig.Apps.UntilAsync(() => rig.Apps.Toasts.Count > 0);
+        await rig.Apps.SettleAsync();
+
+        Assert.Equal("Refused by the App.", Assert.Single(rig.Apps.Toasts).Detail);
+        Assert.Empty(rig.Moved());
+        Assert.False(rig.Undo.CanUndo);
+    }
+
+    [Theory]
+    [InlineData("gizmo")]
+    [InlineData("timeline")]
+    [InlineData("field")]
+    public async Task ADragKeepsWritingTheAppItBeganIn(string owner)
+    {
+        await using var rig = await DragRig.StartAsync(owner);
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Apps.Hold = (rig.LiveMethod, held.Task);
+
+        // The second half of the drag waits behind the first when Play starts and the Panel shows the Play App.
+        rig.Press();
+        rig.Drag(40.0);
+        rig.Drag(40.0);
+        await rig.Apps.PlayAsync();
+        held.SetResult();
+        rig.Release();
+        await rig.Apps.UntilAsync(() => rig.Undo.CanUndo);
+
+        Assert.Single(rig.Moved());
+        Assert.DoesNotContain(("play", rig.LiveMethod), rig.Apps.Calls);
+        Assert.Empty(rig.Apps.Toasts);
+    }
+
+    [Fact]
+    public async Task ShiftDraggingTheGizmoMovesACopyInTheSameUndoGroup()
+    {
+        await using var rig = await DragRig.StartAsync("gizmo");
+
+        rig.Press(InputModifier.Shift);
+        rig.Drag(80.0);
+        rig.Release();
+        await rig.Apps.UntilAsync(() => rig.Undo.CanUndo);
+
+        Assert.Equal(2, rig.EntityCount);
+        Assert.Single(rig.Moved());
+        Assert.NotEqual("hero", Assert.Single(rig.Apps.Selection.Current.Ids));
+        Assert.Equal(1, rig.Undo.Depth);
+        Assert.NotNull(await rig.Undo.UndoAsync());
+        Assert.Equal(1, rig.EntityCount);
+        Assert.Equal("hero", Assert.Single(rig.Apps.Selection.Current.Ids));
+    }
+
+    [Fact]
+    public async Task ReleasingTheGizmoWhileItsCopyIsBeingMadeLetsGoOfIt()
+    {
+        await using var rig = await DragRig.StartAsync("gizmo");
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Apps.Hold = ("world.duplicate", held.Task);
+
+        rig.Press(InputModifier.Shift);
+        await rig.Apps.UntilAsync(() => rig.Apps.Calls.Contains(("main", "world.duplicate")));
+        rig.Release();
+        held.SetResult();
+        await rig.Apps.UntilAsync(() => rig.Undo.CanUndo);
+        await rig.Apps.SettleAsync();
+
+        // Nothing is held any more: the gizmo follows the selection, and the next drag starts afresh.
+        var copy = rig.Apps.Selection.Current;
+        rig.Apps.Selection.Clear();
+        await rig.Apps.SettleAsync();
+        Assert.False(rig.GizmoShown);
+        rig.Apps.Selection.Set(copy);
+        await rig.Apps.SettleAsync();
+        Assert.True(rig.GizmoShown);
+        Assert.Empty(rig.Moved());
+        Assert.Equal(2, rig.EntityCount);
+        Assert.Equal(1, rig.Undo.Depth);
+        rig.Press();
+        rig.Drag(40.0);
+        rig.Release();
+        await rig.Apps.UntilAsync(() => rig.Undo.Depth == 2);
+        Assert.Single(rig.Moved());
+    }
+
+    [Fact]
+    public async Task EscapeWhileTheCopyIsBeingMadeLeavesNoCopy()
+    {
+        await using var rig = await DragRig.StartAsync("gizmo");
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Apps.Hold = ("world.duplicate", held.Task);
+
+        rig.Press(InputModifier.Shift);
+        await rig.Apps.UntilAsync(() => rig.Apps.Calls.Contains(("main", "world.duplicate")));
+        rig.Escape();
+        held.SetResult();
+        await rig.Apps.SettleAsync();
+        rig.Drag(40.0);
+        rig.Release();
+        await rig.Apps.SettleAsync();
+
+        Assert.Equal(1, rig.EntityCount);
+        Assert.Empty(rig.Moved());
+        Assert.Equal("hero", Assert.Single(rig.Apps.Selection.Current.Ids));
+        Assert.False(rig.Undo.CanUndo);
+        rig.Apps.Selection.Clear();
+        await rig.Apps.SettleAsync();
+        Assert.False(rig.GizmoShown);
+    }
+
+    [Fact]
+    public async Task ACopyTheAppRefusesToMakeCancelsTheDrag()
+    {
+        await using var rig = await DragRig.StartAsync("gizmo");
+        rig.Apps.Refused = "world.duplicate";
+
+        rig.Press(InputModifier.Shift);
+        rig.Drag(40.0);
+        await rig.Apps.SettleAsync();
+        rig.Drag(40.0);
+        rig.Release();
+        await rig.Apps.SettleAsync();
+
+        Assert.Equal("Refused by the App.", Assert.Single(rig.Apps.Toasts).Detail);
+        Assert.Empty(rig.Moved());
+        Assert.False(rig.Undo.CanUndo);
+    }
+}

@@ -66,8 +66,7 @@ public sealed class SettingsModal
         ["auto", "tsr", "wgsl-fsr", "wgsl-fsr1", "fsr3", "fsr4", "dlss", "xess", "directsr", "metalfx"];
 
     /// <summary>Upscaler quality preset ids.</summary>
-    public static readonly ImmutableArray<string> UpscaleQualities =
-        ["nativeAA", "ultraQuality", "quality", "balanced", "performance", "ultraPerformance"];
+    public static readonly ImmutableArray<string> UpscaleQualities = [.. UpscaleMath.QualityNames];
 
     public static readonly ImmutableArray<double> SnapSteps =
         [0.01, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0];
@@ -130,7 +129,9 @@ public sealed class SettingsModal
         _fields = new EditorFields(new FieldsOptions(
             Rebuild: () => _host.Rebuild(),
             Surface: () => _host.Surface(),
-            LabelWidth: LabelWidth));
+            LabelWidth: LabelWidth,
+            Reverted: field => _host.Registry.CreateContext(CommandSource.Button, interactive: true)
+                .Status(m => m.Format(I18nKeys.InspectorReverted, ("field", field)))));
     }
 
     public bool IsOpen => _open;

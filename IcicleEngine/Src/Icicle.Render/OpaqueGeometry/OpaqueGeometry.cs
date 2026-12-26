@@ -106,11 +106,50 @@ public sealed class OpaqueGeometry : IDisposable
         Alpha = new GpuBlendComponent(GpuBlendOperation.Max, GpuBlendFactor.One, GpuBlendFactor.One),
     };
 
-    private readonly record struct SortedTransparent(int Slot, int Bucket, uint FirstCluster, uint ClusterCount, float ViewZ);
-    private readonly record struct TransparentRun(CachedPipeline<IGpuRenderPipeline> Pipe, string BucketKey, uint FirstEntry, uint ClusterCount);
-    private readonly record struct ShadowCandidate(int Slot, int Bucket, uint FirstCluster, uint ClusterCount, float X, float Y, float Z, float Radius, bool IsDeformed);
-    private readonly record struct LocalShadowRun(CachedPipeline<IGpuRenderPipeline> Pipe, string BucketKey, uint FirstEntry, uint ClusterCount);
-    private readonly record struct LocalShadowTilePlan(uint X, uint Y, uint Size, uint ViewOffset, int RunStart, int RunCount);
+    private readonly record struct SortedTransparent(InstancePick Pick, int Bucket, float ViewZ);
+    private readonly record struct ShadowCandidate(InstancePick Pick, int Bucket);
+    private readonly record struct LocalShadowTilePlan(LocalShadowAtlas.Tile Tile, Range Runs);
+
+    /// <summary>The <c>@group(0)</c> of a geometry draw: a View, the pools, the (slot, cluster) pairs, and on T0 where in them to start.</summary>
+    private readonly record struct DrawInputs(
+        GraphBuffer View, GraphBuffer Geometry, GraphBuffer Instances, GraphBuffer Materials, GraphBuffer Visible, GraphBuffer? Bucket)
+    {
+        public static DrawInputs Of(IGraphBuilder graph, GraphBuffer view, GraphBuffer visible, GraphBuffer? bucket) => new(
+            view,
+            graph.Published<GraphBuffer>(PublishedResources.GeometryPool),
+            graph.Published<GraphBuffer>(PublishedResources.InstancePool),
+            graph.Published<GraphBuffer>(PublishedResources.Materials),
+            visible,
+            bucket);
+
+        public List<GraphAccess> Reads()
+        {
+            List<GraphAccess> reads =
+            [
+                GraphAccess.Read(View, GraphBufferUsage.Uniform),
+                GraphAccess.Read(Geometry, GraphBufferUsage.Storage),
+                GraphAccess.Read(Instances, GraphBufferUsage.Storage),
+                GraphAccess.Read(Materials, GraphBufferUsage.Storage),
+                GraphAccess.Read(Visible, GraphBufferUsage.Storage),
+            ];
+            if (Bucket is { } bucket) reads.Add(GraphAccess.Read(bucket, GraphBufferUsage.Uniform));
+            return reads;
+        }
+
+        public IGpuBindGroup Bind(IGpuDevice device, IGpuBindGroupLayout layout, IPassResources r)
+        {
+            List<GpuBindGroupEntry> entries =
+            [
+                GpuBindGroupEntry.FromBuffer(0, r.Buffer(View), 0, ViewUniform.Bytes),
+                GpuBindGroupEntry.FromBuffer(1, r.Buffer(Geometry)),
+                GpuBindGroupEntry.FromBuffer(2, r.Buffer(Instances)),
+                GpuBindGroupEntry.FromBuffer(3, r.Buffer(Materials)),
+                GpuBindGroupEntry.FromBuffer(4, r.Buffer(Visible)),
+            ];
+            if (Bucket is { } bucket) entries.Add(GpuBindGroupEntry.FromBuffer(5, r.Buffer(bucket), 0, 16));
+            return r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor { Layout = layout, Entries = entries }));
+        }
+    }
 
     private sealed class SharedLights(GrowableBuffer buf, byte[]? lastRef) : IDisposable
     {
@@ -157,15 +196,12 @@ public sealed class OpaqueGeometry : IDisposable
     private readonly EnvMapCache _envCache;
     private readonly List<(int Slot, int Bucket)> _transparentSlots = [];
     private readonly List<SortedTransparent> _sortedTransparent = [];
-    private readonly List<TransparentRun> _transparentRuns = [];
-    private readonly List<uint> _transparentEntries = [];
     private readonly List<ShadowCandidate> _shadowCandidates = [];
     private readonly List<ShadowCandidate> _casterCandidates = [];
     private readonly List<ShadowCandidate> _tileSurviving = [];
-    private readonly List<LocalShadowRun> _localShadowRuns = [];
     private readonly List<LocalShadowTilePlan> _localShadowPlans = [];
     private readonly List<LocalShadowAtlas.Tile> _localShadowTiles = [];
-    private readonly List<uint> _localShadowEntries = [];
+    private readonly PickedDraws _picked = new();
     private IGpuBindGroupLayout? _localShadowDrawLayout;
     private IGpuPipelineLayout? _localShadowRasterLayout;
     private readonly float[] _localShadowUniforms = new float[LocalShadowAtlas.UniformBytes / 4];
@@ -492,7 +528,7 @@ public sealed class OpaqueGeometry : IDisposable
                 {
                     Label = key,
                     Layout = _localShadowRasterLayout!,
-                    Vertex = new VertexStageState { EntryPoint = "vs" },
+                    Vertex = new VertexStageState { EntryPoint = "vs_picked" },
                     Fragment = new FragmentStageState { EntryPoint = "fs", Targets = [] },
                     Primitive = new GpuPrimitiveState
                     {
@@ -537,14 +573,9 @@ public sealed class OpaqueGeometry : IDisposable
         _transparentSlots.Clear();
         if (hasTransparent)
         {
-            var words = _instances.Words;
-            var slotCount = _instances.Length;
-            for (var s = 0; s < slotCount; s++)
+            for (var s = 0; s < _instances.Length; s++)
             {
-                var at = s * InstancePool.RecordWords;
-                if (words[at + 17] == 0u) continue;
-                var mat = (int)words[at + 18];
-                if (Materials.DrawBucketOf(mat, TransparentPassIndex) is int b)
+                if (_instances.TryPick(s, out var pick) && Materials.DrawBucketOf(pick.Material, TransparentPassIndex) is int b)
                     _transparentSlots.Add((s, b));
             }
         }
@@ -751,14 +782,17 @@ public sealed class OpaqueGeometry : IDisposable
         return result;
     }
 
-    public ShadingBinding ShadingOf(IGraphBuilder graph, ViewContext context, MaterialPass pass)
+    public ShadingBinding ShadingOf(IGraphBuilder graph, ViewContext context, MaterialPass pass) =>
+        ShadingOf(graph, context, pass, SampledImages(context, pass));
+
+    private ShadingBinding ShadingOf(IGraphBuilder graph, ViewContext context, MaterialPass pass, List<int> images)
     {
         var table = graph.Published<GraphBuffer>(PublishedResources.TexturePages);
         var reads = new List<GraphAccess> { GraphAccess.Read(table, GraphBufferUsage.Storage) };
         reads.AddRange(ImageTargets.ImageReads(
             graph,
             context.Id,
-            SampledImages(context, pass),
+            images,
             _views.Views,
             _views.Targets.Images,
             _textures.HandleOf));
@@ -822,26 +856,18 @@ public sealed class OpaqueGeometry : IDisposable
         CachedPipeline<IGpuRenderPipeline>? pipelineOverride = null,
         bool revealed = false)
     {
-        var viewBuf = graph.Published<GraphBuffer>(PublishedResources.View);
-        var geomBuf = graph.Published<GraphBuffer>(PublishedResources.GeometryPool);
-        var instBuf = graph.Published<GraphBuffer>(PublishedResources.InstancePool);
-        var matBuf = graph.Published<GraphBuffer>(PublishedResources.Materials);
-        var visBuf = graph.Published<GraphBuffer>(PublishedResources.VisibleClusters);
         var drawsBuf = graph.Published<GraphBuffer>(PublishedResources.DrawBuckets);
         var tier = _session.Tier;
         GraphBuffer? offsetsBuf = tier == CapabilityTier.T0 ? graph.ImportBuffer($"{name}.bases", _bases.Buffer) : null;
+        var inputs = DrawInputs.Of(
+            graph,
+            graph.Published<GraphBuffer>(PublishedResources.View),
+            graph.Published<GraphBuffer>(PublishedResources.VisibleClusters),
+            offsetsBuf);
         var shading = ShadingOf(graph, context, pass);
 
-        var reads = new List<GraphAccess>
-        {
-            GraphAccess.Read(viewBuf, GraphBufferUsage.Uniform),
-            GraphAccess.Read(geomBuf, GraphBufferUsage.Storage),
-            GraphAccess.Read(instBuf, GraphBufferUsage.Storage),
-            GraphAccess.Read(matBuf, GraphBufferUsage.Storage),
-            GraphAccess.Read(visBuf, GraphBufferUsage.Storage),
-            GraphAccess.Read(drawsBuf, GraphBufferUsage.Indirect),
-        };
-        if (offsetsBuf is { } ob) reads.Add(GraphAccess.Read(ob, GraphBufferUsage.Uniform));
+        var reads = inputs.Reads();
+        reads.Add(GraphAccess.Read(drawsBuf, GraphBufferUsage.Indirect));
         reads.AddRange(shading.Reads);
 
         var device = _session.Device;
@@ -850,17 +876,7 @@ public sealed class OpaqueGeometry : IDisposable
             new RasterPassDeclaration { Color = color, Depth = depth, Reads = reads },
             (enc, r) =>
             {
-                var bgEntries = new List<GpuBindGroupEntry>
-                {
-                    GpuBindGroupEntry.FromBuffer(0, r.Buffer(viewBuf)),
-                    GpuBindGroupEntry.FromBuffer(1, r.Buffer(geomBuf)),
-                    GpuBindGroupEntry.FromBuffer(2, r.Buffer(instBuf)),
-                    GpuBindGroupEntry.FromBuffer(3, r.Buffer(matBuf)),
-                    GpuBindGroupEntry.FromBuffer(4, r.Buffer(visBuf)),
-                };
-                if (offsetsBuf is { } ob2)
-                    bgEntries.Add(GpuBindGroupEntry.FromBuffer(5, r.Buffer(ob2), 0, 16));
-                var group0 = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor { Layout = _drawLayout, Entries = bgEntries }));
+                var group0 = inputs.Bind(device, _drawLayout, r);
                 shading.Bind(enc, r);
 
                 var order = _drawOrder;
@@ -932,148 +948,49 @@ public sealed class OpaqueGeometry : IDisposable
         if (_localShadowViewsScratch.Length < neededViewFloats)
             _localShadowViewsScratch = new float[neededViewFloats];
         var vSpan = _localShadowViewsScratch.AsSpan(0, neededViewFloats);
-        vSpan.Clear();
 
         _shadowCandidates.Clear();
-        var instWords = _instances.Words;
-        var instF32 = MemoryMarshal.Cast<uint, float>(instWords);
-        var slotCount = _instances.Length;
-        for (var s = 0; s < slotCount; s++)
+        for (var s = 0; s < _instances.Length; s++)
         {
-            var at = s * InstancePool.RecordWords;
-            var rawClusters = instWords[at + 17];
-            if (rawClusters == 0u) continue;
-            var mat = (int)instWords[at + 18];
-            if (Materials.DrawBucketOf(mat, ShadowPassIndex) is not int bucket) continue;
-            var isDeformed = (instWords[at + 19] & InstancePool.FlagDeformed) != 0u;
-            var isStreamed = !isDeformed && instWords[at + 25] != GeometryPool.NoStreamingPageBase;
-            var leafClusters = instWords[at + 23];
-            var clusterCount = isStreamed || leafClusters == 0u ? rawClusters : leafClusters;
-            var firstCluster = instWords[at + 16];
-
-            var bx = instF32[at + 12];
-            var by = instF32[at + 13];
-            var bz = instF32[at + 14];
-            var wx = instF32[at] * bx + instF32[at + 1] * by + instF32[at + 2] * bz + instF32[at + 3];
-            var wy = instF32[at + 4] * bx + instF32[at + 5] * by + instF32[at + 6] * bz + instF32[at + 7];
-            var wz = instF32[at + 8] * bx + instF32[at + 9] * by + instF32[at + 10] * bz + instF32[at + 11];
-            var sx2 = instF32[at] * instF32[at] + instF32[at + 4] * instF32[at + 4] + instF32[at + 8] * instF32[at + 8];
-            var sy2 = instF32[at + 1] * instF32[at + 1] + instF32[at + 5] * instF32[at + 5] + instF32[at + 9] * instF32[at + 9];
-            var sz2 = instF32[at + 2] * instF32[at + 2] + instF32[at + 6] * instF32[at + 6] + instF32[at + 10] * instF32[at + 10];
-            var radius = instF32[at + 15] * MathF.Sqrt(MathF.Max(sx2, MathF.Max(sy2, sz2)));
-            _shadowCandidates.Add(new ShadowCandidate(s, bucket, firstCluster, clusterCount, wx, wy, wz, radius, isDeformed));
+            if (_instances.TryPick(s, out var pick) && Materials.DrawBucketOf(pick.Material, ShadowPassIndex) is int bucket)
+                _shadowCandidates.Add(new ShadowCandidate(pick, bucket));
         }
 
-        _localShadowEntries.Clear();
-        _localShadowRuns.Clear();
+        _picked.Clear();
         _localShadowPlans.Clear();
         var specs = Materials.DrawBucketSpecs;
         Span<float> planes = stackalloc float[24];
-        var time = _frame.Time;
-
-        var lx = 0f;
-        var ly = 0f;
-        var lz = 0f;
         var lastCaster = -1;
         foreach (var tile in _localShadowTiles)
         {
+            var light = casters[tile.Caster].Light;
             if (tile.Caster != lastCaster)
             {
                 lastCaster = tile.Caster;
-                var light = casters[tile.Caster].Light;
                 _casterCandidates.Clear();
-                lx = light.Position.X;
-                ly = light.Position.Y;
-                lz = light.Position.Z;
-                var lRange = light.Range;
-                for (var i = 0; i < _shadowCandidates.Count; i++)
+                foreach (var cand in _shadowCandidates)
                 {
-                    var cand = _shadowCandidates[i];
-                    if (!cand.IsDeformed && cand.Radius > 0f)
-                    {
-                        var dx = cand.X - lx;
-                        var dy = cand.Y - ly;
-                        var dz = cand.Z - lz;
-                        var maxR = lRange + cand.Radius;
-                        if (dx * dx + dy * dy + dz * dz > maxR * maxR) continue;
-                    }
-                    _casterCandidates.Add(cand);
+                    if (cand.Pick.MayTouch(light.Position, light.Range)) _casterCandidates.Add(cand);
                 }
             }
+            ViewUniform.PackLocalShadow(vSpan.Slice(tile.Index * viewStrideFloats, ViewUniform.Words), tile.ClipFromWorld, light.Position, _frame.Time);
 
-            var tileIdx = tile.Index;
-            var mat = tile.ClipFromWorld;
-
-            var vAt = tileIdx * viewStrideFloats;
-            mat.CopyTo(vSpan.Slice(vAt + 32, 16));
-            vSpan[vAt + 48] = lx;
-            vSpan[vAt + 49] = ly;
-            vSpan[vAt + 50] = lz;
-            vSpan[vAt + 51] = 1f;
-            vSpan[vAt + 75] = BitConverter.UInt32BitsToSingle(1u);
-            vSpan[vAt + 76] = time;
-            vSpan[vAt + 77] = 1f;
-            vSpan[vAt + 78] = 1f;
-
-            if (_casterCandidates.Count == 0) continue;
-
-            ViewMath.FrustumPlanes(mat, planes);
+            ViewMath.FrustumPlanes(tile.ClipFromWorld, planes);
             _tileSurviving.Clear();
-            for (var i = 0; i < _casterCandidates.Count; i++)
+            foreach (var cand in _casterCandidates)
             {
-                var cand = _casterCandidates[i];
-                if (!cand.IsDeformed && cand.Radius > 0f)
-                {
-                    var inside = true;
-                    for (var k = 0; k < 6; k++)
-                    {
-                        var p = 4 * k;
-                        if (planes[p] * cand.X + planes[p + 1] * cand.Y + planes[p + 2] * cand.Z + planes[p + 3] < -cand.Radius)
-                        {
-                            inside = false;
-                            break;
-                        }
-                    }
-                    if (!inside) continue;
-                }
-                _tileSurviving.Add(cand);
+                if (cand.Pick.MayTouch(planes)) _tileSurviving.Add(cand);
             }
-            if (_tileSurviving.Count == 0) continue;
-
-            if (_tileSurviving.Count > 1)
-                _tileSurviving.Sort(static (a, b) => a.Bucket.CompareTo(b.Bucket));
-
-            var runStart = _localShadowRuns.Count;
-            for (var i = 0; i < _tileSurviving.Count; i++)
-            {
-                var cand = _tileSurviving[i];
-                var spec = specs[cand.Bucket];
-                var pipe = LocalShadowPipelineOf(spec);
-                var firstEntry = (uint)(_localShadowEntries.Count / 2);
-                for (var c = 0u; c < cand.ClusterCount; c++)
-                {
-                    _localShadowEntries.Add((uint)cand.Slot);
-                    _localShadowEntries.Add(cand.FirstCluster + c);
-                }
-                if (_localShadowRuns.Count > runStart && ReferenceEquals(_localShadowRuns[^1].Pipe, pipe))
-                {
-                    var prev = _localShadowRuns[^1];
-                    _localShadowRuns[^1] = prev with { ClusterCount = prev.ClusterCount + cand.ClusterCount };
-                }
-                else
-                {
-                    _localShadowRuns.Add(new LocalShadowRun(pipe, spec.Key, firstEntry, cand.ClusterCount));
-                }
-            }
-            var runCount = _localShadowRuns.Count - runStart;
-            if (runCount > 0)
-                _localShadowPlans.Add(new LocalShadowTilePlan(tile.X, tile.Y, tile.Size, (uint)(tileIdx * LocalShadowViewStride), runStart, runCount));
+            _tileSurviving.Sort(static (a, b) => a.Bucket.CompareTo(b.Bucket));
+            foreach (var cand in _tileSurviving)
+                _picked.Add(cand.Pick, LocalShadowPipelineOf(specs[cand.Bucket]), specs[cand.Bucket].Key);
+            if (_tileSurviving.Count > 0) _localShadowPlans.Add(new LocalShadowTilePlan(tile, _picked.EndGroup()));
         }
 
         var localShadowsBuf = graph.UploadBuffer<float>(PublishedResources.LocalShadows, uSpan);
         var localPassName = name.StartsWith("vis", StringComparison.Ordinal) ? "visLocalShadow" : "localShadow";
 
-        if (_localShadowPlans.Count == 0 || _localShadowEntries.Count == 0)
+        if (_localShadowPlans.Count == 0)
         {
             graph.RasterPass(
                 localPassName,
@@ -1084,73 +1001,31 @@ public sealed class OpaqueGeometry : IDisposable
         {
             EnsureLocalShadowLayouts();
             var plans = _localShadowPlans.ToArray();
-            var runs = _localShadowRuns.ToArray();
-            var localViewsBuf = graph.UploadBuffer<float>("icicle.localShadowViews", vSpan);
-            var localVisBuf = graph.UploadBuffer<uint>("icicle.localShadowVisible", CollectionsMarshal.AsSpan(_localShadowEntries));
-            var geomBuf = graph.Published<GraphBuffer>(PublishedResources.GeometryPool);
-            var instBuf = graph.Published<GraphBuffer>(PublishedResources.InstancePool);
-            var matBuf = graph.Published<GraphBuffer>(PublishedResources.Materials);
+            var runs = _picked.ToRuns();
+            var inputs = DrawInputs.Of(
+                graph,
+                graph.UploadBuffer<float>("icicle.localShadowViews", vSpan),
+                graph.UploadBuffer("icicle.localShadowVisible", _picked.Visible),
+                _zeroBucket is not null ? graph.ImportBuffer($"{localPassName}.zeroBucket", _zeroBucket) : null);
             var tableBuf = graph.Published<GraphBuffer>(PublishedResources.TexturePages);
-            GraphBuffer? zeroBuf = _zeroBucket is not null ? graph.ImportBuffer($"{localPassName}.zeroBucket", _zeroBucket) : null;
-
-            var reads = new List<GraphAccess>
-            {
-                GraphAccess.Read(localViewsBuf, GraphBufferUsage.Uniform),
-                GraphAccess.Read(geomBuf, GraphBufferUsage.Storage),
-                GraphAccess.Read(instBuf, GraphBufferUsage.Storage),
-                GraphAccess.Read(matBuf, GraphBufferUsage.Storage),
-                GraphAccess.Read(localVisBuf, GraphBufferUsage.Storage),
-                GraphAccess.Read(tableBuf, GraphBufferUsage.Storage),
-            };
-            if (zeroBuf is { } zb) reads.Add(GraphAccess.Read(zb, GraphBufferUsage.Uniform));
+            var reads = inputs.Reads();
+            reads.Add(GraphAccess.Read(tableBuf, GraphBufferUsage.Storage));
 
             var device = _session.Device;
             var drawLayout = _localShadowDrawLayout!;
             graph.RasterPass(
                 localPassName,
-                new RasterPassDeclaration
-                {
-                    Depth = depth,
-                    DepthArrayLayer = 1u,
-                    Reads = reads,
-                },
+                new RasterPassDeclaration { Depth = depth, DepthArrayLayer = 1u, Reads = reads },
                 (enc, r) =>
                 {
-                    var bgEntries = new List<GpuBindGroupEntry>
-                    {
-                        GpuBindGroupEntry.FromBuffer(0, r.Buffer(localViewsBuf), 0, (ulong)ViewUniform.Bytes),
-                        GpuBindGroupEntry.FromBuffer(1, r.Buffer(geomBuf)),
-                        GpuBindGroupEntry.FromBuffer(2, r.Buffer(instBuf)),
-                        GpuBindGroupEntry.FromBuffer(3, r.Buffer(matBuf)),
-                        GpuBindGroupEntry.FromBuffer(4, r.Buffer(localVisBuf)),
-                    };
-                    if (zeroBuf is { } zb2)
-                        bgEntries.Add(GpuBindGroupEntry.FromBuffer(5, r.Buffer(zb2), 0, 16));
-                    var group0 = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
-                    {
-                        Layout = drawLayout,
-                        Entries = bgEntries,
-                    }));
+                    var group0 = inputs.Bind(device, drawLayout, r);
                     enc.SetBindGroup(1, _pages.GetBindGroup(r.Buffer(tableBuf)));
-
-                    Span<uint> dynOff = stackalloc uint[1];
-                    for (var p = 0; p < plans.Length; p++)
+                    foreach (var (tile, tileRuns) in plans)
                     {
-                        var plan = plans[p];
-                        enc.SetViewport(plan.X, plan.Y, plan.Size, plan.Size, 0f, 1f);
-                        enc.SetScissorRect(plan.X, plan.Y, plan.Size, plan.Size);
-                        dynOff[0] = plan.ViewOffset;
-                        enc.SetBindGroup(0, group0, dynOff);
-                        var end = plan.RunStart + plan.RunCount;
-                        for (var ri = plan.RunStart; ri < end; ri++)
-                        {
-                            var run = runs[ri];
-                            var pipe = run.Pipe.Pipeline;
-                            if (pipe is null) continue;
-                            r.DrawBucket(run.BucketKey);
-                            enc.SetPipeline(pipe);
-                            enc.Draw(ClusterCuller.VerticesPerCluster, run.ClusterCount, 0, run.FirstEntry);
-                        }
+                        enc.SetViewport(tile.X, tile.Y, tile.Size, tile.Size, 0f, 1f);
+                        enc.SetScissorRect(tile.X, tile.Y, tile.Size, tile.Size);
+                        enc.SetBindGroup(0, group0, [(uint)(tile.Index * LocalShadowViewStride)]);
+                        PickedDraws.Draw(enc, r, runs.AsSpan(tileRuns));
                     }
                 });
         }
@@ -1233,117 +1108,45 @@ public sealed class OpaqueGeometry : IDisposable
             vfw = matrices.ViewFromWorld;
         }
 
-        var words = _instances.Words;
-        var f32 = MemoryMarshal.Cast<uint, float>(words);
         _sortedTransparent.Clear();
-        var totalClusters = 0u;
-
-        for (var i = 0; i < _transparentSlots.Count; i++)
+        foreach (var (slot, bucket) in _transparentSlots)
         {
-            var (slot, bucket) = _transparentSlots[i];
-            var at = slot * InstancePool.RecordWords;
-            var rawClusters = words[at + 17];
-            if (rawClusters == 0u) continue;
-            var isDeformed = (words[at + 19] & InstancePool.FlagDeformed) != 0u;
-            var isStreamed = !isDeformed && words[at + 25] != GeometryPool.NoStreamingPageBase;
-            var leafClusters = words[at + 23];
-            var clusterCount = isStreamed || leafClusters == 0u ? rawClusters : leafClusters;
-            var firstCluster = words[at + 16];
-
-            var bx = f32[at + 12];
-            var by = f32[at + 13];
-            var bz = f32[at + 14];
-            var wx = f32[at] * bx + f32[at + 1] * by + f32[at + 2] * bz + f32[at + 3];
-            var wy = f32[at + 4] * bx + f32[at + 5] * by + f32[at + 6] * bz + f32[at + 7];
-            var wz = f32[at + 8] * bx + f32[at + 9] * by + f32[at + 10] * bz + f32[at + 11];
-
-            if (!isDeformed)
-            {
-                var sx2 = f32[at] * f32[at] + f32[at + 4] * f32[at + 4] + f32[at + 8] * f32[at + 8];
-                var sy2 = f32[at + 1] * f32[at + 1] + f32[at + 5] * f32[at + 5] + f32[at + 9] * f32[at + 9];
-                var sz2 = f32[at + 2] * f32[at + 2] + f32[at + 6] * f32[at + 6] + f32[at + 10] * f32[at + 10];
-                var radius = f32[at + 15] * MathF.Sqrt(MathF.Max(sx2, MathF.Max(sy2, sz2)));
-                if (radius > 0f)
-                {
-                    var inside = true;
-                    for (var k = 0; k < 6; k++)
-                    {
-                        var p = 4 * k;
-                        if (planes[p] * wx + planes[p + 1] * wy + planes[p + 2] * wz + planes[p + 3] < -radius)
-                        {
-                            inside = false;
-                            break;
-                        }
-                    }
-                    if (!inside) continue;
-                }
-            }
-
-            var viewZ = vfw[2] * wx + vfw[6] * wy + vfw[10] * wz + vfw[14];
+            if (!_instances.TryPick(slot, out var pick) || !pick.MayTouch(planes)) continue;
+            var viewZ = vfw[2] * pick.Center.X + vfw[6] * pick.Center.Y + vfw[10] * pick.Center.Z + vfw[14];
             if (float.IsNaN(viewZ)) viewZ = 0f;
-            _sortedTransparent.Add(new SortedTransparent(slot, bucket, firstCluster, clusterCount, viewZ));
-            totalClusters += clusterCount;
+            _sortedTransparent.Add(new SortedTransparent(pick, bucket, viewZ));
         }
-
-        if (_sortedTransparent.Count == 0 || totalClusters == 0u) return;
+        if (_sortedTransparent.Count == 0) return;
 
         _sortedTransparent.Sort(static (a, b) =>
         {
             var cmp = a.ViewZ.CompareTo(b.ViewZ);
-            return cmp != 0 ? cmp : a.Slot.CompareTo(b.Slot);
+            return cmp != 0 ? cmp : a.Pick.Slot.CompareTo(b.Pick.Slot);
         });
 
         var reactiveMask = graph.TryPublished<GraphTexture>(PublishedResources.ReactiveMask);
         var withReactive = reactiveMask is not null;
         var specs = Materials.DrawBucketSpecs;
 
-        _transparentEntries.Clear();
-        _transparentRuns.Clear();
-        for (var i = 0; i < _sortedTransparent.Count; i++)
+        _picked.Clear();
+        var images = new List<int>();
+        foreach (var (pick, bucket, _) in _sortedTransparent)
         {
-            var item = _sortedTransparent[i];
-            var spec = specs[item.Bucket];
-            var pipe = PipelineOf(spec, withReactive);
-            if (pipe is null) continue;
-
-            var firstEntry = (uint)(_transparentEntries.Count / 2);
-            for (var c = 0u; c < item.ClusterCount; c++)
-            {
-                _transparentEntries.Add((uint)item.Slot);
-                _transparentEntries.Add(item.FirstCluster + c);
-            }
-
-            if (_transparentRuns.Count > 0 && ReferenceEquals(_transparentRuns[^1].Pipe, pipe))
-            {
-                var prev = _transparentRuns[^1];
-                _transparentRuns[^1] = prev with { ClusterCount = prev.ClusterCount + item.ClusterCount };
-            }
-            else
-            {
-                _transparentRuns.Add(new TransparentRun(pipe, spec.Key, firstEntry, item.ClusterCount));
-            }
+            if (PipelineOf(specs[bucket], withReactive) is not { } pipe) continue;
+            _picked.Add(pick, pipe, specs[bucket].Key);
+            if (Materials.Images.TryGetValue(pick.Material, out var sampled)) images.AddRange(sampled);
         }
-        if (_transparentEntries.Count == 0 || _transparentRuns.Count == 0) return;
+        var runs = _picked.ToRuns();
+        if (runs.Length == 0) return;
 
-        var runs = _transparentRuns.ToArray();
         var passName = ShortPassName(_path.Features.Transparent);
-        var viewBuf = graph.Published<GraphBuffer>(PublishedResources.View);
-        var geomBuf = graph.Published<GraphBuffer>(PublishedResources.GeometryPool);
-        var instBuf = graph.Published<GraphBuffer>(PublishedResources.InstancePool);
-        var matBuf = graph.Published<GraphBuffer>(PublishedResources.Materials);
-        var transVisBuf = graph.UploadBuffer<uint>("icicle.transparentVisible", CollectionsMarshal.AsSpan(_transparentEntries));
-        GraphBuffer? zeroBuf = _zeroBucket is not null ? graph.ImportBuffer($"{passName}.zeroBucket", _zeroBucket) : null;
-        var shading = ShadingOf(graph, context, TransparentPass);
-
-        var reads = new List<GraphAccess>
-        {
-            GraphAccess.Read(viewBuf, GraphBufferUsage.Uniform),
-            GraphAccess.Read(geomBuf, GraphBufferUsage.Storage),
-            GraphAccess.Read(instBuf, GraphBufferUsage.Storage),
-            GraphAccess.Read(matBuf, GraphBufferUsage.Storage),
-            GraphAccess.Read(transVisBuf, GraphBufferUsage.Storage),
-        };
-        if (zeroBuf is { } zb) reads.Add(GraphAccess.Read(zb, GraphBufferUsage.Uniform));
+        var inputs = DrawInputs.Of(
+            graph,
+            graph.Published<GraphBuffer>(PublishedResources.View),
+            graph.UploadBuffer("icicle.transparentVisible", _picked.Visible),
+            _zeroBucket is not null ? graph.ImportBuffer($"{passName}.zeroBucket", _zeroBucket) : null);
+        var shading = ShadingOf(graph, context, TransparentPass, images);
+        var reads = inputs.Reads();
         reads.AddRange(shading.Reads);
 
         var device = _session.Device;
@@ -1358,37 +1161,9 @@ public sealed class OpaqueGeometry : IDisposable
             },
             (enc, r) =>
             {
-                var bgEntries = new List<GpuBindGroupEntry>
-                {
-                    GpuBindGroupEntry.FromBuffer(0, r.Buffer(viewBuf)),
-                    GpuBindGroupEntry.FromBuffer(1, r.Buffer(geomBuf)),
-                    GpuBindGroupEntry.FromBuffer(2, r.Buffer(instBuf)),
-                    GpuBindGroupEntry.FromBuffer(3, r.Buffer(matBuf)),
-                    GpuBindGroupEntry.FromBuffer(4, r.Buffer(transVisBuf)),
-                };
-                if (zeroBuf is { } zb2)
-                    bgEntries.Add(GpuBindGroupEntry.FromBuffer(5, r.Buffer(zb2), 0, 16));
-                var group0 = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor { Layout = _drawLayout, Entries = bgEntries }));
-                if (zeroBuf is not null)
-                {
-                    Span<uint> dynOff = [0u];
-                    enc.SetBindGroup(0, group0, dynOff);
-                }
-                else
-                {
-                    enc.SetBindGroup(0, group0);
-                }
+                enc.SetBindGroup(0, inputs.Bind(device, _drawLayout, r), inputs.Bucket is null ? [] : [0u]);
                 shading.Bind(enc, r);
-
-                for (var i = 0; i < runs.Length; i++)
-                {
-                    var run = runs[i];
-                    var pipe = run.Pipe.Pipeline;
-                    if (pipe is null) continue;
-                    r.DrawBucket(run.BucketKey);
-                    enc.SetPipeline(pipe);
-                    enc.Draw(ClusterCuller.VerticesPerCluster, run.ClusterCount, 0, run.FirstEntry);
-                }
+                PickedDraws.Draw(enc, r, runs);
             });
     }
 

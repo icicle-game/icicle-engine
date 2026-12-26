@@ -150,6 +150,24 @@ public readonly record struct QueryShape(
     public static QueryShape ConvexHull(Vector3[] vertices) =>
         new(ColliderShapeKind.ConvexHull, Vertices: vertices);
 
+    /// <summary>
+    /// The shape under a Transform scale. Round shapes stay round: a sphere takes the largest axis, a capsule and a cylinder
+    /// the larger of X and Z for their radius. A negative scale mirrors a hull and has no effect on the other, symmetric shapes.
+    /// </summary>
+    internal QueryShape Scaled(Vector3 scale)
+    {
+        if (scale == Vector3.One) return this;
+        var size = Vector3.Abs(scale);
+        var across = MathF.Max(size.X, size.Z);
+        return this with
+        {
+            HalfExtents = HalfExtents * size,
+            Radius = Radius * (Kind == ColliderShapeKind.Sphere ? MathF.Max(across, size.Y) : across),
+            HalfHeight = HalfHeight * size.Y,
+            Vertices = Vertices is null ? null : Array.ConvertAll(Vertices, v => v * scale),
+        };
+    }
+
     /// <summary>True when <paramref name="points"/> do not all lie in one plane; linear in the point count.</summary>
     public static bool SpansVolume(ReadOnlySpan<Vector3> points)
     {
@@ -200,6 +218,20 @@ public readonly record struct QueryShape2D(
 
     public static QueryShape2D Polygon(Vector2[] vertices) =>
         new(ColliderShape2DKind.Polygon, Vertices: vertices);
+
+    /// <summary>The shape under the X and Y of a Transform scale, by the rules of <see cref="QueryShape.Scaled"/>.</summary>
+    internal QueryShape2D Scaled(Vector2 scale)
+    {
+        if (scale == Vector2.One) return this;
+        var size = Vector2.Abs(scale);
+        return this with
+        {
+            HalfExtents = HalfExtents * size,
+            Radius = Radius * (Kind == ColliderShape2DKind.Circle ? MathF.Max(size.X, size.Y) : size.X),
+            HalfHeight = HalfHeight * size.Y,
+            Vertices = Vertices is null ? null : Array.ConvertAll(Vertices, v => v * scale),
+        };
+    }
 
     /// <summary>True when <paramref name="points"/> do not all lie on one line; linear in the point count.</summary>
     public static bool SpansArea(ReadOnlySpan<Vector2> points)

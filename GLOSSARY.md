@@ -42,7 +42,7 @@ App 所在运行环境的适配层，向 App 提供 GPU 入口、线程、呈现
 _Avoid_: Platform, Environment, Target, Backend
 
 **Browser Host**:
-在支持 WebGPU 的浏览器里运行 App 的 Host，是游戏发行的形态。
+在支持 WebGPU 的浏览器里运行 App 的 Host，是游戏发行的形态：一个页面在一个 canvas 上运行一个 App，不对外提供 Inspection Protocol 端点。
 _Avoid_: Web build, Client
 
 **Native Host**:
@@ -259,7 +259,7 @@ _Avoid_: UUID, Name, Persistent id, Entity id
 ### Agent 与工具接口
 
 **Inspection Protocol**:
-外部调用方检查和操作一个运行中 App 的 JSON-RPC 2.0 接口；它本身是 App 上的一个 Plugin，与传输方式无关。CLI、Relay、MCP 适配和 Editor 都只是它的客户端。
+外部调用方检查和操作一个运行中 App 的 JSON-RPC 2.0 接口；它本身是 App 上的一个 Plugin，与传输方式无关。CLI、MCP 适配和 Editor 都只是它的客户端。
 _Avoid_: Remote protocol, BRP, Debug API, Agent API
 
 **Inspection Method**:
@@ -270,12 +270,8 @@ _Avoid_: Tool, Endpoint, Handler, Command（Commands 是 ECS 概念）
 按游标读取的 World 变化记录序列（Entity 的生成与销毁、Component 的增删与改写），供客户端增量同步；订阅只是把它推送给客户端。
 _Avoid_: Event stream, Watch, Diff, Notifications
 
-**Relay**:
-替一个自己不能监听端口的 App（在浏览器页面或 Editor 里）对外提供 Inspection Protocol 端点、并把请求转给它的中转者。
-_Avoid_: Proxy, Bridge, Tunnel, Gateway
-
 **Endpoint File**:
-Project 根目录下的 `.icicle/endpoint.json`：正在运行该 Project 的服务（Editor 或其他 dev server 的 Relay、`icicle serve --http`）在其中写明自己的 Inspection Protocol 端点和它接着的 appId，退出时删除。客户端凭它找到端点，不必知道端口。
+Project 根目录下的 `.icicle/endpoint.json`：正在运行该 Project 的服务（Editor、`icicle desktop`、`icicle serve --http`）在其中写明自己的 Inspection Protocol 端点和它接着的 appId，退出时删除。客户端凭它找到端点，不必知道端口。
 _Avoid_: Port file, Lock file, Discovery file
 
 **Host Method**:
@@ -912,7 +908,7 @@ _Avoid_: Physics scene, Space, Simulation, PhysicsSystem（Jolt 里的同名类�
 _Avoid_: Physics object, Actor, Body（单独使用时）
 
 **Collider**:
-Rigid Body 用来碰撞的形状，连同它的表面属性（摩擦、弹性、密度）和 Collision Layers。
+Rigid Body 用来碰撞的形状，连同它的表面属性（摩擦、弹性、密度）和 Collision Layers。尺寸跟随 Transform 的缩放：盒子逐轴，凸包逐顶点，球取最大轴，胶囊和圆柱的半径取 X 与 Z 中较大的，2D 只用 X 与 Y；运行中改缩放会重建刚体。NavMesh 用同一个形状烘焙，没有进入 Physics World 的 Collider（例如有父级，或属于关闭的 `BlockingVolume`）也不进 NavMesh。
 _Avoid_: Shape（形状只是 Collider 的一部分）, Hitbox, Fixture
 
 **Sensor**:
@@ -1192,7 +1188,7 @@ _Avoid_: Zone, Region box, Bounding area
 _Avoid_: Sensor（那是物理碰撞器的无响应模式）, Physics trigger
 
 **Lightmap GI**:
-面向静态几何体的预计算全局光照方案：在烘焙阶段通过确定性多弹射光线追踪算出表面漫反射辐照度图集，运行期按静态网格的第二套纹理坐标采样，并可与实时 DDGI 混合或回退。
+面向静态几何体的预计算全局光照方案：在烘焙阶段通过确定性多弹射光线追踪算出表面漫反射辐照度图集，运行期按静态网格的第二套纹理坐标采样，并可与实时 DDGI 混合或回退。烘焙与屏幕用同一份规则读出灯光、材质与天空：屏幕上看不到或不挡光的东西，烘焙里也一样。
 _Avoid_: Baked shadow map, Static lighting only
 
 **Lightmap Importance Volume**:

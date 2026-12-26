@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
+using Icicle.Render.Extract;
 using Icicle.Render.Gi;
 using Icicle.Render.Pools;
 
@@ -60,7 +61,7 @@ internal sealed partial class Station
             Instances = meshes,
             ImportanceVolumes = [new([-13.25f,.22f,-83.55f, 13.25f,14.15f,.45f], 1, 1.32f)],
             Settings = new() { Samples = 32, ProbeBudget = 17000, Bounces = 1 },
-            DirectionalLights = [new((-.822f,.429f,.371f), (12.25f,8.2f,4.46f), true)],
+            Lights = [SceneLight.Directional(new(-.822f,.429f,.371f), new(12.25f,8.2f,4.46f))],
             SkyColor = (.47f,.62f,.85f), GroundColor = (.14f,.17f,.18f),
         }).Probes!;
     }

@@ -22,6 +22,7 @@ public sealed class CacheCodeDocumentTests
             var p = req["params"] as JsonObject ?? new JsonObject();
             try
             {
+                CorePanelTestHarness.EngineSchemas.Check(method, p);
                 var result = await handler(method, p);
                 var resp = new JsonObject
                 {
@@ -294,7 +295,7 @@ public sealed class CacheCodeDocumentTests
         now = 100.0;
         _ = await session.CallAsync("render.view_info");
         Assert.Equal(1, viewCalls);
-        _ = await session.CallAsync("render.set_upscaling", new JsonObject());
+        _ = await session.CallAsync("render.set_upscaling", new JsonObject { ["enabled"] = false });
         _ = await session.CallAsync("render.view_info");
         Assert.Equal(2, viewCalls);
 

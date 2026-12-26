@@ -59,7 +59,12 @@ public sealed record EditorToast(
     string? Detail = null,
     Func<MessageCatalog, string>? LocalizedDetail = null,
     IReadOnlyList<string>? Actions = null,
-    string? Key = null);
+    string? Key = null)
+{
+    /// <summary>Says that <paramref name="title"/> failed, and why.</summary>
+    public static EditorToast Failed(Func<MessageCatalog, string> title, string reason) =>
+        new(ToastKind.Error, m => m.Format(I18nKeys.CommandsFailed, ("title", title(m))), Detail: reason);
+}
 
 /// <summary>Failure carrying its own user-facing <see cref="EditorToast"/> instead of the generic failure toast.</summary>
 public sealed class CommandException(string message, EditorToast toast, Exception? innerException = null)
@@ -343,9 +348,12 @@ public sealed partial class EditorCommandRegistry
     {
         ArgumentNullException.ThrowIfNull(body);
         var stack = _undo();
-        await stack.GroupAsync(label, group =>
-            body((id, args) => RunInternalAsync((stack, group), id, args, source, interactive: false, anchor: null)));
+        await stack.GroupAsync(label, group => body((id, args) => RunInAsync(stack, group, id, args, source)));
     }
+
+    /// <summary>Runs command <paramref name="id"/> inside <paramref name="group"/>, an open Undo Group of <paramref name="stack"/>.</summary>
+    public Task<CommandOutcome> RunInAsync(UndoStack stack, IUndoRecorder group, string id, JsonNode? args, CommandSource source) =>
+        RunInternalAsync((stack, group), id, args, source, interactive: false, anchor: null);
 
     /// <summary>
     /// Executes command <paramref name="id"/>. <c>When</c> clauses affect shortcut/palette visibility only
@@ -484,10 +492,7 @@ public sealed partial class EditorCommandRegistry
         {
             var toast = ex is CommandException ce
                 ? ce.Toast
-                : new EditorToast(
-                    ToastKind.Error,
-                    m => m.Format(I18nKeys.CommandsFailed, ("title", command.Title(m))),
-                    Detail: ex.Message);
+                : EditorToast.Failed(command.Title, ex.Message);
             ctx.Toast(toast);
             return CommandOutcome.Failure(CommandErrorCodes.CommandFailed, ex.Message);
         }

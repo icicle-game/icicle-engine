@@ -29,14 +29,13 @@ public static class DrawShaders
 
     public const string Shade = """
 fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
-  set_hemisphere(view.sky.rgb, view.ground.rgb);
-  set_gi_context(input.position, normalize(input.normal), v);
-  set_env(view.mode.y, view.env.x, view.env.y, view.env.z, view.env.w);
-  let lm_tex = instances[input.instance].lightmap_texture;
-  let lm_params = instances[input.instance].lightmap_params;
-  if (lm_tex != 0u || (lm_params & 1u) != 0u) {
-    apply_instance_lightmap(lm_tex, lm_params, instances[input.instance].lightmap_st, input);
-  }
+  light_surface(
+    input,
+    v,
+    instances[input.instance].lightmap_texture,
+    instances[input.instance].lightmap_params,
+    instances[input.instance].lightmap_st,
+  );
   var lit = model::indirect(s, v);
   if (lightmap_has_direct()) { return lit; }
   let light_count = icicle_draw::dynamic_light_count();
@@ -44,12 +43,7 @@ fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
   loop {
     var l: LightSample;
     if (li == 0u) {
-      l = LightSample(
-        normalize(view.sun_direction.xyz),
-        view.sun_color.rgb,
-        sun_shadow(input.position, input.normal),
-        light_directional,
-      );
+      l = sun_light(input);
     } else {
       l = icicle_draw::eval_dynamic_light(li - 1u, input.position, input.normal);
     }
@@ -64,26 +58,15 @@ fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
 """;
 
     private static readonly string DrawLibWesl = $$"""
-import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal, tangent, outline_direction, uv, uv1, color};
-import icicle_instance_pool::Instance;
+import icicle_geometry::{
+  cluster, cluster_vertex, vertex_bases, position, normal, tangent, outline_direction, uv, uv1, color,
+  cluster_lod, cluster_lod_is_leaf, page_is_resident, no_page_base,
+};
+import icicle_instance_pool::{Instance, instance_deformed};
 import icicle_view::{View, cascade_shadow};
-import icicle::shading::{SurfaceInput, LightSample, light_directional, light_point, light_spot};
+import icicle::shading::{SurfaceInput, LightSample, light_directional, light_point};
+import icicle::light::{GpuLight, LightBuffer, light_kind, arriving};
 import icicle::frame::set_time;
-
-struct GpuLight {
-  pos_range: vec4f,
-  dir_kind: vec4f,
-  color_inner: vec4f,
-  spot_outer: vec4f,
-}
-
-struct LightBuffer {
-  count: u32,
-  _pad0: u32,
-  _pad1: u32,
-  _pad2: u32,
-  lights: array<GpuLight>,
-}
 
 {{LocalShadowAtlas.Wesl}}
 @group(0) @binding(0) var<uniform> view: View;
@@ -146,6 +129,22 @@ fn vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> V
   return out;
 }
 
+// `vertex` for a list picked on the CPU: it holds every cluster of a streamed instance, of which the finest loaded ones draw.
+fn picked_vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> Varyings {
+  let entry = visible[first_visible() + instance_index];
+  let inst = instances[entry.x];
+  if ((inst.flags & instance_deformed) == 0u && inst.page_base != no_page_base) {
+    let lod = cluster_lod(entry.y);
+    let child_local = lod.packed_pages >> 16u;
+    let refined = (lod.packed_meta & cluster_lod_is_leaf) == 0u && child_local != 0xffffu && page_is_resident(inst.page_base + child_local);
+    if (refined || !page_is_resident(inst.page_base + (lod.packed_pages & 0xffffu))) {
+      var empty: Varyings;
+      return empty;
+    }
+  }
+  return vertex(vertex_index, instance_index, clip_from_world);
+}
+
 fn outward(vertex_index: u32, instance_index: u32) -> vec3f {
   let entry = visible[first_visible() + instance_index];
   let inst = instances[entry.x];
@@ -188,34 +187,13 @@ fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
 
 fn eval_dynamic_light(idx: u32, world_pos: vec3f, normal: vec3f) -> LightSample {
   let gl = scene_lights.lights[idx];
-  let kind = u32(gl.dir_kind.w + 0.5);
-  if (kind == light_directional) {
-    return LightSample(gl.dir_kind.xyz, gl.color_inner.rgb, 1.0, light_directional);
-  }
-  let to_light = gl.pos_range.xyz - world_pos;
-  let dist_sq = dot(to_light, to_light);
-  let range = max(gl.pos_range.w, 1e-4);
-  if (dist_sq >= range * range) {
-    return LightSample(vec3f(0.0, 1.0, 0.0), vec3f(0.0), 1.0, kind);
-  }
-  let dist = sqrt(dist_sq);
-  let dir = to_light / max(dist, 1e-5);
-  let ratio = dist / range;
-  let ratio2 = ratio * ratio;
-  let win = max(0.0, 1.0 - ratio2 * ratio2);
-  var atten = (win * win) / (dist_sq + 0.01);
-  if (kind == light_spot) {
-    let cos_theta = dot(-dir, gl.dir_kind.xyz);
-    let cos_outer = gl.spot_outer.x;
-    let cos_inner = max(gl.color_inner.w, cos_outer + 1e-4);
-    let cone = saturate((cos_theta - cos_outer) / (cos_inner - cos_outer));
-    atten *= cone * cone;
-  }
+  let kind = light_kind(gl);
+  let l = arriving(gl, world_pos);
   var shadow = 1.0;
-  if (atten > 0.0) {
-    shadow = local_shadow(gl, kind, world_pos, normal, dir, dist);
+  if (kind != light_directional && any(l.color > vec3f(0.0))) {
+    shadow = local_shadow(gl, kind, world_pos, normal, l.toward, l.distance);
   }
-  return LightSample(dir, gl.color_inner.rgb * atten, shadow, kind);
+  return LightSample(l.toward, l.color, shadow, kind);
 }
 
 fn dynamic_light_count() -> u32 {
@@ -224,8 +202,7 @@ fn dynamic_light_count() -> u32 {
 
 fn light_intersects_aabb(idx: u32, bmin: vec3f, bmax: vec3f) -> bool {
   let gl = scene_lights.lights[idx];
-  let kind = u32(gl.dir_kind.w + 0.5);
-  if (kind == light_directional) { return true; }
+  if (light_kind(gl) == light_directional) { return true; }
   let p = gl.pos_range.xyz;
   let range = max(gl.pos_range.w, 1e-4);
   let d = p - clamp(p, bmin, bmax);
@@ -275,6 +252,33 @@ fn lightmap_density_color(tex: u32, params: u32, st: vec4f, input: SurfaceInput)
 }
 """;
 
+    /// <summary>What a surface needs before a Shading Model lights it, the same on every 3D Render Path. Each keeps its own loop over the other lights.</summary>
+    private const string SurfaceLightWesl = """
+import icicle_draw::{view, sun_shadow};
+import icicle_draw::lightmap::apply_instance_lightmap;
+import icicle::shading::{SurfaceInput, LightSample, light_directional};
+import icicle::gi::{set_hemisphere, set_gi_context, set_env};
+
+// Sets up the indirect light at the surface: sky, GI, Environment Map, then the instance's lightmap over them.
+fn light_surface(input: SurfaceInput, v: vec3f, lm_tex: u32, lm_params: u32, lm_st: vec4f) {
+  set_hemisphere(view.sky.rgb, view.ground.rgb);
+  set_gi_context(input.position, normalize(input.normal), v);
+  set_env(view.mode.y, view.env.x, view.env.y, view.env.z, view.env.w);
+  if (lm_tex != 0u || (lm_params & 1u) != 0u) {
+    apply_instance_lightmap(lm_tex, lm_params, lm_st, input);
+  }
+}
+
+fn sun_light(input: SurfaceInput) -> LightSample {
+  return LightSample(
+    normalize(view.sun_direction.xyz),
+    view.sun_color.rgb,
+    sun_shadow(input.position, input.normal),
+    light_directional,
+  );
+}
+""";
+
     private static readonly string ViewModeWesl = BuildViewModeWesl();
 
     private static string BuildViewModeWesl()
@@ -319,33 +323,17 @@ fn neutral_lit(
     }
 
     private const string ShadowEntryWesl = """
-import icicle_draw::{view, instances, visible, first_visible, vertex, surface_input, Varyings};
-import icicle_geometry::{cluster_lod, cluster_lod_is_leaf, page_is_resident, no_page_base};
-import icicle_instance_pool::instance_deformed;
+import icicle_draw::{view, vertex, picked_vertex, surface_input, Varyings};
 import icicle_material_table::header;
 import icicle::shading::SurfaceInput;
 """ + AlphaTest + """
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
-  let entry = visible[first_visible() + i];
-  let inst = instances[entry.x];
-  if ((inst.flags & instance_deformed) == 0u && inst.page_base != no_page_base) {
-    let lod = cluster_lod(entry.y);
-    let local_page = lod.packed_pages & 0xffffu;
-    if (!page_is_resident(inst.page_base + local_page)) {
-      var empty: Varyings;
-      return empty;
-    }
-    if (view.mode.w != 0u) {
-      let is_leaf = (lod.packed_meta & cluster_lod_is_leaf) != 0u;
-      let child_local = (lod.packed_pages >> 16u) & 0xffffu;
-      if (!is_leaf && child_local != 0xffffu && page_is_resident(inst.page_base + child_local)) {
-        var empty: Varyings;
-        return empty;
-      }
-    }
-  }
   return vertex(v, i, view.light_clip_from_world);
+}
+
+@vertex fn vs_picked(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
+  return picked_vertex(v, i, view.light_clip_from_world);
 }
 
 @fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) {
@@ -355,10 +343,10 @@ import icicle::shading::SurfaceInput;
 
     private const string OutlineEntryWesl = """
 import icicle_draw::{view, instances, vertex, outward, surface_input, sun_shadow, Varyings};
-import icicle_draw::lightmap::apply_instance_lightmap;
+import icicle_draw::surface_light::{light_surface, sun_light};
 import icicle_material_table::header;
-import icicle::shading::{SurfaceInput, VertexInput, LightSample, light_directional, outline_world, outline_screen};
-import icicle::gi::{set_hemisphere, set_gi_context, set_env, lightmap_has_direct};
+import icicle::shading::{SurfaceInput, VertexInput, LightSample, outline_world, outline_screen};
+import icicle::gi::lightmap_has_direct;
 import icicle_draw::view_mode::{mode_unlit, mode_lighting, neutral_lit};
 """ + AlphaTest + "\n" + Shade + """
 
@@ -415,36 +403,18 @@ struct Outline {
 """;
 
     private const string TransparentImportsWesl = """
-import icicle_draw::{view, instances, visible, first_visible, vertex, surface_input, sun_shadow, Varyings};
-import icicle_draw::lightmap::apply_instance_lightmap;
+import icicle_draw::{view, instances, picked_vertex, surface_input, sun_shadow, Varyings};
+import icicle_draw::surface_light::{light_surface, sun_light};
 import icicle_draw::view_mode::{mode_unlit, mode_lighting, neutral_lit};
-import icicle_geometry::{cluster_lod, cluster_lod_is_leaf, page_is_resident, no_page_base};
-import icicle_instance_pool::instance_deformed;
 import icicle_material_table::header;
-import icicle::shading::{SurfaceInput, LightSample, light_directional};
-import icicle::gi::{set_hemisphere, set_gi_context, set_env, lightmap_has_direct};
+import icicle::shading::{SurfaceInput, LightSample};
+import icicle::gi::{set_hemisphere, lightmap_has_direct};
 """;
 
     private const string TransparentBodyWesl = Shade + """
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
-  let entry = visible[first_visible() + i];
-  let inst = instances[entry.x];
-  if ((inst.flags & instance_deformed) == 0u && inst.page_base != no_page_base) {
-    let lod = cluster_lod(entry.y);
-    let local_page = lod.packed_pages & 0xffffu;
-    if (!page_is_resident(inst.page_base + local_page)) {
-      var empty: Varyings;
-      return empty;
-    }
-    let is_leaf = (lod.packed_meta & cluster_lod_is_leaf) != 0u;
-    let child_local = (lod.packed_pages >> 16u) & 0xffffu;
-    if (!is_leaf && child_local != 0xffffu && page_is_resident(inst.page_base + child_local)) {
-      var empty: Varyings;
-      return empty;
-    }
-  }
-  return vertex(v, i, view.clip_from_world);
+  return picked_vertex(v, i, view.clip_from_world);
 }
 
 fn apply_transparent_fog(rgb: vec3f, alpha_eff: f32, world_pos: vec3f, additive: bool) -> vec3f {
@@ -529,6 +499,7 @@ struct TransparentReactiveOut {
             ["./lib.wesl"] = DrawLibWesl,
             ["./view_mode.wesl"] = ViewModeWesl,
             ["./lightmap.wesl"] = LightmapWesl,
+            ["./surface_light.wesl"] = SurfaceLightWesl,
         };
         foreach (var model in models)
         {

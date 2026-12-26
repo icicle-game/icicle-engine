@@ -5,13 +5,19 @@
 1. **TSR 作为 `auto` 一般默认**：新增跨平台纯 WGSL 计算时域超分后端 `"tsr"`（`packages/render/src/upscale/wgsl-tsr.ts`），仅使用两张 `rgba16float` 历史纹理（`icicle.tsrHistory` 与 `icicle.tsrMetadata`，2/4 storage textures）并复用现有 `createWgslRcas`。当 `upscaling.enabled` 开启且 `backend: "auto"` 时，桌面与纯 WebGPU 宿主优先选择真实外部厂商 SDK（DLSS / XeSS / FSR4 / 外部 FSR3 / DirectSR / MetalFX），**跳过内置 `builtin-vulkan-compute`**，在一般环境下默认解析为 `"tsr"`；显式指定 `--upscaler fsr3` / `wgsl-fsr` / `wgsl-fsr1` 仍原样生效。`upscaling.enabled` 默认保持 `false`，以免改变 1:1 未抖动场景与黄金图。
 2. **Core 共享可组合 `Volume` 基底**：因为 `render`、`physics`、`audio` 为兄弟包、仅共同依赖 `core`（`test/package-graph.test.ts`），将 `Volume`（`box`/`sphere`/`capsule`、旋转/非均匀缩放世界米制 SDF、smoothstep `blendRadius`、`unbound`、`priority`）、`VolumeTarget`、`TriggerVolume`（`VolumeEntered`/`VolumeStayed`/`VolumeExited`）、`KillVolume`（`VolumeHazard`）与只读 `volume.*` 协议方法统一沉淀到 `packages/core/src/volume.ts`；各子系统只附着自己的领域组件：
    - **Render**：`PostProcess` 与 `SkyEnvironment` 实体挂载 `Volume` 后在 `extractLighting`（`after: ["icicle.views.extract"]`）按相机位置与 `(priority, entity)` 平滑混合在非体积全局基底之上，零重复字段。
-   - **Physics & Nav**：`PhysicsVolume` 仅修改 `Velocity` / `CharacterMove`，**绝不改写** `RigidBody.gravityScale` / `linearDamping`（二者在 Jolt `builtFrom` 指纹中，改动会销毁重建刚体），并通过 `PhysicsVolumeSet` 排在 `NavPlugin` 之后、`PhysicsSet` 之前以消除 `ambiguity: "error"` 冲突；`BlockingVolume` 仅在维度实际变化时同步静态 `Collider`；`NavBoundsVolume` 对盒体执行 6 平面三角形裁剪，`NavModifierVolume` 支持高优先级 `include` 覆盖 `exclude`。
+   - **Physics & Nav**：`PhysicsVolume` 仅修改 `Velocity` / `CharacterMove`，**绝不改写** `RigidBody.gravityScale` / `linearDamping`（二者在 Jolt `builtFrom` 指纹中，改动会销毁重建刚体），并通过 `PhysicsVolumeSet` 排在 `NavPlugin` 之后、`PhysicsSet` 之前以消除 `ambiguity: "error"` 冲突；`BlockingVolume` 仅在维度实际变化时同步静态 `Collider`，关闭（`Enabled` 清零）时没有刚体；`NavBoundsVolume` 对盒体执行 6 平面三角形裁剪，`NavModifierVolume` 支持高优先级 `include` 覆盖 `exclude`。
    - **Audio**：`AudioVolume` 在 `AudioRuntimeStore.syncStep` 按活跃 `AudioListener` 位置非破坏性乘入运行期总线倍率，**不改写**状态资源 `AudioMixer`，保持 World Hash 不变。
 3. **零额外 WebGPU 绑定的 Lightmap GI**：Visibility Buffer `visResolve` 已达 WebGPU Core 默认上限（4/4 bind groups、8/8 storage buffers、16/16 sampled textures）。Lightmap GI 不提高 `requiredLimits`、不增设任何绑定：
    - 复用 `GeometryPool` Stream 9 已贯通的 `uv1`（补齐内置几何体非重叠 `uv1` 与通用 6 向 box-projection 打包器）。
    - 将 `InstancePool` 单条记录由 28 words（112 B）扩至 32 words（128 B，16 B 对齐），存放 `lightmap_texture`、`lightmap_params` 与 `lightmap_st`（动态物体复用 `lightmap_st.rgb` 存放三线性插值后的 `Light Probe` 辐照度）。
    - 烘焙图集以线性 RGBM HDR（`maxRange = 16.0`）编码并生成完整 mip 链，上传到现有 `TexturePages` 线性 `rgba8unorm` wrap 页组（支持设备丢失 `onSession` 自动重传）。
    - CPU 确定性 BVH 多弹射光追烘焙器（无墙钟调用、分层余弦采样、双边降噪、缝隙膨胀、由 `LightmapImportanceVolume` 划定密度与 3D 探针网格）经 `AssetStore.reread()` 按需读取 GPU 上传后释放的 CPU 网格与材质，零常驻内存膨胀；经 `icicle::gi` 的 `set_lightmap_irradiance` 统一服务 Forward+ 与 Visibility Buffer，保持 `specular_indirect` 仍读取 DDGI/半球光照。
+   - 烘焙与绘制用同一份读法看 Scene：灯光与天空来自 `LightingComponents.ReadIllumination`，每段显示的材质来自 `MaterialOverridePairs.Shown`，材质对间接光的表面来自 `GiSurfaceMaterial.Of`（DDGI 的 Global SDF 也读它），衰减是 `SceneLight` 里的一份 WESL 与一份 C#。规则以屏幕为准：
+     - `Blend` 材质既不挡光也不反弹，本身仍可接收光照贴图；按颜色或不透明度透射不做。
+     - `castShadows = 0` 的灯在 `bakeDirect` 的直接光里不被遮挡；弹射点上的光照常被几何体遮挡，与 DDGI 相同。
+     - 天空只取全局设置与不限范围（`Unbound`）的 Volume；有界 Volume 按相机位置混合，不进入烘焙。
+     - 屏幕上不绘制的网格（某一段没有已加载的材质）不参与烘焙。
+     - Mesh SDF 只存第一套 UV，所以第二套 UV 只有烘焙会读，DDGI 不读。
    - 编辑器完全通过 Inspection Protocol 接入（`volume.list` + `render.debug_draw` 视口线框、`entity.create` 预设、`lightmap.bake`/`lightmap.clear` 命令与 `lightmap`/`lightmapDensity` 视图模式）。
 
 ## Considered Options

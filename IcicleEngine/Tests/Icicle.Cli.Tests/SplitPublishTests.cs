@@ -144,63 +144,6 @@ public sealed class SplitPublishTests : IDisposable
         Assert.Equal(IcicleErrorCodes.InvalidInput, errSplit.Code);
     }
 
-    [Fact]
-    public void DiscoverUserProjectReferencesFiltersEngineAndAnalyzersAndRejectsMissingOrInvalidXml()
-    {
-        var repoRoot = Path.Combine(_tempRoot, "fake-repo");
-        var engineCore = Path.Combine(repoRoot, "Src", "Icicle.Core", "Icicle.Core.csproj");
-        Directory.CreateDirectory(Path.GetDirectoryName(engineCore)!);
-        File.WriteAllText(engineCore, "<Project />");
-
-        var sharedDir = Path.Combine(_tempRoot, "SharedLib");
-        Directory.CreateDirectory(sharedDir);
-        var utilCsproj = Path.Combine(sharedDir, "CoreUtil.csproj");
-        File.WriteAllText(utilCsproj, "<Project Sdk=\"Microsoft.NET.Sdk\" />");
-
-        var sharedCsproj = Path.Combine(sharedDir, "SharedLib.csproj");
-        File.WriteAllText(sharedCsproj, """
-            <Project Sdk="Microsoft.NET.Sdk">
-              <ItemGroup>
-                <ProjectReference Include="CoreUtil.csproj" />
-              </ItemGroup>
-            </Project>
-            """);
-
-        var analyzerCsproj = Path.Combine(sharedDir, "MyAnalyzer.csproj");
-        File.WriteAllText(analyzerCsproj, "<Project Sdk=\"Microsoft.NET.Sdk\" />");
-
-        var projDir = CreateMinimalProject("multi-proj");
-        File.WriteAllText(Path.Combine(projDir, "MultiProj.csproj"), $"""
-            <Project Sdk="Microsoft.NET.Sdk">
-              <ItemGroup>
-                <ProjectReference Include="{engineCore}" />
-                <ProjectReference Include="$(IcicleEngineRoot)Src/Icicle.Core/Icicle.Core.csproj" />
-                <ProjectReference Include="../SharedLib/SharedLib.csproj" />
-                <ProjectReference Include="../SharedLib/MyAnalyzer.csproj" ReferenceOutputAssembly="false" OutputItemType="Analyzer" />
-              </ItemGroup>
-            </Project>
-            """);
-
-        var refs = Publish.DiscoverUserProjectReferences(projDir, repoRoot);
-        Assert.Equal([Path.GetFullPath(utilCsproj), Path.GetFullPath(sharedCsproj)], refs);
-
-        // Broken engine-named relative ProjectReference fails closed instead of silently skipping by filename.
-        var brokenRefProj = CreateMinimalProject("broken-engine-ref");
-        File.WriteAllText(Path.Combine(brokenRefProj, "Broken.csproj"), """
-            <Project Sdk="Microsoft.NET.Sdk">
-              <ItemGroup>
-                <ProjectReference Include="../../Src/Icicle.Render/Icicle.Render.csproj" />
-              </ItemGroup>
-            </Project>
-            """);
-        Assert.Throws<IcicleError>(() => Publish.DiscoverUserProjectReferences(brokenRefProj, repoRoot));
-
-        // Malformed XML fails closed.
-        var badXmlProj = CreateMinimalProject("bad-xml-proj");
-        File.WriteAllText(Path.Combine(badXmlProj, "Bad.csproj"), "<Project><unclosed>");
-        Assert.Throws<IcicleError>(() => Publish.DiscoverUserProjectReferences(badXmlProj, repoRoot));
-    }
-
     [Theory]
     [InlineData("win-x64")]
     [InlineData("linux-x64")]

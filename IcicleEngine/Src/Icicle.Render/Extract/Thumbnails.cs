@@ -418,6 +418,8 @@ public static class Thumbnailers
                 throw IcicleError.InvalidParams("inline", "must be \"preview\" when \"file\" is false, or the image goes nowhere");
             }
 
+            var writeImage = write ? CaptureService.ImageWriterOf(app.Host) : null;
+
             var size = RenderJson.OptInt(args, "size") ?? 128;
             if (size < 1 || size > CaptureService.PreviewMaxSide)
                 throw IcicleError.InvalidParams("size", $"must be an integer in [1, {CaptureService.PreviewMaxSide}]");
@@ -549,7 +551,7 @@ public static class Thumbnailers
             }
 
             var finalImage = image ?? new RgbaImage(width, height, new byte[4 * width * height]);
-            if (path is not null) await CaptureService.WritePngAsync(app.Host, path, finalImage).ConfigureAwait(false);
+            if (writeImage is not null) await writeImage(path!, finalImage).ConfigureAwait(false);
 
             var res = new JsonObject
             {

@@ -239,8 +239,7 @@ public static class ProjectIds
                 {
                     gameRel = err.Candidates[0];
                 }
-                var codeDir = Path.Combine(project.Root, project.Manifest.CodeDir);
-                loaded = GameLoader.LoadFromSource(codeDir, Path.Combine(project.Root, gameRel));
+                loaded = GameLoader.LoadFromSource(GameSource.Of(project, gameRel));
                 plugin = loaded.Plugin;
             }
 
