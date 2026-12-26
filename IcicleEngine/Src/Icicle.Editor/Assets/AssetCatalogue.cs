@@ -189,7 +189,7 @@ public sealed partial class AssetCatalogue : IAssetFileSource
             return true;
         return file.Contains('/', StringComparison.Ordinal)
             ? at.Contains(file, StringComparison.Ordinal)
-            : string.Equals(ownFile, file, StringComparison.OrdinalIgnoreCase);
+            : string.Equals(Editor.Paths.BaseName(ownFile), file, StringComparison.OrdinalIgnoreCase);
     }
 
     public AssetEntrySummary? AssetOf(string path)
@@ -365,22 +365,16 @@ public sealed partial class AssetCatalogue : IAssetFileSource
             refs = [];
         }
 
-        var items = new List<QuickPickItem<string?>>(refs.Count + 1)
-        {
-            new(string.Empty, null, static m => m.Get(I18nKeys.InspectorNone)),
-        };
-        foreach (var item in RefItems(refs))
-        {
-            items.Add(new QuickPickItem<string?>(
-                item.Id, item.Value, item.Label, item.Icon, item.Keys,
-                item.DisabledReason, item.Tooltip, item.Group, item.Separator));
-        }
-
         return await ctx.QuickPickAsync(new QuickPickSpec<string?>(
             Placeholder: static m => m.Get(I18nKeys.InspectorSearchAssets),
-            Items: items,
+            Items: [new(string.Empty, null, static m => m.Get(I18nKeys.InspectorNone)), .. RefItems(refs).Select(static i => i.With<string?>(i.Value))],
             ActiveId: current,
-            Anchor: anchor));
+            Anchor: anchor,
+            Resolve: async text =>
+            {
+                if (text.AsSpan().IndexOfAny(":/#") < 0 && !AssetId.IsValid(text.Trim())) return null;
+                return await RefFromAsync(kind, text) is { } found ? RefItems([found])[0].With<string?>(found) : null;
+            }));
     }
 
     public void OnChanged(Action listener)
@@ -563,15 +557,15 @@ public sealed partial class AssetCatalogue : IAssetFileSource
         for (var i = 0; i < assets.Count; i++)
         {
             var a = assets[i];
-            var duplicated = counts.GetValueOrDefault(a.Name) > 1;
+            string? Where(MessageCatalog m) => a.Path is not null && counts[a.Name] > 1 ? WhereOf(m, a.Kind, a.Path) : null;
             result[i] = new QuickPickItem<T>(
                 Id: a.Choice,
                 Value: a.Value,
                 Label: _ => a.Name,
                 Icon: a.Look.Icon,
-                Keys: m => a.Path is not null && duplicated
-                    ? WhereOf(m, a.Kind, a.Path)
-                    : typed ? a.Look.Label(m) : null);
+                Keys: m => Where(m) ?? (typed ? a.Look.Label(m) : null),
+                Name: m => m.Format(I18nKeys.AssetsTyped, ("name", a.Name), ("type", Where(m) ?? a.Look.Label(m))),
+                Matches: text => a.Path is not null && Matches(a.Path, text));
         }
         return result;
     }

@@ -827,6 +827,30 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
         }
     }
 
+    [Theory]
+    [InlineData("k3v9t2m8qx")]
+    [InlineData("#k3v9t2m8qx")]
+    [InlineData("icicle.vfx:k3v9t2m8qx")]
+    [InlineData("#fx/b.vfx")]
+    [InlineData("#b.vfx")]
+    public async Task ThePaletteFindsAnAssetByItsIdItsReferenceAndItsPath(string typed)
+    {
+        var apps = await EditedAsync();
+        apps.Files.SetText("fx/b.vfx", $"id = \"k3v9t2m8qx\"\n{apps.Text("fx/a.vfx")}");
+        apps.Files.NotifyChanged("fx/b.vfx");
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), apps: apps);
+        await using (app)
+        {
+            StepAndLayout(app, 3);
+            await RunCmdAsync(send, "palette.open", new JsonObject { ["query"] = typed });
+            StepAndLayout(app, 2);
+
+            var tree = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!.WindowSurface("main")!.Tree;
+            var rows = tree.PaintList.Where(static n => n.Node.Role == UiRole.ListItem && n.Id.StartsWith(Palette.CommandPalette.PaletteList, StringComparison.Ordinal));
+            Assert.Equal([("fx/b.vfx", "b, VFX Effect")], rows.Select(static n => (n.Key, n.Node.Name)));
+        }
+    }
+
     [Fact]
     public async Task PlayRebuildsChangedCodeBeforeCloningMain_AndNoRebuildStartsWhileThePlayAppIsCreatedOrRuns()
     {

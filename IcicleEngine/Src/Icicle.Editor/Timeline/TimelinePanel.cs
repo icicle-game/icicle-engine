@@ -179,9 +179,7 @@ public sealed class TimelinePanel : IEditorPanel
     private string NameOf(string reference) => _options.Assets.Shown(reference).Name;
 
     private IReadOnlyList<QuickPickItem<JsonObject>> ClipItems(IReadOnlyList<string> refs) =>
-        [.. _options.Assets.RefItems(refs).Select(static item => new QuickPickItem<JsonObject>(
-            item.Id, new JsonObject { ["clip"] = item.Value }, item.Label, item.Icon, item.Keys,
-            item.DisabledReason, item.Tooltip, item.Group, item.Separator))];
+        [.. _options.Assets.RefItems(refs).Select(static item => item.With(new JsonObject { ["clip"] = item.Value }))];
 
     private async Task<ClipData> DecodeClipAsync(JsonObject info, JsonObject? json)
     {

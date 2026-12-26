@@ -73,6 +73,9 @@ public sealed class CommandException(string message, EditorToast toast, Exceptio
     public EditorToast Toast { get; } = toast ?? throw new ArgumentNullException(nameof(toast));
 }
 
+/// <summary>One choice of a Quick Pick.</summary>
+/// <param name="Name">Its accessible name, such as with a type only its icon shows; its label by default.</param>
+/// <param name="Matches">Whether a search its label does not match finds it, such as by an Asset Id; by default its <paramref name="Id"/> may match.</param>
 public sealed record QuickPickItem<T>(
     string Id,
     T Value,
@@ -82,15 +85,25 @@ public sealed record QuickPickItem<T>(
     Func<MessageCatalog, string>? DisabledReason = null,
     Func<MessageCatalog, string>? Tooltip = null,
     Func<MessageCatalog, string>? Group = null,
-    bool Separator = false);
+    bool Separator = false,
+    Func<MessageCatalog, string>? Name = null,
+    Func<string, bool>? Matches = null)
+{
+    /// <summary>The same choice with <paramref name="value"/> behind it.</summary>
+    public QuickPickItem<TOther> With<TOther>(TOther value) =>
+        new(Id, value, Label, Icon, Keys, DisabledReason, Tooltip, Group, Separator, Name, Matches);
+}
 
+/// <summary>What a command asks the user to choose from, in the Palette's overlay.</summary>
+/// <param name="Resolve">Answers the item the typed text names, when none listed matches it.</param>
 public sealed record QuickPickSpec<T>(
     Func<MessageCatalog, string> Placeholder,
     IReadOnlyList<QuickPickItem<T>> Items,
     string? ActiveId = null,
     string? Anchor = null,
     Action<T>? OnActive = null,
-    Action? OnCancel = null);
+    Action? OnCancel = null,
+    Func<string, Task<QuickPickItem<T>?>>? Resolve = null);
 
 public sealed record InputBoxSpec(
     Func<MessageCatalog, string> Placeholder,

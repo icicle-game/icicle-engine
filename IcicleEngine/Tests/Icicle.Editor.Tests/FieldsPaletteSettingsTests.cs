@@ -371,6 +371,44 @@ public sealed class FieldsPaletteSettingsTests
     }
 
     [Fact]
+    public async Task AReferencePickerFindsAnAssetByItsIdItsReferenceAndItsPathAndOneThatIsNotListedYet()
+    {
+        static string Effect(string id) => $"id = \"{id}\"\n{Vfx.VfxGraphModel.ToToml(Vfx.VfxGraphModel.DefaultDocument())}";
+        await using var rig = new RealAppRig(new Dictionary<string, string> { ["fx/smoke.vfx"] = Effect("k3v9t2m8qx"), ["fx/fire.vfx"] = Effect("p7w4n6r2hz") });
+        await rig.StartAsync();
+        QuickPickSpec<string?>? asked = null;
+        rig.Services.OnQuickPick = spec =>
+        {
+            asked = (QuickPickSpec<string?>)spec;
+            return (false, null);
+        };
+        await rig.DoAsync(() => rig.Assets.PickAsync(rig.Registry.CreateContext(CommandSource.Button, interactive: true), "icicle.vfx", null, null));
+        var palette = new CommandPalette(new StubPaletteHost(rig.Registry));
+        rig.Run(() => _ = palette.QuickPickAsync(asked!));
+        string? Typed(string text)
+        {
+            rig.Run(() => FindByKey(palette.Node(MakeCtx())!, "field")!.TextInput!.OnChange!(text));
+            palette.Node(MakeCtx());
+            return palette.Highlight;
+        }
+
+        const string smoke = "icicle.vfx:k3v9t2m8qx";
+        foreach (var text in new[] { "smo", "k3v9t2m8qx", smoke, "fx/smoke.vfx", "smoke.vfx" }) Assert.Equal(smoke, Typed(text));
+        // The kind, which every row has in its reference, tells none from another.
+        Assert.Null(Typed("vfx"));
+
+        rig.Files.SetText("fx/late.vfx", Effect("c5d8f3g7jk"));
+        rig.Files.NotifyChanged("fx/late.vfx");
+        Typed("fx/late.vfx");
+        await rig.UntilAsync(() =>
+        {
+            palette.Node(MakeCtx());
+            return palette.Highlight == "icicle.vfx:c5d8f3g7jk";
+        });
+        Assert.Null(Typed("late"));
+    }
+
+    [Fact]
     public async Task CommandPaletteSupportsRankingPrefixesQuickPickAndInputBox()
     {
         var selection = new SelectionModel();

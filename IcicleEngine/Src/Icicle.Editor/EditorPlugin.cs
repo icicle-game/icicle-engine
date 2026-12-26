@@ -1800,23 +1800,8 @@ public static class EditorPlugin
             {
                 if (prefix == PalettePrefix.Asset)
                 {
-                    var items = owner._assets.AllItems();
-                    var result = new QuickPickItem<Action>[items.Count];
-                    for (var i = 0; i < items.Count; i++)
-                    {
-                        var item = items[i];
-                        result[i] = new QuickPickItem<Action>(
-                            Id: item.Id,
-                            Value: () => owner._pump.TrackOnPump(owner._registry.RunAsync("assets.quick-open", item.Value, CommandSource.Palette, interactive: true), "cmd:assets.quick-open"),
-                            Label: item.Label,
-                            Icon: item.Icon,
-                            Keys: item.Keys,
-                            DisabledReason: item.DisabledReason,
-                            Tooltip: item.Tooltip,
-                            Group: item.Group,
-                            Separator: item.Separator);
-                    }
-                    return result;
+                    return [.. owner._assets.AllItems().Select(item => item.With<Action>(() =>
+                        owner._pump.TrackOnPump(owner._registry.RunAsync("assets.quick-open", item.Value, CommandSource.Palette, interactive: true), "cmd:assets.quick-open")))];
                 }
 
                 var index = owner.CurrentWorld().LastIndex;
