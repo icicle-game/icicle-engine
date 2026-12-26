@@ -1282,6 +1282,7 @@ public static class PosePreview
                     var sample = new float[ch.Stride];
                     AnimationCodec.SampleChannel(ch, time, sample);
                     var sf = comp.Schema.GetField(ch.Field);
+                    sf.Field.ClampToBounds(sample);
                     if (sf.Field.Element is null)
                     {
                         patch[ch.Field] = ScalarFromFloat(sf.Field, sample[0]);
@@ -1652,9 +1653,10 @@ public static class AnimationPlugin
     };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteAnimatedField(Span<uint> words, int rowBase, SchemaField sf, int start, ReadOnlySpan<float> values)
+    private static void WriteAnimatedField(Span<uint> words, int rowBase, SchemaField sf, int start, Span<float> values)
     {
         var field = sf.Field;
+        field.ClampToBounds(values);
         var fieldBase = rowBase + sf.WordOffset;
         var mask = field.Mask;
         if (field.Element is null)

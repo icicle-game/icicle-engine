@@ -178,6 +178,15 @@ public sealed class FieldSchema
             return next;
         });
 
+    /// <summary>Brings computed numbers for this field, or for its elements, within its <see cref="Bounds"/>.</summary>
+    internal void ClampToBounds(Span<float> values)
+    {
+        var item = Element ?? this;
+        if (item.Minimum is null && item.Maximum is null) return;
+        foreach (ref var value in values)
+            value = (float)Math.Clamp(value, item.Minimum ?? double.NegativeInfinity, item.Maximum ?? double.PositiveInfinity);
+    }
+
     public FieldSchema Slider(double min, double max, double? step = null) =>
         EachItem(json =>
         {

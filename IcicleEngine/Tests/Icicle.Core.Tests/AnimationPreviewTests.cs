@@ -135,6 +135,70 @@ public sealed class AnimationPreviewTests
     private static float[] Morphs(App app, Entity hero) =>
         AnimationCodec.ToFloatArray(app.World.Get(app.World.Children(hero)[1], AnimationComponents.MorphWeights)!["weights"]!)[..2];
 
+    [Theory]
+    [InlineData(AppMode.Play)]
+    [InlineData(AppMode.Edit)]
+    public async Task AnAnimatedValueStaysWithinTheBoundsOfItsField(AppMode mode)
+    {
+        var glow = ComponentDefinition.Define("test.Glow", ComponentSchema.Create(
+            ("level", FieldSchema.F32.Default(1f).Bounds(0.5, 4).Animatable()),
+            ("tint", FieldSchema.Vec3f.Bounds(0, 1).Animatable())));
+        var files = MemoryAssetSource.FromText("test.files", new Dictionary<string, string>
+        {
+            ["glow.anim"] = $$"""
+                duration = 1
+                [[channels]]
+                target = {{Bone}}
+                path = "test.Glow.level"
+                interpolation = "linear"
+                times = [0, 1]
+                values = [0, 10]
+                [[channels]]
+                target = {{Bone}}
+                path = "test.Glow.tint"
+                interpolation = "step"
+                times = [0]
+                values = [2, -1, 0.25]
+                """,
+            ["rig.scene"] = $$"""
+                format = "icicle.scene@1"
+                [components]
+                "test.Glow" = 1
+                "icicle.AnimationTarget" = 1
+                "icicle.Transform" = 1
+                [[entities]]
+                id = "bone"
+                [entities.components."test.Glow"]
+                [entities.components."icicle.AnimationTarget"]
+                id = {{Bone}}
+                [entities.components."icicle.Transform"]
+                """,
+        });
+        await using var app = App.Create(new AppOptions(Mode: mode, Plugins:
+        [
+            TransformPlugin.Instance, AnimationPlugin.Instance, InspectionPlugin.Instance,
+            new PluginDefinition("test.glow", register: [files, glow]),
+        ]));
+        await app.StartAsync();
+        var clip = app.Assets.Load("icicle.animationClip:glow.anim");
+        var hero = app.World.Spawn(
+            CoreComponents.SceneId.Init("hero"), CoreComponents.Transform.Init(), AnimationComponents.AnimationPlayer.Init(),
+            SceneComponents.SceneInstance.Init(("scene", app.Assets.Load("icicle.scene:rig.scene"))));
+        await SettleAsync(app);
+        await SettleAsync(app);
+        if (mode == AppMode.Play) AnimationCodec.Play(app.World, hero, clip, slot: 0, mode: "once", speed: 1f, weight: 1f);
+
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        foreach (var (step, time, level) in new[] { (0.0, 0.0, 0.5f), (0.25, 0.25, 2.5f), (0.75, 1.0, 4f) })
+        {
+            if (mode == AppMode.Play) app.Step(step);
+            else await CallAsync(client, "animation.preview", Pose(clip: "icicle.animationClip:glow.anim", time: time));
+            var shown = app.World.Get(app.World.Children(hero)[0], glow)!;
+            Assert.Equal(level, shown["level"]);
+            Assert.Equal([1f, 0f, 0.25f], (float[])shown["tint"]!);
+        }
+    }
+
     [Fact]
     public async Task AClipIsReadAsItsFileHoldsIt()
     {
