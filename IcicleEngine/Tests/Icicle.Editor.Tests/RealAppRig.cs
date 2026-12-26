@@ -130,7 +130,8 @@ internal sealed class RealAppRig : IAsyncDisposable
     }
 
     public World World(string id = "main") => _apps[id].App.World;
-    public EngineLog Log => _apps["main"].App.Log;
+    public EngineLog Log => LogOf("main");
+    public EngineLog LogOf(string id) => _apps[id].App.Log;
 
     /// <summary>The params of every call of <paramref name="method"/> the Editor made to <paramref name="app"/>.</summary>
     public IReadOnlyList<JsonObject> Sent(string method, string app = "main") =>
