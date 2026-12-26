@@ -420,23 +420,24 @@ public sealed class InspectorPanelTests
     }
 
     [Theory]
-    [InlineData("assets/tex.png", "icicle.texture:assets/tex.png")]
-    [InlineData("assets/sky.hdr", "icicle.envMap:assets/sky.hdr")]
-    public async Task ATextureIsShownWithItsSize(string path, string rendered)
+    [InlineData("assets/tex.png", "icicle.texture:assets/tex.png", "300 × 150")]
+    [InlineData("assets/sky.hdr", "icicle.envMap:assets/sky.hdr", null)]
+    public async Task ATextureIsShownWithTheSizeOfItsFile(string path, string reference, string? size)
     {
-        var picture = CorePanelTestHarness.EncodeRgbaPng(4, 2, new byte[4 * 2 * 4]);
+        static byte[] Picture(int width, int height) => CorePanelTestHarness.EncodeRgbaPng(width, height, new byte[4 * width * height]);
         await using var rig = await Rig.StartAsync(new() { [path] = "" });
-        rig.App.Faked["render.thumbnail"] = _ => new JsonObject
-        {
-            ["preview"] = new JsonObject { ["base64"] = Convert.ToBase64String(picture) },
-            ["pixelHash"] = "env123",
-        };
+        if (size is not null) rig.App.Files.SetBytes(path, Picture(300, 150));
+        // The engine draws a Texture once it is loaded, and never larger than asked for.
+        rig.App.Faked["render.thumbnail"] = _ => size is null || rig.App.World().GetObjectResource(AssetStore.Resource)!.GetInfo(reference)?.State == AssetState.Ready
+            ? new JsonObject { ["preview"] = new JsonObject { ["base64"] = Convert.ToBase64String(Picture(4, 2)) }, ["pixelHash"] = "p1" }
+            : throw new IcicleError(IcicleErrorCodes.BadState, "still loading");
 
         rig.Asset = path;
         await rig.App.UntilAsync(() => rig.App.Tree.FindKey("texture-preview") is not null);
+        await rig.App.SettleAsync();
 
-        Assert.Equal("4 × 2", rig.App.Tree.FindKey("texture-size")!.Node.Text!.PlainText);
-        Assert.Equal(rendered, Assert.Single(rig.App.Sent("render.thumbnail"))["ref"]!.GetValue<string>());
+        Assert.Equal(size, rig.App.Tree.FindKey("texture-size")?.Node.Text!.PlainText);
+        Assert.Equal(reference, rig.App.Sent("render.thumbnail")[^1]["ref"]!.GetValue<string>());
     }
 
     [Fact]

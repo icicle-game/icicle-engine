@@ -57,6 +57,7 @@ public static class RenderAssets
         decode: static (bytes, _) => BakedTextureCodec.Decode(bytes),
         look: new AssetLook("Texture", "texture", "texture"),
         bakedVersion: 2,
+        describe: static tex => new JsonObject { ["width"] = tex.SourceSize.Width, ["height"] = tex.SourceSize.Height },
         encode: static tex => BakedTextureCodec.Encode(tex));
 
     public static AssetKindDefinition EnvMap { get; } = AssetKindDefinition.DefineSync<BakedEnvMap>(
