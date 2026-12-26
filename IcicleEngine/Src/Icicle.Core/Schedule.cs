@@ -571,6 +571,24 @@ public static class ScheduleBuilder
             }
         }
 
+        // A System of another Schedule is never among the ones an order is made of, so the order would hold for nothing.
+        foreach (var entry in systems)
+        {
+            if (!placements.TryGetValue(entry.Id, out var own)) continue;
+            foreach (var (relation, anchor) in entry.Before.Select(static a => ("before", a)).Concat(entry.After.Select(static a => ("after", a))))
+            {
+                if (sets.ContainsKey(anchor) || !placements.TryGetValue(anchor, out var placed) || placed.Schedule == own.Schedule) continue;
+                issues.Add(new BuildIssue(
+                    "schedule/order",
+                    $"System \"{entry.Id}\" (Plugin \"{entry.Plugin}\") in Schedule \"{own.Schedule}\" is ordered {relation} \"{anchor}\", which is in Schedule \"{placed.Schedule}\".",
+                    entry.Plugin,
+                    entry.Id,
+                    SystemDefinition.Kind.Id,
+                    [entry.Plugin],
+                    "Order Systems of one Schedule, or order the Schedules."));
+            }
+        }
+
         var frozenSchedules = new List<FrozenSchedule>();
         var reportEntries = new List<ScheduleReportEntry>();
 

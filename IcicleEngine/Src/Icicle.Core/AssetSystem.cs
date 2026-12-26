@@ -1030,6 +1030,7 @@ public sealed partial class AssetStore : IDisposable
     }
 
     private readonly Lock _gate = new();
+    private readonly Lock _scanning = new();
     private readonly IRegistry _registry;
     private readonly IHostFiles? _hostFiles;
     private readonly Action<string> _warn;
@@ -1203,6 +1204,12 @@ public sealed partial class AssetStore : IDisposable
     /// <summary>Re-scans all mounted Asset Sources (respecting longest-prefix masking) into <see cref="Index"/>.</summary>
     public void RefreshIds()
     {
+        // One scan at a time: an older one that ended last would take away the ids a newer one found.
+        lock (_scanning) ScanIds();
+    }
+
+    private void ScanIds()
+    {
         var collected = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var src in _sources)
         {
@@ -1231,22 +1238,30 @@ public sealed partial class AssetStore : IDisposable
                 if (slot.Path.StartsWith('#')) continue;
                 var (file, sub) = AssetReference.SplitName(slot.Path);
                 if (AssetId.IsValid(file) || Index.IdOf(file) is not { } id) continue;
-                var path = id + sub;
-                if (_byRef.TryGetValue($"{slot.Kind}:{path}", out var prior))
-                {
-                    // A missing Id can have a failed request before the file acquires that Id.
-                    if (prior.Data is not null || prior.PendingRelease ||
-                        (prior.State != AssetState.Failed &&
-                         (prior.QueuedCommit?.Error is null || prior.QueuedCommit.Generation != prior.Generation))) continue;
-                    prior.Generation++;
-                    _byHandle.Remove(prior.Handle);
-                    Volatile.Write(ref _slots[prior.Handle], slot);
-                }
-                _byRef.Remove(slot.Ref);
-                slot.Path = path;
-                _byRef[slot.Ref] = slot;
+                TryRepathLocked(slot, id + sub);
             }
         }
+    }
+
+    /// <summary>
+    /// Makes <paramref name="slot"/> answer to <paramref name="path"/>. An earlier request for that path that failed, before
+    /// the file was there, is answered by this slot too; any other request for it keeps the path, and the slot its own.
+    /// </summary>
+    private bool TryRepathLocked(AssetSlot slot, string path)
+    {
+        if (_byRef.TryGetValue($"{slot.Kind}:{path}", out var prior) && prior != slot)
+        {
+            if (prior.Data is not null || prior.PendingRelease ||
+                (prior.State != AssetState.Failed &&
+                 (prior.QueuedCommit?.Error is null || prior.QueuedCommit.Generation != prior.Generation))) return false;
+            prior.Generation++;
+            _byHandle.Remove(prior.Handle);
+            Volatile.Write(ref _slots[prior.Handle], slot);
+        }
+        _byRef.Remove(slot.Ref);
+        slot.Path = path;
+        _byRef[slot.Ref] = slot;
+        return true;
     }
 
     public async Task SaveSeenCacheAsync(CancellationToken cancellationToken = default)
@@ -1806,10 +1821,7 @@ public sealed partial class AssetStore : IDisposable
                 var (file, sub) = AssetReference.SplitName(slot.Path);
                 if (!string.Equals(file, fromPath, StringComparison.Ordinal)) continue;
                 var oldRef = slot.Ref;
-                _byRef.Remove(oldRef);
-                slot.Path = toPath + sub;
-                _byRef[slot.Ref] = slot;
-                Changes.Push(new AssetChange(slot.Handle, slot.Ref, "renamed", oldRef));
+                if (TryRepathLocked(slot, toPath + sub)) Changes.Push(new AssetChange(slot.Handle, slot.Ref, "renamed", oldRef));
             }
         }
     }

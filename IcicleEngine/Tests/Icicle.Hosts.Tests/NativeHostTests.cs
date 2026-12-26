@@ -968,6 +968,39 @@ public sealed class NativeHostTests : IDisposable
         Assert.Contains(app.Registry.GetEntries(ComponentDefinition.Kind), static e => e.Value.Id == "game.Unit");
     }
 
+    [Theory]
+    [InlineData("public float Speed { get; set; }", "ICICLE006", "Speed")]
+    [InlineData("public float Speed; public int Level { get; init; }", "ICICLE006", "Level")]
+    [InlineData("[IcicleField(Default = 1f)] public Vector3 Heading;", "ICICLE007", "Heading")]
+    [InlineData("[IcicleField(Default = new float[] { 1f, 2f })] public Vector3 Heading;", "ICICLE007", "Heading")]
+    [InlineData("[IcicleField(Default = new float[] { 1f })] public float Speed;", "ICICLE007", "Speed")]
+    [InlineData("[IcicleField(Default = \"fast\")] public float Speed;", "ICICLE007", "Speed")]
+    [InlineData("[IcicleField(Default = 1.5)] public int Level;", "ICICLE007", "Level")]
+    [InlineData("[IcicleField(Default = -1)] public uint Level;", "ICICLE007", "Level")]
+    [InlineData("[IcicleField(Default = 1)] public bool On;", "ICICLE007", "On")]
+    public void RoslynGameLoader_ReportsWhatAComponentStructCannotDeclare(string member, string id, string name)
+    {
+        var dir = MakeDir("component-diagnostics");
+        var file = Path.Combine(dir, "Game.cs");
+        File.WriteAllText(file, $$"""
+            using System.Numerics;
+            using Icicle.Core;
+
+            [IcicleComponent("game.Unit")]
+            public partial struct Unit { {{member}} }
+
+            public static class Game
+            {
+                public static IPlugin CreatePlugin() => new PluginDefinition("game.unit", register: [Unit.Definition]);
+            }
+            """);
+
+        var error = Assert.Throws<IcicleError>(() => RoslynGameLoader.Load(dir, file, revision: 1));
+
+        Assert.Contains(id, error.Message);
+        Assert.Contains($"'{name}'", error.Message);
+    }
+
     [Fact]
     public async Task RoslynGameLoader_HotReloadsV1ToV2_AndRecoversFromCompileError()
     {

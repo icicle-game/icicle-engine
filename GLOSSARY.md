@@ -822,7 +822,7 @@ _Avoid_: Animator, Mixer, State machine（状态机由 Animation Controller 承�
 _Avoid_: Animator controller, Blend tree asset, State machine graph
 
 **Animation Controller**:
-挂在 Entity 上、持有 Animation Graph 引用、当前状态、过渡进度与参数值的 Component；它按确定性规则驱动同一个 Entity 上的 Animation Player。
+挂在 Entity 上、持有 Animation Graph 引用、当前状态、过渡进度与参数值的 Component；首次求值前没有设置过的参数取 Animation Graph 里的默认值，设置成 0 的参数就是 0；它按确定性规则驱动同一个 Entity 上的 Animation Player。
 _Avoid_: Animator, State machine component, Animation player（那是底层的片段播放组件）
 
 **Animation Layer**:

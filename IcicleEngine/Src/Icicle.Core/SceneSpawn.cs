@@ -147,6 +147,13 @@ internal static class SceneSpawn
     /// <summary>Records that Scene Instance <paramref name="instance"/> has no spawn of its current Scene and overrides, so it waits until either changes.</summary>
     internal static void RecordUnspawned(World world, Entity instance) => Record(world, instance, 0u);
 
+    /// <summary>Leaves Scene Instance <paramref name="instance"/> without a subtree, since its current Scene and overrides may not spawn there.</summary>
+    internal static void Refuse(World world, Entity instance)
+    {
+        SceneCodec.DespawnChildren(world, instance);
+        RecordUnspawned(world, instance);
+    }
+
     /// <summary>
     /// Despawns the Entities Scene Instance <paramref name="instance"/> spawned and drops its spawn record, for an edit that
     /// takes the Scene Instance away. Children it did not spawn stay: until its first spawn an Entity keeps its own.

@@ -251,4 +251,29 @@ public sealed class SceneSpawnTests
         Assert.Equal([baseScene, variant, variant2], SceneSpawn.Renewed(f.Assets, [Event(baseScene, "reloaded")])!.Order());
         Assert.Equal([variant, variant2], SceneSpawn.Renewed(f.Assets, [Event(variant, "loaded")])!.Order());
     }
+
+    [Fact]
+    public async Task ARespawnThatIsRefusedTakesTheOldSubtreeAway()
+    {
+        var source = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/prop.scene"] = "id = \"sr10000001\"\nformat = \"icicle.scene@1\"\n\n[[entities]]\nid = \"hull\"\n",
+        });
+        await using var app = App.Create(new AppOptions(Plugins: [new PluginDefinition("game.refused", register: [source])], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var scene = app.Assets.Load("icicle.scene:assets/prop.scene");
+        await app.Assets.SettledAsync();
+        Entity Instance(string id) => app.World.Spawn(CoreComponents.SceneId.Init(id), SceneComponents.SceneInstance.Init(("scene", scene)));
+        var outer = Instance("outer");
+        var moved = Instance("moved");
+        app.Step(1.0 / 60.0);
+        Assert.Single(app.World.Children(moved));
+
+        // Inside an instance of its own Scene it may not spawn.
+        app.World.Insert(moved, CoreComponents.ChildOf.Init(("parent", outer)));
+        SceneOverrides.SetStructural(app.World, moved, new SceneOverrides.StructuralEdit(AddEntity: new SceneAddedEntity("extra")));
+
+        Assert.Equal(0u, (uint)app.World.Get(moved, SceneComponents.SpawnedScene)!["spawn"]!);
+        Assert.Empty(app.World.Children(moved));
+    }
 }

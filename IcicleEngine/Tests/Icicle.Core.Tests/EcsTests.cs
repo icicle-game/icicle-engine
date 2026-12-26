@@ -607,4 +607,31 @@ public sealed class EcsTests
         Assert.Equal(1, re - rf);
         Assert.Equal(realT1, (Entity)world.Messages.Read(removedLink, rf, re).Single()["entity"]!);
     }
+
+    [Fact]
+    public void ReplayResolvesTemporaryEntitiesInsideArrayFieldsAndLeavesTheOtherFieldsAlone()
+    {
+        var team = ComponentDefinition.Define(
+            "game.Team",
+            ComponentSchema.Create(
+                ("lead", FieldSchema.EntityRef),
+                ("members", FieldSchema.Array(FieldSchema.EntityRef, 3)),
+                ("score", FieldSchema.F32)));
+        using var world = new World(BuildRegistry(team));
+        var kept = world.Spawn();
+        var holder = world.Spawn(team.Init(("score", 5f)));
+
+        var cmds = new Commands();
+        var lead = cmds.Spawn();
+        var second = cmds.Spawn();
+        cmds.Insert(holder, team, new Dictionary<string, object?> { ["lead"] = lead, ["members"] = new[] { second, kept, Entity.None } });
+        cmds.Replay(world);
+
+        var values = world.Get(holder, team)!;
+        var members = ((System.Collections.IEnumerable)values["members"]!).Cast<Entity>().ToArray();
+        Assert.All([(Entity)values["lead"]!, members[0]], e => Assert.True(!e.IsTemporary && world.Alive(e)));
+        Assert.NotEqual((Entity)values["lead"]!, members[0]);
+        Assert.Equal([kept, Entity.None], members[1..]);
+        Assert.Equal(5f, (float)values["score"]!);
+    }
 }
