@@ -184,7 +184,7 @@ public static class ComponentSnippet
                 if (c.IsObject)
                 {
                     var arr = new object?[targets.Count];
-                    for (var t = 0; t < targets.Count; t++) arr[t] = c.Serializer!.Load(migrated);
+                    for (var t = 0; t < targets.Count; t++) arr[t] = ValueCodec.DecodeObject(c.Serializer!, migrated, path);
                     prepared.Add((c, arr));
                 }
                 else

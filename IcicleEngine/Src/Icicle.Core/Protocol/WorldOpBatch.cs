@@ -314,13 +314,13 @@ public sealed partial class WorldOpBatch
 
                         var rawVal = opObj["value"];
                         object? value;
-                        if (r.IsObject)
+                        try
                         {
-                            value = r.Serializer!.Load(rawVal);
-                        }
-                        else
-                        {
-                            try
+                            if (r.IsObject)
+                            {
+                                value = ValueCodec.DecodeObject(r.Serializer!, rawVal, $"{opPath}.value");
+                            }
+                            else
                             {
                                 var lazyCanonical = AssetStore.Of(world) is { } lazyAssets ? (Func<string, string>)lazyAssets.CanonicalRef : null;
                                 var decoded = ValueCodec.DecodeFields(
@@ -337,10 +337,10 @@ public sealed partial class WorldOpBatch
                                 }
                                 value = decoded;
                             }
-                            catch (SceneError ex)
-                            {
-                                throw ex.ToInvalidParams();
-                            }
+                        }
+                        catch (SceneError ex)
+                        {
+                            throw ex.ToInvalidParams();
                         }
                         batch.SetResource(r, value);
                         results.Add((JsonNode?)new JsonObject { ["resource"] = rid });
@@ -740,10 +740,10 @@ public sealed partial class WorldOpBatch
         string path,
         Func<JsonNode?, string, object> entityOf)
     {
-        if (c.IsObject) return c.Serializer!.Load(raw);
         if (c.IsTag) return null;
         try
         {
+            if (c.IsObject) return ValueCodec.DecodeObject(c.Serializer!, raw, path);
             var lazyCanonical = AssetStore.Of(world) is { } lazyAssets ? (Func<string, string>)lazyAssets.CanonicalRef : null;
             return ValueCodec.DecodeFields(
                 c.Schema,

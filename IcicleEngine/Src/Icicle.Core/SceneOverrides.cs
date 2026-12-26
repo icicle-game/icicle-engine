@@ -73,7 +73,7 @@ public sealed class SceneOverrideSet
 
     public static IValueSerializer Serializer { get; } = new ValueSerializer<SceneOverrideSet>(
         static v => v.ToJson(),
-        static j => FromJson(j));
+        static j => FromJson(j, ""));
 
     public IReadOnlyDictionary<string, int> Versions { get; }
     public IReadOnlyDictionary<string, SceneEntityOverride> Entities { get; }
@@ -1687,7 +1687,7 @@ public static partial class SceneOverrides
         }
         else if (c.IsObject)
         {
-            world.Insert(targetEntity, c, c.Serializer!.Load(targetJson));
+            world.Insert(targetEntity, c, ValueCodec.DecodeObject(c.Serializer!, targetJson, path));
         }
         else
         {

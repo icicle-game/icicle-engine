@@ -765,7 +765,7 @@ public sealed class RenderUnitTests
     }
 
     [Fact]
-    public async Task MaterialAssetStripsAssetIdAndSortingLayersAcceptsIntegerAxis()
+    public async Task MaterialAssetStripsAssetId()
     {
         Assert.Equal(AssetSuffixes.Material, RenderAssets.MaterialSuffix);
         var mem = new MemoryAssetSource(
@@ -786,17 +786,27 @@ public sealed class RenderUnitTests
         var loaded = app.Assets.GetData<MaterialData>(handle);
         Assert.NotNull(loaded);
         Assert.Equal("icicle.pbr", loaded.ShadingModel);
+    }
 
-        var loadedLayers = (IReadOnlyList<SortingLayer>)SpriteComponents.SortingLayers.Serializer!.Load(
-            new JsonArray(new JsonObject
-            {
-                ["name"] = "default",
-                ["axis"] = new JsonArray(JsonValue.Create(0L), JsonValue.Create(0L), JsonValue.Create(1L)),
-            }));
-        Assert.Single(loadedLayers);
-        Assert.Equal([0f, 0f, 1f], loadedLayers[0].Axis);
-        var flat = Assert.Throws<IcicleError>(() => SpriteComponents.SortingLayers.Serializer!.Load(new JsonArray(new JsonObject { ["axis"] = new JsonArray(0, 1) })));
-        Assert.Equal("[0].axis", flat.Path);
+    [Fact]
+    public async Task TheSortingLayersOfASceneFileMayHaveWholeNumbersAndNameAnAxisThatIsNone()
+    {
+        await using var app = App.Create(new AppOptions(Plugins: [RenderAssetsPlugin.Plugin, SpritePlugin.Plugin], Host: new MinimalCpuHost()));
+        await app.StartAsync();
+        void Load(string layers) => SceneCodec.LoadScene(app.World, SceneCodec.ParseRaw($"""
+            format = "icicle.scene@1"
+            entities = []
+            [resourceVersions]
+            "icicle.SortingLayers" = 1
+            [resources]
+            "icicle.SortingLayers" = {layers}
+            """), SceneLoadMode.Merge);
+        Load("""[{ name = "ground", axis = [0, 1, 0] }]""");
+        var layer = Assert.Single(app.World.GetObjectResource<IReadOnlyList<SortingLayer>>(SpriteComponents.SortingLayers)!);
+        Assert.Equal("ground", layer.Name);
+        Assert.Equal([0f, 1f, 0f], layer.Axis);
+        Assert.Equal("resources.icicle.SortingLayers[0].axis must have 3 numbers", Assert.Throws<SceneError>(() => Load("[{ axis = [0, 1] }]")).Message);
+        Assert.Equal("resources.icicle.SortingLayers[0] must be an object", Assert.Throws<SceneError>(() => Load("[2]")).Message);
     }
 
     [Fact]

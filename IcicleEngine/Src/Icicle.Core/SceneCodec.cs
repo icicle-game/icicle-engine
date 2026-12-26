@@ -1001,7 +1001,7 @@ public static class SceneCodec
 
                 if (c.IsObject)
                 {
-                    var objVal = c.Serializer!.Load(migrated);
+                    var objVal = ValueCodec.DecodeObject(c.Serializer!, migrated, path);
                     if (ReferenceEquals(c, SceneComponents.SceneOverrides) && objVal is SceneOverrideSet ov)
                     {
                         ov = SceneOverrides.Canonicalize(world, ov, path);
@@ -1067,7 +1067,7 @@ public static class SceneCodec
                 var migrated = ValueCodec.Migrate(ver, r.Version, r.Migrations, rawVal);
                 if (r.IsObject)
                 {
-                    resPlans.Add(new PreparedResourcePlan(r, null, r.Serializer!.Load(migrated)));
+                    resPlans.Add(new PreparedResourcePlan(r, null, ValueCodec.DecodeObject(r.Serializer!, migrated, path)));
                 }
                 else
                 {

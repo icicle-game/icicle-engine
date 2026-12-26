@@ -51,6 +51,9 @@ public sealed class IcicleError : Exception
     public string? Path { get; }
     public IReadOnlyList<string>? Candidates { get; }
 
+    /// <summary>What <see cref="InvalidParams"/> was told is wrong at <see cref="Path"/>, for a caller that knows where the params are.</summary>
+    internal string? Reason { get; private init; }
+
     public IcicleError(
         string code,
         string message,
@@ -79,7 +82,7 @@ public sealed class IcicleError : Exception
             $"Invalid params: {label} {trimmed}.",
             new JsonObject { ["path"] = path },
             hint: hint,
-            path: path);
+            path: path) { Reason = trimmed };
     }
 
     /// <summary>

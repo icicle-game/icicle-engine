@@ -80,11 +80,21 @@ public sealed class PhysicsParamsTests
     }
 
     [Fact]
-    public void TheHullOfASceneFileMayHaveWholeNumbersAndNamesAPointThatIsNone()
+    public async Task TheHullOfASceneFileMayHaveWholeNumbersAndNamesAPointThatIsNone()
     {
-        var hull = PhysicsComponents.ConvexHull.Serializer!;
-        Assert.Equal([new Vector3(0, 1, 2)], (Vector3[])hull.Load(TomlCodec.Parse("hull = [[0, 1, 2.0]]")["hull"]));
-        var error = Assert.Throws<IcicleError>(() => hull.Load(TomlCodec.Parse("hull = [[0, 1, 2], [3, 4]]")["hull"]));
-        Assert.Equal("points[1]", error.Path);
+        await using var app = await NewAppAsync();
+        IReadOnlyList<Entity> Load(string points) => SceneCodec.LoadScene(app.World, SceneCodec.ParseRaw($"""
+            format = "icicle.scene@1"
+            [components]
+            "icicle.ConvexHull" = 1
+            [[entities]]
+            id = "rock"
+            [entities.components]
+            "icicle.ConvexHull" = {points}
+            """), SceneLoadMode.Replace);
+        Assert.Equal([new Vector3(0, 1, 2)], app.World.GetObject<Vector3[]>(Load("[[0, 1, 2.0]]")[0], PhysicsComponents.ConvexHull)!);
+        var error = Assert.Throws<SceneError>(() => Load("[[0, 1, 2], [3, 4]]"));
+        Assert.Equal("entities[0].components.icicle.ConvexHull[1] must have 3 numbers", error.Message);
+        Assert.Equal("entities[0].components.icicle.ConvexHull must be an array", Assert.Throws<SceneError>(() => Load("2")).Message);
     }
 }

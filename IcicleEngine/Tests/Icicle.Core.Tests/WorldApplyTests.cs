@@ -160,6 +160,53 @@ public sealed class WorldApplyTests
         Assert.Contains("cannot load it", error.Message);
     }
 
+    [Fact]
+    public async Task AnObjectValueItsSerializerRefusesIsNamedByItsPlace()
+    {
+        static ValueSerializer<string> Points() => new(
+            static s => JsonNode.Parse(s),
+            static j => new JsonFields(j!.AsObject()).FloatRows("points", 2).Length.ToString());
+        var hull = ComponentDefinition.DefineObject<string>("game.Hull", serializer: Points());
+        var path = ResourceDefinition.DefineObject<string>("game.Path", serializer: Points());
+        var plugin = new PluginDefinition("game.test", requires: [InspectionPlugin.Instance], register: [hull, path]);
+        await using var app = App.Create(new AppOptions(Plugins: [plugin]));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var target = app.World.Spawn(CoreComponents.SceneId.Init("target"));
+
+        const string bad = """{"points":[[0,1],[2]]}""";
+        async Task Op(string op, string place, string reason = "must have 2 numbers")
+        {
+            var error = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(JsonNode.Parse($"[{op}]")!.AsArray()));
+            Assert.Equal((IcicleErrorCodes.InvalidParams, place, $"Invalid params: \"{place}\" {reason}."), (error.Code, error.Path, error.Message));
+        }
+        await Op($$$"""{"op":"insert","entity":"target","components":{"game.Hull":{{{bad}}}}}""", "ops[0].components.game.Hull.points[1]");
+        await Op($$$"""{"op":"set_resource","resource":"game.Path","value":{{{bad}}}}""", "ops[0].value.points[1]");
+        await Op("""{"op":"insert","entity":"target","components":{"icicle.SceneOverrides":{"removedEntities":1}}}""",
+            "ops[0].components.icicle.SceneOverrides.removedEntities", "must be an array of relative Scene Ids");
+
+        void Scene(string body, string place)
+        {
+            var error = Assert.Throws<SceneError>(() => SceneCodec.LoadScene(app.World, JsonNode.Parse($$$"""{"format":"icicle.scene@1",{{{body}}}}""")!.AsObject(), SceneLoadMode.Merge));
+            Assert.Equal((place, "must have 2 numbers"), (error.Path, error.Reason));
+        }
+        Scene($$$"""
+            "components":{"game.Hull":1},"entities":[{"id":"a","components":{}},{"id":"b","components":{"game.Hull":{{{bad}}}}}]
+            """, "entities[1].components.game.Hull.points[1]");
+        Scene($$$"""
+            "resourceVersions":{"game.Path":1},"entities":[],"resources":{"game.Path":{{{bad}}}}
+            """, "resources.game.Path.points[1]");
+
+        var pasted = Assert.Throws<IcicleError>(() => ComponentSnippet.Paste(app.World, [target], """
+            format = "icicle.components@1"
+            [versions]
+            "game.Hull" = 1
+            [components."game.Hull"]
+            points = [[0, 1], [2]]
+            """));
+        Assert.Equal("text.components.game.Hull.points[1]", pasted.Path);
+    }
+
     [Theory]
     [InlineData("owner")]
     [InlineData("component")]

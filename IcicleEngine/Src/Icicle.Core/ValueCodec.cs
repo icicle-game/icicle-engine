@@ -360,6 +360,18 @@ public static partial class ValueCodec
         return result;
     }
 
+    /// <summary>
+    /// The value of an Object Component or Object Resource. What its serializer finds wrong is an error at
+    /// <paramref name="path"/>, followed by the place the serializer names inside the value.
+    /// </summary>
+    internal static object DecodeObject(IValueSerializer serializer, JsonNode? json, string path)
+    {
+        string Within(string inner) => inner is "" or ['.' or '[', ..] ? path + inner : $"{path}.{inner}";
+        try { return serializer.Load(json); }
+        catch (SceneError ex) { throw new SceneError(Within(ex.Path), ex.Reason, ex.Candidates, ex.Hint); }
+        catch (IcicleError ex) when (ex.Reason is { } why) { throw new SceneError(Within(ex.Path!), why, hint: ex.Hint); }
+    }
+
     // Scene plans defer Entity references as indices. Snippets and overrides already hold live Entities.
     internal static Dictionary<string, object?> MaterializeRecord(
         World world,

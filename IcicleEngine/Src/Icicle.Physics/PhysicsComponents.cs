@@ -57,8 +57,9 @@ public static class PhysicsComponents
         return arr;
     }
 
+    // The points are the whole value, so failures name them by the empty path.
     private static Vector3[] LoadVector3Array(JsonNode? node) =>
-        node is null ? [] : Array.ConvertAll(new JsonFields(new JsonObject { ["points"] = node.DeepClone() }).FloatRows("points", 3), static point => new Vector3(point));
+        node is null ? [] : Array.ConvertAll(new JsonFields(new JsonObject { [""] = node.DeepClone() }).FloatRows("", 3), static point => new Vector3(point));
 
     /// <summary>A moving body's poses after the latest two physics steps; zero rotation means none recorded yet.</summary>
     public static ComponentDefinition StepPoses { get; } = ComponentDefinition.Define(
