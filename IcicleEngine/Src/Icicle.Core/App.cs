@@ -295,15 +295,12 @@ public sealed class App : IAsyncDisposable
             world.InsertObjectResource(CoreResources.Assets, assets);
 
             App? created = null;
+            // Real time passes only for a Driver; an App without one ages its messages by its Steps, also when it was paused.
+            AppDriver? Driver() => created is null ? null : AppDriver.TryGet(created);
             var screen = new ScreenState(
                 () => host.Now(),
-                () => created is not null && AppDriver.GetPaused(created).HasValue,
-                () =>
-                {
-                    if (created is null) return false;
-                    var p = AppDriver.GetPaused(created);
-                    return isEdit ? p.HasValue : p == true;
-                },
+                () => Driver() is not null,
+                () => Driver() is { } driver && (isEdit || driver.Paused),
                 () =>
                 {
                     if (created is { Stepping: false })
