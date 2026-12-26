@@ -48,10 +48,10 @@ public static class VolumeGizmo
         public Vec3D Axis(int i) => i switch { 0 => Ux, 1 => Uy, _ => Uz };
     }
 
-    /// <summary>Parses a <c>volume.list</c> JSON array into typed <see cref="VolumeGizmoInfo"/> entries.</summary>
+    /// <summary>Parses the answer of <c>volume.list</c> into typed <see cref="VolumeGizmoInfo"/> entries.</summary>
     public static ImmutableArray<VolumeGizmoInfo> ParseList(JsonNode? node)
     {
-        if (node is not JsonArray arr || arr.Count == 0) return [];
+        if (node?["volumes"] is not JsonArray arr) return [];
         var builder = ImmutableArray.CreateBuilder<VolumeGizmoInfo>(arr.Count);
         foreach (var item in arr)
         {
