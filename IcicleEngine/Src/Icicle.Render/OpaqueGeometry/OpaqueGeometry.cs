@@ -795,7 +795,8 @@ public sealed class OpaqueGeometry : IDisposable
             images,
             _views.Views,
             _views.Targets.Images,
-            _textures.HandleOf));
+            _textures.HandleOf,
+            shadow: pass.Id == ShadowPass.Id));
 
         if (!IsShaded(pass.Id))
         {

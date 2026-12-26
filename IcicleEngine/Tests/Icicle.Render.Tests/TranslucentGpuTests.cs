@@ -546,12 +546,12 @@ public sealed class TranslucentGpuTests
         new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorTexture"] = JsonValue.Create("icicle.image:1") },
         new RenderState { AlphaMode = alphaMode, DoubleSided = true });
 
-    private static void SpawnImageCamera(App app, int order) => app.World.Spawn(
+    private static void SpawnImageCamera(App app, int order, string pathId = ForwardPlusRenderer.PathId, uint image = 1u) => app.World.Spawn(
         CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 4f })),
         CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
         CameraComponents.Camera.Init(
-            ("path", ForwardPlusRenderer.PathId), ("order", order),
-            ("target", "image"), ("image", 1u), ("width", 16u), ("height", 16u)));
+            ("path", pathId), ("order", order),
+            ("target", "image"), ("image", image), ("width", 16u), ("height", 16u)));
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId, AlphaMode.Blend)]
@@ -566,7 +566,7 @@ public sealed class TranslucentGpuTests
         await app.StartAsync();
         await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
         SpawnShiftedSkinnedQuad(app, ImageMaterial(alphaMode));
-        SpawnMainCamera(app, pathId);
+        SpawnImageCamera(app, order: 0, pathId, image: 2u);
         SpawnImageCamera(app, order: 1);
 
         AssertSamplesImageTooEarly(app);
@@ -589,16 +589,50 @@ public sealed class TranslucentGpuTests
         app.World.Spawn(
             CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 8f })),
             LightingComponents.PointLight.Init(("intensity", 100f), ("range", 9f), ("castShadows", 1u)));
-        SpawnMainCamera(app, ForwardPlusRenderer.PathId);
+        SpawnImageCamera(app, order: 0, image: 2u);
         SpawnImageCamera(app, order: 1);
 
         AssertSamplesImageTooEarly(app);
     }
 
-    private static void SpawnMainCamera(App app, string pathId) => app.World.Spawn(
-        CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 4f })),
-        CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
-        CameraComponents.Camera.Init(("path", pathId)));
+    [Theory]
+    [InlineData(ForwardPlusRenderer.PathId, -1, true)]
+    [InlineData(ForwardPlusRenderer.PathId, 1, true)]
+    [InlineData(ForwardPlusRenderer.PathId, -1, false)]
+    [InlineData(VisibilityBufferRenderer.PathId, -1, true)]
+    [InlineData(VisibilityBufferRenderer.PathId, -1, false)]
+    public async Task AShadowOfACutOutThatShowsAnImageCanFallIntoTheViewThatRendersTheImage(string pathId, int order, bool local)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        await using var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Host: new TestGpuHost(gpu)));
+        await app.StartAsync();
+        await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+        // Beside what the Camera sees, so that only a shadow pass draws it.
+        app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 5f })),
+            MeshRendererComponents.MeshRenderer.Init(
+                ("mesh", app.Assets.Create("icicle.mesh:cutout_caster", BakedMesh.FromMeshData(Primitives.CreateQuad(1f, 1f)))),
+                ("material", app.Assets.Create("icicle.material:cutout_caster", ImageMaterial(AlphaMode.Mask)))));
+        app.World.Spawn(LightingComponents.DirectionalLight.Init(("castShadows", local ? 0u : 1u)));
+        if (local)
+        {
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 7f })),
+                LightingComponents.PointLight.Init(("intensity", 100f), ("range", 9f), ("castShadows", 1u)));
+        }
+        SpawnImageCamera(app, order, pathId);
+
+        var device = Renderer.Of(app).Session.Device;
+        device.PushErrorScope(GpuErrorFilter.Validation);
+        for (var i = 0; i < 3; i++) app.Step(1.0 / 60.0);
+        await CallRpcAsync(app, "render.ready");
+        app.Step(1.0 / 60.0);
+        var error = await device.PopErrorScopeAsync();
+        Assert.True(error is null, $"WebGPU validation error: {error?.Message}");
+        AssertNoFailedPipelines(app);
+    }
 
     private static void AssertSamplesImageTooEarly(App app)
     {
@@ -607,6 +641,7 @@ public sealed class TranslucentGpuTests
             for (var i = 0; i < 3; i++) app.Step(1.0 / 60.0);
         });
         Assert.Contains("samples image 1", error.Message, StringComparison.Ordinal);
+        Assert.Contains("before View", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
