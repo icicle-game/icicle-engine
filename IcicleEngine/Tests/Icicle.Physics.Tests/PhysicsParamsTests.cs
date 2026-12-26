@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -76,5 +77,14 @@ public sealed class PhysicsParamsTests
         var plugin = PluginRef.From(JoltPhysicsPlugin.Instance, new JsonObject { [key] = JsonNode.Parse(value) });
         var error = Assert.Throws<AppBuildError>(() => App.Create(new AppOptions([TransformPlugin.Instance, plugin])));
         Assert.Contains($"wrong: \"{key}\" ", error.Message);
+    }
+
+    [Fact]
+    public void TheHullOfASceneFileMayHaveWholeNumbersAndNamesAPointThatIsNone()
+    {
+        var hull = PhysicsComponents.ConvexHull.Serializer!;
+        Assert.Equal([new Vector3(0, 1, 2)], (Vector3[])hull.Load(TomlCodec.Parse("hull = [[0, 1, 2.0]]")["hull"]));
+        var error = Assert.Throws<IcicleError>(() => hull.Load(TomlCodec.Parse("hull = [[0, 1, 2], [3, 4]]")["hull"]));
+        Assert.Equal("points[1]", error.Path);
     }
 }
