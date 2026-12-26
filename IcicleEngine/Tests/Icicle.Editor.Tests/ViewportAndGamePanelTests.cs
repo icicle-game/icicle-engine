@@ -1189,7 +1189,7 @@ public sealed class ViewportAndGamePanelTests
 
         Assert.Empty(rpc.Rejected);
         var grids = rpc.Calls.Where(static c => c.Method == "render.set_grid").Select(static c => c.Params!).ToList();
-        Assert.Equal([true, false], grids.Select(static p => p["grid"]!.GetValue<bool>()));
+        Assert.Equal(["xz", null], grids.Select(static p => p["grid"]?["plane"]!.GetValue<string>()));
         var layers = rpc.Calls.Where(static c => c.Method == "render.debug_draw").Select(static c => c.Params!).ToList();
         Assert.Contains(layers, static p => p["layer"]!.GetValue<string>() == "editor.gizmo:main" && p["shapes"]!.AsArray().Count > 0);
         Assert.Contains(layers, static p => p["layer"]!.GetValue<string>() == "editor.volumes:main" && p["shapes"]!.AsArray().Count > 0);

@@ -109,7 +109,7 @@ public sealed class WindowLease : RenderLease
         _grid.Send(App, "render.set_grid", Window, visible, static (w, on) => new JsonObject
         {
             ["window"] = w,
-            ["grid"] = on,
+            ["grid"] = on ? new JsonObject { ["plane"] = "xz" } : null,
         });
     }
 

@@ -441,7 +441,7 @@ public static class DesktopDriver
                 mainApp.World.GetObjectResource<RenderViews>(RenderViews.Resource) is { } rv &&
                 rv.Windows.ContainsKey("main"))
             {
-                var upscaleParams = new JsonObject { ["backend"] = pref };
+                var upscaleParams = new JsonObject { ["enabled"] = true, ["backend"] = pref };
                 if (options.UpscaleQuality is { } quality)
                     upscaleParams["quality"] = quality.ToWireName();
                 if (options.UpscaleSharpness is { } sharpness)

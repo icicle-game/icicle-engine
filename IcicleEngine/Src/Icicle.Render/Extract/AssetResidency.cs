@@ -439,13 +439,12 @@ public static class AssetResidencyPlugin
 
     public static InspectionMethodDefinition ResidencyMethod { get; } = InspectionMethodDefinition.DefineSync(
         "render.residency",
-        "Reports live GPU memory usage, page group stats, residency budgets, and per-asset placement status.",
+        "Reports live GPU memory usage, page group stats, residency budgets, and per-asset placement status, of ref alone when given.",
         InspectionEffect.Read,
-        new JsonObject { ["type"] = "object", ["additionalProperties"] = false },
+        JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["ref"] = JsonSchemaValidator.StringSchema() }),
         new JsonObject { ["type"] = "object" },
         static (args, ctx) =>
         {
-            _ = args;
             _ = Renderer.LiveOf(ctx.App);
             var residency = ctx.App.World.GetObjectResource<AssetResidency>(AssetResidency.Resource)
                 ?? throw new IcicleError(IcicleErrorCodes.BadState, "AssetResidency is not active.");
@@ -486,8 +485,24 @@ public static class AssetResidencyPlugin
                 pagesArr.Add((JsonNode?)pObj);
             }
 
+            var assets = rep.Assets;
+            if (RenderJson.OptString(args, "ref") is { } reference)
+            {
+                // A reference that is not even valid is just one no Asset has.
+                var canonical = AssetReference.TryParseParts(reference) is null ? reference : ctx.App.Assets.CanonicalRef(reference);
+                assets = [.. assets.Where(a => string.Equals(a.Asset, canonical, StringComparison.Ordinal))];
+                if (assets.Count == 0)
+                {
+                    throw IcicleError.UnknownName(
+                        "loaded Mesh, Texture or Material",
+                        reference,
+                        rep.Assets.Select(static a => a.Asset),
+                        "ref",
+                        "render.residency without ref lists every Mesh, Texture and Material whose load took effect.");
+                }
+            }
             var assetsArr = new JsonArray();
-            foreach (var a in rep.Assets)
+            foreach (var a in assets)
             {
                 var aObj = new JsonObject
                 {

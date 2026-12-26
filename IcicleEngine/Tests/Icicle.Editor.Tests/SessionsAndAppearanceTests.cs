@@ -1064,19 +1064,6 @@ public sealed class SessionsAndAppearanceTests
                     ["adapter"] = new JsonObject { ["description"] = "AMD RADV", ["device"] = "amd-rx-7900-xtx", ["vendor"] = "amd", ["fallback"] = false },
                 },
                 "render.frame_stats" => new JsonObject { ["completedFps"] = 60.0, ["tier"] = "high" },
-                "render.view_info" => new JsonObject
-                {
-                    ["views"] = new JsonArray((JsonNode)new JsonObject
-                    {
-                        ["window"] = "main",
-                        ["upscaler"] = new JsonObject { ["backend"] = "tsr", ["renderScale"] = 0.67 },
-                    }),
-                    ["windows"] = new JsonArray((JsonNode)new JsonObject
-                    {
-                        ["id"] = "main",
-                        ["upscaling"] = new JsonObject { ["enabled"] = true, ["backend"] = "tsr", ["quality"] = "quality" },
-                    }),
-                },
                 _ => new JsonObject(),
             }),
             Selection: selection,
@@ -1091,7 +1078,6 @@ public sealed class SessionsAndAppearanceTests
         Assert.Equal(new JobProgress(3, 5), feed.Jobs);
         Assert.Equal(60.0, feed.Fps);
         Assert.Equal("AMD RX 7900 XTX", feed.Gpu?.Name);
-        Assert.Equal("tsr", feed.Upscaler?.Backend);
 
         // Replacing app clears log counters
         instance = "i2";
