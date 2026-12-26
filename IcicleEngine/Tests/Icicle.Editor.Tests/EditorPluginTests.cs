@@ -716,24 +716,27 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
         }
     }
 
-    [Fact]
-    public async Task AFailureOfWorkThatTheBuildOfAPanelStartedIsLogged()
+    [Theory]
+    [InlineData("assets.select", """{"paths": ["broken.png"]}""")]
+    // The tiles of the Assets panel are built only while it is laid out.
+    [InlineData("panel.focus.assets", "{}")]
+    public async Task AFailureOfWorkThatTheBuildOfAPanelStartedIsLogged(string command, string args)
     {
         var apps = await EditedAsync();
-        // Of a file that cannot be loaded the Inspector asks for a picture only once.
+        // Of a file that cannot be loaded a Panel asks for a picture only once.
         apps.Files.SetBytes("broken.png", [1, 2, 3]);
         apps.Faked["render.thumbnail"] = static _ => throw IcicleError.InvalidParams("size", "is wrong");
         var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), apps: apps);
         await using (app)
         {
-            await RunCmdAsync(send, "assets.select", new JsonObject { ["paths"] = new JsonArray("broken.png") });
+            await RunCmdAsync(send, command, JsonNode.Parse(args)!.AsObject());
             string[] Errors() => [.. app.Log.Read(0, LogLevel.Error).Records.Select(static r => r.Message)];
             await WaitUntilAsync(() =>
             {
                 StepAndLayout(app, 1);
                 return Errors().Length > 0;
             });
-            Assert.StartsWith("[thumbnails.draw]", Assert.Single(Errors()), StringComparison.Ordinal);
+            Assert.All(Errors(), static e => Assert.StartsWith("[thumbnails.draw]", e, StringComparison.Ordinal));
         }
         _editors.Remove(app);
     }

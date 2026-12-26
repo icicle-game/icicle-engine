@@ -252,15 +252,7 @@ internal sealed class RealAppRig : IAsyncDisposable
                 ],
             };
         }
-        Tree = new UiTree(
-            ui =>
-            {
-                UiNode root = null!;
-                Run(() => root = Build(ui));
-                return root;
-            },
-            width: width,
-            height: height) { CheckBoundaries = true };
+        Tree = new UiTree(Build, width: width, height: height, scope: Run) { CheckBoundaries = true };
         Surface = new UiSurface(Tree, new UiSurfaceOptions(Now: () => Now));
         Run(() =>
         {

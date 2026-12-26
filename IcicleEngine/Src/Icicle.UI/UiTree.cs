@@ -986,6 +986,7 @@ public sealed class UiTree
     }
 
     private readonly UiBuild? _build;
+    private readonly Action<Action>? _scope;
     private readonly BuildContext _buildContext;
     private readonly Dictionary<string, int> _virtualIndex = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _portalOpened = new(StringComparer.Ordinal);
@@ -1098,13 +1099,18 @@ public sealed class UiTree
         Motion = CreateMotion();
     }
 
-    public UiTree(UiBuild build, double width = 0.0, double height = 0.0, double scale = 1.0)
+    /// <summary>
+    /// A tree made by <paramref name="build"/>. Every call that makes Nodes runs in <paramref name="scope"/>, also for the
+    /// items of virtual lists and grids, which are built only while laying out.
+    /// </summary>
+    public UiTree(UiBuild build, double width = 0.0, double height = 0.0, double scale = 1.0, Action<Action>? scope = null)
     {
         ArgumentNullException.ThrowIfNull(build);
         Width = width;
         Height = height;
         _ownScale = ClampScale(scale);
         _build = build;
+        _scope = scope;
         _root = new UiNode();
         _dirty = true;
         _buildContext = new BuildContext(this);
@@ -1313,7 +1319,7 @@ public sealed class UiTree
 
         try
         {
-            _root = _build(_buildContext);
+            _root = Scoped(() => _build(_buildContext));
         }
         catch
         {
@@ -1327,6 +1333,16 @@ public sealed class UiTree
         _memoNext.Clear();
         return true;
     }
+
+    private UiNode Scoped(Func<UiNode> make)
+    {
+        if (_scope is null) return make();
+        UiNode? made = null;
+        _scope(() => made = make());
+        return made!;
+    }
+
+    private UiNode BuildItem(UiVirtual v, int index) => Scoped(() => v.Item(index));
 
     private void ClaimMemo(string key)
     {
@@ -1864,7 +1880,7 @@ public sealed class UiTree
                 }
                 if (!built.Rows.TryGetValue(index, out var shown))
                 {
-                    var item = v.Item(index);
+                    var item = BuildItem(v, index);
                     var itemStyle = item.Style ?? UiStyle.Empty;
                     var key = item.Key ?? index.ToString(CultureInfo.InvariantCulture);
                     var placedStyle = v.CellWidth.HasValue
