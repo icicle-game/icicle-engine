@@ -1484,13 +1484,14 @@ public sealed class TimelinePanel : IEditorPanel
             {
                 var to = _document;
                 if (to is null) return null;
-                var sampled = (await ReadClipAsync(to.Ref, _time))["channels"]!.AsArray();
+                var time = TimelineTime.Snap(_time);
+                var sampled = (await ReadClipAsync(to.Ref, time))["channels"]!.AsArray();
                 if (to.File is not { } file) return null;
                 var channelIndices = _rows.Count > 0
                     ? _rows.OrderBy(static i => i).ToArray()
                     : Enumerable.Range(0, file.Channels.Length).ToArray();
                 var values = channelIndices.Select(i => (IReadOnlyList<double>)ReadDoubleArray(sampled[i]!["value"] as JsonArray)).ToArray();
-                var updated = TimelineKeys.InsertKeys(file, channelIndices, TimelineTime.Snap(_time), values);
+                var updated = TimelineKeys.InsertKeys(file, channelIndices, time, values);
                 await to.CommitAsync(updated, ctx.Group, new CommitOptions(Rejects: true));
                 return null;
             })

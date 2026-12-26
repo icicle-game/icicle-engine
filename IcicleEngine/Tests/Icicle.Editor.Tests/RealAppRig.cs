@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -65,10 +66,15 @@ internal sealed class RealAppRig : IAsyncDisposable
     public UiTree Tree { get; private set; } = null!;
     public UiSurface? Surface { get; private set; }
     public double Now { get; private set; }
+    /// <summary>How far the clock of the Editor goes on in a frame.</summary>
+    public double FrameMs { get; set; } = 100.0;
+    /// <summary>Whether the Dock shows the Panels.</summary>
+    public bool Shown { get; set; } = true;
+    public (double Width, double Height) Window { get; init; } = (960, 640);
 
     public List<Call> Calls { get; } = [];
 
-    /// <summary>Awaited before the App sees a call of this method.</summary>
+    /// <summary>The App answers a call of this method at once, and the Editor gets the answer only then.</summary>
     public (string Method, Task Until)? Hold { get; set; }
 
     /// <summary>The method the App refuses.</summary>
@@ -148,11 +154,13 @@ internal sealed class RealAppRig : IAsyncDisposable
     }
 
     /// <summary>Puts an Entity in the World of <c>main</c>, as another client of the App would.</summary>
-    public Task SpawnAsync(string id, JsonObject? components = null, string? parent = null)
+    public Task SpawnAsync(string id, JsonObject? components = null, string? parent = null) => SpawnAsync(Main, id, components, parent);
+
+    public static Task SpawnAsync(AppSession app, string id, JsonObject? components = null, string? parent = null)
     {
         var ops = new JsonArray(new JsonObject { ["op"] = "spawn", ["sceneId"] = id, ["components"] = components ?? [] });
         if (parent is not null) ops.Add((JsonNode)new JsonObject { ["op"] = "reparent", ["entity"] = id, ["parent"] = parent });
-        return Main.CallAsync("world.apply", new JsonObject { ["ops"] = ops });
+        return app.CallAsync("world.apply", new JsonObject { ["ops"] = ops });
     }
 
     /// <summary>What one Component of an Entity of <c>main</c> holds, or null when the Entity has none.</summary>
@@ -163,37 +171,43 @@ internal sealed class RealAppRig : IAsyncDisposable
     public void Show(params IReadOnlyList<(string Id, IEditorPanel Panel)> panels)
     {
         _panels = [.. panels.Select(static p => p.Panel)];
-        foreach (var panel in _panels) panel.Register(Registry);
+        foreach (var (id, panel) in panels)
+        {
+            panel.Register(Registry);
+            // The Dock's part: here every Panel is always in front.
+            Registry.Register(new EditorCommand($"panel.focus.{id}", m => id, static (_, _) => Task.FromResult<JsonNode?>(null)));
+        }
         var tokens = CorePanelTestHarness.DefaultTokens();
         var messages = MessageCatalog.EnUs;
+        var (width, height) = Window;
         Tree = new UiTree(ui =>
         {
             var ctx = new BuildContext(tokens, messages, id => new UiTooltip(id), ui);
             return new UiNode
             {
                 Key = "root",
-                Style = new UiStyle { Width = 960, Height = 640, FlexDirection = FlexDirection.Column },
+                Style = new UiStyle { Width = width, Height = height, FlexDirection = FlexDirection.Column },
                 Children =
                 [
                     new UiNode
                     {
                         Key = "panels",
-                        Style = new UiStyle { Width = 960, Height = 600, FlexDirection = FlexDirection.Row },
+                        Style = new UiStyle { Width = width, Height = height - 40, FlexDirection = FlexDirection.Row },
                         Children =
                         [
                             .. panels.Select(p => new UiNode
                             {
                                 Key = p.Id,
                                 Panel = p.Id,
-                                Style = new UiStyle { Width = 960.0 / panels.Count, Height = 600 },
+                                Style = new UiStyle { Width = width / panels.Count, Height = height - 40 },
                                 Children = [ui.Memo($"panel:{p.Id}", [tokens, messages, p.Panel.Version, Selection.Current, Surface?.FocusedPanel()], () => p.Panel.Build(ctx))],
                             }),
                         ],
                     },
-                    new UiNode { Key = "elsewhere", Role = UiRole.Button, Focusable = true, OnClick = static _ => { }, Style = new UiStyle { Width = 960, Height = 40 } },
+                    new UiNode { Key = "elsewhere", Role = UiRole.Button, Focusable = true, OnClick = static _ => { }, Style = new UiStyle { Width = width, Height = 40 } },
                 ],
             };
-        }, width: 960, height: 640) { CheckBoundaries = true };
+        }, width: width, height: height) { CheckBoundaries = true };
         Surface = new UiSurface(Tree, new UiSurfaceOptions(Now: () => Now));
         Run(() =>
         {
@@ -208,11 +222,21 @@ internal sealed class RealAppRig : IAsyncDisposable
         var method = request["method"]!.GetValue<string>();
         var given = request["params"] as JsonObject;
         lock (Calls) Calls.Add(new Call(id, method, given));
-        if (Hold is { } hold && hold.Method == method) await hold.Until;
+        if (Hold is { } hold && hold.Method == method)
+        {
+            var held = await AnswerAsync(id, method, given, request["id"], raw, ct);
+            await hold.Until;
+            return held;
+        }
+        return await AnswerAsync(id, method, given, request["id"], raw, ct);
+    };
+
+    private async Task<string?> AnswerAsync(string id, string method, JsonObject? given, JsonNode? request, string raw, CancellationToken ct)
+    {
         string Answer(string key, JsonNode? value) => new JsonObject
         {
             ["jsonrpc"] = "2.0",
-            ["id"] = request["id"]?.DeepClone(),
+            ["id"] = request?.DeepClone(),
             [key] = value,
         }.ToJsonString();
         if (Refused == method) return Answer("error", new JsonObject { ["code"] = -32000, ["message"] = "Refused by the App." });
@@ -231,7 +255,7 @@ internal sealed class RealAppRig : IAsyncDisposable
         {
             return Answer("error", new JsonObject { ["code"] = refused.Code, ["message"] = refused.Message });
         }
-    };
+    }
 
     // One camera, 10 m in front of the origin.
     private static JsonObject ViewInfo() => new()
@@ -256,7 +280,8 @@ internal sealed class RealAppRig : IAsyncDisposable
             if (met()) return;
             if (Environment.TickCount64 < deadline) continue;
             var problems = Log.Read(0, LogLevel.Warn).Records.Select(static r => r.Message).Concat(Toasts.Select(static t => t.Detail));
-            Assert.Fail($"The condition was not met in time. {string.Join("; ", problems)}");
+            var shown = Tree.PaintList.Select(static n => n.Node.Text?.PlainText).Where(static t => !string.IsNullOrEmpty(t));
+            Assert.Fail($"The condition was not met in time. {string.Join("; ", problems)}\nShown: {string.Join(" | ", shown)}");
         }
     }
 
@@ -266,16 +291,17 @@ internal sealed class RealAppRig : IAsyncDisposable
         for (var i = 0; i < 20; i++) await FrameAsync();
     }
 
-    private async Task FrameAsync()
+    public async Task FrameAsync()
     {
-        Now += 100.0;
+        Now += FrameMs;
         Assert.Null(_impossible);
         foreach (var (app, _) in _apps.Values) app.Step(0.016);
         Run(() =>
         {
             _pump.RunBackground(Main.Cache.PullAsync, "main.cache.pull");
             if (Play.Playing) _pump.RunBackground(Game.Cache.PullAsync, "game.cache.pull");
-            foreach (var panel in _panels) panel.Frame(new PanelFrame(0.016, Now, Visible: true));
+            Assets.Frame(Now);
+            foreach (var panel in _panels) panel.Frame(new PanelFrame(0.016, Now, Shown));
         });
         _pump.Drain();
         CorePanelTestHarness.BuildTwoFrames(Tree);
@@ -290,9 +316,17 @@ internal sealed class RealAppRig : IAsyncDisposable
     public async Task<CommandOutcome> TryAsync(string command, JsonObject? args = null, CommandSource source = CommandSource.Protocol, bool interactive = false)
     {
         Task<CommandOutcome> running = null!;
-        Run(() => running = Registry.RunAsync(command, args, source, interactive));
-        await UntilAsync(() => running.IsCompleted);
+        await DoAsync(() => running = Registry.RunAsync(command, args, source, interactive));
         return await running;
+    }
+
+    /// <summary>Starts <paramref name="work"/> as the Editor's own thread does, and runs frames until it is done.</summary>
+    public async Task DoAsync(Func<Task> work)
+    {
+        Task running = null!;
+        Run(() => running = work());
+        await UntilAsync(() => running.IsCompleted);
+        await running;
     }
 
     /// <inheritdoc cref="TryAsync"/>
@@ -310,16 +344,19 @@ internal sealed class RealAppRig : IAsyncDisposable
 
     public void Type(string text) => Dispatch(new TextInputEvent("main", text));
 
+    /// <summary>What the pointer does at a point of the window, with its left button.</summary>
+    public void Pointer(PointerPhase phase, double x, double y, double dx = 0.0) =>
+        Dispatch(new PointerInputEvent("main", phase, 1, x, y, phase == PointerPhase.Move ? -1 : 0, phase == PointerPhase.Up ? 0 : 1, Dx: dx, Dy: 0.0));
+
     /// <summary>Presses and releases in the middle of the node with this key or id.</summary>
     public void Click(string node)
     {
         var at = Tree.FindKey(node) ?? Tree.FindLayout(node) ?? throw new InvalidOperationException($"No node \"{node}\".");
-        foreach (var phase in new[] { PointerPhase.Down, PointerPhase.Up })
-        {
-            Dispatch(new PointerInputEvent(
-                "main", phase, 1, at.X + at.Width / 2.0, at.Y + at.Height / 2.0, 0, phase == PointerPhase.Down ? 1 : 0));
-        }
+        foreach (var phase in new[] { PointerPhase.Down, PointerPhase.Up }) Pointer(phase, at.X + at.Width / 2.0, at.Y + at.Height / 2.0);
     }
+
+    /// <summary>Whether a command can run now.</summary>
+    public bool Offers(string command) => Registry.Get(command)!.Enabled?.Invoke(Registry.CreateContext(CommandSource.Protocol, false)) is null;
 
     public async Task PlayAsync()
     {
@@ -341,4 +378,34 @@ internal sealed class RealAppRig : IAsyncDisposable
         public int CoreBudget => 1;
         public bool AssignIds => assignIds;
     }
+}
+
+internal static class TestFiles
+{
+    // Three keys of one Channel and two of the other.
+    private static readonly float[] Keys = [0, .5f, 1, /* moves */ 0, 0, 0, 1, 2, 3, 4, 5, 6, /* at */ 0, 1, /* grows */ 1, 1, 1, 2, 2, 2];
+
+    /// <summary>A glTF model, <c>Rig</c>, whose <c>Bone</c> moves and grows with the clip <c>Wave</c>.</summary>
+    public static string WavingModel { get; } = $$"""
+        {
+          "asset": { "version": "2.0" },
+          "scene": 0, "scenes": [{ "nodes": [0] }], "nodes": [{ "name": "Rig", "children": [1] }, { "name": "Bone" }],
+          "animations": [{
+            "name": "Wave",
+            "samplers": [{ "input": 0, "output": 1 }, { "input": 2, "output": 3 }],
+            "channels": [
+              { "sampler": 0, "target": { "node": 1, "path": "translation" } },
+              { "sampler": 1, "target": { "node": 1, "path": "scale" } }
+            ]
+          }],
+          "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 3, "type": "SCALAR", "min": [0], "max": [1] },
+            { "bufferView": 0, "byteOffset": 12, "componentType": 5126, "count": 3, "type": "VEC3" },
+            { "bufferView": 0, "byteOffset": 48, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1] },
+            { "bufferView": 0, "byteOffset": 56, "componentType": 5126, "count": 2, "type": "VEC3" }
+          ],
+          "bufferViews": [{ "buffer": 0, "byteLength": 80 }],
+          "buffers": [{ "byteLength": 80, "uri": "data:application/octet-stream;base64,{{Convert.ToBase64String(MemoryMarshal.AsBytes(Keys.AsSpan()))}}" }]
+        }
+        """;
 }

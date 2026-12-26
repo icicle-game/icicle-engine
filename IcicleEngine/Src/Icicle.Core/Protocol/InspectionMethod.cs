@@ -74,7 +74,12 @@ public sealed record InspectionContext(
         T value = default!;
         var ran = App.TryBetweenSteps(() =>
         {
-            if (Effect != InspectionEffect.Read) AppDriver.TryGet(App)?.RefuseWhileHeld();
+            if (Effect != InspectionEffect.Read)
+            {
+                AppDriver.TryGet(App)?.RefuseWhileHeld();
+                // What this writes is newer than every Change Feed cursor read since the last Step.
+                App.World.Tick = unchecked(App.World.Tick + 1);
+            }
             value = section();
         });
         result = value;
