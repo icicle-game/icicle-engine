@@ -190,6 +190,7 @@ public sealed class InspectionParamsTests
     [InlineData("seed", "null")]
     [InlineData("fixedStep", "\"fast\"")]
     [InlineData("fixedStep", "-0.1")]
+    [InlineData("fixedStep", "1e300")]
     [InlineData("maxFixedSteps", "true")]
     [InlineData("sede", "1")]
     public void AnAppConfigValueThatIsNoneIsRefusedByItsKey(string key, string value)

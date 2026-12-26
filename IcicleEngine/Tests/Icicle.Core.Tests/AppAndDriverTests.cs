@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Core.Protocol;
 
 namespace Icicle.Core.Tests;
 
@@ -746,6 +747,28 @@ public sealed class AppAndDriverTests
         Assert.Same(beforeFail, app.ScheduleTimings);
         Assert.Equal(beforeFailUpdate, app.ScheduleTimings[CoreSchedules.Update]);
         Assert.True(s0Update > 0.0);
+    }
+
+    [Theory]
+    [InlineData(AppMode.Play, "app.pause", false)]
+    [InlineData(AppMode.Edit, "app.resume", false)]
+    [InlineData(AppMode.Play, "app.pause", true)]
+    public async Task ScreenMessagesAgeByTheHostClockOnlyUnderADriver(AppMode mode, string method, bool driven)
+    {
+        var clock = 0.0;
+        await using var app = App.Create(new AppOptions(Mode: mode, Plugins: [InspectionPlugin.Instance], Host: new TimedHost(() => clock)));
+        await app.StartAsync();
+        if (driven) AppDriver.Start(app, static _ => { });
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        async Task<bool> ShownAsync() => (await client.CallAsync("screen.read"))!["messages"]!.AsArray().Count == 1;
+
+        await client.CallAsync(method);
+        await client.CallAsync("screen.print", new JsonObject { ["text"] = "hi", ["duration"] = 2 });
+        clock += 1000;
+        app.Step(1.5);
+        Assert.Equal(!driven, await ShownAsync());
+        clock += 3000;
+        Assert.Equal(!driven, await ShownAsync());
     }
 
     private sealed class TimedHost(Func<double> clock) : IHost

@@ -175,6 +175,9 @@ public sealed class RenderParamsTests
     [InlineData("icicle.render", """{"heigth":720}""", "heigth")]
     [InlineData("icicle.assetResidency", """{"budgets":{"geometry":-1}}""", "budgets.geometry")]
     [InlineData("icicle.particles", """{"budget":0}""", "budget")]
+    [InlineData("icicle.render", """{"width":5000000000}""", "width")]
+    [InlineData("icicle.assetResidency", """{"budgets":{"geometry":1e300}}""", "budgets.geometry")]
+    [InlineData("icicle.particles", """{"budget":1e300}""", "budget")]
     public void AConfigValueThatIsNoneRefusesTheApp(string id, string config, string path)
     {
         PluginDefinition[] plugins = [RenderPlugin.Plugin, AssetResidencyPlugin.Plugin, ParticlePlugin.Plugin];

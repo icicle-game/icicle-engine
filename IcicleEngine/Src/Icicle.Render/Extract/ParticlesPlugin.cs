@@ -700,7 +700,7 @@ public static class ParticlePlugin
     public static PluginDefinition Plugin { get; } = new(
         "icicle.particles",
         requires: [RenderPlugin.Plugin, ParticleEcsPlugin.Plugin, RenderAssetsPlugin.Plugin, AssetResidencyPlugin.Plugin],
-        config: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["budget"] = JsonSchemaValidator.IntegerSchema(1) }),
+        config: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["budget"] = JsonSchemaValidator.IntegerSchema(1, long.MaxValue) }),
         register:
         [
             ParticleRuntime.Resource,
