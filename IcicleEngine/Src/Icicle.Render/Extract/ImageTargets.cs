@@ -123,7 +123,8 @@ public static class ImageTargets
         IEnumerable<int> imageIds,
         IReadOnlyList<CameraView> views,
         IReadOnlyDictionary<int, IGpuTexture>? images,
-        Func<string, uint> handleOf)
+        Func<string, uint> handleOf,
+        bool shadow = false)
     {
         var reads = new List<GraphAccess>();
         if (images is null || images.Count == 0) return reads;
@@ -146,6 +147,8 @@ public static class ImageTargets
             }
             if (last < 0) continue;
             var named = $"image {image} (Texture Handle {handleOf($"icicle.image:{image}")})";
+            // A shadow pass writes only depth, so it samples what the Image held before this View.
+            if (shadow && ReferenceEquals(self.Target, tex)) continue;
             if (ReferenceEquals(self.Target, tex))
                 throw new InvalidOperationException($"View \"{viewId}\" samples {named}, which it renders to.");
             if (last > at)
