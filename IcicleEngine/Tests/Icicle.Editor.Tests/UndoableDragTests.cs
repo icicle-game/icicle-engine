@@ -291,6 +291,50 @@ public sealed class UndoableDragTests
     }
 
     [Fact]
+    public async Task UndoingADragAsksFirstWhenAnotherClientMovedTheEntitySinceAndCanBeForced()
+    {
+        await using var rig = await DragRig.StartAsync("gizmo");
+        UndoStack.RegisterCommands(rig.Apps.Registry, rig.Undo, static () => false);
+        rig.Press();
+        rig.Drag(40.0);
+        await rig.Apps.SettleAsync();
+        rig.Drag(40.0);
+        rig.Release();
+        await rig.Apps.UntilAsync(() => rig.Undo.CanUndo);
+        await rig.Apps.Main.CallAsync("world.mutate_components", new JsonObject
+        {
+            ["entity"] = "hero",
+            ["components"] = new JsonObject { ["icicle.Transform"] = new JsonObject { ["translation"] = new JsonArray(7, 0, 0) } },
+        });
+
+        Assert.False((await rig.Apps.Registry.RunAsync("edit.undo")).Ok);
+        Assert.Contains("edit.force-undo", Assert.Single(rig.Apps.Toasts).Actions!);
+        Assert.Equal([7.0], rig.Moved());
+
+        Assert.True((await rig.Apps.Registry.RunAsync("edit.force-undo")).Ok);
+        Assert.Empty(rig.Moved());
+        Assert.False(rig.Undo.CanUndo);
+        Assert.True((await rig.Apps.Registry.RunAsync("edit.redo")).Ok);
+        Assert.Equal([7.0], rig.Moved());
+    }
+
+    [Fact]
+    public async Task ADuplicateCopiesAndPastesAsItsOriginalDoes()
+    {
+        await using var rig = await DragRig.StartAsync("gizmo");
+        async Task<string> RunAsync(string command)
+        {
+            Assert.True((await rig.Apps.Registry.RunAsync(command)).Ok);
+            return Assert.Single(rig.Apps.Selection.Current.Ids);
+        }
+
+        Assert.Equal("hero-1", await RunAsync("entity.duplicate"));
+        Assert.Equal("hero-1", await RunAsync("entity.copy"));
+        Assert.Equal("hero-2", await RunAsync("entity.paste"));
+        Assert.Equal(3, rig.EntityCount);
+    }
+
+    [Fact]
     public async Task ShiftDraggingTheGizmoMovesACopyInTheSameUndoGroup()
     {
         await using var rig = await DragRig.StartAsync("gizmo");

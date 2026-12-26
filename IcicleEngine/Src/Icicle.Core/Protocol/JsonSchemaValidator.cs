@@ -51,6 +51,15 @@ public static class JsonSchemaValidator
 
         if (schema["oneOf"] is JsonArray oneBranches)
         {
+            if (value is JsonObject tagged && TagOf(oneBranches) is { } tag)
+            {
+                if (!tagged.TryGetPropertyValue(tag, out var kind))
+                    return new SchemaMismatch(Join(path, tag), "is required");
+                foreach (var branch in oneBranches)
+                    if (NodesEqual(branch!["properties"]![tag]!["const"], kind)) return Validate(value, (JsonObject)branch, path);
+                return new SchemaMismatch(Join(path, tag), $"must be one of {string.Join(", ", oneBranches.Select(b => JsonUtil.ToCompactJson(b!["properties"]![tag]!["const"])))}");
+            }
+
             var matched = 0;
             var misses = new List<string>(oneBranches.Count);
             foreach (var branch in oneBranches)
@@ -200,6 +209,19 @@ public static class JsonSchemaValidator
         }
 
         return null;
+    }
+
+    // The first property, when its const tells the branches apart: the branch it names is the only one to check.
+    private static string? TagOf(JsonArray branches)
+    {
+        string? tag = null;
+        foreach (var branch in branches)
+        {
+            if (branch?["properties"] is not JsonObject { Count: > 0 } properties) return null;
+            var (name, schema) = properties.GetAt(0);
+            if (schema is not JsonObject property || !property.ContainsKey("const") || name != (tag ??= name)) return null;
+        }
+        return tag;
     }
 
     private static string Join(string path, string key) =>
@@ -482,6 +504,7 @@ public static class JsonSchemaValidator
     {
         if (a is null && b is null) return true;
         if (a is null || b is null) return false;
+        if (TryGetString(a, out var sa)) return TryGetString(b, out var sb) && sa == sb;
         if (TryGetDouble(a, out var da) && TryGetDouble(b, out var db))
         {
             if (TryGetExactInt64(a, out var la))

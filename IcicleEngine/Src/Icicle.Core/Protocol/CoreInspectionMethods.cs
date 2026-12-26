@@ -636,8 +636,7 @@ public static class CoreInspectionMethods
             var with = ResolveComponents(byId, p["with"] as JsonArray, "with");
             var without = ResolveComponents(byId, p["without"] as JsonArray, "without");
             var select = p["select"] is JsonArray sa ? ResolveComponents(byId, sa, "select") : with;
-            var limit = JsonSchemaValidator.TryGetInt64(p["limit"], out var lim) ? (int)lim : 100;
-            var offset = JsonSchemaValidator.TryGetInt64(p["cursor"], out var cur) ? (int)cur : 0;
+            var limit = JsonSchemaValidator.TryGetInt64(p["limit"], out var lim) ? lim : 100;
             var useNames = JsonSchemaValidator.TryGetBool(p["names"], out var un) && un;
 
             var matched = new List<Entity>();
@@ -652,7 +651,8 @@ public static class CoreInspectionMethods
             matched.Sort(static (a, b) => a.Raw.CompareTo(b.Raw));
 
             var page = new JsonArray();
-            var end = Math.Min(matched.Count, offset + limit);
+            var offset = JsonSchemaValidator.TryGetInt64(p["cursor"], out var cur) ? (int)Math.Min(cur, matched.Count) : 0;
+            var end = (int)Math.Min(limit, matched.Count - offset) + offset;
             JsonNode? RefFmt(Entity t) => FormatEntityRef(w, t, useNames);
             for (var i = offset; i < end; i++)
             {
@@ -793,6 +793,7 @@ public static class CoreInspectionMethods
         static (p, ctx) =>
         {
             var feed = ChangeFeed.For(ctx.App.World);
+            var filter = p["components"] is JsonArray ca ? ResolveComponents(ComponentMap(ctx.App.World), ca, "components") : null;
             if (!JsonSchemaValidator.TryGetString(p["since"], out var since))
             {
                 return new JsonObject
@@ -802,15 +803,12 @@ public static class CoreInspectionMethods
                     ["changed"] = new JsonArray(),
                 };
             }
-            List<ComponentDefinition>? filter = null;
-            if (p["components"] is JsonArray ca)
-                filter = ResolveComponents(ComponentMap(ctx.App.World), ca, "components");
             return feed.Read(since, filter, "since").ToJson();
         });
 
     private static InspectionMethodDefinition WorldReadMessages => InspectionMethodDefinition.DefineSync(
         "world.read_messages",
-        "Reads unexpired buffered Messages of a MessageDefinition (subscribable via since).",
+        "Reads unexpired buffered Messages of a MessageDefinition (subscribable via since), and how many since the cursor expired unread (dropped).",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
@@ -828,13 +826,12 @@ public static class CoreInspectionMethods
             var msg = ResolveMessage(w, msgId, "message");
             var (first, end) = w.Messages.Live(msg);
             var since = JsonSchemaValidator.TryGetInt64(p["since"], out var s) ? s : first;
-            var limit = JsonSchemaValidator.TryGetInt64(p["limit"], out var l) ? (int)l : int.MaxValue;
-            var from = since > end ? first : Math.Max(since, first);
-            var to = Math.Min(end, from + limit);
+            var from = Math.Clamp(since, first, end);
+            var to = JsonSchemaValidator.TryGetInt64(p["limit"], out var limit) && limit < end - from ? from + limit : end;
             var arr = new JsonArray();
             foreach (var rec in w.Messages.Read(msg, from, to))
                 arr.Add((JsonNode?)ValueCodec.EncodeMessage(w, msg, rec, static e => ValueCodec.EncodeEntityId(e)));
-            return new JsonObject { ["messages"] = arr, ["cursor"] = to };
+            return new JsonObject { ["messages"] = arr, ["cursor"] = to, ["dropped"] = Math.Max(0, first - since) };
         });
 
     private static InspectionMethodDefinition WorldWriteMessages => InspectionMethodDefinition.DefineSync(
@@ -881,10 +878,10 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition WorldApply => InspectionMethodDefinition.DefineSync(
         "world.apply",
-        "Atomically executes a batch of WorldOps (spawn/despawn/insert/remove/mutate/reparent/set_resource) and returns inverse ops for undo/redo.",
+        "Atomically executes a batch of WorldOps (spawn/despawn/insert/remove/mutate/reparent/set_resource) and returns inverse ops for undo/redo. An op with expect fails with icicle.conflict unless the World holds those values; the inverse ops expect what the batch left, so drop their expect to force them.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
-            new Dictionary<string, JsonObject> { ["ops"] = new JsonObject { ["type"] = "array", ["items"] = Open } },
+            new Dictionary<string, JsonObject> { ["ops"] = JsonSchemaValidator.ArraySchema(WorldOpBatch.OpSchema) },
             required: ["ops"]),
         Open,
         static (p, ctx) => WorldOpBatch.Apply(ctx.App.World, (JsonArray)p["ops"]!));
@@ -1005,7 +1002,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition WorldReparentEntity => InspectionMethodDefinition.DefineSync(
         "world.reparent_entity",
-        "Reparents or reorders an Entity (forbids mutating SceneInstance derived subtrees).",
+        "Puts an Entity under a parent, or among the roots when parent is null, and in front of a sibling when before is given (forbids mutating SceneInstance derived subtrees).",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
@@ -1028,12 +1025,11 @@ public static class CoreInspectionMethods
                 ["keepWorldTransform"] = Bool,
                 ["expect"] = Open,
             },
-            required: ["entity"]),
+            required: ["entity", "parent"]),
         Open,
         static (p, ctx) =>
         {
-            var op = new JsonObject { ["op"] = "reparent", ["entity"] = p["entity"]!.DeepClone() };
-            if (p.TryGetPropertyValue("parent", out var par)) op["parent"] = par?.DeepClone();
+            var op = new JsonObject { ["op"] = "reparent", ["entity"] = p["entity"]!.DeepClone(), ["parent"] = p["parent"]?.DeepClone() };
             if (p.TryGetPropertyValue("before", out var bef)) op["before"] = bef?.DeepClone();
             if (p.TryGetPropertyValue("keepWorldTransform", out var kwt) && kwt is not null) op["keepWorldTransform"] = kwt.DeepClone();
             if (p["expect"] is JsonObject exp) op["expect"] = exp.DeepClone();
@@ -1042,7 +1038,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition WorldDuplicate => InspectionMethodDefinition.DefineSync(
         "world.duplicate",
-        "Duplicates an Entity and its owned subtree (stopping at SceneInstance subtrees).",
+        "Duplicates an Entity and its owned subtree (stopping at SceneInstance subtrees). Each copy of an Entity with a Scene Id gets the first free <id>-<n>.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["entity"] = ValueCodec.EntityRefSchema },
@@ -1059,12 +1055,14 @@ public static class CoreInspectionMethods
             var arr = new JsonArray();
             foreach (var o in ops) arr.Add((JsonNode?)o);
             var applied = WorldOpBatch.Apply(w, arr);
-            return new JsonObject
+            var answer = new JsonObject
             {
                 ["entity"] = applied["results"]![0]!["entity"]!.DeepClone(),
                 ["inverse"] = applied["inverse"]!.DeepClone(),
                 ["cursor"] = applied["cursor"]!.DeepClone(),
             };
+            if (ops[0]["sceneId"] is { } sceneId) answer["sceneId"] = sceneId.DeepClone();
+            return answer;
         });
 
     // -------------------------------------------------------------------------
