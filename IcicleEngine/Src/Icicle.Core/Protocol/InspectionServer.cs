@@ -219,52 +219,38 @@ public sealed class InspectionServer
             opts.ReadOnly,
             async () =>
             {
-                // The App releases its World only after counted call code has ended: the handler until it first
-                // suspends, and the epilogue. Once disposal began, neither the handler nor the epilogue runs.
-                // Handler code after a suspension is not counted; it touches the World only inside ctx.BetweenSteps,
-                // which fails with BadState once disposal began.
-                if (!_app.BeginCall()) throw Disposing($"\"{def.Id}\" did not run");
-                var counted = true;
-                try
+                JsonNode? result = null;
+                Task<JsonNode?>? suspended = null;
+                var ran = _app.TryBetweenSteps(() =>
                 {
-                    var running = def.InvokeAsync(parameters, new InspectionContext(_app, conn));
-                    if (running.IsCompleted) return await running.ConfigureAwait(false);
-                    // A suspended call may wait for a Step of this App (an Editor command waits for the task pump
-                    // that only the Editor App's Step drains), which a disposing App never runs.
-                    _app.EndCall();
-                    counted = false;
-                    JsonNode? result;
                     try
                     {
-                        result = await running.ConfigureAwait(false);
+                        var running = def.InvokeAsync(parameters, new InspectionContext(_app, conn));
+                        if (running.IsCompleted) result = running.GetAwaiter().GetResult();
+                        else suspended = running.AsTask();
                     }
                     finally
                     {
-                        counted = _app.BeginCall();
+                        if (suspended is null) EndCall(effect);
                     }
-                    return counted ? result : throw Disposing($"\"{def.Id}\" resumed after that, so its result was dropped");
-                }
-                finally
-                {
-                    if (counted)
-                    {
-                        try
-                        {
-                            // Only a call that ran can have changed anything; one rejected for read-only or bad params did not.
-                            if (effect != InspectionEffect.Read)
-                            {
-                                Interlocked.Increment(ref _changeVersion);
-                                PollSubscriptions(_app);
-                                _app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
-                            }
-                        }
-                        finally
-                        {
-                            _app.EndCall();
-                        }
-                    }
-                }
+                });
+                if (!ran) throw Disposing($"\"{def.Id}\" did not run");
+                if (suspended is null) return result;
+
+                // What the handler does from here on takes its own turns, inside ctx.BetweenSteps.
+                try { result = await suspended.ConfigureAwait(false); }
+                finally { ran = _app.TryBetweenSteps(() => EndCall(effect)); }
+                return ran ? result : throw Disposing($"\"{def.Id}\" resumed after that, so its result was dropped");
             }).ConfigureAwait(false);
+    }
+
+    // Only a call that ran can have changed anything; one rejected for read-only or bad params did not.
+    private void EndCall(InspectionEffect effect)
+    {
+        if (effect == InspectionEffect.Read) return;
+        Interlocked.Increment(ref _changeVersion);
+        PollSubscriptions(_app);
+        _app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
     }
 
     internal static IcicleError Disposing(string what) =>
@@ -547,7 +533,11 @@ public sealed class InspectionServer
         return new JsonObject { ["removed"] = removed };
     }
 
-    public static void PollSubscriptions(App app)
+    /// <summary>
+    /// Reads every subscription and pushes what is new. Runs in a turn on the World. A connection that fails to take a
+    /// push loses its subscriptions; the Step or call that polls goes on.
+    /// </summary>
+    private static void PollSubscriptions(App app)
     {
         if (!Hubs.TryGetValue(app, out var hub)) return;
         Subscription[] subs;
@@ -559,51 +549,44 @@ public sealed class InspectionServer
 
         foreach (var sub in subs)
         {
-            if (sub.Connection.CancellationToken.IsCancellationRequested)
+            lock (hub.Gate)
             {
-                lock (hub.Gate) hub.Active.Remove(sub.Id);
-                continue;
+                if (sub.Connection.CancellationToken.IsCancellationRequested) hub.Active.Remove(sub.Id);
+                if (!hub.Active.ContainsKey(sub.Id)) continue;
             }
+            var push = new JsonObject { ["subscription"] = sub.Id };
             try
             {
-                var result = sub.Method.InvokeSync(sub.Params, new InspectionContext(app, sub.Connection));
-                if (result is JsonObject obj)
-                {
-                    if (obj.TryGetPropertyValue("cursor", out var nextCursor) && nextCursor is not null)
-                        sub.Params["since"] = nextCursor.DeepClone();
-                    var hasNonEmptyArray = false;
-                    foreach (var (_, val) in obj)
-                    {
-                        if (val is JsonArray arr && arr.Count > 0)
-                        {
-                            hasNonEmptyArray = true;
-                            break;
-                        }
-                    }
-                    if (hasNonEmptyArray)
-                    {
-                        sub.Connection.Notify?.Invoke("rpc.notify", new JsonObject
-                        {
-                            ["subscription"] = sub.Id,
-                            ["result"] = obj.DeepClone(),
-                        });
-                    }
-                }
+                if (sub.Method.InvokeSync(sub.Params, new InspectionContext(app, sub.Connection)) is not JsonObject read) continue;
+                if (read["cursor"] is { } cursor) sub.Params["since"] = cursor.DeepClone();
+                if (!read.Any(static p => p.Value is JsonArray { Count: > 0 })) continue;
+                push["result"] = read.DeepClone();
             }
             catch (Exception ex)
             {
                 lock (hub.Gate) hub.Active.Remove(sub.Id);
                 var err = ex as IcicleError ?? new IcicleError(IcicleErrorCodes.MethodFailed, ex.Message);
-                sub.Connection.Notify?.Invoke("rpc.notify", new JsonObject
+                push["error"] = new JsonObject
                 {
-                    ["subscription"] = sub.Id,
-                    ["error"] = new JsonObject
+                    ["code"] = err.JsonRpcCode,
+                    ["kind"] = err.Code,
+                    ["message"] = err.Message,
+                };
+            }
+            try
+            {
+                sub.Connection.Notify!("rpc.notify", push);
+            }
+            catch (Exception ex)
+            {
+                lock (hub.Gate)
+                {
+                    foreach (var other in subs)
                     {
-                        ["code"] = err.JsonRpcCode,
-                        ["kind"] = err.Code,
-                        ["message"] = err.Message,
-                    },
-                });
+                        if (ReferenceEquals(other.Connection, sub.Connection)) hub.Active.Remove(other.Id);
+                    }
+                }
+                app.Log.Write(LogLevel.Warn, "icicle.inspection", $"A connection lost its subscriptions, as a push to it failed: {ex.Message}");
             }
         }
     }

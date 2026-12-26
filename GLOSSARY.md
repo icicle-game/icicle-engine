@@ -93,6 +93,10 @@ _Avoid_: Plugin list, Registry dump, Manifest
 App 所在的那个线程：持有 World 的结构、执行 Step，并独占所有不能跨线程共享的状态，如 GPU Session、物理世界和非 POD 数据。一个 App 只有一个 App Thread。
 _Avoid_: Main thread（浏览器页面主线程是另一回事）, Coordinator, Sim worker, Engine worker, Game thread
 
+**World Turn**:
+一个线程对一个 App 的 World 的一次独占：一次 Step 或 Redraw 连同它的监听者、一次 Inspection 调用第一次挂起之前的部分、挂起之后碰 World 的每一段、调用的收尾、销毁的开始。两个 World Turn 不重叠，不论在哪个线程上；同一线程可以在里面再取一个，System 运行期间除外。
+_Avoid_: Step gate, World lock, Critical section
+
 **Executor**:
 决定每个 System Run 何时、在哪个线程上运行的可替换部件；tick、参数和 Commands 的回放顺序由引擎决定。内置 Single-Thread Executor 和 Parallel Executor 两种，前者是参照实现，任何 Executor 跑出的结果都必须与它相同。
 _Avoid_: Scheduler, Runner, Dispatcher, Job system

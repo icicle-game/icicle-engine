@@ -161,7 +161,7 @@ public sealed class BrowserAppHost : IAsyncDisposable
         if (string.Equals(old.Options.Role, "editor", StringComparison.Ordinal))
             throw new IcicleError(IcicleErrorCodes.BadState, "The Editor App cannot be rebuilt.");
 
-        SavedScene? snapshot = keepWorld ? SceneCodec.SaveScene(old.App.World) : null;
+        SavedScene? snapshot = keepWorld ? SceneCodec.SaveScene(old.App) : null;
         // The new App shares these canvases and may configure them for its own device before failing.
         var canvases = old.Host.PresentationTargets.Values
             .Select(static t => (Target: t, Config: t.CanvasContext?.GetConfiguration()))
@@ -439,7 +439,7 @@ public sealed class BrowserAppHost : IAsyncDisposable
         {
             if (!_apps.TryGetValue(sceneFrom, out var src))
                 throw IcicleError.UnknownName("App", sceneFrom, _apps.Keys, "sceneFrom");
-            cloned = SceneCodec.SaveScene(src.App.World);
+            cloned = SceneCodec.SaveScene(src.App);
         }
 
         var info = await MountAsync(new BrowserAppMountOptions(

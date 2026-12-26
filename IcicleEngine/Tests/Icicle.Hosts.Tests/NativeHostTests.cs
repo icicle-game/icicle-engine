@@ -705,6 +705,108 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task NativeAppHost_SceneFromARunningAppIsTakenBetweenItsSteps()
+    {
+        using var inStep = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var hold = false;
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs
+            {
+                GamePlugin = MakeCounterPlugin(onStep: () =>
+                {
+                    if (!Volatile.Read(ref hold)) return;
+                    Volatile.Write(ref hold, false);
+                    inStep.Set();
+                    release.Wait(TimeSpan.FromSeconds(10));
+                }),
+            },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+        });
+        var main = new ProtocolClient(host.Connect("main"));
+        await main.ApplyWorldOpsAsync(CounterEntity("hero", 10));
+
+        Volatile.Write(ref hold, true);
+        var step = Task.Run(() => main.CallAsync("app.step", new JsonObject()));
+        Assert.True(inStep.Wait(TimeSpan.FromSeconds(10)));
+        var creating = host.CreateAsync(new CreateAppRequest { AppId = "play", SceneFrom = "main", Paused = true });
+        var createdInStep = await Task.WhenAny(creating, Task.Delay(300)) == creating;
+        release.Set();
+        await step.WaitAsync(TimeSpan.FromSeconds(10));
+        await creating.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(createdInStep, "the Scene was read while a Step ran");
+        Assert.Equal(11.0, await CounterValueAsync(new ProtocolClient(host.Connect("play"))));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NativeAppHost_AnAppBeingRebuiltDoesNotStepPastTheSnapshotItsNextBuildGot(bool fails)
+    {
+        Action? onLoad = null;
+        // Decoded while the next build loads the snapshot.
+        var probe = ComponentDefinition.DefineObject<string>("test.Probe", serializer: new ValueSerializer<string>(
+            static value => value,
+            json =>
+            {
+                onLoad?.Invoke();
+                return json!.GetValue<string>();
+            }));
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs
+            {
+                GameFactory = _ => new PluginDefinition("test.probed", register: [probe], requires: [MakeCounterPlugin()]),
+            },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+        });
+        var main = new ProtocolClient(host.Connect("main"));
+        await main.ApplyWorldOpsAsync(CounterEntity("unit", 7));
+        await main.ApplyWorldOpsAsync(new JsonArray(new JsonObject
+        {
+            ["op"] = "spawn",
+            ["id"] = "probe",
+            ["components"] = new JsonObject { ["test.Probe"] = "x" },
+        }));
+
+        Exception? stepped = null;
+        onLoad = () =>
+        {
+            onLoad = null;
+            stepped = Record.Exception(() => main.CallAsync("app.step").GetAwaiter().GetResult());
+            if (fails) throw new InvalidOperationException("the next build cannot load it");
+        };
+        var error = await Record.ExceptionAsync(() => host.RebuildAsync("main"));
+
+        Assert.Equal(IcicleErrorCodes.BadState, Assert.IsType<IcicleError>(stepped).Code);
+        Assert.Equal(fails, error is not null);
+        Assert.Equal(7.0, await CounterValueAsync(main));
+        // Whichever build runs now steps again.
+        await main.CallAsync("app.step");
+        Assert.Equal(8.0, await CounterValueAsync(main));
+    }
+
+    private static JsonArray CounterEntity(string id, double value) => new(new JsonObject
+    {
+        ["op"] = "spawn",
+        ["id"] = id,
+        ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = value } },
+    });
+
+    private static async Task<double> CounterValueAsync(ProtocolClient client)
+    {
+        var saved = (await client.SaveSceneAsync())!.AsObject();
+        return saved["scene"]!["entities"]!.AsArray()
+            .Select(static e => e!["components"]!["test.Counter"]).Single(static c => c is not null)!["value"]!.GetValue<double>();
+    }
+
+    [Fact]
     public async Task NativeAppHost_Rebuild_PreservesSceneAndPaused_RejectsEditor_AndKeepsOldOnFailure()
     {
         var shouldFail = false;

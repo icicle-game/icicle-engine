@@ -122,11 +122,7 @@ public sealed class App : IAsyncDisposable
     private LifecycleState _state = LifecycleState.Created;
     private Task? _startingTask;
     private Task? _disposingTask;
-    private bool _stepping;
-    private readonly Lock _stepGate = new();
-    private readonly Lock _callGate = new();
-    private int _calls;
-    private TaskCompletionSource? _callsEnded;
+    private readonly WorldTurns _turns = new();
     private bool _ranStartup;
     private Dictionary<string, double> _scheduleMs = new(StringComparer.Ordinal);
     private Dictionary<string, double> _scheduleMsScratch = new(StringComparer.Ordinal);
@@ -189,8 +185,8 @@ public sealed class App : IAsyncDisposable
     public string ExecutorKind => _executor.Kind;
     public StepProfile Profile => _profile;
     public RingFeed<StepProfileEntry> Profiles { get; }
-    public bool Stepping => _stepping;
-    public bool IsDisposed => _state == LifecycleState.Disposed;
+    public bool Stepping => _turns.SystemsRun;
+    public bool IsDisposed => _turns.Closed;
 
     public IReadOnlyDictionary<string, double> ScheduleTimings => _scheduleMs;
     public IReadOnlyDictionary<string, double> SystemTimings => _systemMs;
@@ -198,55 +194,23 @@ public sealed class App : IAsyncDisposable
     public RegistryReport GetRegistryReport() => _registryReport;
     public ScheduleReport GetScheduleReport() => _scheduleReport;
 
-    /// <summary>Runs <paramref name="action"/> on the calling thread while no Step or Redraw of this App runs; throws once the App is disposed.</summary>
-    public void BetweenSteps(Action action)
-    {
-        ArgumentNullException.ThrowIfNull(action);
-        lock (_stepGate)
-        {
-            ObjectDisposedException.ThrowIf(IsDisposed, this);
-            action();
-        }
-    }
+    /// <summary>Begins a turn on the World; see <see cref="WorldTurns"/>.</summary>
+    internal WorldTurns.Turn BeginTurn() => _turns.Begin();
 
-    /// <summary>
-    /// Runs <paramref name="action"/> like <see cref="BetweenSteps"/>, but returns false instead once disposal began.
-    /// Throws on the thread running this App's Step or Redraw, which the re-entrant gate would otherwise let in mid-Step.
-    /// </summary>
+    /// <summary>Runs <paramref name="action"/> on the calling thread as a turn on the World, which nothing else touches meanwhile; throws once the App is disposed.</summary>
+    public void BetweenSteps(Action action) => ObjectDisposedException.ThrowIf(!TryBetweenSteps(action), this);
+
+    /// <summary>Runs <paramref name="action"/> like <see cref="BetweenSteps"/>, but returns false instead once disposal began.</summary>
     internal bool TryBetweenSteps(Action action)
     {
-        lock (_stepGate)
-        {
-            if (_stepping)
-                throw new InvalidOperationException("This thread is running a Step or Redraw of the App; code that waits for a Step boundary cannot run inside one.");
-            if (IsDisposed) return false;
-            action();
-            return true;
-        }
+        ArgumentNullException.ThrowIfNull(action);
+        using var turn = _turns.Begin();
+        if (!turn.Open) return false;
+        action();
+        return true;
     }
 
-    /// <summary>Counts running Inspection call code, so <see cref="DisposeAsync"/> releases the World only after <see cref="EndCall"/>; false once disposal began.</summary>
-    internal bool BeginCall()
-    {
-        lock (_callGate)
-        {
-            if (IsDisposed) return false;
-            _calls++;
-            return true;
-        }
-    }
-
-    internal void EndCall()
-    {
-        TaskCompletionSource? ended;
-        lock (_callGate)
-        {
-            if (--_calls != 0) return;
-            ended = _callsEnded;
-        }
-        ended?.SetResult();
-    }
-
+    /// <summary>Runs <paramref name="listener"/> after each Step or Redraw, in its turn.</summary>
     public void OnStep(Action listener)
     {
         ArgumentNullException.ThrowIfNull(listener);
@@ -341,7 +305,7 @@ public sealed class App : IAsyncDisposable
                 },
                 () =>
                 {
-                    if (created is { _stepping: false })
+                    if (created is { Stepping: false })
                         world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
                 });
             world.InsertObjectResource<IScreenMessages>(CoreResources.ScreenMessages, screen);
@@ -499,19 +463,16 @@ public sealed class App : IAsyncDisposable
 
     public void Step(double dt)
     {
-        if (_stepping)
+        if (Stepping)
             throw new InvalidOperationException("A Step is already running; Systems cannot step their own App.");
         if (!double.IsFinite(dt) || dt < 0.0)
             throw new ArgumentOutOfRangeException(nameof(dt), dt, $"dt must be a finite number of seconds >= 0, not {dt}.");
 
-        // Checked under the gate: DisposeAsync marks the App disposed under it, so no Step overlaps teardown.
-        _stepGate.Enter();
+        // Checked in the turn: DisposeAsync marks the App disposed in one, so no Step overlaps teardown.
+        using var turn = _turns.Begin();
         if (_state != LifecycleState.Started)
-        {
-            _stepGate.Exit();
             throw new InvalidOperationException($"The App cannot step: it is {_state}, not Started.");
-        }
-        _stepping = true;
+        _turns.SystemsRun = true;
         var isEdit = Mode == AppMode.Edit;
         var step = ++_stepNumber.Value;
         var timeWords = World.GetResourceWords(CoreResources.Time);
@@ -634,8 +595,7 @@ public sealed class App : IAsyncDisposable
         {
             if (profileEntry is not null) Profiles.Push(profileEntry);
             else Profiles.PushGap();
-            _stepping = false;
-            _stepGate.Exit();
+            _turns.SystemsRun = false;
         }
 
         foreach (var listener in _stepListeners) listener();
@@ -643,15 +603,11 @@ public sealed class App : IAsyncDisposable
 
     public bool Redraw()
     {
-        if (_stepping)
+        if (Stepping)
             throw new InvalidOperationException("A Step is already running; Systems cannot redraw their own App.");
-        _stepGate.Enter();
-        if (_state != LifecycleState.Started || !_ranStartup)
-        {
-            _stepGate.Exit();
-            return false;
-        }
-        _stepping = true;
+        using var turn = _turns.Begin();
+        if (_state != LifecycleState.Started || !_ranStartup) return false;
+        _turns.SystemsRun = true;
         var savedSystemMs = _systemMs;
         _systemMs = _systemMsScratch;
         _systemMs.Clear();
@@ -669,8 +625,7 @@ public sealed class App : IAsyncDisposable
         finally
         {
             _systemMs = savedSystemMs;
-            _stepping = false;
-            _stepGate.Exit();
+            _turns.SystemsRun = false;
         }
 
         foreach (var listener in _stepListeners) listener();
@@ -680,23 +635,17 @@ public sealed class App : IAsyncDisposable
     public ValueTask DisposeAsync()
     {
         TaskCompletionSource disposed;
-        // Waits for a running Step, Redraw or BetweenSteps action, whichever thread runs it. Only the first caller disposes.
-        lock (_stepGate)
+        Task turnOver;
+        // Waits for the running turn, whichever thread has it. Only the first caller disposes.
+        using (_turns.Begin())
         {
             if (_disposingTask is not null) return new ValueTask(_disposingTask);
             _state = LifecycleState.Disposed;
+            turnOver = _turns.Close();
             disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _disposingTask = disposed.Task;
         }
-        // Inspection call code running at this point ends before anything is released.
-        Task callsEnded;
-        lock (_callGate)
-        {
-            callsEnded = _calls == 0
-                ? Task.CompletedTask
-                : (_callsEnded ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
-        }
-        DisposeCoreAsync(callsEnded).ContinueWith(
+        DisposeCoreAsync(turnOver).ContinueWith(
             static (done, state) => ((TaskCompletionSource)state!).SetFromTask(done),
             disposed,
             CancellationToken.None,
@@ -705,9 +654,10 @@ public sealed class App : IAsyncDisposable
         return new ValueTask(disposed.Task);
     }
 
-    private async Task DisposeCoreAsync(Task callsEnded)
+    private async Task DisposeCoreAsync(Task turnOver)
     {
-        await callsEnded.ConfigureAwait(false);
+        // A handler or listener that disposes its own App ends before anything is released.
+        await turnOver.ConfigureAwait(false);
         if (_startingTask is not null)
         {
             try { await _startingTask.ConfigureAwait(false); }

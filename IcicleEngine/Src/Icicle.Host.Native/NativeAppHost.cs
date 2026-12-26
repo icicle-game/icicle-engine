@@ -626,8 +626,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 {
                     if (cloneSource is not null)
                     {
-                        var saved = SceneCodec.SaveScene(cloneSource.World);
-                        SceneCodec.LoadScene(app.World, saved.Scene, SceneLoadMode.Replace);
+                        SceneCodec.LoadScene(app.World, SceneCodec.SaveScene(cloneSource).Scene, SceneLoadMode.Replace);
                     }
                     else if (request.SceneDocument is not null)
                     {
@@ -738,6 +737,7 @@ public sealed class NativeAppHost : IAsyncDisposable
             }
         }
 
+        IDisposable? held = null;
         Entry next;
         try
         {
@@ -767,8 +767,9 @@ public sealed class NativeAppHost : IAsyncDisposable
                     CheckSame();
                     if (keepWorld)
                     {
-                        var saved = SceneCodec.SaveScene(old.App.World);
-                        SceneCodec.LoadScene(newApp.World, saved.Scene, SceneLoadMode.Replace);
+                        // What the earlier build stepped after the snapshot would be lost.
+                        held = old.Driver.Hold();
+                        SceneCodec.LoadScene(newApp.World, SceneCodec.SaveScene(old.App).Scene, SceneLoadMode.Replace);
                     }
                 },
                 checkBeforeCommit: CheckSame,
@@ -776,6 +777,7 @@ public sealed class NativeAppHost : IAsyncDisposable
         }
         catch (Exception ex)
         {
+            held?.Dispose();
             CheckSame();
             old.LastError = ex.Message;
             old.Code.AddRevision(revision);
