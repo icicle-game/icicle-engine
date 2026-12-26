@@ -2919,7 +2919,7 @@ public static class AnimationPlugin
             var root = p.Entity(world, "entity");
             SceneCodec.RequireReadyInstance(world, root);
             var (clipRef, clip) = ReadyClip(ctx.App, p.String("clip"));
-            var time = Math.Clamp((float)p.Number("time"), 0f, clip.Duration);
+            var time = Math.Clamp(p.Float("time"), 0f, clip.Duration);
             var layer = PosePreview.CreateClipLayer(world, root, clipRef, clip, time)
                 ?? throw IcicleError.InvalidParams("clip", $"drives no Component of an Animation Target under Scene Instance {root}");
             PosePreview.Repose(world, root, layer, PosePreview.GetLiveFor(world, root)?.Expressions);

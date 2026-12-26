@@ -191,11 +191,13 @@ public sealed class InspectionParamsTests
     [InlineData("fixedStep", "\"fast\"")]
     [InlineData("fixedStep", "-0.1")]
     [InlineData("maxFixedSteps", "true")]
+    [InlineData("sede", "1")]
     public void AnAppConfigValueThatIsNoneIsRefusedByItsKey(string key, string value)
     {
         var options = new AppOptions(Plugins: [], Configure: new Dictionary<string, JsonObject> { ["icicle.app"] = new() { [key] = JsonNode.Parse(value) } });
-        var error = Assert.Throws<IcicleError>(() => App.Create(options));
-        Assert.Equal((IcicleErrorCodes.InvalidInput, key), (error.Code, error.Path));
+        var issue = Assert.Single(Assert.Throws<AppBuildError>(() => App.Create(options)).Issues);
+        Assert.Equal(("plugin/config-invalid", "icicle.app"), (issue.Code, issue.EntryId));
+        Assert.StartsWith($"Config of Plugin \"icicle.app\" is wrong: \"{key}\" ", issue.Message);
     }
 
     [Fact]

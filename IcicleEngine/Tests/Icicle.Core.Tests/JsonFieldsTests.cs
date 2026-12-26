@@ -7,7 +7,7 @@ namespace Icicle.Core.Tests;
 public sealed class JsonFieldsTests
 {
     private static readonly JsonFields Fields = new(
-        JsonNode.Parse("""{"text":"a","half":1.5,"count":4.0,"big":4294967296,"huge":1e300,"flag":true,"none":null,"numbers":[1,"b"],"inner":{"count":"c"},"parts":[{"at":1},{"at":{}}]}""")!.AsObject(),
+        JsonNode.Parse("""{"text":"a","half":1.5,"count":4.0,"big":4294967296,"huge":1e300,"flag":true,"none":null,"numbers":[1,"b"],"inner":{"count":"c"},"parts":[{"at":1},{"at":{}}],"rows":[[1,2],[3,4.5]],"ragged":[[1,2],[3]]}""")!.AsObject(),
         JsonNode.Parse("""{"properties":{"left":{"default":7},"none":{"default":7},"parts":{"items":{"properties":{"left":{"default":8}}}},"inner":{"properties":{"left":{"default":9}}}}}""")!.AsObject(),
         "at");
 
@@ -22,6 +22,12 @@ public sealed class JsonFieldsTests
         { static f => f.Long("huge"), "at.huge", "must be a 64-bit integer" },
         { static f => f.Numbers("text"), "at.text", "must be an array" },
         { static f => f.Numbers("numbers"), "at.numbers[1]", "must be a finite number" },
+        { static f => f.Float("huge"), "at.huge", "must be a finite 32-bit number" },
+        { static f => f.FloatOrNull("text"), "at.text", "must be a finite 32-bit number" },
+        { static f => f.Floats("numbers", 3), "at.numbers", "must have 3 numbers" },
+        { static f => f.FloatsOrNull("numbers", 2), "at.numbers[1]", "must be a finite 32-bit number" },
+        { static f => f.FloatRows("numbers", 2), "at.numbers[0]", "must be an array" },
+        { static f => f.FloatRows("ragged", 2), "at.ragged[1]", "must have 2 numbers" },
         { static f => f.StringsOrNull("numbers"), "at.numbers[0]", "must be a string" },
         { static f => f.Object("numbers"), "at.numbers", "must be an object" },
         { static f => f.Objects("numbers"), "at.numbers[0]", "must be an object" },
@@ -40,13 +46,14 @@ public sealed class JsonFieldsTests
     }
 
     [Fact]
-    public void OnlyAFieldLeftOutHasTheDefaultOfItsSchema()
+    public void AFieldReadsAsItsValueOrTheDefaultOfItsSchemaWhenLeftOut()
     {
         Assert.Equal((7, false), (Fields.Integer("left"), Fields.Has("none")));
         Assert.Null(Fields.IntegerOrNull("none"));
         Assert.Equal((9, 8), (Fields.Object("inner").Integer("left"), Fields.Objects("parts")[0].Integer("left")));
         Assert.DoesNotContain("left", Fields.Names);
-        Assert.Equal((4, 4_294_967_296L), (Fields.Integer("count"), Fields.Long("big")));
+        Assert.Equal((4, 4_294_967_296L, 1.5f), (Fields.Integer("count"), Fields.Long("big"), Fields.Float("half")));
+        Assert.Equal([[1f, 2f], [3f, 4.5f]], Fields.FloatRows("rows", 2));
     }
 
     [Fact]

@@ -426,7 +426,7 @@ public static class CoreInspectionMethods
             {
                 Key = p.StringOrNull("key"),
                 Duration = Optional<double?>.Some(p.NumberOrNull("duration")),
-                Color = p.NumbersOrNull("color") is { } c ? new ScreenColor((float)c[0], (float)c[1], (float)c[2]) : null,
+                Color = p.FloatsOrNull("color", 3) is { } c ? new ScreenColor(c[0], c[1], c[2]) : null,
                 Window = p.StringOrNull("window"),
             });
             return new JsonObject { ["ok"] = true };

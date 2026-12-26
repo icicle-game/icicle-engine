@@ -1887,7 +1887,7 @@ public static class AnimationGraphRuntime
             float written;
             if (paramDef.Type == AnimationParameterType.Float)
             {
-                written = (float)p.Number("value");
+                written = p.Float("value");
                 if (!float.IsFinite(written)) throw p.Invalid("value", $"float parameter \"{paramName}\" requires a finite number");
             }
             else if (!p.Has("value") && paramDef.Type == AnimationParameterType.Trigger)

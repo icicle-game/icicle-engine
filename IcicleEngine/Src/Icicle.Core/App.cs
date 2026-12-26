@@ -97,23 +97,14 @@ public sealed class App : IAsyncDisposable
 
         return new PluginDefinition(
             "icicle.app",
-            defaults: new JsonObject
+            config: Protocol.JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
             {
-                ["seed"] = 0,
-                ["fixedStep"] = 1.0 / 60.0,
-                ["maxFixedSteps"] = 4,
-            },
+                ["seed"] = new() { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue, ["default"] = 0 },
+                ["fixedStep"] = new() { ["type"] = "number", ["minimum"] = 0, ["default"] = 1.0 / 60.0 },
+                ["maxFixedSteps"] = new() { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue, ["default"] = 4 },
+            }),
             register: items);
     }
-
-    private static readonly JsonObject ConfigSchema = Protocol.JsonSchemaValidator.ObjectSchema(
-        new Dictionary<string, JsonObject>
-        {
-            ["seed"] = new() { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue },
-            ["fixedStep"] = new() { ["type"] = "number", ["minimum"] = 0 },
-            ["maxFixedSteps"] = new() { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue },
-        },
-        additionalProperties: true);
 
     private readonly IReadOnlyList<ResolvedPlugin> _plugins;
     private readonly IReadOnlyList<FrozenSchedule> _schedules;
@@ -285,13 +276,10 @@ public sealed class App : IAsyncDisposable
         var world = new World(assembled.Registry, options.WorldOptions);
         try
         {
-            var given = assembled.Resolution.Plugins[0].Config;
-            if (Protocol.JsonSchemaValidator.Validate(given, ConfigSchema) is { } wrong)
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"The config of icicle.app is wrong: \"{wrong.Path}\" {wrong.Message}.", path: wrong.Path);
-            var config = new JsonFields(given);
+            var config = new JsonFields(assembled.Resolution.Plugins[0].Config);
             var seed = (uint)config.Long("seed");
 
-            world.InsertResource(CoreResources.FixedTime, ("step", (float)config.Number("fixedStep")), ("maxSteps", (uint)config.Long("maxFixedSteps")));
+            world.InsertResource(CoreResources.FixedTime, ("step", config.Float("fixedStep")), ("maxSteps", (uint)config.Long("maxFixedSteps")));
             Xoshiro256StarStar.SeedWorld(world, seed);
             var stepNumber = new StepNumber { Value = -1 };
             world.InsertObjectResource(CoreResources.StepNumber, stepNumber);

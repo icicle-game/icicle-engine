@@ -14,12 +14,12 @@ internal static class ParamForms
         ("2", static n => JsonNode.Parse($"{n}")!),
         ("2.0", static n => JsonNode.Parse($"{n}.0")!),
         ("2e0", static n => JsonNode.Parse($"{n}e0")!),
-        ("int", static n => JsonValue.Create((int)n)),
+        ("int", static n => JsonValue.Create(checked((int)n))),
         ("long", static n => JsonValue.Create(n)),
-        ("uint", static n => JsonValue.Create((uint)n)),
-        ("ulong", static n => JsonValue.Create((ulong)n)),
-        ("short", static n => JsonValue.Create((short)n)),
-        ("byte", static n => JsonValue.Create((byte)n)),
+        ("uint", static n => JsonValue.Create(checked((uint)n))),
+        ("ulong", static n => JsonValue.Create(checked((ulong)n))),
+        ("short", static n => JsonValue.Create(checked((short)n))),
+        ("byte", static n => JsonValue.Create(checked((byte)n))),
         ("double", static n => JsonValue.Create((double)n)),
         ("float", static n => JsonValue.Create((float)n)),
         ("decimal", static n => JsonValue.Create((decimal)n)),
@@ -27,13 +27,16 @@ internal static class ParamForms
 
     /// <summary>
     /// Calls each method of <paramref name="samples"/> once per form, in a new App each time, with every number of its
-    /// params in that form. The samples hold whole numbers from 0 to 255, and cover each method whose params Schema has a number.
+    /// params in that form. The samples hold whole numbers from 0 to 255, and cover each method of the App whose params Schema
+    /// has a number, or of <paramref name="namespaces"/> when given.
     /// </summary>
-    public static async Task AssertOneAnswerAsync(Func<Task<App>> newApp, IReadOnlyDictionary<string, JsonObject> samples)
+    public static async Task AssertOneAnswerAsync(Func<Task<App>> newApp, IReadOnlyDictionary<string, JsonObject> samples, params string[] namespaces)
     {
         await using (var app = await newApp())
         {
-            Assert.Empty(app.Inspection!.Methods.Values.Where(static m => TakesNumber(m.ParamsSchema)).Select(static m => m.Id).Except(samples.Keys));
+            Assert.Empty(app.Inspection!.Methods.Values
+                .Where(m => TakesNumber(m.ParamsSchema) && (namespaces.Length == 0 || namespaces.Contains(m.Id.Split('.')[0])))
+                .Select(static m => m.Id).Except(samples.Keys));
         }
         var wrong = new List<string>();
         foreach (var (method, sample) in samples)
