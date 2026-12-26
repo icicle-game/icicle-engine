@@ -957,6 +957,7 @@ public sealed class OpaqueGeometry : IDisposable
         }
 
         _picked.Clear();
+        var images = new List<int>();
         _localShadowPlans.Clear();
         var specs = Materials.DrawBucketSpecs;
         Span<float> planes = stackalloc float[24];
@@ -983,7 +984,11 @@ public sealed class OpaqueGeometry : IDisposable
             }
             _tileSurviving.Sort(static (a, b) => a.Bucket.CompareTo(b.Bucket));
             foreach (var cand in _tileSurviving)
-                _picked.Add(cand.Pick, LocalShadowPipelineOf(specs[cand.Bucket]), specs[cand.Bucket].Key);
+            {
+                var spec = specs[cand.Bucket];
+                _picked.Add(cand.Pick, LocalShadowPipelineOf(spec), spec.Key);
+                if (!spec.PositionOnly && Materials.Images.TryGetValue(cand.Pick.Material, out var sampled)) images.AddRange(sampled);
+            }
             if (_tileSurviving.Count > 0) _localShadowPlans.Add(new LocalShadowTilePlan(tile, _picked.EndGroup()));
         }
 
@@ -1007,9 +1012,9 @@ public sealed class OpaqueGeometry : IDisposable
                 graph.UploadBuffer<float>("icicle.localShadowViews", vSpan),
                 graph.UploadBuffer("icicle.localShadowVisible", _picked.Visible),
                 _zeroBucket is not null ? graph.ImportBuffer($"{localPassName}.zeroBucket", _zeroBucket) : null);
-            var tableBuf = graph.Published<GraphBuffer>(PublishedResources.TexturePages);
+            var shading = ShadingOf(graph, context, ShadowPass, images);
             var reads = inputs.Reads();
-            reads.Add(GraphAccess.Read(tableBuf, GraphBufferUsage.Storage));
+            reads.AddRange(shading.Reads);
 
             var device = _session.Device;
             var drawLayout = _localShadowDrawLayout!;
@@ -1019,7 +1024,7 @@ public sealed class OpaqueGeometry : IDisposable
                 (enc, r) =>
                 {
                     var group0 = inputs.Bind(device, drawLayout, r);
-                    enc.SetBindGroup(1, _pages.GetBindGroup(r.Buffer(tableBuf)));
+                    shading.Bind(enc, r);
                     foreach (var (tile, tileRuns) in plans)
                     {
                         enc.SetViewport(tile.X, tile.Y, tile.Size, tile.Size, 0f, 1f);

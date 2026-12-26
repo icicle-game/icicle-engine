@@ -552,20 +552,55 @@ public sealed class TranslucentGpuTests
             ("path", ForwardPlusRenderer.PathId), ("order", order),
             ("target", "image"), ("image", 1u), ("width", 16u), ("height", 16u)));
 
+    [Theory]
+    [InlineData(ForwardPlusRenderer.PathId, AlphaMode.Blend)]
+    [InlineData(ForwardPlusRenderer.PathId, AlphaMode.Opaque)]
+    [InlineData(VisibilityBufferRenderer.PathId, AlphaMode.Opaque)]
+    public async Task ASkinnedMeshPosedIntoViewReadsTheImageTargetItsMaterialSamples(string pathId, AlphaMode alphaMode)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        await using var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Host: new TestGpuHost(gpu)));
+        await app.StartAsync();
+        await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+        SpawnShiftedSkinnedQuad(app, ImageMaterial(alphaMode));
+        SpawnMainCamera(app, pathId);
+        SpawnImageCamera(app, order: 1);
+
+        AssertSamplesImageTooEarly(app);
+    }
+
     [Fact]
-    public async Task ASkinnedMeshPosedIntoViewReadsTheImageTargetItsTranslucentMaterialSamples()
+    public async Task ALocalShadowReadsTheImageTargetItsCutOutCasterSamples()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         await using var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new TestGpuHost(gpu)));
         await app.StartAsync();
         await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
-        SpawnShiftedSkinnedQuad(app, ImageMaterial(AlphaMode.Blend));
+        // Behind both Cameras and beside the light, so that only the light's shadow draws it.
         app.World.Spawn(
-            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 4f })),
-            CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
-            CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId)));
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 10f })),
+            MeshRendererComponents.MeshRenderer.Init(
+                ("mesh", app.Assets.Create("icicle.mesh:cutout_caster", BakedMesh.FromMeshData(Primitives.CreateQuad(1f, 1f)))),
+                ("material", app.Assets.Create("icicle.material:cutout_caster", ImageMaterial(AlphaMode.Mask)))));
+        app.World.Spawn(LightingComponents.DirectionalLight.Init(("castShadows", 0u)));
+        app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 8f })),
+            LightingComponents.PointLight.Init(("intensity", 100f), ("range", 9f), ("castShadows", 1u)));
+        SpawnMainCamera(app, ForwardPlusRenderer.PathId);
         SpawnImageCamera(app, order: 1);
 
+        AssertSamplesImageTooEarly(app);
+    }
+
+    private static void SpawnMainCamera(App app, string pathId) => app.World.Spawn(
+        CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 4f })),
+        CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+        CameraComponents.Camera.Init(("path", pathId)));
+
+    private static void AssertSamplesImageTooEarly(App app)
+    {
         var error = Assert.Throws<InvalidOperationException>(() =>
         {
             for (var i = 0; i < 3; i++) app.Step(1.0 / 60.0);
@@ -590,9 +625,11 @@ public sealed class TranslucentGpuTests
     }
 
     [Theory]
-    [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
-    public async Task SkinnedDeformedTranslucentMesh_RendersEvenWhenMovedOutsideBindPoseBounds(string pathId)
+    [InlineData(ForwardPlusRenderer.PathId, AlphaMode.Blend)]
+    [InlineData(ForwardPlusRenderer.PathId, AlphaMode.Opaque)]
+    [InlineData(VisibilityBufferRenderer.PathId, AlphaMode.Blend)]
+    [InlineData(VisibilityBufferRenderer.PathId, AlphaMode.Opaque)]
+    public async Task ASkinnedMeshPosedOutsideItsBindPoseBoundsIsDrawn(string pathId, AlphaMode alphaMode)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
@@ -611,7 +648,7 @@ public sealed class TranslucentGpuTests
                 {
                     ["baseColorFactor"] = Vec(1.0, 0.15, 0.15, 0.65),
                 },
-                new RenderState { AlphaMode = AlphaMode.Blend, DoubleSided = true }));
+                new RenderState { AlphaMode = alphaMode, DoubleSided = true }));
 
             app.World.Spawn(LightingComponents.PostProcess.Init(("tonemap", "none"), ("exposure", 0f)));
             app.World.Spawn(
@@ -629,7 +666,7 @@ public sealed class TranslucentGpuTests
 
             var rgb = RegionMeanRgb(host.Images["skinned_glass.png"], 24, 24, 40, 40);
             Assert.True(rgb.R > 100.0 && rgb.R > rgb.B + 60.0,
-                $"Expected skinned translucent quad moved into frustum to render red on {pathId}, got ({rgb.R:F1}, {rgb.G:F1}, {rgb.B:F1}).");
+                $"Expected the {alphaMode} skinned quad moved into the frustum to render red on {pathId}, got ({rgb.R:F1}, {rgb.G:F1}, {rgb.B:F1}).");
 
             var err = await device.PopErrorScopeAsync();
             Assert.True(err is null, $"WebGPU validation error on {pathId}: {err?.Message}");

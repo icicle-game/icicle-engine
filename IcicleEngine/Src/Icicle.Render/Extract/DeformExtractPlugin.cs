@@ -168,7 +168,7 @@ public static class DeformExtractPlugin
             }
 
             deformer.Pose(
-                poolLen > 0 ? scratch.Pool.AsSpan(0, poolLen) : ReadOnlySpan<float>.Empty,
+                scratch.Pool.AsMemory(0, poolLen),
                 CollectionsMarshal.AsSpan(scratch.Weights),
                 scratch.Instances);
             scratch.Clear();
