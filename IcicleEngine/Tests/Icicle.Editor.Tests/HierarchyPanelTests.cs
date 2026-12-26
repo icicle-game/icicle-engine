@@ -1,8 +1,10 @@
 using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Editor.Commands;
 using Icicle.Editor.Dock;
 using Icicle.Editor.Hierarchy;
+using Icicle.Editor.I18n;
 using Icicle.Editor.Menus;
 using Icicle.Editor.Selection;
 using Xunit;
@@ -240,6 +242,28 @@ public sealed class HierarchyPanelTests
 
         await rig.RunAsync("hierarchy.filter", new JsonObject { ["text"] = "beta" });
         await rig.UntilAsync(() => Rows() == "beta");
+    }
+
+    [Fact]
+    public async Task RenamingAPartOfASceneInstanceSaysWhyNotAndIsGreyed()
+    {
+        var (rig, _) = await ShowAsync();
+        await using var __ = rig;
+        var roof = await PlaceHutAsync(rig);
+        string? Reason() => rig.Registry.Get("entity.rename")!.Enabled!(rig.Registry.CreateContext(CommandSource.ContextMenu, interactive: true))?.Invoke(MessageCatalog.EnUs);
+        Assert.Equal("Requires a selection", Reason());
+
+        rig.Selection.Set(["hut"], "hut");
+        Assert.Null(Reason());
+        rig.Selection.Set([roof], roof);
+        Assert.Equal("Requires an entity that is not part of a scene instance", Reason());
+
+        rig.Services.Receipts.Clear();
+        await rig.TryAsync("entity.rename", source: CommandSource.Key, interactive: true);
+        Assert.Equal(["Can't rename part of a scene instance: its scene defines it."], rig.Services.Statuses);
+
+        // A caller that names the Entity is not held to the Selection.
+        await rig.RunAsync("entity.rename", new JsonObject { ["entity"] = "hut", ["name"] = "cabin" });
     }
 
     [Fact]

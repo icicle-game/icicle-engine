@@ -410,8 +410,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
                 var obj = (JsonObject)args!;
                 var entity = obj["entity"]!.GetValue<string>();
                 var name = obj["name"]!.GetValue<string>();
-                var idx = _options.World().LastIndex;
-                if (idx?.EntityOf(entity) is { } num && idx.Promoted(num) != num)
+                if (IsInstancePart(entity))
                     throw new InvalidOperationException($"\"{entity}\" is part of a Scene Instance and cannot be renamed.");
 
                 await ctx.CallAsync(ctx.World, "world.apply", new JsonObject
@@ -430,19 +429,30 @@ public sealed partial class HierarchyPanel : IEditorPanel
             })
         {
             ParamsSchema = renameArgs,
+            // A Shortcut shows no reason, so there the command itself says why not.
+            Enabled = ctx => ctx is not { Interactive: true, Source: not CommandSource.Key } ? null
+                : ctx.Selection.Current.Active is not { } active ? static m => m.Get(I18nKeys.CommandsRequiresSelection)
+                : IsInstancePart(active) ? static m => m.Get(I18nKeys.CommandsRequiresOwnName)
+                : null,
             Ask = async ctx =>
             {
                 var active = ctx.Selection.Current.Active;
                 if (active is null) return (false, null);
-                var idx = _options.World().LastIndex;
-                if (idx?.EntityOf(active) is { } num && idx.Promoted(num) != num)
+                if (IsInstancePart(active))
+                {
+                    ctx.Status(static m => m.Get(I18nKeys.CommandsInstancePartKeepsName));
                     return (false, null);
+                }
                 await commands.RunAsync("panel.focus.hierarchy", null, ctx.Source, interactive: false);
                 StartRename(active);
                 return (false, null);
             },
         });
     }
+
+    // The Scene of an instance gives its parts their names.
+    private bool IsInstancePart(string id) =>
+        _options.World().LastIndex is { } index && index.EntityOf(id) is { } entity && index.Promoted(entity) != entity;
 
     private async Task ObserveSchemaAsync(Task<JsonNode?> read)
     {

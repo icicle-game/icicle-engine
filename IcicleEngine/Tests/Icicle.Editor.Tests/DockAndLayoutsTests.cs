@@ -71,6 +71,7 @@ public sealed class DockAndLayoutsTests
         // DragBoundary clamps against minimum sizes.
         var resized = DockModel.DragBoundary([260, 800, 320], [200, 320, 260], boundary: 0, delta: -100);
         Assert.Equal([200.0, 860.0, 320.0], resized);
+        Assert.Equal([0.0, 150.0, 300.0], DockModel.DragBoundary([100, 50, 300], [200, 480, 260], boundary: 0, delta: 8));
 
         var withSizes = DockModel.SetSizes(DockModel.PresetLayout(LayoutPreset.Default, 1600, 900), [], [280, 0, 360]);
         var sizedRoot = Assert.IsType<DockSplit>(withSizes.Root);

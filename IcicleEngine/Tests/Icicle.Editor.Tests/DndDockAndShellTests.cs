@@ -386,6 +386,70 @@ public sealed class DndDockAndShellTests
         Assert.NotNull(DockModel.GroupOf(dock.Layout!, PanelIds.Inspector));
     }
 
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    public async Task ASplitterBetweenPanelsWithLessRoomThanTheirMinimumsGivesTheMiddleItsRoomBack(int splitter, bool byKey)
+    {
+        UiSurface? surface = null;
+        var dock = new DockView(new DockOptions(
+            Panels: MakePanels(out _),
+            Play: static () => PlayState.Stopped,
+            Surface: () => surface,
+            Rebuild: static () => { },
+            Toast: static _ => { },
+            RequestFrame: static () => { },
+            Menus: new CorePanelTestHarness.StubMenuController(),
+            Store: static () => new StubLayoutStore()));
+        await dock.LoadAsync();
+        // The middle of the Animate layout, with the Timeline in it, needs 480.
+        const double width = 900.0;
+        var tree = new UiTree(
+            ui => new UiNode
+            {
+                Key = "root",
+                Style = new UiStyle { Width = width, Height = 860, FlexDirection = FlexDirection.Column },
+                Children = [dock.Build(MakeCtx(ui)).Dock],
+            },
+            width: width,
+            height: 860);
+        surface = new UiSurface(tree);
+        dock.Apply(new LayoutBase(LayoutBaseKind.Preset, "animate"));
+        void Frame()
+        {
+            tree.Invalidate();
+            tree.Build();
+            tree.Layout();
+        }
+        Frame();
+        double WidthOf(string panel) => tree.FindKey($"island-{panel}")!.Width;
+        Assert.True(WidthOf(PanelIds.Viewport) < 480.0);
+        // Only the outer split has a second splitter.
+        var bar = tree.FindLayout(tree.FindKey("splitter-1")!.Id.Replace("splitter-1", $"splitter-{splitter}", StringComparison.Ordinal))!;
+
+        if (byKey)
+        {
+            surface.Focus(bar.Id);
+            var key = splitter == 0 ? "ArrowLeft" : "ArrowRight";
+            surface.Dispatch(new KeyInputEvent("main", KeyPhase.Down, key, key));
+        }
+        else
+        {
+            PointerInputEvent At(PointerPhase phase, double x) => new("main", phase, 0, x, bar.Y + 20.0, 0, phase == PointerPhase.Up ? 0 : 1, InputModifier.None, null, null);
+            var x = bar.X + bar.Width / 2.0;
+            surface.Dispatch(At(PointerPhase.Down, x));
+            surface.Dispatch(At(PointerPhase.Move, x + (splitter == 0 ? -20.0 : 20.0)));
+            surface.Dispatch(At(PointerPhase.Up, x + (splitter == 0 ? -20.0 : 20.0)));
+        }
+        Frame();
+
+        Assert.Equal(
+            splitter == 0 ? (104.0, 480.0, 300.0) : (240.0, 384.0, 260.0),
+            (WidthOf(PanelIds.Hierarchy), WidthOf(PanelIds.Viewport), WidthOf(PanelIds.Inspector)));
+    }
+
     [Fact]
     public async Task APanelJoinsEveryLifecycleEventByBeingListed()
     {

@@ -46,24 +46,14 @@ public sealed class CommandPalette
     private sealed record PaletteMode : OpenMode;
     private sealed record QuickPickMode(
         Func<MessageCatalog, string> Placeholder,
-        IReadOnlyList<QuickPickEntry> Items,
+        IReadOnlyList<QuickPickItem<object?>> Items,
         string? ActiveId,
         string? Anchor,
         Action<object?>? OnActive,
         Action? OnCancel,
+        Func<string, Task<QuickPickItem<object?>?>>? Resolve,
         Action<(bool Picked, object? Value)> Answer) : OpenMode;
     private sealed record InputMode(InputBoxSpec Spec, Action<string?> Answer) : OpenMode;
-
-    private sealed record QuickPickEntry(
-        string Id,
-        object? Value,
-        Func<MessageCatalog, string> Label,
-        IconName? Icon,
-        Func<MessageCatalog, string?>? Keys,
-        Func<MessageCatalog, string>? DisabledReason,
-        Func<MessageCatalog, string>? Tooltip,
-        Func<MessageCatalog, string>? Group,
-        bool Separator);
 
     private abstract record Row;
     private sealed record GroupRow(string Title) : Row;
@@ -86,6 +76,8 @@ public sealed class CommandPalette
     private string _query = string.Empty;
     private string? _highlight;
     private Func<MessageCatalog, string>? _error;
+    // The item a Quick Pick resolved the query to.
+    private QuickPickItem<object?>? _resolved;
     private IReadOnlyList<Row> _shown = [];
 
     public CommandPalette(IPaletteHost host)
@@ -114,16 +106,14 @@ public sealed class CommandPalette
     {
         ArgumentNullException.ThrowIfNull(spec);
         var tcs = new TaskCompletionSource<(bool, T?)>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var entries = spec.Items.Select(static i => new QuickPickEntry(
-            i.Id, i.Value, i.Label, i.Icon, i.Keys, i.DisabledReason, i.Tooltip, i.Group, i.Separator)).ToArray();
-
         Show(new QuickPickMode(
             spec.Placeholder,
-            entries,
+            [.. spec.Items.Select(static i => i.With<object?>(i.Value))],
             spec.ActiveId,
             spec.Anchor,
             spec.OnActive is null ? null : v => spec.OnActive((T)v!),
             spec.OnCancel,
+            spec.Resolve is not { } resolve ? null : async text => await resolve(text) is { } found ? found.With<object?>(found.Value) : null,
             ans => tcs.TrySetResult(ans.Picked ? (true, (T?)ans.Value) : (false, default))), string.Empty);
         return tcs.Task;
     }
@@ -331,6 +321,8 @@ public sealed class CommandPalette
                                 _query = value;
                                 _highlight = null;
                                 if (_open is InputMode im) _error = im.Spec.Validate?.Invoke(value);
+                                _resolved = null;
+                                if (_open is QuickPickMode { Resolve: not null } asked) EditorAsync.Track(ResolveAsync(asked, value), "palette.resolve");
                                 _host.Reveal(0);
                                 _host.Rebuild();
                             },
@@ -425,7 +417,16 @@ public sealed class CommandPalette
         _query = typed;
         _highlight = null;
         _error = null;
+        _resolved = null;
         _host.Focus(PaletteInput);
+        _host.Rebuild();
+    }
+
+    private async Task ResolveAsync(QuickPickMode asked, string typed)
+    {
+        var found = await asked.Resolve!(typed);
+        if (found is null || !ReferenceEquals(_open, asked) || !string.Equals(_query, typed, StringComparison.Ordinal)) return;
+        _resolved = found;
         _host.Rebuild();
     }
 
@@ -535,7 +536,11 @@ public sealed class CommandPalette
     private List<Row> BuildRows(MessageCatalog msg)
     {
         if (_open is null or InputMode) return [];
-        if (_open is QuickPickMode qp) return BuildPickRows(qp.Items, _query, msg);
+        if (_open is QuickPickMode qp)
+        {
+            var listed = BuildPickRows(qp.Items, _query, msg);
+            return listed.Count == 0 && _resolved is not null ? BuildPickRows([_resolved], string.Empty, msg) : listed;
+        }
 
         if (_query.StartsWith('?'))
         {
@@ -547,13 +552,13 @@ public sealed class CommandPalette
         }
 
         if (_query.StartsWith('#'))
-            return BuildActionRows(_host.Prefixed(PalettePrefix.Asset), _query[1..].Trim(), msg);
+            return BuildPickRows(_host.Prefixed(PalettePrefix.Asset), _query[1..].Trim(), msg);
         if (_query.StartsWith('@'))
-            return BuildActionRows(_host.Prefixed(PalettePrefix.Entity), _query[1..].Trim(), msg);
+            return BuildPickRows(_host.Prefixed(PalettePrefix.Entity), _query[1..].Trim(), msg);
 
         var maybeId = Paths.FileOf(Paths.RefPath(_query.Trim()));
         if (AssetId.IsValid(maybeId))
-            return BuildActionRows(_host.Prefixed(PalettePrefix.Asset), _query, msg);
+            return BuildPickRows(_host.Prefixed(PalettePrefix.Asset), _query, msg);
 
         var ctx = _host.Registry.CreateContext(CommandSource.Palette, interactive: true);
         var keys = _keys ?? new Dictionary<string, ContextValue>(StringComparer.Ordinal);
@@ -605,14 +610,7 @@ public sealed class CommandPalette
         return rows;
     }
 
-    private static List<Row> BuildActionRows(IReadOnlyList<QuickPickItem<Action>> items, string typed, MessageCatalog msg)
-    {
-        var entries = items.Select(static i => new QuickPickEntry(
-            i.Id, i.Value, i.Label, i.Icon, i.Keys, i.DisabledReason, i.Tooltip, i.Group, i.Separator)).ToArray();
-        return BuildPickRows(entries, typed, msg);
-    }
-
-    private static List<Row> BuildPickRows(IReadOnlyList<QuickPickEntry> entries, string typed, MessageCatalog msg)
+    private static List<Row> BuildPickRows<T>(IReadOnlyList<QuickPickItem<T>> entries, string typed, MessageCatalog msg)
     {
         var matched = new List<(ItemRow Row, double Score, string? Group, bool Separator)>();
         var checkEnglish = !string.IsNullOrWhiteSpace(typed) && !ReferenceEquals(msg, MessageCatalog.EnUs);
@@ -631,7 +629,7 @@ public sealed class CommandPalette
                 if (enMatch is null && keys is not null)
                     keyMatch = FuzzyMatch.Match(typed, keys);
                 if (enMatch is null && keyMatch is null)
-                    idMatch = FuzzyMatch.Match(typed, entry.Id);
+                    idMatch = entry.Matches is null ? FuzzyMatch.Match(typed, entry.Id) : entry.Matches(typed) ? new FuzzyMatch(0.0, []) : null;
             }
             if (m is null && enMatch is null && keyMatch is null && idMatch is null) continue;
             var score = m is not null ? m.Score
@@ -641,7 +639,7 @@ public sealed class CommandPalette
             var row = new ItemRow(
                 Id: entry.Id,
                 Label: lbl,
-                Name: lbl,
+                Name: entry.Name?.Invoke(msg) ?? lbl,
                 Positions: m?.Positions ?? [],
                 Icon: entry.Icon,
                 Keys: keys,

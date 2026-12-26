@@ -96,6 +96,42 @@ public sealed class ConsoleAndProfilerTests
     }
 
     [Fact]
+    public async Task AClickBesideTheConsoleRowsClearsTheSelectionAndShiftSelectsARunFromTheFirstRowPressed()
+    {
+        await using var rig = new RealAppRig();
+        await rig.StartAsync();
+        foreach (var text in new[] { "one", "two", "three", "four" }) rig.Log.Write(LogLevel.Info, "test", text);
+        rig.Show((PanelIds.Console, new ConsolePanel(new ConsoleOptions(
+            _ => rig.Main.Cache, static () => false, () => rig.Surface, rig.Menus, static () => { }, static () => { }))));
+        await rig.SettleAsync();
+        LaidOutUiNode[] Rows() => [.. rig.Tree.PaintList.Where(static n => n.Node.Role == UiRole.ListItem)];
+        async Task<string> CopiedAsync()
+        {
+            await rig.SettleAsync();
+            return string.Join(' ', (await rig.RunAsync("console.copy"))!["text"]!.GetValue<string>().Split('\n').Select(static l => l.Split(' ')[^1]));
+        }
+        void Click(int row, InputModifier modifiers)
+        {
+            var at = Rows()[Math.Min(row, 3)];
+            var y = at.Y + at.Height * (row > 3 ? 2.5 : 0.5);
+            foreach (var phase in new[] { PointerPhase.Down, PointerPhase.Up })
+                rig.Dispatch(new PointerInputEvent("main", phase, 1, at.X + 20.0, y, 0, phase == PointerPhase.Down ? 1 : 0, modifiers));
+        }
+        const int beside = 4;
+
+        Click(1, InputModifier.Shift);
+        Click(3, InputModifier.Shift);
+        Assert.Equal("two three four", await CopiedAsync());
+        rig.Key("ArrowUp", InputModifier.Shift);
+        Assert.Equal("two three", await CopiedAsync());
+
+        Click(beside, InputModifier.Shift);
+        Assert.Equal("two three", await CopiedAsync());
+        Click(beside, InputModifier.None);
+        Assert.Equal("", await CopiedAsync());
+    }
+
+    [Fact]
     public async Task PassTimingStaysOnWhileAnyHolderWantsItAndReturnsAfterReplacement()
     {
         var sent = new List<bool>();
