@@ -242,6 +242,23 @@ public sealed class HierarchyPanelTests
         await rig.UntilAsync(() => Rows() == "beta");
     }
 
+    [Fact]
+    public async Task AGroupIsInTheMiddleOfItsEntitiesBeforeTheAppSteps()
+    {
+        var (rig, _) = await ShowAsync();
+        await using var __ = rig;
+        rig.Stepping = false;
+        static JsonObject At(double x) => new() { ["icicle.Transform"] = new JsonObject { ["translation"] = new JsonArray(x, 0, 0) } };
+        await rig.SpawnAsync("cart", At(3));
+        await rig.SpawnAsync("near", At(1), "cart");
+        await rig.SpawnAsync("far", At(8));
+        rig.Selection.Set(["near", "far"], "far");
+
+        await rig.RunAsync("entity.group");
+        var group = Assert.Single(rig.Selection.Current.Ids);
+        Assert.Equal([6.0, 0.0, 0.0], (await rig.ComponentAsync(group, "icicle.Transform"))!["translation"]!.AsArray().Select(static n => n!.GetValue<double>()));
+    }
+
     [Theory]
     [InlineData("icicle.SubScene", "icicle.Volume")]
     [InlineData("icicle.StreamingSource", null)]

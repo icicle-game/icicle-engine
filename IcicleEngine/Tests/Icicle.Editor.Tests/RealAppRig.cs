@@ -68,6 +68,8 @@ internal sealed class RealAppRig : IAsyncDisposable
     public double Now { get; private set; }
     /// <summary>How far the clock of the Editor goes on in a frame.</summary>
     public double FrameMs { get; set; } = 100.0;
+    /// <summary>Whether the Apps step before each frame; an App that does not still answers what it is asked.</summary>
+    public bool Stepping { get; set; } = true;
     /// <summary>Whether the Dock shows the Panels.</summary>
     public bool Shown { get; set; } = true;
     public (double Width, double Height) Window { get; init; } = (960, 640);
@@ -301,7 +303,7 @@ internal sealed class RealAppRig : IAsyncDisposable
         if (Surface is null) Show();
         Now += FrameMs;
         Assert.Null(_impossible);
-        foreach (var (app, _) in _apps.Values) app.Step(0.016);
+        if (Stepping) foreach (var (app, _) in _apps.Values) app.Step(0.016);
         Run(() =>
         {
             _pump.RunBackground(Main.Cache.PullAsync, "main.cache.pull");
