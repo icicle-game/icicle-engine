@@ -155,6 +155,23 @@ public sealed class LaunchForwardingTests : IDisposable
     }
 
     [Theory]
+    [InlineData("frames", "\"four\"")]
+    [InlineData("seed", "null")]
+    [InlineData("hashes", "[{ \"frame\": 0 }]")]
+    [InlineData("inputs", "{ \"mode\": \"play\", \"seed\": 1, \"dt\": 0.1, \"executor\": \"fast\", \"gpu\": \"software\" }")]
+    public async Task ARunResultFileWithAWrongValueIsRefusedByItsKey(string key, string value)
+    {
+        var report = JsonNode.Parse("""{"ok":true,"exitCode":0,"game":"","seed":1,"dt":0.1,"frames":4,"worldHash":null,"hashes":[]}""")!.AsObject();
+        report[key] = JsonNode.Parse(value);
+        Directory.CreateDirectory(_tempRoot);
+        var file = Path.Combine(_tempRoot, "wrong.json");
+        await File.WriteAllTextAsync(file, report.ToJsonString());
+        var error = await Assert.ThrowsAsync<IcicleError>(() => HeadlessRunner.DiffRunFilesAsync(file, file));
+        Assert.Equal(IcicleErrorCodes.InvalidInput, error.Code);
+        Assert.Contains($"\"{key}", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task PluginLaunchWithoutRootHasNoFilesInEveryEntry(bool appHost)

@@ -227,7 +227,7 @@ public sealed class EditorCliTests : IDisposable
             }),
             WindowControl = p =>
             {
-                actions.Add(p["action"]!.GetValue<string>());
+                actions.Add(p.String("action"));
                 return ValueTask.FromResult<JsonNode?>(new JsonObject { ["done"] = true });
             },
             SetInputFocus = _ => ValueTask.FromResult<JsonNode?>(null),

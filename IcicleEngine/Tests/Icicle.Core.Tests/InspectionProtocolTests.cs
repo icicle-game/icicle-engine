@@ -662,7 +662,7 @@ public sealed class InspectionProtocolTests
                 ["apps"] = new JsonArray(sampleApp.ToJson()),
             }),
             Project = _ => ValueTask.FromResult<JsonNode?>(new JsonObject { ["open"] = true }),
-            CreateApp = p => ValueTask.FromResult<JsonNode?>(new JsonObject { ["appId"] = p["appId"]?.DeepClone() ?? "play" }),
+            CreateApp = p => ValueTask.FromResult<JsonNode?>(new JsonObject { ["appId"] = p.String("appId") }),
         });
 
         var served = HostMethods.ServeHost(hostDefs, app.Inspection!.CreateHandler());
@@ -746,11 +746,22 @@ public sealed class InspectionProtocolTests
         Assert.Empty(seen);
     }
 
+    [Fact]
+    public void AHostMethodShowsTheValueAParamHasWhenItIsLeftOut()
+    {
+        Func<JsonFields, ValueTask<JsonNode?>> unused = static _ => default;
+        var methods = HostMethods.Create(new HostHandlers { Apps = unused, Project = unused, RebuildApp = unused, Reveal = unused, PickFiles = unused })
+            .ToDictionary(static m => m.Id, static m => new JsonFields([], m.ParamsSchema));
+        Assert.True(methods["host.rebuild_app"].Bool("keepWorld"));
+        Assert.Equal("project", methods["host.reveal"].String("root"));
+        Assert.Equal((false, false), (methods["host.pick_files"].Bool("folder"), methods["host.pick_files"].Bool("multiple")));
+    }
+
     private static ProtocolClient HostRecordingInto(List<string> seen)
     {
-        ValueTask<JsonNode?> Take(JsonObject p)
+        ValueTask<JsonNode?> Take(JsonFields p)
         {
-            seen.Add(p.ToJsonString());
+            seen.Add(new JsonObject(p.Names.Select(name => KeyValuePair.Create(name, p.Json(name)?.DeepClone()))).ToJsonString());
             return ValueTask.FromResult<JsonNode?>(null);
         }
         return new ProtocolClient(HostMethods.ServeHost(HostMethods.Create(new HostHandlers

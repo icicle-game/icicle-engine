@@ -224,12 +224,8 @@ public sealed class DesktopAppHost : IAsyncDisposable
                         thread.InvokeAsync<JsonNode?>(() => window.State().ToJson(input.Focus))),
                     WindowControl = p =>
                     {
-                        var action = p["action"]!.GetValue<string>();
-                        int? w = p["width"] is JsonValue wv && wv.TryGetValue<int>(out var wi) ? wi : null;
-                        int? h = p["height"] is JsonValue hv && hv.TryGetValue<int>(out var hi) ? hi : null;
-                        var edge = p["edge"] is JsonValue ev && ev.TryGetValue<string>(out var es) ? es : null;
-                        var ctrl = new WindowControlParams(action, w, h, edge);
-                        if (string.Equals(action, "close", StringComparison.Ordinal))
+                        var ctrl = new WindowControlParams(p.String("action"), p.IntegerOrNull("width"), p.IntegerOrNull("height"), p.StringOrNull("edge"));
+                        if (ctrl.Action == "close")
                             return ValueTask.FromResult<JsonNode?>(new JsonObject { ["done"] = window.Control(ctrl) });
                         return new ValueTask<JsonNode?>(
                             thread.InvokeAsync<JsonNode?>(() => new JsonObject { ["done"] = window.Control(ctrl) }));
@@ -237,24 +233,20 @@ public sealed class DesktopAppHost : IAsyncDisposable
                     SetInputFocus = p =>
                     {
                         var focus = input.Home;
-                        if (p["appId"]?.GetValue<string>() is { } appId)
+                        if (p.StringOrNull("appId") is { } appId)
                         {
                             var known = appHost?.Apps().Select(static a => a.AppId).ToArray() ?? [];
                             if (!known.Contains(appId, StringComparer.Ordinal))
                                 throw IcicleError.UnknownName("App", appId, known, "appId");
 
                             InputFocusRect? rect = null;
-                            if (p["rect"] is JsonObject r)
+                            if (p.ObjectOrNull("rect") is { } r)
                             {
-                                rect = new InputFocusRect(
-                                    r["x"]!.GetValue<double>(),
-                                    r["y"]!.GetValue<double>(),
-                                    r["width"]!.GetValue<double>(),
-                                    r["height"]!.GetValue<double>());
+                                rect = new InputFocusRect(r.Number("x"), r.Number("y"), r.Number("width"), r.Number("height"));
                                 if (rect is not { Width: > 0, Height: > 0 })
-                                    throw IcicleError.InvalidParams("rect", "must have a positive width and height");
+                                    throw p.Invalid("rect", "must have a positive width and height");
                             }
-                            focus = new InputFocus(appId, p["window"]!.GetValue<string>(), rect);
+                            focus = new InputFocus(appId, p.String("window"), rect);
                         }
                         return new ValueTask<JsonNode?>(
                             thread.InvokeAsync<JsonNode?>(() =>

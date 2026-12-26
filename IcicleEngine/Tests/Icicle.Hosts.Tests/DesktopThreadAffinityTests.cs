@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Tests;
 using Icicle.Gpu;
 using Icicle.Host.Desktop;
 using Icicle.Host.Native;
@@ -269,6 +270,45 @@ public sealed class DesktopThreadAffinityTests
         var after = editor.Drain();
         Assert.Contains(after, e => e is KeyInputEvent { Code: "KeyS" });
         Assert.Contains(after, e => e is PointerInputEvent { X: 130, Y: 70 });
+    }
+
+    [Fact]
+    public async Task WindowMethods_TakeANumberInEveryFormItCanHave()
+    {
+        var addon = new RecordingDesktopAddon();
+        await using var host = await DesktopAppHost.CreateAsync(new DesktopAppHostOptions
+        {
+            Addon = addon,
+            App = new AppLaunchInputs { GameFactory = static _ => new PluginDefinition("test.game"), GpuAdapter = GpuAdapterPreference.Software },
+            Window = new DesktopWindowOptions { Title = "Params Test", Width = 320, Height = 200, Headless = true },
+            Upscaler = "none",
+            WatchCode = false,
+        });
+        var client = new ProtocolClient(host.AppHost.Connect("main"));
+        var wrong = new List<string>();
+        async Task CallAsync(string form, string method, JsonObject parameters)
+        {
+            try { await client.CallNodeAsync(method, parameters); }
+            catch (IcicleError ex) { wrong.Add($"{method} with {form}: {ex.Message}"); }
+        }
+        foreach (var (form, size) in ParamForms.Of(new JsonObject { ["action"] = "resize", ["width"] = 200, ["height"] = 100 }))
+        {
+            addon.WindowSize = default;
+            await CallAsync(form, "host.window_control", size);
+            if (addon.WindowSize != (200, 100)) wrong.Add($"host.window_control with {form}: {addon.WindowSize}");
+        }
+        foreach (var (form, focus) in ParamForms.Of(new JsonObject
+        {
+            ["appId"] = "main",
+            ["window"] = "main",
+            ["rect"] = new JsonObject { ["x"] = 10, ["y"] = 0, ["width"] = 200, ["height"] = 100 },
+        }))
+        {
+            host.InputRouter.SetFocus(host.InputRouter.Home);
+            await CallAsync(form, "host.set_input_focus", focus);
+            if (host.InputRouter.Focus.Rect != new InputFocusRect(10, 0, 200, 100)) wrong.Add($"host.set_input_focus with {form}: {host.InputRouter.Focus}");
+        }
+        Assert.True(wrong.Count == 0, string.Join('\n', wrong));
     }
 
     [Fact]
@@ -748,6 +788,7 @@ public sealed class DesktopThreadAffinityTests
         public Action? OnPollEvents { get; set; }
         public string Clipboard { get; set; } = "hello";
         public PollEventsResult NextPoll { get; set; } = new([], [], [], []);
+        public (int Width, int Height) WindowSize { get; set; }
 
         public void Record(string op) => Calls.Enqueue((op, Environment.CurrentManagedThreadId));
 
@@ -765,7 +806,7 @@ public sealed class DesktopThreadAffinityTests
         }
         public bool DestroyWindow(string windowId) { Record("DestroyWindow"); return true; }
         public WindowMetricsInfo GetWindowMetrics(string windowId) { Record("GetWindowMetrics"); return new(320, 200, 320, 200, 1.0); }
-        public bool SetWindowSize(string windowId, int width, int height) { Record("SetWindowSize"); return true; }
+        public bool SetWindowSize(string windowId, int width, int height) { Record("SetWindowSize"); WindowSize = (width, height); return true; }
         public bool MinimizeWindow(string windowId) { Record("MinimizeWindow"); return true; }
         public bool ToggleMaximizeWindow(string windowId) { Record("ToggleMaximizeWindow"); return true; }
         public bool RestoreWindow(string windowId) { Record("RestoreWindow"); return true; }

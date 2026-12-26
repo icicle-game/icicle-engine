@@ -41,14 +41,14 @@ public sealed class HostMethodDefinition(
     InspectionEffect effect,
     JsonObject paramsSchema,
     JsonObject resultSchema,
-    Func<JsonObject, ValueTask<JsonNode?>> handler)
+    Func<JsonFields, ValueTask<JsonNode?>> handler)
 {
     public string Id { get; } = id;
     public string Summary { get; } = summary;
     public InspectionEffect Effect { get; } = effect;
     public JsonObject ParamsSchema { get; } = paramsSchema;
     public JsonObject ResultSchema { get; } = resultSchema;
-    public Func<JsonObject, ValueTask<JsonNode?>> Handler { get; } = handler;
+    public Func<JsonFields, ValueTask<JsonNode?>> Handler { get; } = handler;
 }
 
 /// <summary>
@@ -57,20 +57,20 @@ public sealed class HostMethodDefinition(
 /// </summary>
 public sealed class HostHandlers
 {
-    public required Func<JsonObject, ValueTask<JsonNode?>> Apps { get; init; }
-    public required Func<JsonObject, ValueTask<JsonNode?>> Project { get; init; }
-    public Func<JsonObject, ValueTask<JsonNode?>>? OpenProject { get; init; }
-    public Func<JsonObject, ValueTask<JsonNode?>>? CloseProject { get; init; }
-    public Func<JsonObject, ValueTask<JsonNode?>>? CreateApp { get; init; }
-    public Func<JsonObject, ValueTask<JsonNode?>>? DisposeApp { get; init; }
-    public Func<JsonObject, ValueTask<JsonNode?>>? RebuildApp { get; init; }
-    public Func<JsonObject, ValueTask<JsonNode?>>? Window { get; init; }
-    public Func<JsonObject, ValueTask<JsonNode?>>? WindowControl { get; init; }
-    public Func<JsonObject, ValueTask<JsonNode?>>? SetInputFocus { get; init; }
-    public Func<JsonObject, ValueTask<JsonNode?>>? ImportFiles { get; init; }
-    public Func<JsonObject, ValueTask<JsonNode?>>? Reveal { get; init; }
-    public Func<JsonObject, ValueTask<JsonNode?>>? OpenCode { get; init; }
-    public Func<JsonObject, ValueTask<JsonNode?>>? PickFiles { get; init; }
+    public required Func<JsonFields, ValueTask<JsonNode?>> Apps { get; init; }
+    public required Func<JsonFields, ValueTask<JsonNode?>> Project { get; init; }
+    public Func<JsonFields, ValueTask<JsonNode?>>? OpenProject { get; init; }
+    public Func<JsonFields, ValueTask<JsonNode?>>? CloseProject { get; init; }
+    public Func<JsonFields, ValueTask<JsonNode?>>? CreateApp { get; init; }
+    public Func<JsonFields, ValueTask<JsonNode?>>? DisposeApp { get; init; }
+    public Func<JsonFields, ValueTask<JsonNode?>>? RebuildApp { get; init; }
+    public Func<JsonFields, ValueTask<JsonNode?>>? Window { get; init; }
+    public Func<JsonFields, ValueTask<JsonNode?>>? WindowControl { get; init; }
+    public Func<JsonFields, ValueTask<JsonNode?>>? SetInputFocus { get; init; }
+    public Func<JsonFields, ValueTask<JsonNode?>>? ImportFiles { get; init; }
+    public Func<JsonFields, ValueTask<JsonNode?>>? Reveal { get; init; }
+    public Func<JsonFields, ValueTask<JsonNode?>>? OpenCode { get; init; }
+    public Func<JsonFields, ValueTask<JsonNode?>>? PickFiles { get; init; }
 }
 
 /// <summary>Builds the 16 standard <c>host.*</c> methods, <c>host.apps_changed</c> notifications, and <see cref="ServeHost"/> router.</summary>
@@ -141,8 +141,7 @@ public static class HostMethods
                 open,
                 p =>
                 {
-                    if (p.ContainsKey("scene") && p["scene"] is not null && p.ContainsKey("sceneFrom") && p["sceneFrom"] is not null)
-                        throw IcicleError.InvalidParams("sceneFrom", "must be left out when scene is given");
+                    if (p.Has("scene") && p.Has("sceneFrom")) throw p.Invalid("sceneFrom", "must be left out when scene is given");
                     return createHandler(p);
                 }));
         }
@@ -158,7 +157,7 @@ public static class HostMethods
                 JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
                 {
                     ["appId"] = str,
-                    ["keepWorld"] = JsonSchemaValidator.BoolSchema(),
+                    ["keepWorld"] = JsonSchemaValidator.BoolSchema().WithDefault(true),
                     ["executor"] = executor,
                 }, ["appId"]),
                 open, h.RebuildApp));
@@ -198,13 +197,13 @@ public static class HostMethods
                 nullRes,
                 p =>
                 {
-                    if (p["appId"] is not null)
+                    if (p.Has("appId"))
                     {
-                        if (!p.ContainsKey("window")) throw IcicleError.InvalidParams("window", "is required with an appId");
+                        if (!p.Has("window")) throw p.Invalid("window", "is required with an appId");
                     }
-                    else if (p.Count > 1)
+                    else if (p.Names.FirstOrDefault(static name => name != "appId") is { } other)
                     {
-                        throw IcicleError.InvalidParams(p.First(static kv => kv.Key != "appId").Key, "must be left out when appId is null");
+                        throw p.Invalid(other, "must be left out when appId is null");
                     }
                     return focusHandler(p);
                 }));
@@ -227,7 +226,7 @@ public static class HostMethods
                 JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
                 {
                     ["path"] = str,
-                    ["root"] = JsonSchemaValidator.EnumSchema("project", "themes"),
+                    ["root"] = JsonSchemaValidator.EnumSchema("project", "themes").WithDefault("project"),
                 }, ["path"]),
                 nullRes, h.Reveal));
         }
@@ -244,8 +243,8 @@ public static class HostMethods
                 InspectionEffect.Control,
                 JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
                 {
-                    ["folder"] = JsonSchemaValidator.BoolSchema(),
-                    ["multiple"] = JsonSchemaValidator.BoolSchema(),
+                    ["folder"] = JsonSchemaValidator.BoolSchema().WithDefault(false),
+                    ["multiple"] = JsonSchemaValidator.BoolSchema().WithDefault(false),
                 }),
                 JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["paths"] = JsonSchemaValidator.ArraySchema(str) }, ["paths"]),
                 h.PickFiles));
@@ -341,7 +340,7 @@ public static class HostMethods
                     hm.ParamsSchema,
                     parameters,
                     readOnly,
-                    () => hm.Handler(parameters)).ConfigureAwait(false);
+                    () => hm.Handler(new JsonFields(parameters, hm.ParamsSchema))).ConfigureAwait(false);
             }
 
             if (method == "rpc.discover")

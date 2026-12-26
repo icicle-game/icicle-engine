@@ -29,9 +29,9 @@ public sealed record LentHostOptions
 /// <summary>Optional native window callbacks backing <c>host.window</c>, <c>host.window_control</c>, and <c>host.set_input_focus</c>.</summary>
 public sealed class NativeWindowBridge
 {
-    public required Func<JsonObject, ValueTask<JsonNode?>> Window { get; init; }
-    public required Func<JsonObject, ValueTask<JsonNode?>> WindowControl { get; init; }
-    public required Func<JsonObject, ValueTask<JsonNode?>> SetInputFocus { get; init; }
+    public required Func<JsonFields, ValueTask<JsonNode?>> Window { get; init; }
+    public required Func<JsonFields, ValueTask<JsonNode?>> WindowControl { get; init; }
+    public required Func<JsonFields, ValueTask<JsonNode?>> SetInputFocus { get; init; }
 }
 
 /// <summary>Base inputs used to launch or reopen a Game or Project App.</summary>
@@ -1087,8 +1087,7 @@ public sealed class NativeAppHost : IAsyncDisposable
             Project = async _ => await ProjectInfoJsonAsync(RequireProject()).ConfigureAwait(false),
             OpenProject = async p =>
             {
-                var dir = p["path"]!.GetValue<string>();
-                await OpenProjectAsync(dir, CancellationToken.None).ConfigureAwait(false);
+                await OpenProjectAsync(p.String("path"), CancellationToken.None).ConfigureAwait(false);
                 return await ProjectInfoJsonAsync(RequireProject()).ConfigureAwait(false);
             },
             CloseProject = async _ =>
@@ -1098,13 +1097,7 @@ public sealed class NativeAppHost : IAsyncDisposable
             },
             CreateApp = async p =>
             {
-                var appId = p["appId"]!.GetValue<string>();
-                var modeStr = p["mode"]!.GetValue<string>();
-                var mode = modeStr == "edit" ? AppMode.Edit : AppMode.Play;
-                var scene = JsonNodeRead.TryGetString(p["scene"], out var s) ? s : null;
-                var sceneFrom = JsonNodeRead.TryGetString(p["sceneFrom"], out var sf) ? sf : null;
-                bool? paused = JsonNodeRead.TryGetBool(p["paused"], out var pb) ? pb : null;
-
+                var scene = p.StringOrNull("scene");
                 if (scene is not null)
                 {
                     LaunchState launch;
@@ -1115,25 +1108,23 @@ public sealed class NativeAppHost : IAsyncDisposable
 
                 var created = await CreateAsync(new CreateAppRequest
                 {
-                    AppId = appId,
-                    Mode = mode,
+                    AppId = p.String("appId"),
+                    Mode = ModeOf(p),
                     ScenePath = scene,
-                    SceneFrom = sceneFrom,
-                    Paused = paused,
+                    SceneFrom = p.StringOrNull("sceneFrom"),
+                    Paused = p.BoolOrNull("paused"),
                     ExecutorMode = ExecutorOf(p),
                 }).ConfigureAwait(false);
                 return created.ToJson();
             },
             DisposeApp = async p =>
             {
-                await DisposeAppAsync(p["appId"]!.GetValue<string>()).ConfigureAwait(false);
+                await DisposeAppAsync(p.String("appId")).ConfigureAwait(false);
                 return null;
             },
             RebuildApp = async p =>
             {
-                var appId = p["appId"]!.GetValue<string>();
-                var keepWorld = !JsonNodeRead.TryGetBool(p["keepWorld"], out var kw) || kw;
-                var rebuilt = await RebuildAsync(appId, ExecutorOf(p), keepWorld).ConfigureAwait(false);
+                var rebuilt = await RebuildAsync(p.String("appId"), ExecutorOf(p), p.Bool("keepWorld")).ConfigureAwait(false);
                 return rebuilt.ToJson();
             },
             Window = nw?.Window,
@@ -1142,10 +1133,6 @@ public sealed class NativeAppHost : IAsyncDisposable
             ImportFiles = async p =>
             {
                 var proj = RequireProject();
-                var pathsArr = (JsonArray)p["paths"]!;
-                var paths = pathsArr.Select(static n => n!.GetValue<string>()).ToArray();
-                var folder = p["folder"]!.GetValue<string>();
-
                 var main = TryGetApp("main");
                 IReadOnlyList<string>? endings = null;
                 if (main is not null)
@@ -1158,8 +1145,8 @@ public sealed class NativeAppHost : IAsyncDisposable
                 var result = await FileImporter.ImportAsync(
                     proj.Root,
                     AssetMounts.ProjectDirs(proj.Manifest),
-                    paths,
-                    folder,
+                    p.Strings("paths"),
+                    p.String("folder"),
                     endings).ConfigureAwait(false);
 
                 if (main is not null && result.Imported.Count > 0)
@@ -1176,8 +1163,8 @@ public sealed class NativeAppHost : IAsyncDisposable
                 ? null
                 : async p =>
                 {
-                    var rel = p["path"]!.GetValue<string>();
-                    var isThemes = JsonNodeRead.TryGetString(p["root"], out var r) && r == "themes";
+                    var rel = p.String("path");
+                    var isThemes = p.String("root") == "themes";
                     var baseDir = isThemes
                         ? (_options.UserThemesDir ?? UserConfigPaths.UserThemesDir(UserConfigPaths.UserConfigDir()))
                         : RequireProject().Root;
@@ -1203,7 +1190,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 : async p =>
                 {
                     var proj = RequireProject();
-                    var rel = p["path"]!.GetValue<string>();
+                    var rel = p.String("path");
                     if (!AssetPath.TryNormalize(rel, out var norm))
                         throw IcicleError.UnknownName("Script or Shader", rel, [], "path");
                     var inDirs = AssetMounts.ProjectDirs(proj.Manifest).Any(d => norm.StartsWith($"{d}/", StringComparison.Ordinal));
@@ -1219,20 +1206,26 @@ public sealed class NativeAppHost : IAsyncDisposable
                 ? null
                 : async p =>
                 {
-                    var folder = JsonNodeRead.TryGetBool(p["folder"], out var f) && f;
-                    var multiple = JsonNodeRead.TryGetBool(p["multiple"], out var m) && m;
-                    var picked = await sys.PickFilesAsync(folder, multiple).ConfigureAwait(false);
+                    var picked = await sys.PickFilesAsync(p.Bool("folder"), p.Bool("multiple")).ConfigureAwait(false);
                     return new JsonObject { ["paths"] = JsonUtil.StringArray(picked) };
                 },
         });
     }
 
-    private static ExecutorMode? ExecutorOf(JsonObject p) => p["executor"]?.GetValue<string>() switch
+    internal static AppMode ModeOf(JsonFields p) => p.String("mode") switch
+    {
+        "edit" => AppMode.Edit,
+        "play" => AppMode.Play,
+        _ => throw p.Invalid("mode", "must be edit or play"),
+    };
+
+    internal static ExecutorMode? ExecutorOf(JsonFields p) => p.StringOrNull("executor") switch
     {
         null => null,
+        "auto" => ExecutorMode.Auto,
         "single" => ExecutorMode.Single,
         "parallel" => ExecutorMode.Parallel,
-        _ => ExecutorMode.Auto,
+        _ => throw p.Invalid("executor", "must be auto, single or parallel"),
     };
 
     /// <summary>The Windows clients added to an App. Each keeps its size, which is its Window Texture's.</summary>

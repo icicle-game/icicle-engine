@@ -25,6 +25,10 @@ internal static class ParamForms
         ("decimal", static n => JsonValue.Create((decimal)n)),
     ];
 
+    /// <summary><paramref name="sample"/> once per form, with every number of it in that form.</summary>
+    public static IEnumerable<(string Form, JsonObject Params)> Of(JsonObject sample) =>
+        Forms.Select(form => (form.Name, (JsonObject)WithNumbers(sample, form.Make)!));
+
     /// <summary>
     /// Calls each method of <paramref name="samples"/> once per form, in a new App each time, with every number of its
     /// params in that form. The samples hold whole numbers from 0 to 255, and cover each method of the App whose params Schema
@@ -42,10 +46,10 @@ internal static class ParamForms
         foreach (var (method, sample) in samples)
         {
             string? plain = null;
-            foreach (var (form, make) in Forms)
+            foreach (var (form, parameters) in Of(sample))
             {
                 await using var app = await newApp();
-                var answer = await AnswerAsync(app, method, (JsonObject)WithNumbers(sample, make)!);
+                var answer = await AnswerAsync(app, method, parameters);
                 plain ??= answer;
                 if (answer != plain) wrong.Add($"{method} with {form}: {answer}, not {plain}");
                 else if (answer.StartsWith("error", StringComparison.Ordinal)) wrong.Add($"{method}: its sample is refused: {answer}");

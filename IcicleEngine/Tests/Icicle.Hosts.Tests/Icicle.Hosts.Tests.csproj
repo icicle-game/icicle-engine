@@ -29,6 +29,7 @@
     <Using Include="Icicle.Tests.TestWait" Static="true" />
     <Compile Include="../Shared/Allocations.cs" Link="Allocations.cs" />
     <Compile Include="../Shared/GpuErrorGuard.cs" Link="GpuErrorGuard.cs" />
+    <Compile Include="../Shared/ParamForms.cs" Link="ParamForms.cs" />
     <Compile Include="../Shared/StepGate.cs" Link="StepGate.cs" />
     <Compile Include="../Shared/TestProject.cs" Link="TestProject.cs" />
     <Compile Include="../Shared/TestWait.cs" Link="TestWait.cs" />
