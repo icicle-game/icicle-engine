@@ -16,7 +16,7 @@
 
 **一个 id 有多份时**：会话中后出现的那份是副本，换成自己的新 id，同批副本之间的引用跟着改；冷启动时按缓存认原主；认不出就把全部路径列出来，谁都不按这个 id 加载，由 `icicle ids --fix` 让路径最短的一份保留。绝不按扫描顺序挑一份。
 
-**方法**：`asset.move` 移动文件和紧挨它的文件，引用与 World Hash 都不变，代码里的相对 import 随之改写（ADR-0071）；`asset.copy`、`asset.extract`、`asset.write {create}` 给新 id；`asset.delete` 按 id 报断引用；`asset.resolve` 把任意写法换成引用、id、路径与种类。
+**方法**：`asset.move` 移动文件和紧挨它的文件，或整个目录，引用与 World Hash 都不变，按路径写的引用（含 Project Manifest 里的）改成 id；`asset.move` 与 `asset.extract` 先算出全部改写再写，一步失败就把写过、移动过的都恢复；`asset.copy`、`asset.extract`、`asset.write {create}` 给新 id；`asset.delete` 按 id 报断引用，删到一半失败时说明已经删了哪些；`asset.resolve` 把任意写法换成引用、id、路径与种类。
 
 ## Considered Options
 

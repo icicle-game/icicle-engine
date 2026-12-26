@@ -93,8 +93,7 @@ public static class ProjectIds
         CancellationToken cancellationToken) =>
         WithProjectAppAsync(dir, gamePlugin, extraPlugins, async (app, own) =>
         {
-            var res = await AssetAssigner.AssignIdsAsync(app.Assets, new AssignIdsOptions(Fix: fix)).ConfigureAwait(false);
-            var rewritten = await RewritePathRefsAsync(app.Assets, own, cancellationToken).ConfigureAwait(false);
+            var res = await AssetAuthoring.AssignIdsAsync(app.Assets, new AssignIdsOptions(Fix: fix)).ConfigureAwait(false);
 
             var changes = new List<string>();
             foreach (var a in res.Assigned)
@@ -103,7 +102,7 @@ public static class ProjectIds
                 var suffix = a.CopyOf is not null ? $" (a copy of {a.CopyOf})" : string.Empty;
                 changes.Add($"{a.Id} {a.Path}{suffix}");
             }
-            foreach (var file in rewritten)
+            foreach (var file in res.Rewritten.Where(own))
                 changes.Add($"Rewrote the references in {file}");
 
             var problems = res.Problems
@@ -158,52 +157,19 @@ public static class ProjectIds
             foreach (var p in res.Problems)
             {
                 if (!own(p.Path)) continue;
-                if (broken.Any(b => b.Reason == "duplicate_id" && string.Equals(b.File, p.Path, StringComparison.Ordinal)))
+                // Told as a broken reference.
+                if (broken.Any(b => b.Reason is "duplicate_id" or "unreadable" && string.Equals(b.File, p.Path, StringComparison.Ordinal)))
                     continue;
                 issues.Add($"{p.Path}: {p.Problem}.");
             }
             foreach (var b in broken)
-                issues.Add(ProjectBaker.BrokenRefText(b));
+            {
+                if (b.Reason != "duplicate_id" || !res.Assigned.Any(a => a.CopyOf is not null && b.Candidates!.Contains(a.Path)))
+                    issues.Add(ProjectBaker.BrokenRefText(b));
+            }
 
             return (IReadOnlyList<string>)issues;
         }, cancellationToken);
-
-    internal static async Task<List<string>> RewritePathRefsAsync(
-        AssetStore store,
-        Func<string, bool> own,
-        CancellationToken cancellationToken)
-    {
-        var rewritten = new List<string>();
-        var files = await store.ListFilesAsync(cancellationToken).ConfigureAwait(false);
-        foreach (var file in files)
-        {
-            if (!own(file) || !AssetId.MayHoldAssetId(file, store.AuthoredEndings))
-                continue;
-            string text;
-            try
-            {
-                text = Encoding.UTF8.GetString(await store.ReadFileAsync(file, cancellationToken).ConfigureAwait(false));
-            }
-            catch
-            {
-                continue;
-            }
-            var updated = AssetReference.RewriteStrings(text, s =>
-            {
-                var parts = AssetReference.TryParseParts(s);
-                if (parts is null || AssetId.IsValid(parts.Target))
-                    return null;
-                var id = store.Index.IdOf(parts.Target);
-                return id is null ? null : $"{parts.Kind}:{id}{parts.Name}";
-            });
-            if (updated is not null && !string.Equals(updated, text, StringComparison.Ordinal))
-            {
-                await store.WriteFileAsync(file, Encoding.UTF8.GetBytes(updated), cancellationToken: cancellationToken).ConfigureAwait(false);
-                rewritten.Add(file);
-            }
-        }
-        return rewritten;
-    }
 
     internal static async Task<T> WithProjectAppAsync<T>(
         string dir,
@@ -270,8 +236,10 @@ public static class ProjectBaker
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
+    /// <summary>A broken reference in a line: where it is, why it is broken, and what would mend it.</summary>
     public static string BrokenRefText(BrokenAssetRef b)
     {
+        if (b.Problem is not null) return $"{b.File}: {b.Problem}.";
         var reason = b.Reason switch
         {
             "unknown_kind" => "names no registered Asset Kind",
@@ -283,7 +251,11 @@ public static class ProjectBaker
             "wrong_kind" => "names an Asset of another kind",
             _ => b.Reason,
         };
-        return $"{b.File}: \"{b.Ref}\" {reason}.";
+        var at = b.Line is { } line ? $"{b.File}:{line}" : b.File;
+        var path = b.Path is null || b.Ref!.Contains(b.Path, StringComparison.Ordinal) ? "" : $" ({b.Path})";
+        var others = b.Candidates is { Count: > 0 } ? $": {string.Join(", ", b.Candidates)}" : "";
+        var fix = b.Fix is null ? "" : $"; write \"{b.Fix}\"";
+        return $"{at}: \"{b.Ref}\"{path} {reason}{others}{fix}.";
     }
 
     /// <summary>Imports and collects Project assets, chunks, and Asset Ids in memory without writing loose files.</summary>

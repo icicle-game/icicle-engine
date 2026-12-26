@@ -954,8 +954,21 @@ public sealed partial class AssetStore : IDisposable
     public const string ApplySystemId = "icicle.applyAssetLoads";
     public const int ChangesKept = 2000;
 
-    /// <summary>Held by an operation that reads files to write them again, so that the next one reads what it wrote.</summary>
-    internal SemaphoreSlim Rewriting { get; } = new(1, 1);
+    private readonly SemaphoreSlim _rewriting = new(1, 1);
+
+    /// <summary>
+    /// Runs an operation that reads files to write them again while no other does, so that the next one reads what it
+    /// wrote. One inside another would wait for itself.
+    /// </summary>
+    internal async Task<T> RewritingAsync<T>(Func<Task<T>> operation)
+    {
+        await _rewriting.WaitAsync().ConfigureAwait(false);
+        try { return await operation().ConfigureAwait(false); }
+        finally { _rewriting.Release(); }
+    }
+
+    /// <summary>The Host's files, where the Project Manifest is.</summary>
+    internal IHostFiles? HostFiles => _hostFiles;
 
     public static ObjectResourceDefinition<AssetStore> Resource { get; } =
         ResourceDefinition.DefineObject<AssetStore>("icicle.Assets", state: false, threadSafe: true);
@@ -2077,6 +2090,13 @@ public sealed partial class AssetStore : IDisposable
     {
         var normFrom = AssetPath.Normalize(from);
         var normTo = AssetPath.Normalize(to);
+        await MoveSourceAsync(normFrom, normTo, cancellationToken).ConfigureAwait(false);
+        RenameTrackedFile(normFrom, normTo);
+        RefreshIds();
+    }
+
+    internal async Task MoveSourceAsync(string normFrom, string normTo, CancellationToken cancellationToken = default)
+    {
         var srcFrom = FindSource(normFrom) ?? throw new NotFoundError($"No Asset Source covers \"{normFrom}\".");
         var srcTo = FindSource(normTo) ?? throw new NotFoundError($"No Asset Source covers \"{normTo}\".");
         var renames = ReferenceEquals(srcFrom.Source, srcTo.Source) && srcFrom.Source.CanMove;
@@ -2092,18 +2112,14 @@ public sealed partial class AssetStore : IDisposable
         else
         {
             await WriteSourceAsync(normTo, data, create: true, cancellationToken).ConfigureAwait(false);
-            await OwnAsync([(normFrom, null)], () => srcFrom.Source.RemoveAsync(srcFrom.RelativePath, cancellationToken)).ConfigureAwait(false);
+            await RemoveSourceAsync(normFrom, cancellationToken).ConfigureAwait(false);
         }
-        RenameTrackedFile(normFrom, normTo);
-        RefreshIds();
     }
 
-    public async Task RemoveFileAsync(string path, CancellationToken cancellationToken = default)
+    internal async Task RemoveSourceAsync(string path, CancellationToken cancellationToken = default)
     {
-        var norm = AssetPath.Normalize(path);
-        var found = FindSource(norm) ?? throw new NotFoundError($"No Asset Source covers \"{norm}\".");
-        await OwnAsync([(norm, null)], () => found.Source.RemoveAsync(found.RelativePath, cancellationToken)).ConfigureAwait(false);
-        RefreshIds();
+        var found = FindSource(path) ?? throw new NotFoundError($"No Asset Source covers \"{path}\".");
+        await OwnAsync([(path, null)], () => found.Source.RemoveAsync(found.RelativePath, cancellationToken)).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<string>> ListFilesAsync(CancellationToken cancellationToken = default)

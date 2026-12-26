@@ -10,7 +10,7 @@ public sealed class AssetWriteTests
 {
     private const string Red = "id = \"m111111111\"\ncolor = \"red\"\n";
 
-    private static readonly AssetKindDefinition Material = AssetKindDefinition.DefineSync(
+    internal static readonly AssetKindDefinition Material = AssetKindDefinition.DefineSync(
         "game.material",
         static (bytes, _) => Encoding.UTF8.GetString(bytes) is var text && text.Contains("\"none\"", StringComparison.Ordinal)
             ? throw new FormatException("needs a color")
@@ -19,8 +19,10 @@ public sealed class AssetWriteTests
         look: new AssetLook("Paint", "brush", "material"),
         author: static (json, _) => Encoding.UTF8.GetBytes(TomlEmitter.Emit(json as JsonObject ?? [])));
 
+    internal static readonly AssetKindDefinition Mesh = AssetKindDefinition.DefineSync("game.mesh", static (bytes, _) => Encoding.UTF8.GetString(bytes));
+
     // Imports to the text of the file, its Import Settings and the file it reads beside it.
-    private static readonly ImporterDefinition Model = new(
+    internal static readonly ImporterDefinition Model = new(
         id: "game.model",
         version: 1,
         extensions: [".model"],
@@ -62,7 +64,7 @@ public sealed class AssetWriteTests
                 new PluginDefinition("game.assets", register:
                 [
                     Material,
-                    AssetKindDefinition.DefineSync("game.mesh", static (bytes, _) => Encoding.UTF8.GetString(bytes)),
+                    Mesh,
                     Model,
                     files,
                     .. more,
