@@ -159,7 +159,9 @@ public sealed class ViewportPanel : IEditorPanel
         public EditorCamera? Camera { get; set; }
         public EditorCamera? PerspectiveBackup { get; set; }
         public bool ReadingCamera { get; set; }
-        public bool Stale { get; set; } = true;
+
+        /// <summary>Whether the camera is the Edit one, taken because the Play App showed none to start from.</summary>
+        public bool Guessed { get; set; }
     }
 
     private sealed class SnapAxis
@@ -365,21 +367,6 @@ public sealed class ViewportPanel : IEditorPanel
         if (changed) Bump();
     }
 
-    /// <summary>Marks every cell's camera, gizmo cache, and volume cache as needing a fresh read.</summary>
-    public void MarkStale()
-    {
-        foreach (var cell in _cells)
-        {
-            cell.Camera = null;
-            cell.PerspectiveBackup = null;
-            cell.Stale = true;
-        }
-        _cachedGizmo = GizmoTargets.None;
-        _cachedBoxCenter = null;
-        MarkWorldChanged();
-        Bump();
-    }
-
     /// <summary>Has the gizmo and volume overlays read again after an incremental world update; the gizmo stays where it is until then.</summary>
     public void MarkWorldChanged()
     {
@@ -389,7 +376,7 @@ public sealed class ViewportPanel : IEditorPanel
         _lastVolumesStamp = null;
     }
 
-    /// <summary>Resets transient session state when another Project opens.</summary>
+    /// <summary>Resets transient session state when another Project opens; its Scene gives the cameras.</summary>
     public Task OpenedAsync()
     {
         _gesture = null;
@@ -400,16 +387,24 @@ public sealed class ViewportPanel : IEditorPanel
         _upscalingError = null;
         ClearTopLeftReveal();
         ClearTopLeftSurfaceFocus();
-        MarkStale();
+        for (var i = 0; i < _cells.Length; i++) _cells[i] = new CellState { Mode = _cells[i].Mode };
+        Bump();
         return Task.CompletedTask;
     }
 
-    /// <summary>Rereads cameras and overlays when the shown App's World changed (all of them when <paramref name="components"/> is null).</summary>
+    /// <summary>Rereads the overlays when the shown App's World changed; the cameras stay where the user left them.</summary>
     public void WorldChanged(AppSession app, IReadOnlySet<string>? components)
     {
         if (!ReferenceEquals(app, App)) return;
-        if (components is null) MarkStale();
-        else MarkWorldChanged();
+        MarkWorldChanged();
+        if (components is not null) return;
+        _cachedGizmo = GizmoTargets.None;
+        _cachedBoxCenter = null;
+        foreach (var cell in _cells)
+        {
+            if (cell.Guessed) cell.Camera = null;
+        }
+        Bump();
     }
 
     /// <inheritdoc />
@@ -587,12 +582,11 @@ public sealed class ViewportPanel : IEditorPanel
                 if (i == 0 || _cells[0].Camera is null)
                 {
                     cell.ReadingCamera = true;
-                    EditorAsync.Track(ReadCameraAsync(i), "viewport.read_camera");
+                    EditorAsync.Track(ReadCameraAsync(i, cell), "viewport.read_camera");
                 }
                 else if (_cells[0].Camera is { } mainCam)
                 {
                     cell.Camera = CameraMath.Preset(mainCam, CellPresets[i - 1]);
-                    cell.Stale = false;
                     Bump();
                 }
             }
@@ -2570,7 +2564,7 @@ public sealed class ViewportPanel : IEditorPanel
 
     // ---- Camera Helpers ----
 
-    private async Task ReadCameraAsync(int index)
+    private async Task ReadCameraAsync(int index, CellState cell)
     {
         var targetApp = App;
         try
@@ -2608,7 +2602,10 @@ public sealed class ViewportPanel : IEditorPanel
                 if (cam is not null)
                 {
                     if (bestTransform is not null) _flat = bestRank < FlatRenderPaths.Length;
-                    AdoptCamera(index, cam);
+                    // During Play the camera was read from main, so the viewport Window still needs it sent.
+                    if (!IsPlaying) WindowLeaseOf(index).AdoptView(cam);
+                    cell.Camera = cam;
+                    cell.Guessed = bestTransform is null;
                     Bump();
                 }
             }
@@ -2616,16 +2613,8 @@ public sealed class ViewportPanel : IEditorPanel
         catch (Exception ex) { EditorAsync.ReportIfUnexpected("viewport.read_camera", ex); }
         finally
         {
-            _cells[index].ReadingCamera = false;
+            cell.ReadingCamera = false;
         }
-    }
-
-    private void AdoptCamera(int index, EditorCamera camera)
-    {
-        // During Play the camera was read from main, so the viewport Window still needs it sent.
-        if (!IsPlaying) WindowLeaseOf(index).AdoptView(camera);
-        _cells[index].Camera = camera;
-        _cells[index].Stale = false;
     }
 
     private EditorCamera? FocusedCamera() => _cells[_focused].Camera;
@@ -2633,7 +2622,7 @@ public sealed class ViewportPanel : IEditorPanel
     private void SetCamera(int index, EditorCamera camera, bool rebuild = true)
     {
         _cells[index].Camera = camera;
-        _cells[index].Stale = false;
+        _cells[index].Guessed = false;
         if (rebuild) Bump();
         else _options.RequestFrame();
     }
@@ -2675,7 +2664,6 @@ public sealed class ViewportPanel : IEditorPanel
             {
                 cell.Camera = CameraMath.Preset(first, CellPresets[i - 1]);
                 cell.Mode = _defaultMode;
-                cell.Stale = false;
             }
         }
         _count = next;
@@ -2721,7 +2709,7 @@ public sealed class ViewportPanel : IEditorPanel
         _savedEditCells = (_count, _focused, _flat);
         (_count, _focused) = (1, 0);
         ForgetShownWorld();
-        for (var i = 0; i < 4; i++) _cells[i].Stale = true;
+        for (var i = 0; i < _cells.Length; i++) _cells[i] = new CellState { Mode = _cells[i].Mode };
         Bump();
     }
 
@@ -2755,7 +2743,7 @@ public sealed class ViewportPanel : IEditorPanel
     {
         if (!ReferenceEquals(session, App)) return;
         ForgetShownWorld();
-        MarkStale();
+        Bump();
     }
 
     private void InvalidateGizmoCache()
