@@ -463,6 +463,19 @@ public sealed class InspectorPanelTests
     }
 
     [Fact]
+    public async Task TheAppsOwnResourcesAreNoSettingsOfTheScene()
+    {
+        await using var rig = await Rig.StartAsync();
+        var held = (await rig.App.Main.CallAsync("world.get_resources"))!["resources"]!.AsObject();
+        Assert.NotNull(rig.Card("icicle.GlobalIllumination"));
+        foreach (var own in new[] { "icicle.Time", "icicle.FixedTime", "icicle.Rng" })
+        {
+            Assert.True(held.ContainsKey(own), own);
+            Assert.Null(rig.Card(own));
+        }
+    }
+
+    [Fact]
     public async Task ResourcesOfTheSceneAreNamedInTheLanguageOfTheEditor()
     {
         await using var rig = await Rig.StartAsync();
