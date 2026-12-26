@@ -194,6 +194,9 @@ public sealed class App : IAsyncDisposable
     public string ExecutorKind => _executor.Kind;
     public StepProfile Profile => _profile;
     public RingFeed<StepProfileEntry> Profiles { get; }
+
+    /// <summary>What <see cref="AppDriver.Pause(App)"/> or its undoing last said while the App had no Driver.</summary>
+    internal bool? PausedUndriven { get; set; }
     public bool Stepping => _turns.SystemsRun;
     public bool IsDisposed => _turns.Closed;
 

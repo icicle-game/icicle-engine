@@ -144,18 +144,19 @@ public sealed class InspectionResultsTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task PauseAndResumeTellTheFrameWithADriverOrWithout(bool driven)
+    public async Task PauseAndResumeShowInAppInfoWithADriverOrWithout(bool driven)
     {
         var (app, client, _) = await StartAsync();
         await using var __ = app;
         app.Step(1);
         var frames = new Queue<Action<double>>();
         if (driven) AppDriver.Start(app, frames.Enqueue);
+        AssertJson(driven ? "false" : "null", (await CallAsync(client, "app.info"))["paused"]);
         AssertJson("""{"frame":1}""", await CallAsync(client, "app.pause"));
-        AssertJson(driven ? "true" : "null", (await CallAsync(client, "app.info"))["paused"]);
+        AssertJson("true", (await CallAsync(client, "app.info"))["paused"]);
         await CallAsync(client, "app.step");
         AssertJson("""{"frame":2}""", await CallAsync(client, "app.resume"));
-        AssertJson(driven ? "false" : "null", (await CallAsync(client, "app.info"))["paused"]);
+        AssertJson("false", (await CallAsync(client, "app.info"))["paused"]);
     }
 
     [Fact]
