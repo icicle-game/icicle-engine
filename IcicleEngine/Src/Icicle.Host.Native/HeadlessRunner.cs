@@ -459,7 +459,7 @@ public static class HeadlessRunner
         var expects = new List<ExpectResult>();
         var hashes = new List<FrameHash>();
 
-        StartedHeadlessApp? started = null;
+        HeadlessApp? started = null;
         App? app = null;
         ScriptRunner? runner = null;
         long logCursor = 0;
@@ -712,8 +712,8 @@ public static class HeadlessRunner
 
         var inputsA = a.Inputs!;
         var inputsB = b.Inputs!;
-        StartedHeadlessApp? startedA = null;
-        StartedHeadlessApp? startedB = null;
+        HeadlessApp? startedA = null;
+        HeadlessApp? startedB = null;
         try
         {
             startedA = await OpenedLaunch.StartAsync(inputsA.Launch, cancellationToken).ConfigureAwait(false);

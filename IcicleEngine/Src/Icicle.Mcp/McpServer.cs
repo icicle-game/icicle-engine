@@ -3,66 +3,11 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using Icicle.Audio;
 using Icicle.Core;
 using Icicle.Core.Protocol;
-using Icicle.Gpu;
 using Icicle.Host.Native;
-using Icicle.Importers;
-using Icicle.Physics;
-using Icicle.Physics.Jolt;
-using Icicle.Render;
-using Icicle.Render.Extract;
-using Icicle.UI;
 
 namespace Icicle.Mcp;
-
-/// <summary>App launch options forwarded to in-process Apps and <c>icicle_run</c>.</summary>
-public sealed record McpAppInputs
-{
-    public AppMode? Mode { get; init; }
-    public IReadOnlyList<string>? Without { get; init; }
-    public IReadOnlyDictionary<string, JsonObject>? Configure { get; init; }
-    public string? ScenePath { get; init; }
-    public string? AssetsDir { get; init; }
-    public uint? Seed { get; init; }
-    public ExecutorMode? ExecutorMode { get; init; }
-    public int? Threads { get; init; }
-    public GpuAdapterPreference? GpuAdapter { get; init; }
-    public IPlugin? GamePlugin { get; init; }
-    public IGpu? Gpu { get; init; }
-
-    private static readonly IReadOnlyList<PluginRef> DefaultEnginePlugins =
-    [
-        RenderPlugins.Default,
-        ImportersPlugin.Instance,
-        AudioPlugin.Instance,
-        PhysicsPlugin.Instance,
-        JoltPhysicsPlugin.Instance,
-        UiPlugin.Plugin,
-    ];
-
-    internal static IReadOnlyList<PluginRef>? DefaultPluginsFor(IPlugin? explicitPlugin, string? gamePath) =>
-        explicitPlugin is null && !string.IsNullOrEmpty(gamePath) ? DefaultEnginePlugins : null;
-
-    internal AppLaunchInputs ToLaunchInputs(string? gamePath) =>
-        new()
-        {
-            GamePath = gamePath,
-            GamePlugin = GamePlugin,
-            ScenePath = ScenePath,
-            AssetsDir = AssetsDir,
-            Mode = Mode ?? AppMode.Play,
-            Without = Without,
-            Configure = Configure,
-            ExecutorMode = ExecutorMode,
-            Threads = Threads,
-            Seed = Seed ?? 0,
-            GpuAdapter = GpuAdapter ?? GpuAdapterPreference.Software,
-            Gpu = Gpu,
-            ExtraPlugins = DefaultPluginsFor(GamePlugin, gamePath),
-        };
-}
 
 /// <summary>Options for constructing an <see cref="McpServer"/> over an existing <see cref="ProtocolClient"/>.</summary>
 public sealed record McpServerOptions
@@ -76,8 +21,8 @@ public sealed record McpServerOptions
     /// <summary>Rejects write and control methods in <c>icicle_call</c> and <c>icicle_run</c>.</summary>
     public bool ReadOnly { get; init; }
 
-    /// <summary>App build options forwarded to <c>icicle_run</c>.</summary>
-    public McpAppInputs? App { get; init; }
+    /// <summary>What <c>icicle_run</c> starts its App from, with <see cref="Project"/> as the Game.</summary>
+    public AppLaunchInputs? App { get; init; }
 
     /// <summary>Resolves a <see cref="ProtocolClient"/> for another App id on the same Host (e.g. <c>editor</c>, <c>play</c>).</summary>
     public Func<string, ProtocolClient>? ConnectApp { get; init; }
@@ -98,8 +43,8 @@ public sealed record McpOptions
     /// <summary>Per-RPC wait timeout before failing with <c>icicle.timeout</c>.</summary>
     public TimeSpan? Timeout { get; init; }
 
-    /// <summary>App launch inputs applied to the started App and to <c>icicle_run</c>.</summary>
-    public McpAppInputs? App { get; init; }
+    /// <summary>What the started App and those of <c>icicle_run</c> are built from, with <see cref="Project"/> as the Game.</summary>
+    public AppLaunchInputs? App { get; init; }
 
     /// <summary>Input stream for NDJSON requests; defaults to <see cref="Console.In"/>.</summary>
     public TextReader? Input { get; init; }
@@ -186,11 +131,14 @@ public sealed partial class McpServer
         JsonObject InputSchema,
         Func<JsonObject, CancellationToken, Task<JsonObject>> Handler);
 
+    /// <summary>The <c>rpc.discover</c> document of one App instance; a rebuilt App is another instance.</summary>
+    private sealed record Discovered(string? Instance, JsonObject Document);
+
     private readonly ProtocolClient _rawClient;
     private readonly McpServerOptions _options;
     private readonly string _root;
     private readonly ConcurrentDictionary<string, ProtocolClient> _appClients = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, JsonObject> _discoverCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Discovered> _discoverCache = new(StringComparer.Ordinal);
     private readonly List<ToolEntry> _tools = new(6);
     private readonly Dictionary<string, ToolEntry> _toolsByName = new(6, StringComparer.Ordinal);
     private string? _lastAppsSignature;
@@ -211,13 +159,13 @@ public sealed partial class McpServer
     {
         ArgumentNullException.ThrowIfNull(options);
         var opened = options.Project is not null
-            ? await GameLoader.OpenProjectAsync(options.Project, baked: false, cancellationToken).ConfigureAwait(false)
+            ? await GameLoader.OpenProjectAsync(options.Project, baked: options.App?.Baked == true, cancellationToken).ConfigureAwait(false)
             : null;
         // MCP's paths resolve from the launch Root the App writes under: the Project root, or a Game module's folder.
         var root = opened?.Root
             ?? (options.Project is { } module ? Path.GetDirectoryName(Path.GetFullPath(module)) : null)
             ?? Directory.GetCurrentDirectory();
-        var app = options.App ?? new McpAppInputs();
+        var app = options.App ?? new AppLaunchInputs();
 
         InProcessServing? serving = null;
         ProtocolClient client;
@@ -238,11 +186,11 @@ public sealed partial class McpServer
             serving = await InspectionTransport.ServeInProcessAsync(
                 new NativeAppHostOptions
                 {
-                    Launch = app.ToLaunchInputs(options.Project),
+                    Launch = app with { GamePath = options.Project },
                     ReadOnly = options.ReadOnly,
                     OnAppsChanged = () => server?.InvalidateDiscoverCache(),
                 },
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken: cancellationToken).ConfigureAwait(false);
             var inProcess = serving;
             client = new ProtocolClient(inProcess.Send, options.Timeout);
             connectApp = appId => new ProtocolClient(inProcess.Connect(appId), options.Timeout);
@@ -415,9 +363,9 @@ public sealed partial class McpServer
                     p["arguments"] is JsonObject args &&
                     TryGetString(args["method"], out var rpcMethod))
                 {
-                    var key = TryGetString(args["app"], out var appId) ? appId : string.Empty;
-                    return _discoverCache.TryGetValue(key, out var doc) &&
-                        TryGetDeclaredEffect(doc, rpcMethod, args["params"] as JsonObject, out var effect) &&
+                    var key = TryGetString(args["appId"], out var appId) ? appId : string.Empty;
+                    return _discoverCache.TryGetValue(key, out var known) &&
+                        TryGetDeclaredEffect(known.Document, rpcMethod, args["params"] as JsonObject, out var effect) &&
                         effect == InspectionEffect.Read;
                 }
             }
@@ -712,15 +660,19 @@ public sealed partial class McpServer
         }
     }
 
-    private async Task<JsonObject?> GetDiscoverAsync(string? appId, ProtocolClient client, CancellationToken ct)
+    /// <summary>The methods the App has now: the cached document only while the same App instance runs.</summary>
+    private async Task<JsonObject?> GetDiscoverAsync(string? appId, ProtocolClient client, CancellationToken ct, bool refresh = false)
     {
         var key = appId ?? string.Empty;
-        if (_discoverCache.TryGetValue(key, out var cached))
-            return cached;
+        // The instance is read first: an App rebuilt before the document arrives is then asked again by the next call.
+        var info = await client.CallAsync("app.info", null, ct).ConfigureAwait(false) as JsonObject;
+        var instance = OptionalString(info?["instance"]);
+        if (!refresh && _discoverCache.TryGetValue(key, out var cached) && cached.Instance == instance)
+            return cached.Document;
 
         var doc = await client.CallAsync("rpc.discover", null, ct).ConfigureAwait(false) as JsonObject;
         if (doc is not null)
-            _discoverCache[key] = doc;
+            _discoverCache[key] = new Discovered(instance, doc);
         return doc;
     }
 
@@ -732,7 +684,13 @@ public sealed partial class McpServer
         CancellationToken ct)
     {
         var doc = await GetDiscoverAsync(appId, client, ct).ConfigureAwait(false);
-        if (!TryGetDeclaredEffect(doc, method, parameters, out var effect) || effect == InspectionEffect.Read)
+        if (!TryGetDeclaredEffect(doc, method, parameters, out var effect))
+        {
+            doc = await GetDiscoverAsync(appId, client, ct, refresh: true).ConfigureAwait(false);
+            if (!TryGetDeclaredEffect(doc, method, parameters, out effect))
+                throw IcicleError.UnknownMethod(method, MethodNames(doc));
+        }
+        if (effect == InspectionEffect.Read)
             return;
 
         throw new IcicleError(
@@ -776,9 +734,11 @@ public sealed partial class McpServer
             effect = InspectionEffectExtensions.CallEffect(declared, writeParams, parameters);
             return true;
         }
-        // Unknown methods pass through so the App's error reports close matches.
         return false;
     }
+
+    private static IEnumerable<string> MethodNames(JsonObject? doc) =>
+        (doc?["methods"] as JsonArray ?? []).Select(static m => OptionalString(m?["name"])).OfType<string>();
 
     private async Task<JsonObject> HandleRunAsync(JsonObject args, CancellationToken ct)
     {
@@ -818,8 +778,8 @@ public sealed partial class McpServer
             frames = (int)f;
         }
 
-        var app = _options.App ?? new McpAppInputs();
-        var seed = app.Seed ?? 0u;
+        var app = _options.App ?? new AppLaunchInputs();
+        var seed = app.Seed;
         if (args.TryGetPropertyValue("seed", out var seedNode) && seedNode is not null)
         {
             if (!TryGetInt64(seedNode, out var s) || s < 0 || s > uint.MaxValue)
@@ -837,7 +797,7 @@ public sealed partial class McpServer
 
         var scene = OptionalString(args["scene"]) ?? app.ScenePath;
 
-        var mode = app.Mode ?? AppMode.Play;
+        var mode = app.Mode;
         if (args.TryGetPropertyValue("mode", out var modeNode) && modeNode is not null)
         {
             if (!TryGetString(modeNode, out var modeStr) || modeStr is not ("edit" or "play"))
@@ -847,7 +807,7 @@ public sealed partial class McpServer
 
         var runOptions = new RunOptions
         {
-            Launch = app.ToLaunchInputs(_options.Project) with { ScenePath = scene, Seed = seed, Mode = mode },
+            Launch = app with { GamePath = _options.Project, ScenePath = scene, Seed = seed, Mode = mode },
             Script = script,
             Frames = frames,
             Dt = dt,

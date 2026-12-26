@@ -24,11 +24,7 @@ public sealed class PackageGraphTests
         ["Icicle.Host.Native"] = ["Icicle.Core", "Icicle.Generators", "Icicle.IO", "Icicle.Gpu", "Icicle.Render", "Icicle.WebGpu.Native"],
         ["Icicle.Host.Desktop"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Host.Native", "Icicle.Render", "Icicle.Text", "Icicle.WebGpu.Native"],
         ["Icicle.Host.Browser"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Text"],
-        ["Icicle.Mcp"] =
-        [
-            "Icicle.Core", "Icicle.Gpu", "Icicle.Text", "Icicle.Render",
-            "Icicle.Importers", "Icicle.Audio", "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.UI", "Icicle.Host.Native",
-        ],
+        ["Icicle.Mcp"] = ["Icicle.Core", "Icicle.Host.Native"],
         ["Icicle.Cli"] =
         [
             "Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Audio",
