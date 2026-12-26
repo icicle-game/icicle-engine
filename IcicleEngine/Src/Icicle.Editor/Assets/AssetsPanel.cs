@@ -633,17 +633,7 @@ public sealed partial class AssetsPanel : IEditorPanel
                 if (targets.Count == 0)
                     throw new InvalidOperationException("Requires at least one asset path to duplicate.");
                 var copies = new List<string>(targets.Count);
-                foreach (var from in targets)
-                {
-                    var to = FreePath(from);
-                    await ctx.CallAsync(PanelCatalog.EditedApp, "asset.copy", new JsonObject
-                    {
-                        ["from"] = from,
-                        ["to"] = to,
-                    });
-                    await _assets.RelistAsync();
-                    copies.Add(to);
-                }
+                foreach (var from in targets) copies.Add(await _assets.DuplicateAsync(from));
                 Select(SelectionOps.Of(copies, comparer: StringComparer.Ordinal));
                 return new JsonObject { ["paths"] = JsonUtil.StringArray(copies) };
             })

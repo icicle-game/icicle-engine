@@ -897,11 +897,13 @@ public sealed class AssetsPanelTests
         {
             rig.Files.SetText(unknown, mine);
             var before = rig.Text(known);
-            Assert.Equal(made, (await rig.RunAsync(command, args))!["path"]!.GetValue<string>());
+            var answer = (await rig.RunAsync(command, args))!;
+            Assert.Equal(made, (answer["path"] ?? answer["paths"]![0])!.GetValue<string>());
             Assert.Equal((before, mine), (rig.Text(known), rig.Text(unknown)));
             Assert.Contains(made, rig.Assets.Paths);
         }
         await MakeAsync("assets.new-material", new() { ["name"] = "new-2", ["folder"] = "assets" }, "assets/new-2.material", "assets/new-3.material", "assets/new-4.material");
+        await MakeAsync("assets.duplicate", new() { ["paths"] = new JsonArray("assets/new-2.material") }, "assets/new-4.material", "assets/new-5.material", "assets/new-6.material");
         await MakeAsync("vfx.new", new() { ["name"] = "new-2", ["folder"] = "assets" }, "assets/new-2.vfx", "assets/new-3.vfx", "assets/new-4.vfx");
         await MakeAsync("animgraph.new", new() { ["path"] = "assets/new-2.animgraph" }, "assets/new-2.animgraph", "assets/new-3.animgraph", "assets/new-4.animgraph");
         await MakeAsync("timeline.make-editable", null, "models/hero-Wave.anim", "models/hero-Wave-2.anim", "models/hero-Wave-3.anim");
