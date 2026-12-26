@@ -431,12 +431,11 @@ public sealed class InspectorPanelTests
     [InlineData("assets/sky.hdr", "icicle.envMap:assets/sky.hdr", null)]
     public async Task ATextureIsShownWithTheSizeOfItsFile(string path, string reference, string? size)
     {
-        static byte[] Picture(int width, int height) => CorePanelTestHarness.EncodeRgbaPng(width, height, new byte[4 * width * height]);
         await using var rig = await Rig.StartAsync(new() { [path] = "" });
         if (size is not null) rig.App.Files.SetBytes(path, Picture(300, 150));
         // The engine draws a Texture once it is loaded, and never larger than asked for.
         rig.App.Faked["render.thumbnail"] = _ => size is null || rig.App.World().GetObjectResource(AssetStore.Resource)!.GetInfo(reference)?.State == AssetState.Ready
-            ? new JsonObject { ["preview"] = new JsonObject { ["base64"] = Convert.ToBase64String(Picture(4, 2)) }, ["pixelHash"] = "p1" }
+            ? Drawn()
             : throw new IcicleError(IcicleErrorCodes.BadState, "still loading");
 
         rig.Asset = path;
@@ -446,6 +445,29 @@ public sealed class InspectorPanelTests
         Assert.Equal(size, rig.App.Tree.FindKey("texture-size")?.Node.Text!.PlainText);
         Assert.Equal(reference, rig.App.Sent("render.thumbnail")[^1]["ref"]!.GetValue<string>());
     }
+
+    [Fact]
+    public async Task TheSizeOfATextureThatCouldNotBeReadIsReadAgain()
+    {
+        await using var rig = await Rig.StartAsync(new() { ["assets/tex.png"] = "" });
+        rig.App.Files.SetBytes("assets/tex.png", Picture(300, 150));
+        rig.App.Faked["render.thumbnail"] = static _ => Drawn();
+        rig.App.Refused = "asset.info";
+        rig.Asset = "assets/tex.png";
+        await rig.App.UntilAsync(() => rig.App.Tree.FindKey("texture-preview") is not null);
+        await rig.App.SettleAsync();
+        Assert.Null(rig.App.Tree.FindKey("texture-size"));
+
+        rig.App.Refused = null;
+        rig.Panel.Invalidate();
+        await rig.App.SettleAsync();
+        Assert.Equal("300 × 150", rig.App.Tree.FindKey("texture-size")?.Node.Text!.PlainText);
+    }
+
+    private static byte[] Picture(int width, int height) => CorePanelTestHarness.EncodeRgbaPng(width, height, new byte[4 * width * height]);
+
+    private static JsonObject Drawn() =>
+        new() { ["preview"] = new JsonObject { ["base64"] = Convert.ToBase64String(Picture(4, 2)) }, ["pixelHash"] = "p1" };
 
     [Fact]
     public async Task InspectorFrameWithAnUnchangedLargeSelectionDoesNotAllocatePerSelectedId()
@@ -709,11 +731,7 @@ public sealed class InspectorPanelTests
     public async Task APartOfASubSceneIsReadOnly()
     {
         await using var rig = await Rig.StartAsync();
-        await rig.App.SpawnAsync("zone", new JsonObject
-        {
-            ["icicle.Transform"] = new JsonObject(),
-            ["icicle.SubScene"] = new JsonObject { ["scene"] = $"icicle.scene:{Lamp}", ["pin"] = true },
-        });
+        await SpawnZoneAsync(rig);
         await rig.App.UntilAsync(() => rig.App.Main.LastIndex!.EntityOf("zone/lamp") is not null);
 
         await rig.SelectAsync("zone/lamp");
@@ -721,6 +739,29 @@ public sealed class InspectorPanelTests
         Assert.Null(rig.App.Tree.FindKey("add-component"));
         Assert.False((await rig.App.TryAsync("inspector.revert-override")).Ok);
     }
+
+    [Fact]
+    public async Task APartOfASubSceneIsReadOnlyOnceTheHierarchyIsKnown()
+    {
+        await using var rig = await Rig.StartAsync();
+        var hierarchy = new TaskCompletionSource();
+        rig.App.Hold = ("world.hierarchy", hierarchy.Task);
+        await SpawnZoneAsync(rig);
+        await rig.App.UntilAsync(() => rig.App.World().FindBySceneId("zone/lamp") is not null);
+        await rig.SelectAsync("zone/lamp");
+        Assert.False(rig.IntensityIsReadOnly);
+
+        rig.App.Hold = null;
+        hierarchy.SetResult();
+        await rig.App.SettleAsync();
+        Assert.True(rig.IntensityIsReadOnly);
+    }
+
+    private static Task SpawnZoneAsync(Rig rig) => rig.App.SpawnAsync("zone", new JsonObject
+    {
+        ["icicle.Transform"] = new JsonObject(),
+        ["icicle.SubScene"] = new JsonObject { ["scene"] = $"icicle.scene:{Lamp}", ["pin"] = true },
+    });
 
     [Fact]
     public async Task OfSeveralSelectedOnlyThePartsOfInstancesAreRevertedAndWritten()
