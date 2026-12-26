@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
@@ -497,11 +498,31 @@ public sealed record BrokenAssetRef(string File, string Ref, string Reason);
 /// <summary>High-level authoring helpers: read document, broken refs, configure, move, copy, delete, and extract.</summary>
 public static class AssetAuthoring
 {
-    public static async Task<JsonObject> ReadDocumentAsync(AssetStore store, string path)
+    /// <summary>The Asset Path of a file that a param <paramref name="key"/> gives by its path or its Asset Id.</summary>
+    public static string FilePath(AssetStore store, string given, string key = "path")
     {
-        var bytes = await store.ReadFileAsync(path).ConfigureAwait(false);
-        var text = Encoding.UTF8.GetString(bytes);
-        return TomlParser.Parse(AssetId.WithoutAssetId(text));
+        string path;
+        try { path = AssetPath.Normalize(given); }
+        catch (ArgumentOutOfRangeException ex) { throw IcicleError.InvalidParams(key, $"is invalid: {ex.Message}"); }
+        if (path.Contains('#')) throw IcicleError.InvalidParams(key, "names an Asset inside a file, not a file");
+        return AssetId.IsValid(path) ? store.Index.PathOf(path) ?? throw IcicleError.UnknownName("Asset Id", path, [], key) : path;
+    }
+
+    /// <summary>Reads a document: TOML without its Asset Id line, or a <c>.json</c> file.</summary>
+    public static async Task<JsonNode?> ReadDocumentAsync(AssetStore store, string path, CancellationToken cancellationToken = default)
+    {
+        var isJson = AssetId.EndsIn(path, ".json");
+        if (!isJson && !store.IsToml(path))
+            throw IcicleError.InvalidParams("path", "is not a document: no authored Asset, Import Settings, .toml or .json file");
+        var text = Encoding.UTF8.GetString(await store.ReadFileAsync(path, cancellationToken).ConfigureAwait(false));
+        try
+        {
+            return isJson ? JsonNode.Parse(text) : TomlParser.Parse(AssetId.WithoutAssetId(text));
+        }
+        catch (Exception ex) when (ex is JsonException or TomlSyntaxError)
+        {
+            throw new IcicleError(IcicleErrorCodes.BadState, $"Cannot read \"{path}\": {ex.Message}");
+        }
     }
 
     public static async Task<IReadOnlyList<BrokenAssetRef>> FindBrokenRefsAsync(AssetStore store)
@@ -514,7 +535,7 @@ public static class AssetAuthoring
         foreach (var file in files)
         {
             if (!AssetId.MayHoldAssetId(file, store.AuthoredEndings)) continue;
-            JsonObject doc;
+            JsonNode? doc;
             try
             {
                 doc = await ReadDocumentAsync(store, file).ConfigureAwait(false);

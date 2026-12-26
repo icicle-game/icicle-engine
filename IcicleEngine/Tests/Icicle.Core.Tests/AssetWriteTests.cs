@@ -12,8 +12,11 @@ public sealed class AssetWriteTests
 
     private static readonly AssetKindDefinition Material = AssetKindDefinition.DefineSync(
         "game.material",
-        static (bytes, _) => Encoding.UTF8.GetString(bytes),
+        static (bytes, _) => Encoding.UTF8.GetString(bytes) is var text && text.Contains("\"none\"", StringComparison.Ordinal)
+            ? throw new FormatException("needs a color")
+            : text,
         extensions: [".mat"],
+        look: new AssetLook("Paint", "brush", "material"),
         author: static (json, _) => Encoding.UTF8.GetBytes(TomlEmitter.Emit(json as JsonObject ?? [])));
 
     // Imports to the text of the file, its Import Settings and the file it reads beside it.
@@ -23,6 +26,8 @@ public sealed class AssetWriteTests
         extensions: [".model"],
         produces: ["game.mesh", "game.material"],
         defaults: new JsonObject { ["scale"] = 1.0 },
+        look: new AssetLook("Model", "cube", "mesh"),
+        kindOf: static sub => sub == "mesh" ? "game.mesh" : "game.material",
         remap: static (sub, newRef) => new JsonObject { ["remap"] = new JsonObject { [sub] = newRef } },
         importAsync: static async ctx =>
         {
@@ -35,7 +40,7 @@ public sealed class AssetWriteTests
             };
         });
 
-    private static async Task<(App App, ProtocolClient Client, MemoryAssetSource Files)> StartAsync(bool assignIds = false)
+    internal static async Task<(App App, ProtocolClient Client, MemoryAssetSource Files)> StartAsync(bool assignIds = false, params IRegistrable[] more)
     {
         var files = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
         {
@@ -54,6 +59,7 @@ public sealed class AssetWriteTests
                     AssetKindDefinition.DefineSync("game.mesh", static (bytes, _) => Encoding.UTF8.GetString(bytes)),
                     Model,
                     files,
+                    .. more,
                 ]),
             ],
             Host: new EditHost(assignIds)));
@@ -70,13 +76,13 @@ public sealed class AssetWriteTests
         public bool AssignIds => assignIds;
     }
 
-    private static string Text(MemoryAssetSource files, string path)
+    internal static string Text(MemoryAssetSource files, string path)
     {
         Assert.True(files.TryGetText(path, out var text), $"There is no \"{path}\".");
         return text;
     }
 
-    private static async Task<JsonObject> CallAsync(ProtocolClient client, string method, JsonObject args) =>
+    internal static async Task<JsonObject> CallAsync(ProtocolClient client, string method, JsonObject args) =>
         (await client.CallAsync(method, args))!.AsObject();
 
     private static async Task AssertConflictAsync(ProtocolClient client, string method, JsonObject args)
@@ -85,7 +91,7 @@ public sealed class AssetWriteTests
         Assert.Equal(IcicleErrorCodes.Conflict, err.Code);
     }
 
-    private static async Task<uint> LoadedAsync(App app, string reference)
+    internal static async Task<uint> LoadedAsync(App app, string reference)
     {
         var handle = app.Assets.Load(reference);
         await app.Assets.SettledAsync();
@@ -162,7 +168,7 @@ public sealed class AssetWriteTests
         var (app, client, _) = await StartAsync();
         await using var __ = app;
         var handle = await LoadedAsync(app, "game.material:m111111111");
-        app.Assets.PreviewJson("game.material:m111111111", new JsonObject { ["color"] = "yellow" });
+        await app.Assets.PreviewJsonAsync("game.material:m111111111", new JsonObject { ["color"] = "yellow" });
 
         var written = await CallAsync(client, "asset.write", new() { ["path"] = "assets/red.mat", ["json"] = new JsonObject { ["color"] = "blue" } });
 
