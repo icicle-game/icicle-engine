@@ -215,10 +215,7 @@ public sealed class FoundationAndProtocolTests
         }, "async.op");
 
         gate.SetResult();
-        // Wait briefly for TaskCompletionSource continuation to be posted onto the pump queue.
-        var deadline = DateTime.UtcNow.AddSeconds(2);
-        while (pump.PendingContinuations == 0 && DateTime.UtcNow < deadline)
-            await Task.Delay(5);
+        await WaitUntilAsync(() => pump.PendingContinuations > 0);
 
         Assert.Equal(-1, continuationThread);
         var drainThread = Environment.CurrentManagedThreadId;

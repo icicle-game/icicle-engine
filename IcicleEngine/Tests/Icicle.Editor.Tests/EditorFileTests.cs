@@ -259,7 +259,7 @@ public sealed class EditorFileTests
         Assert.Equal(["a", "b"], owner.Disk.Names);
 
         owner.Add("c");
-        for (var i = 0; i < 500 && owner.Disk.Names.Length < 3; i++) await Task.Delay(10);
+        await WaitUntilAsync(() => owner.Disk.Names.Length == 3);
         Assert.Equal(["a", "b", "c"], owner.Disk.Names);
     }
 }

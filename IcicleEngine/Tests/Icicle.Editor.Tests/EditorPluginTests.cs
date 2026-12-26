@@ -641,8 +641,7 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
             bool Applying() => apps.Sent("world.apply").Count > 0;
             var created = RpcAsync(raw, EditorRpcMethods.RunCommand, new JsonObject { ["id"] = "entity.create-empty" });
             StepAndLayout(app, 1);
-            await WaitForAsync(() => !Applying());
-            Assert.True(Applying());
+            await WaitUntilAsync(Applying);
             surface.Tree.Build();
 
             AnswerOnAnotherThread(apply.SetResult);
@@ -671,12 +670,6 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
     {
         var server = new InspectionServer(app);
         return (msg, _) => server.HandleMessageAsync(msg);
-    }
-
-    private static async Task WaitForAsync(Func<bool> pending)
-    {
-        for (var i = 0; i < 100 && pending(); i++)
-            await Task.Delay(10);
     }
 
     [Fact]

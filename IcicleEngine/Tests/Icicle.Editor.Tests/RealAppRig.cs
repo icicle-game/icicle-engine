@@ -336,7 +336,7 @@ internal sealed class RealAppRig : IAsyncDisposable
     /// <summary>Runs Editor frames, and the Apps with them, until <paramref name="met"/>.</summary>
     public async Task UntilAsync(Func<bool> met)
     {
-        var deadline = Environment.TickCount64 + 10_000;
+        var deadline = Environment.TickCount64 + GiveUpMs;
         while (true)
         {
             await FrameAsync();

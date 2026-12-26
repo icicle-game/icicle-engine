@@ -5,7 +5,7 @@ namespace Icicle.Tests;
 internal static class TestWait
 {
     // Only so that a test that will never pass ends: a loaded machine must not reach it.
-    private const int GiveUpMs = 60_000;
+    public const int GiveUpMs = 60_000;
 
     /// <summary>Waits until <paramref name="condition"/> holds, looking again and again.</summary>
     public static async Task WaitUntilAsync(Func<bool> condition, [CallerArgumentExpression(nameof(condition))] string what = "")
