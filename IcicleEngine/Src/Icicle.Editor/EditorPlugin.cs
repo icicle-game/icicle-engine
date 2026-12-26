@@ -387,7 +387,7 @@ public static class EditorPlugin
                     RebuildShell();
                 },
                 Surface: () => _ui,
-                Reverted: field => SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field))),
+                Reverted: TellReverted,
                 LabelPercent: 38.0,
                 MinLabelWidth: 108.0,
                 MaxLabelWidth: 168.0));
@@ -428,7 +428,8 @@ public static class EditorPlugin
                     _themeEditor?.Invalidate();
                     RebuildShell();
                 },
-                Surface: () => _ui));
+                Surface: () => _ui,
+                Reverted: TellReverted));
             _themeEditor = new ThemeEditorPanel(new ThemeEditorHost(
                 Fields: themeFields,
                 Theme: () => _appearance.Theme,
@@ -451,7 +452,7 @@ public static class EditorPlugin
                         RebuildShell();
                     },
                     Surface: () => _ui,
-                    Reverted: field => SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field))))),
+                    Reverted: TellReverted)),
                 Menus: _menus,
                 Surface: () => _ui,
                 Run: (id, source) => _pump.TrackOnPump(_registry.RunAsync(id, null, source, interactive: true), $"cmd:{id}"),
@@ -478,7 +479,7 @@ public static class EditorPlugin
                         RebuildShell();
                     },
                     Surface: () => _ui,
-                    Reverted: field => SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field))))),
+                    Reverted: TellReverted)),
                 Menus: _menus,
                 Surface: () => _ui,
                 Run: (id, source) => _pump.TrackOnPump(_registry.RunAsync(id, null, source, interactive: true), $"cmd:{id}"),
@@ -1456,6 +1457,9 @@ public static class EditorPlugin
             _panels.Configure(settings);
         }
 
+        private void TellReverted(string field) =>
+            SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field)));
+
         private void CommitField()
         {
             if (_committing || _ui is null) return;
@@ -1475,6 +1479,8 @@ public static class EditorPlugin
 
         private async Task MoveToAsync(Func<Task<OpenedProject?>> swap)
         {
+            // Text being typed belongs to the Project that is left, never to the next one.
+            _ui?.Focus(null);
             await CancelGesturesAsync();
             _moving = true;
             OpenedProject? next;

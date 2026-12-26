@@ -58,14 +58,17 @@ public static class NumberFieldMath
     }
 
     /// <summary>
-    /// Steps <paramref name="value"/> by one Up (+1) or Down (-1) increment at the 120 px floor speed.
+    /// Steps <paramref name="value"/> by one Up (+1) or Down (-1) increment at the 120 px floor speed, an integer by at least 1.
     /// shortcut: keys step as the narrowest field scrubs; pass field width once key handlers measure it.
     /// </summary>
     public static double StepValue(NumberSpec spec, double value, int direction, InputModifier modifiers)
     {
         ArgumentNullException.ThrowIfNull(spec);
         var sign = direction >= 0 ? 1.0 : -1.0;
-        var speed = ScrubSpeed(spec, 120.0, value) * ModifierFactor(modifiers);
+        var speed = ScrubSpeed(spec, 120.0, value);
+        if (spec.Integer) speed = Math.Max(1.0, speed);
+        speed *= ModifierFactor(modifiers);
+        if (spec.Integer) speed = Math.Max(1.0, speed);
         return Settle(spec, value + sign * speed, speed);
     }
 

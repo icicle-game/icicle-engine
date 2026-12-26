@@ -201,7 +201,8 @@ public sealed partial class InspectorPanel : IEditorPanel
     private bool _scaleLock;
     private double _keyBurst = KeyBurstTracker.DefaultWindowMs;
     private CopiedComponent? _copied;
-    private string? _nameDraft;
+    // The name an Entity is being given, shown until the App has renamed it or refused.
+    private (string From, string To)? _renaming;
     private string? _addFromNodeId;
     private EntityIndex? _seenIndex;
     private int _version;
@@ -269,6 +270,8 @@ public sealed partial class InspectorPanel : IEditorPanel
         }
         if (_locked?.Entities is { } le)
             _locked = new LockTarget(follow(le), null);
+        // Renamed is still the same Entity, so an edit under way goes on.
+        if (_frameTarget.Selection is { } shown) _frameTarget.Selection = follow(shown);
         Invalidate();
     }
 
@@ -276,7 +279,6 @@ public sealed partial class InspectorPanel : IEditorPanel
     {
         _locked = null;
         _mainLock = null;
-        _nameDraft = null;
         _stale = true;
         Invalidate();
         return Task.CompletedTask;
@@ -318,6 +320,7 @@ public sealed partial class InspectorPanel : IEditorPanel
         var world = _options.World();
         if (!ReferenceEquals(world, _inspectedApp))
         {
+            EndFieldEdit();
             var was = _locked;
             _locked = (ReferenceEquals(world, _options.Main) ? _mainLock : null) ?? LockElsewhere(_locked);
             _mainLock = ReferenceEquals(world, _options.Main) ? null : was;
@@ -988,9 +991,13 @@ public sealed partial class InspectorPanel : IEditorPanel
         if (lastSel is not null && string.Equals(asset, lastAsset, StringComparison.Ordinal) && locked == lastLocked &&
             (ReferenceEquals(sel, lastSel) || sel.SequenceEquals(lastSel, StringComparer.Ordinal)))
             return;
+        EndFieldEdit();
         _frameTarget = (asset, sel, locked);
         Invalidate();
     }
+
+    // While the fields still stand for what the text was typed for.
+    private void EndFieldEdit() => _options.Surface()?.EndText(PanelIds.Inspector);
 
     private string? InspectedAsset() =>
         _locked is not null ? _locked.Asset : _options.Asset();
@@ -1409,7 +1416,7 @@ public sealed partial class InspectorPanel : IEditorPanel
             return matTask;
         }
 
-        var world = _options.World();
+        var world = _inspectedApp ?? _options.World();
         var ids = OwnerIds(bound.Owner);
         var worldTarget = new DelegateFieldTarget<JsonNode?, Dictionary<string, JsonNode?>, JsonArray>(
             key: bound.Key,
@@ -1926,13 +1933,6 @@ public sealed partial class InspectorPanel : IEditorPanel
         var mergedHidden = InspectorSchema.Merge(visStates);
         var allHidden = !mergedHidden.IsMixed && JsonNodeHelpers.TryGetBool(mergedHidden.Uniform, out var hb) && hb;
 
-        void CommitRename(string text)
-        {
-            _nameDraft = null;
-            if (single is null || string.Equals(text, single, StringComparison.Ordinal)) return;
-            EditorAsync.Track(RenameEntityAsync(single, text), "inspector.rename");
-        }
-
         var kids = new List<UiNode>(3)
         {
             EditorControls.IconNode("icon", Icons.EntityIcon(firstComps), t.Size.Icon,
@@ -1945,15 +1945,14 @@ public sealed partial class InspectorPanel : IEditorPanel
                     Name = msg.Get(I18nKeys.InspectorName),
                     TextInput = new UiTextInput
                     {
-                        Value = single,
+                        Value = _renaming is { } now && string.Equals(now.From, single, StringComparison.Ordinal) ? now.To : single,
                         Style = EditorControls.TextStyleOf(t.Type.Body),
                         SelectionColor = t.Color.Selection.Focused,
-                        OnChange = text => _nameDraft = text,
-                        OnSubmit = CommitRename,
-                    },
-                    OnBlur = () =>
-                    {
-                        if (_nameDraft is not null) CommitRename(_nameDraft);
+                        OnCommit = text =>
+                        {
+                            EditorAsync.Track(RenameEntityAsync(single, text), "inspector.rename");
+                            return true;
+                        },
                     },
                     Style = new UiStyle
                     {
@@ -2039,11 +2038,15 @@ public sealed partial class InspectorPanel : IEditorPanel
     private async Task RenameEntityAsync(string from, string to)
     {
         if (_registry is null) return;
+        _renaming = (from, to);
+        Invalidate();
         var outcome = await _registry.RunAsync(
             "entity.rename",
             new JsonObject { ["entity"] = from, ["name"] = to },
             CommandSource.Button,
             interactive: false);
+        _renaming = null;
+        Invalidate();
         if (!outcome.Ok) return;
         _writes++;
         if (_data.TryGetValue(from, out var was)) _data[to] = was;

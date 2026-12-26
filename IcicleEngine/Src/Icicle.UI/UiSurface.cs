@@ -392,6 +392,12 @@ public sealed class UiSurface
         _text.Submit();
     }
 
+    /// <summary>Ends the text edit under way in <paramref name="panel"/> as leaving the field does; the field keeps the focus.</summary>
+    public void EndText(string panel)
+    {
+        if (_text is not null && string.Equals(FocusedPanel(), panel, StringComparison.Ordinal)) LeaveText();
+    }
+
     /// <summary>Visual text for a text input node, including inline IME preedit when composing.</summary>
     public string DisplayTextFor(LaidOutUiNode entry)
     {
@@ -1460,8 +1466,10 @@ public sealed class UiSurface
 
     private void LeaveText()
     {
-        _text?.End();
+        // Forgotten first: what the edit commits may move the focus or end the text itself.
+        var text = _text;
         _text = null;
+        text?.End();
     }
 
     private void Leave()
@@ -1505,7 +1513,7 @@ public sealed class UiSurface
         var focused = _focusedId is null ? null : Tree.FindLayout(_focusedId);
         if (focused is null) Leave();
         else if (focused.Node.TextInput is null) LeaveText();
-        else if (_text is not null) _text.PlaceIme(ifMoved: true);
+        else if (_text is not null) _text.Follow(focused);
         else EnterText(focused);
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -1834,6 +1842,9 @@ public sealed class UiSurface
         var overlays = Overlays();
         if (e.Key == "Escape" && overlays.Count > 0 && !(_text?.State.ImeComposing ?? false))
         {
+            // The overlay takes its field with it, and Escape commits nothing.
+            if (_text is not null && Tree.FindLayout(_text.Id) is { } edited && string.Equals(RootOf(edited).Id, overlays[^1].Id, StringComparison.Ordinal))
+                _text.CancelEdit();
             overlays[^1].Node.Portal?.OnDismiss?.Invoke(UiDismissReason.Escape);
             return true;
         }

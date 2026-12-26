@@ -238,6 +238,21 @@ public sealed record UiTextInput
     public Action<string>? OnChange { get; init; }
     public Action<string>? OnSubmit { get; init; }
     public Action? OnEscape { get; init; }
+
+    /// <summary>
+    /// Makes the field an inline edit: what is typed is a draft that lasts only as long as the edit. Enter, Tab, a click
+    /// elsewhere, <see cref="UiSurface.EndText"/> and the field going away hand over a draft that differs from
+    /// <see cref="Value"/>; Escape drops it. Answers <see langword="false"/> for text that is no good value: Enter then
+    /// leaves it in the field, and leaving drops it and calls <see cref="OnReverted"/>.
+    /// </summary>
+    public Func<string, bool>? OnCommit { get; init; }
+    public Action? OnReverted { get; init; }
+
+    /// <summary>
+    /// The inline edit is over; told <see langword="true"/> when a key ended it, so the focus is still on the field and
+    /// stays there. Without this, Escape also leaves the field.
+    /// </summary>
+    public Action<bool>? OnEnded { get; init; }
 }
 
 public enum UiDropEffect : byte
@@ -3103,7 +3118,10 @@ public sealed class UiTree
             ?? DiffValue(a.SelectOnFocus, b.SelectOnFocus, "selectOnFocus")
             ?? DiffDelegate(a.OnChange, b.OnChange, "onChange")
             ?? DiffDelegate(a.OnSubmit, b.OnSubmit, "onSubmit")
-            ?? DiffDelegate(a.OnEscape, b.OnEscape, "onEscape");
+            ?? DiffDelegate(a.OnEscape, b.OnEscape, "onEscape")
+            ?? DiffDelegate(a.OnCommit, b.OnCommit, "onCommit")
+            ?? DiffDelegate(a.OnReverted, b.OnReverted, "onReverted")
+            ?? DiffDelegate(a.OnEnded, b.OnEnded, "onEnded");
     }
 
     private static string? DiffImage(UiImage? a, UiImage? b)

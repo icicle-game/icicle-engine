@@ -218,7 +218,7 @@ dt 取帧时钟并钳到 ≤ 1/15 s；游戏 UI 用 App 的 Step dt，保持确�
 - **焦点可见**：记录输入方式。Tab、方向键、F6、首字母跳转和由快捷键触发的焦点移动记为键盘；任何指针按下记为指针。只有键盘方式下才画焦点环（`variants.focusVisible` 与 `outline`）；文本框聚焦时不论方式都画，与浏览器的 `:focus-visible` 一致。
 - **键盘路由**：焦点节点起冒泡 `onKeyDown` → 焦点所在 Panel 的快捷键作用域 → 全局 Editor Command 键位。文本框先消费可打印字符和编辑组合键（文本框里的 Ctrl+Z 是文本撤销，不是场景撤销）。键位表本身归 Editor Command。
 - **Tooltip**：悬停带 `tooltip` 的节点 `delay.tooltip` 后出现，"已热"时 `delay.tooltipWarm`（ADR-0060）；键盘焦点可见地停留同样时长也出现；指针按下、离开或滚动即消失；放在 `tooltip` 层，默认 `bottom`、翻转与平移规则同 Portal。
-- **文本编辑模型**：选区、按字素簇（`Intl.Segmenter`）移动与删除、Ctrl/Alt 按词移动、双击选词、三击全选、剪贴板（`HostInput.readClipboard` / `writeClipboard`）、每个文本框自己的撤销栈（连续键入 1 s 内合并）；IME 候选窗按光标矩形上报，预编辑文字计入光标位置。原生 GLFW 下的 IME 预编辑另由「文本输入与 IME」决定。
+- **文本编辑模型**：选区、按字素簇（`Intl.Segmenter`）移动与删除、Ctrl/Alt 按词移动、双击选词、三击全选、剪贴板（`HostInput.readClipboard` / `writeClipboard`）、每个文本框自己的撤销栈（连续键入 1 s 内合并）；IME 候选窗按光标矩形上报，预编辑文字计入光标位置。给了 `OnCommit` 的文本框是**行内编辑**：键入的是草稿，Enter、Tab、点别处或节点消失时交给最后一次布局时的 `OnCommit`，Esc（包括关掉所在的浮层）丢弃它；没给的文本框每次键入都经 `OnChange` 归调用者。原生 GLFW 下的 IME 预编辑另由「文本输入与 IME」决定。
 - **光标形状**：取悬停路径上最近的 `cursor`，拖动或捕获期间取捕获节点的。
 
 ## 游戏 UI
