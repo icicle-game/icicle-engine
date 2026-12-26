@@ -379,7 +379,7 @@ public sealed class AssetRefsTests
                 good = ["game.material:b111111111", "game.material:h222222222#body", "game.mesh:h222222222#mesh"]
                 bad = [
                     "game.paint:b111111111", "game.material:assets/gone.mat", "game.material:h222222222#boddy",
-                    "game.material:h222222222#mesh", "game.mesh:b111111111", "game.material:assets/box.mat",
+                    "game.material:h222222222#mesh", "game.mesh:b111111111", "game.material:assets/box.mat", "game.mesh:h222222222",
                 ]
                 """;
             files["src/Game.cs"] = "Load(\"game.mesh:h222222222#mesh\");\nLoad(\"game.mesh:h222222222#mush\");\nLoad($\"game.mesh:h222222222#{name}\");\n";
@@ -401,6 +401,7 @@ public sealed class AssetRefsTests
             {"file":"assets/user.mat","ref":"game.material:h222222222#boddy","reason":"missing_asset","path":"assets/hero.model","candidates":["#body","#mesh"]}
             {"file":"assets/user.mat","ref":"game.material:h222222222#mesh","reason":"wrong_kind","path":"assets/hero.model"}
             {"file":"assets/user.mat","ref":"game.mesh:b111111111","reason":"wrong_kind","path":"assets/box.mat"}
+            {"file":"assets/user.mat","ref":"game.mesh:h222222222","reason":"missing_asset","path":"assets/hero.model","candidates":["#body","#mesh"]}
             {"file":"assets/user.mat","ref":"game.paint:b111111111","reason":"unknown_kind"}
             {"file":"project.icicle","ref":"icicle.scene:s999999999","reason":"unknown_id"}
             {"file":"src/Game.cs","line":2,"ref":"game.mesh:h222222222#mush","reason":"missing_asset","path":"assets/hero.model","candidates":["#body","#mesh"]}
@@ -425,7 +426,7 @@ public sealed class AssetRefsTests
                 Load("game.material:k666666666#tin/Bob's"
                     + rest);
                 Load($"game.material:k666666666#tin/{name}");
-                const string Tins = "game.material:k666666666#tin/";
+                const string Tins = "game.material:k666666666#tin/", Kit = "game.material:k666666666";
                 Apply("{\"paint\":\"game.material:k666666666#tin/Bob's Green\"}");
                 Load("game.material:k777777777");
 

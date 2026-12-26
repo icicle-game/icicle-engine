@@ -128,9 +128,8 @@ internal static partial class AssetRefScan
         // The kind of each Asset a source file makes, by name; null for a file whose import fails, which says so itself.
         var made = new Dictionary<string, Dictionary<string, string>?>(StringComparer.Ordinal);
 
-        async Task<Dictionary<string, string>?> MadeOfAsync(string file)
+        async Task<Dictionary<string, string>?> MadeOfAsync(string file, ImporterDefinition importer)
         {
-            if (store.FindImporterForFile(file) is not { } importer) return [];
             if (made.TryGetValue(file, out var known)) return known;
             var result = (await store.ImportFileAsync(file).ConfigureAwait(false))?.Result;
             return made[file] = result?.Assets.Keys.ToDictionary(static n => n, importer.ResolveKind, StringComparer.Ordinal);
@@ -149,16 +148,7 @@ internal static partial class AssetRefScan
                 return holders.Count > 1 ? Broken("duplicate_id", candidates: holders) : Broken("unknown_id", store.Index.LastPathOf(target));
             }
             if (!files.Contains(path)) return Broken("missing_file", path);
-            if (name.Length > 0)
-            {
-                if (await MadeOfAsync(path).ConfigureAwait(false) is { } assets)
-                {
-                    if (!assets.TryGetValue(name[1..], out var makes))
-                        return Broken("missing_asset", path, [.. assets.Keys.Where(static n => n.Length > 0).Select(static n => $"#{n}").Order(StringComparer.Ordinal)]);
-                    if (makes != kind) return Broken("wrong_kind", path);
-                }
-            }
-            else if (store.FindKindForFile(path) is { } owner)
+            if (name.Length == 0 && store.FindKindForFile(path) is { } owner)
             {
                 if (owner.Id != kind) return Broken("wrong_kind", path);
             }
@@ -166,7 +156,16 @@ internal static partial class AssetRefScan
             {
                 return Broken("missing_asset", path);
             }
-            else if (!importer.Produces.Contains(kind, StringComparer.Ordinal))
+            // Code may add the name to a reference without one.
+            else if ((line is not null && name.Length == 0) || await MadeOfAsync(path, importer).ConfigureAwait(false) is not { } assets)
+            {
+                if (!importer.Produces.Contains(kind, StringComparer.Ordinal)) return Broken("wrong_kind", path);
+            }
+            else if (!assets.TryGetValue(name.Length > 0 ? name[1..] : string.Empty, out var makes))
+            {
+                return Broken("missing_asset", path, [.. assets.Keys.Where(static n => n.Length > 0).Select(static n => $"#{n}").Order(StringComparer.Ordinal)]);
+            }
+            else if (makes != kind)
             {
                 return Broken("wrong_kind", path);
             }
