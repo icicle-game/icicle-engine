@@ -85,6 +85,8 @@ public sealed class SchemaAndVrmTests
         var parsedTiny = JsonNode.Parse("1e-29");
         Assert.Null(JsonSchemaValidator.Validate(parsedTiny, new JsonObject { ["minimum"] = 0 }));
         Assert.NotNull(JsonSchemaValidator.Validate(parsedTiny, new JsonObject { ["maximum"] = 0 }));
+        Assert.Null(JsonSchemaValidator.Validate(parsedTiny, new JsonObject { ["exclusiveMinimum"] = 0 }));
+        Assert.Equal("must be > 0", JsonSchemaValidator.Validate(JsonNode.Parse("0.0"), new JsonObject { ["exclusiveMinimum"] = 0 })?.Message);
     }
 
     [Fact]

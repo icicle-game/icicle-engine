@@ -293,6 +293,7 @@ public sealed class McpTests : IDisposable
         Assert.Equal(
             ["object", "string"],
             byName["icicle_run"]["inputSchema"]!["properties"]!["script"]!["type"]!.AsArray().Select(x => x!.GetValue<string>()).ToArray());
+        Assert.Equal(1.0 / 60.0, byName["icicle_run"]["inputSchema"]!["properties"]!["dt"]!["default"]!.GetValue<double>());
 
         var withoutProject = new McpServer(EchoClient(_ => new JsonObject()));
         var toolsWithout = (await SendAsync(withoutProject, 2, "tools/list"))["result"]!["tools"]!.AsArray();
