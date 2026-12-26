@@ -411,8 +411,8 @@ public sealed class BenchAndStressTests : IDisposable
             frame = 2
             call = "render.set_view_override"
             [steps.params]
-            transform = { translation = [0.0, 1.68, 32.0], rotation = [0.0549723, 0.0, 0.0, 0.9984879] }
-            projection = { kind = "perspective", near = 0.06, far = 1800.0, fovY = 1.05 }
+            override.transform = { translation = [0.0, 1.68, 32.0], rotation = [0.0549723, 0.0, 0.0, 0.9984879] }
+            override.projection = { kind = "perspective", near = 0.06, far = 1800.0, fovY = 1.05 }
             [[steps]]
             frame = 3
             call = "render.set_view_mode"
@@ -464,8 +464,8 @@ public sealed class BenchAndStressTests : IDisposable
             call = "render.set_view_override"
             [steps.params]
             window = "viewport"
-            transform = { translation = [0.0, 1.68, 32.0], rotation = [0.0549723, 0.0, 0.0, 0.9984879] }
-            projection = { kind = "perspective", near = 0.06, far = 1800.0, fovY = 1.05 }
+            override.transform = { translation = [0.0, 1.68, 32.0], rotation = [0.0549723, 0.0, 0.0, 0.9984879] }
+            override.projection = { kind = "perspective", near = 0.06, far = 1800.0, fovY = 1.05 }
             [[steps]]
             frame = 9
             call = "render.set_enabled"

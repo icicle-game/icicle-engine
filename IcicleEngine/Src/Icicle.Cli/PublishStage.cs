@@ -190,19 +190,19 @@ public static class PublishStage
 /// <summary>Prepared Project source scan, user <c>&lt;ProjectReference&gt;</c> list, and detected engine features shared by <see cref="Publish"/> and <see cref="Patch"/>.</summary>
 public sealed class PreparedProjectBuild
 {
+    private readonly GameSource _game;
+
     private PreparedProjectBuild(
         string projectDir,
         string repoRoot,
-        string codeDir,
-        string entryFull,
+        GameSource game,
         IReadOnlyList<string> sources,
         IReadOnlyList<string> userProjectRefs,
         PublishFeatures features)
     {
         ProjectDir = projectDir;
         RepoRoot = repoRoot;
-        CodeDir = codeDir;
-        EntryFull = entryFull;
+        _game = game;
         Sources = sources;
         UserProjectRefs = userProjectRefs;
         Features = features;
@@ -210,8 +210,7 @@ public sealed class PreparedProjectBuild
 
     public string ProjectDir { get; }
     public string RepoRoot { get; }
-    public string CodeDir { get; }
-    public string EntryFull { get; }
+    public string CodeDir => _game.CodeRoot;
     public IReadOnlyList<string> Sources { get; }
     public IReadOnlyList<string> UserProjectRefs { get; }
     public PublishFeatures Features { get; }
@@ -228,19 +227,20 @@ public sealed class PreparedProjectBuild
         ArgumentNullException.ThrowIfNull(opened);
         ArgumentException.ThrowIfNullOrEmpty(repoRoot);
 
-        var codeDir = Path.Combine(projectDir, opened.Manifest.CodeDir);
         var entryRel = await opened.GetGamePathAsync().ConfigureAwait(false);
-        var entryFull = Path.GetFullPath(Path.Combine(projectDir, entryRel));
-        if (!File.Exists(entryFull))
+        var game = GameSource.Of(opened, entryRel);
+        if (!File.Exists(game.EntryScript))
             throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Game entry \"{entryRel}\" does not exist.");
 
-        var sources = GameLoader.CollectCSharpSources(codeDir);
-        var userRefs = Publish.DiscoverUserProjectReferences(projectDir, repoRoot);
+        var sources = game.CollectFiles();
+        var userRefs = game.CollectLibraries().Select(static library => library.ProjectFile).ToArray();
         var allScanSources = Publish.CollectScanSources(sources, userRefs);
         var assetsDir = Path.Combine(projectDir, opened.Manifest.AssetsDir);
         var features = Publish.DetectFeatures(allScanSources, assetsDir, includeImporters, includeFonts);
-        return new PreparedProjectBuild(projectDir, repoRoot, codeDir, entryFull, sources, userRefs, features);
+        return new PreparedProjectBuild(projectDir, repoRoot, game, sources, userRefs, features);
     }
+
+    public GameEntry FindEntry() => RoslynGameLoader.FindEntry(_game);
 
     public Task<(Dictionary<string, byte[]> Assemblies, ContentGameEntry GameEntry)> BuildCustomerAssembliesAsync(
         string bundleName,

@@ -142,9 +142,10 @@ public sealed class AnimGraphPanel : IEditorPanel
             var value = apply(from);
             return (from, value, set(value));
         }
-        public void Preview((T From, T Value, AnimationGraphData? Graph) next, IUndoRecorder group)
+        public Task PreviewAsync((T From, T Value, AnimationGraphData? Graph) next, IUndoRecorder group)
         {
             if (previewDocument && next.Graph is { } graph) document.Preview(graph);
+            return Task.CompletedTask;
         }
         public async Task WriteAsync((T From, T Value, AnimationGraphData? Graph) next, IUndoRecorder group)
         {
@@ -242,6 +243,7 @@ public sealed class AnimGraphPanel : IEditorPanel
         _runtimePoll = options.Play?.Game.Poll("animgraph.poll_runtime", RuntimePollIntervalMs, ReadRuntimeAsync, ApplyRuntime);
         _gestures = new FieldGestures(
             options.Now,
+            options.Toast,
             () => _tokens?.Motion.Delay.KeyBurst ?? KeyBurstTracker.DefaultWindowMs);
 
         var documents = new AssetDocuments<AnimationGraphData>(new AssetDocumentsOptions<AnimationGraphData>(
@@ -739,10 +741,7 @@ public sealed class AnimGraphPanel : IEditorPanel
         }
         catch (ArgumentOutOfRangeException ex)
         {
-            _options.Toast(new EditorToast(
-                ToastKind.Error,
-                m => m.Format(I18nKeys.CommandsFailed, ("title", label(m))),
-                Detail: ex.Message));
+            _options.Toast(EditorToast.Failed(label.Invoke, ex.Message));
             return null;
         }
     }
@@ -1919,10 +1918,7 @@ public sealed class AnimGraphPanel : IEditorPanel
         }
         catch (FormatException ex)
         {
-            _options.Toast(new EditorToast(
-                ToastKind.Error,
-                m => m.Format(I18nKeys.CommandsFailed, ("title", label)),
-                Detail: ex.Message));
+            _options.Toast(EditorToast.Failed(_ => label, ex.Message));
             return null;
         }
         return set(clip);
@@ -2746,15 +2742,33 @@ public sealed class AnimGraphPanel : IEditorPanel
             Run: async (ctx, args) =>
             {
                 var raw = ((JsonObject)args!)["path"]!.GetValue<string>().Trim();
-                var path = raw.EndsWith(AssetSuffixes.AnimGraph, StringComparison.OrdinalIgnoreCase)
-                    ? raw
-                    : raw + AssetSuffixes.AnimGraph;
+                var stem = raw.EndsWith(AssetSuffixes.AnimGraph, StringComparison.OrdinalIgnoreCase)
+                    ? raw[..^AssetSuffixes.AnimGraph.Length]
+                    : raw;
                 var fresh = AnimGraphModel.DefaultGraph(DefaultProjectClipRef());
-                await _options.Main.CallAsync("asset.write", new JsonObject
+                string? path = null;
+                for (var n = 1; path is null && n < 100; n++)
                 {
-                    ["path"] = path,
-                    ["json"] = AnimGraphModel.ToJson(fresh),
-                });
+                    var candidate = n == 1
+                        ? $"{stem}{AssetSuffixes.AnimGraph}"
+                        : string.Create(CultureInfo.InvariantCulture, $"{stem}-{n}{AssetSuffixes.AnimGraph}");
+                    try
+                    {
+                        await _options.Main.CallAsync("asset.write", new JsonObject
+                        {
+                            ["path"] = candidate,
+                            ["json"] = AnimGraphModel.ToJson(fresh),
+                            ["create"] = true,
+                        });
+                        path = candidate;
+                    }
+                    catch (IcicleError ex) when (ex.Code == IcicleErrorCodes.Conflict)
+                    {
+                        // Name taken; try the next numeric suffix.
+                    }
+                }
+                if (path is null)
+                    throw new InvalidOperationException($"Every name like \"{stem}{AssetSuffixes.AnimGraph}\" is taken.");
                 if (_options.RelistAssets is not null)
                     await _options.RelistAssets();
                 _session.Load(path);

@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using System.Runtime.Versioning;
 using System.Text.Json;
 using Icicle.Core;
 using Icicle.Gpu;
@@ -24,23 +23,13 @@ public sealed class BrowserHost : IHost, IDisposable
     private readonly bool _canBlockOnThread;
     private readonly Dictionary<string, BrowserPresentationTarget> _targets = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IPresentationTarget> _interfaceTargets = new(StringComparer.Ordinal);
-    // Called when queued input or a canvas resize needs the App to draw a frame.
-    private readonly Action? _frameRequested;
-    private readonly bool _ownsInput;
-    private readonly bool _ownsAudio;
     private bool _disposed;
 
     public BrowserHost(
         IBrowserBridge bridge,
         IHostFiles? files = null,
-        bool assignIds = false,
-        BrowserInput? input = null,
-        BrowserAudio? audio = null,
-        BrowserStorage? storage = null,
-        bool enableAudio = true,
         bool? managedThreads = null,
-        bool? canBlockOnThread = null,
-        Action? frameRequested = null)
+        bool? canBlockOnThread = null)
     {
         ArgumentNullException.ThrowIfNull(bridge);
         _bridge = bridge;
@@ -48,46 +37,12 @@ public sealed class BrowserHost : IHost, IDisposable
         _managedThreads = managedThreads ?? s_managedThreadsSupported;
         _canBlockOnThread = canBlockOnThread ?? ResolveCanBlockOnThread(OperatingSystem.IsBrowser(), _env.IsWorker);
         Files = files;
-        AssignIds = assignIds;
-        _frameRequested = frameRequested;
 
-        if (input is not null)
-        {
-            BrowserInput = input;
-        }
-        else
-        {
-            BrowserInput = new BrowserInput(bridge, frameRequested);
-            _ownsInput = true;
-        }
-
-        if (audio is not null)
-        {
-            BrowserAudio = audio;
-        }
-        else if (enableAudio)
-        {
-            BrowserAudio = new BrowserAudio(bridge);
-            _ownsAudio = true;
-        }
-
-        BrowserStorage = storage ?? new BrowserStorage(bridge);
+        BrowserInput = new BrowserInput(bridge);
+        BrowserAudio = new BrowserAudio(bridge);
+        BrowserStorage = new BrowserStorage(bridge);
         Gpu = _env.HasGpu ? new BrowserWebGpu(bridge) : null;
     }
-
-    [SupportedOSPlatform("browser")]
-    public static async Task<BrowserHost> CreateAsync(
-        string moduleUrl = "../icicle-browser.js",
-        IHostFiles? files = null,
-        bool assignIds = false,
-        bool enableAudio = true)
-    {
-        var bridge = await BrowserInterop.CreateBridgeAsync(moduleUrl).ConfigureAwait(false);
-        return new BrowserHost(bridge, files, assignIds, enableAudio: enableAudio);
-    }
-
-    public IBrowserBridge Bridge => _bridge;
-    public BrowserEnvironmentInfo Environment => _env;
 
     public string Name => "browser";
     public bool IsWorker => _env.IsWorker;
@@ -116,13 +71,12 @@ public sealed class BrowserHost : IHost, IDisposable
     public int CoreBudget => Math.Clamp(_env.HardwareConcurrency, 1, MaxCoreBudget);
     public double? TimeOrigin => _env.TimeOrigin;
     public IHostFiles? Files { get; }
-    public bool AssignIds { get; }
     public IHostInput? Input => BrowserInput;
     public IHostAudio? Audio => BrowserAudio;
     public IHostStorage? Storage => BrowserStorage;
 
     public BrowserInput BrowserInput { get; }
-    public BrowserAudio? BrowserAudio { get; }
+    public BrowserAudio BrowserAudio { get; }
     public BrowserStorage BrowserStorage { get; }
     public BrowserWebGpu? Gpu { get; }
     public IReadOnlyDictionary<string, BrowserPresentationTarget> PresentationTargets => _targets;
@@ -141,7 +95,7 @@ public sealed class BrowserHost : IHost, IDisposable
         DetachWindow(windowId);
         var metrics = _bridge.CanvasAttach(windowId, selectorOrId, syncDevicePixelRatio);
         var format = Gpu?.GetPreferredCanvasFormat() ?? GpuTextureFormat.Bgra8Unorm;
-        var target = new BrowserPresentationTarget(_bridge, windowId, metrics, format) { Resized = _frameRequested };
+        var target = new BrowserPresentationTarget(_bridge, windowId, metrics, format);
         _targets[windowId] = target;
         _interfaceTargets[windowId] = target;
         if (attachInput) BrowserInput.AttachWindow(windowId, selectorOrId);
@@ -157,37 +111,6 @@ public sealed class BrowserHost : IHost, IDisposable
         return true;
     }
 
-    /// <summary>
-    /// Hands every attached window and its input to <paramref name="next"/> without touching the browser-side
-    /// attachment, which is keyed only by window id; disposing this host afterwards leaves them attached.
-    /// </summary>
-    internal void TransferWindowsTo(BrowserHost next)
-    {
-        foreach (var (windowId, target) in _targets)
-        {
-            target.Resized = next._frameRequested;
-            next._targets[windowId] = target;
-            next._interfaceTargets[windowId] = target;
-        }
-        _targets.Clear();
-        _interfaceTargets.Clear();
-        BrowserInput.TransferWindowsTo(next.BrowserInput);
-    }
-
-    /// <summary>Encodes 8-bit RGBA pixels to PNG via <c>OffscreenCanvas</c> 2D and writes them via <see cref="Files"/>.</summary>
-    public async Task WriteImageAsync(
-        string path,
-        int width,
-        int height,
-        ReadOnlyMemory<byte> rgbaPixels,
-        CancellationToken cancellationToken = default)
-    {
-        if (Files is null)
-            throw new InvalidOperationException("Cannot write image: BrowserHost has no Files backend.");
-        var png = await _bridge.EncodePngAsync(width, height, rgbaPixels.ToArray()).ConfigureAwait(false);
-        await Files.WriteAsync(path, png, cancellationToken).ConfigureAwait(false);
-    }
-
     public void Dispose()
     {
         if (_disposed) return;
@@ -195,8 +118,8 @@ public sealed class BrowserHost : IHost, IDisposable
         foreach (var target in _targets.Values) target.Dispose();
         _targets.Clear();
         _interfaceTargets.Clear();
-        if (_ownsInput) BrowserInput.Dispose();
-        if (_ownsAudio) BrowserAudio?.Dispose();
+        BrowserInput.Dispose();
+        BrowserAudio.Dispose();
         Gpu?.Dispose();
     }
 }
@@ -206,8 +129,6 @@ public sealed class BrowserRenderHostAdapter(BrowserHost inner) : IRenderHost
 {
     private readonly BrowserHost _inner = inner ?? throw new ArgumentNullException(nameof(inner));
 
-    public static IHost Wrap(BrowserHost host) => new BrowserRenderHostAdapter(host);
-
     public string? Name => _inner.Name;
     public bool SharedMemory => _inner.SharedMemory;
     public bool Threads => _inner.Threads;
@@ -216,7 +137,6 @@ public sealed class BrowserRenderHostAdapter(BrowserHost inner) : IRenderHost
     public double? Now() => _inner.Now();
     public double? TimeOrigin => _inner.TimeOrigin;
     public IHostFiles? Files => _inner.Files;
-    public bool AssignIds => _inner.AssignIds;
     public IHostInput? Input => _inner.Input;
     public IHostAudio? Audio => _inner.Audio;
     public IHostStorage? Storage => _inner.Storage;

@@ -40,22 +40,17 @@ public static partial class WebBoot
         };
 
         // 1. Host + BrowserAppHost + Transform hierarchy + Inspection RPC self-check.
-        await using var appHost = new BrowserAppHost(bridge);
-        var mounted = await appHost.MountAsync(new BrowserAppMountOptions(
-            "main",
-            static (host, mode, exec) => App.Create(new AppOptions(
+        await using var appHost = await BrowserAppHost.MountAsync(bridge, new BrowserAppMountOptions(
+            static host => App.Create(new AppOptions(
                 [TransformPlugin.Instance, InspectionPlugin.Instance],
                 Host: host,
-                Mode: mode,
-                ExecutorMode: exec)),
-            Mode: AppMode.Play,
-            ExecutorMode: ExecutorMode.Single,
+                Mode: AppMode.Play,
+                ExecutorMode: ExecutorMode.Single)),
             CanvasSelector: "#icicle-canvas",
-            Paused: true,
-            Inspect: true)).ConfigureAwait(false);
+            Paused: true)).ConfigureAwait(false);
 
-        var mainApp = appHost.TryGetApp("main")!;
-        var mainHost = appHost.TryGetHost("main")!;
+        var mainApp = appHost.App;
+        var mainHost = appHost.Host;
         var parent = mainApp.World.Spawn(
             CoreComponents.Transform.Init(("translation", new[] { 1f, 2f, 3f })),
             CoreComponents.SceneId.Init("parent"));
@@ -75,9 +70,9 @@ public static partial class WebBoot
         var storageVal = await mainHost.BrowserStorage.GetAsync("boot:ping").ConfigureAwait(false);
         await mainHost.BrowserStorage.RemoveAsync("boot:ping").ConfigureAwait(false);
 
-        // HostMethods RPC round-trip self-check.
-        var send = appHost.Connect("main");
-        var rpcReply = await send("""{"jsonrpc":"2.0","id":1,"method":"host.apps","params":{}}""").ConfigureAwait(false);
+        // Inspection RPC round-trip self-check.
+        var send = mainApp.Inspection!.CreateHandler();
+        var rpcReply = await send("""{"jsonrpc":"2.0","id":1,"method":"app.info","params":{}}""").ConfigureAwait(false);
 
         var target = mainHost.PresentationTargets.TryGetValue("main", out var t) ? t : null;
         result["host"] = new JsonObject
@@ -88,14 +83,13 @@ public static partial class WebBoot
             ["threads"] = mainHost.Threads,
             ["coreBudget"] = mainHost.CoreBudget,
             ["executor"] = mainApp.ExecutorKind,
-            ["audioBackend"] = mainHost.BrowserAudio?.Backend ?? "none",
-            ["audioState"] = mainHost.BrowserAudio?.State.ToString() ?? "none",
+            ["audioBackend"] = mainHost.BrowserAudio.Backend,
+            ["audioState"] = mainHost.BrowserAudio.State.ToString(),
             ["storageOk"] = string.Equals(storageVal, "pong", StringComparison.Ordinal),
             ["canvasWidth"] = target?.Width ?? 0u,
             ["canvasHeight"] = target?.Height ?? 0u,
             ["scaleFactor"] = target?.ScaleFactor ?? 1f,
-            ["generation"] = mounted.Generation,
-            ["rpcOk"] = rpcReply is not null && rpcReply.Contains("\"main\"", StringComparison.Ordinal),
+            ["rpcOk"] = rpcReply is not null && rpcReply.Contains("\"browser\"", StringComparison.Ordinal),
         };
 
         result["ecs"] = new JsonObject

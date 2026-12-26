@@ -141,7 +141,11 @@ public sealed class VfxGraphPanel : IEditorPanel
         public UndoStack Undo => undo;
         public T Start() => start();
         public JsonObject Next(T from, Func<T, T> apply) => set(apply(from));
-        public void Preview(JsonObject next, IUndoRecorder group) => document.Preview(next);
+        public Task PreviewAsync(JsonObject next, IUndoRecorder group)
+        {
+            document.Preview(next);
+            return Task.CompletedTask;
+        }
         public Task WriteAsync(JsonObject next, IUndoRecorder group) => document.CommitAsync(next, group);
         public Task RevertAsync() => document.RevertAsync();
     }
@@ -381,6 +385,7 @@ public sealed class VfxGraphPanel : IEditorPanel
         options.Play?.OnLeft(Bump);
         _gestures = new FieldGestures(
             options.Now,
+            options.Toast,
             () => _tokens?.Motion.Delay.KeyBurst ?? KeyBurstTracker.DefaultWindowMs);
 
         var documents = new AssetDocuments<JsonObject>(new AssetDocumentsOptions<JsonObject>(

@@ -1100,9 +1100,7 @@ public static class CoreInspectionMethods
             if (JsonSchemaValidator.TryGetString(p["path"], out var path))
             {
                 var toml = SceneCodec.SceneText(saved.Scene, ctx.App.Registry);
-                var existingId = ctx.App.Assets.Index.IdOf(AssetPath.Normalize(path));
-                if (existingId is not null) toml = AssetId.WithAssetId(toml, existingId);
-                await ctx.App.Assets.WriteFileAsync(path, Encoding.UTF8.GetBytes(toml), ctx.Connection.CancellationToken).ConfigureAwait(false);
+                await ctx.App.Assets.WriteFileAsync(path, Encoding.UTF8.GetBytes(toml), cancellationToken: ctx.Connection.CancellationToken).ConfigureAwait(false);
                 result["path"] = AssetPath.Normalize(path);
             }
             return result;
@@ -1555,7 +1553,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AssetWrite => InspectionMethodDefinition.DefineAsync(
         "asset.write",
-        "Writes an Asset file from json, text, or base64 payload.",
+        "Writes a source file from exactly one of json, text or base64; the requested Assets it feeds reload at the start of the next Step and are listed. JSON becomes TOML where the file is TOML, and its references by path become references by id. The file keeps its Asset Id; with create it gets a new one, and the write fails when the file exists.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
@@ -1568,19 +1566,12 @@ public static class CoreInspectionMethods
         Open,
         static async (p, ctx) =>
         {
+            var assets = ctx.App.Assets;
             var path = AssetPath.Normalize(p["path"]!.GetValue<string>());
+            if (new[] { "json", "text", "base64" }.Count(p.ContainsKey) != 1)
+                throw IcicleError.InvalidParams("", "must give exactly one of \"json\", \"text\" and \"base64\"");
             byte[] bytes;
-            if (p["json"] is JsonObject jObj)
-            {
-                var kind = ctx.App.Assets.FindKindForFile(path);
-                bytes = kind?.Author is not null
-                    ? kind.Author(jObj, ctx.App.Registry)
-                    : Encoding.UTF8.GetBytes(TomlEmitter.Emit(jObj));
-                var existingId = ctx.App.Assets.Index.IdOf(path);
-                if (existingId is not null)
-                    bytes = Encoding.UTF8.GetBytes(AssetId.WithAssetId(Encoding.UTF8.GetString(bytes), existingId));
-            }
-            else if (JsonSchemaValidator.TryGetString(p["text"], out var text))
+            if (JsonSchemaValidator.TryGetString(p["text"], out var text))
             {
                 bytes = Encoding.UTF8.GetBytes(text);
             }
@@ -1588,13 +1579,27 @@ public static class CoreInspectionMethods
             {
                 bytes = Convert.FromBase64String(b64);
             }
+            else if (AssetId.MayHoldAssetId(path, assets.AuthoredEndings))
+            {
+                // Only here is a string a reference; one of another file may merely look like one.
+                var json = (JsonObject)AssetReference.WithCanonicalRefs(p["json"], assets.CanonicalRef)!;
+                bytes = assets.FindKindForFile(path)?.Author is { } author
+                    ? author(json, ctx.App.Registry)
+                    : Encoding.UTF8.GetBytes(TomlEmitter.Emit(json));
+            }
             else
             {
-                throw IcicleError.InvalidParams("", "provide one of \"json\", \"text\", or \"base64\"");
+                var json = (JsonObject)p["json"]!;
+                bytes = Encoding.UTF8.GetBytes(AssetId.EndsIn(path, ".toml") ? TomlEmitter.Emit(json) : JsonUtil.ToIndentedJson(json) + "\n");
             }
-            await ctx.App.Assets.WriteFileAsync(path, bytes, ctx.Connection.CancellationToken).ConfigureAwait(false);
-            return new JsonObject { ["path"] = path, ["bytes"] = bytes.Length };
+            var create = JsonSchemaValidator.TryGetBool(p["create"], out var c) && c;
+            var reloaded = await assets.WriteFileAsync(path, bytes, create, ctx.Connection.CancellationToken).ConfigureAwait(false);
+            return new JsonObject { ["path"] = path, ["bytes"] = bytes.Length, ["reloaded"] = Reloaded(reloaded) };
         });
+
+    // The reloads a write queued: a caller waits for the generation to know that its data took effect.
+    private static JsonArray Reloaded(IReadOnlyList<AssetInfo> assets) =>
+        new([.. assets.Select(static a => new JsonObject { ["ref"] = a.Ref, ["generation"] = a.Generation })]);
 
     private static InspectionMethodDefinition AssetPreview => InspectionMethodDefinition.DefineSync(
         "asset.preview",
@@ -1620,8 +1625,8 @@ public static class CoreInspectionMethods
         Open,
         static async (p, ctx) =>
         {
-            var doc = await AssetAuthoring.ConfigureAsync(ctx.App.Assets, p["path"]!.GetValue<string>(), (JsonObject)p["patch"]!).ConfigureAwait(false);
-            return new JsonObject { ["settings"] = doc };
+            var (settings, reloaded) = await AssetAuthoring.ConfigureAsync(ctx.App.Assets, p["path"]!.GetValue<string>(), (JsonObject)p["patch"]!).ConfigureAwait(false);
+            return new JsonObject { ["settings"] = settings, ["reloaded"] = Reloaded(reloaded) };
         });
 
     private static InspectionMethodDefinition AssetMove => InspectionMethodDefinition.DefineAsync(
@@ -1640,7 +1645,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AssetCopy => InspectionMethodDefinition.DefineAsync(
         "asset.copy",
-        "Copies an Asset file and its sidecars.",
+        "Copies an Asset file and its sidecars to a new path, with an Asset Id of its own; fails when a name is taken.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["from"] = Str, ["to"] = Str },
@@ -1677,8 +1682,8 @@ public static class CoreInspectionMethods
         static async (p, ctx) =>
         {
             var dry = JsonSchemaValidator.TryGetBool(p["dryRun"], out var d) && d;
-            var removed = await AssetAuthoring.DeleteAsync(ctx.App.Assets, p["path"]!.GetValue<string>(), dry).ConfigureAwait(false);
-            return new JsonObject { ["removed"] = JsonUtil.StringArray(removed), ["dryRun"] = dry };
+            var (removed, reloaded) = await AssetAuthoring.DeleteAsync(ctx.App.Assets, p["path"]!.GetValue<string>(), dry).ConfigureAwait(false);
+            return new JsonObject { ["removed"] = JsonUtil.StringArray(removed), ["dryRun"] = dry, ["reloaded"] = Reloaded(reloaded) };
         });
 
     private static InspectionMethodDefinition AssetIds => InspectionMethodDefinition.DefineSync(

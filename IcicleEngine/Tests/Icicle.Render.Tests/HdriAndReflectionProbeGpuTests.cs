@@ -1237,7 +1237,7 @@ public sealed class HdriAndReflectionProbeGpuTests
                         });
                     });
                     started.Wait(TimeSpan.FromSeconds(1));
-                    // Give BetweenSteps a window to enter if _stepGate is NOT held during StartupBakePump.
+                    // Give BetweenSteps a window to enter if StartupBakePump runs outside the turn of its Step.
                     Thread.Sleep(50);
                     Volatile.Write(ref inCapture, false);
                 }
@@ -1254,7 +1254,7 @@ public sealed class HdriAndReflectionProbeGpuTests
             Assert.True(checkedCapture, "Expected StartupBakePump to render a probe face.");
             Assert.NotNull(betweenTask);
             await betweenTask!.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.False(Volatile.Read(ref enteredConcurrently), "StartupBakePump rendered outside App._stepGate, racing with BetweenSteps.");
+            Assert.False(Volatile.Read(ref enteredConcurrently), "StartupBakePump rendered outside the turn of its Step, racing with BetweenSteps.");
         }
         finally
         {

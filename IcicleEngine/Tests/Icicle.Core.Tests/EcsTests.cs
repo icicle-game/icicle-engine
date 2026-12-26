@@ -279,6 +279,43 @@ public sealed class EcsTests
         Assert.Equal(4f, (float)world.Get(a2, baseComp)!["scale"]!);
     }
 
+    [Theory]
+    [InlineData("despawn")]
+    [InlineData("insert")]
+    [InlineData("add")]
+    [InlineData("remove")]
+    public async Task AChangeStaysVisibleWhenAnotherEntityLeavingItsChunkMovesTheChangedRow(string leave)
+    {
+        var tag = ComponentDefinition.DefineTag("game.Left");
+        var extra = ComponentDefinition.DefineTag("game.Extra");
+        await using var app = App.Create(new AppOptions(
+            Plugins: [TransformPlugin.Instance, new PluginDefinition("game.tags", register: [tag, extra])],
+            WorldOptions: new WorldOptions(ChunkRows: 4)));
+        await app.StartAsync();
+        var world = app.World;
+        // Two full Chunks: the row that fills a hole in the first comes from the second.
+        var entities = Enumerable.Range(0, 8).Select(i => world.Spawn(CoreComponents.Transform.Init(), extra.Init())).ToArray();
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+        var feed = Icicle.Core.Protocol.ChangeFeed.For(world);
+        var cursor = feed.Cursor;
+        app.Step(1.0 / 60.0);
+
+        var changed = entities[^1];
+        world.Insert(changed, CoreComponents.Transform.Init(("translation", new[] { 5f, 0f, 0f })));
+        switch (leave)
+        {
+            case "despawn": world.Despawn(entities[0]); break;
+            case "insert": world.Insert(entities[0], tag); break;
+            case "add": world.SetRawWords(entities[0], tag, []); break;
+            case "remove": world.Remove(entities[0], extra); break;
+        }
+
+        Assert.Contains(feed.Read(cursor, [CoreComponents.Transform]).Changed, c => c.Entity == changed);
+        app.Step(1.0 / 60.0);
+        Assert.Equal(5f, ((float[])world.Get(changed, CoreComponents.GlobalTransform)!["matrix"]!)[3]);
+    }
+
     [Fact]
     public void WorldRetiresEntityIndexPermanentlyAfterMaxGeneration()
     {

@@ -199,83 +199,13 @@ export function perfNow() {
   return typeof performance !== "undefined" ? performance.now() : Date.now();
 }
 
-let nextFrameToken = 1;
-const pendingFrames = new Map();
-
 export function requestFrame(callback) {
-  const token = nextFrameToken++;
-  if (typeof globalThis.requestAnimationFrame === "function") {
-    const rafId = globalThis.requestAnimationFrame((ts) => {
-      if (!pendingFrames.delete(token)) return;
-      callback(ts);
-    });
-    pendingFrames.set(token, () => globalThis.cancelAnimationFrame?.(rafId));
-  } else {
-    let cancelled = false;
-    pendingFrames.set(token, () => {
-      cancelled = true;
-    });
-    queueMicrotask(() => {
-      if (cancelled || !pendingFrames.delete(token)) return;
-      callback(perfNow());
-    });
-  }
-  return token;
+  if (typeof globalThis.requestAnimationFrame === "function") globalThis.requestAnimationFrame(callback);
+  else queueMicrotask(() => callback(perfNow()));
 }
 
-export function requestFrameAsync(token) {
-  return new Promise((resolve) => {
-    const done = (ts) => {
-      if (!pendingFrames.delete(token)) { resolve(-1); return; }
-      resolve(ts);
-    };
-    if (typeof globalThis.requestAnimationFrame === "function") {
-      const rafId = globalThis.requestAnimationFrame(done);
-      pendingFrames.set(token, () => {
-        globalThis.cancelAnimationFrame?.(rafId);
-        resolve(-1);
-      });
-    } else {
-      let cancelled = false;
-      pendingFrames.set(token, () => {
-        cancelled = true;
-        resolve(-1);
-      });
-      queueMicrotask(() => {
-        if (!cancelled) done(perfNow());
-      });
-    }
-  });
-}
-
-export function cancelFrame(token) {
-  const cancel = pendingFrames.get(token);
-  if (cancel) {
-    pendingFrames.delete(token);
-    cancel();
-  }
-}
-
-export async function encodePng(width, height, rgbaBytes) {
-  if (typeof OffscreenCanvas !== "function") {
-    throw new Error("OffscreenCanvas is not available in this browser context.");
-  }
-  // shortcut: 2D canvas stores premultiplied alpha, so translucent pixels may differ by +-1.
-  const canvas = new OffscreenCanvas(width, height);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Failed to acquire 2D context on OffscreenCanvas.");
-  const clamped = new Uint8ClampedArray(rgbaBytes.byteLength);
-  clamped.set(rgbaBytes);
-  ctx.putImageData(new ImageData(clamped, width, height), 0, 0);
-  const blob = await canvas.convertToBlob({ type: "image/png" });
-  return new Uint8Array(await blob.arrayBuffer());
-}
-
-export async function encodePngBegin(width, height, rgbaBytes) {
-  const bytes = await encodePng(width, height, rgbaBytes);
-  const token = nextFetchToken++;
-  fetchPayloads.set(token, bytes);
-  return token;
+export function requestFrameAsync() {
+  return new Promise((resolve) => requestFrame(resolve));
 }
 
 // ---------------------------------------------------------------------------
@@ -1631,8 +1561,6 @@ export function inputAttach(windowId, selectorOrId) {
   const gamepads = createGamepadDiffTracker();
   let flushScheduled = false;
   let disposed = false;
-  // Tells .NET that input is waiting, so an App that steps on demand asks for a frame.
-  let onReady = null;
   let composing = false;
   let imeOn = false;
   let pasteKey = false;
@@ -1671,21 +1599,19 @@ export function inputAttach(windowId, selectorOrId) {
       });
     }
     const changed = gamepads.diff(windowId, snapshots);
-    if (changed.length > 0) pending.push(...changed);
-    return changed.length > 0;
+    pending.push(...changed);
   };
 
   const ensureFlush = () => {
     if (disposed || flushScheduled) return;
     flushScheduled = true;
-    scheduleFlush(() => flushPending(true));
+    scheduleFlush(flushPending);
   };
 
-  // A drain takes the gamepad changes it polls itself; only a frame-driven poll wakes .NET.
-  const flushPending = (fromFrame) => {
+  const flushPending = () => {
     flushScheduled = false;
     if (disposed) return;
-    if (pollGamepads() && fromFrame) onReady?.();
+    pollGamepads();
     if (pending.length > 0) {
       readyInputEvents.push(...pending.splice(0, pending.length));
     }
@@ -1696,7 +1622,6 @@ export function inputAttach(windowId, selectorOrId) {
 
   const send = (ev) => {
     if (disposed) return;
-    if (pending.length === 0) onReady?.();
     pending.push(ev);
     ensureFlush();
   };
@@ -1966,17 +1891,17 @@ export function inputAttach(windowId, selectorOrId) {
     listen(view, "scroll", markRectDirty, { capture: true, passive: true });
     cleanups.push(watchWindowFocus(canvas.ownerDocument, focusEvent));
     listen(view, "gamepadconnected", () => {
-      if (pollGamepads()) onReady?.();
+      pollGamepads();
       if (pending.length > 0 || gamepads.hasConnected()) ensureFlush();
     });
     listen(view, "gamepaddisconnected", () => {
-      if (pollGamepads()) onReady?.();
+      pollGamepads();
       if (pending.length > 0) ensureFlush();
     });
   }
 
   inputWindows.set(windowId, {
-    flush: () => flushPending(false),
+    flush: flushPending,
     applyImeState,
     dispatchForwarded(e) {
       switch (e.type) {
@@ -1996,15 +1921,11 @@ export function inputAttach(windowId, selectorOrId) {
       if (canvas.style) canvas.style.cursor = cursor;
     },
     setPointerLock,
-    setReadyCallback(callback) {
-      onReady = typeof callback === "function" ? callback : null;
-    },
     dispose() {
       if (disposed) return;
       setPointerLock(false);
       disposed = true;
       pending.length = 0;
-      onReady = null;
       for (const cleanup of cleanups.splice(0)) cleanup();
       textarea?.remove();
       textarea = null;
@@ -2017,16 +1938,6 @@ export function inputDetach(windowId) {
   if (!handle) return;
   inputWindows.delete(windowId);
   handle.dispose();
-}
-
-export function inputSetReadyCallback(windowId, callback) {
-  inputWindows.get(windowId)?.setReadyCallback(callback);
-}
-
-export function inputDrainJson() {
-  for (const handle of inputWindows.values()) handle.flush();
-  if (readyInputEvents.length === 0) return "[]";
-  return JSON.stringify(readyInputEvents.splice(0, readyInputEvents.length));
 }
 
 let inputBinBuf = new Uint8Array(4096);
@@ -2619,16 +2530,12 @@ async function finishFetch(response) {
   });
 }
 
-export async function fetchBegin(url, noStore) {
-  const response = await fetch(url, noStore ? { cache: "no-store" } : undefined);
-  return finishFetch(response);
+export async function fetchBegin(url) {
+  return finishFetch(await fetch(url));
 }
 
-export async function fetchRangeBegin(url, noStore, start, endInclusive) {
-  const init = { headers: { Range: `bytes=${start}-${endInclusive}` } };
-  if (noStore) init.cache = "no-store";
-  const response = await fetch(url, init);
-  return finishFetch(response);
+export async function fetchRangeBegin(url, start, endInclusive) {
+  return finishFetch(await fetch(url, { headers: { Range: `bytes=${start}-${endInclusive}` } }));
 }
 
 export function fetchTakeBytes(token) {
@@ -3092,43 +2999,6 @@ export function textRebuild(replay) {
     textFaces.length = 0;
     textInstances.length = 0;
   }
-}
-
-// ---------------------------------------------------------------------------
-// WebSocket Relay Client
-// ---------------------------------------------------------------------------
-
-let nextRelayId = 1;
-const relaySockets = new Map();
-
-export function relayConnect(url, onMessage, onState) {
-  const id = nextRelayId++;
-  const ws = new WebSocket(url);
-  ws.addEventListener("open", () => onState("open"));
-  ws.addEventListener("close", () => {
-    relaySockets.delete(id);
-    onState("close");
-  });
-  ws.addEventListener("error", () => onState("error"));
-  ws.addEventListener("message", (ev) => {
-    if (typeof ev.data === "string") onMessage(ev.data);
-  });
-  relaySockets.set(id, ws);
-  return id;
-}
-
-export function relaySend(id, json) {
-  const ws = relaySockets.get(id);
-  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-  ws.send(json);
-  return true;
-}
-
-export function relayClose(id) {
-  const ws = relaySockets.get(id);
-  if (!ws) return;
-  relaySockets.delete(id);
-  try { ws.close(); } catch {}
 }
 
 // ---------------------------------------------------------------------------

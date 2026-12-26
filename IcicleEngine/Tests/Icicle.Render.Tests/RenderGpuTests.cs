@@ -46,6 +46,62 @@ public sealed class RenderGpuTests
         return await entry.Value.InvokeAsync(parameters ?? new JsonObject(), new InspectionContext(app, new InspectionConnection()));
     }
 
+    /// <summary>A Host that gives a GPU and cannot write files.</summary>
+    private sealed class ReadOnlyGpuHost(IGpu gpu) : IRenderHost
+    {
+        public string Name => "test-read-only";
+        public bool SharedMemory => false;
+        public bool Threads => false;
+        public bool CanBlock => true;
+        public int CoreBudget => 2;
+        public IGpu Gpu { get; } = gpu;
+    }
+
+    [Fact]
+    public async Task AHostThatCannotWriteFilesRefusesAScreenshotAndAThumbnailFile()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        await using var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new ReadOnlyGpuHost(gpu)));
+        await app.StartAsync();
+        app.Assets.Create("icicle.mesh:test/cube.mesh", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
+        app.Step(1.0 / 60.0);
+        var path = Path.Combine(Path.GetTempPath(), $"icicle-unwritable-{Guid.NewGuid():N}.png");
+
+        foreach (var (method, parameters) in new[]
+        {
+            ("render.screenshot", new JsonObject { ["path"] = path }),
+            ("render.thumbnail", new JsonObject { ["path"] = path, ["ref"] = "icicle.mesh:test/cube.mesh" }),
+        })
+        {
+            var refused = await Assert.ThrowsAsync<IcicleError>(() => CallRpcAsync(app, method, parameters));
+            Assert.Equal(IcicleErrorCodes.BadState, refused.Code);
+            Assert.Contains("cannot write files", refused.Message, StringComparison.Ordinal);
+        }
+        Assert.False(File.Exists(path));
+
+        var inline = (await CallRpcAsync(app, "render.thumbnail", new JsonObject
+        {
+            ["ref"] = "icicle.mesh:test/cube.mesh",
+            ["size"] = 32,
+            ["file"] = false,
+            ["inline"] = "preview",
+        }))!.AsObject();
+        Assert.NotNull(inline["preview"]);
+    }
+
+    [Fact]
+    public async Task FrameStatsSayWhyThereIsNoGpuFrameTime()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        await using var app = await StartRenderAppAsync(new TestGpuHost(gpu));
+        var expected = Renderer.Of(app).Session.Device.Features.Contains("timestamp-query") ? "no_samples" : "unsupported";
+
+        var stats = (await CallRpcAsync(app, "render.frame_stats"))!.AsObject();
+
+        Assert.False(stats.ContainsKey("gpuFrameMs"));
+        Assert.Equal(expected, stats["gpuUnavailable"]!.GetValue<string>());
+    }
+
     private static async Task<App> StartRenderAppAsync(TestGpuHost host, int width = 96, int height = 96)
     {
         var app = App.Create(new AppOptions(
@@ -560,7 +616,7 @@ public sealed class RenderGpuTests
                 },
             },
         });
-        await CallRpcAsync(app, "render.set_grid", new JsonObject { ["plane"] = "xz" });
+        await CallRpcAsync(app, "render.set_grid", new JsonObject { ["grid"] = new JsonObject { ["plane"] = "xz" } });
         var overlayShot = (await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "shot/overlay.png" }))!.AsObject();
         Assert.NotEqual(shotJson["pixelHash"]!.GetValue<string>(), overlayShot["pixelHash"]!.GetValue<string>());
         Assert.Null(overlayShot["failedPipelines"]);
@@ -646,6 +702,13 @@ public sealed class RenderGpuTests
         Assert.NotNull(await CallRpcAsync(app, "render.lighting_info"));
         var res = (await CallRpcAsync(app, "render.residency"))!.AsObject();
         Assert.True(res["assets"]!.AsArray().Count >= 3);
+        var one = (await CallRpcAsync(app, "render.residency", new JsonObject { ["ref"] = "icicle.mesh:test/cube.mesh" }))!.AsObject();
+        Assert.Equal("icicle.mesh:test/cube.mesh", Assert.Single(one["assets"]!.AsArray())!["asset"]!.GetValue<string>());
+        foreach (var none in new[] { "icicle.mesh:test/cone.mesh", "cube" })
+        {
+            var unknown = await Assert.ThrowsAsync<IcicleError>(() => CallRpcAsync(app, "render.residency", new JsonObject { ["ref"] = none }));
+            Assert.Equal(IcicleErrorCodes.UnknownName, unknown.Code);
+        }
         var cStats = (await CallRpcAsync(app, "render.cluster_stats"))!.AsObject();
         Assert.True(cStats["candidateClusters"]!.GetValue<uint>() >= 1u);
     }
@@ -1119,7 +1182,7 @@ public sealed class RenderGpuTests
                         ["translation"] = new JsonArray { (JsonNode?)0.0, (JsonNode?)0.0, (JsonNode?)5.0 },
                         ["rotation"] = new JsonArray { (JsonNode?)0.0, (JsonNode?)0.0, (JsonNode?)0.0, (JsonNode?)1.0 },
                     },
-                    ["projection"] = new JsonObject { ["kind"] = "orthographic", ["scaling"] = "fixedHeight", ["height"] = 10.0, ["near"] = 0.1, ["far"] = 20.0 },
+                    ["projection"] = new JsonObject { ["kind"] = "orthographic", ["height"] = 10.0, ["near"] = 0.1, ["far"] = 20.0 },
                 },
             };
 

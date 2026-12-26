@@ -208,19 +208,18 @@ public sealed class ViewportPanel : IEditorPanel
         public Vec3D? Pivot { get; set; }
     }
 
+    /// <summary>The Entities the gizmo stands on and where each one is.</summary>
+    private sealed record GizmoTargets(ImmutableArray<ulong> Entities, ImmutableArray<GizmoTarget> Targets, ImmutableArray<bool> Nested)
+    {
+        public static readonly GizmoTargets None = new([], [], []);
+    }
+
     private sealed class ActiveGrab
     {
         public required int Cell { get; init; }
-        public required GizmoDrag Drag { get; init; }
-        public required ImmutableArray<ulong> Entities { get; init; }
-        public required ImmutableArray<GizmoTarget> Targets { get; init; }
-        public required ImmutableArray<bool> Nested { get; init; }
-        public required IUndoGesture Undo { get; init; }
-        public bool Pumping { get; set; }
-        public bool Dirty { get; set; }
-        public bool Finished { get; set; }
-        public bool Cancelled { get; set; }
-        public TaskCompletionSource? DrainTcs { get; set; }
+        public required GizmoDrag Gizmo { get; init; }
+        public required GizmoTargets Moving { get; set; }
+        public UndoableDrag<GizmoChange>? Drag { get; set; }
     }
 
     private readonly ViewportPanelOptions _options;
@@ -253,15 +252,14 @@ public sealed class ViewportPanel : IEditorPanel
 
     private ActiveGesture? _gesture;
     private ActiveGrab? _grab;
+    private ActiveGrab? Grab => _grab is { Drag.Active: true } ? _grab : null;
     private GizmoHandle? _hotHandle;
     private int _hotCell = -1;
     private ulong? _hoveredEntity;
     private double _lastHoverPoll = double.NegativeInfinity;
     private bool _pickingHover;
 
-    private ImmutableArray<ulong> _cachedGizmoEntities = [];
-    private ImmutableArray<GizmoTarget> _cachedGizmoTargets = [];
-    private ImmutableArray<bool> _cachedGizmoNested = [];
+    private GizmoTargets _cachedGizmo = GizmoTargets.None;
     private Vec3D? _cachedBoxCenter;
     private Selection<string>? _cachedSelection;
     private (Selection<string>? Selection, AppSession? App, EntityIndex? Index, ulong[] Entities) _highlighted = (null, null, null, []);
@@ -381,8 +379,7 @@ public sealed class ViewportPanel : IEditorPanel
     /// <summary>Invalidates cached entity gizmo and volume overlays after an incremental world update without wiping active cameras.</summary>
     public void MarkWorldChanged()
     {
-        _cachedGizmoTargets = [];
-        _cachedGizmoEntities = [];
+        _cachedGizmo = GizmoTargets.None;
         _cachedSelection = null;
         _lastGizmoStamp = null;
         _volumes = [];
@@ -418,21 +415,8 @@ public sealed class ViewportPanel : IEditorPanel
     /// <inheritdoc />
     public Task CancelGesturesAsync() => CancelGrabAsync();
 
-    /// <summary>Cancels any active gizmo drag, restoring original entity transforms via <see cref="IUndoGesture.CancelAsync"/>.</summary>
-    public async Task CancelGrabAsync()
-    {
-        var grab = _grab;
-        if (grab is null) return;
-        grab.Cancelled = true;
-        grab.Finished = true;
-        _grab = null;
-        if (_gesture?.Kind == GestureKind.Gizmo) _gesture = null;
-        if (grab.Pumping && grab.DrainTcs is { } tcs)
-            await tcs.Task;
-        await grab.Undo.CancelAsync();
-        InvalidateGizmoCache();
-        Bump();
-    }
+    /// <summary>Cancels any active gizmo drag, restoring original entity transforms via <see cref="UndoableDrag{T}"/>.</summary>
+    public Task CancelGrabAsync() => Grab?.Drag!.CancelAsync() ?? Task.CompletedTask;
 
     /// <summary>Returns the current Settings modal viewport snapshot.</summary>
     public ViewportSettingsSnapshot SettingsSnapshot()
@@ -1278,7 +1262,7 @@ public sealed class ViewportPanel : IEditorPanel
                 },
                 OnCapturePress = e =>
                 {
-                    if (e.Button == 2 && _grab is not null)
+                    if (e.Button == 2 && Grab is not null)
                     {
                         e.Stop();
                         EditorAsync.Track(CancelGrabAsync(), "viewport.cancel_grab");
@@ -1899,7 +1883,7 @@ public sealed class ViewportPanel : IEditorPanel
             {
                 e.Capture();
                 _gesture = StartGesture(GestureKind.Gizmo, cellIndex, e);
-                EditorAsync.Track(BeginGrabAsync(cellIndex, placement, handle.Value, lens, px.X, px.Y, shift), "viewport.begin_grab");
+                BeginGrab(cellIndex, placement, handle.Value, lens, px.X, px.Y, copyFirst: shift && placement.Tool == GizmoTool.Move);
                 return;
             }
             e.Capture();
@@ -1956,7 +1940,7 @@ public sealed class ViewportPanel : IEditorPanel
                 case GestureKind.Marquee:
                     Bump();
                     break;
-                case GestureKind.Gizmo when _grab is { Cancelled: false } grab:
+                case GestureKind.Gizmo when Grab is { } grab:
                     DragGrab(grab, e.X, e.Y, e.Modifiers.HasFlag(InputModifier.Control));
                     break;
             }
@@ -2014,7 +1998,7 @@ public sealed class ViewportPanel : IEditorPanel
 
     private void OnPointerCancel()
     {
-        if (_grab is not null)
+        if (Grab is not null)
         {
             EditorAsync.Track(CancelGrabAsync(), "viewport.cancel_grab");
             return;
@@ -2152,9 +2136,9 @@ public sealed class ViewportPanel : IEditorPanel
 
     private GizmoPlacement? CurrentGizmoPlacement()
     {
-        if (!_show.Gizmos || ActiveGizmoTool() is not { } gtool || _cachedGizmoTargets.Length == 0)
+        if (!_show.Gizmos || ActiveGizmoTool() is not { } gtool || _cachedGizmo.Targets.IsEmpty)
             return null;
-        return TransformGizmo.Place(gtool, _space, _pivot, _cachedGizmoTargets, _cachedBoxCenter);
+        return TransformGizmo.Place(gtool, _space, _pivot, _cachedGizmo.Targets, _cachedBoxCenter);
     }
 
     private GizmoHandle? HitGizmoAt(int cellIndex, double x, double y)
@@ -2167,66 +2151,84 @@ public sealed class ViewportPanel : IEditorPanel
         return TransformGizmo.Hit(placement, lens.Value, px.Value.X, px.Value.Y, scale);
     }
 
-    private async Task BeginGrabAsync(
+    private void BeginGrab(
         int cellIndex,
         GizmoPlacement placement,
         GizmoHandle handle,
         GizmoLens lens,
         double px,
         double py,
-        bool duplicateFirst)
+        bool copyFirst)
     {
         var scale = _options.Surface()?.Tree.Scale ?? 1.0;
+        if (TransformGizmo.StartDrag(placement, handle, lens, px, py, scale) is not { } gizmo) return;
         var labelKey = placement.Tool switch
         {
             GizmoTool.Move => "toolMove",
             GizmoTool.Rotate => "toolRotate",
             _ => "toolScale",
         };
-        var undo = App.Undo.Begin(
-            m => m.Get("viewport", labelKey),
-            new UndoBeginOptions(Stop: CancelGrabAsync));
+        var app = App;
+        var before = _options.Selection.Current;
+        var copies = before;
+        var grab = new ActiveGrab { Cell = cellIndex, Gizmo = gizmo, Moving = _cachedGizmo };
 
-        try
+        // The copies belong to the drag's own group, and without them it has nothing to move.
+        async Task<bool> CopyAsync(IUndoRecorder group)
         {
-            if (duplicateFirst && placement.Tool == GizmoTool.Move && _registry is not null)
-            {
-                await _registry.RunAsync("entity.duplicate", null, CommandSource.Button, interactive: false);
-                await ReadSelectedTargetsAsync(App, App.ChangeVersion);
-            }
-
-            if (_cachedGizmoEntities.Length == 0 || _cachedGizmoTargets.Length != _cachedGizmoEntities.Length)
-            {
-                undo.End();
-                return;
-            }
-
-            var drag = TransformGizmo.StartDrag(placement, handle, lens, px, py, scale);
-            if (drag is null)
-            {
-                undo.End();
-                return;
-            }
-
-            var grab = new ActiveGrab
-            {
-                Cell = cellIndex,
-                Drag = drag,
-                Entities = _cachedGizmoEntities,
-                Targets = _cachedGizmoTargets,
-                Nested = _cachedGizmoNested,
-                Undo = undo,
-            };
-            _grab = grab;
-            _hotHandle = handle;
-            _hotCell = cellIndex;
-            _options.RequestFrame();
+            var copied = await _registry!.RunInAsync(app.Undo, group, "entity.duplicate", null, CommandSource.Button);
+            if (!copied.Ok) return false;
+            copies = _options.Selection.Current;
+            await app.CurrentAsync();
+            grab.Moving = await ReadGizmoTargetsAsync(app, copies);
+            return !grab.Moving.Entities.IsEmpty;
         }
-        catch (Exception ex)
+
+        _hotHandle = handle;
+        _hotCell = cellIndex;
+        _grab = grab;
+        grab.Drag = new UndoableDrag<GizmoChange>(new DragTarget<GizmoChange>(
+            Label: m => m.Get("viewport", labelKey),
+            Undo: app.Undo,
+            Preview: (change, group) => app.ApplyAsync(MoveOps(grab.Moving, change), group),
+            Write: (change, group) => app.ApplyAsync(MoveOps(grab.Moving, change), group),
+            Revert: () =>
+            {
+                // The copies are about to go, unless something else is selected by now.
+                if (!ReferenceEquals(copies, before) && SameSelection(copies, _options.Selection.Current)) _options.Selection.Set(before);
+                if (_gesture?.Kind == GestureKind.Gizmo) _gesture = null;
+                InvalidateGizmoCache();
+                Bump();
+                return Task.CompletedTask;
+            },
+            Toast: toast => _registry?.CreateContext(CommandSource.Button, interactive: true).Toast(toast),
+            Prepare: copyFirst && _registry is not null ? CopyAsync : null));
+        _options.RequestFrame();
+    }
+
+    private static JsonArray MoveOps(GizmoTargets moving, GizmoChange change)
+    {
+        var ops = new JsonArray();
+        for (var i = 0; i < moving.Entities.Length; i++)
         {
-            EditorAsync.ReportIfUnexpected("viewport.begin_grab", ex);
-            await undo.CancelAsync();
+            if (moving.Nested[i]) continue;
+            var pose = TransformGizmo.ApplyChange(change, moving.Targets[i]);
+            ops.Add((JsonNode)new JsonObject
+            {
+                ["op"] = "mutate",
+                ["entity"] = moving.Entities[i],
+                ["components"] = new JsonObject
+                {
+                    ["icicle.Transform"] = new JsonObject
+                    {
+                        ["translation"] = pose.Translation.ToJson(),
+                        ["rotation"] = pose.Rotation.ToJson(),
+                        ["scale"] = pose.Scale.ToJson(),
+                    },
+                },
+            });
         }
+        return ops;
     }
 
     private void DragGrab(ActiveGrab grab, double x, double y, bool flipSnap)
@@ -2237,75 +2239,23 @@ public sealed class ViewportPanel : IEditorPanel
         var scale = _options.Surface()?.Tree.Scale ?? 1.0;
         var useMoveSnap = _snap.Enabled ^ flipSnap;
         var useAngleSnap = _angleSnap.Enabled ^ flipSnap;
-        TransformGizmo.DragChange(
-            grab.Drag,
+        grab.Drag!.Move(TransformGizmo.DragChange(
+            grab.Gizmo,
             lens.Value,
             px.Value.X,
             px.Value.Y,
             moveSnap: useMoveSnap ? _snap.Step : null,
             angleSnapDeg: useAngleSnap ? _angleSnap.Step : null,
-            scale: scale);
-        grab.Dirty = true;
-        if (!grab.Pumping)
-            EditorAsync.Track(PumpGrabAsync(grab), "viewport.pump_grab");
+            scale: scale));
         _options.RequestFrame();
     }
 
     private void ReleaseGrab()
     {
-        var grab = _grab;
-        if (grab is null) return;
-        _grab = null;
-        grab.Finished = true;
-        if (!grab.Pumping)
-            grab.Undo.End();
-        else
-            grab.Undo.End(grab.DrainTcs?.Task);
+        if (Grab is not { } grab) return;
+        EditorAsync.Track(grab.Drag!.ReleaseAsync(), "viewport.release_grab");
         InvalidateGizmoCache();
         _options.RequestFrame();
-    }
-
-    private async Task PumpGrabAsync(ActiveGrab grab)
-    {
-        grab.Pumping = true;
-        grab.DrainTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        try
-        {
-            while (grab.Dirty && !grab.Cancelled)
-            {
-                grab.Dirty = false;
-                var change = grab.Drag.Change;
-                var ops = new JsonArray();
-                for (var i = 0; i < grab.Entities.Length; i++)
-                {
-                    if (grab.Nested[i]) continue;
-                    var pose = TransformGizmo.ApplyChange(change, grab.Targets[i]);
-                    ops.Add((JsonNode)new JsonObject
-                    {
-                        ["op"] = "mutate",
-                        ["entity"] = grab.Entities[i],
-                        ["components"] = new JsonObject
-                        {
-                            ["icicle.Transform"] = new JsonObject
-                            {
-                                ["translation"] = pose.Translation.ToJson(),
-                                ["rotation"] = pose.Rotation.ToJson(),
-                                ["scale"] = pose.Scale.ToJson(),
-                            },
-                        },
-                    });
-                }
-                var res = await App.CallAsync("world.apply", new JsonObject { ["ops"] = ops }) as JsonObject;
-                if (res?["inverse"] is JsonArray inv)
-                    grab.Undo.Record(UndoWrite.FromInverse(inv));
-            }
-        }
-        catch (Exception ex) { EditorAsync.ReportIfUnexpected("viewport.pump_grab", ex); }
-        finally
-        {
-            grab.Pumping = false;
-            grab.DrainTcs.TrySetResult();
-        }
     }
 
     private void LeaseGizmoLayers(double now, double dpr)
@@ -2318,8 +2268,7 @@ public sealed class ViewportPanel : IEditorPanel
             _lastGizmoStamp = null;
             if (sel.Ids.Length == 0)
             {
-                _cachedGizmoEntities = [];
-                _cachedGizmoTargets = [];
+                _cachedGizmo = GizmoTargets.None;
                 _cachedBoxCenter = null;
             }
         }
@@ -2330,7 +2279,7 @@ public sealed class ViewportPanel : IEditorPanel
             ReferenceEquals(gs.App, App) &&
             gs.Version == gizmoVersion.Value;
         var gizmoVersionChanged = gizmoVersion.HasValue && !gizmoIdle;
-        if (_grab is null && sel.Ids.Length > 0 && !_readingGizmo && !gizmoIdle &&
+        if (Grab is null && sel.Ids.Length > 0 && !_readingGizmo && !gizmoIdle &&
             (gizmoVersionChanged || now - _lastGizmoRead >= GizmoReadMs))
         {
             _lastGizmoRead = now;
@@ -2338,7 +2287,8 @@ public sealed class ViewportPanel : IEditorPanel
             EditorAsync.Track(ReadSelectedTargetsAsync(App, gizmoVersion), "viewport.read_gizmo");
         }
 
-        var placement = _grab is not null ? _grab.Drag.Gizmo : CurrentGizmoPlacement();
+        var grab = Grab;
+        var placement = grab is not null ? grab.Gizmo.Gizmo : CurrentGizmoPlacement();
         var gizmoColors = _theme?.Color.Gizmo;
 
         for (var i = 0; i < _count; i++)
@@ -2347,7 +2297,7 @@ public sealed class ViewportPanel : IEditorPanel
             if (placement is not null && gizmoColors is { } gc && LensOf(i) is { } lens)
             {
                 var hot = _hotCell == i ? _hotHandle : null;
-                var drag = _grab is not null && _grab.Cell == i ? _grab.Drag : null;
+                var drag = grab is not null && grab.Cell == i ? grab.Gizmo : null;
                 var rotChange = drag?.Change as RotateGizmoChange;
                 var hasSweep = rotChange is not null && drag!.From.HasValue;
                 var gizmoKey = new GizmoKey(
@@ -2402,86 +2352,18 @@ public sealed class ViewportPanel : IEditorPanel
     {
         try
         {
-            var sel = _options.Selection.Current;
-            var ids = ResolvedEntities(sel.Ids);
-            if (ids.Count == 0)
+            _cachedGizmo = await ReadGizmoTargetsAsync(targetApp, _options.Selection.Current);
+            if (_cachedGizmo.Entities.IsEmpty)
             {
-                _cachedGizmoEntities = [];
-                _cachedGizmoTargets = [];
                 _cachedBoxCenter = null;
                 return;
             }
 
-            // Place the active entity last to match TransformGizmo.Place semantics.
-            if (sel.Active is { } activeId)
-            {
-                var activeEnt = ResolveSingleEntity(activeId);
-                if (activeEnt.HasValue)
-                {
-                    var idx = ids.IndexOf(activeEnt.Value);
-                    if (idx >= 0 && idx < ids.Count - 1)
-                    {
-                        ids.RemoveAt(idx);
-                        ids.Add(activeEnt.Value);
-                    }
-                }
-            }
-
-            var idSet = new HashSet<ulong>(ids);
-            var index = App.LastIndex;
-            var entitiesBuilder = ImmutableArray.CreateBuilder<ulong>(ids.Count);
-            var targetsBuilder = ImmutableArray.CreateBuilder<GizmoTarget>(ids.Count);
-            var nestedBuilder = ImmutableArray.CreateBuilder<bool>(ids.Count);
-            foreach (var ent in ids)
-            {
-                var info = await App.CallAsync("world.get_components", new JsonObject
-                {
-                    ["entity"] = ent,
-                    ["components"] = JsonUtil.StringArray(["icicle.Transform", "icicle.ChildOf"]),
-                }) as JsonObject;
-                if (info?["components"] is not JsonObject comps || comps["icicle.Transform"] is not JsonObject tr)
-                    continue;
-                var local = new GizmoPose(
-                    ReadVec3(tr["translation"]) ?? Vec3D.Zero,
-                    ReadQuat(tr["rotation"]) ?? QuatD.Identity,
-                    ReadVec3(tr["scale"]) ?? new Vec3D(1.0, 1.0, 1.0));
-                var parentMat = TransformGizmo.IdentityAffine;
-                var isNested = false;
-                if (comps["icicle.ChildOf"] is JsonObject co && ReadOptionalEntity(co["parent"]) is { } parentEnt)
-                {
-                    var pInfo = await App.CallAsync("world.get_components", new JsonObject
-                    {
-                        ["entity"] = parentEnt,
-                        ["components"] = JsonUtil.StringArray(["icicle.GlobalTransform"]),
-                    }) as JsonObject;
-                    if (pInfo?["components"] is JsonObject pComps && pComps["icicle.GlobalTransform"] is JsonObject gt)
-                        parentMat = ReadAffine(gt["matrix"]) ?? TransformGizmo.IdentityAffine;
-
-                    if (index is not null)
-                    {
-                        for (ulong? anc = parentEnt; anc.HasValue; anc = index.ParentOf(anc.Value))
-                        {
-                            if (idSet.Contains(anc.Value)) { isNested = true; break; }
-                        }
-                    }
-                    else if (idSet.Contains(parentEnt))
-                    {
-                        isNested = true;
-                    }
-                }
-                entitiesBuilder.Add(ent);
-                targetsBuilder.Add(new GizmoTarget(parentMat, local));
-                nestedBuilder.Add(isNested);
-            }
-            _cachedGizmoEntities = entitiesBuilder.ToImmutable();
-            _cachedGizmoTargets = targetsBuilder.ToImmutable();
-            _cachedGizmoNested = nestedBuilder.ToImmutable();
-
             var boundsArr = new JsonArray();
-            foreach (var e in ids) boundsArr.Add((JsonNode?)JsonValue.Create(e));
+            foreach (var e in _cachedGizmo.Entities) boundsArr.Add((JsonNode?)JsonValue.Create(e));
             try
             {
-                var bObj = await App.CallAsync("render.bounds", new JsonObject { ["entities"] = boundsArr }) as JsonObject;
+                var bObj = await targetApp.CallAsync("render.bounds", new JsonObject { ["entities"] = boundsArr }) as JsonObject;
                 _cachedBoxCenter = ReadBox(bObj)?.Center;
             }
             catch (Exception ex)
@@ -2501,6 +2383,62 @@ public sealed class ViewportPanel : IEditorPanel
         {
             _readingGizmo = false;
         }
+    }
+
+    private async Task<GizmoTargets> ReadGizmoTargetsAsync(AppSession app, Selection<string> sel)
+    {
+        var ids = ResolvedEntities(sel.Ids);
+        // Place the active entity last to match TransformGizmo.Place semantics.
+        if (sel.Active is { } activeId && ResolveSingleEntity(activeId) is { } active && ids.Remove(active))
+            ids.Add(active);
+
+        var idSet = new HashSet<ulong>(ids);
+        var index = app.LastIndex;
+        var entitiesBuilder = ImmutableArray.CreateBuilder<ulong>(ids.Count);
+        var targetsBuilder = ImmutableArray.CreateBuilder<GizmoTarget>(ids.Count);
+        var nestedBuilder = ImmutableArray.CreateBuilder<bool>(ids.Count);
+        foreach (var ent in ids)
+        {
+            var info = await app.CallAsync("world.get_components", new JsonObject
+            {
+                ["entity"] = ent,
+                ["components"] = JsonUtil.StringArray(["icicle.Transform", "icicle.ChildOf"]),
+            }) as JsonObject;
+            if (info?["components"] is not JsonObject comps || comps["icicle.Transform"] is not JsonObject tr)
+                continue;
+            var local = new GizmoPose(
+                ReadVec3(tr["translation"]) ?? Vec3D.Zero,
+                ReadQuat(tr["rotation"]) ?? QuatD.Identity,
+                ReadVec3(tr["scale"]) ?? new Vec3D(1.0, 1.0, 1.0));
+            var parentMat = TransformGizmo.IdentityAffine;
+            var isNested = false;
+            if (comps["icicle.ChildOf"] is JsonObject co && ReadOptionalEntity(co["parent"]) is { } parentEnt)
+            {
+                var pInfo = await app.CallAsync("world.get_components", new JsonObject
+                {
+                    ["entity"] = parentEnt,
+                    ["components"] = JsonUtil.StringArray(["icicle.GlobalTransform"]),
+                }) as JsonObject;
+                if (pInfo?["components"] is JsonObject pComps && pComps["icicle.GlobalTransform"] is JsonObject gt)
+                    parentMat = ReadAffine(gt["matrix"]) ?? TransformGizmo.IdentityAffine;
+
+                if (index is not null)
+                {
+                    for (ulong? anc = parentEnt; anc.HasValue; anc = index.ParentOf(anc.Value))
+                    {
+                        if (idSet.Contains(anc.Value)) { isNested = true; break; }
+                    }
+                }
+                else if (idSet.Contains(parentEnt))
+                {
+                    isNested = true;
+                }
+            }
+            entitiesBuilder.Add(ent);
+            targetsBuilder.Add(new GizmoTarget(parentMat, local));
+            nestedBuilder.Add(isNested);
+        }
+        return new GizmoTargets(entitiesBuilder.ToImmutable(), targetsBuilder.ToImmutable(), nestedBuilder.ToImmutable());
     }
 
     private void LeaseVolumeLayers()

@@ -97,6 +97,34 @@ public sealed class IoTests : IDisposable
     }
 
     [Fact]
+    public async Task OfManyCreatesOfOneFileOnlyOneSucceedsAndNoStagingFileStays()
+    {
+        var dir = CreateTempDir("icicle-io-create-");
+        var fs = new RootFs(dir);
+        using var start = new Barrier(8);
+
+        // Each round is one race.
+        var winners = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => Task.Factory.StartNew(() =>
+        {
+            var won = new List<int>();
+            for (var round = 0; round < 200; round++)
+            {
+                start.SignalAndWait();
+                if (fs.CreateAsync($"sub/{round}.txt", Encoding.UTF8.GetBytes($"{i}")).GetAwaiter().GetResult()) won.Add(round);
+            }
+            return won;
+        }, TaskCreationOptions.LongRunning)));
+
+        Assert.Equal(Enumerable.Range(0, 200), winners.SelectMany(static w => w).Order());
+        for (var i = 0; i < winners.Length; i++)
+        {
+            foreach (var round in winners[i]) Assert.Equal($"{i}", await File.ReadAllTextAsync(Path.Combine(dir, "sub", $"{round}.txt")));
+        }
+        Assert.Equal(200, Directory.GetFileSystemEntries(Path.Combine(dir, "sub")).Length);
+        Assert.False(await fs.CreateAsync("sub", "a directory has the name"u8.ToArray()));
+    }
+
+    [Fact]
     public async Task CancelledStreamWriteLeavesTheOriginalFileAndCleansStaging()
     {
         var dir = CreateTempDir();

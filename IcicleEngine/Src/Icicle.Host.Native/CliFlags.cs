@@ -303,17 +303,6 @@ public sealed record WindowLaunch(
 /// <summary>The launch flags <c>icicle desktop</c> shares with a published desktop Game.</summary>
 public static class LaunchFlags
 {
-    public static IReadOnlyList<string> UpscalePreferences { get; } =
-    [
-        "auto", "none", "tsr", "wgsl-fsr1", "wgsl-fsr",
-        "dlss", "fsr3", "fsr4", "xess", "directsr", "metalfx",
-    ];
-
-    public static IReadOnlyList<string> UpscaleQualities { get; } =
-    [
-        "nativeAA", "ultraQuality", "quality", "balanced", "performance", "ultraPerformance",
-    ];
-
     public static FlagSpec Scene { get; } =
         new("scene", "A Scene file from the Project root, or from the Game module's folder; the start Scene by default", "<file>");
 
@@ -326,8 +315,8 @@ public static class LaunchFlags
     public static IReadOnlyList<FlagSpec> Window { get; } =
     [
         new("headless", "Hides the native window", IsBoolean: true),
-        new("upscaler", CliFlagParser.OrList(UpscalePreferences), "<upscaler>"),
-        new("quality", CliFlagParser.OrList(UpscaleQualities), "<preset>"),
+        new("upscaler", CliFlagParser.OrList(UpscaleMath.PreferenceNames), "<upscaler>"),
+        new("quality", CliFlagParser.OrList(UpscaleMath.QualityNames), "<preset>"),
         new("sharpness", "The upscaler's sharpening", "<0..1>"),
         new("frames", "Closes after n frames", "<n>"),
         new("dt", "Seconds per frame; real time by default", "<seconds>"),
@@ -338,25 +327,15 @@ public static class LaunchFlags
 
     public static WindowLaunch ParseWindow(ParsedFlagBag bag)
     {
-        var upscaler = CliFlagParser.OneOf("upscaler", bag.GetString("upscaler"), UpscalePreferences);
-        var qualityText = CliFlagParser.OneOf("quality", bag.GetString("quality"), UpscaleQualities);
-        UpscaleQuality? quality = qualityText switch
-        {
-            "nativeAA" => Core.UpscaleQuality.NativeAA,
-            "ultraQuality" => Core.UpscaleQuality.UltraQuality,
-            "quality" => Core.UpscaleQuality.Quality,
-            "balanced" => Core.UpscaleQuality.Balanced,
-            "performance" => Core.UpscaleQuality.Performance,
-            "ultraPerformance" => Core.UpscaleQuality.UltraPerformance,
-            _ => null,
-        };
+        var upscaler = CliFlagParser.OneOf("upscaler", bag.GetString("upscaler"), UpscaleMath.PreferenceNames);
+        var qualityText = CliFlagParser.OneOf("quality", bag.GetString("quality"), UpscaleMath.QualityNames);
         var sharpnessText = bag.GetString("sharpness");
         double? sharpness = sharpnessText is null ? null : CliFlagParser.NumberIn("sharpness", sharpnessText, 0.0, 1.0);
 
         return new WindowLaunch(
             Headless: bag.GetBool("headless"),
             Upscaler: upscaler,
-            UpscaleQuality: quality,
+            UpscaleQuality: qualityText is null ? null : UpscaleMath.ParseQuality(qualityText),
             UpscaleSharpness: sharpness,
             MaxFrames: CliFlagParser.WholeInt32("frames", bag.GetString("frames")),
             FixedDt: CliFlagParser.PositiveSeconds("dt", bag.GetString("dt")),

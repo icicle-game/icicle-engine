@@ -3,10 +3,9 @@ using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
 using System.Text.Json.Nodes;
-using System.Xml;
-using System.Xml.Linq;
 using Icicle.Core;
 using Icicle.Host.Native;
+using Icicle.IO;
 using Icicle.Native;
 
 namespace Icicle.Cli;
@@ -334,10 +333,6 @@ public static partial class Publish
         return result;
     }
 
-    /// <summary>Collects sorted <c>.cs</c> source files inside <paramref name="codeDir"/>.</summary>
-    public static IReadOnlyList<string> CollectCSharpSources(string codeDir) =>
-        GameLoader.CollectCSharpSources(codeDir);
-
     /// <summary>
     /// Conservatively detects which optional engine plugins and embedded fonts a Project uses by
     /// inspecting its <c>.cs</c> sources and <c>.scene</c> files.
@@ -395,16 +390,6 @@ public static partial class Publish
         return false;
     }
 
-    /// <summary>
-    /// Discovers a zero-reflection C# expression creating the Project's Game <see cref="IPlugin"/>
-    /// (<c>CreatePlugin()</c>, <c>Default</c>, or parameterless constructor) so generated published
-    /// entry points remain fully NativeAOT-compatible.
-    /// </summary>
-    public static string DiscoverGameEntryExpression(
-        IReadOnlyList<string> sourceFiles,
-        string? entryScriptPath = null) =>
-        RoslynGameLoader.DiscoverEntryExpression(sourceFiles, entryScriptPath);
-
     private static readonly HashSet<string> EngineAssemblyNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "Icicle.Audio.dll",
@@ -429,82 +414,6 @@ public static partial class Publish
         "icicle-mcp.dll",
         "icicle.dll",
     };
-
-    private const int MaxProjectRefDepth = 16;
-
-    /// <summary>Discovers direct and transitive non-engine, non-analyzer <c>&lt;ProjectReference&gt;</c> paths declared by top-level <c>.csproj</c> files in <paramref name="projectDir"/>.</summary>
-    public static IReadOnlyList<string> DiscoverUserProjectReferences(string projectDir, string repoRoot)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(projectDir);
-        ArgumentException.ThrowIfNullOrEmpty(repoRoot);
-        var fullProjectDir = Path.GetFullPath(projectDir);
-        if (!Directory.Exists(fullProjectDir))
-            return [];
-
-        var engineRoot = EnsureTrailingSeparator(Path.GetFullPath(repoRoot));
-        var engineSrcRoot = EnsureTrailingSeparator(Path.GetFullPath(Path.Combine(repoRoot, "Src")));
-        var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
-        var discovered = new SortedSet<string>(StringComparer.Ordinal);
-        var visited = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        var queue = new Queue<(string Path, int Depth)>();
-
-        foreach (var file in new DirectoryInfo(fullProjectDir)
-                     .EnumerateFiles("*.csproj", SearchOption.TopDirectoryOnly)
-                     .OrderBy(static f => f.Name, StringComparer.Ordinal))
-        {
-            if (visited.Add(file.FullName))
-                queue.Enqueue((file.FullName, 0));
-        }
-
-        while (queue.Count > 0)
-        {
-            var (csprojPath, depth) = queue.Dequeue();
-            if (depth >= MaxProjectRefDepth)
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Project reference nesting exceeds maximum depth ({MaxProjectRefDepth}).");
-
-            XDocument doc;
-            try
-            {
-                doc = XDocument.Load(csprojPath);
-            }
-            catch (XmlException ex)
-            {
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid XML in project file \"{Path.GetFileName(csprojPath)}\": {ex.Message}");
-            }
-
-            var baseDir = Path.GetDirectoryName(csprojPath)!;
-            foreach (var elem in doc.Descendants())
-            {
-                if (!string.Equals(elem.Name.LocalName, "ProjectReference", StringComparison.Ordinal))
-                    continue;
-                var refOut = elem.Attribute("ReferenceOutputAssembly")?.Value
-                    ?? elem.Elements().FirstOrDefault(static e => string.Equals(e.Name.LocalName, "ReferenceOutputAssembly", StringComparison.Ordinal))?.Value;
-                if (string.Equals(refOut?.Trim(), "false", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                var include = elem.Attribute("Include")?.Value?.Trim();
-                if (string.IsNullOrEmpty(include))
-                    continue;
-                var expanded = include.Replace("$(IcicleEngineRoot)", engineRoot, StringComparison.Ordinal);
-                var normalized = expanded.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
-                var resolved = Path.GetFullPath(Path.IsPathRooted(normalized) ? normalized : Path.Combine(baseDir, normalized));
-                if (resolved.StartsWith(engineSrcRoot, cmp))
-                    continue;
-                if (!File.Exists(resolved))
-                    throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Referenced project \"{include}\" does not exist.");
-
-                discovered.Add(resolved);
-                if (visited.Add(resolved))
-                    queue.Enqueue((resolved, depth + 1));
-            }
-        }
-
-        return discovered.ToArray();
-    }
-
-    private static string EnsureTrailingSeparator(string path) =>
-        path.EndsWith(Path.DirectorySeparatorChar) ? path : path + Path.DirectorySeparatorChar;
 
     /// <summary>Generates the temporary self-contained NativeAOT Desktop <c>.csproj</c>.</summary>
     public static string GenerateDesktopCsproj(
@@ -595,10 +504,7 @@ public static partial class Publish
         if (outputType is not null)
             sb.AppendLine($"    <OutputType>{outputType}</OutputType>");
         sb.AppendLine($"    <TargetFramework>{framework}</TargetFramework>");
-        sb.AppendLine("    <LangVersion>latest</LangVersion>");
-        sb.AppendLine("    <Nullable>enable</Nullable>");
-        sb.AppendLine("    <ImplicitUsings>enable</ImplicitUsings>");
-        sb.AppendLine("    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>");
+        sb.AppendLine(GameCompileSettings.MsBuildProperties);
         return sb;
     }
 
@@ -1261,7 +1167,7 @@ public static partial class Publish
                 CopyUnbakedProject(stage.ProjectDir, stage.StagingDir, stage.OutputDir, ct);
             }
 
-            var gameExpr = DiscoverGameEntryExpression(prepared.Sources, prepared.EntryFull);
+            var gameExpr = prepared.FindEntry().Expression;
             var csprojPath = Path.Combine(tempDir, $"{stage.Name}.csproj");
             var programPath = Path.Combine(tempDir, "Program.cs");
             var publishOut = Path.Combine(tempDir, "out");
@@ -1344,7 +1250,7 @@ public static partial class Publish
         PublishProcessRunner runner,
         CancellationToken ct)
     {
-        var (reflectionType, member, _) = RoslynGameLoader.DiscoverEntryTarget(prepared.Sources, prepared.EntryFull);
+        var entry = prepared.FindEntry();
         var entryAsmFile = $"{bundleName}.Game.dll";
         if (!AssetManifest.IsSafeAssemblyName(entryAsmFile))
             throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid split game assembly name \"{entryAsmFile}\".");
@@ -1399,7 +1305,7 @@ public static partial class Publish
             if (!assemblies.ContainsKey(entryAsmFile))
                 throw new IcicleError("icicle.build_failed", $"Expected customer entry assembly \"{entryAsmFile}\" was not produced.");
 
-            return (assemblies, new ContentGameEntry(entryAsmFile, reflectionType, member));
+            return (assemblies, new ContentGameEntry(entryAsmFile, entry.Type, entry.Member));
         }
         finally
         {
@@ -1416,7 +1322,7 @@ public static partial class Publish
         {
             var dir = Path.GetDirectoryName(projPath);
             if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
-                all.AddRange(CollectCSharpSources(dir));
+                all.AddRange(GameSource.FilesUnder(dir));
         }
         return all;
     }
@@ -1442,7 +1348,7 @@ public static partial class Publish
         var sources = prepared.Sources;
         var userRefs = prepared.UserProjectRefs;
         var features = prepared.Features;
-        var gameExpr = DiscoverGameEntryExpression(sources, prepared.EntryFull);
+        var gameExpr = prepared.FindEntry().Expression;
         // The page resolves the start Scene when it boots; resolving it here fails the publish instead.
         _ = await stage.Opened.GetStartScenePathAsync().ConfigureAwait(false);
 

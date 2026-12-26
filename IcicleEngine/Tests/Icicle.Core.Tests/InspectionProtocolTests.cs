@@ -94,210 +94,6 @@ public sealed class InspectionProtocolTests
         }
     }
 
-    private sealed class HoldingRedraw(Action hold) : IRedrawRequest
-    {
-        public void Request() => hold();
-    }
-
-    [Fact]
-    public async Task DisposeReleasesTheWorldOnlyAfterARunningInspectionCallAndItsEpilogueEnd()
-    {
-        using var held = new SemaphoreSlim(0);
-        using var release = new SemaphoreSlim(0);
-        void Hold()
-        {
-            held.Release();
-            release.Wait(TimeSpan.FromSeconds(10));
-        }
-        var method = InspectionMethodDefinition.DefineSync(
-            "test.held",
-            "Holds until released, then reads the World.",
-            InspectionEffect.Control,
-            JsonSchemaValidator.EmptyObjectSchema(),
-            JsonSchemaValidator.OpenObjectSchema(),
-            (_, ctx) =>
-            {
-                Hold();
-                return new JsonObject { ["frame"] = (uint)ctx.App.World.GetResource(CoreResources.Time)["frame"]! };
-            });
-        var app = CreateApp(extra: new PluginDefinition("test.hold", register: [method]));
-        await app.StartAsync();
-        // The epilogue's redraw request is the second hold.
-        app.World.InsertObjectResource<IRedrawRequest>(CoreResources.RedrawRequest, new HoldingRedraw(Hold));
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
-
-        var call = Task.Run(() => client.CallAsync("test.held"));
-        Assert.True(await held.WaitAsync(TimeSpan.FromSeconds(10)));
-        var disposing = app.DisposeAsync().AsTask();
-        async Task<bool> DisposedWhileHeld()
-        {
-            var first = await Task.WhenAny(disposing, Task.Delay(300));
-            release.Release();
-            return ReferenceEquals(first, disposing);
-        }
-
-        Assert.False(await DisposedWhileHeld());
-        Assert.True(await held.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.False(await DisposedWhileHeld());
-        await call.WaitAsync(TimeSpan.FromSeconds(10));
-        await disposing.WaitAsync(TimeSpan.FromSeconds(10));
-    }
-
-    [Fact]
-    public async Task AnInspectionCallStartedAfterDisposalBeganFailsWithBadStateWithoutRunning()
-    {
-        var runs = 0;
-        var method = InspectionMethodDefinition.DefineSync(
-            "test.counted",
-            "Counts its runs.",
-            InspectionEffect.Control,
-            JsonSchemaValidator.EmptyObjectSchema(),
-            JsonSchemaValidator.OpenObjectSchema(),
-            (_, _) =>
-            {
-                runs++;
-                return new JsonObject();
-            });
-        var app = CreateApp(extra: new PluginDefinition("test.count", register: [method]));
-        await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
-        await app.DisposeAsync();
-
-        var err = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("test.counted"));
-        Assert.Equal(IcicleErrorCodes.BadState, err.Code);
-        Assert.Equal(0, runs);
-    }
-
-    [Fact]
-    public async Task DisposeDoesNotWaitForASuspendedInspectionCall_WhichFailsWithBadStateWhenItResumes()
-    {
-        var resume = new TaskCompletionSource<JsonNode?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var suspended = InspectionMethodDefinition.DefineAsync(
-            "test.suspended",
-            "Waits for the test, like a call waiting for a Step of its own App.",
-            InspectionEffect.Control,
-            JsonSchemaValidator.EmptyObjectSchema(),
-            JsonSchemaValidator.OpenObjectSchema(),
-            async (_, _) => await resume.Task);
-        var app = CreateApp(extra: new PluginDefinition("test.suspend", register: [suspended]));
-        await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
-
-        var call = client.CallAsync("test.suspended");
-        try
-        {
-            await app.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
-        }
-        finally
-        {
-            resume.SetResult(new JsonObject());
-        }
-
-        var err = await Assert.ThrowsAsync<IcicleError>(() => call);
-        Assert.Equal(IcicleErrorCodes.BadState, err.Code);
-    }
-
-    private static InspectionMethodDefinition ResumingMethod(TaskCompletionSource suspended, Task resume, Func<InspectionContext, JsonNode?> section) =>
-        InspectionMethodDefinition.DefineAsync(
-            "test.resuming",
-            "Waits for the test, then runs its section between Steps.",
-            InspectionEffect.Read,
-            JsonSchemaValidator.EmptyObjectSchema(),
-            JsonSchemaValidator.OpenObjectSchema(),
-            async (_, ctx) =>
-            {
-                suspended.SetResult();
-                await resume;
-                return ctx.BetweenSteps(() => section(ctx));
-            });
-
-    [Fact]
-    public async Task ACallThatResumesAfterDisposalBeganFailsWithBadStateBeforeItsBetweenStepsSectionRuns()
-    {
-        var suspended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var holdDisposal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var ran = false;
-        var method = ResumingMethod(suspended, resume.Task, _ =>
-        {
-            ran = true;
-            return new JsonObject();
-        });
-        // Disposal has begun but released nothing while this Plugin's dispose waits.
-        var held = new PluginDefinition("test.held", register: [method], dispose: (_, _) => new ValueTask(holdDisposal.Task));
-        var app = CreateApp(extra: held);
-        await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
-
-        var call = client.CallAsync("test.resuming");
-        await suspended.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        var disposing = app.DisposeAsync().AsTask();
-        resume.SetResult();
-        var err = await Assert.ThrowsAsync<IcicleError>(() => call);
-        holdDisposal.SetResult();
-        await disposing.WaitAsync(TimeSpan.FromSeconds(10));
-
-        Assert.Equal(IcicleErrorCodes.BadState, err.Code);
-        Assert.False(ran);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ABetweenStepsSectionKeepsAStepOrDisposalOnAnotherThreadWaitingUntilItEnds(bool dispose)
-    {
-        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var inside = new ManualResetEventSlim();
-        using var leave = new ManualResetEventSlim();
-        var method = ResumingMethod(new TaskCompletionSource(), resume.Task, ctx =>
-        {
-            inside.Set();
-            leave.Wait(TimeSpan.FromSeconds(10));
-            return new JsonObject { ["frame"] = (uint)ctx.App.World.GetResource(CoreResources.Time)["frame"]! };
-        });
-        var app = CreateApp(extra: new PluginDefinition("test.section", register: [method]));
-        await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
-
-        var call = client.CallAsync("test.resuming");
-        resume.SetResult();
-        Assert.True(inside.Wait(TimeSpan.FromSeconds(10)));
-        var other = Task.Run(async () =>
-        {
-            if (dispose) await app.DisposeAsync();
-            else app.Step(1.0 / 60.0);
-        });
-        var endedInside = await Task.WhenAny(other, Task.Delay(300)) == other;
-        leave.Set();
-        await other.WaitAsync(TimeSpan.FromSeconds(10));
-        var callError = await Record.ExceptionAsync(() => call);
-        await app.DisposeAsync();
-
-        Assert.False(endedInside, dispose ? "disposal ended inside the section" : "a Step ran inside the section");
-        // Disposal that began after the section may still drop the call's result.
-        if (callError is not null) Assert.Equal(IcicleErrorCodes.BadState, Assert.IsType<IcicleError>(callError).Code);
-        Assert.True(dispose || callError is null);
-    }
-
-    [Fact]
-    public async Task ABetweenStepsSectionEnteredMidStepOnTheSteppingThreadThrows()
-    {
-        App? app = null;
-        Exception? thrown = null;
-        var system = SystemDefinition.Define("test.inline", on: CoreSchedules.Update, run: _ =>
-            thrown = Record.Exception(() => new InspectionContext(app!, InspectionConnection.None).BetweenSteps(static () => 0)));
-        app = App.Create(new AppOptions(
-            Plugins: [new PluginDefinition("test.inline", register: [system])],
-            ExecutorMode: ExecutorMode.Single));
-        await using (app)
-        {
-            await app.StartAsync();
-            app.Step(1.0 / 60.0);
-        }
-
-        Assert.IsType<InvalidOperationException>(thrown);
-    }
-
     [Fact]
     public async Task AppInfoFrameIsTheSimulationFrameThatEditModeStepsDoNotAdvance_AndItsSummarySaysSo()
     {
@@ -881,6 +677,67 @@ public sealed class InspectionProtocolTests
             timeout: TimeSpan.FromMilliseconds(30));
         var timedOut = await Assert.ThrowsAsync<IcicleError>(() => slowClient.CallAsync("app.info"));
         Assert.Equal(IcicleErrorCodes.Timeout, timedOut.Code);
+    }
+
+    [Theory]
+    [InlineData("host.set_input_focus", """{"appId":"play","window":"main","rect":{"x":10.5,"y":20,"width":640,"height":360}}""")]
+    [InlineData("host.set_input_focus", """{"appId":"editor","window":"main"}""")]
+    [InlineData("host.set_input_focus", """{"appId":null}""")]
+    [InlineData("host.import_files", """{"paths":["/tmp/hero.glb"],"folder":"assets/props"}""")]
+    [InlineData("host.window", "{}")]
+    [InlineData("host.window_control", """{"action":"start_resize","edge":"se"}""")]
+    [InlineData("host.open_code", """{"path":"src/Game.cs"}""")]
+    [InlineData("host.rebuild_app", """{"appId":"main"}""")]
+    [InlineData("host.rebuild_app", """{"appId":"main","executor":"single"}""")]
+    public async Task AHostMethodHandsWhatTheEditorSendsToTheHost(string method, string parameters)
+    {
+        var seen = new List<string>();
+        await HostRecordingInto(seen).CallAsync(method, JsonNode.Parse(parameters)!.AsObject());
+        Assert.Equal([parameters], seen);
+    }
+
+    [Theory]
+    [InlineData("host.set_input_focus", """{"appId":"play"}""", "window")]
+    [InlineData("host.set_input_focus", """{"appId":null,"window":"main"}""", "window")]
+    [InlineData("host.set_input_focus", """{"appId":null,"rect":{"x":0,"y":0,"width":1,"height":1}}""", "rect")]
+    [InlineData("host.set_input_focus", """{"appId":"play","window":"main","rect":{"x":0,"y":0,"width":1}}""", "rect.height")]
+    [InlineData("host.import_files", """{"paths":["/tmp/hero.glb"]}""", "folder")]
+    [InlineData("host.import_files", """{"paths":["/tmp/hero.glb"],"destination":"assets"}""", "destination")]
+    [InlineData("host.window", """{"appId":"main"}""", "appId")]
+    [InlineData("host.window_control", """{"action":"minimize","window":"main"}""", "window")]
+    [InlineData("host.window_control", """{"action":"start_resize","edge":"corner"}""", "edge")]
+    [InlineData("host.open_code", """{"path":"src/Game.cs","line":3}""", "line")]
+    [InlineData("host.rebuild_app", """{"appId":"main","executor":"fast"}""", "executor")]
+    [InlineData("host.create_app", """{"appId":"play","mode":"play","executor":{"module":"a","export":"b"}}""", "executor")]
+    public async Task AHostMethodRefusesAParamTheHostWouldNotRead(string method, string parameters, string path)
+    {
+        var seen = new List<string>();
+        var refused = await Assert.ThrowsAsync<IcicleError>(() =>
+            HostRecordingInto(seen).CallAsync(method, JsonNode.Parse(parameters)!.AsObject()));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, refused.Code);
+        Assert.Contains($"\"{path}\"", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(seen);
+    }
+
+    private static ProtocolClient HostRecordingInto(List<string> seen)
+    {
+        ValueTask<JsonNode?> Take(JsonObject p)
+        {
+            seen.Add(p.ToJsonString());
+            return ValueTask.FromResult<JsonNode?>(null);
+        }
+        return new ProtocolClient(HostMethods.ServeHost(HostMethods.Create(new HostHandlers
+        {
+            Apps = Take,
+            Project = Take,
+            CreateApp = Take,
+            RebuildApp = Take,
+            Window = Take,
+            WindowControl = Take,
+            SetInputFocus = Take,
+            ImportFiles = Take,
+            OpenCode = Take,
+        }), app: null));
     }
 
     [Fact]

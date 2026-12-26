@@ -203,9 +203,10 @@ public sealed unsafe class Chunk : IDisposable
         }
     }
 
-    internal void SwapMoveRow(int dstRow, Chunk src, int srcRow)
+    internal void SwapMoveRow(int dstRow, Chunk src, int srcRow, uint tick)
     {
         AllEntities[dstRow] = src.AllEntities[srcRow];
+        Ticks.Fill(tick);
         for (var s = 0; s < _columnOffsets.Length; s++)
         {
             CopySlotRow(s, dstRow, src, s, srcRow);
@@ -795,6 +796,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
         _freeTail++;
     }
 
+    // Changes are found per Chunk, so whichever Chunk gains a row, the one whose hole the tail row fills too, is marked changed.
     private void Unplace(Archetype archetype, int chunkIndex, int row)
     {
         var chunks = archetype.ChunkList;
@@ -805,7 +807,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
 
         if (!(chunkIndex == lastChunkIdx && row == lastRow))
         {
-            dstChunk.SwapMoveRow(row, lastChunk, lastRow);
+            dstChunk.SwapMoveRow(row, lastChunk, lastRow, Tick);
             var moved = dstChunk.AllEntities[row];
             ref var movedLoc = ref _locations[moved.Index];
             movedLoc.ChunkIndex = chunkIndex;
@@ -1185,26 +1187,29 @@ public sealed unsafe class World : IHierarchy, IDisposable
     {
         if (from.Has(component)) return (from, chunk, row, null);
         var transition = GetInsertTransition(from, component);
+        var (dstChunk, dstRow) = MoveRow(entity, from, chunk, row, transition);
+        return (transition.Target, dstChunk, dstRow, transition);
+    }
+
+    /// <summary>Moves an Entity's row to the transition's Archetype: kept columns are copied, gained ones cleared, and the hole is filled.</summary>
+    private (Chunk Chunk, int Row) MoveRow(Entity entity, Archetype from, Chunk chunk, int row, ArchetypeTransition transition)
+    {
         var to = transition.Target;
         var oldChunkIdx = _locations[entity.Index].ChunkIndex;
         var (dstChunk, dstChunkIdx, dstRow) = AllocateRow(to, entity);
-        foreach (var (fromSlot, toSlot) in transition.Kept)
-        {
-            dstChunk.CopySlotRow(toSlot, dstRow, chunk, fromSlot, row);
-            dstChunk.Ticks[toSlot] = Tick;
-        }
+        foreach (var (fromSlot, toSlot) in transition.Kept) dstChunk.CopySlotRow(toSlot, dstRow, chunk, fromSlot, row);
         foreach (var gainedSlot in transition.GainedSlots)
         {
             dstChunk.ClearSlotRow(gainedSlot, dstRow);
-            dstChunk.Ticks[gainedSlot] = Tick;
             BumpStampByDense(to.DenseIds[gainedSlot]);
         }
+        dstChunk.Ticks.Fill(Tick);
         Unplace(from, oldChunkIdx, row);
         ref var loc = ref _locations[entity.Index];
         loc.ArchetypeIndex = to.Id;
         loc.ChunkIndex = dstChunkIdx;
         loc.Row = dstRow;
-        return (to, dstChunk, dstRow, transition);
+        return (dstChunk, dstRow);
     }
 
     public void Insert(Entity entity, ComponentInit init) => Insert(entity, init.Component, init.Value);
@@ -1243,29 +1248,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
 
         var transition = GetInsertTransition(from, component);
         var to = transition.Target;
-        if (!ReferenceEquals(to, from))
-        {
-            var oldChunkIdx = _locations[entity.Index].ChunkIndex;
-            var (dstChunk, dstChunkIdx, dstRow) = AllocateRow(to, entity);
-            foreach (var (fromSlot, toSlot) in transition.Kept)
-            {
-                dstChunk.CopySlotRow(toSlot, dstRow, chunk, fromSlot, row);
-                dstChunk.Ticks[toSlot] = Tick;
-            }
-            foreach (var gainedSlot in transition.GainedSlots)
-            {
-                dstChunk.ClearSlotRow(gainedSlot, dstRow);
-                dstChunk.Ticks[gainedSlot] = Tick;
-                BumpStampByDense(to.DenseIds[gainedSlot]);
-            }
-            Unplace(from, oldChunkIdx, row);
-            ref var loc = ref _locations[entity.Index];
-            loc.ArchetypeIndex = to.Id;
-            loc.ChunkIndex = dstChunkIdx;
-            loc.Row = dstRow;
-            chunk = dstChunk;
-            row = dstRow;
-        }
+        if (!ReferenceEquals(to, from)) (chunk, row) = MoveRow(entity, from, chunk, row, transition);
 
         WriteComponentValue(to, chunk, row, component, value);
         EmitLifecycle(true, entity, transition.GainedTracked);
@@ -1300,20 +1283,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
             UpdateSceneId(entity, chunk.GetObjectsBySlot(from.SceneIdSlot)?[row] as string, null);
         }
 
-        var transition = GetRemoveTransition(from, component);
-        var to = transition.Target;
-        var oldChunkIdx = _locations[entity.Index].ChunkIndex;
-        var (dstChunk, dstChunkIdx, dstRow) = AllocateRow(to, entity);
-        foreach (var (fromSlot, toSlot) in transition.Kept)
-        {
-            dstChunk.CopySlotRow(toSlot, dstRow, chunk, fromSlot, row);
-            dstChunk.Ticks[toSlot] = Tick;
-        }
-        Unplace(from, oldChunkIdx, row);
-        ref var loc = ref _locations[entity.Index];
-        loc.ArchetypeIndex = to.Id;
-        loc.ChunkIndex = dstChunkIdx;
-        loc.Row = dstRow;
+        MoveRow(entity, from, chunk, row, GetRemoveTransition(from, component));
         Revision++;
 
         if (component.Track)

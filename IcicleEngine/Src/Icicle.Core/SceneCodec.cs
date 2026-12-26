@@ -569,6 +569,15 @@ public static class SceneCodec
 
     public static SceneDocument ParseScene(string text) => SceneDocument.FromJson(ParseRaw(text));
 
+    /// <summary>Saves the World of an App that may be running, from any thread, as one turn on it.</summary>
+    public static SavedScene SaveScene(App app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        SavedScene? saved = null;
+        app.BetweenSteps(() => saved = SaveScene(app.World));
+        return saved!;
+    }
+
     /// <summary>Saves all covered Entities and state Resources into an <c>icicle.scene@1</c> document.</summary>
     public static SavedScene SaveScene(World world)
     {

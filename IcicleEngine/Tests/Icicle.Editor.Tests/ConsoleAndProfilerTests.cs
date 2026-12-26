@@ -131,6 +131,7 @@ public sealed class ConsoleAndProfilerTests
             var parameters = req["params"] as JsonObject;
             try
             {
+                CorePanelTestHarness.EngineSchemas.Check(method, parameters);
                 var result = await handler(method, parameters);
                 return (string?)new JsonObject
                 {

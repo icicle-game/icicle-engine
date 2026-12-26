@@ -91,6 +91,9 @@ public sealed class FileAssetSource : IAssetSource
     public Task WriteAsync(string relativePath, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default) =>
         _files.WriteAsync(relativePath, bytes, cancellationToken);
 
+    public Task<bool> CreateAsync(string relativePath, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default) =>
+        _files.CreateAsync(relativePath, bytes, cancellationToken);
+
     public Task<IReadOnlyList<string>> ListAsync(CancellationToken cancellationToken = default) =>
         _files.ListAsync(string.Empty, cancellationToken);
 

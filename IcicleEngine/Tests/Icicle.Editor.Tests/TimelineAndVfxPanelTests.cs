@@ -166,6 +166,7 @@ public sealed class TimelineAndVfxPanelTests
             var parameters = req["params"] as JsonObject;
             try
             {
+                CorePanelTestHarness.EngineSchemas.Check(method, parameters);
                 var result = await handler(method, parameters);
                 return (string?)new JsonObject
                 {
@@ -552,6 +553,18 @@ public sealed class TimelineAndVfxPanelTests
         Assert.Equal("models/hero-run.anim", made.Result!.AsObject()["path"]!.GetValue<string>());
         Assert.True(files.ContainsKey("models/hero-run.anim"));
         Assert.True(clearedPreview > 0);
+
+        // Making the same clip editable again leaves the first copy, with what was edited in it.
+        files["models/hero-run.anim"]["duration"] = 9.0;
+        await registry.RunAsync("timeline.pick-clip", new JsonObject { ["clip"] = "icicle.animationClip:models/hero.glb#run" });
+        await WaitUntilAsync(() =>
+        {
+            panel.Frame(default);
+            return registry.Get("timeline.make-editable")!.Enabled!(registry.CreateContext(CommandSource.Button, interactive: false)) is null;
+        });
+        var again = await registry.RunAsync("timeline.make-editable");
+        Assert.Equal("models/hero-run-2.anim", again.Result!["path"]!.GetValue<string>());
+        Assert.Equal(9.0, files["models/hero-run.anim"]["duration"]!.GetValue<double>());
 
         // Assigning a clip is one animation.assign_clip call whose inverse lands on the Undo stack.
         var depth = main.Undo.Depth;

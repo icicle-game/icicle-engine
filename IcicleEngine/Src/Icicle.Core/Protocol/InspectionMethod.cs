@@ -55,8 +55,9 @@ public sealed record InspectionContext(
     InspectionConnection Connection)
 {
     /// <summary>
-    /// Runs <paramref name="section"/> on the calling thread while no Step or Redraw of the App runs. An async handler
-    /// touches the World or Assets after an await only in here, and re-reads anything it captured before the await.
+    /// Runs <paramref name="section"/> on the calling thread as a turn on the World, as the handler was until its first
+    /// await. An async handler touches the World or Assets after an await only in here, and re-reads anything it
+    /// captured before the await.
     /// Throws BadState without running it once the App's disposal began.
     /// </summary>
     public T BetweenSteps<T>(Func<T> section)

@@ -1,0 +1,168 @@
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Core.Protocol;
+using Icicle.Host.Native;
+
+namespace Icicle.Hosts.Tests;
+
+public sealed class LibraryProjectTests : IDisposable
+{
+    private readonly string _root = Directory.CreateTempSubdirectory("icicle-library-").FullName;
+
+    public void Dispose() => Directory.Delete(_root, recursive: true);
+
+    private string Write(string path, string text)
+    {
+        var full = Path.Combine(_root, path);
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        File.WriteAllText(full, text);
+        return full;
+    }
+
+    private static string References(params string[] includes) =>
+        $"<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup>{string.Concat(includes.Select(static i => $"<ProjectReference Include=\"{i}\" />"))}</ItemGroup></Project>";
+
+    /// <summary>A Project whose Game uses the library Rules, which uses the library Numbers.</summary>
+    private string WriteProject()
+    {
+        Write("Numbers/Numbers.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        Write("Numbers/Numbers.cs", "namespace Numbers; public static class Lucky { public const int Number = 7; }");
+        Write("Numbers/obj/Generated.cs", "this does not compile");
+        Write("Rules/Rules.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
+              <ItemGroup><ProjectReference Include="..\Numbers\Numbers.csproj" /></ItemGroup>
+            </Project>
+            """);
+        Write("Rules/BaseGame.cs", """
+            using Icicle.Core;
+            namespace Rules;
+            [IcicleComponent("rules.Score")]
+            public partial struct Score { public int Points; }
+            public abstract class BaseGame : IPlugin
+            {
+                public string Name => $"rules.n{string.Join('-', new List<int> { Numbers.Lucky.Number })}";
+                public void Build(IAppBuilder app, System.Text.Json.Nodes.JsonObject config) => app.Register(Score.Definition);
+            }
+            """);
+        Write("Trail/project.icicle", """
+            format = "icicle.project@2"
+            game = "icicle.script:Src/Game.cs"
+            assets = "Assets"
+            code = "Src"
+
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
+            """);
+        Write("Trail/Trail.csproj", References("$(IcicleEngineRoot)Src/Icicle.Core/Icicle.Core.csproj", "../Rules/Rules.csproj"));
+        Write("Trail/Src/Game.cs", "public sealed class Game : Rules.BaseGame;");
+        Directory.CreateDirectory(Path.Combine(_root, "Trail", "Assets"));
+        return Path.Combine(_root, "Trail");
+    }
+
+    [Fact]
+    public async Task AGameCompilesWithTheLibrariesItsProjectReferences()
+    {
+        var project = (await GameLoader.OpenProjectAsync(WriteProject(), baked: false))!;
+        var source = GameSource.Of(project, "Src/Game.cs");
+
+        Assert.Equal("new global::Game()", RoslynGameLoader.FindEntry(source).Expression);
+        using (var revision = GameLoader.LoadFromSource(source))
+            Assert.Equal("rules.n7", revision.Plugin.Name);
+
+        await using var started = await OpenedLaunch.StartAsync(new AppLaunchInputs { GamePath = project.Root });
+        Assert.Contains(started.App.GetRegistryReport().Plugins, static p => p.Name == "rules.n7");
+        var baked = await ProjectBaker.BakeAsync(project.Root, Path.Combine(_root, "out"));
+        Assert.Empty(baked.Problems);
+        Assert.NotNull(baked.PackPath);
+    }
+
+    [Fact]
+    public async Task EditingALibraryAndAddingAMissingFileAreCodeChangesARebuildPicksUp()
+    {
+        var dir = WriteProject();
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePath = dir },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = true,
+        });
+        var client = new ProtocolClient(host.Connect("main"));
+        async Task<string> PluginName() => (await client.CallAsync("registry.report"))!.ToJsonString();
+        int Changes()
+        {
+            host.PollCodeChanges();
+            host.PollCodeChanges();
+            return host.Apps().Single(static a => a.AppId == "main").CodeChanges ?? 0;
+        }
+        Assert.Contains("rules.n7", await PluginName());
+        var changes = Changes();
+
+        Write("Numbers/Numbers.cs", "namespace Numbers; public static class Lucky { public const int Number = 13 ; }");
+        Assert.True(Changes() > changes);
+        await host.RebuildAsync("main");
+        Assert.Contains("rules.n13", await PluginName());
+
+        // The build fails because Bonus.cs is missing; adding it is the change that repairs the build.
+        Write("Numbers/Numbers.cs", "namespace Numbers; public static class Lucky { public const int Number = Bonus.Number; }");
+        await Assert.ThrowsAsync<IcicleError>(() => host.RebuildAsync("main"));
+        changes = Changes();
+        Write("Numbers/Bonus.cs", "namespace Numbers; static class Bonus { public const int Number = 21; }");
+        Assert.True(Changes() > changes);
+        await host.RebuildAsync("main");
+        Assert.Contains("rules.n21", await PluginName());
+    }
+
+    [Theory]
+    [InlineData("<PackageReference Include=\"Newtonsoft.Json\" Version=\"13.0.3\" />", "<PackageReference Include=\"Newtonsoft.Json\">")]
+    [InlineData("<Compile Remove=\"Old/**\" />", "<Compile Remove=\"Old/**\">")]
+    public void ALibraryThatNeedsMoreThanItsOwnFilesIsRefusedByNameInDevAndInPublish(string item, string named)
+    {
+        var dir = WriteProject();
+        Write("Numbers/Numbers.csproj", $"<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup>{item}</ItemGroup></Project>");
+        var source = new GameSource(Path.Combine(dir, "Src"), Path.Combine(dir, "Src", "Game.cs"), dir);
+
+        var error = Assert.Throws<IcicleError>(() => GameLoader.LoadFromSource(source));
+        Assert.Equal($"The Game cannot use the library \"{Path.Combine(_root, "Numbers", "Numbers.csproj")}\": it has {named}.", error.Message);
+        Assert.Equal(error.Message, Assert.Throws<IcicleError>(source.CollectLibraries).Message);
+    }
+
+    [Fact]
+    public void LibrariesComeInDependencyOrderWithoutEngineProjectsAndAnalyzers()
+    {
+        var engineCore = Write("engine/Src/Icicle.Core/Icicle.Core.csproj", "<Project />");
+        Write("engine/Src/Icicle.Render/Icicle.Render.csproj", "<Project />");
+        Write("Directory.Build.props", "<Project><PropertyGroup><ImplicitUsings>enable</ImplicitUsings><AllowUnsafeBlocks>true</AllowUnsafeBlocks></PropertyGroup></Project>");
+        var util = Write("Shared/Zeta.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><AllowUnsafeBlocks>false</AllowUnsafeBlocks></PropertyGroup></Project>");
+        var shared = Write("Shared/Alpha.csproj", References("Zeta.csproj"));
+        Write("Shared/MyAnalyzer.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        Write("Game/Game.csproj", $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <ItemGroup>
+                <ProjectReference Include="{engineCore}" />
+                <ProjectReference Include="../engine/Src/Icicle.Render/Icicle.Render.csproj" />
+                <ProjectReference Include="$(IcicleEngineRoot)Src/Icicle.Audio/Icicle.Audio.csproj" />
+                <ProjectReference Include="../Shared/Alpha.csproj" />
+                <ProjectReference Include="../Shared/MyAnalyzer.csproj" ReferenceOutputAssembly="false" OutputItemType="Analyzer" />
+              </ItemGroup>
+            </Project>
+            """);
+
+        Assert.Equal(
+            [new LibraryProject(util, ImplicitUsings: true, AllowUnsafe: false), new LibraryProject(shared, ImplicitUsings: true, AllowUnsafe: true)],
+            LibraryProject.ReferencedBy(Path.Combine(_root, "Game")));
+    }
+
+    [Theory]
+    [InlineData("missing engine project", "<ProjectReference Include=\"../../Src/Icicle.Render/Icicle.Render.csproj\" />", "does not exist")]
+    [InlineData("unevaluated property", "<ProjectReference Include=\"$(Shared)/Shared.csproj\" />", "does not exist")]
+    [InlineData("reference to itself", "<ProjectReference Include=\"Game.csproj\" />", "references itself")]
+    [InlineData("broken XML", "<unclosed>", "Cannot read")]
+    public void ABrokenProjectReferenceIsAnError(string _, string item, string expected)
+    {
+        Write("Game/Game.csproj", $"<Project><ItemGroup>{item}</ItemGroup></Project>");
+        var error = Assert.Throws<IcicleError>(() => LibraryProject.ReferencedBy(Path.Combine(_root, "Game")));
+        Assert.Contains(expected, error.Message, StringComparison.Ordinal);
+    }
+}

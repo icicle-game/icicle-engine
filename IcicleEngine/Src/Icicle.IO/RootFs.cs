@@ -58,6 +58,10 @@ public sealed class RootFs : IHostFiles
     public Task WriteAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default) =>
         AtomicFile.WriteWholeAsync(Inside(path), bytes, cancellationToken);
 
+    /// <summary>Writes a new file whole; <see langword="false"/>, leaving what is there, when the path is taken.</summary>
+    public Task<bool> CreateAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default) =>
+        AtomicFile.CreateWholeAsync(Inside(path), bytes, cancellationToken);
+
     public Task<IReadOnlyList<string>> ListAsync(string dir = "", CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(dir);
