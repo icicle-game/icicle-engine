@@ -1179,7 +1179,7 @@ public static class CoreInspectionMethods
                 ["instance"] = ValueCodec.EncodeEntityId(edit.Instance),
                 ["reverted"] = edit.Changed,
                 ["hasOverrides"] = !edit.Overrides.IsEmpty,
-                ["inverse"] = EncodeUndo(world, edit.Undo),
+                ["inverse"] = edit.Inverse,
                 ["cursor"] = ChangeFeed.For(world).Cursor,
             };
         });
@@ -1232,7 +1232,7 @@ public static class CoreInspectionMethods
                 ["instance"] = ValueCodec.EncodeEntityId(edit.Instance),
                 ["hasOverrides"] = !edit.Overrides.IsEmpty,
                 ["overrides"] = edit.Overrides.ToJson(),
-                ["inverse"] = EncodeUndo(world, edit.Undo),
+                ["inverse"] = edit.Inverse,
                 ["cursor"] = ChangeFeed.For(world).Cursor,
             };
         });
@@ -1270,29 +1270,6 @@ public static class CoreInspectionMethods
         });
 
     private static string? NonEmpty(JsonFields p, string name) => p.StringOrNull(name) is { Length: > 0 } s ? s : null;
-
-    /// <summary>World Ops that put back <paramref name="undo"/>: per Entity, a remove of the absent Components, then a restore insert of the present ones.</summary>
-    private static JsonArray EncodeUndo(World world, IReadOnlyList<SceneOverrides.PriorComponent> undo)
-    {
-        var ops = new JsonArray();
-        for (var i = 0; i < undo.Count;)
-        {
-            var entity = undo[i].Entity;
-            var absent = new List<string>();
-            var present = new JsonObject();
-            for (; i < undo.Count && undo[i].Entity == entity; i++)
-            {
-                var (_, c, had, raw) = undo[i];
-                if (!had) absent.Add(c.Id);
-                else if (ValueCodec.IsRestorable(c)) present[c.Id] = ValueCodec.EncodeComponent(world, c, raw, static t => ValueCodec.EncodeEntityId(t));
-            }
-            if (absent.Count > 0)
-                ops.Add((JsonNode?)new JsonObject { ["op"] = "remove", ["entity"] = ValueCodec.EncodeEntityId(entity), ["components"] = JsonUtil.StringArray(absent) });
-            if (present.Count > 0)
-                ops.Add((JsonNode?)new JsonObject { ["op"] = "insert", ["entity"] = ValueCodec.EncodeEntityId(entity), ["components"] = present, ["restore"] = true });
-        }
-        return ops;
-    }
 
     // -------------------------------------------------------------------------
     // asset.*

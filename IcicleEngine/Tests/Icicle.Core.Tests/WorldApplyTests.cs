@@ -523,10 +523,13 @@ public sealed class WorldApplyTests
     private static readonly ComponentDefinition Health = ComponentDefinition.Define("game.Health", ComponentSchema.Create(("hp", FieldSchema.U32.Default(5u))));
     private static readonly ComponentDefinition Link = ComponentDefinition.Define("game.Link", ComponentSchema.Create(("to", FieldSchema.EntityRef), ("note", FieldSchema.U32)));
     private static readonly ResourceDefinition Score = ResourceDefinition.Define("game.Score", ComponentSchema.Create(("best", FieldSchema.U32)));
+    private static readonly ValueSerializer<JsonObject> Entries = new(static map => map.DeepClone(), static json => json!.DeepClone().AsObject());
+    private static readonly ComponentDefinition Bag = ComponentDefinition.DefineObject<JsonObject>("game.Bag", serializer: Entries);
+    private static readonly ResourceDefinition Stash = ResourceDefinition.DefineObject<JsonObject>("game.Stash", serializer: Entries);
 
     private static async Task<(App App, ProtocolClient Client)> StartGameAsync()
     {
-        var game = new PluginDefinition("game.test", requires: [TransformPlugin.Instance, InspectionPlugin.Instance], register: [Health, Link, Score]);
+        var game = new PluginDefinition("game.test", requires: [TransformPlugin.Instance, InspectionPlugin.Instance], register: [Health, Link, Score, Bag, Stash]);
         var app = App.Create(new AppOptions(Plugins: [game]));
         await app.StartAsync();
         return (app, new ProtocolClient(app.Inspection!.CreateHandler()));
@@ -553,6 +556,9 @@ public sealed class WorldApplyTests
     [InlineData("""{"op":"spawn","sceneId":"new","components":{}}""", """{"op":"spawn","sceneId":"below","components":{"icicle.ChildOf":{"parent":"new"}}}""")]
     [InlineData("""{"op":"spawn","sceneId":"new","components":{}},{"op":"spawn","sceneId":"below","components":{"icicle.ChildOf":{"parent":"~0"}}}""", """{"op":"insert","entity":"below","components":{"game.Health":{}}}""")]
     [InlineData("""{"op":"insert","entity":"a","components":{"game.Health":{"hp":2}}}""", """{"op":"despawn","entity":"a"}""")]
+    [InlineData("""{"op":"insert","entity":"a","components":{"game.Bag":{"x":1}}}""", """{"op":"insert","entity":"a","components":{"game.Bag":{"x":1,"y":2}}}""")]
+    [InlineData("""{"op":"set_resource","resource":"game.Stash","value":{"x":1}}""", """{"op":"set_resource","resource":"game.Stash","value":{"x":1,"y":2}}""")]
+    [InlineData("""{"op":"spawn","sceneId":"new","components":{"game.Bag":{"x":1}}}""", """{"op":"insert","entity":"new","components":{"game.Bag":{"x":1,"y":2}}}""")]
     public async Task UndoingWhatAnotherClientChangedSinceIsAConflictUnlessForced(string edit, string since)
     {
         var (app, client) = await StartGameAsync();
@@ -560,7 +566,8 @@ public sealed class WorldApplyTests
         await ApplyAsync(client, """
             [{"op":"spawn","sceneId":"a","components":{"icicle.Transform":{"translation":[1,0,0]},"game.Health":{"hp":1}}},
              {"op":"spawn","sceneId":"b","components":{"icicle.Transform":{"translation":[0,2,0]}}},
-             {"op":"spawn","sceneId":"c","components":{"icicle.Transform":{}}}]
+             {"op":"spawn","sceneId":"c","components":{"icicle.Transform":{}}},
+             {"op":"set_resource","resource":"game.Stash","value":{}}]
             """);
 
         var undo = await ApplyAsync(client, $"[{edit}]");
@@ -576,6 +583,7 @@ public sealed class WorldApplyTests
         Assert.Null(app.World.FindBySceneId("new"));
         Assert.Null(app.World.FindBySceneId("below"));
         Assert.Equal(0u, app.World.GetResource(Score)["best"]);
+        Assert.Empty(app.World.GetObjectResource<JsonObject>(Stash)!);
         if (app.World.FindBySceneId("a") is { } a)
             Assert.Equal(1u, app.World.Get(a, Health)!["hp"]);
     }

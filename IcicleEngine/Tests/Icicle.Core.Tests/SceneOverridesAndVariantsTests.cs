@@ -1266,7 +1266,7 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Equal(200f, (float)app.World.Get(hull, health)!["maxHp"]!);
         Assert.Equal(15, (int)app.World.Get(hull, armor)!["value"]!);
         Assert.Equal(
-            """[{"op":"insert","entity":""" + hull.Raw + ""","components":{"game.Health":{"hp":40,"maxHp":200}},"restore":true}]""",
+            """[{"op":"insert","entity":"inst/hull","components":{"game.Health":{"hp":40,"maxHp":200}},"restore":true,"expect":{"game.Health":{"hp":80,"maxHp":200}}}]""",
             JsonUtil.ToCompactJson(revField["inverse"]));
 
         // Undo field revert via returned inverse -> hp goes back to 40!
@@ -1299,7 +1299,7 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Equal(baseHash, (await client.WorldHashAsync())!["hash"]!.GetValue<string>());
 
         Assert.Equal(
-            """[{"op":"insert","entity":""" + inst.Raw + ""","components":{"icicle.SceneOverrides":""" + JsonUtil.ToCompactJson(priorAll.ToJson()) + """},"restore":true}]""",
+            """[{"op":"insert","entity":"inst","components":{"icicle.SceneOverrides":""" + JsonUtil.ToCompactJson(priorAll.ToJson()) + """},"restore":true,"expect":{"icicle.SceneOverrides":null}}]""",
             JsonUtil.ToCompactJson(revAll["inverse"]));
 
         // Undo revert-all restores wing removal & hull health override!

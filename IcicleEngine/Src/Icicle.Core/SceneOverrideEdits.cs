@@ -8,18 +8,18 @@ namespace Icicle.Core;
 /// The World-level operations on a Scene Instance's Scene Overrides. <see cref="Inspect"/>, <see cref="Revert"/>,
 /// <see cref="SetStructural"/> and <see cref="ApplyToSourceAsync"/> take the instance root or any member;
 /// <see cref="RecordMemberEdit"/> records what the World Op Batch executor wrote to a member. Revert and SetStructural
-/// are atomic and return the Component values that undo them.
+/// are atomic and return the World Ops that undo them.
 /// </summary>
 public static partial class SceneOverrides
 {
     /// <summary>A Component value an edit replaced on <see cref="Entity"/>; <see cref="Had"/> is false when it was absent.</summary>
-    internal readonly record struct PriorComponent(Entity Entity, ComponentDefinition Component, bool Had, object? Raw);
+    private readonly record struct PriorComponent(Entity Entity, ComponentDefinition Component, bool Had, object? Raw);
 
     /// <summary>
     /// The outcome of an edit: whether it <see cref="Changed"/> anything, the <see cref="Overrides"/> it left on
-    /// <see cref="Instance"/>, and the <see cref="Undo"/> values whose restore reverses it, in order.
+    /// <see cref="Instance"/>, and the <see cref="Inverse"/> ops that undo it.
     /// </summary>
-    internal sealed record EditResult(Entity Instance, bool Changed, SceneOverrideSet Overrides, IReadOnlyList<PriorComponent> Undo);
+    internal sealed record EditResult(Entity Instance, bool Changed, SceneOverrideSet Overrides, JsonArray Inverse);
 
     /// <summary>The Scene Overrides of <see cref="Instance"/> in canonical form, with the targets its Scene no longer has.</summary>
     internal sealed record Inspection(Entity Instance, uint Scene, SceneOverrideSet Overrides, IReadOnlyList<string> StaleTargets);
@@ -80,8 +80,7 @@ public static partial class SceneOverrides
         var inPlace = InPlaceTargets(world, instance, extracted);
         if (inPlace is null)
         {
-            ApplyStructural(world, instance, remaining);
-            return new EditResult(instance, true, remaining, [new PriorComponent(instance, SceneComponents.SceneOverrides, true, priorOv)]);
+            return new EditResult(instance, true, remaining, ApplyStructural(world, instance, remaining));
         }
 
         // Plan every target and check RequiredBy constraints before changing anything.
@@ -106,26 +105,28 @@ public static partial class SceneOverrides
         }
 
         var snapshot = new EditSnapshot(world);
-        var undo = new List<PriorComponent>();
         var touchedMembers = new List<SceneMemberRecord>(plan.Count);
         try
         {
-            foreach (var (targetEnt, rec, comps, left) in plan)
+            var inverse = WorldOpBatch.InverseOf(world, [.. plan.Select(static p => (p.Entity, (IReadOnlyCollection<ComponentDefinition>)p.Comps))], () =>
             {
-                snapshot.CaptureOwners(rec);
-                foreach (var c in comps) undo.Add(snapshot.Capture(targetEnt, c));
-                foreach (var c in comps)
-                    RestoreDerivedComponentInPlace(world, targetEnt, rec, c, left, $"entities.{rec.RelativePath}.{c.Id}");
-                touchedMembers.Add(rec);
-            }
-            ApplyUpdatedOverrideSetToRoot(world, paths, instance, touchedMembers, remaining);
+                foreach (var (targetEnt, rec, comps, left) in plan)
+                {
+                    snapshot.CaptureOwners(rec);
+                    foreach (var c in comps) snapshot.Capture(targetEnt, c);
+                    foreach (var c in comps)
+                        RestoreDerivedComponentInPlace(world, targetEnt, rec, c, left, $"entities.{rec.RelativePath}.{c.Id}");
+                    touchedMembers.Add(rec);
+                }
+                ApplyUpdatedOverrideSetToRoot(world, paths, instance, touchedMembers, remaining);
+            });
+            return new EditResult(instance, true, remaining, inverse);
         }
         catch (Exception ex)
         {
             RollBack(snapshot, ex);
             throw;
         }
-        return new EditResult(instance, true, remaining, undo);
     }
 
     /// <summary>
@@ -166,9 +167,7 @@ public static partial class SceneOverrides
             throw NotReady(ex);
         }
 
-        var hadPrior = priorOv is { IsEmpty: false };
-        ApplyStructural(world, instance, candidate);
-        return new EditResult(instance, true, candidate, [new PriorComponent(instance, SceneComponents.SceneOverrides, hadPrior, hadPrior ? priorOv : null)]);
+        return new EditResult(instance, true, candidate, ApplyStructural(world, instance, candidate));
     }
 
     /// <summary>
@@ -498,8 +497,8 @@ public static partial class SceneOverrides
         return new SceneOverrideSet(versions, new Dictionary<string, SceneEntityOverride>(prior.Entities, StringComparer.Ordinal), [.. removed], added);
     }
 
-    /// <summary>Replaces the instance's Scene Overrides with <paramref name="next"/> and respawns it; restores everything when that fails.</summary>
-    private static void ApplyStructural(World world, Entity instance, SceneOverrideSet next)
+    /// <summary>Replaces the instance's Scene Overrides with <paramref name="next"/>, respawns it and returns the inverse ops; restores everything when that fails.</summary>
+    private static JsonArray ApplyStructural(World world, Entity instance, SceneOverrideSet next)
     {
         var snapshot = new EditSnapshot(world);
         snapshot.CaptureInstance(instance);
@@ -508,12 +507,15 @@ public static partial class SceneOverrides
 
         try
         {
-            if (next.IsEmpty)
-                world.Remove(instance, SceneComponents.SceneOverrides);
-            else
-                world.Insert(instance, SceneComponents.SceneOverrides.Init(next));
-            if (!SceneCodec.TryRespawnSceneInstance(world, instance, allowInitialSpawn: prevSpawned is not null) && wasSpawned)
-                SceneSpawn.KeepSpawn(world, instance);
+            return WorldOpBatch.InverseOf(world, [(instance, [SceneComponents.SceneOverrides])], () =>
+            {
+                if (next.IsEmpty)
+                    world.Remove(instance, SceneComponents.SceneOverrides);
+                else
+                    world.Insert(instance, SceneComponents.SceneOverrides.Init(next));
+                if (!SceneCodec.TryRespawnSceneInstance(world, instance, allowInitialSpawn: prevSpawned is not null) && wasSpawned)
+                    SceneSpawn.KeepSpawn(world, instance);
+            });
         }
         catch (Exception ex)
         {
@@ -565,18 +567,14 @@ public static partial class SceneOverrides
     internal sealed class EditSnapshot(World world)
     {
         private readonly List<PriorComponent> _members = [];
-        private readonly Dictionary<(Entity, ComponentDefinition), PriorComponent> _seen = [];
+        private readonly HashSet<(Entity, ComponentDefinition)> _seen = [];
         private readonly List<(PriorComponent Overrides, PriorComponent Spawned)> _owners = [];
         private readonly HashSet<Entity> _ownerSet = [];
 
-        /// <summary>Captures <paramref name="component"/> on <paramref name="entity"/> once and returns that capture.</summary>
-        internal PriorComponent Capture(Entity entity, ComponentDefinition component)
+        /// <summary>Captures <paramref name="component"/> on <paramref name="entity"/> once.</summary>
+        internal void Capture(Entity entity, ComponentDefinition component)
         {
-            if (_seen.TryGetValue((entity, component), out var prior)) return prior;
-            prior = Read(entity, component);
-            _seen[(entity, component)] = prior;
-            _members.Add(prior);
-            return prior;
+            if (_seen.Add((entity, component))) _members.Add(Read(entity, component));
         }
 
         /// <summary>Captures the Scene Overrides and spawn record of Scene Instance <paramref name="instance"/> once.</summary>

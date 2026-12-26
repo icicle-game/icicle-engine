@@ -246,7 +246,7 @@ public sealed class SceneEntityOverrideTests
     }
 
     /// <summary>Inserts a Component with one field given, as in "game.Spot size 4", or removes one, as in "-game.Spot".</summary>
-    private static Task EditAsync(App app, ProtocolClient client, string instance, string edit)
+    private static Task<JsonNode?> EditAsync(App app, ProtocolClient client, string instance, string edit)
     {
         var words = edit.Split(' ');
         return client.ApplyWorldOpsAsync(new JsonArray(new JsonObject
@@ -333,5 +333,70 @@ public sealed class SceneEntityOverrideTests
         Assert.Contains("cannot remove \"game.Spot\" because \"game.Lamp\" requires it", error.Message, StringComparison.Ordinal);
         Assert.Equal("", Live(app, "inst"));
         Assert.Equal(["game.Lamp", "game.Spot"], app.World.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides)!.Entities["node"].Remove);
+    }
+
+    private const string LampOn = """{"set": {"game.Lamp": {"power": 2}}, "add": {"game.Lit": {}}}""";
+
+    private static async Task<string> HashAsync(ProtocolClient client) => (await client.WorldHashAsync())!["hash"]!.GetValue<string>();
+
+    private static async Task<JsonArray> ApplyAsync(ProtocolClient client, JsonArray ops) =>
+        (JsonArray)(await client.ApplyWorldOpsAsync((JsonArray)ops.DeepClone()))!["inverse"]!.DeepClone();
+
+    [Theory]
+    [InlineData("scene.instance_revert_override", """{"target": "node", "component": "game.Lamp"}""", "game.Lamp power 7")]
+    [InlineData("scene.instance_revert_override", """{"target": "node", "component": "game.Lit"}""", "game.Lit")]
+    [InlineData("scene.instance_set_override", """{"addEntity": {"id": "extra", "components": {}}}""", "game.Spot size 3")]
+    public async Task UndoingAnOverrideEditOutlivesARespawnAndIsAConflictOnceSomebodyElseChangedTheSame(string method, string edit, string since)
+    {
+        var (app, _, instance) = await StartAsync("""{"game.Lamp": {"power": 1}}""", entry: Entry(LampOn));
+        await using var running = app;
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var before = await HashAsync(client);
+        async Task<JsonArray> EditOverridesAsync()
+        {
+            var parameters = Json(edit);
+            parameters["entity"] = "inst";
+            return (JsonArray)(await client.CallAsync(method, parameters))!["inverse"]!.DeepClone();
+        }
+
+        var undo = await EditOverridesAsync();
+        var node = app.World.FindBySceneId("inst/node");
+        SceneOverrides.RespawnInstance(app.World, instance);
+        Assert.NotEqual(node, app.World.FindBySceneId("inst/node"));
+        await ApplyAsync(client, undo);
+        Assert.Equal(before, await HashAsync(client));
+
+        undo = await EditOverridesAsync();
+        await EditAsync(app, client, "inst", since);
+        var changed = await HashAsync(client);
+        var error = await Assert.ThrowsAsync<IcicleError>(() => ApplyAsync(client, undo));
+        Assert.Equal(IcicleErrorCodes.Conflict, error.Code);
+        Assert.Equal(changed, await HashAsync(client));
+
+        foreach (var op in undo) op!.AsObject().Remove("expect");
+        await ApplyAsync(client, undo);
+        Assert.Equal(before, await HashAsync(client));
+    }
+
+    [Theory]
+    [InlineData("game.Spot size 3")]
+    [InlineData("game.Lamp power 5")]
+    [InlineData("-game.Lit")]
+    public async Task ACopyEditedSinceIsNotUndoneUntilTheEditIs(string edit)
+    {
+        var (app, _, _) = await StartAsync("""{"game.Lamp": {"power": 1}}""", entry: Entry(LampOn));
+        await using var running = app;
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var before = await HashAsync(client);
+        var undoCopy = (JsonArray)(await client.CallAsync("world.duplicate", new JsonObject { ["entity"] = "inst" }))!["inverse"]!.DeepClone();
+        app.Step(1.0 / 60.0);
+
+        var undoEdit = (JsonArray)(await EditAsync(app, client, "inst-1", edit))!["inverse"]!.DeepClone();
+        var error = await Assert.ThrowsAsync<IcicleError>(() => ApplyAsync(client, undoCopy));
+        Assert.Equal(IcicleErrorCodes.Conflict, error.Code);
+
+        await ApplyAsync(client, undoEdit);
+        await ApplyAsync(client, undoCopy);
+        Assert.Equal(before, await HashAsync(client));
     }
 }
