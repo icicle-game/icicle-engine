@@ -35,6 +35,22 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    private static readonly DiagnosticDescriptor NotAField = new(
+        id: "ICICLE006",
+        title: "Component data outside a field",
+        messageFormat: "'{0}' on [IcicleComponent] '{1}' stores data outside a declared field, so the component would lose it: declare a field",
+        category: "Icicle.Generators",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    private static readonly DiagnosticDescriptor WrongDefault = new(
+        id: "ICICLE007",
+        title: "Default does not fit the component field",
+        messageFormat: "Default of field '{0}' on [IcicleComponent] '{1}' must be {2}",
+        category: "Icicle.Generators",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     private enum GenFieldKind : byte
     {
         Float,
@@ -284,7 +300,7 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
                 continue;
             if (f.IsImplicitlyDeclared)
             {
-                directBlittable = false;
+                diags.Add(new DiagModel("ICICLE006", (f.AssociatedSymbol ?? f).Name, symbol.Name));
                 continue;
             }
 
@@ -314,6 +330,8 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
                             break;
                         case "Default":
                             defaultExpr = FormatDefault(kind, kv.Value);
+                            if (defaultExpr is null && !kv.Value.IsNull)
+                                diags.Add(new DiagModel("ICICLE007", f.Name, symbol.Name, DefaultForm(kind)));
                             break;
                         case "Min" when kv.Value.Value is double d:
                             min = d;
@@ -450,34 +468,54 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
         }
     }
 
+    // Null when the value is not of the form DefaultForm names.
     private static string? FormatDefault(GenFieldKind kind, TypedConstant tc)
     {
-        if (tc.IsNull) return null;
-        if (tc.Kind == TypedConstantKind.Array)
+        if (VectorLength(kind) is { } length)
         {
-            var sb = new StringBuilder("new float[] { ");
-            for (var i = 0; i < tc.Values.Length; i++)
-            {
-                if (i > 0) sb.Append(", ");
-                sb.Append(FormatFloat(Convert.ToSingle(tc.Values[i].Value, CultureInfo.InvariantCulture)));
-            }
-            sb.Append(" }");
-            return sb.ToString();
+            if (tc.Kind != TypedConstantKind.Array || tc.IsNull || tc.Values.Length != length || !tc.Values.All(static v => IsNumber(v.Value))) return null;
+            return $"new float[] {{ {string.Join(", ", tc.Values.Select(static v => FormatFloat(Convert.ToSingle(v.Value, CultureInfo.InvariantCulture))))} }}";
         }
-
-        var v = tc.Value;
-        if (v is null) return null;
+        if (tc.Kind == TypedConstantKind.Array) return null;
         return kind switch
         {
-            GenFieldKind.Float => FormatFloat(Convert.ToSingle(v, CultureInfo.InvariantCulture)),
-            GenFieldKind.Double => FormatDouble(Convert.ToDouble(v, CultureInfo.InvariantCulture)),
-            GenFieldKind.Int => Convert.ToInt32(v, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture),
-            GenFieldKind.UInt or GenFieldKind.Byte or GenFieldKind.AssetHandle =>
-                Convert.ToUInt32(v, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture) + "u",
-            GenFieldKind.Bool => Convert.ToBoolean(v, CultureInfo.InvariantCulture) ? "true" : "false",
-            GenFieldKind.Entity => $"new global::Icicle.Core.Entity({Convert.ToUInt64(v, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)}UL)",
+            GenFieldKind.Float when IsNumber(tc.Value) => FormatFloat(Convert.ToSingle(tc.Value, CultureInfo.InvariantCulture)),
+            GenFieldKind.Double when IsNumber(tc.Value) => FormatDouble(Convert.ToDouble(tc.Value, CultureInfo.InvariantCulture)),
+            GenFieldKind.Bool when tc.Value is bool b => b ? "true" : "false",
+            GenFieldKind.Int => Integer(tc.Value, int.MinValue, int.MaxValue),
+            GenFieldKind.Byte => Integer(tc.Value, 0, byte.MaxValue, "u"),
+            GenFieldKind.UInt or GenFieldKind.AssetHandle => Integer(tc.Value, 0, uint.MaxValue, "u"),
+            GenFieldKind.Entity when Integer(tc.Value, 0, ulong.MaxValue) is { } raw => $"new global::Icicle.Core.Entity({raw}UL)",
             _ => null,
         };
+    }
+
+    private static string DefaultForm(GenFieldKind kind) => kind switch
+    {
+        _ when VectorLength(kind) is { } length => $"an array of {length} numbers",
+        GenFieldKind.Float or GenFieldKind.Double => "a number",
+        GenFieldKind.Bool => "true or false",
+        GenFieldKind.Int => "a whole number in the range of int",
+        GenFieldKind.Byte => "a whole number from 0 to 255",
+        _ => "a whole number of 0 or more, in the range of the field",
+    };
+
+    private static int? VectorLength(GenFieldKind kind) => kind switch
+    {
+        GenFieldKind.Vector2 => 2,
+        GenFieldKind.Vector3 => 3,
+        GenFieldKind.Vector4 or GenFieldKind.Quaternion => 4,
+        GenFieldKind.Matrix4x4 => 16,
+        _ => null,
+    };
+
+    private static bool IsNumber(object? value) => value is float or double or byte or sbyte or short or ushort or int or uint or long or ulong;
+
+    private static string? Integer(object? value, decimal min, decimal max, string suffix = "")
+    {
+        if (!IsNumber(value) || value is float or double) return null;
+        var number = Convert.ToDecimal(value, CultureInfo.InvariantCulture);
+        return number < min || number > max ? null : number.ToString(CultureInfo.InvariantCulture) + suffix;
     }
 
     private static string FormatFloat(float f)
@@ -510,9 +548,14 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
         {
             foreach (var d in model.Diagnostics)
             {
-                var desc = d.Id == "ICICLE001" ? MustBePartial : UnsupportedFieldType;
-                object[] args = d.Id == "ICICLE001" ? new object[] { d.Arg0 } : new object[] { d.Arg0, d.Arg1, d.Arg2 };
-                spc.ReportDiagnostic(Diagnostic.Create(desc, Location.None, args));
+                var desc = d.Id switch
+                {
+                    "ICICLE001" => MustBePartial,
+                    "ICICLE006" => NotAField,
+                    "ICICLE007" => WrongDefault,
+                    _ => UnsupportedFieldType,
+                };
+                spc.ReportDiagnostic(Diagnostic.Create(desc, Location.None, d.Arg0, d.Arg1, d.Arg2));
             }
             return;
         }

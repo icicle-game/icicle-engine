@@ -1,8 +1,9 @@
+using System.Globalization;
 using Icicle.Core;
 
 namespace Icicle.Host.Browser;
 
-/// <summary>Web Audio <see cref="IHostAudio"/> backend with lazy context creation, pending play coalescing, and HRTF panning.</summary>
+/// <summary>Web Audio <see cref="IHostAudio"/> backend with a context created on first use and HRTF panning. It decodes after <see cref="LoadClip"/> has returned.</summary>
 public sealed class BrowserAudio : IHostAudio
 {
     private readonly IBrowserBridge _bridge;
@@ -41,52 +42,36 @@ public sealed class BrowserAudio : IHostAudio
         _bridge.AudioLoadClip(_audioId, clipId, bytes);
     }
 
+    public AudioClipFailure? TakeClipFailure()
+    {
+        if (_disposed || _bridge.AudioTakeClipFailure(_audioId) is not { } failure) return null;
+        var parts = failure.Split(' ', 2);
+        return new AudioClipFailure(int.Parse(parts[0], CultureInfo.InvariantCulture), parts[1]);
+    }
+
     public void UnloadClip(int clipId)
     {
         if (_disposed) return;
         _bridge.AudioUnloadClip(_audioId, clipId);
     }
 
-    public void PlayVoice(int voiceId, in AudioVoiceParams parameters)
+    public void PlayVoice(int voiceId, in AudioVoiceParams p)
     {
         if (_disposed) return;
-        var hasPos = parameters.Position.HasValue;
-        var pos = parameters.Position.GetValueOrDefault();
-        _bridge.AudioPlayVoice(
-            _audioId,
-            voiceId,
-            parameters.ClipId,
-            parameters.Gain,
-            parameters.Pitch,
-            parameters.Loop,
-            parameters.Offset,
-            parameters.Spatial,
-            hasPos ? pos.X : float.NaN,
-            hasPos ? pos.Y : float.NaN,
-            hasPos ? pos.Z : float.NaN,
-            parameters.RefDistance ?? float.NaN,
-            parameters.MaxDistance ?? float.NaN,
-            parameters.Rolloff ?? float.NaN);
+        if (!_bridge.AudioPlayVoice(
+                _audioId, voiceId, p.ClipId, p.Gain, p.Pitch, p.Loop, p.Offset, p.Spatial,
+                p.Position.X, p.Position.Y, p.Position.Z, p.RefDistance, p.MaxDistance, p.Rolloff))
+        {
+            throw new InvalidOperationException($"Web Audio could not start audio voice {voiceId}: clip {p.ClipId} is not loaded.");
+        }
     }
 
-    public void UpdateVoice(int voiceId, in AudioVoiceUpdate update)
+    public void UpdateVoice(int voiceId, in AudioVoiceUpdate p)
     {
         if (_disposed) return;
-        var hasPos = update.Position.HasValue;
-        var pos = update.Position.GetValueOrDefault();
         _bridge.AudioUpdateVoice(
-            _audioId,
-            voiceId,
-            update.Gain,
-            update.Pitch,
-            update.Loop,
-            update.Spatial,
-            hasPos ? pos.X : float.NaN,
-            hasPos ? pos.Y : float.NaN,
-            hasPos ? pos.Z : float.NaN,
-            update.RefDistance ?? float.NaN,
-            update.MaxDistance ?? float.NaN,
-            update.Rolloff ?? float.NaN);
+            _audioId, voiceId, p.Gain, p.Pitch, p.Loop, p.Spatial,
+            p.Position.X, p.Position.Y, p.Position.Z, p.RefDistance, p.MaxDistance, p.Rolloff);
     }
 
     public void StopVoice(int voiceId)

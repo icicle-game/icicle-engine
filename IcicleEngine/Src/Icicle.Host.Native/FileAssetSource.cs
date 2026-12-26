@@ -57,15 +57,20 @@ public static class AssetMounts
         new RootFs(root, new RootFsOptions(Label: "Project root"));
 }
 
-/// <summary>Sandboxed filesystem <see cref="IAssetSource"/> backed by <see cref="RootFs"/> and <see cref="AssetIdScanner"/>.</summary>
+/// <summary>
+/// Sandboxed filesystem <see cref="IAssetSource"/> backed by <see cref="RootFs"/> and <see cref="AssetIdScanner"/>. With
+/// <c>watch</c> it tells the App what other programs change.
+/// </summary>
 public sealed class FileAssetSource : IAssetSource
 {
+    private readonly bool _watch;
     private readonly RootFs _files;
     private readonly AssetIdScanner _scanner;
 
-    public FileAssetSource(AssetMount mount)
+    public FileAssetSource(AssetMount mount, bool watch = false)
     {
         ArgumentNullException.ThrowIfNull(mount);
+        _watch = watch;
         Id = mount.Id;
         Prefix = mount.Prefix;
         Root = mount.Root;
@@ -91,8 +96,13 @@ public sealed class FileAssetSource : IAssetSource
     public Task WriteAsync(string relativePath, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default) =>
         _files.WriteAsync(relativePath, bytes, cancellationToken);
 
+    public Task<bool> CreateAsync(string relativePath, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default) =>
+        _files.CreateAsync(relativePath, bytes, cancellationToken);
+
     public Task<IReadOnlyList<string>> ListAsync(CancellationToken cancellationToken = default) =>
         _files.ListAsync(string.Empty, cancellationToken);
+
+    public IDisposable? Watch(Action<IReadOnlyList<string>> onChange) => _watch ? new FolderWatch(_files, onChange) : null;
 
     public IEnumerable<(string Path, string Id)> GetIds(IReadOnlyList<string> authoredEndings) =>
         _scanner.Scan(authoredEndings);
@@ -109,13 +119,13 @@ public static class AssetDirectoryPlugin
 {
     public const string PluginName = "icicle.files";
 
-    public static PluginDefinition Create(IReadOnlyList<AssetMount> mounts)
+    public static PluginDefinition Create(IReadOnlyList<AssetMount> mounts, bool watch = false)
     {
         ArgumentNullException.ThrowIfNull(mounts);
         var copy = mounts.ToArray();
         return new PluginDefinition(
             PluginName,
-            register: copy.Select(static m => (IRegistrable)new FileAssetSource(m)).ToArray());
+            register: copy.Select(m => (IRegistrable)new FileAssetSource(m, watch)).ToArray());
     }
 }
 

@@ -7,7 +7,24 @@ using Icicle.Render.Pools;
 
 namespace Icicle.Render.Extract;
 
-public readonly record struct MaterialOverridePairs(uint[] From, uint[] To);
+public readonly record struct MaterialOverridePairs(uint[] From, uint[] To)
+{
+    /// <summary>
+    /// The Material a mesh section shows: the MeshRenderer's, or else the section's own, swapped by the first pair that names it.
+    /// A pair whose target <paramref name="usable"/> refuses changes nothing. 0 when the section has no Material.
+    /// </summary>
+    public static uint Shown(uint renderer, uint section, MaterialOverridePairs? overrides, Func<uint, bool> usable)
+    {
+        var shown = renderer != 0u ? renderer : section;
+        if (shown == 0u || overrides is not { } pairs) return shown;
+        for (var k = 0; k < Math.Min(pairs.From.Length, pairs.To.Length); k++)
+        {
+            var to = pairs.To[k];
+            if (pairs.From[k] == shown && to != 0u && usable(to)) return to;
+        }
+        return shown;
+    }
+}
 
 public sealed record ResolvedMesh(
     GeometryMesh Mesh,

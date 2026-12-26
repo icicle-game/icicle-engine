@@ -2746,15 +2746,33 @@ public sealed class AnimGraphPanel : IEditorPanel
             Run: async (ctx, args) =>
             {
                 var raw = ((JsonObject)args!)["path"]!.GetValue<string>().Trim();
-                var path = raw.EndsWith(AssetSuffixes.AnimGraph, StringComparison.OrdinalIgnoreCase)
-                    ? raw
-                    : raw + AssetSuffixes.AnimGraph;
+                var stem = raw.EndsWith(AssetSuffixes.AnimGraph, StringComparison.OrdinalIgnoreCase)
+                    ? raw[..^AssetSuffixes.AnimGraph.Length]
+                    : raw;
                 var fresh = AnimGraphModel.DefaultGraph(DefaultProjectClipRef());
-                await _options.Main.CallAsync("asset.write", new JsonObject
+                string? path = null;
+                for (var n = 1; path is null && n < 100; n++)
                 {
-                    ["path"] = path,
-                    ["json"] = AnimGraphModel.ToJson(fresh),
-                });
+                    var candidate = n == 1
+                        ? $"{stem}{AssetSuffixes.AnimGraph}"
+                        : string.Create(CultureInfo.InvariantCulture, $"{stem}-{n}{AssetSuffixes.AnimGraph}");
+                    try
+                    {
+                        await _options.Main.CallAsync("asset.write", new JsonObject
+                        {
+                            ["path"] = candidate,
+                            ["json"] = AnimGraphModel.ToJson(fresh),
+                            ["create"] = true,
+                        });
+                        path = candidate;
+                    }
+                    catch (IcicleError ex) when (ex.Code == IcicleErrorCodes.Conflict)
+                    {
+                        // Name taken; try the next numeric suffix.
+                    }
+                }
+                if (path is null)
+                    throw new InvalidOperationException($"Every name like \"{stem}{AssetSuffixes.AnimGraph}\" is taken.");
                 if (_options.RelistAssets is not null)
                     await _options.RelistAssets();
                 _session.Load(path);

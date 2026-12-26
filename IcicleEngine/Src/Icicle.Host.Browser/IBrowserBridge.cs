@@ -35,9 +35,7 @@ public interface IBrowserBridge
 {
     BrowserEnvironmentInfo GetEnvironmentInfo();
     double PerfNow();
-    int RequestAnimationFrame(Action<double> callback);
-    void CancelAnimationFrame(int token);
-    Task<byte[]> EncodePngAsync(int width, int height, byte[] rgbaBytes);
+    void RequestAnimationFrame(Action<double> callback);
 
     bool GpuHasNavigator();
     string GpuGetPreferredCanvasFormat();
@@ -100,10 +98,11 @@ public interface IBrowserBridge
 
     void InputAttach(string windowId, string selectorOrId);
     void InputDetach(string windowId);
-    /// <summary>Calls <paramref name="onReady"/> when the window queues input after its queue was empty.</summary>
-    void InputSetReadyCallback(string windowId, Action? onReady) { }
-    string InputDrainJson();
-    int InputDrainBin(Span<byte> destination) => int.MinValue;
+    /// <summary>
+    /// Moves the queued input records to <paramref name="destination"/> and returns their length in bytes. When they do not
+    /// fit it keeps them and returns the negated length they need.
+    /// </summary>
+    int InputDrainBin(Span<byte> destination);
     void InputSetImeState(string windowId, bool active, float x, float y, float width, float height);
     void InputSetCursor(string windowId, string cursor);
     void InputSetPointerLock(string windowId, bool locked);
@@ -115,8 +114,13 @@ public interface IBrowserBridge
     string AudioGetState(int audioId);
     int AudioGetSampleRate(int audioId);
     void AudioLoadClip(int audioId, int clipId, ReadOnlySpan<byte> bytes);
+
+    /// <summary>The next failed decode as "clipId error", or null.</summary>
+    string? AudioTakeClipFailure(int audioId);
     void AudioUnloadClip(int audioId, int clipId);
-    void AudioPlayVoice(
+
+    /// <summary>False when the clip is not loaded.</summary>
+    bool AudioPlayVoice(
         int audioId,
         int voiceId,
         int clipId,
@@ -166,14 +170,13 @@ public interface IBrowserBridge
     Task StorageRemoveAsync(string key);
     Task<string> StorageKeysJsonAsync(string prefix);
 
-    Task<BrowserFetchResult> FetchAsync(string url, bool noStore, CancellationToken cancellationToken = default);
+    Task<BrowserFetchResult> FetchAsync(string url, CancellationToken cancellationToken = default);
     Task<BrowserFetchResult> FetchRangeAsync(
         string url,
         long start,
         long endInclusive,
-        bool noStore = false,
         CancellationToken cancellationToken = default) =>
-        FetchAsync(url, noStore, cancellationToken);
+        FetchAsync(url, cancellationToken);
 
     Task<BrowserTextInitResult> TextInitAsync(string wasmUrl);
     Task<BrowserTextInitResult> TextInitBytesAsync(byte[] wasmBytes);
@@ -212,8 +215,4 @@ public interface IBrowserBridge
     byte[] TextRasterize(int inst, int glyphId, int size26_6, int bin);
     int TextProbeFace(ReadOnlySpan<byte> bytes, int index, int hinting, int testCodePoint);
     void TextRebuild(bool replay);
-
-    int RelayConnect(string url, Action<string> onMessage, Action<string> onState);
-    bool RelaySend(int relayId, string json);
-    void RelayClose(int relayId);
 }

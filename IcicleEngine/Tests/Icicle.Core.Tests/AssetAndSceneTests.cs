@@ -228,7 +228,7 @@ public sealed class AssetAndSceneTests
         app.Step(0);
         Assert.True(assets.Release(path));
         app.Step(0);
-        Assert.Equal(handle, assets.PreviewJson(path, new JsonObject { ["color"] = "yellow" }));
+        Assert.Equal(handle, await assets.PreviewJsonAsync(path, new JsonObject { ["color"] = "yellow" }));
         Assert.Equal(handle, assets.Load(path));
         await assets.SettledAsync();
         app.Step(0);
@@ -317,7 +317,7 @@ public sealed class AssetAndSceneTests
         await assets.SettledAsync();
         app.Step(0);
         Assert.Equal("blue", assets.GetData<TestMaterial>(handle)?.Color);
-        Assert.Equal(handle, assets.PreviewJson(id, new JsonObject { ["color"] = "yellow" }));
+        Assert.Equal(handle, await assets.PreviewJsonAsync(id, new JsonObject { ["color"] = "yellow" }));
         Assert.Equal(handle, assets.Reload(path));
         Assert.Equal(handle, assets.Replace(id, new TestMaterial("green", 0)));
         await assets.SettledAsync();
@@ -378,7 +378,7 @@ public sealed class AssetAndSceneTests
             Assert.Equal("red", app.Assets.GetData<TestMaterial>(ha)!.Color);
 
             // Preview updates data in memory without writing to disk; Reload restores disk value.
-            app.Assets.PreviewJson("game.material:m111111111", new JsonObject { ["color"] = "gold" });
+            await app.Assets.PreviewJsonAsync("game.material:m111111111", new JsonObject { ["color"] = "gold" });
             await app.Assets.SettledAsync();
             app.Step(1.0 / 60.0);
             Assert.Equal("gold", app.Assets.GetData<TestMaterial>(ha)!.Color);

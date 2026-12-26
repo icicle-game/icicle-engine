@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
+using Icicle.Render.Deform;
 using Icicle.Render.Shaders;
 
 namespace Icicle.Render.Pools;
@@ -27,6 +28,8 @@ public sealed class GeometryMesh
     public required int StaticVertexBase { get; init; }
     public required int VertexCount { get; init; }
     public int? Deform { get; init; }
+    /// <summary>Where a deformer can put the vertices; null for a mesh nothing deforms.</summary>
+    internal PosedReach? Posed { get; init; }
     /// <summary>Local bounding sphere: center xyz, radius (4 floats).</summary>
     public required float[] Bounds { get; init; }
     /// <summary>Local axis-aligned bounding box: min xyz, max xyz (6 floats).</summary>
@@ -422,6 +425,7 @@ fn uv1(v: u32) -> vec2f {
         if (streamed && mesh.Streaming!.Pages.Count == 0)
             throw new ArgumentOutOfRangeException(nameof(mesh), "Streamed Mesh must have at least Page 0.");
 
+        var posed = mesh is BakedMesh { Deform: not null } baked ? new PosedReach(baked) : null;
         var need = NeedOf(mesh, streamed);
         var vertexCount = need[CounterVertices];
         ValidateVertexStreams(mesh.Normals, mesh.OutlineNormals, mesh.Attributes, mesh.Uv1, vertexCount, "");
@@ -554,6 +558,7 @@ fn uv1(v: u32) -> vec2f {
             StaticVertexBase = at[CounterStaticVertices],
             VertexCount = vertexCount,
             Deform = mesh.Deform is not null ? at[CounterDeformWords] : null,
+            Posed = posed,
             Aabb = [b0[0], b0[1], b0[2], b0[3], b0[4], b0[5]],
             Bounds = [cxB, cyB, czB, rB],
             Sections = sections,

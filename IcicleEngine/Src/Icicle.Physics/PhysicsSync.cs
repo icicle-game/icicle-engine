@@ -1,26 +1,40 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using Icicle.Core;
 
 namespace Icicle.Physics;
 
+/// <summary>What a body is built from; a difference rebuilds it. Its gravity scale and damping are left out, they change in place.</summary>
 internal readonly record struct BodyFingerprint(
-    bool IsPlanar,
     RigidBodyKind Kind,
+    bool IsPlanar,
     float Mass,
-    RigidBodyFlags BodyFlags,
+    RigidBodyFlags Flags,
+    SurfaceMaterial Surface,
     uint ShapeKind,
-    float P0,
-    float P1,
-    float P2,
-    float Friction,
-    float Restitution,
-    float Density,
-    uint Layers,
-    uint Mask,
-    ColliderFlags ColliderFlags,
-    ulong ExtraHash);
+    Vector3 Size,
+    ulong Vertices)
+{
+    public static BodyFingerprint Of(in RigidBodyDesc desc)
+    {
+        var (kind, isBox, size, radius, halfHeight, vertices) = desc.IsPlanar
+            ? ((uint)desc.Shape2D.Kind, desc.Shape2D.Kind == ColliderShape2DKind.Box, new Vector3(desc.Shape2D.HalfExtents, 0f),
+                desc.Shape2D.Radius, desc.Shape2D.HalfHeight, Hash<Vector2>(desc.Shape2D.Vertices))
+            : ((uint)desc.Shape3D.Kind, desc.Shape3D.Kind == ColliderShapeKind.Box, desc.Shape3D.HalfExtents,
+                desc.Shape3D.Radius, desc.Shape3D.HalfHeight, desc.Shape3D.Kind == ColliderShapeKind.ConvexHull ? Hash<Vector3>(desc.Shape3D.Vertices) : 0UL);
+        return new BodyFingerprint(
+            desc.Kind, desc.IsPlanar, desc.Mass, desc.Flags, desc.Surface, kind, isBox ? size : new Vector3(radius, halfHeight, 0f), vertices);
+    }
+
+    private static ulong Hash<T>(ReadOnlySpan<T> vertices) where T : unmanaged
+    {
+        var h = 14695981039346656037UL;
+        foreach (var word in MemoryMarshal.Cast<T, uint>(vertices)) h = unchecked((h ^ word) * 1099511628211UL);
+        return h;
+    }
+}
 
 internal sealed class TrackedBody
 {
@@ -29,6 +43,8 @@ internal sealed class TrackedBody
     public RigidBodyKind Kind;
     public BodyFingerprint Fingerprint;
     public BodyDynamicProperties LastDynamic;
+    // Transform scale the Collider was last read with.
+    public Vector3 Scale;
     // Last [vx, vy, vz, wx, wy, wz] synchronized with the backend.
     public readonly float[] LastVelocity = new float[6];
     // Pose last synchronized with the backend.
@@ -297,196 +313,31 @@ public static class PhysicsStep
     }
 
     private static Vector3 ToVec3(float[] a) => new(a[0], a[1], a[2]);
-    private static Vector2 ToVec2(float[] a) => new(a[0], a[1]);
-    private static Quaternion ToQuat(float[] a) => NormalizeOrIdentity(new Quaternion(a[0], a[1], a[2], a[3]));
-
-    private static ulong HashVertices(Vector3[]? verts)
-    {
-        if (verts is null || verts.Length == 0) return 0UL;
-        var h = 14695981039346656037UL;
-        Mix(ref h, (uint)verts.Length);
-        for (var i = 0; i < verts.Length; i++)
-        {
-            Mix(ref h, BitConverter.SingleToUInt32Bits(verts[i].X));
-            Mix(ref h, BitConverter.SingleToUInt32Bits(verts[i].Y));
-            Mix(ref h, BitConverter.SingleToUInt32Bits(verts[i].Z));
-        }
-        return h;
-    }
-
-    private static ulong HashVertices2D(Vector2[]? verts)
-    {
-        if (verts is null || verts.Length == 0) return 0UL;
-        var h = 14695981039346656037UL;
-        Mix(ref h, (uint)verts.Length);
-        for (var i = 0; i < verts.Length; i++)
-        {
-            Mix(ref h, BitConverter.SingleToUInt32Bits(verts[i].X));
-            Mix(ref h, BitConverter.SingleToUInt32Bits(verts[i].Y));
-        }
-        return h;
-    }
-
-    private static void Mix(ref ulong h, uint word)
-    {
-        unchecked
-        {
-            h ^= word;
-            h *= 1099511628211UL;
-        }
-    }
-
-    private static ColliderShapeKind ParseShape3D(string? name) => name switch
-    {
-        "sphere" => ColliderShapeKind.Sphere,
-        "capsule" => ColliderShapeKind.Capsule,
-        "cylinder" => ColliderShapeKind.Cylinder,
-        "convexHull" => ColliderShapeKind.ConvexHull,
-        _ => ColliderShapeKind.Box,
-    };
-
-    private static ColliderShape2DKind ParseShape2D(string? name) => name switch
-    {
-        "box" => ColliderShape2DKind.Box,
-        "capsule" => ColliderShape2DKind.Capsule,
-        "polygon" => ColliderShape2DKind.Polygon,
-        _ => ColliderShape2DKind.Circle,
-    };
-
-    private static Vector2[] ReadPolygon2D(object[] rawVerts, uint vertexCount)
-    {
-        var count = (int)Math.Min(vertexCount, (uint)rawVerts.Length);
-        var result = new Vector2[count];
-        for (var i = 0; i < count; i++)
-        {
-            var pt = (float[])rawVerts[i];
-            result[i] = new Vector2(pt[0], pt[1]);
-        }
-        return result;
-    }
 
     private readonly record struct WantedBody(
-        bool IsPlanar,
-        bool HasParent,
-        uint CurrentHandle,
-        float[] RawTranslation,
-        float[] RawRotation,
         RigidBodyDesc Desc,
-        BodyFingerprint Fingerprint);
+        bool IsRoot,
+        uint CurrentHandle,
+        Vector3 Translation,
+        Vector4 Rotation,
+        Vector3 Scale);
 
-    private static bool TryReadWanted(
-        Entity entity,
-        Query bodies3d,
-        Query bodies2d,
-        out WantedBody wanted)
+    /// <summary>False when the Entity asks for no body: its Components are gone, or it is a disabled blocker.</summary>
+    private static bool TryReadWanted(Entity entity, Query bodies3d, Query bodies2d, out WantedBody wanted)
     {
-        var row = bodies3d.Get(entity);
-        if (row is not null)
-        {
-            var rb = row.Read(PhysicsComponents.RigidBody)!;
-            var col = row.Read(PhysicsComponents.Collider)!;
-            var tf = row.Read(CoreComponents.Transform)!;
-            var vel = row.Read(PhysicsComponents.Velocity)!;
-            var handle = row.GetField<uint>(PhysicsComponents.PhysicsHandle, "handle");
-            var hasParent = row.Has(CoreComponents.ChildOf);
-            var hullVerts = row.Has(PhysicsComponents.ConvexHull)
-                ? row.GetObject<Vector3[]>(PhysicsComponents.ConvexHull)
-                : null;
-
-            var kind = RigidBodyKindExtensions.Parse((string)rb["kind"]!);
-            var mass = (float)rb["mass"]!;
-            var linDamp = (float)rb["linearDamping"]!;
-            var angDamp = (float)rb["angularDamping"]!;
-            var gravScale = (float)rb["gravityScale"]!;
-            var rbFlags = (RigidBodyFlags)(uint)rb["flags"]!;
-
-            var shapeKind = ParseShape3D((string)col["shape"]!);
-            var he = (float[])col["halfExtents"]!;
-            var radius = (float)col["radius"]!;
-            var halfHeight = (float)col["halfHeight"]!;
-            var friction = (float)col["friction"]!;
-            var restitution = (float)col["restitution"]!;
-            var density = (float)col["density"]!;
-            var layers = (uint)col["layers"]!;
-            var mask = (uint)col["mask"]!;
-            var colFlags = (ColliderFlags)(uint)col["flags"]!;
-
-            var tr = (float[])tf["translation"]!;
-            var rot = (float[])tf["rotation"]!;
-            var lin = ToVec3((float[])vel["linear"]!);
-            var ang = ToVec3((float[])vel["angular"]!);
-
-            var shape3d = new QueryShape(shapeKind, ToVec3(he), radius, halfHeight, hullVerts);
-            var surface = new SurfaceMaterial(friction, restitution, density, new CollisionLayers(layers, mask), colFlags);
-            var dyn = new BodyDynamicProperties(gravScale, linDamp, angDamp);
-            var desc = new RigidBodyDesc(kind, false, ToVec3(tr), ToQuat(rot), lin, ang, mass, rbFlags, dyn, surface, shape3d);
-            // Exclude gravityScale, linearDamping, angularDamping so runtime updates never trigger body rebuilds.
-            var (p0, p1, p2) = shapeKind == ColliderShapeKind.Box ? (he[0], he[1], he[2]) : (radius, halfHeight, 0f);
-            var fp = new BodyFingerprint(
-                false, kind, mass, rbFlags, (uint)shapeKind, p0, p1, p2,
-                friction, restitution, density, layers, mask, colFlags,
-                shapeKind == ColliderShapeKind.ConvexHull ? HashVertices(hullVerts) : 0UL);
-            wanted = new WantedBody(false, hasParent, handle, tr, rot, desc, fp);
-            return true;
-        }
-
-        var row2d = bodies2d.Get(entity);
-        if (row2d is not null)
-        {
-            var rb = row2d.Read(PhysicsComponents.RigidBody2D)!;
-            var col = row2d.Read(PhysicsComponents.Collider2D)!;
-            var tf = row2d.Read(CoreComponents.Transform)!;
-            var vel = row2d.Read(PhysicsComponents.Velocity2D)!;
-            var handle = row2d.GetField<uint>(PhysicsComponents.PhysicsHandle, "handle");
-            var hasParent = row2d.Has(CoreComponents.ChildOf);
-
-            var kind = RigidBodyKindExtensions.Parse((string)rb["kind"]!);
-            var mass = (float)rb["mass"]!;
-            var linDamp = (float)rb["linearDamping"]!;
-            var angDamp = (float)rb["angularDamping"]!;
-            var gravScale = (float)rb["gravityScale"]!;
-            var rbFlags = (RigidBodyFlags)(uint)rb["flags"]!;
-
-            var shapeKind = ParseShape2D((string)col["shape"]!);
-            var he = (float[])col["halfExtents"]!;
-            var radius = (float)col["radius"]!;
-            var halfHeight = (float)col["halfHeight"]!;
-            var vertexCount = (uint)col["vertexCount"]!;
-            var polyVerts = shapeKind == ColliderShape2DKind.Polygon
-                ? ReadPolygon2D((object[])col["vertices"]!, vertexCount)
-                : null;
-            var friction = (float)col["friction"]!;
-            var restitution = (float)col["restitution"]!;
-            var density = (float)col["density"]!;
-            var layers = (uint)col["layers"]!;
-            var mask = (uint)col["mask"]!;
-            var colFlags = (ColliderFlags)(uint)col["flags"]!;
-
-            var tr = (float[])tf["translation"]!;
-            var rot = (float[])tf["rotation"]!;
-            var angle = TransformMath.Angle2D(new Vector4(rot[0], rot[1], rot[2], rot[3]));
-            var lin2 = (float[])vel["linear"]!;
-            var ang2 = (float)vel["angular"]!;
-            var lin = new Vector3(lin2[0], lin2[1], 0f);
-            var ang = new Vector3(0f, 0f, ang2);
-
-            var shape2d = new QueryShape2D(shapeKind, ToVec2(he), radius, halfHeight, polyVerts);
-            var surface = new SurfaceMaterial(friction, restitution, density, new CollisionLayers(layers, mask), colFlags);
-            var dyn = new BodyDynamicProperties(gravScale, linDamp, angDamp);
-            var desc = new RigidBodyDesc(
-                kind, true, new Vector3(tr[0], tr[1], 0f), AboutZ(angle),
-                lin, ang, mass, rbFlags, dyn, surface, default, shape2d);
-            var (p0, p1, p2) = shapeKind == ColliderShape2DKind.Box ? (he[0], he[1], 0f) : (radius, halfHeight, 0f);
-            var fp = new BodyFingerprint(
-                true, kind, mass, rbFlags, (uint)shapeKind, p0, p1, p2,
-                friction, restitution, density, layers, mask, colFlags,
-                shapeKind == ColliderShape2DKind.Polygon ? HashVertices2D(polyVerts) : 0UL);
-            wanted = new WantedBody(true, hasParent, handle, tr, rot, desc, fp);
-            return true;
-        }
-
         wanted = default;
-        return false;
+        var row = bodies3d.Get(entity) ?? bodies2d.Get(entity);
+        if (row is null || BodyRows.IsDisabled(row)) return false;
+        var tf = row.GetColumn(CoreComponents.Transform);
+        ReadTransformPose(tf.Words, tf.Floats, row.Row * tf.StrideWords, out var translation, out var rotation);
+        wanted = new WantedBody(
+            BodyRows.Read(row),
+            BodyRows.IsRoot(row),
+            row.GetField<uint>(PhysicsComponents.PhysicsHandle, "handle"),
+            translation,
+            rotation,
+            ReadTransformScale(tf.Words, row.Row * tf.StrideWords));
+        return true;
     }
 
     private static JointDesc ReadJoint(Entity joint, RowCursor row)
@@ -611,31 +462,17 @@ public static class PhysicsStep
             ["log"] = SystemParam.Log(),
             ["gravity"] = SystemParam.Res(PhysicsResources.Gravity),
             ["fixed"] = SystemParam.Res(CoreResources.FixedTime),
-            ["bodies"] = SystemParam.Query([
-                QueryTerm.Read(PhysicsComponents.RigidBody),
-                QueryTerm.Read(PhysicsComponents.Collider),
-                QueryTerm.Read(CoreComponents.Transform),
-                QueryTerm.Read(PhysicsComponents.Velocity),
-                QueryTerm.Read(PhysicsComponents.PhysicsHandle),
-                QueryTerm.Opt(CoreComponents.ChildOf),
-                QueryTerm.Opt(PhysicsComponents.ConvexHull),
-            ]),
-            ["bodies2d"] = SystemParam.Query([
-                QueryTerm.Read(PhysicsComponents.RigidBody2D),
-                QueryTerm.Read(PhysicsComponents.Collider2D),
-                QueryTerm.Read(CoreComponents.Transform),
-                QueryTerm.Read(PhysicsComponents.Velocity2D),
-                QueryTerm.Read(PhysicsComponents.PhysicsHandle),
-                QueryTerm.Opt(CoreComponents.ChildOf),
-            ]),
+            ["bodies"] = SystemParam.Query(BodyRows.Terms),
+            ["bodies2d"] = SystemParam.Query(BodyRows.Terms2D),
             ["handles"] = SystemParam.Query([QueryTerm.Write(PhysicsComponents.PhysicsHandle)]),
             ["changedBodies"] = SystemParam.Query([], new QueryFilter(Changed: [PhysicsComponents.RigidBody])),
             ["changedColliders"] = SystemParam.Query([], new QueryFilter(With: [PhysicsComponents.RigidBody], Changed: [PhysicsComponents.Collider])),
             ["changedHulls"] = SystemParam.Query([], new QueryFilter(With: [PhysicsComponents.RigidBody], Changed: [PhysicsComponents.ConvexHull])),
+            ["changedBlockers"] = SystemParam.Query([], new QueryFilter(With: [PhysicsComponents.BlockingVolume], Changed: [VolumeComponents.Volume])),
             ["changedBodies2d"] = SystemParam.Query([], new QueryFilter(Changed: [PhysicsComponents.RigidBody2D])),
             ["changedColliders2d"] = SystemParam.Query([], new QueryFilter(With: [PhysicsComponents.RigidBody2D], Changed: [PhysicsComponents.Collider2D])),
-            ["moved"] = SystemParam.Query([QueryTerm.Read(PhysicsComponents.RigidBody), QueryTerm.Read(CoreComponents.Transform)], new QueryFilter(Changed: [CoreComponents.Transform])),
-            ["moved2d"] = SystemParam.Query([QueryTerm.Read(PhysicsComponents.RigidBody2D), QueryTerm.Read(CoreComponents.Transform)], new QueryFilter(Changed: [CoreComponents.Transform])),
+            ["moved"] = SystemParam.Query([QueryTerm.Read(PhysicsComponents.RigidBody), QueryTerm.Read(CoreComponents.Transform)], new QueryFilter(Without: [CoreComponents.ChildOf], Changed: [CoreComponents.Transform])),
+            ["moved2d"] = SystemParam.Query([QueryTerm.Read(PhysicsComponents.RigidBody2D), QueryTerm.Read(CoreComponents.Transform)], new QueryFilter(Without: [CoreComponents.ChildOf], Changed: [CoreComponents.Transform])),
             ["pushed"] = SystemParam.Query([QueryTerm.Read(PhysicsComponents.RigidBody), QueryTerm.Read(PhysicsComponents.Velocity)], new QueryFilter(Changed: [PhysicsComponents.Velocity])),
             ["pushed2d"] = SystemParam.Query([QueryTerm.Read(PhysicsComponents.RigidBody2D), QueryTerm.Read(PhysicsComponents.Velocity2D)], new QueryFilter(Changed: [PhysicsComponents.Velocity2D])),
             ["poses"] = SystemParam.Query([QueryTerm.Read(CoreComponents.Transform)]),
@@ -678,12 +515,14 @@ public static class PhysicsStep
             ctx.Query("changedBodies").ForEach((e, _) => s.TouchedBodies.Add(e));
             ctx.Query("changedColliders").ForEach((e, _) => s.TouchedBodies.Add(e));
             ctx.Query("changedHulls").ForEach((e, _) => s.TouchedBodies.Add(e));
+            ctx.Query("changedBlockers").ForEach((e, _) => s.TouchedBodies.Add(e));
             ctx.Query("changedBodies2d").ForEach((e, _) => s.TouchedBodies.Add(e));
             ctx.Query("changedColliders2d").ForEach((e, _) => s.TouchedBodies.Add(e));
 
             var bodiesChanged = false;
-            if (s.TouchedBodies.Count > 0)
+            void SyncTouchedBodies()
             {
+                if (s.TouchedBodies.Count == 0) return;
                 var ordered = s.TouchedBodies.ToArray();
                 Array.Sort(ordered, static (a, b) => a.Raw.CompareTo(b.Raw));
 
@@ -692,9 +531,10 @@ public static class PhysicsStep
                 {
                     if (!s.Bodies.TryGetValue(entity, out var tracked)) continue;
                     if (TryReadWanted(entity, bodies3d, bodies2d, out var now) &&
-                        !now.HasParent &&
-                        tracked.Fingerprint == now.Fingerprint)
+                        now.IsRoot &&
+                        tracked.Fingerprint == BodyFingerprint.Of(now.Desc))
                     {
+                        tracked.Scale = now.Scale;
                         if (now.CurrentHandle != tracked.Handle)
                         {
                             WriteHandle(handles, entity, tracked.Handle, ref loc);
@@ -727,7 +567,7 @@ public static class PhysicsStep
                         s.RefusedBodies.Remove(entity);
                         continue;
                     }
-                    if (now.HasParent)
+                    if (!now.IsRoot)
                     {
                         WarnOnce(ctx.Logger, s.RefusedBodies, entity, "A RigidBody must be a root Entity; it gets no body in the Physics World.");
                         continue;
@@ -750,14 +590,13 @@ public static class PhysicsStep
                     var tracked = new TrackedBody
                     {
                         Handle = handle,
-                        IsPlanar = now.IsPlanar,
+                        IsPlanar = desc.IsPlanar,
                         Kind = desc.Kind,
-                        Fingerprint = now.Fingerprint,
+                        Fingerprint = BodyFingerprint.Of(now.Desc),
                         LastDynamic = desc.Dynamic,
+                        Scale = now.Scale,
                     };
-                    tracked.WrotePose(
-                        new Vector3(now.RawTranslation[0], now.RawTranslation[1], now.RawTranslation[2]),
-                        new Vector4(now.RawRotation[0], now.RawRotation[1], now.RawRotation[2], now.RawRotation[3]));
+                    tracked.WrotePose(now.Translation, now.Rotation);
                     StoreLastVelocity(tracked.LastVelocity, desc.LinearVelocity, desc.AngularVelocity);
                     s.Bodies[entity] = tracked;
                     if (desc.Kind == RigidBodyKind.Kinematic) s.Kinematics.Add(entity);
@@ -767,6 +606,7 @@ public static class PhysicsStep
 
                 s.TouchedBodies.Clear();
             }
+            SyncTouchedBodies();
 
             // Apply PhysicsVolume dynamic property overrides in-place without rebuilding any body handle.
             if (s.VolumeOverrides.Count > 0 || s.HadVolumeOverrides)
@@ -799,10 +639,9 @@ public static class PhysicsStep
                     }
                 }
                 s.HadVolumeOverrides = s.VolumeOverrides.Count > 0;
-                s.VolumeOverrides.Clear();
             }
 
-            // Detect direct Transform writes (Teleport) for dynamic and static bodies.
+            // Detect direct Transform writes: a new pose teleports dynamic and static bodies, a new scale rebuilds any body.
             void SyncMovedQuery(Query q)
             {
                 q.ForEachChunk((chunk, from, to) =>
@@ -815,7 +654,14 @@ public static class PhysicsStep
                     for (var row = from; row < to; row++)
                     {
                         var entity = entities[row];
-                        if (!s.Bodies.TryGetValue(entity, out var tracked) || tracked.Kind == RigidBodyKind.Kinematic) continue;
+                        if (!s.Bodies.TryGetValue(entity, out var tracked))
+                        {
+                            // A Collider without a volume, such as a hull at scale zero, may have one now.
+                            if (s.RefusedBodies.ContainsKey(entity)) s.TouchedBodies.Add(entity);
+                            continue;
+                        }
+                        if (!SameVec3(ReadTransformScale(words, row * stride), tracked.Scale)) s.TouchedBodies.Add(entity);
+                        if (tracked.Kind == RigidBodyKind.Kinematic) continue;
                         ReadTransformPose(words, floats, row * stride, out var tr, out var rot);
                         if (!s.Teleports.BodyMoved(entity, tracked, tr, rot)) continue;
                         var pos = tracked.IsPlanar ? new Vector3(tr.X, tr.Y, 0f) : tr;
@@ -829,6 +675,8 @@ public static class PhysicsStep
             }
             SyncMovedQuery(ctx.Query("moved"));
             SyncMovedQuery(ctx.Query("moved2d"));
+            SyncTouchedBodies();
+            s.VolumeOverrides.Clear();
 
             // Detect direct Velocity writes for dynamic bodies.
             ctx.Query("pushed").ForEachChunk((chunk, from, to) =>

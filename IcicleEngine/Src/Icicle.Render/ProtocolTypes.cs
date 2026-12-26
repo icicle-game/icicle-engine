@@ -90,18 +90,13 @@ public sealed record ResolvedViewOverride(
 
 public sealed record GridSettings(
     string Plane = "xz",
-    float Spacing = 1f,
-    int Major = 10,
-    float Extent = 100f)
-{
-    public float Cell => Spacing;
-    public int Subdivisions => Major;
-}
+    float Cell = 1f,
+    int Subdivisions = 10);
 
 public sealed record UpscalingSettings(
     string Backend = "auto",
     UpscaleQuality Quality = UpscaleQuality.Quality,
-    float Sharpness = 0.5f,
+    float Sharpness = 0f,
     float? RenderScale = null);
 
 public abstract record DebugShape(float[] Color, bool DepthTest = true);

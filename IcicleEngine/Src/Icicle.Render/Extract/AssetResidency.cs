@@ -172,8 +172,10 @@ public sealed class AssetResidency : IDisposable
         InstancePool instances,
         MaterialTable materials,
         Func<uint, int?> slotOf,
-        IDeformerPlacer? deformer = null) =>
-        new(
+        IDeformerPlacer? deformer = null)
+    {
+        Func<uint, bool> loaded = h => slotOf(h) is not null;
+        return new(
             session,
             instances,
             (meshHandle, materialHandle, overrides) =>
@@ -184,20 +186,7 @@ public sealed class AssetResidency : IDisposable
                 var slots = new uint[secCount];
                 for (var i = 0; i < secCount; i++)
                 {
-                    var mh = materialHandle != 0u ? materialHandle : resident.Materials[i];
-                    if (overrides is not null)
-                    {
-                        for (var k = 0; k < overrides.Value.From.Length; k++)
-                        {
-                            var from = overrides.Value.From[k];
-                            var to = overrides.Value.To[k];
-                            if (from != 0u && to != 0u && from == mh && slotOf(to) is not null)
-                            {
-                                mh = to;
-                                break;
-                            }
-                        }
-                    }
+                    var mh = MaterialOverridePairs.Shown(materialHandle, resident.Materials[i], overrides, loaded);
                     var slot = slotOf(mh);
                     if (slot is null) return null;
                     slots[i] = (uint)slot.Value;
@@ -206,6 +195,7 @@ public sealed class AssetResidency : IDisposable
             },
             deformer,
             slot => materials.OutlineReachOf(slot));
+    }
 
     private void SyncExisting()
     {
@@ -439,13 +429,12 @@ public static class AssetResidencyPlugin
 
     public static InspectionMethodDefinition ResidencyMethod { get; } = InspectionMethodDefinition.DefineSync(
         "render.residency",
-        "Reports live GPU memory usage, page group stats, residency budgets, and per-asset placement status.",
+        "Reports live GPU memory usage, page group stats, residency budgets, and per-asset placement status, of ref alone when given.",
         InspectionEffect.Read,
-        new JsonObject { ["type"] = "object", ["additionalProperties"] = false },
+        JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["ref"] = JsonSchemaValidator.StringSchema() }),
         new JsonObject { ["type"] = "object" },
         static (args, ctx) =>
         {
-            _ = args;
             _ = Renderer.LiveOf(ctx.App);
             var residency = ctx.App.World.GetObjectResource<AssetResidency>(AssetResidency.Resource)
                 ?? throw new IcicleError(IcicleErrorCodes.BadState, "AssetResidency is not active.");
@@ -486,8 +475,24 @@ public static class AssetResidencyPlugin
                 pagesArr.Add((JsonNode?)pObj);
             }
 
+            var assets = rep.Assets;
+            if (RenderJson.OptString(args, "ref") is { } reference)
+            {
+                // A reference that is not even valid is just one no Asset has.
+                var canonical = AssetReference.TryParseParts(reference) is null ? reference : ctx.App.Assets.CanonicalRef(reference);
+                assets = [.. assets.Where(a => string.Equals(a.Asset, canonical, StringComparison.Ordinal))];
+                if (assets.Count == 0)
+                {
+                    throw IcicleError.UnknownName(
+                        "loaded Mesh, Texture or Material",
+                        reference,
+                        rep.Assets.Select(static a => a.Asset),
+                        "ref",
+                        "render.residency without ref lists every Mesh, Texture and Material whose load took effect.");
+                }
+            }
             var assetsArr = new JsonArray();
-            foreach (var a in rep.Assets)
+            foreach (var a in assets)
             {
                 var aObj = new JsonObject
                 {

@@ -23,6 +23,11 @@ jobs:
         with:
           global-json-file: IcicleEngine/global.json
 
+      # The browser audio tests run icicle-browser.js in Node.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Install system packages (lavapipe software Vulkan & native build tools)
         run: |
           sudo apt-get update

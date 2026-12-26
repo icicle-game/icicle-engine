@@ -32,7 +32,7 @@ public static partial class Publish
         var nativeDir = options.NativeBuildDir ?? Path.Combine(build.RepoRoot, "Native", "Build");
         var csproj = MobileProject(build, android, stage.Name, "game.icicle.app" + hash, nativeDir);
         await File.WriteAllTextAsync(Destination(project), csproj, Utf8NoBom, ct).ConfigureAwait(false);
-        var entry = DiscoverGameEntryExpression(build.Sources, build.EntryFull);
+        var entry = build.FindEntry().Expression;
         string pack = $"content/base-{bundle.BuildTimestamp}.icpak";
         var digest = android ? await Host.Native.MobileContent.DigestAsync(stage.StagingDir, pack, ct).ConfigureAwait(false) : null;
         await File.WriteAllTextAsync(Destination("MobileBoot.cs"), GenerateMobileBoot(entry, build.Features, pack, digest), Utf8NoBom, ct).ConfigureAwait(false);

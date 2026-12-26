@@ -176,7 +176,7 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
         var sameLayout = slot < _slots.Count && _slots[slot] is { } prev && ReferenceEquals(prev.Model, entry.Model);
         while (_slots.Count <= slot) _slots.Add(null);
         _slots[slot] = entry;
-        GiMaterials.Set(slot, material, entry.Model.GiSurface);
+        GiMaterials.Set(slot, material, entry.Model);
 
         if (entry.ImageIds is not null) _images[slot] = entry.ImageIds;
         else _images.Remove(slot);

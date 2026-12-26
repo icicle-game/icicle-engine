@@ -362,4 +362,30 @@ public sealed class ScheduleAndExecutorTests
             foreach (var c in rented) ExecutorPools.ReturnCommands(c);
         }
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnOrderAgainstASystemOfAnotherScheduleIsABuildError(bool before)
+    {
+        var rb = new RegistryBuilder();
+        rb.Add("icicle.app", ScheduleDefinition.Kind, new ScheduleDefinition(CoreSchedules.Update));
+        rb.Add("icicle.app", ScheduleDefinition.Kind, new ScheduleDefinition(CoreSchedules.PostUpdate));
+        rb.Add("game", SystemDefinition.Kind, SystemDefinition.Define("game.a", run: _ => { }));
+        rb.Add("other", SystemDefinition.Kind, SystemDefinition.Define("other.b", run: _ => { }));
+        var anchors = before ? new Anchors(Before: ["other.b"]) : new Anchors(After: ["other.b"]);
+        rb.Order("game", SystemDefinition.Kind, "game.a", anchors);
+
+        var error = Assert.Throws<AppBuildError>(() => ScheduleBuilder.Build(
+            rb.Build(),
+            new Dictionary<string, SystemPlacement>
+            {
+                ["game.a"] = new(CoreSchedules.Update, []),
+                ["other.b"] = new(CoreSchedules.PostUpdate, []),
+            }));
+
+        var issue = Assert.Single(error.Issues);
+        Assert.Equal(("schedule/order", "game", "game.a"), (issue.Code, issue.Plugin, issue.EntryId));
+        Assert.Contains($"{(before ? "before" : "after")} \"other.b\"", issue.Message, StringComparison.Ordinal);
+    }
 }

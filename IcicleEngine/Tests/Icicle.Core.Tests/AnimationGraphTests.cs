@@ -2032,4 +2032,66 @@ public sealed class AnimationGraphTests
         Assert.False(resolved.ContainsKey(legId));
         return new WeakReference(tempMask);
     }
+
+    [Fact]
+    public async Task AParameterSetToZeroBeforeTheFirstEvaluationIsNotItsDefault()
+    {
+        static string Graph(params string[] states) => $"""
+            format = "icicle.animationGraph@1"
+            defaultState = "{states[0]}"
+
+            [[parameters]]
+            name = "speed"
+            type = "float"
+            default = 0.5
+
+            [[parameters]]
+            name = "lean"
+            type = "float"
+            default = 0.25
+
+            """ + string.Concat(states.Select(static s => $"\n[[states]]\nname = \"{s}\"\nclip = \"anims/idle.anim\"\n"));
+
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/idle.anim"] = ConstantClipBytes(AnimationCodec.TargetId("Part"), 1f),
+            ["anims/one.animgraph"] = Encoding.UTF8.GetBytes(Graph("idle")),
+            ["anims/two.animgraph"] = Encoding.UTF8.GetBytes(Graph("idle", "run")),
+        });
+        await using var app = CreateApp(AppMode.Play, mem);
+        await app.StartAsync();
+        var one = app.Assets.Load($"{AnimationGraphCodec.KindId}:anims/one.animgraph");
+        var two = app.Assets.Load($"{AnimationGraphCodec.KindId}:anims/two.animgraph");
+        await app.Assets.SettledAsync();
+        app.Assets.ApplyPending();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        async Task<(double Speed, double Lean)> Parameters()
+        {
+            var state = (await client.CallAsync("animation.controller_state", new JsonObject { ["entity"] = "hero" }))!["parameters"]!;
+            return (state["speed"]!.GetValue<double>(), state["lean"]!.GetValue<double>());
+        }
+
+        var hero = app.World.Spawn(
+            CoreComponents.SceneId.Init("hero"),
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationController.Init((AnimationControllerData.Default with { Graph = two }).WithParam(0, 0f)));
+        Assert.Equal((0.0, 0.25), await Parameters());
+        app.Step(0.1);
+        Assert.Equal((0.0, 0.25), await Parameters());
+
+        // A State the new graph does not have means that graph was not evaluated yet either.
+        app.World.TryGet(hero, AnimationComponents.AnimationController, out var data);
+        app.World.Insert(hero, AnimationComponents.AnimationController.Init(data with { Graph = one, StateIndex = 1, Param1 = 0f }));
+        var before = await Parameters();
+        app.Step(0.1);
+        Assert.Equal((0.0, 0.25), before);
+        Assert.Equal(before, await Parameters());
+
+        // Setting one parameter leaves the others at their defaults.
+        app.World.Insert(hero, AnimationComponents.AnimationController.Init(AnimationControllerData.Default with { Graph = one }));
+        await client.CallAsync("animation.controller_set_param", new JsonObject { ["entity"] = "hero", ["name"] = "lean", ["value"] = 0 });
+        Assert.Equal((0.5, 0.0), await Parameters());
+        app.Step(0.1);
+        Assert.Equal((0.5, 0.0), await Parameters());
+    }
 }

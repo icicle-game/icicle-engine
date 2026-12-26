@@ -78,6 +78,9 @@ internal sealed record AppStart
     /// <summary>Lets an Edit-mode Game App on loose assets assign Asset Ids.</summary>
     public bool AssignIds { get; init; }
 
+    /// <summary>Whether a Game App on loose assets takes up what other programs change in them.</summary>
+    public bool WatchAssets { get; init; }
+
     public LentHostOptions? Lent { get; init; }
 
     /// <summary>Runs once the App has started; a failure aborts the start.</summary>
@@ -95,8 +98,7 @@ public sealed class OpenedLaunch : IDisposable
     private readonly AppLaunchInputs _request;
     private readonly ContentPackSet? _packSet;
     private readonly IReadOnlyList<AssetMount>? _mounts;
-    private readonly string? _codeRoot;
-    private readonly string? _entryScript;
+    private readonly GameSource? _source;
 
     private OpenedLaunch(
         AppLaunchInputs request,
@@ -106,8 +108,7 @@ public sealed class OpenedLaunch : IDisposable
         bool baked,
         IReadOnlyList<AssetMount>? mounts,
         string? startScenePath,
-        string? codeRoot,
-        string? entryScript,
+        GameSource? source,
         string gameLabel)
     {
         _request = request;
@@ -117,8 +118,7 @@ public sealed class OpenedLaunch : IDisposable
         Baked = baked;
         _mounts = mounts;
         StartScenePath = startScenePath;
-        _codeRoot = codeRoot;
-        _entryScript = entryScript;
+        _source = source;
         GameLabel = gameLabel;
     }
 
@@ -207,7 +207,7 @@ public sealed class OpenedLaunch : IDisposable
                 : SceneFile(request.Root, request.ScenePath);
             return new OpenedLaunch(
                 request, null, null, request.Root, baked, request.Mounts, scene,
-                codeRoot: null, entryScript: null, request.GamePlugin?.Name ?? "game");
+                source: null, request.GamePlugin?.Name ?? "game");
         }
 
         var opened = await GameLoader.OpenProjectWithPacksAsync(
@@ -219,7 +219,7 @@ public sealed class OpenedLaunch : IDisposable
             return new OpenedLaunch(
                 request, null, null, root, baked: false, request.Mounts,
                 request.ScenePath is null ? null : SceneFile(root, request.ScenePath),
-                file, file, Path.GetFileName(file));
+                GameSource.OfFile(file), Path.GetFileName(file));
         }
 
         try
@@ -251,8 +251,7 @@ public sealed class OpenedLaunch : IDisposable
                 project.Baked,
                 mounts,
                 startScene,
-                Path.Combine(project.Root, project.Manifest.CodeDir),
-                gameRel is null ? null : Path.Combine(project.Root, gameRel),
+                gameRel is null ? null : GameSource.Of(project, gameRel),
                 request.GamePlugin?.Name ?? gameRel ?? project.Manifest.Game);
         }
         catch
@@ -284,15 +283,15 @@ public sealed class OpenedLaunch : IDisposable
             {
                 plugin = _request.GamePlugin;
             }
-            else if (_codeRoot is not null)
+            else if (_source is not null)
             {
-                if (Project is null && !File.Exists(_codeRoot))
+                if (Project is null && !File.Exists(_source.EntryScript))
                 {
                     throw new IcicleError(
                         IcicleErrorCodes.InvalidInput,
                         $"Cannot load the Game \"{_request.GamePath}\": path does not exist.");
                 }
-                revision = GameLoader.LoadFromSource(_codeRoot, _entryScript, start.Revision, start.Revisions);
+                revision = GameLoader.LoadFromSource(_source, start.Revision, start.Revisions);
                 plugin = revision.Plugin;
             }
             else
@@ -321,7 +320,7 @@ public sealed class OpenedLaunch : IDisposable
             });
 
             List<PluginRef> plugins = [InspectionPlugin.Instance, StoragePlugin.Instance];
-            if (game && AssetPlugin() is { } assets)
+            if (game && AssetPlugin(start.WatchAssets) is { } assets)
                 plugins.Add(assets);
             plugins.Add(PluginRef.From(plugin));
             if (game && _request.ExtraPlugins is { Count: > 0 } extras)
@@ -448,12 +447,12 @@ public sealed class OpenedLaunch : IDisposable
             ? _packSet.CreateHostFiles()
             : null);
 
-    private PluginRef? AssetPlugin()
+    private PluginRef? AssetPlugin(bool watch)
     {
         if (_mounts is not { Count: > 0 })
             return null;
         if (!Baked)
-            return AssetDirectoryPlugin.Create(_mounts);
+            return AssetDirectoryPlugin.Create(_mounts, watch);
         if (ContentExcluded)
             return new PluginDefinition(ContentDirectoryPlugin.PluginName);
         return _packSet is not null

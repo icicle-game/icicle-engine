@@ -143,6 +143,7 @@ public sealed class DndDockAndShellTests
             var id = parsed["id"]?.DeepClone();
             try
             {
+                CorePanelTestHarness.EngineSchemas.Check(parsed["method"]!.GetValue<string>(), parsed["params"] as JsonObject);
                 var result = answer(parsed["method"]!.GetValue<string>());
                 return Task.FromResult<string?>(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result }.ToJsonString());
             }

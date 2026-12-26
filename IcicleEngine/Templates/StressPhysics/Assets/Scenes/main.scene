@@ -37,7 +37,7 @@ material = "icicle.material:yz5yzkx4x0"
 
 [entities.components."icicle.Collider"]
 shape = "box"
-halfExtents = [60.0, 0.5, 60.0]
+halfExtents = [0.25, 0.25, 0.25]
 friction = 0.65
 
 [entities.components."icicle.RigidBody"]

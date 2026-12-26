@@ -198,7 +198,7 @@ public static class ProjectIds
             });
             if (updated is not null && !string.Equals(updated, text, StringComparison.Ordinal))
             {
-                await store.WriteFileAsync(file, Encoding.UTF8.GetBytes(updated), cancellationToken).ConfigureAwait(false);
+                await store.WriteFileAsync(file, Encoding.UTF8.GetBytes(updated), cancellationToken: cancellationToken).ConfigureAwait(false);
                 rewritten.Add(file);
             }
         }
@@ -239,8 +239,7 @@ public static class ProjectIds
                 {
                     gameRel = err.Candidates[0];
                 }
-                var codeDir = Path.Combine(project.Root, project.Manifest.CodeDir);
-                loaded = GameLoader.LoadFromSource(codeDir, Path.Combine(project.Root, gameRel));
+                loaded = GameLoader.LoadFromSource(GameSource.Of(project, gameRel));
                 plugin = loaded.Plugin;
             }
 

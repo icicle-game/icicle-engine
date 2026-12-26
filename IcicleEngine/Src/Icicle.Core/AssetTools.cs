@@ -1,6 +1,9 @@
+using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Icicle.Core.Protocol;
 
 namespace Icicle.Core;
 
@@ -53,6 +56,13 @@ public static partial class AssetAssigner
     public static async Task<AssignIdsResult> AssignIdsAsync(AssetStore store, AssignIdsOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(store);
+        await store.Rewriting.WaitAsync().ConfigureAwait(false);
+        try { return await AssignAsync(store, options).ConfigureAwait(false); }
+        finally { store.Rewriting.Release(); }
+    }
+
+    private static async Task<AssignIdsResult> AssignAsync(AssetStore store, AssignIdsOptions? options)
+    {
         store.RefreshIds();
         var files = await store.ListFilesAsync().ConfigureAwait(false);
         var opts = options ?? new AssignIdsOptions();
@@ -64,14 +74,9 @@ public static partial class AssetAssigner
         var assigned = new List<AssignedId>();
         var problems = new List<AssetIdProblem>();
         var given = new HashSet<string>(StringComparer.Ordinal);
+        var written = new List<string>();
         bool Used(string id) => given.Contains(id) || index.HoldersOf(id).Count > 0;
         string Fresh() => AssetId.CreateRandom(x => Used(x) || index.Knows(x));
-
-        async Task<string> ReadTextOrEmptyAsync(string path)
-        {
-            try { return Encoding.UTF8.GetString(await store.ReadFileAsync(path).ConfigureAwait(false)); }
-            catch (NotFoundError) { return string.Empty; }
-        }
 
         async Task<string?> OpenTextAsync(string path, string holderPath)
         {
@@ -84,7 +89,7 @@ public static partial class AssetAssigner
             }
             var text = string.Equals(holderPath, path, StringComparison.Ordinal)
                 ? Encoding.UTF8.GetString(bytes)
-                : await ReadTextOrEmptyAsync(holderPath).ConfigureAwait(false);
+                : await store.ReadTextOrEmptyAsync(holderPath).ConfigureAwait(false);
             var bad = CheckIdProblem(text);
             if (bad is null) return text;
             problems.Add(new AssetIdProblem(holderPath, bad.Value.Problem));
@@ -98,7 +103,8 @@ public static partial class AssetAssigner
             try
             {
                 var holder = store.IdHolderOf(path) ?? path;
-                await store.WriteFileAsync(holder, Encoding.UTF8.GetBytes(text)).ConfigureAwait(false);
+                await store.WriteSourceAsync(holder, Encoding.UTF8.GetBytes(text)).ConfigureAwait(false);
+                written.Add(holder);
                 return true;
             }
             catch (Exception ex)
@@ -232,6 +238,7 @@ public static partial class AssetAssigner
         if (!opts.DryRun)
         {
             store.RefreshIds();
+            if (written.Count > 0) store.FilesChanged(written);
             await store.SaveSeenCacheAsync().ConfigureAwait(false);
         }
 
@@ -503,11 +510,31 @@ public sealed record BrokenAssetRef(string File, string Ref, string Reason);
 /// <summary>High-level authoring helpers: read document, broken refs, configure, move, copy, delete, and extract.</summary>
 public static class AssetAuthoring
 {
-    public static async Task<JsonObject> ReadDocumentAsync(AssetStore store, string path)
+    /// <summary>The Asset Path of a file that a param <paramref name="key"/> gives by its path or its Asset Id.</summary>
+    public static string FilePath(AssetStore store, string given, string key = "path")
     {
-        var bytes = await store.ReadFileAsync(path).ConfigureAwait(false);
-        var text = Encoding.UTF8.GetString(bytes);
-        return TomlParser.Parse(AssetId.WithoutAssetId(text));
+        string path;
+        try { path = AssetPath.Normalize(given); }
+        catch (ArgumentOutOfRangeException ex) { throw IcicleError.InvalidParams(key, $"is invalid: {ex.Message}"); }
+        if (path.Contains('#')) throw IcicleError.InvalidParams(key, "names an Asset inside a file, not a file");
+        return AssetId.IsValid(path) ? store.Index.PathOf(path) ?? throw IcicleError.UnknownName("Asset Id", path, [], key) : path;
+    }
+
+    /// <summary>Reads a document: TOML without its Asset Id line, or a <c>.json</c> file.</summary>
+    public static async Task<JsonNode?> ReadDocumentAsync(AssetStore store, string path, CancellationToken cancellationToken = default)
+    {
+        var isJson = AssetId.EndsIn(path, ".json");
+        if (!isJson && !store.IsToml(path))
+            throw IcicleError.InvalidParams("path", "is not a document: no authored Asset, Import Settings, .toml or .json file");
+        var text = Encoding.UTF8.GetString(await store.ReadFileAsync(path, cancellationToken).ConfigureAwait(false));
+        try
+        {
+            return isJson ? JsonNode.Parse(text) : TomlParser.Parse(AssetId.WithoutAssetId(text));
+        }
+        catch (Exception ex) when (ex is JsonException or TomlSyntaxError)
+        {
+            throw new IcicleError(IcicleErrorCodes.BadState, $"Cannot read \"{path}\": {ex.Message}");
+        }
     }
 
     public static async Task<IReadOnlyList<BrokenAssetRef>> FindBrokenRefsAsync(AssetStore store)
@@ -520,7 +547,7 @@ public static class AssetAuthoring
         foreach (var file in files)
         {
             if (!AssetId.MayHoldAssetId(file, store.AuthoredEndings)) continue;
-            JsonObject doc;
+            JsonNode? doc;
             try
             {
                 doc = await ReadDocumentAsync(store, file).ConfigureAwait(false);
@@ -591,41 +618,48 @@ public static class AssetAuthoring
         return broken;
     }
 
-    /// <summary>Applies a JSON Merge Patch to a source asset's <c>.import</c> sidecar.</summary>
-    public static async Task<JsonObject> ConfigureAsync(AssetStore store, string path, JsonObject patch)
+    /// <summary>
+    /// Applies a JSON Merge Patch to the Import Settings in effect of a source file, keeps those that are not defaults in
+    /// its <c>.import</c>, and reloads the Assets the file makes. Returns the settings in effect after it.
+    /// </summary>
+    public static async Task<(JsonObject Settings, IReadOnlyList<AssetInfo> Reloaded)> ConfigureAsync(AssetStore store, string path, JsonObject patch)
     {
-        var norm = AssetPath.Normalize(path);
-        var sidecar = norm + AssetSuffixes.Import;
-        string? existingId = null;
-        var doc = new JsonObject();
+        var file = FilePath(store, path);
+        var importer = store.FindImporterForFile(file) ?? throw IcicleError.InvalidParams("path", "is a file no Importer claims");
+        await store.Rewriting.WaitAsync().ConfigureAwait(false);
         try
         {
-            var raw = Encoding.UTF8.GetString(await store.ReadFileAsync(sidecar).ConfigureAwait(false));
-            existingId = AssetId.AssetIdOf(raw);
-            doc = TomlParser.Parse(AssetId.WithoutAssetId(raw));
+            var before = await ImportPipeline.ReadImportSettingsAsync(importer, file, p => store.ReadFileAsync(p)).ConfigureAwait(false);
+            var patched = (JsonObject)AssetReference.WithCanonicalRefs(MergePatch(before, patch, "patch"), store.CanonicalRef)!;
+            var own = new JsonObject();
+            foreach (var (key, value) in patched)
+                if (!importer.Defaults.TryGetPropertyValue(key, out var usual) || !JsonNode.DeepEquals(value, usual)) own[key] = value?.DeepClone();
+            var settings = JsonUtil.ShallowMerge(importer.Defaults, own);
+            if (JsonSchemaValidator.Validate(settings, importer.SettingsSchema) is { } mismatch)
+                throw IcicleError.InvalidParams($"patch.{mismatch.Path}", mismatch.Message);
+            return (settings, await store.WriteFileAsync(file + AssetSuffixes.Import, Encoding.UTF8.GetBytes(TomlEmitter.Emit(own))).ConfigureAwait(false));
         }
-        catch (NotFoundError)
+        finally
         {
-            // New sidecar.
+            store.Rewriting.Release();
         }
-        ApplyMergePatch(doc, patch);
-        var emitted = TomlEmitter.Emit(doc);
-        if (existingId is not null) emitted = AssetId.WithAssetId(emitted, existingId);
-        await store.WriteFileAsync(sidecar, Encoding.UTF8.GetBytes(emitted)).ConfigureAwait(false);
-        return doc;
     }
 
     public static async Task<IReadOnlyList<string>> MoveAsync(AssetStore store, string from, string to)
     {
         var normFrom = AssetPath.Normalize(from);
         var normTo = AssetPath.Normalize(to);
+        var changed = new List<string> { normFrom, normTo };
         await store.MoveFileAsync(normFrom, normTo).ConfigureAwait(false);
         // Move sidecars alongside if present.
         foreach (var suffix in AssetSuffixes.Sidecars)
         {
             try { await store.MoveFileAsync(normFrom + suffix, normTo + suffix).ConfigureAwait(false); }
-            catch (NotFoundError) { }
+            catch (NotFoundError) { continue; }
+            changed.AddRange([normFrom + suffix, normTo + suffix]);
         }
+        // What an import makes may hold the file's own path.
+        store.FilesChanged(changed);
         // Rewrite path-based references in authored TOML files.
         var rewritten = new List<string>();
         foreach (var file in await store.ListFilesAsync().ConfigureAwait(false))
@@ -645,29 +679,34 @@ public static class AssetAuthoring
                 rewritten.Add(file);
             }
         }
-        store.RefreshIds();
         return rewritten;
     }
 
+    /// <summary>
+    /// Copies a file with those beside it; the copy gets an Asset Id of its own. Fails with a Conflict, copying nothing,
+    /// when one of the new names is taken.
+    /// </summary>
     public static async Task CopyAsync(AssetStore store, string from, string to)
     {
         var normFrom = AssetPath.Normalize(from);
         var normTo = AssetPath.Normalize(to);
-        var bytes = await store.ReadFileAsync(normFrom).ConfigureAwait(false);
-        await store.WriteFileAsync(normTo, bytes).ConfigureAwait(false);
+        store.RefreshIds();
+        var copies = new List<(string To, byte[] Bytes)>();
+        // What is beside it first, so the copy imports with it.
         foreach (var suffix in AssetSuffixes.Sidecars)
         {
-            try
-            {
-                var sb = await store.ReadFileAsync(normFrom + suffix).ConfigureAwait(false);
-                await store.WriteFileAsync(normTo + suffix, sb).ConfigureAwait(false);
-            }
+            try { copies.Add((normTo + suffix, await store.ReadFileAsync(normFrom + suffix).ConfigureAwait(false))); }
             catch (NotFoundError) { }
         }
-        store.RefreshIds();
+        copies.Add((normTo, await store.ReadFileAsync(normFrom).ConfigureAwait(false)));
+        var taken = await store.ListFilesAsync().ConfigureAwait(false);
+        if (copies.Select(static c => c.To).FirstOrDefault(taken.Contains) is { } name)
+            throw IcicleError.Conflict(name, "already exists");
+        foreach (var (path, bytes) in copies)
+            await store.WriteFileAsync(path, bytes, create: true).ConfigureAwait(false);
     }
 
-    public static async Task<IReadOnlyList<string>> DeleteAsync(AssetStore store, string path, bool dryRun = false)
+    public static async Task<(IReadOnlyList<string> Removed, IReadOnlyList<AssetInfo> Reloaded)> DeleteAsync(AssetStore store, string path, bool dryRun = false)
     {
         var norm = AssetPath.Normalize(path);
         var removed = new List<string> { norm };
@@ -683,7 +722,7 @@ public static class AssetAuthoring
             }
             catch (NotFoundError) { }
         }
-        return removed;
+        return (removed, dryRun ? [] : store.FilesChanged(removed));
     }
 
     /// <summary>Extracts an imported sub-asset (<c>&lt;kind&gt;:&lt;source&gt;#&lt;sub&gt;</c>) into a standalone authored file and remaps <c>.import</c> when supported.</summary>
@@ -730,7 +769,7 @@ public static class AssetAuthoring
 
         var id = AssetId.Derive(destNorm, authoredBytes, store.Index.Knows);
         var text = AssetId.WithAssetId(Encoding.UTF8.GetString(authoredBytes), id);
-        await store.WriteFileAsync(destNorm, Encoding.UTF8.GetBytes(text)).ConfigureAwait(false);
+        await store.WriteFileAsync(destNorm, Encoding.UTF8.GetBytes(text), create: true).ConfigureAwait(false);
         var newRef = $"{kindId}:{id}";
 
         if (importer.Remap is not null)
@@ -743,22 +782,28 @@ public static class AssetAuthoring
         return (destNorm, newRef, id);
     }
 
-    internal static void ApplyMergePatch(JsonObject target, JsonObject patch)
+    // A JSON Merge Patch, except that an object patches an array item by item, keyed by index.
+    private static JsonNode? MergePatch(JsonNode? target, JsonNode? patch, string path)
     {
-        foreach (var (key, value) in patch)
+        if (patch is not JsonObject changes) return patch?.DeepClone();
+        if (target is JsonArray)
         {
-            if (value is null)
+            var items = (JsonArray)target.DeepClone();
+            foreach (var (key, value) in changes)
             {
-                target.Remove(key);
+                var at = $"{path}[{key}]";
+                if (!int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var i) || i >= items.Count)
+                    throw IcicleError.InvalidParams(at, $"is not an item of the array of {items.Count}");
+                items[i] = MergePatch(items[i], value, at);
             }
-            else if (value is JsonObject patchObj && target[key] is JsonObject existingObj)
-            {
-                ApplyMergePatch(existingObj, patchObj);
-            }
-            else
-            {
-                target[key] = value.DeepClone();
-            }
+            return items;
         }
+        var merged = target is JsonObject ? (JsonObject)target.DeepClone() : new JsonObject();
+        foreach (var (key, value) in changes)
+        {
+            if (value is null) merged.Remove(key);
+            else merged[key] = MergePatch(merged[key], value, $"{path}.{key}");
+        }
+        return merged;
     }
 }

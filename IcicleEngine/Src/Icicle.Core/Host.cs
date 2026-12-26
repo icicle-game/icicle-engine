@@ -23,6 +23,7 @@ public readonly record struct AudioListenerPose(
     (float X, float Y, float Z) Up,
     float Gain);
 
+/// <summary>How a voice starts. A pitch below 0.01 plays as 0.01; the position and the distances count only when it is spatial.</summary>
 public readonly record struct AudioVoiceParams(
     int ClipId,
     float Gain,
@@ -30,33 +31,65 @@ public readonly record struct AudioVoiceParams(
     bool Loop,
     float Offset,
     bool Spatial,
-    (float X, float Y, float Z)? Position = null,
-    float? RefDistance = null,
-    float? MaxDistance = null,
-    float? Rolloff = null);
+    (float X, float Y, float Z) Position = default,
+    float RefDistance = 1f,
+    float MaxDistance = 100f,
+    float Rolloff = 1f);
 
+/// <summary>The whole new state of a voice, by the rules of <see cref="AudioVoiceParams"/>.</summary>
 public readonly record struct AudioVoiceUpdate(
     float Gain,
     float Pitch,
     bool Loop,
     bool Spatial,
-    (float X, float Y, float Z)? Position = null,
-    float? RefDistance = null,
-    float? MaxDistance = null,
-    float? Rolloff = null);
+    (float X, float Y, float Z) Position = default,
+    float RefDistance = 1f,
+    float MaxDistance = 100f,
+    float Rolloff = 1f);
 
-/// <summary>Synchronous fire-and-forget Host audio backend.</summary>
+public readonly record struct AudioClipFailure(int ClipId, string Error);
+
+/// <summary>
+/// The Host's audio output. No call waits for sound or for decoding, and calls count in the order they are made: the last load
+/// or unload of a clip wins. The caller picks the ids. After Dispose the state is <see cref="AudioBackendState.Closed"/> and
+/// every call does nothing.
+/// </summary>
 public interface IHostAudio : IDisposable
 {
     string Backend { get; }
     AudioBackendState State { get; }
+
+    /// <summary>0 when nothing is mixed.</summary>
     int SampleRate { get; }
+
+    /// <summary>
+    /// Sets the data that later voices of the clip play; voices that already started keep theirs. When the data cannot be decoded
+    /// the clip stays as it was, and this throws <see cref="InvalidOperationException"/>. A backend that decodes after the call
+    /// has returned reports it through <see cref="TakeClipFailure"/> instead.
+    /// </summary>
     void LoadClip(int clipId, ReadOnlySpan<byte> bytes, AudioFormat format);
+
+    /// <summary>
+    /// Takes the next clip whose data turned out to be undecodable after <see cref="LoadClip"/> returned, or null. The voices
+    /// started on that data stay silent. Data that was replaced or unloaded in the meantime is not reported.
+    /// </summary>
+    AudioClipFailure? TakeClipFailure() => null;
+
+    /// <summary>Forgets a clip; voices that already started play on. An unknown clip is ignored.</summary>
     void UnloadClip(int clipId);
+
+    /// <summary>Starts a voice in place of the one with the same id. Throws <see cref="InvalidOperationException"/> when the clip is not loaded.</summary>
     void PlayVoice(int voiceId, in AudioVoiceParams parameters);
+
+    /// <summary>Changes a started voice, also from flat to spatial and back. An unknown voice is ignored.</summary>
     void UpdateVoice(int voiceId, in AudioVoiceUpdate update);
+
+    /// <summary>Stops a voice. An unknown voice is ignored.</summary>
     void StopVoice(int voiceId);
+
     void SetListener(in AudioListenerPose pose);
+
+    /// <summary>Asks a <see cref="AudioBackendState.Suspended"/> backend to run. A browser agrees only after the player has touched the page.</summary>
     void Resume() { }
 }
 

@@ -436,8 +436,7 @@ public static class SceneCodec
 
                 if (!ready)
                 {
-                    DespawnChildren(world, e);
-                    SceneSpawn.RecordUnspawned(world, e);
+                    SceneSpawn.Refuse(world, e);
                     continue;
                 }
 
@@ -447,8 +446,7 @@ public static class SceneCodec
                     if (resolved.Status == SceneSpawnStatus.NotReady) continue;
                     if (resolved.Status != SceneSpawnStatus.Ready)
                     {
-                        DespawnChildren(world, e);
-                        SceneSpawn.RecordUnspawned(world, e);
+                        SceneSpawn.Refuse(world, e);
                         var why = resolved.Status == SceneSpawnStatus.InsideSameScene
                             ? "it is inside an instance of the same Scene"
                             : "its Variant chain contains an ancestor Scene";
@@ -500,7 +498,7 @@ public static class SceneCodec
         if (resolved.Status == SceneSpawnStatus.NotReady) return false;
         if (resolved.Status != SceneSpawnStatus.Ready)
         {
-            SceneSpawn.RecordUnspawned(world, instance);
+            SceneSpawn.Refuse(world, instance);
             return false;
         }
 
@@ -568,6 +566,15 @@ public static class SceneCodec
     }
 
     public static SceneDocument ParseScene(string text) => SceneDocument.FromJson(ParseRaw(text));
+
+    /// <summary>Saves the World of an App that may be running, from any thread, as one turn on it.</summary>
+    public static SavedScene SaveScene(App app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        SavedScene? saved = null;
+        app.BetweenSteps(() => saved = SaveScene(app.World));
+        return saved!;
+    }
 
     /// <summary>Saves all covered Entities and state Resources into an <c>icicle.scene@1</c> document.</summary>
     public static SavedScene SaveScene(World world)

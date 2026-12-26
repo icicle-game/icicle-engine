@@ -91,14 +91,35 @@ internal static class CorePanelTestHarness
         public string? MissingUpscaler { get; set; }
     }
 
+    /// <summary>The params Schemas the engine's own methods declare, so a call the real App or Host would reject is rejected by a fake too.</summary>
+    internal static class EngineSchemas
+    {
+        private static readonly Lazy<Dictionary<string, JsonObject>> Params = new(static () =>
+        {
+            Func<JsonObject, ValueTask<JsonNode?>> unused = static _ => default;
+            var host = HostMethods.Create(new HostHandlers
+            {
+                Apps = unused, Project = unused, OpenProject = unused, CloseProject = unused, CreateApp = unused, DisposeApp = unused,
+                RebuildApp = unused, Window = unused, WindowControl = unused,
+                SetInputFocus = unused, ImportFiles = unused, Reveal = unused, OpenCode = unused, PickFiles = unused,
+            });
+            return App.Assemble([InspectionPlugin.Instance, Icicle.Render.Extract.RenderPlugins.Default, UiPlugin.Plugin]).Registry
+                .GetEntries(InspectionMethodDefinition.Kind)
+                .Select(static e => (e.Id, e.Value.ParamsSchema))
+                .Concat(host.Select(static m => (m.Id, m.ParamsSchema)))
+                .ToDictionary(static m => m.Id, static m => m.ParamsSchema, StringComparer.Ordinal);
+        });
+
+        public static void Check(string method, JsonObject? parameters)
+        {
+            if (Params.Value.TryGetValue(method, out var schema) &&
+                JsonSchemaValidator.Validate(parameters ?? new JsonObject(), schema) is { } mismatch)
+                throw IcicleError.InvalidParams(mismatch.Path, $"{mismatch.Message} ({method})");
+        }
+    }
+
     internal sealed class RecordingRpc
     {
-        // The params Schemas the engine's own methods declare, so a call the real server would reject is rejected here too.
-        private static readonly Lazy<Dictionary<string, JsonObject>> EngineSchemas = new(static () =>
-            App.Assemble([InspectionPlugin.Instance, Icicle.Render.Extract.RenderPlugins.Default, UiPlugin.Plugin]).Registry
-                .GetEntries(InspectionMethodDefinition.Kind)
-                .ToDictionary(static e => e.Id, static e => e.Value.ParamsSchema, StringComparer.Ordinal));
-
         public List<(string App, string Method, JsonObject? Params)> Calls { get; } = [];
         public List<string> Rejected { get; } = [];
         public Func<string, string, JsonObject?, Task<JsonNode?>> Handler { get; set; } =
@@ -113,11 +134,14 @@ internal static class CorePanelTestHarness
             Calls.Add((appId, method, parameters is null ? null : (JsonObject)parameters.DeepClone()));
             try
             {
-                if (EngineSchemas.Value.TryGetValue(method, out var schema) &&
-                    JsonSchemaValidator.Validate(parameters ?? new JsonObject(), schema) is { } mismatch)
+                try
                 {
-                    lock (Rejected) Rejected.Add($"{method}: {mismatch.Path} {mismatch.Message}");
-                    throw IcicleError.InvalidParams(mismatch.Path, mismatch.Message);
+                    EngineSchemas.Check(method, parameters);
+                }
+                catch (IcicleError refused)
+                {
+                    lock (Rejected) Rejected.Add(refused.Message);
+                    throw;
                 }
                 var result = await Handler(appId, method, parameters);
                 return new JsonObject

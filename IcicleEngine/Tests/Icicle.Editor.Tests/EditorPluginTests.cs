@@ -858,7 +858,7 @@ public sealed partial class EditorPluginTests
             bool GridSent(bool shown) => mainHost.MainCalls.Any(c =>
                 c["method"]!.GetValue<string>() == "render.set_grid" &&
                 c["params"]?["window"]?.GetValue<string>() == "main" &&
-                c["params"]?["grid"]?.GetValue<bool>() == shown);
+                (c["params"]!["grid"] is not null) == shown);
             async Task RunUntilAsync(Func<bool> done, int maxMs)
             {
                 var end = clock.ElapsedMilliseconds + maxMs;
@@ -1064,6 +1064,7 @@ public sealed partial class EditorPluginTests
             var id = req["id"]?.DeepClone();
             var method = req["method"]!.GetValue<string>();
             var p = req["params"] as JsonObject ?? new JsonObject();
+            CorePanelTestHarness.EngineSchemas.Check(method, p);
             if (method == "host.rebuild_app" && BuildError is not null)
             {
                 return Task.FromResult<string?>(new JsonObject

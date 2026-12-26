@@ -1240,11 +1240,11 @@ public sealed class RenderUnitTests
             Assert.Null(table.DrawBucketOf(blendSlot, p));
         Assert.NotNull(table.DrawBucketOf(blendSlot, 4));
 
-        var giOpaque = GiMaterialTable.Extract(opaqueMat, texTable);
-        var giBlend = GiMaterialTable.Extract(standardBlend, texTable);
-        var giUnlitBlend = GiMaterialTable.Extract(
+        var giOpaque = GiSurfaceMaterial.Of(opaqueMat, null);
+        var giBlend = GiSurfaceMaterial.Of(standardBlend, null);
+        var giUnlitBlend = GiSurfaceMaterial.Of(
             MaterialData.Create(BuiltInShadingModels.Unlit, renderState: new RenderState { AlphaMode = AlphaMode.Blend }),
-            texTable);
+            null);
         Assert.Equal(0u, giOpaque.Flags & 2u);
         Assert.Equal(2u, giBlend.Flags & 2u);
         Assert.Equal(3u, giUnlitBlend.Flags & 3u);

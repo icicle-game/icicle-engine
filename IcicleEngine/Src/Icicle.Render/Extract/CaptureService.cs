@@ -437,19 +437,10 @@ fn picked(position: vec4f) -> u32 {
         return [pt.X, pt.Y, pt.Z];
     }
 
-    public static async Task WritePngAsync(IHost host, string path, RgbaImage image)
-    {
-        if (host is IRenderHost rh && rh.WriteImageAsync is not null)
-        {
-            await rh.WriteImageAsync(path, image).ConfigureAwait(false);
-            return;
-        }
-        var png = PngEncoder.Encode(image);
-        var full = Path.GetFullPath(path);
-        var dir = Path.GetDirectoryName(full);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        await File.WriteAllBytesAsync(full, png).ConfigureAwait(false);
-    }
+    /// <summary>Writes an image to a path on the Host; asked for before anything is drawn, as a Host may be unable to write files.</summary>
+    internal static Func<string, RgbaImage, Task> ImageWriterOf(IHost host) =>
+        (host as IRenderHost)?.WriteImageAsync
+        ?? throw new IcicleError(IcicleErrorCodes.BadState, "The Host cannot write files.");
 
     public static InspectionMethodDefinition ScreenshotMethod { get; } = InspectionMethodDefinition.DefineAsync(
         "render.screenshot",
@@ -473,6 +464,7 @@ fn picked(position: vec4f) -> u32 {
         async (args, ctx) =>
         {
             var app = ctx.App;
+            var writeImage = ImageWriterOf(app.Host);
             var state = Renderer.StateOf(app);
             var frame = CurrentFrame(app.World);
             var viewId = RenderJson.OptString(args, "view");
@@ -508,7 +500,7 @@ fn picked(position: vec4f) -> u32 {
                     },
                     messages: messages).ConfigureAwait(false);
 
-            await WritePngAsync(app.Host, path, image).ConfigureAwait(false);
+            await writeImage(path, image).ConfigureAwait(false);
 
             var data = image.Pixels;
             var pixels = Math.Max(1, image.Width * image.Height);

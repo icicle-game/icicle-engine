@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Core.Protocol;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Dnd;
 using Icicle.Editor.Fields;
@@ -11,6 +12,10 @@ using Icicle.Editor.Protocol;
 using Icicle.Editor.Selection;
 using Icicle.Editor.Settings;
 using Icicle.Editor.Undo;
+using Icicle.Editor.Viewport;
+using Icicle.Gpu;
+using Icicle.Render;
+using Icicle.Render.Extract;
 using Icicle.UI;
 using Icicle.UI.Icons;
 using Icicle.UI.Tokens;
@@ -112,7 +117,8 @@ public sealed class FieldsPaletteSettingsTests
     private sealed class StubSettingsHost(
         EditorCommandRegistry registry,
         AppearanceController appearance,
-        Dictionary<string, ImmutableArray<string>> bindings) : ISettingsHost
+        Dictionary<string, ImmutableArray<string>> bindings,
+        IStatusFeedSnapshot? feed = null) : ISettingsHost
     {
         public int Rebuilds { get; private set; }
         public string? LastError { get; set; }
@@ -129,7 +135,7 @@ public sealed class FieldsPaletteSettingsTests
             Snap: new EditorSnapState(new EditorSnapAxisState(true, 0.5), new EditorSnapAxisState(false, 15.0)),
             Show: new EditorShowState(true, true, true, false));
         public bool FocusGameView() => true;
-        public IStatusFeedSnapshot Feed { get; } = new StubFeed();
+        public IStatusFeedSnapshot Feed { get; } = feed ?? new StubFeed();
         public string? UpscalingError() => LastError;
         public void Rebuild() => Rebuilds++;
     }
@@ -513,5 +519,90 @@ public sealed class FieldsPaletteSettingsTests
         // Final Esc closes modal
         modal.Cancel();
         Assert.False(modal.IsOpen);
+    }
+
+    private sealed class WindowTexture : IGpuTexture
+    {
+        public string Label { get; set; } = "main";
+        public uint Width => 300;
+        public uint Height => 150;
+        public uint DepthOrArrayLayers => 1;
+        public uint MipLevelCount => 1;
+        public uint SampleCount => 1;
+        public GpuTextureDimension Dimension => GpuTextureDimension.D2;
+        public GpuTextureFormat Format => GpuTextureFormat.Rgba8Unorm;
+        public GpuTextureUsage Usage => GpuTextureUsage.RenderAttachment;
+        public IGpuTextureView CreateView(GpuTextureViewDescriptor? descriptor = null) => throw new NotSupportedException();
+        public void Destroy() { }
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public async Task TheUpscalingSwitchDrivesTheRealRenderMethodsAndTheStatusBarAndWarningFollow()
+    {
+        await using var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderViewsPlugin.Plugin]));
+        await app.StartAsync();
+        app.World.GetObjectResource<RenderViews>(RenderViews.Resource)!.Targets = new ViewTargets(
+            new Dictionary<string, IGpuTexture>(StringComparer.Ordinal) { ["main"] = new WindowTexture() },
+            [new RenderPath("icicle.2d", []), new RenderPath("icicle.forwardPlus", [])]);
+        var camera = app.World.Spawn([.. CameraComponents.Camera2d(new Dictionary<string, object?> { ["path"] = "icicle.forwardPlus" })]);
+        app.Step(1.0 / 60.0);
+
+        var now = 0.0;
+        var selection = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", _ => app.Inspection!.CreateHandler(), selection, () => now));
+        var feed = new StatusFeed(main);
+        var services = new CorePanelTestHarness.StubServices(selection, (_, m, p) => main.CallAsync(m, p));
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        var viewport = new ViewportPanel(new ViewportPanelOptions(
+            Play: CorePanelTestHarness.Play(main, main),
+            Selection: selection,
+            Surface: () => null,
+            Rebuild: () => { },
+            RequestFrame: () => { },
+            Feed: feed,
+            PullFeed: feed.PullAsync));
+        viewport.Register(registry);
+        var appearance = new AppearanceController(new AppearanceOptions((_, _, _, _) => Task.FromResult(true), _ => { }, () => { }));
+        var modal = new SettingsModal(new StubSettingsHost(registry, appearance, [], feed));
+        var ctx = MakeCtx();
+        UiNode Switch() => FindByKey(FindByKey(modal.Node(ctx)!, "enabled")!, "switch")!;
+        UiNode? StatusItem() => FindByKey(StatusBarView.Build(ctx, new StatusBarViewModel(PlayState.Stopped, null, feed, 0, 0, 1.0, (_, _) => { })), "upscaler");
+        async Task ClickSwitchAsync(bool turnsOn)
+        {
+            Switch().OnClick!(new UiPointerEvent("s", "s", null, 0, 0, 0, InputModifier.None, 1, () => { }, _ => { }));
+            for (var i = 0; i < 400 && feed.Upscaling?.Enabled != turnsOn; i++) await Task.Delay(5);
+        }
+
+        // Nothing was requested yet: the page still offers the switch, off.
+        await feed.PullAsync();
+        modal.Open("upscaling");
+        Assert.Equal(new WindowUpscalingInfo(false, "auto", "quality", null), feed.Upscaling);
+        Assert.Equal(UiCheckedState.Unchecked, Switch().States!.Checked);
+        Assert.Null(StatusItem());
+
+        await ClickSwitchAsync(turnsOn: true);
+        Assert.Equal(new WindowUpscalingInfo(true, "auto", "quality", null), feed.Upscaling);
+        Assert.Equal(UiCheckedState.Checked, Switch().States!.Checked);
+        Assert.Equal("tsr", feed.Upscaler!.Backend);
+        Assert.Equal(1.0 / 1.5, feed.Upscaler.RenderScale, 3);
+        Assert.NotNull(StatusItem());
+        Assert.Null(feed.MissingUpscaler);
+
+        // A quality chosen next keeps the rest, and the panel reads back the name it sent.
+        Assert.True((await registry.RunAsync("viewport.upscaling", new JsonObject { ["quality"] = "ultraPerformance", ["renderScale"] = 0.5 }, CommandSource.Protocol)).Ok);
+        Assert.Equal(new WindowUpscalingInfo(true, "auto", "ultraPerformance", 0.5), feed.Upscaling);
+
+        // The 2D path runs no upscaler, so what was asked for is missing.
+        app.World.Insert(camera, CameraComponents.Camera.Init(("path", "icicle.2d")));
+        app.Step(1.0 / 60.0);
+        now += 1000.0;
+        await feed.PullAsync();
+        Assert.Null(StatusItem());
+        Assert.Equal("auto", feed.MissingUpscaler);
+
+        await ClickSwitchAsync(turnsOn: false);
+        Assert.Equal(UiCheckedState.Unchecked, Switch().States!.Checked);
+        Assert.Null(feed.MissingUpscaler);
     }
 }

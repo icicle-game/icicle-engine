@@ -365,14 +365,11 @@ public static class CliApp
         try
         {
             var project = await GameLoader.OpenProjectAsync(target, baked: false, ct).ConfigureAwait(false);
-            string codeRoot;
-            string entryFull;
+            GameSource source;
             string? hostRoot;
             if (project is not null)
             {
-                var gameRel = await project.GetGamePathAsync().ConfigureAwait(false);
-                codeRoot = Path.Combine(project.Root, project.Manifest.CodeDir);
-                entryFull = Path.Combine(project.Root, gameRel);
+                source = GameSource.Of(project, await project.GetGamePathAsync().ConfigureAwait(false));
                 hostRoot = project.Root;
             }
             else
@@ -380,12 +377,11 @@ public static class CliApp
                 var full = Path.GetFullPath(target);
                 if (!File.Exists(full))
                     throw CliFlagParser.UsageError($"Cannot load the Game \"{target}\": path does not exist.");
-                codeRoot = full;
-                entryFull = full;
+                source = GameSource.OfFile(full);
                 hostRoot = Path.GetDirectoryName(full);
             }
 
-            loaded = GameLoader.LoadFromSource(codeRoot, entryFull);
+            loaded = GameLoader.LoadFromSource(source);
             var plugins = new List<PluginRef>
             {
                 InspectionPlugin.Instance,

@@ -39,6 +39,17 @@ public sealed record UpscaleRecommendation(
 /// <summary>Resolution divisor, mip bias, Halton(2,3) jitter, and projection shear helpers for upscaling.</summary>
 public static class UpscaleMath
 {
+    /// <summary>What a request may name as its upscaler: "auto", or a kind by its wire name.</summary>
+    public static IReadOnlyList<string> PreferenceNames { get; } =
+        ["auto", .. Enum.GetValues<UpscaleKind>().Select(static k => k.ToWireName())];
+
+    public static IReadOnlyList<string> QualityNames { get; } =
+        [.. Enum.GetValues<UpscaleQuality>().Select(static q => q.ToWireName())];
+
+    /// <summary>The quality of one of the <see cref="QualityNames"/>.</summary>
+    public static UpscaleQuality ParseQuality(string wireName) =>
+        Enum.GetValues<UpscaleQuality>().Single(q => q.ToWireName() == wireName);
+
     public static string ToWireName(this UpscaleKind kind) => kind switch
     {
         UpscaleKind.None => "none",

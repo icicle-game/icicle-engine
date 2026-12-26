@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Render.Extract;
 using Icicle.Render.Gi;
 using Icicle.Render.Shaders;
 
@@ -56,6 +57,7 @@ struct OutlineExtent {
   space: u32,
 }
 """,
+            ["./light.wesl"] = SceneLight.Wesl,
             ["./gi.wesl"] = DdgiBinding.GiModuleWesl,
             ["./frame.wesl"] = """
 var<private> elapsed: f32;

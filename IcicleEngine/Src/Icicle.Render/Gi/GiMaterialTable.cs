@@ -7,17 +7,108 @@ using Icicle.Render.Textures;
 
 namespace Icicle.Render.Gi;
 
-/// <summary>Shading-model-agnostic surface summary consumed by Global SDF surface injection (48 B/slot).</summary>
+/// <summary>
+/// A Material as indirect light sees it, whatever its Shading Model: one reading for the Global SDF surface injection and the lightmap bake.
+/// Textures are Asset refs; each consumer looks them up where it keeps its own.
+/// </summary>
 public sealed record GiSurfaceMaterial
 {
+    private const uint UnlitFlag = 1u;
+    private const uint BlendFlag = 2u;
+
     public (float R, float G, float B) BaseColor { get; init; } = (0.5f, 0.5f, 0.5f);
     public float Roughness { get; init; } = 0.8f;
     public (float R, float G, float B) Emissive { get; init; } = (0f, 0f, 0f);
+    /// <summary>Bit 0: unlit. Bit 1: see <see cref="Transparent"/>. The Global SDF shader reads them.</summary>
     public uint Flags { get; init; }
-    public uint BaseColorTexture { get; init; }
-    public uint EmissiveTexture { get; init; }
+    public string? BaseColorTexture { get; init; }
+    public string? EmissiveTexture { get; init; }
+    /// <summary>The UV set each texture reads. A Mesh SDF keeps only UV set 0, so DDGI samples both there.</summary>
+    public uint BaseColorUvSet { get; init; }
+    public uint EmissiveUvSet { get; init; }
     public (float X, float Y) UvScale { get; init; } = (1f, 1f);
     public (float X, float Y) UvOffset { get; init; } = (0f, 0f);
+
+    /// <summary>An <see cref="AlphaMode.Blend"/> Material: indirect light passes as if it were not there.</summary>
+    public bool Transparent => (Flags & BlendFlag) != 0u;
+
+    /// <summary>Reads <paramref name="material"/>; its Shading Model's own <see cref="ShadingModelDefinition.GiSurface"/> goes first.</summary>
+    public static GiSurfaceMaterial Of(MaterialData material, ShadingModelDefinition? model)
+    {
+        var surface = model?.GiSurface?.Invoke(material.Params) ?? FromParams(material.ShadingModel, material.Params);
+        return material.RenderState.AlphaMode == AlphaMode.Blend ? surface with { Flags = surface.Flags | BlendFlag } : surface;
+    }
+
+    private static GiSurfaceMaterial FromParams(string shadingModel, IReadOnlyDictionary<string, JsonNode?> p)
+    {
+        var textured = new GiSurfaceMaterial
+        {
+            BaseColorTexture = ReadTexture(p, "baseColorTexture"),
+            EmissiveTexture = ReadTexture(p, "emissiveTexture"),
+            BaseColorUvSet = ReadUvSet(p, "baseColorTextureTexCoord"),
+            EmissiveUvSet = ReadUvSet(p, "emissiveTextureTexCoord"),
+            Emissive = ReadRgb(p, "emissiveFactor", (0f, 0f, 0f)),
+            UvScale = ReadVec2(p, "uvScale", (1f, 1f)),
+            UvOffset = ReadVec2(p, "uvOffset", (0f, 0f)),
+        };
+        switch (shadingModel)
+        {
+            case "icicle.pbr":
+                return textured with
+                {
+                    BaseColor = ReadRgb(p, "baseColorFactor", (1f, 1f, 1f)),
+                    Roughness = ReadFloat(p, "roughnessFactor", 1f),
+                };
+            case "icicle.toon":
+            {
+                var b = ReadRgb(p, "baseColorFactor", (1f, 1f, 1f));
+                var s = ReadRgb(p, "shadeColorFactor", (0f, 0f, 0f));
+                return textured with
+                {
+                    BaseColor = (s.R * 0.3f + b.R * 0.7f, s.G * 0.3f + b.G * 0.7f, s.B * 0.3f + b.B * 0.7f),
+                    Roughness = 0.9f,
+                };
+            }
+            case "icicle.unlit":
+                return textured with
+                {
+                    BaseColor = (0f, 0f, 0f),
+                    Roughness = 1f,
+                    Emissive = ReadRgb(p, "baseColorFactor", (1f, 1f, 1f)),
+                    Flags = UnlitFlag,
+                    BaseColorTexture = null,
+                    EmissiveTexture = textured.BaseColorTexture,
+                    EmissiveUvSet = textured.BaseColorUvSet,
+                };
+            default:
+                return textured with
+                {
+                    BaseColor = ReadRgb(p, "baseColorFactor", (0.5f, 0.5f, 0.5f)),
+                    Roughness = ReadFloat(p, "roughnessFactor", 0.8f),
+                };
+        }
+    }
+
+    private static float ReadFloat(IReadOnlyDictionary<string, JsonNode?> p, string key, float fallback) =>
+        p.TryGetValue(key, out var node) && RenderJson.TryGetDouble(node, out var d) ? (float)d : fallback;
+
+    private static (float, float) ReadVec2(IReadOnlyDictionary<string, JsonNode?> p, string key, (float, float) fallback) =>
+        p.TryGetValue(key, out var node) && node is JsonArray { Count: >= 2 } a &&
+        RenderJson.TryGetDouble(a[0], out var x) && RenderJson.TryGetDouble(a[1], out var y)
+            ? ((float)x, (float)y)
+            : fallback;
+
+    private static (float R, float G, float B) ReadRgb(IReadOnlyDictionary<string, JsonNode?> p, string key, (float, float, float) fallback) =>
+        p.TryGetValue(key, out var node) && node is JsonArray { Count: >= 3 } a &&
+        RenderJson.TryGetDouble(a[0], out var r) && RenderJson.TryGetDouble(a[1], out var g) && RenderJson.TryGetDouble(a[2], out var b)
+            ? ((float)r, (float)g, (float)b)
+            : fallback;
+
+    private static string? ReadTexture(IReadOnlyDictionary<string, JsonNode?> p, string key) =>
+        p.TryGetValue(key, out var node) && node is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0 ? s : null;
+
+    // The shading models read set 1 for exactly 1 and set 0 for anything else.
+    private static uint ReadUvSet(IReadOnlyDictionary<string, JsonNode?> p, string key) => ReadFloat(p, key, 0f) == 1f ? 1u : 0u;
 }
 
 /// <summary>Compact 48-byte-per-slot material table aligned 1:1 with <see cref="MaterialTable"/> slots.</summary>
@@ -40,7 +131,9 @@ struct GiMaterial {
         });
 
     private readonly ITextureHandleResolver _textures;
-    private readonly List<GiSurfaceMaterial?> _slots = [];
+    private sealed record Slot(GiSurfaceMaterial Surface, uint BaseColorTexture, uint EmissiveTexture);
+
+    private readonly List<Slot?> _slots = [];
     private bool _dirty = true;
     private IGpuBuffer? _buffer;
 
@@ -54,90 +147,20 @@ struct GiMaterial {
     /// <summary>Monotonic counter incremented whenever the GPU table is rewritten.</summary>
     public int Revision { get; private set; }
 
-    public void Set(
-        int slot,
-        MaterialData material,
-        Func<IReadOnlyDictionary<string, JsonNode?>, GiSurfaceMaterial?>? custom = null)
+    public void Set(int slot, MaterialData material, ShadingModelDefinition? model)
     {
+        var surface = GiSurfaceMaterial.Of(material, model);
         while (_slots.Count <= slot) _slots.Add(null);
-        _slots[slot] = Extract(material, _textures, custom);
+        _slots[slot] = new Slot(surface, HandleOf(surface.BaseColorTexture), HandleOf(surface.EmissiveTexture));
         _dirty = true;
     }
+
+    private uint HandleOf(string? texture) => texture is null ? 0u : _textures.HandleOf(texture);
 
     public void Remove(int slot)
     {
         if ((uint)slot < (uint)_slots.Count) _slots[slot] = null;
         _dirty = true;
-    }
-
-    public static GiSurfaceMaterial Extract(
-        MaterialData material,
-        ITextureHandleResolver textures,
-        Func<IReadOnlyDictionary<string, JsonNode?>, GiSurfaceMaterial?>? custom = null)
-    {
-        var p = material.Params;
-        var blendFlag = material.RenderState.AlphaMode == AlphaMode.Blend ? 2u : 0u;
-        if (custom is not null && custom(p) is { } ov)
-            return blendFlag != 0u ? ov with { Flags = ov.Flags | blendFlag } : ov;
-
-        var uvScale = ReadVec2(p, "uvScale", (1f, 1f));
-        var uvOffset = ReadVec2(p, "uvOffset", (0f, 0f));
-
-        switch (material.ShadingModel)
-        {
-            case "icicle.pbr":
-                return new GiSurfaceMaterial
-                {
-                    BaseColor = ReadRgb(p, "baseColorFactor", (1f, 1f, 1f)),
-                    Roughness = ReadFloat(p, "roughnessFactor", 1f),
-                    Emissive = ReadRgb(p, "emissiveFactor", (0f, 0f, 0f)),
-                    Flags = blendFlag,
-                    BaseColorTexture = ReadTex(p, "baseColorTexture", textures),
-                    EmissiveTexture = ReadTex(p, "emissiveTexture", textures),
-                    UvScale = uvScale,
-                    UvOffset = uvOffset,
-                };
-            case "icicle.toon":
-            {
-                var b = ReadRgb(p, "baseColorFactor", (1f, 1f, 1f));
-                var s = ReadRgb(p, "shadeColorFactor", (0f, 0f, 0f));
-                return new GiSurfaceMaterial
-                {
-                    BaseColor = (s.R * 0.3f + b.R * 0.7f, s.G * 0.3f + b.G * 0.7f, s.B * 0.3f + b.B * 0.7f),
-                    Roughness = 0.9f,
-                    Emissive = ReadRgb(p, "emissiveFactor", (0f, 0f, 0f)),
-                    Flags = blendFlag,
-                    BaseColorTexture = ReadTex(p, "baseColorTexture", textures),
-                    EmissiveTexture = ReadTex(p, "emissiveTexture", textures),
-                    UvScale = uvScale,
-                    UvOffset = uvOffset,
-                };
-            }
-            case "icicle.unlit":
-                return new GiSurfaceMaterial
-                {
-                    BaseColor = (0f, 0f, 0f),
-                    Roughness = 1f,
-                    Emissive = ReadRgb(p, "baseColorFactor", (1f, 1f, 1f)),
-                    Flags = 1u | blendFlag,
-                    BaseColorTexture = 0u,
-                    EmissiveTexture = ReadTex(p, "baseColorTexture", textures),
-                    UvScale = uvScale,
-                    UvOffset = uvOffset,
-                };
-            default:
-                return new GiSurfaceMaterial
-                {
-                    BaseColor = ReadRgb(p, "baseColorFactor", (0.5f, 0.5f, 0.5f)),
-                    Roughness = ReadFloat(p, "roughnessFactor", 0.8f),
-                    Emissive = ReadRgb(p, "emissiveFactor", (0f, 0f, 0f)),
-                    Flags = blendFlag,
-                    BaseColorTexture = ReadTex(p, "baseColorTexture", textures),
-                    EmissiveTexture = ReadTex(p, "emissiveTexture", textures),
-                    UvScale = uvScale,
-                    UvOffset = uvOffset,
-                };
-        }
     }
 
     public uint[] Pack()
@@ -148,8 +171,7 @@ struct GiMaterial {
         for (var i = 0; i < count; i++)
         {
             var at = i * RecordWords;
-            var rec = i < _slots.Count ? _slots[i] : null;
-            if (rec is null)
+            if (i >= _slots.Count || _slots[i] is not var (rec, baseColorTexture, emissiveTexture))
             {
                 f32[at + 3] = 1f;
                 u32[at + 10] = Pack2x16f(1f, 1f);
@@ -163,8 +185,8 @@ struct GiMaterial {
             f32[at + 5] = rec.Emissive.G;
             f32[at + 6] = rec.Emissive.B;
             u32[at + 7] = rec.Flags;
-            u32[at + 8] = rec.BaseColorTexture;
-            u32[at + 9] = rec.EmissiveTexture;
+            u32[at + 8] = baseColorTexture;
+            u32[at + 9] = emissiveTexture;
             u32[at + 10] = Pack2x16f(rec.UvScale.X, rec.UvScale.Y);
             u32[at + 11] = Pack2x16f(rec.UvOffset.X, rec.UvOffset.Y);
         }
@@ -184,37 +206,6 @@ struct GiMaterial {
 
     private static uint Pack2x16f(float x, float y) =>
         BitConverter.HalfToUInt16Bits((Half)x) | ((uint)BitConverter.HalfToUInt16Bits((Half)y) << 16);
-
-    private static float ReadFloat(IReadOnlyDictionary<string, JsonNode?> p, string key, float fallback) =>
-        p.TryGetValue(key, out var node) && node is JsonValue v && v.TryGetValue<double>(out var d) ? (float)d : fallback;
-
-    private static (float, float) ReadVec2(IReadOnlyDictionary<string, JsonNode?> p, string key, (float, float) fallback)
-    {
-        if (p.TryGetValue(key, out var node) && node is JsonArray arr && arr.Count >= 2 &&
-            arr[0] is JsonValue v0 && v0.TryGetValue<double>(out var x) &&
-            arr[1] is JsonValue v1 && v1.TryGetValue<double>(out var y))
-        {
-            return ((float)x, (float)y);
-        }
-        return fallback;
-    }
-
-    private static (float R, float G, float B) ReadRgb(IReadOnlyDictionary<string, JsonNode?> p, string key, (float, float, float) fallback)
-    {
-        if (p.TryGetValue(key, out var node) && node is JsonArray arr && arr.Count >= 3 &&
-            arr[0] is JsonValue v0 && v0.TryGetValue<double>(out var r) &&
-            arr[1] is JsonValue v1 && v1.TryGetValue<double>(out var g) &&
-            arr[2] is JsonValue v2 && v2.TryGetValue<double>(out var b))
-        {
-            return ((float)r, (float)g, (float)b);
-        }
-        return fallback;
-    }
-
-    private static uint ReadTex(IReadOnlyDictionary<string, JsonNode?> p, string key, ITextureHandleResolver textures) =>
-        p.TryGetValue(key, out var node) && node is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0
-            ? textures.HandleOf(s)
-            : 0u;
 
     public void Dispose()
     {

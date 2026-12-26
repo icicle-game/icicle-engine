@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
 using Icicle.Render.Shaders;
@@ -35,6 +36,49 @@ public readonly record struct InstanceRecord
 public readonly record struct InstanceSlots(int First, int Count);
 
 /// <summary>
+/// One Instance as a pass that picks on the CPU sees it: the clusters that draw it once (a streamed mesh all of them,
+/// the vertex shader keeps the finest loaded ones; any other mesh its leaves), its Material, and where it may be.
+/// </summary>
+public readonly record struct InstancePick
+{
+    public int Slot { get; init; }
+    public int Material { get; init; }
+    public uint FirstCluster { get; init; }
+    public uint ClusterCount { get; init; }
+    /// <summary>World center of the bounding sphere; of the bind pose for a deformed Instance.</summary>
+    public Vector3 Center { get; init; }
+    internal float Radius { get; init; }
+    internal float Scale { get; init; }
+    internal bool Deformed { get; init; }
+    internal Func<InstancePick, (Vector3 Center, float Radius)>? PosedSphere { get; init; }
+
+    // Nobody knows where vertices are that no deformer posed, and a mesh without a radius says nothing about its size.
+    private (Vector3 Center, float Radius) Sphere =>
+        Deformed ? PosedSphere?.Invoke(this) ?? (Center, float.PositiveInfinity)
+        : (Center, Radius > 0f ? Radius : float.PositiveInfinity);
+
+    /// <summary>Whether the Instance may have a part inside six inward planes.</summary>
+    public bool MayTouch(ReadOnlySpan<float> planes)
+    {
+        var (center, radius) = Sphere;
+        for (var p = 0; p < 24; p += 4)
+        {
+            if (planes[p] * center.X + planes[p + 1] * center.Y + planes[p + 2] * center.Z + planes[p + 3] < -radius)
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>Whether the Instance may have a part inside a sphere.</summary>
+    public bool MayTouch(Vector3 center, float radius)
+    {
+        var (own, ownRadius) = Sphere;
+        var reach = radius + ownRadius;
+        return !(Vector3.DistanceSquared(own, center) > reach * reach);
+    }
+}
+
+/// <summary>
 /// GPU storage buffer of every renderable mesh section instance (128 B = 32 words per slot),
 /// paired with a 1:1 <c>prevWorlds</c> buffer (48 B = 12 floats per slot) and incremental dirty uploads.
 /// </summary>
@@ -42,10 +86,10 @@ public sealed class InstancePool : IDisposable
 {
     /// <summary>Instance flag bit 0: vertex streams rewritten by a deformer.</summary>
     public const uint FlagDeformed = 1u;
-    public const int RecordWords = 32;
-    public const int RecordBytes = RecordWords * 4;
-    public const int PrevWorldWords = 12;
-    public const int PrevWorldBytes = PrevWorldWords * 4;
+    internal const int RecordWords = 32;
+    internal const int RecordBytes = RecordWords * 4;
+    internal const int PrevWorldWords = 12;
+    internal const int PrevWorldBytes = PrevWorldWords * 4;
 
     /// <summary>WESL library <c>icicle_instance_pool</c> declaring the 128-byte <c>Instance</c> struct.</summary>
     public static readonly ShaderLibrary Library = new(
@@ -103,6 +147,9 @@ struct Instance {
     /// <summary>Whether a material slot draws in the transparent pass; set by the OpaqueGeometry drawing this pool so the Deformer skips such draws.</summary>
     internal Func<int, bool>? IsTransparentMaterial { get; set; }
 
+    /// <summary>The world sphere around a deformed Instance as it is posed; set by the Deformer that poses this pool.</summary>
+    internal Func<InstancePick, (Vector3 Center, float Radius)>? PosedSphere { get; set; }
+
     public InstancePool(GpuSession? session = null)
     {
         _session = session;
@@ -123,11 +170,11 @@ struct Instance {
     /// <summary>Monotonic counter incremented whenever any material's total cluster count changes.</summary>
     public int ClustersVersion => _clustersVersion;
 
-    /// <summary>Raw CPU backing words (32 u32 words per slot) for inspection/tests.</summary>
-    public ReadOnlySpan<uint> Words => _words.AsSpan(0, Length * RecordWords);
+    /// <summary>Raw CPU backing words (32 u32 words per slot), for tests; other modules ask <see cref="TryPick"/>.</summary>
+    internal ReadOnlySpan<uint> Words => _words.AsSpan(0, Length * RecordWords);
 
     /// <summary>Raw CPU backing previous-frame world matrices (12 f32 per slot).</summary>
-    public ReadOnlySpan<float> PrevWorlds => _prevWorlds.AsSpan(0, Length * PrevWorldWords);
+    internal ReadOnlySpan<float> PrevWorlds => _prevWorlds.AsSpan(0, Length * PrevWorldWords);
 
     private void EnsureCapacity(int slots)
     {
@@ -161,41 +208,48 @@ struct Instance {
             visit(material, clusters);
     }
 
-    /// <summary>Returns material slots from <paramref name="materials"/> whose world bounding spheres are not outside <paramref name="planes"/>.</summary>
+    /// <summary>What <paramref name="slot"/> draws; false when it draws nothing.</summary>
+    public bool TryPick(int slot, out InstancePick pick)
+    {
+        var at = slot * RecordWords;
+        var clusters = _words[at + 17];
+        if (clusters == 0u)
+        {
+            pick = default;
+            return false;
+        }
+        var f32 = MemoryMarshal.Cast<uint, float>(_words.AsSpan(at, RecordWords));
+        var center = new Vector3(f32[12], f32[13], f32[14]);
+        var (r0, r1, r2) = (new Vector3(f32[0], f32[1], f32[2]), new Vector3(f32[4], f32[5], f32[6]), new Vector3(f32[8], f32[9], f32[10]));
+        var squares = r0 * r0 + r1 * r1 + r2 * r2;
+        var deformed = (_words[at + 19] & FlagDeformed) != 0u;
+        var streamed = !deformed && _words[at + 25] != GeometryPool.NoStreamingPageBase;
+        var leaves = _words[at + 23];
+        var scale = MathF.Sqrt(MathF.Max(squares.X, MathF.Max(squares.Y, squares.Z)));
+        pick = new InstancePick
+        {
+            Slot = slot,
+            Material = (int)_words[at + 18],
+            FirstCluster = _words[at + 16],
+            ClusterCount = streamed || leaves == 0u ? clusters : leaves,
+            Center = new Vector3(Vector3.Dot(r0, center) + f32[3], Vector3.Dot(r1, center) + f32[7], Vector3.Dot(r2, center) + f32[11]),
+            Radius = f32[15] * scale,
+            Scale = scale,
+            Deformed = deformed,
+            PosedSphere = PosedSphere,
+        };
+        return true;
+    }
+
+    /// <summary>The slots of <paramref name="materials"/> the GPU culler may draw inside <paramref name="planes"/>.</summary>
     public HashSet<int> MaterialsInside(ReadOnlySpan<float> planes, IReadOnlySet<int> materials)
     {
         var found = new HashSet<int>();
-        var f32 = MemoryMarshal.Cast<uint, float>(_words.AsSpan());
         for (var s = 0; s < Length; s++)
         {
-            var at = s * RecordWords;
-            var material = (int)_words[at + 18];
-            if (_words[at + 17] == 0 || found.Contains(material) || !materials.Contains(material)) continue;
-
-            var sx2 = f32[at] * f32[at] + f32[at + 4] * f32[at + 4] + f32[at + 8] * f32[at + 8];
-            var sy2 = f32[at + 1] * f32[at + 1] + f32[at + 5] * f32[at + 5] + f32[at + 9] * f32[at + 9];
-            var sz2 = f32[at + 2] * f32[at + 2] + f32[at + 6] * f32[at + 6] + f32[at + 10] * f32[at + 10];
-            var scale = MathF.Sqrt(MathF.Max(sx2, MathF.Max(sy2, sz2)));
-
-            var bx = f32[at + 12];
-            var by = f32[at + 13];
-            var bz = f32[at + 14];
-            var x = f32[at] * bx + f32[at + 1] * by + f32[at + 2] * bz + f32[at + 3];
-            var y = f32[at + 4] * bx + f32[at + 5] * by + f32[at + 6] * bz + f32[at + 7];
-            var z = f32[at + 8] * bx + f32[at + 9] * by + f32[at + 10] * bz + f32[at + 11];
-            var radius = f32[at + 15] * scale;
-
-            var inside = true;
-            for (var k = 0; k < 6; k++)
-            {
-                var p = 4 * k;
-                if (planes[p] * x + planes[p + 1] * y + planes[p + 2] * z + planes[p + 3] < -radius)
-                {
-                    inside = false;
-                    break;
-                }
-            }
-            if (inside) found.Add(material);
+            var material = (int)_words[s * RecordWords + 18];
+            if (!materials.Contains(material) || found.Contains(material)) continue;
+            if (TryPick(s, out var pick) && pick.MayTouch(planes)) found.Add(material);
         }
         return found;
     }

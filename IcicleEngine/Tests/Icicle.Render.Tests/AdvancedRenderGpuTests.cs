@@ -229,6 +229,7 @@ public sealed class AdvancedRenderGpuTests
             app.World.Insert(cam, CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId)));
             await CallRpcAsync(app, "render.set_upscaling", new JsonObject
             {
+                ["enabled"] = true,
                 ["backend"] = "fsr3",
                 ["renderScale"] = 0.5,
             });
@@ -372,7 +373,7 @@ public sealed class AdvancedRenderGpuTests
                         ["translation"] = new JsonArray { (JsonNode?)0.2, (JsonNode?)0.6, (JsonNode?)3.0 },
                         ["rotation"] = new JsonArray { (JsonNode?)0.0, (JsonNode?)0.0, (JsonNode?)0.0, (JsonNode?)1.0 },
                     },
-                    ["projection"] = new JsonObject { ["kind"] = "perspective", ["fovY"] = MathF.PI / 4f },
+                    ["projection"] = new JsonObject { ["kind"] = "perspective", ["fovY"] = MathF.PI / 4f, ["near"] = 0.1, ["far"] = 1000.0 },
                 },
             });
             Assert.Equal(1 + tail, StepWhileRequested(app, redraw));
@@ -404,7 +405,7 @@ public sealed class AdvancedRenderGpuTests
             app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })));
             app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)));
             app.World.Insert(cam, CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId)));
-            await CallRpcAsync(app, "render.set_upscaling", new JsonObject { ["backend"] = "tsr", ["renderScale"] = 0.5 });
+            await CallRpcAsync(app, "render.set_upscaling", new JsonObject { ["enabled"] = true, ["backend"] = "tsr", ["renderScale"] = 0.5 });
             app.Step(1.0 / 60.0);
             await CallRpcAsync(app, "render.ready");
 
@@ -415,7 +416,7 @@ public sealed class AdvancedRenderGpuTests
 
             app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0.2f, 3f })));
             Assert.Equal(1 + phases, StepWhileRequested(app, redraw));
-            await CallRpcAsync(app, "render.set_upscaling", new JsonObject { ["backend"] = "none" });
+            await CallRpcAsync(app, "render.set_upscaling", new JsonObject { ["enabled"] = false });
             Assert.Equal(1, StepWhileRequested(app, redraw));
         }
         finally

@@ -345,66 +345,10 @@ public sealed class PreviewAndPublishTests : IDisposable
     }
 
     [Fact]
-    public void DiscoverGameEntryExpressionPrioritizesEntryFileAndCreatePlugin()
-    {
-        var dir = Path.Combine(_tempRoot, "discover");
-        Directory.CreateDirectory(dir);
-        var helper = Path.Combine(dir, "Other.cs");
-        var entry = Path.Combine(dir, "SpaceGame.cs");
-        File.WriteAllText(helper, """
-            namespace MyNs;
-            public sealed class Other : Icicle.Core.IPlugin { public string Name => "other"; }
-            """);
-        File.WriteAllText(entry, """
-            namespace MyNs;
-            public static class SpaceGame
-            {
-                public static Icicle.Core.IPlugin CreatePlugin() => new Icicle.Core.PluginDefinition("space");
-            }
-            """);
-
-        Assert.Equal("global::MyNs.SpaceGame.CreatePlugin()", Publish.DiscoverGameEntryExpression([helper, entry], entry));
-
-        var defOnly = Path.Combine(dir, "DefOnly.cs");
-        File.WriteAllText(defOnly, """
-            public static class DefOnly
-            {
-                public static readonly Icicle.Core.PluginDefinition Default = new("def");
-            }
-            """);
-        Assert.Equal("global::DefOnly.Default", Publish.DiscoverGameEntryExpression([defOnly], defOnly));
-        Assert.Equal("new global::MyNs.Other()", Publish.DiscoverGameEntryExpression([helper], helper));
-
-        var empty = Path.Combine(dir, "Empty.cs");
-        File.WriteAllText(empty, "public static class Empty { }");
-        Assert.Throws<IcicleError>(() => Publish.DiscoverGameEntryExpression([empty], empty));
-
-        var tricky = Path.Combine(dir, "Tricky.cs");
-        File.WriteAllText(tricky, """
-            namespace Demo.Sub
-            {
-                public static class Decoy
-                {
-                    /* {
-                       public static Icicle.Core.IPlugin CreatePlugin() => null!;
-                    */
-                    public const string Fake = "public static IPlugin CreatePlugin() { }";
-                }
-
-                public static class RealEntry
-                {
-                    public static Icicle.Core.IPlugin CreatePlugin() => new Icicle.Core.PluginDefinition("real");
-                }
-            }
-            """);
-        Assert.Equal("global::Demo.Sub.RealEntry.CreatePlugin()", Publish.DiscoverGameEntryExpression([tricky], tricky));
-    }
-
-    [Fact]
     public void PublishDetectsMinimalPluginsAndSkipsUnusedFontsPhysicsAudioUi()
     {
         var projDir = CreateMinimalCSharpProject("lean-proj");
-        var sources = Publish.CollectCSharpSources(Path.Combine(projDir, "src"));
+        var sources = GameSource.FilesUnder(Path.Combine(projDir, "src"));
         var assetsDir = Path.Combine(projDir, "assets");
 
         var lean = Publish.DetectFeatures(sources, assetsDir);
