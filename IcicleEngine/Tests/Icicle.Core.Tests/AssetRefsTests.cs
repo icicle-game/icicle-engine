@@ -237,6 +237,9 @@ public sealed class AssetRefsTests
     [InlineData("assets/props", "src", IcicleErrorCodes.Conflict)]
     [InlineData("assets/user.mat", "assets/user.model", IcicleErrorCodes.InvalidParams)]
     [InlineData("assets/user.mat", "assets/.hidden/user.mat", IcicleErrorCodes.InvalidParams)]
+    [InlineData("assets/user.mat", "assets/obj/user.mat", IcicleErrorCodes.InvalidParams)]
+    [InlineData("assets/props", "assets/.old", IcicleErrorCodes.InvalidParams)]
+    [InlineData("assets/props", "assets/bin", IcicleErrorCodes.InvalidParams)]
     [InlineData("assets/props", "assets/props/in", IcicleErrorCodes.InvalidParams)]
     public async Task AMoveThatCannotBeIsRefusedBeforeAnythingChanges(string from, string to, string code)
     {

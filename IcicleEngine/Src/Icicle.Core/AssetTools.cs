@@ -638,10 +638,11 @@ public static class AssetAuthoring
         return () => store.RemoveSourceAsync(file);
     };
 
-    private static void RefusePassedOver(string path, string key)
+    // The last segment of a file's path names no directory.
+    private static void RefusePassedOver(string path, bool isDirectory, string key)
     {
-        if (path.Split('/')[..^1].Any(AssetId.IsPassedOver))
-            throw IcicleError.InvalidParams(key, "is in a dot directory or node_modules, where no Asset is found");
+        if (path.Split('/')[..^(isDirectory ? 0 : 1)].FirstOrDefault(AssetId.IsPassedOver) is { } unseen)
+            throw IcicleError.InvalidParams(key, $"is in a \"{unseen}\" directory, where no Asset is found");
     }
 
     /// <summary>The files an operation on <paramref name="path"/> takes: a file with those beside it, or all under a directory.</summary>
@@ -692,7 +693,7 @@ public static class AssetAuthoring
         var (files, isDirectory) = FilesAt(store, all, source, from, "from");
         if (target == source || target.StartsWith(source + "/", StringComparison.Ordinal))
             throw IcicleError.InvalidParams("to", "is where it is, or inside it");
-        RefusePassedOver(target, "to");
+        RefusePassedOver(target, isDirectory, "to");
 
         string MovedTo(string file) => target + file[source.Length..];
         void RefuseTaken(string path)
@@ -855,7 +856,7 @@ public static class AssetAuthoring
         var path = FilePath(store, destinationPath);
         if (store.FindKindForFile(path) != kind)
             throw IcicleError.InvalidParams("path", $"must end with {string.Join(" or ", kind.Extensions.Select(static e => $"\"{e}\""))}, as \"{kind.Id}\" files do");
-        RefusePassedOver(path, "path");
+        RefusePassedOver(path, isDirectory: false, "path");
         if ((await store.ListFilesAsync().ConfigureAwait(false)).Contains(path)) throw IcicleError.Conflict(path, "already exists");
 
         var found = await store.ImportFileAsync(file).ConfigureAwait(false) ?? throw IcicleError.InvalidParams("ref", "names no Asset imported from a source file");
