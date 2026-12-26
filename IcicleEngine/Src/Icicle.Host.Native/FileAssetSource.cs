@@ -149,7 +149,7 @@ public static class ContentDirectoryPlugin
     {
         ArgumentNullException.ThrowIfNull(mounts);
         var byRoot = new Dictionary<string, ContentPackSet>(
-            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            PathCase.Comparer);
         var sources = new IRegistrable[mounts.Count];
         try
         {

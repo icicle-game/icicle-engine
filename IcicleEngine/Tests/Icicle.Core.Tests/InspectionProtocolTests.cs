@@ -44,15 +44,14 @@ public sealed class InspectionProtocolTests
     }
 
     [Fact]
-    public async Task InputSendPreservesReleasesAndRejectsAmbiguousKeyPhases()
+    public async Task InputSendQueuesEveryEventOrNone()
     {
         await using var app = CreateApp();
         await app.StartAsync();
         var client = new ProtocolClient(app.Inspection!.CreateHandler());
-        static JsonObject Key() => new() { ["code"] = "Space", ["kind"] = "key" };
-        var down = Key();
-        var up = Key();
-        up["down"] = false;
+        static JsonObject Key(string phase) => new() { ["code"] = "Space", ["kind"] = "key", ["phase"] = phase };
+        var down = Key("down");
+        var up = Key("up");
         await client.CallAsync("input.send", new JsonObject { ["events"] = new JsonArray(down, up) });
         app.Step(.01);
         var frame = app.World.GetObjectResource<InputFrameStore>(HostInputPlugin.InputFrame)!;
@@ -60,15 +59,15 @@ public sealed class InspectionProtocolTests
             ev => Assert.Equal(KeyPhase.Down, Assert.IsType<KeyInputEvent>(ev).Phase),
             ev => Assert.Equal(KeyPhase.Up, Assert.IsType<KeyInputEvent>(ev).Phase));
 
-        foreach (var invalid in new[] { "hold", "up" })
-        {
-            var key = Key();
-            key["phase"] = invalid;
-            key["down"] = true;
-            await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("input.send",
-                new JsonObject { ["events"] = new JsonArray(Key(), key) }));
-        }
-        app.Step(.01);
+        var ended = new JsonObject { ["kind"] = "touch", ["phase"] = "ended", ["x"] = 1, ["y"] = 2 };
+        var error = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("input.send",
+            new JsonObject { ["events"] = new JsonArray(Key("down"), ended.DeepClone()) }));
+        Assert.Equal("events[1].phase", error.Path);
+
+        var script = new RunScript(RunScript.CurrentFormat, [new RunScriptStep(1, "input.send", new JsonObject { ["events"] = new JsonArray(ended.DeepClone()) })]);
+        var runner = new ScriptRunner(app, script);
+        await runner.StepFrameAsync();
+        Assert.Contains("ended", Assert.Single(runner.GetReport().Steps).Error?.Message);
         Assert.Empty(frame.Events);
     }
 

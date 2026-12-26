@@ -138,6 +138,9 @@ public sealed class OpenedLaunch : IDisposable
     private bool ContentExcluded =>
         _request.Without is { Count: > 0 } without && without.Contains(ContentDirectoryPlugin.PluginName, StringComparer.Ordinal);
 
+    /// <summary>True when a Project's Content Packs, if it has any, are mounted in place of its loose assets.</summary>
+    internal static bool TakesPacks(AppLaunchInputs request) => request.Baked ?? request.AssetsDir is null;
+
     /// <summary>The executor of an App that names none: the request's, else Parallel for more than one worker thread, else Single.</summary>
     internal static ExecutorMode ExecutorModeOf(AppLaunchInputs request) =>
         request.ExecutorMode ?? WorkerThreads.ModeFor(request.Threads) ?? ExecutorMode.Single;
@@ -222,7 +225,7 @@ public sealed class OpenedLaunch : IDisposable
         }
 
         var opened = await GameLoader.OpenProjectWithPacksAsync(
-            request.GamePath, baked: request.Baked ?? request.AssetsDir is null, ct).ConfigureAwait(false);
+            request.GamePath, baked: TakesPacks(request), ct).ConfigureAwait(false);
         if (opened is not { Project: var project, PackSet: var packSet })
         {
             var file = Path.GetFullPath(request.GamePath);

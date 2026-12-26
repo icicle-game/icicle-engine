@@ -1964,6 +1964,20 @@ function writeInputBinStr(pos, value) {
   return pos + 4 + written;
 }
 
+// A phase is sent as its place in the list, which is its value in the engine's enum of that kind.
+const inputPhases = {
+  pointer: ["down", "move", "up", "cancel"],
+  key: ["down", "up"],
+  ime: ["start", "update", "commit", "cancel"],
+  touch: ["start", "move", "end", "cancel"],
+};
+
+function inputPhaseByte(ev) {
+  const at = inputPhases[ev.kind].indexOf(ev.phase);
+  if (at < 0) throw new Error(`A ${ev.kind} event has no phase "${ev.phase}".`);
+  return at;
+}
+
 export function encodeInputEventsBin(events) {
   let pos = 0;
   for (let i = 0; i < events.length; i++) {
@@ -1976,7 +1990,7 @@ export function encodeInputEventsBin(events) {
         pos = writeInputBinStr(pos, ev.window);
         const hasDelta = typeof ev.dx === "number" && typeof ev.dy === "number";
         ensureInputBin(pos, hasDelta ? 50 : 34);
-        inputBinBuf[pos++] = ev.phase === "down" ? 1 : ev.phase === "up" ? 2 : ev.phase === "cancel" ? 3 : 0;
+        inputBinBuf[pos++] = inputPhaseByte(ev);
         inputBinBuf[pos++] = hasDelta ? 1 : 0;
         inputBinDv.setInt32(pos, ev.pointerId ?? 1, true); pos += 4;
         inputBinDv.setFloat64(pos, ev.x ?? 0, true); pos += 8;
@@ -2007,7 +2021,7 @@ export function encodeInputEventsBin(events) {
         inputBinBuf[pos++] = 3;
         pos = writeInputBinStr(pos, ev.window);
         ensureInputBin(pos, 1);
-        inputBinBuf[pos++] = ev.phase === "up" ? 1 : 0;
+        inputBinBuf[pos++] = inputPhaseByte(ev);
         pos = writeInputBinStr(pos, ev.code);
         pos = writeInputBinStr(pos, ev.key);
         ensureInputBin(pos, 5);
@@ -2028,7 +2042,7 @@ export function encodeInputEventsBin(events) {
         pos = writeInputBinStr(pos, ev.window);
         const hasCursor = typeof ev.cursor === "number";
         ensureInputBin(pos, hasCursor ? 6 : 2);
-        inputBinBuf[pos++] = ev.phase === "start" ? 0 : ev.phase === "update" ? 1 : ev.phase === "commit" ? 2 : 3;
+        inputBinBuf[pos++] = inputPhaseByte(ev);
         inputBinBuf[pos++] = hasCursor ? 1 : 0;
         if (hasCursor) {
           inputBinDv.setInt32(pos, ev.cursor | 0, true); pos += 4;
@@ -2076,7 +2090,7 @@ export function encodeInputEventsBin(events) {
         inputBinBuf[pos++] = 9;
         pos = writeInputBinStr(pos, ev.window);
         ensureInputBin(pos, 21);
-        inputBinBuf[pos++] = ev.phase === "start" ? 0 : ev.phase === "move" ? 1 : ev.phase === "end" ? 2 : 3;
+        inputBinBuf[pos++] = inputPhaseByte(ev);
         inputBinDv.setInt32(pos, ev.touchId ?? 0, true); pos += 4;
         inputBinDv.setFloat64(pos, ev.x ?? 0, true); pos += 8;
         inputBinDv.setFloat64(pos, ev.y ?? 0, true); pos += 8;

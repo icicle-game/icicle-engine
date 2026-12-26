@@ -15,9 +15,6 @@ public sealed record RootFsOptions(
 /// </summary>
 public sealed class RootFs : IHostFiles
 {
-    private static readonly StringComparison PathComparison =
-        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
     private readonly string _top;
     private readonly string _label;
     private readonly Func<IReadOnlyList<string>> _pruneStop;
@@ -37,7 +34,7 @@ public sealed class RootFs : IHostFiles
     {
         ArgumentNullException.ThrowIfNull(relativePath);
         var target = NormalizeFullPath(string.IsNullOrEmpty(relativePath) ? _top : Path.GetFullPath(relativePath, _top));
-        if (string.Equals(target, _top, PathComparison) || !IsWithin(_top, target))
+        if (string.Equals(target, _top, PathCase.Comparison) || !IsWithin(_top, target))
             throw OutsideError(relativePath);
         return target;
     }
@@ -71,7 +68,7 @@ public sealed class RootFs : IHostFiles
         cancellationToken.ThrowIfCancellationRequested();
 
         var target = NormalizeFullPath(string.IsNullOrEmpty(dir) ? _top : Path.GetFullPath(dir, _top));
-        if (!string.Equals(target, _top, PathComparison) && !IsWithin(_top, target))
+        if (!string.Equals(target, _top, PathCase.Comparison) && !IsWithin(_top, target))
             throw OutsideError(dir);
 
         if (!Directory.Exists(target))
@@ -199,7 +196,7 @@ public sealed class RootFs : IHostFiles
         if (top is null)
             return;
 
-        while (!string.Equals(current, top, PathComparison))
+        while (!string.Equals(current, top, PathCase.Comparison))
         {
             try
             {
@@ -211,7 +208,7 @@ public sealed class RootFs : IHostFiles
             }
 
             var parent = Path.GetDirectoryName(current);
-            if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, PathComparison))
+            if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, PathCase.Comparison))
                 return;
             current = parent;
         }

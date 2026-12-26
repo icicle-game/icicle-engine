@@ -1957,7 +1957,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition InputSend => InspectionMethodDefinition.DefineSync(
         "input.send",
-        "Injects synthetic HostInputEvent entries into icicle.InputFrame for the next Step. A key phase is down (default) or up. The boolean down is also accepted.",
+        "Queues Host Input events for the next Step. The kind is pointer (phase down|move|up|cancel, x, y), wheel (x, y), key (key or code; phase down by default, or up), text (text), ime (phase start|update|commit|cancel, text), drop (x, y, paths), focus (focused), gamepad or touch (phase start|move|end|cancel, x, y). modifiers is a list of shift, ctrl, alt and meta, or their bits.",
         InspectionEffect.Control,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["events"] = new JsonObject { ["type"] = "array", ["items"] = Open } },
@@ -1972,7 +1972,7 @@ public static class CoreInspectionMethods
             var evArr = (JsonArray)p["events"]!;
             var parsed = new List<HostInputEvent>(evArr.Count);
             for (var i = 0; i < evArr.Count; i++)
-                parsed.Add(ParseInputEvent((JsonObject)evArr[i]!, $"events[{i}]"));
+                parsed.Add(HostInputCodec.Decode((JsonObject)evArr[i]!, $"events[{i}]"));
             var queued = frame.Queue(parsed);
             return new JsonObject { ["queued"] = parsed.Count, ["pending"] = queued };
         });
@@ -2157,105 +2157,6 @@ public static class CoreInspectionMethods
         var res = new string[arr.Count];
         for (var i = 0; i < arr.Count; i++) res[i] = arr[i]!.GetValue<string>();
         return res;
-    }
-
-    private static KeyPhase ParseKeyPhase(JsonObject ev, string path)
-    {
-        var phase = KeyPhase.Down;
-        if (ev.ContainsKey("phase"))
-        {
-            if (!JsonSchemaValidator.TryGetString(ev["phase"], out var value) || value is not ("up" or "down"))
-                throw IcicleError.InvalidParams($"{path}.phase", "expected up or down");
-            phase = value == "up" ? KeyPhase.Up : KeyPhase.Down;
-        }
-        if (!ev.ContainsKey("down")) return phase;
-        if (!JsonSchemaValidator.TryGetBool(ev["down"], out var down))
-            throw IcicleError.InvalidParams($"{path}.down", "expected a boolean");
-        var requested = down ? KeyPhase.Down : KeyPhase.Up;
-        if (ev.ContainsKey("phase") && requested != phase)
-            throw IcicleError.InvalidParams($"{path}.down", "conflicts with the key phase");
-        return requested;
-    }
-
-    private static HostInputEvent ParseInputEvent(JsonObject o, string path)
-    {
-        var kind = JsonSchemaValidator.TryGetString(o["kind"], out var k)
-            ? k
-            : throw IcicleError.InvalidParams($"{path}.kind", "is required");
-        var window = JsonSchemaValidator.TryGetString(o["window"], out var w) ? w : "main";
-        var mods = JsonSchemaValidator.TryGetInt64(o["modifiers"], out var md) ? (InputModifier)(int)md : InputModifier.None;
-        return kind switch
-        {
-            "key" => new KeyInputEvent(
-                window,
-                ParseKeyPhase(o, path),
-                o["code"]?.GetValue<string>() ?? throw IcicleError.InvalidParams($"{path}.code", "is required"),
-                o["key"]?.GetValue<string>() ?? string.Empty,
-                JsonSchemaValidator.TryGetBool(o["repeat"], out var rep) && rep,
-                mods),
-            "pointer" => new PointerInputEvent(
-                window,
-                (o["phase"]?.GetValue<string>()) switch
-                {
-                    "down" => PointerPhase.Down,
-                    "up" => PointerPhase.Up,
-                    "cancel" => PointerPhase.Cancel,
-                    _ => PointerPhase.Move,
-                },
-                JsonSchemaValidator.TryGetInt64(o["pointerId"], out var pid) ? (int)pid : 0,
-                JsonSchemaValidator.TryGetDouble(o["x"], out var px) ? px : 0,
-                JsonSchemaValidator.TryGetDouble(o["y"], out var py) ? py : 0,
-                JsonSchemaValidator.TryGetInt64(o["button"], out var btn) ? (int)btn : 0,
-                JsonSchemaValidator.TryGetInt64(o["buttons"], out var btns) ? (int)btns : 0,
-                mods,
-                JsonSchemaValidator.TryGetDouble(o["dx"], out var pdx) ? pdx : null,
-                JsonSchemaValidator.TryGetDouble(o["dy"], out var pdy) ? pdy : null),
-            "wheel" => new WheelInputEvent(
-                window,
-                JsonSchemaValidator.TryGetDouble(o["x"], out var wx) ? wx : 0,
-                JsonSchemaValidator.TryGetDouble(o["y"], out var wy) ? wy : 0,
-                JsonSchemaValidator.TryGetDouble(o["dx"], out var wdx) ? wdx : 0,
-                JsonSchemaValidator.TryGetDouble(o["dy"], out var wdy) ? wdy : 0,
-                mods),
-            "text" => new TextInputEvent(window, o["text"]?.GetValue<string>() ?? string.Empty),
-            "focus" => new FocusInputEvent(window, !JsonSchemaValidator.TryGetBool(o["focused"], out var foc) || foc,
-                JsonSchemaValidator.TryGetBool(o["background"], out var background) && background),
-            "touch" => new TouchInputEvent(
-                window,
-                (o["phase"]?.GetValue<string>()) switch
-                {
-                    "start" => TouchPhase.Start,
-                    "end" => TouchPhase.End,
-                    "cancel" => TouchPhase.Cancel,
-                    _ => TouchPhase.Move,
-                },
-                JsonSchemaValidator.TryGetInt64(o["touchId"], out var tid) ? (int)tid : 0,
-                JsonSchemaValidator.TryGetDouble(o["x"], out var tx) ? tx : 0,
-                JsonSchemaValidator.TryGetDouble(o["y"], out var ty) ? ty : 0),
-            "drop" => new DropInputEvent(
-                window,
-                JsonSchemaValidator.TryGetDouble(o["x"], out var dx) ? dx : 0,
-                JsonSchemaValidator.TryGetDouble(o["y"], out var dy) ? dy : 0,
-                ReadStringList(o["paths"] as JsonArray) ?? []),
-            "ime" => new ImeInputEvent(
-                window,
-                (o["phase"]?.GetValue<string>()) switch
-                {
-                    "start" => ImePhase.Start,
-                    "commit" => ImePhase.Commit,
-                    "cancel" => ImePhase.Cancel,
-                    _ => ImePhase.Update,
-                },
-                o["text"]?.GetValue<string>() ?? string.Empty,
-                JsonSchemaValidator.TryGetInt64(o["cursor"], out var cur) ? (int)cur : null),
-            "gamepad" => new GamepadInputEvent(
-                window,
-                JsonSchemaValidator.TryGetInt64(o["gamepadId"], out var gid) ? (int)gid : 0,
-                !JsonSchemaValidator.TryGetBool(o["connected"], out var conn) || conn,
-                (GamepadButton)(JsonSchemaValidator.TryGetInt64(o["buttons"], out var gbtn) ? (int)gbtn : 0),
-                o["axes"] is JsonArray ax ? ax.Select(static n => JsonSchemaValidator.TryGetDouble(n, out var v) ? (float)v : 0f).ToArray() : new float[6]),
-            _ => throw IcicleError.InvalidParams($"{path}.kind", $"unknown input event kind \"{kind}\""),
-        };
     }
 
     private static JsonObject SerializeRegistryReport(RegistryReport r)

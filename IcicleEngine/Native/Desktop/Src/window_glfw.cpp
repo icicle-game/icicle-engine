@@ -170,65 +170,6 @@ int mouseButtonBit(int button) {
   }
 }
 
-void translateKey(int key, int scancode, std::string& codeOut, std::string& keyOut) {
-  if (key >= GLFW_KEY_A && key <= GLFW_KEY_Z) {
-    char ch = static_cast<char>('A' + (key - GLFW_KEY_A));
-    codeOut = std::string("Key") + ch;
-    keyOut = std::string(1, static_cast<char>('a' + (key - GLFW_KEY_A)));
-    return;
-  }
-  if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9) {
-    char ch = static_cast<char>('0' + (key - GLFW_KEY_0));
-    codeOut = std::string("Digit") + ch;
-    keyOut = std::string(1, ch);
-    return;
-  }
-  if (key >= GLFW_KEY_F1 && key <= GLFW_KEY_F12) {
-    std::string f = "F" + std::to_string(key - GLFW_KEY_F1 + 1);
-    codeOut = f;
-    keyOut = f;
-    return;
-  }
-  switch (key) {
-    case GLFW_KEY_SPACE: codeOut = "Space"; keyOut = " "; return;
-    case GLFW_KEY_ENTER: codeOut = "Enter"; keyOut = "Enter"; return;
-    case GLFW_KEY_ESCAPE: codeOut = "Escape"; keyOut = "Escape"; return;
-    case GLFW_KEY_TAB: codeOut = "Tab"; keyOut = "Tab"; return;
-    case GLFW_KEY_BACKSPACE: codeOut = "Backspace"; keyOut = "Backspace"; return;
-    case GLFW_KEY_DELETE: codeOut = "Delete"; keyOut = "Delete"; return;
-    case GLFW_KEY_INSERT: codeOut = "Insert"; keyOut = "Insert"; return;
-    case GLFW_KEY_RIGHT: codeOut = "ArrowRight"; keyOut = "ArrowRight"; return;
-    case GLFW_KEY_LEFT: codeOut = "ArrowLeft"; keyOut = "ArrowLeft"; return;
-    case GLFW_KEY_DOWN: codeOut = "ArrowDown"; keyOut = "ArrowDown"; return;
-    case GLFW_KEY_UP: codeOut = "ArrowUp"; keyOut = "ArrowUp"; return;
-    case GLFW_KEY_PAGE_UP: codeOut = "PageUp"; keyOut = "PageUp"; return;
-    case GLFW_KEY_PAGE_DOWN: codeOut = "PageDown"; keyOut = "PageDown"; return;
-    case GLFW_KEY_HOME: codeOut = "Home"; keyOut = "Home"; return;
-    case GLFW_KEY_END: codeOut = "End"; keyOut = "End"; return;
-    case GLFW_KEY_LEFT_SHIFT: codeOut = "ShiftLeft"; keyOut = "Shift"; return;
-    case GLFW_KEY_RIGHT_SHIFT: codeOut = "ShiftRight"; keyOut = "Shift"; return;
-    case GLFW_KEY_LEFT_CONTROL: codeOut = "ControlLeft"; keyOut = "Control"; return;
-    case GLFW_KEY_RIGHT_CONTROL: codeOut = "ControlRight"; keyOut = "Control"; return;
-    case GLFW_KEY_LEFT_ALT: codeOut = "AltLeft"; keyOut = "Alt"; return;
-    case GLFW_KEY_RIGHT_ALT: codeOut = "AltRight"; keyOut = "Alt"; return;
-    case GLFW_KEY_LEFT_SUPER: codeOut = "MetaLeft"; keyOut = "Meta"; return;
-    case GLFW_KEY_RIGHT_SUPER: codeOut = "MetaRight"; keyOut = "Meta"; return;
-    case GLFW_KEY_MINUS: codeOut = "Minus"; keyOut = "-"; return;
-    case GLFW_KEY_EQUAL: codeOut = "Equal"; keyOut = "="; return;
-    case GLFW_KEY_LEFT_BRACKET: codeOut = "BracketLeft"; keyOut = "["; return;
-    case GLFW_KEY_RIGHT_BRACKET: codeOut = "BracketRight"; keyOut = "]"; return;
-    case GLFW_KEY_COMMA: codeOut = "Comma"; keyOut = ","; return;
-    case GLFW_KEY_PERIOD: codeOut = "Period"; keyOut = "."; return;
-    case GLFW_KEY_SLASH: codeOut = "Slash"; keyOut = "/"; return;
-    case GLFW_KEY_SEMICOLON: codeOut = "Semicolon"; keyOut = ";"; return;
-    case GLFW_KEY_APOSTROPHE: codeOut = "Quote"; keyOut = "'"; return;
-    default: break;
-  }
-  const char* name = glfwGetKeyName(key, scancode);
-  codeOut = "Scancode" + std::to_string(scancode);
-  keyOut = name ? std::string(name) : codeOut;
-}
-
 WindowMetrics queryMetricsFor(GLFWwindow* win) {
   WindowMetrics m{};
   if (!win) return m;
@@ -428,7 +369,9 @@ void cbKey(GLFWwindow* win, int key, int scancode, int action, int mods) {
     e.kind = "key";
     e.window = rec->id;
     e.phase = (action == GLFW_RELEASE) ? "up" : "down";
-    translateKey(key, scancode, e.code, e.key);
+    e.glfwKey = key;
+    e.scancode = scancode;
+    if (const char* name = glfwGetKeyName(key, scancode)) e.text = name;
     e.repeat = (action == GLFW_REPEAT);
     e.modifiers = translateModifiers(mods);
     g_pendingPoll.events.push_back(std::move(e));
