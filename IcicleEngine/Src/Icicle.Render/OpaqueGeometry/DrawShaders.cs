@@ -67,23 +67,9 @@ fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
 import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal, tangent, outline_direction, uv, uv1, color};
 import icicle_instance_pool::Instance;
 import icicle_view::{View, cascade_shadow};
-import icicle::shading::{SurfaceInput, LightSample, light_directional, light_point, light_spot};
+import icicle::shading::{SurfaceInput, LightSample, light_directional, light_point};
+import icicle::light::{GpuLight, LightBuffer, light_kind, arriving};
 import icicle::frame::set_time;
-
-struct GpuLight {
-  pos_range: vec4f,
-  dir_kind: vec4f,
-  color_inner: vec4f,
-  spot_outer: vec4f,
-}
-
-struct LightBuffer {
-  count: u32,
-  _pad0: u32,
-  _pad1: u32,
-  _pad2: u32,
-  lights: array<GpuLight>,
-}
 
 {{LocalShadowAtlas.Wesl}}
 @group(0) @binding(0) var<uniform> view: View;
@@ -188,34 +174,13 @@ fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
 
 fn eval_dynamic_light(idx: u32, world_pos: vec3f, normal: vec3f) -> LightSample {
   let gl = scene_lights.lights[idx];
-  let kind = u32(gl.dir_kind.w + 0.5);
-  if (kind == light_directional) {
-    return LightSample(gl.dir_kind.xyz, gl.color_inner.rgb, 1.0, light_directional);
-  }
-  let to_light = gl.pos_range.xyz - world_pos;
-  let dist_sq = dot(to_light, to_light);
-  let range = max(gl.pos_range.w, 1e-4);
-  if (dist_sq >= range * range) {
-    return LightSample(vec3f(0.0, 1.0, 0.0), vec3f(0.0), 1.0, kind);
-  }
-  let dist = sqrt(dist_sq);
-  let dir = to_light / max(dist, 1e-5);
-  let ratio = dist / range;
-  let ratio2 = ratio * ratio;
-  let win = max(0.0, 1.0 - ratio2 * ratio2);
-  var atten = (win * win) / (dist_sq + 0.01);
-  if (kind == light_spot) {
-    let cos_theta = dot(-dir, gl.dir_kind.xyz);
-    let cos_outer = gl.spot_outer.x;
-    let cos_inner = max(gl.color_inner.w, cos_outer + 1e-4);
-    let cone = saturate((cos_theta - cos_outer) / (cos_inner - cos_outer));
-    atten *= cone * cone;
-  }
+  let kind = light_kind(gl);
+  let l = arriving(gl, world_pos);
   var shadow = 1.0;
-  if (atten > 0.0) {
-    shadow = local_shadow(gl, kind, world_pos, normal, dir, dist);
+  if (kind != light_directional && any(l.color > vec3f(0.0))) {
+    shadow = local_shadow(gl, kind, world_pos, normal, l.toward, l.distance);
   }
-  return LightSample(dir, gl.color_inner.rgb * atten, shadow, kind);
+  return LightSample(l.toward, l.color, shadow, kind);
 }
 
 fn dynamic_light_count() -> u32 {
@@ -224,8 +189,7 @@ fn dynamic_light_count() -> u32 {
 
 fn light_intersects_aabb(idx: u32, bmin: vec3f, bmax: vec3f) -> bool {
   let gl = scene_lights.lights[idx];
-  let kind = u32(gl.dir_kind.w + 0.5);
-  if (kind == light_directional) { return true; }
+  if (light_kind(gl) == light_directional) { return true; }
   let p = gl.pos_range.xyz;
   let range = max(gl.pos_range.w, 1e-4);
   let d = p - clamp(p, bmin, bmax);

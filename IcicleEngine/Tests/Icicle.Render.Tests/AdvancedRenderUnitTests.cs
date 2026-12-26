@@ -1,8 +1,10 @@
 using System.Globalization;
+using System.Numerics;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Icicle.Core;
 using Icicle.Gpu;
+using Icicle.Render.Extract;
 using Icicle.Render.Gi;
 using Icicle.Render.Materials;
 using Icicle.Render.Particles;
@@ -390,7 +392,7 @@ public sealed class AdvancedRenderUnitTests
                 ReceiveLightmap = false,
             }],
             ImportanceVolumes = [new([-5,.25f,-20, 5,4.25f,20], 1, 1)],
-            DirectionalLights = [new((0,1,0), (3,3,3), true)],
+            Lights = [SceneLight.Directional(Vector3.UnitY, new(3f))],
             SkyColor = (0,0,0), GroundColor = (0,0,0),
             Settings = new() { Samples = 8 },
         };
@@ -436,7 +438,7 @@ public sealed class AdvancedRenderUnitTests
                     Albedo = (0.7f, 0.7f, 0.7f),
                 },
             ],
-            DirectionalLights = [new LightmapDirectionalLight((0.3f, 0.9f, 0.2f), (3f, 2.8f, 2.5f), true)],
+            Lights = [SceneLight.Directional(new(0.3f, 0.9f, 0.2f), new(3f, 2.8f, 2.5f))],
             Settings = new LightmapBakeSettings
             {
                 AtlasSize = 64,
@@ -497,9 +499,12 @@ public sealed class AdvancedRenderUnitTests
                 new LightmapBakeInstance { Id = 2, Mesh = box, World = [1, 0, 0,  1f, 0, 1, 0, 0.5f, 0, 0, 1, 0], Albedo = (0.2f, 0.8f, 0.2f), Emissive = (0.5f, 0.4f, 0.1f) },
                 new LightmapBakeInstance { Id = 3, Mesh = box, World = [5, 0, 0,  0f, 0, 0.2f, 0, -0.1f, 0, 0, 5, 0], Albedo = (0.7f, 0.7f, 0.7f) },
             ],
-            DirectionalLights = [new LightmapDirectionalLight((0.3f, 0.9f, 0.2f), (2.5f, 2.4f, 2.2f), true)],
-            PointLights = [new LightmapPointLight((0f, 1.5f, 0.5f), (4f, 3f, 2f), 6f)],
-            SpotLights = [new LightmapSpotLight((0f, 2.5f, -1f), (0f, -0.9f, 0.4359f), (5f, 5f, 6f), 8f, 0.9f, 0.75f)],
+            Lights =
+            [
+                SceneLight.Directional(new(0.3f, 0.9f, 0.2f), new(2.5f, 2.4f, 2.2f)),
+                SceneLight.Point(new(0f, 1.5f, 0.5f), new(4f, 3f, 2f), 6f, castShadows: true),
+                SceneLight.Spot(new(0f, 2.5f, -1f), new(0f, -0.9f, 0.4359f), new(5f, 5f, 6f), 8f, innerAngle: 0.45f, outerAngle: 0.72f, castShadows: true),
+            ],
             Settings = new LightmapBakeSettings
             {
                 AtlasSize = 256,

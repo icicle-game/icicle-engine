@@ -366,18 +366,8 @@ public static class ThumbnailStudio
         var result = new uint[materials.Length];
         for (var i = 0; i < materials.Length; i++)
         {
-            var mh = materials[i];
-            if (overrides is { } ov)
-            {
-                for (var k = 0; k < ov.From.Length; k++)
-                {
-                    if (ov.From[k] != 0u && ov.From[k] == mh && ov.To[k] != 0u)
-                    {
-                        mh = ov.To[k];
-                        break;
-                    }
-                }
-            }
+            // A thumbnail waits for every Material it needs, so an override counts before its target is loaded.
+            var mh = MaterialOverridePairs.Shown(0u, materials[i], overrides, static _ => true);
             if (mh == 0u)
             {
                 result[i] = 0u;
