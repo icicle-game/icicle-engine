@@ -1899,7 +1899,7 @@ public sealed class BrowserHostTests
         public void InputSetImeState(string windowId, bool active, float x, float y, float width, float height) => LastImeActive = active;
         public void InputSetCursor(string windowId, string cursor) => LastCursor = cursor;
         public void InputSetPointerLock(string windowId, bool locked) => LastPointerLock = locked;
-        public string? InputTakeRecentPaste(double maxAgeMs)
+        public string? InputTakeRecentPaste()
         {
             var v = RecentPaste;
             RecentPaste = null;

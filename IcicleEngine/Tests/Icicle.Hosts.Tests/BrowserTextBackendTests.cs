@@ -293,7 +293,7 @@ public sealed class BrowserTextBackendTests
         public void InputSetImeState(string windowId, bool active, float x, float y, float width, float height) => throw new NotSupportedException();
         public void InputSetCursor(string windowId, string cursor) => throw new NotSupportedException();
         public void InputSetPointerLock(string windowId, bool locked) => throw new NotSupportedException();
-        public string? InputTakeRecentPaste(double maxAgeMs) => throw new NotSupportedException();
+        public string? InputTakeRecentPaste() => throw new NotSupportedException();
         public Task<string> ClipboardReadTextAsync() => throw new NotSupportedException();
         public Task ClipboardWriteTextAsync(string text) => throw new NotSupportedException();
         public int AudioCreate() => throw new NotSupportedException();

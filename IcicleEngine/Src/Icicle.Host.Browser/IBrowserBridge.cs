@@ -106,7 +106,8 @@ public interface IBrowserBridge
     void InputSetImeState(string windowId, bool active, float x, float y, float width, float height);
     void InputSetCursor(string windowId, string cursor);
     void InputSetPointerLock(string windowId, bool locked);
-    string? InputTakeRecentPaste(double maxAgeMs);
+    /// <summary>The text of a Ctrl+V pressed just now, once, or null.</summary>
+    string? InputTakeRecentPaste();
     Task<string> ClipboardReadTextAsync();
     Task ClipboardWriteTextAsync(string text);
 
