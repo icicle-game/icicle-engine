@@ -8,7 +8,6 @@ namespace Icicle.Hosts.Tests;
 [Collection(NativeWindowCollection.Name)]
 public sealed class PublishedGameTests : IDisposable
 {
-    private const string StorageId = "0123456789abcdef0123456789abcdef";
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"icicle-published-{Guid.NewGuid():N}");
 
     public PublishedGameTests() => Directory.CreateDirectory(_root);
@@ -31,16 +30,7 @@ public sealed class PublishedGameTests : IDisposable
         ContentGameEntry? gameEntry = null)
     {
         Directory.CreateDirectory(Path.Combine(dir, AssetManifest.ContentDirName));
-        await File.WriteAllTextAsync(Path.Combine(dir, ProjectManifestCodec.FileName), $"""
-            format = "icicle.project@2"
-            game = "icicle.script:Src/Game.cs"
-            startScene = "icicle.scene:sc00000001"
-            assets = "Assets"
-            code = "Src"
-
-            [settings]
-            storageId = "{StorageId}"
-            """);
+        await File.WriteAllTextAsync(Path.Combine(dir, ProjectManifestCodec.FileName), TestProject.Manifest(startScene: "sc00000001"));
         await ContentPackStore.WritePackAtomicAsync(Path.Combine(dir, AssetManifest.ContentDirName, "base-1.icpak"), new ContentPackWriteRequest
         {
             BuildTimestamp = 1,
@@ -133,16 +123,7 @@ public sealed class PublishedGameTests : IDisposable
         UseNullWindowPlatform();
         var bundle = Path.Combine(_root, "loose");
         Directory.CreateDirectory(Path.Combine(bundle, "Assets"));
-        await File.WriteAllTextAsync(Path.Combine(bundle, ProjectManifestCodec.FileName), """
-            format = "icicle.project@2"
-            game = "icicle.script:Src/Game.cs"
-            startScene = "icicle.scene:sc00000001"
-            assets = "Assets"
-            code = "Src"
-            
-            [settings]
-            storageId = "0123456789abcdef0123456789abcdef"
-            """);
+        await File.WriteAllTextAsync(Path.Combine(bundle, ProjectManifestCodec.FileName), TestProject.Manifest(startScene: "sc00000001"));
         await File.WriteAllTextAsync(Path.Combine(bundle, "Assets", "Main.scene"),
             "id = \"sc00000001\"\nformat = \"icicle.scene@1\"\n\n[[entities]]\nid = \"hero\"\n");
         var seen = new List<int>();
@@ -193,7 +174,7 @@ public sealed class PublishedGameTests : IDisposable
                 ["--headless", "--frames", "1", "--adapter", "software", "--title", title], "Demo", () => game, [], baked: true));
         Assert.Equal(2, roots.Count);
         Assert.Equal(roots[0], roots[1]);
-        Assert.Equal($"project-{StorageId}", Path.GetFileName(roots[0]));
+        Assert.Equal($"project-{TestProject.StorageId}", Path.GetFileName(roots[0]));
     }
 
     private static string SymbolDisplay(string text) => "@\"" + text.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
