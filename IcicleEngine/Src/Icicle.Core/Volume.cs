@@ -656,8 +656,6 @@ public static class VolumePlugin
             .ToArray();
     }
 
-    private static Vector3 PointOf(JsonFields p) => p.Numbers("point") is var at ? new Vector3((float)at[0], (float)at[1], (float)at[2]) : default;
-
     private static JsonArray FloatArray(ReadOnlySpan<float> values)
     {
         var arr = new JsonArray();
@@ -722,7 +720,7 @@ public static class VolumePlugin
         JsonSchemaValidator.OpenObjectSchema(),
         static (p, ctx) =>
         {
-            var active = VolumeMath.CollectActiveVolumes(ctx.App.World, PointOf(p), (uint?)p.LongOrNull("channelMask"), p.Bool("includeUnbound"));
+            var active = VolumeMath.CollectActiveVolumes(ctx.App.World, new Vector3(p.Floats("point", 3)), (uint?)p.LongOrNull("channelMask"), p.Bool("includeUnbound"));
             var arr = new JsonArray();
             foreach (var a in active)
             {
@@ -801,7 +799,7 @@ public static class VolumePlugin
             var rec = ctx.App.World.Get(e, VolumeComponents.Volume)
                 ?? throw IcicleError.InvalidParams("entity", "Entity does not have an icicle.Volume Component");
             var vol = VolumeData.FromRecord(rec);
-            var pt = PointOf(p);
+            var pt = new Vector3(p.Floats("point", 3));
             var mat = TransformMath.CurrentGlobalMatrix(ctx.App.World, e);
             var dist = vol.IsUnbound ? double.NegativeInfinity : VolumeMath.EvaluateVolumeSdf(pt, mat, vol);
             return new JsonObject

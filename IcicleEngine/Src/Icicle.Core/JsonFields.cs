@@ -53,6 +53,14 @@ public sealed class JsonFields
         : JsonSchemaValidator.TryGetString(node, out var value) ? value
         : throw Invalid(name, "must be a string");
 
+    /// <summary>The string as <paramref name="parse"/> reads it. When that throws an ArgumentException or a FormatException, the field is invalid for its reason.</summary>
+    public T Parsed<T>(string name, Func<string, T> parse)
+    {
+        ArgumentNullException.ThrowIfNull(parse);
+        try { return parse(String(name)); }
+        catch (Exception ex) when (ex is ArgumentException or FormatException) { throw Invalid(name, $"is invalid: {ex.Message}"); }
+    }
+
     public bool Bool(string name) => BoolOrNull(name) ?? throw Missing(name);
 
     public bool? BoolOrNull(string name) =>
@@ -64,8 +72,17 @@ public sealed class JsonFields
 
     public double? NumberOrNull(string name) =>
         Json(name) is not { } node ? null
-        : TryGetFinite(node, out var value) ? value
+        : TryGetFinite(node, out double value) ? value
         : throw Invalid(name, "must be a finite number");
+
+    /// <summary>A number a <see cref="float"/> holds, to its precision.</summary>
+    public float Float(string name) => FloatOrNull(name) ?? throw Missing(name);
+
+    /// <inheritdoc cref="Float"/>
+    public float? FloatOrNull(string name) =>
+        Json(name) is not { } node ? null
+        : TryGetFinite(node, out float value) ? value
+        : throw Invalid(name, NoFloat);
 
     /// <summary>A whole number an <see cref="int"/> holds.</summary>
     public int Integer(string name) => IntegerOrNull(name) ?? throw Missing(name);
@@ -92,6 +109,17 @@ public sealed class JsonFields
     public double[] Numbers(string name) => NumbersOrNull(name) ?? throw Missing(name);
 
     public double[]? NumbersOrNull(string name) => Items<double>(name, TryGetFinite, "must be a finite number");
+
+    /// <summary>A list of <paramref name="count"/> numbers, such as the parts of a vector.</summary>
+    public float[] Floats(string name, int count) => FloatsOrNull(name, count) ?? throw Missing(name);
+
+    /// <inheritdoc cref="Floats"/>
+    public float[]? FloatsOrNull(string name, int count) => Json(name) is { } node ? FloatsAt(node, name, count) : null;
+
+    /// <summary>A list of lists of <paramref name="count"/> numbers each, such as points.</summary>
+    public float[][] FloatRows(string name, int count) =>
+        (Json(name) ?? throw Missing(name)) is JsonArray rows ? [.. rows.Select((row, i) => FloatsAt(row, $"{name}[{i}]", count))]
+        : throw Invalid(name, "must be an array");
 
     public JsonFields Object(string name) => ObjectOrNull(name) ?? throw Missing(name);
 
@@ -124,9 +152,13 @@ public sealed class JsonFields
         : node is JsonArray items ? [.. items.Select((item, i) => ValueCodec.ResolveEntity(world, item, $"{PathOf(name)}[{i}]"))]
         : throw Invalid(name, "must be an array");
 
-    private T[]? Items<T>(string name, TryRead<T> tryRead, string why)
+    private float[] FloatsAt(JsonNode? node, string name, int count) =>
+        node is JsonArray items && items.Count != count ? throw Invalid(name, $"must have {count} numbers") : Items<float>(node, name, TryGetFinite, NoFloat);
+
+    private T[]? Items<T>(string name, TryRead<T> tryRead, string why) => Json(name) is { } node ? Items(node, name, tryRead, why) : null;
+
+    private T[] Items<T>(JsonNode? node, string name, TryRead<T> tryRead, string why)
     {
-        if (Json(name) is not { } node) return null;
         if (node is not JsonArray items) throw Invalid(name, "must be an array");
         var values = new T[items.Count];
         for (var i = 0; i < values.Length; i++)
@@ -134,7 +166,15 @@ public sealed class JsonFields
         return values;
     }
 
+    private const string NoFloat = "must be a finite 32-bit number";
+
     private static bool TryGetFinite(JsonNode? node, out double value) => JsonSchemaValidator.TryGetDouble(node, out value) && double.IsFinite(value);
+
+    private static bool TryGetFinite(JsonNode? node, out float value)
+    {
+        value = JsonSchemaValidator.TryGetDouble(node, out var number) ? (float)number : float.NaN;
+        return float.IsFinite(value);
+    }
 
     private Exception Missing(string name) => Invalid(name, "is required");
 

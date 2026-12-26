@@ -138,16 +138,7 @@ public sealed class ContentPackStoreTests : IDisposable
         var bundleDir = Path.Combine(_tempRoot, "bundle");
         var contentDir = Path.Combine(bundleDir, AssetManifest.ContentDirName);
         Directory.CreateDirectory(contentDir);
-        await File.WriteAllTextAsync(Path.Combine(bundleDir, ProjectManifestCodec.FileName), """
-            format = "icicle.project@2"
-            game = "icicle.script:Src/Game.cs"
-            startScene = "icicle.scene:sc00000001"
-            assets = "Assets"
-            code = "Src"
-            
-            [settings]
-            storageId = "0123456789abcdef0123456789abcdef"
-            """);
+        await File.WriteAllTextAsync(Path.Combine(bundleDir, ProjectManifestCodec.FileName), TestProject.Manifest(startScene: "sc00000001"));
 
         const long ts1 = 1_796_507_438_000L;
         const long ts2 = 1_796_507_439_000L;
@@ -286,8 +277,7 @@ public sealed class ContentPackStoreTests : IDisposable
         var badBundle = Path.Combine(_tempRoot, "bad-il");
         var badContent = Path.Combine(badBundle, AssetManifest.ContentDirName);
         Directory.CreateDirectory(badContent);
-        await File.WriteAllTextAsync(Path.Combine(badBundle, ProjectManifestCodec.FileName),
-            "format = \"icicle.project@2\"\ngame = \"icicle.script:Src/Game.cs\"\nassets = \"Assets\"\ncode = \"Src\"\n\n[settings]\nstorageId = \"0123456789abcdef0123456789abcdef\"\n");
+        await File.WriteAllTextAsync(Path.Combine(badBundle, ProjectManifestCodec.FileName), TestProject.Manifest());
         await ContentPackStore.WritePackAtomicAsync(Path.Combine(badContent, "base-1796507438000.icpak"), new ContentPackWriteRequest
         {
             BuildTimestamp = 1_796_507_438_000L,
@@ -305,15 +295,7 @@ public sealed class ContentPackStoreTests : IDisposable
         var projDir = Path.Combine(_tempRoot, "baked-game");
         var contentDir = Path.Combine(projDir, AssetManifest.ContentDirName);
         Directory.CreateDirectory(contentDir);
-        await File.WriteAllTextAsync(Path.Combine(projDir, ProjectManifestCodec.FileName), """
-            format = "icicle.project@2"
-            game = "icicle.script:Src/Game.cs"
-            assets = "Assets"
-            code = "Src"
-            
-            [settings]
-            storageId = "0123456789abcdef0123456789abcdef"
-            """);
+        await File.WriteAllTextAsync(Path.Combine(projDir, ProjectManifestCodec.FileName), TestProject.Manifest());
         await ContentPackStore.WritePackAtomicAsync(Path.Combine(contentDir, "base-1000.icpak"), new ContentPackWriteRequest
         {
             BuildTimestamp = 1000L,
@@ -366,15 +348,7 @@ public sealed class ContentPackStoreTests : IDisposable
         var projDir = Path.Combine(_tempRoot, "lifecycle-baked");
         var contentDir = Path.Combine(projDir, AssetManifest.ContentDirName);
         Directory.CreateDirectory(contentDir);
-        await File.WriteAllTextAsync(Path.Combine(projDir, ProjectManifestCodec.FileName), """
-            format = "icicle.project@2"
-            game = "icicle.script:Src/Game.cs"
-            assets = "Assets"
-            code = "Src"
-            
-            [settings]
-            storageId = "0123456789abcdef0123456789abcdef"
-            """);
+        await File.WriteAllTextAsync(Path.Combine(projDir, ProjectManifestCodec.FileName), TestProject.Manifest());
         await ContentPackStore.WritePackAtomicAsync(Path.Combine(contentDir, "base-1000.icpak"), new ContentPackWriteRequest
         {
             BuildTimestamp = 1000L,
@@ -425,18 +399,7 @@ public sealed class ContentPackStoreTests : IDisposable
 
         // 3. NativeAppHost switching projects must not carry over an initial custom Files instance.
         var looseProj = Path.Combine(_tempRoot, "lifecycle-loose");
-        Directory.CreateDirectory(Path.Combine(looseProj, "Assets"));
-        Directory.CreateDirectory(Path.Combine(looseProj, "Src"));
-        await File.WriteAllTextAsync(Path.Combine(looseProj, ProjectManifestCodec.FileName), """
-            format = "icicle.project@2"
-            game = "icicle.script:Src/Game.cs"
-            assets = "Assets"
-            code = "Src"
-            
-            [settings]
-            storageId = "0123456789abcdef0123456789abcdef"
-            """);
-        await File.WriteAllTextAsync(Path.Combine(looseProj, "Src", "Game.cs"), """
+        TestProject.Write(looseProj, """
             using Icicle.Core;
             public static class Game { public static IPlugin CreatePlugin() => new PluginDefinition("test.loose"); }
             """);
@@ -463,19 +426,8 @@ public sealed class ContentPackStoreTests : IDisposable
     {
         var proj = Path.Combine(_tempRoot, "baked-choice");
         var contentDir = Path.Combine(proj, AssetManifest.ContentDirName);
-        Directory.CreateDirectory(Path.Combine(proj, "Assets"));
-        Directory.CreateDirectory(Path.Combine(proj, "Src"));
         Directory.CreateDirectory(contentDir);
-        await File.WriteAllTextAsync(Path.Combine(proj, ProjectManifestCodec.FileName), """
-            format = "icicle.project@2"
-            game = "icicle.script:Src/Game.cs"
-            assets = "Assets"
-            code = "Src"
-            
-            [settings]
-            storageId = "0123456789abcdef0123456789abcdef"
-            """);
-        await File.WriteAllTextAsync(Path.Combine(proj, "Src", "Game.cs"), """
+        TestProject.Write(proj, """
             using Icicle.Core;
             public static class Game { public static IPlugin CreatePlugin() => new PluginDefinition("test.choice"); }
             """);
@@ -520,15 +472,7 @@ public sealed class ContentPackStoreTests : IDisposable
         var looseProj = Path.Combine(_tempRoot, "require-baked-loose");
         Directory.CreateDirectory(Path.Combine(looseProj, "Assets"));
         Directory.CreateDirectory(Path.Combine(looseProj, "Src"));
-        await File.WriteAllTextAsync(Path.Combine(looseProj, ProjectManifestCodec.FileName), """
-            format = "icicle.project@2"
-            game = "icicle.script:Src/Game.cs"
-            assets = "Assets"
-            code = "Src"
-            
-            [settings]
-            storageId = "0123456789abcdef0123456789abcdef"
-            """);
+        await File.WriteAllTextAsync(Path.Combine(looseProj, ProjectManifestCodec.FileName), TestProject.Manifest());
         var bakedErr = await Assert.ThrowsAsync<IcicleError>(() => OpenedLaunch.StartAsync(new AppLaunchInputs
         {
             GamePath = looseProj,
@@ -542,16 +486,7 @@ public sealed class ContentPackStoreTests : IDisposable
         var bakedProj = Path.Combine(_tempRoot, "unified-baked");
         var contentDir = Path.Combine(bakedProj, AssetManifest.ContentDirName);
         Directory.CreateDirectory(contentDir);
-        await File.WriteAllTextAsync(Path.Combine(bakedProj, ProjectManifestCodec.FileName), """
-            format = "icicle.project@2"
-            game = "icicle.script:Src/Game.cs"
-            startScene = "icicle.scene:abcd123456"
-            assets = "Assets"
-            code = "Src"
-            
-            [settings]
-            storageId = "0123456789abcdef0123456789abcdef"
-            """);
+        await File.WriteAllTextAsync(Path.Combine(bakedProj, ProjectManifestCodec.FileName), TestProject.Manifest(startScene: "abcd123456"));
         const string sceneToml = "format = \"icicle.scene@1\"\nentities = []\n";
         var packPath = Path.Combine(contentDir, "base-2000.icpak");
         await ContentPackStore.WritePackAtomicAsync(packPath, new ContentPackWriteRequest

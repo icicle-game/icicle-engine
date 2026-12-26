@@ -18,5 +18,6 @@
     <Using Include="Icicle.Tests" />
     <Compile Include="../Shared/Allocations.cs" Link="Allocations.cs" />
     <Compile Include="../Shared/ParamForms.cs" Link="ParamForms.cs" />
+    <Compile Include="../Shared/TestProject.cs" Link="TestProject.cs" />
   </ItemGroup>
 </Project>

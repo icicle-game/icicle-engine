@@ -166,7 +166,12 @@ public sealed class InputActionsStore
         _ => false,
     };
 
-    public void Clear(string action) => _actions.Remove(action);
+    /// <summary>Removes the action and the 2D axis of this name.</summary>
+    public void Clear(string name)
+    {
+        _actions.Remove(name);
+        _axes2d.Remove(name);
+    }
 
     public void BindAxis2d(string name, Axis2dBinding binding) => _axes2d[name] = binding;
 
@@ -179,6 +184,8 @@ public sealed class InputActionsStore
     public IReadOnlyList<string> ActionNames() => [.. _actions.Keys];
 
     internal Dictionary<string, List<InputBinding>>.KeyCollection Names => _actions.Keys;
+
+    internal IReadOnlyCollection<string> Axis2dNames => _axes2d.Keys;
 
     public ActionMapConfig Export()
     {

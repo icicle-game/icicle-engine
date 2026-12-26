@@ -36,14 +36,7 @@ public sealed class DesktopAndTransportTests : IDisposable
 
     private string CreateMinimalProject(string name)
     {
-        var dir = Path.Combine(_tempRoot, name);
-        Directory.CreateDirectory(Path.Combine(dir, "Assets"));
-        Directory.CreateDirectory(Path.Combine(dir, "Src"));
-        File.WriteAllText(
-            Path.Combine(dir, "project.icicle"),
-            "format = \"icicle.project@2\"\ngame = \"icicle.script:Src/Game.cs\"\nassets = \"Assets\"\ncode = \"Src\"\n\n[settings]\nstorageId = \"0123456789abcdef0123456789abcdef\"\n");
-        File.WriteAllText(
-            Path.Combine(dir, "Src", "Game.cs"),
+        return TestProject.Write(Path.Combine(_tempRoot, name),
             """
             using Icicle.Core;
             public sealed class Game : IPlugin
@@ -52,7 +45,6 @@ public sealed class DesktopAndTransportTests : IDisposable
                 public void Build(IAppBuilder app, System.Text.Json.Nodes.JsonObject config) { }
             }
             """);
-        return dir;
     }
 
     [Fact]

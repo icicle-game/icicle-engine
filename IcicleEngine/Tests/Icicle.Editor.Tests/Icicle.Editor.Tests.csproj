@@ -17,6 +17,8 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <Using Include="Icicle.Tests" />
+    <Using Include="Icicle.Tests.TestWait" Static="true" />
     <Compile Include="../Shared/Allocations.cs" Link="Allocations.cs" />
+    <Compile Include="../Shared/TestWait.cs" Link="TestWait.cs" />
   </ItemGroup>
 </Project>

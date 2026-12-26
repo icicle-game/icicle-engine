@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -85,6 +86,28 @@ public sealed class AppSession
         ArgumentNullException.ThrowIfNull(group);
         if (await CallAsync("world.apply", new JsonObject { ["ops"] = ops }) is JsonObject applied && applied["inverse"] is JsonArray inverse)
             group.Record(UndoWrite.FromInverse(inverse));
+    }
+
+    /// <summary>
+    /// The 3x4 world matrix of <paramref name="entity"/>, or null when it has no Transform: its Transform under the
+    /// Transforms of its parents. GlobalTransform has a spawn or a write only after the next Step.
+    /// </summary>
+    public async Task<float[]?> PlaceAsync(ulong entity)
+    {
+        var read = await CallAsync("world.get_components", new JsonObject
+        {
+            ["entity"] = entity,
+            ["components"] = JsonUtil.StringArray(["icicle.Transform", "icicle.ChildOf"]),
+        });
+        if (read?["components"] is not { } components || components["icicle.Transform"] is not { } own) return null;
+        float At(string field, int i) => JsonNodeHelpers.TryGetDouble(own[field]![i], out var number) ? (float)number : float.NaN;
+        var local = new TransformData(
+            new Vector3(At("translation", 0), At("translation", 1), At("translation", 2)),
+            new Vector4(At("rotation", 0), At("rotation", 1), At("rotation", 2), At("rotation", 3)),
+            new Vector3(At("scale", 0), At("scale", 1), At("scale", 2)));
+        return TransformMath.GlobalMatrix(
+            local,
+            ValueCodec.TryDecodeEntityId(components["icicle.ChildOf"]?["parent"], out var parent) ? await PlaceAsync(parent.Raw) : null);
     }
 
     public Task<EntityIndex> IndexAsync() => _entities.IndexAsync();

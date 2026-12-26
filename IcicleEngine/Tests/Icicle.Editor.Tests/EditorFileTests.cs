@@ -189,6 +189,23 @@ public sealed class EditorFileTests
     }
 
     [Fact]
+    public async Task AFailedWriteIsToastedAgainForTheNextProject()
+    {
+        var owner = new Owner();
+        var frame = new EditorTaskPump();
+        for (var project = 1; project <= 2; project++)
+        {
+            owner.Disk = new Disk();
+            await owner.OpenAsync();
+            owner.Disk.Writes.Enqueue(Task.FromException(new UnauthorizedAccessException("Denied.")));
+            frame.RunScoped(() => owner.Add("a"));
+            await owner.File.FlushAsync();
+            frame.Drain();
+            Assert.Equal(project, owner.Toasts.Count);
+        }
+    }
+
+    [Fact]
     public async Task ADelayedWriteGoesToTheProjectTheChangeWasMadeIn()
     {
         var owner = new Owner(delayMs: 60_000);

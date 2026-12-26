@@ -1,5 +1,4 @@
 using System.Numerics;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -10,14 +9,15 @@ namespace Icicle.Physics;
 public static class PhysicsMethods
 {
     private static readonly JsonObject NumberArraySchema = JsonSchemaValidator.ArraySchema(JsonSchemaValidator.NumberSchema());
-    private static readonly JsonObject DimSchema = JsonSchemaValidator.EnumSchema("3d", "2d");
+    private static JsonObject DimSchema => JsonSchemaValidator.EnumSchema("3d", "2d").WithDefault("3d");
+    private static JsonObject MaskSchema => new() { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue, ["default"] = PhysicsConstants.AllLayers };
     private static JsonObject ShapeSchema => JsonSchemaValidator.ObjectSchema(
         new Dictionary<string, JsonObject>
         {
             ["shape"] = JsonSchemaValidator.EnumSchema("box", "rect", "sphere", "capsule", "cylinder", "convexHull", "circle", "polygon", "polygon2d"),
             ["halfExtents"] = NumberArraySchema,
-            ["radius"] = JsonSchemaValidator.NumberSchema(),
-            ["halfHeight"] = JsonSchemaValidator.NumberSchema(),
+            ["radius"] = JsonSchemaValidator.NumberSchema().WithDefault(0.5),
+            ["halfHeight"] = JsonSchemaValidator.NumberSchema().WithDefault(0.5),
             ["vertices"] = JsonSchemaValidator.ArraySchema(NumberArraySchema),
         },
         required: ["shape"]);
@@ -26,8 +26,8 @@ public static class PhysicsMethods
         new Dictionary<string, JsonObject>
         {
             ["translation"] = NumberArraySchema,
-            ["rotation"] = NumberArraySchema,
-            ["angle"] = JsonSchemaValidator.NumberSchema(),
+            ["rotation"] = JsonSchemaValidator.ArraySchema(JsonSchemaValidator.NumberSchema()).WithDefault(new JsonArray(0, 0, 0, 1)),
+            ["angle"] = JsonSchemaValidator.NumberSchema().WithDefault(0),
         },
         required: ["translation"]);
 
@@ -69,79 +69,6 @@ public static class PhysicsMethods
         },
         required: ["entity", "handle", "sleeping", "mass", "translation", "rotation", "linear", "angular"]);
 
-    internal static bool TryGetString(JsonNode? node, out string value)
-    {
-        if (node is JsonValue v)
-        {
-            if (v.TryGetValue<string>(out var s)) { value = s; return true; }
-            if (v.TryGetValue<JsonElement>(out var el) && el.ValueKind == JsonValueKind.String)
-            {
-                value = el.GetString()!;
-                return true;
-            }
-        }
-        value = string.Empty;
-        return false;
-    }
-
-    internal static bool TryGetBool(JsonNode? node, out bool value)
-    {
-        if (node is JsonValue v)
-        {
-            if (v.TryGetValue<bool>(out var b)) { value = b; return true; }
-            if (v.TryGetValue<JsonElement>(out var el) && el.ValueKind is JsonValueKind.True or JsonValueKind.False)
-            {
-                value = el.GetBoolean();
-                return true;
-            }
-        }
-        value = false;
-        return false;
-    }
-
-    internal static bool TryGetDouble(JsonNode? node, out double value)
-    {
-        if (node is JsonValue v)
-        {
-            if (v.TryGetValue<double>(out var d) && double.IsFinite(d)) { value = d; return true; }
-            if (v.TryGetValue<float>(out var f) && float.IsFinite(f)) { value = f; return true; }
-            if (v.TryGetValue<long>(out var l)) { value = l; return true; }
-            if (v.TryGetValue<int>(out var i)) { value = i; return true; }
-            if (v.TryGetValue<uint>(out var u)) { value = u; return true; }
-            if (v.TryGetValue<ulong>(out var ul)) { value = ul; return true; }
-            if (v.TryGetValue<JsonElement>(out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out var ed) && double.IsFinite(ed))
-            {
-                value = ed;
-                return true;
-            }
-        }
-        value = 0.0;
-        return false;
-    }
-
-    internal static bool TryGetInt64(JsonNode? node, out long value)
-    {
-        if (node is JsonValue v)
-        {
-            if (v.TryGetValue<long>(out var l)) { value = l; return true; }
-            if (v.TryGetValue<int>(out var i)) { value = i; return true; }
-            if (v.TryGetValue<uint>(out var u)) { value = u; return true; }
-            if (v.TryGetValue<ulong>(out var ul) && ul <= (ulong)long.MaxValue) { value = (long)ul; return true; }
-            if (v.TryGetValue<double>(out var d) && double.IsFinite(d) && Math.Truncate(d) == d && d >= long.MinValue && d <= long.MaxValue)
-            {
-                value = (long)d;
-                return true;
-            }
-            if (v.TryGetValue<JsonElement>(out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out var elL))
-            {
-                value = elL;
-                return true;
-            }
-        }
-        value = 0;
-        return false;
-    }
-
     private static IPhysicsQueries QueriesOf(App app)
     {
         if (app.Mode == AppMode.Edit)
@@ -159,115 +86,48 @@ public static class PhysicsMethods
         return pq;
     }
 
-    private static Vector2 ReadVec2(JsonNode? node, string path)
+    private static PhysicsQueryFilter ReadFilter(JsonFields p, World world) =>
+        new((uint)p.Long("mask"), p.EntitiesOrNull(world, "exclude"));
+
+    private static Vector2[] ReadPolygon2DVertices(JsonFields shape)
     {
-        if (node is not JsonArray arr || arr.Count != 2 ||
-            !TryGetDouble(arr[0], out var x) || !TryGetDouble(arr[1], out var y))
-        {
-            throw IcicleError.InvalidParams(path, "must have 2 numbers");
-        }
-        return new Vector2((float)x, (float)y);
+        var corners = shape.FloatRows("vertices", 2);
+        if (corners.Length < 3) throw shape.Invalid("vertices", "must have at least 3 vertices");
+        Vector2[] vertices = [.. corners.Select(static v => new Vector2(v))];
+        return QueryShape2D.SpansArea(vertices) ? vertices : throw shape.Invalid("vertices", "must not all lie on one line");
     }
 
-    internal static Vector3 ReadVec3(JsonNode? node, string path)
+    private static Vector3[] ReadConvexHullVertices(JsonFields shape)
     {
-        if (node is not JsonArray arr || arr.Count != 3 ||
-            !TryGetDouble(arr[0], out var x) || !TryGetDouble(arr[1], out var y) || !TryGetDouble(arr[2], out var z))
-        {
-            throw IcicleError.InvalidParams(path, "must have 3 numbers");
-        }
-        return new Vector3((float)x, (float)y, (float)z);
+        var corners = shape.FloatRows("vertices", 3);
+        if (corners.Length < 4) throw shape.Invalid("vertices", "must have at least 4 vertices");
+        Vector3[] vertices = [.. corners.Select(static v => new Vector3(v))];
+        return QueryShape.SpansVolume(vertices) ? vertices : throw shape.Invalid("vertices", "must not all lie in one plane");
     }
 
-    private static Quaternion ReadQuat(JsonNode? node, string path)
+    private static QueryShape ReadShape3D(JsonFields s) => s.String("shape") switch
     {
-        if (node is not JsonArray arr || arr.Count != 4 ||
-            !TryGetDouble(arr[0], out var x) || !TryGetDouble(arr[1], out var y) ||
-            !TryGetDouble(arr[2], out var z) || !TryGetDouble(arr[3], out var w))
-        {
-            throw IcicleError.InvalidParams(path, "must have 4 numbers");
-        }
-        return new Quaternion((float)x, (float)y, (float)z, (float)w);
-    }
+        "box" => QueryShape.Box(s.FloatsOrNull("halfExtents", 3) is { } half ? new Vector3(half) : new Vector3(0.5f)),
+        "sphere" => QueryShape.Sphere(s.Float("radius")),
+        "capsule" => QueryShape.Capsule(s.Float("radius"), s.Float("halfHeight")),
+        "cylinder" => QueryShape.Cylinder(s.Float("radius"), s.Float("halfHeight")),
+        "convexHull" => QueryShape.ConvexHull(ReadConvexHullVertices(s)),
+        _ => throw s.Invalid("shape", "must be one of box, sphere, capsule, cylinder, convexHull"),
+    };
 
-    private static PhysicsQueryFilter ReadFilter(JsonObject p, World world)
+    private static QueryShape2D ReadShape2D(JsonFields s) => s.String("shape") switch
     {
-        var mask = TryGetInt64(p["mask"], out var m) ? unchecked((uint)m) : PhysicsConstants.AllLayers;
-        if (p["exclude"] is not JsonArray exArr) return new PhysicsQueryFilter(mask, null);
-        var excluded = new Entity[exArr.Count];
-        for (var i = 0; i < exArr.Count; i++)
-        {
-            excluded[i] = ValueCodec.ResolveEntity(world, exArr[i], $"exclude[{i}]");
-        }
-        return new PhysicsQueryFilter(mask, excluded);
-    }
+        "circle" => QueryShape2D.Circle(s.Float("radius")),
+        "box" or "rect" => QueryShape2D.Box(s.FloatsOrNull("halfExtents", 2) is { } half ? new Vector2(half) : new Vector2(0.5f)),
+        "capsule" => QueryShape2D.Capsule(s.Float("radius"), s.Float("halfHeight")),
+        "polygon" or "polygon2d" => QueryShape2D.Polygon(ReadPolygon2DVertices(s)),
+        _ => throw s.Invalid("shape", "must be one of circle, box, capsule, polygon"),
+    };
 
-    private static Vector2[] ReadPolygon2DVertices(JsonNode? node)
-    {
-        if (node is not JsonArray arr || arr.Count < 3)
-            throw IcicleError.InvalidParams("shape.vertices", "must have at least 3 vertices");
-        var corners = new Vector2[arr.Count];
-        for (var i = 0; i < arr.Count; i++)
-        {
-            corners[i] = ReadVec2(arr[i], $"shape.vertices[{i}]");
-        }
-        if (!QueryShape2D.SpansArea(corners)) throw IcicleError.InvalidParams("shape.vertices", "must not all lie on one line");
-        return corners;
-    }
+    private static QueryPose ReadPose3D(JsonFields pose) =>
+        new(new Vector3(pose.Floats("translation", 3)), new Vector4(pose.Floats("rotation", 4)).AsQuaternion());
 
-    private static Vector3[] ReadConvexHullVertices(JsonNode? node)
-    {
-        if (node is not JsonArray arr || arr.Count < 4)
-            throw IcicleError.InvalidParams("shape.vertices", "must have at least 4 vertices");
-        var pts = new Vector3[arr.Count];
-        for (var i = 0; i < arr.Count; i++)
-        {
-            pts[i] = ReadVec3(arr[i], $"shape.vertices[{i}]");
-        }
-        if (!QueryShape.SpansVolume(pts)) throw IcicleError.InvalidParams("shape.vertices", "must not all lie in one plane");
-        return pts;
-    }
-
-    private static QueryShape ReadShape3D(JsonObject s)
-    {
-        TryGetString(s["shape"], out var kind);
-        var radius = TryGetDouble(s["radius"], out var r) ? (float)r : 0.5f;
-        var halfHeight = TryGetDouble(s["halfHeight"], out var hh) ? (float)hh : 0.5f;
-        return kind switch
-        {
-            "box" => QueryShape.Box(s["halfExtents"] is null ? new Vector3(0.5f) : ReadVec3(s["halfExtents"], "shape.halfExtents")),
-            "sphere" => QueryShape.Sphere(radius),
-            "capsule" => QueryShape.Capsule(radius, halfHeight),
-            "cylinder" => QueryShape.Cylinder(radius, halfHeight),
-            "convexHull" => QueryShape.ConvexHull(ReadConvexHullVertices(s["vertices"])),
-            _ => throw IcicleError.InvalidParams("shape.shape", "must be one of box, sphere, capsule, cylinder, convexHull"),
-        };
-    }
-
-    private static QueryShape2D ReadShape2D(JsonObject s)
-    {
-        TryGetString(s["shape"], out var kind);
-        var radius = TryGetDouble(s["radius"], out var r) ? (float)r : 0.5f;
-        var halfHeight = TryGetDouble(s["halfHeight"], out var hh) ? (float)hh : 0.5f;
-        return kind switch
-        {
-            "circle" => QueryShape2D.Circle(radius),
-            "box" or "rect" => QueryShape2D.Box(s["halfExtents"] is null ? new Vector2(0.5f) : ReadVec2(s["halfExtents"], "shape.halfExtents")),
-            "capsule" => QueryShape2D.Capsule(radius, halfHeight),
-            "polygon" or "polygon2d" => QueryShape2D.Polygon(ReadPolygon2DVertices(s["vertices"])),
-            _ => throw IcicleError.InvalidParams("shape.shape", "must be one of circle, box, capsule, polygon"),
-        };
-    }
-
-    private static QueryPose ReadPose3D(JsonObject p) =>
-        new(
-            ReadVec3(p["translation"], "pose.translation"),
-            p["rotation"] is null ? Quaternion.Identity : ReadQuat(p["rotation"], "pose.rotation"));
-
-    private static QueryPose2D ReadPose2D(JsonObject p) =>
-        new(
-            ReadVec2(p["translation"], "pose.translation"),
-            TryGetDouble(p["angle"], out var a) ? (float)a : 0f);
+    private static QueryPose2D ReadPose2D(JsonFields pose) => new(new Vector2(pose.Floats("translation", 2)), pose.Float("angle"));
 
     internal static JsonArray FloatArray(params float[] values)
     {
@@ -311,8 +171,7 @@ public static class PhysicsMethods
         return arr;
     }
 
-    private static bool Is2D(JsonObject p) =>
-        TryGetString(p["dim"], out var d) && string.Equals(d, "2d", StringComparison.Ordinal);
+    private static bool Is2D(JsonFields p) => p.String("dim") == "2d";
 
     public static InspectionMethodDefinition Raycast { get; } = InspectionMethodDefinition.DefineSync(
         "physics.raycast",
@@ -325,8 +184,8 @@ public static class PhysicsMethods
                 ["origin"] = NumberArraySchema,
                 ["direction"] = NumberArraySchema,
                 ["maxDistance"] = JsonSchemaValidator.NumberSchema(),
-                ["all"] = JsonSchemaValidator.BoolSchema(),
-                ["mask"] = JsonSchemaValidator.IntegerSchema(0),
+                ["all"] = JsonSchemaValidator.BoolSchema().WithDefault(false),
+                ["mask"] = MaskSchema,
                 ["exclude"] = JsonSchemaValidator.ArraySchema(ValueCodec.EntityRefSchema),
             },
             required: ["origin", "direction", "maxDistance"]),
@@ -335,13 +194,13 @@ public static class PhysicsMethods
         {
             var pq = QueriesOf(ctx.App);
             var filter = ReadFilter(p, ctx.App.World);
-            var maxDist = TryGetDouble(p["maxDistance"], out var md) ? (float)md : 0f;
-            var all = TryGetBool(p["all"], out var a) && a;
+            var maxDist = p.Float("maxDistance");
+            var all = p.Bool("all");
             var arr = new JsonArray();
             if (Is2D(p))
             {
-                var o = ReadVec2(p["origin"], "origin");
-                var d = ReadVec2(p["direction"], "direction");
+                var o = new Vector2(p.Floats("origin", 2));
+                var d = new Vector2(p.Floats("direction", 2));
                 if (all)
                 {
                     foreach (var h in pq.RaycastAll2D(o, d, maxDist, filter)) arr.Add((JsonNode?)Hit2DToJson(in h));
@@ -353,8 +212,8 @@ public static class PhysicsMethods
             }
             else
             {
-                var o = ReadVec3(p["origin"], "origin");
-                var d = ReadVec3(p["direction"], "direction");
+                var o = new Vector3(p.Floats("origin", 3));
+                var d = new Vector3(p.Floats("direction", 3));
                 if (all)
                 {
                     foreach (var h in pq.RaycastAll(o, d, maxDist, filter)) arr.Add((JsonNode?)HitToJson(in h));
@@ -379,7 +238,7 @@ public static class PhysicsMethods
                 ["pose"] = PoseSchema,
                 ["direction"] = NumberArraySchema,
                 ["maxDistance"] = JsonSchemaValidator.NumberSchema(),
-                ["mask"] = JsonSchemaValidator.IntegerSchema(0),
+                ["mask"] = MaskSchema,
                 ["exclude"] = JsonSchemaValidator.ArraySchema(ValueCodec.EntityRefSchema),
             },
             required: ["shape", "pose", "direction", "maxDistance"]),
@@ -388,15 +247,15 @@ public static class PhysicsMethods
         {
             var pq = QueriesOf(ctx.App);
             var filter = ReadFilter(p, ctx.App.World);
-            var maxDist = TryGetDouble(p["maxDistance"], out var md) ? (float)md : 0f;
-            var sObj = (JsonObject)p["shape"]!;
-            var pObj = (JsonObject)p["pose"]!;
+            var maxDist = p.Float("maxDistance");
+            var sObj = p.Object("shape");
+            var pObj = p.Object("pose");
             var arr = new JsonArray();
             if (Is2D(p))
             {
                 var s2 = ReadShape2D(sObj);
                 var pose2 = ReadPose2D(pObj);
-                var d2 = ReadVec2(p["direction"], "direction");
+                var d2 = new Vector2(p.Floats("direction", 2));
                 if (pq.ShapeCast2D(in s2, in pose2, d2, maxDist, filter) is { } hit)
                     arr.Add((JsonNode?)Hit2DToJson(in hit));
             }
@@ -404,7 +263,7 @@ public static class PhysicsMethods
             {
                 var s3 = ReadShape3D(sObj);
                 var pose3 = ReadPose3D(pObj);
-                var d3 = ReadVec3(p["direction"], "direction");
+                var d3 = new Vector3(p.Floats("direction", 3));
                 if (pq.ShapeCast(in s3, in pose3, d3, maxDist, filter) is { } hit)
                     arr.Add((JsonNode?)HitToJson(in hit));
             }
@@ -421,7 +280,7 @@ public static class PhysicsMethods
                 ["dim"] = DimSchema,
                 ["shape"] = ShapeSchema,
                 ["pose"] = PoseSchema,
-                ["mask"] = JsonSchemaValidator.IntegerSchema(0),
+                ["mask"] = MaskSchema,
                 ["exclude"] = JsonSchemaValidator.ArraySchema(ValueCodec.EntityRefSchema),
             },
             required: ["shape", "pose"]),
@@ -430,8 +289,8 @@ public static class PhysicsMethods
         {
             var pq = QueriesOf(ctx.App);
             var filter = ReadFilter(p, ctx.App.World);
-            var sObj = (JsonObject)p["shape"]!;
-            var pObj = (JsonObject)p["pose"]!;
+            var sObj = p.Object("shape");
+            var pObj = p.Object("pose");
             Entity[] entities;
             if (Is2D(p))
             {
@@ -457,7 +316,7 @@ public static class PhysicsMethods
             {
                 ["dim"] = DimSchema,
                 ["point"] = NumberArraySchema,
-                ["mask"] = JsonSchemaValidator.IntegerSchema(0),
+                ["mask"] = MaskSchema,
                 ["exclude"] = JsonSchemaValidator.ArraySchema(ValueCodec.EntityRefSchema),
             },
             required: ["point"]),
@@ -467,8 +326,8 @@ public static class PhysicsMethods
             var pq = QueriesOf(ctx.App);
             var filter = ReadFilter(p, ctx.App.World);
             var entities = Is2D(p)
-                ? pq.OverlapPoint2D(ReadVec2(p["point"], "point"), filter)
-                : pq.OverlapPoint(ReadVec3(p["point"], "point"), filter);
+                ? pq.OverlapPoint2D(new Vector2(p.Floats("point", 2)), filter)
+                : pq.OverlapPoint(new Vector3(p.Floats("point", 3)), filter);
             return new JsonObject { ["entities"] = EntitiesToJson(entities) };
         });
 
@@ -483,7 +342,7 @@ public static class PhysicsMethods
         static (p, ctx) =>
         {
             var pq = QueriesOf(ctx.App);
-            var entity = ValueCodec.ResolveEntity(ctx.App.World, p["entity"], "entity");
+            var entity = p.Entity(ctx.App.World, "entity");
             var info = pq.GetBody(entity)
                 ?? throw new IcicleError(
                     IcicleErrorCodes.BadState,

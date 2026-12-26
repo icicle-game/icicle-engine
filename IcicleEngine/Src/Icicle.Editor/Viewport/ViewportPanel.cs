@@ -2435,13 +2435,7 @@ public sealed class ViewportPanel : IEditorPanel
             var isNested = false;
             if (comps["icicle.ChildOf"] is JsonObject co && ReadOptionalEntity(co["parent"]) is { } parentEnt)
             {
-                var pInfo = await app.CallAsync("world.get_components", new JsonObject
-                {
-                    ["entity"] = parentEnt,
-                    ["components"] = JsonUtil.StringArray(["icicle.GlobalTransform"]),
-                }) as JsonObject;
-                if (pInfo?["components"] is JsonObject pComps && pComps["icicle.GlobalTransform"] is JsonObject gt)
-                    parentMat = ReadAffine(gt["matrix"]) ?? TransformGizmo.IdentityAffine;
+                if (await app.PlaceAsync(parentEnt) is { } place) parentMat = Array.ConvertAll(place, static v => (double)v);
 
                 if (index is not null)
                 {
@@ -2737,7 +2731,7 @@ public sealed class ViewportPanel : IEditorPanel
         (_count, _focused, _flat) = _savedEditCells;
         if (_hasSavedEditCameras)
         {
-            for (var i = 0; i < 4; i++) _cells[i].Camera = _savedEditCameras[i];
+            for (var i = 0; i < 4; i++) _cells[i].Camera = _savedEditCameras[i] is { } camera ? camera with { Speed = _defaultSpeed } : null;
             _hasSavedEditCameras = false;
         }
         Bump();
@@ -2804,7 +2798,9 @@ public sealed class ViewportPanel : IEditorPanel
     private (int X, int Y) PixelAt(DeviceRect picture, double x, double y)
     {
         var scale = _options.Surface()!.Tree.Scale;
-        return ((int)(Math.Floor(x * scale) - picture.X), (int)(Math.Floor(y * scale) - picture.Y));
+        // A whole pixel divided by the scale and multiplied again may end just below itself.
+        int On(double at, double origin) => (int)(Math.Floor(at * scale + 1e-6) - origin);
+        return (On(x, picture.X), On(y, picture.Y));
     }
 
     /// <summary>Like <see cref="PixelAt"/>, and nothing outside the cell's picture.</summary>
@@ -2968,12 +2964,6 @@ public sealed class ViewportPanel : IEditorPanel
     {
         var a = ReadDoubleList(node);
         return a is { Length: >= 4 } ? new QuatD(a[0], a[1], a[2], a[3]) : null;
-    }
-
-    private static double[]? ReadAffine(JsonNode? node)
-    {
-        var a = ReadDoubleList(node);
-        return a is { Length: >= 12 } ? a[..12] : null;
     }
 
     private static WorldBox? ReadBox(JsonObject? obj)

@@ -792,7 +792,14 @@ public sealed class UiSurfaceTests
             Children =
             [
                 new UiNode { Key = "btn", Role = UiRole.Button, Style = new UiStyle { Width = 80, Height = 24 }, OnClick = _ => clicks++ },
-                new UiNode { Key = "ov", Style = new UiStyle { Left = 0, Top = 0, Width = 300, Height = 200 }, Portal = new UiPortal(UiLayer.Overlay, Modal: true) },
+                new UiNode
+                {
+                    Key = "ov",
+                    Style = new UiStyle { Left = 0, Top = 0, Width = 300, Height = 200 },
+                    Portal = new UiPortal(UiLayer.Overlay, Modal: true),
+                    // Its scrollbar lies over the button.
+                    Children = [new UiNode { Key = "list", Style = new UiStyle { Width = 14, Height = 100, Overflow = OverflowMode.Scroll }, Children = [new UiNode { Key = "long", Style = new UiStyle { Height = 400 } }] }],
+                },
             ],
         }, 300, 200);
         tree.Layout();

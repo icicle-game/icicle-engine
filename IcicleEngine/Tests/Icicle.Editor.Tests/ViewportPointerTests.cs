@@ -104,10 +104,10 @@ public sealed class ViewportPointerTests
         private static ulong[] Entities(JsonObject given) => [.. given["entities"]!.AsArray().Select(static e => e!.GetValue<ulong>())];
 
         /// <summary>A window point inside a pixel of the picture; Wayland and browsers report the pointer between pixels too.</summary>
-        public (double X, double Y) At(int x, int y)
+        public (double X, double Y) At(int x, int y, double within = 0.3)
         {
             var picture = Apps.Tree.FindKey("viewport-picture-0")!;
-            return ((Math.Round(picture.X * _scale) + x + 0.3) / _scale, (Math.Round(picture.Y * _scale) + y + 0.3) / _scale);
+            return ((Math.Round(picture.X * _scale) + x + within) / _scale, (Math.Round(picture.Y * _scale) + y + within) / _scale);
         }
 
         public void Send(PointerPhase phase, int x, int y, int button = 0)
@@ -182,6 +182,36 @@ public sealed class ViewportPointerTests
 
         var at = rig.At(437, 322);
         Assert.Equal((1.0, 2.0, 3.0), await rig.Panel.DropPointAsync(0, at.X, at.Y));
+    }
+
+    [Theory]
+    [InlineData(1.25)]
+    [InlineData(1.5)]
+    [InlineData(1.75)]
+    public async Task APointerOnAWholePixelIsOnThatPixel(double scale)
+    {
+        await using var rig = await Rig.StartAsync(scale);
+        rig.Under = rig.Entity("hero");
+
+        for (var i = 0; i < 300; i++)
+        {
+            var at = rig.At(i, i, within: 0.0);
+            await rig.Panel.DropPointAsync(0, at.X, at.Y);
+        }
+
+        Assert.Equal(
+            Enumerable.Range(0, 300).Select(static i => (i, i)),
+            rig.Picks.Select(static p => (p.Given["x"]!.GetValue<int>(), p.Given["y"]!.GetValue<int>())));
+    }
+
+    [Fact]
+    public async Task AFlySpeedSetDuringPlayStaysAfterIt()
+    {
+        await using var rig = await Rig.StartAsync();
+        await rig.Apps.PlayAsync();
+        await rig.Apps.RunAsync("viewport.camera-speed", new JsonObject { ["speed"] = 7.0 });
+        await rig.Apps.PlayAsync();
+        Assert.Equal(7.0, rig.Panel.State().Viewports[0].Camera!.Speed);
     }
 
     [Fact]

@@ -527,12 +527,14 @@ public sealed class InspectionServer
     internal static JsonObject Unsubscribe(JsonFields p, InspectionContext ctx)
     {
         var subId = p.String("subscription");
-        var removed = false;
         if (Hubs.TryGetValue(ctx.App, out var hub))
         {
-            lock (hub.Gate) removed = hub.Active.Remove(subId);
+            lock (hub.Gate)
+            {
+                if (hub.Active.TryGetValue(subId, out var sub) && ReferenceEquals(sub.Connection, ctx.Connection) && hub.Active.Remove(subId)) return [];
+            }
         }
-        return new JsonObject { ["removed"] = removed };
+        throw p.Invalid("subscription", "is not a subscription of this client");
     }
 
     /// <summary>
@@ -623,7 +625,7 @@ public static class InspectionPlugin
 
     public static InspectionMethodDefinition UnsubscribeMethod { get; } = InspectionMethodDefinition.DefineSync(
         "rpc.unsubscribe",
-        "Cancels an active rpc.subscribe subscription.",
+        "Ends one of this client's subscriptions; no rpc.notify for it follows.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["subscription"] = JsonSchemaValidator.StringSchema() },

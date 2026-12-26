@@ -18,6 +18,8 @@ public static class CoreInspectionMethods
     private static JsonObject Since => Int0.WithDefault(0);
     private static JsonObject Off => Bool.WithDefault(false);
 
+    private static uint FrameOf(App app) => app.World.GetResource(CoreResources.Time).Frame;
+
     public static IReadOnlyList<InspectionMethodDefinition> All { get; } = BuildAll();
 
     private static IReadOnlyList<InspectionMethodDefinition> BuildAll() =>
@@ -146,30 +148,26 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AppPause => InspectionMethodDefinition.DefineSync(
         "app.pause",
-        "Pauses the attached AppDriver loop.",
+        "Stops the Driver stepping the App, which app.step then advances by hand; an App without a Driver only steps by hand, paused or not. app.info tells paused.",
         InspectionEffect.Control,
         Empty,
         Open,
         static (_, ctx) =>
         {
-            var drv = AppDriver.TryGet(ctx.App)
-                ?? throw new IcicleError(IcicleErrorCodes.BadState, "This App has no running Driver to pause.");
-            drv.Pause();
-            return new JsonObject { ["paused"] = true };
+            AppDriver.Pause(ctx.App);
+            return new JsonObject { ["frame"] = FrameOf(ctx.App) };
         });
 
     private static InspectionMethodDefinition AppResume => InspectionMethodDefinition.DefineSync(
         "app.resume",
-        "Resumes the paused AppDriver loop.",
+        "Lets the Driver, if the App has one, step the App in real time again.",
         InspectionEffect.Control,
         Empty,
         Open,
         static (_, ctx) =>
         {
-            var drv = AppDriver.TryGet(ctx.App)
-                ?? throw new IcicleError(IcicleErrorCodes.BadState, "This App has no running Driver to resume.");
-            drv.Resume();
-            return new JsonObject { ["paused"] = false };
+            AppDriver.Resume(ctx.App);
+            return new JsonObject { ["frame"] = FrameOf(ctx.App) };
         });
 
     private static InspectionMethodDefinition AppStep => InspectionMethodDefinition.DefineSync(
@@ -209,7 +207,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition RegistrySchema => InspectionMethodDefinition.DefineSync(
         "registry.schema",
-        "Returns JSON Schema 2020-12 definitions for all registered Components, Resources, and Messages.",
+        "Returns JSON Schema 2020-12 definitions for all registered Components, Resources, and Messages; x-icicle of a Component or Resource names the Plugin that registers it.",
         InspectionEffect.Read,
         Empty,
         Open,
@@ -217,12 +215,15 @@ public static class CoreInspectionMethods
         {
             var comps = new JsonObject();
             foreach (var e in ctx.App.Registry.GetEntries(ComponentDefinition.Kind).OrderBy(static e => e.Id, StringComparer.Ordinal))
+            {
                 comps[e.Id] = e.Value.ToJsonSchema();
+                comps[e.Id]!["x-icicle"]!["plugin"] = e.Plugin;
+            }
             var ress = new JsonObject();
             foreach (var e in ctx.App.Registry.GetEntries(ResourceDefinition.Kind).OrderBy(static e => e.Id, StringComparer.Ordinal))
             {
                 var r = e.Value;
-                var meta = new JsonObject { ["version"] = r.Version, ["object"] = r.IsObject, ["state"] = r.IsState };
+                var meta = new JsonObject { ["version"] = r.Version, ["object"] = r.IsObject, ["state"] = r.IsState, ["plugin"] = e.Plugin };
                 var schema = r.IsObject ? new JsonObject { ["title"] = r.Id } : r.Schema.ToJsonSchema(r.Id);
                 schema["x-icicle"] = meta;
                 ress[r.Id] = schema;
@@ -255,18 +256,22 @@ public static class CoreInspectionMethods
 
     private static JsonObject ReadPerfObject(App app, string[]? names)
     {
-        var counters = new JsonObject();
-        foreach (var e in app.Registry.GetEntries(PerfCounter.Kind).Where(static e => e.Enabled).OrderBy(static e => e.Id, StringComparer.Ordinal))
+        var known = app.Registry.GetEntries(PerfCounter.Kind).Where(static e => e.Enabled).OrderBy(static e => e.Id, StringComparer.Ordinal).ToArray();
+        for (var i = 0; i < names?.Length; i++)
         {
-            if (names is not null && !names.Contains(e.Id, StringComparer.Ordinal)) continue;
-            counters[e.Id] = e.Value.Read(app.World);
+            if (!known.Any(e => e.Id == names[i]))
+                throw IcicleError.UnknownName("perf counter", names[i], known.Select(static e => e.Id), $"names[{i}]", hint: "Call perf.read without names to list every counter.");
         }
+        var counters = new JsonObject();
+        foreach (var e in known)
+            if (names is null || names.Contains(e.Id, StringComparer.Ordinal)) counters[e.Id] = e.Value.Read(app.World);
         var schedMs = new JsonObject();
         foreach (var (k, v) in app.ScheduleTimings.OrderBy(static kv => kv.Key, StringComparer.Ordinal)) schedMs[k] = v;
         var sysMs = new JsonObject();
         foreach (var (k, v) in app.SystemTimings.OrderBy(static kv => kv.Key, StringComparer.Ordinal)) sysMs[k] = v;
         return new JsonObject
         {
+            ["frame"] = FrameOf(app),
             ["counters"] = counters,
             ["schedules"] = schedMs,
             ["systems"] = sysMs,
@@ -275,7 +280,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition PerfRead => InspectionMethodDefinition.DefineSync(
         "perf.read",
-        "Reads deterministic performance counters and latest Schedule/System timings.",
+        "Reads the perf counters, all or by name, and the latest Schedule/System timings.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["names"] = JsonSchemaValidator.ArraySchema(Str) }),
         Open,
@@ -283,7 +288,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition PerfCounters => InspectionMethodDefinition.DefineSync(
         "perf.counters",
-        "Reads registered deterministic performance counters.",
+        "Reads the perf counters, all or by name (alias of perf.read).",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["names"] = JsonSchemaValidator.ArraySchema(Str) }),
         Open,
@@ -327,13 +332,13 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition PerfProfiles => InspectionMethodDefinition.DefineSync(
         "perf.profiles",
-        "Reads retained StepProfile history (last 300 Steps), subscribable via since.",
+        "Reads retained StepProfile history (last 300 Steps), subscribable via since; spans only when asked for.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
             ["since"] = Since,
             ["limit"] = JsonSchemaValidator.IntegerSchema(1).WithDefault(300),
-            ["spans"] = Bool.WithDefault(true),
+            ["spans"] = Off,
         }),
         Open,
         static (p, ctx) =>
@@ -401,7 +406,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition ScreenPrint => InspectionMethodDefinition.DefineSync(
         "screen.print",
-        "Displays an overlay screen message with optional key, duration, color, and window.",
+        "Displays an overlay screen message with optional key, duration, sRGB color (each part 0 to 1), and window.",
         InspectionEffect.Control,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
@@ -409,7 +414,7 @@ public static class CoreInspectionMethods
                 ["text"] = Str,
                 ["key"] = Str,
                 ["duration"] = new JsonObject { ["type"] = new JsonArray((JsonNode?)JsonValue.Create("number"), (JsonNode?)JsonValue.Create("null")), ["minimum"] = 0, ["default"] = ScreenState.DefaultDuration },
-                ["color"] = new JsonObject { ["type"] = "array", ["items"] = Num, ["minItems"] = 3, ["maxItems"] = 3 },
+                ["color"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "number", ["minimum"] = 0, ["maximum"] = 1 }, ["minItems"] = 3, ["maxItems"] = 3 },
                 ["window"] = Str,
             },
             required: ["text"]),
@@ -421,7 +426,7 @@ public static class CoreInspectionMethods
             {
                 Key = p.StringOrNull("key"),
                 Duration = Optional<double?>.Some(p.NumberOrNull("duration")),
-                Color = p.NumbersOrNull("color") is { } c ? new ScreenColor((float)c[0], (float)c[1], (float)c[2]) : null,
+                Color = p.FloatsOrNull("color", 3) is { } c ? new ScreenColor(c[0], c[1], c[2]) : null,
                 Window = p.StringOrNull("window"),
             });
             return new JsonObject { ["ok"] = true };
@@ -656,6 +661,7 @@ public static class CoreInspectionMethods
             var res = WorldHasher.Compute(ctx.App.World);
             var obj = new JsonObject
             {
+                ["frame"] = FrameOf(ctx.App),
                 ["hash"] = res.Hash,
                 ["uncovered"] = JsonUtil.StringArray(res.Uncovered),
             };
@@ -1179,7 +1185,7 @@ public static class CoreInspectionMethods
                 ["instance"] = ValueCodec.EncodeEntityId(edit.Instance),
                 ["reverted"] = edit.Changed,
                 ["hasOverrides"] = !edit.Overrides.IsEmpty,
-                ["inverse"] = EncodeUndo(world, edit.Undo),
+                ["inverse"] = edit.Inverse,
                 ["cursor"] = ChangeFeed.For(world).Cursor,
             };
         });
@@ -1232,7 +1238,7 @@ public static class CoreInspectionMethods
                 ["instance"] = ValueCodec.EncodeEntityId(edit.Instance),
                 ["hasOverrides"] = !edit.Overrides.IsEmpty,
                 ["overrides"] = edit.Overrides.ToJson(),
-                ["inverse"] = EncodeUndo(world, edit.Undo),
+                ["inverse"] = edit.Inverse,
                 ["cursor"] = ChangeFeed.For(world).Cursor,
             };
         });
@@ -1270,29 +1276,6 @@ public static class CoreInspectionMethods
         });
 
     private static string? NonEmpty(JsonFields p, string name) => p.StringOrNull(name) is { Length: > 0 } s ? s : null;
-
-    /// <summary>World Ops that put back <paramref name="undo"/>: per Entity, a remove of the absent Components, then a restore insert of the present ones.</summary>
-    private static JsonArray EncodeUndo(World world, IReadOnlyList<SceneOverrides.PriorComponent> undo)
-    {
-        var ops = new JsonArray();
-        for (var i = 0; i < undo.Count;)
-        {
-            var entity = undo[i].Entity;
-            var absent = new List<string>();
-            var present = new JsonObject();
-            for (; i < undo.Count && undo[i].Entity == entity; i++)
-            {
-                var (_, c, had, raw) = undo[i];
-                if (!had) absent.Add(c.Id);
-                else if (ValueCodec.IsRestorable(c)) present[c.Id] = ValueCodec.EncodeComponent(world, c, raw, static t => ValueCodec.EncodeEntityId(t));
-            }
-            if (absent.Count > 0)
-                ops.Add((JsonNode?)new JsonObject { ["op"] = "remove", ["entity"] = ValueCodec.EncodeEntityId(entity), ["components"] = JsonUtil.StringArray(absent) });
-            if (present.Count > 0)
-                ops.Add((JsonNode?)new JsonObject { ["op"] = "insert", ["entity"] = ValueCodec.EncodeEntityId(entity), ["components"] = present, ["restore"] = true });
-        }
-        return ops;
-    }
 
     // -------------------------------------------------------------------------
     // asset.*
@@ -1369,20 +1352,8 @@ public static class CoreInspectionMethods
         static (p, ctx) =>
         {
             var assets = ctx.App.Assets;
-            var given = p.String("ref");
-            string? kind = null;
-            string path;
-            try
-            {
-                if (given.Contains(':')) (kind, path) = AssetReference.Parse(given);
-                else path = AssetPath.Normalize(given);
-            }
-            catch (ArgumentOutOfRangeException ex)
-            {
-                throw IcicleError.InvalidParams("ref", $"is invalid: {ex.Message}");
-            }
-            if (kind is not null && assets.FindKind(kind) is null)
-                throw IcicleError.UnknownName("Asset Kind", kind, assets.Kinds.Select(static k => k.Id), "ref");
+            var (kind, path) = p.Parsed<(string?, string)>("ref", static given => given.Contains(':') ? AssetReference.Parse(given) : (null, AssetPath.Normalize(given)));
+            if (kind is not null) RequireKind(assets, kind, "ref");
             if (path.StartsWith('#')) return new JsonObject { ["ref"] = $"{kind}:{path}", ["kind"] = kind };
 
             assets.RefreshIds();
@@ -1424,11 +1395,27 @@ public static class CoreInspectionMethods
         Open,
         static (p, ctx) =>
         {
-            return SerializeAssetInfo(Requested(ctx.App.Assets, p.String("ref")));
+            return SerializeAssetInfo(Requested(ctx.App.Assets, p));
         });
 
-    private static AssetInfo Requested(AssetStore assets, string reference) =>
-        assets.GetInfo(reference) ?? throw IcicleError.UnknownName("Asset", reference, assets.GetEntries().Select(static a => a.Ref), "ref");
+    private static void RequireKind(AssetStore assets, string kind, string path)
+    {
+        if (assets.FindKind(kind) is null) throw IcicleError.UnknownName("Asset Kind", kind, assets.Kinds.Select(static k => k.Id), path);
+    }
+
+    /// <summary>The Asset <c>ref</c> names, in the form the App keeps, of an Asset Kind it has.</summary>
+    private static string Reference(AssetStore assets, JsonFields p)
+    {
+        var canonical = p.Parsed("ref", assets.CanonicalRef);
+        RequireKind(assets, canonical[..canonical.IndexOf(':')], "ref");
+        return canonical;
+    }
+
+    private static AssetInfo Requested(AssetStore assets, JsonFields p)
+    {
+        var reference = Reference(assets, p);
+        return assets.GetInfo(reference) ?? throw IcicleError.UnknownName("Asset", reference, assets.GetEntries().Select(static a => a.Ref), "ref");
+    }
 
     private static InspectionMethodDefinition AssetLoad => InspectionMethodDefinition.DefineSync(
         "asset.load",
@@ -1438,7 +1425,7 @@ public static class CoreInspectionMethods
         Open,
         static (p, ctx) =>
         {
-            var handle = ctx.App.Assets.Load(p.String("ref"));
+            var handle = ctx.App.Assets.Load(Reference(ctx.App.Assets, p));
             return SerializeAssetInfo(ctx.App.Assets.GetInfo(handle)!);
         });
 
@@ -1450,7 +1437,9 @@ public static class CoreInspectionMethods
         Open,
         static (p, ctx) =>
         {
-            var handle = ctx.App.Assets.Reload(p.String("ref"));
+            var reference = Reference(ctx.App.Assets, p);
+            if (AssetReference.IsAnonymous(reference)) throw p.Invalid("ref", "names an Asset without a source file to reload");
+            var handle = ctx.App.Assets.Reload(reference);
             return SerializeAssetInfo(ctx.App.Assets.GetInfo(handle)!);
         });
 
@@ -1464,7 +1453,7 @@ public static class CoreInspectionMethods
         Open,
         static (p, ctx) =>
         {
-            var asset = Requested(ctx.App.Assets, p.String("ref")).Ref;
+            var asset = Requested(ctx.App.Assets, p).Ref;
             return new JsonObject
             {
                 ["released"] = JsonUtil.StringArray(
@@ -1519,7 +1508,8 @@ public static class CoreInspectionMethods
         static async (p, ctx) =>
         {
             var assets = ctx.App.Assets;
-            var path = AssetPath.Normalize(p.String("path"));
+            var path = AssetAuthoring.FilePath(assets, p.String("path"));
+            if (p.Bool("create")) AssetAuthoring.RefusePassedOver(path, isDirectory: false, "path");
             if (new[] { "json", "text", "base64" }.Count(p.Has) != 1)
                 throw IcicleError.InvalidParams("", "must give exactly one of \"json\", \"text\" and \"base64\"");
             byte[] bytes;
@@ -1527,9 +1517,9 @@ public static class CoreInspectionMethods
             {
                 bytes = Encoding.UTF8.GetBytes(text);
             }
-            else if (p.StringOrNull("base64") is { } b64)
+            else if (p.Has("base64"))
             {
-                bytes = Convert.FromBase64String(b64);
+                bytes = p.Parsed("base64", Convert.FromBase64String);
             }
             else if (AssetId.MayHoldAssetId(path, assets.AuthoredEndings))
             {
@@ -1568,7 +1558,7 @@ public static class CoreInspectionMethods
         Open,
         static async (p, ctx) =>
         {
-            var handle = await ctx.App.Assets.PreviewJsonAsync(p.String("ref"), p.Json("json")).ConfigureAwait(false);
+            var handle = await ctx.App.Assets.PreviewJsonAsync(Reference(ctx.App.Assets, p), p.Json("json")).ConfigureAwait(false);
             return ctx.BetweenSteps(() => SerializeAssetInfo(ctx.App.Assets.GetInfo(handle)!));
         });
 
@@ -1692,7 +1682,7 @@ public static class CoreInspectionMethods
         static async (p, ctx) =>
         {
             var res = await AssetAuthoring.AssignIdsAsync(ctx.App.Assets, new AssignIdsOptions(
-                Paths: p.StringsOrNull("paths"),
+                Paths: p.StringsOrNull("paths") is { } paths ? [.. paths.Select((path, i) => AssetAuthoring.FilePath(ctx.App.Assets, path, $"paths[{i}]"))] : null,
                 Random: p.Bool("random"),
                 DryRun: p.Bool("dryRun"),
                 Fix: p.Bool("fix"))).ConfigureAwait(false);
@@ -1718,7 +1708,7 @@ public static class CoreInspectionMethods
         Open,
         static (p, ctx) =>
         {
-            var asset = Requested(ctx.App.Assets, p.String("ref"));
+            var asset = Requested(ctx.App.Assets, p);
             return new JsonObject { ["referrers"] = new JsonArray([.. AssetReferrers.GetReferrers(ctx.App.World, asset.Handle).Select(static r => r.ToJson())]) };
         });
 
@@ -1731,14 +1721,13 @@ public static class CoreInspectionMethods
         static (p, ctx) =>
         {
             var kind = p.StringOrNull("kind");
-            if (kind is not null && ctx.App.Assets.FindKind(kind) is null)
-                throw IcicleError.UnknownName("Asset Kind", kind, ctx.App.Assets.Kinds.Select(static x => x.Id), "kind");
+            if (kind is not null) RequireKind(ctx.App.Assets, kind, "kind");
             return new JsonObject { ["assets"] = JsonUtil.StringArray(AssetReferrers.GetUnreferenced(ctx.App.World, kind)) };
         });
 
     private static InspectionMethodDefinition AssetChangesMethod => InspectionMethodDefinition.DefineSync(
         "asset.changes",
-        "Reads Asset lifecycle changes (loaded/failed/reloaded/released/renamed) since cursor.",
+        "Reads, from a cursor, each load or release that took effect: the Asset, the generation of the request, and whether it loaded, failed (and why), reloaded or was released; and each rename, when its file moved or got its first Asset Id, with the reference it had before.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["since"] = Since }),
         Open,
@@ -1748,7 +1737,8 @@ public static class CoreInspectionMethods
             var arr = new JsonArray();
             foreach (var ch in read.Records)
             {
-                var o = new JsonObject { ["handle"] = ch.Handle, ["ref"] = ch.Ref, ["event"] = ch.Event };
+                var o = new JsonObject { ["handle"] = ch.Handle, ["ref"] = ch.Ref, ["generation"] = ch.Generation, ["event"] = ch.Event };
+                if (ch.Error is not null) o["error"] = ch.Error;
                 if (ch.PreviousRef is not null) o["previousRef"] = ch.PreviousRef;
                 arr.Add((JsonNode?)o);
             }
@@ -1913,60 +1903,74 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition InputState => InspectionMethodDefinition.DefineSync(
         "input.state",
-        "Reads current evaluated device and semantic action input state.",
+        "Reads the input state of the last Step: the held keys and mouse buttons, the mouse, the value of each action and 2D axis, the connected gamepads, and the touches.",
         InspectionEffect.Read,
         Empty,
         Open,
         static (_, ctx) =>
         {
-            var state = ctx.App.World.FindObjectResource<InputStateStore>(InputPlugin.InputState);
-            if (state is null)
-                throw new IcicleError(IcicleErrorCodes.BadState, "InputPlugin is not installed on this App.");
-            var btns = new JsonArray();
-            foreach (var b in state.PressedMouseButtons()) btns.Add((JsonNode?)JsonValue.Create(b));
+            var bound = RequireInput(ctx.App);
+            var state = ctx.App.World.GetObjectResource<InputStateStore>(InputPlugin.InputState)!;
+            static JsonArray Pair((double X, double Y) v) => new(v.X, v.Y);
             return new JsonObject
             {
                 ["keys"] = JsonUtil.StringArray(state.PressedKeys()),
-                ["mouseButtons"] = btns,
-                ["mousePosition"] = new JsonArray((JsonNode?)JsonValue.Create(state.MousePosition.X), (JsonNode?)JsonValue.Create(state.MousePosition.Y)),
-                ["mouseDelta"] = new JsonArray((JsonNode?)JsonValue.Create(state.MouseDelta.Dx), (JsonNode?)JsonValue.Create(state.MouseDelta.Dy)),
-                ["wheelDelta"] = new JsonArray((JsonNode?)JsonValue.Create(state.WheelDelta.Dx), (JsonNode?)JsonValue.Create(state.WheelDelta.Dy)),
+                ["mouseButtons"] = new JsonArray([.. state.PressedMouseButtons().Select(static b => (JsonNode)b)]),
+                ["mousePosition"] = Pair(state.MousePosition),
+                ["mouseDelta"] = Pair(state.MouseDelta),
+                ["wheelDelta"] = Pair(state.WheelDelta),
+                ["actions"] = new JsonObject(bound.Names.Select(name => KeyValuePair.Create(name, (JsonNode?)state.ActionValue(name)))),
+                ["axes2d"] = new JsonObject(bound.Axis2dNames.Select(name => KeyValuePair.Create(name, (JsonNode?)Pair(state.Axis2d(name))))),
+                ["gamepads"] = new JsonArray([.. state.ConnectedGamepads().Select(static pad => new JsonObject
+                {
+                    ["gamepadId"] = pad.GamepadId,
+                    ["buttons"] = (int)pad.Buttons,
+                    ["axes"] = new JsonArray([.. pad.Axes.Select(static axis => (JsonNode)axis)]),
+                })]),
+                ["touches"] = new JsonArray([.. state.Touches().Select(static t => new JsonObject { ["touchId"] = t.TouchId, ["x"] = t.X, ["y"] = t.Y })]),
             };
         });
 
+    private static InputActionsStore RequireInput(App app) =>
+        app.World.FindObjectResource<InputActionsStore>(InputPlugin.InputActions)
+        ?? throw new IcicleError(IcicleErrorCodes.BadState, "InputPlugin is not installed on this App.");
+
     private static InspectionMethodDefinition InputBindings => InspectionMethodDefinition.DefineSync(
         "input.bindings",
-        "Lists registered semantic action names.",
+        "Returns the bindings of every semantic action, and the 2D axes made of two actions.",
         InspectionEffect.Read,
         Empty,
         Open,
-        static (_, ctx) =>
-        {
-            var actions = ctx.App.World.FindObjectResource<InputActionsStore>(InputPlugin.InputActions);
-            if (actions is null)
-                throw new IcicleError(IcicleErrorCodes.BadState, "InputPlugin is not installed on this App.");
-            return new JsonObject { ["actions"] = JsonUtil.StringArray(actions.ActionNames().OrderBy(static a => a, StringComparer.Ordinal)) };
-        });
+        static (_, ctx) => RequireInput(ctx.App).Export().ToJson());
 
     private static InspectionMethodDefinition InputBind => InspectionMethodDefinition.DefineSync(
         "input.bind",
-        "Binds a semantic action to one or more key/mouse/gamepad/touch bindings.",
+        "Replaces the key/mouse/gamepad/touch bindings of a semantic action, makes a 2D axis of two actions, or with clear removes the action and the axis of the name. Give exactly one of bindings, axis2d and clear.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
             {
                 ["action"] = Str,
                 ["bindings"] = new JsonObject { ["type"] = "array", ["items"] = Open },
+                ["axis2d"] = JsonSchemaValidator.ObjectSchema(
+                    new Dictionary<string, JsonObject> { ["x"] = Str, ["y"] = Str, ["normalize"] = Bool.WithDefault(true) }, ["x", "y"]),
+                ["clear"] = Off,
             },
-            ["action", "bindings"]),
+            ["action"]),
         Open,
         static (p, ctx) =>
         {
-            var actions = ctx.App.World.FindObjectResource<InputActionsStore>(InputPlugin.InputActions);
-            if (actions is null)
-                throw new IcicleError(IcicleErrorCodes.BadState, "InputPlugin is not installed on this App.");
-            actions.Bind(p.String("action"), ActionMapConfig.ParseBindings(p.Objects("bindings")));
-            return new JsonObject { ["ok"] = true };
+            var actions = RequireInput(ctx.App);
+            var action = p.String("action");
+            var bindings = p.ObjectsOrNull("bindings");
+            var axis2d = p.ObjectOrNull("axis2d");
+            var clear = p.Bool("clear");
+            if (new[] { bindings is not null, axis2d is not null, clear }.Count(static given => given) != 1)
+                throw IcicleError.InvalidParams("", "must give exactly one of \"bindings\", \"axis2d\" and \"clear\"");
+            if (clear) actions.Clear(action);
+            if (bindings is not null) actions.Bind(action, ActionMapConfig.ParseBindings(bindings));
+            if (axis2d is not null) actions.BindAxis2d(action, ActionMapConfig.ParseAxis2d(axis2d, actions));
+            return new JsonObject { ["action"] = action, ["count"] = clear ? 0 : bindings?.Length ?? 1 };
         });
 
     private static IHostStorage RequireStorage(App app)
@@ -1985,8 +1989,9 @@ public static class CoreInspectionMethods
         Open,
         static async (p, ctx) =>
         {
-            var keys = await RequireStorage(ctx.App).KeysAsync(p.String("prefix"), ctx.Connection.CancellationToken).ConfigureAwait(false);
-            return new JsonObject { ["keys"] = JsonUtil.StringArray(keys) };
+            var storage = RequireStorage(ctx.App);
+            var keys = await storage.KeysAsync(p.String("prefix"), ctx.Connection.CancellationToken).ConfigureAwait(false);
+            return new JsonObject { ["backend"] = storage.Backend, ["keys"] = JsonUtil.StringArray(keys) };
         });
 
     private static InspectionMethodDefinition StorageGet => InspectionMethodDefinition.DefineAsync(
@@ -1997,8 +2002,9 @@ public static class CoreInspectionMethods
         Open,
         static async (p, ctx) =>
         {
-            var val = await RequireStorage(ctx.App).GetAsync(p.String("key"), ctx.Connection.CancellationToken).ConfigureAwait(false);
-            return new JsonObject { ["value"] = val };
+            var key = p.String("key");
+            var val = await RequireStorage(ctx.App).GetAsync(key, ctx.Connection.CancellationToken).ConfigureAwait(false);
+            return new JsonObject { ["key"] = key, ["value"] = val };
         });
 
     private static InspectionMethodDefinition StorageSet => InspectionMethodDefinition.DefineAsync(

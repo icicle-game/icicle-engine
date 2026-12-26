@@ -11,19 +11,8 @@ public sealed class EnginePluginsTests : IDisposable
     public EnginePluginsTests()
     {
         _written = Path.Combine(_root, "registry.json");
-        Directory.CreateDirectory(Path.Combine(_root, "Src"));
-        Directory.CreateDirectory(Path.Combine(_root, "Assets"));
-        File.WriteAllText(Path.Combine(_root, "project.icicle"), """
-            format = "icicle.project@2"
-            game = "icicle.script:Src/Game.cs"
-            assets = "Assets"
-            code = "Src"
-
-            [settings]
-            storageId = "0123456789abcdef0123456789abcdef"
-            """);
         // The Game writes the ids its App registered once that App starts.
-        File.WriteAllText(Path.Combine(_root, "Src", "Game.cs"), $$"""
+        TestProject.Write(_root, $$"""
             using System.Linq;
             using System.Text.Json.Nodes;
             using Icicle.Core;
@@ -86,5 +75,30 @@ public sealed class EnginePluginsTests : IDisposable
 
         Assert.True(code == 0, $"{stdout}{stderr.Dump()}");
         Assert.Equal(printed.ToJsonString(), await File.ReadAllTextAsync(_written));
+    }
+
+    [Fact]
+    public async Task WithoutLeavesOutThePluginItNamesAndNoOther()
+    {
+        async Task<string?> RunAsync(params string[] without)
+        {
+            var stdout = new StringWriter();
+            await CliApp.RunAsync(
+                ["run", _root, "--frames", "1", .. without.SelectMany(static name => new[] { "--without", name })],
+                new CliIo(stdout, TextWriter.Null, TextReader.Null));
+            return JsonNode.Parse(stdout.ToString())!["errors"]!.AsArray().SingleOrDefault()?["message"]!.GetValue<string>();
+        }
+        async Task<string[]> ResourcesAsync() =>
+            [.. JsonNode.Parse(await File.ReadAllTextAsync(_written))!["resources"]!.AsArray().Select(static id => id!.GetValue<string>())];
+
+        // A Game without UI still gets the input frame.
+        Assert.Null(await RunAsync("icicle.ui"));
+        Assert.DoesNotContain("icicle.UiRuntime", await ResourcesAsync());
+        Assert.Contains("icicle.InputFrame", await ResourcesAsync());
+
+        Assert.Null(await RunAsync("icicle.ui", "icicle.hostInput"));
+        Assert.DoesNotContain("icicle.InputFrame", await ResourcesAsync());
+
+        Assert.Contains("\"icicle.hostInput\" was removed, but \"icicle.ui\" requires it.", await RunAsync("icicle.hostInput"), StringComparison.Ordinal);
     }
 }

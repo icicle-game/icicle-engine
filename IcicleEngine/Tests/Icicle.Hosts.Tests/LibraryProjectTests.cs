@@ -45,20 +45,8 @@ public sealed class LibraryProjectTests : IDisposable
                 public void Build(IAppBuilder app, System.Text.Json.Nodes.JsonObject config) => app.Register(Score.Definition);
             }
             """);
-        Write("Trail/project.icicle", """
-            format = "icicle.project@2"
-            game = "icicle.script:g111111111"
-            assets = "Assets"
-            code = "Src"
-
-            [settings]
-            storageId = "0123456789abcdef0123456789abcdef"
-            """);
         Write("Trail/Trail.csproj", References("$(IcicleEngineRoot)Src/Icicle.Core/Icicle.Core.csproj", "../Rules/Rules.csproj"));
-        Write("Trail/Src/Game.cs", "public sealed class Game : Rules.BaseGame;");
-        Write("Trail/Src/Game.cs.uid", "id = \"g111111111\"\n");
-        Directory.CreateDirectory(Path.Combine(_root, "Trail", "Assets"));
-        return Path.Combine(_root, "Trail");
+        return TestProject.Write(Path.Combine(_root, "Trail"), "public sealed class Game : Rules.BaseGame;");
     }
 
     [Fact]

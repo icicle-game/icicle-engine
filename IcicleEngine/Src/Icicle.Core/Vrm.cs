@@ -1361,7 +1361,7 @@ public static class VrmPlugin
             {
                 var index = names.IndexOf(name);
                 if (index < 0) throw given.Invalid(name, $"names no Expression of this VRM; it has {string.Join(", ", names)}");
-                weights[index] = Math.Clamp((float)given.Number(name), 0f, 1f);
+                weights[index] = Math.Clamp(given.Float(name), 0f, 1f);
             }
 
             var pose = PosePreview.GetLiveFor(world, e)?.Pose;
