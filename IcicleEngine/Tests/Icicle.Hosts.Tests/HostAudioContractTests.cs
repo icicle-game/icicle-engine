@@ -143,11 +143,15 @@ public sealed class DesktopAudioContractTests : HostAudioContractTests, IDisposa
 }
 
 /// <summary>Runs <see cref="BrowserAudio"/> on the shipped <c>icicle-browser.js</c> in Node, over a stand-in for the browser's Web Audio.</summary>
-public sealed class BrowserAudioContractTests : HostAudioContractTests, IDisposable
+public abstract class BrowserAudioContractTests : HostAudioContractTests, IDisposable
 {
-    private readonly NodeBridge _node = new();
+    private protected readonly NodeBridge _node;
 
-    public BrowserAudioContractTests() => Audio = new BrowserAudio(_node);
+    private protected BrowserAudioContractTests(bool threaded)
+    {
+        _node = new NodeBridge(threaded);
+        Audio = new BrowserAudio(_node);
+    }
 
     protected override IHostAudio Audio { get; }
 
@@ -263,4 +267,23 @@ public sealed class BrowserAudioContractTests : HostAudioContractTests, IDisposa
         Assert.Null(Audio.TakeClipFailure());
         AssertNotLoaded(2);
     }
+
+    [Fact]
+    public void TheStateFollowsThePageAndAKeyPressStartsTheSound()
+    {
+        Assert.Equal((AudioBackendState.Suspended, 48000), (Audio.State, Audio.SampleRate));
+        _node.Page("audio.startsAs('suspended', 44100)");
+        Audio.LoadClip(1, Wav(), AudioFormat.Wav);
+        Assert.Equal((AudioBackendState.Suspended, 44100), (Audio.State, Audio.SampleRate));
+
+        _node.Page("""fire(window, "keydown"); await audio.settle();""");
+        Assert.Equal(AudioBackendState.Running, Audio.State);
+        _node.Page("""document.hidden = true; fire(document, "visibilitychange"); await audio.settle();""");
+        Assert.Equal(AudioBackendState.Suspended, Audio.State);
+    }
 }
+
+public sealed class PageAudioContractTests() : BrowserAudioContractTests(threaded: false);
+
+/// <summary>A worker has no Web Audio, so its page makes the sound.</summary>
+public sealed class WorkerAudioContractTests() : BrowserAudioContractTests(threaded: true);
