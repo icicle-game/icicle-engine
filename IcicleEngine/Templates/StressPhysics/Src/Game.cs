@@ -293,6 +293,7 @@ public static class Game
             var plankHalf = new[] { PlankX * 0.5f, PlankY * 0.5f, PlankZ * 0.5f };
             var capsuleScale = new Vector3((CapsuleRadius * 2f) / CubeSize, (2f * (CapsuleRadius + CapsuleHalfHeight)) / CubeSize, (CapsuleRadius * 2f) / CubeSize);
             var sphereScale = new Vector3(SphereRadius / 0.5f);
+            // Colliders are scaled with the mesh, so their sizes below are the mesh's own.
 
             ctx.Query("configs").ForEach((_, row) =>
             {
@@ -343,11 +344,11 @@ public static class Game
                         ShapeKind.Capsule => (
                             cube,
                             capsuleScale,
-                            PhysicsComponents.Collider.Init(("shape", "capsule"), ("radius", CapsuleRadius), ("halfHeight", CapsuleHalfHeight), ("friction", 0.55f), ("density", 600f))),
+                            PhysicsComponents.Collider.Init(("shape", "capsule"), ("radius", CapsuleRadius / capsuleScale.X), ("halfHeight", CapsuleHalfHeight / capsuleScale.Y), ("friction", 0.55f), ("density", 600f))),
                         ShapeKind.Sphere => (
                             ball,
                             sphereScale,
-                            PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", SphereRadius), ("friction", 0.45f), ("restitution", 0.25f), ("density", 900f))),
+                            PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", 0.5f), ("friction", 0.45f), ("restitution", 0.25f), ("density", 900f))),
                         _ => (
                             cube,
                             Vector3.One,

@@ -312,6 +312,28 @@ public static class LaunchFlags
 
     public static FlagSpec Adapter { get; } = new("adapter", "The GPU; hardware by default in a native window, else software", "software|hardware");
 
+    /// <summary>What the App of a Game is built from.</summary>
+    public static IReadOnlyList<FlagSpec> App { get; } =
+    [
+        new("mode", "Runs Simulation Systems in play only", "edit|play"),
+        new("without", "Leaves a Plugin out", "<plugin>", Multiple: true),
+        new("config", "A Plugin's config", "<plugin>=<JSON object>", Multiple: true),
+        new("configure", "Alias for --config", "<plugin>=<JSON object>", Multiple: true, AliasOf: "config"),
+    ];
+
+    /// <summary>Everything a command that starts an App takes; <see cref="ParseStart"/> reads them.</summary>
+    public static IReadOnlyList<FlagSpec> Start { get; } =
+    [
+        .. App,
+        Scene,
+        new("assets", "The directory of the assets, from the working directory; the Project's by default", "<dir>"),
+        new("baked", "Requires pre-packaged content/*.icpak archives", IsBoolean: true),
+        new("seed", "The random seed; 0 by default", "<n>"),
+        Executor,
+        Threads,
+        Adapter,
+    ];
+
     public static IReadOnlyList<FlagSpec> Window { get; } =
     [
         new("headless", "Hides the native window", IsBoolean: true),
@@ -324,6 +346,30 @@ public static class LaunchFlags
         new("height", "The window's height", "<pixels>"),
         new("title", "The window's title", "<text>"),
     ];
+
+    /// <summary>Reads the <see cref="Start"/> flags, or as many of them as the command declares.</summary>
+    public static AppLaunchInputs ParseStart(
+        ParsedFlagBag bag,
+        string? gamePath,
+        AppMode defaultMode = AppMode.Play,
+        GpuAdapterPreference defaultAdapter = GpuAdapterPreference.Software)
+    {
+        var threads = CliFlagParser.ParseThreads(bag.GetString("threads"));
+        return new AppLaunchInputs
+        {
+            GamePath = gamePath,
+            Mode = CliFlagParser.ParseMode(bag.GetString("mode")) ?? defaultMode,
+            Without = bag.GetList("without"),
+            Configure = CliFlagParser.ParseConfigs(bag.GetList("config")),
+            ScenePath = bag.GetString("scene"),
+            AssetsDir = bag.GetString("assets"),
+            Baked = bag.GetBool("baked") ? true : null,
+            Seed = CliFlagParser.ParseSeed(bag.GetString("seed")) ?? 0u,
+            ExecutorMode = CliFlagParser.ParseExecutorMode(bag.GetString("executor"), threads),
+            Threads = threads,
+            GpuAdapter = CliFlagParser.ParseAdapter(bag.GetString("adapter")) ?? defaultAdapter,
+        };
+    }
 
     public static WindowLaunch ParseWindow(ParsedFlagBag bag)
     {

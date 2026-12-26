@@ -116,9 +116,11 @@ public sealed class Commands
             return reals[idx];
         }
 
-        void ResolveEntityWords(ComponentSchema schema, Span<uint> words)
+        // True when the words held a temporary Entity.
+        bool ResolveEntityWords(ComponentSchema schema, Span<uint> words)
         {
-            if (!schema.HasEntityLeaves) return;
+            if (!schema.HasEntityLeaves) return false;
+            var found = false;
             foreach (var leaf in schema.HandleLeaves)
             {
                 if (!leaf.IsEntity) continue;
@@ -127,33 +129,33 @@ public sealed class Commands
                 var resolved = Resolve(ent);
                 words[leaf.WordOffset] = (uint)(resolved.Raw & 0xFFFF_FFFFUL) ^ leaf.Mask0;
                 words[leaf.WordOffset + 1] = (uint)(resolved.Raw >> 32) ^ leaf.Mask1;
+                found = true;
             }
+            return found;
         }
 
         object? ResolveValue(ComponentDefinition c, object? value)
         {
             if (value is null || c.IsObject || c.IsTag || !c.Schema.HasEntityLeaves) return value;
+            var words = new uint[c.Schema.StrideWords];
             if (value is ITypedComponentInit typedInit)
             {
-                var buf = new uint[c.Schema.StrideWords];
-                typedInit.WriteTo(buf, 0);
-                ResolveEntityWords(c.Schema, buf);
-                return new RawWordsComponentInit(buf);
+                typedInit.WriteTo(words, 0);
+                ResolveEntityWords(c.Schema, words);
+                return new RawWordsComponentInit(words);
             }
-            // shortcut: resolves scalar EntityRef fields only; arrays of EntityRef remain unchanged for untyped dicts.
-            if (value is not IReadOnlyDictionary<string, object?> dict)
-                return value;
-            Dictionary<string, object?>? cloned = null;
+            if (value is not IReadOnlyDictionary<string, object?> given) return value;
+            c.Schema.ClearRecord(words);
+            c.Schema.WriteRecord(words, 0, given);
+            if (!ResolveEntityWords(c.Schema, words)) return value;
+            // Still a dictionary: the fields it leaves out keep their values on an Entity that has the Component.
+            var resolved = new Dictionary<string, object?>(given, StringComparer.Ordinal);
             foreach (var field in c.Schema.Fields)
             {
-                if (!field.Field.IsEntity) continue;
-                if (dict.TryGetValue(field.Name, out var raw) && raw is Entity ent && ent.IsTemporary)
-                {
-                    cloned ??= new Dictionary<string, object?>(dict, StringComparer.Ordinal);
-                    cloned[field.Name] = Resolve(ent);
-                }
+                if (given.TryGetValue(field.Name, out var raw) && raw is not null && ValueCodec.RefersToEntities(field.Field))
+                    resolved[field.Name] = field.Field.Read(words, field.WordOffset);
             }
-            return cloned ?? value;
+            return resolved;
         }
 
         try

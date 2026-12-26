@@ -490,37 +490,6 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
-    public void BrowserAudioForwardsCommandsAndReportsHeadlessOrClosed()
-    {
-        var bridge = new FakeBrowserBridge { AudioState = "headless", AudioSampleRate = 48000 };
-        using var audio = new BrowserAudio(bridge);
-
-        Assert.Equal("webaudio", audio.Backend);
-        Assert.Equal(AudioBackendState.Headless, audio.State);
-        Assert.Equal(48000, audio.SampleRate);
-
-        audio.LoadClip(1, new byte[] { 1, 2, 3 }, AudioFormat.Wav);
-        audio.PlayVoice(10, new AudioVoiceParams(1, 0.75f, 1.2f, true, 0.5f, true, (1, 2, 3), 2f, 50f, 1.5f));
-        Assert.Equal(1, bridge.LastAudioPlay.ClipId);
-        Assert.True(bridge.LastAudioPlay.Spatial);
-        Assert.Equal(2f, bridge.LastAudioPlay.PosY, 4);
-        Assert.Equal(0.75f, bridge.LastAudioPlay.Gain, 4);
-        Assert.Equal(50f, bridge.LastAudioPlay.MaxDistance, 4);
-
-        audio.UpdateVoice(10, new AudioVoiceUpdate(0.5f, 1f, false, true, (4, 5, 6)));
-        Assert.True(float.IsNaN(bridge.LastAudioUpdateRefDistance));
-        audio.SetListener(new AudioListenerPose((0, 1, 2), (0, 0, -1), (0, 1, 0), 0.9f));
-        Assert.Equal(0.9f, bridge.LastAudioListenerGain, 4);
-        audio.Resume();
-        audio.StopVoice(10);
-        audio.UnloadClip(1);
-        audio.Dispose();
-
-        Assert.Equal(AudioBackendState.Closed, audio.State);
-        Assert.Equal(0, audio.SampleRate);
-    }
-
-    [Fact]
     public async Task HttpFileFetcherRejectsErrorsHtmlFallbacksAndPathsOutsideTheProject()
     {
         const string root = "https://game.test/app";
@@ -1575,7 +1544,7 @@ public sealed class BrowserHostTests
         public bool Ready() => IsReady;
     }
 
-    internal sealed class FakeBrowserBridge : IBrowserBridge
+    internal class FakeBrowserBridge : IBrowserBridge
     {
         private int _nextHandle = 10;
         private readonly Queue<Action<double>> _frames = new();
@@ -1615,11 +1584,6 @@ public sealed class BrowserHostTests
         public string LastCursor { get; private set; } = string.Empty;
         public bool LastPointerLock { get; private set; }
 
-        public string AudioState { get; set; } = "headless";
-        public int AudioSampleRate { get; set; } = 48000;
-        public (int ClipId, float Gain, bool Spatial, float PosY, float MaxDistance) LastAudioPlay { get; private set; }
-        public float LastAudioUpdateRefDistance { get; private set; }
-        public float LastAudioListenerGain { get; private set; }
 
         public Dictionary<string, BrowserFetchResult> HttpResponses { get; } = new(StringComparer.Ordinal);
 
@@ -1846,25 +1810,24 @@ public sealed class BrowserHostTests
         }
 
         public int AudioCreate() => _nextHandle++;
-        public string AudioGetState(int audioId) => AudioState;
-        public int AudioGetSampleRate(int audioId) => AudioSampleRate;
+        public string AudioGetState(int audioId) => "headless";
+        public int AudioGetSampleRate(int audioId) => 48000;
         public void AudioLoadClip(int audioId, int clipId, ReadOnlySpan<byte> bytes) { }
+        public string? AudioTakeClipFailure(int audioId) => null;
         public void AudioUnloadClip(int audioId, int clipId) { }
-        public void AudioPlayVoice(
+        public bool AudioPlayVoice(
             int audioId, int voiceId, int clipId, float gain, float pitch, bool loop, float offset, bool spatial,
-            float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) =>
-            LastAudioPlay = (clipId, gain, spatial, posY, maxDistance);
+            float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) => true;
         public void AudioUpdateVoice(
             int audioId, int voiceId, float gain, float pitch, bool loop, bool spatial,
-            float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) =>
-            LastAudioUpdateRefDistance = refDistance;
+            float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) { }
         public void AudioStopVoice(int audioId, int voiceId) { }
         public void AudioSetListener(
             int audioId,
             float px, float py, float pz,
             float fx, float fy, float fz,
             float ux, float uy, float uz,
-            float gain) => LastAudioListenerGain = gain;
+            float gain) { }
         public void AudioResume(int audioId) { }
         public void AudioDispose(int audioId) { }
 

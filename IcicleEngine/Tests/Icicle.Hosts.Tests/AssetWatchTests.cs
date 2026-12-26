@@ -1,0 +1,102 @@
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Core.Protocol;
+using Icicle.Host.Native;
+
+namespace Icicle.Hosts.Tests;
+
+/// <summary>What an App of a desktop editing session does when another program changes the files of its Project.</summary>
+public sealed class AssetWatchTests : IDisposable
+{
+    private readonly string _root = Directory.CreateTempSubdirectory("icicle-watch-").FullName;
+
+    public void Dispose() => Directory.Delete(_root, recursive: true);
+
+    private void Write(string path, string text)
+    {
+        var full = Path.Combine(_root, path);
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        File.WriteAllText(full, text);
+    }
+
+    private static string Hill(int seed) => $"id = \"h222222222\"\nformat = \"icicle.terrain@1\"\nseed = {seed}\nsamples = []\n";
+
+    private async Task<(NativeAppHost Host, ProtocolClient Client)> StartAsync()
+    {
+        Write("project.icicle", """
+            format = "icicle.project@2"
+            game = "icicle.script:Src/Game.cs"
+            assets = "Assets"
+            code = "Src"
+
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
+            """);
+        Write("Src/Game.cs", """
+            public sealed class Game : Icicle.Core.IPlugin
+            {
+                public string Name => "game.watched";
+                public void Build(Icicle.Core.IAppBuilder app, System.Text.Json.Nodes.JsonObject config) { }
+            }
+            """);
+        var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePath = _root, Mode = AppMode.Edit },
+            Paused = true,
+            RequestFrame = _ => { },
+        });
+        return (host, new ProtocolClient(host.Connect("main")));
+    }
+
+    private static async Task<List<string>> ChangedAsync(ProtocolClient client) =>
+        [.. (await client.CallAsync("asset.file_changes"))!["paths"]!.AsArray().Select(static p => p!.GetValue<string>())];
+
+    private static async Task UntilAsync(Func<Task<bool>> shown)
+    {
+        for (var deadline = Environment.TickCount64 + 20_000; !await shown(); await Task.Delay(10))
+            Assert.True(Environment.TickCount64 < deadline, "The change never showed.");
+    }
+
+    [Fact]
+    public async Task ChangesOfAnotherProgramReachTheAppAndItsOwnWritesAreToldOnce()
+    {
+        Write("Assets/Hill.terrain", Hill(1));
+        var (host, client) = await StartAsync();
+        await using var _ = host;
+        async Task<int?> SeedAsync()
+        {
+            await client.CallAsync("app.step", new JsonObject { ["frames"] = 1 });
+            var info = await client.CallAsync("asset.info", new JsonObject { ["ref"] = "icicle.terrain:h222222222" });
+            return info!["details"]?["seed"]?.GetValue<int>();
+        }
+        await client.CallAsync("asset.load", new JsonObject { ["ref"] = "icicle.terrain:h222222222" });
+        await UntilAsync(async () => await SeedAsync() == 1);
+
+        // Its own write, then a file and a whole folder from outside.
+        await client.CallAsync("asset.write", new JsonObject { ["path"] = "Assets/Own.terrain", ["text"] = "format = \"icicle.terrain@1\"\nseed = 2\nsamples = []\n" });
+        Write("Assets/Hill.terrain", Hill(3));
+        Write("made/Deep/New.terrain", "format = \"icicle.terrain@1\"\nseed = 4\nsamples = []\n");
+        Directory.Move(Path.Combine(_root, "made"), Path.Combine(_root, "Assets", "Made"));
+
+        await UntilAsync(async () => await SeedAsync() == 3);
+        await UntilAsync(async () => (await ChangedAsync(client)).Contains("Assets/Made/Deep/New.terrain"));
+        Assert.Single(await ChangedAsync(client), static p => p == "Assets/Own.terrain");
+        await UntilAsync(async () => AssetId.IsValid((string?)(await client.CallAsync("asset.resolve", new JsonObject { ["ref"] = "Assets/Made/Deep/New.terrain" }))!["id"]));
+
+        File.Delete(Path.Combine(_root, "Assets", "Hill.terrain"));
+        await UntilAsync(async () => (await ChangedAsync(client)).Count(static p => p == "Assets/Hill.terrain") == 2);
+        await host.TryGetApp("main")!.Assets.SettledAsync();
+    }
+
+    [Fact]
+    public async Task AnAssetsFolderMadeLaterIsWatchedToo()
+    {
+        var (host, client) = await StartAsync();
+        await using var _ = host;
+
+        Write("Assets/Hill.terrain", Hill(1));
+
+        await UntilAsync(async () => (await ChangedAsync(client)).Contains("Assets/Hill.terrain"));
+        await host.TryGetApp("main")!.Assets.SettledAsync();
+    }
+}

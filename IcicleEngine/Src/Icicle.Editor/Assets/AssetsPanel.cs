@@ -35,7 +35,7 @@ public sealed record AssetsPanelOptions(
     Func<string, bool>? Can = null,
     Func<string?>? ProjectName = null,
     Func<IReadOnlyList<string>, string, Task>? ImportFiles = null,
-    ILayoutStore? Store = null,
+    Func<ILayoutStore?>? Store = null,
     Func<string, IGpuTexture?>? ThumbnailTexture = null);
 
 /// <summary>
@@ -81,7 +81,7 @@ public sealed partial class AssetsPanel : IEditorPanel
     private (string Assets, string Code)? _dirs;
     private string _folder = string.Empty;
     private string _view = "grid";
-    private bool _unreadable;
+    private readonly EditorFile _file;
     private int _thumb = ThumbMin;
     private AssetOrder _sort = AssetOrder.Name;
     private HashSet<string> _types = new(StringComparer.Ordinal);
@@ -105,6 +105,8 @@ public sealed partial class AssetsPanel : IEditorPanel
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _assets = options.Assets;
         _thumbnails = new AssetThumbnails(options.Main, _assets, Invalidate, sharedTexture: options.ThumbnailTexture);
+        _file = new EditorFile(new EditorFileOptions(
+            "assets.toml", () => EditorFileStore.Of(options.Store?.Invoke()), ReadView, WriteView, options.Toast));
 
         _assets.OnChanged(_ =>
         {
@@ -176,11 +178,9 @@ public sealed partial class AssetsPanel : IEditorPanel
 
     /// <summary>
     /// Resets panel state and restores persisted project layout preferences from <see cref="AssetsPanelOptions.Store"/>.
-    /// A Store that fails to read or parse is toasted once and never written until a later Project open reads it.
     /// </summary>
     public async Task OpenedAsync()
     {
-        _unreadable = false;
         _made = [];
         _dirs = null;
         _folder = string.Empty;
@@ -191,6 +191,7 @@ public sealed partial class AssetsPanel : IEditorPanel
         _forward.Clear();
         ClearFilter();
         _selection = SelectionOps.Empty;
+        var loading = _file.LoadAsync();
 
         try
         {
@@ -209,32 +210,31 @@ public sealed partial class AssetsPanel : IEditorPanel
             EditorAsync.ReportIfUnexpected("assets.host_project", ex);
         }
 
-        if (_options.Store is not null)
-        {
-            try
-            {
-                var text = await _options.Store.ReadAsync();
-                if (text is not null)
-                {
-                    var doc = TomlParser.Parse(text);
-                    if (JsonNodeHelpers.TryGetString(doc["folder"], out var f)) _folder = f;
-                    if (JsonNodeHelpers.TryGetString(doc["view"], out var v) && v is "grid" or "list") _view = v;
-                    if (JsonNodeHelpers.TryGetString(doc["sort"], out var s))
-                        _sort = s == "type" ? AssetOrder.Type : AssetOrder.Name;
-                    if (JsonNodeHelpers.TryGetDouble(doc["thumbnail"], out var sz) && sz >= ThumbMin && sz <= ThumbMax)
-                        _thumb = (int)(Math.Round(sz / ThumbStep, MidpointRounding.AwayFromZero) * ThumbStep);
-                }
-            }
-            catch (Exception ex)
-            {
-                _unreadable = true;
-                _options.Toast(new EditorToast(ToastKind.Error, static m => m.Format(I18nKeys.ShellFileUnreadable, ("file", "assets.toml")), Detail: ex.Message));
-            }
-        }
-
+        await loading;
         _mutation++;
         Invalidate();
     }
+
+    /// <inheritdoc />
+    public Task FlushAsync() => _file.FlushAsync();
+
+    private void ReadView(JsonObject doc)
+    {
+        if (JsonNodeHelpers.TryGetString(doc["folder"], out var folder)) _folder = folder;
+        if (JsonNodeHelpers.TryGetString(doc["view"], out var view) && view is "grid" or "list") _view = view;
+        if (JsonNodeHelpers.TryGetString(doc["sort"], out var sort))
+            _sort = sort == "type" ? AssetOrder.Type : AssetOrder.Name;
+        if (JsonNodeHelpers.TryGetDouble(doc["thumbnail"], out var size) && size >= ThumbMin && size <= ThumbMax)
+            _thumb = (int)(Math.Round(size / ThumbStep, MidpointRounding.AwayFromZero) * ThumbStep);
+    }
+
+    private JsonObject WriteView() => new()
+    {
+        ["folder"] = _folder,
+        ["view"] = _view,
+        ["sort"] = _sort == AssetOrder.Type ? "type" : "name",
+        ["thumbnail"] = _thumb,
+    };
 
     public void Frame(PanelFrame frame)
     {
@@ -288,13 +288,15 @@ public sealed partial class AssetsPanel : IEditorPanel
                     cellHeight: _thumb + 42.0,
                     cell: i => BuildTile(ctx, shown[i]),
                     gap: Gap,
-                    style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 })
+                    style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 },
+                    label: i => SpokenName(msg, shown[i]))
                 : UiTree.VirtualList(
                     key: ItemsKey,
                     count: shown.Count,
                     rowHeight: t.Size.Row,
                     row: i => BuildRow(ctx, shown[i]),
-                    style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 });
+                    style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 },
+                    label: i => SpokenName(msg, shown[i]));
 
             items = _list.Node(virtualNode with
             {
@@ -305,7 +307,7 @@ public sealed partial class AssetsPanel : IEditorPanel
                     w.Stop();
                     var step = w.Dy < 0.0 ? ThumbStep : -ThumbStep;
                     _thumb = Math.Clamp(_thumb + step, ThumbMin, ThumbMax);
-                    Save();
+                    _file.Save();
                     Invalidate();
                 },
             });
@@ -588,7 +590,7 @@ public sealed partial class AssetsPanel : IEditorPanel
             Run: (_, _) =>
             {
                 _view = _view == "grid" ? "list" : "grid";
-                Save();
+                _file.Save();
                 Invalidate();
                 return Task.FromResult<JsonNode?>(null);
             })
@@ -946,7 +948,7 @@ public sealed partial class AssetsPanel : IEditorPanel
             {
                 _sort = order;
                 _mutation++;
-                Save();
+                _file.Save();
                 Invalidate();
                 return Task.FromResult<JsonNode?>(null);
             })
@@ -1261,19 +1263,6 @@ public sealed partial class AssetsPanel : IEditorPanel
 
     private bool Can(string method) => _options.Can?.Invoke(method) ?? false;
 
-    private void Save()
-    {
-        if (_options.Store is null || _unreadable) return;
-        var doc = new JsonObject
-        {
-            ["folder"] = _folder,
-            ["view"] = _view,
-            ["sort"] = _sort == AssetOrder.Type ? "type" : "name",
-            ["thumbnail"] = _thumb,
-        };
-        EditorAsync.Track(_options.Store.WriteAsync(TomlEmitter.Emit(doc)), "assets.save_prefs");
-    }
-
     private void Select(Selection<string> next)
     {
         _selection = next;
@@ -1296,7 +1285,7 @@ public sealed partial class AssetsPanel : IEditorPanel
         if (origin == NavOrigin.New) _forward.Clear();
         _folder = to;
         _mutation++;
-        Save();
+        _file.Save();
         Invalidate();
         if (!held || items is null) return;
         s!.Focus(items.Id);

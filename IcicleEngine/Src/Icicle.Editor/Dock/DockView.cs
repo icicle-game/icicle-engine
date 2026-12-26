@@ -61,6 +61,9 @@ public interface IEditorPanel
     /// <summary>Cancels a pointer or field gesture in progress, putting back what it changed.</summary>
     Task CancelGesturesAsync() => Task.CompletedTask;
 
+    /// <summary>Writes the panel's files; the Editor closes once they are written.</summary>
+    Task FlushAsync() => Task.CompletedTask;
+
     /// <summary>Adds the panel's part of the <c>editor.state</c> snapshot.</summary>
     void State(JsonObject state) { }
 }
@@ -90,7 +93,7 @@ public sealed record DockBuildResult(UiNode Dock, IReadOnlyList<UiNode> Overlay)
 /// and per-panel <c>BuildBoundary</c> memoization (<c>panel:&lt;id&gt;</c>) on the panel's
 /// <see cref="IEditorPanel.Version"/>, the shell's shared revision, the Play state, focus, the drag target and the panel's laid-out box.
 /// </summary>
-public sealed class DockView : IDisposable
+public sealed class DockView
 {
     public const int DefaultSaveDelayMs = 500;
     public const double SplitterHoverMs = 150.0;
@@ -183,18 +186,14 @@ public sealed class DockView : IDisposable
     }
 
     private readonly DockOptions _options;
+    private readonly EditorFile _file;
     private readonly Dictionary<string, DockPanel> _panelById = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _panelBoundaryKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TabFit> _fits = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (double X, double Width)> _marks = new(StringComparer.Ordinal);
-    private readonly Lock _saveLock = new();
 
     private DockLayout? _layout;
     private bool _provisional;
-    private bool _unreadable;
-    private Timer? _saveTimer;
-    private (ILayoutStore Store, string Text)? _pendingSave;
-    private bool _disposed;
     private string _drawn = string.Empty;
     private PendingFocus? _pendingFocus;
     private bool _focusedOnce;
@@ -214,6 +213,21 @@ public sealed class DockView : IDisposable
             _panelById[panel.Spec.Id] = panel;
             _panelBoundaryKeys[panel.Spec.Id] = $"panel:{panel.Spec.Id}";
         }
+        _file = new EditorFile(new EditorFileOptions(
+            "layout.toml",
+            () => EditorFileStore.Of(options.Store?.Invoke()),
+            Read: doc =>
+            {
+                var layout = DockModel.FromDoc(doc, _panelById.ContainsKey, out var why) ?? throw new InvalidDataException(why);
+                var stored = DockModel.AppliedOf(doc);
+                _layout = layout;
+                _provisional = false;
+                _base = stored.Base;
+                _applied = stored.Modified ? null : layout.Root;
+            },
+            Write: () => DockModel.ToDoc(_layout!, Applied),
+            options.Toast,
+            SaveDelayMs: options.SaveDelayMs));
     }
 
     public DockLayout? Layout => _layout;
@@ -269,40 +283,19 @@ public sealed class DockView : IDisposable
         if (_layout is not null) Change(_layout, same: true);
     }
 
-    /// <summary>
-    /// Loads the project's persisted <c>layout.toml</c>; an empty file is no saved layout. A file that fails to read or
-    /// parse shows Default, is toasted once with the reason, and is never written until a later load reads it.
-    /// </summary>
-    public async Task LoadAsync()
+    /// <summary>A Project opened: reads its <c>layout.toml</c>. Without one that can be read, Default shows.</summary>
+    public Task LoadAsync()
     {
-        CancelSave();
-        _unreadable = false;
         _layout = null;
         _focusedOnce = false;
         _provisional = false;
         _base = new LayoutBase(LayoutBaseKind.Preset, "default");
         _applied = null;
-        var store = _options.Store?.Invoke();
-        if (store is null) return;
-
-        DockLayout layout;
-        AppliedLayout stored;
-        try
-        {
-            var text = await store.ReadAsync();
-            if (string.IsNullOrWhiteSpace(text)) return;
-            layout = DockModel.ParseLayout(text, _panelById.ContainsKey);
-            stored = DockModel.ParseApplied(text);
-        }
-        catch (Exception ex)
-        {
-            Unreadable(ex.Message);
-            return;
-        }
-        _layout = layout;
-        _base = stored.Base;
-        _applied = stored.Modified ? null : layout.Root;
+        return _file.LoadAsync();
     }
+
+    /// <inheritdoc cref="EditorFile.FlushAsync"/>
+    public Task FlushAsync() => _file.FlushAsync();
 
     /// <summary>Per-frame maintenance: ensures default layout, delivers pending focus, adapts tab tiers, and tracks indicator marks.</summary>
     public void Frame(Func<double, double> dockHeight)
@@ -694,16 +687,6 @@ public sealed class DockView : IDisposable
     /// <summary>Computes the drop target and preview at window coordinates <paramref name="at"/> for dragged <paramref name="panel"/>.</summary>
     internal DockTarget? FindDropTarget(string panel, (double X, double Y) at) => DropAt(panel, at)?.Target;
 
-    public void Dispose()
-    {
-        lock (_saveLock)
-        {
-            _disposed = true;
-            _saveTimer?.Dispose();
-            _saveTimer = null;
-        }
-    }
-
     private PanelHome HomeOf(string id) =>
         _panelById.TryGetValue(id, out var dp) ? dp.Spec.Home : PanelHome.Center;
 
@@ -739,50 +722,7 @@ public sealed class DockView : IDisposable
         _layout = next;
         _provisional = false;
         _options.Rebuild();
-        ScheduleSave();
-    }
-
-    // Captures the target store and text on the calling (frame) thread, so a project switch before the timer fires cannot redirect the write.
-    private void ScheduleSave()
-    {
-        var store = _options.Store?.Invoke();
-        if (store is null || _layout is null || _unreadable) return;
-        var text = DockModel.ToToml(_layout, Applied);
-        lock (_saveLock)
-        {
-            if (_disposed) return;
-            _pendingSave = (store, text);
-            _saveTimer ??= new Timer(OnSaveTimer, null, Timeout.Infinite, Timeout.Infinite);
-            _saveTimer.Change(Math.Max(0, _options.SaveDelayMs), Timeout.Infinite);
-        }
-    }
-
-    private void Unreadable(string reason)
-    {
-        _unreadable = true;
-        CancelSave();
-        _options.Toast(new EditorToast(ToastKind.Error, static m => m.Format(I18nKeys.ShellFileUnreadable, ("file", "layout.toml")), Detail: reason));
-    }
-
-    private void CancelSave()
-    {
-        lock (_saveLock)
-        {
-            _saveTimer?.Change(Timeout.Infinite, Timeout.Infinite);
-            _pendingSave = null;
-        }
-    }
-
-    private void OnSaveTimer(object? _)
-    {
-        (ILayoutStore Store, string Text)? save;
-        lock (_saveLock)
-        {
-            if (_disposed) return;
-            save = _pendingSave;
-            _pendingSave = null;
-        }
-        if (save is { } s) EditorAsync.Track(s.Store.WriteAsync(s.Text), "dock.save");
+        _file.Save();
     }
 
     private double GroupMin(IEnumerable<string> panels, DockAxis axis)

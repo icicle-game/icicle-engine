@@ -10,7 +10,10 @@ using Icicle.IO;
 
 namespace Icicle.Host.Native;
 
-/// <summary>Direct in-process JSON-RPC handle over a paused <see cref="NativeAppHost"/>; every request starts on its App Thread.</summary>
+/// <summary>
+/// A served <see cref="NativeAppHost"/> without a window: it owns the host, its App Thread, on which every request
+/// starts, and the HTTP server if one runs. Closing it ends them in the order they depend on each other.
+/// </summary>
 public sealed class InProcessServing : IAsyncDisposable
 {
     private readonly NativeAppHost _appHost;
@@ -20,6 +23,7 @@ public sealed class InProcessServing : IAsyncDisposable
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Lock _closeGate = new();
     private Task? _closeTask;
+    private HttpServing? _http;
 
     internal InProcessServing(NativeAppHost appHost, HeadlessAppThread appThread, bool readOnly)
     {
@@ -66,6 +70,8 @@ public sealed class InProcessServing : IAsyncDisposable
     {
         try
         {
+            if (Volatile.Read(ref _http) is { } http)
+                await http.CloseAsync().ConfigureAwait(false);
             await _appThread.StopAsync().ConfigureAwait(false);
             await _appHost.CloseAsync().ConfigureAwait(false);
         }
@@ -74,6 +80,20 @@ public sealed class InProcessServing : IAsyncDisposable
             _closed.TrySetResult();
         }
     }
+
+    /// <summary>Also serves the Apps over local HTTP, until this serving closes.</summary>
+    public async Task<HttpServing> ServeHttpAsync(HttpServeOptions options, CancellationToken cancellationToken = default)
+    {
+        var http = await InspectionTransport.ServeHttpAsync(_appHost, options, _appThread.Serve, cancellationToken).ConfigureAwait(false);
+        Volatile.Write(ref _http, http);
+        return http;
+    }
+
+    /// <summary>Serves <c>main</c> over newline-delimited JSON-RPC 2.0 streams until <paramref name="input"/> ends.</summary>
+    public Task ServeStdioLinesAsync(TextReader input, TextWriter output, CancellationToken cancellationToken = default) =>
+        InspectionTransport.ServeStdioLinesAsync(_appHost, input, output, _appThread.Serve, _readOnly, cancellationToken);
+
+    internal void AppsChanged() => Volatile.Read(ref _http)?.AppsChanged();
 
     public ValueTask DisposeAsync() => new(CloseAsync());
 }
@@ -205,17 +225,40 @@ public static class InspectionTransport
     /// on a <see cref="HeadlessAppThread"/>, which also runs the host's frames unless the options name a
     /// <see cref="NativeAppHostOptions.RequestFrame"/>.
     /// </summary>
+    /// <param name="beforeFrames">Runs once the Apps have started and before the App Thread runs its first frame.</param>
     public static async Task<InProcessServing> ServeInProcessAsync(
         NativeAppHostOptions options,
+        Func<NativeAppHost, Task>? beforeFrames = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
         var appThread = new HeadlessAppThread();
+        InProcessServing? serving = null;
         var host = await NativeAppHost.CreateAsync(
-            options with { Paused = true, RequestFrame = options.RequestFrame ?? appThread.RunFrame },
+            options with
+            {
+                Paused = true,
+                RequestFrame = options.RequestFrame ?? appThread.RunFrame,
+                OnAppsChanged = () =>
+                {
+                    serving?.AppsChanged();
+                    options.OnAppsChanged?.Invoke();
+                },
+            },
             cancellationToken).ConfigureAwait(false);
+        serving = new InProcessServing(host, appThread, options.ReadOnly);
+        try
+        {
+            if (beforeFrames is not null)
+                await beforeFrames(host).ConfigureAwait(false);
+        }
+        catch
+        {
+            await serving.CloseAsync().ConfigureAwait(false);
+            throw;
+        }
         appThread.Start();
-        return new InProcessServing(host, appThread, options.ReadOnly);
+        return serving;
     }
 
     /// <summary>

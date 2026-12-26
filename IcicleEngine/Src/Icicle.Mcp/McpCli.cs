@@ -11,30 +11,21 @@ public static class McpCli
         new("url", "A running App's endpoint; auto or auto/<appId> reads it from the Project's .icicle/endpoint.json", "<endpoint>"),
         new("read-only", "Refuses write and control methods", IsBoolean: true),
         new("timeout", "How long to wait for each answer", "<ms>"),
-        new("mode", "Runs Simulation Systems in play only", "edit|play"),
-        new("without", "Leaves a Plugin out", "<plugin>", Multiple: true),
-        new("config", "A Plugin's config", "<plugin>=<JSON object>", Multiple: true),
-        LaunchFlags.Scene,
-        new("assets", "The directory of the assets, from the working directory; the Project's by default", "<dir>"),
-        new("seed", "The random seed; 0 by default", "<n>"),
-        new("executor", "auto, single or parallel", "auto|single|parallel"),
-        new("threads", "Task Pool Workers; more than 1 picks the Parallel Executor", "<n>"),
-        new("adapter", "The GPU; hardware by default in a native window, else software", "software|hardware"),
+        .. LaunchFlags.Start,
     ];
-
-    private static readonly string[] StartFlagNames =
-        ["mode", "without", "config", "scene", "assets", "seed", "executor", "threads", "adapter"];
 
     public static string Usage { get; } =
         "Usage: icicle mcp <projectDir | Game.cs> [flags]\n" +
         "       icicle mcp --url <endpoint> [projectDir | Game.cs] [flags]\n" +
         CliFlagParser.FormatUsage(Flags) + "\n";
 
+    /// <param name="equip">Adds what the caller gives every App it opens, such as the engine Plugins; it also equips the Apps of <c>icicle_run</c>.</param>
     public static async Task<int> RunAsync(
         IReadOnlyList<string> args,
         TextReader input,
         TextWriter output,
         TextWriter error,
+        Func<AppLaunchInputs, AppLaunchInputs>? equip = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(args);
@@ -64,7 +55,12 @@ public static class McpCli
         try
         {
             await using var handle = await McpServer.ServeAsync(
-                parsed with { Input = input, Output = output },
+                parsed with
+                {
+                    App = parsed.App is { } app && equip is not null ? equip(app) : parsed.App,
+                    Input = input,
+                    Output = output,
+                },
                 cancellationToken).ConfigureAwait(false);
             await handle.Closed.ConfigureAwait(false);
             return 0;
@@ -101,7 +97,7 @@ public static class McpCli
         {
             if (url is null)
                 throw CliFlagParser.UsageError("Name the Project, or a running App's --url.");
-            if (bag.HasAny(StartFlagNames))
+            if (LaunchFlags.Start.Any(flag => bag.HasAny(flag.Name)))
                 throw CliFlagParser.UsageError("App flags need the Project.");
             return new McpOptions
             {
@@ -111,25 +107,13 @@ public static class McpCli
             };
         }
 
-        var threads = CliFlagParser.ParseThreads(bag.GetString("threads"));
         return new McpOptions
         {
             Project = project,
             Url = url,
             ReadOnly = readOnly,
             Timeout = timeout,
-            App = new McpAppInputs
-            {
-                Mode = CliFlagParser.ParseMode(bag.GetString("mode")),
-                Without = bag.GetList("without"),
-                Configure = CliFlagParser.ParseConfigs(bag.GetList("config")),
-                ScenePath = bag.GetString("scene"),
-                AssetsDir = bag.GetString("assets"),
-                Seed = CliFlagParser.ParseSeed(bag.GetString("seed")),
-                ExecutorMode = CliFlagParser.ParseExecutorMode(bag.GetString("executor"), threads),
-                Threads = threads,
-                GpuAdapter = CliFlagParser.ParseAdapter(bag.GetString("adapter")),
-            },
+            App = LaunchFlags.ParseStart(bag, project),
         };
     }
 }

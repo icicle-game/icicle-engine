@@ -6,127 +6,6 @@ using Icicle.Core.Protocol;
 
 namespace Icicle.Core;
 
-/// <summary>Per-entity component overrides targeting a relative <c>Scene Id</c> path within a Scene Instance or Scene Variant.</summary>
-public sealed class SceneEntityOverride
-{
-    public static SceneEntityOverride Empty { get; } = new(null, null, null);
-
-    public IReadOnlyDictionary<string, JsonNode?> Set { get; }
-    public IReadOnlyDictionary<string, JsonNode?> Add { get; }
-    public IReadOnlyList<string> Remove { get; }
-    public bool IsEmpty => Set.Count == 0 && Add.Count == 0 && Remove.Count == 0;
-
-    public SceneEntityOverride(
-        IReadOnlyDictionary<string, JsonNode?>? set = null,
-        IReadOnlyDictionary<string, JsonNode?>? add = null,
-        IReadOnlyList<string>? remove = null)
-    {
-        var setMap = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
-        if (set is not null)
-        {
-            foreach (var (k, v) in set.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-            {
-                if (string.IsNullOrEmpty(k)) continue;
-                var cloned = SceneOverrides.CanonicalCloneNonNull(v);
-                if (cloned is JsonObject obj && obj.Count == 0) continue;
-                setMap[k] = cloned;
-            }
-        }
-        Set = setMap;
-
-        var addMap = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
-        if (add is not null)
-        {
-            foreach (var (k, v) in add.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-            {
-                if (string.IsNullOrEmpty(k)) continue;
-                addMap[k] = SceneOverrides.CanonicalCloneNonNull(v ?? new JsonObject());
-            }
-        }
-        Add = addMap;
-
-        var remSet = new SortedSet<string>(StringComparer.Ordinal);
-        if (remove is not null)
-        {
-            foreach (var cid in remove)
-            {
-                if (!string.IsNullOrEmpty(cid)) remSet.Add(cid);
-            }
-        }
-        Remove = remSet.Count == 0 ? [] : [.. remSet];
-    }
-
-    public JsonObject ToJson()
-    {
-        var obj = new JsonObject();
-        if (Set.Count > 0)
-        {
-            var setObj = new JsonObject();
-            foreach (var (k, v) in Set.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-                setObj[k] = SceneOverrides.CanonicalCloneNonNull(v);
-            obj["set"] = setObj;
-        }
-        if (Add.Count > 0)
-        {
-            var addObj = new JsonObject();
-            foreach (var (k, v) in Add.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-                addObj[k] = SceneOverrides.CanonicalCloneNonNull(v);
-            obj["add"] = addObj;
-        }
-        if (Remove.Count > 0)
-            obj["remove"] = JsonUtil.StringArray(Remove);
-        return obj;
-    }
-
-    public static SceneEntityOverride FromJson(JsonNode? json, string path = "overrides.entities")
-    {
-        if (json is not JsonObject obj)
-            throw new SceneError(path, "must be an object");
-
-        foreach (var (k, _) in obj)
-        {
-            if (k is not ("set" or "add" or "remove"))
-                throw new SceneError($"{path}.{k}", "is not a valid entity override section");
-        }
-
-        Dictionary<string, JsonNode?>? set = null;
-        if (obj.TryGetPropertyValue("set", out var setNode) && setNode is not null)
-        {
-            if (setNode is not JsonObject setObj)
-                throw new SceneError($"{path}.set", "must be an object");
-            set = new Dictionary<string, JsonNode?>(setObj.Count, StringComparer.Ordinal);
-            foreach (var (cid, val) in setObj)
-                set[cid] = val?.DeepClone();
-        }
-
-        Dictionary<string, JsonNode?>? add = null;
-        if (obj.TryGetPropertyValue("add", out var addNode) && addNode is not null)
-        {
-            if (addNode is not JsonObject addObj)
-                throw new SceneError($"{path}.add", "must be an object");
-            add = new Dictionary<string, JsonNode?>(addObj.Count, StringComparer.Ordinal);
-            foreach (var (cid, val) in addObj)
-                add[cid] = val?.DeepClone() ?? new JsonObject();
-        }
-
-        List<string>? remove = null;
-        if (obj.TryGetPropertyValue("remove", out var remNode) && remNode is not null)
-        {
-            if (remNode is not JsonArray remArr)
-                throw new SceneError($"{path}.remove", "must be an array of Component ids");
-            remove = new List<string>(remArr.Count);
-            for (var i = 0; i < remArr.Count; i++)
-            {
-                if (!JsonSchemaValidator.TryGetString(remArr[i], out var cid) || cid.Length == 0)
-                    throw new SceneError($"{path}.remove[{i}]", "must be a Component id");
-                remove.Add(cid);
-            }
-        }
-
-        return new SceneEntityOverride(set, add, remove);
-    }
-}
-
 /// <summary>An extra Entity added by <see cref="SceneOverrideSet"/> under a Scene Instance or Scene Variant.</summary>
 public sealed class SceneAddedEntity
 {
@@ -142,6 +21,9 @@ public sealed class SceneAddedEntity
             ? new JsonObject()
             : (JsonObject)SceneOverrides.CanonicalCloneNonNull(components)!;
     }
+
+    /// <summary>The entry that gives an Entity without Components the ones of this Entity.</summary>
+    internal SceneEntityOverride AsEntry() => new(add: Components.ToDictionary(static kv => kv.Key, static kv => kv.Value));
 
     public JsonObject ToJson()
     {
@@ -492,7 +374,7 @@ public static partial class SceneOverrides
     }
 
     /// <summary>Produces a full default JSON representation of a POD Component (respecting XOR default masks).</summary>
-    private static JsonObject EncodeDefaultComponent(World world, ComponentDefinition component)
+    internal static JsonObject EncodeDefaultComponent(World world, ComponentDefinition component)
     {
         var obj = new JsonObject();
         if (component.IsObject || component.IsTag) return obj;
@@ -762,9 +644,11 @@ public static partial class SceneOverrides
     /// <summary>
     /// Merges <paramref name="outer"/> on top of <paramref name="inner"/> deterministically (outer wins). An outer entry
     /// reaches an inner added Entity at the path it lands at in <paramref name="innerPaths"/> (the inner set's paths), and
-    /// at no other path.
+    /// at no other path. An outer entry that its Entity can never take throws <see cref="SceneError"/> at
+    /// <paramref name="outerEntities"/> and its path.
     /// </summary>
-    internal static SceneOverrideSet Merge(IRegistry registry, SceneOverrideSet inner, SceneOverrideSet outer, ScenePathMap innerPaths)
+    internal static SceneOverrideSet Merge(
+        IRegistry registry, SceneOverrideSet inner, SceneOverrideSet outer, ScenePathMap innerPaths, string outerEntities = "overrides.entities.")
     {
         if (inner.IsEmpty) return outer;
         if (outer.IsEmpty) return inner;
@@ -772,12 +656,20 @@ public static partial class SceneOverrides
         var compById = BuildComponentMap(registry);
         var versions = new Dictionary<string, int>(StringComparer.Ordinal);
 
-        JsonNode? MigrateToCurrent(string cid, JsonNode? value, IReadOnlyDictionary<string, int> sourceVers)
+        SceneEntityOverride Current(SceneEntityOverride entry, SceneOverrideSet of)
         {
-            if (!compById.TryGetValue(cid, out var c)) return value?.DeepClone();
-            var from = sourceVers.TryGetValue(cid, out var v) ? v : c.Version;
-            versions[cid] = c.Version;
-            return ValueCodec.Migrate(from, c.Version, c.Migrations, value);
+            foreach (var id in entry.Set.Keys.Concat(entry.Add.Keys))
+            {
+                if (compById.TryGetValue(id, out var c)) versions[id] = c.Version;
+            }
+            return entry.Migrated(compById, of.Versions);
+        }
+
+        JsonObject ComponentsOf(SceneAddedEntity added, SceneOverrideSet of)
+        {
+            var comps = new JsonObject();
+            foreach (var (id, value) in Current(added.AsEntry(), of).Add) comps[id] = value?.DeepClone();
+            return comps;
         }
 
         // Removed entities = union of inner + outer (excluding inner-only added entities cancelled by outer).
@@ -855,114 +747,31 @@ public static partial class SceneOverrides
         {
             var ia = inner.AddedEntities[i];
             if (removedInnerAdded.Contains(ia.Id) || outerAddedIds.Contains(ia.Id)) continue;
-            var comps = new JsonObject();
-            foreach (var (cid, val) in ia.Components)
-                comps[cid] = MigrateToCurrent(cid, val, inner.Versions);
-
+            var comps = ComponentsOf(ia, inner);
             if (outer.Entities.TryGetValue(innerAddedPaths[i], out var outerOnAdded))
             {
                 consumedOuterEntities.Add(innerAddedPaths[i]);
-                foreach (var cid in outerOnAdded.Remove) comps.Remove(cid);
-                foreach (var (cid, val) in outerOnAdded.Add)
-                    comps[cid] = MigrateToCurrent(cid, val, outer.Versions);
-                foreach (var (cid, patch) in outerOnAdded.Set)
-                {
-                    var migratedPatch = MigrateToCurrent(cid, patch, outer.Versions);
-                    comps[cid] = MergePatchWithIndexedArrays(comps[cid], migratedPatch);
-                }
+                Current(outerOnAdded, outer).ApplyTo(comps, compById, world: null, outerEntities + innerAddedPaths[i]);
             }
             addedList.Add(new SceneAddedEntity(ia.Id, ia.Parent, comps));
         }
 
         foreach (var oa in outer.AddedEntities)
-        {
-            var comps = new JsonObject();
-            foreach (var (cid, val) in oa.Components)
-                comps[cid] = MigrateToCurrent(cid, val, outer.Versions);
-            addedList.Add(new SceneAddedEntity(oa.Id, oa.Parent, comps));
-        }
+            addedList.Add(new SceneAddedEntity(oa.Id, oa.Parent, ComponentsOf(oa, outer)));
 
         // Merge per-entity overrides.
         var entities = new Dictionary<string, SceneEntityOverride>(StringComparer.Ordinal);
-        var allPaths = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (var p in inner.Entities.Keys)
+        foreach (var (p, entry) in inner.Entities)
         {
-            if (!IsRemovedByOuter(p)) allPaths.Add(p);
+            if (!IsRemovedByOuter(p)) entities[p] = Current(entry, inner);
         }
-        foreach (var p in outer.Entities.Keys)
+        foreach (var (p, entry) in outer.Entities)
         {
-            if (!consumedOuterEntities.Contains(p)) allPaths.Add(p);
-        }
-
-        foreach (var targetPath in allPaths)
-        {
-            SceneEntityOverride? inOv = null;
-            SceneEntityOverride? outOv = null;
-            var hasIn = !IsRemovedByOuter(targetPath) && inner.Entities.TryGetValue(targetPath, out inOv);
-            var hasOut = !consumedOuterEntities.Contains(targetPath) && outer.Entities.TryGetValue(targetPath, out outOv);
-
-            if (!hasOut)
-            {
-                var migratedSet = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
-                foreach (var (cid, val) in inOv!.Set) migratedSet[cid] = MigrateToCurrent(cid, val, inner.Versions);
-                var migratedAdd = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
-                foreach (var (cid, val) in inOv.Add) migratedAdd[cid] = MigrateToCurrent(cid, val, inner.Versions);
-                entities[targetPath] = new SceneEntityOverride(migratedSet, migratedAdd, inOv.Remove);
-                continue;
-            }
-            if (!hasIn)
-            {
-                var migratedSet = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
-                foreach (var (cid, val) in outOv!.Set) migratedSet[cid] = MigrateToCurrent(cid, val, outer.Versions);
-                var migratedAdd = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
-                foreach (var (cid, val) in outOv.Add) migratedAdd[cid] = MigrateToCurrent(cid, val, outer.Versions);
-                entities[targetPath] = new SceneEntityOverride(migratedSet, migratedAdd, outOv.Remove);
-                continue;
-            }
-
-            var outRem = new HashSet<string>(outOv!.Remove, StringComparer.Ordinal);
-            var mergedRem = new SortedSet<string>(inOv!.Remove, StringComparer.Ordinal);
-            foreach (var cid in outOv.Add.Keys) mergedRem.Remove(cid);
-            foreach (var cid in outOv.Remove) mergedRem.Add(cid);
-
-            var mergedAdd = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
-            foreach (var (cid, val) in inOv.Add)
-            {
-                if (outRem.Contains(cid))
-                {
-                    mergedRem.Remove(cid); // inner added it, outer removed it -> net no-op on base
-                    continue;
-                }
-                mergedAdd[cid] = MigrateToCurrent(cid, val, inner.Versions);
-            }
-            foreach (var (cid, val) in outOv.Add)
-                mergedAdd[cid] = MigrateToCurrent(cid, val, outer.Versions);
-
-            var mergedSet = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
-            foreach (var (cid, val) in inOv.Set)
-            {
-                if (outRem.Contains(cid) || outOv.Add.ContainsKey(cid)) continue;
-                mergedSet[cid] = MigrateToCurrent(cid, val, inner.Versions);
-            }
-            foreach (var (cid, patch) in outOv.Set)
-            {
-                var migratedPatch = MigrateToCurrent(cid, patch, outer.Versions);
-                if (mergedAdd.TryGetValue(cid, out var addedBase))
-                {
-                    mergedAdd[cid] = MergePatchWithIndexedArrays(addedBase, migratedPatch);
-                }
-                else if (mergedSet.TryGetValue(cid, out var innerPatch))
-                {
-                    mergedSet[cid] = MergePatchWithIndexedArrays(innerPatch, migratedPatch);
-                }
-                else
-                {
-                    mergedSet[cid] = migratedPatch;
-                }
-            }
-
-            var combined = new SceneEntityOverride(mergedSet, mergedAdd, [.. mergedRem]);
-            if (!combined.IsEmpty) entities[targetPath] = combined;
+            if (consumedOuterEntities.Contains(p)) continue;
+            var over = Current(entry, outer);
+            entities[p] = entities.TryGetValue(p, out var under)
+                ? under.Then(over, compById, id => innerPaths.Find(p)?.Components.ContainsKey(id) != false, outerEntities + p)
+                : over;
         }
 
         return new SceneOverrideSet(versions, entities, [.. removed], addedList);
@@ -1052,20 +861,12 @@ public static partial class SceneOverrides
             else if (!removedSet.Contains(inside.Owner)) SliceOf(inside.Owner).Removed.Add(inside.Inner);
         }
 
-        JsonNode? MigrateOverrideValue(string cid, JsonNode? rawVal)
-        {
-            var c = compById[cid];
-            var fromVer = overrides.Versions.TryGetValue(cid, out var v) ? v : c.Version;
-            outVersions[cid] = c.Version;
-            return ValueCodec.Migrate(fromVer, c.Version, c.Migrations, rawVal);
-        }
-
         // Step 3: Apply per-entity overrides (direct onto base entities, or fold into nested SceneInstances).
         foreach (var (targetPath, ov) in overrides.Entities)
         {
             if (removedSet.Contains(targetPath)) continue;
             if (baseIndexById.TryGetValue(targetPath, out var idx))
-                ApplyEntityOverrideInPlace(world, compById, baseComps[idx], ov, MigrateOverrideValue, outVersions, $"{path}.entities.{targetPath}");
+                ov.Migrated(compById, overrides.Versions).ApplyTo(baseComps[idx], compById, world, $"{path}.entities.{targetPath}");
             else if (paths.OuterOwner(targetPath) is not { } inside)
                 staleTargets?.Add(targetPath);
             else if (!removedSet.Contains(inside.Owner))
@@ -1126,19 +927,8 @@ public static partial class SceneOverrides
         foreach (var (added, _) in localAdded)
         {
             var comps = new JsonObject();
-            foreach (var (cid, rawVal) in added.Components)
-            {
-                var c = compById[cid];
-                var migrated = MigrateOverrideValue(cid, rawVal);
-                comps[cid] = c.IsObject || c.IsTag
-                    ? migrated
-                    : MergePatchWithIndexedArrays(EncodeDefaultComponent(world, c), migrated);
-            }
-            if (!string.IsNullOrEmpty(added.Parent))
-            {
-                comps[CoreComponents.ChildOf.Id] = new JsonObject { ["parent"] = added.Parent };
-                outVersions[CoreComponents.ChildOf.Id] = CoreComponents.ChildOf.Version;
-            }
+            added.AsEntry().Migrated(compById, overrides.Versions).ApplyTo(comps, compById, world, path);
+            if (!string.IsNullOrEmpty(added.Parent)) comps[CoreComponents.ChildOf.Id] = new JsonObject { ["parent"] = added.Parent };
             addedComps[added.Id] = comps;
         }
 
@@ -1164,45 +954,24 @@ public static partial class SceneOverrides
 
             var outerSlice = new SceneOverrideSet(sliceVersions, slice.Entities, slice.Removed, slice.Added);
             var innerPaths = ScenePathMap.OfScene(world, SceneRefOf(comps), existingInner, $"{at}.{SceneComponents.SceneInstance.Id}.scene");
-            var merged = Merge(world.Registry, existingInner, outerSlice, innerPaths);
-            if (!merged.IsEmpty)
-            {
-                comps[SceneComponents.SceneOverrides.Id] = merged.ToJson();
-                outVersions[SceneComponents.SceneOverrides.Id] = SceneComponents.SceneOverrides.Version;
-            }
-            else
-            {
-                comps.Remove(SceneComponents.SceneOverrides.Id);
-            }
+            var merged = Merge(world.Registry, existingInner, outerSlice, innerPaths, $"{path}.entities.{instId}/");
+            if (merged.IsEmpty) comps.Remove(SceneComponents.SceneOverrides.Id);
+            else comps[SceneComponents.SceneOverrides.Id] = merged.ToJson();
         }
 
         // Step 5: Assemble final entities list, rewriting dangling EntityRefs pointing to removed entities -> "".
         var outEntities = new JsonArray();
+        void Emit(string id, JsonObject comps)
+        {
+            if (removedSet.Count > 0) ClearRemovedEntityRefs(compById, comps, removedSet);
+            foreach (var (cid, _) in comps) outVersions[cid] = compById[cid].Version;
+            outEntities.Add((JsonNode?)new JsonObject { ["id"] = id, ["components"] = comps });
+        }
         for (var i = 0; i < baseIds.Count; i++)
         {
-            var id = baseIds[i];
-            if (removedSet.Contains(id)) continue;
-            var comps = baseComps[i];
-            if (removedSet.Count > 0)
-                ClearRemovedEntityRefs(compById, comps, removedSet);
-            outEntities.Add((JsonNode?)new JsonObject
-            {
-                ["id"] = id,
-                ["components"] = comps,
-            });
+            if (!removedSet.Contains(baseIds[i])) Emit(baseIds[i], baseComps[i]);
         }
-
-        foreach (var (added, _) in localAdded)
-        {
-            var comps = addedComps[added.Id];
-            if (removedSet.Count > 0)
-                ClearRemovedEntityRefs(compById, comps, removedSet);
-            outEntities.Add((JsonNode?)new JsonObject
-            {
-                ["id"] = added.Id,
-                ["components"] = comps,
-            });
-        }
+        foreach (var (added, _) in localAdded) Emit(added.Id, addedComps[added.Id]);
 
         var outCompVers = new JsonObject();
         foreach (var (k, v) in outVersions.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
@@ -1211,88 +980,6 @@ public static partial class SceneOverrides
         doc["components"] = outCompVers;
         doc["entities"] = outEntities;
         return doc;
-    }
-
-    internal static void ApplyEntityOverrideInPlace(
-        World world,
-        IReadOnlyDictionary<string, ComponentDefinition> compById,
-        JsonObject comps,
-        SceneEntityOverride ov,
-        Func<string, JsonNode?, JsonNode?> migrateOverride,
-        Dictionary<string, int> outVersions,
-        string path)
-    {
-        var removeSet = new HashSet<string>(ov.Remove, StringComparer.Ordinal);
-
-        // Compute final kept component set to validate RequiredBy constraints fail-closed.
-        var keptIds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (cid, _) in comps)
-        {
-            if (!removeSet.Contains(cid)) keptIds.Add(cid);
-        }
-        foreach (var cid in ov.Add.Keys) keptIds.Add(cid);
-
-        if (removeSet.Count > 0)
-        {
-            foreach (var keptId in keptIds)
-            {
-                if (!compById.TryGetValue(keptId, out var keptComp)) continue;
-                foreach (var req in ValueCodec.RequiredBy(keptComp))
-                {
-                    if (removeSet.Contains(req.Id))
-                    {
-                        throw new SceneError(
-                            $"{path}.remove",
-                            $"cannot remove \"{req.Id}\" because \"{keptComp.Id}\" requires it");
-                    }
-                }
-            }
-            foreach (var cid in ov.Remove) comps.Remove(cid);
-        }
-
-        // Compute implicitly present required components (which SaveScene omits when all-default).
-        var implicitRequired = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var keptId in keptIds)
-        {
-            if (!compById.TryGetValue(keptId, out var keptComp)) continue;
-            foreach (var req in ValueCodec.RequiredBy(keptComp)) implicitRequired.Add(req.Id);
-        }
-
-        foreach (var (cid, patchNode) in ov.Set)
-        {
-            var c = compById[cid];
-            var hasExplicit = comps.TryGetPropertyValue(cid, out var baseNode);
-            if (!hasExplicit && !implicitRequired.Contains(cid))
-                throw new SceneError($"{path}.set.{cid}", $"target does not have Component \"{cid}\"");
-
-            var migratedPatch = migrateOverride(cid, patchNode);
-            if (c.IsObject)
-            {
-                comps[cid] = migratedPatch;
-            }
-            else if (c.IsTag)
-            {
-                comps[cid] = new JsonObject();
-            }
-            else
-            {
-                // Expand schema defaults before merging so indexed array patches work on default-omitted fields.
-                var fullBase = MergePatchWithIndexedArrays(EncodeDefaultComponent(world, c), baseNode);
-                var merged = MergePatchWithIndexedArrays(fullBase, migratedPatch);
-                comps[cid] = merged;
-            }
-            outVersions[cid] = c.Version;
-        }
-
-        foreach (var (cid, addNode) in ov.Add)
-        {
-            var c = compById[cid];
-            var migrated = migrateOverride(cid, addNode);
-            comps[cid] = c.IsObject || c.IsTag
-                ? migrated
-                : MergePatchWithIndexedArrays(EncodeDefaultComponent(world, c), migrated);
-            outVersions[cid] = c.Version;
-        }
     }
 
     private static void ClearRemovedEntityRefs(
@@ -1501,6 +1188,14 @@ public static partial class SceneOverrides
         var assets = AssetStore.Of(world);
         var compById = BuildComponentMap(world.Registry);
 
+        var hasArch = world.TryLocate(entity, out var entityArch, out _, out _);
+        bool HasNow(ComponentDefinition c) => hasArch && entityArch!.Has(c);
+        ComponentDefinition[] touched = [.. touchedComponents.Where(static c => !IsForbiddenComponent(c))];
+
+        // The World keeps what a removed Component required, so below, a Component that was only there because of that one is
+        // recorded on its own.
+        HashSet<string> Implied(IEnumerable<string> listed) => SceneEntityOverride.Implied(compById, listed);
+
         if (baseEntity is { InBase: false })
         {
             var nextAdded = new List<SceneAddedEntity>(currentRootOv.AddedEntities.Count);
@@ -1514,11 +1209,12 @@ public static partial class SceneOverrides
                     continue;
                 }
                 var comps = (JsonObject)added.Components.DeepClone();
-                foreach (var c in touchedComponents)
+                string[] given = [.. comps.Select(static kv => kv.Key)];
+                var gone = touched.Where(c => !HasNow(c)).Select(static c => c.Id);
+                foreach (var id in Implied(given).Except(Implied(given.Except(gone)))) comps[id] = new JsonObject();
+                foreach (var c in touched)
                 {
-                    if (IsForbiddenComponent(c)) continue;
-                    var hasNow = world.TryLocate(entity, out var arch, out _, out _) && arch.Has(c);
-                    if (!hasNow)
+                    if (!HasNow(c))
                     {
                         comps.Remove(c.Id);
                     }
@@ -1542,17 +1238,36 @@ public static partial class SceneOverrides
         var addMap = new Dictionary<string, JsonNode?>(existingEntOv.Add, StringComparer.Ordinal);
         var remSet = new SortedSet<string>(existingEntOv.Remove, StringComparer.Ordinal);
 
-        var hasArch = world.TryLocate(entity, out var entityArch, out _, out _);
-        foreach (var c in touchedComponents)
+        List<string> listed = baseEntity is null ? [] : [.. baseEntity.Components.Select(static kv => kv.Key)];
+        var implied = Implied(listed);
+        foreach (var c in touched)
         {
-            if (IsForbiddenComponent(c)) continue;
-            var hasNow = hasArch && entityArch!.Has(c);
-            var inBaseExplicit = baseEntity is { InBase: true } && baseEntity.Components.ContainsKey(c.Id);
-            var inBase = baseEntity is { InBase: true } && baseEntity.Defines(c.Id);
+            remSet.Remove(c.Id);
+            if (HasNow(c)) continue;
+            setMap.Remove(c.Id);
+            addMap.Remove(c.Id);
+            if (listed.Contains(c.Id) || implied.Contains(c.Id)) remSet.Add(c.Id);
+        }
 
-            if (hasNow && inBase)
+        var stillImplied = Implied(listed.Except(remSet));
+        foreach (var id in implied.Except(remSet))
+        {
+            if (stillImplied.Contains(id))
             {
-                remSet.Remove(c.Id);
+                if (addMap.Remove(id, out var value)) setMap[id] = value;
+            }
+            else if (!addMap.ContainsKey(id))
+            {
+                addMap[id] = setMap.Remove(id, out var patch) ? patch : new JsonObject();
+                nextVersions.TryAdd(id, compById[id].Version);
+            }
+        }
+
+        foreach (var c in touched.Where(HasNow))
+        {
+            var inBaseExplicit = listed.Contains(c.Id);
+            if (inBaseExplicit || stillImplied.Contains(c.Id))
+            {
                 addMap.Remove(c.Id);
                 var rawNow = world.GetRaw(entity, c);
                 if (c.IsTag)
@@ -1593,24 +1308,11 @@ public static partial class SceneOverrides
                     }
                 }
             }
-            else if (hasNow && !inBase)
-            {
-                remSet.Remove(c.Id);
-                setMap.Remove(c.Id);
-                addMap[c.Id] = EncodeComponentForSceneOverrideAdd(world, c, world.GetRaw(entity, c), member.DirectOwner, $"{errorPath}.{c.Id}");
-                nextVersions[c.Id] = c.Version;
-            }
-            else if (!hasNow && inBase)
-            {
-                setMap.Remove(c.Id);
-                addMap.Remove(c.Id);
-                remSet.Add(c.Id);
-            }
             else
             {
                 setMap.Remove(c.Id);
-                addMap.Remove(c.Id);
-                remSet.Remove(c.Id);
+                addMap[c.Id] = EncodeComponentForSceneOverrideAdd(world, c, world.GetRaw(entity, c), member.DirectOwner, $"{errorPath}.{c.Id}");
+                nextVersions[c.Id] = c.Version;
             }
         }
 
@@ -1710,7 +1412,7 @@ public static partial class SceneOverrides
 
         var innerPaths = ScenePathMap.OfScene(world, owner is null ? null : SceneRefOf(owner.Components), innerOv, ownerRelPath);
         var outerSlice = new SceneOverrideSet(rootOv.Versions, subEntities, subRemoved, subAdded);
-        return Merge(world.Registry, innerOv, outerSlice, innerPaths);
+        return Merge(world.Registry, innerOv, outerSlice, innerPaths, $"overrides.entities.{prefix}");
     }
 
     private static JsonObject BuildCanonicalFullBasePod(
@@ -1982,38 +1684,18 @@ public static partial class SceneOverrides
             new SceneOverrideSet(overrides.Versions, remEntities, remRemoved, remAdded));
     }
 
-    private static bool IsImplicitlyRequiredByAdd(
-        IReadOnlyDictionary<string, ComponentDefinition> compById,
-        SceneEntityOverride? entityOv,
-        string componentId)
-    {
-        if (entityOv is not { Add.Count: > 0 }) return false;
-        foreach (var addCid in entityOv.Add.Keys)
-        {
-            if (!compById.TryGetValue(addCid, out var addedComp)) continue;
-            foreach (var req in ValueCodec.RequiredBy(addedComp))
-            {
-                if (string.Equals(req.Id, componentId, StringComparison.Ordinal))
-                    return true;
-            }
-        }
-        return false;
-    }
-
-    /// <summary>Restores <paramref name="c"/> on a live derived entity to match base + <paramref name="remainingEntityOv"/> in-place.</summary>
+    /// <summary>
+    /// Gives a live derived Entity the value <paramref name="target"/> lists for <paramref name="c"/>, or takes
+    /// <paramref name="c"/> off when it lists none.
+    /// </summary>
     private static void RestoreDerivedComponentInPlace(
-        World world,
-        Entity targetEntity,
-        SceneMemberRecord member,
-        ComponentDefinition c,
-        ScenePath? baseEntity,
-        SceneEntityOverride? remainingEntityOv,
-        string path)
+        World world, Entity targetEntity, SceneMemberRecord member, ComponentDefinition c, JsonObject target, string path)
     {
-        var assets = AssetStore.Of(world);
-        var compById = BuildComponentMap(world.Registry);
-        var inBaseExplicit = baseEntity is { InBase: true } && baseEntity.Components.ContainsKey(c.Id);
-        var inBase = (baseEntity is { InBase: true } && baseEntity.Defines(c.Id)) || IsImplicitlyRequiredByAdd(compById, remainingEntityOv, c.Id);
+        if (!target.TryGetPropertyValue(c.Id, out var targetJson))
+        {
+            world.Remove(targetEntity, c);
+            return;
+        }
 
         var ledger = SceneInstanceLedger.For(world);
         object ResolveSceneEntity(JsonNode? raw, string at)
@@ -2029,46 +1711,6 @@ public static partial class SceneOverrides
             return found ?? Entity.None;
         }
 
-        if (remainingEntityOv is not null && remainingEntityOv.Remove.Contains(c.Id, StringComparer.Ordinal))
-        {
-            world.Remove(targetEntity, c);
-            return;
-        }
-
-        JsonNode? targetJson = null;
-        if (remainingEntityOv is not null && remainingEntityOv.Add.TryGetValue(c.Id, out var remAddVal))
-        {
-            targetJson = c.IsObject || c.IsTag
-                ? remAddVal
-                : MergePatchWithIndexedArrays(EncodeDefaultComponent(world, c), remAddVal);
-        }
-        else if (inBase)
-        {
-            var baseNode = inBaseExplicit ? baseEntity!.Components[c.Id] : null;
-            if (c.IsTag)
-            {
-                targetJson = new JsonObject();
-            }
-            else if (c.IsObject)
-            {
-                targetJson = remainingEntityOv is not null && remainingEntityOv.Set.TryGetValue(c.Id, out var remSetObj)
-                    ? remSetObj
-                    : baseNode;
-            }
-            else
-            {
-                var baseFull = BuildCanonicalFullBasePod(world, assets, compById, c, baseNode, path);
-                targetJson = remainingEntityOv is not null && remainingEntityOv.Set.TryGetValue(c.Id, out var remSetPod)
-                    ? MergePatchWithIndexedArrays(baseFull, remSetPod)
-                    : baseFull;
-            }
-        }
-        else
-        {
-            world.Remove(targetEntity, c);
-            return;
-        }
-
         if (c.IsTag)
         {
             world.Insert(targetEntity, c.Init());
@@ -2082,7 +1724,7 @@ public static partial class SceneOverrides
             var lazyCanonical = AssetStore.Of(world) is { } lazyAssets ? (Func<string, string>)lazyAssets.CanonicalRef : null;
             var decoded = ValueCodec.DecodeFields(
                 c.Schema,
-                targetJson,
+                BuildCanonicalFullBasePod(world, AssetStore.Of(world), BuildComponentMap(world.Registry), c, targetJson, path),
                 path,
                 ResolveSceneEntity,
                 (aNode, at, kind) =>

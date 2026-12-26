@@ -6,14 +6,14 @@ using Icicle.Gpu;
 
 namespace Icicle.Host.Native;
 
-/// <summary>Owns a started headless <see cref="Core.App"/>, its optional Roslyn revision, its <see cref="OpenedLaunch"/>, and the <see cref="IGpuDevice"/> it borrowed.</summary>
-public sealed class StartedHeadlessApp : IAsyncDisposable
+/// <summary>Owns a headless <see cref="Core.App"/>, its optional Roslyn revision, its <see cref="OpenedLaunch"/>, and the <see cref="IGpuDevice"/> it borrowed.</summary>
+public sealed class HeadlessApp : IAsyncDisposable
 {
     private readonly OpenedLaunch _launch;
     private readonly Func<Task<IGpuDevice>?> _takeLentDevice;
     private int _disposed;
 
-    internal StartedHeadlessApp(
+    internal HeadlessApp(
         App app,
         LoadedGameRevision? revision,
         OpenedLaunch launch,
@@ -78,10 +78,16 @@ internal sealed record AppStart
     /// <summary>Lets an Edit-mode Game App on loose assets assign Asset Ids.</summary>
     public bool AssignIds { get; init; }
 
+    /// <summary>Whether a Game App on loose assets takes up what other programs change in them.</summary>
+    public bool WatchAssets { get; init; }
+
     public LentHostOptions? Lent { get; init; }
 
     /// <summary>Runs once the App has started; a failure aborts the start.</summary>
     public Func<App, Task>? Adopt { get; init; }
+
+    /// <summary>Leaves the App built but not started, so no Plugin touches a GPU.</summary>
+    public bool BuildOnly { get; init; }
 }
 
 /// <summary>
@@ -137,7 +143,14 @@ public sealed class OpenedLaunch : IDisposable
         request.ExecutorMode ?? WorkerThreads.ModeFor(request.Threads) ?? ExecutorMode.Single;
 
     /// <summary>Opens <paramref name="request"/> and starts one App from it, with its start Scene and a GPU device of its own; the handle releases all of them.</summary>
-    public static async Task<StartedHeadlessApp> StartAsync(AppLaunchInputs request, CancellationToken cancellationToken = default)
+    public static Task<HeadlessApp> StartAsync(AppLaunchInputs request, CancellationToken cancellationToken = default) =>
+        OpenAppAsync(request, buildOnly: false, cancellationToken);
+
+    /// <summary>Opens <paramref name="request"/> and builds the App <see cref="StartAsync"/> would start: the same Plugins and Registry, but no start, no Scene and no GPU.</summary>
+    public static Task<HeadlessApp> BuildAsync(AppLaunchInputs request, CancellationToken cancellationToken = default) =>
+        OpenAppAsync(request, buildOnly: true, cancellationToken);
+
+    private static async Task<HeadlessApp> OpenAppAsync(AppLaunchInputs request, bool buildOnly, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         var gpuGate = new Lock();
@@ -173,9 +186,10 @@ public sealed class OpenedLaunch : IDisposable
             var (app, revision) = await launch.StartAppAsync(new AppStart
             {
                 GpuDevice = GetGpuDeviceAsync,
+                BuildOnly = buildOnly,
                 Adopt = started => opened.LoadStartSceneAsync(started, request.ScenePath, cancellationToken),
             }, cancellationToken).ConfigureAwait(false);
-            var handle = new StartedHeadlessApp(app, revision, launch, TakeLentDevice);
+            var handle = new HeadlessApp(app, revision, launch, TakeLentDevice);
             launch = null;
             return handle;
         }
@@ -317,7 +331,7 @@ public sealed class OpenedLaunch : IDisposable
             });
 
             List<PluginRef> plugins = [InspectionPlugin.Instance, StoragePlugin.Instance];
-            if (game && AssetPlugin() is { } assets)
+            if (game && AssetPlugin(start.WatchAssets) is { } assets)
                 plugins.Add(assets);
             plugins.Add(PluginRef.From(plugin));
             if (game && _request.ExtraPlugins is { Count: > 0 } extras)
@@ -333,6 +347,8 @@ public sealed class OpenedLaunch : IDisposable
                 Mode: mode,
                 EcsPreference: game && _request.EcsPreference));
             revision?.LogWarnings(app);
+            if (start.BuildOnly)
+                return (app, revision);
             await app.StartAsync(ct).ConfigureAwait(false);
             if (start.Adopt is not null)
                 await start.Adopt(app).ConfigureAwait(false);
@@ -444,12 +460,12 @@ public sealed class OpenedLaunch : IDisposable
             ? _packSet.CreateHostFiles()
             : null);
 
-    private PluginRef? AssetPlugin()
+    private PluginRef? AssetPlugin(bool watch)
     {
         if (_mounts is not { Count: > 0 })
             return null;
         if (!Baked)
-            return AssetDirectoryPlugin.Create(_mounts);
+            return AssetDirectoryPlugin.Create(_mounts, watch);
         if (ContentExcluded)
             return new PluginDefinition(ContentDirectoryPlugin.PluginName);
         return _packSet is not null

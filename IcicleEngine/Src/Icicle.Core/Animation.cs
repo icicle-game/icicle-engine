@@ -46,7 +46,8 @@ public readonly record struct AnimationControllerData(
     float Param4,
     float Param5,
     float Param6,
-    float Param7)
+    float Param7,
+    uint SetParams = 0u)
 {
     public static AnimationControllerData Default => new(0u, 1u, -1, -1, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f);
 
@@ -63,7 +64,8 @@ public readonly record struct AnimationControllerData(
         _ => throw new ArgumentOutOfRangeException(nameof(index)),
     };
 
-    public AnimationControllerData WithParam(int index, float value) => index switch
+    /// <summary>These values with parameter <paramref name="index"/> set, in <see cref="SetParams"/> too: a parameter set to 0 is 0, not its default.</summary>
+    public AnimationControllerData WithParam(int index, float value) => (index switch
     {
         0 => this with { Param0 = value },
         1 => this with { Param1 = value },
@@ -74,7 +76,19 @@ public readonly record struct AnimationControllerData(
         6 => this with { Param6 = value },
         7 => this with { Param7 = value },
         _ => throw new ArgumentOutOfRangeException(nameof(index)),
-    };
+    }) with { SetParams = SetParams | (1u << index) };
+
+    /// <summary>
+    /// The value parameter <paramref name="index"/> has in <paramref name="graph"/>: its default when nothing set it before
+    /// the first evaluation, which is while the controller is in no State of the graph.
+    /// </summary>
+    internal float ParamIn(AnimationGraph graph, int index)
+    {
+        var value = GetParam(index);
+        return value == 0f && (SetParams & (1u << index)) == 0u && (StateIndex < 0 || StateIndex >= graph.States.Count)
+            ? graph.Parameters[index].DefaultValue
+            : value;
+    }
 }
 
 public enum AnimationInterpolation
@@ -298,7 +312,9 @@ public static class AnimationComponents
         ("param4", FieldSchema.F32),
         ("param5", FieldSchema.F32),
         ("param6", FieldSchema.F32),
-        ("param7", FieldSchema.F32));
+        ("param7", FieldSchema.F32),
+        // One bit per parameter that has a value of its own before the first evaluation. Only a value of 0 needs it.
+        ("setParams", FieldSchema.U32));
 
     private static readonly int AcGraphOff = AnimationControllerSchema.GetField("graph").WordOffset;
     private static readonly int AcEnabledOff = AnimationControllerSchema.GetField("enabled").WordOffset;
@@ -311,6 +327,7 @@ public static class AnimationComponents
     private static readonly int AcTransTimeOff = AnimationControllerSchema.GetField("transitionTime").WordOffset;
     private static readonly int AcTransDurOff = AnimationControllerSchema.GetField("transitionDuration").WordOffset;
     private static readonly int AcParam0Off = AnimationControllerSchema.GetField("param0").WordOffset;
+    private static readonly int AcSetParamsOff = AnimationControllerSchema.GetField("setParams").WordOffset;
 
     public static ComponentDefinition<AnimationControllerData> AnimationController { get; } = ComponentDefinition.Define(
         "icicle.AnimationController",
@@ -331,7 +348,8 @@ public static class AnimationComponents
             BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 4]),
             BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 5]),
             BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 6]),
-            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 7])),
+            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 7]),
+            words[baseWord + AcSetParamsOff]),
         writeRow: static (Span<uint> words, int baseWord, in AnimationControllerData v) =>
         {
             words[baseWord + AcGraphOff] = v.Graph;
@@ -349,6 +367,7 @@ public static class AnimationComponents
             words[baseWord + AcParam0Off + 5] = FieldSchema.FloatToCanonicalBits(v.Param5);
             words[baseWord + AcParam0Off + 6] = FieldSchema.FloatToCanonicalBits(v.Param6);
             words[baseWord + AcParam0Off + 7] = FieldSchema.FloatToCanonicalBits(v.Param7);
+            words[baseWord + AcSetParamsOff] = v.SetParams;
         });
 
     private static readonly ComponentSchema AnimationLayersSchema = ComponentSchema.Create(
@@ -536,7 +555,10 @@ public static partial class AnimationCodec
     public static uint TargetId(string namePath) => Fnv1a.Hash32Value(namePath);
 
     /// <summary>Encodes an <see cref="AnimationClipData"/> into canonical <c>.anim</c> TOML text.</summary>
-    public static string ToToml(AnimationClipData clip)
+    public static string ToToml(AnimationClipData clip) => TomlEmitter.Emit(ToJson(clip), AnimTomlSchema);
+
+    /// <summary>The document a <c>.anim</c> file holds for <paramref name="clip"/>.</summary>
+    public static JsonObject ToJson(AnimationClipData clip)
     {
         var duration = clip.Duration ?? ComputeDuration(clip.Channels);
         var doc = new JsonObject { ["duration"] = ValueCodec.ShortestF32(duration) };
@@ -567,7 +589,7 @@ public static partial class AnimationCodec
         var sortedEvents = ValidateAndSortEvents(clip.Events, "<anim>");
         if (sortedEvents.Length > 0)
             doc["events"] = EventsToJsonArray(sortedEvents, omitDefaults: true);
-        return TomlEmitter.Emit(doc, AnimTomlSchema);
+        return doc;
     }
 
     public static AnimationClipData FromToml(string text, string path = "<anim>")
@@ -667,12 +689,14 @@ public static partial class AnimationCodec
         return outBytes;
     }
 
-    public static byte[] EncodeBinary(AnimationClip clip) =>
-        EncodeBinary(new AnimationClipData(
-            clip.Channels.Select(static c => new AnimationChannelData(c.Target, c.Path, c.Times, c.Values, c.Interpolation)).ToArray(),
-            clip.Duration,
-            clip.TargetPaths,
-            clip.Events.Count > 0 ? clip.Events : null));
+    public static byte[] EncodeBinary(AnimationClip clip) => EncodeBinary(DataOf(clip));
+
+    /// <summary>The authoring model of a decoded <paramref name="clip"/>.</summary>
+    public static AnimationClipData DataOf(AnimationClip clip) => new(
+        clip.Channels.Select(static c => new AnimationChannelData(c.Target, c.Path, c.Times, c.Values, c.Interpolation)).ToArray(),
+        clip.Duration,
+        clip.TargetPaths,
+        clip.Events.Count > 0 ? clip.Events : null);
 
     public static (string Component, string Field, int Start, int Stride, bool IsRotation, bool IsInteger) ResolvePropertyPath(
         IRegistry registry,
@@ -1078,7 +1102,6 @@ public static class PosePreview
     private sealed class Holder
     {
         public ActivePosePreview? Current;
-        public long Cursor;
     }
 
     private static readonly ConditionalWeakTable<World, Holder> Store = new();
@@ -1086,8 +1109,23 @@ public static class PosePreview
     public static ActivePosePreview? GetCurrent(World world) =>
         Store.TryGetValue(world, out var h) ? h.Current : null;
 
-    public static long GetCursor(World world) =>
-        Store.TryGetValue(world, out var h) ? h.Cursor : 0L;
+    /// <summary>The active preview while what it posed is still there.</summary>
+    internal static ActivePosePreview? GetLive(World world) =>
+        GetCurrent(world) is { } cur && IsLive(world, cur) ? cur : null;
+
+    internal static void RequireEditMode(App app)
+    {
+        if (app.Mode != AppMode.Edit)
+            throw new IcicleError(IcicleErrorCodes.BadState, "Pose previews run only in Edit Mode.");
+    }
+
+    /// <summary>The answer of a state method one can subscribe to: no updates while the state equals the one read with cursor <paramref name="since"/>.</summary>
+    internal static JsonObject StateSince(JsonNode? state, JsonNode? since)
+    {
+        var cursor = Fnv1a.Hash64(JsonUtil.ToCompactJson(state));
+        var seen = JsonSchemaValidator.TryGetString(since, out var s) && s == cursor;
+        return new JsonObject { ["cursor"] = cursor, ["updates"] = seen ? new JsonArray() : new JsonArray(state) };
+    }
 
     public static bool IsLive(World world, ActivePosePreview preview)
     {
@@ -1127,7 +1165,6 @@ public static class PosePreview
         prev.Pose?.End(world);
         prev.Expressions?.End(world);
         holder.Current = null;
-        holder.Cursor++;
     }
 
     public static void Repose(World world, Entity entity, PosePreviewLayer? pose, ExpressionPreviewLayer? expressions)
@@ -1140,11 +1177,7 @@ public static class PosePreview
             if (!ReferenceEquals(old.Expressions, expressions)) old.Expressions?.End(world);
             holder.Current = null;
         }
-        if (pose is null && expressions is null)
-        {
-            holder.Cursor++;
-            return;
-        }
+        if (pose is null && expressions is null) return;
 
         var written = new List<PreviewWrittenItem>();
         var targets = new HashSet<Entity>();
@@ -1182,7 +1215,6 @@ public static class PosePreview
         var isInstance = world.Get(entity, SceneComponents.SceneInstance) is not null;
         var spawn = isInstance && world.Get(entity, SceneComponents.SpawnedScene) is { } ss ? (uint)ss["spawn"]! : 0u;
         holder.Current = new ActivePosePreview(entity, isInstance, spawn, pose, expressions, [.. targets], written);
-        holder.Cursor++;
     }
 
     private static void PutBack(World world, IReadOnlyList<PreviewWrittenItem> written)
@@ -1213,29 +1245,31 @@ public static class PosePreview
         foreach (var ((e, c), rec) in snapshots) world.Insert(e, c, rec);
     }
 
-    /// <summary>Builds a <see cref="PosePreviewLayer"/> sampling <paramref name="clip"/> over <paramref name="root"/>'s subtree.</summary>
-    public static PosePreviewLayer CreateClipLayer(Entity root, string clipRef, AnimationClip clip, float time)
+    /// <summary>
+    /// The layer that samples <paramref name="clip"/> over the Animation Targets under <paramref name="root"/>, or null
+    /// when it drives no Component of theirs.
+    /// </summary>
+    public static PosePreviewLayer? CreateClipLayer(World world, Entity root, string clipRef, AnimationClip clip, float time)
     {
+        var targetsById = IndexTargets(world, root);
+        var posed = new Dictionary<(Entity Entity, ComponentDefinition Component), List<AnimationChannel>>();
+        foreach (var ch in clip.Channels)
+        {
+            if (!targetsById.TryGetValue(ch.Target, out var te) ||
+                world.Registry.GetEntry(ComponentDefinition.Kind, ch.Component)?.Value is not { } comp ||
+                world.Get(te, comp) is null)
+            {
+                continue;
+            }
+            if (!posed.TryGetValue((te, comp), out var list)) posed[(te, comp)] = list = [];
+            list.Add(ch);
+        }
+        if (posed.Count == 0) return null;
+
         return new PosePreviewLayer(clipRef, time, clip.Duration, (world, write) =>
         {
-            var targetsById = IndexTargets(world, root);
-            var grouped = new Dictionary<(Entity Entity, string CompId), List<AnimationChannel>>();
-            foreach (var ch in clip.Channels)
+            foreach (var ((te, comp), channels) in posed)
             {
-                if (!targetsById.TryGetValue(ch.Target, out var te)) continue;
-                var key = (te, ch.Component);
-                if (!grouped.TryGetValue(key, out var list))
-                {
-                    list = [];
-                    grouped[key] = list;
-                }
-                list.Add(ch);
-            }
-
-            foreach (var ((te, compId), channels) in grouped)
-            {
-                var comp = world.Registry.GetEntry(ComponentDefinition.Kind, compId)?.Value;
-                if (comp is null) continue;
                 var current = world.Get(te, comp);
                 if (current is null) continue;
 
@@ -2845,32 +2879,38 @@ public static class AnimationPlugin
             });
     }
 
-    private static JsonObject ApplyPreviewRequest(JsonObject p, InspectionContext ctx)
+    /// <summary>The canonical reference and data of the Animation Clip <paramref name="given"/> names, asking for it when nobody has; it must be ready.</summary>
+    private static (string Ref, AnimationClip Clip) ReadyClip(App app, string given)
     {
-        if (ctx.App.Mode != AppMode.Edit)
-            throw new IcicleError(IcicleErrorCodes.BadState, "Animation preview is available only in Edit Mode.");
-        var e = ValueCodec.ResolveEntity(ctx.App.World, p["entity"], "entity");
-        var clipRef = p["clip"]!.GetValue<string>();
-        var time = JsonSchemaValidator.TryGetDouble(p["time"], out var t) ? (float)t : 0f;
-        var handle = ctx.App.Assets.Lookup(clipRef)
-            ?? throw IcicleError.InvalidParams("clip", $"Asset \"{clipRef}\" is not loaded");
-        var clip = ctx.App.Assets.GetData<AnimationClip>(handle)
-            ?? throw new IcicleError(IcicleErrorCodes.BadState, $"Animation Clip \"{clipRef}\" is not ready.");
-        var existing = PosePreview.GetLiveFor(ctx.App.World, e);
-        var layer = PosePreview.CreateClipLayer(e, clipRef, clip, time);
-        PosePreview.Repose(ctx.App.World, e, layer, existing?.Expressions);
-        return new JsonObject
+        AssetInfo info;
+        try
         {
-            ["entity"] = ValueCodec.EncodeEntityId(e),
-            ["clip"] = clipRef,
-            ["time"] = (double)time,
-            ["duration"] = (double)clip.Duration,
-        };
+            if (AssetReference.Parse(given).Kind != AnimationCodec.ClipKind.Id)
+                throw IcicleError.InvalidParams("clip", $"names \"{given}\", which is no {AnimationCodec.ClipKind.Id}");
+            // Loading a failed clip once more would only hide why it failed.
+            var known = app.Assets.Lookup(given) is { } handle ? app.Assets.GetInfo(handle) : null;
+            info = known is { State: not AssetState.Released } ? known : app.Assets.GetInfo(app.Assets.Load(given))!;
+        }
+        catch (Exception ex) when (ex is FormatException or ArgumentException)
+        {
+            throw IcicleError.InvalidParams("clip", $"is invalid: {ex.Message}");
+        }
+        if (info.State == AssetState.Ready && app.Assets.GetData<AnimationClip>(info.Handle) is { } clip) return (info.Ref, clip);
+        var state = info.State.ToWireName();
+        throw new IcicleError(
+            IcicleErrorCodes.BadState,
+            $"Animation Clip \"{given}\" is {state}{(info.Error is null ? "" : $": {info.Error}")}.",
+            new JsonObject { ["state"] = state },
+            hint: info.State == AssetState.Loading ? "Step the App until it is ready, then call again." : null,
+            path: "clip");
     }
+
+    private static JsonArray Floats(IEnumerable<float> values) =>
+        new([.. values.Select(static v => (JsonNode?)JsonValue.Create(ValueCodec.ShortestF32(v)))]);
 
     public static InspectionMethodDefinition PreviewMethod { get; } = InspectionMethodDefinition.DefineSync(
         "animation.preview",
-        "Samples an Animation Clip onto a root Entity's subtree in Edit Mode without modifying authored state.",
+        "In Edit Mode, poses a Scene Instance's subtree as an Animation Clip does at a time in seconds, clamped to the clip, without modifying authored state.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
@@ -2879,35 +2919,30 @@ public static class AnimationPlugin
                 ["clip"] = JsonSchemaValidator.StringSchema(),
                 ["time"] = JsonSchemaValidator.NumberSchema(),
             },
-            required: ["entity", "clip"]),
-        JsonSchemaValidator.OpenObjectSchema(),
-        ApplyPreviewRequest);
-
-    public static InspectionMethodDefinition PosePreviewMethod { get; } = InspectionMethodDefinition.DefineSync(
-        "animation.pose_preview",
-        "Sets or clears an Edit Mode Animation Clip pose preview.",
-        InspectionEffect.Write,
-        JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
-        {
-            ["entity"] = ValueCodec.EntityRefSchema,
-            ["clip"] = JsonSchemaValidator.StringSchema(),
-            ["time"] = JsonSchemaValidator.NumberSchema(),
-            ["clear"] = JsonSchemaValidator.BoolSchema(),
-        }),
+            required: ["entity", "clip", "time"]),
         JsonSchemaValidator.OpenObjectSchema(),
         static (p, ctx) =>
         {
-            if (ctx.App.Mode != AppMode.Edit)
-                throw new IcicleError(IcicleErrorCodes.BadState, "Animation preview is available only in Edit Mode.");
-            if ((JsonSchemaValidator.TryGetBool(p["clear"], out var clr) && clr) || !p.ContainsKey("clip") || p["clip"] is null)
-            {
-                PosePreview.Restore(ctx.App.World);
-                return new JsonObject { ["active"] = false };
-            }
-            var res = ApplyPreviewRequest(p, ctx);
-            res["active"] = true;
-            return res;
+            PosePreview.RequireEditMode(ctx.App);
+            var world = ctx.App.World;
+            var root = ValueCodec.ResolveEntity(world, p["entity"], "entity");
+            SceneCodec.RequireReadyInstance(world, root);
+            var (clipRef, clip) = ReadyClip(ctx.App, p["clip"]!.GetValue<string>());
+            JsonSchemaValidator.TryGetDouble(p["time"], out var given);
+            var time = Math.Clamp((float)given, 0f, clip.Duration);
+            var layer = PosePreview.CreateClipLayer(world, root, clipRef, clip, time)
+                ?? throw IcicleError.InvalidParams("clip", $"drives no Component of an Animation Target under Scene Instance {root}");
+            PosePreview.Repose(world, root, layer, PosePreview.GetLiveFor(world, root)?.Expressions);
+            return PoseJson(root, layer);
         });
+
+    private static JsonObject PoseJson(Entity root, PosePreviewLayer pose) => new()
+    {
+        ["entity"] = ValueCodec.EncodeEntityId(root),
+        ["clip"] = pose.Clip,
+        ["time"] = ValueCodec.ShortestF32(pose.Time),
+        ["duration"] = ValueCodec.ShortestF32(pose.Duration),
+    };
 
     public static InspectionMethodDefinition ClearPreviewMethod { get; } = InspectionMethodDefinition.DefineSync(
         "animation.clear_preview",
@@ -2917,105 +2952,66 @@ public static class AnimationPlugin
         JsonSchemaValidator.OpenObjectSchema(),
         static (_, ctx) =>
         {
-            if (ctx.App.Mode != AppMode.Edit)
-                throw new IcicleError(IcicleErrorCodes.BadState, "Animation preview is available only in Edit Mode.");
+            PosePreview.RequireEditMode(ctx.App);
             PosePreview.Restore(ctx.App.World);
             return new JsonObject { ["cleared"] = true };
         });
 
     public static InspectionMethodDefinition PreviewStateMethod { get; } = InspectionMethodDefinition.DefineSync(
         "animation.preview_state",
-        "Reads the current Edit Mode pose preview state (subscribable via since).",
+        "Reads the pose preview (null when there is none) and the state of the Scene Instance entity names; with the cursor of an earlier read as since, only when either changed (subscribable via since).",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
-            ["since"] = JsonSchemaValidator.IntegerSchema(0),
+            ["entity"] = ValueCodec.EntityRefSchema,
+            ["since"] = JsonSchemaValidator.StringSchema(),
         }),
         JsonSchemaValidator.OpenObjectSchema(),
         static (p, ctx) =>
         {
-            var cur = PosePreview.GetCurrent(ctx.App.World);
-            var cursor = PosePreview.GetCursor(ctx.App.World);
-            var since = JsonSchemaValidator.TryGetInt64(p["since"], out var s) ? s : -1L;
-            var changed = since < 0 || cursor > since;
-            var events = new JsonArray();
-            if (changed && cur?.Pose is { } pose)
-            {
-                events.Add((JsonNode?)new JsonObject
+            var world = ctx.App.World;
+            var live = PosePreview.GetLive(world);
+            // An Entity that is gone, as when its Scene was replaced, reads as no instance.
+            var instance = ValueCodec.FindEntity(world, p["entity"]) is { } root ? SceneCodec.GetSceneInstanceState(world, root) : null;
+            return PosePreview.StateSince(
+                new JsonObject
                 {
-                    ["entity"] = ValueCodec.EncodeEntityId(cur.Entity),
-                    ["clip"] = pose.Clip,
-                    ["time"] = (double)pose.Time,
-                    ["duration"] = (double)pose.Duration,
-                });
-            }
-            return new JsonObject
-            {
-                ["active"] = cur?.Pose is not null,
-                ["entity"] = cur is not null ? ValueCodec.EncodeEntityId(cur.Entity) : null,
-                ["clip"] = cur?.Pose is not null ? JsonValue.Create(cur.Pose.Clip) : null,
-                ["time"] = cur?.Pose is not null ? JsonValue.Create((double)cur.Pose.Time) : null,
-                ["duration"] = cur?.Pose is not null ? JsonValue.Create((double)cur.Pose.Duration) : null,
-                ["changes"] = events,
-                ["cursor"] = cursor,
-            };
+                    ["preview"] = live?.Pose is { } pose ? PoseJson(live.Entity, pose) : null,
+                    ["instance"] = instance?.ToJson(),
+                },
+                p["since"]);
         });
 
     public static InspectionMethodDefinition ClipChannelsMethod { get; } = InspectionMethodDefinition.DefineSync(
         "animation.clip_channels",
-        "Returns resolved channel metadata for a ready icicle.animationClip Asset.",
+        "Reads a ready Animation Clip as a .anim file holds it: duration, targetPaths, events, and its Channels by Target Id then Property Path, each with its interpolation, key times in seconds and values one key after another; with at, also each Channel's value sampled at that second.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(
-            new Dictionary<string, JsonObject> { ["clip"] = JsonSchemaValidator.StringSchema() },
+            new Dictionary<string, JsonObject>
+            {
+                ["clip"] = JsonSchemaValidator.StringSchema(),
+                ["at"] = JsonSchemaValidator.NumberSchema(),
+            },
             required: ["clip"]),
         JsonSchemaValidator.OpenObjectSchema(),
         static (p, ctx) =>
         {
-            var clipRef = p["clip"]!.GetValue<string>();
-            var handle = ctx.App.Assets.Lookup(clipRef)
-                ?? throw IcicleError.InvalidParams("clip", $"Asset \"{clipRef}\" is not loaded");
-            var clip = ctx.App.Assets.GetData<AnimationClip>(handle)
-                ?? throw new IcicleError(IcicleErrorCodes.BadState, $"Animation Clip \"{clipRef}\" is not ready.");
-            var arr = new JsonArray();
-            foreach (var ch in clip.Channels)
+            var (clipRef, clip) = ReadyClip(ctx.App, p["clip"]!.GetValue<string>());
+            var result = AnimationCodec.ToJson(AnimationCodec.DataOf(clip));
+            result["clip"] = clipRef;
+            if (!JsonSchemaValidator.TryGetDouble(p["at"], out var at)) return result;
+            for (var i = 0; i < clip.Channels.Count; i++)
             {
-                var co = new JsonObject
-                {
-                    ["target"] = ch.Target,
-                    ["path"] = ch.Path,
-                    ["component"] = ch.Component,
-                    ["field"] = ch.Field,
-                    ["start"] = ch.Start,
-                    ["stride"] = ch.Stride,
-                    ["interpolation"] = ch.Interpolation.ToWireName(),
-                    ["keys"] = ch.Times.Length,
-                };
-                if (clip.TargetPaths is not null && clip.TargetPaths.TryGetValue(ch.Target, out var tp))
-                    co["targetPath"] = tp;
-                arr.Add((JsonNode?)co);
-            }
-            var result = new JsonObject { ["duration"] = (double)clip.Duration, ["channels"] = arr };
-            if (clip.Events.Count > 0)
-            {
-                var evArr = new JsonArray();
-                foreach (var ev in clip.Events)
-                {
-                    evArr.Add((JsonNode?)new JsonObject
-                    {
-                        ["time"] = (double)ev.Time,
-                        ["name"] = ev.Name,
-                        ["payload"] = ev.Payload,
-                        ["value"] = (double)ev.Value,
-                    });
-                }
-                result["events"] = evArr;
+                var value = new float[clip.Channels[i].Stride];
+                AnimationCodec.SampleChannel(clip.Channels[i], (float)at, value);
+                result["channels"]![i]!["value"] = Floats(value);
             }
             return result;
         });
 
     public static InspectionMethodDefinition ClipKeysMethod { get; } = InspectionMethodDefinition.DefineSync(
         "animation.clip_keys",
-        "Returns sorted unique keyframe times of a ready icicle.animationClip Asset.",
+        "Reads a ready Animation Clip's key times by Animation Target: the Property Paths its Channels drive and every key time of them, merged.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["clip"] = JsonSchemaValidator.StringSchema() },
@@ -3023,19 +3019,17 @@ public static class AnimationPlugin
         JsonSchemaValidator.OpenObjectSchema(),
         static (p, ctx) =>
         {
-            var clipRef = p["clip"]!.GetValue<string>();
-            var handle = ctx.App.Assets.Lookup(clipRef)
-                ?? throw IcicleError.InvalidParams("clip", $"Asset \"{clipRef}\" is not loaded");
-            var clip = ctx.App.Assets.GetData<AnimationClip>(handle)
-                ?? throw new IcicleError(IcicleErrorCodes.BadState, $"Animation Clip \"{clipRef}\" is not ready.");
-            var set = new SortedSet<float>();
-            foreach (var ch in clip.Channels)
+            var (clipRef, clip) = ReadyClip(ctx.App, p["clip"]!.GetValue<string>());
+            var targets = new JsonArray();
+            foreach (var channels in clip.Channels.GroupBy(static c => c.Target))
             {
-                foreach (var t in ch.Times) set.Add(t);
+                var target = new JsonObject { ["target"] = channels.Key };
+                if (clip.TargetPaths?.GetValueOrDefault(channels.Key) is { } name) target["targetPath"] = name;
+                target["paths"] = JsonUtil.StringArray([.. channels.Select(static c => c.Path)]);
+                target["times"] = Floats(channels.SelectMany(static c => c.Times).Distinct().Order());
+                targets.Add((JsonNode)target);
             }
-            var arr = new JsonArray();
-            foreach (var t in set) arr.Add((JsonNode?)JsonValue.Create((double)t));
-            return new JsonObject { ["duration"] = (double)clip.Duration, ["times"] = arr };
+            return new JsonObject { ["clip"] = clipRef, ["duration"] = ValueCodec.ShortestF32(clip.Duration), ["targets"] = targets };
         });
 
     public static InspectionMethodDefinition AssignClipMethod { get; } = InspectionMethodDefinition.DefineSync(
@@ -3140,7 +3134,6 @@ public static class AnimationPlugin
             FabrikIkSystem,
             EndInvalidPreviewSystem,
             PreviewMethod,
-            PosePreviewMethod,
             ClearPreviewMethod,
             PreviewStateMethod,
             ClipChannelsMethod,

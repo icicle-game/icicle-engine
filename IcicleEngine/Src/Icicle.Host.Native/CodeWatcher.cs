@@ -140,7 +140,7 @@ public sealed class CodeWatcher : IDisposable
         }
     }
 
-    private void OnFsEvent(object sender, FileSystemEventArgs e)
+    private void OnFsEvent()
     {
         lock (_gate)
         {
@@ -150,7 +150,7 @@ public sealed class CodeWatcher : IDisposable
         }
     }
 
-    private void OnFsError(object sender, ErrorEventArgs e)
+    private void OnFsError()
     {
         lock (_gate)
         {
@@ -277,34 +277,11 @@ public sealed class CodeWatcher : IDisposable
         _watched = directories;
         try
         {
-            foreach (var (path, recursive) in directories) _fsWatchers.Add(Watch(path, recursive));
+            foreach (var (path, recursive) in directories) _fsWatchers.Add(FolderWatch.EventsOf(path, recursive, OnFsEvent, OnFsError));
         }
         catch
         {
             StopWatchingLocked();
-        }
-    }
-
-    private FileSystemWatcher Watch(string directory, bool recursive)
-    {
-        var watcher = new FileSystemWatcher(directory);
-        try
-        {
-            watcher.IncludeSubdirectories = recursive;
-            watcher.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.DirectoryName |
-                NotifyFilters.Size | NotifyFilters.CreationTime;
-            watcher.Changed += OnFsEvent;
-            watcher.Created += OnFsEvent;
-            watcher.Deleted += OnFsEvent;
-            watcher.Renamed += OnFsEvent;
-            watcher.Error += OnFsError;
-            watcher.EnableRaisingEvents = true;
-            return watcher;
-        }
-        catch
-        {
-            watcher.Dispose();
-            throw;
         }
     }
 

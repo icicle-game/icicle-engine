@@ -392,6 +392,12 @@ public sealed class UiSurface
         _text.Submit();
     }
 
+    /// <summary>Ends the text edit under way in <paramref name="panel"/> as leaving the field does; the field keeps the focus.</summary>
+    public void EndText(string panel)
+    {
+        if (_text is not null && string.Equals(FocusedPanel(), panel, StringComparison.Ordinal)) LeaveText();
+    }
+
     /// <summary>Visual text for a text input node, including inline IME preedit when composing.</summary>
     public string DisplayTextFor(LaidOutUiNode entry)
     {
@@ -569,32 +575,41 @@ public sealed class UiSurface
         return entry is null ? null : PanelOf(entry);
     }
 
+    /// <summary>Scrolls an item of a virtual list or grid into view and focuses it, once it is built.</summary>
     public void FocusIndex(string listId, int index)
     {
         ArgumentNullException.ThrowIfNull(listId);
-        var listEntry = Tree.FindLayout(listId);
-        var count = listEntry?.Node.Virtual?.Count ?? 0;
-        if (listEntry is null || count <= 0) return;
+        if (Tree.FindLayout(listId) is not { Node.Virtual.Count: > 0 and var count } list) return;
         var at = Math.Clamp(index, 0, count - 1);
-        LaidOutUiNode? built = null;
-        foreach (var item in Items(listEntry))
-        {
-            if (Tree.VirtualIndexOf(item.Id) == at)
-            {
-                built = item;
-                break;
-            }
-        }
         Tree.ScrollToIndex(listId, at);
-        if (built is not null)
+        _pendingIndex = (listId, at);
+        FocusPending(list);
+    }
+
+    private void FocusPending(LaidOutUiNode list)
+    {
+        var index = _pendingIndex!.Value.Index;
+        var item = Tree.VirtualItem(list, index);
+        // Waits for the item to be built, unless the list has become too short for it.
+        if (item is not null || index >= (list.Node.Virtual?.Count ?? 0)) _pendingIndex = null;
+        if (item is not null) SetFocus(item, UiInputModality.Keyboard);
+    }
+
+    // The item of a virtual list that has the focus, or gets it once it is built.
+    private int? FocusedIndex(LaidOutUiNode list, LaidOutUiNode focused)
+    {
+        if (_pendingIndex is { } pending && string.Equals(pending.List, list.Id, StringComparison.Ordinal)) return pending.Index;
+        for (var at = focused; at is not null && !ReferenceEquals(at, list); at = at.Parent)
         {
-            SetFocus(built, UiInputModality.Keyboard);
-            _pendingIndex = null;
+            if (Tree.VirtualIndexOf(at.Id) is { } index) return index;
         }
-        else
-        {
-            _pendingIndex = (listId, at);
-        }
+        return null;
+    }
+
+    private void MoveTo(LaidOutUiNode list, int index, InputModifier modifiers)
+    {
+        FocusIndex(list.Id, index);
+        list.Node.Virtual!.OnMove?.Invoke(index, modifiers);
     }
 
     /// <summary>Picks the topmost node catching pointer events at <c>(x, y)</c> above <see cref="UiTree.ModalFloor"/>.</summary>
@@ -1460,8 +1475,10 @@ public sealed class UiSurface
 
     private void LeaveText()
     {
-        _text?.End();
+        // Forgotten first: what the edit commits may move the focus or end the text itself.
+        var text = _text;
         _text = null;
+        text?.End();
     }
 
     private void Leave()
@@ -1505,7 +1522,7 @@ public sealed class UiSurface
         var focused = _focusedId is null ? null : Tree.FindLayout(_focusedId);
         if (focused is null) Leave();
         else if (focused.Node.TextInput is null) LeaveText();
-        else if (_text is not null) _text.PlaceIme(ifMoved: true);
+        else if (_text is not null) _text.Follow(focused);
         else EnterText(focused);
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -1521,18 +1538,7 @@ public sealed class UiSurface
         }
         _autoFocusSeen = seen;
 
-        if (_pendingIndex is { } pending && Tree.FindLayout(pending.List) is { } list)
-        {
-            foreach (var row in Items(list))
-            {
-                if (Tree.VirtualIndexOf(row.Id) == pending.Index)
-                {
-                    _pendingIndex = null;
-                    SetFocus(row, UiInputModality.Keyboard);
-                    break;
-                }
-            }
-        }
+        if (_pendingIndex is { } pending && Tree.FindLayout(pending.List) is { } list) FocusPending(list);
 
         if (_capturedId is null && _drag is null && _hovered.Count > 0)
         {
@@ -1553,7 +1559,7 @@ public sealed class UiSurface
         role is UiRole.Menu or UiRole.TabList or UiRole.Toolbar or UiRole.RadioGroup;
 
     private static bool SupportsTypeAhead(UiRole? role) =>
-        role is UiRole.List or UiRole.Tree or UiRole.Menu;
+        role is UiRole.List or UiRole.Tree or UiRole.Grid or UiRole.Menu;
 
     private static bool IsItemRole(UiRole? role) => role is
         UiRole.ListItem or
@@ -1690,39 +1696,27 @@ public sealed class UiSurface
         return true;
     }
 
-    private bool Rove(LaidOutUiNode focused, string key)
+    private bool Rove(LaidOutUiNode focused, string key, InputModifier modifiers)
     {
         var composite = AxisOf(focused.Node.Role).HasValue ? focused : CompositeOf(focused);
         if (composite is null) return false;
+        if ((modifiers & InputModifier.Control) != 0 && composite.Node.Virtual?.OnMove is null) return false;
         var axis = AxisOf(composite.Node.Role)!.Value;
         var items = Items(composite);
         if (items.Count == 0) return false;
+        if (composite.Node.Virtual is { } virt)
+        {
+            if (UiTree.GeometryOf(virt, composite).Step(key, FocusedIndex(composite, focused)) is not { } to) return false;
+            MoveTo(composite, to, modifiers);
+            return true;
+        }
+
         var at = items.IndexOf(focused);
         var forward = (key == "ArrowDown" && axis != CompositeAxis.Horizontal)
             || (key == "ArrowRight" && axis is CompositeAxis.Horizontal or CompositeAxis.Both or CompositeAxis.Grid);
         var backward = (key == "ArrowUp" && axis != CompositeAxis.Horizontal)
             || (key == "ArrowLeft" && axis is CompositeAxis.Horizontal or CompositeAxis.Both or CompositeAxis.Grid);
         var pageRows = Math.Max(1, (int)Math.Floor(composite.Height / Math.Max(1.0, focused.Height)) - 1);
-
-        if (composite.Node.Virtual is { } virt)
-        {
-            var index = _pendingIndex is { } p && string.Equals(p.List, composite.Id, StringComparison.Ordinal)
-                ? p.Index
-                : Tree.VirtualIndexOf(focused.Id) ?? 0;
-            var columns = Math.Max(1, items.Count(i => i.Y == focused.Y));
-            var step = axis == CompositeAxis.Grid && key is "ArrowDown" or "ArrowUp" ? columns : 1;
-            int? to = key switch
-            {
-                "Home" => 0,
-                "End" => virt.Count - 1,
-                "PageDown" => index + pageRows,
-                "PageUp" => index - pageRows,
-                _ => forward ? index + step : backward ? index - step : null,
-            };
-            if (!to.HasValue) return false;
-            FocusIndex(composite.Id, to.Value);
-            return true;
-        }
 
         int? next = null;
         if (key == "Home") next = 0;
@@ -1766,14 +1760,17 @@ public sealed class UiSurface
 
     private bool TypeAhead(LaidOutUiNode focused, string key)
     {
-        var composite = CompositeOf(focused);
+        var composite = focused.Node.Virtual is not null ? focused : CompositeOf(focused);
         if (composite is null || !SupportsTypeAhead(composite.Node.Role)) return false;
+        var virt = composite.Node.Virtual;
+        if (virt is { Label: null }) return false;
         var now = _now();
         if (now - _typedAt > Tree.Motion.Tokens.Delay.KeyBurst) _typed = string.Empty;
         _typedAt = now;
         _typed += key.ToLowerInvariant();
-        var items = Items(composite);
-        if (items.Count == 0) return true;
+        var items = virt is null ? Items(composite) : [];
+        var count = virt?.Count ?? items.Count;
+        if (count == 0) return true;
         var first = _typed[0];
         var repeat = true;
         for (var i = 1; i < _typed.Length; i++)
@@ -1785,17 +1782,22 @@ public sealed class UiSurface
             }
         }
         var prefix = repeat ? first.ToString() : _typed;
-        var at = items.IndexOf(focused);
-        var from = repeat ? at + 1 : at;
-        for (var i = 0; i < items.Count; i++)
+        var at = virt is null ? items.IndexOf(focused) : FocusedIndex(composite, focused) ?? -1;
+        var from = repeat ? at + 1 : Math.Max(at, 0);
+        for (var i = 0; i < count; i++)
         {
-            var item = items[(from + i + items.Count) % items.Count];
-            if (NameOf(item).StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            var index = (from + i) % count;
+            var name = virt is null ? NameOf(items[index]) : virt.Label!(index);
+            if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+            if (virt is not null)
             {
-                if (!ReferenceEquals(item, focused)) SetFocus(item, UiInputModality.Keyboard);
-                Tree.ScrollIntoView(item.Id, UiScrollAlign.Nearest);
+                MoveTo(composite, index, InputModifier.None);
                 return true;
             }
+            var item = items[index];
+            if (!ReferenceEquals(item, focused)) SetFocus(item, UiInputModality.Keyboard);
+            Tree.ScrollIntoView(item.Id, UiScrollAlign.Nearest);
+            return true;
         }
         return true;
     }
@@ -1834,6 +1836,9 @@ public sealed class UiSurface
         var overlays = Overlays();
         if (e.Key == "Escape" && overlays.Count > 0 && !(_text?.State.ImeComposing ?? false))
         {
+            // The overlay takes its field with it, and Escape commits nothing.
+            if (_text is not null && Tree.FindLayout(_text.Id) is { } edited && string.Equals(RootOf(edited).Id, overlays[^1].Id, StringComparison.Ordinal))
+                _text.CancelEdit();
             overlays[^1].Node.Portal?.OnDismiss?.Invoke(UiDismissReason.Escape);
             return true;
         }
@@ -1894,9 +1899,9 @@ public sealed class UiSurface
             return true;
         }
         var plainKey = (e.Modifiers & (InputModifier.Control | InputModifier.Alt | InputModifier.Meta)) == 0;
-        if (plainKey
+        if ((e.Modifiers & (InputModifier.Alt | InputModifier.Meta)) == 0
             && (e.Key.StartsWith("Arrow", StringComparison.Ordinal) || e.Key is "Home" or "End" or "PageUp" or "PageDown")
-            && Rove(focused, e.Key))
+            && Rove(focused, e.Key, e.Modifiers))
         {
             return true;
         }

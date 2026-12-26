@@ -135,7 +135,7 @@ public sealed record LinkedAssetSessionOptions<TTarget, TDoc, TLayout>(
     LinkedTargetReader<TTarget> Reader,
     Func<JsonObject?, TLayout> ReadLayout,
     Func<TLayout, JsonObject> WriteLayout,
-    ILayoutStore? Store,
+    Func<ILayoutStore?>? Store,
     string File,
     Action<EditorToast> Toast,
     Action Switching,
@@ -147,8 +147,7 @@ public sealed record LinkedAssetSessionOptions<TTarget, TDoc, TLayout>(
 /// <summary>
 /// The asset a graph Panel edits, following the Active Entity: opens the asset the Active Entity links to until
 /// one is opened by hand, follows the open asset through renames, and keeps the recent list and each asset's
-/// layout (view and node places), stored per Project. A Store that fails to read or parse is toasted once and never
-/// written until a later Project open reads it.
+/// layout (view and node places), stored per Project.
 /// </summary>
 public sealed class LinkedAssetSession<TTarget, TDoc, TLayout>
     where TTarget : class
@@ -163,14 +162,15 @@ public sealed class LinkedAssetSession<TTarget, TDoc, TLayout>
     private readonly List<string> _recent = [];
     private string? _openRef;
     private bool _autoLinked;
-    private int _storeGeneration;
-    private bool _unreadable;
+    private readonly EditorFile _file;
 
     public LinkedAssetSession(LinkedAssetSessionOptions<TTarget, TDoc, TLayout> options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _follow = new ActiveEntityFollow<TTarget>(new ActiveEntityFollowOptions<TTarget>(
             options.Name, options.Main, options.Play, options.Selection, options.Reader, Followed));
+        _file = new EditorFile(new EditorFileOptions(
+            options.File, () => EditorFileStore.Of(options.Store?.Invoke()), Read, Write, options.Toast));
         options.Assets.OnChanged(AssetsChanged);
     }
 
@@ -201,10 +201,14 @@ public sealed class LinkedAssetSession<TTarget, TDoc, TLayout>
     /// <summary>Opens <paramref name="path"/> by hand, which stops following the Active Entity's link; an open one is read again.</summary>
     public void Load(string path) => Load(path, autoLinked: false);
 
-    /// <summary>Stores every layout and the recent list, unless the Store failed to read.</summary>
-    public void Save()
+    /// <summary>A layout or the recent list changed.</summary>
+    public void Save() => _file.Save();
+
+    /// <inheritdoc cref="EditorFile.FlushAsync"/>
+    public Task FlushAsync() => _file.FlushAsync();
+
+    private JsonObject Write()
     {
-        if (_options.Store is null || _unreadable) return;
         var root = new JsonObject();
         if (_recent.Count > 0)
             root[RecentKey] = JsonUtil.StringArray(_recent);
@@ -213,7 +217,7 @@ public sealed class LinkedAssetSession<TTarget, TDoc, TLayout>
             var table = _options.WriteLayout(layout);
             if (table.Count > 0) root[path] = table;
         }
-        EditorAsync.Track(_options.Store.WriteAsync(TomlCodec.Emit(root)), $"{_options.Name}.save_places");
+        return root;
     }
 
     /// <inheritdoc cref="ActiveEntityFollow{TTarget}.Frame"/>
@@ -229,24 +233,13 @@ public sealed class LinkedAssetSession<TTarget, TDoc, TLayout>
     public async Task OpenedAsync()
     {
         _options.Switching();
-        var generation = ++_storeGeneration;
-        _unreadable = false;
         _follow.Opened();
         Open = null;
         _openRef = null;
         _autoLinked = false;
         _layouts.Clear();
         _recent.Clear();
-        string? text = null;
-        Exception? failed = null;
-        if (_options.Store is not null)
-        {
-            try { text = await _options.Store.ReadAsync(); }
-            catch (Exception ex) { failed = ex; }
-        }
-        if (generation != _storeGeneration) return;
-        if (failed is null) Parse(text);
-        else Unreadable(failed);
+        await _file.LoadAsync();
         _options.Rebuild();
     }
 
@@ -338,43 +331,22 @@ public sealed class LinkedAssetSession<TTarget, TDoc, TLayout>
         }
     }
 
-    private void Parse(string? text)
+    private void Read(JsonObject root)
     {
-        if (string.IsNullOrWhiteSpace(text)) return;
-        try
+        var layouts = new List<(string Path, TLayout Layout)>();
+        foreach (var (path, table) in root)
         {
-            var root = TomlCodec.Parse(text);
-            if (root[RecentKey] is JsonArray recent)
-            {
-                foreach (var item in recent)
-                {
-                    if (JsonNodeHelpers.TryGetString(item, out var p) && p.Length > 0 &&
-                        !_recent.Contains(p, StringComparer.Ordinal))
-                    {
-                        _recent.Add(p);
-                        if (_recent.Count >= MaxRecent) break;
-                    }
-                }
-            }
-            foreach (var (path, table) in root)
-            {
-                if (!string.Equals(path, RecentKey, StringComparison.Ordinal) && table is JsonObject t)
-                    _layouts[path] = _options.ReadLayout(t);
-            }
+            if (!string.Equals(path, RecentKey, StringComparison.Ordinal) && table is JsonObject t)
+                layouts.Add((path, _options.ReadLayout(t)));
         }
-        catch (Exception ex)
+        foreach (var (path, layout) in layouts) _layouts[path] = layout;
+        if (root[RecentKey] is not JsonArray recent) return;
+        foreach (var item in recent)
         {
-            _layouts.Clear();
-            _recent.Clear();
-            Unreadable(ex);
+            if (_recent.Count >= MaxRecent) break;
+            if (JsonNodeHelpers.TryGetString(item, out var p) && p.Length > 0 && !_recent.Contains(p, StringComparer.Ordinal))
+                _recent.Add(p);
         }
-    }
-
-    private void Unreadable(Exception ex)
-    {
-        _unreadable = true;
-        var file = _options.File;
-        _options.Toast(new EditorToast(ToastKind.Error, m => m.Format(I18nKeys.ShellFileUnreadable, ("file", file)), Detail: ex.Message));
     }
 
     private string RefOf(string path) => _options.Assets.RefOf(_options.Kind, path) ?? $"{_options.Kind}:{path}";

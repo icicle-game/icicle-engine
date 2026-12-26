@@ -64,8 +64,6 @@ public sealed class HostHandlers
     public Func<JsonObject, ValueTask<JsonNode?>>? CreateApp { get; init; }
     public Func<JsonObject, ValueTask<JsonNode?>>? DisposeApp { get; init; }
     public Func<JsonObject, ValueTask<JsonNode?>>? RebuildApp { get; init; }
-    public Func<JsonObject, ValueTask<JsonNode?>>? AddWindow { get; init; }
-    public Func<JsonObject, ValueTask<JsonNode?>>? RemoveWindow { get; init; }
     public Func<JsonObject, ValueTask<JsonNode?>>? Window { get; init; }
     public Func<JsonObject, ValueTask<JsonNode?>>? WindowControl { get; init; }
     public Func<JsonObject, ValueTask<JsonNode?>>? SetInputFocus { get; init; }
@@ -87,8 +85,6 @@ public static class HostMethods
         "host.create_app",
         "host.dispose_app",
         "host.rebuild_app",
-        "host.add_window",
-        "host.remove_window",
         "host.window",
         "host.window_control",
         "host.set_input_focus",
@@ -114,7 +110,6 @@ public static class HostMethods
         var str = JsonSchemaValidator.StringSchema();
         var nullRes = new JsonObject { ["type"] = "null" };
         var appIdParams = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["appId"] = str }, ["appId"]);
-        var appWinParams = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["appId"] = str, ["window"] = str }, ["appId", "window"]);
         var executor = JsonSchemaValidator.EnumSchema("auto", "single", "parallel");
 
         if (h.OpenProject is not null)
@@ -167,25 +162,6 @@ public static class HostMethods
                     ["executor"] = executor,
                 }, ["appId"]),
                 open, h.RebuildApp));
-        }
-        if (h.AddWindow is not null)
-        {
-            list.Add(new("host.add_window", "Creates a window for an App.",
-                InspectionEffect.Control,
-                JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
-                {
-                    ["appId"] = str,
-                    ["window"] = str,
-                    ["title"] = str,
-                    ["width"] = JsonSchemaValidator.IntegerSchema(1),
-                    ["height"] = JsonSchemaValidator.IntegerSchema(1),
-                }, ["appId", "window"], additionalProperties: true),
-                open, h.AddWindow));
-        }
-        if (h.RemoveWindow is not null)
-        {
-            list.Add(new("host.remove_window", "Closes and removes a window from an App.",
-                InspectionEffect.Control, appWinParams, nullRes, h.RemoveWindow));
         }
         if (h.Window is not null)
         {

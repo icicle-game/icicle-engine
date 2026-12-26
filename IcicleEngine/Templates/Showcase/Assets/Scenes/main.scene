@@ -47,7 +47,6 @@ height = 1.8
 id = "ground"
 
 [entities.components."icicle.Collider"]
-halfExtents = [6.0, 0.1, 6.0]
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:qjpqr58zgk#mesh/Box"
@@ -86,7 +85,6 @@ scale = [1.2, 1.2, 1.2]
 id = "crate-0"
 
 [entities.components."icicle.Collider"]
-halfExtents = [0.35, 0.35, 0.35]
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:qjpqr58zgk#mesh/Box"
@@ -103,7 +101,6 @@ scale = [0.7, 0.7, 0.7]
 id = "crate-1"
 
 [entities.components."icicle.Collider"]
-halfExtents = [0.35, 0.35, 0.35]
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:qjpqr58zgk#mesh/Box"
@@ -120,7 +117,6 @@ scale = [0.7, 0.7, 0.7]
 id = "crate-2"
 
 [entities.components."icicle.Collider"]
-halfExtents = [0.35, 0.35, 0.35]
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:qjpqr58zgk#mesh/Box"
@@ -137,7 +133,6 @@ scale = [0.7, 0.7, 0.7]
 id = "crate-3"
 
 [entities.components."icicle.Collider"]
-halfExtents = [0.35, 0.35, 0.35]
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:qjpqr58zgk#mesh/Box"

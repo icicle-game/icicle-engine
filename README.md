@@ -44,6 +44,7 @@ Everything else — ECS, TOML 1.0, WESL shader linker, Forward+/VisBuffer/VFX/DD
 - **.NET 11 SDK** (`11.0.100`, pinned in `IcicleEngine/global.json`)
 - WebAssembly workloads (for `--target web` / `Icicle.WebRunner`): `dotnet workload install wasm-tools wasm-experimental`
 - For building native libraries on Linux/macOS/Windows: CMake, C++20 compiler, git, Rust toolchain (`cargo`), and Vulkan drivers (`mesa-vulkan-drivers` for headless software `llvmpipe`).
+- For the tests: Node.js 22 or later (`node` on the `PATH`), which runs `icicle-browser.js`.
 
 ### Build Native Libraries & Verify Solution
 

@@ -3,9 +3,9 @@ using System.Text.Json.Nodes;
 
 namespace Icicle.Editor.Timeline;
 
-/// <summary>One authored or sampled channel in an Animation Clip.</summary>
+/// <summary>One Channel of an Animation Clip.</summary>
 public sealed record ClipChannel(
-    int Target,
+    uint Target,
     string Path,
     string Interpolation,
     ImmutableArray<double> Times,
@@ -230,42 +230,6 @@ public static class TimelineKeys
         }
 
         return Lengthened(clip, next.MoveToImmutable());
-    }
-
-    /// <summary>Fallback local channel sampling used when <c>animation.clip_channels</c> omits sampled <c>value</c>.</summary>
-    internal static double[] SampleChannel(ClipChannel c, double time)
-    {
-        if (c.Times.Length == 0) return [];
-        var isCubic = string.Equals(c.Interpolation, "cubicSpline", StringComparison.Ordinal);
-        var keyWidth = KeyWidth(c);
-        var stride = isCubic ? keyWidth / 3 : keyWidth;
-        if (stride <= 0) return [];
-
-        double[] ValueAtKey(int idx)
-        {
-            var offset = idx * keyWidth + (isCubic ? stride : 0);
-            var arr = new double[stride];
-            for (var k = 0; k < stride; k++) arr[k] = c.Values[offset + k];
-            return arr;
-        }
-
-        if (time <= c.Times[0] || c.Times.Length == 1) return ValueAtKey(0);
-        if (time >= c.Times[^1]) return ValueAtKey(c.Times.Length - 1);
-
-        var hi = 1;
-        while (hi < c.Times.Length && c.Times[hi] < time) hi++;
-        var lo = hi - 1;
-        if (string.Equals(c.Interpolation, "step", StringComparison.Ordinal))
-            return ValueAtKey(lo);
-
-        var dt = c.Times[hi] - c.Times[lo];
-        var u = dt <= 0.0 ? 0.0 : (time - c.Times[lo]) / dt;
-        var a = ValueAtKey(lo);
-        var b = ValueAtKey(hi);
-        var outVal = new double[stride];
-        for (var k = 0; k < stride; k++)
-            outVal[k] = a[k] + (b[k] - a[k]) * u;
-        return outVal;
     }
 
     internal static bool ContentEquals(ClipData? a, ClipData? b)

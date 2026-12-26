@@ -41,7 +41,7 @@ ADR-0062 定了 Tab 次序、roving、焦点可见与 F6。在此之上：
 - **Tab / Shift+Tab** 只在当前 Panel 里循环，到头回绕；**F6 / Shift+F6** 按版面次序（左列 → 中上 → 中下 → 右列，头部与状态栏不在内）在 Panel 间移动；**Ctrl+1…9** 直接到某个 Panel（ADR-0061）。浮层与模态框里 Tab 的行为见 ADR-0062。
 - **"激活"与"改名"在所有列表里同义**：Enter ≡ 双击（激活：Hierarchy 里是 Frame Selection，Assets 里是打开），F2 = 改名。
 - **列表与树的方向键**：Up / Down 移动并选中（替换），Shift+Up / Down 扩展区间，Ctrl+Up / Down 只移焦点不改选择，Space 选中焦点行（替换），Ctrl+Space 切换焦点行，Home / End、PageUp / PageDown 同 ADR-0062；树里 Left 折叠、已折叠时到父项，Right 展开、已展开时到第一个子项，Shift+Left / Right 递归折叠 / 展开。
-- **首字母跳转**（ADR-0062，500 ms 前缀）在 Hierarchy、Assets、Console 与所有菜单里开着。因为焦点节点先于 Panel 快捷键收到按键，**有列表焦点的 Panel 里不绑无修饰的字母键**：Hierarchy 里没有 F（用 Enter 或双击对焦），Q/W/E/R、F、X、Shift+A 只在 Viewport 生效。
+- **首字母跳转**（ADR-0062，500 ms 前缀）在 Hierarchy、Assets（网格与列表两种视图）、Console 与所有菜单里开着；前三者在全部行里找，跳到的行同时被选中（替换）。因为焦点节点先于 Panel 快捷键收到按键，**有列表焦点的 Panel 里不绑无修饰的字母键**：Hierarchy 里没有 F（用 Enter 或双击对焦），Q/W/E/R、F、X、Shift+A 只在 Viewport 生效。
 - **Esc 的含义按次序取第一个适用的**：取消进行中的手势（拖动、拖改、框选、Gizmo，值还原）→ 关最上层浮层（一层）→ 退出文本编辑并还原 → 清空焦点所在的过滤框 → 在 Viewport / Hierarchy 里清空 Selection（`selection.none`）。Esc 不停止 Play（Game View 拿着输入时 Esc 属于游戏）。
 - **窗口失去系统焦点**：关掉所有菜单与 Tooltip；拖放取消；拖改、Gizmo、滑条按"松开"结束并提交；所有按住的键视为抬起（飞行不会卡住）。
 
@@ -378,9 +378,9 @@ ADR-0062 定了出现与消失的机制，ADR-0063 定了三行文案。行为�
 - **取整**：值取整到显示精度 `d = max(0, −floor(log10(速度 × 修饰倍率)))` 位小数，有步长时取整到步长的倍数，再 `Math.fround`，去掉浮点噪声；整数字段取整数。
 - **范围**：硬范围（schema 的 `minimum` / `maximum`）始终钳住；软范围只限制拖改，键入可以超出软范围、不超出硬范围。有软范围的字段在字段里画填充条（从左到当前值，`state.press` 叠加，中性色）；没有软范围就没有填充条，不另做滑条控件。
 - **写入与撤销**：拖改中每帧至多一次 `world.apply`（ADR-0059），整个拖改是一个 Undo Group；拖改中 Esc 还原到起始值且不入栈。
-- **键盘**：焦点在字段上（未编辑）时 Up / Down 按"速度"规则的一步增减（Shift ×10、Ctrl ×0.1），连续按键在同一字段上 500 ms 内（`delay.keyBurst`）合并为一个 Undo Group；编辑中 Up / Down 同样增减并刷新文字。
+- **键盘**：焦点在字段上（未编辑）时 Up / Down 按"速度"规则的一步增减（Shift ×10、Ctrl ×0.1；整数字段默认一步是 1，乘 Ctrl 之后也不小于 1），连续按键在同一字段上 500 ms 内（`delay.keyBurst`）合并为一个 Undo Group；编辑中 Up / Down 同样增减并刷新文字。
 - **显示**：浮点最多 3 位小数，去掉末尾的 0 但至少留 1 位（`1.0`、`0.25`、`12.375`）；整数不带小数；编辑时显示完整精度（f32 的最短往返表示）。
-- **编辑与提交**：Enter 提交；Tab / Shift+Tab 提交并移动；点别处提交；Esc 还原。无法求值时字段内描边变 `status.danger`，下方一行 `type.caption` `status.danger` 的错误文字（ADR-0063 的"发生了什么"，例如 "Unexpected “)” at 5"），Enter 被拦下；带着非法值失焦则还原，状态栏回执 "Reverted Position X"。
+- **编辑与提交**：Enter 提交；Tab / Shift+Tab 提交并移动；点别处提交；Esc 还原。无法求值时字段内描边变 `status.danger`，下方一行 `type.caption` `status.danger` 的错误文字（ADR-0063 的"发生了什么"，例如 "Unexpected “)” at 5"），Enter 被拦下；带着非法值失焦则还原，状态栏回执 "Reverted Position X"。文本、颜色文本、Inspector 里的名称与列表里的改名是同一套规则（`UiTextInput.OnCommit`）：草稿只在编辑期间存在，没改过就不写；换选或字段消失时提交给原来的 Entity；颜色文本的非法值只描边，没有错误文字。
 - **表达式**：数字（`1e-3`、`.5`）、`+ − * / % ^`、一元负号、括号、常量 `pi`、`tau`，函数 `sqrt abs min max round floor ceil`；开头为 `+=`、`-=`、`*=`、`/=` 时相对当前值运算；可带与字段单位同量纲的后缀并换算：长度 `m` `cm` `mm` `km`，角度 `°` `deg` `rad`。全角数字与符号先做 NFKC 归一。自写递归下降解析，不用 `eval`。返回 `{value} | {error, at}`。
 - **多选混合值**：显示 `—`；从混合值拖改时每个 Entity 按同一增量相对于各自的起始值变化；键入的值写给全部；`+=` 一类对每个各自相对。任一个与默认值不同就显示重置箭头。
 - **重置为默认**：行右端预留 16 的槽（布局不跳），值与默认值不同时显示 `reset` 图标按钮（Lucide `rotate-ccw`，ADR-0065）（`text.tertiary`，悬停 `text.secondary`），Tooltip "Reset to Default" + 描述行给出默认值；默认值取 schema 的 `default`，没有就是类型的零值。也在字段右键菜单里（`inspector.reset-value`）。

@@ -436,8 +436,7 @@ public static class SceneCodec
 
                 if (!ready)
                 {
-                    DespawnChildren(world, e);
-                    SceneSpawn.RecordUnspawned(world, e);
+                    SceneSpawn.Refuse(world, e);
                     continue;
                 }
 
@@ -447,8 +446,7 @@ public static class SceneCodec
                     if (resolved.Status == SceneSpawnStatus.NotReady) continue;
                     if (resolved.Status != SceneSpawnStatus.Ready)
                     {
-                        DespawnChildren(world, e);
-                        SceneSpawn.RecordUnspawned(world, e);
+                        SceneSpawn.Refuse(world, e);
                         var why = resolved.Status == SceneSpawnStatus.InsideSameScene
                             ? "it is inside an instance of the same Scene"
                             : "its Variant chain contains an ancestor Scene";
@@ -500,7 +498,7 @@ public static class SceneCodec
         if (resolved.Status == SceneSpawnStatus.NotReady) return false;
         if (resolved.Status != SceneSpawnStatus.Ready)
         {
-            SceneSpawn.RecordUnspawned(world, instance);
+            SceneSpawn.Refuse(world, instance);
             return false;
         }
 
@@ -530,6 +528,21 @@ public static class SceneCodec
             for (var i = kids.Count - 1; i >= 0; i--) pending.Push(kids[i]);
         }
         return state;
+    }
+
+    /// <summary>Refuses <paramref name="root"/> unless it is a Scene Instance that has spawned its Scene and every Scene Instance in it.</summary>
+    internal static void RequireReadyInstance(World world, Entity root)
+    {
+        var instance = GetSceneInstanceState(world, root)
+            ?? throw IcicleError.InvalidParams("entity", $"names Entity {root}, which is not a Scene Instance");
+        if (instance.State != "ready")
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.BadState,
+                instance.Reason ?? $"Scene Instance {root} has not spawned its Scene.",
+                hint: "Step the App until its Scene is ready, then call again.",
+                path: "entity");
+        }
     }
 
     private static SceneInstanceState? OwnInstanceState(World world, Entity e)

@@ -28,7 +28,7 @@ public sealed record HierarchyPanelOptions(
     Action Rebuild,
     Action RequestFrame,
     Action<EditorToast> Toast,
-    ILayoutStore? Store = null);
+    Func<ILayoutStore?>? Store = null);
 
 /// <summary>
 /// The Hierarchy tree panel: collapsible entity rows, <c>t:&lt;Component&gt;</c> and keyword filtering
@@ -59,7 +59,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
 
     private EditorCommandRegistry? _registry;
     private int _openVersion;
-    private bool _unreadable;
+    private readonly EditorFile _file;
     private string? _hovered;
     private HashSet<string>? _derivedComponents;
     private Task<JsonNode?>? _schemaRead;
@@ -81,6 +81,12 @@ public sealed partial class HierarchyPanel : IEditorPanel
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _open = new RowSet(options.Main, options.Game, options.World);
         _hidden = new RowSet(options.Main, options.Game, options.World);
+        _file = new EditorFile(new EditorFileOptions(
+            "hierarchy.toml",
+            () => EditorFileStore.Of(options.Store?.Invoke()),
+            ReadOpen,
+            () => new JsonObject { ["expanded"] = JsonUtil.StringArray([.. _open.SceneIds.Order(StringComparer.Ordinal)]) },
+            options.Toast));
 
         options.Main.OnReplaced(() => _followed.Remove(options.Main));
         if (!ReferenceEquals(options.Main, options.Game))
@@ -169,11 +175,9 @@ public sealed partial class HierarchyPanel : IEditorPanel
 
     /// <summary>
     /// Resets expanded/hidden/copied state and reloads persisted expanded Scene Ids from <see cref="HierarchyPanelOptions.Store"/>.
-    /// A Store that fails to read or parse is toasted once and never written until a later Project open reads it.
     /// </summary>
     public async Task OpenedAsync()
     {
-        _unreadable = false;
         _open.Clear();
         _openVersion++;
         _hidden.Clear();
@@ -181,32 +185,21 @@ public sealed partial class HierarchyPanel : IEditorPanel
         _entityCommands.Opened();
         _cachedView = null;
 
-        if (_options.Store is not null)
-        {
-            try
-            {
-                var stored = await _options.Store.ReadAsync();
-                if (stored is not null)
-                {
-                    var doc = TomlParser.Parse(stored);
-                    if (doc["expanded"] is JsonArray arr)
-                    {
-                        foreach (var item in arr)
-                        {
-                            if (JsonNodeHelpers.TryGetString(item, out var key))
-                                _open.Set(key, true);
-                        }
-                        _openVersion++;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                _unreadable = true;
-                _options.Toast(new EditorToast(ToastKind.Error, static m => m.Format(I18nKeys.ShellFileUnreadable, ("file", "hierarchy.toml")), Detail: ex.Message));
-            }
-        }
+        await _file.LoadAsync();
         Invalidate();
+    }
+
+    /// <inheritdoc />
+    public Task FlushAsync() => _file.FlushAsync();
+
+    private void ReadOpen(JsonObject doc)
+    {
+        if (doc["expanded"] is not JsonArray expanded) return;
+        foreach (var item in expanded)
+        {
+            if (JsonNodeHelpers.TryGetString(item, out var key)) _open.Set(key, true);
+        }
+        _openVersion++;
     }
 
     public UiNode Build(BuildContext ctx)
@@ -258,7 +251,8 @@ public sealed partial class HierarchyPanel : IEditorPanel
                         into: drop is { Kind: HierarchyDropKind.Into } && drop.Row == i,
                         isDragged: dragged.Contains(r.Key));
                 },
-                style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0, Padding = new Edges(0.0, 0.0, 8.0, 0.0) });
+                style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0, Padding = new Edges(0.0, 0.0, 8.0, 0.0) },
+                label: i => NameOf(msg, shown[i]));
 
             body = _list.Node(vlist with
             {
@@ -492,7 +486,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
             if (prev is not null)
             {
                 _hidden.Follow(prev, index);
-                if (_open.Follow(prev, index)) SaveExpanded();
+                if (_open.Follow(prev, index)) OpenChanged();
             }
         }
         return index;
@@ -514,22 +508,19 @@ public sealed partial class HierarchyPanel : IEditorPanel
         return built;
     }
 
-    private void SaveExpanded()
-    {
-        _openVersion++;
-        if (_options.Store is null || _unreadable) return;
-        var sorted = _open.SceneIds.OrderBy(static s => s, StringComparer.Ordinal).ToArray();
-        var doc = new JsonObject { ["expanded"] = JsonUtil.StringArray(sorted) };
-        EditorAsync.Track(_options.Store.WriteAsync(TomlEmitter.Emit(doc)), "hierarchy.save_prefs");
-    }
-
     private void SetOpen(IReadOnlyList<string> keys, bool to)
     {
         var changed = false;
         foreach (var k in keys) changed = _open.Set(k, to) || changed;
         if (!changed) return;
-        SaveExpanded();
+        OpenChanged();
         Invalidate();
+    }
+
+    private void OpenChanged()
+    {
+        _openVersion++;
+        _file.Save();
     }
 
     private static List<string> SubtreeKeys(EntityIndex index, ulong entity)
@@ -647,7 +638,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
         var msg = ctx.Messages;
         var background = _list.Background(t, r.Key);
         var selected = background.HasValue;
-        var name = r.SceneId ?? msg.Format(I18nKeys.HierarchyUnnamed, ("entity", r.Entity));
+        var name = NameOf(msg, r);
         var isHidden = _hidden.Has(r.Key);
         var showEye = isHidden || selected || string.Equals(_hovered, r.Key, StringComparison.Ordinal);
 
@@ -804,6 +795,9 @@ public sealed partial class HierarchyPanel : IEditorPanel
         var y = tree.Y - panel.Y + drop.Boundary * _rowHeight - scrollY;
         return HierarchyDnd.InsertionLine(ctx.Tokens, x, y, Math.Max(0.0, tree.X - panel.X + tree.Width - 4.0 - x));
     }
+
+    private static string NameOf(MessageCatalog msg, HierarchyRow row) =>
+        row.SceneId ?? msg.Format(I18nKeys.HierarchyUnnamed, ("entity", row.Entity));
 
     private bool HandleTreeKey(UiKeyEvent e, string id, int at)
     {

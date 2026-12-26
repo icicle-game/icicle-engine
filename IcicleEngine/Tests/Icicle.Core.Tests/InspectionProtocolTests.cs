@@ -609,14 +609,14 @@ public sealed class InspectionProtocolTests
         Assert.True(handle > 0u);
         Assert.NotNull(await client.CallAsync("asset.info", new JsonObject { ["ref"] = "icicle.script:scripts/hello.cs" }));
         Assert.NotNull(await client.CallAsync("asset.referrers", new JsonObject { ["ref"] = "icicle.script:scripts/hello.cs" }));
-        Assert.NotNull(await client.CallAsync("asset.read", new JsonObject { ["path"] = "scripts/hello.cs" }));
+        Assert.NotNull(await client.CallAsync("asset.read", new JsonObject { ["path"] = "scripts/hello.cs", ["encoding"] = "text" }));
         Assert.NotNull(await client.CallAsync("asset.release", new JsonObject { ["ref"] = "icicle.script:scripts/hello.cs" }));
     }
 
     [Fact]
     public async Task HostMethodsProtocolClientAndEndpointFileWorkCorrectly()
     {
-        Assert.Equal(16, HostMethods.StandardNames.Count);
+        Assert.Equal(14, HostMethods.StandardNames.Count);
         Assert.Equal(".icicle/endpoint.json", ProtocolClient.EndpointFileName);
 
         var ep = new EndpointFile(EndpointFile.CurrentFormat, "http://127.0.0.1:4321", ["main", "editor"]);
