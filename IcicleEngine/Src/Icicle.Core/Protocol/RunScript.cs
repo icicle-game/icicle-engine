@@ -93,12 +93,10 @@ public static class RunScriptCodec
 
     public static RunScript FromJson(JsonObject doc)
     {
-        var mismatch = JsonSchemaValidator.Validate(doc, RunSchema);
-        if (mismatch is not null)
-        {
-            var where = string.IsNullOrEmpty(mismatch.Path) ? "it" : $"\"{mismatch.Path}\"";
-            throw new IcicleError(IcicleErrorCodes.InvalidScript, $"Invalid Run Script: {where} {mismatch.Message}.", path: mismatch.Path);
-        }
+        static IcicleError Invalid(string path, string why) =>
+            new(IcicleErrorCodes.InvalidScript, $"Invalid Run Script: {(path.Length == 0 ? "it" : $"\"{path}\"")} {why}.", path: path);
+
+        if (JsonSchemaValidator.Validate(doc, RunSchema) is { } mismatch) throw Invalid(mismatch.Path, mismatch.Message);
 
         var fmt = doc["format"]!.GetValue<string>();
         var arr = (JsonArray)doc["steps"]!;
@@ -106,12 +104,11 @@ public static class RunScriptCodec
         for (var i = 0; i < arr.Count; i++)
         {
             var so = (JsonObject)arr[i]!;
-            var frame = (int)so["frame"]!.GetValue<long>();
-            var call = so["call"]!.GetValue<string>();
+            var step = new JsonFields(so, path: $"steps[{i}]", error: Invalid);
             var parameters = so["params"] as JsonObject;
             var hasExpect = so.TryGetPropertyValue("expect", out var expNode);
             if (hasExpect) ValidateExpect(expNode, $"steps[{i}].expect");
-            steps.Add(new RunScriptStep(frame, call, parameters is null ? null : (JsonObject)parameters.DeepClone(), hasExpect, expNode?.DeepClone()));
+            steps.Add(new RunScriptStep(step.Integer("frame"), step.String("call"), parameters is null ? null : (JsonObject)parameters.DeepClone(), hasExpect, expNode?.DeepClone()));
         }
         var recording = doc["recording"] is JsonObject metadata ? RunRecording.Decode(metadata) : null;
         return new RunScript(fmt, steps, recording);

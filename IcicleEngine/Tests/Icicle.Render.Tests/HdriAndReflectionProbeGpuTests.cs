@@ -774,7 +774,7 @@ public sealed class HdriAndReflectionProbeGpuTests
 
             // 1. Explicitly targeting a probe that already has an envMap asset fails closed with InvalidParams.
             var err = await Assert.ThrowsAsync<IcicleError>(() =>
-                CallRpcAsync(app, "render.bake_reflection_probes", new JsonObject { ["entity"] = (long)assetProbe.Raw, ["faceSize"] = 32 }));
+                CallRpcAsync(app, "render.bake_reflection_probes", new JsonObject { ["entity"] = assetProbe.Raw, ["faceSize"] = 32 }));
             Assert.Equal(IcicleErrorCodes.InvalidParams, err.Code);
 
             // 2. A probe destroyed while its faces are captured leaves no entry; the others keep theirs.

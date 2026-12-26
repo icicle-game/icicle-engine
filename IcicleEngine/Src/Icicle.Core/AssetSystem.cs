@@ -434,7 +434,7 @@ public sealed class ImportContext
         Action<string, byte[]> emitChunk)
     {
         Path = path;
-        Settings = new ImportSettings(settings);
+        Settings = new JsonFields(settings, error: static (key, why) => new InvalidOperationException($"Import Setting \"{key}\" {why}."));
         MaterialMappers = materialMappers;
         _read = read;
         _warn = warn;
@@ -443,8 +443,8 @@ public sealed class ImportContext
 
     public string Path { get; }
 
-    /// <summary>Typed read of the Import Settings, which Core validated against the Importer's settings schema.</summary>
-    public ImportSettings Settings { get; }
+    /// <summary>The Import Settings, which passed the Importer's settings schema, with the Importer's defaults for those left out.</summary>
+    public JsonFields Settings { get; }
 
     public IReadOnlyList<MaterialMapperDefinition> MaterialMappers { get; }
 

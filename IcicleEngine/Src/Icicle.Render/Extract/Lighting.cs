@@ -1052,23 +1052,15 @@ public static class LightingPlugin
             ["properties"] = new JsonObject
             {
                 ["entity"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1 },
-                ["faceSize"] = new JsonObject { ["type"] = "integer", ["minimum"] = 16, ["maximum"] = 1024 },
+                ["faceSize"] = new JsonObject { ["type"] = "integer", ["minimum"] = 16, ["maximum"] = 1024, ["default"] = ReflectionProbeBaker.DefaultFaceSize },
             },
             ["additionalProperties"] = false,
         },
         new JsonObject { ["type"] = "object" },
-        static async (args, ctx) =>
+        static async (p, ctx) =>
         {
-            ulong? onlyEntity = null;
-            if (args?["entity"] is JsonValue ev)
-            {
-                var raw = ev.GetValue<long>();
-                if (raw <= 0) throw IcicleError.InvalidParams("entity", "must be a positive integer");
-                onlyEntity = (ulong)raw;
-            }
-            var faceSize = RenderJson.OptInt(args, "faceSize") ?? ReflectionProbeBaker.DefaultFaceSize;
             var (bakedCount, usedSize, entities) = await ReflectionProbeBaker
-                .BakeAsync(ctx, onlyEntity, faceSize)
+                .BakeAsync(ctx, (ulong?)p.LongOrNull("entity"), p.Integer("faceSize"))
                 .ConfigureAwait(false);
             var arr = new JsonArray();
             foreach (var e in entities) arr.Add((JsonNode?)JsonValue.Create((long)e));
@@ -1094,17 +1086,10 @@ public static class LightingPlugin
             ["additionalProperties"] = false,
         },
         new JsonObject { ["type"] = "object" },
-        static (args, ctx) =>
+        static (p, ctx) =>
         {
-            ulong? onlyEntity = null;
-            if (args?["entity"] is JsonValue ev)
-            {
-                var raw = ev.GetValue<long>();
-                if (raw <= 0) throw IcicleError.InvalidParams("entity", "must be a positive integer");
-                onlyEntity = (ulong)raw;
-            }
             var store = ctx.App.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource);
-            var removed = store?.Clear(onlyEntity) ?? 0;
+            var removed = store?.Clear((ulong?)p.LongOrNull("entity")) ?? 0;
             ctx.App.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.InputsChanged();
             ctx.App.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
             return new JsonObject

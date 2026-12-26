@@ -17,5 +17,6 @@
     <Using Include="Xunit" />
     <Using Include="Icicle.Tests" />
     <Compile Include="../Shared/Allocations.cs" Link="Allocations.cs" />
+    <Compile Include="../Shared/ParamForms.cs" Link="ParamForms.cs" />
   </ItemGroup>
 </Project>

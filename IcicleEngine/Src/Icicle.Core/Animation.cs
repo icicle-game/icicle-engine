@@ -1120,11 +1120,10 @@ public static class PosePreview
     }
 
     /// <summary>The answer of a state method one can subscribe to: no updates while the state equals the one read with cursor <paramref name="since"/>.</summary>
-    internal static JsonObject StateSince(JsonNode? state, JsonNode? since)
+    internal static JsonObject StateSince(JsonNode? state, string? since)
     {
         var cursor = Fnv1a.Hash64(JsonUtil.ToCompactJson(state));
-        var seen = JsonSchemaValidator.TryGetString(since, out var s) && s == cursor;
-        return new JsonObject { ["cursor"] = cursor, ["updates"] = seen ? new JsonArray() : new JsonArray(state) };
+        return new JsonObject { ["cursor"] = cursor, ["updates"] = since == cursor ? new JsonArray() : new JsonArray(state) };
     }
 
     public static bool IsLive(World world, ActivePosePreview preview)
@@ -2925,11 +2924,10 @@ public static class AnimationPlugin
         {
             PosePreview.RequireEditMode(ctx.App);
             var world = ctx.App.World;
-            var root = ValueCodec.ResolveEntity(world, p["entity"], "entity");
+            var root = p.Entity(world, "entity");
             SceneCodec.RequireReadyInstance(world, root);
-            var (clipRef, clip) = ReadyClip(ctx.App, p["clip"]!.GetValue<string>());
-            JsonSchemaValidator.TryGetDouble(p["time"], out var given);
-            var time = Math.Clamp((float)given, 0f, clip.Duration);
+            var (clipRef, clip) = ReadyClip(ctx.App, p.String("clip"));
+            var time = Math.Clamp((float)p.Number("time"), 0f, clip.Duration);
             var layer = PosePreview.CreateClipLayer(world, root, clipRef, clip, time)
                 ?? throw IcicleError.InvalidParams("clip", $"drives no Component of an Animation Target under Scene Instance {root}");
             PosePreview.Repose(world, root, layer, PosePreview.GetLiveFor(world, root)?.Expressions);
@@ -2972,14 +2970,14 @@ public static class AnimationPlugin
             var world = ctx.App.World;
             var live = PosePreview.GetLive(world);
             // An Entity that is gone, as when its Scene was replaced, reads as no instance.
-            var instance = ValueCodec.FindEntity(world, p["entity"]) is { } root ? SceneCodec.GetSceneInstanceState(world, root) : null;
+            var instance = ValueCodec.FindEntity(world, p.Json("entity")) is { } root ? SceneCodec.GetSceneInstanceState(world, root) : null;
             return PosePreview.StateSince(
                 new JsonObject
                 {
                     ["preview"] = live?.Pose is { } pose ? PoseJson(live.Entity, pose) : null,
                     ["instance"] = instance?.ToJson(),
                 },
-                p["since"]);
+                p.StringOrNull("since"));
         });
 
     public static InspectionMethodDefinition ClipChannelsMethod { get; } = InspectionMethodDefinition.DefineSync(
@@ -2996,10 +2994,10 @@ public static class AnimationPlugin
         JsonSchemaValidator.OpenObjectSchema(),
         static (p, ctx) =>
         {
-            var (clipRef, clip) = ReadyClip(ctx.App, p["clip"]!.GetValue<string>());
+            var (clipRef, clip) = ReadyClip(ctx.App, p.String("clip"));
             var result = AnimationCodec.ToJson(AnimationCodec.DataOf(clip));
             result["clip"] = clipRef;
-            if (!JsonSchemaValidator.TryGetDouble(p["at"], out var at)) return result;
+            if (p.NumberOrNull("at") is not { } at) return result;
             for (var i = 0; i < clip.Channels.Count; i++)
             {
                 var value = new float[clip.Channels[i].Stride];
@@ -3019,7 +3017,7 @@ public static class AnimationPlugin
         JsonSchemaValidator.OpenObjectSchema(),
         static (p, ctx) =>
         {
-            var (clipRef, clip) = ReadyClip(ctx.App, p["clip"]!.GetValue<string>());
+            var (clipRef, clip) = ReadyClip(ctx.App, p.String("clip"));
             var targets = new JsonArray();
             foreach (var channels in clip.Channels.GroupBy(static c => c.Target))
             {
@@ -3047,17 +3045,17 @@ public static class AnimationPlugin
         static (p, ctx) =>
         {
             var world = ctx.App.World;
-            var e = ValueCodec.ResolveEntity(world, p["entity"], "entity");
+            var e = p.Entity(world, "entity");
             if (!world.TryGet(e, AnimationComponents.AnimationPlayer, out _))
                 throw new IcicleError(IcicleErrorCodes.UnknownName, $"Entity {e.Raw} has no icicle.AnimationPlayer.");
             var slot = AnimationSlots.Player(world, e).AssignSlot(out var needsWeight);
             var key = slot.ToString(CultureInfo.InvariantCulture);
-            var patch = new JsonObject { ["clip"] = new JsonObject { [key] = p["clip"]!.DeepClone() } };
+            var patch = new JsonObject { ["clip"] = new JsonObject { [key] = p.String("clip") } };
             if (needsWeight) patch["weight"] = new JsonObject { [key] = 1.0 };
             var applied = WorldOpBatch.Apply(world, new JsonArray((JsonNode?)new JsonObject
             {
                 ["op"] = "mutate",
-                ["entity"] = p["entity"]!.DeepClone(),
+                ["entity"] = ValueCodec.EncodeEntityId(e),
                 ["components"] = new JsonObject { [AnimationComponents.AnimationPlayer.Id] = patch },
             }));
             applied["slot"] = slot;
@@ -3075,7 +3073,7 @@ public static class AnimationPlugin
         static (p, ctx) =>
         {
             var world = ctx.App.World;
-            var e = ValueCodec.ResolveEntity(world, p["entity"], "entity");
+            var e = p.Entity(world, "entity");
             JsonNode? Ref(Entity? x) => x is not { } v ? null
                 : ValueCodec.SceneIdOf(world, v) is { } sid ? JsonValue.Create(sid) : ValueCodec.EncodeEntityId(v);
 

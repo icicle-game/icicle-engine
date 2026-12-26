@@ -1,5 +1,4 @@
 using System.Text.Json.Nodes;
-using Icicle.Core.Protocol;
 
 namespace Icicle.Core;
 
@@ -10,30 +9,28 @@ namespace Icicle.Core;
 /// </summary>
 public static class HostInputCodec
 {
-    /// <param name="path">Names <paramref name="value"/> in an error.</param>
-    public static HostInputEvent Decode(JsonObject value, string path)
+    public static HostInputEvent Decode(JsonFields ev)
     {
-        ArgumentNullException.ThrowIfNull(value);
-        var ev = new Fields(value, path);
-        var window = ev.Text("window", "main");
-        var kind = ev.Text("kind");
+        ArgumentNullException.ThrowIfNull(ev);
+        var window = ev.StringOrNull("window") ?? "main";
+        var kind = ev.String("kind");
         return kind switch
         {
             "pointer" => DecodePointer(ev, window),
             "wheel" => new WheelInputEvent(
-                window, ev.Number("x"), ev.Number("y"), ev.Number("dx", 0), ev.Number("dy", 0), ev.Modifiers()),
+                window, ev.Number("x"), ev.Number("y"), ev.NumberOrNull("dx") ?? 0, ev.NumberOrNull("dy") ?? 0, Modifiers(ev)),
             "key" => DecodeKey(ev, window),
-            "text" => new TextInputEvent(window, ev.Text("text")),
-            "ime" => new ImeInputEvent(window, ev.Phase<ImePhase>(), ev.Text("text"), ev.Has("cursor") ? ev.Integer("cursor", 0) : null),
-            "drop" => new DropInputEvent(window, ev.Number("x"), ev.Number("y"), ev.List<string>("paths", JsonSchemaValidator.TryGetString)),
-            "focus" => new FocusInputEvent(window, ev.Flag("focused"), ev.Flag("background", false)),
+            "text" => new TextInputEvent(window, ev.String("text")),
+            "ime" => new ImeInputEvent(window, Phase<ImePhase>(ev), ev.String("text"), ev.IntegerOrNull("cursor")),
+            "drop" => new DropInputEvent(window, ev.Number("x"), ev.Number("y"), ev.Strings("paths")),
+            "focus" => new FocusInputEvent(window, ev.Bool("focused"), ev.BoolOrNull("background") ?? false),
             "gamepad" => new GamepadInputEvent(
                 window,
-                ev.Integer("gamepadId", 0),
-                ev.Flag("connected", true),
-                (GamepadButton)ev.Integer("buttons", 0),
-                GamepadTracker.NormalizeAxes(ev.Has("axes") ? Array.ConvertAll(ev.List<double>("axes", JsonSchemaValidator.TryGetDouble), static axis => (float)axis) : null)),
-            "touch" => new TouchInputEvent(window, ev.Phase<TouchPhase>(), ev.Integer("touchId", 0), ev.Number("x"), ev.Number("y")),
+                ev.IntegerOrNull("gamepadId") ?? 0,
+                ev.BoolOrNull("connected") ?? true,
+                (GamepadButton)(ev.IntegerOrNull("buttons") ?? 0),
+                GamepadTracker.NormalizeAxes(ev.NumbersOrNull("axes") is { } axes ? Array.ConvertAll(axes, static axis => (float)axis) : null)),
+            "touch" => new TouchInputEvent(window, Phase<TouchPhase>(ev), ev.IntegerOrNull("touchId") ?? 0, ev.Number("x"), ev.Number("y")),
             _ => throw ev.Invalid("kind", $"must be pointer, wheel, key, text, ime, drop, focus, gamepad or touch, not \"{kind}\""),
         };
     }
@@ -75,125 +72,85 @@ public static class HostInputCodec
         return fields;
     }
 
-    private static PointerInputEvent DecodePointer(Fields ev, string window)
+    private static PointerInputEvent DecodePointer(JsonFields ev, string window)
     {
-        var phase = ev.Phase<PointerPhase>();
-        var button = ev.Integer("button", phase == PointerPhase.Move ? -1 : 0);
+        var phase = Phase<PointerPhase>(ev);
+        var button = ev.IntegerOrNull("button") ?? (phase == PointerPhase.Move ? -1 : 0);
         // The DOM numbers the buttons 0 left, 1 middle, 2 right, but gives the held ones as left 1, right 2, middle 4.
         var pressed = button switch { 1 => 4, 2 => 2, 3 => 8, 4 => 16, _ => 1 };
         return new PointerInputEvent(
             window,
             phase,
-            ev.Integer("pointerId", 0),
+            ev.IntegerOrNull("pointerId") ?? 0,
             ev.Number("x"),
             ev.Number("y"),
             button,
-            ev.Integer("buttons", phase == PointerPhase.Down ? pressed : 0),
-            ev.Modifiers(),
-            ev.Has("dx") ? ev.Number("dx") : null,
-            ev.Has("dy") ? ev.Number("dy") : null);
+            ev.IntegerOrNull("buttons") ?? (phase == PointerPhase.Down ? pressed : 0),
+            Modifiers(ev),
+            ev.NumberOrNull("dx"),
+            ev.NumberOrNull("dy"));
     }
 
-    private static KeyInputEvent DecodeKey(Fields ev, string window)
+    private static KeyInputEvent DecodeKey(JsonFields ev, string window)
     {
         if (!ev.Has("key") && !ev.Has("code"))
             throw ev.Invalid("code", "is required when the event has no key");
-        var key = ev.Text("key", string.Empty);
+        var key = ev.StringOrNull("key") ?? string.Empty;
         return new KeyInputEvent(
             window,
             DecodeKeyPhase(ev),
             // A key of one character is what the key types, and does not say which key that is.
-            ev.Text("code", key.Length > 1 ? key : string.Empty),
+            ev.StringOrNull("code") ?? (key.Length > 1 ? key : string.Empty),
             key,
-            ev.Flag("repeat", false),
-            ev.Modifiers());
+            ev.BoolOrNull("repeat") ?? false,
+            Modifiers(ev));
     }
 
     /// <summary>A key names its phase, or says <c>down</c> true or false.</summary>
-    private static KeyPhase DecodeKeyPhase(Fields ev)
+    private static KeyPhase DecodeKeyPhase(JsonFields ev)
     {
-        var phase = ev.Has("phase") ? ev.Phase<KeyPhase>() : KeyPhase.Down;
+        var phase = ev.Has("phase") ? Phase<KeyPhase>(ev) : KeyPhase.Down;
         if (!ev.Has("down"))
             return phase;
-        var said = ev.Flag("down") ? KeyPhase.Down : KeyPhase.Up;
+        var said = ev.Bool("down") ? KeyPhase.Down : KeyPhase.Up;
         if (ev.Has("phase") && said != phase)
             throw ev.Invalid("down", "conflicts with the key phase");
         return said;
     }
 
-    private delegate bool TryRead<T>(JsonNode? node, out T value);
-
     private static string NameOf<T>(T phase) where T : struct, Enum => phase.ToString().ToLowerInvariant();
 
-    /// <summary>The fields of one event; a field that is null counts as left out.</summary>
-    private sealed class Fields(JsonObject value, string path)
+    private static T Phase<T>(JsonFields ev) where T : struct, Enum
     {
-        public bool Has(string name) => value[name] is not null;
-
-        public IcicleError Invalid(string name, string why) => IcicleError.InvalidParams($"{path}.{name}", why);
-
-        public string Text(string name, string? fallback = null) =>
-            !Has(name) && fallback is not null ? fallback
-            : JsonSchemaValidator.TryGetString(value[name], out var text) ? text
-            : throw Invalid(name, Has(name) ? "must be a string" : "is required");
-
-        public double Number(string name, double? fallback = null) =>
-            !Has(name) && fallback is { } left ? left
-            : JsonSchemaValidator.TryGetDouble(value[name], out var number) ? number
-            : throw Invalid(name, Has(name) ? "must be a number" : "is required");
-
-        public int Integer(string name, int fallback) =>
-            !Has(name) ? fallback
-            : JsonSchemaValidator.TryGetInt64(value[name], out var number) && number is >= int.MinValue and <= int.MaxValue ? (int)number
-            : throw Invalid(name, "must be a 32-bit integer");
-
-        public bool Flag(string name, bool? fallback = null) =>
-            !Has(name) && fallback is { } left ? left
-            : JsonSchemaValidator.TryGetBool(value[name], out var flag) ? flag
-            : throw Invalid(name, Has(name) ? "must be true or false" : "is required");
-
-        public T[] List<T>(string name, TryRead<T> tryRead)
+        var name = ev.String("phase");
+        foreach (var phase in Enum.GetValues<T>())
         {
-            if (value[name] is not JsonArray items)
-                throw Invalid(name, Has(name) ? "must be an array" : "is required");
-            var list = new T[items.Count];
-            for (var i = 0; i < list.Length; i++)
-                list[i] = tryRead(items[i], out var item) ? item : throw Invalid($"{name}[{i}]", typeof(T) == typeof(string) ? "must be a string" : "must be a number");
-            return list;
+            if (NameOf(phase) == name) return phase;
         }
+        throw ev.Invalid("phase", $"must be {string.Join(", ", Enum.GetValues<T>().Select(NameOf))}, not \"{name}\"");
+    }
 
-        public T Phase<T>() where T : struct, Enum
+    /// <summary>The <see cref="InputModifier"/> bits, or a list of names.</summary>
+    private static InputModifier Modifiers(JsonFields ev)
+    {
+        const InputModifier all = InputModifier.Shift | InputModifier.Control | InputModifier.Alt | InputModifier.Meta;
+        if (ev.Json("modifiers") is not JsonArray)
         {
-            var name = Text("phase");
-            foreach (var phase in Enum.GetValues<T>())
-            {
-                if (NameOf(phase) == name) return phase;
-            }
-            throw Invalid("phase", $"must be {string.Join(", ", Enum.GetValues<T>().Select(NameOf))}, not \"{name}\"");
+            var bits = (InputModifier)(ev.IntegerOrNull("modifiers") ?? 0);
+            return (bits & ~all) == 0 ? bits : throw ev.Invalid("modifiers", $"must be 0 to {(int)all}, or a list of names");
         }
-
-        /// <summary>The <see cref="InputModifier"/> bits, or a list of names.</summary>
-        public InputModifier Modifiers()
+        var held = InputModifier.None;
+        foreach (var name in ev.Strings("modifiers"))
         {
-            const InputModifier all = InputModifier.Shift | InputModifier.Control | InputModifier.Alt | InputModifier.Meta;
-            if (value["modifiers"] is not JsonArray)
+            held |= name.ToLowerInvariant() switch
             {
-                var bits = (InputModifier)Integer("modifiers", 0);
-                return (bits & ~all) == 0 ? bits : throw Invalid("modifiers", $"must be 0 to {(int)all}, or a list of names");
-            }
-            var held = InputModifier.None;
-            foreach (var name in List<string>("modifiers", JsonSchemaValidator.TryGetString))
-            {
-                held |= name.ToLowerInvariant() switch
-                {
-                    "shift" => InputModifier.Shift,
-                    "ctrl" or "control" => InputModifier.Control,
-                    "alt" => InputModifier.Alt,
-                    "meta" or "cmd" or "super" => InputModifier.Meta,
-                    _ => throw Invalid("modifiers", $"must name shift, ctrl, alt or meta, not \"{name}\""),
-                };
-            }
-            return held;
+                "shift" => InputModifier.Shift,
+                "ctrl" or "control" => InputModifier.Control,
+                "alt" => InputModifier.Alt,
+                "meta" or "cmd" or "super" => InputModifier.Meta,
+                _ => throw ev.Invalid("modifiers", $"must name shift, ctrl, alt or meta, not \"{name}\""),
+            };
         }
+        return held;
     }
 }
