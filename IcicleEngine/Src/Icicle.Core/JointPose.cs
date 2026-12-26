@@ -14,10 +14,9 @@ namespace Icicle.Core;
 /// <param name="hierarchy">The System's Hierarchy.</param>
 public readonly struct JointPose(Query nodes, Query globals, Query parents, IHierarchy hierarchy)
 {
-    private static readonly int TxRotOff = CoreComponents.Transform.Schema.GetField("rotation").WordOffset;
-    private static readonly uint TxRotWMask = CoreComponents.Transform.Schema.GetField("rotation").Field.Mask![3];
-    private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.GetField("matrix").WordOffset;
-    private static readonly int ChildOfParentOff = CoreComponents.ChildOf.Schema.GetField("parent").WordOffset;
+    private static readonly ColumnField<Vector4> LocalRotation = CoreComponents.Transform.Schema.Column<Vector4>("rotation");
+    private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.UnmaskedOffset("matrix");
+    private static readonly ColumnField<Entity> ChildOfParent = CoreComponents.ChildOf.Schema.Column<Entity>("parent");
 
     /// <summary>The ChildOf parent of <paramref name="entity"/>, or <see langword="null"/> for a root.</summary>
     public static Entity? ParentOf(Query parents, Entity entity)
@@ -26,8 +25,7 @@ public readonly struct JointPose(Query nodes, Query globals, Query parents, IHie
         if (!parents.Locate(entity, ref loc) || loc.Chunk is null ||
             !loc.Chunk.TryGetColumn(CoreComponents.ChildOf, out var col))
             return null;
-        var at = loc.Row * col.StrideWords + ChildOfParentOff;
-        var p = new Entity(col.Words[at] | ((ulong)col.Words[at + 1] << 32));
+        var p = col.Get(ChildOfParent, loc.Row);
         return p.IsNone ? null : p;
     }
 
@@ -101,12 +99,7 @@ public readonly struct JointPose(Query nodes, Query globals, Query parents, IHie
         if (!nodes.Locate(joint, ref loc) || loc.Chunk is null ||
             !loc.Chunk.TryGetColumn(CoreComponents.Transform, out var col))
             return false;
-        var words = col.Words;
-        var at = loc.Row * col.StrideWords + TxRotOff;
-        words[at] = FieldSchema.FloatToCanonicalBits(rotation.X);
-        words[at + 1] = FieldSchema.FloatToCanonicalBits(rotation.Y);
-        words[at + 2] = FieldSchema.FloatToCanonicalBits(rotation.Z);
-        words[at + 3] = FieldSchema.FloatToCanonicalBits(rotation.W) ^ TxRotWMask;
+        col.Set(LocalRotation, loc.Row, rotation);
         return true;
     }
 

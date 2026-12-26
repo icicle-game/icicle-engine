@@ -136,31 +136,24 @@ public static class NavPlugin
     public const string StepSystemId = "icicle.nav.step";
     public const string BackendName = "managed-csharp";
 
-    private static readonly int AgentTargetOff = NavComponents.NavAgent.Schema.GetField("target").WordOffset;
-    private static readonly int AgentSpeedOff = NavComponents.NavAgent.Schema.GetField("speed").WordOffset;
-    private static readonly uint AgentSpeedMask = NavComponents.NavAgent.Schema.GetField("speed").Field.Mask![0];
-    private static readonly int AgentStopOff = NavComponents.NavAgent.Schema.GetField("stoppingDistance").WordOffset;
-    private static readonly uint AgentStopMask = NavComponents.NavAgent.Schema.GetField("stoppingDistance").Field.Mask![0];
-    private static readonly int AgentActiveOff = NavComponents.NavAgent.Schema.GetField("active").WordOffset;
+    private static readonly ColumnField<Vector3> AgentTarget = NavComponents.NavAgent.Schema.Column<Vector3>("target");
+    private static readonly ColumnField<float> AgentSpeed = NavComponents.NavAgent.Schema.Column<float>("speed");
+    private static readonly ColumnField<float> AgentStoppingDistance = NavComponents.NavAgent.Schema.Column<float>("stoppingDistance");
+    private static readonly ColumnField<uint> AgentActive = NavComponents.NavAgent.Schema.Column<uint>("active");
 
-    private static readonly int StateStatusOff = NavComponents.NavAgentState.Schema.GetField("status").WordOffset;
-    private static readonly int StateRemOff = NavComponents.NavAgentState.Schema.GetField("remainingDistance").WordOffset;
-    private static readonly int StateWpOff = NavComponents.NavAgentState.Schema.GetField("nextWaypoint").WordOffset;
-
-    private static readonly int TfTransOff = CoreComponents.Transform.Schema.GetField("translation").WordOffset;
-    private static readonly int CmVelOff = PhysicsComponents.CharacterMove.Schema.GetField("velocity").WordOffset;
+    private static readonly ColumnField<uint> StateStatus = NavComponents.NavAgentState.Schema.Column<uint>("status");
+    private static readonly ColumnField<float> StateRemaining = NavComponents.NavAgentState.Schema.Column<float>("remainingDistance");
+    private static readonly ColumnField<Vector3> StateNextWaypoint = NavComponents.NavAgentState.Schema.Column<Vector3>("nextWaypoint");
 
     private static readonly Comparer<Entity> ByRaw = Comparer<Entity>.Create(static (a, b) => a.Raw.CompareTo(b.Raw));
 
     private static float Hypot2(float x, float z) => MathF.Sqrt(x * x + z * z);
 
-    private static void WriteAgentState(Span<uint> words, int baseW, NavAgentStatus status, float remaining, float wx, float wy, float wz)
+    private static void WriteAgentState(in ColumnView state, int row, NavAgentStatus status, float remaining, Vector3 waypoint)
     {
-        words[baseW + StateStatusOff] = (uint)status;
-        words[baseW + StateRemOff] = FieldSchema.FloatToCanonicalBits(remaining);
-        words[baseW + StateWpOff] = FieldSchema.FloatToCanonicalBits(wx);
-        words[baseW + StateWpOff + 1] = FieldSchema.FloatToCanonicalBits(wy);
-        words[baseW + StateWpOff + 2] = FieldSchema.FloatToCanonicalBits(wz);
+        state.Set(StateStatus, row, (uint)status);
+        state.Set(StateRemaining, row, remaining);
+        state.Set(StateNextWaypoint, row, waypoint);
     }
 
     public static NavMesh BakeFromWorld(World world, NavBakeParams? parameters = null)
@@ -224,27 +217,17 @@ public static class NavPlugin
                     !aChunk.TryGetColumn(CoreComponents.Transform, out var tfCol))
                     continue;
 
-                var agBase = aRow * agCol.StrideWords;
-                var stBase = aRow * stCol.StrideWords;
-                var tfBase = aRow * tfCol.StrideWords;
-                var agWords = agCol.Words;
-                var agFloats = agCol.Floats;
-                var stWords = stCol.Words;
-                var tfWords = tfCol.Words;
-                var tfFloats = tfCol.Floats;
-
-                var pos = new Vector3(tfFloats[tfBase + TfTransOff], tfFloats[tfBase + TfTransOff + 1], tfFloats[tfBase + TfTransOff + 2]);
-                var target = new Vector3(agFloats[agBase + AgentTargetOff], agFloats[agBase + AgentTargetOff + 1], agFloats[agBase + AgentTargetOff + 2]);
-                var speed = BitConverter.UInt32BitsToSingle(agWords[agBase + AgentSpeedOff] ^ AgentSpeedMask);
-                var stopDist = BitConverter.UInt32BitsToSingle(agWords[agBase + AgentStopOff] ^ AgentStopMask);
-                var active = agWords[agBase + AgentActiveOff];
+                var pos = tfCol.Get(PhysicsStep.TfTranslation, aRow);
+                var target = agCol.Get(AgentTarget, aRow);
+                var speed = agCol.Get(AgentSpeed, aRow);
+                var stopDist = agCol.Get(AgentStoppingDistance, aRow);
 
                 var hasMove = moves.Locate(entity, ref mLoc) && mLoc.Chunk is not null;
 
-                if (active == 0u)
+                if (agCol.Get(AgentActive, aRow) == 0u)
                 {
                     store.PathCache.Remove(entity);
-                    WriteAgentState(stWords, stBase, NavAgentStatus.Idle, 0f, pos.X, pos.Y, pos.Z);
+                    WriteAgentState(stCol, aRow, NavAgentStatus.Idle, 0f, pos);
                     continue;
                 }
 
@@ -252,12 +235,10 @@ public static class NavPlugin
                 if (distToGoal <= stopDist)
                 {
                     store.PathCache.Remove(entity);
-                    WriteAgentState(stWords, stBase, NavAgentStatus.Arrived, distToGoal, target.X, target.Y, target.Z);
+                    WriteAgentState(stCol, aRow, NavAgentStatus.Arrived, distToGoal, target);
                     if (hasMove && mLoc.Chunk!.TryGetColumn(PhysicsComponents.CharacterMove, out var mvCol))
                     {
-                        var mb = mLoc.Row * mvCol.StrideWords + CmVelOff;
-                        mvCol.Words[mb] = 0u;
-                        mvCol.Words[mb + 2] = 0u;
+                        mvCol.Set(PhysicsStep.CmVelocity, mLoc.Row, new Vector3(0f, mvCol.Get(PhysicsStep.CmVelocity, mLoc.Row).Y, 0f));
                     }
                     continue;
                 }
@@ -265,7 +246,7 @@ public static class NavPlugin
                 if (mesh is null || mesh.Polys.Count == 0)
                 {
                     store.PathCache.Remove(entity);
-                    WriteAgentState(stWords, stBase, NavAgentStatus.Unreachable, 0f, pos.X, pos.Y, pos.Z);
+                    WriteAgentState(stCol, aRow, NavAgentStatus.Unreachable, 0f, pos);
                     continue;
                 }
 
@@ -289,7 +270,7 @@ public static class NavPlugin
                 if (path.Length < 2)
                 {
                     store.PathCache[entity] = new CachedAgentPath(mesh, pos, target, path, 0);
-                    WriteAgentState(stWords, stBase, NavAgentStatus.Unreachable, 0f, pos.X, pos.Y, pos.Z);
+                    WriteAgentState(stCol, aRow, NavAgentStatus.Unreachable, 0f, pos);
                     continue;
                 }
 
@@ -318,9 +299,7 @@ public static class NavPlugin
                 var nextStart = pos;
                 if (hasMove && mLoc.Chunk!.TryGetColumn(PhysicsComponents.CharacterMove, out var moveCol))
                 {
-                    var mb = mLoc.Row * moveCol.StrideWords + CmVelOff;
-                    moveCol.Words[mb] = FieldSchema.FloatToCanonicalBits(vx);
-                    moveCol.Words[mb + 2] = FieldSchema.FloatToCanonicalBits(vz);
+                    moveCol.Set(PhysicsStep.CmVelocity, mLoc.Row, new Vector3(vx, moveCol.Get(PhysicsStep.CmVelocity, mLoc.Row).Y, vz));
                     // The character moves after this system; expect it one step further along.
                     nextStart = new Vector3(pos.X + vx * dt, pos.Y, pos.Z + vz * dt);
                 }
@@ -329,14 +308,12 @@ public static class NavPlugin
                     var stepDist = MathF.Min(len, speed * dt);
                     var nx = len > 1e-5f ? pos.X + (dx / len) * stepDist : pos.X;
                     var nz = len > 1e-5f ? pos.Z + (dz / len) * stepDist : pos.Z;
-                    tfWords[tfBase + TfTransOff] = FieldSchema.FloatToCanonicalBits(nx);
-                    tfWords[tfBase + TfTransOff + 1] = FieldSchema.FloatToCanonicalBits(wp.Y);
-                    tfWords[tfBase + TfTransOff + 2] = FieldSchema.FloatToCanonicalBits(nz);
                     nextStart = new Vector3(nx, wp.Y, nz);
+                    tfCol.Set(PhysicsStep.TfTranslation, aRow, nextStart);
                 }
 
                 store.PathCache[entity] = new CachedAgentPath(mesh, nextStart, target, path, wpIdx);
-                WriteAgentState(stWords, stBase, NavAgentStatus.Moving, remaining, wp.X, wp.Y, wp.Z);
+                WriteAgentState(stCol, aRow, NavAgentStatus.Moving, remaining, wp);
             }
 
             foreach (var key in store.PathCache.Keys)

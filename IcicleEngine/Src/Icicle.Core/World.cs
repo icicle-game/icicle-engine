@@ -70,6 +70,14 @@ public readonly unsafe struct ColumnView
             Component.Schema.WriteBlittable(Words, row * StrideWords, in value);
     }
 
+    /// <summary>Reads one field of <paramref name="row"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public T Get<T>(in ColumnField<T> field, int row) where T : unmanaged => field.Read(Words, row * StrideWords);
+
+    /// <summary>Writes one field of <paramref name="row"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Set<T>(in ColumnField<T> field, int row, T value) where T : unmanaged => field.Write(Words, row * StrideWords, value);
+
     public Span<T> AsSpan<T>() where T : unmanaged
     {
         if (_ptr is null) return Span<T>.Empty;
