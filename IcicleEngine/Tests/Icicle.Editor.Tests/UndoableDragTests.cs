@@ -290,6 +290,7 @@ public sealed class UndoableDragTests
         rig.Apps.Hold = ("world.get_components", held.Task);
         rig.Release();
         await rig.Apps.SettleAsync();
+        Assert.True(rig.GizmoShown);
         Assert.Equal(taken, rig.GizmoX, 3);
         held.SetResult();
         await rig.Apps.SettleAsync();

@@ -374,14 +374,15 @@ public sealed class ViewportPanel : IEditorPanel
             cell.PerspectiveBackup = null;
             cell.Stale = true;
         }
+        _cachedGizmo = GizmoTargets.None;
+        _cachedBoxCenter = null;
         MarkWorldChanged();
         Bump();
     }
 
-    /// <summary>Invalidates cached entity gizmo and volume overlays after an incremental world update without wiping active cameras.</summary>
+    /// <summary>Has the gizmo and volume overlays read again after an incremental world update; the gizmo stays where it is until then.</summary>
     public void MarkWorldChanged()
     {
-        _cachedGizmo = GizmoTargets.None;
         _cachedSelection = null;
         _lastGizmoStamp = null;
         _volumes = [];
@@ -2751,6 +2752,8 @@ public sealed class ViewportPanel : IEditorPanel
         _entered = null;
         _hotHandle = null;
         _hotCell = -1;
+        _cachedGizmo = GizmoTargets.None;
+        _cachedBoxCenter = null;
         InvalidateGizmoCache();
     }
 
@@ -2758,13 +2761,7 @@ public sealed class ViewportPanel : IEditorPanel
     {
         if (!ReferenceEquals(session, App)) return;
         ForgetShownWorld();
-        foreach (var cell in _cells)
-        {
-            cell.Camera = null;
-            cell.PerspectiveBackup = null;
-            cell.Stale = true;
-        }
-        Bump();
+        MarkStale();
     }
 
     private void InvalidateGizmoCache()
