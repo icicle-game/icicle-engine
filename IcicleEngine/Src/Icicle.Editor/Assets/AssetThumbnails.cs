@@ -22,17 +22,11 @@ public sealed record ThumbnailImage(RgbaImage Pixels, string CacheKey, IGpuTextu
         : UiImageSource.FromPixels(Pixels, CacheKey);
 }
 
-/// <summary>Lazy per-reference thumbnail cache fed by <c>render.thumbnail</c>.</summary>
-public interface IAssetThumbnails
-{
-    ThumbnailImage? Get(string reference);
-}
-
 /// <summary>
 /// Sequentially requests thumbnails from the hosted App via <c>asset.load</c> + <c>render.thumbnail</c>,
 /// retrying while an asset finishes loading, and evicting entries when source files change or the App resets.
 /// </summary>
-public sealed class AssetThumbnails : IAssetThumbnails
+public sealed class AssetThumbnails
 {
     public const int DefaultSize = 128;
     public const int DefaultMaxTries = 40;
@@ -80,17 +74,20 @@ public sealed class AssetThumbnails : IAssetThumbnails
         });
     }
 
-    /// <summary>Returns the asset reference whose thumbnail represents a file of <paramref name="kind"/> at <paramref name="path"/>.</summary>
-    public static string? ReferenceFor(string kind, string path)
+    // By path, never by Asset Id: a changed file is told by its path.
+    private static string? ReferenceFor(string kind, string path)
     {
         if (string.Equals(kind, "icicle.gltf", StringComparison.Ordinal))
             return $"icicle.scene:{path}#scene";
         return DrawnKinds.Contains(kind) ? $"{kind}:{path}" : null;
     }
 
-    public ThumbnailImage? Get(string reference)
+    /// <summary>The thumbnail of a file, or null until it is drawn and for a <paramref name="kind"/> that has none.</summary>
+    public ThumbnailImage? Get(string kind, string path)
     {
-        ArgumentNullException.ThrowIfNull(reference);
+        ArgumentNullException.ThrowIfNull(kind);
+        ArgumentNullException.ThrowIfNull(path);
+        if (ReferenceFor(kind, path) is not { } reference) return null;
         if (!_images.TryGetValue(reference, out var image))
         {
             if (_sharedTexture?.Invoke(reference) is { } shared)

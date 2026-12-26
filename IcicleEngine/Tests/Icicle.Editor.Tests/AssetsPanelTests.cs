@@ -509,21 +509,25 @@ public sealed class AssetsPanelTests
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thumbs = new AssetThumbnails(rig.Main, rig.Assets, () => ready.TrySetResult(), maxTries: 3, retryDelayMs: 0);
 
-        Assert.Equal("icicle.material:assets/mat.material", AssetThumbnails.ReferenceFor("icicle.material", "assets/mat.material"));
-        Assert.Null(AssetThumbnails.ReferenceFor("icicle.script", "scripts/a.cs"));
-
-        Assert.Null(thumbs.Get("icicle.material:assets/mat.material"));
+        Assert.Null(thumbs.Get("icicle.script", "scripts/a.cs"));
+        Assert.Null(thumbs.Get("icicle.material", "assets/mat.material"));
         await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var img = thumbs.Get("icicle.material:assets/mat.material");
+        var img = thumbs.Get("icicle.material", "assets/mat.material");
         Assert.NotNull(img);
         Assert.Equal(2, img!.Pixels.Width);
         Assert.Equal(2, img.Pixels.Height);
         Assert.Equal(255, img.Pixels.Data[0]);
         Assert.Equal(2, drawn);
 
+        rig.Files.SetText("assets/mat.material", Wood + "\n");
+        rig.Files.NotifyChanged("assets/mat.material");
+        await rig.UntilAsync(() => thumbs.Get("icicle.material", "assets/mat.material") is null);
+        await rig.UntilAsync(() => thumbs.Get("icicle.material", "assets/mat.material") is not null);
+        Assert.Equal(3, drawn);
+
         // App replacement clears cache
         rig.Main.Forget();
-        Assert.Null(thumbs.Get("icicle.material:assets/mat.material"));
+        Assert.Null(thumbs.Get("icicle.material", "assets/mat.material"));
     }
 
     private sealed class FakeGpuTexture(uint width, uint height) : IGpuTexture
@@ -556,7 +560,7 @@ public sealed class AssetsPanelTests
             () => { },
             sharedTexture: r => r == "icicle.texture:assets/tex.png" ? shared : null);
 
-        var img = thumbs.Get("icicle.texture:assets/tex.png");
+        var img = thumbs.Get("icicle.texture", "assets/tex.png");
         Assert.NotNull(img);
         Assert.Same(shared, img!.Texture);
         Assert.Same(shared, img.ToImageSource().Texture);
@@ -588,10 +592,10 @@ public sealed class AssetsPanelTests
             retryDelayMs: 0,
             sharedTexture: r => published.TryGetValue($"thumbnail:{r}", out var t) ? t : null);
 
-        Assert.Null(thumbs.Get(assetRef));
+        Assert.Null(thumbs.Get("icicle.material", "assets/mat.material"));
         await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        var first = thumbs.Get(assetRef);
+        var first = thumbs.Get("icicle.material", "assets/mat.material");
         Assert.NotNull(first);
         Assert.Same(rendered[0], first!.Texture);
         Assert.Empty(first.Pixels.Data);
@@ -603,10 +607,10 @@ public sealed class AssetsPanelTests
         // Simulate bounded GPU LRU eviction: Get must not return the evicted texture and must re-request.
         ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         published.Clear();
-        Assert.Null(thumbs.Get(assetRef));
+        Assert.Null(thumbs.Get("icicle.material", "assets/mat.material"));
         await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        var second = thumbs.Get(assetRef);
+        var second = thumbs.Get("icicle.material", "assets/mat.material");
         Assert.NotNull(second);
         Assert.Same(rendered[1], second!.Texture);
         Assert.Equal(2, rig.Sent("render.thumbnail").Count);
@@ -636,10 +640,10 @@ public sealed class AssetsPanelTests
             retryDelayMs: 0,
             sharedTexture: static _ => null);
 
-        Assert.Null(thumbs.Get(assetRef));
+        Assert.Null(thumbs.Get("icicle.material", "assets/mat.material"));
         await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        var img = thumbs.Get(assetRef);
+        var img = thumbs.Get("icicle.material", "assets/mat.material");
         Assert.NotNull(img);
         Assert.Null(img!.Texture);
         Assert.Equal(2, img.Pixels.Width);

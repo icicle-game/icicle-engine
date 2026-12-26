@@ -89,7 +89,6 @@ public sealed partial class AssetsPanel : IEditorPanel
     private IReadOnlyList<AssetEntry>? _cachedEntries;
 
     public int Version => _version;
-    public IAssetThumbnails Thumbnails => _thumbnails;
 
     public AssetsPanel(AssetsPanelOptions options)
     {
@@ -1447,8 +1446,7 @@ public sealed partial class AssetsPanel : IEditorPanel
     {
         var t = ctx.Tokens;
         var type = e.Folder ? null : _assets.KindLookOf(e.Kind);
-        var refStr = e.Folder ? null : AssetThumbnails.ReferenceFor(e.Kind, e.Path);
-        var image = refStr is null ? null : _thumbnails.Get(refStr);
+        var image = e.Folder ? null : _thumbnails.Get(e.Kind, e.Path);
         var selected = _selection.Contains(e.Path, StringComparer.Ordinal);
 
         var thumbKids = new List<UiNode>(3)
