@@ -3,9 +3,18 @@ using Icicle.Core.Protocol;
 
 namespace Icicle.Editor.Commands;
 
-/// <summary>Validation helpers for <see cref="EditorCommand.CustomArgsValidator"/>.</summary>
+/// <summary>Schemas and validators shared by the arguments of Editor Commands.</summary>
 public static class CommandArgs
 {
+    /// <summary>The schema of a point: exactly three numbers.</summary>
+    public static JsonObject PointSchema() => new()
+    {
+        ["type"] = "array",
+        ["items"] = JsonSchemaValidator.NumberSchema(),
+        ["minItems"] = 3,
+        ["maxItems"] = 3,
+    };
+
     /// <summary>Validates a string identifier using <paramref name="why"/>, which returns null when valid.</summary>
     public static Func<JsonNode?, string, SchemaMismatch?> CheckedId(Func<string, string?> why)
     {

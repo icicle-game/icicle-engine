@@ -37,17 +37,10 @@ public static class DndCommands
             {
                 var obj = (JsonObject)args!;
                 var path = obj["path"]!.GetValue<string>();
-                double x = 0.0, y = 0.0, z = 0.0;
-                if (obj["at"] is JsonArray atArr)
-                {
-                    if (atArr.Count > 0 && JsonNodeHelpers.TryGetDouble(atArr[0], out var ax)) x = ax;
-                    if (atArr.Count > 1 && JsonNodeHelpers.TryGetDouble(atArr[1], out var ay)) y = ay;
-                    if (atArr.Count > 2 && JsonNodeHelpers.TryGetDouble(atArr[2], out var az)) z = az;
-                }
 
                 await options.Assets.PullAsync();
                 var asset = options.Assets.AssetOf(path);
-                var components = asset is null ? null : DropRecipes.Build(asset.Kind, asset.Path, x, y, z);
+                var components = asset is null ? null : DropRecipes.Build(asset.Kind, asset.Path, obj["at"]);
                 if (asset is null || components is null)
                 {
                     var of = asset is null ? string.Empty : $", an Asset of kind {asset.Kind},";
@@ -110,7 +103,7 @@ public static class DndCommands
                 new Dictionary<string, JsonObject>
                 {
                     ["path"] = JsonSchemaValidator.StringSchema(),
-                    ["at"] = JsonSchemaValidator.ArraySchema(JsonSchemaValidator.NumberSchema()),
+                    ["at"] = CommandArgs.PointSchema(),
                     ["parent"] = EntityRefSchema(allowNull: true),
                     ["before"] = EntityRefSchema(allowNull: true),
                 },

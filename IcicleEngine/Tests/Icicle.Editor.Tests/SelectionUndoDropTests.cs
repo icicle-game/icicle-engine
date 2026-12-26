@@ -217,19 +217,19 @@ public sealed class SelectionUndoDropTests
         Assert.True(DropRecipes.IsPlaceable("icicle.mesh"));
         Assert.True(DropRecipes.IsPlaceable("icicle.vfx"));
         Assert.False(DropRecipes.IsPlaceable("icicle.texture"));
-        Assert.Null(DropRecipes.Build("icicle.texture", "a.png", 0, 0, 0));
+        Assert.Null(DropRecipes.Build("icicle.texture", "a.png", null));
 
-        var vfx = DropRecipes.Build("icicle.vfx", "assets/vfx/fountain.vfx", 1.5, 2.0, -3.0)!;
+        var vfx = DropRecipes.Build("icicle.vfx", "assets/vfx/fountain.vfx", new JsonArray(1.5, 2.0, -3.0))!;
         Assert.Equal("icicle.vfx:assets/vfx/fountain.vfx", vfx["icicle.ParticleSystem"]!["effect"]!.GetValue<string>());
         var t = (JsonArray)vfx["icicle.Transform"]!["translation"]!;
         Assert.Equal(1.5, t[0]!.GetValue<double>());
         Assert.Equal(2.0, t[1]!.GetValue<double>());
         Assert.Equal(-3.0, t[2]!.GetValue<double>());
 
-        var mesh = DropRecipes.Build("icicle.mesh", "cube.glb", 0, 0, 0)!;
+        var mesh = DropRecipes.Build("icicle.mesh", "cube.glb", null)!;
         Assert.Equal("icicle.mesh:cube.glb", mesh["icicle.MeshRenderer"]!["mesh"]!.GetValue<string>());
 
-        var scene = DropRecipes.Build("icicle.scene", "sub.scene", 0, 0, 0)!;
+        var scene = DropRecipes.Build("icicle.scene", "sub.scene", null)!;
         Assert.Equal("icicle.scene:sub.scene", scene["icicle.SceneInstance"]!["scene"]!.GetValue<string>());
 
         var taken = new HashSet<string>(StringComparer.Ordinal) { "crate", "crate-2" };
