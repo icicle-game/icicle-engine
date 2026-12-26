@@ -381,7 +381,7 @@ public sealed class PackageGraphTests
     {
         var root = FindRepoRoot();
         var problems = new List<string>();
-        foreach (var file in EnumerateCSharpFiles(Path.Combine(root, "Src")))
+        foreach (var file in new[] { "Src", "Templates" }.SelectMany(top => EnumerateCSharpFiles(Path.Combine(root, top))))
         {
             var rel = Path.GetRelativePath(root, file).Replace('\\', '/');
             if (rel.StartsWith("Src/Icicle.Generators/", StringComparison.Ordinal) || MeasuredRowLoops.Contains(rel)) continue;

@@ -221,7 +221,7 @@ public sealed class InspectionServer
             {
                 JsonNode? result = null;
                 Task<JsonNode?>? suspended = null;
-                var ctx = new InspectionContext(_app, conn) { Effect = effect };
+                var ctx = new InspectionContext(_app, conn) { Effect = effect, Declared = def.Effect };
                 var ran = ctx.TryBetweenSteps(() =>
                 {
                     try

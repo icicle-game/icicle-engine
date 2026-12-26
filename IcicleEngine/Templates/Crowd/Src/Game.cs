@@ -94,16 +94,16 @@ public static class Game
         ("phase", FieldSchema.F32),
         ("dancing", FieldSchema.F32));
 
-    private static readonly int AgIndexOff = AgentSchema.GetField("index").WordOffset;
-    private static readonly int AgSeedOff = AgentSchema.GetField("seed").WordOffset;
-    private static readonly int AgActOff = AgentSchema.GetField("act").WordOffset;
-    private static readonly int AgAtOff = AgentSchema.GetField("at").WordOffset;
-    private static readonly int AgGoalOff = AgentSchema.GetField("goal").WordOffset;
-    private static readonly int AgHeadingOff = AgentSchema.GetField("heading").WordOffset;
-    private static readonly int AgSpeedOff = AgentSchema.GetField("speed").WordOffset;
-    private static readonly int AgLeftOff = AgentSchema.GetField("left").WordOffset;
-    private static readonly int AgPhaseOff = AgentSchema.GetField("phase").WordOffset;
-    private static readonly int AgDancingOff = AgentSchema.GetField("dancing").WordOffset;
+    private static readonly ColumnField<uint> AgIndex = AgentSchema.Column<uint>("index");
+    private static readonly ColumnField<uint> AgSeed = AgentSchema.Column<uint>("seed");
+    private static readonly ColumnField<uint> AgAct = AgentSchema.Column<uint>("act");
+    private static readonly ColumnField<Vector2> AgAt = AgentSchema.Column<Vector2>("at");
+    private static readonly ColumnField<Vector2> AgGoal = AgentSchema.Column<Vector2>("goal");
+    private static readonly ColumnField<float> AgHeading = AgentSchema.Column<float>("heading");
+    private static readonly ColumnField<float> AgSpeed = AgentSchema.Column<float>("speed");
+    private static readonly ColumnField<float> AgLeft = AgentSchema.Column<float>("left");
+    private static readonly ColumnField<float> AgPhase = AgentSchema.Column<float>("phase");
+    private static readonly ColumnField<float> AgDancing = AgentSchema.Column<float>("dancing");
 
     /// <summary>How many characters fill the plaza, what each is and the Animation Clips it moves by.</summary>
     public static ComponentDefinition<CrowdComponent> Crowd => CrowdComponent.Definition;
@@ -124,31 +124,29 @@ public static class Game
         AgentSchema,
         readRow: static (words, b) => new AgentData
         {
-            Index = words[b + AgIndexOff],
-            Seed = words[b + AgSeedOff],
-            Act = (AgentAct)words[b + AgActOff],
-            At = new Vector2(BitConverter.UInt32BitsToSingle(words[b + AgAtOff]), BitConverter.UInt32BitsToSingle(words[b + AgAtOff + 1])),
-            Goal = new Vector2(BitConverter.UInt32BitsToSingle(words[b + AgGoalOff]), BitConverter.UInt32BitsToSingle(words[b + AgGoalOff + 1])),
-            Heading = BitConverter.UInt32BitsToSingle(words[b + AgHeadingOff]),
-            Speed = BitConverter.UInt32BitsToSingle(words[b + AgSpeedOff]),
-            Left = BitConverter.UInt32BitsToSingle(words[b + AgLeftOff]),
-            Phase = BitConverter.UInt32BitsToSingle(words[b + AgPhaseOff]),
-            Dancing = BitConverter.UInt32BitsToSingle(words[b + AgDancingOff]),
+            Index = AgIndex.Read(words, b),
+            Seed = AgSeed.Read(words, b),
+            Act = (AgentAct)AgAct.Read(words, b),
+            At = AgAt.Read(words, b),
+            Goal = AgGoal.Read(words, b),
+            Heading = AgHeading.Read(words, b),
+            Speed = AgSpeed.Read(words, b),
+            Left = AgLeft.Read(words, b),
+            Phase = AgPhase.Read(words, b),
+            Dancing = AgDancing.Read(words, b),
         },
         writeRow: static (Span<uint> words, int b, in AgentData v) =>
         {
-            words[b + AgIndexOff] = v.Index;
-            words[b + AgSeedOff] = v.Seed;
-            words[b + AgActOff] = (uint)v.Act;
-            words[b + AgAtOff] = BitConverter.SingleToUInt32Bits(v.At.X);
-            words[b + AgAtOff + 1] = BitConverter.SingleToUInt32Bits(v.At.Y);
-            words[b + AgGoalOff] = BitConverter.SingleToUInt32Bits(v.Goal.X);
-            words[b + AgGoalOff + 1] = BitConverter.SingleToUInt32Bits(v.Goal.Y);
-            words[b + AgHeadingOff] = BitConverter.SingleToUInt32Bits(v.Heading);
-            words[b + AgSpeedOff] = BitConverter.SingleToUInt32Bits(v.Speed);
-            words[b + AgLeftOff] = BitConverter.SingleToUInt32Bits(v.Left);
-            words[b + AgPhaseOff] = BitConverter.SingleToUInt32Bits(v.Phase);
-            words[b + AgDancingOff] = BitConverter.SingleToUInt32Bits(v.Dancing);
+            AgIndex.Write(words, b, v.Index);
+            AgSeed.Write(words, b, v.Seed);
+            AgAct.Write(words, b, (uint)v.Act);
+            AgAt.Write(words, b, v.At);
+            AgGoal.Write(words, b, v.Goal);
+            AgHeading.Write(words, b, v.Heading);
+            AgSpeed.Write(words, b, v.Speed);
+            AgLeft.Write(words, b, v.Left);
+            AgPhase.Write(words, b, v.Phase);
+            AgDancing.Write(words, b, v.Dancing);
         });
 
     /// <summary>Something round that characters walk around.</summary>

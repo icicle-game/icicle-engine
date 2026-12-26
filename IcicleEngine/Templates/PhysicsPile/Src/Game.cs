@@ -38,8 +38,8 @@ public static class Game
     private const double EntityAudioCooldown = 0.12;
 
     private static readonly uint[] Counts = [100u, 250u, 500u, 1000u, 1500u, 2000u];
-    private static readonly int RigidBodyKindOff = PhysicsComponents.RigidBody.Schema.GetField("kind").WordOffset;
-    private static readonly int VelocityLinearOff = PhysicsComponents.Velocity.Schema.GetField("linear").WordOffset;
+    private static readonly ColumnField<uint> RigidBodyKind = PhysicsComponents.RigidBody.Schema.Column<uint>("kind");
+    private static readonly ColumnField<Vector3> VelocityLinear = PhysicsComponents.Velocity.Schema.Column<Vector3>("linear");
 
     /// <summary>How many blocks stand on the table, and what they and the balls look like.</summary>
     public static ComponentDefinition Pile { get; } = ComponentDefinition.Define(
@@ -440,12 +440,10 @@ public static class Game
                 {
                     return;
                 }
-                var rbWords = rbCol.Words;
-                var rbStride = rbCol.StrideWords;
                 var entities = chunk.Entities;
                 for (var i = from; i < to; i++)
                 {
-                    if (rbWords[i * rbStride + RigidBodyKindOff] == DynamicBodyKind &&
+                    if (rbCol.Get(RigidBodyKind, i) == DynamicBodyKind &&
                         txCol.Get<TransformData>(i).Translation.Y < -25f)
                     {
                         cmd.Despawn(entities[i]);
@@ -508,16 +506,12 @@ public static class Game
             var loc = new RowLocation();
             Vector3 ReadLinear(Entity e)
             {
-                if (!e.IsNone &&
+                return !e.IsNone &&
                     velocities.Locate(e, ref loc) &&
                     loc.Chunk is not null &&
-                    loc.Chunk.TryGetColumn(PhysicsComponents.Velocity, out var vCol))
-                {
-                    var vb = loc.Row * vCol.StrideWords + VelocityLinearOff;
-                    var f = vCol.Floats;
-                    return new Vector3(f[vb], f[vb + 1], f[vb + 2]);
-                }
-                return Vector3.Zero;
+                    loc.Chunk.TryGetColumn(PhysicsComponents.Velocity, out var vCol)
+                    ? vCol.Get(VelocityLinear, loc.Row)
+                    : Vector3.Zero;
             }
 
             var bestSpeed = 0f;

@@ -57,6 +57,9 @@ public sealed record InspectionContext(
     /// <summary>What the call may do: a call that is no Read is refused while the App is held.</summary>
     internal InspectionEffect Effect { get; init; }
 
+    /// <summary>What the method does to the App. A Read that a param makes a write only writes a file, so it begins no tick.</summary>
+    internal InspectionEffect Declared { get; init; }
+
     /// <summary>
     /// Runs <paramref name="section"/> on the calling thread as a turn on the World, as the handler was until its first
     /// await. An async handler touches the World or Assets after an await only in here, and re-reads anything it
@@ -74,12 +77,9 @@ public sealed record InspectionContext(
         T value = default!;
         var ran = App.TryBetweenSteps(() =>
         {
-            if (Effect != InspectionEffect.Read)
-            {
-                AppDriver.TryGet(App)?.RefuseWhileHeld();
-                // What this writes is newer than every Change Feed cursor read since the last Step.
-                App.World.Tick = unchecked(App.World.Tick + 1);
-            }
+            if (Effect != InspectionEffect.Read) AppDriver.TryGet(App)?.RefuseWhileHeld();
+            // What this writes is newer than every Change Feed cursor read since the last Step.
+            if (Declared != InspectionEffect.Read) App.World.Tick = unchecked(App.World.Tick + 1);
             value = section();
         });
         result = value;

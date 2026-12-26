@@ -61,7 +61,7 @@ public static class Game
         new("extreme", 12000u, 8192, 78f, 44f),
     ];
 
-    private static readonly int RigidBodyKindOff = PhysicsComponents.RigidBody.Schema.GetField("kind").WordOffset;
+    private static readonly ColumnField<uint> RigidBodyKind = PhysicsComponents.RigidBody.Schema.Column<uint>("kind");
 
     public static ComponentDefinition<StressConfigComponent> Config => StressConfigComponent.Definition;
 
@@ -495,12 +495,10 @@ public static class Game
                 {
                     return;
                 }
-                var rbWords = rbCol.Words;
-                var rbStride = rbCol.StrideWords;
                 var entities = chunk.Entities;
                 for (var i = from; i < to; i++)
                 {
-                    if (rbWords[i * rbStride + RigidBodyKindOff] == DynamicBodyKind &&
+                    if (rbCol.Get(RigidBodyKind, i) == DynamicBodyKind &&
                         txCol.Get<TransformData>(i).Translation.Y < -30f)
                     {
                         cmd.Despawn(entities[i]);

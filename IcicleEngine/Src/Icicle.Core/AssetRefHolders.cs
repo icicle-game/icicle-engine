@@ -98,8 +98,9 @@ internal static partial class AssetRefScan
 {
     // A reference by Asset Id that is a whole string in code, up to the quotes that opened it. One the Game puts together
     // at run time is left out: with "{", with "+", or ending where a name goes on. After a plain quote, a further one is
-    // what a verbatim string escapes, in the middle of a name; after escaped ones, it ends the string around them.
-    [GeneratedRegex("""(?<!")(?<quotes>\\?"+)(?<ref>[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+:[a-z0-9]{10}(?:\#[^"\\{}\r\n]*[^"\\{}\r\n/#])?)\k<quotes>(?:(?<=[\\"]")|(?!"))(?!\s*\+)""")]
+    // what a verbatim string escapes, in the middle of a name; after escaped ones, it ends the string around them. Before
+    // escaped ones, a further quote begins that string, which only the "@" of a verbatim one tells from a raw one.
+    [GeneratedRegex("""(?<quotes>\\"|(?<=@\$?")""|(?<!")"+)(?<ref>[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+:[a-z0-9]{10}(?:\#[^"\\{}\r\n]*[^"\\{}\r\n/#])?)\k<quotes>(?:(?<=[\\"]")|(?!"))(?!\s*\+)""")]
     private static partial Regex CodeRefRegex();
 
     /// <summary>The Asset Path of the file a reference's target names; null for an Asset Id that names none or several.</summary>

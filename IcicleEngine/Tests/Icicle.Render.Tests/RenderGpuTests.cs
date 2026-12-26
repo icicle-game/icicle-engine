@@ -565,16 +565,6 @@ public sealed class RenderGpuTests
         var miss = await CallRpcAsync(app, "render.pick", new JsonObject { ["x"] = 2, ["y"] = 2 });
         Assert.Null(miss);
 
-        // What a write changed is drawn by the next Step; until then an answer from the last frame says so.
-        await CallRpcAsync(app, "world.mutate_components", new JsonObject
-        {
-            ["entity"] = "hero-cube",
-            ["components"] = new JsonObject { ["icicle.Transform"] = new JsonObject { ["translation"] = new JsonArray(0, 0, 0) } },
-        });
-        Assert.True((await CallRpcAsync(app, "render.pick", new JsonObject { ["x"] = 48, ["y"] = 48 }))!["stale"]!.GetValue<bool>());
-        app.Step(1.0 / 60.0);
-        Assert.Null((await CallRpcAsync(app, "render.pick", new JsonObject { ["x"] = 48, ["y"] = 48 }))!["stale"]);
-
         // 3. render.pick_rect finds cube.
         var rectRes = (await CallRpcAsync(app, "render.pick_rect", new JsonObject
         {
@@ -726,6 +716,38 @@ public sealed class RenderGpuTests
         }
         var cStats = (await CallRpcAsync(app, "render.cluster_stats"))!.AsObject();
         Assert.True(cStats["candidateClusters"]!.GetValue<uint>() >= 1u);
+    }
+
+    [Theory]
+    [InlineData("world.mutate_components", """{"entity": "eye", "components": {"icicle.Transform": {"translation": [0, 0, 4]}}}""")]
+    [InlineData("world.apply", """{"ops": [{"op": "set_resource", "resource": "icicle.LightmapGI", "value": {"intensity": 2}}]}""")]
+    [InlineData("render.set_hidden", """{"entities": ["eye"]}""")]
+    [InlineData("render.set_view_override", """{"override": {"transform": {"translation": [0, 0, 5], "rotation": [0, 0, 0, 1]}, "projection": {"kind": "perspective", "fovY": 1, "near": 0.1, "far": 50}}}""")]
+    public async Task AnAnswerFromTheLastFrameSaysThatSomethingWasWrittenSince(string method, string parameters)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        await using var app = await StartRenderAppAsync(new TestGpuHost(gpu), 32, 32);
+        app.World.Spawn(
+            CoreComponents.SceneId.Init("eye"),
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })),
+            CameraComponents.Projection.Init(("kind", "perspective"), ("near", 0.1f), ("far", 100f)),
+            CameraComponents.Camera.Init(("path", "icicle.forwardPlus")));
+        app.Step(1.0 / 60.0);
+        await CallRpcAsync(app, "render.ready");
+        app.Step(1.0 / 60.0);
+        async Task<(bool Shot, bool Pick)> StaleAsync()
+        {
+            var shot = await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "shot/stale.png" });
+            var pick = await CallRpcAsync(app, "render.pick", new JsonObject { ["x"] = 16, ["y"] = 16 });
+            return (shot!["stale"] is not null, pick?["stale"] is not null);
+        }
+
+        // Writing the picture to a file writes nothing in the App.
+        Assert.Equal((false, false), await StaleAsync());
+        await CallRpcAsync(app, method, JsonNode.Parse(parameters)!.AsObject());
+        Assert.Equal((true, true), await StaleAsync());
+        app.Step(1.0 / 60.0);
+        Assert.Equal((false, false), await StaleAsync());
     }
 
     [Fact]

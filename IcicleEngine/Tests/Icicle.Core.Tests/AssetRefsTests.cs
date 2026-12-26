@@ -487,27 +487,39 @@ public sealed class AssetRefsTests
     [Fact]
     public async Task AReferenceInCodeIsAWholeStringAndNoneThatIsPutTogether()
     {
-        var (app, client, _) = await OpenAsync(static files =>
+        const string Unknown = "unknown_id game.material:k777777777";
+        (string Code, string? Problem)[] lines =
+        [
+            ("""Load("game.material:k666666666#tin/Bob's Red");""", null),
+            ("""Load("game.material:k666666666#tin/Bob's Blue");""", "missing_asset game.material:k666666666#tin/Bob's Blue"),
+            ("""Load("game.material:k666666666#tin/24\" Wide");""", null),
+            ("""Load(@"game.material:k666666666#tin/24"" Wide");""", null),
+            ("""Load("game.material:k666666666#tin/" + name);""", null),
+            ("""Load("game.material:k666666666#tin/Bob's" """, null),
+            ("""    + rest);""", null),
+            (""""Load("""game.material:k666666666#tin/Bob's""" + rest);"""", null),
+            ("""Load($"game.material:k666666666#tin/{name}");""", null),
+            ("""const string Tins = "game.material:k666666666#tin/", Kit = "game.material:k666666666";""", null),
+            ("""Apply("{\"paint\":\"game.material:k666666666#tin/Bob's Green\"}");""", "missing_asset game.material:k666666666#tin/Bob's Green"),
+            ("""Load("game.material:k777777777");""", Unknown),
+            (""""Load("""game.material:k777777777""");"""", Unknown),
+            // In escaped quotes, at the start, in the middle and at the end of a string, and all of it.
+            ("""Apply("\"game.material:k777777777\" = paint");""", Unknown),
+            ("""Apply("paint = \"game.material:k777777777\" now");""", Unknown),
+            ("""Apply("paint = \"game.material:k777777777\"");""", Unknown),
+            ("""Apply("\"game.material:k777777777\"");""", Unknown),
+            (""""Apply(@"""game.material:k777777777"" = paint");"""", Unknown),
+            (""""Apply(@$"""game.material:k777777777"" = {paint}");"""", Unknown),
+            ("""Apply(@"paint = ""game.material:k777777777"" now");""", Unknown),
+            (""""Apply(@"paint = ""game.material:k777777777""");"""", Unknown),
+            (""""Apply(@"""game.material:k777777777""" + rest);"""", Unknown),
+        ];
+        var (app, client, _) = await OpenAsync(files =>
         {
             files.Clear();
             files["assets/tins.kit"] = "tin/Bob's Red\ntin/24\" Wide";
             files["assets/tins.kit.import"] = "id = \"k666666666\"\n";
-            files["src/Game.cs"] = """"
-                Load("game.material:k666666666#tin/Bob's Red");
-                Load("game.material:k666666666#tin/Bob's Blue");
-                Load("game.material:k666666666#tin/24\" Wide");
-                Load(@"game.material:k666666666#tin/24"" Wide");
-                Load("game.material:k666666666#tin/" + name);
-                Load("game.material:k666666666#tin/Bob's"
-                    + rest);
-                Load($"game.material:k666666666#tin/{name}");
-                const string Tins = "game.material:k666666666#tin/", Kit = "game.material:k666666666";
-                Apply("{\"paint\":\"game.material:k666666666#tin/Bob's Green\"}");
-                Load("game.material:k777777777");
-                Apply("paint = \"game.material:k777777777\"");
-                Apply(@"paint = ""game.material:k777777777""");
-
-                """";
+            files["src/Game.cs"] = string.Join('\n', lines.Select(static l => l.Code));
             files["src/Game.cs.uid"] = "id = \"g444444444\"\n";
         });
         await using var __ = app;
@@ -515,7 +527,7 @@ public sealed class AssetRefsTests
         var broken = (await CallAsync(client, "asset.broken_refs", []))["broken"]!.AsArray();
 
         Assert.Equal(
-            ["2 missing_asset game.material:k666666666#tin/Bob's Blue", "10 missing_asset game.material:k666666666#tin/Bob's Green", .. new[] { 11, 12, 13 }.Select(static line => $"{line} unknown_id game.material:k777777777")],
+            lines.Select(static (l, i) => $"{i + 1} {l.Problem}").Where((_, i) => lines[i].Problem is not null),
             broken.Select(static b => $"{b!["line"]} {b["reason"]} {b["ref"]}"));
     }
 
