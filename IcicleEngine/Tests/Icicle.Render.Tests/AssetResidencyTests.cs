@@ -31,7 +31,7 @@ public sealed class AssetResidencyTests
     [InlineData("released")]
     public async Task ARenamedTextureLeavesItsOldKeyToTheTextureNowNamedThat(string ev)
     {
-        var source = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["assets/a.tex"] = [0] });
+        var source = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["assets/a.tex"] = RenderAssets.Texture.Encode!(Wrap(4)) });
         var registry = App.Assemble(
         [
             new PluginDefinition("icicle.residency_test", register: [RenderAssets.Texture]),
@@ -50,7 +50,8 @@ public sealed class AssetResidencyTests
         var renamed = assets.Create("icicle.texture:assets/a.tex", Wrap(4));
         assets.ApplyPending();
         residency.BeginFrame([new AssetResidencyEvent(renamed, "loaded")]);
-        await assets.MoveFileAsync("assets/a.tex", "assets/b.tex");
+        await AssetAuthoring.MoveAsync(assets, "assets/a.tex", "assets/b.tex");
+        await assets.SettledAsync();
         var takesOldName = assets.Create("icicle.texture:assets/a.tex", Wrap(4));
         assets.ApplyPending();
         residency.BeginFrame([new AssetResidencyEvent(takesOldName, "loaded")]);

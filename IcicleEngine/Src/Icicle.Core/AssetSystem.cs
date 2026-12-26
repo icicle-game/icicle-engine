@@ -1349,11 +1349,16 @@ public sealed partial class AssetStore : IDisposable
     // Runs a change of the App's own that leaves these bytes, or no file, at each path.
     private async Task OwnAsync(IReadOnlyList<(string Path, byte[]? Bytes)> leaves, Func<Task> change)
     {
+        var records = new List<(string Path, string? Left, bool Had, string? Before)>();
         lock (_gate)
         {
             foreach (var (path, bytes) in leaves)
-                if (FindSource(path) is { } found && _watches.ContainsKey(found.Source))
-                    _own[path] = bytes is null ? null : ImportPipeline.Sha256Hex(bytes);
+            {
+                if (FindSource(path) is not { } found || !_watches.ContainsKey(found.Source)) continue;
+                var left = bytes is null ? null : ImportPipeline.Sha256Hex(bytes);
+                records.Add((path, left, _own.TryGetValue(path, out var before), before));
+                _own[path] = left;
+            }
         }
         try
         {
@@ -1363,7 +1368,13 @@ public sealed partial class AssetStore : IDisposable
         {
             lock (_gate)
             {
-                foreach (var (path, _) in leaves) _own.Remove(path);
+                // What an earlier change left there is still to be told of; what a later one leaves is its own.
+                foreach (var (path, left, had, before) in records)
+                {
+                    if (!_own.TryGetValue(path, out var now) || now != left) continue;
+                    if (had) _own[path] = before;
+                    else _own.Remove(path);
+                }
             }
             throw;
         }
@@ -2086,34 +2097,18 @@ public sealed partial class AssetStore : IDisposable
         return reloaded;
     }
 
-    public async Task MoveFileAsync(string from, string to, CancellationToken cancellationToken = default)
+    /// <summary>Renames a file within its Asset Source, no more: ids, references and requested Assets are for <see cref="AssetAuthoring.MoveAsync"/>.</summary>
+    internal async Task MoveSourceAsync(string from, string to)
     {
-        var normFrom = AssetPath.Normalize(from);
-        var normTo = AssetPath.Normalize(to);
-        await MoveSourceAsync(normFrom, normTo, cancellationToken).ConfigureAwait(false);
-        RenameTrackedFile(normFrom, normTo);
-        RefreshIds();
-    }
-
-    internal async Task MoveSourceAsync(string normFrom, string normTo, CancellationToken cancellationToken = default)
-    {
-        var srcFrom = FindSource(normFrom) ?? throw new NotFoundError($"No Asset Source covers \"{normFrom}\".");
-        var srcTo = FindSource(normTo) ?? throw new NotFoundError($"No Asset Source covers \"{normTo}\".");
-        var renames = ReferenceEquals(srcFrom.Source, srcTo.Source) && srcFrom.Source.CanMove;
-        // A rename needs the bytes only to know its echo.
-        var data = renames && !_watches.ContainsKey(srcFrom.Source)
-            ? []
-            : await srcFrom.Source.ReadAsync(srcFrom.RelativePath, cancellationToken).ConfigureAwait(false);
-        if (renames)
+        var (source, relativeFrom) = FindSource(from) ?? throw new NotFoundError($"No Asset Source covers \"{from}\".");
+        var leaves = new List<(string, byte[]?)> { (from, null) };
+        if (_watches.ContainsKey(source))
         {
-            await OwnAsync([(normFrom, null), (normTo, data)], () =>
-                srcFrom.Source.MoveAsync(srcFrom.RelativePath, srcTo.RelativePath, cancellationToken)).ConfigureAwait(false);
+            // The echo is known by the bytes. A file that cannot be read whole moves too, and then counts as changed from outside.
+            try { leaves.Add((to, await source.ReadAsync(relativeFrom).ConfigureAwait(false))); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
-        else
-        {
-            await WriteSourceAsync(normTo, data, create: true, cancellationToken).ConfigureAwait(false);
-            await RemoveSourceAsync(normFrom, cancellationToken).ConfigureAwait(false);
-        }
+        await OwnAsync(leaves, () => source.MoveAsync(relativeFrom, to[source.Prefix.Length..])).ConfigureAwait(false);
     }
 
     internal async Task RemoveSourceAsync(string path, CancellationToken cancellationToken = default)

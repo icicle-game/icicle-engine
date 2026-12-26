@@ -467,6 +467,7 @@ public sealed class AssetWriteTests
         IReadOnlyList<string> Recorded() => app.Assets.FileChanges.ReadSince(0).Records;
 
         await client.CallAsync("asset.write", new JsonObject { ["path"] = "assets/red.mat", ["text"] = "color = \"blue\"\n" });
+        await AssertConflictAsync(client, "asset.write", new() { ["path"] = "assets/red.mat", ["text"] = "", ["create"] = true });
         await client.CallAsync("asset.move", new JsonObject { ["from"] = "assets/hero.bin", ["to"] = "assets/hero2.bin" });
         await client.CallAsync("asset.delete", new JsonObject { ["path"] = "assets/hero2.bin" });
         await app.Assets.SettledAsync();
