@@ -105,18 +105,7 @@ public sealed class EditorListTests
     private static async Task<(RealAppRig Rig, Func<string> Selected)> ShowPanelAsync(string owner)
     {
         string[] names = ["apple", .. Enumerable.Range(0, 299).Select(static i => $"middle-{i:000}"), "zebra"];
-        var files = MemoryAssetSource.FromText("test.files", names.ToDictionary(static n => $"{n}.anim", static _ => "duration = 1.0\n"));
-        var rig = new RealAppRig(AnimationPlugin.Instance, new PluginDefinition("test.files", register: [files]));
-        var others = rig.Canned;
-        rig.Canned = (method, given) => method == "log.read"
-            ? new JsonObject
-            {
-                ["cursor"] = names.Length,
-                ["records"] = new JsonArray([.. names
-                    .Skip(given?["since"]?.GetValue<int>() ?? 0)
-                    .Select(static n => new JsonObject { ["frame"] = 1, ["level"] = "info", ["source"] = "test", ["msg"] = $"{n} logged\nmore" })]),
-            }
-            : others(method, given);
+        var rig = new RealAppRig(names.ToDictionary(static n => $"{n}.anim", static _ => "duration = 1.0\n"));
         await rig.StartAsync(world =>
         {
             foreach (var name in names) world.Spawn(CoreComponents.SceneId.Init(name), CoreComponents.Transform.Init());
@@ -134,6 +123,7 @@ public sealed class EditorListTests
                 var console = new ConsolePanel(new ConsoleOptions(
                     _ => rig.Main.Cache, static () => false, () => rig.Surface, rig.Menus, static () => { }, static () => { }));
                 rig.Show((PanelIds.Console, console));
+                foreach (var name in names) rig.Log.Write(LogLevel.Info, "test", $"{name} logged\nmore");
                 await rig.Main.Cache.PullAsync(force: true);
                 console.WorldChanged(rig.Main, null);
                 await rig.SettleAsync();
@@ -141,10 +131,8 @@ public sealed class EditorListTests
                     .Where(static n => n.Node is { Role: UiRole.ListItem, States.Selected: true })
                     .Select(static n => n.Node.Name!.Split(' ')[0])));
             default:
-                var catalogue = new AssetCatalogue(rig.Main);
-                await catalogue.PullAsync();
                 var assets = new AssetsPanel(new AssetsPanelOptions(
-                    rig.Main, catalogue, static () => MessageCatalog.EnUs, () => rig.Surface, rig.Menus,
+                    rig.Main, rig.Assets, static () => MessageCatalog.EnUs, () => rig.Surface, rig.Menus,
                     static () => { }, static () => { }, rig.Services.Toast));
                 rig.Show((PanelIds.Assets, assets));
                 if (owner == "assets list") Assert.True((await rig.Registry.RunAsync("assets.toggle-view")).Ok);

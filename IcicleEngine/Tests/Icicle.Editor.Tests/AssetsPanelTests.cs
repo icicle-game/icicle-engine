@@ -91,10 +91,13 @@ internal static class CorePanelTestHarness
         public string? MissingUpscaler { get; set; }
     }
 
-    /// <summary>The params Schemas the engine's own methods declare, so a call the real App or Host would reject is rejected by a fake too.</summary>
+    /// <summary>
+    /// The Schemas the engine's own methods declare: a call the real App or Host would reject is rejected by a fake
+    /// too, and a fake answers what the method says it answers.
+    /// </summary>
     internal static class EngineSchemas
     {
-        private static readonly Lazy<Dictionary<string, JsonObject>> Params = new(static () =>
+        private static readonly Lazy<Dictionary<string, (JsonObject Params, JsonObject Result)>> Declared = new(static () =>
         {
             Func<JsonObject, ValueTask<JsonNode?>> unused = static _ => default;
             var host = HostMethods.Create(new HostHandlers
@@ -105,17 +108,23 @@ internal static class CorePanelTestHarness
             });
             return App.Assemble([InspectionPlugin.Instance, Icicle.Render.Extract.RenderPlugins.Default, UiPlugin.Plugin]).Registry
                 .GetEntries(InspectionMethodDefinition.Kind)
-                .Select(static e => (e.Id, e.Value.ParamsSchema))
-                .Concat(host.Select(static m => (m.Id, m.ParamsSchema)))
-                .ToDictionary(static m => m.Id, static m => m.ParamsSchema, StringComparer.Ordinal);
+                .Select(static e => (e.Id, e.Value.ParamsSchema, e.Value.ResultSchema))
+                .Concat(host.Select(static m => (m.Id, m.ParamsSchema, m.ResultSchema)))
+                .ToDictionary(static m => m.Id, static m => (m.ParamsSchema, m.ResultSchema), StringComparer.Ordinal);
         });
 
         public static void Check(string method, JsonObject? parameters)
         {
-            if (Params.Value.TryGetValue(method, out var schema) &&
-                JsonSchemaValidator.Validate(parameters ?? new JsonObject(), schema) is { } mismatch)
+            if (Declared.Value.TryGetValue(method, out var schemas) &&
+                JsonSchemaValidator.Validate(parameters ?? new JsonObject(), schemas.Params) is { } mismatch)
                 throw IcicleError.InvalidParams(mismatch.Path, $"{mismatch.Message} ({method})");
         }
+
+        /// <summary>What is wrong with <paramref name="answer"/> as a result of <paramref name="method"/>, if anything.</summary>
+        public static string? Mismatch(string method, JsonNode? answer) =>
+            JsonSchemaValidator.Validate(answer, Declared.Value[method].Result) is { } mismatch
+                ? $"{method} never answers {JsonUtil.ToCompactJson(answer)}: {mismatch.Path} {mismatch.Message}"
+                : null;
     }
 
     internal sealed class RecordingRpc

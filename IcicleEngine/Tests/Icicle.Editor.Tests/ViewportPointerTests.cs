@@ -30,7 +30,7 @@ public sealed class ViewportPointerTests
         private Rig(double scale)
         {
             _scale = scale;
-            Apps = new RealAppRig(TransformPlugin.Instance, new PluginDefinition("test.files", register: [MemoryAssetSource.FromText("test.files", new Dictionary<string, string>
+            Apps = new RealAppRig(new Dictionary<string, string>
             {
                 [Hut] = """
                     format = "icicle.scene@1"
@@ -46,17 +46,11 @@ public sealed class ViewportPointerTests
                     id = "roof"
                     [entities.components."icicle.Transform"]
                     """,
-            })]));
-            var others = Apps.Canned;
-            Apps.Canned = (method, given) => method switch
-            {
-                "render.view_info" => ViewInfo(),
-                "render.pick" => Pick(method, given!, Hit()),
-                "render.pick_rect" => Pick(method, given!, new JsonObject { ["entities"] = Under is null ? new JsonArray() : new JsonArray(Hit()) }),
-                "render.set_highlight" => Outline(given!),
-                "render.bounds" => Box(given!),
-                _ => others(method, given),
-            };
+            });
+            Apps.Faked["render.pick"] = given => Pick("render.pick", given, Hit());
+            Apps.Faked["render.pick_rect"] = given => Pick("render.pick_rect", given, new JsonObject { ["entities"] = Under is null ? new JsonArray() : new JsonArray(Hit()) });
+            Apps.Faked["render.set_highlight"] = Outline;
+            Apps.Faked["render.bounds"] = Box;
             Panel = new ViewportPanel(new ViewportPanelOptions(
                 Apps.Play, Apps.Selection, () => Apps.Surface, () => { }, () => { }, new CorePanelTestHarness.StubFeed(), Preferences: Preferences));
             new EntityCommands(new EntityCommandOptions(
@@ -67,18 +61,10 @@ public sealed class ViewportPointerTests
         {
             var rig = new Rig(scale);
             await rig.Apps.StartAsync(static world => world.Spawn(CoreComponents.SceneId.Init("hero"), CoreComponents.Transform.Init()));
-            await rig.Apps.Main.CallAsync("world.apply", new JsonObject
+            await rig.Apps.SpawnAsync("hut", new JsonObject
             {
-                ["ops"] = new JsonArray(new JsonObject
-                {
-                    ["op"] = "spawn",
-                    ["components"] = new JsonObject
-                    {
-                        ["icicle.SceneId"] = "hut",
-                        ["icicle.Transform"] = new JsonObject(),
-                        ["icicle.SceneInstance"] = new JsonObject { ["scene"] = $"icicle.scene:{Hut}" },
-                    },
-                }),
+                ["icicle.Transform"] = new JsonObject(),
+                ["icicle.SceneInstance"] = new JsonObject { ["scene"] = $"icicle.scene:{Hut}" },
             });
             rig.Apps.Show((PanelIds.Viewport, rig.Panel));
             rig.Apps.Tree.SystemScale = scale;
@@ -116,18 +102,6 @@ public sealed class ViewportPointerTests
         }
 
         private static ulong[] Entities(JsonObject given) => [.. given["entities"]!.AsArray().Select(static e => e!.GetValue<ulong>())];
-
-        private static JsonObject ViewInfo() => new()
-        {
-            ["views"] = new JsonArray(new JsonObject
-            {
-                ["window"] = "main",
-                ["path"] = "icicle.forwardPlus",
-                ["transform"] = new JsonArray([.. TransformMath.GlobalMatrix(new TransformData(
-                    new Vector3(0, 0, 10), new Vector4(0, 0, 0, 1), Vector3.One)).Select(static v => (JsonNode)v)]),
-                ["projection"] = new JsonArray(1, 0, 0, 0, 0, 1.732, 0, 0, 0, 0, 0.0002, -1, 0, 0, 0.1, 0),
-            }),
-        };
 
         /// <summary>A window point inside a pixel of the picture; Wayland and browsers report the pointer between pixels too.</summary>
         public (double X, double Y) At(int x, int y)
