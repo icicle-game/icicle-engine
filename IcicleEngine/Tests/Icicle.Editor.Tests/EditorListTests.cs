@@ -154,6 +154,29 @@ public sealed class EditorListTests
     }
 
     [Theory]
+    [InlineData("Home", InputModifier.Control)]
+    [InlineData("End", InputModifier.Control)]
+    [InlineData("ArrowDown", InputModifier.Control)]
+    public async Task AKeyForTheListDoesNotEndARename(string key, InputModifier modifiers)
+    {
+        var (rig, selected) = await ShowPanelAsync("hierarchy");
+        await using var _ = rig;
+        rig.Selection.Set(["middle-003"], "middle-003");
+        Assert.True((await rig.Registry.RunAsync("entity.rename", interactive: true)).Ok);
+        await rig.SettleAsync();
+        rig.Type("pear");
+
+        rig.Key(key, modifiers);
+        await rig.SettleAsync();
+
+        Assert.Equal("middle-003", selected());
+        Assert.False(rig.Undo.CanUndo);
+        rig.Key("Enter");
+        await rig.SettleAsync();
+        Assert.Equal("pear", selected());
+    }
+
+    [Theory]
     [InlineData("hierarchy")]
     [InlineData("assets grid")]
     [InlineData("assets list")]

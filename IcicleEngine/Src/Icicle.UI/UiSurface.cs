@@ -1700,7 +1700,8 @@ public sealed class UiSurface
     {
         var composite = AxisOf(focused.Node.Role).HasValue ? focused : CompositeOf(focused);
         if (composite is null) return false;
-        if ((modifiers & InputModifier.Control) != 0 && composite.Node.Virtual?.OnMove is null) return false;
+        // Ctrl moves the focus of a list alone, but not out of a text being typed.
+        if ((modifiers & InputModifier.Control) != 0 && (focused.Node.TextInput is not null || composite.Node.Virtual?.OnMove is null)) return false;
         var axis = AxisOf(composite.Node.Role)!.Value;
         var items = Items(composite);
         if (items.Count == 0) return false;
