@@ -228,15 +228,17 @@ public static class EditorAsync
 
     /// <summary>
     /// Returns <see langword="true"/> for every transient failure (<see cref="AppSession.IsTransient"/>) and for the
-    /// refusals an App or the file system gives the same way every time: a missing method or target, a wrong state,
-    /// a forbidden write, or denied file access. Programming bugs such as <see cref="NullReferenceException"/> return
+    /// refusals an App or the file system gives the same way every time: a missing method, target or Entity, a wrong
+    /// state, a file that changed meanwhile, a forbidden write, or denied file access. Programming bugs such as <see cref="NullReferenceException"/> return
     /// <see langword="false"/>.
     /// </summary>
     public static bool IsExpectedBoundaryError(Exception ex) => AppSession.IsTransient(ex) || ex switch
     {
         IcicleError err => err.Code is IcicleErrorCodes.MethodNotFound
             or IcicleErrorCodes.NotFound
+            or IcicleErrorCodes.NoEntity
             or IcicleErrorCodes.BadState
+            or IcicleErrorCodes.Conflict
             or IcicleErrorCodes.Forbidden,
         UnauthorizedAccessException => true,
         AggregateException agg => agg.Flatten().InnerExceptions.All(IsExpectedBoundaryError),

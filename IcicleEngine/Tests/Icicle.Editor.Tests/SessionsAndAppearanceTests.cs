@@ -2,7 +2,6 @@ using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
-using Icicle.Core.Protocol;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Dock;
 using Icicle.Editor.I18n;
