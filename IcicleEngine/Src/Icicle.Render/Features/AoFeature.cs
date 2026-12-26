@@ -248,9 +248,9 @@ struct AoApplyOut {
 
                 Span<float> data = stackalloc float[24];
                 invProj.CopyTo(data);
-                data[16] = Math.Clamp(post.AoRadius, 0.05f, 10f);
-                data[17] = Math.Clamp(post.AoIntensity, 0f, 4f);
-                data[18] = Math.Clamp(post.AoPower, 0.25f, 8f);
+                data[16] = post.AoRadius;
+                data[17] = post.AoIntensity;
+                data[18] = post.AoPower;
                 data[19] = projScaleY;
                 data[20] = isOrtho ? 1f : 0f;
                 var uniforms = graph.UploadBuffer<float>("icicle.ssao.uniforms", data);

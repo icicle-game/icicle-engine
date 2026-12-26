@@ -159,39 +159,6 @@ public static class LightingComponents
     private static readonly ColumnField<uint> SpotCastShadows = SpotLight.Schema.Column<uint>("castShadows");
     private static readonly ColumnField<float> SpotShadowBias = SpotLight.Schema.Column<float>("shadowBias");
 
-    private static readonly ColumnField<uint> SkyModeIndex = SkyEnvironment.Schema.Column<uint>("mode");
-    private static readonly ColumnField<Vector3> SkyZenith = SkyEnvironment.Schema.Column<Vector3>("zenithColor");
-    private static readonly ColumnField<Vector3> SkyHorizon = SkyEnvironment.Schema.Column<Vector3>("horizonColor");
-    private static readonly ColumnField<Vector3> SkyGround = SkyEnvironment.Schema.Column<Vector3>("groundColor");
-    private static readonly ColumnField<float> SkySunDiscSize = SkyEnvironment.Schema.Column<float>("sunDiscSize");
-    private static readonly ColumnField<float> SkySunDiscIntensity = SkyEnvironment.Schema.Column<float>("sunDiscIntensity");
-    private static readonly ColumnField<float> SkyAmbientIntensity = SkyEnvironment.Schema.Column<float>("ambientIntensity");
-    private static readonly ColumnField<uint> SkyEnvMap = SkyEnvironment.Schema.Column<uint>("envMap");
-    private static readonly ColumnField<float> SkyEnvRotation = SkyEnvironment.Schema.Column<float>("envRotation");
-
-    private static readonly ColumnField<uint> PostTonemapIndex = PostProcess.Schema.Column<uint>("tonemap");
-    private static readonly ColumnField<float> PostExposure = PostProcess.Schema.Column<float>("exposure");
-    private static readonly ColumnField<uint> PostBloomEnabled = PostProcess.Schema.Column<uint>("bloomEnabled");
-    private static readonly ColumnField<float> PostBloomThreshold = PostProcess.Schema.Column<float>("bloomThreshold");
-    private static readonly ColumnField<float> PostBloomIntensity = PostProcess.Schema.Column<float>("bloomIntensity");
-    private static readonly ColumnField<float> PostBloomKnee = PostProcess.Schema.Column<float>("bloomKnee");
-    private static readonly ColumnField<uint> PostFogModeIndex = PostProcess.Schema.Column<uint>("fogMode");
-    private static readonly ColumnField<Vector3> PostFogColor = PostProcess.Schema.Column<Vector3>("fogColor");
-    private static readonly ColumnField<float> PostFogStart = PostProcess.Schema.Column<float>("fogStart");
-    private static readonly ColumnField<float> PostFogEnd = PostProcess.Schema.Column<float>("fogEnd");
-    private static readonly ColumnField<float> PostFogDensity = PostProcess.Schema.Column<float>("fogDensity");
-    private static readonly ColumnField<float> PostVignetteIntensity = PostProcess.Schema.Column<float>("vignetteIntensity");
-    private static readonly ColumnField<float> PostVignetteSmoothness = PostProcess.Schema.Column<float>("vignetteSmoothness");
-    private static readonly ColumnField<uint> PostAutoExposure = PostProcess.Schema.Column<uint>("autoExposure");
-    private static readonly ColumnField<float> PostAutoExposureMinEv = PostProcess.Schema.Column<float>("autoExposureMinEv");
-    private static readonly ColumnField<float> PostAutoExposureMaxEv = PostProcess.Schema.Column<float>("autoExposureMaxEv");
-    private static readonly ColumnField<float> PostAutoExposureSpeedUp = PostProcess.Schema.Column<float>("autoExposureSpeedUp");
-    private static readonly ColumnField<float> PostAutoExposureSpeedDown = PostProcess.Schema.Column<float>("autoExposureSpeedDown");
-    private static readonly ColumnField<uint> PostAoEnabled = PostProcess.Schema.Column<uint>("aoEnabled");
-    private static readonly ColumnField<float> PostAoRadius = PostProcess.Schema.Column<float>("aoRadius");
-    private static readonly ColumnField<float> PostAoIntensity = PostProcess.Schema.Column<float>("aoIntensity");
-    private static readonly ColumnField<float> PostAoPower = PostProcess.Schema.Column<float>("aoPower");
-
     private static readonly ColumnField<uint> ProbeEnvMap = ReflectionProbe.Schema.Column<uint>("envMap");
     private static readonly ColumnField<Vector3> ProbeHalfExtents = ReflectionProbe.Schema.Column<Vector3>("halfExtents");
     private static readonly ColumnField<float> ProbeBlendDistance = ReflectionProbe.Schema.Column<float>("blendDistance");
@@ -200,64 +167,12 @@ public static class LightingComponents
     private static readonly ColumnField<int> ProbePriority = ReflectionProbe.Schema.Column<int>("priority");
     private static readonly ColumnField<Vector3> ProbeCaptureOffset = ReflectionProbe.Schema.Column<Vector3>("captureOffset");
 
-    public static SkySettings BlendSky(SkySettings a, SkySettings b, float w)
-    {
-        if (w >= 1f) return b;
-        if (w <= 0f) return a;
-        return new SkySettings
-        {
-            Mode = w >= 0.5f ? b.Mode : a.Mode,
-            ZenithColor = LerpRgb(a.ZenithColor, b.ZenithColor, w),
-            HorizonColor = LerpRgb(a.HorizonColor, b.HorizonColor, w),
-            GroundColor = LerpRgb(a.GroundColor, b.GroundColor, w),
-            SunDiscSize = Lerp(a.SunDiscSize, b.SunDiscSize, w),
-            SunDiscIntensity = Lerp(a.SunDiscIntensity, b.SunDiscIntensity, w),
-            AmbientIntensity = Lerp(a.AmbientIntensity, b.AmbientIntensity, w),
-            EnvMap = w >= 0.5f ? b.EnvMap : a.EnvMap,
-            EnvRotation = a.EnvRotation + MathF.IEEERemainder(b.EnvRotation - a.EnvRotation, MathF.Tau) * w,
-            ResolvedEnvMap = w >= 0.5f ? b.ResolvedEnvMap : a.ResolvedEnvMap,
-        };
-    }
-
-    public static PostProcessSettings BlendPostProcess(PostProcessSettings a, PostProcessSettings b, float w)
-    {
-        if (w >= 1f) return b;
-        if (w <= 0f) return a;
-        return new PostProcessSettings
-        {
-            Tonemap = w >= 0.5f ? b.Tonemap : a.Tonemap,
-            Exposure = Lerp(a.Exposure, b.Exposure, w),
-            BloomEnabled = w >= 0.5f ? b.BloomEnabled : a.BloomEnabled,
-            BloomThreshold = Lerp(a.BloomThreshold, b.BloomThreshold, w),
-            BloomIntensity = Lerp(a.BloomIntensity, b.BloomIntensity, w),
-            BloomKnee = Lerp(a.BloomKnee, b.BloomKnee, w),
-            FogMode = w >= 0.5f ? b.FogMode : a.FogMode,
-            FogColor = LerpRgb(a.FogColor, b.FogColor, w),
-            FogStart = Lerp(a.FogStart, b.FogStart, w),
-            FogEnd = Lerp(a.FogEnd, b.FogEnd, w),
-            FogDensity = Lerp(a.FogDensity, b.FogDensity, w),
-            VignetteIntensity = Lerp(a.VignetteIntensity, b.VignetteIntensity, w),
-            VignetteSmoothness = Lerp(a.VignetteSmoothness, b.VignetteSmoothness, w),
-            AutoExposure = w >= 0.5f ? b.AutoExposure : a.AutoExposure,
-            AutoExposureMinEv = Lerp(a.AutoExposureMinEv, b.AutoExposureMinEv, w),
-            AutoExposureMaxEv = Lerp(a.AutoExposureMaxEv, b.AutoExposureMaxEv, w),
-            AutoExposureSpeedUp = Lerp(a.AutoExposureSpeedUp, b.AutoExposureSpeedUp, w),
-            AutoExposureSpeedDown = Lerp(a.AutoExposureSpeedDown, b.AutoExposureSpeedDown, w),
-            AoEnabled = w >= 0.5f ? b.AoEnabled : a.AoEnabled,
-            AoRadius = Lerp(a.AoRadius, b.AoRadius, w),
-            AoIntensity = Lerp(a.AoIntensity, b.AoIntensity, w),
-            AoPower = Lerp(a.AoPower, b.AoPower, w),
-        };
-    }
-
-    private delegate T RowReader<T>(ReadOnlySpan<uint> words, int at);
-
     /// <summary>
     /// Settings a Scene gives once for everything, by the lowest Entity that has them and is no Volume, with those of the Volumes
     /// blended over them.
     /// </summary>
-    private sealed class SceneSettings<T>(ComponentDefinition component, RowReader<T> read, T whenOnlyVolumes, Func<T, T, float, T> blend)
-        where T : class
+    private sealed class SceneSettings<T>(ComponentDefinition component, Func<T, T, float, T> blend)
+        where T : SettingsRow, new()
     {
         private static readonly QueryTerm Visibility = QueryTerm.Read(VisibilityComponents.InheritedVisibility);
         private readonly QuerySpec _all = new([QueryTerm.Read(component), Visibility]);
@@ -271,7 +186,7 @@ public static class LightingComponents
                 chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visibility);
                 chunk.TryGetColumn(component, out var column);
                 var drawn = VisibilityComponents.Drawn(visibility, row, hidden, chunk.Entities[row]);
-                settings = drawn ? read(column.Words, row * column.StrideWords) : null!;
+                settings = drawn ? SettingsRow.Read<T>(column, row) : null!;
                 return drawn;
             }
 
@@ -296,12 +211,17 @@ public static class LightingComponents
             var volumes = VolumeMath.Collect<T>(world.Query(_volumes), ReadRow, now: viewpoint is null);
             return volumes.Count == 0
                 ? everywhere
-                : VolumeMath.Blend(volumes, viewpoint?.Invoke(), everywhere, (under, over, weight) => blend(under ?? whenOnlyVolumes, over, (float)weight));
+                : VolumeMath.Blend(volumes, viewpoint?.Invoke(), everywhere, (under, over, weight) => (float)weight >= 1f ? over : blend(under ?? new T(), over, (float)weight));
         }
     }
 
-    private static readonly SceneSettings<SkySettings> SceneSky = new(SkyEnvironment, ReadSky, SkySettings.Default, BlendSky);
-    private static readonly SceneSettings<PostProcessSettings> ScenePostProcess = new(PostProcess, ReadPostProcess, PostProcessSettings.Default, BlendPostProcess);
+    private static readonly SceneSettings<SkySettings> SceneSky = new(SkyEnvironment, static (under, over, weight) =>
+        SettingsRow.Blend(under, over, weight) with
+        {
+            // The short way round.
+            EnvRotation = under.EnvRotation + MathF.IEEERemainder(over.EnvRotation - under.EnvRotation, MathF.Tau) * weight,
+        });
+    private static readonly SceneSettings<PostProcessSettings> ScenePostProcess = new(PostProcess, SettingsRow.Blend);
 
     /// <summary>
     /// Reads what shines in the Scene, the same for drawing and for the lightmap bake. Sky Volumes blend over the base sky by
@@ -424,18 +344,13 @@ public static class LightingComponents
             var a = sky.AmbientIntensity;
             if (sky.Mode == SkyMode.Hdri && sky.ResolvedEnvMap is { } env)
             {
-                skyAmbient = [env.SkyAmbient.X * a, env.SkyAmbient.Y * a, env.SkyAmbient.Z * a];
-                groundAmbient = [env.GroundAmbient.X * a, env.GroundAmbient.Y * a, env.GroundAmbient.Z * a];
+                skyAmbient = Rgb(env.SkyAmbient * a);
+                groundAmbient = Rgb(env.GroundAmbient * a);
             }
             else
             {
-                skyAmbient =
-                [
-                    (sky.ZenithColor[0] * 0.5f + sky.HorizonColor[0] * 0.5f) * a,
-                    (sky.ZenithColor[1] * 0.5f + sky.HorizonColor[1] * 0.5f) * a,
-                    (sky.ZenithColor[2] * 0.5f + sky.HorizonColor[2] * 0.5f) * a,
-                ];
-                groundAmbient = [sky.GroundColor[0] * a, sky.GroundColor[1] * a, sky.GroundColor[2] * a];
+                skyAmbient = Rgb((sky.ZenithColor * 0.5f + sky.HorizonColor * 0.5f) * a);
+                groundAmbient = Rgb(sky.GroundColor * a);
             }
         }
 
@@ -689,67 +604,6 @@ public static class LightingComponents
         }
         return bestPos;
     }
-
-    private static SkySettings ReadSky(ReadOnlySpan<uint> words, int row) => new()
-    {
-        Mode = SkyModeIndex.Read(words, row) switch
-        {
-            1u => SkyMode.Gradient,
-            2u => SkyMode.Solid,
-            3u => SkyMode.Hdri,
-            _ => SkyMode.Procedural,
-        },
-        ZenithColor = Rgb(SkyZenith.Read(words, row)),
-        HorizonColor = Rgb(SkyHorizon.Read(words, row)),
-        GroundColor = Rgb(SkyGround.Read(words, row)),
-        SunDiscSize = SkySunDiscSize.Read(words, row),
-        SunDiscIntensity = SkySunDiscIntensity.Read(words, row),
-        AmbientIntensity = SkyAmbientIntensity.Read(words, row),
-        EnvMap = SkyEnvMap.Read(words, row),
-        EnvRotation = SkyEnvRotation.Read(words, row),
-    };
-
-    private static PostProcessSettings ReadPostProcess(ReadOnlySpan<uint> words, int row) => new()
-    {
-        Tonemap = PostTonemapIndex.Read(words, row) switch
-        {
-            1u => TonemapOperator.Aces,
-            2u => TonemapOperator.Agx,
-            3u => TonemapOperator.Reinhard,
-            4u => TonemapOperator.None,
-            _ => TonemapOperator.PbrNeutral,
-        },
-        Exposure = PostExposure.Read(words, row),
-        BloomEnabled = PostBloomEnabled.Read(words, row) != 0u,
-        BloomThreshold = PostBloomThreshold.Read(words, row),
-        BloomIntensity = PostBloomIntensity.Read(words, row),
-        BloomKnee = PostBloomKnee.Read(words, row),
-        FogMode = PostFogModeIndex.Read(words, row) switch
-        {
-            1u => FogMode.Linear,
-            2u => FogMode.Exp2,
-            _ => FogMode.None,
-        },
-        FogColor = Rgb(PostFogColor.Read(words, row)),
-        FogStart = PostFogStart.Read(words, row),
-        FogEnd = PostFogEnd.Read(words, row),
-        FogDensity = PostFogDensity.Read(words, row),
-        VignetteIntensity = PostVignetteIntensity.Read(words, row),
-        VignetteSmoothness = PostVignetteSmoothness.Read(words, row),
-        AutoExposure = PostAutoExposure.Read(words, row) != 0u,
-        AutoExposureMinEv = PostAutoExposureMinEv.Read(words, row),
-        AutoExposureMaxEv = PostAutoExposureMaxEv.Read(words, row),
-        AutoExposureSpeedUp = PostAutoExposureSpeedUp.Read(words, row),
-        AutoExposureSpeedDown = PostAutoExposureSpeedDown.Read(words, row),
-        AoEnabled = PostAoEnabled.Read(words, row) != 0u,
-        AoRadius = PostAoRadius.Read(words, row),
-        AoIntensity = PostAoIntensity.Read(words, row),
-        AoPower = PostAoPower.Read(words, row),
-    };
-
-    private static float Lerp(float a, float b, float t) => a + (b - a) * t;
-    private static float[] LerpRgb(float[] a, float[] b, float t) =>
-        [Lerp(a[0], b[0], t), Lerp(a[1], b[1], t), Lerp(a[2], b[2], t)];
 }
 
 public static class LightingPlugin
@@ -777,7 +631,7 @@ public static class LightingPlugin
 
     private static bool Same(float[] a, float[] b) => a.AsSpan().SequenceEqual(b);
 
-    // The records compare their float[] members by reference, so those are compared by value here.
+    // Records compare arrays and lists by reference, so those are compared by value here.
     private static bool SameContent(ExtractedLightingData a, ExtractedLightingData b) =>
         Same(a.Lighting.SunDirection, b.Lighting.SunDirection) &&
         Same(a.Lighting.SunColor, b.Lighting.SunColor) &&
@@ -786,18 +640,7 @@ public static class LightingPlugin
         a.Lights.AsSpan().SequenceEqual(b.Lights) &&
         LightingComponents.SameCasters(a.LocalShadowCasters, b.LocalShadowCasters) &&
         LightingComponents.SameProbes(a.ReflectionProbes, b.ReflectionProbes) &&
-        a with { Lighting = b.Lighting, Lights = b.Lights, Sky = b.Sky, PostProcess = b.PostProcess, LocalShadowCasters = b.LocalShadowCasters, ReflectionProbes = b.ReflectionProbes } == b &&
-        (a.Sky is null || b.Sky is null
-            ? a.Sky is null && b.Sky is null
-            : Same(a.Sky.ZenithColor, b.Sky.ZenithColor) &&
-              Same(a.Sky.HorizonColor, b.Sky.HorizonColor) &&
-              Same(a.Sky.GroundColor, b.Sky.GroundColor) &&
-              ReferenceEquals(a.Sky.ResolvedEnvMap, b.Sky.ResolvedEnvMap) &&
-              a.Sky with { ZenithColor = b.Sky.ZenithColor, HorizonColor = b.Sky.HorizonColor, GroundColor = b.Sky.GroundColor, ResolvedEnvMap = b.Sky.ResolvedEnvMap } == b.Sky) &&
-        (a.PostProcess is null || b.PostProcess is null
-            ? a.PostProcess is null && b.PostProcess is null
-            : Same(a.PostProcess.FogColor, b.PostProcess.FogColor) &&
-              a.PostProcess with { FogColor = b.PostProcess.FogColor } == b.PostProcess);
+        a with { Lighting = b.Lighting, Lights = b.Lights, LocalShadowCasters = b.LocalShadowCasters, ReflectionProbes = b.ReflectionProbes } == b;
 
     public static InspectionMethodDefinition BakeReflectionProbesMethod { get; } = InspectionMethodDefinition.DefineAsync(
         "render.bake_reflection_probes",

@@ -120,6 +120,38 @@ public sealed class VolumeAnimationVrmTests
     }
 
     [Fact]
+    public void ARowBlendsItsFloatsByWeightAndSwitchesItsOtherFieldsAtHalf()
+    {
+        var schema = ComponentSchema.Create(
+            ("scale", FieldSchema.F32.Default(2f)),
+            ("offset", FieldSchema.Vec3f.Default(new[] { 1f, 1f, 1f })),
+            ("curve", FieldSchema.Array(FieldSchema.F32, 2)),
+            ("mode", FieldSchema.EnumOf("first", "second")),
+            ("on", FieldSchema.Bool.Default(true)),
+            ("count", FieldSchema.I32.Default(5)));
+        var under = new uint[schema.StrideWords];
+        var over = new uint[schema.StrideWords];
+        schema.WriteRecord(over, 0, new Dictionary<string, object?>
+        {
+            ["scale"] = 4f, ["offset"] = new[] { 1f, 3f, 5f }, ["curve"] = new[] { 8f, -8f }, ["mode"] = "second", ["on"] = false, ["count"] = 9,
+        });
+        Dictionary<string, object?> Blend(float weight)
+        {
+            var blended = new uint[schema.StrideWords];
+            VolumeMath.BlendRow(schema, under, over, weight, blended);
+            return schema.ReadRecord(blended, 0);
+        }
+
+        var quarter = Blend(0.25f);
+        Assert.Equal((2.5f, "first", true, 5), (quarter["scale"], quarter["mode"], quarter["on"], quarter["count"]));
+        Assert.Equal(new[] { 1f, 1.5f, 2f }, quarter["offset"]);
+        Assert.Equal(new[] { 2f, -2f }, ((System.Collections.IEnumerable)quarter["curve"]!).Cast<float>());
+
+        var half = Blend(0.5f);
+        Assert.Equal((3f, "second", false, 9), (half["scale"], half["mode"], half["on"], half["count"]));
+    }
+
+    [Fact]
     public async Task BetweenStepsAVolumeIsWhereItsParentPutsIt()
     {
         await using var app = CreateApp();

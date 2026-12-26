@@ -341,6 +341,30 @@ public static class VolumeMath
         return state;
     }
 
+    /// <summary>
+    /// Blends one row of a Component over another, into <paramref name="blended"/>. Floats, alone, in a vector or in an array, move
+    /// by <paramref name="weight"/>; every other field is that of <paramref name="under"/> below half the weight and that of
+    /// <paramref name="over"/> from there on.
+    /// </summary>
+    public static void BlendRow(ComponentSchema schema, ReadOnlySpan<uint> under, ReadOnlySpan<uint> over, float weight, Span<uint> blended)
+    {
+        ArgumentNullException.ThrowIfNull(schema);
+        (weight < 0.5f ? under : over)[..schema.StrideWords].CopyTo(blended);
+        foreach (var (_, field, _, at) in schema.Fields)
+        {
+            var leaf = field;
+            while (leaf.Element is { } element) leaf = element;
+            if (leaf.Kind != FieldKind.F32) continue;
+            for (var word = at; word < at + field.WordCount; word++)
+            {
+                var mask = schema.FullMask?[word] ?? 0u;
+                var from = BitConverter.UInt32BitsToSingle(under[word] ^ mask);
+                var to = BitConverter.UInt32BitsToSingle(over[word] ^ mask);
+                blended[word] = FieldSchema.FloatToCanonicalBits(from + (to - from) * weight) ^ mask;
+            }
+        }
+    }
+
     private static readonly QuerySpec AllVolumes = new([QueryTerm.Read(VolumeComponents.Volume)]);
 
     /// <summary>Collects all enabled volumes with <c>weight &gt; 0</c> at <paramref name="point"/>, sorted by <c>(priority asc, entity asc)</c>.</summary>

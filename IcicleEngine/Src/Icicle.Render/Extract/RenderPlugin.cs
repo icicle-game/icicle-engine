@@ -867,55 +867,8 @@ public static partial class RenderPlugin
                 ["castShadows"] = extracted?.CastShadows ?? true,
             };
             if (extracted?.ShadowDistance is float sd) obj["shadowDistance"] = sd;
-            if (extracted?.Sky is { } sky)
-            {
-                obj["sky"] = new JsonObject
-                {
-                    ["mode"] = sky.Mode.ToString().ToLowerInvariant(),
-                    ["zenithColor"] = RenderJson.Floats(sky.ZenithColor),
-                    ["horizonColor"] = RenderJson.Floats(sky.HorizonColor),
-                    ["groundColor"] = RenderJson.Floats(sky.GroundColor),
-                    ["sunDiscSize"] = sky.SunDiscSize,
-                    ["sunDiscIntensity"] = sky.SunDiscIntensity,
-                    ["ambientIntensity"] = sky.AmbientIntensity,
-                    ["envRotation"] = sky.EnvRotation,
-                };
-            }
-            if (extracted?.PostProcess is { } post)
-            {
-                obj["postProcess"] = new JsonObject
-                {
-                    ["tonemap"] = post.Tonemap switch
-                    {
-                        TonemapOperator.PbrNeutral => "pbrNeutral",
-                        TonemapOperator.Aces => "aces",
-                        TonemapOperator.Agx => "agx",
-                        TonemapOperator.Reinhard => "reinhard",
-                        _ => "none",
-                    },
-                    ["exposure"] = post.Exposure,
-                    ["bloomEnabled"] = post.BloomEnabled,
-                    ["bloomThreshold"] = post.BloomThreshold,
-                    ["bloomIntensity"] = post.BloomIntensity,
-                    ["bloomKnee"] = post.BloomKnee,
-                    ["fogMode"] = post.FogMode.ToString().ToLowerInvariant(),
-                    ["fogColor"] = RenderJson.Floats(post.FogColor),
-                    ["fogStart"] = post.FogStart,
-                    ["fogEnd"] = post.FogEnd,
-                    ["fogDensity"] = post.FogDensity,
-                    ["vignetteIntensity"] = post.VignetteIntensity,
-                    ["vignetteSmoothness"] = post.VignetteSmoothness,
-                    ["autoExposure"] = post.AutoExposure,
-                    ["autoExposureMinEv"] = post.AutoExposureMinEv,
-                    ["autoExposureMaxEv"] = post.AutoExposureMaxEv,
-                    ["autoExposureSpeedUp"] = post.AutoExposureSpeedUp,
-                    ["autoExposureSpeedDown"] = post.AutoExposureSpeedDown,
-                    ["aoEnabled"] = post.AoEnabled,
-                    ["aoRadius"] = post.AoRadius,
-                    ["aoIntensity"] = post.AoIntensity,
-                    ["aoPower"] = post.AoPower,
-                };
-            }
+            if (extracted?.Sky is { } sky) obj["sky"] = sky.ToJson(ctx.App.World);
+            if (extracted?.PostProcess is { } post) obj["postProcess"] = post.ToJson(ctx.App.World);
             return obj;
         });
 

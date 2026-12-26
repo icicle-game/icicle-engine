@@ -115,9 +115,9 @@ public sealed class EnvMapCacheTests
         var sky = new SkySettings
         {
             Mode = SkyMode.Procedural,
-            ZenithColor = [0.10f, 0.30f, 0.90f],
-            HorizonColor = [0.60f, 0.75f, 0.95f],
-            GroundColor = [0.12f, 0.08f, 0.05f],
+            ZenithColor = new(0.10f, 0.30f, 0.90f),
+            HorizonColor = new(0.60f, 0.75f, 0.95f),
+            GroundColor = new(0.12f, 0.08f, 0.05f),
             SunDiscSize = 0.04f,
             SunDiscIntensity = 20f,
             AmbientIntensity = 1f,
@@ -158,7 +158,7 @@ public sealed class EnvMapCacheTests
         Assert.True(MipMaxLuminance(baked, 0) > MipMaxLuminance(baked, EnvMapCache.MaxRoughnessMip) * 3f);
 
         // Solid sky mode produces uniform radiance across directions and mips.
-        var solidSky = sky with { Mode = SkyMode.Solid, HorizonColor = [0.25f, 0.50f, 0.75f] };
+        var solidSky = sky with { Mode = SkyMode.Solid, HorizonColor = new(0.25f, 0.50f, 0.75f) };
         var solidBaked = EnvMapCache.BakeSkyEnvMap(solidSky, sunDir, new Vector3(3f, 3f, 3f));
         var solidUp = SampleMipNearest(solidBaked, 0, Vector3.UnitY);
         var solidDown = SampleMipNearest(solidBaked, 4, -Vector3.UnitY);
@@ -189,8 +189,8 @@ public sealed class EnvMapCacheTests
         using var textures = new TextureTable(pages.White);
         using var cache = new EnvMapCache(pages, textures);
         var lighting = Lighting.Default;
-        var sky1 = new SkySettings { Mode = SkyMode.Solid, HorizonColor = [0.2f, 0.4f, 0.8f] };
-        var sky2 = new SkySettings { Mode = SkyMode.Solid, HorizonColor = [0.8f, 0.3f, 0.1f] };
+        var sky1 = new SkySettings { Mode = SkyMode.Solid, HorizonColor = new(0.2f, 0.4f, 0.8f) };
+        var sky2 = new SkySettings { Mode = SkyMode.Solid, HorizonColor = new(0.8f, 0.3f, 0.1f) };
 
         // A failed bake for a new sky keeps the old sky's cache key.
         cache.Resolve(sky1, lighting);
@@ -234,7 +234,7 @@ public sealed class EnvMapCacheTests
         using var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
         using var textures = new TextureTable(pages.White);
         using var cache = new EnvMapCache(pages, textures);
-        var sky = new SkySettings { Mode = SkyMode.Solid, HorizonColor = [0.2f, 0.4f, 0.8f] };
+        var sky = new SkySettings { Mode = SkyMode.Solid, HorizonColor = new(0.2f, 0.4f, 0.8f) };
         var world = new StaticFrameInputs { Sky = sky };
         var studio = new StaticFrameInputs();
 

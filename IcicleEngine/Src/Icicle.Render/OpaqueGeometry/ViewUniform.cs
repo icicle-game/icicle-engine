@@ -120,7 +120,7 @@ fn distance_fog(view: View, rgb: vec3f, alpha: f32, world: vec3f, additive: bool
             FogMode.Exp2 => 2u,
             _ => 0u,
         };
-        var fogColor = fogMode != 0u ? postProcess!.FogColor : null;
+        var fogColor = fogMode != 0u ? postProcess!.FogColor : default;
 
         f32[48] = view.Transform[3];
         f32[49] = view.Transform[7];
@@ -130,17 +130,17 @@ fn distance_fog(view: View, rgb: vec3f, alpha: f32, world: vec3f, additive: bool
         f32[52] = lighting.SunDirection[0];
         f32[53] = lighting.SunDirection[1];
         f32[54] = lighting.SunDirection[2];
-        f32[55] = fogColor is { Length: >= 1 } ? fogColor[0] : 0f;
+        f32[55] = fogColor.X;
 
         f32[56] = lighting.SunColor[0];
         f32[57] = lighting.SunColor[1];
         f32[58] = lighting.SunColor[2];
-        f32[59] = fogColor is { Length: >= 2 } ? fogColor[1] : 0f;
+        f32[59] = fogColor.Y;
 
         f32[60] = lighting.Sky[0];
         f32[61] = lighting.Sky[1];
         f32[62] = lighting.Sky[2];
-        f32[63] = fogColor is { Length: >= 3 } ? fogColor[2] : 0f;
+        f32[63] = fogColor.Z;
 
         f32[64] = lighting.Ground[0];
         f32[65] = lighting.Ground[1];
