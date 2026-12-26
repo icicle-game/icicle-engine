@@ -23,6 +23,7 @@ public static class CliEnginePlugins
         new(AudioPlugin.Instance, "AudioPlugin.Instance", static features => features.Audio),
         new(PhysicsPlugin.Instance, "PhysicsPlugin.Instance", static features => features.Physics),
         new(JoltPhysicsPlugin.Instance, "JoltPhysicsPlugin.Instance", static features => features.Physics),
+        new(HostInputPlugin.Instance, "HostInputPlugin.Instance", static _ => true),
         new(UiPlugin.Plugin, "UiPlugin.Plugin", static features => features.Ui),
     ];
 

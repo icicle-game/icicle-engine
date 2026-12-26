@@ -105,23 +105,45 @@ public sealed partial class ChangeFeed
 
     public string Cursor => $"{_feed.End.ToString(CultureInfo.InvariantCulture)}.{_world.Tick.ToString(CultureInfo.InvariantCulture)}";
 
-    /// <summary>Reads structural and chunk-level component writes occurring since <paramref name="since"/>.</summary>
-    public WorldChanges Read(
-        string since,
-        IReadOnlyCollection<ComponentDefinition>? filter = null,
-        string path = "since")
+    /// <summary>Whether anything was written since <paramref name="since"/>. A tick in which nothing was written is no change.</summary>
+    public bool HasChangedSince(string since)
+    {
+        var (seq, tick) = Parse(since, nameof(since));
+        if (seq < _feed.End) return true;
+        foreach (var arch in _world.Archetypes)
+        {
+            foreach (var chunk in arch.Chunks)
+            {
+                for (var s = 0; s < arch.Components.Count; s++)
+                    if (unchecked((int)(chunk.Ticks[s] - tick)) > 0) return true;
+            }
+        }
+        return false;
+    }
+
+    private (long Seq, uint Tick) Parse(string since, string path)
     {
         var m = CursorRegex().Match(since ?? string.Empty);
         if (!m.Success ||
-            !long.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var fromSeq) ||
-            !uint.TryParse(m.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var fromTick) ||
-            fromSeq > _feed.End)
+            !long.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var seq) ||
+            !uint.TryParse(m.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var tick) ||
+            seq > _feed.End)
         {
             throw IcicleError.InvalidParams(
                 path,
                 "is not a cursor of this App's Change Feed",
                 hint: "Call world.changes without since to get a cursor.");
         }
+        return (seq, tick);
+    }
+
+    /// <summary>Reads structural and chunk-level component writes occurring since <paramref name="since"/>.</summary>
+    public WorldChanges Read(
+        string since,
+        IReadOnlyCollection<ComponentDefinition>? filter = null,
+        string path = "since")
+    {
+        var (fromSeq, fromTick) = Parse(since, path);
         if (fromSeq < _feed.Start)
         {
             throw IcicleError.InvalidParams(

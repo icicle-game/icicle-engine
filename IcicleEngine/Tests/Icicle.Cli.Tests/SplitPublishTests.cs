@@ -78,11 +78,13 @@ public sealed class SplitPublishTests : IDisposable
         var aot = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "demo", features: new PublishFeatures(Physics: true));
         Assert.Contains("PublishedDesktopGame.RunAsync(args, \"demo\", static () => global::Demo.Game.CreatePlugin(),", aot);
         Assert.Contains("JoltPhysicsPlugin.Instance,", aot);
+        Assert.Contains("HostInputPlugin.Instance,", aot);
         Assert.DoesNotContain("AudioPlugin", aot);
         Assert.DoesNotContain("baked: false", aot);
         Assert.Contains("baked: false", Publish.GenerateDesktopProgram("game", "demo", includeImporters: true));
         var web = Publish.GenerateWebProgram("global::Demo.Game.CreatePlugin()", features: new PublishFeatures(Physics: true));
         Assert.Contains("[JSExport]", web);
+        Assert.Contains("HostInputPlugin.Instance,", web);
         Assert.Contains("PublishedWebGame.BootAsync(bridgeUrl, null, rootUrl, global::Demo.Game.CreatePlugin(),", web);
         Assert.Contains("BrowserJoltBridge.LoadAsync(bridgeUrl, joltWasmUrl)", web);
     }

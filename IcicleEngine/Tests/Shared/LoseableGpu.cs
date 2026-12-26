@@ -78,11 +78,19 @@ internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrapp
         return new TrackedShaderModule(module, this);
     }
     public IGpuComputePipeline CreateComputePipeline(GpuComputePipelineDescriptor descriptor) => Tracked(inner.CreateComputePipeline(descriptor));
-    public async Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) =>
-        Tracked(await inner.CreateComputePipelineAsync(descriptor).ConfigureAwait(false));
+    /// <summary>What a pipeline asked for from now on waits for before it is compiled.</summary>
+    public Task PipelinesHeld { get; set; } = Task.CompletedTask;
+    public async Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor)
+    {
+        await PipelinesHeld.ConfigureAwait(false);
+        return Tracked(await inner.CreateComputePipelineAsync(descriptor).ConfigureAwait(false));
+    }
     public IGpuRenderPipeline CreateRenderPipeline(GpuRenderPipelineDescriptor descriptor) => Tracked(inner.CreateRenderPipeline(descriptor));
-    public async Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor) =>
-        Tracked(await inner.CreateRenderPipelineAsync(descriptor).ConfigureAwait(false));
+    public async Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor)
+    {
+        await PipelinesHeld.ConfigureAwait(false);
+        return Tracked(await inner.CreateRenderPipelineAsync(descriptor).ConfigureAwait(false));
+    }
     private TrackedComputePipeline Tracked(IGpuComputePipeline pipeline)
     {
         Interlocked.Increment(ref _createdPipelines);

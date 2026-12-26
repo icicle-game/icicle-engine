@@ -174,7 +174,7 @@ public sealed class TimelineAndVfxPanelTests
         await rig.RunAsync("timeline.toggle-playback");
         Assert.True(panel.State().Playing);
         panel.Frame(default(PanelFrame) with { Dt = 0.9 });
-        Assert.InRange(panel.State().Time, 0.0, 1.0);
+        Assert.True(panel.State() is { Playing: true, Time: >= 0.0 and < 1.0 });
         await rig.RunAsync("timeline.toggle-loop");
         Assert.False(panel.State().Loop);
         await rig.UntilAsync(() => rig.Sent("animation.preview").Count > 0);
@@ -249,7 +249,7 @@ public sealed class TimelineAndVfxPanelTests
     }
 
     /// <summary>The VFX Graph over <paramref name="files"/>, following Entities whose Particle System has the effect named with them.</summary>
-    private static async Task<(RealAppRig Rig, VfxGraphPanel Panel)> ShowVfxAsync(
+    private static async Task<(RealAppRig Rig, VfxGraphPanel Panel, CorePanelTestHarness.MemoryLayoutStore Places)> ShowVfxAsync(
         IEnumerable<(string Path, JsonObject Effect)> files, params (string Entity, string Effect)[] particles)
     {
         var rig = new RealAppRig(files.ToDictionary(static f => f.Path, static f => VfxGraphModel.ToToml(f.Effect)));
@@ -265,7 +265,7 @@ public sealed class TimelineAndVfxPanelTests
             await rig.SpawnAsync(entity, new JsonObject { ["icicle.ParticleSystem"] = new JsonObject { ["effect"] = effect } });
         rig.Show((PanelIds.VfxGraph, panel));
         await rig.SettleAsync();
-        return (rig, panel);
+        return (rig, panel, store);
     }
 
     private static string? Message(RealAppRig rig) => rig.Tree.FindKey("message")?.Node.Text?.Text;
@@ -290,7 +290,7 @@ public sealed class TimelineAndVfxPanelTests
                     ["render"] = new JsonObject { ["mode"] = "ribbon", ["blend"] = "additive" },
                 }),
         };
-        var (rig, panel) = await ShowVfxAsync([(Sparks, effect)]);
+        var (rig, panel, places) = await ShowVfxAsync([(Sparks, effect)]);
         await using var _ = rig;
         JsonNode? Saved(int emitter, string part, string name) =>
             VfxGraphModel.ValueAt(VfxGraphModel.EmittersOf(VfxGraphModel.ParseToml(rig.Text(Sparks)))[emitter], part, name);
@@ -315,6 +315,7 @@ public sealed class TimelineAndVfxPanelTests
 
         await rig.RunAsync("vfx.move-node", new JsonObject { ["node"] = "0:spawn", ["x"] = 123.4, ["y"] = 246.6 });
         Assert.Equal(new VfxVec2(123.0, 247.0), panel.GetNodePosition("0:spawn"));
+        await rig.UntilAsync(() => places.Text?.Contains("123", StringComparison.Ordinal) == true);
 
         await rig.RunAsync("vfx.frame-all");
         await rig.SettleAsync();
@@ -334,7 +335,7 @@ public sealed class TimelineAndVfxPanelTests
     [Fact]
     public async Task TheEmptyVfxGraphOffersTheEffectsOfTheProjectAsTheyArrive()
     {
-        var (rig, panel) = await ShowVfxAsync([]);
+        var (rig, panel, _) = await ShowVfxAsync([]);
         await using var _ = rig;
         Assert.NotNull(rig.Tree.FindKey("vfx-empty"));
 
@@ -349,7 +350,7 @@ public sealed class TimelineAndVfxPanelTests
     [Fact]
     public async Task VfxGraphFollowsTheEffectOfTheActiveEntitysParticleSystem()
     {
-        var (rig, panel) = await ShowVfxAsync(
+        var (rig, panel, _) = await ShowVfxAsync(
             [(Sparks, VfxGraphModel.DefaultDocument()), (Fire, VfxGraphModel.DefaultDocument())],
             ("empty", ""), ("sparks", $"icicle.vfx:{Sparks}"), ("fire", $"icicle.vfx:{Fire}"));
         await using var _ = rig;
@@ -385,7 +386,7 @@ public sealed class TimelineAndVfxPanelTests
     [Fact]
     public async Task ANewVfxIsAssignedToTheEntityWithoutOneAndListedAsRecent()
     {
-        var (rig, panel) = await ShowVfxAsync([(Fire, VfxGraphModel.DefaultDocument())], ("empty", ""));
+        var (rig, panel, _) = await ShowVfxAsync([(Fire, VfxGraphModel.DefaultDocument())], ("empty", ""));
         await using var _ = rig;
         rig.Selection.Set(SelectionOps.Of(["empty"]));
         await rig.UntilAsync(() => rig.Tree.FindKey("vfx.new")?.Node.Name == MessageCatalog.EnUs.Get(I18nKeys.VfxNewAndAssign));
@@ -393,6 +394,7 @@ public sealed class TimelineAndVfxPanelTests
 
         Assert.Equal("fx/new-vfx.vfx", (await rig.RunAsync("vfx.new"))!["path"]!.GetValue<string>());
         Assert.Equal("fx/new-vfx.vfx", panel.State().Path);
+        Assert.True(Assert.Single(rig.Sent("asset.write"))["create"]!.GetValue<bool>());
         var assigned = await EffectAsync();
         Assert.Equal("fx/new-vfx.vfx", rig.Assets.PathOf(assigned));
         await rig.UntilAsync(() => panel.State().Nodes.Length == 4);
@@ -416,14 +418,24 @@ public sealed class TimelineAndVfxPanelTests
     [Fact]
     public async Task ANewVfxIsNotAssignedWhilePlaying()
     {
-        var (rig, _) = await ShowVfxAsync([], ("empty", ""));
+        var (rig, panel, _) = await ShowVfxAsync([], ("empty", ""));
         await using var __ = rig;
+        await RealAppRig.SpawnAsync(rig.Game, "empty", new JsonObject { ["icicle.ParticleSystem"] = new JsonObject() });
         string? Label() => rig.Tree.FindKey("vfx.new")?.Node.Name;
         rig.Selection.Set(SelectionOps.Of(["empty"]));
         await rig.UntilAsync(() => Label() == MessageCatalog.EnUs.Get(I18nKeys.VfxNewAndAssign));
 
         await rig.PlayAsync();
         Assert.Equal(MessageCatalog.EnUs.Get(I18nKeys.VfxNew), Label());
+        await rig.RunAsync("vfx.new");
+        await rig.UntilAsync(() => panel.State().Path == "fx/new-vfx.vfx");
+        foreach (var app in new[] { rig.Main, rig.Game })
+        {
+            var read = await app.CallAsync("world.get_components", new JsonObject { ["entity"] = "empty" });
+            Assert.Null(read!["components"]!["icicle.ParticleSystem"]!["effect"]);
+        }
+        await panel.OpenedAsync();
+
         await rig.PlayAsync();
         Assert.Equal(MessageCatalog.EnUs.Get(I18nKeys.VfxNewAndAssign), Label());
     }
@@ -431,7 +443,7 @@ public sealed class TimelineAndVfxPanelTests
     [Fact]
     public async Task VfxGraphCancelGesturesPutsADraggedNodeBackAndCommitsNothing()
     {
-        var (rig, panel) = await ShowVfxAsync([(Sparks, VfxGraphModel.DefaultDocument())]);
+        var (rig, panel, _) = await ShowVfxAsync([(Sparks, VfxGraphModel.DefaultDocument())]);
         await using var _ = rig;
         await rig.RunAsync("vfx.open", new JsonObject { ["path"] = Sparks });
         await rig.UntilAsync(() => rig.Tree.FindKey("node:0:spawn") is not null);

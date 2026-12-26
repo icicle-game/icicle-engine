@@ -18,13 +18,6 @@ namespace Icicle.Render.Tests;
 [Collection("RenderLlvmpipeGpu")]
 public sealed class SessionTeardownGpuTests
 {
-    private static async Task<JsonNode?> CallRpcAsync(App app, string methodId, JsonObject? parameters = null)
-    {
-        var entry = app.Registry.GetEntry(InspectionMethodDefinition.Kind, methodId)
-            ?? throw new InvalidOperationException($"RPC method \"{methodId}\" is not registered.");
-        return await entry.Value.InvokeAsync(parameters ?? new JsonObject(), new InspectionContext(app, new InspectionConnection()));
-    }
-
     private const string Vfx = """
         format = "icicle.vfx@1"
         [[emitters]]
@@ -117,7 +110,7 @@ public sealed class SessionTeardownGpuTests
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new LoseableGpuHost(gpu);
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: host));
         await app.StartAsync();
         try
         {
@@ -177,7 +170,7 @@ public sealed class SessionTeardownGpuTests
             ]);
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new LoseableGpuHost(gpu);
-        var app = App.Create(new AppOptions(Plugins: [features], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, features], Host: host));
         await app.StartAsync();
         try
         {
@@ -250,7 +243,7 @@ public sealed class SessionTeardownGpuTests
             });
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new LoseableGpuHost(gpu);
-        var app = App.Create(new AppOptions(Plugins: [setups], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, setups], Host: host));
         await app.StartAsync();
         try
         {
@@ -332,7 +325,7 @@ public sealed class SessionTeardownGpuTests
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new LoseableGpuHost(gpu);
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: host));
         await app.StartAsync();
         try
         {
@@ -364,7 +357,7 @@ public sealed class SessionTeardownGpuTests
         {
             using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
             using var host = new LoseableGpuHost(gpu);
-            var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: host));
+            var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: host));
             await app.StartAsync();
             try
             {

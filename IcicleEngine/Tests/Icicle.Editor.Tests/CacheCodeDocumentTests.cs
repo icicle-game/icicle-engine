@@ -423,6 +423,8 @@ public sealed class CacheCodeDocumentTests
         await rig.DoAsync(() => rig.Undo.RedoAsync());
         Assert.Equal((0.5, 0.5), (disk(), doc.Doc));
         Assert.Empty(rig.Sent("asset.reload"));
+        Assert.Equal(["applied", "undone", "redone"], rig.Failures.Select(f => f.Split(' ')[2]));
+        rig.Failures.Clear();
     }
 
     private sealed class CountingVersionedTransport(Func<string, JsonObject, Task<JsonNode?>> handler) : IVersionedRpcTransport

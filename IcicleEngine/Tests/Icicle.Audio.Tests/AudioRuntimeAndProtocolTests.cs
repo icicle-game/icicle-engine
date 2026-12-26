@@ -647,6 +647,49 @@ public sealed class AudioRuntimeAndProtocolTests
         Assert.Equal((3f, 0f, 0f), Assert.Single(fake.Listeners).Position);
     }
 
+    [Theory]
+    [InlineData("mixer", "sfx", float.NaN)]
+    [InlineData("mixer", "master", float.PositiveInfinity)]
+    [InlineData("volume", "sfx", float.PositiveInfinity)]
+    [InlineData("volume", "master", float.NaN)]
+    public async Task ABusWhoseGainIsNotFiniteIsSilentAndReportedUntilItIsCorrected(string where, string bus, float value)
+    {
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 48_000) });
+        var fake = new FakeAudioBackend();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [new PluginDefinition("test.files", register: [mem]), TransformPlugin.Instance, VolumePlugin.Instance, AudioPlugin.Instance, InspectionPlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var clip = app.Assets.Load("icicle.audio:a.wav");
+        await app.Assets.SettledAsync();
+        foreach (var on in new[] { "sfx", "music" })
+            app.World.Spawn(AudioComponents.AudioSource.Init(("clip", clip), ("bus", on), ("flags", (uint)(AudioSourceFlags.Loop | AudioSourceFlags.Autoplay))));
+        var volume = app.World.Spawn(VolumeComponents.Volume.Init(), AudioComponents.AudioVolume.Init());
+        void Write(float gain)
+        {
+            if (where == "mixer") app.World.InsertResource(AudioResources.AudioMixer, (bus, gain));
+            else app.World.Insert(volume, AudioComponents.AudioVolume.Init((bus, gain)));
+        }
+
+        Write(value);
+        await client.CallAsync("audio.play", new JsonObject { ["clip"] = "icicle.audio:a.wav", ["bus"] = "sfx", ["loop"] = true });
+        for (var i = 0; i < 2; i++)
+        {
+            var error = Assert.ThrowsAny<Exception>(() => app.Step(0.1)).ToString();
+            Assert.Contains($"Audio bus \"{bus}\" is silent: its gain", error, StringComparison.Ordinal);
+        }
+        Assert.Equal(3, fake.Played.Count);
+        float[] gains = [.. fake.Played.Select(static p => p.Params.Gain), .. fake.Updated.Select(static u => u.Update.Gain)];
+        Assert.All(gains, static gain => Assert.True(gain is 0f or 1f, $"{gain}"));
+        Assert.Equal(bus == "sfx", gains.Contains(1f));
+
+        Write(1f);
+        fake.Updated.Clear();
+        app.Step(0.1);
+        Assert.Equal([1f, 1f, 1f], fake.Updated.Select(static u => u.Update.Gain));
+    }
+
     [Fact]
     public async Task HotReloadedClipRestartsVoicesPlayingItAtTheirCurrentTime()
     {

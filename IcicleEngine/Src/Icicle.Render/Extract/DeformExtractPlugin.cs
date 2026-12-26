@@ -22,11 +22,11 @@ public static class DeformExtractPlugin
         QueryTerm.Read(CoreComponents.GlobalTransform),
     ]);
 
-    private static readonly int JointSkelAt = AnimationComponents.Joint.Schema.GetField("skeleton").WordOffset;
-    private static readonly int JointIdxAt = AnimationComponents.Joint.Schema.GetField("index").WordOffset;
-    private static readonly int SkinnedSkelAt = AnimationComponents.SkinnedMesh.Schema.GetField("skeleton").WordOffset;
-    private static readonly int MorphWeightsAt = AnimationComponents.MorphWeights.Schema.GetField("weights").WordOffset;
-    private static readonly int GlobalMatrixAt = CoreComponents.GlobalTransform.Schema.GetField("matrix").WordOffset;
+    private static readonly ColumnField<Entity> JointSkeleton = AnimationComponents.Joint.Schema.Column<Entity>("skeleton");
+    private static readonly ColumnField<uint> JointIndex = AnimationComponents.Joint.Schema.Column<uint>("index");
+    private static readonly ColumnField<Entity> SkinnedSkeleton = AnimationComponents.SkinnedMesh.Schema.Column<Entity>("skeleton");
+    private static readonly int MorphWeightsAt = AnimationComponents.MorphWeights.Schema.UnmaskedOffset("weights");
+    private static readonly int GlobalMatrixAt = CoreComponents.GlobalTransform.Schema.UnmaskedOffset("matrix");
 
     private readonly record struct StagedJoint(Entity Skeleton, int Index, int MatOffset);
 
@@ -77,10 +77,8 @@ public static class DeformExtractPlugin
                 {
                     return;
                 }
-                var jw = jCol.Words;
                 var gf = gCol.Floats;
                 var ents = chunk.Entities;
-                var jStride = jCol.StrideWords;
                 var gStride = gCol.StrideWords;
                 var need = (stagedCount + (to - from)) * 12;
                 if (scratch.StagedMats.Length < need)
@@ -92,9 +90,8 @@ public static class DeformExtractPlugin
 
                 for (var r = from; r < to; r++)
                 {
-                    var jBase = r * jStride;
-                    var skel = new Entity(jw[jBase + JointSkelAt] | ((ulong)jw[jBase + JointSkelAt + 1] << 32));
-                    var idx = (int)jw[jBase + JointIdxAt];
+                    var skel = jCol.Get(JointSkeleton, r);
+                    var idx = (int)jCol.Get(JointIndex, r);
                     if (!scratch.JointCounts.TryGetValue(skel, out var cur))
                     {
                         scratch.JointOrder.Add(skel);
@@ -149,12 +146,10 @@ public static class DeformExtractPlugin
                 TransformMath.CurrentGlobalMatrix(world, entity, gCol.Floats.Slice(row * gCol.StrideWords + GlobalMatrixAt, 12)).CopyTo(worldMat);
 
                 uint? jointBase = null;
-                if (chunk.TryGetColumn(AnimationComponents.SkinnedMesh, out var sCol))
+                if (chunk.TryGetColumn(AnimationComponents.SkinnedMesh, out var sCol) &&
+                    scratch.Bases.TryGetValue(sCol.Get(SkinnedSkeleton, row), out var b))
                 {
-                    var sw = sCol.Words;
-                    var sBase = row * sCol.StrideWords + SkinnedSkelAt;
-                    var skel = new Entity(sw[sBase] | ((ulong)sw[sBase + 1] << 32));
-                    if (scratch.Bases.TryGetValue(skel, out var b)) jointBase = b;
+                    jointBase = b;
                 }
 
                 uint? weightBase = null;

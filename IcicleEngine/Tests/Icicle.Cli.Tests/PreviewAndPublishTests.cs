@@ -126,6 +126,7 @@ public sealed class PreviewAndPublishTests : IDisposable
                     [
                         RenderPlugins.Default,
                         AudioPlugin.Instance,
+                        HostInputPlugin.Instance,
                     ], audio: true, ct);
                 }
             }

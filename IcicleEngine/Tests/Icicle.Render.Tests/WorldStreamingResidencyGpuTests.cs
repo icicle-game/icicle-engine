@@ -26,13 +26,6 @@ public sealed class WorldStreamingResidencyGpuTests
         public string GpuBackend => "vulkan-llvmpipe";
     }
 
-    private static async Task<JsonNode?> CallRpcAsync(App app, string methodId, JsonObject? parameters = null)
-    {
-        var entry = app.Registry.GetEntry(InspectionMethodDefinition.Kind, methodId)
-            ?? throw new InvalidOperationException($"RPC method \"{methodId}\" is not registered.");
-        return await entry.Value.InvokeAsync(parameters ?? new JsonObject(), new InspectionContext(app, new InspectionConnection()));
-    }
-
     private static byte[] EncodeSolidWrapTexture256(byte r, byte g, byte b)
     {
         var levels = new List<byte[]>();

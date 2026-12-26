@@ -176,11 +176,8 @@ public sealed class ExtractHotPathTests
         var isolateNone = new RenderHiddenState(empty, Only: true, Version: 2);
 
         Assert.True(VisibilityComponents.Drawn("visible", hideNone, e));
-        Assert.True(VisibilityComponents.Drawn(0u, hideNone, e));
         Assert.False(VisibilityComponents.Drawn("visible", isolateNone, e));
-        Assert.False(VisibilityComponents.Drawn(0u, isolateNone, e));
         Assert.False(VisibilityComponents.Drawn("hidden", hideNone, e));
-        Assert.False(VisibilityComponents.Drawn(1u, hideNone, e));
 
         var other = Entity.FromParts(2, 0);
         var nonEmpty = new HashSet<Entity> { e };
@@ -189,8 +186,8 @@ public sealed class ExtractHotPathTests
 
         Assert.False(VisibilityComponents.Drawn("visible", hideE, e));
         Assert.True(VisibilityComponents.Drawn("visible", hideE, other));
-        Assert.True(VisibilityComponents.Drawn(0u, isolateE, e));
-        Assert.False(VisibilityComponents.Drawn(0u, isolateE, other));
+        Assert.True(VisibilityComponents.Drawn("visible", isolateE, e));
+        Assert.False(VisibilityComponents.Drawn("visible", isolateE, other));
     }
 
     private static float[] Translate(float x, float y, float z) =>
@@ -665,7 +662,6 @@ public sealed class ExtractHotPathTests
         var sortKeyHiOff = SpriteComponents.SortKey.Schema.GetField("hi").WordOffset;
         var sortKeyLoOff = SpriteComponents.SortKey.Schema.GetField("lo").WordOffset;
         var gMatOff = CoreComponents.GlobalTransform.Schema.GetField("matrix").WordOffset;
-        var visOff = VisibilityComponents.InheritedVisibility.Schema.GetField("state").WordOffset;
 
         query.ForEachChunk((chunk, from, to) =>
         {
@@ -679,15 +675,13 @@ public sealed class ExtractHotPathTests
             var ents = chunk.Entities;
             var gf = gCol.Floats;
             var ku = kCol.Words;
-            var vu = vCol.Words;
             var gStride = gCol.StrideWords;
             var kStride = kCol.StrideWords;
-            var vStride = vCol.StrideWords;
 
             for (var r = from; r < to; r++)
             {
                 var e = ents[r];
-                if (!VisibilityComponents.Drawn(vu[r * vStride + visOff], hidden, e))
+                if (!VisibilityComponents.Drawn(vCol, r, hidden, e))
                 {
                     refPool.Free(e);
                     continue;
@@ -864,13 +858,6 @@ public sealed class ExtractHotPathGpuTests
         public Func<string, RgbaImage, Task> WriteImageAsync => (_, _) => Task.CompletedTask;
     }
 
-    private static async Task<JsonNode?> CallRpcAsync(App app, string methodId, JsonObject? parameters = null)
-    {
-        var entry = app.Registry.GetEntry(InspectionMethodDefinition.Kind, methodId)
-            ?? throw new InvalidOperationException($"RPC method \"{methodId}\" is not registered.");
-        return await entry.Value.InvokeAsync(parameters ?? new JsonObject(), new InspectionContext(app, new InspectionConnection()));
-    }
-
     private static BakedTexture SolidTexture(byte r, byte g, byte b)
     {
         var bytes = new byte[4 * 4 * 4];
@@ -1019,7 +1006,7 @@ public sealed class ExtractHotPathGpuTests
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: host));
         await app.StartAsync();
         try
         {

@@ -51,6 +51,21 @@ public sealed class PackageGraphTests
         @"^[A-Z][A-Za-z0-9]*(\.[A-Z][A-Za-z0-9]*)*$",
         RegexOptions.Compiled);
 
+    /// <summary>A field picked by name, to take its place in a row or the words it is masked with.</summary>
+    private static readonly Regex NamedFieldLayoutRegex = new(
+        @"GetField\(\s*""[^""]*""\s*\)\s*\.\s*(WordOffset|Field\s*\.\s*Mask)\b",
+        RegexOptions.Compiled);
+
+    private static readonly Regex FieldLayoutRegex = new(@"\.\s*(WordOffset|Field\s*\.\s*Mask)\b", RegexOptions.Compiled);
+
+    /// <summary>Loops that a benchmark showed to be slower with a typed column field.</summary>
+    private static readonly string[] MeasuredRowLoops =
+    [
+        "Src/Icicle.Core/CoreComponents.cs", // the TransformData row
+        "Src/Icicle.Core/Transform.cs", // Transform propagation
+        "Src/Icicle.Core/AnimationSlots.cs", // the slots of Animation Players and Layers
+    ];
+
     private static readonly HashSet<string> ExcludedToolDirectories = new(StringComparer.Ordinal)
     {
         "bin",
@@ -353,6 +368,26 @@ public sealed class PackageGraphTests
                 if (m.Success)
                     problems.Add($"{rel} contains forbidden reference token '{m.Value}'");
             }
+        }
+        Assert.Empty(problems);
+    }
+
+    /// <summary>
+    /// A column holds a field XORed with its default. Only Core, and the row readers the Generators write, may know that:
+    /// everything else names a field once, as a typed column field.
+    /// </summary>
+    [Fact]
+    public void OnlyCoreKnowsWhereAFieldSitsInARowAndHowItIsMasked()
+    {
+        var root = FindRepoRoot();
+        var problems = new List<string>();
+        foreach (var file in EnumerateCSharpFiles(Path.Combine(root, "Src")))
+        {
+            var rel = Path.GetRelativePath(root, file).Replace('\\', '/');
+            if (rel.StartsWith("Src/Icicle.Generators/", StringComparison.Ordinal) || MeasuredRowLoops.Contains(rel)) continue;
+            var layout = rel.StartsWith("Src/Icicle.Core/", StringComparison.Ordinal) ? NamedFieldLayoutRegex : FieldLayoutRegex;
+            var uses = layout.Count(File.ReadAllText(file));
+            if (uses > 0) problems.Add($"{rel} works out the place or the mask of a field {uses} times; use ComponentSchema.Column<T>");
         }
         Assert.Empty(problems);
     }

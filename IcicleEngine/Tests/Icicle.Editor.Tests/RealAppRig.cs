@@ -41,13 +41,15 @@ internal sealed class RealAppRig : IAsyncDisposable
             all.GetEntries(kind).Where(e => core.GetEntry(kind, e.Id) is null).Select(e => kind.Define(e.Value));
         return new PluginDefinition("icicle.withoutGpu", register:
         [
-            .. New(ComponentDefinition.Kind), .. New(AssetKindDefinition.Kind), .. New(ImporterDefinition.Kind),
+            .. New(ComponentDefinition.Kind), .. New(ResourceDefinition.Kind), .. New(AssetKindDefinition.Kind), .. New(ImporterDefinition.Kind),
             .. New(MaterialMapperDefinition.Kind), .. New(ShadingModelDefinition.RegistryKind), RenderPlugin.ShadingModelsMethod, BoundsMethod.Definition,
         ]);
     });
 
     private readonly Dictionary<string, (App App, ProtocolSend Send)> _apps = new(StringComparer.Ordinal);
-    private readonly EditorTaskPump _pump = new();
+    private readonly IReadOnlyList<PluginRef> _plugins;
+    private readonly Queue<Action<double>> _frames = new();
+    private readonly EditorTaskPump _pump;
     private readonly CorePanelTestHarness.PlayDriver _play;
     private IReadOnlyList<IEditorPanel> _panels = [];
     private string? _impossible;
@@ -76,8 +78,13 @@ internal sealed class RealAppRig : IAsyncDisposable
 
     public List<Call> Calls { get; } = [];
 
+    /// <summary>What failed in the background that the Editor does not expect to; a test that causes one takes it out.</summary>
+    public List<string> Failures { get; } = [];
+
     /// <summary>The App answers a call of this method at once, and the Editor gets the answer only then.</summary>
     public (string Method, Task Until)? Hold { get; set; }
+    /// <summary>The held answers the Editor got.</summary>
+    public List<string> Late { get; } = [];
 
     /// <summary>The method the App refuses.</summary>
     public string? Refused { get; set; }
@@ -100,20 +107,40 @@ internal sealed class RealAppRig : IAsyncDisposable
 
     public RealAppRig(Dictionary<string, string> files, params IReadOnlyList<PluginRef> plugins)
     {
+        _pump = new EditorTaskPump(failure => Failures.Add($"{failure.Context}: {failure.Exception.Message}"));
         Files = MemoryAssetSource.FromText("test.files", files);
-        foreach (var mode in new[] { AppMode.Edit, AppMode.Play })
-        {
-            var app = App.Create(new AppOptions(
-                [.. Core, Declared.Value, .. plugins, new PluginDefinition("test.project", register: [Files])],
-                new RigHost(mode == AppMode.Edit), Mode: mode));
-            _apps[mode == AppMode.Edit ? "main" : "play"] = (app, new InspectionServer(app).CreateHandler());
-        }
+        _plugins = plugins;
+        foreach (var id in new[] { "main", "play" }) _apps[id] = Create(id);
         Main = Session("main");
         Assets = new AssetCatalogue(Main);
         Game = Session("play");
         _play = new CorePanelTestHarness.PlayDriver(Main, Game, () => Surface);
         Services = new CorePanelTestHarness.StubServices(Selection, (id, m, p) => (id == Game.Id ? Game : Main).CallAsync(m, p));
         Registry = new EditorCommandRegistry(() => Services.For(Play.Shown.Id), () => Play.Shown.Undo);
+    }
+
+    private (App App, ProtocolSend Send) Create(string id)
+    {
+        var app = App.Create(new AppOptions(
+            [.. Core, Declared.Value, .. _plugins, new PluginDefinition("test.project", register: [Files])],
+            new RigHost(id == "main"), Mode: id == "main" ? AppMode.Edit : AppMode.Play));
+        return (app, new InspectionServer(app).CreateHandler());
+    }
+
+    private async Task DriveAsync(App app)
+    {
+        await app.StartAsync();
+        AppDriver.Start(app, _frames.Enqueue, new DriveOptions(FixedDt: 0.016));
+    }
+
+    /// <summary>Puts a new App with an empty World in the place of <c>main</c>, as a build of the Game's code does.</summary>
+    public async Task ReplaceAsync()
+    {
+        var (left, _) = _apps["main"];
+        var made = Create("main");
+        await DriveAsync(made.App);
+        _apps["main"] = made;
+        await left.DisposeAsync();
     }
 
     // Follows the App as the Editor does: what changed goes to the Panels, and what is gone leaves the Selection.
@@ -130,7 +157,8 @@ internal sealed class RealAppRig : IAsyncDisposable
     }
 
     public World World(string id = "main") => _apps[id].App.World;
-    public EngineLog Log => _apps["main"].App.Log;
+    public EngineLog Log => LogOf("main");
+    public EngineLog LogOf(string id) => _apps[id].App.Log;
 
     /// <summary>The params of every call of <paramref name="method"/> the Editor made to <paramref name="app"/>.</summary>
     public IReadOnlyList<JsonObject> Sent(string method, string app = "main") =>
@@ -148,7 +176,7 @@ internal sealed class RealAppRig : IAsyncDisposable
     {
         foreach (var (app, _) in _apps.Values)
         {
-            await app.StartAsync();
+            await DriveAsync(app);
             spawn?.Invoke(app.World);
         }
         await Main.CurrentAsync();
@@ -228,6 +256,7 @@ internal sealed class RealAppRig : IAsyncDisposable
         {
             var held = await AnswerAsync(id, method, given, request["id"], raw, ct);
             await hold.Until;
+            lock (Late) Late.Add(held!);
             return held;
         }
         return await AnswerAsync(id, method, given, request["id"], raw, ct);
@@ -241,7 +270,13 @@ internal sealed class RealAppRig : IAsyncDisposable
             ["id"] = request?.DeepClone(),
             [key] = value,
         }.ToJsonString();
-        if (Refused == method) return Answer("error", new JsonObject { ["code"] = -32000, ["message"] = "Refused by the App." });
+        string Refuse(IcicleError refused) => Answer("error", new JsonObject
+        {
+            ["code"] = refused.JsonRpcCode,
+            ["message"] = refused.Message,
+            ["data"] = new JsonObject { ["kind"] = refused.Code },
+        });
+        if (Refused == method) return Refuse(new IcicleError(IcicleErrorCodes.Forbidden, "Refused by the App."));
         var (app, send) = _apps[id];
         var faked = method.StartsWith("render.", StringComparison.Ordinal) || method.StartsWith("host.", StringComparison.Ordinal);
         var fake = faked ? Faked.GetValueOrDefault(method) : null;
@@ -255,12 +290,7 @@ internal sealed class RealAppRig : IAsyncDisposable
         }
         catch (IcicleError refused)
         {
-            return Answer("error", new JsonObject
-            {
-                ["code"] = refused.JsonRpcCode,
-                ["message"] = refused.Message,
-                ["data"] = new JsonObject { ["kind"] = refused.Code },
-            });
+            return Refuse(refused);
         }
     }
 
@@ -303,7 +333,7 @@ internal sealed class RealAppRig : IAsyncDisposable
         if (Surface is null) Show();
         Now += FrameMs;
         Assert.Null(_impossible);
-        if (Stepping) foreach (var (app, _) in _apps.Values) app.Step(0.016);
+        for (var due = Stepping ? _frames.Count : 0; due > 0; due--) _frames.Dequeue()(Now);
         Run(() =>
         {
             _pump.RunBackground(Main.Cache.PullAsync, "main.cache.pull");
@@ -387,6 +417,7 @@ internal sealed class RealAppRig : IAsyncDisposable
     {
         foreach (var (app, _) in _apps.Values) await app.DisposeAsync();
         Assert.Null(_impossible);
+        Assert.Empty(Failures);
     }
 
     private sealed class RigHost(bool assignIds) : IHost

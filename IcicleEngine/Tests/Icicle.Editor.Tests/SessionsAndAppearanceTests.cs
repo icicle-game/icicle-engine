@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
+using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
-using Icicle.Core.Protocol;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Dock;
 using Icicle.Editor.I18n;
@@ -55,44 +55,6 @@ public sealed class SessionsAndAppearanceTests
         public Task<string?> ReadAsync() => Task.FromResult(Text);
         public Task WriteAsync(string text) { Text = text; WriteCount++; return Task.CompletedTask; }
         public Task RemoveAsync() { Text = null; RemoveCount++; return Task.CompletedTask; }
-    }
-
-    private sealed class StubCatalogue : IAssetCatalogue
-    {
-        private readonly Dictionary<string, AssetEntrySummary> _byPath = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, string> _refToPath = new(StringComparer.Ordinal);
-        private readonly List<Action> _listeners = [];
-
-        public void Add(string path, string kind, string? id = null)
-        {
-            _byPath[path] = new AssetEntrySummary(path, kind);
-            _refToPath[$"{kind}:{id ?? path}"] = path;
-        }
-
-        public void Move(string reference, string newPath, string kind)
-        {
-            _refToPath[reference] = newPath;
-            _byPath[newPath] = new AssetEntrySummary(newPath, kind);
-            foreach (var l in _listeners) l();
-        }
-
-        public Task PullAsync() => Task.CompletedTask;
-        public string? RefOf(string kind, string path) =>
-            _refToPath.FirstOrDefault(kv => string.Equals(kv.Value, path, StringComparison.Ordinal) && kv.Key.StartsWith(kind + ":", StringComparison.Ordinal)).Key;
-        public string? PathOf(string reference) => _refToPath.GetValueOrDefault(reference);
-        public string NameOf(string path) => Paths.BaseName(path);
-        public string? IdOf(string path) => null;
-        public (string Stem, string Extension) Split(string path)
-        {
-            var dot = path.LastIndexOf('.');
-            return dot > 0 ? (path[..dot], path[dot..]) : (path, string.Empty);
-        }
-        public ShownAsset Shown(string reference) => new(Paths.BaseName(PathOf(reference) ?? reference));
-        public AssetEntrySummary? AssetOf(string path) => _byPath.GetValueOrDefault(path);
-        public AssetKindLook LookOf(string kind, DesignTokens? tokens = null) =>
-            new(IconName.File, UiColor.White, kind);
-        public IReadOnlyList<QuickPickItem<JsonObject>> Items(string kind) => [];
-        public void OnChanged(Action listener) => _listeners.Add(listener);
     }
 
     private sealed class MemoryPreferences : IUserPreferenceStore
@@ -220,31 +182,26 @@ public sealed class SessionsAndAppearanceTests
         public Func<DateTimeOffset>? Clock => () => new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
     }
 
-    private static ProtocolSend RpcHandler(Func<string, JsonObject?, JsonNode?> handle) =>
-        (request, _) =>
-        {
-            var parsed = JsonNode.Parse(request)!.AsObject();
-            var id = parsed["id"]?.DeepClone();
-            var method = parsed["method"]!.GetValue<string>();
-            var p = parsed["params"] as JsonObject;
-            JsonObject response;
-            try
-            {
-                CorePanelTestHarness.EngineSchemas.Check(method, p);
-                var result = handle(method, p);
-                response = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result };
-            }
-            catch (IcicleError ie)
-            {
-                response = new JsonObject
-                {
-                    ["jsonrpc"] = "2.0",
-                    ["id"] = id,
-                    ["error"] = new JsonObject { ["code"] = -32000, ["message"] = ie.Message, ["data"] = new JsonObject { ["kind"] = ie.Code } },
-                };
-            }
-            return Task.FromResult<string?>(response.ToJsonString());
-        };
+    private static PlaySession Play(CorePanelTestHarness.RecordingRpc rpc, Action<EditorToast>? toast = null, Action? changed = null)
+    {
+        AppSession App(string id) => new(new AppSessionOptions(id, rpc.Connect, new SelectionModel(), static () => 0.0));
+        return new PlaySession(new PlaySessionOptions(
+            Main: App("main"),
+            Game: App(PlaySession.PlayApp),
+            Save: static (_, _, _, _) => Task.FromResult(true),
+            Changed: changed ?? (static () => { }),
+            Leaving: static () => Task.CompletedTask,
+            Toast: toast));
+    }
+
+    private static EditorCommandRegistry Register(PlaySession play)
+    {
+        var selection = new SelectionModel();
+        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection);
+        var registry = new EditorCommandRegistry(() => new StubServices(selection), () => undo);
+        play.Register(registry);
+        return registry;
+    }
 
     private static BuildContext MakeBuildContext()
     {
@@ -253,31 +210,11 @@ public sealed class SessionsAndAppearanceTests
     }
 
     [Fact]
-    public async Task PlaySessionLifecycleStartPauseStepResumeStopAndClockPoll()
+    public async Task PlayStartsPausesStepsResumesAndStops()
     {
-        var now = 0.0;
-        var calls = new List<(string App, string Method)>();
-        var simTime = 1.5;
-        var simFrame = 42L;
-        var selection = new SelectionModel();
-        AppSession MakeApp(string id) => new(new AppSessionOptions(
-            Id: id,
-            Connect: app => RpcHandler((method, _) =>
-            {
-                calls.Add((app, method));
-                return method switch
-                {
-                    "scene.save" => new JsonObject { ["scene"] = new JsonObject { ["version"] = 2 } },
-                    "app.info" => new JsonObject { ["paused"] = false, ["time"] = simTime, ["frame"] = simFrame },
-                    "time.step" => new JsonObject { ["time"] = 1.52, ["frame"] = 43L },
-                    _ => new JsonObject(),
-                };
-            }),
-            Selection: selection,
-            Now: () => now));
-
-        var main = MakeApp("main");
-        var game = MakeApp(PlaySession.PlayApp);
+        await using var rig = new RealAppRig();
+        await rig.StartAsync();
+        var (main, game) = (rig.Main, rig.Game);
         var saved = new List<(string Table, string Key, JsonNode? Value)>();
         var told = new List<string>();
         var play = new PlaySession(new PlaySessionOptions(
@@ -288,59 +225,60 @@ public sealed class SessionsAndAppearanceTests
             Leaving: () => Task.CompletedTask));
         play.OnEntered(() => told.Add($"entered:{play.Shown.Id}:{play.AppOf("#7").Id}:{play.AppOf("hero").Id}"));
         play.OnLeft(() => told.Add($"left:{play.Shown.Id}:{play.AppOf("#7").Id}"));
+        play.Register(rig.Registry);
+        Task ClockAsync(Func<bool> met) => rig.UntilAsync(() =>
+        {
+            rig.Run(() => play.Frame(rig.Now));
+            return met();
+        });
 
-        var services = new StubServices(selection);
-        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection);
-        var registry = new EditorCommandRegistry(() => services, () => undo);
-        play.Register(registry);
+        Assert.Equal((PlayState.Stopped, PlayState.Stopped), (play.State, play.ShownState));
+        Assert.False((await rig.TryAsync("play.pause")).Ok);
 
-        Assert.Equal(PlayState.Stopped, play.State);
-        Assert.Equal(PlayState.Stopped, play.ShownState);
-        Assert.False((await registry.RunAsync("play.pause")).Ok);
-
-        // Configure focusGameView
         play.Configure(new JsonObject { ["play"] = new JsonObject { ["focusGameView"] = false } });
         Assert.False(play.FocusGameView);
-        Assert.True((await registry.RunAsync("play.toggle-focus-game-view", new JsonObject { ["enabled"] = true })).Ok);
+        await rig.RunAsync("play.toggle-focus-game-view", new JsonObject { ["enabled"] = true });
         Assert.True(play.FocusGameView);
         Assert.Single(saved);
 
         // Start: the Editor shows the Play App, and numbered ids name its Entities, only from the next frame.
-        var startOut = await registry.RunAsync("play.toggle");
-        Assert.True(startOut.Ok);
-        Assert.Equal(PlayState.Running, play.State);
-        Assert.Equal(PlayState.Stopped, play.ShownState);
+        await rig.RunAsync("play.toggle");
+        Assert.Equal((PlayState.Running, PlayState.Stopped), (play.State, play.ShownState));
         Assert.Empty(told);
         Assert.Same(main, play.Shown);
         Assert.Same(main, play.AppOf("#7"));
-        Assert.Contains(calls, c => c.Method == "host.create_app");
+        Assert.Single(rig.Sent("host.create_app"));
 
-        // Clock poll at 100ms
-        play.Frame(100.0);
+        await ClockAsync(() => play.Clock.Frame > 0);
         Assert.Equal(["entered:play:play:main"], told);
         Assert.True(play.Playing);
         Assert.Equal(PlayState.Running, play.ShownState);
-        await Task.Delay(20);
-        Assert.Equal(1.5, play.Clock.Time, 3);
-        Assert.Equal(42L, play.Clock.Frame);
+        Assert.True(play.Clock.Time > 0.0);
 
-        // Pause -> Step -> Resume -> Stop
-        Assert.True((await registry.RunAsync("play.pause")).Ok);
-        Assert.Equal(PlayState.Paused, play.State);
-        Assert.Equal(PlayState.Paused, play.ShownState);
-        Assert.True((await registry.RunAsync("play.step")).Ok);
-        Assert.True((await registry.RunAsync("play.pause")).Ok);
+        // The time of the Play App stands still while it is paused, but for the Step asked for.
+        await rig.RunAsync("play.pause");
+        Assert.Equal((PlayState.Paused, PlayState.Paused), (play.State, play.ShownState));
+        var stood = rig.Now + 1000.0;
+        await ClockAsync(() => rig.Now >= stood);
+        var paused = play.Clock.Time;
+        stood = rig.Now + 1000.0;
+        await ClockAsync(() => rig.Now >= stood);
+        Assert.Equal(paused, play.Clock.Time);
+        await rig.RunAsync("play.step");
+        await ClockAsync(() => play.Clock.Time > paused);
+        await rig.RunAsync("play.pause");
         Assert.Equal(PlayState.Running, play.State);
+        var stepped = play.Clock.Time + 0.1;
+        await ClockAsync(() => play.Clock.Time > stepped);
 
-        Assert.True((await registry.RunAsync("play.toggle")).Ok);
-        Assert.Equal(PlayState.Stopped, play.State);
-        Assert.Equal(PlayState.Running, play.ShownState);
-        Assert.Contains(calls, c => c.Method == "host.dispose_app");
+        await rig.RunAsync("play.toggle");
+        Assert.Equal((PlayState.Stopped, PlayState.Running), (play.State, play.ShownState));
+        Assert.Single(rig.Sent("host.dispose_app"));
 
         // A stop and a start between two frames are both told, in order.
-        Assert.True((await registry.RunAsync("play.toggle")).Ok);
+        await rig.RunAsync("play.toggle");
         Assert.Single(told);
-        play.Frame(1000.0);
+        rig.Run(() => play.Frame(rig.Now));
         Assert.Equal(["entered:play:play:main", "left:main:main", "entered:play:play:main"], told);
         Assert.Same(game, play.Shown);
     }
@@ -348,27 +286,16 @@ public sealed class SessionsAndAppearanceTests
     [Fact]
     public void PlayStartsAndStopsOnTheThreadThatDrainsTheTaskPumpEvenWhenRepliesArriveElsewhere()
     {
-        var selection = new SelectionModel();
         var lost = false;
-        AppSession MakeApp(string id) => new(new AppSessionOptions(
-            Id: id,
-            Connect: _ => (request, ct) => Task.Run(() => RpcHandler((method, _) =>
-                method == "app.info" && Volatile.Read(ref lost)
-                    ? throw new IcicleError(IcicleErrorCodes.Timeout, "app.info timed out")
-                    : new JsonObject())(request, ct)),
-            Selection: selection,
-            Now: () => 0.0));
+        var rpc = new CorePanelTestHarness.RecordingRpc
+        {
+            Handler = (_, method, _) => Task.Run<JsonNode?>(() => method == "app.info" && Volatile.Read(ref lost)
+                ? throw new IcicleError(IcicleErrorCodes.Timeout, "app.info timed out")
+                : new JsonObject()),
+        };
         var changedOn = new List<int>();
-        var play = new PlaySession(new PlaySessionOptions(
-            Main: MakeApp("main"),
-            Game: MakeApp(PlaySession.PlayApp),
-            Save: static (_, _, _, _) => Task.FromResult(true),
-            Changed: () => changedOn.Add(Environment.CurrentManagedThreadId),
-            Leaving: static () => Task.CompletedTask));
-        var services = new StubServices(selection);
-        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection);
-        var registry = new EditorCommandRegistry(() => services, () => undo);
-        play.Register(registry);
+        var play = Play(rpc, changed: () => changedOn.Add(Environment.CurrentManagedThreadId));
+        var registry = Register(play);
         var pump = new EditorTaskPump();
         var frameThread = Environment.CurrentManagedThreadId;
 
@@ -410,44 +337,20 @@ public sealed class SessionsAndAppearanceTests
     [Fact]
     public async Task FailedPlayClockPollDisposesThePlayAppSoPlayCanStartAgain()
     {
-        var calls = new List<string>();
-        var hosted = false;
-        var stalled = false;
-        var toasts = new List<EditorToast>();
-        var selection = new SelectionModel();
-        AppSession MakeApp(string id) => new(new AppSessionOptions(
-            Id: id,
-            Connect: _ => RpcHandler((method, _) =>
+        var (hosted, stalled) = (false, false);
+        var rpc = new CorePanelTestHarness.RecordingRpc
+        {
+            Handler = (_, method, _) =>
             {
-                calls.Add(method);
-                switch (method)
-                {
-                    case "host.create_app":
-                        if (hosted) throw IcicleError.Conflict("appId", "App \"play\" already exists");
-                        hosted = true;
-                        return new JsonObject();
-                    case "host.dispose_app":
-                        hosted = false;
-                        return new JsonObject();
-                    case "app.info":
-                        if (stalled) throw new IcicleError(IcicleErrorCodes.Timeout, "app.info timed out");
-                        return new JsonObject { ["paused"] = false, ["time"] = 1.0, ["frame"] = 60L };
-                    default:
-                        return new JsonObject();
-                }
-            }),
-            Selection: selection,
-            Now: () => 0.0));
-
-        var play = new PlaySession(new PlaySessionOptions(
-            Main: MakeApp("main"),
-            Game: MakeApp(PlaySession.PlayApp),
-            Save: (_, _, _, _) => Task.FromResult(true),
-            Changed: () => { },
-            Leaving: () => Task.CompletedTask,
-            Toast: toasts.Add));
-        var registry = new EditorCommandRegistry(() => new StubServices(selection), () => new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection));
-        play.Register(registry);
+                if (method == "host.create_app" && hosted) throw IcicleError.Conflict("appId", "App \"play\" already exists");
+                if (method == "app.info" && stalled) throw new IcicleError(IcicleErrorCodes.Timeout, "app.info timed out");
+                hosted = method == "host.create_app" || (hosted && method != "host.dispose_app");
+                return Task.FromResult<JsonNode?>(new JsonObject());
+            },
+        };
+        var toasts = new List<EditorToast>();
+        var play = Play(rpc, toasts.Add);
+        var registry = Register(play);
 
         Assert.True((await registry.RunAsync("play.toggle")).Ok);
         stalled = true;
@@ -456,7 +359,7 @@ public sealed class SessionsAndAppearanceTests
             await Task.Delay(10);
 
         Assert.Equal(PlayState.Stopped, play.State);
-        Assert.Contains("host.dispose_app", calls);
+        Assert.Contains(rpc.Calls, static c => c.Method == "host.dispose_app");
         var toast = Assert.Single(toasts);
         Assert.Equal(ToastKind.Error, toast.Kind);
         Assert.Equal("app.info timed out", toast.Detail);
@@ -468,174 +371,133 @@ public sealed class SessionsAndAppearanceTests
     [Fact]
     public async Task FailedPlayClockPollFromAnEarlierPlayDoesNotStopTheNewerPlay()
     {
-        var calls = new List<string>();
-        var pendingInfo = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var infoId = (JsonNode?)null;
-        var selection = new SelectionModel();
-        AppSession MakeApp(string id) => new(new AppSessionOptions(
-            Id: id,
-            Connect: _ => (request, _) =>
-            {
-                var parsed = JsonNode.Parse(request)!.AsObject();
-                var method = parsed["method"]!.GetValue<string>();
-                calls.Add(method);
-                if (method == "app.info")
-                {
-                    infoId = parsed["id"]?.DeepClone();
-                    return pendingInfo.Task;
-                }
-                return Task.FromResult<string?>(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = parsed["id"]?.DeepClone(), ["result"] = new JsonObject() }.ToJsonString());
-            },
-            Selection: selection,
-            Now: () => 0.0));
-
+        var info = new TaskCompletionSource<JsonNode?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rpc = new CorePanelTestHarness.RecordingRpc
+        {
+            Handler = (_, method, _) => method == "app.info" ? info.Task : Task.FromResult<JsonNode?>(new JsonObject()),
+        };
         var toasts = new List<EditorToast>();
-        var play = new PlaySession(new PlaySessionOptions(
-            Main: MakeApp("main"),
-            Game: MakeApp(PlaySession.PlayApp),
-            Save: (_, _, _, _) => Task.FromResult(true),
-            Changed: () => { },
-            Leaving: () => Task.CompletedTask,
-            Toast: toasts.Add));
-        var registry = new EditorCommandRegistry(() => new StubServices(selection), () => new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection));
-        play.Register(registry);
+        var play = Play(rpc, toasts.Add);
+        var registry = Register(play);
 
         Assert.True((await registry.RunAsync("play.toggle")).Ok);
         play.Frame(100.0);
-        Assert.Contains("app.info", calls);
+        Assert.Contains(rpc.Calls, static c => c.Method == "app.info");
         Assert.True((await registry.RunAsync("play.toggle")).Ok);
         Assert.Equal(PlayState.Stopped, play.State);
         Assert.True((await registry.RunAsync("play.toggle")).Ok);
         Assert.Equal(PlayState.Running, play.State);
 
-        pendingInfo.SetResult(new JsonObject
-        {
-            ["jsonrpc"] = "2.0",
-            ["id"] = infoId,
-            ["error"] = new JsonObject { ["code"] = -32000, ["message"] = "app.info timed out", ["data"] = new JsonObject { ["kind"] = IcicleErrorCodes.Timeout } },
-        }.ToJsonString());
+        info.SetException(new IcicleError(IcicleErrorCodes.Timeout, "app.info timed out"));
         await Task.Delay(100);
 
         Assert.Equal(PlayState.Running, play.State);
-        Assert.Single(calls, c => c == "host.dispose_app");
+        Assert.Single(rpc.Calls, static c => c.Method == "host.dispose_app");
         Assert.Empty(toasts);
     }
+
+    private const string MainScene = "assets/scenes/main.scene";
+
+    /// <summary>The Scene Session of a Project whose start Scene holds <c>hero</c>.</summary>
+    private static async Task<(RealAppRig Rig, SceneSession Session)> OpenAsync(Func<IRecoveryStore?> recovery)
+    {
+        var rig = new RealAppRig(new Dictionary<string, string>
+        {
+            [MainScene] = """
+                format = "icicle.scene@1"
+
+                [components]
+                "icicle.Transform" = 1
+
+                [[entities]]
+                id = "hero"
+                [entities.components."icicle.Transform"]
+                """,
+        });
+        rig.Faked["host.project"] = static _ => new JsonObject { ["assets"] = "assets", ["startScenePath"] = MainScene };
+        var session = new SceneSession(new SceneSessionOptions(
+            Project: "/home/dev/demo",
+            Recovery: recovery,
+            Call: rig.Main.CallAsync,
+            Assets: rig.Assets,
+            Undo: rig.Undo,
+            CancelGestures: static () => Task.CompletedTask,
+            Selection: rig.Selection,
+            Toast: rig.Services.Toast,
+            Rebuild: static () => { }));
+        session.Register(rig.Registry);
+        await rig.StartAsync();
+        await rig.DoAsync(session.StartAsync);
+        return (rig, session);
+    }
+
+    private static Task SpawnUndoablyAsync(RealAppRig rig, string id) => rig.DoAsync(() => rig.Undo.GroupAsync(
+        static _ => "Edit",
+        group => rig.Main.ApplyAsync(new JsonArray(new JsonObject { ["op"] = "spawn", ["sceneId"] = id, ["components"] = new JsonObject() }), group)));
 
     [Fact]
     public async Task SceneSessionTracksDirtyRecoveryAutosaveAndValidation()
     {
-        Assert.True(SceneSession.IsValidScenePath("assets/scenes/main.scene"));
+        Assert.True(SceneSession.IsValidScenePath(MainScene));
         Assert.False(SceneSession.IsValidScenePath("/abs/main.scene"));
         Assert.False(SceneSession.IsValidScenePath("assets/../escape.scene"));
         Assert.False(SceneSession.IsValidScenePath("assets/main.txt"));
 
-        var selection = new SelectionModel();
-        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection);
-        var catalogue = new StubCatalogue();
-        catalogue.Add("assets/scenes/main.scene", SceneSession.SceneKind, "scn-1");
         var recovery = new StubRecoveryStore { Text = "{\"version\":2}" };
-        var toasts = new List<EditorToast>();
-        var savedPaths = new List<string?>();
-
-        Task<JsonNode?> Call(string method, JsonObject? p)
-        {
-            if (method == "host.project")
-                return Task.FromResult<JsonNode?>(new JsonObject { ["assets"] = "assets", ["startScenePath"] = "assets/scenes/main.scene" });
-            if (method == "scene.save")
-            {
-                var path = p?["path"]?.GetValue<string>();
-                savedPaths.Add(path);
-                return Task.FromResult<JsonNode?>(new JsonObject { ["scene"] = new JsonObject { ["version"] = 2 } });
-            }
-            return Task.FromResult<JsonNode?>(new JsonObject());
-        }
-
-        var session = new SceneSession(new SceneSessionOptions(
-            Project: "/home/dev/demo",
-            Recovery: () => recovery,
-            Call: Call,
-            Assets: catalogue,
-            Undo: undo,
-            CancelGestures: () => Task.CompletedTask,
-            Selection: selection,
-            Toast: t => toasts.Add(t),
-            Rebuild: () => { }));
-
-        var services = new StubServices(selection, Call);
-        var registry = new EditorCommandRegistry(() => services, () => undo);
-        session.Register(registry);
-
-        await session.StartAsync();
+        var (rig, session) = await OpenAsync(() => recovery);
+        await using var _ = rig;
         Assert.True(session.RecoveryPending);
-        Assert.Single(toasts);
+        Assert.Single(rig.Toasts);
         Assert.False(session.IsDirty);
-        Assert.Equal("assets/scenes/main.scene", session.State().Scene?.Path);
+        Assert.Equal(MainScene, session.State().Scene?.Path);
 
-        // Discard recovery
-        Assert.True((await registry.RunAsync("scene.discard-recovery")).Ok);
+        await rig.RunAsync("scene.discard-recovery");
         Assert.False(session.RecoveryPending);
         Assert.Equal(1, recovery.RemoveCount);
 
-        // Make undo stack dirty and trigger 2s recovery autosave
-        await undo.GroupAsync(_ => "Edit", r =>
-        {
-            r.Record(UndoWrite.FromInverse([new JsonObject { ["op"] = "noop" }]));
-            return Task.CompletedTask;
-        });
+        // An edit that is not saved is kept for recovery.
+        await rig.RunAsync("scene.open", new JsonObject { ["path"] = MainScene });
+        Assert.NotNull(rig.World().FindBySceneId("hero"));
+        await SpawnUndoablyAsync(rig, "guest");
         Assert.True(session.IsDirty);
-        session.Frame(0.0);
-        await Task.Delay(20);
-        Assert.Equal(1, recovery.WriteCount);
+        rig.Run(() => session.Frame(rig.Now));
+        await rig.UntilAsync(() => recovery.WriteCount == 1);
+        Assert.Contains("guest", recovery.Text!, StringComparison.Ordinal);
 
-        // External move tracking updates open scene path
-        catalogue.Move($"{SceneSession.SceneKind}:scn-1", "assets/levels/intro.scene", SceneSession.SceneKind);
-        Assert.Equal("assets/levels/intro.scene", session.State().Scene?.Path);
+        // The open Scene is followed to where another client moves its file.
+        await rig.Main.CallAsync("asset.move", new JsonObject { ["from"] = MainScene, ["to"] = "assets/levels/intro.scene" });
+        await rig.UntilAsync(() => session.State().Scene?.Path == "assets/levels/intro.scene");
 
-        // Invalid path rejected by scene.open
-        var bad = await registry.RunAsync("scene.open", new JsonObject { ["path"] = "../bad.scene" });
+        var bad = await rig.TryAsync("scene.open", new JsonObject { ["path"] = "../bad.scene" });
         Assert.False(bad.Ok);
         Assert.Equal(CommandErrorCodes.InvalidArgs, bad.Code);
 
-        // Save clears dirty flag and removes recovery
-        Assert.True((await registry.RunAsync("scene.save")).Ok);
+        await rig.RunAsync("scene.save");
         Assert.False(session.IsDirty);
-        Assert.Contains("assets/levels/intro.scene", savedPaths);
+        Assert.Null(recovery.Text);
+        Assert.Contains("id = \"guest\"", rig.Text("assets/levels/intro.scene"), StringComparison.Ordinal);
 
-        // Scene new clears path
-        Assert.True((await registry.RunAsync("scene.new")).Ok);
+        await rig.RunAsync("scene.new");
         Assert.Null(session.State().Scene?.Path);
+        Assert.Empty(rig.World().Roots());
     }
 
     [Fact]
     public async Task ASnapshotAnsweredAfterAnotherProjectOpenedIsKeptForNeither()
     {
-        var selection = new SelectionModel();
-        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection);
         var (left, opened) = (new StubRecoveryStore(), new StubRecoveryStore());
         var current = left;
-        var snapshot = new TaskCompletionSource<JsonNode?>();
-        var session = new SceneSession(new SceneSessionOptions(
-            Project: "/home/dev/demo",
-            Recovery: () => current,
-            Call: (method, _) => method == "scene.save"
-                ? snapshot.Task
-                : Task.FromResult<JsonNode?>(new JsonObject { ["assets"] = "assets" }),
-            Assets: new StubCatalogue(),
-            Undo: undo,
-            CancelGestures: () => Task.CompletedTask,
-            Selection: selection,
-            Toast: static _ => { },
-            Rebuild: static () => { }));
-        await session.StartAsync();
-        await undo.GroupAsync(static _ => "Edit", static g =>
-        {
-            g.Record(UndoWrite.FromInverse([new JsonObject { ["op"] = "noop" }]));
-            return Task.CompletedTask;
-        });
+        var (rig, session) = await OpenAsync(() => current);
+        await using var _ = rig;
+        await SpawnUndoablyAsync(rig, "guest");
 
-        session.Frame(0.0);
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Hold = ("scene.save", held.Task);
+        rig.Run(() => session.Frame(rig.Now));
+        await rig.UntilAsync(() => rig.Sent("scene.save").Count == 1);
         current = opened;
-        snapshot.SetResult(new JsonObject { ["scene"] = new JsonObject { ["version"] = 2 } });
+        held.SetResult();
+        await rig.SettleAsync();
 
         Assert.Equal(0, left.WriteCount);
         Assert.Equal(0, opened.WriteCount);
@@ -1041,47 +903,41 @@ public sealed class SessionsAndAppearanceTests
         Assert.Equal("Intel UHD 630", StatusFeed.FormatAdapterName("Mesa", "intel-uhd-630-graphics", "intel", fallback: false));
         Assert.Equal("llvmpipe", StatusFeed.FormatAdapterName("llvmpipe: LLVM 19", "llvmpipe", "mesa", fallback: true));
 
-        var instance = "i1";
-        var selection = new SelectionModel();
-        var app = new AppSession(new AppSessionOptions(
-            Id: "main",
-            Connect: _ => RpcHandler((method, _) => method switch
-            {
-                "app.info" => new JsonObject { ["instance"] = instance },
-                "world.changes" => new JsonObject { ["cursor"] = "1.0", ["structural"] = new JsonArray(), ["changed"] = new JsonArray() },
-                "world.hierarchy" => new JsonObject { ["entities"] = new JsonArray() },
-                "log.read" => new JsonObject
-                {
-                    ["cursor"] = 2,
-                    ["records"] = new JsonArray(
-                        (JsonNode)new JsonObject { ["frame"] = 1, ["level"] = "warn", ["source"] = "app", ["msg"] = "w1" },
-                        (JsonNode)new JsonObject { ["frame"] = 2, ["level"] = "error", ["source"] = "app", ["msg"] = "boom" }),
-                },
-                "asset.jobs" => new JsonObject { ["importing"] = 1, ["baking"] = 1, ["done"] = 3 },
-                "render.device_info" => new JsonObject
-                {
-                    ["tier"] = "high",
-                    ["adapter"] = new JsonObject { ["description"] = "AMD RADV", ["device"] = "amd-rx-7900-xtx", ["vendor"] = "amd", ["fallback"] = false },
-                },
-                "render.frame_stats" => new JsonObject { ["completedFps"] = 60.0, ["tier"] = "high" },
-                _ => new JsonObject(),
-            }),
-            Selection: selection,
-            Now: () => 1000.0));
+        // One file is decoded, and two still are.
+        var (first, others) = (new TaskCompletionSource(), new TaskCompletionSource());
+        var slow = AssetKindDefinition.DefineAsync<byte[]>("test.slow", async (bytes, _) =>
+        {
+            await (Encoding.UTF8.GetString(bytes).Contains("first", StringComparison.Ordinal) ? first : others).Task;
+            return bytes;
+        }, [".slow"]);
+        await using var rig = new RealAppRig(
+            new Dictionary<string, string> { ["a.slow"] = "first = true", ["b.slow"] = "", ["c.slow"] = "" }, new PluginDefinition("test.slow", register: [slow]));
+        rig.Faked["render.device_info"] = static _ => new JsonObject
+        {
+            ["tier"] = "high",
+            ["adapter"] = new JsonObject { ["description"] = "AMD RADV", ["device"] = "amd-rx-7900-xtx", ["vendor"] = "amd", ["fallback"] = false },
+        };
+        rig.Faked["render.frame_stats"] = static _ => new JsonObject { ["completedFps"] = 60.0, ["tier"] = "high" };
+        await rig.StartAsync();
+        rig.Log.Write(LogLevel.Warn, "app", "w1");
+        rig.Log.Write(LogLevel.Error, "app", "boom");
+        foreach (var name in new[] { "a", "b", "c" }) await rig.Main.CallAsync("asset.load", new JsonObject { ["ref"] = $"test.slow:{name}.slow" });
+        await rig.SettleAsync();
+        first.SetResult();
+        await rig.SettleAsync();
 
-        var feed = new StatusFeed(app);
-        await app.Cache.PullAsync();
-        await feed.PullAsync();
+        var feed = new StatusFeed(rig.Main);
+        await rig.DoAsync(feed.PullAsync);
         Assert.Equal(1, feed.Errors);
         Assert.Equal(1, feed.Warnings);
         Assert.Equal("boom", feed.Problem);
-        Assert.Equal(new JobProgress(3, 5), feed.Jobs);
+        Assert.Equal(new JobProgress(1, 3), feed.Jobs);
         Assert.Equal(60.0, feed.Fps);
         Assert.Equal("AMD RX 7900 XTX", feed.Gpu?.Name);
 
-        // Replacing app clears log counters
-        instance = "i2";
-        await app.Cache.PullAsync();
+        others.SetResult();
+        await rig.ReplaceAsync();
+        await rig.SettleAsync();
         Assert.Equal(0, feed.Errors);
         Assert.Equal(0, feed.Warnings);
         Assert.Null(feed.Problem);

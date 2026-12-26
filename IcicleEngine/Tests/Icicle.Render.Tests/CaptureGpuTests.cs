@@ -15,13 +15,6 @@ namespace Icicle.Render.Tests;
 [Collection("RenderLlvmpipeGpu")]
 public sealed class CaptureGpuTests
 {
-    private static async Task<JsonNode?> CallRpcAsync(App app, string methodId, JsonObject? parameters = null)
-    {
-        var entry = app.Registry.GetEntry(InspectionMethodDefinition.Kind, methodId)
-            ?? throw new InvalidOperationException($"RPC method \"{methodId}\" is not registered.");
-        return await entry.Value.InvokeAsync(parameters ?? new JsonObject(), new InspectionContext(app, new InspectionConnection()));
-    }
-
     // A thumbnail of another size draws again instead of answering from its cache.
     private static Task<JsonNode?> CaptureAsync(App app, string capture, int thumbnailSize = 32) => capture switch
     {
@@ -43,7 +36,7 @@ public sealed class CaptureGpuTests
     private static async Task<(App App, Entity Cube)> StartSceneAsync(IRenderHost host, PluginDefinition? extra = null)
     {
         var app = App.Create(new AppOptions(
-            Plugins: extra is null ? [RenderPlugins.Default] : [RenderPlugins.Default, extra],
+            Plugins: extra is null ? [InspectionPlugin.Instance, RenderPlugins.Default] : [InspectionPlugin.Instance, RenderPlugins.Default, extra],
             Host: host));
         await app.StartAsync();
         await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
@@ -72,7 +65,7 @@ public sealed class CaptureGpuTests
     // An order -1 camera draws a red cube on blue into 16x16 image 1; the main camera looks at a unit box showing that image.
     private static async Task<ImageScene> StartImageSceneAsync(IRenderHost host)
     {
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: host));
         await app.StartAsync();
         await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
         var mesh = app.Assets.Create("icicle.mesh:capture/cube.mesh", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
@@ -218,10 +211,9 @@ public sealed class CaptureGpuTests
     }
 
     [Theory]
-    [InlineData("screenshot", false)]
-    [InlineData("thumbnail", true)]
-    [InlineData("probe bake", false)]
-    public async Task ACaptureCalledOffTheSteppingThreadDrawsOnlyBetweenSteps(string capture, bool addsGeometry)
+    [InlineData("pick")]
+    [InlineData("probe bake")]
+    public async Task ACaptureThatWaitedForItsPipelinesDrawsOnlyBetweenSteps(string capture)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new LoseableGpuHost(gpu);
@@ -240,28 +232,33 @@ public sealed class CaptureGpuTests
                 }),
             ]);
         var (app, _) = await StartSceneAsync(host, holder);
+        var compiled = new TaskCompletionSource();
         try
         {
-            var geometry = app.World.GetObjectResource<AssetResidency>(AssetResidency.Resource)!.Geometry;
-            var before = geometry.Stats().Bytes.Used;
+            // The first draw of a capture uses pipelines that had not settled before it began, so it draws again.
+            var device = host.CurrentDevice!;
+            device.PipelinesHeld = compiled.Task;
+            var drawing = CaptureAsync(app, capture);
+            Assert.False(drawing.IsCompleted);
 
             Volatile.Write(ref hold, true);
             var step = Task.Factory.StartNew(() => app.Step(1.0 / 60.0), TaskCreationOptions.LongRunning);
             entered.Wait();
-            var drawing = Task.Run(() => CaptureAsync(app, capture));
-            var finishedInsideStep = await Task.WhenAny(drawing, Task.Delay(TimeSpan.FromSeconds(2))) == drawing;
-            var duringStep = geometry.Stats().Bytes.Used;
+            var drew = 0;
+            device.OnCreateCommandEncoder = _ => Interlocked.Increment(ref drew);
+            compiled.SetResult();
+            await Task.WhenAny(drawing, Task.Delay(TimeSpan.FromSeconds(2)));
+            var drewInsideStep = Volatile.Read(ref drew);
             Volatile.Write(ref hold, false);
             release.Set();
             await step;
             await drawing;
 
-            Assert.False(finishedInsideStep, $"the {capture} drew while a Step on another thread was running");
-            Assert.Equal(before, duringStep);
-            Assert.Equal(addsGeometry, geometry.Stats().Bytes.Used > before);
+            Assert.Equal(0, drewInsideStep);
         }
         finally
         {
+            compiled.TrySetResult();
             release.Set();
             await app.DisposeAsync();
         }

@@ -514,7 +514,7 @@ public static class EditorPlugin
 
             _dock = new DockView(new DockOptions(
                 Panels: [.. PanelCatalog.All.Select(spec => listed.Single(p => p.Spec == spec))],
-                Play: () => _play.State,
+                Play: () => _play.ShownState,
                 Surface: () => _ui,
                 Rebuild: RebuildShell,
                 Toast: AddToast,

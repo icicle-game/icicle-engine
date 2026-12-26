@@ -492,7 +492,7 @@ public sealed class AssetRefsTests
             files.Clear();
             files["assets/tins.kit"] = "tin/Bob's Red\ntin/24\" Wide";
             files["assets/tins.kit.import"] = "id = \"k666666666\"\n";
-            files["src/Game.cs"] = """
+            files["src/Game.cs"] = """"
                 Load("game.material:k666666666#tin/Bob's Red");
                 Load("game.material:k666666666#tin/Bob's Blue");
                 Load("game.material:k666666666#tin/24\" Wide");
@@ -504,8 +504,10 @@ public sealed class AssetRefsTests
                 const string Tins = "game.material:k666666666#tin/", Kit = "game.material:k666666666";
                 Apply("{\"paint\":\"game.material:k666666666#tin/Bob's Green\"}");
                 Load("game.material:k777777777");
+                Apply("paint = \"game.material:k777777777\"");
+                Apply(@"paint = ""game.material:k777777777""");
 
-                """;
+                """";
             files["src/Game.cs.uid"] = "id = \"g444444444\"\n";
         });
         await using var __ = app;
@@ -513,7 +515,7 @@ public sealed class AssetRefsTests
         var broken = (await CallAsync(client, "asset.broken_refs", []))["broken"]!.AsArray();
 
         Assert.Equal(
-            ["2 missing_asset game.material:k666666666#tin/Bob's Blue", "10 missing_asset game.material:k666666666#tin/Bob's Green", "11 unknown_id game.material:k777777777"],
+            ["2 missing_asset game.material:k666666666#tin/Bob's Blue", "10 missing_asset game.material:k666666666#tin/Bob's Green", .. new[] { 11, 12, 13 }.Select(static line => $"{line} unknown_id game.material:k777777777")],
             broken.Select(static b => $"{b!["line"]} {b["reason"]} {b["ref"]}"));
     }
 

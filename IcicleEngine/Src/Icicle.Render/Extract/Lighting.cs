@@ -138,118 +138,67 @@ public static class LightingComponents
         QueryTerm.Read(VisibilityComponents.InheritedVisibility),
     ]);
 
-    private static readonly int VisStateOff = VisibilityComponents.InheritedVisibility.Schema.GetField("state").WordOffset;
-    private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.GetField("matrix").WordOffset;
+    private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.UnmaskedOffset("matrix");
 
-    private static readonly int DirColorOff = DirectionalLight.Schema.GetField("color").WordOffset;
-    private static readonly uint[] DirColorMask = DirectionalLight.Schema.GetField("color").Field.Mask!;
-    private static readonly int DirIntensityOff = DirectionalLight.Schema.GetField("intensity").WordOffset;
-    private static readonly uint DirIntensityMask = DirectionalLight.Schema.GetField("intensity").Field.Mask![0];
-    private static readonly int DirCastShadowsOff = DirectionalLight.Schema.GetField("castShadows").WordOffset;
-    private static readonly uint DirCastShadowsMask = DirectionalLight.Schema.GetField("castShadows").Field.Mask![0];
-    private static readonly int DirShadowDistOff = DirectionalLight.Schema.GetField("shadowDistance").WordOffset;
-    private static readonly uint DirShadowDistMask = DirectionalLight.Schema.GetField("shadowDistance").Field.Mask![0];
+    private static readonly ColumnField<Vector3> DirColor = DirectionalLight.Schema.Column<Vector3>("color");
+    private static readonly ColumnField<float> DirIntensity = DirectionalLight.Schema.Column<float>("intensity");
+    private static readonly ColumnField<uint> DirCastShadows = DirectionalLight.Schema.Column<uint>("castShadows");
+    private static readonly ColumnField<float> DirShadowDistance = DirectionalLight.Schema.Column<float>("shadowDistance");
 
-    private static readonly int PointColorOff = PointLight.Schema.GetField("color").WordOffset;
-    private static readonly uint[] PointColorMask = PointLight.Schema.GetField("color").Field.Mask!;
-    private static readonly int PointIntensityOff = PointLight.Schema.GetField("intensity").WordOffset;
-    private static readonly uint PointIntensityMask = PointLight.Schema.GetField("intensity").Field.Mask![0];
-    private static readonly int PointRangeOff = PointLight.Schema.GetField("range").WordOffset;
-    private static readonly uint PointRangeMask = PointLight.Schema.GetField("range").Field.Mask![0];
-    private static readonly int PointCastShadowsOff = PointLight.Schema.GetField("castShadows").WordOffset;
-    private static readonly uint PointCastShadowsMask = PointLight.Schema.GetField("castShadows").Field.Mask![0];
-    private static readonly int PointShadowBiasOff = PointLight.Schema.GetField("shadowBias").WordOffset;
-    private static readonly uint PointShadowBiasMask = PointLight.Schema.GetField("shadowBias").Field.Mask![0];
+    private static readonly ColumnField<Vector3> PointColor = PointLight.Schema.Column<Vector3>("color");
+    private static readonly ColumnField<float> PointIntensity = PointLight.Schema.Column<float>("intensity");
+    private static readonly ColumnField<float> PointRange = PointLight.Schema.Column<float>("range");
+    private static readonly ColumnField<uint> PointCastShadows = PointLight.Schema.Column<uint>("castShadows");
+    private static readonly ColumnField<float> PointShadowBias = PointLight.Schema.Column<float>("shadowBias");
 
-    private static readonly int SpotColorOff = SpotLight.Schema.GetField("color").WordOffset;
-    private static readonly uint[] SpotColorMask = SpotLight.Schema.GetField("color").Field.Mask!;
-    private static readonly int SpotIntensityOff = SpotLight.Schema.GetField("intensity").WordOffset;
-    private static readonly uint SpotIntensityMask = SpotLight.Schema.GetField("intensity").Field.Mask![0];
-    private static readonly int SpotRangeOff = SpotLight.Schema.GetField("range").WordOffset;
-    private static readonly uint SpotRangeMask = SpotLight.Schema.GetField("range").Field.Mask![0];
-    private static readonly int SpotInnerOff = SpotLight.Schema.GetField("innerAngle").WordOffset;
-    private static readonly uint SpotInnerMask = SpotLight.Schema.GetField("innerAngle").Field.Mask![0];
-    private static readonly int SpotOuterOff = SpotLight.Schema.GetField("outerAngle").WordOffset;
-    private static readonly uint SpotOuterMask = SpotLight.Schema.GetField("outerAngle").Field.Mask![0];
-    private static readonly int SpotCastShadowsOff = SpotLight.Schema.GetField("castShadows").WordOffset;
-    private static readonly uint SpotCastShadowsMask = SpotLight.Schema.GetField("castShadows").Field.Mask![0];
-    private static readonly int SpotShadowBiasOff = SpotLight.Schema.GetField("shadowBias").WordOffset;
-    private static readonly uint SpotShadowBiasMask = SpotLight.Schema.GetField("shadowBias").Field.Mask![0];
+    private static readonly ColumnField<Vector3> SpotColor = SpotLight.Schema.Column<Vector3>("color");
+    private static readonly ColumnField<float> SpotIntensity = SpotLight.Schema.Column<float>("intensity");
+    private static readonly ColumnField<float> SpotRange = SpotLight.Schema.Column<float>("range");
+    private static readonly ColumnField<float> SpotInner = SpotLight.Schema.Column<float>("innerAngle");
+    private static readonly ColumnField<float> SpotOuter = SpotLight.Schema.Column<float>("outerAngle");
+    private static readonly ColumnField<uint> SpotCastShadows = SpotLight.Schema.Column<uint>("castShadows");
+    private static readonly ColumnField<float> SpotShadowBias = SpotLight.Schema.Column<float>("shadowBias");
 
-    private static readonly int SkyModeOff = SkyEnvironment.Schema.GetField("mode").WordOffset;
-    private static readonly int SkyZenithOff = SkyEnvironment.Schema.GetField("zenithColor").WordOffset;
-    private static readonly uint[] SkyZenithMask = SkyEnvironment.Schema.GetField("zenithColor").Field.Mask!;
-    private static readonly int SkyHorizonOff = SkyEnvironment.Schema.GetField("horizonColor").WordOffset;
-    private static readonly uint[] SkyHorizonMask = SkyEnvironment.Schema.GetField("horizonColor").Field.Mask!;
-    private static readonly int SkyGroundOff = SkyEnvironment.Schema.GetField("groundColor").WordOffset;
-    private static readonly uint[] SkyGroundMask = SkyEnvironment.Schema.GetField("groundColor").Field.Mask!;
-    private static readonly int SkySunSizeOff = SkyEnvironment.Schema.GetField("sunDiscSize").WordOffset;
-    private static readonly uint SkySunSizeMask = SkyEnvironment.Schema.GetField("sunDiscSize").Field.Mask![0];
-    private static readonly int SkySunIntOff = SkyEnvironment.Schema.GetField("sunDiscIntensity").WordOffset;
-    private static readonly uint SkySunIntMask = SkyEnvironment.Schema.GetField("sunDiscIntensity").Field.Mask![0];
-    private static readonly int SkyAmbientOff = SkyEnvironment.Schema.GetField("ambientIntensity").WordOffset;
-    private static readonly uint SkyAmbientMask = SkyEnvironment.Schema.GetField("ambientIntensity").Field.Mask![0];
-    private static readonly int SkyEnvMapOff = SkyEnvironment.Schema.GetField("envMap").WordOffset;
-    private static readonly int SkyEnvRotationOff = SkyEnvironment.Schema.GetField("envRotation").WordOffset;
-    private static readonly uint SkyEnvRotationMask = SkyEnvironment.Schema.GetField("envRotation").Field.Mask![0];
+    private static readonly ColumnField<uint> SkyModeIndex = SkyEnvironment.Schema.Column<uint>("mode");
+    private static readonly ColumnField<Vector3> SkyZenith = SkyEnvironment.Schema.Column<Vector3>("zenithColor");
+    private static readonly ColumnField<Vector3> SkyHorizon = SkyEnvironment.Schema.Column<Vector3>("horizonColor");
+    private static readonly ColumnField<Vector3> SkyGround = SkyEnvironment.Schema.Column<Vector3>("groundColor");
+    private static readonly ColumnField<float> SkySunDiscSize = SkyEnvironment.Schema.Column<float>("sunDiscSize");
+    private static readonly ColumnField<float> SkySunDiscIntensity = SkyEnvironment.Schema.Column<float>("sunDiscIntensity");
+    private static readonly ColumnField<float> SkyAmbientIntensity = SkyEnvironment.Schema.Column<float>("ambientIntensity");
+    private static readonly ColumnField<uint> SkyEnvMap = SkyEnvironment.Schema.Column<uint>("envMap");
+    private static readonly ColumnField<float> SkyEnvRotation = SkyEnvironment.Schema.Column<float>("envRotation");
 
-    private static readonly int PostTonemapOff = PostProcess.Schema.GetField("tonemap").WordOffset;
-    private static readonly int PostExposureOff = PostProcess.Schema.GetField("exposure").WordOffset;
-    private static readonly uint PostExposureMask = PostProcess.Schema.GetField("exposure").Field.Mask![0];
-    private static readonly int PostBloomEnabledOff = PostProcess.Schema.GetField("bloomEnabled").WordOffset;
-    private static readonly uint PostBloomEnabledMask = PostProcess.Schema.GetField("bloomEnabled").Field.Mask![0];
-    private static readonly int PostBloomThresholdOff = PostProcess.Schema.GetField("bloomThreshold").WordOffset;
-    private static readonly uint PostBloomThresholdMask = PostProcess.Schema.GetField("bloomThreshold").Field.Mask![0];
-    private static readonly int PostBloomIntensityOff = PostProcess.Schema.GetField("bloomIntensity").WordOffset;
-    private static readonly uint PostBloomIntensityMask = PostProcess.Schema.GetField("bloomIntensity").Field.Mask![0];
-    private static readonly int PostBloomKneeOff = PostProcess.Schema.GetField("bloomKnee").WordOffset;
-    private static readonly uint PostBloomKneeMask = PostProcess.Schema.GetField("bloomKnee").Field.Mask![0];
-    private static readonly int PostFogModeOff = PostProcess.Schema.GetField("fogMode").WordOffset;
-    private static readonly int PostFogColorOff = PostProcess.Schema.GetField("fogColor").WordOffset;
-    private static readonly uint[] PostFogColorMask = PostProcess.Schema.GetField("fogColor").Field.Mask!;
-    private static readonly int PostFogStartOff = PostProcess.Schema.GetField("fogStart").WordOffset;
-    private static readonly uint PostFogStartMask = PostProcess.Schema.GetField("fogStart").Field.Mask![0];
-    private static readonly int PostFogEndOff = PostProcess.Schema.GetField("fogEnd").WordOffset;
-    private static readonly uint PostFogEndMask = PostProcess.Schema.GetField("fogEnd").Field.Mask![0];
-    private static readonly int PostFogDensityOff = PostProcess.Schema.GetField("fogDensity").WordOffset;
-    private static readonly uint PostFogDensityMask = PostProcess.Schema.GetField("fogDensity").Field.Mask![0];
-    private static readonly int PostVigIntOff = PostProcess.Schema.GetField("vignetteIntensity").WordOffset;
-    private static readonly uint PostVigIntMask = PostProcess.Schema.GetField("vignetteIntensity").Field.Mask![0];
-    private static readonly int PostVigSmoothOff = PostProcess.Schema.GetField("vignetteSmoothness").WordOffset;
-    private static readonly uint PostVigSmoothMask = PostProcess.Schema.GetField("vignetteSmoothness").Field.Mask![0];
-    private static readonly int PostAutoExposureOff = PostProcess.Schema.GetField("autoExposure").WordOffset;
-    private static readonly uint PostAutoExposureMask = PostProcess.Schema.GetField("autoExposure").Field.Mask![0];
-    private static readonly int PostAutoExpMinEvOff = PostProcess.Schema.GetField("autoExposureMinEv").WordOffset;
-    private static readonly uint PostAutoExpMinEvMask = PostProcess.Schema.GetField("autoExposureMinEv").Field.Mask![0];
-    private static readonly int PostAutoExpMaxEvOff = PostProcess.Schema.GetField("autoExposureMaxEv").WordOffset;
-    private static readonly uint PostAutoExpMaxEvMask = PostProcess.Schema.GetField("autoExposureMaxEv").Field.Mask![0];
-    private static readonly int PostAutoExpUpOff = PostProcess.Schema.GetField("autoExposureSpeedUp").WordOffset;
-    private static readonly uint PostAutoExpUpMask = PostProcess.Schema.GetField("autoExposureSpeedUp").Field.Mask![0];
-    private static readonly int PostAutoExpDownOff = PostProcess.Schema.GetField("autoExposureSpeedDown").WordOffset;
-    private static readonly uint PostAutoExpDownMask = PostProcess.Schema.GetField("autoExposureSpeedDown").Field.Mask![0];
-    private static readonly int PostAoEnabledOff = PostProcess.Schema.GetField("aoEnabled").WordOffset;
-    private static readonly uint PostAoEnabledMask = PostProcess.Schema.GetField("aoEnabled").Field.Mask![0];
-    private static readonly int PostAoRadiusOff = PostProcess.Schema.GetField("aoRadius").WordOffset;
-    private static readonly uint PostAoRadiusMask = PostProcess.Schema.GetField("aoRadius").Field.Mask![0];
-    private static readonly int PostAoIntensityOff = PostProcess.Schema.GetField("aoIntensity").WordOffset;
-    private static readonly uint PostAoIntensityMask = PostProcess.Schema.GetField("aoIntensity").Field.Mask![0];
-    private static readonly int PostAoPowerOff = PostProcess.Schema.GetField("aoPower").WordOffset;
-    private static readonly uint PostAoPowerMask = PostProcess.Schema.GetField("aoPower").Field.Mask![0];
+    private static readonly ColumnField<uint> PostTonemapIndex = PostProcess.Schema.Column<uint>("tonemap");
+    private static readonly ColumnField<float> PostExposure = PostProcess.Schema.Column<float>("exposure");
+    private static readonly ColumnField<uint> PostBloomEnabled = PostProcess.Schema.Column<uint>("bloomEnabled");
+    private static readonly ColumnField<float> PostBloomThreshold = PostProcess.Schema.Column<float>("bloomThreshold");
+    private static readonly ColumnField<float> PostBloomIntensity = PostProcess.Schema.Column<float>("bloomIntensity");
+    private static readonly ColumnField<float> PostBloomKnee = PostProcess.Schema.Column<float>("bloomKnee");
+    private static readonly ColumnField<uint> PostFogModeIndex = PostProcess.Schema.Column<uint>("fogMode");
+    private static readonly ColumnField<Vector3> PostFogColor = PostProcess.Schema.Column<Vector3>("fogColor");
+    private static readonly ColumnField<float> PostFogStart = PostProcess.Schema.Column<float>("fogStart");
+    private static readonly ColumnField<float> PostFogEnd = PostProcess.Schema.Column<float>("fogEnd");
+    private static readonly ColumnField<float> PostFogDensity = PostProcess.Schema.Column<float>("fogDensity");
+    private static readonly ColumnField<float> PostVignetteIntensity = PostProcess.Schema.Column<float>("vignetteIntensity");
+    private static readonly ColumnField<float> PostVignetteSmoothness = PostProcess.Schema.Column<float>("vignetteSmoothness");
+    private static readonly ColumnField<uint> PostAutoExposure = PostProcess.Schema.Column<uint>("autoExposure");
+    private static readonly ColumnField<float> PostAutoExposureMinEv = PostProcess.Schema.Column<float>("autoExposureMinEv");
+    private static readonly ColumnField<float> PostAutoExposureMaxEv = PostProcess.Schema.Column<float>("autoExposureMaxEv");
+    private static readonly ColumnField<float> PostAutoExposureSpeedUp = PostProcess.Schema.Column<float>("autoExposureSpeedUp");
+    private static readonly ColumnField<float> PostAutoExposureSpeedDown = PostProcess.Schema.Column<float>("autoExposureSpeedDown");
+    private static readonly ColumnField<uint> PostAoEnabled = PostProcess.Schema.Column<uint>("aoEnabled");
+    private static readonly ColumnField<float> PostAoRadius = PostProcess.Schema.Column<float>("aoRadius");
+    private static readonly ColumnField<float> PostAoIntensity = PostProcess.Schema.Column<float>("aoIntensity");
+    private static readonly ColumnField<float> PostAoPower = PostProcess.Schema.Column<float>("aoPower");
 
-
-    private static readonly int RpEnvMapOff = ReflectionProbe.Schema.GetField("envMap").WordOffset;
-    private static readonly int RpHalfExtentsOff = ReflectionProbe.Schema.GetField("halfExtents").WordOffset;
-    private static readonly uint[] RpHalfExtentsMask = ReflectionProbe.Schema.GetField("halfExtents").Field.Mask ?? [0u, 0u, 0u];
-    private static readonly int RpBlendDistOff = ReflectionProbe.Schema.GetField("blendDistance").WordOffset;
-    private static readonly uint RpBlendDistMask = ReflectionProbe.Schema.GetField("blendDistance").Field.Mask?[0] ?? 0u;
-    private static readonly int RpBoxProjOff = ReflectionProbe.Schema.GetField("boxProjection").WordOffset;
-    private static readonly uint RpBoxProjMask = ReflectionProbe.Schema.GetField("boxProjection").Field.Mask?[0] ?? 0u;
-    private static readonly int RpIntensityOff = ReflectionProbe.Schema.GetField("intensity").WordOffset;
-    private static readonly uint RpIntensityMask = ReflectionProbe.Schema.GetField("intensity").Field.Mask?[0] ?? 0u;
-    private static readonly int RpPriorityOff = ReflectionProbe.Schema.GetField("priority").WordOffset;
-    private static readonly uint RpPriorityMask = ReflectionProbe.Schema.GetField("priority").Field.Mask?[0] ?? 0u;
-    private static readonly int RpCaptureOffOff = ReflectionProbe.Schema.GetField("captureOffset").WordOffset;
-    private static readonly uint[] RpCaptureOffMask = ReflectionProbe.Schema.GetField("captureOffset").Field.Mask ?? [0u, 0u, 0u];
+    private static readonly ColumnField<uint> ProbeEnvMap = ReflectionProbe.Schema.Column<uint>("envMap");
+    private static readonly ColumnField<Vector3> ProbeHalfExtents = ReflectionProbe.Schema.Column<Vector3>("halfExtents");
+    private static readonly ColumnField<float> ProbeBlendDistance = ReflectionProbe.Schema.Column<float>("blendDistance");
+    private static readonly ColumnField<uint> ProbeBoxProjection = ReflectionProbe.Schema.Column<uint>("boxProjection");
+    private static readonly ColumnField<float> ProbeIntensity = ReflectionProbe.Schema.Column<float>("intensity");
+    private static readonly ColumnField<int> ProbePriority = ReflectionProbe.Schema.Column<int>("priority");
+    private static readonly ColumnField<Vector3> ProbeCaptureOffset = ReflectionProbe.Schema.Column<Vector3>("captureOffset");
 
     public static SkySettings BlendSky(SkySettings a, SkySettings b, float w)
     {
@@ -321,7 +270,7 @@ public static class LightingComponents
             {
                 chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visibility);
                 chunk.TryGetColumn(component, out var column);
-                var drawn = VisibilityComponents.Drawn(visibility.Words[row * visibility.StrideWords + VisStateOff], hidden, chunk.Entities[row]);
+                var drawn = VisibilityComponents.Drawn(visibility, row, hidden, chunk.Entities[row]);
                 settings = drawn ? read(column.Words, row * column.StrideWords) : null!;
                 return drawn;
             }
@@ -374,26 +323,21 @@ public static class LightingComponents
                 !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
                 return;
 
-            var dlWords = dlCol.Words;
-            var dlStride = dlCol.StrideWords;
             var gtFloats = gtCol.Floats;
             var gtStride = gtCol.StrideWords;
-            var visWords = visCol.Words;
-            var visStride = visCol.StrideWords;
             var entities = chunk.Entities;
 
             for (var row = from; row < to; row++)
             {
                 var e = entities[row];
-                if (!VisibilityComponents.Drawn(visWords[row * visStride + VisStateOff], hidden, e))
+                if (!VisibilityComponents.Drawn(visCol, row, hidden, e))
                     continue;
-                var db = row * dlStride;
                 var m = Placed(e, gtFloats.Slice(row * gtStride + GtMatrixOff, 12));
                 lights.Add(SceneLight.Directional(
                     new Vector3(m[2], m[6], m[10]),
-                    ReadVec3(dlWords, db + DirColorOff, DirColorMask) * ReadF32(dlWords, db + DirIntensityOff, DirIntensityMask),
-                    (dlWords[db + DirCastShadowsOff] ^ DirCastShadowsMask) != 0u,
-                    ReadF32(dlWords, db + DirShadowDistOff, DirShadowDistMask),
+                    dlCol.Get(DirColor, row) * dlCol.Get(DirIntensity, row),
+                    dlCol.Get(DirCastShadows, row) != 0u,
+                    dlCol.Get(DirShadowDistance, row),
                     e.Raw));
             }
         });
@@ -404,32 +348,25 @@ public static class LightingComponents
                 !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
                 return;
 
-            var plWords = plCol.Words;
-            var plStride = plCol.StrideWords;
             var gtFloats = gtCol.Floats;
             var gtStride = gtCol.StrideWords;
-            var visWords = visCol.Words;
-            var visStride = visCol.StrideWords;
             var entities = chunk.Entities;
 
             for (var row = from; row < to; row++)
             {
                 var e = entities[row];
-                if (!VisibilityComponents.Drawn(visWords[row * visStride + VisStateOff], hidden, e))
+                if (!VisibilityComponents.Drawn(visCol, row, hidden, e))
                     continue;
-                var pb = row * plStride;
-                var intensity = ReadF32(plWords, pb + PointIntensityOff, PointIntensityMask);
-                var range = ReadF32(plWords, pb + PointRangeOff, PointRangeMask);
+                var intensity = plCol.Get(PointIntensity, row);
+                var range = plCol.Get(PointRange, row);
                 if (intensity <= 0f || range <= 0f) continue;
-                var col = ReadVec3(plWords, pb + PointColorOff, PointColorMask);
-                var ptCastShadows = (plWords[pb + PointCastShadowsOff] ^ PointCastShadowsMask) != 0u;
                 var m = Placed(e, gtFloats.Slice(row * gtStride + GtMatrixOff, 12));
                 lights.Add(SceneLight.Point(
                     new Vector3(m[3], m[7], m[11]),
-                    col * intensity,
+                    plCol.Get(PointColor, row) * intensity,
                     range,
-                    ptCastShadows,
-                    ReadF32(plWords, pb + PointShadowBiasOff, PointShadowBiasMask),
+                    plCol.Get(PointCastShadows, row) != 0u,
+                    plCol.Get(PointShadowBias, row),
                     e.Raw));
             }
         });
@@ -440,37 +377,28 @@ public static class LightingComponents
                 !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
                 return;
 
-            var slWords = slCol.Words;
-            var slStride = slCol.StrideWords;
             var gtFloats = gtCol.Floats;
             var gtStride = gtCol.StrideWords;
-            var visWords = visCol.Words;
-            var visStride = visCol.StrideWords;
             var entities = chunk.Entities;
 
             for (var row = from; row < to; row++)
             {
                 var e = entities[row];
-                if (!VisibilityComponents.Drawn(visWords[row * visStride + VisStateOff], hidden, e))
+                if (!VisibilityComponents.Drawn(visCol, row, hidden, e))
                     continue;
-                var sb = row * slStride;
-                var intensity = ReadF32(slWords, sb + SpotIntensityOff, SpotIntensityMask);
-                var range = ReadF32(slWords, sb + SpotRangeOff, SpotRangeMask);
+                var intensity = slCol.Get(SpotIntensity, row);
+                var range = slCol.Get(SpotRange, row);
                 if (intensity <= 0f || range <= 0f) continue;
-                var col = ReadVec3(slWords, sb + SpotColorOff, SpotColorMask);
-                var innerAngle = ReadF32(slWords, sb + SpotInnerOff, SpotInnerMask);
-                var outerAngle = ReadF32(slWords, sb + SpotOuterOff, SpotOuterMask);
-                var spCastShadows = (slWords[sb + SpotCastShadowsOff] ^ SpotCastShadowsMask) != 0u;
                 var m = Placed(e, gtFloats.Slice(row * gtStride + GtMatrixOff, 12));
                 lights.Add(SceneLight.Spot(
                     new Vector3(m[3], m[7], m[11]),
                     new Vector3(-m[2], -m[6], -m[10]),
-                    col * intensity,
+                    slCol.Get(SpotColor, row) * intensity,
                     range,
-                    innerAngle,
-                    outerAngle,
-                    spCastShadows,
-                    ReadF32(slWords, sb + SpotShadowBiasOff, SpotShadowBiasMask),
+                    slCol.Get(SpotInner, row),
+                    slCol.Get(SpotOuter, row),
+                    slCol.Get(SpotCastShadows, row) != 0u,
+                    slCol.Get(SpotShadowBias, row),
                     e.Raw));
             }
         });
@@ -638,21 +566,16 @@ public static class LightingComponents
                 !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
                 return;
 
-            var rpWords = rpCol.Words;
-            var rpStride = rpCol.StrideWords;
             var gtFloats = gtCol.Floats;
             var gtStride = gtCol.StrideWords;
-            var visWords = visCol.Words;
-            var visStride = visCol.StrideWords;
             var entities = chunk.Entities;
 
             for (var row = from; row < to; row++)
             {
                 var e = entities[row];
-                if (!VisibilityComponents.Drawn(visWords[row * visStride + VisStateOff], hidden, e))
+                if (!VisibilityComponents.Drawn(visCol, row, hidden, e))
                     continue;
 
-                var rb = row * rpStride;
                 var m = TransformMath.CurrentGlobalMatrix(world, e, gtFloats.Slice(row * gtStride + GtMatrixOff, 12));
 
                 var colX = new Vector3(m[0], m[4], m[8]);
@@ -668,15 +591,14 @@ public static class LightingComponents
                 var scaleY = sy > 1e-6f ? sy : 1f;
                 var scaleZ = sz > 1e-6f ? sz : 1f;
 
-                var rawExt = ReadVec3(rpWords, rb + RpHalfExtentsOff, RpHalfExtentsMask);
+                var rawExt = rpCol.Get(ProbeHalfExtents, row);
                 var halfExtents = new Vector3(
                     MathF.Max(1e-4f, MathF.Abs(rawExt.X) * scaleX),
                     MathF.Max(1e-4f, MathF.Abs(rawExt.Y) * scaleY),
                     MathF.Max(1e-4f, MathF.Abs(rawExt.Z) * scaleZ));
-                var rawCap = ReadVec3(rpWords, rb + RpCaptureOffOff, RpCaptureOffMask);
-                var captureOffset = new Vector3(rawCap.X * scaleX, rawCap.Y * scaleY, rawCap.Z * scaleZ);
+                var captureOffset = rpCol.Get(ProbeCaptureOffset, row) * new Vector3(scaleX, scaleY, scaleZ);
 
-                var envHandle = rpWords[rb + RpEnvMapOff];
+                var envHandle = rpCol.Get(ProbeEnvMap, row);
                 BakedEnvMap? envAsset = null;
                 if (envHandle != 0u && assets?.GetData(envHandle) is BakedEnvMap bakedEnv)
                     envAsset = bakedEnv;
@@ -688,10 +610,10 @@ public static class LightingComponents
                     axisY,
                     axisZ,
                     halfExtents,
-                    MathF.Max(0f, ReadF32(rpWords, rb + RpBlendDistOff, RpBlendDistMask)),
-                    (rpWords[rb + RpBoxProjOff] ^ RpBoxProjMask) != 0u,
-                    MathF.Max(0f, ReadF32(rpWords, rb + RpIntensityOff, RpIntensityMask)),
-                    unchecked((int)(rpWords[rb + RpPriorityOff] ^ RpPriorityMask)),
+                    MathF.Max(0f, rpCol.Get(ProbeBlendDistance, row)),
+                    rpCol.Get(ProbeBoxProjection, row) != 0u,
+                    MathF.Max(0f, rpCol.Get(ProbeIntensity, row)),
+                    rpCol.Get(ProbePriority, row),
                     captureOffset,
                     envHandle,
                     envAsset));
@@ -734,20 +656,7 @@ public static class LightingComponents
         return true;
     }
 
-    private static float ReadF32(ReadOnlySpan<uint> words, int at, uint mask) =>
-        BitConverter.UInt32BitsToSingle(words[at] ^ mask);
-
-    private static Vector3 ReadVec3(ReadOnlySpan<uint> words, int at, uint[] mask) => new(
-        BitConverter.UInt32BitsToSingle(words[at] ^ mask[0]),
-        BitConverter.UInt32BitsToSingle(words[at + 1] ^ mask[1]),
-        BitConverter.UInt32BitsToSingle(words[at + 2] ^ mask[2]));
-
-    private static float[] ReadRgbArray(ReadOnlySpan<uint> words, int at, uint[] mask) =>
-    [
-        BitConverter.UInt32BitsToSingle(words[at] ^ mask[0]),
-        BitConverter.UInt32BitsToSingle(words[at + 1] ^ mask[1]),
-        BitConverter.UInt32BitsToSingle(words[at + 2] ^ mask[2]),
-    ];
+    private static float[] Rgb(Vector3 color) => [color.X, color.Y, color.Z];
 
     private static Vector3 ResolveSamplePosition(World world, RenderHiddenState? hidden)
     {
@@ -781,28 +690,28 @@ public static class LightingComponents
         return bestPos;
     }
 
-    private static SkySettings ReadSky(ReadOnlySpan<uint> words, int baseW) => new()
+    private static SkySettings ReadSky(ReadOnlySpan<uint> words, int row) => new()
     {
-        Mode = words[baseW + SkyModeOff] switch
+        Mode = SkyModeIndex.Read(words, row) switch
         {
             1u => SkyMode.Gradient,
             2u => SkyMode.Solid,
             3u => SkyMode.Hdri,
             _ => SkyMode.Procedural,
         },
-        ZenithColor = ReadRgbArray(words, baseW + SkyZenithOff, SkyZenithMask),
-        HorizonColor = ReadRgbArray(words, baseW + SkyHorizonOff, SkyHorizonMask),
-        GroundColor = ReadRgbArray(words, baseW + SkyGroundOff, SkyGroundMask),
-        SunDiscSize = ReadF32(words, baseW + SkySunSizeOff, SkySunSizeMask),
-        SunDiscIntensity = ReadF32(words, baseW + SkySunIntOff, SkySunIntMask),
-        AmbientIntensity = ReadF32(words, baseW + SkyAmbientOff, SkyAmbientMask),
-        EnvMap = words[baseW + SkyEnvMapOff],
-        EnvRotation = ReadF32(words, baseW + SkyEnvRotationOff, SkyEnvRotationMask),
+        ZenithColor = Rgb(SkyZenith.Read(words, row)),
+        HorizonColor = Rgb(SkyHorizon.Read(words, row)),
+        GroundColor = Rgb(SkyGround.Read(words, row)),
+        SunDiscSize = SkySunDiscSize.Read(words, row),
+        SunDiscIntensity = SkySunDiscIntensity.Read(words, row),
+        AmbientIntensity = SkyAmbientIntensity.Read(words, row),
+        EnvMap = SkyEnvMap.Read(words, row),
+        EnvRotation = SkyEnvRotation.Read(words, row),
     };
 
-    private static PostProcessSettings ReadPostProcess(ReadOnlySpan<uint> words, int baseW) => new()
+    private static PostProcessSettings ReadPostProcess(ReadOnlySpan<uint> words, int row) => new()
     {
-        Tonemap = words[baseW + PostTonemapOff] switch
+        Tonemap = PostTonemapIndex.Read(words, row) switch
         {
             1u => TonemapOperator.Aces,
             2u => TonemapOperator.Agx,
@@ -810,32 +719,32 @@ public static class LightingComponents
             4u => TonemapOperator.None,
             _ => TonemapOperator.PbrNeutral,
         },
-        Exposure = ReadF32(words, baseW + PostExposureOff, PostExposureMask),
-        BloomEnabled = (words[baseW + PostBloomEnabledOff] ^ PostBloomEnabledMask) != 0u,
-        BloomThreshold = ReadF32(words, baseW + PostBloomThresholdOff, PostBloomThresholdMask),
-        BloomIntensity = ReadF32(words, baseW + PostBloomIntensityOff, PostBloomIntensityMask),
-        BloomKnee = ReadF32(words, baseW + PostBloomKneeOff, PostBloomKneeMask),
-        FogMode = words[baseW + PostFogModeOff] switch
+        Exposure = PostExposure.Read(words, row),
+        BloomEnabled = PostBloomEnabled.Read(words, row) != 0u,
+        BloomThreshold = PostBloomThreshold.Read(words, row),
+        BloomIntensity = PostBloomIntensity.Read(words, row),
+        BloomKnee = PostBloomKnee.Read(words, row),
+        FogMode = PostFogModeIndex.Read(words, row) switch
         {
             1u => FogMode.Linear,
             2u => FogMode.Exp2,
             _ => FogMode.None,
         },
-        FogColor = ReadRgbArray(words, baseW + PostFogColorOff, PostFogColorMask),
-        FogStart = ReadF32(words, baseW + PostFogStartOff, PostFogStartMask),
-        FogEnd = ReadF32(words, baseW + PostFogEndOff, PostFogEndMask),
-        FogDensity = ReadF32(words, baseW + PostFogDensityOff, PostFogDensityMask),
-        VignetteIntensity = ReadF32(words, baseW + PostVigIntOff, PostVigIntMask),
-        VignetteSmoothness = ReadF32(words, baseW + PostVigSmoothOff, PostVigSmoothMask),
-        AutoExposure = (words[baseW + PostAutoExposureOff] ^ PostAutoExposureMask) != 0u,
-        AutoExposureMinEv = ReadF32(words, baseW + PostAutoExpMinEvOff, PostAutoExpMinEvMask),
-        AutoExposureMaxEv = ReadF32(words, baseW + PostAutoExpMaxEvOff, PostAutoExpMaxEvMask),
-        AutoExposureSpeedUp = ReadF32(words, baseW + PostAutoExpUpOff, PostAutoExpUpMask),
-        AutoExposureSpeedDown = ReadF32(words, baseW + PostAutoExpDownOff, PostAutoExpDownMask),
-        AoEnabled = (words[baseW + PostAoEnabledOff] ^ PostAoEnabledMask) != 0u,
-        AoRadius = ReadF32(words, baseW + PostAoRadiusOff, PostAoRadiusMask),
-        AoIntensity = ReadF32(words, baseW + PostAoIntensityOff, PostAoIntensityMask),
-        AoPower = ReadF32(words, baseW + PostAoPowerOff, PostAoPowerMask),
+        FogColor = Rgb(PostFogColor.Read(words, row)),
+        FogStart = PostFogStart.Read(words, row),
+        FogEnd = PostFogEnd.Read(words, row),
+        FogDensity = PostFogDensity.Read(words, row),
+        VignetteIntensity = PostVignetteIntensity.Read(words, row),
+        VignetteSmoothness = PostVignetteSmoothness.Read(words, row),
+        AutoExposure = PostAutoExposure.Read(words, row) != 0u,
+        AutoExposureMinEv = PostAutoExposureMinEv.Read(words, row),
+        AutoExposureMaxEv = PostAutoExposureMaxEv.Read(words, row),
+        AutoExposureSpeedUp = PostAutoExposureSpeedUp.Read(words, row),
+        AutoExposureSpeedDown = PostAutoExposureSpeedDown.Read(words, row),
+        AoEnabled = PostAoEnabled.Read(words, row) != 0u,
+        AoRadius = PostAoRadius.Read(words, row),
+        AoIntensity = PostAoIntensity.Read(words, row),
+        AoPower = PostAoPower.Read(words, row),
     };
 
     private static float Lerp(float a, float b, float t) => a + (b - a) * t;

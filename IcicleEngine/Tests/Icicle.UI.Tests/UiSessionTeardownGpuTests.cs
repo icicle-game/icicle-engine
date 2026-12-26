@@ -12,19 +12,12 @@ namespace Icicle.UI.Tests;
 [Collection("UiLlvmpipeGpu")]
 public sealed class UiSessionTeardownGpuTests
 {
-    private static async Task<JsonNode?> CallRpcAsync(App app, string methodId, JsonObject? parameters = null)
-    {
-        var entry = app.Registry.GetEntry(InspectionMethodDefinition.Kind, methodId)
-            ?? throw new InvalidOperationException($"RPC method \"{methodId}\" is not registered.");
-        return await entry.Value.InvokeAsync(parameters ?? new JsonObject(), new InspectionContext(app, new InspectionConnection()));
-    }
-
     [Fact]
     public async Task ALostSessionReleasesTheUiRendererAndGlyphAtlasBeforeTheNextSessionOpens()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new LoseableGpuHost(gpu);
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default, HostInputPlugin.Instance, UiPlugin.Plugin], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, HostInputPlugin.Instance, UiPlugin.Plugin], Host: host));
         await app.StartAsync();
         try
         {

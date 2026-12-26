@@ -179,6 +179,8 @@ public sealed partial class InspectorPanel : IEditorPanel
     private readonly InspectorPanelOptions _options;
     private readonly MaterialFiles _materials;
     private readonly AssetThumbnails _thumbnails;
+    // The size of the shown Texture, read again with each new picture of it.
+    private (ThumbnailImage? Of, string? Text) _textureSize;
     private readonly FieldGestures _gestures;
     private readonly HashSet<string> _collapsed = new(StringComparer.Ordinal);
     private readonly HashSet<string> _openGroups = new(StringComparer.Ordinal);
@@ -2282,6 +2284,15 @@ public sealed partial class InspectorPanel : IEditorPanel
         return list;
     }
 
+    // The picture is a small one, so its size says nothing about the Texture.
+    private async Task ReadTextureSizeAsync(string reference, ThumbnailImage shown)
+    {
+        var info = await _options.Main.CallAsync("asset.info", new JsonObject { ["ref"] = reference });
+        if (info?["details"] is not { } details || !ReferenceEquals(_textureSize.Of, shown)) return;
+        _textureSize.Text = $"{details["width"]} × {details["height"]}";
+        Invalidate();
+    }
+
     private UiNode BuildAssetView(BuildContext ctx, string path)
     {
         IReadOnlyList<UiNode> children;
@@ -2306,7 +2317,8 @@ public sealed partial class InspectorPanel : IEditorPanel
         }
         else if (isTexture || isEnvMap)
         {
-            var thumb = _thumbnails.Get($"{(isEnvMap ? "icicle.envMap" : "icicle.texture")}:{path}");
+            var reference = $"{(isEnvMap ? "icicle.envMap" : "icicle.texture")}:{path}";
+            var thumb = _thumbnails.Get(reference);
             var list = new List<UiNode>(2);
             if (thumb is not null)
             {
@@ -2335,8 +2347,12 @@ public sealed partial class InspectorPanel : IEditorPanel
                         },
                     ],
                 });
-                var dims = string.Create(CultureInfo.InvariantCulture, $"{thumb.Pixels.Width} × {thumb.Pixels.Height}");
-                list.Add(Padded(Caption(ctx, "texture-size", dims, verbatim: true)));
+                if (!ReferenceEquals(_textureSize.Of, thumb))
+                {
+                    _textureSize = (thumb, null);
+                    EditorAsync.Track(ReadTextureSizeAsync(reference, thumb), "inspector.texture_size");
+                }
+                if (_textureSize.Text is { } size) list.Add(Padded(Caption(ctx, "texture-size", size, verbatim: true)));
             }
             else
             {

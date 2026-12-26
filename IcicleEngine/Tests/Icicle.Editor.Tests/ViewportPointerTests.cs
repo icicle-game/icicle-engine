@@ -215,6 +215,16 @@ public sealed class ViewportPointerTests
     }
 
     [Fact]
+    public async Task AFlySpeedSetInAPresetViewStaysInThePerspectiveOne()
+    {
+        await using var rig = await Rig.StartAsync();
+        await rig.Apps.RunAsync("viewport.view", new JsonObject { ["view"] = "top" });
+        await rig.Apps.RunAsync("viewport.camera-speed", new JsonObject { ["speed"] = 7.0 });
+        await rig.Apps.RunAsync("viewport.view", new JsonObject { ["view"] = "perspective" });
+        Assert.Equal(7.0, rig.Panel.State().Viewports[0].Camera!.Speed);
+    }
+
+    [Fact]
     public async Task TheFlySpeedTheWheelSetIsRemembered()
     {
         await using var rig = await Rig.StartAsync();

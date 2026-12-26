@@ -151,7 +151,7 @@ public sealed class GameViewPanel : IEditorPanel
                         FlexShrink = 0.0,
                         Radius = t.Size.Island.Radius,
                         Overflow = OverflowMode.Clip,
-                        Outline = ViewportPanel.PlayEdge(t, _options.Play.State),
+                        Outline = ViewportPanel.PlayEdge(t, _options.Play.ShownState),
                     },
                     OnPointerDown = _ => HandInput(),
                     OnKeyDown = e =>
