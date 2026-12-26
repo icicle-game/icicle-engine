@@ -919,10 +919,16 @@ public sealed record AssetInfo(
     string? Id = null,
     JsonNode? Details = null);
 
+/// <summary>
+/// The request of <c>Generation</c> took effect: the Asset loaded, failed for <c>Error</c>, reloaded or was released; or the
+/// Asset was renamed from <c>PreviousRef</c>, as its file moved or got its first Asset Id.
+/// </summary>
 public sealed record AssetChange(
     uint Handle,
     string Ref,
+    int Generation,
     string Event,
+    string? Error = null,
     string? PreviousRef = null);
 
 /// <summary>
@@ -1420,7 +1426,7 @@ public sealed partial class AssetStore : IDisposable
                 if (slot.Path.StartsWith('#')) continue;
                 var (file, sub) = AssetReference.SplitName(slot.Path);
                 if (AssetId.IsValid(file) || Index.IdOf(file) is not { } id) continue;
-                TryRepathLocked(slot, id + sub);
+                RepathLocked(slot, id + sub);
             }
         }
     }
@@ -1429,21 +1435,22 @@ public sealed partial class AssetStore : IDisposable
     /// Makes <paramref name="slot"/> answer to <paramref name="path"/>. An earlier request for that path that failed, before
     /// the file was there, is answered by this slot too; any other request for it keeps the path, and the slot its own.
     /// </summary>
-    private bool TryRepathLocked(AssetSlot slot, string path)
+    private void RepathLocked(AssetSlot slot, string path)
     {
         if (_byRef.TryGetValue($"{slot.Kind}:{path}", out var prior) && prior != slot)
         {
             if (prior.Data is not null || prior.PendingRelease ||
                 (prior.State != AssetState.Failed &&
-                 (prior.QueuedCommit?.Error is null || prior.QueuedCommit.Generation != prior.Generation))) return false;
+                 (prior.QueuedCommit?.Error is null || prior.QueuedCommit.Generation != prior.Generation))) return;
             prior.Generation++;
             _byHandle.Remove(prior.Handle);
             Volatile.Write(ref _slots[prior.Handle], slot);
         }
-        _byRef.Remove(slot.Ref);
+        var was = slot.Ref;
+        _byRef.Remove(was);
         slot.Path = path;
         _byRef[slot.Ref] = slot;
-        return true;
+        Changes.Push(new AssetChange(slot.Handle, slot.Ref, slot.Generation, "renamed", PreviousRef: was));
     }
 
     /// <summary>Keeps where each Asset Id was seen for the next start. Only a cache, so a Project that cannot be written gives a warning.</summary>
@@ -1888,7 +1895,7 @@ public sealed partial class AssetStore : IDisposable
                         eventName = wasReady ? "reloaded" : "loaded";
                     }
                 }
-                Changes.Push(new AssetChange(slot.Handle, slot.Ref, eventName));
+                Changes.Push(new AssetChange(slot.Handle, slot.Ref, item.Generation, eventName, slot.Error));
                 applied++;
             }
 
@@ -2018,8 +2025,7 @@ public sealed partial class AssetStore : IDisposable
                 if (slot.Path.StartsWith('#')) continue;
                 var (file, sub) = AssetReference.SplitName(slot.Path);
                 if (!string.Equals(file, fromPath, StringComparison.Ordinal)) continue;
-                var oldRef = slot.Ref;
-                if (TryRepathLocked(slot, toPath + sub)) Changes.Push(new AssetChange(slot.Handle, slot.Ref, "renamed", oldRef));
+                RepathLocked(slot, toPath + sub);
             }
         }
     }

@@ -25,13 +25,15 @@ public sealed partial record ActionMapConfig
         var axes = config.Object("axes2d");
         var map = new InputActionsStore();
         foreach (var name in actions.Names) map.Bind(name, ParseBindings(actions.Objects(name)));
-        foreach (var name in axes.Names)
-        {
-            var axis = axes.Object(name);
-            string Action(string side) => axis.String(side) is var action && actions.Has(action) ? action : throw axis.Invalid(side, $"names no action: \"{action}\"");
-            map.BindAxis2d(name, new Axis2dBinding(Action("x"), Action("y"), axis.BoolOrNull("normalize") ?? true));
-        }
+        foreach (var name in axes.Names) map.BindAxis2d(name, ParseAxis2d(axes.Object(name), map));
         return map.Export();
+    }
+
+    /// <summary>A 2D axis of two actions that <paramref name="map"/> has.</summary>
+    internal static Axis2dBinding ParseAxis2d(JsonFields axis, InputActionsStore map)
+    {
+        string Action(string side) => axis.String(side) is var action && map.Names.Contains(action) ? action : throw axis.Invalid(side, $"names no action: \"{action}\"");
+        return new Axis2dBinding(Action("x"), Action("y"), axis.BoolOrNull("normalize") ?? true);
     }
 
     private static JsonObject BindingJson(InputBinding binding)
