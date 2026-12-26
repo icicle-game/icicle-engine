@@ -29,14 +29,13 @@ public static class DrawShaders
 
     public const string Shade = """
 fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
-  set_hemisphere(view.sky.rgb, view.ground.rgb);
-  set_gi_context(input.position, normalize(input.normal), v);
-  set_env(view.mode.y, view.env.x, view.env.y, view.env.z, view.env.w);
-  let lm_tex = instances[input.instance].lightmap_texture;
-  let lm_params = instances[input.instance].lightmap_params;
-  if (lm_tex != 0u || (lm_params & 1u) != 0u) {
-    apply_instance_lightmap(lm_tex, lm_params, instances[input.instance].lightmap_st, input);
-  }
+  light_surface(
+    input,
+    v,
+    instances[input.instance].lightmap_texture,
+    instances[input.instance].lightmap_params,
+    instances[input.instance].lightmap_st,
+  );
   var lit = model::indirect(s, v);
   if (lightmap_has_direct()) { return lit; }
   let light_count = icicle_draw::dynamic_light_count();
@@ -44,12 +43,7 @@ fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
   loop {
     var l: LightSample;
     if (li == 0u) {
-      l = LightSample(
-        normalize(view.sun_direction.xyz),
-        view.sun_color.rgb,
-        sun_shadow(input.position, input.normal),
-        light_directional,
-      );
+      l = sun_light(input);
     } else {
       l = icicle_draw::eval_dynamic_light(li - 1u, input.position, input.normal);
     }
@@ -239,6 +233,33 @@ fn lightmap_density_color(tex: u32, params: u32, st: vec4f, input: SurfaceInput)
 }
 """;
 
+    /// <summary>What a surface needs before a Shading Model lights it, the same on every 3D Render Path. Each keeps its own loop over the other lights.</summary>
+    private const string SurfaceLightWesl = """
+import icicle_draw::{view, sun_shadow};
+import icicle_draw::lightmap::apply_instance_lightmap;
+import icicle::shading::{SurfaceInput, LightSample, light_directional};
+import icicle::gi::{set_hemisphere, set_gi_context, set_env};
+
+// Sets up the indirect light at the surface: sky, GI, Environment Map, then the instance's lightmap over them.
+fn light_surface(input: SurfaceInput, v: vec3f, lm_tex: u32, lm_params: u32, lm_st: vec4f) {
+  set_hemisphere(view.sky.rgb, view.ground.rgb);
+  set_gi_context(input.position, normalize(input.normal), v);
+  set_env(view.mode.y, view.env.x, view.env.y, view.env.z, view.env.w);
+  if (lm_tex != 0u || (lm_params & 1u) != 0u) {
+    apply_instance_lightmap(lm_tex, lm_params, lm_st, input);
+  }
+}
+
+fn sun_light(input: SurfaceInput) -> LightSample {
+  return LightSample(
+    normalize(view.sun_direction.xyz),
+    view.sun_color.rgb,
+    sun_shadow(input.position, input.normal),
+    light_directional,
+  );
+}
+""";
+
     private static readonly string ViewModeWesl = BuildViewModeWesl();
 
     private static string BuildViewModeWesl()
@@ -319,10 +340,10 @@ import icicle::shading::SurfaceInput;
 
     private const string OutlineEntryWesl = """
 import icicle_draw::{view, instances, vertex, outward, surface_input, sun_shadow, Varyings};
-import icicle_draw::lightmap::apply_instance_lightmap;
+import icicle_draw::surface_light::{light_surface, sun_light};
 import icicle_material_table::header;
-import icicle::shading::{SurfaceInput, VertexInput, LightSample, light_directional, outline_world, outline_screen};
-import icicle::gi::{set_hemisphere, set_gi_context, set_env, lightmap_has_direct};
+import icicle::shading::{SurfaceInput, VertexInput, LightSample, outline_world, outline_screen};
+import icicle::gi::lightmap_has_direct;
 import icicle_draw::view_mode::{mode_unlit, mode_lighting, neutral_lit};
 """ + AlphaTest + "\n" + Shade + """
 
@@ -380,13 +401,13 @@ struct Outline {
 
     private const string TransparentImportsWesl = """
 import icicle_draw::{view, instances, visible, first_visible, vertex, surface_input, sun_shadow, Varyings};
-import icicle_draw::lightmap::apply_instance_lightmap;
+import icicle_draw::surface_light::{light_surface, sun_light};
 import icicle_draw::view_mode::{mode_unlit, mode_lighting, neutral_lit};
 import icicle_geometry::{cluster_lod, cluster_lod_is_leaf, page_is_resident, no_page_base};
 import icicle_instance_pool::instance_deformed;
 import icicle_material_table::header;
-import icicle::shading::{SurfaceInput, LightSample, light_directional};
-import icicle::gi::{set_hemisphere, set_gi_context, set_env, lightmap_has_direct};
+import icicle::shading::{SurfaceInput, LightSample};
+import icicle::gi::{set_hemisphere, lightmap_has_direct};
 """;
 
     private const string TransparentBodyWesl = Shade + """
@@ -493,6 +514,7 @@ struct TransparentReactiveOut {
             ["./lib.wesl"] = DrawLibWesl,
             ["./view_mode.wesl"] = ViewModeWesl,
             ["./lightmap.wesl"] = LightmapWesl,
+            ["./surface_light.wesl"] = SurfaceLightWesl,
         };
         foreach (var model in models)
         {
