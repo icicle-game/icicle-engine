@@ -1210,6 +1210,38 @@ public sealed class ViewportAndGamePanelTests
         Assert.Equal(perspective, Cells());
     }
 
+    [Fact]
+    public async Task AnEditOfTheSettingsFileChangesOnlyWhatItChangedAndADeletedKeyGoesBackToItsDefault()
+    {
+        var (rig, panel) = await ShowZoneAsync();
+        await using var _ = rig;
+        (string Mode, double Speed, bool Grid, bool Outline) Now()
+        {
+            var state = panel.State();
+            return (state.Viewports[0].Mode, state.Viewports[0].Camera!.Speed, state.Show.Grid, state.Show.Outline);
+        }
+        var standard = Now();
+        void Edit(string viewport) => rig.Run(() => panel.Configure(JsonNode.Parse($$"""{"viewport":{{viewport}}}""")!.AsObject()));
+
+        Edit("""{"viewMode":"wireframe","cameraSpeed":9,"grid":false}""");
+        Assert.Equal(("wireframe", 9.0, false, true), Now());
+
+        // What the Panel wrote itself comes back with the next edit from outside.
+        await rig.RunAsync("viewport.view-mode", new JsonObject { ["mode"] = "normals" });
+        await rig.RunAsync("viewport.cells", new JsonObject { ["count"] = 2 });
+        await rig.RunAsync("viewport.focus-cell", new JsonObject { ["cell"] = 1 });
+        await rig.RunAsync("viewport.view-mode", new JsonObject { ["mode"] = "lit" });
+        Edit("""{"viewMode":"lit","cameraSpeed":9,"grid":false,"outline":false}""");
+        Assert.Equal(("normals", 9.0, false, false), Now());
+
+        // A value that is none is left out.
+        Edit("""{"viewMode":"none","cameraSpeed":-1,"grid":3,"outline":false}""");
+        Assert.Equal(("normals", 9.0, false, false), Now());
+
+        Edit("{}");
+        Assert.Equal(standard, Now());
+    }
+
     private static IEnumerable<string> WindowsOf(JsonObject? p)
     {
         if (p?["window"] is JsonValue w) yield return w.GetValue<string>();

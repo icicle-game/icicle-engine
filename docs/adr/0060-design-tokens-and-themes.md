@@ -246,7 +246,7 @@ density = "default"      # "default" | "compact"
 uiScale = 1.0
 reduceMotion = false
 
-[viewport]               # Viewport defaults, the next session starts with them
+[viewport]               # Viewport defaults
 grid = true              # Show Grid; gizmos, outline and stats likewise
 gizmos = true
 outline = true
@@ -255,7 +255,7 @@ viewMode = "lit"         # the View Mode every cell starts in
 cameraSpeed = 4.0        # m/s the camera flies at, 0.05–200
 ```
 
-- **视口默认值**：`[viewport]` 只在 Editor 启动时读一次（不热重载），值不合法的项按默认值。`viewport.toggle-grid` / `-gizmos` / `-outline` / `-stats`、`viewport.view-mode` 与 `viewport.camera-speed { speed }`（设所有格的飞行速度，palette 外）运行时立即写回对应项；按住右键飞行时滚轮改的速度，在松开右键时写回一次。新分出的格用 `viewMode`。吸附开关与步长仍只在本次会话有效。Settings 的 Viewport 页就是这些命令的界面。
+- **视口默认值**：`[viewport]` 在启动时读，`settings.toml` 改动后再读；只应用与上次读到或写出的不同的键，所以别处的改动不碰各格当前的 View Mode 与速度。删掉的键回到默认值，值不合法的项不生效。`viewport.toggle-grid` / `-gizmos` / `-outline` / `-stats`、`viewport.view-mode` 与 `viewport.camera-speed { speed }`（设所有格的飞行速度，palette 外）运行时立即写回对应项；按住右键飞行时滚轮改的速度，在松开右键时写回一次。新分出的格用 `viewMode`。吸附开关与步长仍只在本次会话有效。Settings 的 Viewport 页就是这些命令的界面。
 
 - **Editor Command**（都不绑默认快捷键，都能经 `editor.run_command` 运行）：
 
@@ -343,7 +343,7 @@ highlight = "#F3821D"
 
 - `packages/ui/src/theme.ts` 与 `UiTheme`、`darkEditorTheme`、`lightEditorTheme` 删除；现有约 20 处颜色字面量、45 处 `borderRadius` 字面量、22 处字号偏移改用 Token。
 - 主题的单元测试对每个内置主题断言上表的全部底线，并对随机种子做性质测试：推导出的 Token 永远满足底线。
-- `settings.toml` 的外观项改为热重载；ADR-0048 中"外部手改的偏好要重启才生效"不再适用于外观，但仍适用于 `[viewport]`。
+- `settings.toml` 的外观项改为热重载；ADR-0048 中"外部手改的偏好要重启才生效"不再适用于外观与 `[viewport]`。
 - `@icicle-engine/node-io` 新增用户配置目录的解析与文件监听；Editor 只依赖注入的接口，`packages/ui` 不碰文件，仍可在浏览器里运行。
 - 补充 ADR-0059：`editor.state.theme` 的字段扩展如上，新增 `editor.theme`；ADR-0059 里举例的 `view.theme {theme}` 就是本文的同名命令。
 - 主题编辑器依赖颜色字段控件。

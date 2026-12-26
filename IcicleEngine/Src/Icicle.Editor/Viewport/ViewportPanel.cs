@@ -100,6 +100,7 @@ public sealed class ViewportPanel : IEditorPanel
     private static readonly UiColor CompassInk = new(0.05, 0.06, 0.08, 1.0);
     private static readonly UiColor GizmoCenterColor = new(0.95, 0.96, 0.98, 1.0);
 
+    private const string DefaultMode = "lit";
     private const double TurnRadPerPx = 0.005;
     private const double WheelDollyFactor = 0.15;
     private const double DragDollyFactor = 0.005;
@@ -155,7 +156,7 @@ public sealed class ViewportPanel : IEditorPanel
 
     private sealed class CellState
     {
-        public string Mode { get; set; } = "lit";
+        public string Mode { get; set; } = DefaultMode;
         public EditorCamera? Camera { get; set; }
         public EditorCamera? PerspectiveBackup { get; set; }
         public bool ReadingCamera { get; set; }
@@ -226,6 +227,7 @@ public sealed class ViewportPanel : IEditorPanel
     }
 
     private readonly ViewportPanelOptions _options;
+    private JsonObject _stored = [];
     private readonly CellState[] _cells = [new(), new(), new(), new()];
     private readonly SnapAxis _snap = new(false, 1.0);
     private readonly SnapAxis _angleSnap = new(false, 15.0);
@@ -239,7 +241,7 @@ public sealed class ViewportPanel : IEditorPanel
     private string _tool = "select";
     private GizmoSpace _space = GizmoSpace.World;
     private GizmoPivot _pivot = GizmoPivot.Center;
-    private string _defaultMode = "lit";
+    private string _defaultMode = DefaultMode;
     private double _defaultSpeed = CameraMath.DefaultSpeed;
     private int _count = 1;
     private int _focused;
@@ -339,31 +341,30 @@ public sealed class ViewportPanel : IEditorPanel
             play == PlayState.Running ? tokens.Color.Play.Running : tokens.Color.Play.Paused);
     }
 
-    /// <summary>Applies persisted <c>[viewport]</c> settings from <c>settings.toml</c>.</summary>
+    /// <summary>
+    /// Takes the <c>[viewport]</c> table of <c>settings.toml</c>, at start and after each edit of the file: only the keys that
+    /// differ from what was last read or written. A deleted key goes back to its default, and a value that is none is left out.
+    /// </summary>
     public void Configure(JsonObject settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        var table = settings["viewport"] as JsonObject;
-        if (table is null) return;
+        var (before, table) = (_stored, settings["viewport"] as JsonObject ?? []);
+        _stored = (JsonObject)table.DeepClone();
+        bool Changed(string key) => !JsonNode.DeepEquals(table[key], before[key]);
 
-        var changed = false;
-        if (JsonNodeHelpers.TryGetString(table["viewMode"], out var mode) && IsValidViewMode(mode))
+        foreach (var (flag, _) in ShowFlags)
+        {
+            if (Changed(flag) && JsonNodeHelpers.TryGetBool(table[flag] ?? DefaultShow(flag), out var shown)) SetShowFlag(flag, shown);
+        }
+        if (Changed("statGroups") && (table["statGroups"] ?? new StatGroups().ToJson()) is JsonArray groups) _stats.Load(groups);
+        if (Changed("viewMode") && JsonNodeHelpers.TryGetString(table["viewMode"] ?? DefaultMode, out var mode) && IsValidViewMode(mode))
         {
             _defaultMode = mode;
             foreach (var cell in _cells) cell.Mode = mode;
-            changed = true;
         }
-        if (JsonNodeHelpers.TryGetBool(table["grid"], out var grid)) { _show.Grid = grid; changed = true; }
-        if (JsonNodeHelpers.TryGetBool(table["gizmos"], out var gizmos)) { _show.Gizmos = gizmos; changed = true; }
-        if (JsonNodeHelpers.TryGetBool(table["outline"], out var outline)) { _show.Outline = outline; changed = true; }
-        if (JsonNodeHelpers.TryGetBool(table["stats"], out var stats)) { _show.Stats = stats; changed = true; }
-        if (table["statGroups"] is JsonArray groups) { _stats.Load(groups); changed = true; }
-        if (JsonNodeHelpers.TryGetDouble(table["cameraSpeed"], out var speed) && speed > 0.0)
-        {
+        if (Changed("cameraSpeed") && JsonNodeHelpers.TryGetDouble(table["cameraSpeed"] ?? CameraMath.DefaultSpeed, out var speed) && speed > 0.0)
             SetSpeed(speed);
-            changed = true;
-        }
-        if (changed) Bump();
+        Bump();
     }
 
     /// <summary>Has the gizmo and volume overlays read again after an incremental world update; the gizmo stays where it is until then.</summary>
@@ -2841,6 +2842,7 @@ public sealed class ViewportPanel : IEditorPanel
 
     private void Remember(string key, JsonNode value)
     {
+        _stored[key] = value.DeepClone();
         if (_options.Preferences is { } prefs)
             EditorAsync.Track(prefs.WriteSettingAsync("viewport", key, value), $"viewport.save:{key}");
     }
@@ -2854,12 +2856,16 @@ public sealed class ViewportPanel : IEditorPanel
         _ => "statMemory",
     };
 
-    private bool GetShowFlag(string flag) => flag switch
+    private bool GetShowFlag(string flag) => ShownIn(_show, flag);
+
+    private static bool DefaultShow(string flag) => ShownIn(new ShowState(), flag);
+
+    private static bool ShownIn(ShowState show, string flag) => flag switch
     {
-        "grid" => _show.Grid,
-        "gizmos" => _show.Gizmos,
-        "outline" => _show.Outline,
-        _ => _show.Stats,
+        "grid" => show.Grid,
+        "gizmos" => show.Gizmos,
+        "outline" => show.Outline,
+        _ => show.Stats,
     };
 
     private void SetShowFlag(string flag, bool value)
