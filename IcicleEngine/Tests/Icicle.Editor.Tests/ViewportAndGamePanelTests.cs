@@ -1162,6 +1162,26 @@ public sealed class ViewportAndGamePanelTests
     }
 
     [Fact]
+    public async Task AReadOfTheGamesVolumesThatFailsAfterStopLeavesThoseOfTheScene()
+    {
+        var (rig, _) = await ShowZoneAsync();
+        await using var __ = rig;
+        await rig.PlayAsync();
+        var gone = new TaskCompletionSource();
+        rig.Calls.Clear();
+        (rig.Refused, rig.Hold) = ("volume.list", ("volume.list", gone.Task));
+        await rig.UntilAsync(() => rig.Sent("volume.list", "play").Count > 0);
+        (rig.Refused, rig.Hold) = (null, null);
+        await rig.PlayAsync();
+        rig.Calls.Clear();
+        gone.SetResult();
+        await rig.SettleAsync();
+
+        var drawn = rig.Sent("render.debug_draw").Last(static p => p["layer"]!.GetValue<string>() == "editor.volumes:main");
+        Assert.NotEmpty(drawn["shapes"]!.AsArray());
+    }
+
+    [Fact]
     public async Task TheCamerasStayWhereTheyWereWhenTheAppIsReplacedAndAreReadAgainForAnotherProject()
     {
         var (rig, panel) = await ShowZoneAsync();

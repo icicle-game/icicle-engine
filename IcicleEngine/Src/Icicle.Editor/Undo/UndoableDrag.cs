@@ -20,7 +20,7 @@ public sealed record DragTarget<T>(
 /// One pointer drag as one Undo Group, from press to release. It shows the newest value, one write at a time, writes
 /// the last value on release, and puts everything back when it, or the whole <see cref="UndoStack"/>, is cancelled.
 /// A release or cancel that arrives while something is under way takes effect right after it. The first refused write
-/// is told to the user.
+/// is told to the user, and so is a cancel that finds what it would put back changed elsewhere.
 /// </summary>
 public sealed class UndoableDrag<T>
 {
@@ -40,7 +40,7 @@ public sealed class UndoableDrag<T>
     public UndoableDrag(DragTarget<T> target)
     {
         _target = target ?? throw new ArgumentNullException(nameof(target));
-        _group = target.Undo.Begin(target.Label, new UndoBeginOptions(Stop: StopAsync));
+        _group = target.Undo.Begin(target.Label, new UndoBeginOptions(Stop: StopAsync, Toast: target.Toast));
         if (target.Prepare is { } prepare) _work = PrepareAsync(prepare);
     }
 

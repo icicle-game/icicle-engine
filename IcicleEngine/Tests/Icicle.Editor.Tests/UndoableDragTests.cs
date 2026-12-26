@@ -313,6 +313,30 @@ public sealed class UndoableDragTests
     }
 
     [Fact]
+    public async Task ACancelledDragOfAnEntityAnotherClientMovedMeanwhileSaysSoAndCanBeForcedBack()
+    {
+        await using var rig = await DragRig.StartAsync("gizmo");
+        UndoStack.RegisterCommands(rig.Apps.Registry, rig.Undo, static () => false);
+        rig.Press();
+        rig.Drag(40.0);
+        await rig.Apps.SettleAsync();
+        await MoveAsync(rig, 7);
+        rig.Escape();
+        await rig.Apps.SettleAsync();
+
+        Assert.Equal([7.0], rig.Moved());
+        Assert.Contains("edit.force-undo", Assert.Single(rig.Apps.Toasts).Actions!);
+        Assert.True((await rig.Apps.Registry.RunAsync("edit.force-undo")).Ok);
+        Assert.Empty(rig.Moved());
+    }
+
+    private static Task MoveAsync(DragRig rig, double x) => rig.Apps.Main.CallAsync("world.mutate_components", new JsonObject
+    {
+        ["entity"] = "hero",
+        ["components"] = new JsonObject { ["icicle.Transform"] = new JsonObject { ["translation"] = new JsonArray(x, 0, 0) } },
+    });
+
+    [Fact]
     public async Task UndoingADragAsksFirstWhenAnotherClientMovedTheEntitySinceAndCanBeForced()
     {
         await using var rig = await DragRig.StartAsync("gizmo");
@@ -323,11 +347,7 @@ public sealed class UndoableDragTests
         rig.Drag(40.0);
         rig.Release();
         await rig.Apps.UntilAsync(() => rig.Undo.CanUndo);
-        await rig.Apps.Main.CallAsync("world.mutate_components", new JsonObject
-        {
-            ["entity"] = "hero",
-            ["components"] = new JsonObject { ["icicle.Transform"] = new JsonObject { ["translation"] = new JsonArray(7, 0, 0) } },
-        });
+        await MoveAsync(rig, 7);
 
         Assert.False((await rig.Apps.Registry.RunAsync("edit.undo")).Ok);
         Assert.Contains("edit.force-undo", Assert.Single(rig.Apps.Toasts).Actions!);
