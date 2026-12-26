@@ -609,7 +609,7 @@ public sealed class InspectionProtocolTests
         Assert.True(handle > 0u);
         Assert.NotNull(await client.CallAsync("asset.info", new JsonObject { ["ref"] = "icicle.script:scripts/hello.cs" }));
         Assert.NotNull(await client.CallAsync("asset.referrers", new JsonObject { ["ref"] = "icicle.script:scripts/hello.cs" }));
-        Assert.NotNull(await client.CallAsync("asset.read", new JsonObject { ["path"] = "scripts/hello.cs" }));
+        Assert.NotNull(await client.CallAsync("asset.read", new JsonObject { ["path"] = "scripts/hello.cs", ["encoding"] = "text" }));
         Assert.NotNull(await client.CallAsync("asset.release", new JsonObject { ["ref"] = "icicle.script:scripts/hello.cs" }));
     }
 
