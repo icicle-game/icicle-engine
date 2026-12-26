@@ -253,7 +253,12 @@ internal sealed class RealAppRig : IAsyncDisposable
         }
         catch (IcicleError refused)
         {
-            return Answer("error", new JsonObject { ["code"] = refused.Code, ["message"] = refused.Message });
+            return Answer("error", new JsonObject
+            {
+                ["code"] = refused.JsonRpcCode,
+                ["message"] = refused.Message,
+                ["data"] = new JsonObject { ["kind"] = refused.Code },
+            });
         }
     }
 
@@ -293,6 +298,7 @@ internal sealed class RealAppRig : IAsyncDisposable
 
     public async Task FrameAsync()
     {
+        if (Surface is null) Show();
         Now += FrameMs;
         Assert.Null(_impossible);
         foreach (var (app, _) in _apps.Values) app.Step(0.016);
@@ -318,6 +324,17 @@ internal sealed class RealAppRig : IAsyncDisposable
         Task<CommandOutcome> running = null!;
         await DoAsync(() => running = Registry.RunAsync(command, args, source, interactive));
         return await running;
+    }
+
+    /// <summary>Reads the file of <paramref name="document"/>, as a Panel that shows it does.</summary>
+    public Task ReadAsync<T>(AssetDocument<T> document)
+    {
+        Run(document.Frame);
+        return UntilAsync(() =>
+        {
+            Run(document.Frame);
+            return document.State == AssetDocumentState.Saved;
+        });
     }
 
     /// <summary>Starts <paramref name="work"/> as the Editor's own thread does, and runs frames until it is done.</summary>

@@ -455,6 +455,40 @@ public sealed partial class EditorPluginTests
     }
 
     [Theory]
+    [InlineData(false, "Couldn't save “keymap.toml”. Changes to it last until the editor closes.")]
+    [InlineData(true, "Couldn't save keymap.toml. Fix its syntax error to save to it again.")]
+    public async Task APreferenceFileThatCannotBeWrittenIsToldOfUnderItsOwnNameWhateverHappensToTheOthers(bool syntax, string text)
+    {
+        var prefs = new InMemoryPreferenceStore();
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), preferences: prefs);
+        await using (app)
+        {
+            async Task<string[]> ChangeAsync(string command, JsonObject args)
+            {
+                await RunCmdAsync(send, command, args);
+                StepAndLayout(app, 3);
+                return [.. (await RpcAsync(send, EditorRpcMethods.State))!["toasts"]!.AsArray()
+                    .Select(static t => $"{t!["text"]}{(t["count"] is { } count ? $" x{count}" : "")}")];
+            }
+            Task<string[]> SettingAsync() => ChangeAsync("view.ui-scale", new JsonObject { ["scale"] = 1.25 });
+            Task<string[]> ShortcutAsync() => ChangeAsync("keymap.reset", new JsonObject { ["command"] = "palette.open" });
+
+            StepAndLayout(app, 2);
+            prefs.Unreadable[PreferenceFile.Keymap] = syntax
+                ? new TomlSyntaxError(2, 5, "unterminated table header")
+                : new UnauthorizedAccessException("Denied.");
+            Assert.Equal([text], await ShortcutAsync());
+            Assert.Equal([text], await SettingAsync());
+            Assert.Equal([text], await ShortcutAsync());
+
+            prefs.Unwritable = new UnauthorizedAccessException("Denied.");
+            var both = await SettingAsync();
+            Assert.Equal(2, both.Length);
+            Assert.Contains("Couldn't save “settings.toml”. Changes to it last until the editor closes.", both);
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task SavingALayoutFailsWhileTheLayoutsFileCannotBeRead(bool io)

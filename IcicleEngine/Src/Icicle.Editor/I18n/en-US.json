@@ -663,7 +663,7 @@
     "themeNotFound": "Theme “{id}” isn't available. Check its file name in the themes folder.",
     "themeBroken": "“{name}” has {errors} errors. Fix the theme file to use it.",
     "themeKept": "“{name}” has {errors} errors. Keeping its last colors until the theme file is fixed.",
-    "notSaved": "Couldn't save settings. Fix the syntax error in settings.toml to save them again.",
+    "notSaved": "Couldn't save {file}. Fix its syntax error to save to it again.",
     "notWatched": "Edits made to settings.toml, keymap.toml, layouts.toml, and theme files outside the Editor won't be picked up until it restarts.",
     "recentUnreadable": "Couldn't read recent.toml. Recent projects won't be saved until the Editor restarts.",
     "layoutsUnreadable": "Couldn't read layouts.toml. Saved layouts won't be written to it until it can be read again. Delete the file to reset it.",
