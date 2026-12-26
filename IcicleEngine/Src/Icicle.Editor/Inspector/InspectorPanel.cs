@@ -79,7 +79,7 @@ public sealed partial class InspectorPanel : IEditorPanel
         UndoStack undo,
         Func<TStart> start,
         Func<TStart, Func<T, T>, TNext> next,
-        Action<TNext, IUndoRecorder> preview,
+        Func<TNext, IUndoRecorder, Task> preview,
         Func<TNext, IUndoRecorder, Task> write,
         Func<Task> revert) : IFieldTarget<T, TStart, TNext>
     {
@@ -88,7 +88,7 @@ public sealed partial class InspectorPanel : IEditorPanel
         public UndoStack Undo => undo;
         public TStart Start() => start();
         public TNext Next(TStart from, Func<T, T> apply) => next(from, apply);
-        public void Preview(TNext value, IUndoRecorder group) => preview(value, group);
+        public Task PreviewAsync(TNext value, IUndoRecorder group) => preview(value, group);
         public Task WriteAsync(TNext value, IUndoRecorder group) => write(value, group);
         public Task RevertAsync() => revert();
     }
@@ -203,8 +203,6 @@ public sealed partial class InspectorPanel : IEditorPanel
     private CopiedComponent? _copied;
     private string? _nameDraft;
     private string? _addFromNodeId;
-    private Func<Task>? _pendingDrag;
-    private Task? _pumpingDrag;
     private EntityIndex? _seenIndex;
     private int _version;
     private (string? Asset, Selection<string>? Selection, bool Locked) _frameTarget;
@@ -215,7 +213,7 @@ public sealed partial class InspectorPanel : IEditorPanel
     public InspectorPanel(InspectorPanelOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
-        _gestures = new FieldGestures(options.Now, () => _keyBurst);
+        _gestures = new FieldGestures(options.Now, t => Context()?.Toast(t), () => _keyBurst);
         _materials = new MaterialFiles(new MaterialFilesOptions(
             Main: options.Main,
             NameOf: options.Assets.NameOf,
@@ -1327,46 +1325,20 @@ public sealed partial class InspectorPanel : IEditorPanel
         return kept.Length == 0 ? null : new LockTarget(SelectionOps.Of(kept, sel.Active, StringComparer.Ordinal), null);
     }
 
-    private async Task SendOpsAsync(AppSession app, JsonArray ops, UndoLabel label, IUndoRecorder group)
+    // What the panel shows is ahead of the World, so it rereads when the App refuses or a Scene Override moves with it.
+    private async Task SendOpsAsync(AppSession app, JsonArray ops, IUndoRecorder group)
     {
         if (ops.Count == 0) return;
         try
         {
-            var resp = await app.CallAsync("world.apply", new JsonObject { ["ops"] = ops }) as JsonObject;
-            if (resp?["inverse"] is JsonArray inv)
-                group.Record(UndoWrite.FromInverse(inv));
+            await app.ApplyAsync(ops, group);
             if (IsSelectionDerived(Target()))
                 _stale = true;
         }
-        catch (Exception ex)
+        catch
         {
             _stale = true;
-            Context()?.Toast(new EditorToast(
-                ToastKind.Error,
-                m => m.Format(I18nKeys.CommandsFailed, ("title", label(m))),
-                Detail: ex.Message));
-        }
-    }
-
-    private void EnqueueDrag(Func<Task> batch)
-    {
-        _pendingDrag = batch;
-        _pumpingDrag ??= PumpDragAsync();
-    }
-
-    private async Task PumpDragAsync()
-    {
-        try
-        {
-            while (_pendingDrag is { } next)
-            {
-                _pendingDrag = null;
-                await next();
-            }
-        }
-        finally
-        {
-            _pumpingDrag = null;
+            throw;
         }
     }
 
@@ -1425,7 +1397,11 @@ public sealed partial class InspectorPanel : IEditorPanel
                 undo: _options.Main.Undo,
                 start: () => ToDisplay(shape, GetIn(doc.File, bound.Path) ?? bound.Default),
                 next: (from, apply) => (JsonObject)(SetIn(doc.File, bound.Path, ToWire(shape, apply(from?.DeepClone()))) ?? new JsonObject()),
-                preview: (nextDoc, _) => doc.Preview(nextDoc),
+                preview: (nextDoc, _) =>
+                {
+                    doc.Preview(nextDoc);
+                    return Task.CompletedTask;
+                },
                 write: (nextDoc, group) => doc.CommitAsync(nextDoc, group),
                 revert: () => doc.RevertAsync());
             var matTask = _gestures.EditAsync(matTarget, edit, into);
@@ -1447,19 +1423,13 @@ public sealed partial class InspectorPanel : IEditorPanel
                 return snap;
             },
             next: (from, apply) => BuildWorldOps(bound, id => ToWire(shape, apply(from.GetValueOrDefault(id)?.DeepClone()))),
-            preview: (ops, group) => EnqueueDrag(() => SendOpsAsync(world, ops, label, group)),
-            write: async (ops, group) =>
+            preview: (ops, group) => SendOpsAsync(world, ops, group),
+            write: (ops, group) => SendOpsAsync(world, ops, group),
+            revert: () =>
             {
-                _pendingDrag = null;
-                if (_pumpingDrag is { } p) await p;
-                await SendOpsAsync(world, ops, label, group);
-            },
-            revert: async () =>
-            {
-                _pendingDrag = null;
-                if (_pumpingDrag is { } p) await p;
                 _stale = true;
                 Invalidate();
+                return Task.CompletedTask;
             });
         var task = _gestures.EditAsync(worldTarget, edit, into);
         Invalidate();
@@ -2035,7 +2005,8 @@ public sealed partial class InspectorPanel : IEditorPanel
                     EditorAsync.Track(app.Undo.GroupAsync(lbl, async group =>
                     {
                         _writes++;
-                        await SendOpsAsync(app, ops, lbl, group);
+                        try { await SendOpsAsync(app, ops, group); }
+                        catch (Exception ex) { Context()?.Toast(EditorToast.Failed(lbl.Invoke, ex.Message)); }
                         _stale = true;
                     }), "inspector.toggle_visibility");
                 }));

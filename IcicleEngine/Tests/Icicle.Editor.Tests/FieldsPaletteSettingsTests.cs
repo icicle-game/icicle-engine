@@ -46,12 +46,13 @@ public sealed class FieldsPaletteSettingsTests
         public UndoStack Undo => undo;
         public double Start() => Current;
         public double Next(double from, Func<double, double> apply) => apply(from);
-        public void Preview(double next, IUndoRecorder group)
+        public Task PreviewAsync(double next, IUndoRecorder group)
         {
             Previews++;
             var before = Current;
             Current = next;
             group.Record(UndoWrite.FromInverse([new JsonObject { ["v"] = before }]));
+            return Task.CompletedTask;
         }
         public Task WriteAsync(double next, IUndoRecorder group)
         {
@@ -183,7 +184,7 @@ public sealed class FieldsPaletteSettingsTests
             return Task.FromResult<IReadOnlyList<JsonObject>>([]);
         }, selection);
         var target = new DoubleTarget(undo);
-        var gestures = new FieldGestures(() => now, () => 400.0);
+        var gestures = new FieldGestures(() => now, _ => { }, () => 400.0);
 
         // Two rapid steps within 400ms merge into one Undo entry
         await gestures.EditAsync(target, new FieldEdit<double>(FieldPhase.Step, v => v + 1));

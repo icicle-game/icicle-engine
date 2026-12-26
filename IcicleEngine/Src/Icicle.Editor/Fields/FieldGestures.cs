@@ -1,3 +1,4 @@
+using Icicle.Editor.Commands;
 using Icicle.Editor.Undo;
 
 namespace Icicle.Editor.Fields;
@@ -10,42 +11,38 @@ public interface IFieldTarget<T, TStart, TNext>
     UndoStack Undo { get; }
     TStart Start();
     TNext Next(TStart from, Func<T, T> apply);
-    void Preview(TNext next, IUndoRecorder group);
+    Task PreviewAsync(TNext next, IUndoRecorder group);
     Task WriteAsync(TNext next, IUndoRecorder group);
     Task RevertAsync();
 }
 
 /// <summary>
 /// Coordinates field edits against <see cref="UndoStack"/>: whole edits and drags produce single Undo Groups,
-/// repeated keyboard steps within the burst window merge, and active drags revert cleanly on cancel.
+/// repeated keyboard steps within the burst window merge, and a refused write is told through <paramref name="toast"/>.
 /// </summary>
-public sealed class FieldGestures
+public sealed class FieldGestures(Func<double> nowMs, Action<EditorToast> toast, Func<double>? keyBurstMs = null)
 {
-    private interface IActiveDrag
+    private interface IFieldDrag
     {
-        string Key { get; }
-        IUndoGesture Group { get; }
+        bool Active { get; }
+        Task CancelAsync();
     }
 
-    private sealed record ActiveDrag<T, TStart, TNext>(
+    private sealed record FieldDrag<T, TStart, TNext>(
         IFieldTarget<T, TStart, TNext> Target,
         TStart From,
-        IUndoGesture Group) : IActiveDrag
+        UndoableDrag<TNext> Drag) : IFieldDrag
     {
-        public string Key => Target.Key;
+        public bool Active => Drag.Active;
+        public Task CancelAsync() => Drag.CancelAsync();
     }
 
-    private readonly Func<string, string> _joinOf;
-    private IActiveDrag? _drag;
+    private readonly Func<string, string> _joinOf = KeyBurstTracker.Create(nowMs, keyBurstMs);
+    private IFieldDrag? _drag;
 
-    public bool Active => _drag is not null;
+    public bool Active => _drag is { Active: true };
 
-    public FieldGestures(Func<double> nowMs, Func<double>? keyBurstMs = null)
-    {
-        _joinOf = KeyBurstTracker.Create(nowMs, keyBurstMs);
-    }
-
-    public Task CancelAsync() => _drag?.Group.CancelAsync() ?? Task.CompletedTask;
+    public Task CancelAsync() => _drag?.CancelAsync() ?? Task.CompletedTask;
 
     public Task EditAsync<T, TStart, TNext>(
         IFieldTarget<T, TStart, TNext> target,
@@ -55,17 +52,21 @@ public sealed class FieldGestures
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(edit);
 
-        var held = _drag is ActiveDrag<T, TStart, TNext> active &&
-            string.Equals(active.Key, target.Key, StringComparison.Ordinal)
+        var held = _drag is FieldDrag<T, TStart, TNext> { Active: true } active &&
+            string.Equals(active.Target.Key, target.Key, StringComparison.Ordinal)
             ? active
             : null;
 
         if (edit.Phase == FieldPhase.Cancel)
-            return held?.Group.CancelAsync() ?? Task.CompletedTask;
+            return held?.CancelAsync() ?? Task.CompletedTask;
 
         if (edit.Phase is FieldPhase.Set or FieldPhase.Step)
         {
-            Task Write(IUndoRecorder group) => target.WriteAsync(target.Next(target.Start(), edit.Apply), group);
+            async Task Write(IUndoRecorder group)
+            {
+                try { await target.WriteAsync(target.Next(target.Start(), edit.Apply), group); }
+                catch (Exception ex) { toast(EditorToast.Failed(target.Label.Invoke, ex.Message)); }
+            }
             if (into is not null) return Write(into);
             return target.Undo.GroupAsync(
                 target.Label,
@@ -75,32 +76,16 @@ public sealed class FieldGestures
 
         var current = held ?? Begin(target);
         var next = current.Target.Next(current.From, edit.Apply);
-        if (edit.Phase == FieldPhase.Drag)
-        {
-            current.Target.Preview(next, current.Group);
-            return Task.CompletedTask;
-        }
-
-        _drag = null;
-        var written = current.Target.WriteAsync(next, current.Group);
-        current.Group.End(written);
-        return written;
+        if (edit.Phase != FieldPhase.Drag) return current.Drag.ReleaseAsync(next);
+        current.Drag.Move(next);
+        return Task.CompletedTask;
     }
 
-    private ActiveDrag<T, TStart, TNext> Begin<T, TStart, TNext>(IFieldTarget<T, TStart, TNext> target)
+    private FieldDrag<T, TStart, TNext> Begin<T, TStart, TNext>(IFieldTarget<T, TStart, TNext> target)
     {
-        if (_drag is not null) EditorAsync.Track(_drag.Group.CancelAsync(), "field.cancel_drag");
-        var from = target.Start();
-        IUndoGesture? groupRef = null;
-        var group = target.Undo.Begin(target.Label, new UndoBeginOptions(
-            Stop: () =>
-            {
-                if (_drag is not null && ReferenceEquals(_drag.Group, groupRef))
-                    _drag = null;
-                return target.RevertAsync();
-            }));
-        groupRef = group;
-        var started = new ActiveDrag<T, TStart, TNext>(target, from, group);
+        EditorAsync.Track(CancelAsync(), "field.cancel_drag");
+        var started = new FieldDrag<T, TStart, TNext>(target, target.Start(), new UndoableDrag<TNext>(new DragTarget<TNext>(
+            target.Label, target.Undo, target.PreviewAsync, target.WriteAsync, target.RevertAsync, toast)));
         _drag = started;
         return started;
     }
