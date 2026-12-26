@@ -237,9 +237,7 @@ public sealed class BrowserTextBackendTests
 
         public BrowserEnvironmentInfo GetEnvironmentInfo() => throw new NotSupportedException();
         public double PerfNow() => throw new NotSupportedException();
-        public int RequestAnimationFrame(Action<double> callback) => throw new NotSupportedException();
-        public void CancelAnimationFrame(int token) => throw new NotSupportedException();
-        public Task<byte[]> EncodePngAsync(int width, int height, byte[] rgbaBytes) => throw new NotSupportedException();
+        public void RequestAnimationFrame(Action<double> callback) => throw new NotSupportedException();
         public bool GpuHasNavigator() => throw new NotSupportedException();
         public string GpuGetPreferredCanvasFormat() => throw new NotSupportedException();
         public Task<string> GpuRequestAdapterAsync(bool forceFallback, string powerPreference) => throw new NotSupportedException();
@@ -291,7 +289,7 @@ public sealed class BrowserTextBackendTests
         public string GpuCanvasGetCurrentTexture(int contextHandle) => throw new NotSupportedException();
         public void InputAttach(string windowId, string selectorOrId) => throw new NotSupportedException();
         public void InputDetach(string windowId) => throw new NotSupportedException();
-        public string InputDrainJson() => throw new NotSupportedException();
+        public int InputDrainBin(Span<byte> destination) => throw new NotSupportedException();
         public void InputSetImeState(string windowId, bool active, float x, float y, float width, float height) => throw new NotSupportedException();
         public void InputSetCursor(string windowId, string cursor) => throw new NotSupportedException();
         public void InputSetPointerLock(string windowId, bool locked) => throw new NotSupportedException();
@@ -313,9 +311,6 @@ public sealed class BrowserTextBackendTests
         public Task StorageSetAsync(string key, string value) => throw new NotSupportedException();
         public Task StorageRemoveAsync(string key) => throw new NotSupportedException();
         public Task<string> StorageKeysJsonAsync(string prefix) => throw new NotSupportedException();
-        public Task<BrowserFetchResult> FetchAsync(string url, bool noStore, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public int RelayConnect(string url, Action<string> onMessage, Action<string> onState) => throw new NotSupportedException();
-        public bool RelaySend(int relayId, string json) => throw new NotSupportedException();
-        public void RelayClose(int relayId) => throw new NotSupportedException();
+        public Task<BrowserFetchResult> FetchAsync(string url, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 }

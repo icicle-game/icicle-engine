@@ -40,7 +40,7 @@ public static partial class BrowserInterop
     /// <summary>Returns the live <see cref="IBrowserBridge"/> after <see cref="ImportAsync"/> has completed.</summary>
     public static IBrowserBridge CreateBridge() => DefaultBrowserBridge.Instance;
 
-    // Environment / Clock / Frame / PNG
+    // Environment / Clock / Frame
     [JSImport("reportFailure", ModuleName)]
     public static partial void ReportFailure(string code);
 
@@ -51,16 +51,10 @@ public static partial class BrowserInterop
     public static partial double PerfNow();
 
     [JSImport("requestFrame", ModuleName)]
-    public static partial int RequestFrame([JSMarshalAs<JSType.Function<JSType.Number>>] Action<double> callback);
+    public static partial void RequestFrame([JSMarshalAs<JSType.Function<JSType.Number>>] Action<double> callback);
 
     [JSImport("requestFrameAsync", ModuleName)]
-    public static partial Task<double> RequestFrameAsync(int token);
-
-    [JSImport("cancelFrame", ModuleName)]
-    public static partial void CancelFrame(int token);
-
-    [JSImport("encodePngBegin", ModuleName)]
-    public static partial Task<int> EncodePngBeginAsync(int width, int height, byte[] rgbaBytes);
+    public static partial Task<double> RequestFrameAsync();
 
     // WebGPU
     [JSImport("gpuHasNavigator", ModuleName)]
@@ -232,18 +226,6 @@ public static partial class BrowserInterop
     [JSImport("inputDetach", ModuleName)]
     public static partial void InputDetach(string windowId);
 
-    [JSImport("inputSetReadyCallback", ModuleName)]
-    public static partial void InputSetReadyCallback(
-        string windowId,
-        [JSMarshalAs<JSType.Function>] Action? callback);
-
-    // Omitting the callback clears it. Marshalling a null delegate can create a throwing JS wrapper.
-    [JSImport("inputSetReadyCallback", ModuleName)]
-    private static partial void ClearInputReadyCallback(string windowId);
-
-    [JSImport("inputDrainJson", ModuleName)]
-    public static partial string InputDrainJson();
-
     [JSImport("inputDrainBin", ModuleName)]
     public static partial int InputDrainBin([JSMarshalAs<JSType.MemoryView>] Span<byte> destination);
 
@@ -348,10 +330,10 @@ public static partial class BrowserInterop
 
     // HTTP Fetch
     [JSImport("fetchBegin", ModuleName)]
-    public static partial Task<string> FetchBeginAsync(string url, bool noStore);
+    public static partial Task<string> FetchBeginAsync(string url);
 
     [JSImport("fetchRangeBegin", ModuleName)]
-    public static partial Task<string> FetchRangeBeginAsync(string url, bool noStore, double start, double endInclusive);
+    public static partial Task<string> FetchRangeBeginAsync(string url, double start, double endInclusive);
 
     [JSImport("fetchTakeBytes", ModuleName)]
     public static partial byte[] FetchTakeBytes(int token);
@@ -409,19 +391,6 @@ public static partial class BrowserInterop
     [JSImport("textRebuild", ModuleName)]
     public static partial void TextRebuild(bool replay);
 
-    // WebSocket Relay
-    [JSImport("relayConnect", ModuleName)]
-    public static partial int RelayConnect(
-        string url,
-        [JSMarshalAs<JSType.Function<JSType.String>>] Action<string> onMessage,
-        [JSMarshalAs<JSType.Function<JSType.String>>] Action<string> onState);
-
-    [JSImport("relaySend", ModuleName)]
-    public static partial bool RelaySend(int relayId, string json);
-
-    [JSImport("relayClose", ModuleName)]
-    public static partial void RelayClose(int relayId);
-
     // Synchronous JSImport MemoryView calls only read from the caller's span and never mutate it.
     private static Span<byte> AsReadOnlyView(ReadOnlySpan<byte> data) =>
         MemoryMarshal.CreateSpan(ref MemoryMarshal.GetReference(data), data.Length);
@@ -451,19 +420,15 @@ public static partial class BrowserInterop
         return new BrowserTextInitResult(version, sha);
     }
 
-    private static int s_asyncFrameToken;
-
     /// <summary>
     /// Awaits a Promise-backed rAF timestamp on multithreaded WebAssembly so frame stepping
     /// never runs inside a synchronous JS->C# transition where re-entrant <c>[JSImport]</c> calls fail.
-    /// Negative timestamps indicate cancellation via <see cref="CancelFrame"/>.
     /// </summary>
     internal static async Task DispatchFramePromiseAsync(Task<double> frameTask, Action<double> callback)
     {
         try
         {
-            var ts = await frameTask.ConfigureAwait(false);
-            if (ts >= 0.0) callback(ts);
+            callback(await frameTask.ConfigureAwait(false));
         }
         catch (Exception ex)
         {
@@ -477,20 +442,12 @@ public static partial class BrowserInterop
 
         public BrowserEnvironmentInfo GetEnvironmentInfo() => ParseEnvInfo(EnvInfo());
         public double PerfNow() => BrowserInterop.PerfNow();
-        public int RequestAnimationFrame(Action<double> callback)
+        public void RequestAnimationFrame(Action<double> callback)
         {
-            if (!System.Runtime.CompilerServices.RuntimeFeature.IsMultithreadingSupported)
-                return RequestFrame(callback);
-            var token = Interlocked.Decrement(ref s_asyncFrameToken);
-            if (token >= 0) token = Interlocked.Exchange(ref s_asyncFrameToken, -1);
-            _ = DispatchFramePromiseAsync(RequestFrameAsync(token), callback);
-            return token;
-        }
-        public void CancelAnimationFrame(int token) => CancelFrame(token);
-        public async Task<byte[]> EncodePngAsync(int width, int height, byte[] rgbaBytes)
-        {
-            var token = await EncodePngBeginAsync(width, height, rgbaBytes).ConfigureAwait(false);
-            return token != 0 ? FetchTakeBytes(token) : [];
+            if (System.Runtime.CompilerServices.RuntimeFeature.IsMultithreadingSupported)
+                _ = DispatchFramePromiseAsync(RequestFrameAsync(), callback);
+            else
+                RequestFrame(callback);
         }
 
         public bool GpuHasNavigator() => BrowserInterop.GpuHasNavigator();
@@ -618,12 +575,6 @@ public static partial class BrowserInterop
         public void InputAttach(string windowId, string selectorOrId) =>
             BrowserInterop.InputAttach(windowId, selectorOrId);
         public void InputDetach(string windowId) => BrowserInterop.InputDetach(windowId);
-        public void InputSetReadyCallback(string windowId, Action? onReady)
-        {
-            if (onReady is null) ClearInputReadyCallback(windowId);
-            else BrowserInterop.InputSetReadyCallback(windowId, onReady);
-        }
-        public string InputDrainJson() => BrowserInterop.InputDrainJson();
         public int InputDrainBin(Span<byte> destination) => BrowserInterop.InputDrainBin(destination);
         public void InputSetImeState(string windowId, bool active, float x, float y, float width, float height) =>
             BrowserInterop.InputSetImeState(windowId, active, x, y, width, height);
@@ -670,21 +621,20 @@ public static partial class BrowserInterop
         public Task StorageRemoveAsync(string key) => BrowserInterop.StorageRemoveAsync(key);
         public Task<string> StorageKeysJsonAsync(string prefix) => BrowserInterop.StorageKeysAsync(prefix);
 
-        public async Task<BrowserFetchResult> FetchAsync(string url, bool noStore, CancellationToken cancellationToken = default)
+        public async Task<BrowserFetchResult> FetchAsync(string url, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return FinishFetch(await FetchBeginAsync(url, noStore).ConfigureAwait(false), cancellationToken);
+            return FinishFetch(await FetchBeginAsync(url).ConfigureAwait(false), cancellationToken);
         }
 
         public async Task<BrowserFetchResult> FetchRangeAsync(
             string url,
             long start,
             long endInclusive,
-            bool noStore = false,
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return FinishFetch(await FetchRangeBeginAsync(url, noStore, start, endInclusive).ConfigureAwait(false), cancellationToken);
+            return FinishFetch(await FetchRangeBeginAsync(url, start, endInclusive).ConfigureAwait(false), cancellationToken);
         }
 
         private static BrowserFetchResult FinishFetch(string metaJson, CancellationToken cancellationToken)
@@ -739,10 +689,5 @@ public static partial class BrowserInterop
         public int TextProbeFace(ReadOnlySpan<byte> bytes, int index, int hinting, int testCodePoint) =>
             BrowserInterop.TextProbeFace(AsReadOnlyView(bytes), index, hinting, testCodePoint);
         public void TextRebuild(bool replay) => BrowserInterop.TextRebuild(replay);
-
-        public int RelayConnect(string url, Action<string> onMessage, Action<string> onState) =>
-            BrowserInterop.RelayConnect(url, onMessage, onState);
-        public bool RelaySend(int relayId, string json) => BrowserInterop.RelaySend(relayId, json);
-        public void RelayClose(int relayId) => BrowserInterop.RelayClose(relayId);
     }
 }

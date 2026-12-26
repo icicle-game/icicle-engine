@@ -7,8 +7,8 @@ using Icicle.Text;
 namespace Icicle.Host.Browser;
 
 /// <summary>
-/// The entry of a published Web Game: loads the bundle's Content Packs and Project Manifest over HTTP, mounts the Game as
-/// App <c>main</c> on <c>#icicle-canvas</c>, and lets it run once its start Scene is in the World.
+/// The entry of a published Web Game: loads the bundle's Content Packs and Project Manifest over HTTP, mounts the Game on
+/// <c>#icicle-canvas</c>, and lets it run once its start Scene is in the World.
 /// </summary>
 public static class PublishedWebGame
 {
@@ -38,7 +38,7 @@ public static class PublishedWebGame
         ArgumentNullException.ThrowIfNull(game);
         var content = await BrowserContentAssets.LoadAsync(bridge, rootUrl).ConfigureAwait(false);
         async Task<string> ReadAsync(string path) => Encoding.UTF8.GetString(await HttpFileFetcher.FetchAsync(
-            bridge, HttpFileFetcher.BuildProjectFileUrl(content.RootUrl, path, rawQuery: false), path).ConfigureAwait(false));
+            bridge, HttpFileFetcher.BuildProjectFileUrl(content.RootUrl, path), path).ConfigureAwait(false));
         var project = ProjectManifestCodec.FromManifest(
             content.RootUrl,
             ProjectManifestCodec.FromToml(await ReadAsync(ProjectManifestCodec.FileName).ConfigureAwait(false)),
@@ -48,9 +48,8 @@ public static class PublishedWebGame
         var manifest = project.Manifest;
         var startScene = await project.GetStartScenePathAsync().ConfigureAwait(false);
 
-        var mount = new BrowserAppMountOptions(
-            "main",
-            (browserHost, mode, exec) => App.Create(new AppOptions(
+        var host = await BrowserAppHost.MountAsync(bridge, new BrowserAppMountOptions(
+            browserHost => App.Create(new AppOptions(
             [
                 InspectionPlugin.Instance,
                 StoragePlugin.ForProject(manifest.StorageId),
@@ -59,44 +58,28 @@ public static class PublishedWebGame
                 .. extras,
             ],
             Host: new BrowserRenderHostAdapter(browserHost),
-            Mode: mode,
-            ExecutorMode: exec,
-            Profile: false)),
             Mode: AppMode.Play,
             // A Web Game reads no saved settings: it starts with the browser's fixed ones.
             ExecutorMode: (EcsSettings.PlatformFixed ?? new EcsSettings()).Mode,
+            Profile: false)),
             CanvasSelector: "#icicle-canvas",
             Paused: startScene is not null,
-            Inspect: false,
             Files: content.CreateHostFiles(),
-            OnFailure: onFailure);
-        return await StartAsync(new BrowserAppHost(bridge), mount, startScene).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Mounts <paramref name="mount"/> on <paramref name="host"/>, then loads <paramref name="startScene"/> into App <c>main</c>
-    /// and resumes it. Disposes the host when any of it fails, so a Game never stays paused without an error.
-    /// </summary>
-    internal static async Task<BrowserAppHost> StartAsync(BrowserAppHost host, BrowserAppMountOptions mount, string? startScene)
-    {
+            OnFailure: onFailure)).ConfigureAwait(false);
+        if (startScene is null) return host;
         try
         {
-            await host.MountAsync(mount).ConfigureAwait(false);
-            if (startScene is not null)
-            {
-                var app = host.TryGetApp("main")
-                    ?? throw new InvalidOperationException($"The start Scene \"{startScene}\" has no App \"main\" to load into.");
-                var bytes = await app.Assets.ReadFileAsync(startScene).ConfigureAwait(false);
-                var raw = await ProjectManifestCodec.ReadSceneRawAsync(
-                    startScene,
-                    () => Task.FromResult(Encoding.UTF8.GetString(bytes))).ConfigureAwait(false);
-                SceneCodec.LoadScene(app.World, raw, SceneLoadMode.Replace);
-                host.Resume("main");
-            }
+            var bytes = await host.App.Assets.ReadFileAsync(startScene).ConfigureAwait(false);
+            var raw = await ProjectManifestCodec.ReadSceneRawAsync(
+                startScene,
+                () => Task.FromResult(Encoding.UTF8.GetString(bytes))).ConfigureAwait(false);
+            SceneCodec.LoadScene(host.App.World, raw, SceneLoadMode.Replace);
+            host.Resume();
             return host;
         }
         catch
         {
+            // Without its start Scene the Game would stay paused with nothing on the page.
             await host.DisposeAsync().ConfigureAwait(false);
             throw;
         }

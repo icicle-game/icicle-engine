@@ -267,29 +267,27 @@ public sealed class ExamplesAndTemplatesTests
 
     [Theory]
     [MemberData(nameof(AllProjects))]
-    public void RoslynGameLoaderCompilesAndLoadsPlugin(string relativeDir, string? _)
+    public void EveryTemplateLoadsWithoutTheUsingsTheIdeCallsUnnecessary(string relativeDir, string? _)
     {
-        var projectDir = Path.Combine(RepoRoot(), relativeDir);
-        var codeDir = Path.Combine(projectDir, "Src");
-        var entry = Path.Combine(codeDir, "Game.cs");
-
-        using var revision = RoslynGameLoader.Load(codeDir, entry);
-        Assert.NotNull(revision.Plugin);
-        Assert.False(string.IsNullOrWhiteSpace(revision.Plugin.Name));
-    }
-
-    [Theory]
-    [MemberData(nameof(AllProjects))]
-    public void PublishDiscoversStaticGameEntryExpression(string relativeDir, string? _)
-    {
-        var projectDir = Path.Combine(RepoRoot(), relativeDir);
-        var codeDir = Path.Combine(projectDir, "Src");
-        var entry = Path.Combine(codeDir, "Game.cs");
-        var sources = Publish.CollectCSharpSources(codeDir);
-
-        Assert.Contains(entry, sources, StringComparer.Ordinal);
-        var expr = Publish.DiscoverGameEntryExpression(sources, entry);
-        Assert.Equal("global::Game.CreatePlugin()", expr);
+        var codeDir = Path.Combine(RepoRoot(), relativeDir, "Src");
+        var copy = Directory.CreateTempSubdirectory("icicle-usings-").FullName;
+        try
+        {
+            foreach (var file in GameSource.FilesUnder(codeDir))
+            {
+                var to = Path.Combine(copy, Path.GetRelativePath(codeDir, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                File.WriteAllLines(to, File.ReadLines(file).Where(static line => !Icicle.IO.GameCompileSettings.ImplicitUsings.Any(ns => line == $"using {ns};")));
+            }
+            var source = new GameSource(copy, Path.Combine(copy, "Game.cs"));
+            using var revision = RoslynGameLoader.Load(source);
+            Assert.False(string.IsNullOrWhiteSpace(revision.Plugin.Name));
+            Assert.Equal("global::Game.CreatePlugin()", RoslynGameLoader.FindEntry(source).Expression);
+        }
+        finally
+        {
+            Directory.Delete(copy, recursive: true);
+        }
     }
 
     [Theory]

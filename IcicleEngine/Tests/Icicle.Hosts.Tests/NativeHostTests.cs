@@ -886,7 +886,7 @@ public sealed class NativeHostTests : IDisposable
                 public static IPlugin CreatePlugin() => new PluginDefinition("game.warning");
             }
             """);
-        using var revision = RoslynGameLoader.Load(dir, file, revision: 1);
+        using var revision = RoslynGameLoader.Load(GameSource.OfFile(file), revision: 1);
         Assert.Contains(revision.GeneratorWarnings, warning => warning.Contains("SYSLIB1031") && warning.Contains("Game.cs"));
     }
 
@@ -923,13 +923,13 @@ public sealed class NativeHostTests : IDisposable
             }
             """;
         File.WriteAllText(file, source);
-        using var first = RoslynGameLoader.Load(dir, file, revision: 1);
+        using var first = RoslynGameLoader.Load(GameSource.OfFile(file), revision: 1);
         Assert.Equal("game.progress7", first.Plugin.Name);
         File.WriteAllText(file, source.Replace("partial class GameJson", "class GameJson"));
-        var diagnostic = Assert.Throws<IcicleError>(() => RoslynGameLoader.Load(dir, file, revision: 2));
+        var diagnostic = Assert.Throws<IcicleError>(() => RoslynGameLoader.Load(GameSource.OfFile(file), revision: 2));
         Assert.Contains("SYSLIB1032", diagnostic.Message);
         File.WriteAllText(file, source.Replace("7", "19"));
-        using var last = RoslynGameLoader.Load(dir, file, revision: 3);
+        using var last = RoslynGameLoader.Load(GameSource.OfFile(file), revision: 3);
         Assert.Equal("game.progress19", last.Plugin.Name);
         Assert.Equal("game.progress7", first.Plugin.Name);
     }
@@ -960,8 +960,8 @@ public sealed class NativeHostTests : IDisposable
             }
             """);
 
-        using var rev1 = RoslynGameLoader.Load(dir, file, revision: 1);
-        using var rev2 = RoslynGameLoader.Load(dir, file, revision: 2);
+        using var rev1 = RoslynGameLoader.Load(GameSource.OfFile(file), revision: 1);
+        using var rev2 = RoslynGameLoader.Load(GameSource.OfFile(file), revision: 2);
         Assert.Equal("game.roslyn_gen", rev1.Plugin.Name);
         Assert.Equal("game.roslyn_gen", rev2.Plugin.Name);
         await using var app = App.Create(new AppOptions([PluginRef.From(rev2.Plugin)]));
@@ -1070,11 +1070,6 @@ public sealed class NativeHostTests : IDisposable
 
         var tracker = new CodeRevisionTracker();
         var rev = tracker.NextRevision();
-        var stampA = FileStamp.Of(fileA);
-        Assert.True(stampA.Exists);
-        Assert.Equal(stampA, FileStamp.Parse(CodeRevisionTracker.StampOf(fileA)));
-        Assert.False(FileStamp.Parse("none").Exists);
-
         var loaded = new LoadedCode(rev);
         var notified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         // Huge idleMs verifies FileSystemWatcher wakes up debounced detection without waiting on idle polling.
@@ -1085,11 +1080,7 @@ public sealed class NativeHostTests : IDisposable
             idleMs: 60_000,
             settleMs: 50);
 
-        tracker.Record(rev, new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            [fileA] = CodeRevisionTracker.StampOf(fileA),
-            [fileB] = CodeRevisionTracker.StampOf(fileB),
-        });
+        tracker.Record(rev, new GameSource(dir, fileA));
 
         await File.WriteAllTextAsync(fileB, "class B { public int X; }");
         await notified.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -1099,6 +1090,19 @@ public sealed class NativeHostTests : IDisposable
         var before = loaded.Changes;
         await File.WriteAllTextAsync(fileA, "class A { public int Y; }");
         File.SetLastWriteTimeUtc(fileA, DateTime.UtcNow.AddSeconds(5));
+        watcher.PollOnce();
+        watcher.PollOnce();
+        Assert.True(loaded.Changes > before);
+
+        // A new file is a change, and so is a removed one.
+        before = loaded.Changes;
+        var added = Path.Combine(sub, "C.cs");
+        await File.WriteAllTextAsync(added, "class C {}");
+        watcher.PollOnce();
+        watcher.PollOnce();
+        Assert.True(loaded.Changes > before);
+        before = loaded.Changes;
+        File.Delete(added);
         watcher.PollOnce();
         watcher.PollOnce();
         Assert.True(loaded.Changes > before);
@@ -1674,11 +1678,6 @@ public sealed class NativeHostTests : IDisposable
         Assert.Single(Directory.GetFiles(bakedDir, "base-*.icpak"));
         using (var afterRebake = ContentPackSet.OpenDirectory(bakedDir))
             Assert.False(afterRebake.MergedManifest.Assets.ContainsKey("assets/data.bin"));
-
-        // Bundled project entry reads manifest cleanly without Roslyn.
-        var bundled = await GameLoader.OpenBundledProjectAsync(proj, game);
-        Assert.Same(game, bundled.Game);
-        Assert.Equal(Path.GetFullPath(proj), bundled.Project.Root);
 
         // Broken reference blocks bake and leaves pack unwritten.
         var brokenProj = CreateCsProject(

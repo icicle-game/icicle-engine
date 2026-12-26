@@ -157,23 +157,13 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
-    public async Task BrowserHostWritesPngViaBridgeAndAttachesWindows()
+    public void BrowserHostAttachesAndDetachesWindows()
     {
         var bridge = new FakeBrowserBridge
         {
             CanvasMetrics = new BrowserCanvasMetrics(7, 1200, 800, 600, 2f, 2),
         };
-        var written = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        var files = new HttpHostFiles(
-            bridge,
-            "https://example.test/proj",
-            write: (path, data, _) =>
-            {
-                written[path] = data.ToArray();
-                return Task.CompletedTask;
-            });
-
-        using var host = new BrowserHost(bridge, files);
+        using var host = new BrowserHost(bridge);
         var target = host.AttachWindow("main", "#icicle-canvas");
         Assert.Equal(1200u, target.Width);
         Assert.Equal(800u, target.Height);
@@ -181,9 +171,8 @@ public sealed class BrowserHostTests
         Assert.Equal(2.5f, BrowserPresentationTarget.ComputeScaleFactor(1000, 400));
         Assert.True(host.DetachWindow("main"));
         Assert.Empty(host.PresentationTargets);
-
-        await host.WriteImageAsync("shots/out.png", 1, 1, new byte[] { 255, 0, 0, 255 });
-        Assert.Equal(new byte[] { 137, 80, 78, 71 }, written["shots/out.png"]);
+        Assert.Empty(bridge.AttachedCanvases);
+        Assert.Empty(bridge.AttachedInputs);
     }
 
     [Fact]
@@ -477,63 +466,11 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
-    public async Task BrowserInputScalesCoordinatesConvertsWheelAndParsesAllEventVariants()
+    public async Task BrowserInputForwardsClipboardImeCursorAndPointerLock()
     {
-        // Wheel conversion: 0=px/100, 1=lines/3, 2=pages/1, negated.
-        Assert.Equal(-1.5, BrowserInput.WheelNotches(150, 0), 6);
-        Assert.Equal(2.0, BrowserInput.WheelNotches(-6, 1), 6);
-        Assert.Equal(-1.0, BrowserInput.WheelNotches(1, 2), 6);
-        Assert.Equal(0.0, BrowserInput.WheelNotches(0, 0), 6);
-
-        // Coordinate scaling & chorded button bits.
-        var (sx, sy) = BrowserInput.ScalePoint(150, 75, 50, 25, 200, 100, 800, 400);
-        Assert.Equal(400.0, sx, 6);
-        Assert.Equal(200.0, sy, 6);
-        Assert.Equal(1, BrowserInput.ButtonBit(0));
-        Assert.Equal(4, BrowserInput.ButtonBit(1));
-        Assert.Equal(2, BrowserInput.ButtonBit(2));
-        Assert.Equal(8, BrowserInput.ButtonBit(3));
-
-        var bridge = new FakeBrowserBridge
-        {
-            InputEventsJson = """
-            [
-              {"kind":"pointer","window":"main","phase":"move","pointerId":2,"x":10,"y":20,"button":-1,"buttons":1,"modifiers":3,"dx":4.5,"dy":-2.5},
-              {"kind":"wheel","window":"main","x":10,"y":20,"dx":0,"dy":1.25,"modifiers":2},
-              {"kind":"key","window":"main","phase":"down","code":"KeyA","key":"a","repeat":true,"modifiers":1},
-              {"kind":"text","window":"main","text":"你好"},
-              {"kind":"ime","window":"main","phase":"update","text":"ni","cursor":2},
-              {"kind":"drop","window":"main","x":5,"y":6,"paths":["hero.glb","sky.hdr"]},
-              {"kind":"focus","window":"main","focused":false},
-              {"kind":"gamepad","window":"main","gamepadId":0,"connected":true,"buttons":5,"axes":[0.5,-0.5,0,0,0.8,0.2]},
-              {"kind":"touch","window":"main","phase":"start","touchId":9,"x":33,"y":44}
-            ]
-            """,
-            RecentPaste = "from-ctrl-v",
-            ClipboardText = "from-navigator",
-        };
-
+        var bridge = new FakeBrowserBridge { RecentPaste = "from-ctrl-v", ClipboardText = "from-navigator" };
         using var input = new BrowserInput(bridge);
         input.AttachWindow("main", "#c");
-        var events = input.Drain();
-        Assert.Equal(9, events.Count);
-
-        var pe = Assert.IsType<PointerInputEvent>(events[0]);
-        Assert.Equal(4.5, pe.Dx);
-        Assert.Equal(-2.5, pe.Dy);
-        Assert.Equal(InputModifier.Shift | InputModifier.Control, pe.Modifiers);
-        Assert.Equal(1.25, Assert.IsType<WheelInputEvent>(events[1]).Dy);
-        Assert.True(Assert.IsType<KeyInputEvent>(events[2]).Repeat);
-        Assert.Equal("你好", Assert.IsType<TextInputEvent>(events[3]).Text);
-        var ime = Assert.IsType<ImeInputEvent>(events[4]);
-        Assert.Equal(ImePhase.Update, ime.Phase);
-        Assert.Equal(2, ime.Cursor);
-        Assert.Equal(["hero.glb", "sky.hdr"], Assert.IsType<DropInputEvent>(events[5]).Paths);
-        Assert.False(Assert.IsType<FocusInputEvent>(events[6]).Focused);
-        var gp = Assert.IsType<GamepadInputEvent>(events[7]);
-        Assert.Equal(GamepadButton.A | GamepadButton.X, gp.Buttons);
-        Assert.Equal(0.8f, gp.Axes[(int)GamepadAxis.LeftTrigger], 4);
-        Assert.Equal(9, Assert.IsType<TouchInputEvent>(events[8]).TouchId);
 
         // Ctrl+V paste takes priority over navigator.clipboard on first read.
         Assert.Equal("from-ctrl-v", await input.ReadClipboardAsync());
@@ -583,49 +520,26 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
-    public async Task HttpAssetSourceHandlesNoStore404HtmlFallbackTraversalAndWatch()
+    public async Task HttpFileFetcherRejectsErrorsHtmlFallbacksAndPathsOutsideTheProject()
     {
+        const string root = "https://game.test/app";
         var bridge = new FakeBrowserBridge();
-        bridge.HttpResponses["https://game.test/app/assets/hero%201.scene?icicle-file"] =
-            new BrowserFetchResult(200, "OK", "text/plain", Encoding.UTF8.GetBytes("format = 'icicle.scene@1'"));
-        bridge.HttpResponses["https://game.test/app/assets/missing.scene?icicle-file"] =
-            new BrowserFetchResult(404, "Not Found", "text/plain", []);
-        bridge.HttpResponses["https://game.test/app/assets/spa-fallback.scene?icicle-file"] =
-            new BrowserFetchResult(200, "OK", "text/html; charset=utf-8", Encoding.UTF8.GetBytes("<!doctype html>"));
-        bridge.HttpResponses["https://game.test/app/assets/manual.html?icicle-file"] =
-            new BrowserFetchResult(200, "OK", "text/html", Encoding.UTF8.GetBytes("<h1>Manual</h1>"));
-        bridge.HttpResponses["https://game.test/app/assets/boom.bin?icicle-file"] =
-            new BrowserFetchResult(500, "Server Error", "text/plain", []);
+        void Serve(string file, int status, string contentType, string text) => bridge.HttpResponses[$"{root}/assets/{file}"] =
+            new BrowserFetchResult(status, status == 200 ? "OK" : "", contentType, Encoding.UTF8.GetBytes(text));
+        Serve("hero%201.scene", 200, "text/plain", "format = 'icicle.scene@1'");
+        Serve("spa-fallback.scene", 200, "text/html; charset=utf-8", "<!doctype html>");
+        Serve("manual.html", 200, "text/html", "<h1>Manual</h1>");
+        Serve("boom.bin", 500, "text/plain", "");
+        async Task<string> Read(string file) => Encoding.UTF8.GetString(
+            await HttpFileFetcher.FetchAsync(bridge, HttpFileFetcher.BuildProjectFileUrl(root, "assets/" + file), file));
 
-        var source = new HttpAssetSource(
-            "icicle.project",
-            "assets/",
-            bridge,
-            "https://game.test/app",
-            ids: [("assets/a.scene", "id-a"), ("src/Game.cs", "id-g")]);
-
-        var bytes = await source.ReadAsync("hero 1.scene");
-        Assert.Contains("icicle.scene@1", Encoding.UTF8.GetString(bytes), StringComparison.Ordinal);
-        Assert.True(bridge.LastFetchNoStore);
-
-        await Assert.ThrowsAsync<NotFoundError>(() => source.ReadAsync("missing.scene"));
-        await Assert.ThrowsAsync<NotFoundError>(() => source.ReadAsync("spa-fallback.scene"));
-        await Assert.ThrowsAsync<IOException>(() => source.ReadAsync("boom.bin"));
+        Assert.Equal("format = 'icicle.scene@1'", await Read("hero 1.scene"));
+        Assert.Equal("<h1>Manual</h1>", await Read("manual.html"));
+        await Assert.ThrowsAsync<NotFoundError>(() => Read("missing.scene"));
+        await Assert.ThrowsAsync<NotFoundError>(() => Read("spa-fallback.scene"));
+        await Assert.ThrowsAsync<IOException>(() => Read("boom.bin"));
         Assert.Throws<ArgumentOutOfRangeException>(() => HttpFileFetcher.ValidateInsideProject("../escape"));
         Assert.Throws<ArgumentOutOfRangeException>(() => HttpFileFetcher.ValidateInsideProject("/abs"));
-
-        // Actual .html files with text/html content-type must succeed.
-        var html = await source.ReadAsync("manual.html");
-        Assert.Equal("<h1>Manual</h1>", Encoding.UTF8.GetString(html));
-
-        Assert.Equal([("a.scene", "id-a")], source.GetIds([".scene"]).ToArray());
-
-        IReadOnlyList<string>? seenChanges = null;
-        using (source.Watch(paths => seenChanges = paths))
-        {
-            source.NotifyFilesChanged(["src/Game.cs", "assets/sub/a.scene", "assets/b.png"]);
-        }
-        Assert.Equal(["sub/a.scene", "b.png"], seenChanges);
     }
 
     [Fact]
@@ -881,7 +795,6 @@ public sealed class BrowserHostTests
     public async Task PublishedBrowserFailsOnceWithOnlyASafeCodeAndFrame()
     {
         var bridge = new FakeBrowserBridge();
-        await using var host = new BrowserAppHost(bridge);
         var reports = new List<string>();
         int attempted = 0;
         var plugin = new PluginDefinition("game.fail", register: [
@@ -891,9 +804,8 @@ public sealed class BrowserHostTests
                 throw new InvalidOperationException("private path /home/player/progress");
             }, on: CoreSchedules.Update),
         ]);
-        await host.MountAsync(new BrowserAppMountOptions("main",
-            (platform, mode, exec) => App.Create(new AppOptions([plugin], Host: platform, Mode: mode, ExecutorMode: exec)),
-            Inspect: false, OnFailure: reports.Add));
+        await using var mounted = await BrowserAppHost.MountAsync(bridge, new BrowserAppMountOptions(
+            host => App.Create(new AppOptions([plugin], Host: host)), OnFailure: reports.Add));
         bridge.PumpOneFrame(10);
         Assert.Equal(1, attempted);
         Assert.Equal(0, bridge.PendingFrameCount);
@@ -940,8 +852,8 @@ public sealed class BrowserHostTests
         await using var host = await PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", game, [], onFailure: _ => { });
 
         Assert.Equal(1, entitiesAtFirstFrame);
-        var app = host.TryGetApp("main")!;
-        Assert.Equal("running", Assert.Single(host.ListApps()).Status);
+        var app = host.App;
+        Assert.False(host.Paused);
         // A Web Game reads no saved ECS settings; this page is not cross-origin isolated, so it runs Single.
         Assert.Equal(new LaunchPolicy(EcsPreference: false, ExecutorMode.Single, Workers: 1, Baked: true),
             app.World.GetObjectResource<LaunchPolicy>(LaunchPolicy.Resource));
@@ -950,20 +862,39 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
-    public async Task PublishedWebGameWithAStartSceneButNoMainAppFailsAndDisposesTheHost()
+    public async Task PublishedWebGameWhoseStartSceneCannotBeReadFailsAndReleasesTheGameAndTheCanvas()
     {
+        using var ms = new MemoryStream();
+        await ContentPack.WriteAsync(ms, new ContentPackWriteRequest
+        {
+            BuildTimestamp = 1,
+            Assets = new Dictionary<string, byte[]> { ["Assets/Main.scene"] = "not a scene"u8.ToArray() },
+            Ids = new Dictionary<string, string> { ["Assets/Main.scene"] = "sc00000001" },
+        });
+        var bridge = new FakeBrowserBridge();
+        bridge.HttpResponses["https://cdn.test/game/content/packs.json"] =
+            new BrowserFetchResult(200, "OK", "application/json", Encoding.UTF8.GetBytes(ContentPack.FormatPackIndex(["base-1.icpak"])));
+        bridge.HttpResponses["https://cdn.test/game/content/base-1.icpak"] =
+            new BrowserFetchResult(200, "OK", "application/octet-stream", ms.ToArray());
+        bridge.HttpResponses["https://cdn.test/game/project.icicle"] = new BrowserFetchResult(200, "OK", "text/plain", """
+            format = "icicle.project@2"
+            game = "icicle.script:Src/Game.cs"
+            startScene = "icicle.scene:sc00000001"
+            assets = "Assets"
+            code = "Src"
+
+            [settings]
+            storageId = "0123456789abcdef0123456789abcdef"
+            """u8.ToArray());
         var disposed = false;
         var game = new PluginDefinition("test.game", disposeSync: (_, _) => disposed = true);
-        var mount = new BrowserAppMountOptions(
-            "other",
-            (host, mode, exec) => App.Create(new AppOptions([game], Host: host, Mode: mode, ExecutorMode: exec)),
-            Paused: true);
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => PublishedWebGame.StartAsync(new BrowserAppHost(new FakeBrowserBridge()), mount, "Assets/Main.scene"));
+        await Assert.ThrowsAnyAsync<Exception>(
+            () => PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", game, [], onFailure: _ => { }));
 
-        Assert.Equal("The start Scene \"Assets/Main.scene\" has no App \"main\" to load into.", error.Message);
         Assert.True(disposed);
+        Assert.Empty(bridge.AttachedCanvases);
+        Assert.Equal(0, bridge.PendingFrameCount);
     }
 
     [Fact]
@@ -1002,7 +933,7 @@ public sealed class BrowserHostTests
             var order = Order(desktop.App);
             Assert.Equal(["icicle.storage", "icicle.content", "test.tool", "test.game", "test.extra"], order[^5..]);
             Assert.Equal(order, Order(mobile.App!));
-            Assert.Equal(order, Order(web.TryGetApp("main")!));
+            Assert.Equal(order, Order(web.App));
         }
         finally
         {
@@ -1012,126 +943,63 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
-    public async Task BrowserAppHostRoutesHostMethodsRelayFramesPacingAndRebuild()
+    public async Task MountedAppSkipsItsStepWhileFramePacingIsNotReady()
     {
         var bridge = new FakeBrowserBridge();
-        var itemComp = ComponentDefinition.Define("game.Item", ComponentSchema.Create(("count", FieldSchema.I32)));
-        var gamePlugin = new PluginDefinition("game.test", register: [itemComp]);
-        var failBuild = false;
-
-        App BuildApp(BrowserHost host, AppMode mode, ExecutorMode exec)
-        {
-            if (failBuild) throw new InvalidOperationException("simulated compile error");
-            return App.Create(new AppOptions(
-                [InspectionPlugin.Instance, gamePlugin],
-                Host: host,
-                Mode: mode,
-                ExecutorMode: exec));
-        }
-
-        var manifest = new ProjectManifest(ProjectManifest.CurrentFormat, "icicle.script:src/Game.cs", "assets", "src", "0123456789abcdef0123456789abcdef");
-        await using var appHost = new BrowserAppHost(
-            bridge,
-            projectProvider: () => Task.FromResult<ProjectInfo?>(new ProjectInfo(manifest, "src/Game.cs")),
-            defaultAppFactory: (_, mode, exec, host) => BuildApp(host, mode, exec));
-
-        var notifications = new List<string>();
-        var send = appHost.Connect("main", new BrowserConnectOptions(Notify: notifications.Add));
-
-        var mounted = await appHost.MountAsync(new BrowserAppMountOptions(
-            "main",
-            BuildApp,
-            Mode: AppMode.Play,
-            CanvasSelector: "#main-canvas",
-            Paused: false,
-            Inspect: true));
-        Assert.Equal(1, mounted.Generation);
-        Assert.Equal("running", mounted.Status);
-        Assert.Contains(notifications, n => n.Contains("host.apps_changed", StringComparison.Ordinal));
-
-        // Frame pacing backpressure: skip step while Ready() is false.
-        var mainApp = appHost.TryGetApp("main")!;
+        await using var mounted = await BrowserAppHost.MountAsync(bridge, new BrowserAppMountOptions(
+            host => App.Create(new AppOptions([], Host: host))));
         var pacing = new TogglePacing { IsReady = false };
-        mainApp.World.InsertObjectResource<IFramePacing>(CoreResources.FramePacing, pacing);
+        var world = mounted.App.World;
+        world.InsertObjectResource<IFramePacing>(CoreResources.FramePacing, pacing);
         bridge.PumpOneFrame(100);
-        Assert.Equal(0u, mainApp.World.GetResourceWords(CoreResources.Time)[2]);
+        Assert.Equal(0u, world.GetResourceWords(CoreResources.Time)[2]);
         pacing.IsReady = true;
         bridge.PumpOneFrame(116);
-        Assert.Equal(1u, mainApp.World.GetResourceWords(CoreResources.Time)[2]);
+        Assert.Equal(1u, world.GetResourceWords(CoreResources.Time)[2]);
+        Assert.Equal(1, bridge.PendingFrameCount);
+    }
 
-        // Seed an entity to verify RebuildAppAsync preserves scene state & extra windows.
-        mainApp.World.Spawn(itemComp.Init(("count", 42)), CoreComponents.SceneId.Init("hero"));
-        appHost.AddWindow("main", "aux", "#aux-canvas");
+    [Fact]
+    public async Task AppMountedPausedStepsAfterResumeAndLeavesTheCanvasWhenDisposed()
+    {
+        var bridge = new FakeBrowserBridge();
+        var mounted = await BrowserAppHost.MountAsync(bridge, new BrowserAppMountOptions(
+            host => App.Create(new AppOptions([TransformPlugin.Instance], Host: host)),
+            CanvasSelector: "#icicle-canvas",
+            Paused: true));
+        Assert.True(mounted.Paused);
+        Assert.Equal(0, bridge.PendingFrameCount);
+        Assert.Contains("main", bridge.AttachedInputs);
 
-        // Failing rebuild preserves previous App and records lastError.
-        failBuild = true;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => appHost.RebuildAppAsync("main"));
-        Assert.Equal("simulated compile error", appHost.ListApps().Single().LastError);
-        Assert.Equal(1, appHost.ListApps().Single().Generation);
+        mounted.Host.PresentationTargets["main"].Present();
+        Assert.Equal([bridge.CanvasMetrics.ContextHandle], bridge.PresentedContexts);
 
-        // Successful rebuild increments generation, restores entity & extra window.
-        failBuild = false;
-        var rebuilt = await appHost.RebuildAppAsync("main", keepWorld: true);
-        Assert.Equal(2, rebuilt.Generation);
-        var newApp = appHost.TryGetApp("main")!;
-        Assert.True(appHost.TryGetHost("main")!.PresentationTargets.ContainsKey("aux"));
-        var saved = SceneCodec.SaveScene(newApp.World);
-        Assert.Contains(saved.Scene.Entities, e => e.Id == "hero");
+        mounted.Resume();
+        Assert.False(mounted.Paused);
+        Assert.Equal(1, bridge.PendingFrameCount);
 
-        // Host RPC methods: host.apps, host.project, host.create_app, add/remove window, rebuild, rpc.discover.
-        var appsReply = JsonNode.Parse((await send("""{"jsonrpc":"2.0","id":1,"method":"host.apps","params":{}}"""))!)!;
-        Assert.Equal("main", appsReply["result"]![0]!["appId"]!.GetValue<string>());
-        var projReply = JsonNode.Parse((await send("""{"jsonrpc":"2.0","id":2,"method":"host.project","params":{}}"""))!)!;
-        Assert.Equal("src/Game.cs", projReply["result"]!["game"]!.GetValue<string>());
-        var badCreate = JsonNode.Parse((await send("""{"jsonrpc":"2.0","id":3,"method":"host.create_app","params":{"appId":"x","mode":"play","scene":"a.scene","sceneFrom":"main"}}"""))!)!;
-        Assert.NotNull(badCreate["error"]);
+        await mounted.DisposeAsync();
+        bridge.PumpOneFrame(16);
+        Assert.Equal(0, bridge.PendingFrameCount);
+        Assert.True(mounted.App.IsDisposed);
+        Assert.Empty(bridge.AttachedCanvases);
+        Assert.Empty(bridge.AttachedInputs);
+    }
 
-        var createdReply = JsonNode.Parse((await send("""{"jsonrpc":"2.0","id":4,"method":"host.create_app","params":{"appId":"editor-view","mode":"edit","sceneFrom":"main","paused":true}}"""))!)!;
-        Assert.Equal("editor-view", createdReply["result"]!["appId"]!.GetValue<string>());
-        var clonedSaved = SceneCodec.SaveScene(appHost.TryGetApp("editor-view")!.World);
-        Assert.Contains(clonedSaved.Scene.Entities, e => e.Id == "hero");
+    [Fact]
+    public async Task MountThatFailsLeavesTheCanvasAndDisposesTheApp()
+    {
+        var bridge = new FakeBrowserBridge();
+        App? app = null;
+        var failing = new PluginDefinition("test.fail", startSync: (_, _) => throw new InvalidOperationException("no start"));
 
-        var addWin = JsonNode.Parse((await send("""{"jsonrpc":"2.0","id":5,"method":"host.add_window","params":{"appId":"editor-view","window":"side","selector":"#side"}}"""))!)!;
-        Assert.Equal("side", addWin["result"]!["window"]!.GetValue<string>());
-        await send("""{"jsonrpc":"2.0","id":6,"method":"host.remove_window","params":{"appId":"editor-view","window":"side"}}""");
-        Assert.False(appHost.TryGetHost("editor-view")!.PresentationTargets.ContainsKey("side"));
+        await Assert.ThrowsAnyAsync<Exception>(() => BrowserAppHost.MountAsync(bridge, new BrowserAppMountOptions(
+            host => app = App.Create(new AppOptions([failing], Host: host)), CanvasSelector: "#icicle-canvas")));
 
-        var discover = JsonNode.Parse((await send("""{"jsonrpc":"2.0","id":7,"method":"rpc.discover","params":{}}"""))!)!;
-        var methodNames = discover["result"]!["methods"]!.AsArray().Select(m => m!["name"]!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
-        Assert.Contains("host.apps", methodNames);
-        Assert.Contains("host.add_window", methodNames);
-        Assert.Contains("host.remove_window", methodNames);
-        Assert.Contains("host.rebuild_app", methodNames);
-
-        // Relay client: announce icicle:apps, dispatch icicle:rpc (including readOnly block), broadcast icicle:files-changed, rebuild edit apps on game-changed.
-        var relay = appHost.ConnectRelay("ws://127.0.0.1:4173");
-        bridge.TriggerRelayState("open");
-        Assert.Contains(bridge.RelaySent, s => s.Contains("icicle:apps", StringComparison.Ordinal) && s.Contains("\"main\"", StringComparison.Ordinal));
-
-        IReadOnlyList<string>? watched = null;
-        using (appHost.OnFilesChanged(p => watched = p))
-        {
-            bridge.TriggerRelayMessage("""{"type":"custom","event":"icicle:files-changed","data":{"paths":["assets/a.scene"]}}""");
-        }
-        Assert.Equal(["assets/a.scene"], watched);
-
-        var replyCountBefore = bridge.RelaySent.Count;
-        bridge.TriggerRelayMessage("""{"type":"custom","event":"icicle:rpc","data":{"id":99,"appId":"main","readOnly":true,"message":"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"host.apps\",\"params\":{}}"}}""");
-        for (var i = 0; i < 50 && bridge.RelaySent.Count == replyCountBefore; i++)
-            await Task.Delay(5);
-        Assert.Contains(bridge.RelaySent.Skip(replyCountBefore), s => s.Contains("\"icicle:rpc\"", StringComparison.Ordinal) && s.Contains("\"id\":99", StringComparison.Ordinal));
-
-        // icicle:game-changed rebuilds edit-mode apps only (leaves play-mode "main" at generation 2).
-        bridge.TriggerRelayMessage("""{"type":"custom","event":"icicle:game-changed"}""");
-        for (var i = 0; i < 50 && appHost.ListApps().First(a => a.AppId == "editor-view").Generation < 2; i++)
-            await Task.Delay(5);
-        Assert.Equal(2, appHost.ListApps().First(a => a.AppId == "editor-view").Generation);
-        Assert.Equal(2, appHost.ListApps().First(a => a.AppId == "main").Generation);
-
-        await send("""{"jsonrpc":"2.0","id":8,"method":"host.dispose_app","params":{"appId":"editor-view"}}""");
-        await appHost.DisposeAppAsync("main");
-        Assert.Empty(appHost.ListApps());
-        _ = relay;
+        Assert.True(app!.IsDisposed);
+        Assert.Empty(bridge.AttachedCanvases);
+        Assert.Empty(bridge.AttachedInputs);
+        Assert.Equal(0, bridge.PendingFrameCount);
     }
 
     [Fact]
@@ -1343,9 +1211,8 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
-    public void BrowserInputBinaryDrainDecodesEventsHandlesGrowthAndShortCircuitsIdle()
+    public void BrowserInputDecodesEveryEventKindAndGrowsItsBuffer()
     {
-        // Build a tiny binary payload covering pointer (with delta), key, text, and focus.
         using var ms = new MemoryStream();
         using var bw = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
         static void WriteStr(BinaryWriter w, string s)
@@ -1387,27 +1254,74 @@ public sealed class BrowserHostTests
         bw.Write((byte)7);
         WriteStr(bw, "main");
         bw.Write((byte)0);
+
+        // wheel: 1.25 notches up with Control
+        bw.Write((byte)2);
+        WriteStr(bw, "main");
+        bw.Write(10.0);
+        bw.Write(20.0);
+        bw.Write(0.0);
+        bw.Write(1.25);
+        bw.Write(2);
+
+        // ime: update "ni" with the cursor at 2
+        bw.Write((byte)5);
+        WriteStr(bw, "main");
+        bw.Write((byte)1);
+        bw.Write((byte)1);
+        bw.Write(2);
+        WriteStr(bw, "ni");
+
+        // drop: two files
+        bw.Write((byte)6);
+        WriteStr(bw, "main");
+        bw.Write(5.0);
+        bw.Write(6.0);
+        bw.Write(2);
+        WriteStr(bw, "hero.glb");
+        WriteStr(bw, "sky.hdr");
+
+        // gamepad: A | X, left trigger at 0.8
+        bw.Write((byte)8);
+        WriteStr(bw, "main");
+        bw.Write(0);
+        bw.Write((byte)1);
+        bw.Write(5);
+        foreach (var axis in new[] { 0.5f, -0.5f, 0f, 0f, 0.8f, 0.2f }) bw.Write(axis);
+
+        // touch: start of finger 9
+        bw.Write((byte)9);
+        WriteStr(bw, "main");
+        bw.Write((byte)0);
+        bw.Write(9);
+        bw.Write(33.0);
+        bw.Write(44.0);
         bw.Flush();
 
         var payload = ms.ToArray();
-        var bridge = new FakeBrowserBridge { UseBinaryInput = true };
+        var bridge = new FakeBrowserBridge();
         using var input = new BrowserInput(bridge);
 
-        // Idle frame returns empty immediately without touching JSON.
         Assert.Empty(input.Drain());
-        Assert.Equal(0, bridge.InputDrainJsonCalls);
 
         bridge.InputEventsBin = payload;
         var events = input.Drain();
-        Assert.Equal(4, events.Count);
-        Assert.Equal(0, bridge.InputDrainJsonCalls);
+        Assert.Equal(9, events.Count);
         var ptr = Assert.IsType<PointerInputEvent>(events[0]);
         Assert.Same("main", ptr.Window);
         Assert.Equal((4.5, -2.5), (ptr.Dx, ptr.Dy));
+        Assert.Equal(InputModifier.Shift | InputModifier.Control, ptr.Modifiers);
         var key = Assert.IsType<KeyInputEvent>(events[1]);
         Assert.Equal(("KeyA", "a", true), (key.Code, key.Key, key.Repeat));
         Assert.Equal("你好", Assert.IsType<TextInputEvent>(events[2]).Text);
         Assert.False(Assert.IsType<FocusInputEvent>(events[3]).Focused);
+        Assert.Equal(new WheelInputEvent("main", 10, 20, 0, 1.25, InputModifier.Control), events[4]);
+        Assert.Equal(new ImeInputEvent("main", ImePhase.Update, "ni", 2), events[5]);
+        Assert.Equal(["hero.glb", "sky.hdr"], Assert.IsType<DropInputEvent>(events[6]).Paths);
+        var gp = Assert.IsType<GamepadInputEvent>(events[7]);
+        Assert.Equal(GamepadButton.A | GamepadButton.X, gp.Buttons);
+        Assert.Equal(0.8f, gp.Axes[(int)GamepadAxis.LeftTrigger], 4);
+        Assert.Equal(new TouchInputEvent("main", TouchPhase.Start, 9, 33, 44), events[8]);
 
         // Oversized payload triggers scratch buffer growth (-needed -> retry).
         using var big = new MemoryStream();
@@ -1765,209 +1679,6 @@ public sealed class BrowserHostTests
         Assert.Equal(1, bridge.ReleasedHandles.Count(h => h == rPipeHandle));
     }
 
-    [Fact]
-    public async Task CanvasPresentForwardsToBridgeAndAppHostResumeStartsPausedAppAfterSceneLoad()
-    {
-        var bridge = new FakeBrowserBridge();
-        await using var appHost = new BrowserAppHost(bridge, defaultAppFactory: (_, mode, exec, host) =>
-            App.Create(new AppOptions([TransformPlugin.Instance], Host: host, Mode: mode, ExecutorMode: exec)));
-
-        var info = await appHost.MountAsync(new BrowserAppMountOptions(
-            "main",
-            static (host, mode, exec) => App.Create(new AppOptions([TransformPlugin.Instance], Host: host, Mode: mode, ExecutorMode: exec)),
-            CanvasSelector: "#icicle-canvas",
-            Paused: true));
-        Assert.Equal("paused", info.Status);
-        Assert.Equal(0, bridge.PendingFrameCount);
-
-        var target = appHost.TryGetHost("main")!.PresentationTargets["main"];
-        target.Present();
-        Assert.Equal([bridge.CanvasMetrics.ContextHandle], bridge.PresentedContexts);
-
-        appHost.Resume("main");
-        Assert.Equal("running", Assert.Single(appHost.ListApps()).Status);
-        Assert.Equal(1, bridge.PendingFrameCount);
-        Assert.Throws<IcicleError>(() => appHost.Resume("missing"));
-
-        // Cloning a scene in host.create_app with paused=false must populate the cloned entity before the first rAF runs.
-        var mainApp = appHost.TryGetApp("main")!;
-        mainApp.World.Spawn(CoreComponents.SceneId.Init("hero"));
-        var send = appHost.Connect("main");
-        var sawHeroOnFirstRaf = false;
-        bridge.OnRequestFrame = () =>
-        {
-            if (appHost.TryGetApp("clone") is { } cloneApp)
-                sawHeroOnFirstRaf = cloneApp.World.AliveEntityCount > 0;
-        };
-        var reply = await send("""{"jsonrpc":"2.0","id":1,"method":"host.create_app","params":{"appId":"clone","mode":"play","paused":false,"sceneFrom":"main"}}""");
-        Assert.Contains("\"running\"", reply);
-        Assert.True(sawHeroOnFirstRaf);
-    }
-
-    [Fact]
-    public async Task RebuildAppKeepsCanvasAndInputAttachedWhetherTheRebuildFailsOrSucceeds()
-    {
-        var bridge = new FakeBrowserBridge();
-        var failBuild = false;
-        await using var appHost = new BrowserAppHost(bridge);
-        await appHost.MountAsync(new BrowserAppMountOptions(
-            "main",
-            (host, mode, exec) => failBuild
-                ? throw new InvalidOperationException("simulated compile error")
-                : App.Create(new AppOptions([TransformPlugin.Instance], Host: host, Mode: mode, ExecutorMode: exec)),
-            CanvasSelector: "#main-canvas",
-            Paused: false));
-        appHost.AddWindow("main", "aux", "#aux-canvas");
-        var oldHost = appHost.TryGetHost("main")!;
-
-        failBuild = true;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => appHost.RebuildAppAsync("main"));
-        Assert.Same(oldHost, appHost.TryGetHost("main"));
-        Assert.Equal(["aux", "main"], bridge.AttachedCanvases.Order(StringComparer.Ordinal));
-        Assert.Equal(["aux", "main"], bridge.AttachedInputs.Order(StringComparer.Ordinal));
-        bridge.TriggerCanvasResize("main", 640, 480, 320, 2f, 2.0);
-        Assert.Equal(640u, oldHost.PresentationTargets["main"].Width);
-
-        failBuild = false;
-        await appHost.RebuildAppAsync("main");
-        var newHost = appHost.TryGetHost("main")!;
-        Assert.NotSame(oldHost, newHost);
-        Assert.Equal(["aux", "main"], bridge.AttachedCanvases.Order(StringComparer.Ordinal));
-        Assert.Equal(["aux", "main"], bridge.AttachedInputs.Order(StringComparer.Ordinal));
-        bridge.TriggerCanvasResize("main", 1024, 768, 512, 2f, 2.0);
-        Assert.Equal(1024u, newHost.PresentationTargets["main"].Width);
-        Assert.Equal(["aux", "main"], newHost.PresentationTargets.Keys.Order(StringComparer.Ordinal));
-    }
-
-    [Fact]
-    public async Task RebuildAppSuspendsTheOldFrameLoopAndRestoresItsCanvasConfigurationAndPictureWhenTheRebuildFails()
-    {
-        var bridge = new FakeBrowserBridge();
-        var failBuild = false;
-        App? oldApp = null;
-        var oldFramesDuringBuild = new List<uint>();
-        var postUpdateRuns = 0;
-        var countPostUpdates = new PluginDefinition(
-            "game.post_updates",
-            register: [SystemDefinition.Define("game.post_update", on: CoreSchedules.PostUpdate, run: _ => postUpdateRuns++)]);
-        uint FrameOf(App app) => app.World.GetResourceWords(CoreResources.Time)[2];
-        await using var appHost = new BrowserAppHost(bridge);
-        await appHost.MountAsync(new BrowserAppMountOptions(
-            "main",
-            (host, mode, exec) =>
-            {
-                var app = App.Create(new AppOptions([TransformPlugin.Instance, countPostUpdates], Host: host, Mode: mode, ExecutorMode: exec));
-                var adapter = host.Gpu!.RequestAdapterAsync().GetAwaiter().GetResult()!;
-                host.PresentationTargets["main"].Configure(adapter.RequestDeviceAsync().GetAwaiter().GetResult());
-                if (oldApp is not null)
-                {
-                    var before = FrameOf(oldApp);
-                    bridge.PumpOneFrame(200);
-                    bridge.PumpOneFrame(216);
-                    oldFramesDuringBuild.Add(FrameOf(oldApp) - before);
-                }
-                return failBuild ? throw new InvalidOperationException("simulated late start failure") : app;
-            },
-            CanvasSelector: "#main-canvas",
-            Paused: false));
-        oldApp = appHost.TryGetApp("main")!;
-        Assert.Single(bridge.ConfiguredCanvasDevices);
-
-        failBuild = true;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => appHost.RebuildAppAsync("main"));
-        Assert.Equal([0u], oldFramesDuringBuild);
-        var devices = bridge.ConfiguredCanvasDevices;
-        Assert.Equal(3, devices.Count);
-        Assert.NotEqual(devices[0], devices[1]);
-        Assert.Equal(devices[0], devices[2]);
-        var frame = FrameOf(oldApp);
-        for (var i = 0; i < 4; i++) bridge.PumpOneFrame(300 + i * 16);
-        Assert.True(FrameOf(oldApp) > frame, "the old App's frame loop resumes after a failed rebuild");
-
-        // A paused old App draws its picture once into the restored canvas.
-        ((AppDriver)oldApp.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)!).Pause();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => appHost.RebuildAppAsync("main"));
-        Assert.Equal(5, devices.Count);
-        Assert.Equal(devices[0], devices[4]);
-        frame = FrameOf(oldApp);
-        var postUpdatesBefore = postUpdateRuns;
-        for (var i = 0; i < 4; i++) bridge.PumpOneFrame(400 + i * 16);
-        Assert.Equal(postUpdatesBefore + 1, postUpdateRuns);
-        Assert.Equal(frame, FrameOf(oldApp));
-        Assert.Equal("paused", Assert.Single(appHost.ListApps()).Status);
-
-        failBuild = false;
-        await appHost.RebuildAppAsync("main");
-        Assert.Equal([0u, 0u, 0u], oldFramesDuringBuild);
-        Assert.Equal(6, devices.Count);
-        Assert.NotEqual(devices[0], devices[5]);
-    }
-
-    [Fact]
-    public async Task ContinuouslySteppingGamesDoNotEnterManagedCodeSynchronouslyWhenInputArrives()
-    {
-        var bridge = new FakeBrowserBridge();
-        await using var host = new BrowserAppHost(bridge);
-        await host.MountAsync(new BrowserAppMountOptions("main",
-            (h, mode, exec) => App.Create(new AppOptions([TransformPlugin.Instance], Host: h, Mode: mode, ExecutorMode: exec)),
-            Mode: AppMode.Play, CanvasSelector: "#main"));
-        Assert.Contains("main", bridge.AttachedInputs);
-        Assert.Equal(0, bridge.InputReadyRegistrations);
-        bridge.PumpOneFrame(16);
-        Assert.True(bridge.PendingFrameCount > 0);
-        await host.RebuildAppAsync("main");
-        Assert.Equal(0, bridge.InputReadyRegistrations);
-    }
-
-    [Fact]
-    public async Task IdleEditAppStopsSteppingAndInputOrACanvasResizeWakesItAcrossRebuilds()
-    {
-        var bridge = new FakeBrowserBridge();
-        var steps = 0;
-        var countSteps = new PluginDefinition(
-            "game.steps",
-            register: [SystemDefinition.Define("game.step", on: CoreSchedules.PostUpdate, run: _ => steps++)]);
-        await using var appHost = new BrowserAppHost(bridge);
-        await appHost.MountAsync(new BrowserAppMountOptions(
-            "main",
-            (host, mode, exec) => App.Create(new AppOptions([TransformPlugin.Instance, countSteps], Host: host, Mode: mode, ExecutorMode: exec)),
-            Mode: AppMode.Edit,
-            CanvasSelector: "#main-canvas"));
-
-        void Pump(double startMs)
-        {
-            for (var i = 0; i < 5; i++) bridge.PumpOneFrame(startMs + i * 16);
-        }
-
-        Pump(16);
-        Assert.Equal(1, steps);
-        Assert.Equal(0, bridge.PendingFrameCount);
-
-        bridge.TriggerInputReady("main");
-        Pump(200);
-        Assert.Equal(2, steps);
-        Assert.Equal(0, bridge.PendingFrameCount);
-
-        bridge.TriggerCanvasResize("main", 1024, 768, 512, 2f, 2.0);
-        Pump(400);
-        Assert.Equal(3, steps);
-
-        appHost.AddWindow("main", "aux", "#aux-canvas");
-        Pump(500);
-        Assert.Equal(4, steps);
-
-        await appHost.RebuildAppAsync("main");
-        Pump(600);
-        var afterRebuild = steps;
-        bridge.TriggerInputReady("main");
-        Pump(800);
-        Assert.Equal(afterRebuild + 1, steps);
-        bridge.TriggerCanvasResize("main", 640, 480, 320, 2f, 2.0);
-        Pump(1000);
-        Assert.Equal(afterRebuild + 2, steps);
-        Assert.Equal(0, bridge.PendingFrameCount);
-    }
-
     private sealed class TogglePacing : IFramePacing
     {
         public bool IsReady { get; set; }
@@ -1979,8 +1690,6 @@ public sealed class BrowserHostTests
         private int _nextHandle = 10;
         private readonly Queue<Action<double>> _frames = new();
         public int PendingFrameCount => _frames.Count;
-        private Action<string>? _relayOnMessage;
-        private Action<string>? _relayOnState;
 
         public BrowserEnvironmentInfo Environment { get; set; } = new(false, 4, true, true, 0, 1);
         public BrowserCanvasMetrics CanvasMetrics { get; set; } = new(5, 800, 600, 400, 2f, 2);
@@ -2009,10 +1718,7 @@ public sealed class BrowserHostTests
         public TaskCompletionSource<string> DeviceLostTcs { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<string>? NextAdapter { get; set; }
 
-        public string InputEventsJson { get; set; } = "[]";
-        public bool UseBinaryInput { get; set; }
         public byte[] InputEventsBin { get; set; } = [];
-        public int InputDrainJsonCalls { get; private set; }
         public string? RecentPaste { get; set; }
         public string ClipboardText { get; set; } = string.Empty;
         public bool LastImeActive { get; private set; }
@@ -2026,13 +1732,10 @@ public sealed class BrowserHostTests
         public float LastAudioListenerGain { get; private set; }
 
         public Dictionary<string, BrowserFetchResult> HttpResponses { get; } = new(StringComparer.Ordinal);
-        public bool LastFetchNoStore { get; private set; }
 
         public int ProbeVerdictCode { get; set; }
         public bool ThrowTextTrap { get; set; }
         public List<bool> TextRebuildCalls { get; } = [];
-
-        public List<string> RelaySent { get; } = [];
 
         public void PumpOneFrame(double nowMs)
         {
@@ -2045,20 +1748,13 @@ public sealed class BrowserHostTests
             if (_resizeCallbacks.TryGetValue(windowId, out var cb)) cb(CanvasMetrics);
         }
 
-        public void TriggerRelayState(string state) => _relayOnState?.Invoke(state);
-        public void TriggerRelayMessage(string json) => _relayOnMessage?.Invoke(json);
-
         public BrowserEnvironmentInfo GetEnvironmentInfo() => Environment;
         public double PerfNow() => NowMs;
-        public int RequestAnimationFrame(Action<double> callback)
+        public void RequestAnimationFrame(Action<double> callback)
         {
             _frames.Enqueue(callback);
             OnRequestFrame?.Invoke();
-            return _nextHandle++;
         }
-        public void CancelAnimationFrame(int token) { }
-        public Task<byte[]> EncodePngAsync(int width, int height, byte[] rgbaBytes) =>
-            Task.FromResult(new byte[] { 137, 80, 78, 71 });
 
         public bool GpuHasNavigator() => Environment.HasGpu;
         public string GpuGetPreferredCanvasFormat() => "bgra8unorm";
@@ -2215,35 +1911,10 @@ public sealed class BrowserHostTests
         public string GpuCanvasGetCurrentTexture(int contextHandle) =>
             $$"""{"handle":{{_nextHandle++}},"width":800,"height":600,"format":"bgra8unorm","usage":16}""";
 
-        private readonly Dictionary<string, Action> _inputReadyCallbacks = new(StringComparer.Ordinal);
-        public int InputReadyRegistrations { get; private set; }
-        public void TriggerInputReady(string windowId)
-        {
-            if (_inputReadyCallbacks.TryGetValue(windowId, out var cb)) cb();
-        }
         public void InputAttach(string windowId, string selectorOrId) => AttachedInputs.Add(windowId);
-        public void InputDetach(string windowId)
-        {
-            AttachedInputs.Remove(windowId);
-            _inputReadyCallbacks.Remove(windowId);
-        }
-        public void InputSetReadyCallback(string windowId, Action? onReady)
-        {
-            InputReadyRegistrations++;
-            if (onReady is null) _inputReadyCallbacks.Remove(windowId);
-            else _inputReadyCallbacks[windowId] = onReady;
-        }
-        public string InputDrainJson()
-        {
-            InputDrainJsonCalls++;
-            var json = InputEventsJson;
-            InputEventsJson = "[]";
-            return json;
-        }
+        public void InputDetach(string windowId) => AttachedInputs.Remove(windowId);
         public int InputDrainBin(Span<byte> destination)
         {
-            if (!UseBinaryInput) return int.MinValue;
-            if (InputEventsBin.Length == 0) return 0;
             if (InputEventsBin.Length > destination.Length) return -InputEventsBin.Length;
             InputEventsBin.CopyTo(destination);
             var len = InputEventsBin.Length;
@@ -2324,24 +1995,19 @@ public sealed class BrowserHostTests
         public bool SupportRange { get; set; }
         public List<(string Url, long Start, long End)> RecordedRanges { get; } = [];
 
-        public Task<BrowserFetchResult> FetchAsync(string url, bool noStore, CancellationToken cancellationToken = default)
-        {
-            LastFetchNoStore = noStore;
-            return Task.FromResult(HttpResponses.TryGetValue(url, out var r)
+        public Task<BrowserFetchResult> FetchAsync(string url, CancellationToken cancellationToken = default) =>
+            Task.FromResult(HttpResponses.TryGetValue(url, out var r)
                 ? r
                 : new BrowserFetchResult(404, "Not Found", "text/plain", []));
-        }
 
         public Task<BrowserFetchResult> FetchRangeAsync(
             string url,
             long start,
             long endInclusive,
-            bool noStore = false,
             CancellationToken cancellationToken = default)
         {
-            LastFetchNoStore = noStore;
             if (!SupportRange)
-                return FetchAsync(url, noStore, cancellationToken);
+                return FetchAsync(url, cancellationToken);
             RecordedRanges.Add((url, start, endInclusive));
             if (!HttpResponses.TryGetValue(url, out var r))
                 return Task.FromResult(new BrowserFetchResult(404, "Not Found", "text/plain", []));
@@ -2388,18 +2054,5 @@ public sealed class BrowserHostTests
         }
         public int TextProbeFace(ReadOnlySpan<byte> bytes, int index, int hinting, int testCodePoint) => ProbeVerdictCode;
         public void TextRebuild(bool replay) => TextRebuildCalls.Add(replay);
-
-        public int RelayConnect(string url, Action<string> onMessage, Action<string> onState)
-        {
-            _relayOnMessage = onMessage;
-            _relayOnState = onState;
-            return 1;
-        }
-        public bool RelaySend(int relayId, string json)
-        {
-            RelaySent.Add(json);
-            return true;
-        }
-        public void RelayClose(int relayId) { }
     }
 }

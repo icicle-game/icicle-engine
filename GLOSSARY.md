@@ -42,7 +42,7 @@ App 所在运行环境的适配层，向 App 提供 GPU 入口、线程、呈现
 _Avoid_: Platform, Environment, Target, Backend
 
 **Browser Host**:
-在支持 WebGPU 的浏览器里运行 App 的 Host，是游戏发行的形态。
+在支持 WebGPU 的浏览器里运行 App 的 Host，是游戏发行的形态：一个页面在一个 canvas 上运行一个 App，不对外提供 Inspection Protocol 端点。
 _Avoid_: Web build, Client
 
 **Native Host**:
@@ -259,7 +259,7 @@ _Avoid_: UUID, Name, Persistent id, Entity id
 ### Agent 与工具接口
 
 **Inspection Protocol**:
-外部调用方检查和操作一个运行中 App 的 JSON-RPC 2.0 接口；它本身是 App 上的一个 Plugin，与传输方式无关。CLI、Relay、MCP 适配和 Editor 都只是它的客户端。
+外部调用方检查和操作一个运行中 App 的 JSON-RPC 2.0 接口；它本身是 App 上的一个 Plugin，与传输方式无关。CLI、MCP 适配和 Editor 都只是它的客户端。
 _Avoid_: Remote protocol, BRP, Debug API, Agent API
 
 **Inspection Method**:
@@ -270,12 +270,8 @@ _Avoid_: Tool, Endpoint, Handler, Command（Commands 是 ECS 概念）
 按游标读取的 World 变化记录序列（Entity 的生成与销毁、Component 的增删与改写），供客户端增量同步；订阅只是把它推送给客户端。
 _Avoid_: Event stream, Watch, Diff, Notifications
 
-**Relay**:
-替一个自己不能监听端口的 App（在浏览器页面或 Editor 里）对外提供 Inspection Protocol 端点、并把请求转给它的中转者。
-_Avoid_: Proxy, Bridge, Tunnel, Gateway
-
 **Endpoint File**:
-Project 根目录下的 `.icicle/endpoint.json`：正在运行该 Project 的服务（Editor 或其他 dev server 的 Relay、`icicle serve --http`）在其中写明自己的 Inspection Protocol 端点和它接着的 appId，退出时删除。客户端凭它找到端点，不必知道端口。
+Project 根目录下的 `.icicle/endpoint.json`：正在运行该 Project 的服务（Editor、`icicle desktop`、`icicle serve --http`）在其中写明自己的 Inspection Protocol 端点和它接着的 appId，退出时删除。客户端凭它找到端点，不必知道端口。
 _Avoid_: Port file, Lock file, Discovery file
 
 **Host Method**:
