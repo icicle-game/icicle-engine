@@ -1,3 +1,4 @@
+using System.Text;
 using Icicle.Audio;
 using Icicle.Core;
 using Icicle.Importers;
@@ -8,28 +9,42 @@ using Icicle.UI;
 
 namespace Icicle.Cli;
 
-/// <summary>Default engine plugin bundles supplied by CLI commands.</summary>
+/// <summary>The engine Plugins a Game gets beside its own: every App a command opens, and a published Game.</summary>
 public static class CliEnginePlugins
 {
-    /// <summary>Full engine runtime plugin bundle (all members removable via <c>--without</c>).</summary>
-    public static IReadOnlyList<PluginRef> Default { get; } =
+    /// <param name="Expression">How the generated entry point of a published Game names the Plugin.</param>
+    /// <param name="Linked">Whether a published Game with these features carries the Plugin.</param>
+    private sealed record EnginePlugin(PluginRef Plugin, string Expression, Func<PublishFeatures, bool> Linked);
+
+    private static readonly EnginePlugin[] All =
     [
-        RenderPlugins.Default,
-        new PluginGroup(
-            "icicle.cli.defaults",
-            [
-                ImportersPlugin.Instance,
-                AudioPlugin.Instance,
-                PhysicsPlugin.Instance,
-                JoltPhysicsPlugin.Instance,
-                UiPlugin.Plugin,
-            ]),
+        new(RenderPlugins.Default, "RenderPlugins.Default", static _ => true),
+        new(ImportersPlugin.Instance, "ImportersPlugin.Instance", static features => features.Importers),
+        new(AudioPlugin.Instance, "AudioPlugin.Instance", static features => features.Audio),
+        new(PhysicsPlugin.Instance, "PhysicsPlugin.Instance", static features => features.Physics),
+        new(JoltPhysicsPlugin.Instance, "JoltPhysicsPlugin.Instance", static features => features.Physics),
+        new(UiPlugin.Plugin, "UiPlugin.Plugin", static features => features.Ui),
     ];
 
-    /// <summary>Lightweight offline plugin list for <c>bake</c> and <c>ids</c> (registers importers without starting a GPU).</summary>
+    /// <summary>All of them; <c>--without</c> leaves one out.</summary>
+    public static IReadOnlyList<PluginRef> Default { get; } = Array.ConvertAll(All, static plugin => plugin.Plugin);
+
+    /// <summary>The Plugins that read a Project's Assets, for commands that start no GPU.</summary>
     public static IReadOnlyList<PluginRef> OfflineAssets { get; } =
     [
         ImportersPlugin.Instance,
         AudioPlugin.Instance,
     ];
+
+    /// <summary>The list items a published Game's generated entry point names its engine Plugins with.</summary>
+    internal static string PublishedLines(PublishFeatures features, string indent)
+    {
+        var lines = new StringBuilder();
+        foreach (var plugin in All)
+        {
+            if (plugin.Linked(features))
+                lines.Append(indent).Append(plugin.Expression).Append(",\n");
+        }
+        return lines.ToString();
+    }
 }

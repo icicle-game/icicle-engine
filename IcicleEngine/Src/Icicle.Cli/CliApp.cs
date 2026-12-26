@@ -37,12 +37,16 @@ public sealed record CliAppOptions
     public HttpClient? HttpClient { get; init; }
     public IDesktopNativeAddon? DesktopAddon { get; init; }
     public IGpu? Gpu { get; init; }
-    /// <summary>Override default runtime engine plugins injected into <c>run</c>, <c>serve</c>, and <c>desktop</c>.</summary>
-    public IReadOnlyList<PluginRef>? RuntimePlugins { get; init; }
-    /// <summary>Override offline asset plugins injected into <c>bake</c>, <c>ids</c>, and <c>publish</c>.</summary>
-    public IReadOnlyList<PluginRef>? OfflineAssetPlugins { get; init; }
+    /// <summary>The engine Plugins every Game App a command opens gets.</summary>
+    public IReadOnlyList<PluginRef> RuntimePlugins { get; init; } = CliEnginePlugins.Default;
+    /// <summary>The Plugins <c>bake</c>, <c>ids</c>, <c>patch</c> and <c>publish</c> read a Project's Assets with.</summary>
+    public IReadOnlyList<PluginRef> OfflineAssetPlugins { get; init; } = CliEnginePlugins.OfflineAssets;
     /// <summary>Optional override host wrapper; defaults to passing <see cref="NativeHost"/> directly.</summary>
     public Func<NativeHost, IHost>? WrapHost { get; init; }
+
+    /// <summary>Adds what every Game App a command opens gets: the engine Plugins, the GPU and the host wrapper.</summary>
+    internal AppLaunchInputs Equip(AppLaunchInputs launch) =>
+        launch with { ExtraPlugins = RuntimePlugins, WrapHost = WrapHost, Gpu = Gpu };
 }
 
 /// <summary>Command dispatcher implementing the <c>icicle</c> CLI.</summary>
@@ -209,12 +213,7 @@ public static class CliApp
 
             var runOpts = parsed.Options with
             {
-                Launch = parsed.Options.Launch with
-                {
-                    ExtraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default,
-                    WrapHost = opts.WrapHost,
-                    Gpu = opts.Gpu,
-                },
+                Launch = opts.Equip(parsed.Options.Launch),
                 Log = logWriter ?? io.Stderr,
             };
 
@@ -244,55 +243,25 @@ public static class CliApp
         CancellationToken ct)
     {
         var parsed = Launch.ParseServe(args);
-        HttpServing? httpServer = null;
-        var launch = parsed.App with
+        await using var serving = await InspectionTransport.ServeInProcessAsync(new NativeAppHostOptions
         {
-            ExtraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default,
-            WrapHost = opts.WrapHost,
-            Gpu = opts.Gpu,
-        };
-
-        var appThread = new HeadlessAppThread();
-        await using var appHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
-        {
-            Launch = launch,
+            Launch = opts.Equip(parsed.App),
             ReadOnly = parsed.ReadOnly,
-            Paused = true,
-            RequestFrame = appThread.RunFrame,
-            OnAppsChanged = () => httpServer?.AppsChanged(),
-        }, ct).ConfigureAwait(false);
-        appThread.Start();
+        }, cancellationToken: ct).ConfigureAwait(false);
 
-        try
-        {
-            if (parsed.Http is not null)
-            {
-                httpServer = await InspectionTransport.ServeHttpAsync(appHost, parsed.Http, appThread.Serve, ct).ConfigureAwait(false);
-                try
-                {
-                    await WriteServingInfoAsync(io.Stderr, "Serving at", httpServer.Url).ConfigureAwait(false);
-                    await WaitForCancellationOrCloseAsync(httpServer.Closed, ct).ConfigureAwait(false);
-                }
-                finally
-                {
-                    await httpServer.CloseAsync().ConfigureAwait(false);
-                }
-                return 0;
-            }
+        if (parsed.Http is null)
+            await serving.ServeStdioLinesAsync(io.EffectiveStdin, io.Stdout, ct).ConfigureAwait(false);
+        else
+            await ServeHttpUntilClosedAsync(serving, parsed.Http, io, ct).ConfigureAwait(false);
+        return 0;
+    }
 
-            await InspectionTransport.ServeStdioLinesAsync(
-                appHost,
-                io.EffectiveStdin,
-                io.Stdout,
-                appThread.Serve,
-                parsed.ReadOnly,
-                ct).ConfigureAwait(false);
-            return 0;
-        }
-        finally
-        {
-            await appThread.StopAsync().ConfigureAwait(false);
-        }
+    /// <summary>Serves over HTTP, names the address on stderr, and returns once the server closes or the command is cancelled.</summary>
+    internal static async Task ServeHttpUntilClosedAsync(InProcessServing serving, HttpServeOptions http, CliIo io, CancellationToken ct)
+    {
+        var server = await serving.ServeHttpAsync(http, ct).ConfigureAwait(false);
+        await WriteServingInfoAsync(io.Stderr, "Serving at", server.Url).ConfigureAwait(false);
+        await WaitForCancellationOrCloseAsync(server.Closed, ct).ConfigureAwait(false);
     }
 
     private static async Task<int> RpcCommandAsync(
@@ -357,75 +326,33 @@ public static class CliApp
         CancellationToken ct)
     {
         var bag = CliFlagParser.ParseArgs(args, Launch.SchemaFlags);
-        var appFlags = Launch.ParseAppFlags(bag);
-        var target = Launch.GameOf(bag.Positionals);
+        var launch = opts.Equip(LaunchFlags.ParseStart(bag, Launch.GameOf(bag.Positionals)));
         var outFile = bag.GetString("out");
 
-        LoadedGameRevision? loaded = null;
-        try
+        await using var built = await OpenedLaunch.BuildAsync(launch, ct).ConfigureAwait(false);
+        var app = built.App;
+        var handler = (app.Inspection ?? new InspectionServer(app)).CreateHandler(new InspectionServeOptions(ReadOnly: true));
+        var client = new ProtocolClient(handler);
+        var registry = await client.CallAsync("registry.schema", null, ct).ConfigureAwait(false);
+        var scene = await client.CallAsync("scene.schema", null, ct).ConfigureAwait(false);
+        var rpc = await client.CallAsync("rpc.discover", null, ct).ConfigureAwait(false);
+
+        var payload = new JsonObject
         {
-            var project = await GameLoader.OpenProjectAsync(target, baked: false, ct).ConfigureAwait(false);
-            GameSource source;
-            string? hostRoot;
-            if (project is not null)
-            {
-                source = GameSource.Of(project, await project.GetGamePathAsync().ConfigureAwait(false));
-                hostRoot = project.Root;
-            }
-            else
-            {
-                var full = Path.GetFullPath(target);
-                if (!File.Exists(full))
-                    throw CliFlagParser.UsageError($"Cannot load the Game \"{target}\": path does not exist.");
-                source = GameSource.OfFile(full);
-                hostRoot = Path.GetDirectoryName(full);
-            }
-
-            loaded = GameLoader.LoadFromSource(source);
-            var plugins = new List<PluginRef>
-            {
-                InspectionPlugin.Instance,
-                PluginRef.From(loaded.Plugin),
-            };
-            if (opts.RuntimePlugins is { Count: > 0 } extras)
-                plugins.AddRange(extras);
-
-            // Build the App without calling StartAsync so no plugin touches a GPU.
-            await using var app = App.Create(new AppOptions(
-                plugins,
-                Host: new NativeHost(new NativeHostOptions { Root = hostRoot }),
-                ExecutorMode: ExecutorMode.Single,
-                Mode: appFlags.Mode ?? AppMode.Play,
-                Without: appFlags.Without,
-                Configure: appFlags.Configure));
-
-            var handler = (app.Inspection ?? new InspectionServer(app)).CreateHandler(new InspectionServeOptions(ReadOnly: true));
-            var client = new ProtocolClient(handler);
-            var registry = await client.CallAsync("registry.schema", null, ct).ConfigureAwait(false);
-            var scene = await client.CallAsync("scene.schema", null, ct).ConfigureAwait(false);
-            var rpc = await client.CallAsync("rpc.discover", null, ct).ConfigureAwait(false);
-
-            var payload = new JsonObject
-            {
-                ["registry"] = registry?.DeepClone(),
-                ["scene"] = scene?.DeepClone(),
-                ["rpc"] = rpc?.DeepClone(),
-            };
-            var json = $"{JsonUtil.ToCompactJson(payload)}\n";
-            if (outFile is not null)
-            {
-                await AtomicFile.WriteWholeAsync(Path.GetFullPath(outFile), Utf8NoBom.GetBytes(json), ct).ConfigureAwait(false);
-            }
-            else
-            {
-                await io.Stdout.WriteAsync(json).ConfigureAwait(false);
-            }
-            return 0;
-        }
-        finally
+            ["registry"] = registry?.DeepClone(),
+            ["scene"] = scene?.DeepClone(),
+            ["rpc"] = rpc?.DeepClone(),
+        };
+        var json = $"{JsonUtil.ToCompactJson(payload)}\n";
+        if (outFile is not null)
         {
-            loaded?.Unload();
+            await AtomicFile.WriteWholeAsync(Path.GetFullPath(outFile), Utf8NoBom.GetBytes(json), ct).ConfigureAwait(false);
         }
+        else
+        {
+            await io.Stdout.WriteAsync(json).ConfigureAwait(false);
+        }
+        return 0;
     }
 
     private static async Task<int> DiffCommandAsync(
@@ -443,7 +370,7 @@ public static class CliApp
 
         var a = bag.Positionals[0];
         var b = bag.Positionals[1];
-        var extraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default;
+        var extraPlugins = opts.RuntimePlugins;
         var wrapHost = opts.WrapHost;
 
         if (Directory.Exists(a) && Directory.Exists(b))
@@ -571,7 +498,7 @@ public static class CliApp
         var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
         var outDir = bag.GetString("out") ?? Path.Combine(dir, "dist");
         var buildTimestamp = ParseOptionalTimestamp(bag.GetString("timestamp"));
-        var extraPlugins = opts.OfflineAssetPlugins ?? CliEnginePlugins.OfflineAssets;
+        var extraPlugins = opts.OfflineAssetPlugins;
         var result = await ProjectBaker.BakeAsync(dir, outDir, extraPlugins, cancellationToken: ct, buildTimestamp: buildTimestamp).ConfigureAwait(false);
         if (result.Problems.Count > 0)
         {
@@ -629,7 +556,7 @@ public static class CliApp
             IncludeFonts = bag.GetBool("include-fonts"),
             RepoRoot = opts.RepoRoot,
             NativeBuildDir = opts.NativeBuildDir,
-            ExtraPlugins = opts.OfflineAssetPlugins ?? CliEnginePlugins.OfflineAssets,
+            ExtraPlugins = opts.OfflineAssetPlugins,
             RunProcess = opts.ProcessRunner,
         }, ct).ConfigureAwait(false);
 
@@ -665,7 +592,7 @@ public static class CliApp
             AssetsOnly = bag.GetBool("assets-only"),
             IncludeFonts = bag.GetBool("include-fonts"),
             RepoRoot = opts.RepoRoot,
-            ExtraPlugins = opts.OfflineAssetPlugins ?? CliEnginePlugins.OfflineAssets,
+            ExtraPlugins = opts.OfflineAssetPlugins,
             RunProcess = opts.ProcessRunner,
         }, ct).ConfigureAwait(false);
 
@@ -706,7 +633,7 @@ public static class CliApp
         if (selected > 1)
             throw CliFlagParser.UsageError("Give one of --list, --check and --fix.");
 
-        var extraPlugins = opts.OfflineAssetPlugins ?? CliEnginePlugins.OfflineAssets;
+        var extraPlugins = opts.OfflineAssetPlugins;
         if (isList)
         {
             var items = await ProjectIds.ListAssetIdsAsync(dir, extraPlugins: extraPlugins, cancellationToken: ct).ConfigureAwait(false);
@@ -778,12 +705,6 @@ public static class CliApp
         CancellationToken ct)
     {
         var parsed = Launch.ParseDesktop(args);
-        var launch = parsed.App with
-        {
-            ExtraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default,
-            WrapHost = opts.WrapHost,
-            Gpu = opts.Gpu,
-        };
 
         var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
         {
@@ -796,7 +717,7 @@ public static class CliApp
             OnListening = url => _ = WriteServingInfoAsync(io.Stderr, "Desktop inspection at", url),
             Host = new DesktopAppHostOptions
             {
-                App = launch,
+                App = opts.Equip(parsed.App),
                 FixedDt = parsed.Window.FixedDt,
                 Upscaler = parsed.Window.Upscaler ?? "auto",
                 Addon = opts.DesktopAddon,
@@ -872,7 +793,7 @@ public static class CliApp
         await stderr.FlushAsync().ConfigureAwait(false);
     }
 
-    internal static async Task WaitForCancellationOrCloseAsync(Task closed, CancellationToken ct)
+    private static async Task WaitForCancellationOrCloseAsync(Task closed, CancellationToken ct)
     {
         if (!ct.CanBeCanceled)
         {
@@ -937,7 +858,7 @@ public static class CliApp
     private static Task<int> McpCommandAsync(
         IReadOnlyList<string> args,
         CliIo io,
-        CliAppOptions _,
+        CliAppOptions opts,
         CancellationToken ct) =>
-        McpCli.RunAsync(args, io.EffectiveStdin, io.Stdout, io.Stderr, ct);
+        McpCli.RunAsync(args, io.EffectiveStdin, io.Stdout, io.Stderr, opts.Equip, ct);
 }

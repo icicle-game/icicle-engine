@@ -343,20 +343,22 @@ public sealed class McpTests : IDisposable
             return JsonUtil.ToCompactJson(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result });
         };
 
-        var server = new McpServer(new ProtocolClient(send), new McpServerOptions { ReadOnly = true });
-        await server.HandleMessageAsync("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"icicle_call","arguments":{"method":"demo.fast"}}}""");
-        await server.HandleMessageAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"icicle_call","arguments":{"method":"demo.fast"}}}""");
+        // The calls below reach the App named play, so its methods decide what may run at the same time.
+        var main = EchoClient(static _ => new JsonObject { ["methods"] = new JsonArray() });
+        var server = new McpServer(main, new McpServerOptions { ReadOnly = true, ConnectApp = _ => new ProtocolClient(send) });
+        await server.HandleMessageAsync("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"icicle_call","arguments":{"appId":"play","method":"demo.fast"}}}""");
+        await server.HandleMessageAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"icicle_call","arguments":{"appId":"play","method":"demo.fast"}}}""");
         Assert.Equal(1, Volatile.Read(ref discoverCalls));
 
         server.InvalidateDiscoverCache();
-        await server.HandleMessageAsync("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"icicle_call","arguments":{"method":"demo.fast"}}}""");
+        await server.HandleMessageAsync("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"icicle_call","arguments":{"appId":"play","method":"demo.fast"}}}""");
         Assert.Equal(2, Volatile.Read(ref discoverCalls));
 
         // Concurrent read-only stdio dispatch: demo.fast completes while demo.slow is blocked.
         var ndjson = string.Join("\n",
         [
-            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"icicle_call","arguments":{"method":"demo.slow"}}}""",
-            """{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"icicle_call","arguments":{"method":"demo.fast"}}}""",
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"icicle_call","arguments":{"appId":"play","method":"demo.slow"}}}""",
+            """{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"icicle_call","arguments":{"appId":"play","method":"demo.fast"}}}""",
         ]);
         using var reader = new StringReader(ndjson);
         var sb = new StringBuilder();
@@ -541,7 +543,7 @@ public sealed class McpTests : IDisposable
         var session = await StartPipeSessionAsync(new McpOptions
         {
             Project = gameFile,
-            App = new McpAppInputs { GamePlugin = new PluginDefinition("game.shot", requires: [MakeFakeRenderPlugin()]) },
+            App = new AppLaunchInputs { GamePlugin = new PluginDefinition("game.shot", requires: [MakeFakeRenderPlugin()]) },
         });
         await using (session.Handle)
         {
@@ -782,6 +784,52 @@ public sealed class McpTests : IDisposable
     }
 
     [Fact]
+    public async Task AReadOnlySessionJudgesACallByTheMethodsTheAppHasNow()
+    {
+        var instance = "first";
+        var methods = new Dictionary<string, string> { ["demo.peek"] = "read", ["demo.turns"] = "read" };
+        var reached = new List<string>();
+        var server = new McpServer(
+            EchoClient(req =>
+            {
+                var method = req["method"]!.GetValue<string>();
+                if (method == "app.info")
+                    return new JsonObject { ["instance"] = instance };
+                if (method == "rpc.discover")
+                {
+                    return new JsonObject
+                    {
+                        ["methods"] = new JsonArray([.. methods.Select(static m => (JsonNode?)new JsonObject { ["name"] = m.Key, ["x-icicle-effect"] = m.Value })]),
+                    };
+                }
+                reached.Add(method);
+                return new JsonObject();
+            }),
+            new McpServerOptions { ReadOnly = true });
+        async Task<string?> RefusalAsync(string method)
+        {
+            var result = await CallToolAsync(server, "icicle_call", new JsonObject { ["method"] = method });
+            return result["isError"] is null ? null : TextJsonOf(result)!["kind"]!.GetValue<string>();
+        }
+
+        Assert.Null(await RefusalAsync("demo.turns"));
+        Assert.Equal(IcicleErrorCodes.MethodNotFound, await RefusalAsync("demo.added"));
+
+        // A method the cached list lacks is looked up again, whatever its effect turns out to be.
+        methods["demo.added"] = "write";
+        Assert.Equal(IcicleErrorCodes.Forbidden, await RefusalAsync("demo.added"));
+        methods["demo.later"] = "read";
+        Assert.Null(await RefusalAsync("demo.later"));
+
+        // A rebuilt App is another instance, and its methods are asked for anew.
+        instance = "second";
+        methods["demo.turns"] = "write";
+        Assert.Equal(IcicleErrorCodes.Forbidden, await RefusalAsync("demo.turns"));
+        Assert.Null(await RefusalAsync("demo.peek"));
+        Assert.Equal(["demo.turns", "demo.later", "demo.peek"], reached);
+    }
+
+    [Fact]
     public async Task ReadOnly_BlocksWritesControlWriteParamsAndRunStepsLocally()
     {
         var projDir = CreateProbeCsProject("ro-proj");
@@ -845,10 +893,11 @@ public sealed class McpTests : IDisposable
         Assert.Null(shot["isError"]);
         Assert.Equal(".icicle/out/readonly.png", shot["structuredContent"]!["path"]!.GetValue<string>());
 
-        // Unknown method passes through so App returns icicle.method_not_found with candidates.
+        // An unknown method is refused with the names it may have meant.
         var unknown = await CallToolAsync(server, "icicle_call", new JsonObject { ["method"] = "app.inf" });
         Assert.True(unknown["isError"]!.GetValue<bool>());
         Assert.Equal(IcicleErrorCodes.MethodNotFound, TextJsonOf(unknown)!["kind"]!.GetValue<string>());
+        Assert.Contains("app.info", TextJsonOf(unknown)!["candidates"]!.AsArray().Select(static c => c!.GetValue<string>()));
 
         // Targeted appId also enforces read-only.
         var targetedWrite = await CallToolAsync(server, "icicle_call", new JsonObject
@@ -1049,7 +1098,7 @@ public sealed class McpTests : IDisposable
     }
 
     [Fact]
-    public void Cli_ParseArgs_ParsesAllFlagsAndRepeatableOptions()
+    public void Cli_ParseArgs_ParsesItsOwnFlagsBesideTheAppFlags()
     {
         var opts = McpCli.ParseArgs(
         [
@@ -1058,40 +1107,17 @@ public sealed class McpTests : IDisposable
             "--read-only",
             "--timeout", "2500",
             "--mode", "edit",
-            "--without", "icicle.audio",
-            "--without=icicle.physics",
             "--config", "game.a={\"k\":1}",
             "--config=game.b={\"flag\":true}",
-            "--scene", "assets/level.scene",
-            "--assets", "custom-assets",
-            "--seed", "42",
-            "--executor", "auto",
-            "--threads", "4",
-            "--adapter", "hardware",
         ]);
 
         Assert.Equal("my-proj", opts.Project);
         Assert.Equal("auto/editor", opts.Url);
         Assert.True(opts.ReadOnly);
         Assert.Equal(TimeSpan.FromMilliseconds(2500), opts.Timeout);
-        Assert.NotNull(opts.App);
+        Assert.Equal("my-proj", opts.App!.GamePath);
         Assert.Equal(AppMode.Edit, opts.App.Mode);
-        Assert.Equal(["icicle.audio", "icicle.physics"], opts.App.Without);
-        Assert.Equal(1, opts.App.Configure!["game.a"]["k"]!.GetValue<int>());
-        Assert.True(opts.App.Configure["game.b"]["flag"]!.GetValue<bool>());
-        Assert.Equal("assets/level.scene", opts.App.ScenePath);
-        Assert.Equal("custom-assets", opts.App.AssetsDir);
-        Assert.Equal(42u, opts.App.Seed);
-        Assert.Equal(ExecutorMode.Auto, opts.App.ExecutorMode);
-        Assert.Equal(4, opts.App.Threads);
-        Assert.Equal(GpuAdapterPreference.Hardware, opts.App.GpuAdapter);
-
-        // threads > 1 picks Parallel when --executor is omitted.
-        var threaded = McpCli.ParseArgs(["my-proj", "--threads", "2"]);
-        Assert.Equal(ExecutorMode.Parallel, threaded.App!.ExecutorMode);
-
-        // Legacy <module>#<export> executor syntax is rejected.
-        Assert.Throws<IcicleError>(() => McpCli.ParseArgs(["my-proj", "--executor", "./exec.dll#Create"]));
+        Assert.Equal(["game.a", "game.b"], opts.App.Configure!.Keys.Order(StringComparer.Ordinal));
 
         // --url alone without project or startFlags is valid.
         var urlOnly = McpCli.ParseArgs(["--url", "http://127.0.0.1:15710/__icicle/rpc", "--read-only"]);
