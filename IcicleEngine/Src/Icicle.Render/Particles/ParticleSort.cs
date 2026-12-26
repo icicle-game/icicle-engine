@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
+using Icicle.Render.Features;
 using Icicle.Render.Shaders;
 
 namespace Icicle.Render.Particles;
@@ -45,7 +46,6 @@ public sealed class ParticleBitonicSorter : IDisposable
     private const int SortViewBytes = 48;
     private const int BatchDescWords = 8;
     private const int IndirectWords = 4;
-    private const uint MaxGridX = 32768;
 
     private const string SortCommonWesl = """
         struct SortViewUniform {
@@ -384,7 +384,7 @@ public sealed class ParticleBitonicSorter : IDisposable
 
     internal enum StepKind { Init, Global, LocalMerge }
 
-    internal readonly record struct StepDispatch(StepKind Kind, int StepSlot, uint X, uint Y);
+    internal readonly record struct StepDispatch(StepKind Kind, int StepSlot, Workgroups Work);
 
     internal sealed record SortPlan(
         List<PlannedSortBatch> Batches,
@@ -571,9 +571,7 @@ public sealed class ParticleBitonicSorter : IDisposable
         var stepRecords = new List<StepRecord>();
         void PushStep(StepKind kind, uint workgroups, StepRecord rec)
         {
-            // Fold into 2-D to stay under the 65535 workgroups-per-dimension limit; shaders linearize it back.
-            var x = Math.Min(workgroups, MaxGridX);
-            dispatches.Add(new StepDispatch(kind, stepRecords.Count, x, (workgroups + x - 1) / x));
+            dispatches.Add(new StepDispatch(kind, stepRecords.Count, Workgroups.Folded(workgroups)));
             stepRecords.Add(rec);
         }
 
@@ -699,7 +697,7 @@ public sealed class ParticleBitonicSorter : IDisposable
                 var eBuf = res.Buffer(sortEntriesBuf);
                 var indBuf = res.Buffer(sortIndirectBuf);
 
-                using var prepareBg0 = device.CreateBindGroup(new GpuBindGroupDescriptor
+                var prepareBg0 = res.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Label = "icicle.particles.sort.prepare.bg0",
                     Layout = _prepareGroup0Layout,
@@ -711,8 +709,8 @@ public sealed class ParticleBitonicSorter : IDisposable
                         GpuBindGroupEntry.FromBuffer(3, rBuf),
                         GpuBindGroupEntry.FromBuffer(4, indBuf),
                     ],
-                });
-                using var initBg0 = device.CreateBindGroup(new GpuBindGroupDescriptor
+                }));
+                var initBg0 = res.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Label = "icicle.particles.sort.init.bg0",
                     Layout = _initGroup0Layout,
@@ -726,19 +724,19 @@ public sealed class ParticleBitonicSorter : IDisposable
                         GpuBindGroupEntry.FromBuffer(5, rBuf),
                         GpuBindGroupEntry.FromBuffer(6, eBuf),
                     ],
-                });
-                using var mergeBg0 = device.CreateBindGroup(new GpuBindGroupDescriptor
+                }));
+                var mergeBg0 = res.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Label = "icicle.particles.sort.merge.bg0",
                     Layout = _mergeGroup0Layout,
                     Entries = [GpuBindGroupEntry.FromBuffer(0, eBuf), GpuBindGroupEntry.FromBuffer(1, rBuf)],
-                });
-                using var stepBg1 = device.CreateBindGroup(new GpuBindGroupDescriptor
+                }));
+                var stepBg1 = res.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Label = "icicle.particles.sort.step.bg1",
                     Layout = _stepGroup1Layout,
                     Entries = [GpuBindGroupEntry.FromBuffer(0, sBuf, 0, 32)],
-                });
+                }));
 
                 pass.SetPipeline(pPrep);
                 pass.SetBindGroup(0, prepareBg0);
@@ -769,7 +767,7 @@ public sealed class ParticleBitonicSorter : IDisposable
                     }
                     dyn[0] = (uint)(d.StepSlot * SortStepStride);
                     pass.SetBindGroup(1, stepBg1, dyn);
-                    pass.DispatchWorkgroups(d.X, d.Y);
+                    pass.DispatchWorkgroups(d.Work.X, d.Work.Y);
                 }
             });
 

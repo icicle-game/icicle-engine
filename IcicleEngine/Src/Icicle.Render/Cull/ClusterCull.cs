@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
+using Icicle.Render.Features;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
 using Icicle.Render.Shaders;
@@ -1054,101 +1055,49 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         var visible = graph.CreateBuffer(PublishedResources.VisibleClusters, new GraphBufferDescriptor(visibleBytes));
         var instanceCount = _instances.Length;
         var bucketCount = frame.BucketCount;
-        var device = _session.Device;
+        var empty = instanceCount == 0 || bucketCount == 0;
 
-        graph.ComputePass(
-            "cull_instances",
-            new PassDeclaration
+        var resetItems = (uint)Math.Max(bucketCount * 2, feedbackPages);
+        ComputeStage reset = new(_resetPipe, new(Math.Max(1u, (resetItems + 63u) / 64u)));
+        ComputePass.Add(graph, new ComputePassSpec
+        {
+            Name = "cull_instances",
+            Stages = empty
+                ? [reset]
+                : [reset, new(_instPipe, new(((uint)instanceCount + 63u) / 64u)), new(_prep1Pipe, new(1))],
+            Layout = _stageALayout,
+            Bindings = new Dictionary<uint, PassBinding>
             {
-                Reads =
-                [
-                    GraphAccess.Read(cullUniforms, GraphBufferUsage.Uniform),
-                    GraphAccess.Read(frame.InstanceBuffer, GraphBufferUsage.Storage),
-                    GraphAccess.Read(bases, GraphBufferUsage.Storage),
-                    GraphAccess.Read(prevWorlds, GraphBufferUsage.Storage),
-                    GraphAccess.Read(hzbHist.Previous, GraphTextureUsage.Sampled),
-                ],
-                Writes =
-                [
-                    GraphAccess.Write(draws, GraphBufferUsage.Storage),
-                    GraphAccess.Write(cullWork, GraphBufferUsage.Storage),
-                    GraphAccess.Write(cullDispatch, GraphBufferUsage.Storage),
-                ],
+                [0] = GraphAccess.Read(cullUniforms, GraphBufferUsage.Uniform),
+                [1] = GraphAccess.Read(frame.InstanceBuffer, GraphBufferUsage.Storage),
+                [2] = GraphAccess.Read(bases, GraphBufferUsage.Storage),
+                [3] = GraphAccess.Write(draws, GraphBufferUsage.Storage),
+                [4] = GraphAccess.Write(cullWork, GraphBufferUsage.Storage),
+                [5] = GraphAccess.Write(cullDispatch, GraphBufferUsage.Storage),
+                [6] = GraphAccess.Read(prevWorlds, GraphBufferUsage.Storage),
+                [7] = GraphAccess.Read(hzbHist.Previous, GraphTextureUsage.Sampled),
             },
-            (pass, r) =>
-            {
-                if (_resetPipe.Pipeline is null || _instPipe.Pipeline is null || _prep1Pipe.Pipeline is null) return;
-                var bg = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
-                {
-                    Layout = _stageALayout,
-                    Entries =
-                    [
-                        GpuBindGroupEntry.FromBuffer(0, r.Buffer(cullUniforms)),
-                        GpuBindGroupEntry.FromBuffer(1, r.Buffer(frame.InstanceBuffer)),
-                        GpuBindGroupEntry.FromBuffer(2, r.Buffer(bases)),
-                        GpuBindGroupEntry.FromBuffer(3, r.Buffer(draws)),
-                        GpuBindGroupEntry.FromBuffer(4, r.Buffer(cullWork)),
-                        GpuBindGroupEntry.FromBuffer(5, r.Buffer(cullDispatch)),
-                        GpuBindGroupEntry.FromBuffer(6, r.Buffer(prevWorlds)),
-                        GpuBindGroupEntry.FromTextureView(7, r.Texture(hzbHist.Previous).CreateView()),
-                    ],
-                }));
-                pass.SetBindGroup(0, bg);
-                pass.SetPipeline(_resetPipe.Pipeline);
-                var resetItems = (uint)Math.Max(bucketCount * 2, feedbackPages);
-                pass.DispatchWorkgroups(Math.Max(1u, (resetItems + 63u) / 64u));
-                if (instanceCount == 0 || bucketCount == 0) return;
-                pass.SetPipeline(_instPipe.Pipeline);
-                pass.DispatchWorkgroups(((uint)instanceCount + 63u) / 64u);
-                pass.SetPipeline(_prep1Pipe.Pipeline);
-                pass.DispatchWorkgroups(1);
-            });
+        });
 
-        graph.ComputePass(
-            "cull_pass1",
-            new PassDeclaration
+        ComputePass.Add(graph, new ComputePassSpec
+        {
+            Name = "cull_pass1",
+            Stages = empty ? [] : [new(_pass1Pipe, Workgroups.From(cullDispatch))],
+            Layout = _pass1Layout,
+            Bindings = new Dictionary<uint, PassBinding>
             {
-                Reads =
-                [
-                    GraphAccess.Read(cullUniforms, GraphBufferUsage.Uniform),
-                    GraphAccess.Read(frame.GeometryBuffer, GraphBufferUsage.Storage),
-                    GraphAccess.Read(frame.InstanceBuffer, GraphBufferUsage.Storage),
-                    GraphAccess.Read(prevWorlds, GraphBufferUsage.Storage),
-                    GraphAccess.Read(frame.MaterialBuffer, GraphBufferUsage.Storage),
-                    GraphAccess.Read(bases, GraphBufferUsage.Storage),
-                    GraphAccess.Read(hzbHist.Previous, GraphTextureUsage.Sampled),
-                    GraphAccess.Read(cullDispatch, GraphBufferUsage.Indirect),
-                ],
-                Writes =
-                [
-                    GraphAccess.Write(draws, GraphBufferUsage.Storage),
-                    GraphAccess.Write(visible, GraphBufferUsage.Storage),
-                    GraphAccess.Write(cullWork, GraphBufferUsage.Storage),
-                ],
+                [0] = GraphAccess.Read(cullUniforms, GraphBufferUsage.Uniform),
+                [1] = GraphAccess.Read(frame.GeometryBuffer, GraphBufferUsage.Storage),
+                [2] = GraphAccess.Read(frame.InstanceBuffer, GraphBufferUsage.Storage),
+                [3] = GraphAccess.Read(prevWorlds, GraphBufferUsage.Storage),
+                [4] = GraphAccess.Read(frame.MaterialBuffer, GraphBufferUsage.Storage),
+                [5] = GraphAccess.Read(bases, GraphBufferUsage.Storage),
+                [6] = GraphAccess.Write(draws, GraphBufferUsage.Storage),
+                [7] = GraphAccess.Write(visible, GraphBufferUsage.Storage),
+                [8] = GraphAccess.Write(cullWork, GraphBufferUsage.Storage),
+                [9] = GraphAccess.Read(hzbHist.Previous, GraphTextureUsage.Sampled),
             },
-            (pass, r) =>
-            {
-                if (_pass1Pipe.Pipeline is null || instanceCount == 0 || bucketCount == 0) return;
-                pass.SetPipeline(_pass1Pipe.Pipeline);
-                pass.SetBindGroup(0, r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
-                {
-                    Layout = _pass1Layout,
-                    Entries =
-                    [
-                        GpuBindGroupEntry.FromBuffer(0, r.Buffer(cullUniforms)),
-                        GpuBindGroupEntry.FromBuffer(1, r.Buffer(frame.GeometryBuffer)),
-                        GpuBindGroupEntry.FromBuffer(2, r.Buffer(frame.InstanceBuffer)),
-                        GpuBindGroupEntry.FromBuffer(3, r.Buffer(prevWorlds)),
-                        GpuBindGroupEntry.FromBuffer(4, r.Buffer(frame.MaterialBuffer)),
-                        GpuBindGroupEntry.FromBuffer(5, r.Buffer(bases)),
-                        GpuBindGroupEntry.FromBuffer(6, r.Buffer(draws)),
-                        GpuBindGroupEntry.FromBuffer(7, r.Buffer(visible)),
-                        GpuBindGroupEntry.FromBuffer(8, r.Buffer(cullWork)),
-                        GpuBindGroupEntry.FromTextureView(9, r.Texture(hzbHist.Previous).CreateView()),
-                    ],
-                })));
-                pass.DispatchWorkgroupsIndirect(r.Buffer(cullDispatch), 0);
-            });
+        });
 
         if (feedbackPages > 0 && _feedbackSink is not null)
             _feedbackSink.RecordFeedbackCopy(graph, frame.ViewId, cullWork, feedbackBaseWord, (uint)feedbackPages);
@@ -1179,94 +1128,43 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
             },
             (pass, r) => _hzbBuilder.Encode(pass, r.Texture(sceneDepth), r.Texture(midHzb)));
 
-        var instanceCount = _instances.Length;
-        var bucketCount = frame.BucketCount;
-        var device = _session.Device;
-
-        graph.ComputePass(
-            "cull_prep2",
-            new PassDeclaration
+        var empty = _instances.Length == 0 || frame.BucketCount == 0;
+        ComputePass.Add(graph, new ComputePassSpec
+        {
+            Name = "cull_prep2",
+            Stages = empty ? [] : [new(_prep2Pipe, new(1))],
+            Layout = _stageALayout,
+            Bindings = new Dictionary<uint, PassBinding>
             {
-                Reads =
-                [
-                    GraphAccess.Read(state.CullUniforms, GraphBufferUsage.Uniform),
-                    GraphAccess.Read(frame.InstanceBuffer, GraphBufferUsage.Storage),
-                    GraphAccess.Read(state.Bases, GraphBufferUsage.Storage),
-                    GraphAccess.Read(state.PrevWorlds, GraphBufferUsage.Storage),
-                    GraphAccess.Read(midHzb, GraphTextureUsage.Sampled),
-                ],
-                Writes =
-                [
-                    GraphAccess.Write(state.Draws, GraphBufferUsage.Storage),
-                    GraphAccess.Write(state.CullWork, GraphBufferUsage.Storage),
-                    GraphAccess.Write(state.CullDispatch, GraphBufferUsage.Storage),
-                ],
+                [0] = GraphAccess.Read(state.CullUniforms, GraphBufferUsage.Uniform),
+                [1] = GraphAccess.Read(frame.InstanceBuffer, GraphBufferUsage.Storage),
+                [2] = GraphAccess.Read(state.Bases, GraphBufferUsage.Storage),
+                [3] = GraphAccess.Write(state.Draws, GraphBufferUsage.Storage),
+                [4] = GraphAccess.Write(state.CullWork, GraphBufferUsage.Storage),
+                [5] = GraphAccess.Write(state.CullDispatch, GraphBufferUsage.Storage),
+                [6] = GraphAccess.Read(state.PrevWorlds, GraphBufferUsage.Storage),
+                [7] = GraphAccess.Read(midHzb, GraphTextureUsage.Sampled),
             },
-            (pass, r) =>
-            {
-                if (_prep2Pipe.Pipeline is null || instanceCount == 0 || bucketCount == 0) return;
-                pass.SetPipeline(_prep2Pipe.Pipeline);
-                pass.SetBindGroup(0, r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
-                {
-                    Layout = _stageALayout,
-                    Entries =
-                    [
-                        GpuBindGroupEntry.FromBuffer(0, r.Buffer(state.CullUniforms)),
-                        GpuBindGroupEntry.FromBuffer(1, r.Buffer(frame.InstanceBuffer)),
-                        GpuBindGroupEntry.FromBuffer(2, r.Buffer(state.Bases)),
-                        GpuBindGroupEntry.FromBuffer(3, r.Buffer(state.Draws)),
-                        GpuBindGroupEntry.FromBuffer(4, r.Buffer(state.CullWork)),
-                        GpuBindGroupEntry.FromBuffer(5, r.Buffer(state.CullDispatch)),
-                        GpuBindGroupEntry.FromBuffer(6, r.Buffer(state.PrevWorlds)),
-                        GpuBindGroupEntry.FromTextureView(7, r.Texture(midHzb).CreateView()),
-                    ],
-                })));
-                pass.DispatchWorkgroups(1);
-            });
+        });
 
-        graph.ComputePass(
-            "cull_pass2",
-            new PassDeclaration
+        ComputePass.Add(graph, new ComputePassSpec
+        {
+            Name = "cull_pass2",
+            Stages = empty ? [] : [new(_pass2Pipe, Workgroups.From(state.CullDispatch, 16))],
+            Layout = _pass2Layout,
+            Bindings = new Dictionary<uint, PassBinding>
             {
-                Reads =
-                [
-                    GraphAccess.Read(state.CullUniforms, GraphBufferUsage.Uniform),
-                    GraphAccess.Read(frame.GeometryBuffer, GraphBufferUsage.Storage),
-                    GraphAccess.Read(frame.InstanceBuffer, GraphBufferUsage.Storage),
-                    GraphAccess.Read(frame.MaterialBuffer, GraphBufferUsage.Storage),
-                    GraphAccess.Read(state.Bases, GraphBufferUsage.Storage),
-                    GraphAccess.Read(midHzb, GraphTextureUsage.Sampled),
-                    GraphAccess.Read(state.CullDispatch, GraphBufferUsage.Indirect),
-                ],
-                Writes =
-                [
-                    GraphAccess.Write(state.Draws, GraphBufferUsage.Storage),
-                    GraphAccess.Write(state.Visible, GraphBufferUsage.Storage),
-                    GraphAccess.Write(state.CullWork, GraphBufferUsage.Storage),
-                ],
+                [0] = GraphAccess.Read(state.CullUniforms, GraphBufferUsage.Uniform),
+                [1] = GraphAccess.Read(frame.GeometryBuffer, GraphBufferUsage.Storage),
+                [2] = GraphAccess.Read(frame.InstanceBuffer, GraphBufferUsage.Storage),
+                [3] = GraphAccess.Read(frame.MaterialBuffer, GraphBufferUsage.Storage),
+                [4] = GraphAccess.Read(state.Bases, GraphBufferUsage.Storage),
+                [5] = GraphAccess.Write(state.Draws, GraphBufferUsage.Storage),
+                [6] = GraphAccess.Write(state.Visible, GraphBufferUsage.Storage),
+                [7] = GraphAccess.Write(state.CullWork, GraphBufferUsage.Storage),
+                [8] = GraphAccess.Read(midHzb, GraphTextureUsage.Sampled),
             },
-            (pass, r) =>
-            {
-                if (_pass2Pipe.Pipeline is null || instanceCount == 0 || bucketCount == 0) return;
-                pass.SetPipeline(_pass2Pipe.Pipeline);
-                pass.SetBindGroup(0, r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
-                {
-                    Layout = _pass2Layout,
-                    Entries =
-                    [
-                        GpuBindGroupEntry.FromBuffer(0, r.Buffer(state.CullUniforms)),
-                        GpuBindGroupEntry.FromBuffer(1, r.Buffer(frame.GeometryBuffer)),
-                        GpuBindGroupEntry.FromBuffer(2, r.Buffer(frame.InstanceBuffer)),
-                        GpuBindGroupEntry.FromBuffer(3, r.Buffer(frame.MaterialBuffer)),
-                        GpuBindGroupEntry.FromBuffer(4, r.Buffer(state.Bases)),
-                        GpuBindGroupEntry.FromBuffer(5, r.Buffer(state.Draws)),
-                        GpuBindGroupEntry.FromBuffer(6, r.Buffer(state.Visible)),
-                        GpuBindGroupEntry.FromBuffer(7, r.Buffer(state.CullWork)),
-                        GpuBindGroupEntry.FromTextureView(8, r.Texture(midHzb).CreateView()),
-                    ],
-                })));
-                pass.DispatchWorkgroupsIndirect(r.Buffer(state.CullDispatch), 16);
-            });
+        });
     }
 
     public void SetupFinalHzb(IGraphBuilder graph, ViewCullState state, GraphTexture sceneDepth)

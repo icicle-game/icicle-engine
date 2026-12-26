@@ -273,7 +273,7 @@ fn entry(id: u32) -> i32 {
                     Color = [context.Target],
                     Viewport = view.Viewport,
                     Scissor = scissor,
-                    Bindings = new Dictionary<uint, FullscreenBinding>
+                    Bindings = new Dictionary<uint, PassBinding>
                     {
                         [0] = GraphAccess.Read(buf, GraphBufferUsage.Storage),
                         [1] = GraphAccess.Read(sceneId.Value, GraphTextureUsage.Sampled),

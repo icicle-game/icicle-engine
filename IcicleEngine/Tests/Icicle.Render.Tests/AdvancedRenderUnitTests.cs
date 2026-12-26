@@ -619,9 +619,9 @@ public sealed class AdvancedRenderUnitTests
 
         Assert.All(plan.Dispatches, static d =>
         {
-            Assert.InRange(d.X, 1u, 65535u);
-            Assert.InRange(d.Y, 1u, 65535u);
-            Assert.True((ulong)d.X * d.Y >= (1u << 25) / 512u, "a dispatch must still cover every 512-entry block");
+            Assert.InRange(d.Work.X, 1u, 65535u);
+            Assert.InRange(d.Work.Y, 1u, 65535u);
+            Assert.True((ulong)d.Work.X * d.Work.Y >= (1u << 25) / 512u, "a dispatch must still cover every 512-entry block");
         });
     }
 

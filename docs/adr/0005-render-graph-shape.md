@@ -16,4 +16,4 @@ Render Graph 每帧在持有设备的线程上重建，分三步：build（各 R
 
 ## Consequences
 
-正确性依赖作者把每次读写都声明出来。开发构建会在编码前按 WebGPU 的 usage scope 规则核对这些声明，报错时给出 Pass 名和资源名。目前一个 Pass 对应一个 WebGPU pass，这样能逐 Pass 计时；把相邻 compute pass 合并是以后的编译优化，不改 Pass 的 API。
+正确性依赖作者把每次读写都声明出来。全屏 Pass（`FullscreenPass`）和只用一组绑定的 compute Pass（`ComputePass`）只描述一次绑定，读写声明与 bind group 都由它推出；工作组数超过单维上限 65535 时由 `Workgroups.Folded` 折成多行。开发构建会在编码前按 WebGPU 的 usage scope 规则核对这些声明，报错时给出 Pass 名和资源名。目前一个 Pass 对应一个 WebGPU pass，这样能逐 Pass 计时；把相邻 compute pass 合并是以后的编译优化，不改 Pass 的 API。

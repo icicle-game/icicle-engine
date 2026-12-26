@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
 using Icicle.Render.Extract;
+using Icicle.Render.Features;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
 using Icicle.Render.Shaders;
@@ -1260,17 +1261,13 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
 
     public void Record(IGraphBuilder graph, in GlobalSdfGraphHandles globalSdf)
     {
-        var relocateP = _relocatePipe.Pipeline;
         var fbInitP = _fallbackInitPipe.Pipeline;
         var fbStepP = _fallbackStepPipe.Pipeline;
         var fbApplyP = _fallbackApplyPipe.Pipeline;
-        var traceP = _tracePipe.Pipeline;
-        var updIrradP = _updateIrradPipe.Pipeline;
-        var updDistP = _updateDistPipe.Pipeline;
         // Until every pipeline exists nothing writes the probes, so publish nothing and let shading use its no-GI fallback.
         if (!globalSdf.Compiled ||
-            relocateP is null || fbInitP is null || fbStepP is null ||
-            fbApplyP is null || traceP is null || updIrradP is null || updDistP is null)
+            _relocatePipe.Pipeline is null || fbInitP is null || fbStepP is null || fbApplyP is null ||
+            _tracePipe.Pipeline is null || _updateIrradPipe.Pipeline is null || _updateDistPipe.Pipeline is null)
             return;
 
         var grids = ComputeCascadeGrids();
@@ -1322,55 +1319,26 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
         var lightsBuf = graph.ImportBuffer("icicle.ddgiLights", _lightsBuffer.Buffer);
 
         var probeGroups = (uint)((_res.TotalProbes + 63) / 64);
-        var totalRays = _res.TotalProbes * _spec.RaysPerProbe;
-        var rayGroups = (uint)((totalRays + 63) / 64);
         var device = _session.Device;
-        var sdfUniforms = globalSdf.Uniforms;
-        var sdfTex = globalSdf.Sdf;
-        var surfTex = globalSdf.Surface;
-        var nearTex = globalSdf.Nearest;
-        var instBuf = globalSdf.Instances;
-        var meshSdfBuf = globalSdf.MeshSdf;
         var fb0 = _res.Fallback0;
         var fb1 = _res.Fallback1;
-        var cols = (uint)_res.Cols;
-        var rows = (uint)_res.Rows;
-        var cascades = (uint)_spec.CascadeCount;
         var maxDim = Math.Max(_spec.ProbeDims.X, Math.Max(_spec.ProbeDims.Y, _spec.ProbeDims.Z));
 
-        graph.ComputePass(
-            "gi.ddgi_relocate",
-            new PassDeclaration
+        ComputePass.Add(graph, new ComputePassSpec
+        {
+            Name = "gi.ddgi_relocate",
+            Stages = [new(_relocatePipe, new(probeGroups))],
+            Layout = _relocateLayout,
+            Bindings = new Dictionary<uint, PassBinding>
             {
-                Reads =
-                [
-                    GraphAccess.Read(uniforms, GraphBufferUsage.Uniform),
-                    GraphAccess.Read(sdfUniforms, GraphBufferUsage.Uniform),
-                    GraphAccess.Read(sdfTex, GraphTextureUsage.Sampled),
-                    GraphAccess.Read(probeHist.Previous, GraphBufferUsage.Storage),
-                ],
-                Writes = [GraphAccess.Write(probeHist.Current, GraphBufferUsage.Storage)],
+                [0] = GraphAccess.Read(uniforms, GraphBufferUsage.Uniform),
+                [1] = GraphAccess.Read(globalSdf.Uniforms, GraphBufferUsage.Uniform),
+                [2] = GraphAccess.Read(globalSdf.Sdf, GraphTextureUsage.Sampled),
+                [3] = PassBinding.Of(_sdfSampler),
+                [4] = GraphAccess.Write(probeHist.Current, GraphBufferUsage.Storage),
+                [5] = GraphAccess.Read(probeHist.Previous, GraphBufferUsage.Storage),
             },
-            (pass, r) =>
-            {
-                var bg = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
-                {
-                    Label = "icicle.gi.ddgiRelocate",
-                    Layout = _relocateLayout,
-                    Entries =
-                    [
-                        GpuBindGroupEntry.FromBuffer(0, r.Buffer(uniforms)),
-                        GpuBindGroupEntry.FromBuffer(1, r.Buffer(sdfUniforms)),
-                        GpuBindGroupEntry.FromTextureView(2, r.Texture(sdfTex).CreateView()),
-                        GpuBindGroupEntry.FromSampler(3, _sdfSampler),
-                        GpuBindGroupEntry.FromBuffer(4, r.Buffer(probeHist.Current)),
-                        GpuBindGroupEntry.FromBuffer(5, r.Buffer(probeHist.Previous)),
-                    ],
-                }));
-                pass.SetPipeline(relocateP!);
-                pass.SetBindGroup(0, bg);
-                pass.DispatchWorkgroups(probeGroups);
-            });
+        });
 
         graph.ComputePass(
             "gi.ddgi_fallback",
@@ -1419,96 +1387,49 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
                 pass.DispatchWorkgroups(probeGroups);
             });
 
-        graph.ComputePass(
-            "gi.ddgi_trace",
-            new PassDeclaration
+        PassBinding irradPrevious = new(GraphAccess.Read(irrad.Previous, GraphTextureUsage.Sampled)) { View = ArrayView };
+        PassBinding distPrevious = new(GraphAccess.Read(dist.Previous, GraphTextureUsage.Sampled)) { View = ArrayView };
+        ComputePass.Add(graph, new ComputePassSpec
+        {
+            Name = "gi.ddgi_trace",
+            Stages = [new(_tracePipe, new((uint)((_res.TotalProbes * _spec.RaysPerProbe + 63) / 64)))],
+            Layout = _traceLayout,
+            Bindings = new Dictionary<uint, PassBinding>
             {
-                Reads =
-                [
-                    GraphAccess.Read(uniforms, GraphBufferUsage.Uniform),
-                    GraphAccess.Read(sdfUniforms, GraphBufferUsage.Uniform),
-                    GraphAccess.Read(sdfTex, GraphTextureUsage.Sampled),
-                    GraphAccess.Read(surfTex, GraphTextureUsage.Sampled),
-                    GraphAccess.Read(nearTex, GraphTextureUsage.Sampled),
-                    GraphAccess.Read(instBuf, GraphBufferUsage.Storage),
-                    GraphAccess.Read(meshSdfBuf, GraphBufferUsage.Storage),
-                    GraphAccess.Read(irrad.Previous, GraphTextureUsage.Sampled),
-                    GraphAccess.Read(dist.Previous, GraphTextureUsage.Sampled),
-                    GraphAccess.Read(probeHist.Current, GraphBufferUsage.Storage),
-                    GraphAccess.Read(lightsBuf, GraphBufferUsage.Storage),
-                ],
-                Writes = [GraphAccess.Write(rays, GraphBufferUsage.Storage)],
+                [0] = GraphAccess.Read(uniforms, GraphBufferUsage.Uniform),
+                [1] = GraphAccess.Read(globalSdf.Uniforms, GraphBufferUsage.Uniform),
+                [2] = GraphAccess.Read(globalSdf.Sdf, GraphTextureUsage.Sampled),
+                [3] = GraphAccess.Read(globalSdf.Surface, GraphTextureUsage.Sampled),
+                [4] = PassBinding.Of(_sdfSampler),
+                [5] = irradPrevious,
+                [6] = distPrevious,
+                [7] = PassBinding.Of(_ddgiSampler),
+                [8] = GraphAccess.Read(probeHist.Current, GraphBufferUsage.Storage),
+                [9] = GraphAccess.Write(rays, GraphBufferUsage.Storage),
+                [10] = GraphAccess.Read(globalSdf.Nearest, GraphTextureUsage.Sampled),
+                [11] = GraphAccess.Read(globalSdf.Instances, GraphBufferUsage.Storage),
+                [12] = GraphAccess.Read(globalSdf.MeshSdf, GraphBufferUsage.Storage),
+                [13] = GraphAccess.Read(lightsBuf, GraphBufferUsage.Storage),
             },
-            (pass, r) =>
-            {
-                var bg = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
-                {
-                    Label = "icicle.gi.ddgiTrace",
-                    Layout = _traceLayout,
-                    Entries =
-                    [
-                        GpuBindGroupEntry.FromBuffer(0, r.Buffer(uniforms)),
-                        GpuBindGroupEntry.FromBuffer(1, r.Buffer(sdfUniforms)),
-                        GpuBindGroupEntry.FromTextureView(2, r.Texture(sdfTex).CreateView()),
-                        GpuBindGroupEntry.FromTextureView(3, r.Texture(surfTex).CreateView()),
-                        GpuBindGroupEntry.FromSampler(4, _sdfSampler),
-                        GpuBindGroupEntry.FromTextureView(5, r.TrackTransient(r.Texture(irrad.Previous).CreateView(ArrayView))),
-                        GpuBindGroupEntry.FromTextureView(6, r.TrackTransient(r.Texture(dist.Previous).CreateView(ArrayView))),
-                        GpuBindGroupEntry.FromSampler(7, _ddgiSampler),
-                        GpuBindGroupEntry.FromBuffer(8, r.Buffer(probeHist.Current)),
-                        GpuBindGroupEntry.FromBuffer(9, r.Buffer(rays)),
-                        GpuBindGroupEntry.FromTextureView(10, r.Texture(nearTex).CreateView()),
-                        GpuBindGroupEntry.FromBuffer(11, r.Buffer(instBuf)),
-                        GpuBindGroupEntry.FromBuffer(12, r.Buffer(meshSdfBuf)),
-                        GpuBindGroupEntry.FromBuffer(13, r.Buffer(lightsBuf)),
-                    ],
-                }));
-                pass.SetPipeline(traceP!);
-                pass.SetBindGroup(0, bg);
-                pass.DispatchWorkgroups(rayGroups);
-            });
+        });
 
-        graph.ComputePass(
-            "gi.ddgi_update",
-            new PassDeclaration
+        Workgroups tiles = new((uint)_res.Cols, (uint)_res.Rows, (uint)_spec.CascadeCount);
+        ComputePass.Add(graph, new ComputePassSpec
+        {
+            Name = "gi.ddgi_update",
+            Stages = [new(_updateIrradPipe, tiles), new(_updateDistPipe, tiles)],
+            Layout = _updateLayout,
+            Bindings = new Dictionary<uint, PassBinding>
             {
-                Reads =
-                [
-                    GraphAccess.Read(uniforms, GraphBufferUsage.Uniform),
-                    GraphAccess.Read(rays, GraphBufferUsage.Storage),
-                    GraphAccess.Read(probeHist.Current, GraphBufferUsage.Storage),
-                    GraphAccess.Read(irrad.Previous, GraphTextureUsage.Sampled),
-                    GraphAccess.Read(dist.Previous, GraphTextureUsage.Sampled),
-                ],
-                Writes =
-                [
-                    GraphAccess.Write(irrad.Current, GraphTextureUsage.Storage),
-                    GraphAccess.Write(dist.Current, GraphTextureUsage.Storage),
-                ],
+                [0] = GraphAccess.Read(uniforms, GraphBufferUsage.Uniform),
+                [1] = GraphAccess.Read(rays, GraphBufferUsage.Storage),
+                [2] = GraphAccess.Read(probeHist.Current, GraphBufferUsage.Storage),
+                [3] = irradPrevious,
+                [4] = distPrevious,
+                [5] = new(GraphAccess.Write(irrad.Current, GraphTextureUsage.Storage)) { View = ArrayView },
+                [6] = new(GraphAccess.Write(dist.Current, GraphTextureUsage.Storage)) { View = ArrayView },
             },
-            (pass, r) =>
-            {
-                var bg = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
-                {
-                    Label = "icicle.gi.ddgiUpdate",
-                    Layout = _updateLayout,
-                    Entries =
-                    [
-                        GpuBindGroupEntry.FromBuffer(0, r.Buffer(uniforms)),
-                        GpuBindGroupEntry.FromBuffer(1, r.Buffer(rays)),
-                        GpuBindGroupEntry.FromBuffer(2, r.Buffer(probeHist.Current)),
-                        GpuBindGroupEntry.FromTextureView(3, r.TrackTransient(r.Texture(irrad.Previous).CreateView(ArrayView))),
-                        GpuBindGroupEntry.FromTextureView(4, r.TrackTransient(r.Texture(dist.Previous).CreateView(ArrayView))),
-                        GpuBindGroupEntry.FromTextureView(5, r.TrackTransient(r.Texture(irrad.Current).CreateView(ArrayView))),
-                        GpuBindGroupEntry.FromTextureView(6, r.TrackTransient(r.Texture(dist.Current).CreateView(ArrayView))),
-                    ],
-                }));
-                pass.SetBindGroup(0, bg);
-                pass.SetPipeline(updIrradP!);
-                pass.DispatchWorkgroups(cols, rows, cascades);
-                pass.SetPipeline(updDistP!);
-                pass.DispatchWorkgroups(cols, rows, cascades);
-            });
+        });
 
         graph.Publish(PublishedResources.DdgiUniforms, uniforms);
         graph.Publish(PublishedResources.DdgiIrradiance, irrad.Current);
