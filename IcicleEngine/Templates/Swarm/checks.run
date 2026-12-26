@@ -30,7 +30,8 @@ call = "world.insert_resources"
 
 [steps.params.resources."swarm.Pointer"]
 state = "gather"
-at = [-4.0, 1.5]
+x = -4.0
+y = 1.5
 
 [[steps]]
 frame = 70
@@ -38,7 +39,8 @@ call = "world.insert_resources"
 
 [steps.params.resources."swarm.Pointer"]
 state = "scatter"
-at = [-4.0, 1.5]
+x = -4.0
+y = 1.5
 
 [[steps]]
 frame = 91

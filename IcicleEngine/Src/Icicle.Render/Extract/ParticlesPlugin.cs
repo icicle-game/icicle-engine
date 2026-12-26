@@ -247,7 +247,7 @@ public static class ParticlePlugin
             var residency = world.GetObjectResource<AssetResidency>(AssetResidency.Resource);
             var hidden = world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
             var stepState = world.GetObjectResource<ParticleStepBuffer>(ParticleEcsPlugin.ParticleStepState);
-            var elapsed = GiResources.ReadFloat(world.GetResource(CoreResources.Time), "elapsed", 0f);
+            var elapsed = world.GetResource(CoreResources.Time).Elapsed;
 
             var renderViews = world.GetObjectResource<RenderViews>(RenderViews.Resource);
             var primary3d = renderViews is not null ? SelectPrimary3dView(renderViews.Views) : null;

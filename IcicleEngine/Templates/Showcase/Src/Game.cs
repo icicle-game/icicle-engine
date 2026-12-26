@@ -28,7 +28,7 @@ public static class Game
         },
         run: static ctx =>
         {
-            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
+            var dt = ctx.Resource<TimeData>("time").Dt;
             ctx.Query("q").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(Spin, out var spinCol) ||
@@ -59,7 +59,7 @@ public static class Game
         },
         run: static ctx =>
         {
-            var elapsed = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var elapsed = ctx.Resource<TimeData>("time").Elapsed;
             var text = string.Create(CultureInfo.InvariantCulture, $"Simulated {elapsed:F1} s");
             ctx.Screen.Print(text, new ScreenPrintOptions
             {

@@ -439,7 +439,7 @@ public static class Game
         },
         run: static ctx =>
         {
-            var elapsed = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var elapsed = (double)ctx.Resource<TimeData>("time").Elapsed;
             ctx.Query("q").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(OrbitOccluder, out var occCol) ||

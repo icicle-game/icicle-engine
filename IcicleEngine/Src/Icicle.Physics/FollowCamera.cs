@@ -53,7 +53,7 @@ public sealed class FollowCamera
             if (w.Get(_camera, CoreComponents.ChildOf) is not null)
                 throw new InvalidOperationException("A follow camera must be a root Entity.");
             HasTarget = true;
-            var dt = BitConverter.UInt32BitsToSingle(w.GetResourceWords(CoreResources.Time)[0]);
+            var dt = w.GetResource(CoreResources.Time).Dt;
             if (dt <= 0) return;
             Update(new(matrix[3], matrix[7], matrix[11]), _orbit, dt, w.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries));
             w.Set(_camera, CoreComponents.Transform, Pose);

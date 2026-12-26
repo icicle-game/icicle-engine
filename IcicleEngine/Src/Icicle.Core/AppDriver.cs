@@ -198,7 +198,7 @@ public sealed class AppDriver : IRedrawRequest
             {
                 // Disposed under this Frame: its World is gone, and nothing is left to pause or report to.
                 if (_app.IsDisposed) return;
-                FailureCode = $"ICICLE-STEP-{_app.World.GetResourceWords(CoreResources.Time)[2]}";
+                FailureCode = $"ICICLE-STEP-{_app.World.GetResource(CoreResources.Time).Frame}";
                 var reason = $"The Driver paused: a Step failed: {ex.Message}";
                 _app.Log.Write(LogLevel.Error, "host", reason);
                 SetPaused(true, reason);

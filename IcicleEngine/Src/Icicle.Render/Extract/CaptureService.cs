@@ -390,13 +390,7 @@ fn picked(position: vec4f) -> u32 {
         return state.Windows.GetOrThrow(view?.Window ?? windowId ?? "main");
     }
 
-    private static long CurrentFrame(World world)
-    {
-        var rec = world.GetResource(CoreResources.Time);
-        if (rec is not null && rec.TryGetValue("frame", out var fv) && fv is not null)
-            return Convert.ToInt64(fv, CultureInfo.InvariantCulture);
-        return 0;
-    }
+    private static long CurrentFrame(World world) => world.GetResource(CoreResources.Time).Frame;
 
     private static void AddStaleIfNeeded(JsonObject obj, App app, RendererState state)
     {

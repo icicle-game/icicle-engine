@@ -120,7 +120,7 @@ public sealed class WorldTurnTests
             inside.Set();
             leave.Wait(Long);
             // Released memory would fail or read as something else here.
-            Assert.Equal(1f / 60f, (float)turns.App.World.GetResource(CoreResources.FixedTime)["step"]!);
+            Assert.Equal(1f / 60f, turns.App.World.GetResource(CoreResources.FixedTime).Step);
             Volatile.Write(ref ended, true);
         });
         Assert.True(inside.Wait(Long));
@@ -189,7 +189,7 @@ public sealed class WorldTurnTests
     public async Task ATurnMayStepItsAppAndCallItsMethods(string kind)
     {
         await using var turns = await Turns.StartAsync();
-        uint Frame() => (uint)turns.App.World.GetResource(CoreResources.Time)["frame"]!;
+        uint Frame() => turns.App.World.GetResource(CoreResources.Time).Frame;
         uint before = 0, after = 0;
 
         await turns.Take(kind, () =>
@@ -225,7 +225,7 @@ public sealed class WorldTurnTests
         }));
 
         await Task.WhenAll([stepping, .. calling]).WaitAsync(TimeSpan.FromSeconds(30));
-        Assert.Equal(300u, (uint)edited.App.World.GetResource(CoreResources.Time)["frame"]!);
+        Assert.Equal(300u, edited.App.World.GetResource(CoreResources.Time).Frame);
     }
 
     [Theory]
@@ -242,7 +242,7 @@ public sealed class WorldTurnTests
         {
             disposing = turns.App.DisposeAsync().AsTask();
             Thread.Sleep(50);
-            frame = (uint)turns.App.World.GetResource(CoreResources.Time)["frame"]!;
+            frame = turns.App.World.GetResource(CoreResources.Time).Frame;
         });
 
         await Record.ExceptionAsync(() => turn.WaitAsync(Long));
@@ -324,7 +324,7 @@ public sealed class WorldTurnTests
         var frames = new Queue<Action<double>>();
         var driver = AppDriver.Start(app, frames.Enqueue, new DriveOptions(Paused: paused, FixedDt: 1.0 / 60.0));
         var client = new ProtocolClient(app.Inspection!.CreateHandler());
-        uint Frame() => (uint)app.World.GetResource(CoreResources.Time)["frame"]!;
+        uint Frame() => app.World.GetResource(CoreResources.Time).Frame;
         void Tick()
         {
             for (var n = frames.Count; n > 0; n--) frames.Dequeue()(0.0);

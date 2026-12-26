@@ -71,7 +71,7 @@ public static class ScriptTemplate
                     },
                     run: static ctx =>
                     {
-                        var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
+                        var dt = ctx.Resource<TimeData>("time").Dt;
                         ctx.Query("q").ForEachChunk((chunk, from, to) =>
                         {
                             if (!chunk.TryGetColumn(Component, out var col) ||

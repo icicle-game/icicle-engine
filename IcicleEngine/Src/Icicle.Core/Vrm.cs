@@ -175,7 +175,6 @@ public static class VrmPlugin
     private static readonly ColumnField<Vector3> JointTail = VrmComponents.SpringJoint.Schema.Column<Vector3>("tail");
     private static readonly ColumnField<Vector3> JointPrevTail = VrmComponents.SpringJoint.Schema.Column<Vector3>("prevTail");
     private static readonly ColumnField<Vector4> JointRest = VrmComponents.SpringJoint.Schema.Column<Vector4>("rest");
-    private static readonly ColumnField<float> TimeDt = CoreResources.Time.Schema.Column<float>("dt");
     private static readonly string[] ChainStatusNames = ["active", "duplicate", "nested", "invalid"];
 
     private const uint LookAtModeEntity = 1u;
@@ -994,7 +993,7 @@ public static class VrmPlugin
         },
         run: static ctx =>
         {
-            var dt = TimeDt.Read(ctx.ReadResourceWords("time"), 0);
+            var dt = ctx.Resource<TimeData>("time").Dt;
             var steps = (int)Math.Ceiling(dt * 60.0 - 1e-3);
             if (steps <= 0) return;
             var h = dt / steps;

@@ -1799,7 +1799,7 @@ public static class AnimationPlugin
             if (RestPoseCaches.TryGetValue(ctx.InternalWorld, out var restCache))
                 restCache.PruneDead(ctx.InternalWorld);
 
-            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
+            var dt = ctx.Resource<TimeData>("time").Dt;
             var assets = ctx.Resource<AssetStore>("assets");
             var finished = ctx.MessagesWriter("finished");
             var events = ctx.MessagesWriter("events");

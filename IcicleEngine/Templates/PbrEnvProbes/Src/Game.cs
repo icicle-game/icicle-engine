@@ -36,7 +36,7 @@ public static class Game
         },
         run: static ctx =>
         {
-            var tSec = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var tSec = ctx.Resource<TimeData>("time").Elapsed;
             const float twoPi = MathF.PI * 2f;
             ctx.Query("q").ForEachChunk((chunk, from, to) =>
             {

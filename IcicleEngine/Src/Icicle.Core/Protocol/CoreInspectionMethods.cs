@@ -135,8 +135,8 @@ public static class CoreInspectionMethods
                 ["host"] = app.Host.Name ?? "headless",
                 ["executor"] = app.ExecutorKind,
                 ["threads"] = app.Threads,
-                ["frame"] = (uint)time["frame"]!,
-                ["time"] = (double)(float)time["elapsed"]!,
+                ["frame"] = time.Frame,
+                ["time"] = (double)time.Elapsed,
             };
             if (paused.HasValue) obj["paused"] = paused.Value;
             return obj;
@@ -195,8 +195,8 @@ public static class CoreInspectionMethods
             var time = ctx.App.World.GetResource(CoreResources.Time);
             var obj = new JsonObject
             {
-                ["frame"] = (uint)time["frame"]!,
-                ["time"] = (double)(float)time["elapsed"]!,
+                ["frame"] = time.Frame,
+                ["time"] = (double)time.Elapsed,
             };
             if (wantHash) obj["hash"] = WorldHasher.Compute(ctx.App.World).Hash;
             return obj;

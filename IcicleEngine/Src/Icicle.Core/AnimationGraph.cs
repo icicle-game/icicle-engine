@@ -1245,7 +1245,7 @@ public static class AnimationGraphRuntime
         },
         run: static ctx =>
         {
-            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
+            var dt = ctx.Resource<TimeData>("time").Dt;
             var assets = ctx.Resource<AssetStore>("assets");
             var layersQuery = ctx.Query("layers");
 

@@ -128,15 +128,6 @@ public static class Game
 
     private static uint ClampTier(uint tier) => Math.Min(tier, (uint)(Tiers.Length - 1));
 
-    private static uint[] ToUIntArray(object raw)
-    {
-        if (raw is uint[] ua) return ua;
-        var oa = (object[])raw;
-        var res = new uint[oa.Length];
-        for (var i = 0; i < oa.Length; i++) res[i] = Convert.ToUInt32(oa[i], CultureInfo.InvariantCulture);
-        return res;
-    }
-
     private readonly record struct Grid(int Across, double ChunkWidth, double ChunkHeight, int Rows);
 
     private static UiNode BuildChunk(int chunkIdx, int startCard, int cardCount, int pulse, Grid grid)
@@ -480,12 +471,14 @@ public static class Game
                 }
                 rt.HudTree?.Invalidate();
 
-                var words = ctx.ResourceWords("state");
-                words[0] = tier;
-                words[1] = spec.Rigs;
-                words[2] = spec.Rigs * JointsPerRig;
-                words[3] = spec.UiNodes;
-                words[4] = rt.MemoEnabled ? 1u : 0u;
+                ctx.SetResource("state", new UiAnimStressState
+                {
+                    Tier = tier,
+                    Rigs = spec.Rigs,
+                    Joints = spec.Rigs * JointsPerRig,
+                    UiNodes = spec.UiNodes,
+                    MemoEnabled = rt.MemoEnabled ? 1u : 0u,
+                });
             });
         });
 
@@ -506,7 +499,7 @@ public static class Game
         },
         run: static ctx =>
         {
-            var elapsed = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var elapsed = ctx.Resource<TimeData>("time").Elapsed;
             var rigs = ctx.Query("rigs");
             ctx.Query("configs").ForEach((_, arow) =>
             {
@@ -586,11 +579,11 @@ public static class Game
 
             ctx.Query("configs").ForEach((_, arow) =>
             {
-                var from = ToUIntArray(arow.GetField(Assets, "from"));
+                var from = arow.GetField<uint[]>(Assets, "from");
                 var skin = arow.GetField<uint>(Assets, "skin");
                 var bottom = arow.GetField<uint>(Assets, "bottom");
                 var hair = arow.GetField<uint>(Assets, "hair");
-                var tops = ToUIntArray(arow.GetField(Assets, "tops"));
+                var tops = arow.GetField<uint[]>(Assets, "tops");
 
                 var fromFull = new uint[]
                 {
@@ -633,10 +626,10 @@ public static class Game
         run: static ctx =>
         {
             var rt = ctx.Resource<RuntimeState>("runtime");
-            var words = ctx.ReadResourceWords("state");
-            var tier = ClampTier(words[0]);
+            var state = ctx.Resource<UiAnimStressState>("state");
+            var tier = ClampTier(state.Tier);
             var spec = Tiers[tier];
-            var memo = words[4] != 0u ? "ON" : "OFF";
+            var memo = state.MemoEnabled != 0u ? "ON" : "OFF";
             var timing = rt.FrameMs > 0.0
                 ? string.Create(CultureInfo.InvariantCulture, $" | {rt.FrameMs:F1} ms")
                 : string.Empty;

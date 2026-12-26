@@ -175,8 +175,7 @@ public static class ParticleEcsPlugin
             var stepState = ctx.World.GetObjectResource<ParticleStepBuffer>(ParticleStepState);
             if (stepState is null) return;
             stepState.Reset();
-            var timeRec = ctx.World.GetResource(CoreResources.Time);
-            var baseDt = MathF.Max(0f, GiResources.ReadFloat(timeRec, "dt", 0f));
+            var baseDt = MathF.Max(0f, ctx.World.GetResource(CoreResources.Time).Dt);
             ctx.Query("systems").ForEach((entity, row) =>
             {
                 var sys = row.Read(ParticleSystem)!;

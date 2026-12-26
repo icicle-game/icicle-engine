@@ -16,7 +16,9 @@ public static class Game
             ("walls", FieldSchema.Array(FieldSchema.U32, 5)),
             ("lights", FieldSchema.Array(FieldSchema.U32, 5))));
 
-    internal static readonly ResourceDefinition Player = ResourceDefinition.Define("trail.Player",
+    internal readonly record struct PlayerState(uint Level, uint X, uint Y, uint LanternsLow, uint LanternsHigh, uint Mode, uint Alternate);
+
+    internal static readonly ResourceDefinition<PlayerState> Player = ResourceDefinition.Define<PlayerState>("trail.Player",
         ComponentSchema.Create(("level", FieldSchema.U32), ("x", FieldSchema.U32), ("y", FieldSchema.U32),
             ("lanternsLow", FieldSchema.U32), ("lanternsHigh", FieldSchema.U32), ("mode", FieldSchema.U32),
             ("alternate", FieldSchema.U32)));
@@ -167,18 +169,13 @@ internal sealed partial class Trail
 
     public void PublishState()
     {
-        var state = _world.GetResourceWords(Game.Player);
-        state[0] = (uint)_level;
-        state[1] = (uint)_x;
-        state[2] = (uint)_y;
-        state[3] = (uint)_checkpoint.Taken;
-        state[4] = (uint)(_checkpoint.Taken >> 32);
-        state[5] = _mode switch
+        var mode = _mode switch
         {
-            "menu" => 0, "loading" => 1, "playing" => 2, "paused" => 3,
-            "settings" => 4, "complete" => 5, "failed" => 6, _ => throw new InvalidOperationException(),
+            "menu" => 0u, "loading" => 1u, "playing" => 2u, "paused" => 3u,
+            "settings" => 4u, "complete" => 5u, "failed" => 6u, _ => throw new InvalidOperationException(),
         };
-        state[6] = _alternate ? 1u : 0u;
+        _world.SetResource(Game.Player, new Game.PlayerState(
+            (uint)_level, (uint)_x, (uint)_y, (uint)_checkpoint.Taken, (uint)(_checkpoint.Taken >> 32), mode, _alternate ? 1u : 0u));
     }
 
     public JsonObject Status() => new()

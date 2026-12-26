@@ -126,15 +126,6 @@ public static class Game
     private static double SpeedOf(int planet) => 0.9 * Math.Pow(OrbitOf(planet) / 3.0, -1.3);
     private static double ReachOf(int planets) => OrbitOf(planets - 1) + 2.0;
 
-    private static uint[] ToUIntArray(object raw)
-    {
-        if (raw is uint[] ua) return ua;
-        var oa = (object[])raw;
-        var res = new uint[oa.Length];
-        for (var i = 0; i < oa.Length; i++) res[i] = Convert.ToUInt32(oa[i], CultureInfo.InvariantCulture);
-        return res;
-    }
-
     private static Func<double> Randoms(uint seed)
     {
         var s = unchecked((seed + 1u) * 0x9e3779b1u);
@@ -374,15 +365,15 @@ public static class Game
                     p.Pinion = prow.GetField<uint>(Parts, "pinion");
                     p.Moon = prow.GetField<uint>(Parts, "moon");
                     p.Star = prow.GetField<uint>(Parts, "star");
-                    p.Planets = ToUIntArray(prow.GetField(Parts, "planets"));
-                    p.Rocks = ToUIntArray(prow.GetField(Parts, "rocks"));
+                    p.Planets = prow.GetField<uint[]>(Parts, "planets");
+                    p.Rocks = prow.GetField<uint[]>(Parts, "rocks");
                     p.Brass = prow.GetField<uint>(Parts, "brass");
                     p.Steel = prow.GetField<uint>(Parts, "steel");
                     p.Pearl = prow.GetField<uint>(Parts, "pearl");
                     p.Gold = prow.GetField<uint>(Parts, "gold");
                     p.Glow = prow.GetField<uint>(Parts, "glow");
                     p.Dust = prow.GetField<uint>(Parts, "dust");
-                    p.Stones = ToUIntArray(prow.GetField(Parts, "stones"));
+                    p.Stones = prow.GetField<uint[]>(Parts, "stones");
                 }
 
                 Entity SpawnBranch(uint planet) => cmd.Spawn(
@@ -410,7 +401,7 @@ public static class Game
         },
         run: static ctx =>
         {
-            var elapsed = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var elapsed = (double)ctx.Resource<TimeData>("time").Elapsed;
             ctx.Query("nodes").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(Turn, out var turnCol) ||
@@ -450,9 +441,9 @@ public static class Game
         },
         run: static ctx =>
         {
-            var timeWords = ctx.ReadResourceWords("time");
-            var dt = (double)BitConverter.UInt32BitsToSingle(timeWords[0]);
-            var elapsed = (double)BitConverter.UInt32BitsToSingle(timeWords[1]);
+            var time = ctx.Resource<TimeData>("time");
+            var dt = (double)time.Dt;
+            var elapsed = (double)time.Elapsed;
             var tables = ctx.Query("tables");
             var cameras = ctx.Query("cameras");
 
@@ -517,7 +508,7 @@ public static class Game
         run: static ctx =>
         {
             var stage = ctx.Resource<StageState>("stage");
-            var elapsed = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var elapsed = (double)ctx.Resource<TimeData>("time").Elapsed;
             var frame = stage.Frame;
             var step = stage.Step;
             if (stage.Shown.Length == 0 || elapsed >= stage.ShownAt + 0.25)

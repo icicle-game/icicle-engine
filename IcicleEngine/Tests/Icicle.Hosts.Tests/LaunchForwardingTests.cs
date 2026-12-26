@@ -77,7 +77,7 @@ public sealed class LaunchForwardingTests : IDisposable
         Assert.Equal(new LaunchPolicy(EcsPreference: false, expectedExecutor, expectedThreads, Baked: false),
             app.World.GetObjectResource<LaunchPolicy>(LaunchPolicy.Resource));
         Assert.Equal(77u, Convert.ToUInt32(app.World.GetResource(CoreResources.Rng)!["state"]));
-        Assert.Equal(0.02f, Convert.ToSingle(app.World.GetResource(CoreResources.FixedTime)!["step"]), 3);
+        Assert.Equal(0.02f, app.World.GetResource(CoreResources.FixedTime).Step, 3);
         Assert.IsType<TaggedHost>(seenHost);
         Assert.Equal(1, wrappedCount);
     }

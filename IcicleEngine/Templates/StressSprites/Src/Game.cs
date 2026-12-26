@@ -61,14 +61,15 @@ public static class Game
     public static ComponentDefinition<StressAssetsComponent> Assets => StressAssetsComponent.Definition;
     public static ComponentDefinition<StressBoidComponent> Boid => StressBoidComponent.Definition;
 
-    public static ResourceDefinition Pointer { get; } = ResourceDefinition.Define(
+    /// <summary>What <see cref="Pointer"/> holds: 0 for none, 1 to gather or 2 to scatter, and where.</summary>
+    public readonly record struct PointerState(uint State, float X, float Y);
+
+    public static ResourceDefinition<PointerState> Pointer { get; } = ResourceDefinition.Define<PointerState>(
         "stress.Pointer",
         ComponentSchema.Create(
             ("state", FieldSchema.EnumOf("none", "gather", "scatter")),
-            ("at", FieldSchema.Vec2f)));
-
-    private static readonly int PtrStateOff = Pointer.Schema.GetField("state").WordOffset;
-    private static readonly int PtrAtOff = Pointer.Schema.GetField("at").WordOffset;
+            ("x", FieldSchema.F32),
+            ("y", FieldSchema.F32)));
 
     private sealed class StressState
     {
@@ -126,7 +127,6 @@ public static class Game
 
             var input = ctx.Resource<InputFrameStore>("input");
             var events = input.Events;
-            var ptrWords = ctx.ResourceWords("pointer");
 
             for (var i = 0; i < events.Count; i++)
             {
@@ -144,7 +144,7 @@ public static class Game
                 }
                 else if (ev is FocusInputEvent { Focused: false })
                 {
-                    ptrWords[PtrStateOff] = 0u;
+                    ctx.SetResource("pointer", ctx.Resource<PointerState>("pointer") with { State = 0u });
                 }
                 else if (ev is PointerInputEvent pe)
                 {
@@ -159,9 +159,10 @@ public static class Game
                     var (vx, vy, vw, vh) = view.Viewport;
                     var p = view.Projection;
                     var t = view.Transform;
-                    ptrWords[PtrStateOff] = pe.Buttons != 0 ? 2u : 1u;
-                    ptrWords[PtrAtOff] = BitConverter.SingleToUInt32Bits((float)((((pe.X - vx) / vw) * 2.0 - 1.0) / p[0] + t[3]));
-                    ptrWords[PtrAtOff + 1] = BitConverter.SingleToUInt32Bits((float)((1.0 - ((pe.Y - vy) / vh) * 2.0) / p[5] + t[7]));
+                    ctx.SetResource("pointer", new PointerState(
+                        pe.Buttons != 0 ? 2u : 1u,
+                        (float)((((pe.X - vx) / vw) * 2.0 - 1.0) / p[0] + t[3]),
+                        (float)((1.0 - ((pe.Y - vy) / vh) * 2.0) / p[5] + t[7])));
                 }
             }
         });
@@ -268,10 +269,9 @@ public static class Game
         run: static ctx =>
         {
             var state = ctx.Resource<StressState>("state");
-            var t = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
-            var ptrWords = ctx.ReadResourceWords("pointer");
-            var ptrState = ptrWords[PtrStateOff];
-            if (ptrState == 0u)
+            var t = ctx.Resource<TimeData>("time").Elapsed;
+            var pointer = ctx.Resource<PointerState>("pointer");
+            if (pointer.State == 0u)
             {
                 state.Scatters = (t % 9.0f) > 8.4f;
                 state.LureX = 11.5f * MathF.Sin(t * 0.23f);
@@ -279,9 +279,9 @@ public static class Game
             }
             else
             {
-                state.Scatters = ptrState == 2u;
-                state.LureX = BitConverter.UInt32BitsToSingle(ptrWords[PtrAtOff]);
-                state.LureY = BitConverter.UInt32BitsToSingle(ptrWords[PtrAtOff + 1]);
+                state.Scatters = pointer.State == 2u;
+                state.LureX = pointer.X;
+                state.LureY = pointer.Y;
             }
 
             var grid = state.Grid;
@@ -324,8 +324,8 @@ public static class Game
         {
             var state = ctx.Resource<StressState>("state");
             var tier = Math.Clamp(state.BuiltTier, 0, TierNames.Length - 1);
-            var timeWords = ctx.ReadResourceWords("time");
-            var dt = MathF.Min(BitConverter.UInt32BitsToSingle(timeWords[0]), 1.0f / 30.0f);
+            var time = ctx.Resource<TimeData>("time");
+            var dt = MathF.Min(time.Dt, 1.0f / 30.0f);
             var lureX = state.LureX;
             var lureY = state.LureY;
             var scatters = state.Scatters;
