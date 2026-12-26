@@ -57,22 +57,8 @@ public static class PhysicsComponents
         return arr;
     }
 
-    private static Vector3[] LoadVector3Array(JsonNode? node)
-    {
-        if (node is not JsonArray arr) return [];
-        var result = new Vector3[arr.Count];
-        for (var i = 0; i < arr.Count; i++)
-        {
-            if (arr[i] is JsonArray pt && pt.Count >= 3)
-            {
-                result[i] = new Vector3(
-                    (float)pt[0]!.GetValue<double>(),
-                    (float)pt[1]!.GetValue<double>(),
-                    (float)pt[2]!.GetValue<double>());
-            }
-        }
-        return result;
-    }
+    private static Vector3[] LoadVector3Array(JsonNode? node) =>
+        node is null ? [] : Array.ConvertAll(new JsonFields(new JsonObject { ["points"] = node.DeepClone() }).FloatRows("points", 3), static point => new Vector3(point));
 
     /// <summary>A moving body's poses after the latest two physics steps; zero rotation means none recorded yet.</summary>
     public static ComponentDefinition StepPoses { get; } = ComponentDefinition.Define(
