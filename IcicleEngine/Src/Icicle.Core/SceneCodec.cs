@@ -399,11 +399,11 @@ public static class SceneCodec
                     var ovCol = hasOverrides ? chunk.GetObjectsBySlot(ovSlot) : null;
                     for (var row = 0; row < chunk.Length; row++)
                     {
-                        var sceneHandle = si.Words[row * si.StrideWords + SceneInstanceSceneWord];
-                        var spawnedHandle = hasSpawned ? ss.Words[row * ss.StrideWords + SpawnedSceneSceneWord] : 0u;
-                        var spawnedOverrideHash = hasSpawned ? ss.Words[row * ss.StrideWords + SpawnedSceneOverrideHashWord] : 0u;
+                        var sceneHandle = si.Get(SceneInstanceScene, row);
+                        var spawnedHandle = hasSpawned ? ss.Get(SpawnedSceneScene, row) : 0u;
+                        var spawnedOverrideHash = hasSpawned ? ss.Get(SpawnedSceneOverrideHash, row) : 0u;
                         var currentOverrideHash = ovCol is not null && ovCol[row] is SceneOverrideSet ov ? ov.ContentHash : 0u;
-                        var retry = renewed is not null && hasSpawned && sceneHandle != 0u && ss.Words[row * ss.StrideWords + SpawnedSceneSpawnWord] == 0u;
+                        var retry = renewed is not null && hasSpawned && sceneHandle != 0u && ss.Get(SpawnedSceneSpawn, row) == 0u;
                         if (spawnedHandle == sceneHandle && spawnedOverrideHash == currentOverrideHash && renewed?.Contains(sceneHandle) != true && !retry) continue;
                         if (sceneHandle != 0u && assets.GetState(new AssetHandle(sceneHandle)) != AssetState.Ready) continue;
                         (instances ??= []).Add(chunk.Entities[row]);
@@ -463,10 +463,10 @@ public static class SceneCodec
             }
         });
 
-    private static readonly int SceneInstanceSceneWord = SceneComponents.SceneInstance.Schema.GetField("scene").WordOffset;
-    private static readonly int SpawnedSceneSceneWord = SceneComponents.SpawnedScene.Schema.GetField("scene").WordOffset;
-    private static readonly int SpawnedSceneOverrideHashWord = SceneComponents.SpawnedScene.Schema.GetField("overrideHash").WordOffset;
-    private static readonly int SpawnedSceneSpawnWord = SceneComponents.SpawnedScene.Schema.GetField("spawn").WordOffset;
+    private static readonly ColumnField<uint> SceneInstanceScene = SceneComponents.SceneInstance.Schema.Column<uint>("scene");
+    private static readonly ColumnField<uint> SpawnedSceneScene = SceneComponents.SpawnedScene.Schema.Column<uint>("scene");
+    private static readonly ColumnField<uint> SpawnedSceneOverrideHash = SceneComponents.SpawnedScene.Schema.Column<uint>("overrideHash");
+    private static readonly ColumnField<uint> SpawnedSceneSpawn = SceneComponents.SpawnedScene.Schema.Column<uint>("spawn");
 
     internal static void DespawnChildren(World world, Entity parent)
     {

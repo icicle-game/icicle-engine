@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
@@ -418,20 +419,14 @@ public static class LightmapPlugin
     }
 
     private static readonly ConditionalWeakTable<InstancePool, PoolState> PoolStates = new();
-    private static readonly int GiEnabledAt = LightmapGI.Schema.GetField("enabled").WordOffset;
-    private static readonly uint GiEnabledMask = LightmapGI.Schema.GetField("enabled").Field.Mask?[0] ?? 0u;
-    private static readonly int GiModeAt = LightmapGI.Schema.GetField("mode").WordOffset;
-    private static readonly uint GiModeMask = LightmapGI.Schema.GetField("mode").Field.Mask?[0] ?? 0u;
-    private static readonly int GiIntensityAt = LightmapGI.Schema.GetField("intensity").WordOffset;
-    private static readonly uint GiIntensityMask = LightmapGI.Schema.GetField("intensity").Field.Mask?[0] ?? 0u;
-    private static readonly int LmAtlasAt = BakedLightmap.Schema.GetField("atlas").WordOffset;
-    private static readonly uint LmAtlasMask = BakedLightmap.Schema.GetField("atlas").Field.Mask?[0] ?? 0u;
-    private static readonly int LmStAt = BakedLightmap.Schema.GetField("st").WordOffset;
-    private static readonly uint[] LmStMask = BakedLightmap.Schema.GetField("st").Field.Mask!;
-    private static readonly int LmIntensityAt = BakedLightmap.Schema.GetField("intensity").WordOffset;
-    private static readonly uint LmIntensityMask = BakedLightmap.Schema.GetField("intensity").Field.Mask?[0] ?? 0u;
-    private static readonly int LmFlagsAt = BakedLightmap.Schema.GetField("flags").WordOffset;
-    private static readonly uint LmFlagsMask = BakedLightmap.Schema.GetField("flags").Field.Mask?[0] ?? 0u;
+    private static readonly ColumnField<uint> GiEnabled = LightmapGI.Schema.Column<uint>("enabled");
+    private static readonly ColumnField<uint> GiMode = LightmapGI.Schema.Column<uint>("mode");
+    private static readonly ColumnField<float> GiIntensity = LightmapGI.Schema.Column<float>("intensity");
+    private static readonly ColumnField<uint> LmAtlas = BakedLightmap.Schema.Column<uint>("atlas");
+    private static readonly ColumnField<Vector4> LmSt = BakedLightmap.Schema.Column<Vector4>("st");
+    private static readonly ColumnField<float> LmIntensity = BakedLightmap.Schema.Column<float>("intensity");
+    private static readonly ColumnField<uint> LmFlags = BakedLightmap.Schema.Column<uint>("flags");
+    private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.UnmaskedOffset("matrix");
 
     public static SystemDefinition ExtractSystem { get; } = SystemDefinition.Define(
         "icicle.lightmap.extract",
@@ -450,8 +445,8 @@ public static class LightmapPlugin
             var store = world.GetObjectResource<LightmapRuntimeStore>(RuntimeResource);
             if (target is null || store is null) return;
             var cfgWords = world.GetResourceWords(LightmapGI);
-            var enabled = (cfgWords[GiEnabledAt] ^ GiEnabledMask) != 0u;
-            var mode = cfgWords[GiModeAt] ^ GiModeMask;
+            var enabled = GiEnabled.Read(cfgWords, 0) != 0u;
+            var mode = GiMode.Read(cfgWords, 0);
             var active = enabled && mode != 2u;
             var probes = active ? store.Probes : null;
             var instances = target.Instances;
@@ -477,7 +472,7 @@ public static class LightmapPlugin
             }
 
             var hybrid = mode == 1u;
-            var globalIntensity = MathF.Max(0f, BitConverter.UInt32BitsToSingle(cfgWords[GiIntensityAt] ^ GiIntensityMask));
+            var globalIntensity = MathF.Max(0f, GiIntensity.Read(cfgWords, 0));
             var dirty = false;
             var wroteNonZero = false;
 
@@ -486,8 +481,6 @@ public static class LightmapPlugin
                 var ents = chunk.Entities;
                 chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol);
                 var hasLm = chunk.TryGetColumn(BakedLightmap, out var lmCol);
-                ReadOnlySpan<uint> lmWords = hasLm ? lmCol.Words : default;
-                var lmStride = hasLm ? lmCol.StrideWords : 0;
 
                 for (var r = from; r < to; r++)
                 {
@@ -497,23 +490,16 @@ public static class LightmapPlugin
 
                     if (hasLm)
                     {
-                        var lmBase = r * lmStride;
-                        var atlas = lmWords[lmBase + LmAtlasAt] ^ LmAtlasMask;
-                        var handle = store.HandleOf((int)atlas);
+                        var handle = store.HandleOf((int)lmCol.Get(LmAtlas, r));
                         if (handle != 0u)
                         {
-                            var st0 = BitConverter.UInt32BitsToSingle(lmWords[lmBase + LmStAt] ^ LmStMask[0]);
-                            var st1 = BitConverter.UInt32BitsToSingle(lmWords[lmBase + LmStAt + 1] ^ LmStMask[1]);
-                            var st2 = BitConverter.UInt32BitsToSingle(lmWords[lmBase + LmStAt + 2] ^ LmStMask[2]);
-                            var st3 = BitConverter.UInt32BitsToSingle(lmWords[lmBase + LmStAt + 3] ^ LmStMask[3]);
-                            var lmIntensity = BitConverter.UInt32BitsToSingle(lmWords[lmBase + LmIntensityAt] ^ LmIntensityMask);
-                            var lmFlags = lmWords[lmBase + LmFlagsAt] ^ LmFlagsMask;
+                            var st = lmCol.Get(LmSt, r);
                             var p = PackLightmapParams(
-                                lmIntensity * globalIntensity,
+                                lmCol.Get(LmIntensity, r) * globalIntensity,
                                 hasProbe: false,
                                 hybrid: hybrid,
-                                bakedDirect: (lmFlags & BakedLightmapFlags.IncludesDirect) != 0u);
-                            if (instances.WriteLightmap(sl.First, sl.Count, handle, p, st0, st1, st2, st3))
+                                bakedDirect: (lmCol.Get(LmFlags, r) & BakedLightmapFlags.IncludesDirect) != 0u);
+                            if (instances.WriteLightmap(sl.First, sl.Count, handle, p, st.X, st.Y, st.Z, st.W))
                                 dirty = true;
                             wroteNonZero = true;
                             continue;
@@ -522,7 +508,7 @@ public static class LightmapPlugin
 
                     if (probes is not null)
                     {
-                        var m = TransformMath.CurrentGlobalMatrix(world, e, gtCol.Floats.Slice(r * gtCol.StrideWords, 12));
+                        var m = TransformMath.CurrentGlobalMatrix(world, e, gtCol.Floats.Slice(r * gtCol.StrideWords + GtMatrixOff, 12));
                         var sample = LightmapBaker.SampleProbeGrid(probes, (m[3], m[7], m[11]));
                         var p = PackLightmapParams(globalIntensity, hasProbe: true, hybrid: hybrid, bakedDirect: false);
                         if (instances.WriteLightmap(sl.First, sl.Count, 0u, p, sample.Irradiance.R, sample.Irradiance.G, sample.Irradiance.B, 1f))

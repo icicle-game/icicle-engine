@@ -78,48 +78,37 @@ public sealed class AudioRuntime : IDisposable
     private int _nextVoiceId = 1;
     private bool _hadListener;
 
-    private static readonly int SrcClipOff = AudioComponents.AudioSource.Schema.GetField("clip").WordOffset;
-    private static readonly int SrcBusOff = AudioComponents.AudioSource.Schema.GetField("bus").WordOffset;
-    private static readonly uint SrcBusMask = AudioComponents.AudioSource.Schema.GetField("bus").Field.Mask![0];
-    private static readonly int SrcStateOff = AudioComponents.AudioSource.Schema.GetField("state").WordOffset;
-    private static readonly int SrcTimeOff = AudioComponents.AudioSource.Schema.GetField("time").WordOffset;
-    private static readonly int SrcGainOff = AudioComponents.AudioSource.Schema.GetField("gain").WordOffset;
-    private static readonly uint SrcGainMask = AudioComponents.AudioSource.Schema.GetField("gain").Field.Mask![0];
-    private static readonly int SrcPitchOff = AudioComponents.AudioSource.Schema.GetField("pitch").WordOffset;
-    private static readonly uint SrcPitchMask = AudioComponents.AudioSource.Schema.GetField("pitch").Field.Mask![0];
-    private static readonly int SrcFlagsOff = AudioComponents.AudioSource.Schema.GetField("flags").WordOffset;
-    private static readonly int SrcRefDistOff = AudioComponents.AudioSource.Schema.GetField("refDistance").WordOffset;
-    private static readonly uint SrcRefDistMask = AudioComponents.AudioSource.Schema.GetField("refDistance").Field.Mask![0];
-    private static readonly int SrcMaxDistOff = AudioComponents.AudioSource.Schema.GetField("maxDistance").WordOffset;
-    private static readonly uint SrcMaxDistMask = AudioComponents.AudioSource.Schema.GetField("maxDistance").Field.Mask![0];
-    private static readonly int SrcRolloffOff = AudioComponents.AudioSource.Schema.GetField("rolloff").WordOffset;
-    private static readonly uint SrcRolloffMask = AudioComponents.AudioSource.Schema.GetField("rolloff").Field.Mask![0];
+    private static readonly ColumnField<uint> SrcClip = AudioComponents.AudioSource.Schema.Column<uint>("clip");
+    private static readonly ColumnField<uint> SrcBus = AudioComponents.AudioSource.Schema.Column<uint>("bus");
+    private static readonly ColumnField<uint> SrcState = AudioComponents.AudioSource.Schema.Column<uint>("state");
+    private static readonly ColumnField<float> SrcTime = AudioComponents.AudioSource.Schema.Column<float>("time");
+    private static readonly ColumnField<float> SrcGain = AudioComponents.AudioSource.Schema.Column<float>("gain");
+    private static readonly ColumnField<float> SrcPitch = AudioComponents.AudioSource.Schema.Column<float>("pitch");
+    private static readonly ColumnField<uint> SrcFlags = AudioComponents.AudioSource.Schema.Column<uint>("flags");
+    private static readonly ColumnField<float> SrcRefDistance = AudioComponents.AudioSource.Schema.Column<float>("refDistance");
+    private static readonly ColumnField<float> SrcMaxDistance = AudioComponents.AudioSource.Schema.Column<float>("maxDistance");
+    private static readonly ColumnField<float> SrcRolloff = AudioComponents.AudioSource.Schema.Column<float>("rolloff");
 
-    private static readonly int LstGainOff = AudioComponents.AudioListener.Schema.GetField("gain").WordOffset;
-    private static readonly uint LstGainMask = AudioComponents.AudioListener.Schema.GetField("gain").Field.Mask![0];
-    private static readonly int LstActiveOff = AudioComponents.AudioListener.Schema.GetField("active").WordOffset;
-    private static readonly uint LstActiveMask = AudioComponents.AudioListener.Schema.GetField("active").Field.Mask![0];
-    private static readonly int LstPriorityOff = AudioComponents.AudioListener.Schema.GetField("priority").WordOffset;
+    private static readonly ColumnField<float> LstGain = AudioComponents.AudioListener.Schema.Column<float>("gain");
+    private static readonly ColumnField<uint> LstActive = AudioComponents.AudioListener.Schema.Column<uint>("active");
+    private static readonly ColumnField<int> LstPriority = AudioComponents.AudioListener.Schema.Column<int>("priority");
 
-    private static readonly int MixMasterOff = AudioResources.AudioMixer.Schema.GetField("master").WordOffset;
-    private static readonly uint MixMasterMask = AudioResources.AudioMixer.Schema.GetField("master").Field.Mask![0];
-    private static readonly int MixMusicOff = AudioResources.AudioMixer.Schema.GetField("music").WordOffset;
-    private static readonly uint MixMusicMask = AudioResources.AudioMixer.Schema.GetField("music").Field.Mask![0];
-    private static readonly int MixSfxOff = AudioResources.AudioMixer.Schema.GetField("sfx").WordOffset;
-    private static readonly uint MixSfxMask = AudioResources.AudioMixer.Schema.GetField("sfx").Field.Mask![0];
-    private static readonly int MixVoiceOff = AudioResources.AudioMixer.Schema.GetField("voice").WordOffset;
-    private static readonly uint MixVoiceMask = AudioResources.AudioMixer.Schema.GetField("voice").Field.Mask![0];
-    private static readonly int MixUiOff = AudioResources.AudioMixer.Schema.GetField("ui").WordOffset;
-    private static readonly uint MixUiMask = AudioResources.AudioMixer.Schema.GetField("ui").Field.Mask![0];
-    private static readonly int MixMutedOff = AudioResources.AudioMixer.Schema.GetField("muted").WordOffset;
+    private static readonly ColumnField<float> MixMaster = AudioResources.AudioMixer.Schema.Column<float>("master");
+    private static readonly ColumnField<float> MixMusic = AudioResources.AudioMixer.Schema.Column<float>("music");
+    private static readonly ColumnField<float> MixSfx = AudioResources.AudioMixer.Schema.Column<float>("sfx");
+    private static readonly ColumnField<float> MixVoice = AudioResources.AudioMixer.Schema.Column<float>("voice");
+    private static readonly ColumnField<float> MixUi = AudioResources.AudioMixer.Schema.Column<float>("ui");
+    private static readonly ColumnField<uint> MixMuted = AudioResources.AudioMixer.Schema.Column<uint>("muted");
+
+    private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.UnmaskedOffset("matrix");
 
     internal static AudioMixerData ReadMixer(ReadOnlySpan<uint> words) => new(
-        BitConverter.UInt32BitsToSingle(words[MixMasterOff] ^ MixMasterMask),
-        BitConverter.UInt32BitsToSingle(words[MixMusicOff] ^ MixMusicMask),
-        BitConverter.UInt32BitsToSingle(words[MixSfxOff] ^ MixSfxMask),
-        BitConverter.UInt32BitsToSingle(words[MixVoiceOff] ^ MixVoiceMask),
-        BitConverter.UInt32BitsToSingle(words[MixUiOff] ^ MixUiMask),
-        words[MixMutedOff]);
+        MixMaster.Read(words, 0),
+        MixMusic.Read(words, 0),
+        MixSfx.Read(words, 0),
+        MixVoice.Read(words, 0),
+        MixUi.Read(words, 0),
+        MixMuted.Read(words, 0));
 
     private static int GenerationOf(AssetStore store, uint handle) =>
         store.TryGetGeneration(handle, out var gen) ? gen : 1;
@@ -307,26 +296,22 @@ public sealed class AudioRuntime : IDisposable
                 if (!chunk.TryGetColumn(AudioComponents.AudioListener, out var lCol) ||
                     !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol))
                     return;
-                var lWords = lCol.Words; var lStride = lCol.StrideWords;
                 var gtFloats = gtCol.Floats; var gtStride = gtCol.StrideWords;
                 var entities = chunk.Entities;
                 for (var row = from; row < to; row++)
                 {
-                    var lb = row * lStride;
-                    var activeFlag = (AudioListenerActive)(lWords[lb + LstActiveOff] ^ LstActiveMask);
-                    if (activeFlag != AudioListenerActive.Active) continue;
-                    var priority = unchecked((int)lWords[lb + LstPriorityOff]);
+                    if ((AudioListenerActive)lCol.Get(LstActive, row) != AudioListenerActive.Active) continue;
+                    var priority = lCol.Get(LstPriority, row);
                     var e = entities[row];
                     if (bestListener is not { } cur ||
                         priority > cur.Priority ||
                         (priority == cur.Priority && e.Raw < cur.Entity.Raw))
                     {
-                        var gain = BitConverter.UInt32BitsToSingle(lWords[lb + LstGainOff] ^ LstGainMask);
-                        var mat = gtFloats.Slice(row * gtStride, 12);
+                        var mat = gtFloats.Slice(row * gtStride + GtMatrixOff, 12);
                         var pos = (mat[3], mat[7], mat[11]);
                         var fwd = AudioMath.Normalize3(-mat[2], -mat[6], -mat[10], DefaultForward);
                         var up = AudioMath.Normalize3(mat[1], mat[5], mat[9], DefaultUp);
-                        bestListener = new ListenerCandidate(e, priority, gain, pos, fwd, up);
+                        bestListener = new ListenerCandidate(e, priority, lCol.Get(LstGain, row), pos, fwd, up);
                     }
                 }
             });
@@ -369,7 +354,6 @@ public sealed class AudioRuntime : IDisposable
                 if (!chunk.TryGetColumn(AudioComponents.AudioSource, out var sCol)) return;
                 ColumnView gtCol = default;
                 var hasGt = chunk.TryGetColumn(CoreComponents.GlobalTransform, out gtCol);
-                var sWords = sCol.Words; var sFloats = sCol.Floats; var sStride = sCol.StrideWords;
                 var gtFloats = hasGt ? gtCol.Floats : Span<float>.Empty;
                 var gtStride = hasGt ? gtCol.StrideWords : 0;
                 var entities = chunk.Entities;
@@ -377,10 +361,9 @@ public sealed class AudioRuntime : IDisposable
                 for (var row = from; row < to; row++)
                 {
                     var e = entities[row];
-                    var sb = row * sStride;
-                    var clipHandle = sWords[sb + SrcClipOff];
-                    var state = (AudioPlayState)sWords[sb + SrcStateOff];
-                    var flags = sWords[sb + SrcFlagsOff];
+                    var clipHandle = sCol.Get(SrcClip, row);
+                    var state = (AudioPlayState)sCol.Get(SrcState, row);
+                    var flags = sCol.Get(SrcFlags, row);
 
                     if (hasNewlyAdded &&
                         newlyAdded.Contains(e.Raw) &&
@@ -389,7 +372,7 @@ public sealed class AudioRuntime : IDisposable
                         clipHandle != 0u)
                     {
                         state = AudioPlayState.Playing;
-                        sWords[sb + SrcStateOff] = (uint)AudioPlayState.Playing;
+                        sCol.Set(SrcState, row, (uint)AudioPlayState.Playing);
                     }
 
                     _entityVoices.TryGetValue(e.Raw, out var voice);
@@ -406,16 +389,16 @@ public sealed class AudioRuntime : IDisposable
                     var loop = (flags & (uint)AudioSourceFlags.Loop) != 0u;
                     var spatial = (flags & (uint)AudioSourceFlags.Spatial) != 0u;
                     var muted = (flags & (uint)AudioSourceFlags.Muted) != 0u;
-                    var rawPitch = BitConverter.UInt32BitsToSingle(sWords[sb + SrcPitchOff] ^ SrcPitchMask);
-                    var gain = BitConverter.UInt32BitsToSingle(sWords[sb + SrcGainOff] ^ SrcGainMask);
-                    var refDist = BitConverter.UInt32BitsToSingle(sWords[sb + SrcRefDistOff] ^ SrcRefDistMask);
-                    var maxDist = BitConverter.UInt32BitsToSingle(sWords[sb + SrcMaxDistOff] ^ SrcMaxDistMask);
-                    var rolloff = BitConverter.UInt32BitsToSingle(sWords[sb + SrcRolloffOff] ^ SrcRolloffMask);
-                    var curTime = sFloats[sb + SrcTimeOff];
+                    var rawPitch = sCol.Get(SrcPitch, row);
+                    var gain = sCol.Get(SrcGain, row);
+                    var refDist = sCol.Get(SrcRefDistance, row);
+                    var maxDist = sCol.Get(SrcMaxDistance, row);
+                    var rolloff = sCol.Get(SrcRolloff, row);
+                    var curTime = sCol.Get(SrcTime, row);
                     (float X, float Y, float Z) pos = default;
                     if (spatial && hasGt)
                     {
-                        var gb = row * gtStride;
+                        var gb = row * gtStride + GtMatrixOff;
                         pos = (gtFloats[gb + 3], gtFloats[gb + 7], gtFloats[gb + 11]);
                     }
 
@@ -436,8 +419,8 @@ public sealed class AudioRuntime : IDisposable
                         : $"its {notFinite} is not a finite number";
                     if (reason is not null)
                     {
-                        sWords[sb + SrcStateOff] = (uint)AudioPlayState.Stopped;
-                        sWords[sb + SrcTimeOff] = 0u;
+                        sCol.Set(SrcState, row, (uint)AudioPlayState.Stopped);
+                        sCol.Set(SrcTime, row, 0f);
                         if (voice is { PlayingOnBackend: true })
                         {
                             _backend.StopVoice(voice.VoiceId);
@@ -456,8 +439,8 @@ public sealed class AudioRuntime : IDisposable
                         }
                         else if (time >= clip.Duration)
                         {
-                            sWords[sb + SrcStateOff] = (uint)AudioPlayState.Stopped;
-                            sWords[sb + SrcTimeOff] = 0u;
+                            sCol.Set(SrcState, row, (uint)AudioPlayState.Stopped);
+                            sCol.Set(SrcTime, row, 0f);
                             finished.Write(("entity", e), ("clip", clipHandle));
                             if (voice is { PlayingOnBackend: true })
                             {
@@ -467,11 +450,11 @@ public sealed class AudioRuntime : IDisposable
                             continue;
                         }
                     }
-                    sWords[sb + SrcTimeOff] = FieldSchema.FloatToCanonicalBits((float)time);
+                    sCol.Set(SrcTime, row, (float)time);
 
                     if (clip is null) continue;
                     UploadClip(clipHandle, clip, GenerationOf(store, clipHandle));
-                    var bus = (AudioBus)(sWords[sb + SrcBusOff] ^ SrcBusMask);
+                    var bus = (AudioBus)sCol.Get(SrcBus, row);
                     var voiceGain = muted ? 0f : gain * ComputeEffectiveBusGain(in mixerCopy, in busMult, bus);
 
                     var rec = EnsureEntityVoice(e);

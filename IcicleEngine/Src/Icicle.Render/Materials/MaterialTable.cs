@@ -64,7 +64,7 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
 """,
         });
 
-    private readonly record struct TextureFieldRef(int WordOffset, string Ref);
+    private readonly record struct TextureFieldRef(int Word, string Ref);
 
     private sealed record Slot(
         MaterialData Material,
@@ -348,7 +348,7 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
         slot.ParamWords.CopyTo(_packedWords, paramAt);
         var texRefs = slot.TextureRefs;
         for (var t = 0; t < texRefs.Length; t++)
-            _packedWords[paramAt + texRefs[t].WordOffset] = _textures.HandleOf(texRefs[t].Ref);
+            _packedWords[paramAt + texRefs[t].Word] = _textures.HandleOf(texRefs[t].Ref);
     }
 
     private Slot CreateSlot(MaterialData material)
