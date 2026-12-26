@@ -2285,7 +2285,17 @@ public sealed partial class InspectorPanel : IEditorPanel
     // The picture is a small one, so its size says nothing about the Texture.
     private async Task ReadTextureSizeAsync(string reference, ThumbnailImage shown)
     {
-        var info = await _options.Main.CallAsync("asset.info", new JsonObject { ["ref"] = reference });
+        JsonNode? info;
+        try
+        {
+            info = await _options.Main.CallAsync("asset.info", new JsonObject { ["ref"] = reference });
+        }
+        catch
+        {
+            // The next build asks again.
+            if (ReferenceEquals(_textureSize.Of, shown)) _textureSize = default;
+            throw;
+        }
         if (info?["details"] is not { } details || !ReferenceEquals(_textureSize.Of, shown)) return;
         _textureSize.Text = $"{details["width"]} × {details["height"]}";
         Invalidate();
