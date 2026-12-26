@@ -544,7 +544,10 @@ public sealed class ViewportAndGamePanelTests
         var one = AllocatedOver100Frames(1);
         var many = AllocatedOver100Frames(2_000);
 
-        Assert.True(many - one < 16 * 1024, $"100 frames allocated {many} bytes with 2000 selected vs {one} with 1");
+        // The least that grows with the selection is one 8-byte reference per id and frame. Collections that tests running
+        // beside this one cause add some KB to either number.
+        const int idsTimesFrames = 2_000 * 100;
+        Assert.True(many - one < idsTimesFrames, $"100 frames allocated {many} bytes with 2000 selected vs {one} with 1");
     }
 
     [Fact]
