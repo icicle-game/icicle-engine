@@ -41,7 +41,7 @@ ADR-0062 定了 Tab 次序、roving、焦点可见与 F6。在此之上：
 - **Tab / Shift+Tab** 只在当前 Panel 里循环，到头回绕；**F6 / Shift+F6** 按版面次序（左列 → 中上 → 中下 → 右列，头部与状态栏不在内）在 Panel 间移动；**Ctrl+1…9** 直接到某个 Panel（ADR-0061）。浮层与模态框里 Tab 的行为见 ADR-0062。
 - **"激活"与"改名"在所有列表里同义**：Enter ≡ 双击（激活：Hierarchy 里是 Frame Selection，Assets 里是打开），F2 = 改名。
 - **列表与树的方向键**：Up / Down 移动并选中（替换），Shift+Up / Down 扩展区间，Ctrl+Up / Down 只移焦点不改选择，Space 选中焦点行（替换），Ctrl+Space 切换焦点行，Home / End、PageUp / PageDown 同 ADR-0062；树里 Left 折叠、已折叠时到父项，Right 展开、已展开时到第一个子项，Shift+Left / Right 递归折叠 / 展开。
-- **首字母跳转**（ADR-0062，500 ms 前缀）在 Hierarchy、Assets、Console 与所有菜单里开着。因为焦点节点先于 Panel 快捷键收到按键，**有列表焦点的 Panel 里不绑无修饰的字母键**：Hierarchy 里没有 F（用 Enter 或双击对焦），Q/W/E/R、F、X、Shift+A 只在 Viewport 生效。
+- **首字母跳转**（ADR-0062，500 ms 前缀）在 Hierarchy、Assets（网格与列表两种视图）、Console 与所有菜单里开着；前三者在全部行里找，跳到的行同时被选中（替换）。因为焦点节点先于 Panel 快捷键收到按键，**有列表焦点的 Panel 里不绑无修饰的字母键**：Hierarchy 里没有 F（用 Enter 或双击对焦），Q/W/E/R、F、X、Shift+A 只在 Viewport 生效。
 - **Esc 的含义按次序取第一个适用的**：取消进行中的手势（拖动、拖改、框选、Gizmo，值还原）→ 关最上层浮层（一层）→ 退出文本编辑并还原 → 清空焦点所在的过滤框 → 在 Viewport / Hierarchy 里清空 Selection（`selection.none`）。Esc 不停止 Play（Game View 拿着输入时 Esc 属于游戏）。
 - **窗口失去系统焦点**：关掉所有菜单与 Tooltip；拖放取消；拖改、Gizmo、滑条按"松开"结束并提交；所有按住的键视为抬起（飞行不会卡住）。
 

@@ -518,6 +518,80 @@ public sealed class UiSurfaceTests
         Assert.Equal("root/g/c2", surface.State.FocusedId);
     }
 
+    /// <summary>100 numbered items, "a0", "b1" to "j9" and round again, at first with the focus on the first.</summary>
+    private static (UiTree Tree, UiSurface Surface) VirtualNumbers(bool grid, bool labels = true)
+    {
+        static string NameOf(int i) => $"{(char)('a' + i % 10)}{i}";
+        static UiNode Item(int i) => new() { Key = $"n{i}", Focusable = true, Name = NameOf(i) };
+        Func<int, string>? label = labels ? NameOf : null;
+        // A grid has three columns; both are 50 pixels from row to row and show four rows and a part of the fifth.
+        var style = new UiStyle { Width = 170, Height = 240 };
+        var tree = new UiTree(grid
+            ? UiTree.VirtualGrid("items", 100, cellWidth: 50, cellHeight: 40, Item, gap: 10, style: style, label: label)
+            : UiTree.VirtualList("items", 100, rowHeight: 50, Item, style: style, label: label), 170, 240);
+        tree.Layout();
+        var surface = new UiSurface(tree);
+        surface.Focus("items/n0");
+        return (tree, surface);
+    }
+
+    [Theory]
+    [InlineData(false, "End", 99)]
+    [InlineData(false, "PageDown PageDown", 6)]
+    [InlineData(false, "End j", 9)]
+    [InlineData(false, "e e", 14)]
+    [InlineData(false, "e 1 4", 14)]
+    [InlineData(false, "e x", 4)]
+    [InlineData(false, "e 5 4", 54)]
+    [InlineData(true, "ArrowRight PageDown", 10)]
+    [InlineData(true, "ArrowRight PageDown PageDown PageUp", 10)]
+    [InlineData(true, "ArrowDown ArrowDown ArrowLeft", 5)]
+    [InlineData(true, "h 6 7", 67)]
+    public void KeysAndTypedNamesReachItemsOfAVirtualListThatAreNotBuilt(bool grid, string keys, int focused)
+    {
+        var (tree, surface) = VirtualNumbers(grid);
+        // All within one frame, so most of the items on the way are never built.
+        foreach (var key in keys.Split(' ')) surface.Dispatch(Key(KeyPhase.Down, key, key));
+        tree.Layout();
+        surface.Update();
+
+        Assert.Equal($"items/n{focused}", surface.State.FocusedId);
+        var (list, item) = (tree.FindLayout("items")!, tree.FindLayout($"items/n{focused}")!);
+        Assert.InRange(item.Y, list.Y, list.Y + list.Height - item.Height);
+    }
+
+    [Fact]
+    public void AVirtualListThatShrinksBeforeTheItemIsBuiltForgetsIt()
+    {
+        var count = 100;
+        var tree = new UiTree(_ => UiTree.VirtualList(
+            "items", count, rowHeight: 50, static i => new UiNode { Key = $"n{i}", Focusable = true }, style: new UiStyle { Width = 170, Height = 240 }), 170, 240);
+        tree.Layout();
+        var surface = new UiSurface(tree);
+        surface.Focus("items/n0");
+        surface.Dispatch(Key(KeyPhase.Down, "End", "End"));
+        count = 5;
+        for (var frame = 0; frame < 2; frame++)
+        {
+            tree.Invalidate();
+            tree.Layout();
+            surface.Update();
+        }
+
+        surface.Focus("items/n1");
+        surface.Dispatch(Key(KeyPhase.Down, "ArrowDown", "ArrowDown"));
+
+        Assert.Equal("items/n2", surface.State.FocusedId);
+    }
+
+    [Fact]
+    public void TypedLettersPassAVirtualListWithoutLabels()
+    {
+        var (_, surface) = VirtualNumbers(grid: false, labels: false);
+        Assert.False(surface.Dispatch(Key(KeyPhase.Down, "e", "KeyE")));
+        Assert.Equal("items/n0", surface.State.FocusedId);
+    }
+
     // --- Strict keyboard dispatch order, standalone Alt, overlay dismiss/cutoff, modal Tab trap ---
 
     [Theory]

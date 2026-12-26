@@ -349,14 +349,19 @@ public sealed class ConsolePanel : IEditorPanel
         };
     }
 
+    private static string FirstLineOf(LogRecord record)
+    {
+        var end = record.Message.IndexOf('\n', StringComparison.Ordinal);
+        return end < 0 ? record.Message : record.Message[..end];
+    }
+
     private UiNode BuildRow(BuildContext ctx, LogGroup g)
     {
         var t = ctx.Tokens;
         var msg = ctx.Messages;
         var r = g.Record;
         var spec = SpecOf(r.Level);
-        var nl = r.Message.IndexOf('\n', StringComparison.Ordinal);
-        var first = nl < 0 ? r.Message : r.Message[..nl];
+        var first = FirstLineOf(r);
         UiColor? tint = r.Level switch
         {
             LogLevel.Error => t.Color.Status.DangerMuted,
@@ -548,7 +553,8 @@ public sealed class ConsolePanel : IEditorPanel
                 count: snap.Rows.Count,
                 rowHeight: t.Size.Row,
                 row: i => BuildRow(ctx, snap.Rows[i]),
-                style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 });
+                style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 },
+                label: i => FirstLineOf(snap.Rows[i].Record));
 
         var body = _list.Node(inner with { Name = msg.Get(I18nKeys.PanelsConsole) });
         return new UiNode
