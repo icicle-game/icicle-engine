@@ -41,6 +41,7 @@ public sealed record EditorFileOptions(
 /// State the Editor reads once from a file and writes back as it changes. A file that fails to read is toasted once
 /// with the reason and left alone until a later load reads it. A change made while the file is read is written after
 /// what the file holds was taken over. Writes land in the order of the changes, in the store the state was read from.
+/// The first of several failed writes in a row is toasted with the reason; the next change writes again.
 /// </summary>
 public sealed class EditorFile(EditorFileOptions options)
 {
@@ -49,7 +50,9 @@ public sealed class EditorFile(EditorFileOptions options)
     private Task _written = Task.CompletedTask;
     private Timer? _timer;
     private EditorFileStore? _store;
+    private SynchronizationContext? _frame;
     private bool _changed;
+    private bool _unwritten;
     private int _loads;
 
     /// <summary>Reads the file into state the caller has just reset; a newer load drops the answer of an older one.</summary>
@@ -85,6 +88,7 @@ public sealed class EditorFile(EditorFileOptions options)
     {
         _changed = true;
         if (_store is not { } store) return;
+        _frame = SynchronizationContext.Current ?? _frame;
         var doc = options.Write!();
         lock (_gate)
         {
@@ -116,7 +120,22 @@ public sealed class EditorFile(EditorFileOptions options)
     private async Task WriteAfterAsync(Task before, EditorFileStore store, JsonObject doc)
     {
         await before.ConfigureAwait(false);
-        try { await store.Write(doc).ConfigureAwait(false); }
-        catch (Exception ex) { EditorAsync.ReportIfUnexpected($"{options.Name}.save", ex); }
+        try
+        {
+            await store.Write(doc).ConfigureAwait(false);
+            _unwritten = false;
+        }
+        catch (Exception ex)
+        {
+            if (_unwritten) return;
+            _unwritten = true;
+            var toast = Unwritable(options.Name, ex);
+            if (_frame is { } frame) frame.Post(_ => options.Toast(toast), null);
+            else options.Toast(toast);
+        }
     }
+
+    /// <summary>Says that the Editor could not write its own file <paramref name="name"/>, and why.</summary>
+    internal static EditorToast Unwritable(string name, Exception ex) =>
+        new(ToastKind.Error, m => m.Format(I18nKeys.ShellFileUnwritable, ("file", name)), Detail: ex.Message);
 }

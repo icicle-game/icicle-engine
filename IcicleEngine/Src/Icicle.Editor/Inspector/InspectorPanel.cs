@@ -320,7 +320,6 @@ public sealed partial class InspectorPanel : IEditorPanel
         var world = _options.World();
         if (!ReferenceEquals(world, _inspectedApp))
         {
-            EndFieldEdit();
             var was = _locked;
             _locked = (ReferenceEquals(world, _options.Main) ? _mainLock : null) ?? LockElsewhere(_locked);
             _mainLock = ReferenceEquals(world, _options.Main) ? null : was;
@@ -2038,6 +2037,7 @@ public sealed partial class InspectorPanel : IEditorPanel
     private async Task RenameEntityAsync(string from, string to)
     {
         if (_registry is null) return;
+        var world = _options.World();
         _renaming = (from, to);
         Invalidate();
         var outcome = await _registry.RunAsync(
@@ -2049,8 +2049,8 @@ public sealed partial class InspectorPanel : IEditorPanel
         Invalidate();
         if (!outcome.Ok) return;
         _writes++;
-        if (_data.TryGetValue(from, out var was)) _data[to] = was;
-        Renamed(_options.World(), s => SelectionOps.WithRenamed(s, id => string.Equals(id, from, StringComparison.Ordinal) ? to : id, StringComparer.Ordinal));
+        if (ReferenceEquals(world, _options.World()) && _data.TryGetValue(from, out var was)) _data[to] = was;
+        Renamed(world, s => SelectionOps.WithRenamed(s, id => string.Equals(id, from, StringComparison.Ordinal) ? to : id, StringComparer.Ordinal));
         _stale = true;
         Invalidate();
     }

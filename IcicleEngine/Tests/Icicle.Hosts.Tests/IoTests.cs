@@ -486,12 +486,12 @@ public sealed class IoTests : IDisposable
                 new JsonObject { ["path"] = "/games/a", ["opened"] = "2026-11-29T10:00:00.000Z" },
                 new JsonObject { ["path"] = "/games/b", ["opened"] = "2026-11-28T10:00:00.000Z" }),
         };
-        Assert.True(await store.WriteSettingsAsync(recentDoc, PreferenceFile.Recent));
+        await store.WriteSettingsAsync(recentDoc, PreferenceFile.Recent);
         var recentRaw = await File.ReadAllTextAsync(Path.Combine(dir, "editor", "recent.toml"));
         Assert.Equal(2, recentRaw.Split('\n').Count(line => line == "[[projects]]"));
         var readRecent = await store.ReadSettingsAsync(PreferenceFile.Recent);
         Assert.Equal("/games/b", readRecent["projects"]?[1]?["path"]?.GetValue<string>());
-        Assert.True(await store.WriteSettingsAsync(new JsonObject { ["projects"] = new JsonArray() }, PreferenceFile.Recent));
+        await store.WriteSettingsAsync(new JsonObject { ["projects"] = new JsonArray() }, PreferenceFile.Recent);
         Assert.Empty((JsonArray) (await store.ReadSettingsAsync(PreferenceFile.Recent))["projects"]!);
 
         // Corrupt TOML fails the read and WriteSettingAsync returns false without overwriting hand edits.
@@ -599,7 +599,7 @@ public sealed class IoTests : IDisposable
         await Task.WhenAny(write, Task.Delay(500));
         gate.Write(Encoding.UTF8.GetBytes("[appearance]\ntheme = \"glacier\"\n"));
         gate.Dispose();
-        Assert.True(await write.WaitAsync(TimeSpan.FromSeconds(5)));
+        await write.WaitAsync(TimeSpan.FromSeconds(5));
         await WaitUntilAsync(() => Volatile.Read(ref edits) >= 1);
 
         // Rewriting the store's own text unchanged is not an edit.

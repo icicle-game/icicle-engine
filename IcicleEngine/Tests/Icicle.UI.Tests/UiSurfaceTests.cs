@@ -781,6 +781,40 @@ public sealed class UiSurfaceTests
         Assert.Contains("global:Alt", trace);
     }
 
+    [Fact]
+    public void AModalThatIsClosingLetsAClickThrough()
+    {
+        var clicks = 0;
+        var tree = new UiTree(_ => new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = 300, Height = 200 },
+            Children =
+            [
+                new UiNode { Key = "btn", Role = UiRole.Button, Style = new UiStyle { Width = 80, Height = 24 }, OnClick = _ => clicks++ },
+                new UiNode { Key = "ov", Style = new UiStyle { Left = 0, Top = 0, Width = 300, Height = 200 }, Portal = new UiPortal(UiLayer.Overlay, Modal: true) },
+            ],
+        }, 300, 200);
+        tree.Layout();
+        var surface = new UiSurface(tree);
+        void Click()
+        {
+            surface.Dispatch(Ptr(PointerPhase.Down, 10, 10, buttons: 1));
+            surface.Dispatch(Ptr(PointerPhase.Up, 10, 10));
+        }
+
+        Click();
+        Assert.Equal(0, clicks);
+
+        tree.Motion.Show("root/ov");
+        Assert.True(tree.Motion.Presence("root/ov", open: false).Mounted);
+        tree.Invalidate();
+        tree.Layout();
+        Assert.NotNull(tree.FindLayout("root/ov"));
+        Click();
+        Assert.Equal(1, clicks);
+    }
+
     // --- Clipboard fallback, Drag & Drop, Edge Auto-Scroll, OS File Drop, Tooltips ---
 
     [Fact]

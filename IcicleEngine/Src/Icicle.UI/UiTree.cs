@@ -2256,7 +2256,7 @@ public sealed class UiTree
             {
                 box = InWindow(portal, static s => s);
             }
-            if (spec.Modal && portal.Ui.Visible != false)
+            if (spec.Modal && portal.Ui.Visible != false && !Motion.Leaving(portal.Id))
             {
                 modalFloor = flat.Count;
             }

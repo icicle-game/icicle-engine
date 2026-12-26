@@ -1,8 +1,10 @@
 using System.Text.Json.Nodes;
 using Icicle.Core.Protocol;
 using Icicle.Editor.Commands;
+using Icicle.Editor.Dock;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Selection;
+using Icicle.UI;
 using Icicle.UI.Icons;
 
 namespace Icicle.Editor;
@@ -32,7 +34,8 @@ public sealed record PlaySessionOptions(
     Func<string, string, JsonNode?, PreferenceFile, Task<bool>> Save,
     Action Changed,
     Func<Task> Leaving,
-    Action<EditorToast>? Toast = null);
+    Action<EditorToast>? Toast = null,
+    Func<UiSurface?>? Surface = null);
 
 /// <summary>
 /// Manages the Play session (<see cref="PlayApp"/>): spawns via <c>host.create_app</c>, pauses/resumes/steps,
@@ -121,6 +124,8 @@ public sealed class PlaySession
         var told = false;
         while (_transitions.TryDequeue(out var entered))
         {
+            // Text being typed for an Entity belongs to the App it was typed for.
+            foreach (var panel in new[] { PanelIds.Inspector, PanelIds.Hierarchy }) _options.Surface?.Invoke()?.EndText(panel);
             _playing = entered;
             told = true;
             foreach (var listener in entered ? _entered : _left) listener();

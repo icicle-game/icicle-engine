@@ -438,6 +438,28 @@ public sealed class UiTreeTests
         Assert.Equal(50, c3.Y);
     }
 
+    [Theory]
+    [InlineData(10)]
+    [InlineData(2)]
+    [InlineData(0)]
+    public void AVirtualListThatShrinksShowsItsLastRowsInTheSameFrame(int left)
+    {
+        var count = 1000;
+        var tree = new UiTree(
+            _ => UiTree.VirtualList("list", count, 20, static i => new UiNode { Key = $"r{i}" }, style: new UiStyle { Width = 200, Height = 100 }), 200, 100);
+        tree.Layout();
+        tree.ScrollTo("list", 0, 10_000);
+        tree.Layout();
+        Assert.NotNull(tree.FindLayout("list/r500"));
+
+        count = left;
+        tree.Invalidate();
+        tree.Layout();
+
+        Assert.Equal(left, tree.PaintList.Count(static n => n.Node.Key!.StartsWith('r')));
+        if (left > 0) Assert.Equal(Math.Min(100, left * 20), tree.FindLayout($"list/r{left - 1}") is { } last ? last.Y + last.Height : 0);
+    }
+
     // --- Paint & Variants & DescribeUiTree ---
 
     [Fact]

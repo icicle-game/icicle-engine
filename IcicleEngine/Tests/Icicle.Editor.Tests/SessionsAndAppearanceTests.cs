@@ -117,10 +117,10 @@ public sealed class SessionsAndAppearanceTests
             return Task.FromResult(true);
         }
 
-        public Task<bool> WriteSettingsAsync(JsonObject doc, PreferenceFile file)
+        public Task WriteSettingsAsync(JsonObject doc, PreferenceFile file)
         {
             Files[file] = (JsonObject)doc.DeepClone();
-            return Task.FromResult(true);
+            return Task.CompletedTask;
         }
 
         public Task<IReadOnlyList<UserThemeFile>> ListThemesAsync() =>
