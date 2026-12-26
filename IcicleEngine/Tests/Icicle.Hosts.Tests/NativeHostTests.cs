@@ -995,7 +995,7 @@ public sealed class NativeHostTests : IDisposable
             }
             """);
 
-        var error = Assert.Throws<IcicleError>(() => RoslynGameLoader.Load(dir, file, revision: 1));
+        var error = Assert.Throws<IcicleError>(() => RoslynGameLoader.Load(GameSource.OfFile(file), revision: 1));
 
         Assert.Contains(id, error.Message);
         Assert.Contains($"'{name}'", error.Message);
