@@ -89,7 +89,7 @@ fn picked(position: vec4f) -> u32 {
                     regionData[4] = i;
                     regionData[5] = 0;
                     var regBuf = graph.UploadBuffer<int>($"region {view.Id}", regionData);
-                    var bindings = new Dictionary<uint, FullscreenBinding>
+                    var bindings = new Dictionary<uint, PassBinding>
                     {
                         [0] = GraphAccess.Read(regBuf, GraphBufferUsage.Uniform),
                         [1] = GraphAccess.Read(sceneId.Value, GraphTextureUsage.Sampled),

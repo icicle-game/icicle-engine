@@ -355,13 +355,13 @@ struct ProbeOut {
                 },
                 Color = [context.Target],
                 Viewport = view.Viewport,
-                Bindings = new Dictionary<uint, FullscreenBinding>
+                Bindings = new Dictionary<uint, PassBinding>
                 {
                     [0] = GraphAccess.Read(paramBuf, GraphBufferUsage.Uniform),
                     [1] = GraphAccess.Read(sdfUniforms.Value, GraphBufferUsage.Uniform),
                     [2] = GraphAccess.Read(sdf.Value, GraphTextureUsage.Sampled),
                     [3] = GraphAccess.Read(surf.Value, GraphTextureUsage.Sampled),
-                    [4] = FullscreenBinding.Of(CompositeFeature.LinearSampler(session)),
+                    [4] = PassBinding.Of(CompositeFeature.LinearSampler(session)),
                 },
             });
             return;
@@ -453,7 +453,7 @@ struct ProbeOut {
         }
 
         string? entryPoint;
-        var bindings = new Dictionary<uint, FullscreenBinding>();
+        var bindings = new Dictionary<uint, PassBinding>();
         bool TryTex(uint b, string name)
         {
             var h = graph.TryPublished<GraphTexture>(name);

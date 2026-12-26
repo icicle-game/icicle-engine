@@ -1020,7 +1020,7 @@ public sealed class ParticleRenderer : IDisposable
             },
             (pass, res) =>
             {
-                using var group0 = device.CreateBindGroup(new GpuBindGroupDescriptor
+                var group0 = res.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Label = is3d ? "icicle.particles.render.bg0" : "icicle.particles.render2d.bg0",
                     Layout = _renderGroup0Layout,
@@ -1038,13 +1038,13 @@ public sealed class ParticleRenderer : IDisposable
                         GpuBindGroupEntry.FromBuffer(9, sortRes is not null ? res.Buffer(sortRes.SortEntries) : _sorter.DummySortEntries),
                         GpuBindGroupEntry.FromBuffer(10, sceneView is { } sv ? res.Buffer(sv) : _dummyView),
                     ],
-                });
-                using var drawGroup2 = device.CreateBindGroup(new GpuBindGroupDescriptor
+                }));
+                var drawGroup2 = res.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Label = "icicle.particles.draw.bg2",
                     Layout = _drawGroup2Layout,
                     Entries = [GpuBindGroupEntry.FromBuffer(0, res.Buffer(drawBuf), 0, 32)],
-                });
+                }));
 
                 pass.SetBindGroup(0, group0);
                 pass.SetBindGroup(1, _pages.GetBindGroup(table));

@@ -197,7 +197,7 @@ fn coverage(d: vec2f, width: f32) -> f32 {
                     },
                     Color = [context.Target],
                     Viewport = view.Viewport,
-                    Bindings = new Dictionary<uint, FullscreenBinding>
+                    Bindings = new Dictionary<uint, PassBinding>
                     {
                         [0] = GraphAccess.Read(graph.UploadBuffer("gridParams", bytes), GraphBufferUsage.Uniform),
                         [1] = GraphAccess.Read(CameraComponents.DepthOrFar(graph), GraphTextureUsage.Sampled),

@@ -337,7 +337,7 @@ struct MotionOut {
                         ],
                     },
                     Color = [motionVectors, reactiveMask],
-                    Bindings = new Dictionary<uint, FullscreenBinding>
+                    Bindings = new Dictionary<uint, PassBinding>
                     {
                         [0] = GraphAccess.Read(graph.UploadBuffer("motionVectorsParams", bytes), GraphBufferUsage.Uniform),
                         [1] = GraphAccess.Read(sceneDepth.Value, GraphTextureUsage.Sampled),
