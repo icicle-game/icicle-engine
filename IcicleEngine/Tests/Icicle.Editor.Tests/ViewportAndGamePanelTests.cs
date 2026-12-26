@@ -1153,6 +1153,12 @@ public sealed class ViewportAndGamePanelTests
         Assert.Contains(layers, static p => p["layer"]!.GetValue<string>() == "editor.gizmo:main" && p["shapes"]!.AsArray().Count > 0);
         Assert.Contains(layers, static p => p["layer"]!.GetValue<string>() == "editor.volumes:main" && p["shapes"]!.AsArray().Count > 0);
         Assert.All(layers, static p => Assert.Equal("main", p["windows"]!.AsArray().Single()!.GetValue<string>()));
+
+        // What changes elsewhere in the World takes neither away.
+        rig.Calls.Clear();
+        await rig.SpawnAsync("other");
+        await rig.SettleAsync();
+        Assert.Empty(rig.Sent("render.debug_draw"));
     }
 
     [Fact]

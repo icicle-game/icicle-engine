@@ -276,6 +276,7 @@ public sealed class ViewportPanel : IEditorPanel
     private (AppSession? App, long Version)? _lastGizmoStamp;
 
     private ImmutableArray<VolumeGizmoInfo> _volumes = [];
+    private JsonNode? _volumesRead;
     private bool _volumesDisabled;
     private bool _readingVolumes;
     private int _volumeFrameCounter;
@@ -367,12 +368,11 @@ public sealed class ViewportPanel : IEditorPanel
         Bump();
     }
 
-    /// <summary>Has the gizmo and volume overlays read again after an incremental world update; the gizmo stays where it is until then.</summary>
+    /// <summary>Has the gizmo and volume overlays read again after an incremental world update; both stay as they are until then.</summary>
     public void MarkWorldChanged()
     {
         _cachedSelection = null;
         _lastGizmoStamp = null;
-        _volumes = [];
         _lastVolumesStamp = null;
     }
 
@@ -2484,8 +2484,9 @@ public sealed class ViewportPanel : IEditorPanel
     {
         try
         {
-            var res = await App.CallAsync("volume.list");
-            _volumes = VolumeGizmo.ParseList(res);
+            var res = await targetApp.CallAsync("volume.list");
+            // Drawing makes the App step, after which the Volumes are read again: only other Volumes may draw again.
+            if (!JsonNode.DeepEquals(res, _volumesRead)) (_volumesRead, _volumes) = (res, VolumeGizmo.ParseList(res));
             if (versionBefore.HasValue)
                 _lastVolumesStamp = (targetApp, versionBefore.Value);
         }
@@ -2493,7 +2494,7 @@ public sealed class ViewportPanel : IEditorPanel
         {
             EditorAsync.ReportIfUnexpected("viewport.poll_volumes", ex);
             _volumesDisabled = true;
-            _volumes = [];
+            (_volumesRead, _volumes) = (null, []);
         }
         finally
         {
@@ -2726,7 +2727,7 @@ public sealed class ViewportPanel : IEditorPanel
 
     private void ForgetShownWorld()
     {
-        _volumes = [];
+        (_volumesRead, _volumes) = (null, []);
         _volumesDisabled = false;
         _lastVolumesStamp = null;
         _hovered = [];
