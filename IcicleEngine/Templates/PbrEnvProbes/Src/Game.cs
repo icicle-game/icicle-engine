@@ -14,11 +14,8 @@ public partial struct RotateSkyComponent
 
 public static class Game
 {
-    private static readonly int EnvRotationOff =
-        LightingComponents.SkyEnvironment.Schema.GetField("envRotation").WordOffset;
-
-    private static readonly uint EnvRotationMask =
-        LightingComponents.SkyEnvironment.Schema.GetField("envRotation").Field.Mask![0];
+    private static readonly ColumnField<float> EnvRotation =
+        LightingComponents.SkyEnvironment.Schema.Column<float>("envRotation");
 
     /// <summary>Rotates <c>icicle.SkyEnvironment.envRotation</c> smoothly without re-baking the HDRI asset.</summary>
     public static ComponentDefinition<RotateSkyComponent> RotateSky => RotateSkyComponent.Definition;
@@ -45,16 +42,13 @@ public static class Game
                 {
                     return;
                 }
-                var skyWords = skyCol.Words;
-                var skyStride = skyCol.StrideWords;
                 for (var i = from; i < to; i++)
                 {
                     var rot = rotCol.Get<RotateSkyComponent>(i);
                     var raw = (tSec * rot.Speed) % twoPi;
                     if (raw > MathF.PI) raw -= twoPi;
                     else if (raw < -MathF.PI) raw += twoPi;
-                    skyWords[i * skyStride + EnvRotationOff] =
-                        BitConverter.SingleToUInt32Bits(raw) ^ EnvRotationMask;
+                    skyCol.Set(EnvRotation, i, raw);
                 }
             });
         });
