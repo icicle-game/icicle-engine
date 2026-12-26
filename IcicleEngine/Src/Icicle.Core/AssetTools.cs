@@ -638,7 +638,7 @@ public static class AssetAuthoring
         return () => store.RemoveSourceAsync(file);
     };
 
-    private static void RefusePassedOver(string path, string key)
+    internal static void RefusePassedOver(string path, string key)
     {
         if (path.Split('/')[..^1].Any(AssetId.IsPassedOver))
             throw IcicleError.InvalidParams(key, "is in a dot directory or node_modules, where no Asset is found");
@@ -774,9 +774,12 @@ public static class AssetAuthoring
     /// </summary>
     public static async Task CopyAsync(AssetStore store, string from, string to)
     {
-        var normFrom = AssetPath.Normalize(from);
-        var normTo = AssetPath.Normalize(to);
         store.RefreshIds();
+        var normFrom = FilePath(store, from, "from");
+        var normTo = FilePath(store, to, "to");
+        RefusePassedOver(normTo, "to");
+        var taken = await store.ListFilesAsync().ConfigureAwait(false);
+        if (!taken.Contains(normFrom)) throw IcicleError.UnknownName("file", from, taken, "from");
         var copies = new List<(string To, byte[] Bytes)>();
         // What is beside it first, so the copy imports with it.
         foreach (var suffix in AssetSuffixes.Sidecars)
@@ -785,7 +788,6 @@ public static class AssetAuthoring
             catch (NotFoundError) { }
         }
         copies.Add((normTo, await store.ReadFileAsync(normFrom).ConfigureAwait(false)));
-        var taken = await store.ListFilesAsync().ConfigureAwait(false);
         if (copies.Select(static c => c.To).FirstOrDefault(taken.Contains) is { } name)
             throw IcicleError.Conflict(name, "already exists");
         foreach (var (path, bytes) in copies)

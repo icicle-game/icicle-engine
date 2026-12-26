@@ -53,6 +53,14 @@ public sealed class JsonFields
         : JsonSchemaValidator.TryGetString(node, out var value) ? value
         : throw Invalid(name, "must be a string");
 
+    /// <summary>The string as <paramref name="parse"/> reads it. When that throws an ArgumentException or a FormatException, the field is invalid for its reason.</summary>
+    public T Parsed<T>(string name, Func<string, T> parse)
+    {
+        ArgumentNullException.ThrowIfNull(parse);
+        try { return parse(String(name)); }
+        catch (Exception ex) when (ex is ArgumentException or FormatException) { throw Invalid(name, $"is invalid: {ex.Message}"); }
+    }
+
     public bool Bool(string name) => BoolOrNull(name) ?? throw Missing(name);
 
     public bool? BoolOrNull(string name) =>
