@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
@@ -210,30 +209,6 @@ public sealed partial class InspectionMethodDefinition : IDefinedEntry
         Func<JsonFields, InspectionContext, ValueTask<JsonNode?>> handler,
         IReadOnlyList<string>? writeParams = null) =>
         new(id, summary, effect, paramsSchema, resultSchema, writeParams, null, handler);
-
-    /// <summary>A method whose handler reads the params as JSON itself, and so sees no defaults.</summary>
-    [OverloadResolutionPriority(-1)]
-    public static InspectionMethodDefinition DefineSync(
-        string id,
-        string summary,
-        InspectionEffect effect,
-        JsonObject paramsSchema,
-        JsonObject resultSchema,
-        Func<JsonObject, InspectionContext, JsonNode?> handler,
-        IReadOnlyList<string>? writeParams = null) =>
-        DefineSync(id, summary, effect, paramsSchema, resultSchema, (JsonFields p, InspectionContext ctx) => handler(p.Given, ctx), writeParams);
-
-    /// <inheritdoc cref="DefineSync(string, string, InspectionEffect, JsonObject, JsonObject, Func{JsonObject, InspectionContext, JsonNode}, IReadOnlyList{string})"/>
-    [OverloadResolutionPriority(-1)]
-    public static InspectionMethodDefinition DefineAsync(
-        string id,
-        string summary,
-        InspectionEffect effect,
-        JsonObject paramsSchema,
-        JsonObject resultSchema,
-        Func<JsonObject, InspectionContext, ValueTask<JsonNode?>> handler,
-        IReadOnlyList<string>? writeParams = null) =>
-        DefineAsync(id, summary, effect, paramsSchema, resultSchema, (JsonFields p, InspectionContext ctx) => handler(p.Given, ctx), writeParams);
 
     public InspectionMethodDefinition WithHandler(Func<JsonFields, InspectionContext, JsonNode?> handler) =>
         DefineSync(Id, Summary, Effect, ParamsSchema, ResultSchema, handler, WriteParams);

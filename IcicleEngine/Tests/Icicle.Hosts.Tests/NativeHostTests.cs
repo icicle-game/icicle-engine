@@ -1521,8 +1521,8 @@ public sealed class NativeHostTests : IDisposable
             JsonSchemaValidator.OpenObjectSchema(),
             async (p, ctx) =>
             {
-                var path = p["path"]!.GetValue<string>();
-                var name = p["name"]!.GetValue<string>();
+                var path = p.String("path");
+                var name = p.String("name");
                 await ctx.App.Host.Files!.WriteAsync(path, NativePng.Encode(new RgbaImage(2, 2, shotBytes)));
                 return new JsonObject { ["name"] = name, ["path"] = path };
             });
