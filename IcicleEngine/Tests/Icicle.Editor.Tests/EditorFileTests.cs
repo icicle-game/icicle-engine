@@ -160,12 +160,18 @@ public sealed class EditorFileTests
     public async Task OfFailedWritesInARowOnlyTheFirstIsToastedWithTheReason()
     {
         var owner = new Owner();
+        var frame = new EditorTaskPump();
         await owner.OpenAsync();
-        async Task FailAsync(string name)
+        async Task AddAsync(string name)
+        {
+            frame.RunScoped(() => owner.Add(name));
+            await owner.File.FlushAsync();
+            frame.Drain();
+        }
+        Task FailAsync(string name)
         {
             owner.Disk.Writes.Enqueue(Task.FromException(new UnauthorizedAccessException("Denied.")));
-            owner.Add(name);
-            await owner.File.FlushAsync();
+            return AddAsync(name);
         }
 
         await FailAsync("a");
@@ -175,8 +181,7 @@ public sealed class EditorFileTests
         Assert.Equal((ToastKind.Error, "Denied."), (toast.Kind, toast.Detail));
         Assert.Equal("Couldn't save “names.toml”. Changes to it last until the editor closes.", toast.Text(MessageCatalog.EnUs));
 
-        owner.Add("c");
-        await owner.File.FlushAsync();
+        await AddAsync("c");
         Assert.Equal(["a", "b", "c"], owner.Disk.Names);
         Assert.Single(owner.Toasts);
         await FailAsync("d");
