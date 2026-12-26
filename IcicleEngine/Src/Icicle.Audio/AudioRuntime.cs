@@ -176,6 +176,16 @@ public sealed class AudioRuntime : IDisposable
         }
     }
 
+    // A backend that decodes later could not say so when the clip was uploaded: fail this Step like the upload would have, and upload again in the next one.
+    private void ThrowOnClipFailure(AssetStore store)
+    {
+        if (_backend.TakeClipFailure() is not { } failure) return;
+        var handle = unchecked((uint)failure.ClipId);
+        _uploadedClips.Remove(handle);
+        StopVoicesPlaying(handle);
+        throw new IcicleError(IcicleErrorCodes.BadState, $"Audio clip '{store.GetInfo(handle)?.Ref}' could not be decoded: {failure.Error}");
+    }
+
     // A clip with no data that is not still loading failed or was released, so a voice on it can never play.
     private static string? UnplayableClip(AssetStore store, uint handle, string? clipRef = null)
     {
@@ -442,7 +452,7 @@ public sealed class AudioRuntime : IDisposable
                     var maxDist = BitConverter.UInt32BitsToSingle(sWords[sb + SrcMaxDistOff] ^ SrcMaxDistMask);
                     var rolloff = BitConverter.UInt32BitsToSingle(sWords[sb + SrcRolloffOff] ^ SrcRolloffMask);
                     var voiceGain = muted ? 0f : gain * ComputeEffectiveBusGain(in mixerCopy, in busMult, bus);
-                    (float X, float Y, float Z)? pos = null;
+                    (float X, float Y, float Z) pos = default;
                     if (spatial && hasGt)
                     {
                         var gb = row * gtStride;
@@ -487,6 +497,7 @@ public sealed class AudioRuntime : IDisposable
         }
 
         if (unplayable is not null) throw new IcicleError(IcicleErrorCodes.BadState, unplayable);
+        ThrowOnClipFailure(store);
         StepTransients(dt, in mixerCopy, in busMult, store);
     }
 

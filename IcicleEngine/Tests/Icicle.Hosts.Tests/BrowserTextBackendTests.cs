@@ -300,8 +300,9 @@ public sealed class BrowserTextBackendTests
         public string AudioGetState(int audioId) => throw new NotSupportedException();
         public int AudioGetSampleRate(int audioId) => throw new NotSupportedException();
         public void AudioLoadClip(int audioId, int clipId, ReadOnlySpan<byte> bytes) => throw new NotSupportedException();
+        public string? AudioTakeClipFailure(int audioId) => null;
         public void AudioUnloadClip(int audioId, int clipId) => throw new NotSupportedException();
-        public void AudioPlayVoice(int audioId, int voiceId, int clipId, float gain, float pitch, bool loop, float offset, bool spatial, float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) => throw new NotSupportedException();
+        public bool AudioPlayVoice(int audioId, int voiceId, int clipId, float gain, float pitch, bool loop, float offset, bool spatial, float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) => throw new NotSupportedException();
         public void AudioUpdateVoice(int audioId, int voiceId, float gain, float pitch, bool loop, bool spatial, float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) => throw new NotSupportedException();
         public void AudioStopVoice(int audioId, int voiceId) => throw new NotSupportedException();
         public void AudioSetListener(int audioId, float px, float py, float pz, float fx, float fy, float fz, float ux, float uy, float uz, float gain) => throw new NotSupportedException();

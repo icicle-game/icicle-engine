@@ -42,6 +42,8 @@ public sealed class NullAudioBackend : IHostAudio
 
     public void PlayVoice(int voiceId, in AudioVoiceParams parameters)
     {
+        if (!_loadedClips.ContainsKey(parameters.ClipId))
+            throw new InvalidOperationException($"Cannot start audio voice {voiceId}: clip {parameters.ClipId} is not loaded.");
         _activeVoices[voiceId] = parameters;
         PlayVoiceCount++;
     }

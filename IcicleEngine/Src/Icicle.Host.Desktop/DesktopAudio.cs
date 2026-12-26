@@ -113,7 +113,6 @@ public sealed class DesktopAudio : IHostAudio
         {
             var h = Volatile.Read(ref _handle);
             if (h == 0UL) return false;
-            var pos = p.Position ?? (0f, 0f, 0f);
             return _addon.AudioPlayVoice(
                 h,
                 (uint)voiceId,
@@ -123,10 +122,10 @@ public sealed class DesktopAudio : IHostAudio
                 p.Loop,
                 p.Offset,
                 p.Spatial,
-                pos.X, pos.Y, pos.Z,
-                p.RefDistance ?? 1f,
-                p.MaxDistance ?? 100f,
-                p.Rolloff ?? 1f);
+                p.Position.X, p.Position.Y, p.Position.Z,
+                p.RefDistance,
+                p.MaxDistance,
+                p.Rolloff);
         });
     }
 
@@ -138,7 +137,6 @@ public sealed class DesktopAudio : IHostAudio
         {
             var h = Volatile.Read(ref _handle);
             if (h == 0UL) return;
-            var pos = u.Position ?? (0f, 0f, 0f);
             _addon.AudioUpdateVoice(
                 h,
                 (uint)voiceId,
@@ -146,10 +144,10 @@ public sealed class DesktopAudio : IHostAudio
                 u.Pitch,
                 u.Loop,
                 u.Spatial,
-                pos.X, pos.Y, pos.Z,
-                u.RefDistance ?? 1f,
-                u.MaxDistance ?? 100f,
-                u.Rolloff ?? 1f);
+                u.Position.X, u.Position.Y, u.Position.Z,
+                u.RefDistance,
+                u.MaxDistance,
+                u.Rolloff);
         });
     }
 
