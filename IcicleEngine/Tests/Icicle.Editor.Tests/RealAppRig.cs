@@ -41,7 +41,7 @@ internal sealed class RealAppRig : IAsyncDisposable
             all.GetEntries(kind).Where(e => core.GetEntry(kind, e.Id) is null).Select(e => kind.Define(e.Value));
         return new PluginDefinition("icicle.withoutGpu", register:
         [
-            .. New(ComponentDefinition.Kind), .. New(AssetKindDefinition.Kind), .. New(ImporterDefinition.Kind),
+            .. New(ComponentDefinition.Kind), .. New(ResourceDefinition.Kind), .. New(AssetKindDefinition.Kind), .. New(ImporterDefinition.Kind),
             .. New(MaterialMapperDefinition.Kind), .. New(ShadingModelDefinition.RegistryKind), RenderPlugin.ShadingModelsMethod, BoundsMethod.Definition,
         ]);
     });
@@ -130,7 +130,8 @@ internal sealed class RealAppRig : IAsyncDisposable
     }
 
     public World World(string id = "main") => _apps[id].App.World;
-    public EngineLog Log => _apps["main"].App.Log;
+    public EngineLog Log => LogOf("main");
+    public EngineLog LogOf(string id) => _apps[id].App.Log;
 
     /// <summary>The params of every call of <paramref name="method"/> the Editor made to <paramref name="app"/>.</summary>
     public IReadOnlyList<JsonObject> Sent(string method, string app = "main") =>
