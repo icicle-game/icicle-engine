@@ -54,7 +54,7 @@ public sealed record SceneHeaderSummary(
 
 public sealed record SceneSessionOptions(
     string? Project,
-    IRecoveryStore? Recovery,
+    Func<IRecoveryStore?> Recovery,
     AppCall Call,
     IAssetCatalogue Assets,
     UndoStack Undo,
@@ -178,9 +178,9 @@ public sealed partial class SceneSession
             return;
         }
 
-        if (_options.Recovery is not null)
+        if (_options.Recovery() is { } recovery)
         {
-            try { _pendingRecovery = await _options.Recovery.ReadAsync(); }
+            try { _pendingRecovery = await recovery.ReadAsync(); }
             catch (Exception ex)
             {
                 EditorAsync.ReportIfUnexpectedParseOrIo("scene.recovery_read", ex);
@@ -199,7 +199,7 @@ public sealed partial class SceneSession
 
     /// <summary>When <see cref="Frame"/> next writes recovery, or <see cref="double.PositiveInfinity"/> while nothing waits.</summary>
     public double NextRecoveryAt =>
-        _options.Recovery is null || _writing || !IsDirty || _recoveredPosition == _options.Undo.Position
+        _options.Recovery() is null || _writing || !IsDirty || _recoveredPosition == _options.Undo.Position
             ? double.PositiveInfinity
             : _lastWrite + RecoveryIntervalMs;
 
@@ -366,7 +366,7 @@ public sealed partial class SceneSession
             Run: async (_, _) =>
             {
                 _pendingRecovery = null;
-                if (_options.Recovery is not null) await _options.Recovery.RemoveAsync();
+                if (_options.Recovery() is { } recovery) await recovery.RemoveAsync();
                 return null;
             })
         {
@@ -384,7 +384,7 @@ public sealed partial class SceneSession
     private void ForgetRecovery()
     {
         _recoveredPosition = null;
-        if (_options.Recovery is { } rec)
+        if (_options.Recovery() is { } rec)
             EditorAsync.Track(rec.RemoveAsync(), "scene.recovery_remove");
     }
 
@@ -454,10 +454,12 @@ public sealed partial class SceneSession
     {
         try
         {
+            var recovery = _options.Recovery();
             var saved = await _options.Call("scene.save", new JsonObject()) as JsonObject;
-            if (saved?["scene"] is { } sceneNode && _options.Recovery is not null)
+            // A Project that was left meanwhile keeps no recovery, and the one opened since has another Scene.
+            if (saved?["scene"] is { } sceneNode && recovery is not null && ReferenceEquals(recovery, _options.Recovery()))
             {
-                await _options.Recovery.WriteAsync(JsonUtil.ToCompactJson(sceneNode));
+                await recovery.WriteAsync(JsonUtil.ToCompactJson(sceneNode));
                 _recoveredPosition = at;
                 if (!IsDirty) ForgetRecovery();
             }

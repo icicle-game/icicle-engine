@@ -28,7 +28,7 @@ public sealed record AnimGraphOptions(
     Action<EditorToast> Toast,
     Action Rebuild,
     Func<double> Now,
-    ILayoutStore? Store = null,
+    Func<ILayoutStore?>? Store = null,
     Func<CommandContext, string, string?, string?, Task<(bool Picked, string? Ref)>>? PickAssetAsync = null,
     Func<Selection<string>>? Selection = null,
     PlaySession? Play = null,
@@ -349,6 +349,9 @@ public sealed class AnimGraphPanel : IEditorPanel
         _runtimePoll?.Forget();
         return _session.OpenedAsync();
     }
+
+    /// <inheritdoc />
+    public Task FlushAsync() => _session.FlushAsync();
 
     public void Frame(PanelFrame frame)
     {

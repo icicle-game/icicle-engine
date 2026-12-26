@@ -375,25 +375,24 @@ public static class DockModel
         return doc;
     }
 
-    /// <summary>Serializes <paramref name="layout"/> and <paramref name="applied"/> metadata as TOML v3.</summary>
-    public static string ToToml(DockLayout layout, AppliedLayout? applied = null)
+    /// <summary>The document of <c>layout.toml</c>: <paramref name="layout"/> and what it was <paramref name="applied"/> from.</summary>
+    public static JsonObject ToDoc(DockLayout layout, AppliedLayout applied)
     {
-        var meta = applied ?? DefaultApplied;
+        ArgumentNullException.ThrowIfNull(applied);
         var doc = ToDoc(layout);
         doc["base"] = new JsonObject
         {
-            ["kind"] = meta.Base.Kind == LayoutBaseKind.Preset ? "preset" : "named",
-            ["id"] = meta.Base.Id,
+            ["kind"] = applied.Base.Kind == LayoutBaseKind.Preset ? "preset" : "named",
+            ["id"] = applied.Base.Id,
         };
-        doc["modified"] = meta.Modified;
-        return TomlCodec.Emit(doc);
+        doc["modified"] = applied.Modified;
+        return doc;
     }
 
-    /// <summary>Reads the applied-layout metadata from <c>layout.toml</c>; unknown presets read as modified Default.</summary>
-    public static AppliedLayout ParseApplied(string text)
+    /// <summary>What the layout in a <c>layout.toml</c> document was applied from; an unknown preset reads as modified Default.</summary>
+    public static AppliedLayout AppliedOf(JsonObject doc)
     {
-        var doc = TryParseToml(text);
-        if (doc is null) return DefaultApplied;
+        ArgumentNullException.ThrowIfNull(doc);
         if (doc["base"] is not JsonObject baseObj)
             return DefaultApplied;
 
@@ -415,13 +414,9 @@ public static class DockModel
     }
 
     /// <summary>
-    /// Parses a v3 <c>layout.toml</c>, dropping panels unknown to <paramref name="isKnown"/>. Throws
-    /// <see cref="TomlSyntaxError"/> for bad TOML and <see cref="InvalidDataException"/> saying why an unusable layout was rejected.
+    /// Reads a v3 layout table, dropping panels unknown to <paramref name="isKnown"/>; <see langword="null"/> when
+    /// unusable, with <paramref name="why"/> saying why.
     /// </summary>
-    public static DockLayout ParseLayout(string text, Func<string, bool> isKnown) =>
-        FromDoc(TomlCodec.Parse(text), isKnown, out var why) ?? throw new InvalidDataException(why);
-
-    /// <summary>Reads a v3 layout table, returning <see langword="null"/> when unusable, with <paramref name="why"/> saying why.</summary>
     public static DockLayout? FromDoc(JsonObject doc, Func<string, bool> isKnown, out string? why)
     {
         ArgumentNullException.ThrowIfNull(doc);
@@ -577,13 +572,6 @@ public static class DockModel
             ["children"] = children,
             ["size"] = split.Size,
         };
-    }
-
-    private static JsonObject? TryParseToml(string text)
-    {
-        if (string.IsNullOrEmpty(text)) return null;
-        try { return TomlCodec.Parse(text); }
-        catch (TomlSyntaxError) { return null; }
     }
 
     private static double By4(double v) => Math.Round(v / 4.0, MidpointRounding.AwayFromZero) * 4.0;
