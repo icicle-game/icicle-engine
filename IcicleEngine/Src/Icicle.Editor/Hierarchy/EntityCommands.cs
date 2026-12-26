@@ -537,7 +537,7 @@ public sealed class EntityCommands
         return new JsonObject { ["entities"] = JsonUtil.StringArray(copies) };
     }
 
-    private static async Task<(double X, double Y, double Z)> MiddleAsync(
+    private async Task<(double X, double Y, double Z)> MiddleAsync(
         CommandContext ctx,
         EntityIndex index,
         IReadOnlyList<ulong> roots)
@@ -570,29 +570,15 @@ public sealed class EntityCommands
         }
         catch (Exception ex)
         {
-            // Fall back to GlobalTransform origins.
+            // Fall back to the origins of the Entities.
             EditorAsync.ReportIfUnexpected("entity_commands.bounds", ex);
         }
 
         if (points.Count == 0)
         {
-            const string comp = "icicle.GlobalTransform";
             foreach (var entity in roots)
             {
-                var read = await ctx.CallAsync(ctx.World, "world.get_components", new JsonObject
-                {
-                    ["entity"] = entity,
-                    ["components"] = new JsonArray((JsonNode?)JsonValue.Create(comp)),
-                }) as JsonObject;
-                if (read?["components"] is JsonObject comps &&
-                    comps[comp] is JsonObject gt &&
-                    gt["matrix"] is JsonArray mat && mat.Count >= 12 &&
-                    JsonNodeHelpers.TryGetDouble(mat[3], out var tx) &&
-                    JsonNodeHelpers.TryGetDouble(mat[7], out var ty) &&
-                    JsonNodeHelpers.TryGetDouble(mat[11], out var tz))
-                {
-                    points.Add((tx, ty, tz));
-                }
+                if (await _options.World().PlaceAsync(entity) is { } place) points.Add((place[3], place[7], place[11]));
             }
         }
 

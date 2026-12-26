@@ -298,6 +298,21 @@ public sealed class UndoableDragTests
     }
 
     [Fact]
+    public async Task TheGizmoOfAnEntityPutUnderAnotherIsRightBeforeTheAppSteps()
+    {
+        await using var rig = await DragRig.StartAsync("gizmo");
+        rig.Apps.Stepping = false;
+        await rig.Apps.SpawnAsync("cart", new JsonObject { ["icicle.Transform"] = new JsonObject { ["translation"] = new JsonArray(3, 0, 0) } });
+        await rig.Apps.SpawnAsync("crate", new JsonObject { ["icicle.Transform"] = new JsonObject { ["translation"] = new JsonArray(1, 0, 0) } }, "cart");
+        await rig.Apps.Main.CallAsync("world.apply", new JsonObject
+        {
+            ["ops"] = new JsonArray(new JsonObject { ["op"] = "reparent", ["entity"] = "hero", ["parent"] = "crate" }),
+        });
+        await rig.Apps.SettleAsync();
+        Assert.Equal(4.0, rig.GizmoX, 3);
+    }
+
+    [Fact]
     public async Task UndoingADragAsksFirstWhenAnotherClientMovedTheEntitySinceAndCanBeForced()
     {
         await using var rig = await DragRig.StartAsync("gizmo");
