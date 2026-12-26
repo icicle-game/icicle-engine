@@ -107,7 +107,7 @@ internal sealed class RealAppRig : IAsyncDisposable
 
     public RealAppRig(Dictionary<string, string> files, params IReadOnlyList<PluginRef> plugins)
     {
-        _pump = new EditorTaskPump(failure => Failures.Add($"{failure.Context}: {failure.Exception.Message}"));
+        _pump = new EditorTaskPump(Hear);
         Files = MemoryAssetSource.FromText("test.files", files);
         _plugins = plugins;
         foreach (var id in new[] { "main", "play" }) _apps[id] = Create(id);
@@ -118,6 +118,8 @@ internal sealed class RealAppRig : IAsyncDisposable
         Services = new CorePanelTestHarness.StubServices(Selection, (id, m, p) => (id == Game.Id ? Game : Main).CallAsync(m, p));
         Registry = new EditorCommandRegistry(() => Services.For(Play.Shown.Id), () => Play.Shown.Undo);
     }
+
+    private void Hear(EditorAsyncFailure failure) => Failures.Add($"{failure.Context}: {failure.Exception.Message}");
 
     private (App App, ProtocolSend Send) Create(string id)
     {
@@ -464,6 +466,8 @@ internal sealed class RealAppRig : IAsyncDisposable
     {
         foreach (var (app, _) in _apps.Values) await app.DisposeAsync();
         Assert.Null(_impossible);
+        // What failed since the last frame is still with the pump.
+        _pump.DrainFailures(Hear);
         Assert.Empty(Failures);
     }
 

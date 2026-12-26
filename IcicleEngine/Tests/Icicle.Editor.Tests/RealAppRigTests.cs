@@ -29,4 +29,14 @@ public sealed class RealAppRigTests
         Assert.Equal("panel.build: Broken.", Assert.Single(rig.Failures));
         rig.Failures.Clear();
     }
+
+    [Fact]
+    public async Task WorkThatFailsAfterTheLastFrameIsHeardOf()
+    {
+        var rig = new RealAppRig();
+        await rig.StartAsync();
+        rig.Run(static () => EditorAsync.Track(Task.FromException(new InvalidOperationException("Broken.")), "last"));
+
+        await Assert.ThrowsAsync<Xunit.Sdk.EmptyException>(async () => await rig.DisposeAsync());
+    }
 }
