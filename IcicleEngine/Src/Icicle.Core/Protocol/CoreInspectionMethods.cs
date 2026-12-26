@@ -148,13 +148,13 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AppPause => InspectionMethodDefinition.DefineSync(
         "app.pause",
-        "Stops the Driver stepping the App, which app.step then advances by hand; an App without a Driver only steps by hand.",
+        "Stops the Driver stepping the App, which app.step then advances by hand; an App without a Driver only steps by hand, paused or not. app.info tells paused.",
         InspectionEffect.Control,
         Empty,
         Open,
         static (_, ctx) =>
         {
-            AppDriver.TryGet(ctx.App)?.Pause();
+            AppDriver.Pause(ctx.App);
             return new JsonObject { ["frame"] = FrameOf(ctx.App) };
         });
 
@@ -166,7 +166,7 @@ public static class CoreInspectionMethods
         Open,
         static (_, ctx) =>
         {
-            AppDriver.TryGet(ctx.App)?.Resume();
+            AppDriver.Resume(ctx.App);
             return new JsonObject { ["frame"] = FrameOf(ctx.App) };
         });
 
@@ -426,7 +426,7 @@ public static class CoreInspectionMethods
             {
                 Key = p.StringOrNull("key"),
                 Duration = Optional<double?>.Some(p.NumberOrNull("duration")),
-                Color = p.NumbersOrNull("color") is { } c ? new ScreenColor((float)c[0], (float)c[1], (float)c[2]) : null,
+                Color = p.FloatsOrNull("color", 3) is { } c ? new ScreenColor(c[0], c[1], c[2]) : null,
                 Window = p.StringOrNull("window"),
             });
             return new JsonObject { ["ok"] = true };
