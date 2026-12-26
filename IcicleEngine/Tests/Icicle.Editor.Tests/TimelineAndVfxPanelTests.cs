@@ -236,7 +236,7 @@ public sealed class TimelineAndVfxPanelTests
     }
 
     [Fact]
-    public async Task ATimelineButtonRebuildsThePanelOnTheFrameThread()
+    public async Task AddingAPlayerInTheTimelineCanBeUndoneAndRebuildsThePanelOnTheFrameThread()
     {
         await using var rig = new RealAppRig(AnimationPlugin.Instance);
         var (rebuilds, strays) = (0, 0);
@@ -259,6 +259,9 @@ public sealed class TimelineAndVfxPanelTests
 
         Assert.True(rebuilds > 0);
         Assert.Equal(0, strays);
+
+        Assert.NotNull(await rig.Undo.UndoAsync());
+        await rig.UntilAsync(() => rig.Tree.FindKey("timeline.add-player") is not null);
     }
 
     [Fact]
