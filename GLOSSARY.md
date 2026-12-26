@@ -908,7 +908,7 @@ _Avoid_: Physics scene, Space, Simulation, PhysicsSystem（Jolt 里的同名类�
 _Avoid_: Physics object, Actor, Body（单独使用时）
 
 **Collider**:
-Rigid Body 用来碰撞的形状，连同它的表面属性（摩擦、弹性、密度）和 Collision Layers。
+Rigid Body 用来碰撞的形状，连同它的表面属性（摩擦、弹性、密度）和 Collision Layers。尺寸跟随 Transform 的缩放：盒子逐轴，凸包逐顶点，球取最大轴，胶囊和圆柱的半径取 X 与 Z 中较大的，2D 只用 X 与 Y；运行中改缩放会重建刚体。NavMesh 用同一个形状烘焙，没有进入 Physics World 的 Collider（例如有父级，或属于关闭的 `BlockingVolume`）也不进 NavMesh。
 _Avoid_: Shape（形状只是 Collider 的一部分）, Hitbox, Fixture
 
 **Sensor**:
