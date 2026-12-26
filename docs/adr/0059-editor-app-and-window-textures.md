@@ -41,7 +41,7 @@
 
 - `host.window {}` → `{width, height, scaleFactor, maximized, minimized, fullscreen, focused, inputFocus: {appId, window}}`（read）。
 - `host.window_control {action: "minimize" | "maximize" | "fullscreen" | "restore" | "close" | "resize" | "start_move" | "start_resize", width?, height?, edge?}` → `{done: boolean}`（control）。`restore` 从最小化、最大化或全屏还原；`start_move` / `start_resize` 只在有指针按键按住时生效，否则 `done: false`；agent 要达到同样结果用 `resize` 与 `maximize`。
-- `host.set_input_focus {appId, window, rect?: {x, y, width, height}}` → `null`（control）；`appId: "editor"` 时不带 `rect`。
+- `host.set_input_focus {appId, window, rect?: {x, y, width, height}}` → `null`（control）；`appId: "editor"` 时不带 `rect`。`{appId: null}` 单独给出时，把输入交还给呈现原生窗口的 App。
 - `host.create_app` 新增参数 `sceneFrom?: string`：先对那个 appId 在内存里 `scene.save`，再载入新 App，不落盘；与 `scene` 互斥。`host.apps` 的每项新增 `role: "game" | "editor"`。
 - `render.view_info` 的 `windows[]` 每项新增 `upscaling: {enabled, backend: "auto" | UpscalerKind, quality, renderScale?, sharpness}`，是 `render.set_upscaling` 请求的值；`views[].upscaler` 仍是解析后的结果。
 - `render.debug_draw` 的形状新增 `width?: number`（设备像素，默认 1，`polyline` 与 `arc` 适用），新增 `{kind: "mesh", positions: vec3[], indices?: number[], color, depthTest?}` 填充三角形，用于 Gizmo 的锥头、方块与平面手柄。

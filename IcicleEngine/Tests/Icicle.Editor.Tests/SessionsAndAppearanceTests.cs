@@ -230,6 +230,7 @@ public sealed class SessionsAndAppearanceTests
             JsonObject response;
             try
             {
+                CorePanelTestHarness.EngineSchemas.Check(method, p);
                 var result = handle(method, p);
                 response = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result };
             }

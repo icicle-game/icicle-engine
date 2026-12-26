@@ -236,24 +236,26 @@ public sealed class DesktopAppHost : IAsyncDisposable
                     },
                     SetInputFocus = p =>
                     {
-                        var appId = p["appId"]!.GetValue<string>();
-                        var winId = p["window"]!.GetValue<string>();
-                        var known = appHost?.Apps().Select(static a => a.AppId).ToArray() ?? [];
-                        if (!known.Contains(appId, StringComparer.Ordinal))
-                            throw IcicleError.UnknownName("App", appId, known, "appId");
-
-                        InputFocusRect? rect = null;
-                        if (p["rect"] is JsonObject ro)
+                        var focus = input.Home;
+                        if (p["appId"]?.GetValue<string>() is { } appId)
                         {
-                            var rx = ro["x"]?.GetValue<double>() ?? 0.0;
-                            var ry = ro["y"]?.GetValue<double>() ?? 0.0;
-                            var rw = ro["width"]?.GetValue<double>() ?? 0.0;
-                            var rh = ro["height"]?.GetValue<double>() ?? 0.0;
-                            if (!(rw > 0 && rh > 0))
-                                throw IcicleError.InvalidParams("rect", "must have a positive width and height");
-                            rect = new InputFocusRect(rx, ry, rw, rh);
+                            var known = appHost?.Apps().Select(static a => a.AppId).ToArray() ?? [];
+                            if (!known.Contains(appId, StringComparer.Ordinal))
+                                throw IcicleError.UnknownName("App", appId, known, "appId");
+
+                            InputFocusRect? rect = null;
+                            if (p["rect"] is JsonObject r)
+                            {
+                                rect = new InputFocusRect(
+                                    r["x"]!.GetValue<double>(),
+                                    r["y"]!.GetValue<double>(),
+                                    r["width"]!.GetValue<double>(),
+                                    r["height"]!.GetValue<double>());
+                                if (rect is not { Width: > 0, Height: > 0 })
+                                    throw IcicleError.InvalidParams("rect", "must have a positive width and height");
+                            }
+                            focus = new InputFocus(appId, p["window"]!.GetValue<string>(), rect);
                         }
-                        var focus = new InputFocus(appId, winId, rect);
                         return new ValueTask<JsonNode?>(
                             thread.InvokeAsync<JsonNode?>(() =>
                             {

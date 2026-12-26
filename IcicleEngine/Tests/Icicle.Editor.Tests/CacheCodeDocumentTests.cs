@@ -22,6 +22,7 @@ public sealed class CacheCodeDocumentTests
             var p = req["params"] as JsonObject ?? new JsonObject();
             try
             {
+                CorePanelTestHarness.EngineSchemas.Check(method, p);
                 var result = await handler(method, p);
                 var resp = new JsonObject
                 {

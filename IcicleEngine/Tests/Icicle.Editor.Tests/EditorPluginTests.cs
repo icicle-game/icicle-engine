@@ -989,6 +989,7 @@ public sealed partial class EditorPluginTests
             var id = req["id"]?.DeepClone();
             var method = req["method"]!.GetValue<string>();
             var p = req["params"] as JsonObject ?? new JsonObject();
+            CorePanelTestHarness.EngineSchemas.Check(method, p);
             if (method == "host.rebuild_app" && BuildError is not null)
             {
                 return Task.FromResult<string?>(new JsonObject

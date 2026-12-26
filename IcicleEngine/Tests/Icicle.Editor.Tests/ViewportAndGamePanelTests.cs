@@ -1414,6 +1414,16 @@ public sealed class ViewportAndGamePanelTests
         var ctx = new BuildContext(CorePanelTestHarness.DefaultTokens(), MessageCatalog.EnUs, id => new UiTooltip(id));
         Assert.Single(panel.Actions(ctx)!);
 
+        // Shift+F1 on the picture hands the input back, and the next press takes it again.
+        JsonObject LastFocusCall() => rpc.Calls.Last(static c => c.Method == "host.set_input_focus").Params!;
+        Assert.Equal("play", LastFocusCall()["appId"]!.GetValue<string>());
+        pic.Node.OnKeyDown!(new UiKeyEvent(pic.Id, "F1", "F1", InputModifier.Shift, false, "", () => { }));
+        Assert.False(panel.InputToGame);
+        Assert.Null(LastFocusCall()["appId"]);
+        pic.Node.OnPointerDown!(new UiPointerEvent(pic.Id, pic.Id, pic.Id, 10, 10, 0, InputModifier.None, 1, () => { }, _ => { }));
+        Assert.True(panel.InputToGame);
+        Assert.Empty(rpc.Rejected);
+
         // Host focus polling clears InputToGame when host takes input back
         focusHeld = false;
         panel.Frame(Shown(0.016, 500.0));
@@ -1436,6 +1446,7 @@ public sealed class ViewportAndGamePanelTests
         {
             var parsed = JsonNode.Parse(request)!.AsObject();
             var id = parsed["id"]?.DeepClone();
+            CorePanelTestHarness.EngineSchemas.Check(parsed["method"]!.GetValue<string>(), parsed["params"] as JsonObject);
             if (parsed["method"]!.GetValue<string>() != "host.window")
                 return Task.FromResult<string?>(Reply(id, new JsonObject()));
             if (++reads == 2)

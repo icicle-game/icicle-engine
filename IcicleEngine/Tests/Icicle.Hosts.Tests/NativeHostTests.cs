@@ -1066,6 +1066,56 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task ImportFiles_CopiesDroppedFilesIntoTheNamedFolder()
+    {
+        var proj = CreateCsProject("drop-project", """
+            using Icicle.Core;
+            public static class Game { public static IPlugin CreatePlugin() => new PluginDefinition("drop.game"); }
+            """);
+        Directory.CreateDirectory(Path.Combine(proj, "assets", "props"));
+        var dropped = Path.Combine(MakeDir("desktop"), "notes.txt");
+        await File.WriteAllTextAsync(dropped, "hello");
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePath = proj },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+        });
+
+        var client = new ProtocolClient(host.Connect("main"));
+        var answer = (await client.CallAsync("host.import_files", new JsonObject
+        {
+            ["paths"] = new JsonArray(dropped),
+            ["folder"] = "assets/props",
+        }))!.AsObject();
+
+        Assert.Empty(answer["failed"]!.AsArray());
+        Assert.Equal("assets/props/notes.txt", Assert.Single(answer["imported"]!.AsArray())!["path"]!.GetValue<string>());
+        Assert.Equal("hello", await File.ReadAllTextAsync(Path.Combine(proj, "assets", "props", "notes.txt")));
+    }
+
+    [Fact]
+    public async Task RebuildApp_RunsOnTheExecutorItNamesAndOtherwiseKeepsTheEarlierOne()
+    {
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = MakeCounterPlugin() },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+        });
+        var client = new ProtocolClient(host.Connect("main"));
+        async Task<string> RebuildAsync(JsonObject parameters) =>
+            (await client.CallAsync("host.rebuild_app", parameters))!["executor"]!.GetValue<string>();
+
+        var parallel = await RebuildAsync(new JsonObject { ["appId"] = "main", ["executor"] = "parallel" });
+        var single = await RebuildAsync(new JsonObject { ["appId"] = "main", ["executor"] = "single" });
+        Assert.NotEqual(parallel, single);
+        Assert.Equal(single, await RebuildAsync(new JsonObject { ["appId"] = "main" }));
+    }
+
+    [Fact]
     public async Task NativeAppHost_OpenProjectRollsBackOnCompileFailureAndAbortedBuildLeavesNoPendingFrame()
     {
         var goodDir = Path.Combine(_tempRoot, "open-good");
