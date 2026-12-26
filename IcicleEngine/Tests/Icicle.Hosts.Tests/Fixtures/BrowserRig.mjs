@@ -201,6 +201,7 @@ function makeAudio() {
   }
   // Decodes finish only when asked to, the latest first: a browser promises no order between two of them.
   const live = new Set(), decodes = [], gains = [];
+  let first = { state: "running", sampleRate: 48000 };
   const listener = Object.fromEntries(["position", "forward", "up"].flatMap((v) => ["X", "Y", "Z"].map((axis) => [v + axis, new Param()])));
   class Node {
     constructor(kind) { this.kind = kind; }
@@ -215,8 +216,9 @@ function makeAudio() {
   const pathOf = (node) => !node ? [] : [
     node.kind === "panner" ? `panner(${node.positionX.value},${node.positionY.value},${node.positionZ.value})` : node.kind, ...pathOf(node.out)];
   return {
+    startsAs: (state, sampleRate) => { first = { state, sampleRate }; },
     Context: class {
-      state = "running"; sampleRate = 48000; listener = listener; destination = new Node("destination");
+      state = first.state; sampleRate = first.sampleRate; listener = listener; destination = new Node("destination");
       createGain() {
         const node = Object.assign(new Node("gain"), { gain: new Param() });
         gains.push(node);
@@ -229,9 +231,14 @@ function makeAudio() {
         return new Promise((resolve, reject) => decodes.push(() =>
           isAudio ? resolve({ bytes: data.byteLength }) : reject(new DOMException("Unable to decode audio data", "EncodingError"))));
       }
-      async suspend() {}
-      async resume() {}
-      async close() { this.state = "closed"; }
+      async #turn(state) {
+        await undefined;
+        this.state = state;
+        this.onstatechange?.();
+      }
+      suspend() { return this.#turn("suspended"); }
+      resume() { return this.#turn("running"); }
+      close() { return this.#turn("closed"); }
     },
     async settle() {
       while (decodes.length) decodes.pop()();
