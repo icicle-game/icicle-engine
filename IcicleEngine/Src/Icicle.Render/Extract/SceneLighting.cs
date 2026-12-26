@@ -193,23 +193,8 @@ public static class SceneLightingResources
             }
         }
 
-        public float Time
-        {
-            get
-            {
-                var words = world.GetResourceWords(CoreResources.Time);
-                return words.Length > 1 ? BitConverter.UInt32BitsToSingle(words[1]) : 0f;
-            }
-        }
-
-        public float DeltaTime
-        {
-            get
-            {
-                var words = world.GetResourceWords(CoreResources.Time);
-                return words.Length > 0 ? BitConverter.UInt32BitsToSingle(words[0]) : 0f;
-            }
-        }
+        public float Time => world.GetResource(CoreResources.Time).Elapsed;
+        public float DeltaTime => world.GetResource(CoreResources.Time).Dt;
 
         public byte[]? Lights => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.Lights;
         public bool CastShadows => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.CastShadows ?? true;

@@ -190,7 +190,7 @@ public static class NavPlugin
                 return;
             }
 
-            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("fixed")[0]);
+            var dt = ctx.Resource<FixedTimeData>("fixed").Step;
             var moves = ctx.Query("moves");
 
             var entities = store.AgentEntities;

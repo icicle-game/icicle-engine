@@ -33,7 +33,7 @@ public static class Game
         },
         run: static ctx =>
         {
-            var elapsed = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            var elapsed = ctx.Resource<TimeData>("time").Elapsed;
             ctx.Query("carriers").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(Carrier, out var cCol) ||

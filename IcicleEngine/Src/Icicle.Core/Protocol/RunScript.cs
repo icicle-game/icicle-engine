@@ -345,7 +345,7 @@ public sealed class ScriptRunner
             .ThenBy(static x => x.Index)
             .ToArray();
         _outcomes = new StepOutcome?[script.Steps.Count];
-        _done = (int)(uint)app.World.GetResource(CoreResources.Time)["frame"]!;
+        _done = (int)app.World.GetResource(CoreResources.Time).Frame;
 
         if (_ordered.Length > 0 && _ordered[0].Step.Frame < _done)
         {

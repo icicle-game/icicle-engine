@@ -115,15 +115,6 @@ public static class Game
 
     private static uint ClampTier(uint tier) => Math.Min(tier, (uint)(Tiers.Length - 1));
 
-    private static uint[] ToUIntArray(object raw)
-    {
-        if (raw is uint[] ua) return ua;
-        var oa = (object[])raw;
-        var res = new uint[oa.Length];
-        for (var i = 0; i < oa.Length; i++) res[i] = Convert.ToUInt32(oa[i], CultureInfo.InvariantCulture);
-        return res;
-    }
-
     private static (float X, float Z) PlotOf(int index)
     {
         if (index == 0) return (0f, 0f);
@@ -306,13 +297,7 @@ public static class Game
                 rt.PendingAutoSalvos = 0u;
 
                 var spec = Tiers[tier];
-                var words = ctx.ResourceWords("state");
-                words[0] = tier;
-                words[1] = spec.Bodies;
-                words[2] = 0u;
-                words[3] = 0u;
-                words[4] = 0u;
-                words[5] = 0u;
+                ctx.SetResource("state", new PhysicsStressState { Tier = tier, Bodies = spec.Bodies });
 
                 bodies.ForEach((e, _) => cmd.Despawn(e));
                 balls.ForEach((e, _) => cmd.Despawn(e));
@@ -329,7 +314,7 @@ public static class Game
                 var cube = row.GetField<uint>(Assets, "cube");
                 var plank = row.GetField<uint>(Assets, "plank");
                 var ball = row.GetField<uint>(Assets, "ball");
-                var materials = ToUIntArray(row.GetField(Assets, "materials"));
+                var materials = row.GetField<uint[]>(Assets, "materials");
 
                 foreach (var b in LayoutTowers((int)spec.Bodies))
                 {
@@ -403,11 +388,13 @@ public static class Game
             {
                 var ball = row.GetField<uint>(Assets, "ball");
                 var ballMat = row.GetField<uint>(Assets, "ballMaterial");
-                var words = ctx.ResourceWords("state");
+                var state = ctx.Resource<PhysicsStressState>("state");
+                var firstSalvo = state.Salvos;
+                state.Salvos += (uint)asked;
+                ctx.SetResource("state", in state);
                 for (var s = 0; s < asked; s++)
                 {
-                    var salvoIdx = words[2]++;
-                    var baseAngle = salvoIdx * 0.65f;
+                    var baseAngle = (firstSalvo + s) * 0.65f;
                     for (var k = 0; k < SalvoBallCount; k++)
                     {
                         var angle = baseAngle + k * (MathF.PI * 2f / SalvoBallCount);
@@ -483,10 +470,11 @@ public static class Game
             }
             var overlapHits = (uint)queries.OverlapShapeBatch(rt.OverlapRequests.AsSpan(0, overlapCount), Span<Entity>.Empty);
 
-            var words = ctx.ResourceWords("state");
-            words[3] += (uint)count;
-            words[4] += rayHits;
-            words[5] += overlapHits;
+            var state = ctx.Resource<PhysicsStressState>("state");
+            state.QueriesExecuted += (uint)count;
+            state.RaycastHits += rayHits;
+            state.OverlapHits += overlapHits;
+            ctx.SetResource("state", in state);
         });
 
     private static readonly SystemDefinition FallSystem = SystemDefinition.Define(
@@ -534,15 +522,15 @@ public static class Game
         run: static ctx =>
         {
             var rt = ctx.Resource<RuntimeState>("runtime");
-            var words = ctx.ReadResourceWords("state");
-            var tier = ClampTier(words[0]);
+            var state = ctx.Resource<PhysicsStressState>("state");
+            var tier = ClampTier(state.Tier);
             var spec = Tiers[tier];
             var timing = rt.FrameMs > 0.0
                 ? string.Create(CultureInfo.InvariantCulture, $" | {rt.FrameMs:F1} ms")
                 : string.Empty;
             var label = string.Create(
                 CultureInfo.InvariantCulture,
-                $"Tier {tier} ({spec.Name}) | {spec.Bodies:N0} dynamic bodies | {spec.QueriesPerStep:N0} queries/step | hits {words[4] + words[5]:N0}{timing}");
+                $"Tier {tier} ({spec.Name}) | {spec.Bodies:N0} dynamic bodies | {spec.QueriesPerStep:N0} queries/step | hits {state.RaycastHits + state.OverlapHits:N0}{timing}");
             ctx.Screen.Print(label, new ScreenPrintOptions
             {
                 Key = "stress.tier",

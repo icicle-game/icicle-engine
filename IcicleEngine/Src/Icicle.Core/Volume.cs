@@ -463,7 +463,7 @@ public static class VolumePlugin
         run: static ctx =>
         {
             var state = ctx.Resource<VolumeOverlapState>("state");
-            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
+            var dt = ctx.Resource<TimeData>("time").Dt;
             state.Elapsed += dt;
 
             var triggersQ = ctx.Query("triggers");

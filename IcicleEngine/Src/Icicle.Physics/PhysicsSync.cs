@@ -166,7 +166,6 @@ public static class PhysicsStep
     private static readonly ColumnField<Vector2> Cm2Velocity = PhysicsComponents.CharacterMove2D.Schema.Column<Vector2>("velocity");
 
     internal static readonly ColumnField<Vector3> GravityValue = PhysicsResources.Gravity.Schema.Column<Vector3>("value");
-    private static readonly ColumnField<uint> CollisionSteps = PhysicsResources.PhysicsSettings.Schema.Column<uint>("collisionSteps");
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool SameVec3(Vector3 a, float[] last, int off) =>
@@ -425,7 +424,7 @@ public static class PhysicsStep
             if (!ctx.TryResource<IPhysicsWorld>("physicsWorld", out var pw)) return;
 
             pw.SetGravity(GravityValue.Read(ctx.ReadResourceWords("gravity"), 0));
-            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("fixed")[0]);
+            var dt = ctx.Resource<FixedTimeData>("fixed").Step;
 
             var bodies3d = ctx.Query("bodies");
             var bodies2d = ctx.Query("bodies2d");
@@ -829,8 +828,8 @@ public static class PhysicsStep
         run: static ctx =>
         {
             if (!ctx.TryResource<IPhysicsWorld>("physicsWorld", out var pw)) return;
-            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("fixed")[0]);
-            var steps = (int)Math.Max(1u, CollisionSteps.Read(ctx.ReadResourceWords("settings"), 0));
+            var dt = ctx.Resource<FixedTimeData>("fixed").Step;
+            var steps = (int)Math.Max(1u, ctx.Resource<uint>("settings"));
             if (dt > 0f) pw.Step(dt, steps);
         });
 
@@ -1150,10 +1149,8 @@ public static class PhysicsStep
         },
         run: static ctx =>
         {
-            var fixedWords = ctx.ReadResourceWords("fixed");
-            var step = BitConverter.UInt32BitsToSingle(fixedWords[0]);
-            var acc = BitConverter.UInt32BitsToSingle(fixedWords[1]);
-            var alpha = step > 0f ? acc / step : 0f;
+            var time = ctx.Resource<FixedTimeData>("fixed");
+            var alpha = time.Step > 0f ? time.Accumulator / time.Step : 0f;
             var hierarchy = ctx.Hierarchy;
             var globals = ctx.Query("globals");
             var dstLoc = new RowLocation();
