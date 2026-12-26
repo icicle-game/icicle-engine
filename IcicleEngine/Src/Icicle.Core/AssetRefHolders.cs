@@ -76,6 +76,9 @@ internal sealed class RefHolder
 /// <summary>A line of the Game's code.</summary>
 public sealed record CodeLine(string File, int Line);
 
+/// <summary>A document or code whose references are not known, and why.</summary>
+public sealed record UnreadableFile(string File, string Problem);
+
 /// <summary>
 /// A reference that names no Asset, or a file that shares its Asset Id or cannot be read (no <see cref="Ref"/>).
 /// <see cref="Path"/> is the file named, or where its id was last; <see cref="Fix"/> the reference to write instead.
@@ -102,21 +105,29 @@ internal static partial class AssetRefScan
     public static string? FileOf(AssetStore store, string target) =>
         AssetId.IsValid(target) ? store.Index.PathOf(target) : target;
 
-    /// <summary>The lines of the Game's code that <paramref name="match"/> takes.</summary>
-    public static async Task<IReadOnlyList<CodeLine>> CodeLinesAsync(AssetStore store, IEnumerable<string> files, Func<string, bool> match) =>
-    [
-        .. (await CodeAsync(store, files).ConfigureAwait(false)).SelectMany(code => code.Text.Split('\n')
-            .Select((line, i) => (Line: line, At: new CodeLine(code.File, i + 1)))
-            .Where(l => match(l.Line)).Select(static l => l.At)),
-    ];
+    /// <summary>The lines of the Game's code that <paramref name="match"/> takes, and the code that cannot be read.</summary>
+    public static async Task<(IReadOnlyList<CodeLine> Lines, IReadOnlyList<UnreadableFile> Unreadable)> CodeLinesAsync(
+        AssetStore store, IEnumerable<string> files, Func<string, bool> match)
+    {
+        var unreadable = new List<UnreadableFile>();
+        var code = await CodeAsync(store, files, unreadable).ConfigureAwait(false);
+        return (
+            [
+                .. code.SelectMany(code => code.Text.Split('\n')
+                    .Select((line, i) => (Line: line, At: new CodeLine(code.File, i + 1)))
+                    .Where(l => match(l.Line)).Select(static l => l.At)),
+            ],
+            unreadable);
+    }
 
-    private static async Task<IReadOnlyList<(string File, string Text)>> CodeAsync(AssetStore store, IEnumerable<string> files)
+    private static async Task<IReadOnlyList<(string File, string Text)>> CodeAsync(AssetStore store, IEnumerable<string> files, List<UnreadableFile> unreadable)
     {
         var code = new List<(string, string)>();
         foreach (var file in files)
         {
-            if (CodeAssetKinds.ScriptExtensions.Any(ending => AssetId.EndsIn(file, ending)))
-                code.Add((file, await store.ReadTextOrEmptyAsync(file).ConfigureAwait(false)));
+            if (!CodeAssetKinds.ScriptExtensions.Any(ending => AssetId.EndsIn(file, ending))) continue;
+            try { code.Add((file, await store.ReadTextOrEmptyAsync(file).ConfigureAwait(false))); }
+            catch (Exception ex) { unreadable.Add(new UnreadableFile(file, $"cannot be read: {ex.Message}")); }
         }
         return code;
     }
@@ -186,7 +197,8 @@ internal static partial class AssetRefScan
                 if (await CheckAsync(holder.File, null, reference).ConfigureAwait(false) is { } bad) broken.Add(bad);
             if (holder.Problem is { } problem) broken.Add(new BrokenAssetRef(holder.File, null, "unreadable", Problem: problem));
         }
-        foreach (var (file, text) in await CodeAsync(store, files).ConfigureAwait(false))
+        var unreadable = new List<UnreadableFile>();
+        foreach (var (file, text) in await CodeAsync(store, files, unreadable).ConfigureAwait(false))
         {
             foreach (Match match in CodeRefRegex().Matches(text))
             {
@@ -198,6 +210,7 @@ internal static partial class AssetRefScan
                 }
             }
         }
+        broken.AddRange(unreadable.Select(static u => new BrokenAssetRef(u.File, null, "unreadable", Problem: u.Problem)));
         return broken;
     }
 }
