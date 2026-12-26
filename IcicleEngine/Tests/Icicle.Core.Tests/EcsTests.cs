@@ -279,6 +279,43 @@ public sealed class EcsTests
         Assert.Equal(4f, (float)world.Get(a2, baseComp)!["scale"]!);
     }
 
+    [Theory]
+    [InlineData("despawn")]
+    [InlineData("insert")]
+    [InlineData("add")]
+    [InlineData("remove")]
+    public async Task AChangeStaysVisibleWhenAnotherEntityLeavingItsChunkMovesTheChangedRow(string leave)
+    {
+        var tag = ComponentDefinition.DefineTag("game.Left");
+        var extra = ComponentDefinition.DefineTag("game.Extra");
+        await using var app = App.Create(new AppOptions(
+            Plugins: [TransformPlugin.Instance, new PluginDefinition("game.tags", register: [tag, extra])],
+            WorldOptions: new WorldOptions(ChunkRows: 4)));
+        await app.StartAsync();
+        var world = app.World;
+        // Two full Chunks: the row that fills a hole in the first comes from the second.
+        var entities = Enumerable.Range(0, 8).Select(i => world.Spawn(CoreComponents.Transform.Init(), extra.Init())).ToArray();
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+        var feed = Icicle.Core.Protocol.ChangeFeed.For(world);
+        var cursor = feed.Cursor;
+        app.Step(1.0 / 60.0);
+
+        var changed = entities[^1];
+        world.Insert(changed, CoreComponents.Transform.Init(("translation", new[] { 5f, 0f, 0f })));
+        switch (leave)
+        {
+            case "despawn": world.Despawn(entities[0]); break;
+            case "insert": world.Insert(entities[0], tag); break;
+            case "add": world.SetRawWords(entities[0], tag, []); break;
+            case "remove": world.Remove(entities[0], extra); break;
+        }
+
+        Assert.Contains(feed.Read(cursor, [CoreComponents.Transform]).Changed, c => c.Entity == changed);
+        app.Step(1.0 / 60.0);
+        Assert.Equal(5f, ((float[])world.Get(changed, CoreComponents.GlobalTransform)!["matrix"]!)[3]);
+    }
+
     [Fact]
     public void WorldRetiresEntityIndexPermanentlyAfterMaxGeneration()
     {
@@ -569,5 +606,32 @@ public sealed class EcsTests
         var (rf, re) = world.Messages.Live(removedLink);
         Assert.Equal(1, re - rf);
         Assert.Equal(realT1, (Entity)world.Messages.Read(removedLink, rf, re).Single()["entity"]!);
+    }
+
+    [Fact]
+    public void ReplayResolvesTemporaryEntitiesInsideArrayFieldsAndLeavesTheOtherFieldsAlone()
+    {
+        var team = ComponentDefinition.Define(
+            "game.Team",
+            ComponentSchema.Create(
+                ("lead", FieldSchema.EntityRef),
+                ("members", FieldSchema.Array(FieldSchema.EntityRef, 3)),
+                ("score", FieldSchema.F32)));
+        using var world = new World(BuildRegistry(team));
+        var kept = world.Spawn();
+        var holder = world.Spawn(team.Init(("score", 5f)));
+
+        var cmds = new Commands();
+        var lead = cmds.Spawn();
+        var second = cmds.Spawn();
+        cmds.Insert(holder, team, new Dictionary<string, object?> { ["lead"] = lead, ["members"] = new[] { second, kept, Entity.None } });
+        cmds.Replay(world);
+
+        var values = world.Get(holder, team)!;
+        var members = ((System.Collections.IEnumerable)values["members"]!).Cast<Entity>().ToArray();
+        Assert.All([(Entity)values["lead"]!, members[0]], e => Assert.True(!e.IsTemporary && world.Alive(e)));
+        Assert.NotEqual((Entity)values["lead"]!, members[0]);
+        Assert.Equal([kept, Entity.None], members[1..]);
+        Assert.Equal(5f, (float)values["score"]!);
     }
 }

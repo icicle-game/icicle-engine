@@ -64,8 +64,6 @@ public sealed class HostHandlers
     public Func<JsonObject, ValueTask<JsonNode?>>? CreateApp { get; init; }
     public Func<JsonObject, ValueTask<JsonNode?>>? DisposeApp { get; init; }
     public Func<JsonObject, ValueTask<JsonNode?>>? RebuildApp { get; init; }
-    public Func<JsonObject, ValueTask<JsonNode?>>? AddWindow { get; init; }
-    public Func<JsonObject, ValueTask<JsonNode?>>? RemoveWindow { get; init; }
     public Func<JsonObject, ValueTask<JsonNode?>>? Window { get; init; }
     public Func<JsonObject, ValueTask<JsonNode?>>? WindowControl { get; init; }
     public Func<JsonObject, ValueTask<JsonNode?>>? SetInputFocus { get; init; }
@@ -87,8 +85,6 @@ public static class HostMethods
         "host.create_app",
         "host.dispose_app",
         "host.rebuild_app",
-        "host.add_window",
-        "host.remove_window",
         "host.window",
         "host.window_control",
         "host.set_input_focus",
@@ -114,13 +110,7 @@ public static class HostMethods
         var str = JsonSchemaValidator.StringSchema();
         var nullRes = new JsonObject { ["type"] = "null" };
         var appIdParams = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["appId"] = str }, ["appId"]);
-        var appWinParams = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["appId"] = str, ["window"] = str }, ["appId", "window"]);
-        var execSchema = new JsonObject
-        {
-            ["anyOf"] = new JsonArray(
-                JsonSchemaValidator.EnumSchema("auto", "single", "parallel"),
-                JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["module"] = str, ["export"] = str }, ["module", "export"])),
-        };
+        var executor = JsonSchemaValidator.EnumSchema("auto", "single", "parallel");
 
         if (h.OpenProject is not null)
         {
@@ -146,7 +136,7 @@ public static class HostMethods
                     ["scene"] = str,
                     ["sceneFrom"] = str,
                     ["paused"] = JsonSchemaValidator.BoolSchema(),
-                    ["executor"] = execSchema,
+                    ["executor"] = executor,
                 }, ["appId", "mode"]),
                 open,
                 p =>
@@ -163,69 +153,71 @@ public static class HostMethods
         }
         if (h.RebuildApp is not null)
         {
-            list.Add(new("host.rebuild_app", "Rebuilds a hosted App from current source files.",
+            list.Add(new("host.rebuild_app", "Rebuilds a hosted App from current source files, on executor when given and on its earlier one when not.",
                 InspectionEffect.Control,
                 JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
                 {
                     ["appId"] = str,
                     ["keepWorld"] = JsonSchemaValidator.BoolSchema(),
+                    ["executor"] = executor,
                 }, ["appId"]),
                 open, h.RebuildApp));
         }
-        if (h.AddWindow is not null)
-        {
-            list.Add(new("host.add_window", "Creates a window for an App.",
-                InspectionEffect.Control,
-                JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
-                {
-                    ["appId"] = str,
-                    ["window"] = str,
-                    ["title"] = str,
-                    ["width"] = JsonSchemaValidator.IntegerSchema(1),
-                    ["height"] = JsonSchemaValidator.IntegerSchema(1),
-                }, ["appId", "window"], additionalProperties: true),
-                open, h.AddWindow));
-        }
-        if (h.RemoveWindow is not null)
-        {
-            list.Add(new("host.remove_window", "Closes and removes a window from an App.",
-                InspectionEffect.Control, appWinParams, nullRes, h.RemoveWindow));
-        }
-        var optAppWinParams = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["appId"] = str, ["window"] = str });
         if (h.Window is not null)
         {
-            list.Add(new("host.window", "Reads window state and dimensions.",
-                InspectionEffect.Read, optAppWinParams, open, h.Window));
+            list.Add(new("host.window", "Reads the native window's state, its size in logical pixels, and inputFocus, the App Window its keyboard and pointer go to.",
+                InspectionEffect.Read, empty, open, h.Window));
         }
         if (h.WindowControl is not null)
         {
-            list.Add(new("host.window_control", "Controls window state (minimize/maximize/fullscreen/restore/close/resize/start_move/start_resize).",
+            list.Add(new("host.window_control", "Controls the native window: resize takes width and height in logical pixels, start_resize takes edge.",
                 InspectionEffect.Control,
                 JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
                 {
-                    ["appId"] = str,
-                    ["window"] = str,
                     ["action"] = JsonSchemaValidator.EnumSchema("minimize", "maximize", "fullscreen", "restore", "close", "resize", "start_move", "start_resize"),
                     ["width"] = JsonSchemaValidator.IntegerSchema(1),
                     ["height"] = JsonSchemaValidator.IntegerSchema(1),
-                    ["edge"] = str,
+                    ["edge"] = JsonSchemaValidator.EnumSchema("n", "s", "e", "w", "ne", "nw", "se", "sw"),
                 }, ["action"]),
                 open, h.WindowControl));
         }
         if (h.SetInputFocus is not null)
         {
-            list.Add(new("host.set_input_focus", "Routes input focus to the specified App and window.",
-                InspectionEffect.Control, appWinParams, nullRes, h.SetInputFocus));
+            var focusHandler = h.SetInputFocus;
+            var number = JsonSchemaValidator.NumberSchema();
+            list.Add(new("host.set_input_focus", "Hands the native window's keyboard and pointer to window of appId, with pointer coordinates mapped from rect, where that window shows in the native window in logical pixels. A null appId, given alone, hands them back to the App that presents the native window.",
+                InspectionEffect.Control,
+                JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+                {
+                    ["appId"] = new JsonObject { ["type"] = new JsonArray("string", "null") },
+                    ["window"] = str,
+                    ["rect"] = JsonSchemaValidator.ObjectSchema(
+                        new Dictionary<string, JsonObject> { ["x"] = number, ["y"] = number, ["width"] = number, ["height"] = number },
+                        ["x", "y", "width", "height"]),
+                }, ["appId"]),
+                nullRes,
+                p =>
+                {
+                    if (p["appId"] is not null)
+                    {
+                        if (!p.ContainsKey("window")) throw IcicleError.InvalidParams("window", "is required with an appId");
+                    }
+                    else if (p.Count > 1)
+                    {
+                        throw IcicleError.InvalidParams(p.First(static kv => kv.Key != "appId").Key, "must be left out when appId is null");
+                    }
+                    return focusHandler(p);
+                }));
         }
         if (h.ImportFiles is not null)
         {
-            list.Add(new("host.import_files", "Imports external source files into the active Project.",
+            list.Add(new("host.import_files", "Copies the files at absolute paths into folder, a directory of the Project's assets or code by its path from the Project root.",
                 InspectionEffect.Control,
                 JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
                 {
                     ["paths"] = JsonSchemaValidator.ArraySchema(str),
-                    ["destination"] = str,
-                }, ["paths"]),
+                    ["folder"] = str,
+                }, ["paths", "folder"]),
                 open, h.ImportFiles));
         }
         if (h.Reveal is not null)
@@ -243,12 +235,7 @@ public static class HostMethods
         {
             list.Add(new("host.open_code", "Opens a code file in the configured external editor.",
                 InspectionEffect.Control,
-                JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
-                {
-                    ["path"] = str,
-                    ["line"] = JsonSchemaValidator.IntegerSchema(1),
-                    ["column"] = JsonSchemaValidator.IntegerSchema(1),
-                }, ["path"]),
+                JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["path"] = str }, ["path"]),
                 nullRes, h.OpenCode));
         }
         if (h.PickFiles is not null)

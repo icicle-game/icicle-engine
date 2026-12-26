@@ -80,7 +80,7 @@ public sealed class TimelinePanel : IEditorPanel
         public ClipData From { get; } = from;
         public ImmutableArray<KeyRef> Keys { get; } = keys;
         public double X { get; } = x;
-        public IUndoGesture? Group { get; set; }
+        public UndoableDrag<ClipData>? Drag { get; set; }
     }
     private sealed class BoxGesture(double x, double y, ImmutableArray<KeyRef> baseKeys) : GestureState
     {
@@ -734,15 +734,29 @@ public sealed class TimelinePanel : IEditorPanel
             return;
         }
         if (_gesture is not KeysGesture kg) return;
-        if (kg.Group is null && Math.Abs(e.X - kg.X) <= DragThresholdPx) return;
-        kg.Group ??= _options.Main.Undo.Begin(
-            static m => m.Get(I18nKeys.TimelineMoveKeys),
-            new UndoBeginOptions(Stop: () => StopTracksAsync(kg)));
+        if (kg.Drag is null && Math.Abs(e.X - kg.X) <= DragThresholdPx) return;
+        kg.Drag ??= new UndoableDrag<ClipData>(new DragTarget<ClipData>(
+            Label: static m => m.Get(I18nKeys.TimelineMoveKeys),
+            Undo: _options.Main.Undo,
+            Preview: (clip, _) =>
+            {
+                kg.Document.Preview(clip);
+                return Task.CompletedTask;
+            },
+            Write: (clip, group) => kg.Document.CommitAsync(clip, group),
+            Revert: () =>
+            {
+                _gesture = null;
+                _seen = kg.From;
+                _selected = kg.Keys;
+                return kg.Document.RevertAsync();
+            },
+            Toast: _options.Toast));
         var moved = TimelineKeys.MoveKeys(kg.From, kg.Keys, (e.X - kg.X) / v.Scale);
         if (TimelineKeys.ContentEquals(moved.Clip, kg.Document.Doc)) return;
         _seen = moved.Clip;
         _selected = moved.Keys;
-        kg.Document.Preview(moved.Clip);
+        kg.Drag.Move(moved.Clip);
     }
 
     private async Task ReleaseTracksAsync()
@@ -750,26 +764,15 @@ public sealed class TimelinePanel : IEditorPanel
         var g = _gesture;
         _gesture = null;
         if (g is BoxGesture) Bump();
-        if (g is not KeysGesture { Group: { } group } kg) return;
-        var written = kg.Document.Doc is { } doc ? kg.Document.CommitAsync(doc, group) : null;
-        group.End(written);
-        if (written is not null) await written;
-    }
-
-    private Task StopTracksAsync(KeysGesture kg)
-    {
-        _gesture = null;
-        _seen = kg.From;
-        _selected = kg.Keys;
-        return kg.Document.RevertAsync();
+        if (g is KeysGesture { Drag: { } drag }) await drag.ReleaseAsync();
     }
 
     private void CancelTracks()
     {
         var g = _gesture;
         _gesture = null;
-        if (g is KeysGesture { Group: { } group })
-            EditorAsync.Track(group.CancelAsync(), "timeline.cancel_keys");
+        if (g is KeysGesture { Drag: { } drag })
+            EditorAsync.Track(drag.CancelAsync(), "timeline.cancel_keys");
         Bump();
     }
 
@@ -1129,7 +1132,8 @@ public sealed class TimelinePanel : IEditorPanel
                     Key = "name",
                     Style = new UiStyle
                     {
-                        Width = NamesWidth,
+                        // With its margins it is as wide as the ruler's corner, so keys sit under their time.
+                        Width = NamesWidth - 8.0,
                         Height = DimensionValue.Percent(100),
                         FlexShrink = 0.0,
                         FlexDirection = FlexDirection.Row,

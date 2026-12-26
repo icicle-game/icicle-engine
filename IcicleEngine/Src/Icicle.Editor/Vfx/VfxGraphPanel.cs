@@ -29,7 +29,7 @@ public sealed record VfxGraphOptions(
     Action<EditorToast> Toast,
     Action Rebuild,
     Func<double> Now,
-    ILayoutStore? Store = null,
+    Func<ILayoutStore?>? Store = null,
     Func<CommandContext, string, string?, string?, Task<(bool Picked, string? Ref)>>? PickAssetAsync = null,
     Func<string, string, Task<string?>>? RefFromTextAsync = null,
     Func<ShownAsset, string, IReadOnlyList<MenuEntry>>? AssetMenuEntries = null,
@@ -141,7 +141,11 @@ public sealed class VfxGraphPanel : IEditorPanel
         public UndoStack Undo => undo;
         public T Start() => start();
         public JsonObject Next(T from, Func<T, T> apply) => set(apply(from));
-        public void Preview(JsonObject next, IUndoRecorder group) => document.Preview(next);
+        public Task PreviewAsync(JsonObject next, IUndoRecorder group)
+        {
+            document.Preview(next);
+            return Task.CompletedTask;
+        }
         public Task WriteAsync(JsonObject next, IUndoRecorder group) => document.CommitAsync(next, group);
         public Task RevertAsync() => document.RevertAsync();
     }
@@ -381,6 +385,7 @@ public sealed class VfxGraphPanel : IEditorPanel
         options.Play?.OnLeft(Bump);
         _gestures = new FieldGestures(
             options.Now,
+            options.Toast,
             () => _tokens?.Motion.Delay.KeyBurst ?? KeyBurstTracker.DefaultWindowMs);
 
         var documents = new AssetDocuments<JsonObject>(new AssetDocumentsOptions<JsonObject>(
@@ -424,6 +429,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             Toast: options.Toast,
             Switching: () =>
             {
+                options.Surface()?.EndText(PanelIds.VfxGraph);
                 EditorAsync.Track(_gestures.CancelAsync(), "vfx.cancel_gestures");
                 _selection = Selection<string>.Empty;
                 _selectedWire = null;
@@ -474,6 +480,9 @@ public sealed class VfxGraphPanel : IEditorPanel
         _hoverPin = null;
         return _session.OpenedAsync();
     }
+
+    /// <inheritdoc />
+    public Task FlushAsync() => _session.FlushAsync();
 
     private AssetDocument<JsonObject>? Open => _session.Open;
 

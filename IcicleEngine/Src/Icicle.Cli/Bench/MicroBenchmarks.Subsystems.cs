@@ -10,6 +10,7 @@ using Icicle.Host.Native;
 using Icicle.Importers;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;
+using Icicle.Render.Extract;
 using Icicle.Render.Gi;
 using Icicle.Render.Pools;
 using Icicle.Text;
@@ -1193,8 +1194,11 @@ public static partial class MicroBenchmarkRegistry
         var input = new LightmapBakeInput
         {
             Instances = instances,
-            DirectionalLights = [new LightmapDirectionalLight((0.35f, 0.88f, 0.32f), (3.0f, 2.8f, 2.5f), CastShadows: true)],
-            PointLights = [new LightmapPointLight((0f, 3.5f, 0f), (6.0f, 5.2f, 4.4f), Range: floorExtent)],
+            Lights =
+            [
+                SceneLight.Directional(new(0.35f, 0.88f, 0.32f), new(3.0f, 2.8f, 2.5f)),
+                SceneLight.Point(new(0f, 3.5f, 0f), new(6.0f, 5.2f, 4.4f), range: floorExtent, castShadows: true),
+            ],
             Settings = new LightmapBakeSettings
             {
                 AtlasSize = atlasSize,

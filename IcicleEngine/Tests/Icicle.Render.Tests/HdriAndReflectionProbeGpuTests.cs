@@ -737,7 +737,7 @@ public sealed class HdriAndReflectionProbeGpuTests
     }
 
     [Fact]
-    public async Task ReflectionProbeBaker_DoesNotSetGlobalSuppress_RejectsAssetProbe_AndPrunesDeadEntities()
+    public async Task ABakeRefusesAProbeWithAnAssignedMapAndForgetsTheProbesDestroyedDuringOrAfterIt()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new LoseableGpuHost(gpu);
@@ -777,24 +777,22 @@ public sealed class HdriAndReflectionProbeGpuTests
                 CallRpcAsync(app, "render.bake_reflection_probes", new JsonObject { ["entity"] = (long)assetProbe.Raw, ["faceSize"] = 32 }));
             Assert.Equal(IcicleErrorCodes.InvalidParams, err.Code);
 
-            // 2. Observe store.SuppressProbes during bake.
+            // 2. A probe destroyed while its faces are captured leaves no entry; the others keep theirs.
             var store = app.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)!;
-            var sawGlobalSuppress = false;
+            var doomed = app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 8f, 0f })),
+                LightingComponents.ReflectionProbe.Init(("halfExtents", new[] { 2f, 2f, 2f }), ("priority", 1)));
+            app.Step(1.0 / 60.0);
             host.CurrentDevice!.OnCreateCommandEncoder = _ =>
             {
-                if (store.SuppressProbes) sawGlobalSuppress = true;
+                if (app.World.Alive(doomed)) app.World.Despawn(doomed);
             };
-            try
-            {
-                var res = (JsonObject?)await CallRpcAsync(app, "render.bake_reflection_probes", new JsonObject { ["faceSize"] = 32 });
-                Assert.NotNull(res);
-                Assert.Equal(1, res["bakedCount"]!.GetValue<int>());
-            }
-            finally
-            {
-                host.CurrentDevice!.OnCreateCommandEncoder = null;
-            }
-            Assert.False(sawGlobalSuppress, "BakeAsync must suppress reflection probes per capture view, not via global store.SuppressProbes across awaits.");
+            var res = (JsonObject?)await CallRpcAsync(app, "render.bake_reflection_probes", new JsonObject { ["faceSize"] = 32 });
+            host.CurrentDevice!.OnCreateCommandEncoder = null;
+            Assert.False(app.World.Alive(doomed));
+            Assert.Null(store.GetBaked(doomed.Raw));
+            Assert.NotNull(store.GetBaked(sceneProbe.Raw));
+            Assert.Equal([(long)sceneProbe.Raw], res!["entities"]!.AsArray().Select(static e => e!.GetValue<long>()));
 
             // 3. Despawning the baked probe must prune its entry from ReflectionProbeRuntimeStore on next Extract/step.
             Assert.Equal(1, store.BakedCount);
@@ -1239,7 +1237,7 @@ public sealed class HdriAndReflectionProbeGpuTests
                         });
                     });
                     started.Wait(TimeSpan.FromSeconds(1));
-                    // Give BetweenSteps a window to enter if _stepGate is NOT held during StartupBakePump.
+                    // Give BetweenSteps a window to enter if StartupBakePump runs outside the turn of its Step.
                     Thread.Sleep(50);
                     Volatile.Write(ref inCapture, false);
                 }
@@ -1256,7 +1254,7 @@ public sealed class HdriAndReflectionProbeGpuTests
             Assert.True(checkedCapture, "Expected StartupBakePump to render a probe face.");
             Assert.NotNull(betweenTask);
             await betweenTask!.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.False(Volatile.Read(ref enteredConcurrently), "StartupBakePump rendered outside App._stepGate, racing with BetweenSteps.");
+            Assert.False(Volatile.Read(ref enteredConcurrently), "StartupBakePump rendered outside the turn of its Step, racing with BetweenSteps.");
         }
         finally
         {
@@ -1267,7 +1265,7 @@ public sealed class HdriAndReflectionProbeGpuTests
     [Fact]
     public async Task StartupBakePump_DeviceLostWhileDrawingAFace_BakesOnTheNewSessionWithoutLeakingFaceTargetsOrUnobservedErrors()
     {
-        const string faceLabel = "icicle.probeCapture.startupFace";
+        const string faceLabel = "icicle.probeCapture.face";
         var unobserved = new List<Exception>();
         void OnUnobserved(object? _, UnobservedTaskExceptionEventArgs e)
         {

@@ -186,138 +186,106 @@ public static class LightmapPlugin
             ? raw switch { uint u => u, int i => (uint)Math.Max(0, i), _ => fallback }
             : fallback;
 
-    private static uint[]? ReadUIntArray(IReadOnlyDictionary<string, object?> rec, string key)
+    /// <summary>
+    /// What the bake sees of the Scene, read by the rules that draw it: the lights, the sky no camera has a say in,
+    /// and the meshes with the Material each section shows. A mesh that is not drawn is left out.
+    /// </summary>
+    internal static LightmapBakeInput ReadScene(App app, bool includeAllStatic = false)
     {
-        if (!rec.TryGetValue(key, out var raw) || raw is null) return null;
-        if (raw is uint[] ua) return ua;
-        if (raw is object?[] oa)
+        var world = app.World;
+        var assets = app.Assets;
+        var models = RenderAssets.ShadingModelsOf(app.Registry);
+        var hidden = world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
+        var instances = new List<LightmapBakeInstance>();
+
+        BakedTexture? TextureOf(string? reference) =>
+            reference is not null && assets.Lookup(reference) is uint h && h != 0u ? assets.GetData(h) as BakedTexture : null;
+
+        LightmapBakeMaterial MaterialOf(MaterialData data)
         {
-            var r = new uint[oa.Length];
-            for (var i = 0; i < oa.Length; i++)
-                r[i] = oa[i] switch { uint u => u, int v => (uint)Math.Max(0, v), _ => 0u };
-            return r;
-        }
-        return null;
-    }
-
-    private static (float X, float Y, float Z) Normalize3(float x, float y, float z, (float X, float Y, float Z) fallback)
-    {
-        var len = MathF.Sqrt(x * x + y * y + z * z);
-        return len > 1e-6f ? (x / len, y / len, z / len) : fallback;
-    }
-
-    private static (float R, float G, float B) ReadRgb(IReadOnlyDictionary<string, JsonNode?> p, string key, (float, float, float) def)
-    {
-        if (p.TryGetValue(key, out var n) && n is JsonArray a && a.Count >= 3 &&
-            a[0] is JsonValue v0 && v0.TryGetValue<double>(out var r) &&
-            a[1] is JsonValue v1 && v1.TryGetValue<double>(out var g) &&
-            a[2] is JsonValue v2 && v2.TryGetValue<double>(out var b))
-        {
-            return ((float)r, (float)g, (float)b);
-        }
-        return def;
-    }
-
-    private static (float X, float Y) ReadVec2(IReadOnlyDictionary<string, JsonNode?> p, string key, (float, float) def)
-    {
-        if (p.TryGetValue(key, out var n) && n is JsonArray a && a.Count >= 2 &&
-            a[0] is JsonValue v0 && v0.TryGetValue<double>(out var x) &&
-            a[1] is JsonValue v1 && v1.TryGetValue<double>(out var y))
-        {
-            return ((float)x, (float)y);
-        }
-        return def;
-    }
-
-    private static BakedTexture? ReadBakedTexture(AssetStore? assets, IReadOnlyDictionary<string, JsonNode?> p, string key)
-    {
-        if (assets is null || !p.TryGetValue(key, out var node) || node is not JsonValue v ||
-            !v.TryGetValue<string>(out var texRef) || texRef.Length == 0)
-            return null;
-        return assets.Lookup(texRef) is uint h && h != 0u ? assets.GetData(h) as BakedTexture : null;
-    }
-
-    private static uint ResolveSectionMaterialHandle(
-        AssetStore? assets,
-        uint mrMaterial,
-        string? sectionFallbackRef,
-        uint[]? ovFrom,
-        uint[]? ovTo)
-    {
-        var mh = mrMaterial;
-        if (mh == 0u && assets is not null && !string.IsNullOrEmpty(sectionFallbackRef))
-            mh = assets.Lookup(sectionFallbackRef) ?? 0u;
-        if (ovFrom is not null && ovTo is not null)
-        {
-            var len = Math.Min(ovFrom.Length, ovTo.Length);
-            if (mh != 0u)
+            var s = GiSurfaceMaterial.Of(data, models.FirstOrDefault(m => m.Id == data.ShadingModel));
+            return new LightmapBakeMaterial
             {
-                for (var k = 0; k < len; k++)
-                {
-                    if (ovFrom[k] != 0u && ovTo[k] != 0u && ovFrom[k] == mh)
-                    {
-                        mh = ovTo[k];
-                        break;
-                    }
-                }
-            }
-            else if (len > 0 && ovFrom[0] == 0u && ovTo[0] != 0u)
-            {
-                mh = ovTo[0];
-            }
+                Albedo = s.BaseColor,
+                Emissive = s.Emissive,
+                BaseColorTexture = TextureOf(s.BaseColorTexture),
+                EmissiveTexture = TextureOf(s.EmissiveTexture),
+                BaseColorUvSet = s.BaseColorUvSet,
+                EmissiveUvSet = s.EmissiveUvSet,
+                UvScale = s.UvScale,
+                UvOffset = s.UvOffset,
+                DoubleSided = data.RenderState.DoubleSided,
+                Transparent = s.Transparent,
+            };
         }
-        return mh;
-    }
 
-    private static LightmapBakeMaterial ReadBakeMaterial(AssetStore? assets, uint matHandle)
-    {
-        var mat = assets is not null && matHandle != 0u ? assets.GetData(matHandle) as MaterialData : null;
-        if (mat is null) return new LightmapBakeMaterial();
-        var p = mat.Params;
-        var uvScale = ReadVec2(p, "uvScale", (1f, 1f));
-        var uvOffset = ReadVec2(p, "uvOffset", (0f, 0f));
-        var doubleSided = mat.RenderState.DoubleSided;
-
-        switch (mat.ShadingModel)
+        LightmapBakeMaterial[]? SectionMaterials(BakedMesh mesh, uint material, MaterialOverridePairs? overrides)
         {
-            case "icicle.unlit":
-                return new LightmapBakeMaterial
-                {
-                    Albedo = (0f, 0f, 0f),
-                    Emissive = ReadRgb(p, "baseColorFactor", (1f, 1f, 1f)),
-                    BaseColorTexture = null,
-                    EmissiveTexture = ReadBakedTexture(assets, p, "baseColorTexture"),
-                    UvScale = uvScale,
-                    UvOffset = uvOffset,
-                    DoubleSided = doubleSided,
-                };
-            case "icicle.toon":
+            var result = new LightmapBakeMaterial[mesh.BakedSections.Count];
+            for (var s = 0; s < result.Length; s++)
             {
-                var b = ReadRgb(p, "baseColorFactor", (1f, 1f, 1f));
-                var s = ReadRgb(p, "shadeColorFactor", (0f, 0f, 0f));
-                return new LightmapBakeMaterial
-                {
-                    Albedo = (s.R * 0.3f + b.R * 0.7f, s.G * 0.3f + b.G * 0.7f, s.B * 0.3f + b.B * 0.7f),
-                    Emissive = ReadRgb(p, "emissiveFactor", (0f, 0f, 0f)),
-                    BaseColorTexture = ReadBakedTexture(assets, p, "baseColorTexture"),
-                    EmissiveTexture = ReadBakedTexture(assets, p, "emissiveTexture"),
-                    UvScale = uvScale,
-                    UvOffset = uvOffset,
-                    DoubleSided = doubleSided,
-                };
+                var own = mesh.BakedSections[s].Material;
+                var shown = MaterialOverridePairs.Shown(
+                    material,
+                    string.IsNullOrEmpty(own) ? 0u : assets.Lookup(own) ?? 0u,
+                    overrides,
+                    h => assets.GetData(h) is MaterialData);
+                if (shown == 0u || assets.GetData(shown) is not MaterialData data) return null;
+                result[s] = MaterialOf(data);
             }
-            default:
-                return new LightmapBakeMaterial
-                {
-                    Albedo = ReadRgb(p, "baseColorFactor", (0.8f, 0.8f, 0.8f)),
-                    Emissive = ReadRgb(p, "emissiveFactor", (0f, 0f, 0f)),
-                    BaseColorTexture = ReadBakedTexture(assets, p, "baseColorTexture"),
-                    EmissiveTexture = ReadBakedTexture(assets, p, "emissiveTexture"),
-                    UvScale = uvScale,
-                    UvOffset = uvOffset,
-                    DoubleSided = doubleSided,
-                };
+            return result;
         }
+
+        var meshTerms = includeAllStatic
+            ? new[] { QueryTerm.Read(MeshRendererComponents.MeshRenderer) }
+            : new[] { QueryTerm.Read(MeshRendererComponents.MeshRenderer), QueryTerm.Read(LightmapStatic) };
+        world.Query(new QuerySpec(meshTerms)).ForEach((e, row) =>
+        {
+            var visRec = world.Get(e, VisibilityComponents.InheritedVisibility);
+            if (visRec is not null && !VisibilityComponents.Drawn((string)visRec["state"]!, hidden, e)) return;
+            var mr = row.Read(MeshRendererComponents.MeshRenderer)!;
+            var meshH = (uint)mr["mesh"]!;
+            if (meshH == 0u || assets.GetData(meshH) is not BakedMesh baked) return;
+            MaterialOverridePairs? overrides = world.Get(e, MeshRendererComponents.MaterialOverrides) is { } ov
+                ? new MaterialOverridePairs(VrmMaterialsPlugin.ReadUIntArray(ov["from"]), VrmMaterialsPlugin.ReadUIntArray(ov["to"]))
+                : null;
+            if (SectionMaterials(baked, (uint)mr["material"]!, overrides) is not { } materials) return;
+            var ls = world.Get(e, LightmapStatic);
+            instances.Add(new LightmapBakeInstance
+            {
+                Id = e.Raw,
+                Mesh = baked,
+                World = VolumeMath.MatrixOf(world, e),
+                SectionMaterials = materials,
+                CastShadow = ls is null || GiResources.ReadBool(ls, "castShadow", true),
+                ReceiveLightmap = ls is null || GiResources.ReadBool(ls, "receiveLightmap", true),
+                Scale = ls is not null ? GiResources.ReadFloat(ls, "scale", 1f) : 1f,
+            });
+        });
+
+        var importance = new List<LightmapImportanceRegion>();
+        world.Query(new QuerySpec([QueryTerm.Read(LightmapImportanceVolume), QueryTerm.Read(VolumeComponents.Volume)])).ForEach((e, row) =>
+        {
+            var vol = VolumeData.FromRecord(row.Read(VolumeComponents.Volume)!);
+            if (!vol.IsEnabled || vol.IsUnbound) return;
+            var iv = row.Read(LightmapImportanceVolume)!;
+            importance.Add(new LightmapImportanceRegion(
+                VolumeMath.VolumeWorldAabb(VolumeMath.MatrixOf(world, e), in vol),
+                GiResources.ReadFloat(iv, "texelScale", 1f),
+                GiResources.ReadFloat(iv, "probeSpacing", 0f)));
+        });
+
+        var illumination = LightingComponents.ReadIllumination(world, viewpoint: null);
+        var sky = illumination.Lighting.Sky;
+        var ground = illumination.Lighting.Ground;
+        return new LightmapBakeInput
+        {
+            Instances = instances,
+            Lights = illumination.Lights,
+            SkyColor = (sky[0], sky[1], sky[2]),
+            GroundColor = (ground[0], ground[1], ground[2]),
+            ImportanceVolumes = importance,
+        };
     }
 
     public static LightmapStatus CurrentStats(World world)
@@ -365,9 +333,10 @@ public static class LightmapPlugin
     };
 
     /// <summary>Bakes Lightmap GI atlases and volumetric probes from eligible static <c>MeshRenderer</c> entities.</summary>
-    public static LightmapStatus BakeFromWorld(World world, LightmapBakeOverrides? overrides = null)
+    public static LightmapStatus Bake(App app, LightmapBakeOverrides? overrides = null)
     {
         overrides ??= new LightmapBakeOverrides();
+        var world = app.World;
         var cfg = world.GetResource(LightmapGI);
         var enabled = GiResources.ReadBool(cfg, "enabled", true);
         var mode = cfg.TryGetValue("mode", out var mn) && mn is string ms ? ms : "baked";
@@ -399,142 +368,8 @@ public static class LightmapPlugin
                 ("maxRange", Math.Clamp(maxRange, 1f, 64f)));
         }
 
-        var assets = world.GetObjectResource<AssetStore>(CoreResources.Assets);
-        var hidden = world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
-        var instances = new List<LightmapBakeInstance>();
-
-        var meshTerms = overrides.IncludeAllStatic
-            ? new[] { QueryTerm.Read(MeshRendererComponents.MeshRenderer) }
-            : new[] { QueryTerm.Read(MeshRendererComponents.MeshRenderer), QueryTerm.Read(LightmapStatic) };
-
-        world.Query(new QuerySpec(meshTerms)).ForEach((e, row) =>
+        var result = LightmapBaker.Bake(ReadScene(app, overrides.IncludeAllStatic) with
         {
-            var visRec = world.Get(e, VisibilityComponents.InheritedVisibility);
-            if (visRec is not null && !VisibilityComponents.Drawn((string)visRec["state"]!, hidden, e)) return;
-            var mr = row.Read(MeshRendererComponents.MeshRenderer)!;
-            var meshH = (uint)mr["mesh"]!;
-            if (meshH == 0u || assets?.GetData(meshH) is not BakedMesh baked) return;
-            var ls = world.Get(e, LightmapStatic);
-            var mrMat = (uint)mr["material"]!;
-            uint[]? ovFrom = null;
-            uint[]? ovTo = null;
-            if (world.Get(e, MeshRendererComponents.MaterialOverrides) is { } ov)
-            {
-                ovFrom = ReadUIntArray(ov, "from");
-                ovTo = ReadUIntArray(ov, "to");
-            }
-            var secCount = Math.Max(1, baked.BakedSections.Count);
-            var sectionMaterials = new LightmapBakeMaterial[secCount];
-            for (var s = 0; s < secCount; s++)
-            {
-                var fallbackRef = s < baked.BakedSections.Count ? baked.BakedSections[s].Material : null;
-                var mh = ResolveSectionMaterialHandle(assets, mrMat, fallbackRef, ovFrom, ovTo);
-                sectionMaterials[s] = ReadBakeMaterial(assets, mh);
-            }
-            instances.Add(new LightmapBakeInstance
-            {
-                Id = e.Raw,
-                Mesh = baked,
-                World = VolumeMath.MatrixOf(world, e),
-                Albedo = sectionMaterials[0].Albedo,
-                Emissive = sectionMaterials[0].Emissive,
-                SectionMaterials = sectionMaterials,
-                CastShadow = ls is null || GiResources.ReadBool(ls, "castShadow", true),
-                ReceiveLightmap = ls is null || GiResources.ReadBool(ls, "receiveLightmap", true),
-                Scale = ls is not null ? GiResources.ReadFloat(ls, "scale", 1f) : 1f,
-            });
-        });
-
-        var dirLights = new List<LightmapDirectionalLight>();
-        var pointLights = new List<LightmapPointLight>();
-        var spotLights = new List<LightmapSpotLight>();
-
-        world.Query(new QuerySpec([QueryTerm.Read(LightingComponents.DirectionalLight)])).ForEach((e, row) =>
-        {
-            var vis = world.Get(e, VisibilityComponents.InheritedVisibility);
-            if (vis is not null && !VisibilityComponents.Drawn((string)vis["state"]!, hidden, e)) return;
-            var dl = row.Read(LightingComponents.DirectionalLight)!;
-            var inten = GiResources.ReadFloat(dl, "intensity", 0f);
-            if (inten <= 0f) return;
-            var col = (float[])dl["color"]!;
-            var m = VolumeMath.MatrixOf(world, e);
-            dirLights.Add(new LightmapDirectionalLight(
-                Normalize3(m[2], m[6], m[10], (0f, 1f, 0f)),
-                (col[0] * inten, col[1] * inten, col[2] * inten),
-                GiResources.ReadBool(dl, "castShadows", true)));
-        });
-
-        world.Query(new QuerySpec([QueryTerm.Read(LightingComponents.PointLight)])).ForEach((e, row) =>
-        {
-            var vis = world.Get(e, VisibilityComponents.InheritedVisibility);
-            if (vis is not null && !VisibilityComponents.Drawn((string)vis["state"]!, hidden, e)) return;
-            var pl = row.Read(LightingComponents.PointLight)!;
-            var inten = GiResources.ReadFloat(pl, "intensity", 0f);
-            var range = GiResources.ReadFloat(pl, "range", 0f);
-            if (inten <= 0f || range <= 0f) return;
-            var col = (float[])pl["color"]!;
-            var m = VolumeMath.MatrixOf(world, e);
-            pointLights.Add(new LightmapPointLight((m[3], m[7], m[11]), (col[0] * inten, col[1] * inten, col[2] * inten), range));
-        });
-
-        world.Query(new QuerySpec([QueryTerm.Read(LightingComponents.SpotLight)])).ForEach((e, row) =>
-        {
-            var vis = world.Get(e, VisibilityComponents.InheritedVisibility);
-            if (vis is not null && !VisibilityComponents.Drawn((string)vis["state"]!, hidden, e)) return;
-            var sl = row.Read(LightingComponents.SpotLight)!;
-            var inten = GiResources.ReadFloat(sl, "intensity", 0f);
-            var range = GiResources.ReadFloat(sl, "range", 0f);
-            if (inten <= 0f || range <= 0f) return;
-            var col = (float[])sl["color"]!;
-            var inner = MathF.Min(GiResources.ReadFloat(sl, "innerAngle", 0.35f), GiResources.ReadFloat(sl, "outerAngle", 0.55f));
-            var outer = MathF.Max(GiResources.ReadFloat(sl, "outerAngle", 0.55f), inner + 1e-4f);
-            var m = VolumeMath.MatrixOf(world, e);
-            spotLights.Add(new LightmapSpotLight(
-                (m[3], m[7], m[11]),
-                Normalize3(-m[2], -m[6], -m[10], (0f, -1f, 0f)),
-                (col[0] * inten, col[1] * inten, col[2] * inten),
-                range,
-                MathF.Cos(inner),
-                MathF.Cos(outer)));
-        });
-
-        var extracted = LightingComponents.ExtractFromWorld(world);
-        if (dirLights.Count == 0)
-        {
-            var sc = extracted.Lighting.SunColor;
-            if (sc[0] > 0f || sc[1] > 0f || sc[2] > 0f)
-            {
-                var sd = extracted.Lighting.SunDirection;
-                dirLights.Add(new LightmapDirectionalLight(
-                    Normalize3(sd[0], sd[1], sd[2], (0f, 1f, 0f)),
-                    (sc[0], sc[1], sc[2]),
-                    extracted.CastShadows));
-            }
-        }
-
-        var importance = new List<LightmapImportanceRegion>();
-        world.Query(new QuerySpec([QueryTerm.Read(LightmapImportanceVolume), QueryTerm.Read(VolumeComponents.Volume)])).ForEach((e, row) =>
-        {
-            var vol = VolumeData.FromRecord(row.Read(VolumeComponents.Volume)!);
-            if (!vol.IsEnabled || vol.IsUnbound) return;
-            var iv = row.Read(LightmapImportanceVolume)!;
-            importance.Add(new LightmapImportanceRegion(
-                VolumeMath.VolumeWorldAabb(VolumeMath.MatrixOf(world, e), in vol),
-                GiResources.ReadFloat(iv, "texelScale", 1f),
-                GiResources.ReadFloat(iv, "probeSpacing", 0f)));
-        });
-
-        var sky = extracted.Lighting.Sky;
-        var ground = extracted.Lighting.Ground;
-        var result = LightmapBaker.Bake(new LightmapBakeInput
-        {
-            Instances = instances,
-            DirectionalLights = dirLights,
-            PointLights = pointLights,
-            SpotLights = spotLights,
-            SkyColor = (sky[0], sky[1], sky[2]),
-            GroundColor = (ground[0], ground[1], ground[2]),
-            ImportanceVolumes = importance,
             Settings = new LightmapBakeSettings
             {
                 AtlasSize = atlasSize,
@@ -740,7 +575,7 @@ public static class LightmapPlugin
                 Denoise = RenderJson.OptBool(args, "denoise"),
                 IncludeAllStatic = RenderJson.OptBool(args, "includeAllStatic") ?? false,
             };
-            return SerializeStats(BakeFromWorld(ctx.App.World, ov));
+            return SerializeStats(Bake(ctx.App, ov));
         });
 
     public static InspectionMethodDefinition StatsMethod { get; } = InspectionMethodDefinition.DefineSync(

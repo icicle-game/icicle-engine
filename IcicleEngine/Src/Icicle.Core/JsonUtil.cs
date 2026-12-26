@@ -21,7 +21,13 @@ public static class JsonUtil
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    public static string ToCompactJson(JsonNode? node)
+    private static readonly JsonWriterOptions IndentedWriterOptions = CompactWriterOptions with { Indented = true };
+
+    public static string ToCompactJson(JsonNode? node) => Write(node, CompactWriterOptions);
+
+    public static string ToIndentedJson(JsonNode? node) => Write(node, IndentedWriterOptions);
+
+    private static string Write(JsonNode? node, JsonWriterOptions options)
     {
         if (node is null) return "null";
         var buffer = t_buffer;
@@ -29,7 +35,7 @@ public static class JsonUtil
         buffer ??= new ArrayBufferWriter<byte>(InitialBufferCapacity);
         try
         {
-            using (var writer = new Utf8JsonWriter(buffer, CompactWriterOptions))
+            using (var writer = new Utf8JsonWriter(buffer, options))
             {
                 node.WriteTo(writer);
             }

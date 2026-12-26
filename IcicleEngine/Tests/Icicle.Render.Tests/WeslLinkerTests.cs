@@ -1249,7 +1249,7 @@ public sealed class WeslLinkerGpuTests
             new HashSet<string>(StringComparer.Ordinal),
             new Dictionary<string, bool>(StringComparer.Ordinal) { ["icicle_alpha_mask"] = false },
             Icicle.Render.OpaqueGeometry.DrawShaders.DrawConstants,
-            entryPoints: ["vs"]);
+            entryPoints: ["vs_picked"]);
 
         Assert.Contains("page_is_resident", linked.Code, StringComparison.Ordinal);
         Assert.Contains("no_page_base", linked.Code, StringComparison.Ordinal);

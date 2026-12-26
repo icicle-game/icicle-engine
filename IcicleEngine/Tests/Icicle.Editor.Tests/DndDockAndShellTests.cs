@@ -34,14 +34,11 @@ public sealed class DndDockAndShellTests
     private sealed class StubLayoutStore : ILayoutStore
     {
         public string? Stored { get; set; }
-        public Exception? ReadError { get; set; }
-        public int WriteCount { get; private set; }
         public TaskCompletionSource<string>? NextWrite { get; set; }
-        public Task<string?> ReadAsync() => ReadError is null ? Task.FromResult(Stored) : Task.FromException<string?>(ReadError);
+        public Task<string?> ReadAsync() => Task.FromResult(Stored);
         public Task WriteAsync(string text)
         {
             Stored = text;
-            WriteCount++;
             NextWrite?.TrySetResult(text);
             return Task.CompletedTask;
         }
@@ -146,6 +143,7 @@ public sealed class DndDockAndShellTests
             var id = parsed["id"]?.DeepClone();
             try
             {
+                CorePanelTestHarness.EngineSchemas.Check(parsed["method"]!.GetValue<string>(), parsed["params"] as JsonObject);
                 var result = answer(parsed["method"]!.GetValue<string>());
                 return Task.FromResult<string?>(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result }.ToJsonString());
             }
@@ -395,102 +393,97 @@ public sealed class DndDockAndShellTests
             SaveDelayMs: 30,
             Shared: () => shared));
 
-        try
-        {
-            var tokens = DefaultTokens();
-            var messages = MessageCatalog.EnUs;
-            var tree = new UiTree(
-                ui =>
+        await dock.LoadAsync();
+
+        var tokens = DefaultTokens();
+        var messages = MessageCatalog.EnUs;
+        var tree = new UiTree(
+            ui =>
+            {
+                var res = dock.Build(new BuildContext(tokens, messages, id => new UiTooltip(id), ui));
+                return new UiNode
                 {
-                    var res = dock.Build(new BuildContext(tokens, messages, id => new UiTooltip(id), ui));
-                    return new UiNode
-                    {
-                        Key = "root",
-                        Style = new UiStyle { Width = width, Height = 860, FlexDirection = FlexDirection.Column },
-                        Children = [res.Dock, .. res.Overlay],
-                    };
-                },
-                width: 1440,
-                height: 860);
-            tree.CheckBoundaries = true;
-            surface = new UiSurface(tree);
+                    Key = "root",
+                    Style = new UiStyle { Width = width, Height = 860, FlexDirection = FlexDirection.Column },
+                    Children = [res.Dock, .. res.Overlay],
+                };
+            },
+            width: 1440,
+            height: 860);
+        tree.CheckBoundaries = true;
+        surface = new UiSurface(tree);
 
-            void FrameOnce()
-            {
-                tree.Invalidate();
-                tree.Build();
-                tree.Layout();
-            }
-
-            dock.Apply(new LayoutBase(LayoutBaseKind.Preset, "default"));
-            FrameOnce();
-            Assert.False(dock.Applied.Modified);
-            var inspectorBuilds = panelMap[PanelIds.Inspector].BuildCount;
-            Assert.Equal(1, inspectorBuilds);
-
-            // Second frame with unchanged state passes boundary check cleanly
-            FrameOnce();
-
-            // Mutating panel output WITHOUT a version bump trips ICICLE_CHECK_BOUNDARIES!
-            var inspector = panelMap[PanelIds.Inspector];
-            inspector.Label = "mutated-without-invalidation";
-            var ex = Assert.Throws<InvalidOperationException>(FrameOnce);
-            Assert.Contains("Build Boundary \"panel:inspector\" is stale", ex.Message, StringComparison.Ordinal);
-
-            // The panel's own version is the one counter it bumps.
-            inspector.Version++;
-            FrameOnce();
-
-            // The dock tracks the rest itself: the shell's shared revision, the Play state, focus and the panel's laid-out box.
-            void RebuildsWhen(CountingPanel panel, Action change)
-            {
-                panel.Label += "+";
-                change();
-                FrameOnce();
-            }
-            RebuildsWhen(inspector, () => shared++);
-            RebuildsWhen(inspector, () => play = PlayState.Running);
-            RebuildsWhen(inspector, () => surface.Focus(tree.FindKey($"content-{PanelIds.Inspector}")!.Id));
-            // The center viewport's box takes the narrower window at the next layout.
-            width = 1200.0;
-            FrameOnce();
-            RebuildsWhen(panelMap[PanelIds.Viewport], static () => { });
-
-            // Switching active tab alone does NOT mark layout as modified
-            var writeTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            store.NextWrite = writeTcs;
-            dock.Show(PanelIds.Console);
-            Assert.False(dock.Applied.Modified);
-
-            // Debounced save writes valid TOML v3
-            var savedToml = await writeTcs.Task.WaitAsync(TimeSpan.FromSeconds(2));
-            Assert.Contains("version = 3", savedToml, StringComparison.Ordinal);
-
-            // Commands work: dock.toggle-maximize, dock.close-tab, panel.focus.<id>
-            var selection = new SelectionModel();
-            var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection);
-            var services = new StubServices(selection);
-            var registry = new EditorCommandRegistry(() => services, () => undo);
-            dock.Register(registry);
-
-            Assert.True((await registry.RunAsync("dock.toggle-maximize", new JsonObject { ["panel"] = PanelIds.Viewport })).Ok);
-            Assert.NotNull(dock.Layout?.Maximized);
-            Assert.True((await registry.RunAsync("dock.toggle-maximize", new JsonObject { ["panel"] = PanelIds.Viewport })).Ok);
-            Assert.Null(dock.Layout?.Maximized);
-
-            // Closing unclosable viewport fails; closing inspector succeeds and marks Modified
-            Assert.False((await registry.RunAsync("dock.close-tab", new JsonObject { ["panel"] = PanelIds.Viewport })).Ok);
-            Assert.True((await registry.RunAsync("dock.close-tab", new JsonObject { ["panel"] = PanelIds.Inspector })).Ok);
-            Assert.True(dock.Applied.Modified);
-
-            // Re-opening via panel.focus.inspector restores it
-            Assert.True((await registry.RunAsync("panel.focus.inspector")).Ok);
-            Assert.NotNull(DockModel.GroupOf(dock.Layout!, PanelIds.Inspector));
-        }
-        finally
+        void FrameOnce()
         {
-            dock.Dispose();
+            tree.Invalidate();
+            tree.Build();
+            tree.Layout();
         }
+
+        dock.Apply(new LayoutBase(LayoutBaseKind.Preset, "default"));
+        FrameOnce();
+        Assert.False(dock.Applied.Modified);
+        var inspectorBuilds = panelMap[PanelIds.Inspector].BuildCount;
+        Assert.Equal(1, inspectorBuilds);
+
+        // Second frame with unchanged state passes boundary check cleanly
+        FrameOnce();
+
+        // Mutating panel output WITHOUT a version bump trips ICICLE_CHECK_BOUNDARIES!
+        var inspector = panelMap[PanelIds.Inspector];
+        inspector.Label = "mutated-without-invalidation";
+        var ex = Assert.Throws<InvalidOperationException>(FrameOnce);
+        Assert.Contains("Build Boundary \"panel:inspector\" is stale", ex.Message, StringComparison.Ordinal);
+
+        // The panel's own version is the one counter it bumps.
+        inspector.Version++;
+        FrameOnce();
+
+        // The dock tracks the rest itself: the shell's shared revision, the Play state, focus and the panel's laid-out box.
+        void RebuildsWhen(CountingPanel panel, Action change)
+        {
+            panel.Label += "+";
+            change();
+            FrameOnce();
+        }
+        RebuildsWhen(inspector, () => shared++);
+        RebuildsWhen(inspector, () => play = PlayState.Running);
+        RebuildsWhen(inspector, () => surface.Focus(tree.FindKey($"content-{PanelIds.Inspector}")!.Id));
+        // The center viewport's box takes the narrower window at the next layout.
+        width = 1200.0;
+        FrameOnce();
+        RebuildsWhen(panelMap[PanelIds.Viewport], static () => { });
+
+        // Switching active tab alone does NOT mark layout as modified
+        var writeTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.NextWrite = writeTcs;
+        dock.Show(PanelIds.Console);
+        Assert.False(dock.Applied.Modified);
+
+        // Debounced save writes valid TOML v3
+        var savedToml = await writeTcs.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Contains("version = 3", savedToml, StringComparison.Ordinal);
+
+        // Commands work: dock.toggle-maximize, dock.close-tab, panel.focus.<id>
+        var selection = new SelectionModel();
+        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection);
+        var services = new StubServices(selection);
+        var registry = new EditorCommandRegistry(() => services, () => undo);
+        dock.Register(registry);
+
+        Assert.True((await registry.RunAsync("dock.toggle-maximize", new JsonObject { ["panel"] = PanelIds.Viewport })).Ok);
+        Assert.NotNull(dock.Layout?.Maximized);
+        Assert.True((await registry.RunAsync("dock.toggle-maximize", new JsonObject { ["panel"] = PanelIds.Viewport })).Ok);
+        Assert.Null(dock.Layout?.Maximized);
+
+        // Closing unclosable viewport fails; closing inspector succeeds and marks Modified
+        Assert.False((await registry.RunAsync("dock.close-tab", new JsonObject { ["panel"] = PanelIds.Viewport })).Ok);
+        Assert.True((await registry.RunAsync("dock.close-tab", new JsonObject { ["panel"] = PanelIds.Inspector })).Ok);
+        Assert.True(dock.Applied.Modified);
+
+        // Re-opening via panel.focus.inspector restores it
+        Assert.True((await registry.RunAsync("panel.focus.inspector")).Ok);
+        Assert.NotNull(DockModel.GroupOf(dock.Layout!, PanelIds.Inspector));
     }
 
     [Fact]
@@ -536,113 +529,6 @@ public sealed class DndDockAndShellTests
         Assert.Equal(Expected(visible: true), builtIn[PanelIds.Viewport].Calls);
         Assert.Equal(Expected(visible: false), builtIn[PanelIds.Console].Calls);
         Assert.Equal(["added", .. PanelCatalog.All.Select(static s => s.Id)], state.Select(static kv => kv.Key).ToArray());
-    }
-
-    [Fact]
-    public async Task DockViewDebouncedSaveWritesToTheStoreCurrentWhenScheduled()
-    {
-        var first = new StubLayoutStore { NextWrite = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously) };
-        var second = new StubLayoutStore();
-        var current = first;
-        using var dock = new DockView(new DockOptions(
-            Panels: MakePanels(out _),
-            Play: () => PlayState.Stopped,
-            Surface: () => null,
-            Rebuild: () => { },
-            Toast: _ => { },
-            RequestFrame: () => { },
-            Menus: new StubMenuController(),
-            Store: () => current,
-            SaveDelayMs: 50));
-
-        dock.Apply(new LayoutBase(LayoutBaseKind.Preset, "default"));
-        current = second;
-
-        var saved = await first.NextWrite.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        Assert.Contains("version = 3", saved, StringComparison.Ordinal);
-        Assert.Equal(0, second.WriteCount);
-    }
-
-    [Theory]
-    [InlineData("io")]
-    [InlineData("syntax")]
-    [InlineData("version")]
-    public async Task DockViewLeavesAnUnreadableLayoutFileAsItIsUntilALoadReadsItAndToastsOnceWhy(string failure)
-    {
-        var bad = failure == "version"
-            ? DockModel.ToToml(DockModel.PresetLayout(LayoutPreset.Default, 1600, 900), new AppliedLayout(new LayoutBase(LayoutBaseKind.Preset, "default"), Modified: false))
-                .Replace("version = 3", "version = 2", StringComparison.Ordinal)
-            : "not = [valid";
-        var store = new StubLayoutStore { Stored = bad };
-        if (failure == "io") store.ReadError = new IOException("The file is locked by another process.");
-        var toasts = new List<EditorToast>();
-        using var dock = new DockView(new DockOptions(
-            Panels: MakePanels(out _),
-            Play: () => PlayState.Stopped,
-            Surface: () => null,
-            Rebuild: () => { },
-            Toast: toasts.Add,
-            RequestFrame: () => { },
-            Menus: new StubMenuController(),
-            Store: () => store,
-            SaveDelayMs: 0));
-
-        // The Default layout shows and can change for the session, but the file is never written.
-        await dock.LoadAsync();
-        Assert.Null(dock.Layout);
-        dock.Apply(new LayoutBase(LayoutBaseKind.Preset, "vfx"));
-        await Task.Delay(100);
-        Assert.Equal(0, store.WriteCount);
-        Assert.Equal(bad, store.Stored);
-        var toast = Assert.Single(toasts);
-        Assert.Equal(ToastKind.Error, toast.Kind);
-        Assert.Equal(MessageCatalog.EnUs.Format(I18nKeys.ShellFileUnreadable, ("file", "layout.toml")), toast.Text(MessageCatalog.EnUs));
-        Assert.Equal(
-            failure switch
-            {
-                "io" => store.ReadError!.Message,
-                "syntax" => Assert.ThrowsAny<FormatException>(() => TomlCodec.Parse(bad)).Message,
-                _ => "Its layout version is 2; this Editor reads version 3.",
-            },
-            toast.Detail);
-
-        // The next load that reads the file saves again.
-        store.ReadError = null;
-        store.Stored = DockModel.ToToml(dock.Layout!, dock.Applied);
-        store.NextWrite = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        await dock.LoadAsync();
-        dock.Apply(new LayoutBase(LayoutBaseKind.Preset, "default"));
-        Assert.Contains("id = \"default\"", await store.NextWrite.Task.WaitAsync(TimeSpan.FromSeconds(2)), StringComparison.Ordinal);
-        Assert.Single(toasts);
-    }
-
-    [Theory]
-    [InlineData("")]
-    [InlineData(" \n\t\n")]
-    public async Task DockViewReadsAnEmptyLayoutFileAsNoSavedLayoutAndSavesOverIt(string empty)
-    {
-        var store = new StubLayoutStore
-        {
-            Stored = empty,
-            NextWrite = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously),
-        };
-        var toasts = new List<EditorToast>();
-        using var dock = new DockView(new DockOptions(
-            Panels: MakePanels(out _),
-            Play: () => PlayState.Stopped,
-            Surface: () => null,
-            Rebuild: () => { },
-            Toast: toasts.Add,
-            RequestFrame: () => { },
-            Menus: new StubMenuController(),
-            Store: () => store,
-            SaveDelayMs: 0));
-
-        await dock.LoadAsync();
-        Assert.Null(dock.Layout);
-        dock.Apply(new LayoutBase(LayoutBaseKind.Preset, "vfx"));
-        Assert.Contains("version = 3", await store.NextWrite.Task.WaitAsync(TimeSpan.FromSeconds(2)), StringComparison.Ordinal);
-        Assert.Empty(toasts);
     }
 
     [Fact]

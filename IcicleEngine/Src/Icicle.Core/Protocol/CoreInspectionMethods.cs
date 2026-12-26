@@ -1100,9 +1100,7 @@ public static class CoreInspectionMethods
             if (JsonSchemaValidator.TryGetString(p["path"], out var path))
             {
                 var toml = SceneCodec.SceneText(saved.Scene, ctx.App.Registry);
-                var existingId = ctx.App.Assets.Index.IdOf(AssetPath.Normalize(path));
-                if (existingId is not null) toml = AssetId.WithAssetId(toml, existingId);
-                await ctx.App.Assets.WriteFileAsync(path, Encoding.UTF8.GetBytes(toml), ctx.Connection.CancellationToken).ConfigureAwait(false);
+                await ctx.App.Assets.WriteFileAsync(path, Encoding.UTF8.GetBytes(toml), cancellationToken: ctx.Connection.CancellationToken).ConfigureAwait(false);
                 result["path"] = AssetPath.Normalize(path);
             }
             return result;
@@ -1393,34 +1391,47 @@ public static class CoreInspectionMethods
             ["handle"] = info.Handle,
             ["ref"] = info.Ref,
             ["kind"] = info.Kind,
-            ["path"] = info.Path,
             ["state"] = info.State.ToWireName(),
             ["generation"] = info.Generation,
+            ["pending"] = info.Pending,
             ["warnings"] = JsonUtil.StringArray(info.Warnings),
             ["previewed"] = info.Previewed,
         };
-        if (info.Error is not null) obj["error"] = info.Error;
+        if (info.Path.Length > 0 && !info.Path.StartsWith('#')) obj["path"] = info.Path;
         if (info.Id is not null) obj["id"] = info.Id;
+        if (info.Error is not null) obj["error"] = info.Error;
+        if (info.Import is { } import)
+        {
+            obj["importer"] = import.Importer;
+            if (import.Settings is not null)
+            {
+                obj["settings"] = import.Settings.DeepClone();
+                obj["dependencies"] = JsonUtil.StringArray(import.Reads);
+                obj["subAssets"] = JsonUtil.StringArray(import.SubAssets);
+                obj["cached"] = import.Cached;
+            }
+        }
         if (info.Details is not null) obj["details"] = info.Details.DeepClone();
         return obj;
     }
 
     private static InspectionMethodDefinition AssetList => InspectionMethodDefinition.DefineAsync(
         "asset.list",
-        "Lists tracked Assets and mounted source files, optionally filtered by Asset Kind id.",
+        "Lists the requested Assets and the source files, those of one Asset Kind and the files under a path prefix if given.",
         InspectionEffect.Read,
-        JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["kind"] = Str }),
+        JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["kind"] = Str, ["prefix"] = Str }),
         Open,
         static async (p, ctx) =>
         {
             var kind = JsonSchemaValidator.TryGetString(p["kind"], out var k) ? k : null;
+            var prefix = JsonSchemaValidator.TryGetString(p["prefix"], out var pre) ? pre : string.Empty;
             var arr = new JsonArray();
             foreach (var info in ctx.App.Assets.GetEntries(kind)) arr.Add((JsonNode?)SerializeAssetInfo(info));
             var listedFiles = await ctx.App.Assets.ListFilesAsync(ctx.Connection.CancellationToken).ConfigureAwait(false);
             var filesArr = ctx.BetweenSteps(() =>
             {
                 var files = new JsonArray();
-                foreach (var path in listedFiles)
+                foreach (var path in listedFiles.Where(f => f.StartsWith(prefix, StringComparison.Ordinal)))
                 {
                     var fileKind = ctx.App.Assets.FindKindForFile(path)?.Id;
                     if (kind is not null && !string.Equals(fileKind, kind, StringComparison.Ordinal))
@@ -1437,41 +1448,63 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AssetResolve => InspectionMethodDefinition.DefineSync(
         "asset.resolve",
-        "Resolves an Asset reference to its canonical form and backing file path.",
+        "Says which Asset a reference, or a bare Asset Id or Asset Path, names: its canonical reference and kind when the kind is known, and the id and path of its file; lastPath is where the file of an id was that no file has now.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["ref"] = Str }, ["ref"]),
         Open,
         static (p, ctx) =>
         {
-            var r = p["ref"]!.GetValue<string>();
-            var canonical = ctx.App.Assets.CanonicalRef(r);
-            var (kind, path) = AssetReference.Parse(canonical);
-            var (target, sub) = AssetReference.SplitName(path);
-            string? file = null;
-            if (!path.StartsWith('#'))
+            var assets = ctx.App.Assets;
+            var given = p["ref"]!.GetValue<string>();
+            string? kind = null;
+            string path;
+            try
             {
-                try { file = ctx.App.Assets.ResolveFilePath(target); } catch { }
+                if (given.Contains(':')) (kind, path) = AssetReference.Parse(given);
+                else path = AssetPath.Normalize(given);
             }
-            var obj = new JsonObject { ["ref"] = canonical, ["kind"] = kind };
-            if (file is not null) obj["path"] = file + sub;
+            catch (ArgumentOutOfRangeException ex)
+            {
+                throw IcicleError.InvalidParams("ref", $"is invalid: {ex.Message}");
+            }
+            if (kind is not null && assets.FindKind(kind) is null)
+                throw IcicleError.UnknownName("Asset Kind", kind, assets.Kinds.Select(static k => k.Id), "ref");
+            if (path.StartsWith('#')) return new JsonObject { ["ref"] = $"{kind}:{path}", ["kind"] = kind };
+
+            assets.RefreshIds();
+            var (target, name) = AssetReference.SplitName(path);
+            var isId = AssetId.IsValid(target);
+            var id = isId ? target : assets.Index.IdOf(target);
+            var file = isId ? assets.Index.PathOf(target) : target;
+            if (file is not null && name.Length == 0) kind ??= assets.FindKindForFile(file)?.Id;
+            var obj = new JsonObject();
+            if (kind is not null)
+            {
+                obj["ref"] = $"{kind}:{id ?? target}{name}";
+                obj["kind"] = kind;
+            }
+            if (id is not null) obj["id"] = id;
+            if (file is not null) obj["path"] = file + name;
+            else if (assets.Index.LastPathOf(target) is { } last) obj["lastPath"] = last + name;
             return obj;
         });
 
     private static InspectionMethodDefinition AssetJobsMethod => InspectionMethodDefinition.DefineSync(
         "asset.jobs",
-        "Returns import/bake job counters.",
+        "Counts the Asset loads and reloads under way: importing those reading their bytes, by an import or not, baking those decoding them, done the finished ones of the running batch (0 once none runs); failed names the path and error of those that failed in the running batch, or else the last one.",
         InspectionEffect.Read,
         Empty,
         Open,
         static (_, ctx) =>
         {
             var j = ctx.App.Assets.Jobs;
-            return new JsonObject { ["importing"] = j.Importing, ["baking"] = j.Baking, ["done"] = j.Done, ["failed"] = j.Failed };
+            var failed = new JsonArray([.. j.Failed.Select(static f => new JsonObject { ["path"] = f.Path, ["error"] = f.Error })]);
+            return new JsonObject { ["importing"] = j.Importing, ["baking"] = j.Baking, ["done"] = j.Done, ["failed"] = failed };
         });
 
     private static InspectionMethodDefinition AssetInfoMethod => InspectionMethodDefinition.DefineSync(
         "asset.info",
-        "Returns status, generation, warnings, error, and details for an Asset reference.",
+        "Describes a requested Asset: its canonical reference, the path and Asset Id of its file, its state, whether a request is pending, why it failed, the import that made it, and its details.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["ref"] = Str }, ["ref"]),
         Open,
@@ -1530,7 +1563,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AssetRead => InspectionMethodDefinition.DefineAsync(
         "asset.read",
-        "Reads an Asset file as text, base64, or parsed TOML document JSON.",
+        "Reads a file: a document, such as a .scene, .material, .import or .json file, parsed into JSON without its Asset Id, or with encoding any file as text or base64.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
@@ -1540,22 +1573,27 @@ public static class CoreInspectionMethods
         Open,
         static async (p, ctx) =>
         {
-            var path = p["path"]!.GetValue<string>();
-            var enc = JsonSchemaValidator.TryGetString(p["encoding"], out var e) ? e : "text";
-            byte[] bytes;
-            try { bytes = await ctx.App.Assets.ReadFileAsync(path, ctx.Connection.CancellationToken).ConfigureAwait(false); }
-            catch (NotFoundError) { throw IcicleError.UnknownName("file", path, [], "path"); }
-            return enc switch
+            var assets = ctx.App.Assets;
+            var given = p["path"]!.GetValue<string>();
+            var path = AssetAuthoring.FilePath(assets, given);
+            var ct = ctx.Connection.CancellationToken;
+            var encoding = JsonSchemaValidator.TryGetString(p["encoding"], out var e) ? e : "json";
+            try
             {
-                "base64" => new JsonObject { ["path"] = path, ["base64"] = Convert.ToBase64String(bytes) },
-                "json" => new JsonObject { ["path"] = path, ["json"] = TomlParser.Parse(AssetId.WithoutAssetId(Encoding.UTF8.GetString(bytes))) },
-                _ => new JsonObject { ["path"] = path, ["text"] = Encoding.UTF8.GetString(bytes) },
-            };
+                if (encoding == "json")
+                    return new JsonObject { ["path"] = path, ["json"] = await AssetAuthoring.ReadDocumentAsync(assets, path, ct).ConfigureAwait(false) };
+                var bytes = await assets.ReadFileAsync(path, ct).ConfigureAwait(false);
+                return new JsonObject { ["path"] = path, [encoding] = encoding == "text" ? Encoding.UTF8.GetString(bytes) : Convert.ToBase64String(bytes) };
+            }
+            catch (NotFoundError)
+            {
+                throw IcicleError.UnknownName("file", given, await assets.ListFilesAsync(ct).ConfigureAwait(false), "path");
+            }
         });
 
     private static InspectionMethodDefinition AssetWrite => InspectionMethodDefinition.DefineAsync(
         "asset.write",
-        "Writes an Asset file from json, text, or base64 payload.",
+        "Writes a source file from exactly one of json, text or base64; the requested Assets it feeds reload at the start of the next Step and are listed. JSON becomes TOML where the file is TOML, and its references by path become references by id. The file keeps its Asset Id; with create it gets a new one, and the write fails when the file exists.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
@@ -1568,19 +1606,12 @@ public static class CoreInspectionMethods
         Open,
         static async (p, ctx) =>
         {
+            var assets = ctx.App.Assets;
             var path = AssetPath.Normalize(p["path"]!.GetValue<string>());
+            if (new[] { "json", "text", "base64" }.Count(p.ContainsKey) != 1)
+                throw IcicleError.InvalidParams("", "must give exactly one of \"json\", \"text\" and \"base64\"");
             byte[] bytes;
-            if (p["json"] is JsonObject jObj)
-            {
-                var kind = ctx.App.Assets.FindKindForFile(path);
-                bytes = kind?.Author is not null
-                    ? kind.Author(jObj, ctx.App.Registry)
-                    : Encoding.UTF8.GetBytes(TomlEmitter.Emit(jObj));
-                var existingId = ctx.App.Assets.Index.IdOf(path);
-                if (existingId is not null)
-                    bytes = Encoding.UTF8.GetBytes(AssetId.WithAssetId(Encoding.UTF8.GetString(bytes), existingId));
-            }
-            else if (JsonSchemaValidator.TryGetString(p["text"], out var text))
+            if (JsonSchemaValidator.TryGetString(p["text"], out var text))
             {
                 bytes = Encoding.UTF8.GetBytes(text);
             }
@@ -1588,26 +1619,40 @@ public static class CoreInspectionMethods
             {
                 bytes = Convert.FromBase64String(b64);
             }
+            else if (AssetId.MayHoldAssetId(path, assets.AuthoredEndings))
+            {
+                // Only here is a string a reference; one of another file may merely look like one.
+                var json = (JsonObject)AssetReference.WithCanonicalRefs(p["json"], assets.CanonicalRef)!;
+                bytes = assets.FindKindForFile(path)?.Author is { } author
+                    ? author(json, ctx.App.Registry)
+                    : Encoding.UTF8.GetBytes(TomlEmitter.Emit(json));
+            }
             else
             {
-                throw IcicleError.InvalidParams("", "provide one of \"json\", \"text\", or \"base64\"");
+                var json = (JsonObject)p["json"]!;
+                bytes = Encoding.UTF8.GetBytes(AssetId.EndsIn(path, ".toml") ? TomlEmitter.Emit(json) : JsonUtil.ToIndentedJson(json) + "\n");
             }
-            await ctx.App.Assets.WriteFileAsync(path, bytes, ctx.Connection.CancellationToken).ConfigureAwait(false);
-            return new JsonObject { ["path"] = path, ["bytes"] = bytes.Length };
+            var create = JsonSchemaValidator.TryGetBool(p["create"], out var c) && c;
+            var reloaded = await assets.WriteFileAsync(path, bytes, create, ctx.Connection.CancellationToken).ConfigureAwait(false);
+            return new JsonObject { ["path"] = path, ["bytes"] = bytes.Length, ["reloaded"] = Reloaded(reloaded) };
         });
 
-    private static InspectionMethodDefinition AssetPreview => InspectionMethodDefinition.DefineSync(
+    // The reloads a write queued: a caller waits for the generation to know that its data took effect.
+    private static JsonArray Reloaded(IReadOnlyList<AssetInfo> assets) =>
+        new([.. assets.Select(static a => new JsonObject { ["ref"] = a.Ref, ["generation"] = a.Generation })]);
+
+    private static InspectionMethodDefinition AssetPreview => InspectionMethodDefinition.DefineAsync(
         "asset.preview",
-        "Injects an authored JSON preview for an Asset in memory without modifying disk.",
+        "Gives an authored Asset data decoded from JSON in place of its file's, from the start of the next Step until its next reload; the file stays as it is, and JSON that does not decode is refused.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["ref"] = Str, ["json"] = Open },
             ["ref", "json"]),
         Open,
-        static (p, ctx) =>
+        static async (p, ctx) =>
         {
-            var handle = ctx.App.Assets.PreviewJson(p["ref"]!.GetValue<string>(), p["json"]);
-            return SerializeAssetInfo(ctx.App.Assets.GetInfo(handle)!);
+            var handle = await ctx.App.Assets.PreviewJsonAsync(p["ref"]!.GetValue<string>(), p["json"]).ConfigureAwait(false);
+            return ctx.BetweenSteps(() => SerializeAssetInfo(ctx.App.Assets.GetInfo(handle)!));
         });
 
     private static InspectionMethodDefinition AssetConfigure => InspectionMethodDefinition.DefineAsync(
@@ -1620,8 +1665,8 @@ public static class CoreInspectionMethods
         Open,
         static async (p, ctx) =>
         {
-            var doc = await AssetAuthoring.ConfigureAsync(ctx.App.Assets, p["path"]!.GetValue<string>(), (JsonObject)p["patch"]!).ConfigureAwait(false);
-            return new JsonObject { ["settings"] = doc };
+            var (settings, reloaded) = await AssetAuthoring.ConfigureAsync(ctx.App.Assets, p["path"]!.GetValue<string>(), (JsonObject)p["patch"]!).ConfigureAwait(false);
+            return new JsonObject { ["settings"] = settings, ["reloaded"] = Reloaded(reloaded) };
         });
 
     private static InspectionMethodDefinition AssetMove => InspectionMethodDefinition.DefineAsync(
@@ -1640,7 +1685,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AssetCopy => InspectionMethodDefinition.DefineAsync(
         "asset.copy",
-        "Copies an Asset file and its sidecars.",
+        "Copies an Asset file and its sidecars to a new path, with an Asset Id of its own; fails when a name is taken.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["from"] = Str, ["to"] = Str },
@@ -1677,8 +1722,8 @@ public static class CoreInspectionMethods
         static async (p, ctx) =>
         {
             var dry = JsonSchemaValidator.TryGetBool(p["dryRun"], out var d) && d;
-            var removed = await AssetAuthoring.DeleteAsync(ctx.App.Assets, p["path"]!.GetValue<string>(), dry).ConfigureAwait(false);
-            return new JsonObject { ["removed"] = JsonUtil.StringArray(removed), ["dryRun"] = dry };
+            var (removed, reloaded) = await AssetAuthoring.DeleteAsync(ctx.App.Assets, p["path"]!.GetValue<string>(), dry).ConfigureAwait(false);
+            return new JsonObject { ["removed"] = JsonUtil.StringArray(removed), ["dryRun"] = dry, ["reloaded"] = Reloaded(reloaded) };
         });
 
     private static InspectionMethodDefinition AssetIds => InspectionMethodDefinition.DefineSync(
@@ -1798,34 +1843,52 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AssetFile => InspectionMethodDefinition.DefineAsync(
         "asset.file",
-        "Describes a mounted source file (id, kind, importer, source, holder).",
+        "Imports a source file as it is now: the Importer that claims it, its Import Settings, the files the import read, why it failed, and its Assets, those it imports to and those requested of it, with kind and state. For a file an Asset Kind claims, that kind, and the file as its Asset.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["path"] = Str }, ["path"]),
         Open,
         static async (p, ctx) =>
         {
-            var path = AssetPath.Normalize(p["path"]!.GetValue<string>());
-            var found = ctx.App.Assets.FindSource(path);
-            var kind = ctx.App.Assets.FindKindForFile(path);
-            var imp = ctx.App.Assets.FindImporterForFile(path);
-            var exists = true;
-            try { _ = await ctx.App.Assets.ReadFileAsync(path, ctx.Connection.CancellationToken).ConfigureAwait(false); }
-            catch (NotFoundError) { exists = false; }
-            return ctx.BetweenSteps(() => new JsonObject
+            var assets = ctx.App.Assets;
+            var path = AssetAuthoring.FilePath(assets, p["path"]!.GetValue<string>());
+            var import = await assets.ImportFileAsync(path).ConfigureAwait(false);
+            var exists = (await assets.ListFilesAsync(ctx.Connection.CancellationToken).ConfigureAwait(false)).Contains(path);
+            return ctx.BetweenSteps(() =>
             {
-                ["path"] = path,
-                ["exists"] = exists,
-                ["id"] = ctx.App.Assets.Index.IdOf(path),
-                ["source"] = found?.Source.Id,
-                ["kind"] = kind?.Id,
-                ["importer"] = imp?.Id,
-                ["holder"] = ctx.App.Assets.IdHolderOf(path),
+                var kind = assets.FindKindForFile(path)?.Id;
+                var id = assets.Index.IdOf(path);
+                var made = (import?.Result?.Assets.Keys ?? []).Select(name => (Path: name.Length == 0 ? path : $"{path}#{name}", Kind: import!.Importer.ResolveKind(name))).ToList();
+                if (kind is not null) made.Add((path, kind));
+                // Then what is requested of the file that the import did not make, as when it fails.
+                var requested = assets.GetEntries().Where(a => AssetReference.SplitName(a.Path).File == path).ToDictionary(static a => (a.Path, a.Kind));
+                var listed = new JsonArray();
+                foreach (var asset in made.Union(requested.Keys))
+                {
+                    var o = new JsonObject { ["ref"] = $"{asset.Kind}:{id ?? path}{asset.Path[path.Length..]}", ["path"] = asset.Path, ["kind"] = asset.Kind };
+                    if (requested.TryGetValue(asset, out var info)) o["state"] = info.State.ToWireName();
+                    listed.Add((JsonNode?)o);
+                }
+                var obj = new JsonObject { ["path"] = path, ["exists"] = exists, ["assets"] = listed };
+                if (id is not null) obj["id"] = id;
+                if (kind is not null) obj["kind"] = kind;
+                if (assets.FindSource(path) is { } found) obj["source"] = found.Source.Id;
+                if (import is null) return obj;
+                obj["importer"] = $"{import.Importer.Id}@{import.Importer.Version}";
+                if (import.Settings is not null) obj["settings"] = import.Settings.DeepClone();
+                if (import.Error is not null) obj["error"] = import.Error;
+                if (import.Result is not { } result) return obj;
+                obj["dependencies"] = JsonUtil.StringArray(result.Reads);
+                obj["warnings"] = JsonUtil.StringArray(result.Warnings);
+                return obj;
             });
         });
 
+    private static JsonObject? LookJson(AssetLook? look) =>
+        look is null ? null : new JsonObject { ["label"] = look.Label, ["icon"] = look.Icon, ["hue"] = look.Hue };
+
     private static InspectionMethodDefinition AssetImporters => InspectionMethodDefinition.DefineSync(
         "asset.importers",
-        "Lists all enabled Importers and their claimed extensions/produced kinds.",
+        "Lists the Importers: the file endings each claims, the Asset Kinds it produces, the look it declares, and its Import Settings schema and defaults.",
         InspectionEffect.Read,
         Empty,
         Open,
@@ -1840,6 +1903,7 @@ public static class CoreInspectionMethods
                     ["version"] = imp.Version,
                     ["extensions"] = JsonUtil.StringArray(imp.Extensions),
                     ["produces"] = JsonUtil.StringArray(imp.Produces),
+                    ["look"] = LookJson(imp.Look),
                     ["defaults"] = imp.Defaults.DeepClone(),
                     ["settings"] = imp.SettingsSchema.DeepClone(),
                 });
@@ -1849,7 +1913,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AssetKinds => InspectionMethodDefinition.DefineSync(
         "asset.kinds",
-        "Lists all enabled Asset Kinds.",
+        "Lists the Asset Kinds, the file endings of the files each claims, and the look it declares.",
         InspectionEffect.Read,
         Empty,
         Open,
@@ -1862,6 +1926,7 @@ public static class CoreInspectionMethods
                 {
                     ["id"] = k.Id,
                     ["extensions"] = JsonUtil.StringArray(k.Extensions),
+                    ["look"] = LookJson(k.Look),
                     ["code"] = k.IsCode,
                     ["bakedVersion"] = k.BakedVersion,
                     ["inline"] = k.Inline is not null,

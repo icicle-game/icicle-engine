@@ -344,9 +344,82 @@ public sealed partial class EditorPluginTests
     }
 
     [Theory]
+    [InlineData("layout.toml", "layout.apply", """{ "id": "vfx" }""")]
+    [InlineData("hierarchy.toml", "selection.set", """{ "entities": ["lid"], "active": "lid" }""")]
+    [InlineData("assets.toml", "assets.toggle-view", "{}")]
+    [InlineData("vfx-graph.toml", "vfx.open", """{ "path": "fx/a.vfx" }""")]
+    [InlineData("anim-graph.toml", "animgraph.open", """{ "path": "anims/a.animgraph" }""")]
+    [InlineData("recent.toml", "project.open", """{ "path": "/fake/other" }""")]
+    public async Task AFileThatCannotBeReadIsToastedOnceWithTheReasonAndLeftAloneUntilItIsRead(string file, string change, string args)
+    {
+        const string bad = "not = [valid";
+        var reason = Assert.ThrowsAny<FormatException>(() => TomlCodec.Parse(bad)).Message;
+        var prefs = new InMemoryPreferenceStore();
+        var stores = new[] { "layout.toml", "hierarchy.toml", "assets.toml", "vfx-graph.toml", "anim-graph.toml" }
+            .ToDictionary(static name => name, name => new TextStore { Text = name == file ? bad : null });
+        var recent = file == "recent.toml";
+        if (recent) prefs.Unreadable[PreferenceFile.Recent] = new TomlSyntaxError(2, 5, reason);
+        reason = recent ? prefs.Unreadable[PreferenceFile.Recent].Message : reason;
+        var projects = new FakeProjectSession
+        {
+            Opened = dir => new OpenedProject(
+                dir,
+                Layout: stores["layout.toml"],
+                Hierarchy: stores["hierarchy.toml"],
+                VfxGraph: stores["vfx-graph.toml"],
+                Assets: stores["assets.toml"],
+                AnimGraph: stores["anim-graph.toml"]),
+        };
+        var host = new FakeMainHost { Nested = ("lid", "cube") };
+
+        async Task ChangeAsync(ProtocolSend send, App app)
+        {
+            StepAndLayout(app, 2);
+            await RunCmdAsync(send, change, JsonNode.Parse(args)!.AsObject());
+            StepAndLayout(app, 3);
+        }
+
+        var (app, send) = await StartEditorAsync(project: null, projects: projects, preferences: prefs, mainHost: host);
+        await using (app)
+        {
+            StepAndLayout(app, 2);
+            await RunCmdAsync(send, "project.open", new JsonObject { ["path"] = "/fake/project" });
+            await ChangeAsync(send, app);
+
+            var toast = Assert.Single((await RpcAsync(send, EditorRpcMethods.State))!["toasts"]!.AsArray())!.AsObject();
+            Assert.Equal("error", toast["kind"]!.GetValue<string>());
+            Assert.Contains(file, toast["text"]!.GetValue<string>(), StringComparison.Ordinal);
+            Assert.Equal(reason, toast["detail"]!.GetValue<string>());
+
+            // The file the user is to repair is as it was; a recent.toml is read again only by the next Editor.
+            await app.DisposeAsync();
+            if (recent)
+            {
+                Assert.DoesNotContain(PreferenceFile.Recent, prefs.Writes);
+                return;
+            }
+            Assert.Equal(bad, stores[file].Text);
+        }
+
+        var (again, sendAgain) = await StartEditorAsync(project: null, projects: projects, preferences: prefs, mainHost: host);
+        await using (again)
+        {
+            StepAndLayout(again, 2);
+            await RunCmdAsync(sendAgain, "project.open", new JsonObject { ["path"] = "/fake/project" });
+            stores[file].Text = " \n\t\n";
+            await RunCmdAsync(sendAgain, "project.open", new JsonObject { ["path"] = "/fake/project" });
+            await ChangeAsync(sendAgain, again);
+
+            // Closing the Editor writes at once what a change still waits to have written.
+            await again.DisposeAsync();
+            Assert.NotEmpty(TomlCodec.Parse(stores[file].Text!));
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AnUnreadableLayoutsFileIsToastedOnceWithTheReasonAndNotWrittenUntilItReadsAgain(bool io)
+    public async Task SavingALayoutFailsWhileTheLayoutsFileCannotBeRead(bool io)
     {
         Exception error = io
             ? new IOException("The file is locked by another process.")
@@ -357,36 +430,25 @@ public sealed partial class EditorPluginTests
         await using (app)
         {
             StepAndLayout(app, 2);
-            var toast = Assert.Single((await RpcAsync(send, EditorRpcMethods.State))!.AsObject()["toasts"]!.AsArray())!.AsObject();
+            var toast = Assert.Single((await RpcAsync(send, EditorRpcMethods.State))!["toasts"]!.AsArray())!.AsObject();
             Assert.Equal("error", toast["kind"]!.GetValue<string>());
             Assert.Equal(
                 "Couldn't read layouts.toml. Saved layouts won't be written to it until it can be read again. Delete the file to reset it.",
                 toast["text"]!.GetValue<string>());
             Assert.Equal(error.Message, toast["detail"]!.GetValue<string>());
 
-            // A saved layout works for the session, but the file is never written.
-            await RunCmdAsync(send, "layout.save-as", new JsonObject { ["name"] = "Mine" });
-            await RunCmdAsync(send, "layout.delete", new JsonObject { ["name"] = "Mine" });
-            await RunCmdAsync(send, "layout.save-as", new JsonObject { ["name"] = "Mine" });
-            var layout = (await RpcAsync(send, EditorRpcMethods.State))!.AsObject()["layout"]!.AsObject();
-            Assert.Equal(["Mine"], layout["named"]!.AsArray().Select(static n => n!.GetValue<string>()));
-            Assert.DoesNotContain(PreferenceFile.Layouts, prefs.Writes);
+            var refused = await Assert.ThrowsAsync<IcicleError>(() =>
+                RunCmdAsync(send, "layout.save-as", new JsonObject { ["name"] = "Mine" }));
+            Assert.Equal("editor.command_failed", refused.Code);
+            var layout = (await RpcAsync(send, EditorRpcMethods.State))!["layout"]!.AsObject();
+            Assert.Empty(layout["named"]!.AsArray());
+            Assert.Equal("default", layout["base"]!.GetValue<string>());
 
-            // Once a later read of the file succeeds, saving goes on.
             prefs.Unreadable.Remove(PreferenceFile.Layouts);
-            int LayoutReads() { lock (prefs.Reads) return prefs.Reads.Count(static f => f == PreferenceFile.Layouts); }
-            prefs.Listener!();
-            var deadline = Environment.TickCount64 + 2000;
-            while (LayoutReads() < 2)
-            {
-                if (Environment.TickCount64 >= deadline) throw new TimeoutException("layouts.toml was not read again.");
-                StepAndLayout(app, 1);
-                await Task.Delay(2);
-            }
-            StepAndLayout(app, 2);
-            await RunCmdAsync(send, "layout.save-as", new JsonObject { ["name"] = "Again" });
+            await RunCmdAsync(send, "layout.save-as", new JsonObject { ["name"] = "Mine" });
+            layout = (await RpcAsync(send, EditorRpcMethods.State))!["layout"]!.AsObject();
+            Assert.Equal(["Mine"], layout["named"]!.AsArray().Select(static n => n!.GetValue<string>()));
             Assert.Single(prefs.Writes, static f => f == PreferenceFile.Layouts);
-            Assert.Equal(toast.ToJsonString(), Assert.Single((await RpcAsync(send, EditorRpcMethods.State))!.AsObject()["toasts"]!.AsArray())!.ToJsonString());
         }
     }
 
@@ -796,7 +858,7 @@ public sealed partial class EditorPluginTests
             bool GridSent(bool shown) => mainHost.MainCalls.Any(c =>
                 c["method"]!.GetValue<string>() == "render.set_grid" &&
                 c["params"]?["window"]?.GetValue<string>() == "main" &&
-                c["params"]?["grid"]?.GetValue<bool>() == shown);
+                (c["params"]!["grid"] is not null) == shown);
             async Task RunUntilAsync(Func<bool> done, int maxMs)
             {
                 var end = clock.ElapsedMilliseconds + maxMs;
@@ -933,6 +995,19 @@ public sealed partial class EditorPluginTests
         private long _nextEntity = 10;
         private readonly List<(ulong Id, string SceneId)> _entities = [(1, "cube")];
 
+        /// <summary>One more Entity, under an existing one.</summary>
+        public (string SceneId, string Parent)? Nested
+        {
+            get => _nested;
+            init
+            {
+                _nested = value;
+                if (value is { } nested) _entities.Add((2, nested.SceneId));
+            }
+        }
+
+        private (string SceneId, string Parent)? _nested;
+
         public System.Collections.Concurrent.ConcurrentQueue<JsonObject> MainCalls { get; } = new();
 
         private readonly System.Collections.Concurrent.ConcurrentQueue<TaskCompletionSource<JsonObject>> _heldPicks = new();
@@ -989,6 +1064,7 @@ public sealed partial class EditorPluginTests
             var id = req["id"]?.DeepClone();
             var method = req["method"]!.GetValue<string>();
             var p = req["params"] as JsonObject ?? new JsonObject();
+            CorePanelTestHarness.EngineSchemas.Check(method, p);
             if (method == "host.rebuild_app" && BuildError is not null)
             {
                 return Task.FromResult<string?>(new JsonObject
@@ -1080,7 +1156,7 @@ public sealed partial class EditorPluginTests
                 {
                     ["entity"] = eid,
                     ["sceneId"] = sid,
-                    ["parent"] = null,
+                    ["parent"] = _nested is { } nested && nested.SceneId == sid ? _entities.First(e => e.SceneId == nested.Parent).Id : null,
                     ["components"] = new JsonArray("icicle.Transform"),
                 });
             }
@@ -1128,6 +1204,8 @@ public sealed partial class EditorPluginTests
         public IReadOnlyList<ProjectTemplate> Templates { get; } = [new("3d", IconName.Mesh), new("2d", IconName.Sprite)];
         public string Home => "/fake";
 
+        public Func<string, OpenedProject> Opened { get; init; } = static dir => new OpenedProject(dir);
+
         /// <summary>When set, OpenAsync answers only once this completes.</summary>
         public TaskCompletionSource? OpenGate { get; init; }
 
@@ -1138,7 +1216,7 @@ public sealed partial class EditorPluginTests
             Interlocked.Increment(ref Opening);
             // Answers on the completing thread, as a real Project session does, not on the Editor pump that called it.
             if (OpenGate is { } gate) await gate.Task.ConfigureAwait(false);
-            return new OpenedProject(dir);
+            return Opened(dir);
         }
 
         public Task<string?> CreateAsync(NewProject project) => Task.FromResult<string?>(Path.Combine(project.Location, project.Name));
@@ -1147,6 +1225,17 @@ public sealed partial class EditorPluginTests
             Task.FromResult<IReadOnlyList<bool>>(paths.Select(static _ => true).ToArray());
         public Task<BrowseResult> BrowseAsync(string dir) =>
             Task.FromResult(new BrowseResult(null, Array.Empty<string>()));
+    }
+
+    private sealed class TextStore : ILayoutStore
+    {
+        public string? Text { get; set; }
+        public Task<string?> ReadAsync() => Task.FromResult(Text);
+        public Task WriteAsync(string text)
+        {
+            Text = text;
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class InMemoryPreferenceStore : IUserPreferenceStore
@@ -1176,6 +1265,9 @@ public sealed partial class EditorPluginTests
 
         public Task<bool> WriteSettingAsync(string table, string key, JsonNode? value, PreferenceFile file = PreferenceFile.Settings)
         {
+            // Like the real store, which reads the file again before it sets one entry in it.
+            if (Unreadable.TryGetValue(file, out var error))
+                return error is TomlSyntaxError ? Task.FromResult(false) : Task.FromException<bool>(error);
             Writes.Add(file);
             if (!_docs.TryGetValue(file, out var doc))
             {
@@ -1194,6 +1286,7 @@ public sealed partial class EditorPluginTests
 
         public Task<bool> WriteSettingsAsync(JsonObject doc, PreferenceFile file)
         {
+            Writes.Add(file);
             _docs[file] = (JsonObject)doc.DeepClone();
             return Task.FromResult(true);
         }

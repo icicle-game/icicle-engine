@@ -75,6 +75,9 @@ public interface IUndoGesture : IUndoRecorder
 {
     void End(Task? last = null);
     Task CancelAsync();
+
+    /// <summary>Whether the stack was cleared since this group opened: the App it wrote is gone.</summary>
+    bool Dropped { get; }
 }
 
 /// <summary>Options when opening an undo group.</summary>
@@ -239,6 +242,7 @@ public sealed class UndoStack
 
         IUndoGesture? handleRef = null;
         var handle = new GestureHandle(
+            dropped: () => began != _era,
             record: write =>
             {
                 if (!write.IsWorldWrite && fileGesture is not null)
@@ -627,6 +631,7 @@ public sealed class UndoStack
     }
 
     private sealed class GestureHandle(
+        Func<bool> dropped,
         Action<UndoWrite> record,
         Action<Task?> end,
         Func<Task> cancel) : IUndoGesture
@@ -634,5 +639,6 @@ public sealed class UndoStack
         public void Record(UndoWrite write) => record(write);
         public void End(Task? last = null) => end(last);
         public Task CancelAsync() => cancel();
+        public bool Dropped => dropped();
     }
 }

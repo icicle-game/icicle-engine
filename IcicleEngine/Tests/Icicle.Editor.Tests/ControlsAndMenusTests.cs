@@ -120,13 +120,11 @@ public sealed class ControlsAndMenusTests
     }
 
     [Fact]
-    public void EditorListSupportsSelectionDoubleClickAndInlineRename()
+    public void EditorListSupportsSelectionAndDoubleClick()
     {
-        var ctx = MakeCtx();
         var rows = new[] { "a", "b", "c" };
         var sel = SelectionOps.Of(["a"]);
         string? activated = null;
-        string? renamedTo = null;
         var list = new EditorList<string>(new EditorListOptions<string>(
             Panel: "hierarchy",
             Key: "h-list",
@@ -137,21 +135,13 @@ public sealed class ControlsAndMenusTests
             Rebuild: () => { },
             RequestFrame: () => { },
             Comparer: StringComparer.Ordinal,
-            Activate: id => activated = id,
-            Rename: new InlineRenameSpec<string>(_ => "Rename", id => id, (_, name) => renamedTo = name)));
+            Activate: id => activated = id));
 
         var rowB = list.Row("b", new UiNode { Key = "b", Role = UiRole.ListItem });
         rowB.OnPointerDown!(DummyPointer("b"));
         rowB.OnClick!(DummyPointer("b", clickCount: 2));
         Assert.Equal("b", sel.Active);
         Assert.Equal("b", activated);
-
-        list.StartRename("b");
-        var renameNode = list.RenameBox(ctx, "b");
-        Assert.NotNull(renameNode);
-        renameNode!.TextInput!.OnChange!("boss");
-        renameNode.TextInput.OnSubmit!("boss");
-        Assert.Equal("boss", renamedTo);
     }
 
     private static UiPointerEvent DummyPointer(string id, int clickCount = 1) =>

@@ -8,18 +8,12 @@ using Icicle.Render.OpaqueGeometry;
 
 namespace Icicle.Render.Extract;
 
-/// <summary>Single dynamic light ready to pack into the GPU <c>LightBuffer</c> (64 bytes per entry).</summary>
-public readonly record struct PackedLight(
-    uint Kind,
-    Vector3 Position,
-    float Range,
-    Vector3 Direction,
-    Vector3 Color,
-    float CosInner,
-    float CosOuter,
-    uint ShadowSlot = 0u,
-    float ShadowBias = 0f,
-    float ShadowSpanScale = 0f);
+/// <summary>
+/// What shines in the Scene. <see cref="Lights"/> starts with the sun, the first Directional Light or else the Scene's base
+/// <see cref="Extract.Lighting"/>; the other lights follow by Entity.
+/// </summary>
+/// <param name="FromScene">A light or sky Entity set this, not only the base Lighting.</param>
+public sealed record SceneIllumination(Lighting Lighting, bool FromScene, SkySettings? Sky, IReadOnlyList<SceneLight> Lights);
 
 /// <summary>Light, sky, and post-processing ECS components plus deterministic extraction with <see cref="VolumeMath"/> blending.</summary>
 public static class LightingComponents
@@ -286,45 +280,6 @@ public static class LightingComponents
     private static readonly int RpCaptureOffOff = ReflectionProbe.Schema.GetField("captureOffset").WordOffset;
     private static readonly uint[] RpCaptureOffMask = ReflectionProbe.Schema.GetField("captureOffset").Field.Mask ?? [0u, 0u, 0u];
 
-    /// <summary>Packs up to <see cref="MaxDynamicLights"/> into the 16 B header + <c>max(1, count) * 64 B</c> GPU layout.</summary>
-    public static byte[] PackLightBuffer(IReadOnlyList<PackedLight> lights)
-    {
-        var count = Math.Min(lights.Count, MaxDynamicLights);
-        var slots = Math.Max(1, count);
-        var bytes = new byte[16 + slots * 64];
-        var u32 = MemoryMarshal.Cast<byte, uint>(bytes.AsSpan(0, 16));
-        u32[0] = (uint)count;
-        var f32 = MemoryMarshal.Cast<byte, float>(bytes.AsSpan(16));
-        for (var i = 0; i < count; i++)
-        {
-            var l = lights[i];
-            var dir = l.Kind switch
-            {
-                KindSpot => EnsureNormalized(l.Direction, -Vector3.UnitY),
-                KindDirectional => EnsureNormalized(l.Direction, Vector3.UnitY),
-                _ => l.Direction,
-            };
-            var b = i * 16;
-            f32[b] = l.Position.X;
-            f32[b + 1] = l.Position.Y;
-            f32[b + 2] = l.Position.Z;
-            f32[b + 3] = l.Range;
-            f32[b + 4] = dir.X;
-            f32[b + 5] = dir.Y;
-            f32[b + 6] = dir.Z;
-            f32[b + 7] = l.Kind;
-            f32[b + 8] = l.Color.X;
-            f32[b + 9] = l.Color.Y;
-            f32[b + 10] = l.Color.Z;
-            f32[b + 11] = l.CosInner;
-            f32[b + 12] = l.CosOuter;
-            f32[b + 13] = BitConverter.UInt32BitsToSingle(l.ShadowSlot);
-            f32[b + 14] = l.ShadowSlot != 0u ? l.ShadowBias : 0f;
-            f32[b + 15] = l.ShadowSlot != 0u ? l.ShadowSpanScale : 0f;
-        }
-        return bytes;
-    }
-
     public static SkySettings BlendSky(SkySettings a, SkySettings b, float w)
     {
         if (w >= 1f) return b;
@@ -375,24 +330,24 @@ public static class LightingComponents
         };
     }
 
-    /// <summary>Extracts directional/point/spot lights, sky, and post-processing (including <c>icicle.Volume</c> blending sorted by <c>(priority, entity)</c>).</summary>
-    public static ExtractedLightingData ExtractFromWorld(
-        World world,
-        ExtractedLightingData? previous = null,
-        Vector3? cameraPosition = null)
+    private static RenderHiddenState? HiddenOf(World world)
+    {
+        try { return world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden); } catch { return null; }
+    }
+
+    /// <summary>
+    /// Reads what shines in the Scene, the same for drawing and for the lightmap bake. Sky Volumes blend over the base sky by
+    /// <c>(priority, entity)</c>, as seen from <paramref name="viewpoint"/>; without one only the Volumes without limits count,
+    /// so the answer does not depend on a camera.
+    /// </summary>
+    public static SceneIllumination ReadIllumination(World world, Func<Vector3>? viewpoint)
     {
         Lighting? baseLighting = null;
         try { baseLighting = world.GetObjectResource<Lighting>(SceneLightingResources.SceneLighting); } catch { }
         var fallback = baseLighting ?? Lighting.Default;
+        var hidden = HiddenOf(world);
 
-        RenderHiddenState? hidden = null;
-        try { hidden = world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden); } catch { }
-
-        Vector3? cachedPos = cameraPosition;
-        Vector3 SamplePos() => cachedPos ??= ResolveSamplePosition(world, hidden);
-
-        // 1. Directional lights sorted by entity handle
-        var dirs = new List<(ulong Entity, Vector3 Color, float Intensity, bool CastShadows, float ShadowDist, Vector3 Toward)>();
+        var lights = new List<SceneLight>();
         world.Query(DirectionalLightQuerySpec).ForEachChunk((chunk, from, to) =>
         {
             if (!chunk.TryGetColumn(DirectionalLight, out var dlCol) ||
@@ -417,19 +372,104 @@ public static class LightingComponents
                     continue;
                 var db = row * dlStride;
                 var m = ReadMatrixSpan(true, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
-                var toward = NormalizeOr(new Vector3(m[2], m[6], m[10]), Vector3.UnitY);
-                dirs.Add((
-                    e.Raw,
-                    ReadVec3(dlWords, db + DirColorOff, DirColorMask),
-                    ReadF32(dlWords, db + DirIntensityOff, DirIntensityMask),
+                lights.Add(SceneLight.Directional(
+                    new Vector3(m[2], m[6], m[10]),
+                    ReadVec3(dlWords, db + DirColorOff, DirColorMask) * ReadF32(dlWords, db + DirIntensityOff, DirIntensityMask),
                     (dlWords[db + DirCastShadowsOff] ^ DirCastShadowsMask) != 0u,
                     ReadF32(dlWords, db + DirShadowDistOff, DirShadowDistMask),
-                    toward));
+                    e.Raw));
             }
         });
-        dirs.Sort(static (a, b) => a.Entity.CompareTo(b.Entity));
+        world.Query(PointLightQuerySpec).ForEachChunk((chunk, from, to) =>
+        {
+            if (!chunk.TryGetColumn(PointLight, out var plCol) ||
+                !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol) ||
+                !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
+                return;
 
-        // 2. Sky environment + Volume blending
+            var hasTf = chunk.TryGetColumn(CoreComponents.Transform, out var tfCol);
+            var plWords = plCol.Words;
+            var plStride = plCol.StrideWords;
+            var gtFloats = gtCol.Floats;
+            var gtStride = gtCol.StrideWords;
+            var visWords = visCol.Words;
+            var visStride = visCol.StrideWords;
+            var entities = chunk.Entities;
+            Span<float> matScratch = stackalloc float[12];
+
+            for (var row = from; row < to; row++)
+            {
+                var e = entities[row];
+                if (!VisibilityComponents.Drawn(visWords[row * visStride + VisStateOff], hidden, e))
+                    continue;
+                var pb = row * plStride;
+                var intensity = ReadF32(plWords, pb + PointIntensityOff, PointIntensityMask);
+                var range = ReadF32(plWords, pb + PointRangeOff, PointRangeMask);
+                if (intensity <= 0f || range <= 0f) continue;
+                var col = ReadVec3(plWords, pb + PointColorOff, PointColorMask);
+                var ptCastShadows = (plWords[pb + PointCastShadowsOff] ^ PointCastShadowsMask) != 0u;
+                var m = ReadMatrixSpan(true, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
+                lights.Add(SceneLight.Point(
+                    new Vector3(m[3], m[7], m[11]),
+                    col * intensity,
+                    range,
+                    ptCastShadows,
+                    ReadF32(plWords, pb + PointShadowBiasOff, PointShadowBiasMask),
+                    e.Raw));
+            }
+        });
+        world.Query(SpotLightQuerySpec).ForEachChunk((chunk, from, to) =>
+        {
+            if (!chunk.TryGetColumn(SpotLight, out var slCol) ||
+                !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol) ||
+                !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
+                return;
+
+            var hasTf = chunk.TryGetColumn(CoreComponents.Transform, out var tfCol);
+            var slWords = slCol.Words;
+            var slStride = slCol.StrideWords;
+            var gtFloats = gtCol.Floats;
+            var gtStride = gtCol.StrideWords;
+            var visWords = visCol.Words;
+            var visStride = visCol.StrideWords;
+            var entities = chunk.Entities;
+            Span<float> matScratch = stackalloc float[12];
+
+            for (var row = from; row < to; row++)
+            {
+                var e = entities[row];
+                if (!VisibilityComponents.Drawn(visWords[row * visStride + VisStateOff], hidden, e))
+                    continue;
+                var sb = row * slStride;
+                var intensity = ReadF32(slWords, sb + SpotIntensityOff, SpotIntensityMask);
+                var range = ReadF32(slWords, sb + SpotRangeOff, SpotRangeMask);
+                if (intensity <= 0f || range <= 0f) continue;
+                var col = ReadVec3(slWords, sb + SpotColorOff, SpotColorMask);
+                var innerAngle = ReadF32(slWords, sb + SpotInnerOff, SpotInnerMask);
+                var outerAngle = ReadF32(slWords, sb + SpotOuterOff, SpotOuterMask);
+                var spCastShadows = (slWords[sb + SpotCastShadowsOff] ^ SpotCastShadowsMask) != 0u;
+                var m = ReadMatrixSpan(true, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
+                lights.Add(SceneLight.Spot(
+                    new Vector3(m[3], m[7], m[11]),
+                    new Vector3(-m[2], -m[6], -m[10]),
+                    col * intensity,
+                    range,
+                    innerAngle,
+                    outerAngle,
+                    spCastShadows,
+                    ReadF32(slWords, sb + SpotShadowBiasOff, SpotShadowBiasMask),
+                    e.Raw));
+            }
+        });
+
+        lights.Sort(static (a, b) => a.Entity.CompareTo(b.Entity));
+        var sunAt = lights.FindIndex(static l => l.Kind == KindDirectional);
+        var sun = sunAt >= 0
+            ? lights[sunAt]
+            : SceneLight.Directional(new Vector3(fallback.SunDirection), new Vector3(fallback.SunColor));
+        if (sunAt >= 0) lights.RemoveAt(sunAt);
+        lights.Insert(0, sun);
+
         var skyEntity = ulong.MaxValue;
         SkySettings? sky = null;
         var skyVolumes = new List<(ulong Entity, int Priority, float Weight, SkySettings Settings)>();
@@ -463,8 +503,9 @@ public static class LightingComponents
                 if (hasVol)
                 {
                     var vol = ReadVolume(volWords, row * volStride);
+                    if (viewpoint is null && !vol.IsUnbound) continue;
                     var m = ReadMatrixSpan(hasGt, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
-                    var w = (float)VolumeMath.EvaluateVolumeWeight(SamplePos(), m, vol);
+                    var w = (float)VolumeMath.EvaluateVolumeWeight(viewpoint?.Invoke() ?? Vector3.Zero, m, vol);
                     if (w > 0f) skyVolumes.Add((e.Raw, vol.Priority, w, ReadSky(skyWords, row * skyStride)));
                     continue;
                 }
@@ -487,7 +528,57 @@ public static class LightingComponents
             sky = cur;
         }
 
-        // 3. PostProcess + Volume blending
+        var skyAmbient = fallback.Sky;
+        var groundAmbient = fallback.Ground;
+        if (sky is not null)
+        {
+            if (sky.Mode == SkyMode.Hdri && sky.EnvMap != 0u)
+            {
+                AssetStore? assets = null;
+                try { assets = world.GetObjectResource<AssetStore>(CoreResources.Assets); } catch { }
+                if (assets?.GetData(sky.EnvMap) is BakedEnvMap bakedEnv)
+                    sky = sky with { ResolvedEnvMap = bakedEnv };
+            }
+            var a = sky.AmbientIntensity;
+            if (sky.Mode == SkyMode.Hdri && sky.ResolvedEnvMap is { } env)
+            {
+                skyAmbient = [env.SkyAmbient.X * a, env.SkyAmbient.Y * a, env.SkyAmbient.Z * a];
+                groundAmbient = [env.GroundAmbient.X * a, env.GroundAmbient.Y * a, env.GroundAmbient.Z * a];
+            }
+            else
+            {
+                skyAmbient =
+                [
+                    (sky.ZenithColor[0] * 0.5f + sky.HorizonColor[0] * 0.5f) * a,
+                    (sky.ZenithColor[1] * 0.5f + sky.HorizonColor[1] * 0.5f) * a,
+                    (sky.ZenithColor[2] * 0.5f + sky.HorizonColor[2] * 0.5f) * a,
+                ];
+                groundAmbient = [sky.GroundColor[0] * a, sky.GroundColor[1] * a, sky.GroundColor[2] * a];
+            }
+        }
+
+        return new SceneIllumination(
+            new Lighting(
+                sunAt >= 0 ? [sun.Direction.X, sun.Direction.Y, sun.Direction.Z] : fallback.SunDirection,
+                sunAt >= 0 ? [sun.Color.X, sun.Color.Y, sun.Color.Z] : fallback.SunColor,
+                skyAmbient,
+                groundAmbient),
+            sunAt >= 0 || sky is not null,
+            sky,
+            lights);
+    }
+
+    /// <summary>Extracts what drawing needs each frame: the lights packed for the GPU, sky, post-processing (<c>icicle.Volume</c>s blend at the camera), shadow casters and probes.</summary>
+    public static ExtractedLightingData ExtractFromWorld(
+        World world,
+        ExtractedLightingData? previous = null,
+        Vector3? cameraPosition = null)
+    {
+        var hidden = HiddenOf(world);
+        Vector3? cachedPos = cameraPosition;
+        Vector3 SamplePos() => cachedPos ??= ResolveSamplePosition(world, hidden);
+
+        // 1. PostProcess + Volume blending
         var postEntity = ulong.MaxValue;
         PostProcessSettings? post = null;
         var postVolumes = new List<(ulong Entity, int Priority, float Weight, PostProcessSettings Settings)>();
@@ -545,151 +636,10 @@ public static class LightingComponents
             post = cur;
         }
 
-        // 4. Primary sun & hemisphere
-        var sunDir = fallback.SunDirection;
-        var sunCol = fallback.SunColor;
-        var castShadows = true;
-        float? shadowDistance = null;
-        if (dirs.Count > 0)
-        {
-            var p = dirs[0];
-            sunDir = [p.Toward.X, p.Toward.Y, p.Toward.Z];
-            sunCol = [p.Color.X * p.Intensity, p.Color.Y * p.Intensity, p.Color.Z * p.Intensity];
-            castShadows = p.CastShadows;
-            shadowDistance = p.ShadowDist;
-        }
-
-        var skyAmbient = fallback.Sky;
-        var groundAmbient = fallback.Ground;
-        if (sky is not null)
-        {
-            if (sky.Mode == SkyMode.Hdri && sky.EnvMap != 0u)
-            {
-                AssetStore? assets = null;
-                try { assets = world.GetObjectResource<AssetStore>(CoreResources.Assets); } catch { }
-                if (assets?.GetData(sky.EnvMap) is BakedEnvMap bakedEnv)
-                    sky = sky with { ResolvedEnvMap = bakedEnv };
-            }
-            var a = sky.AmbientIntensity;
-            if (sky.Mode == SkyMode.Hdri && sky.ResolvedEnvMap is { } env)
-            {
-                skyAmbient = [env.SkyAmbient.X * a, env.SkyAmbient.Y * a, env.SkyAmbient.Z * a];
-                groundAmbient = [env.GroundAmbient.X * a, env.GroundAmbient.Y * a, env.GroundAmbient.Z * a];
-            }
-            else
-            {
-                skyAmbient =
-                [
-                    (sky.ZenithColor[0] * 0.5f + sky.HorizonColor[0] * 0.5f) * a,
-                    (sky.ZenithColor[1] * 0.5f + sky.HorizonColor[1] * 0.5f) * a,
-                    (sky.ZenithColor[2] * 0.5f + sky.HorizonColor[2] * 0.5f) * a,
-                ];
-                groundAmbient = [sky.GroundColor[0] * a, sky.GroundColor[1] * a, sky.GroundColor[2] * a];
-            }
-        }
-
-        // 5. Dynamic lights (extra directional + point + spot)
-        var dyn = new List<(ulong Entity, PackedLight Light, bool CastShadows, float OuterAngle, float ShadowBias)>();
-        for (var i = 1; i < dirs.Count; i++)
-        {
-            var d = dirs[i];
-            dyn.Add((d.Entity, new PackedLight(
-                KindDirectional,
-                Vector3.Zero,
-                0f,
-                d.Toward,
-                d.Color * d.Intensity,
-                1f,
-                1f), false, 0f, 0f));
-        }
-        world.Query(PointLightQuerySpec).ForEachChunk((chunk, from, to) =>
-        {
-            if (!chunk.TryGetColumn(PointLight, out var plCol) ||
-                !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol) ||
-                !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
-                return;
-
-            var hasTf = chunk.TryGetColumn(CoreComponents.Transform, out var tfCol);
-            var plWords = plCol.Words;
-            var plStride = plCol.StrideWords;
-            var gtFloats = gtCol.Floats;
-            var gtStride = gtCol.StrideWords;
-            var visWords = visCol.Words;
-            var visStride = visCol.StrideWords;
-            var entities = chunk.Entities;
-            Span<float> matScratch = stackalloc float[12];
-
-            for (var row = from; row < to; row++)
-            {
-                var e = entities[row];
-                if (!VisibilityComponents.Drawn(visWords[row * visStride + VisStateOff], hidden, e))
-                    continue;
-                var pb = row * plStride;
-                var intensity = ReadF32(plWords, pb + PointIntensityOff, PointIntensityMask);
-                var range = ReadF32(plWords, pb + PointRangeOff, PointRangeMask);
-                if (intensity <= 0f || range <= 0f) continue;
-                var col = ReadVec3(plWords, pb + PointColorOff, PointColorMask);
-                var ptCastShadows = (plWords[pb + PointCastShadowsOff] ^ PointCastShadowsMask) != 0u;
-                var ptBias = MathF.Max(0f, ReadF32(plWords, pb + PointShadowBiasOff, PointShadowBiasMask));
-                var m = ReadMatrixSpan(true, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
-                dyn.Add((e.Raw, new PackedLight(
-                    KindPoint,
-                    new Vector3(m[3], m[7], m[11]),
-                    range,
-                    -Vector3.UnitY,
-                    col * intensity,
-                    1f,
-                    1f), ptCastShadows, 0f, ptBias));
-            }
-        });
-        world.Query(SpotLightQuerySpec).ForEachChunk((chunk, from, to) =>
-        {
-            if (!chunk.TryGetColumn(SpotLight, out var slCol) ||
-                !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol) ||
-                !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
-                return;
-
-            var hasTf = chunk.TryGetColumn(CoreComponents.Transform, out var tfCol);
-            var slWords = slCol.Words;
-            var slStride = slCol.StrideWords;
-            var gtFloats = gtCol.Floats;
-            var gtStride = gtCol.StrideWords;
-            var visWords = visCol.Words;
-            var visStride = visCol.StrideWords;
-            var entities = chunk.Entities;
-            Span<float> matScratch = stackalloc float[12];
-
-            for (var row = from; row < to; row++)
-            {
-                var e = entities[row];
-                if (!VisibilityComponents.Drawn(visWords[row * visStride + VisStateOff], hidden, e))
-                    continue;
-                var sb = row * slStride;
-                var intensity = ReadF32(slWords, sb + SpotIntensityOff, SpotIntensityMask);
-                var range = ReadF32(slWords, sb + SpotRangeOff, SpotRangeMask);
-                if (intensity <= 0f || range <= 0f) continue;
-                var col = ReadVec3(slWords, sb + SpotColorOff, SpotColorMask);
-                var innerAngle = ReadF32(slWords, sb + SpotInnerOff, SpotInnerMask);
-                var outerAngle = ReadF32(slWords, sb + SpotOuterOff, SpotOuterMask);
-                var spCastShadows = (slWords[sb + SpotCastShadowsOff] ^ SpotCastShadowsMask) != 0u;
-                var spBias = MathF.Max(0f, ReadF32(slWords, sb + SpotShadowBiasOff, SpotShadowBiasMask));
-                var inner = MathF.Min(innerAngle, outerAngle);
-                var outer = MathF.Max(outerAngle, inner + 1e-4f);
-                var m = ReadMatrixSpan(true, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
-                var emitDir = NormalizeOr(new Vector3(-m[2], -m[6], -m[10]), -Vector3.UnitY);
-                dyn.Add((e.Raw, new PackedLight(
-                    KindSpot,
-                    new Vector3(m[3], m[7], m[11]),
-                    range,
-                    emitDir,
-                    col * intensity,
-                    MathF.Cos(inner),
-                    MathF.Cos(outer)), spCastShadows, outer, spBias));
-            }
-        });
-
-        dyn.Sort(static (a, b) => a.Entity.CompareTo(b.Entity));
-        var count = Math.Min(dyn.Count, MaxDynamicLights);
+        // 2. Lights and sky
+        var illumination = ReadIllumination(world, SamplePos);
+        var sun = illumination.Lights[0];
+        var count = Math.Min(illumination.Lights.Count - 1, MaxDynamicLights);
         byte[] lightBuf;
         List<LocalShadowCaster>? castersList = null;
         if (count == 0)
@@ -698,23 +648,21 @@ public static class LightingComponents
         }
         else
         {
-            var byteLen = 16 + count * 64;
+            var byteLen = 16 + count * SceneLight.RecordBytes;
             var scratch = t_lightScratch;
             if (scratch is null || scratch.Length < byteLen)
-                t_lightScratch = scratch = new byte[Math.Max(byteLen, 16 + 16 * 64)];
+                t_lightScratch = scratch = new byte[Math.Max(byteLen, 16 + 16 * SceneLight.RecordBytes)];
             var span = scratch.AsSpan(0, byteLen);
             span.Clear();
             MemoryMarshal.Cast<byte, uint>(span[..16])[0] = (uint)count;
-            var f32 = MemoryMarshal.Cast<byte, float>(span[16..]);
             List<LocalShadowAtlas.Request>? shadowRequests = null;
             for (var i = 0; i < count; i++)
             {
-                var entry = dyn[i];
-                if (entry.CastShadows)
+                var l = illumination.Lights[i + 1];
+                if (l.CastShadows && l.Kind != KindDirectional)
                 {
-                    var l = entry.Light;
                     (shadowRequests ??= []).Add(new LocalShadowAtlas.Request(
-                        i, new LocalShadowLight(l.Kind, l.Position, l.Direction, l.Range, entry.OuterAngle, entry.ShadowBias)));
+                        i, new LocalShadowLight(l.Kind, l.Position, l.Direction, l.Range, l.OuterAngle, l.ShadowBias)));
                 }
             }
             Span<uint> shadowSlots = stackalloc uint[count];
@@ -722,27 +670,8 @@ public static class LightingComponents
                 castersList = LocalShadowAtlas.Allocate(CollectionsMarshal.AsSpan(shadowRequests), shadowSlots);
             for (var i = 0; i < count; i++)
             {
-                var entry = dyn[i];
-                var l = entry.Light;
-                var shadowSlot = shadowSlots[i];
-                var shadowBias = shadowSlot != 0u ? entry.ShadowBias : 0f;
-                var b = i * 16;
-                f32[b] = l.Position.X;
-                f32[b + 1] = l.Position.Y;
-                f32[b + 2] = l.Position.Z;
-                f32[b + 3] = l.Range;
-                f32[b + 4] = l.Direction.X;
-                f32[b + 5] = l.Direction.Y;
-                f32[b + 6] = l.Direction.Z;
-                f32[b + 7] = l.Kind;
-                f32[b + 8] = l.Color.X;
-                f32[b + 9] = l.Color.Y;
-                f32[b + 10] = l.Color.Z;
-                f32[b + 11] = l.CosInner;
-                f32[b + 12] = l.CosOuter;
-                f32[b + 13] = BitConverter.UInt32BitsToSingle(shadowSlot);
-                f32[b + 14] = shadowBias;
-                f32[b + 15] = shadowSlot != 0u ? LocalShadowAtlas.FrustumSpanScale(l.Kind, entry.OuterAngle) : 0f;
+                var l = illumination.Lights[i + 1];
+                l.Pack(span.Slice(16 + i * SceneLight.RecordBytes, SceneLight.RecordBytes), shadowSlots[i]);
             }
             lightBuf = previous is not null && span.SequenceEqual(previous.Lights)
                 ? previous.Lights
@@ -763,7 +692,7 @@ public static class LightingComponents
             localCasters = castersList.ToArray();
         }
 
-        // 6. Local reflection probes sorted by (priority DESC, smallest volume ASC, entity ASC)
+        // 3. Local reflection probes sorted by (priority DESC, smallest volume ASC, entity ASC)
         var probesList = ExtractReflectionProbes(world, hidden);
         IReadOnlyList<ExtractedReflectionProbe> reflectionProbes;
         if (probesList.Count == 0)
@@ -781,13 +710,13 @@ public static class LightingComponents
 
         return new ExtractedLightingData
         {
-            Lighting = new Lighting(sunDir, sunCol, skyAmbient, groundAmbient),
-            OverridesLighting = dirs.Count > 0 || sky is not null,
+            Lighting = illumination.Lighting,
+            OverridesLighting = illumination.FromScene,
             Lights = lightBuf,
             LightCount = count,
-            CastShadows = castShadows,
-            ShadowDistance = shadowDistance,
-            Sky = sky,
+            CastShadows = sun.CastShadows,
+            ShadowDistance = sun.ShadowDistance,
+            Sky = illumination.Sky,
             PostProcess = post,
             LocalShadowCasters = localCasters,
             ReflectionProbes = reflectionProbes,
@@ -1077,19 +1006,6 @@ public static class LightingComponents
         AoIntensity = ReadF32(words, baseW + PostAoIntensityOff, PostAoIntensityMask),
         AoPower = ReadF32(words, baseW + PostAoPowerOff, PostAoPowerMask),
     };
-
-    private static Vector3 NormalizeOr(Vector3 v, Vector3 fallback)
-    {
-        var len = v.Length();
-        return len < 1e-6f ? fallback : v / len;
-    }
-
-    private static Vector3 EnsureNormalized(Vector3 v, Vector3 fallback)
-    {
-        var lenSq = v.LengthSquared();
-        if (MathF.Abs(lenSq - 1f) <= 1e-5f) return v;
-        return !float.IsFinite(lenSq) || lenSq < 1e-12f ? fallback : v / MathF.Sqrt(lenSq);
-    }
 
     private static float Lerp(float a, float b, float t) => a + (b - a) * t;
     private static float[] LerpRgb(float[] a, float[] b, float t) =>

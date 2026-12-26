@@ -33,18 +33,10 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
     private int _cachedBakedVersion = -1;
     private byte[]? _cachedPacked;
     private int _cachedActiveCount;
-    private volatile bool _suppressProbes;
 
     public ReflectionProbeRuntimeStore()
     {
         ResetFreeKeys();
-    }
-
-    /// <summary>When true, local reflection probes are omitted from the GPU UBO (used during cubemap capture to prevent feedback).</summary>
-    public bool SuppressProbes
-    {
-        get => _suppressProbes;
-        set => _suppressProbes = value;
     }
 
     public int BakedCount
@@ -75,33 +67,20 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
         }
     }
 
-    public void SetBaked(ulong entity, BakedEnvMap envMap)
+    /// <summary>
+    /// Stores the map baked for a probe. With <paramref name="ifVersion"/>, only while <see cref="MutationVersion"/> is
+    /// still that, and false otherwise.
+    /// </summary>
+    public bool SetBaked(ulong entity, BakedEnvMap envMap, long? ifVersion = null)
     {
         ArgumentNullException.ThrowIfNull(envMap);
         lock (_gate)
         {
+            if (ifVersion is { } version && version != _mutationVersion) return false;
             _bakedByEntity[entity] = envMap;
             _bakedVersion++;
             _mutationVersion++;
             InvalidatePackCacheLocked();
-        }
-    }
-
-    internal bool TrySetBakedIfUnchanged(ulong entity, BakedEnvMap envMap, long expectedMutationVersion, out long newMutationVersion)
-    {
-        ArgumentNullException.ThrowIfNull(envMap);
-        lock (_gate)
-        {
-            if (_mutationVersion != expectedMutationVersion)
-            {
-                newMutationVersion = _mutationVersion;
-                return false;
-            }
-            _bakedByEntity[entity] = envMap;
-            _bakedVersion++;
-            _mutationVersion++;
-            InvalidatePackCacheLocked();
-            newMutationVersion = _mutationVersion;
             return true;
         }
     }
@@ -176,16 +155,13 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
 
     /// <summary>
     /// Synchronizes active probes against <see cref="TexturePages"/> (<c>wrap/rgba8unorm/256</c>) and returns the
-    /// packed 1,552-byte <c>ReflectionProbeUniforms</c> UBO when at least one probe is active and unsuppressed.
+    /// packed 1,552-byte <c>ReflectionProbeUniforms</c> UBO when at least one probe is active.
     /// </summary>
     public (byte[]? UniformBytes, int ActiveCount) SyncAndPack(
         IReadOnlyList<ExtractedReflectionProbe> probes,
         TexturePages pages,
         TextureTable textures)
     {
-        if (_suppressProbes)
-            return (null, 0);
-
         lock (_gate)
         {
             if (ReferenceEquals(_cachedProbes, probes) && _cachedBakedVersion == _bakedVersion)
@@ -517,70 +493,23 @@ public static class ReflectionProbeBaker
         }
         else
         {
-            foreach (var p in extracted)
-            {
-                if (p.EnvMapHandle == 0u)
-                    targets.Add(p);
-            }
+            targets = extracted.FindAll(static p => p.EnvMapHandle == 0u);
         }
 
         if (targets.Count == 0)
             return (0, size, []);
 
-        string[] captureFeatures;
-        if (state.Paths.ContainsKey(ForwardPlusRenderer.PathId))
-            captureFeatures = ForwardPlusCaptureFeatures;
-        else if (state.Paths.ContainsKey("icicle.visibilityBuffer"))
-            captureFeatures = VisibilityBufferCaptureFeatures;
-        else
-            throw new IcicleError(IcicleErrorCodes.BadState, "No 3D render path is registered for reflection probe capture.");
-
-        var probePath = new RenderPath(
-            "icicle.probeCapture",
-            captureFeatures,
-            new Dictionary<string, object?>(StringComparer.Ordinal) { ["suppressReflectionProbes"] = true });
-        var proj = CameraComponents.ProjectionMatrix(
-            new ProjectionData { Kind = "perspective", FovY = MathF.PI * 0.5f, Near = 0.05f, Far = 500f },
-            size,
-            size);
-
+        var capture = ProbeCapture.Of(state, targets, size)
+            ?? throw new IcicleError(IcicleErrorCodes.BadState, "No 3D render path is registered for reflection probe capture.");
         var bakedEntities = new List<ulong>(targets.Count);
-        var faceTarget = new GpuTextureDescriptor
+        while (!capture.Done)
         {
-            Label = "icicle.probeCapture.face",
-            Size = new GpuExtent3D((uint)size, (uint)size, 1),
-            Format = GpuTextureFormat.Rgba16Float,
-            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopyDst | GpuTextureUsage.CopySrc,
-        };
-        foreach (var probe in targets)
-        {
-            var capturePos = probe.WorldCapturePosition;
-            var faces = new float[6][];
-            for (var f = 0; f < 6; f++)
+            var pixels = await CaptureService.CaptureAsync(app, state, capture.Target, face => [capture.NextFace(face)]).ConfigureAwait(false);
+            if (capture.Accept(pixels) is not { } map) continue;
+            ctx.BetweenSteps(() =>
             {
-                var faceIndex = f;
-                var transform = CubemapFaceTransform(capturePos, faceIndex);
-                var rawBytes = await CaptureService.CaptureAsync(app, state, faceTarget, faceTex =>
-                {
-                    var cv = new CameraView
-                    {
-                        Id = $"icicle.probeCapture.f{faceIndex}",
-                        Camera = Entity.None,
-                        Path = probePath,
-                        Target = faceTex,
-                        Viewport = (0, 0, size, size),
-                        Projection = proj,
-                        Transform = transform,
-                        ClearColor = [0f, 0f, 0f, 1f],
-                    };
-                    return [cv.ToRenderView(new GpuColor(0, 0, 0, 1))];
-                }).ConfigureAwait(false);
-                faces[faceIndex] = DecodeRgba16FloatToSanitizedRgb(rawBytes, size, size);
-            }
-
-            var baked = EnvMapCache.BakeCubemapEnvMap(faces, size);
-            ctx.BetweenSteps(() => store.SetBaked(probe.Entity, baked));
-            bakedEntities.Add(probe.Entity);
+                if (capture.Keep(app.World, store, map) is { } entity) bakedEntities.Add(entity);
+            });
         }
 
         ctx.BetweenSteps(() =>
@@ -589,6 +518,72 @@ public static class ReflectionProbeBaker
             app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
         });
         return (bakedEntities.Count, size, bakedEntities.ToArray());
+    }
+
+    /// <summary>
+    /// Captures probes one after another, a face at a time: draw <see cref="NextFace"/> into a <see cref="Target"/> texture
+    /// and hand its pixels to <see cref="Accept"/>, which returns the probe's map after the sixth face for
+    /// <see cref="Keep"/> to store. When each step runs is up to the caller; Keep belongs in or between Steps.
+    /// </summary>
+    private sealed class ProbeCapture(IReadOnlyList<ExtractedReflectionProbe> probes, int size, RenderPath path)
+    {
+        private readonly float[] _projection = CameraComponents.ProjectionMatrix(
+            new ProjectionData { Kind = "perspective", FovY = MathF.PI * 0.5f, Near = 0.05f, Far = 500f }, size, size);
+        private readonly float[][] _faces = new float[6][];
+        private int _probe;
+        private int _face;
+
+        /// <summary>Null while no 3D Render Path is registered to draw the faces with.</summary>
+        public static ProbeCapture? Of(RendererState state, IReadOnlyList<ExtractedReflectionProbe> probes, int size)
+        {
+            var features =
+                state.Paths.ContainsKey(ForwardPlusRenderer.PathId) ? ForwardPlusCaptureFeatures :
+                state.Paths.ContainsKey("icicle.visibilityBuffer") ? VisibilityBufferCaptureFeatures :
+                null;
+            return features is null ? null : new ProbeCapture(probes, size, new RenderPath(
+                "icicle.probeCapture",
+                features,
+                new Dictionary<string, object?>(StringComparer.Ordinal) { ["suppressReflectionProbes"] = true }));
+        }
+
+        public GpuTextureDescriptor Target { get; } = new()
+        {
+            Label = "icicle.probeCapture.face",
+            Size = new GpuExtent3D((uint)size, (uint)size, 1),
+            Format = GpuTextureFormat.Rgba16Float,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopyDst | GpuTextureUsage.CopySrc,
+        };
+
+        public bool Done => _probe == probes.Count;
+
+        public RenderView NextFace(IGpuTexture target) => new CameraView
+        {
+            Id = $"icicle.probeCapture.f{_face}",
+            Camera = Entity.None,
+            Path = path,
+            Target = target,
+            Viewport = (0, 0, size, size),
+            Projection = _projection,
+            Transform = CubemapFaceTransform(probes[_probe].WorldCapturePosition, _face),
+            ClearColor = [0f, 0f, 0f, 1f],
+        }.ToRenderView(new GpuColor(0, 0, 0, 1));
+
+        public BakedEnvMap? Accept(byte[] pixels)
+        {
+            _faces[_face++] = DecodeRgba16FloatToSanitizedRgb(pixels, size, size);
+            return _face == 6 ? EnvMapCache.BakeCubemapEnvMap(_faces, size) : null;
+        }
+
+        /// <summary>
+        /// Stores the finished probe's map and moves on to the next probe. Returns the probe's Entity, or null when
+        /// nothing was stored: the Entity is gone, or the store is no longer at <paramref name="ifVersion"/>.
+        /// </summary>
+        public ulong? Keep(World world, ReflectionProbeRuntimeStore store, BakedEnvMap map, long? ifVersion = null)
+        {
+            var entity = probes[_probe++].Entity;
+            _face = 0;
+            return world.Alive(new Entity(entity)) && store.SetBaked(entity, map, ifVersion) ? entity : null;
+        }
     }
 
     /// <summary>
@@ -615,13 +610,8 @@ public static class ReflectionProbeBaker
         private bool _hasExpectedVersion;
         private long _expectedMutationVersion;
         private RendererState? _activeState;
-        private RenderPath? _probePath;
-        private float[]? _proj;
+        private ProbeCapture? _capture;
         private CaptureTarget? _face;
-        private List<ExtractedReflectionProbe>? _targets;
-        private int _targetIndex;
-        private int _faceIndex;
-        private float[][]? _faces;
         private Task<byte[]>? _readback;
 
         public StartupBakePump(World world, int faceSize)
@@ -684,7 +674,7 @@ public static class ReflectionProbeBaker
                         return;
                     }
 
-                    if (_targets is null)
+                    if (_capture is null)
                     {
                         if (store.BakedCount > 0)
                         {
@@ -705,50 +695,17 @@ public static class ReflectionProbeBaker
                             return;
                         }
 
-                        var extracted = LightingComponents.ExtractReflectionProbes(_world);
-                        List<ExtractedReflectionProbe>? unbaked = null;
-                        foreach (var p in extracted)
-                        {
-                            if (p.EnvMapHandle == 0u)
-                            {
-                                unbaked ??= [];
-                                unbaked.Add(p);
-                            }
-                        }
-                        if (unbaked is null || unbaked.Count == 0)
+                        var unbaked = LightingComponents.ExtractReflectionProbes(_world).FindAll(static p => p.EnvMapHandle == 0u);
+                        if (unbaked.Count == 0)
                         {
                             completedHook = CompleteLocked();
                             return;
                         }
 
-                        string[] captureFeatures;
-                        if (state.Paths.ContainsKey(ForwardPlusRenderer.PathId))
-                            captureFeatures = ForwardPlusCaptureFeatures;
-                        else if (state.Paths.ContainsKey("icicle.visibilityBuffer"))
-                            captureFeatures = VisibilityBufferCaptureFeatures;
-                        else
-                            return;
-
+                        _capture = ProbeCapture.Of(state, unbaked, _faceSize);
+                        if (_capture is null) return;
                         _activeState = state;
-                        _targets = unbaked;
-                        _targetIndex = 0;
-                        _faceIndex = 0;
-                        _faces = new float[6][];
-                        _probePath = new RenderPath(
-                            "icicle.probeCapture",
-                            captureFeatures,
-                            new Dictionary<string, object?>(StringComparer.Ordinal) { ["suppressReflectionProbes"] = true });
-                        _proj = CameraComponents.ProjectionMatrix(
-                            new ProjectionData { Kind = "perspective", FovY = MathF.PI * 0.5f, Near = 0.05f, Far = 500f },
-                            _faceSize,
-                            _faceSize);
-                        _face = new CaptureTarget(_world, state, new GpuTextureDescriptor
-                        {
-                            Label = "icicle.probeCapture.startupFace",
-                            Size = new GpuExtent3D((uint)_faceSize, (uint)_faceSize, 1),
-                            Format = GpuTextureFormat.Rgba16Float,
-                            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopyDst | GpuTextureUsage.CopySrc,
-                        });
+                        _face = new CaptureTarget(_world, state, _capture.Target);
                     }
 
                     while (!_done && !_disposed)
@@ -770,23 +727,10 @@ public static class ReflectionProbeBaker
                                 _settledFrames = 0;
                                 return;
                             }
-                            _faces![_faceIndex++] = DecodeRgba16FloatToSanitizedRgb(task.Result, _faceSize, _faceSize);
-                            if (_faceIndex >= 6)
+                            if (_capture.Accept(task.Result) is { } map)
                             {
-                                var probe = _targets[_targetIndex];
-                                if (_world.Alive(new Entity(probe.Entity)))
-                                {
-                                    var baked = EnvMapCache.BakeCubemapEnvMap(_faces, _faceSize);
-                                    if (!store.TrySetBakedIfUnchanged(probe.Entity, baked, _expectedMutationVersion, out var nextVersion))
-                                    {
-                                        completedHook = CompleteLocked();
-                                        return;
-                                    }
-                                    _expectedMutationVersion = nextVersion;
-                                }
-                                _targetIndex++;
-                                _faceIndex = 0;
-                                if (_targetIndex >= _targets.Count)
+                                if (_capture.Keep(_world, store, map, _expectedMutationVersion) is not null) _expectedMutationVersion++;
+                                if (_capture.Done)
                                 {
                                     completedHook = CompleteLocked();
                                     _world.GetObjectResource<RenderViews>(RenderViews.Resource)?.InputsChanged();
@@ -803,19 +747,7 @@ public static class ReflectionProbeBaker
                             return;
                         }
 
-                        var target = _targets[_targetIndex];
-                        var cv = new CameraView
-                        {
-                            Id = $"icicle.probeCapture.f{_faceIndex}",
-                            Camera = Entity.None,
-                            Path = _probePath!,
-                            Target = _face.Texture,
-                            Viewport = (0, 0, _faceSize, _faceSize),
-                            Projection = _proj!,
-                            Transform = CubemapFaceTransform(target.WorldCapturePosition, _faceIndex),
-                            ClearColor = [0f, 0f, 0f, 1f],
-                        };
-                        state.Graph.Capture([cv.ToRenderView(new GpuColor(0, 0, 0, 1))]);
+                        state.Graph.Capture([_capture.NextFace(_face.Texture)]);
                         var rb = _face.ReadAsync();
                         _readback = rb;
                         if (!rb.IsCompleted)
@@ -855,13 +787,8 @@ public static class ReflectionProbeBaker
             _face?.Dispose();
             _face = null;
             _activeState = null;
-            _targets = null;
-            _faces = null;
-            _probePath = null;
-            _proj = null;
+            _capture = null;
             _readback = null;
-            _targetIndex = 0;
-            _faceIndex = 0;
         }
 
         public void Dispose()

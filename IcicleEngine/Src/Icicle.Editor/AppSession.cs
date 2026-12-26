@@ -79,6 +79,14 @@ public sealed class AppSession
         return answer;
     }
 
+    /// <summary>Applies <paramref name="ops"/> to this App's World as one batch and records in <paramref name="group"/> how to undo it.</summary>
+    public async Task ApplyAsync(JsonArray ops, IUndoRecorder group)
+    {
+        ArgumentNullException.ThrowIfNull(group);
+        if (await CallAsync("world.apply", new JsonObject { ["ops"] = ops }) is JsonObject applied && applied["inverse"] is JsonArray inverse)
+            group.Record(UndoWrite.FromInverse(inverse));
+    }
+
     public Task<EntityIndex> IndexAsync() => _entities.IndexAsync();
 
     /// <summary>Flushes any in-flight pull plus one fresh pull before returning the current <see cref="EntityIndex"/>.</summary>

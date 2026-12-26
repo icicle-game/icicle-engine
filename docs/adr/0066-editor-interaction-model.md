@@ -378,9 +378,9 @@ ADR-0062 定了出现与消失的机制，ADR-0063 定了三行文案。行为�
 - **取整**：值取整到显示精度 `d = max(0, −floor(log10(速度 × 修饰倍率)))` 位小数，有步长时取整到步长的倍数，再 `Math.fround`，去掉浮点噪声；整数字段取整数。
 - **范围**：硬范围（schema 的 `minimum` / `maximum`）始终钳住；软范围只限制拖改，键入可以超出软范围、不超出硬范围。有软范围的字段在字段里画填充条（从左到当前值，`state.press` 叠加，中性色）；没有软范围就没有填充条，不另做滑条控件。
 - **写入与撤销**：拖改中每帧至多一次 `world.apply`（ADR-0059），整个拖改是一个 Undo Group；拖改中 Esc 还原到起始值且不入栈。
-- **键盘**：焦点在字段上（未编辑）时 Up / Down 按"速度"规则的一步增减（Shift ×10、Ctrl ×0.1），连续按键在同一字段上 500 ms 内（`delay.keyBurst`）合并为一个 Undo Group；编辑中 Up / Down 同样增减并刷新文字。
+- **键盘**：焦点在字段上（未编辑）时 Up / Down 按"速度"规则的一步增减（Shift ×10、Ctrl ×0.1；整数字段默认一步是 1，乘 Ctrl 之后也不小于 1），连续按键在同一字段上 500 ms 内（`delay.keyBurst`）合并为一个 Undo Group；编辑中 Up / Down 同样增减并刷新文字。
 - **显示**：浮点最多 3 位小数，去掉末尾的 0 但至少留 1 位（`1.0`、`0.25`、`12.375`）；整数不带小数；编辑时显示完整精度（f32 的最短往返表示）。
-- **编辑与提交**：Enter 提交；Tab / Shift+Tab 提交并移动；点别处提交；Esc 还原。无法求值时字段内描边变 `status.danger`，下方一行 `type.caption` `status.danger` 的错误文字（ADR-0063 的"发生了什么"，例如 "Unexpected “)” at 5"），Enter 被拦下；带着非法值失焦则还原，状态栏回执 "Reverted Position X"。
+- **编辑与提交**：Enter 提交；Tab / Shift+Tab 提交并移动；点别处提交；Esc 还原。无法求值时字段内描边变 `status.danger`，下方一行 `type.caption` `status.danger` 的错误文字（ADR-0063 的"发生了什么"，例如 "Unexpected “)” at 5"），Enter 被拦下；带着非法值失焦则还原，状态栏回执 "Reverted Position X"。文本、颜色文本、Inspector 里的名称与列表里的改名是同一套规则（`UiTextInput.OnCommit`）：草稿只在编辑期间存在，没改过就不写；换选或字段消失时提交给原来的 Entity；颜色文本的非法值只描边，没有错误文字。
 - **表达式**：数字（`1e-3`、`.5`）、`+ − * / % ^`、一元负号、括号、常量 `pi`、`tau`，函数 `sqrt abs min max round floor ceil`；开头为 `+=`、`-=`、`*=`、`/=` 时相对当前值运算；可带与字段单位同量纲的后缀并换算：长度 `m` `cm` `mm` `km`，角度 `°` `deg` `rad`。全角数字与符号先做 NFKC 归一。自写递归下降解析，不用 `eval`。返回 `{value} | {error, at}`。
 - **多选混合值**：显示 `—`；从混合值拖改时每个 Entity 按同一增量相对于各自的起始值变化；键入的值写给全部；`+=` 一类对每个各自相对。任一个与默认值不同就显示重置箭头。
 - **重置为默认**：行右端预留 16 的槽（布局不跳），值与默认值不同时显示 `reset` 图标按钮（Lucide `rotate-ccw`，ADR-0065）（`text.tertiary`，悬停 `text.secondary`），Tooltip "Reset to Default" + 描述行给出默认值；默认值取 schema 的 `default`，没有就是类型的零值。也在字段右键菜单里（`inspector.reset-value`）。
@@ -424,6 +424,7 @@ ADR-0059 定了 Undo Group 存逆操作、只记 `main` 上的写、冲突时提
 - **标签**：每个组带一个标签（命令标题，或 "Change <字段名>"、"Move"、"Reparent"），Edit 菜单显示 `Undo Change Position` / `Redo Move`（ADR-0063），撤销后状态栏回执 `Undid Change Position`。
 - **深度** 256 个组；新组清空重做栈；Scene 保存时记下栈位置。
 - **手势没结束就换了 World**（Play、Stop、Play App 没了、载入另一个 Scene、换 Project）：手势被**取消**，和 Esc 一样写回手势前的值、不入栈；已经松手的手势照常写完入栈。取消时写不回去（被别的客户端改过）的组留在栈上。撤销、重做与取消一个接一个做，按住 Ctrl+Z 不会把同一组撤两次。
+- **拖动自己的写入**：一次拖动只写它开始时的那个 App 或文件，不论 Editor 此刻显示哪个 World；起拖时按着 Shift 的复制记进这次拖动的组，复制不成就取消拖动；写入被拒绝时弹一条错误 Toast 说明原因，同一次拖动只说一次。
 - **选择随撤销恢复**：每个组记下前后的 Selection；撤销恢复"之前"、重做恢复"之后"。单纯的选择变化不入栈。
 - **Play 期间** `edit.undo` / `edit.redo` 不可用，原因 "Available while not playing"：Play App 上的改动本来不入栈，而在 Play 时撤销 Edit App 上看不见的改动只会让人困惑。
 - **冲突**：撤销遇到 `icicle.conflict`（被别的客户端改过）时弹错误 Toast，带 `Force Undo` 与 `Cancel` 两个动作。

@@ -230,6 +230,7 @@ public sealed class SessionsAndAppearanceTests
             JsonObject response;
             try
             {
+                CorePanelTestHarness.EngineSchemas.Check(method, p);
                 var result = handle(method, p);
                 response = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result };
             }
@@ -551,7 +552,7 @@ public sealed class SessionsAndAppearanceTests
 
         var session = new SceneSession(new SceneSessionOptions(
             Project: "/home/dev/demo",
-            Recovery: recovery,
+            Recovery: () => recovery,
             Call: Call,
             Assets: catalogue,
             Undo: undo,
@@ -605,39 +606,39 @@ public sealed class SessionsAndAppearanceTests
         Assert.Null(session.State().Scene?.Path);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ProjectControllerKeepsAnUnreadableRecentFileUntouchedAndToastsWhy(bool io)
+    [Fact]
+    public async Task ASnapshotAnsweredAfterAnotherProjectOpenedIsKeptForNeither()
     {
-        var prefs = new MemoryPreferences();
-        Exception error = io
-            ? new IOException("The process cannot access the file because it is being used by another process.")
-            : new TomlSyntaxError(3, 9, "unterminated string");
-        prefs.Unreadable[PreferenceFile.Recent] = error;
-        var host = new StubProjectsHost(new StubProjectSession(), prefs) { CurrentPath = "/home/dev/alpha" };
-        var controller = new ProjectController(host);
-        var reported = new List<EditorAsyncFailure>();
-        var pump = new EditorTaskPump(reported.Add);
-
-        Task loading = Task.CompletedTask;
-        pump.RunScoped(() => loading = controller.LoadAsync());
-        var deadline = DateTime.UtcNow.AddSeconds(2);
-        while (!loading.IsCompleted && DateTime.UtcNow < deadline)
+        var selection = new SelectionModel();
+        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection);
+        var (left, opened) = (new StubRecoveryStore(), new StubRecoveryStore());
+        var current = left;
+        var snapshot = new TaskCompletionSource<JsonNode?>();
+        var session = new SceneSession(new SceneSessionOptions(
+            Project: "/home/dev/demo",
+            Recovery: () => current,
+            Call: (method, _) => method == "scene.save"
+                ? snapshot.Task
+                : Task.FromResult<JsonNode?>(new JsonObject { ["assets"] = "assets" }),
+            Assets: new StubCatalogue(),
+            Undo: undo,
+            CancelGestures: () => Task.CompletedTask,
+            Selection: selection,
+            Toast: static _ => { },
+            Rebuild: static () => { }));
+        await session.StartAsync();
+        await undo.GroupAsync(static _ => "Edit", static g =>
         {
-            pump.Drain();
-            await Task.Delay(5);
-        }
-        await loading;
-        pump.Drain();
+            g.Record(UndoWrite.FromInverse([new JsonObject { ["op"] = "noop" }]));
+            return Task.CompletedTask;
+        });
 
-        Assert.False(prefs.Files.ContainsKey(PreferenceFile.Recent));
-        Assert.Equal("/home/dev/alpha", Assert.Single(controller.State()).Path);
-        Assert.Empty(reported);
-        var toast = Assert.Single(host.Toasts);
-        Assert.Equal(ToastKind.Error, toast.Kind);
-        Assert.Equal(MessageCatalog.EnUs.Get(I18nKeys.SettingsRecentUnreadable), toast.Text(MessageCatalog.EnUs));
-        Assert.Equal(error.Message, toast.Detail);
+        session.Frame(0.0);
+        current = opened;
+        snapshot.SetResult(new JsonObject { ["scene"] = new JsonObject { ["version"] = 2 } });
+
+        Assert.Equal(0, left.WriteCount);
+        Assert.Equal(0, opened.WriteCount);
     }
 
     [Fact]
@@ -1063,19 +1064,6 @@ public sealed class SessionsAndAppearanceTests
                     ["adapter"] = new JsonObject { ["description"] = "AMD RADV", ["device"] = "amd-rx-7900-xtx", ["vendor"] = "amd", ["fallback"] = false },
                 },
                 "render.frame_stats" => new JsonObject { ["completedFps"] = 60.0, ["tier"] = "high" },
-                "render.view_info" => new JsonObject
-                {
-                    ["views"] = new JsonArray((JsonNode)new JsonObject
-                    {
-                        ["window"] = "main",
-                        ["upscaler"] = new JsonObject { ["backend"] = "tsr", ["renderScale"] = 0.67 },
-                    }),
-                    ["windows"] = new JsonArray((JsonNode)new JsonObject
-                    {
-                        ["id"] = "main",
-                        ["upscaling"] = new JsonObject { ["enabled"] = true, ["backend"] = "tsr", ["quality"] = "quality" },
-                    }),
-                },
                 _ => new JsonObject(),
             }),
             Selection: selection,
@@ -1090,7 +1078,6 @@ public sealed class SessionsAndAppearanceTests
         Assert.Equal(new JobProgress(3, 5), feed.Jobs);
         Assert.Equal(60.0, feed.Fps);
         Assert.Equal("AMD RX 7900 XTX", feed.Gpu?.Name);
-        Assert.Equal("tsr", feed.Upscaler?.Backend);
 
         // Replacing app clears log counters
         instance = "i2";

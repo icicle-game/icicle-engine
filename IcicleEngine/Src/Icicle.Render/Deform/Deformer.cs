@@ -578,7 +578,6 @@ var<workgroup> hi: array<vec3f, 64>;
         dst.Clear();
         if (_jobs == 0u || !_prevPositions.IsAllocated) return;
         var isTransparentMaterial = _instances.IsTransparentMaterial;
-        var instWords = isTransparentMaterial is not null ? _instances.Words : default;
         for (var i = 0; i < (int)_jobs; i++)
         {
             var placed = _jobPlaced[i];
@@ -587,24 +586,14 @@ var<workgroup> hi: array<vec3f, 64>;
             var slots = _instances.SlotsOf(placed.Entity.Raw);
             if (slots is null || slots.Value.Count <= 0) continue;
             var hasPrevFlag = placed.History == DeformHistory.HasPrev ? 1u : 0u;
-            var sections = placed.Mesh.Sections;
-            var sectionCount = Math.Min(slots.Value.Count, sections.Count);
-            for (var s = 0; s < sectionCount; s++)
+            for (var slot = slots.Value.First; slot < slots.Value.First + slots.Value.Count; slot++)
             {
-                var slot = slots.Value.First + s;
-                if (isTransparentMaterial is not null)
-                {
-                    var at = slot * InstancePool.RecordWords;
-                    if (at + 18 < instWords.Length && isTransparentMaterial((int)instWords[at + 18]))
-                        continue;
-                }
-                var sec = sections[s];
-                var count = sec.LeafClusterCount > 0 ? sec.LeafClusterCount : sec.ClusterCount;
-                for (var c = 0; c < count; c++)
+                if (!_instances.TryPick(slot, out var pick) || isTransparentMaterial?.Invoke(pick.Material) == true) continue;
+                for (var c = 0u; c < pick.ClusterCount; c++)
                 {
                     dst.Add(new DeformedClusterDraw(
                         (uint)slot,
-                        (uint)(sec.FirstCluster + c),
+                        pick.FirstCluster + c,
                         (uint)placed.PrevBase,
                         hasPrevFlag));
                 }

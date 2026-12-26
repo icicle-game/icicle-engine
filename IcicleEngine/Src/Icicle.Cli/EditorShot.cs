@@ -229,8 +229,8 @@ public static class EditorShot
                             WindowControl = _ => ValueTask.FromResult<JsonNode?>(new JsonObject()),
                             SetInputFocus = p =>
                             {
-                                if (TryStr(p["appId"], out var a)) focusApp = a;
-                                if (TryStr(p["window"], out var w)) focusWin = w;
+                                focusApp = TryStr(p["appId"], out var a) ? a : EditorPlugin.EditorApp;
+                                focusWin = TryStr(p["window"], out var w) ? w : "main";
                                 return ValueTask.FromResult<JsonNode?>(null);
                             },
                         },

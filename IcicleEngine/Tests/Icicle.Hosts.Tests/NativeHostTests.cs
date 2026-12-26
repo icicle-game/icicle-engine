@@ -705,6 +705,108 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task NativeAppHost_SceneFromARunningAppIsTakenBetweenItsSteps()
+    {
+        using var inStep = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var hold = false;
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs
+            {
+                GamePlugin = MakeCounterPlugin(onStep: () =>
+                {
+                    if (!Volatile.Read(ref hold)) return;
+                    Volatile.Write(ref hold, false);
+                    inStep.Set();
+                    release.Wait(TimeSpan.FromSeconds(10));
+                }),
+            },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+        });
+        var main = new ProtocolClient(host.Connect("main"));
+        await main.ApplyWorldOpsAsync(CounterEntity("hero", 10));
+
+        Volatile.Write(ref hold, true);
+        var step = Task.Run(() => main.CallAsync("app.step", new JsonObject()));
+        Assert.True(inStep.Wait(TimeSpan.FromSeconds(10)));
+        var creating = host.CreateAsync(new CreateAppRequest { AppId = "play", SceneFrom = "main", Paused = true });
+        var createdInStep = await Task.WhenAny(creating, Task.Delay(300)) == creating;
+        release.Set();
+        await step.WaitAsync(TimeSpan.FromSeconds(10));
+        await creating.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(createdInStep, "the Scene was read while a Step ran");
+        Assert.Equal(11.0, await CounterValueAsync(new ProtocolClient(host.Connect("play"))));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NativeAppHost_AnAppBeingRebuiltDoesNotStepPastTheSnapshotItsNextBuildGot(bool fails)
+    {
+        Action? onLoad = null;
+        // Decoded while the next build loads the snapshot.
+        var probe = ComponentDefinition.DefineObject<string>("test.Probe", serializer: new ValueSerializer<string>(
+            static value => value,
+            json =>
+            {
+                onLoad?.Invoke();
+                return json!.GetValue<string>();
+            }));
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs
+            {
+                GameFactory = _ => new PluginDefinition("test.probed", register: [probe], requires: [MakeCounterPlugin()]),
+            },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+        });
+        var main = new ProtocolClient(host.Connect("main"));
+        await main.ApplyWorldOpsAsync(CounterEntity("unit", 7));
+        await main.ApplyWorldOpsAsync(new JsonArray(new JsonObject
+        {
+            ["op"] = "spawn",
+            ["id"] = "probe",
+            ["components"] = new JsonObject { ["test.Probe"] = "x" },
+        }));
+
+        Exception? stepped = null;
+        onLoad = () =>
+        {
+            onLoad = null;
+            stepped = Record.Exception(() => main.CallAsync("app.step").GetAwaiter().GetResult());
+            if (fails) throw new InvalidOperationException("the next build cannot load it");
+        };
+        var error = await Record.ExceptionAsync(() => host.RebuildAsync("main"));
+
+        Assert.Equal(IcicleErrorCodes.BadState, Assert.IsType<IcicleError>(stepped).Code);
+        Assert.Equal(fails, error is not null);
+        Assert.Equal(7.0, await CounterValueAsync(main));
+        // Whichever build runs now steps again.
+        await main.CallAsync("app.step");
+        Assert.Equal(8.0, await CounterValueAsync(main));
+    }
+
+    private static JsonArray CounterEntity(string id, double value) => new(new JsonObject
+    {
+        ["op"] = "spawn",
+        ["id"] = id,
+        ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = value } },
+    });
+
+    private static async Task<double> CounterValueAsync(ProtocolClient client)
+    {
+        var saved = (await client.SaveSceneAsync())!.AsObject();
+        return saved["scene"]!["entities"]!.AsArray()
+            .Select(static e => e!["components"]!["test.Counter"]).Single(static c => c is not null)!["value"]!.GetValue<double>();
+    }
+
+    [Fact]
     public async Task NativeAppHost_Rebuild_PreservesSceneAndPaused_RejectsEditor_AndKeepsOldOnFailure()
     {
         var shouldFail = false;
@@ -864,6 +966,39 @@ public sealed class NativeHostTests : IDisposable
         Assert.Equal("game.roslyn_gen", rev2.Plugin.Name);
         await using var app = App.Create(new AppOptions([PluginRef.From(rev2.Plugin)]));
         Assert.Contains(app.Registry.GetEntries(ComponentDefinition.Kind), static e => e.Value.Id == "game.Unit");
+    }
+
+    [Theory]
+    [InlineData("public float Speed { get; set; }", "ICICLE006", "Speed")]
+    [InlineData("public float Speed; public int Level { get; init; }", "ICICLE006", "Level")]
+    [InlineData("[IcicleField(Default = 1f)] public Vector3 Heading;", "ICICLE007", "Heading")]
+    [InlineData("[IcicleField(Default = new float[] { 1f, 2f })] public Vector3 Heading;", "ICICLE007", "Heading")]
+    [InlineData("[IcicleField(Default = new float[] { 1f })] public float Speed;", "ICICLE007", "Speed")]
+    [InlineData("[IcicleField(Default = \"fast\")] public float Speed;", "ICICLE007", "Speed")]
+    [InlineData("[IcicleField(Default = 1.5)] public int Level;", "ICICLE007", "Level")]
+    [InlineData("[IcicleField(Default = -1)] public uint Level;", "ICICLE007", "Level")]
+    [InlineData("[IcicleField(Default = 1)] public bool On;", "ICICLE007", "On")]
+    public void RoslynGameLoader_ReportsWhatAComponentStructCannotDeclare(string member, string id, string name)
+    {
+        var dir = MakeDir("component-diagnostics");
+        var file = Path.Combine(dir, "Game.cs");
+        File.WriteAllText(file, $$"""
+            using System.Numerics;
+            using Icicle.Core;
+
+            [IcicleComponent("game.Unit")]
+            public partial struct Unit { {{member}} }
+
+            public static class Game
+            {
+                public static IPlugin CreatePlugin() => new PluginDefinition("game.unit", register: [Unit.Definition]);
+            }
+            """);
+
+        var error = Assert.Throws<IcicleError>(() => RoslynGameLoader.Load(GameSource.OfFile(file), revision: 1));
+
+        Assert.Contains(id, error.Message);
+        Assert.Contains($"'{name}'", error.Message);
     }
 
     [Fact]
@@ -1067,6 +1202,56 @@ public sealed class NativeHostTests : IDisposable
         Assert.Null(host.Project);
         Assert.Single(host.Apps());
         Assert.Equal("editor", host.Apps()[0].AppId);
+    }
+
+    [Fact]
+    public async Task ImportFiles_CopiesDroppedFilesIntoTheNamedFolder()
+    {
+        var proj = CreateCsProject("drop-project", """
+            using Icicle.Core;
+            public static class Game { public static IPlugin CreatePlugin() => new PluginDefinition("drop.game"); }
+            """);
+        Directory.CreateDirectory(Path.Combine(proj, "assets", "props"));
+        var dropped = Path.Combine(MakeDir("desktop"), "notes.txt");
+        await File.WriteAllTextAsync(dropped, "hello");
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePath = proj },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+        });
+
+        var client = new ProtocolClient(host.Connect("main"));
+        var answer = (await client.CallAsync("host.import_files", new JsonObject
+        {
+            ["paths"] = new JsonArray(dropped),
+            ["folder"] = "assets/props",
+        }))!.AsObject();
+
+        Assert.Empty(answer["failed"]!.AsArray());
+        Assert.Equal("assets/props/notes.txt", Assert.Single(answer["imported"]!.AsArray())!["path"]!.GetValue<string>());
+        Assert.Equal("hello", await File.ReadAllTextAsync(Path.Combine(proj, "assets", "props", "notes.txt")));
+    }
+
+    [Fact]
+    public async Task RebuildApp_RunsOnTheExecutorItNamesAndOtherwiseKeepsTheEarlierOne()
+    {
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = MakeCounterPlugin() },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+        });
+        var client = new ProtocolClient(host.Connect("main"));
+        async Task<string> RebuildAsync(JsonObject parameters) =>
+            (await client.CallAsync("host.rebuild_app", parameters))!["executor"]!.GetValue<string>();
+
+        var parallel = await RebuildAsync(new JsonObject { ["appId"] = "main", ["executor"] = "parallel" });
+        var single = await RebuildAsync(new JsonObject { ["appId"] = "main", ["executor"] = "single" });
+        Assert.NotEqual(parallel, single);
+        Assert.Equal(single, await RebuildAsync(new JsonObject { ["appId"] = "main" }));
     }
 
     [Fact]

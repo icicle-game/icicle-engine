@@ -24,24 +24,45 @@ public static partial class AtomicFile
         string file,
         ReadOnlyMemory<byte> bytes,
         CancellationToken cancellationToken = default) =>
-        WriteStreamAsync(
-            file,
-            async (fs, ct) =>
-            {
-                await fs.WriteAsync(bytes, ct).ConfigureAwait(false);
-                return 0;
-            },
-            flushToDisk: false,
-            cancellationToken);
+        WriteStreamAsync(file, WriteBytes(bytes), flushToDisk: false, overwrite: true, cancellationToken);
+
+    /// <summary>
+    /// Writes a new <paramref name="file"/> whole; <see langword="false"/>, leaving what is there, when the path is taken.
+    /// Of two creates of one path at most one succeeds.
+    /// </summary>
+    public static async Task<bool> CreateWholeAsync(
+        string file,
+        ReadOnlyMemory<byte> bytes,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await WriteStreamAsync(file, WriteBytes(bytes), flushToDisk: false, overwrite: false, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && Path.Exists(file))
+        {
+            return false;
+        }
+    }
+
+    private static Func<FileStream, CancellationToken, Task<int>> WriteBytes(ReadOnlyMemory<byte> bytes) =>
+        async (fs, ct) =>
+        {
+            await fs.WriteAsync(bytes, ct).ConfigureAwait(false);
+            return 0;
+        };
 
     /// <summary>
     /// Streams content into a sibling temporary file, optionally flushes it to disk, and atomically
-    /// replaces <paramref name="file"/> (cleaning up the temporary file on any failure).
+    /// replaces <paramref name="file"/>, or fails when it exists and <paramref name="overwrite"/> is off
+    /// (cleaning up the temporary file on any failure).
     /// </summary>
     public static async Task<T> WriteStreamAsync<T>(
         string file,
         Func<FileStream, CancellationToken, Task<T>> write,
         bool flushToDisk = false,
+        bool overwrite = true,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(file);
@@ -52,6 +73,7 @@ public static partial class AtomicFile
             Directory.CreateDirectory(parent);
 
         var temp = $"{file}.{Guid.NewGuid():D}.tmp";
+        var claimed = false;
         try
         {
             T result;
@@ -62,6 +84,12 @@ public static partial class AtomicFile
                     fs.Flush(flushToDisk: true);
             }
             cancellationToken.ThrowIfCancellationRequested();
+            if (!overwrite)
+            {
+                // Only CreateNew takes a name in one step; a move that does not overwrite looks first on Unix.
+                new FileStream(file, FileMode.CreateNew, FileAccess.Write).Dispose();
+                claimed = true;
+            }
             File.Move(temp, file, overwrite: true);
             return result;
         }
@@ -71,6 +99,8 @@ public static partial class AtomicFile
             {
                 if (File.Exists(temp))
                     File.Delete(temp);
+                if (claimed)
+                    File.Delete(file);
             }
             catch
             {
