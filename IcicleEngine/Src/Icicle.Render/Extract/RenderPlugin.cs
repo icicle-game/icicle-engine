@@ -869,8 +869,8 @@ public static partial class RenderPlugin
         requires: [RenderViewsPlugin.Plugin],
         config: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
-            ["width"] = JsonSchemaValidator.IntegerSchema(1).WithDefault(1280),
-            ["height"] = JsonSchemaValidator.IntegerSchema(1).WithDefault(720),
+            ["width"] = JsonSchemaValidator.IntegerSchema(1, int.MaxValue).WithDefault(1280),
+            ["height"] = JsonSchemaValidator.IntegerSchema(1, int.MaxValue).WithDefault(720),
         }),
         register:
         [

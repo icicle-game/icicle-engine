@@ -554,7 +554,7 @@ public static class AssetResidencyPlugin
         "icicle.assetResidency",
         config: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
-            ["budgets"] = new() { ["type"] = "object", ["additionalProperties"] = JsonSchemaValidator.IntegerSchema(0), ["default"] = new JsonObject() },
+            ["budgets"] = new() { ["type"] = "object", ["additionalProperties"] = JsonSchemaValidator.IntegerSchema(0, long.MaxValue), ["default"] = new JsonObject() },
         }),
         requires: [RenderAssetsPlugin.Plugin, RenderPlugin.Plugin],
         register: [AssetResidency.Resource, SyncSystem, ResidencyMethod],

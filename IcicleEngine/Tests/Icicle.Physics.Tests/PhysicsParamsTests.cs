@@ -68,6 +68,8 @@ public sealed class PhysicsParamsTests
 
     [Theory]
     [InlineData("maxBodies", "0")]
+    [InlineData("maxBodies", "5000000000")]
+    [InlineData("workerThreads", "5000000000")]
     [InlineData("substeps", "1.5")]
     [InlineData("workerThreads", "\"many\"")]
     [InlineData("interpolate", "1")]

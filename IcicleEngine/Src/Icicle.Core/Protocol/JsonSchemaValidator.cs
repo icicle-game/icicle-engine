@@ -531,10 +531,11 @@ public static class JsonSchemaValidator
     public static JsonObject StringSchema() => new() { ["type"] = "string" };
     public static JsonObject BoolSchema() => new() { ["type"] = "boolean" };
     public static JsonObject NumberSchema() => new() { ["type"] = "number" };
-    public static JsonObject IntegerSchema(long? min = null)
+    public static JsonObject IntegerSchema(long? min = null, long? max = null)
     {
         var obj = new JsonObject { ["type"] = "integer" };
         if (min.HasValue) obj["minimum"] = min.Value;
+        if (max.HasValue) obj["maximum"] = max.Value;
         return obj;
     }
     public static JsonObject EnumSchema(params string[] values) => new() { ["enum"] = JsonUtil.StringArray(values) };

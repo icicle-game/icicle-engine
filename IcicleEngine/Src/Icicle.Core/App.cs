@@ -100,7 +100,7 @@ public sealed class App : IAsyncDisposable
             config: Protocol.JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
             {
                 ["seed"] = new() { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue, ["default"] = 0 },
-                ["fixedStep"] = new() { ["type"] = "number", ["minimum"] = 0, ["default"] = 1.0 / 60.0 },
+                ["fixedStep"] = new() { ["type"] = "number", ["minimum"] = 0, ["maximum"] = float.MaxValue, ["default"] = 1.0 / 60.0 },
                 ["maxFixedSteps"] = new() { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue, ["default"] = 4 },
             }),
             register: items);

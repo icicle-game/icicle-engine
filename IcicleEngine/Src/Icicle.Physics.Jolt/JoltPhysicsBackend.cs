@@ -55,7 +55,7 @@ public static class JoltPhysicsPlugin
             ["maxBodies"] = Count(10240),
             ["maxBodyPairs"] = Count(65536),
             ["maxContactConstraints"] = Count(10240),
-            ["workerThreads"] = new JsonObject { ["anyOf"] = new JsonArray(new JsonObject { ["const"] = "auto" }, JsonSchemaValidator.IntegerSchema(0)), ["default"] = 0 },
+            ["workerThreads"] = new JsonObject { ["anyOf"] = new JsonArray(new JsonObject { ["const"] = "auto" }, JsonSchemaValidator.IntegerSchema(0, int.MaxValue)), ["default"] = 0 },
             ["velocityIterations"] = Count(8),
             ["substeps"] = Count(1),
             ["interpolate"] = JsonSchemaValidator.BoolSchema().WithDefault(true),
@@ -91,7 +91,7 @@ public static class JoltPhysicsPlugin
             ctx.World.GetObjectResource<JoltPhysicsWorld>(JoltWorldResource)?.Dispose();
         });
 
-    private static JsonObject Count(int usual) => JsonSchemaValidator.IntegerSchema(1).WithDefault(usual);
+    private static JsonObject Count(int usual) => JsonSchemaValidator.IntegerSchema(1, int.MaxValue).WithDefault(usual);
 
     private static int ResolveWorkers(JsonFields cfg, IHost host) =>
         cfg.Json("workerThreads")!.GetValueKind() != JsonValueKind.String ? cfg.Integer("workerThreads")
