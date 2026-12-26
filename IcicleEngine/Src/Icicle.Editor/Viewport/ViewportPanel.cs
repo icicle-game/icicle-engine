@@ -206,6 +206,7 @@ public sealed class ViewportPanel : IEditorPanel
         public double CurrentX { get; set; }
         public double CurrentY { get; set; }
         public Vec3D? Pivot { get; set; }
+        public double StartSpeed { get; init; }
     }
 
     /// <summary>The Entities the gizmo stands on and where each one is.</summary>
@@ -255,14 +256,17 @@ public sealed class ViewportPanel : IEditorPanel
     private ActiveGrab? Grab => _grab is { Drag.Active: true } ? _grab : null;
     private GizmoHandle? _hotHandle;
     private int _hotCell = -1;
-    private ulong? _hoveredEntity;
+    private ulong[] _hovered = [];
     private double _lastHoverPoll = double.NegativeInfinity;
     private bool _pickingHover;
+    /// <summary>The Scene Instance a double-click went into: a click selects its parts until the Selection leaves it.</summary>
+    private ulong? _entered;
 
     private GizmoTargets _cachedGizmo = GizmoTargets.None;
     private Vec3D? _cachedBoxCenter;
     private Selection<string>? _cachedSelection;
-    private (Selection<string>? Selection, AppSession? App, EntityIndex? Index, ulong[] Entities) _highlighted = (null, null, null, []);
+    private (Selection<string>? Selection, AppSession? App, EntityIndex? Index, (ulong[] Entities, ulong[] Drawn, ulong[] Active) Selected) _selected =
+        (null, null, null, ([], [], []));
     private double _lastGizmoRead = double.NegativeInfinity;
     private bool _readingGizmo;
     private (AppSession? App, long Version)? _lastGizmoStamp;
@@ -352,12 +356,7 @@ public sealed class ViewportPanel : IEditorPanel
         if (table["statGroups"] is JsonArray groups) { _stats.Load(groups); changed = true; }
         if (JsonNodeHelpers.TryGetDouble(table["cameraSpeed"], out var speed) && speed > 0.0)
         {
-            _defaultSpeed = ClampSpeed(speed);
-            for (var i = 0; i < _cells.Length; i++)
-            {
-                if (_cells[i].Camera is { } cam)
-                    _cells[i].Camera = cam with { Speed = _defaultSpeed };
-            }
+            SetSpeed(speed);
             changed = true;
         }
         if (changed) Bump();
@@ -390,10 +389,7 @@ public sealed class ViewportPanel : IEditorPanel
     public Task OpenedAsync()
     {
         _gesture = null;
-        _hoveredEntity = null;
-        _hotHandle = null;
-        _hotCell = -1;
-        _volumesDisabled = false;
+        ForgetShownWorld();
         _hasSavedEditCameras = false;
         _savedEditCameras = new EditorCamera?[4];
         _requestedUpscaling = null;
@@ -470,8 +466,7 @@ public sealed class ViewportPanel : IEditorPanel
     /// <summary>Picks a single logical window coordinate in cell <paramref name="cellIndex"/> (retries once if stale).</summary>
     public async Task<ViewportPickResult> PickAtAsync(int cellIndex, double x, double y)
     {
-        var px = PixelOf(cellIndex, x, y);
-        if (!px.HasValue) return new ViewportPickResult(null, null, null, false);
+        if (PixelIn(cellIndex, x, y) is not { } px) return new ViewportPickResult(null, null, null, false);
         var window = WindowOf(cellIndex);
         for (var attempt = 0; attempt < 2; attempt++)
         {
@@ -481,8 +476,8 @@ public sealed class ViewportPanel : IEditorPanel
                 raw = await App.CallAsync("render.pick", new JsonObject
                 {
                     ["window"] = window,
-                    ["x"] = px.Value.X,
-                    ["y"] = px.Value.Y,
+                    ["x"] = px.X,
+                    ["y"] = px.Y,
                 }) as JsonObject;
             }
             catch (Exception ex)
@@ -535,7 +530,7 @@ public sealed class ViewportPanel : IEditorPanel
         {
             for (var i = 0; i < _count; i++)
             {
-                if (PixelOf(i, pointerX, pointerY).HasValue)
+                if (PixelIn(i, pointerX, pointerY).HasValue)
                 {
                     over = i;
                     break;
@@ -580,14 +575,8 @@ public sealed class ViewportPanel : IEditorPanel
         {
             var window = WindowLeaseOf(i);
             var cell = _cells[i];
-            if (PictureOf(i) is { } pic)
-            {
-                var snapped = UiPaint.SnapRect(pic.X, pic.Y, pic.Width, pic.Height, dpr);
-                var w = Math.Max(0, (int)Math.Round(snapped.Width));
-                var h = Math.Max(0, (int)Math.Round(snapped.Height));
-                if (w > 0 && h > 0)
-                    window.Size(w, h);
-            }
+            if (PixelsOf(i) is { Width: > 0.0, Height: > 0.0 } pixels)
+                window.Size((int)pixels.Width, (int)pixels.Height);
 
             if (cell.Camera is null && !cell.ReadingCamera)
             {
@@ -630,6 +619,7 @@ public sealed class ViewportPanel : IEditorPanel
             }
         }
 
+        LeaveInstance();
         LeaseHighlightLayers();
         LeaseGizmoLayers(now, dpr);
         LeaseVolumeLayers();
@@ -832,7 +822,7 @@ public sealed class ViewportPanel : IEditorPanel
             m => m.Get(I18nKeys.ViewportFrameSelection),
             async (_, _) =>
             {
-                await FrameBoxAsync(ResolvedEntities(_options.Selection.Current.Ids));
+                await FrameBoxAsync(Selected(_options.Selection.Current).Drawn);
                 return null;
             }));
 
@@ -1017,12 +1007,7 @@ public sealed class ViewportPanel : IEditorPanel
                 var speed = JsonNodeHelpers.TryGetDouble(obj["speed"], out var s) ? s : 0.0;
                 if (!(speed > 0.0))
                     throw new InvalidOperationException($"The speed must be above 0, not {FormatNumber(speed)}.");
-                _defaultSpeed = ClampSpeed(speed);
-                for (var i = 0; i < _cells.Length; i++)
-                {
-                    if (_cells[i].Camera is { } cam)
-                        SetCamera(i, cam with { Speed = _defaultSpeed });
-                }
+                SetSpeed(speed);
                 Remember("cameraSpeed", JsonValue.Create(_defaultSpeed));
                 Bump();
                 return Task.FromResult<JsonNode?>(null);
@@ -1257,7 +1242,7 @@ public sealed class ViewportPanel : IEditorPanel
                 OnPointerCancel = OnPointerCancel,
                 OnPointerLeave = () =>
                 {
-                    if (_hoveredEntity.HasValue) _hoveredEntity = null;
+                    _hovered = [];
                     if (_hotCell == index) { _hotHandle = null; _hotCell = -1; }
                 },
                 OnCapturePress = e =>
@@ -1879,7 +1864,7 @@ public sealed class ViewportPanel : IEditorPanel
         {
             var handle = HitGizmoAt(cellIndex, e.X, e.Y);
             if (handle.HasValue && CurrentGizmoPlacement() is { } placement && LensOf(cellIndex) is { } lens &&
-                PixelOf(cellIndex, e.X, e.Y) is { } px)
+                PixelIn(cellIndex, e.X, e.Y) is { } px)
             {
                 e.Capture();
                 _gesture = StartGesture(GestureKind.Gizmo, cellIndex, e);
@@ -1957,7 +1942,7 @@ public sealed class ViewportPanel : IEditorPanel
         }
         if (hot.HasValue)
         {
-            _hoveredEntity = null;
+            _hovered = [];
             return;
         }
         if (_show.Outline && !_pickingHover)
@@ -1981,7 +1966,7 @@ public sealed class ViewportPanel : IEditorPanel
         switch (g.Kind)
         {
             case GestureKind.Fly:
-                Bump();
+                EndFly(g);
                 break;
             case GestureKind.Select:
                 EditorAsync.Track(CompleteClickPickAsync(cellIndex, e.X, e.Y, g.Modifiers, g.ClickCount), "viewport.click_pick");
@@ -2003,12 +1988,16 @@ public sealed class ViewportPanel : IEditorPanel
             EditorAsync.Track(CancelGrabAsync(), "viewport.cancel_grab");
             return;
         }
-        if (_gesture is not null)
-        {
-            var needBump = _gesture.Kind is GestureKind.Fly or GestureKind.Marquee;
-            _gesture = null;
-            if (needBump) Bump();
-        }
+        var g = _gesture;
+        _gesture = null;
+        if (g?.Kind == GestureKind.Fly) EndFly(g);
+        else if (g?.Kind == GestureKind.Marquee) Bump();
+    }
+
+    private void EndFly(ActiveGesture g)
+    {
+        if (_defaultSpeed != g.StartSpeed) Remember("cameraSpeed", JsonValue.Create(_defaultSpeed));
+        Bump();
     }
 
     private void OnWheel(int cellIndex, UiWheelEvent e)
@@ -2020,9 +2009,8 @@ public sealed class ViewportPanel : IEditorPanel
         var notches = Math.Clamp(e.Dy, -20.0, 20.0);
         if (_gesture?.Kind == GestureKind.Fly && _gesture.Cell == cellIndex)
         {
-            var factor = Math.Pow(1.15, notches);
-            _defaultSpeed = ClampSpeed(cam.Speed * factor);
-            SetCamera(cellIndex, cam with { Speed = _defaultSpeed }, rebuild: false);
+            SetSpeed(cam.Speed * Math.Pow(1.15, notches));
+            _options.RequestFrame();
             return;
         }
 
@@ -2039,7 +2027,7 @@ public sealed class ViewportPanel : IEditorPanel
         }
     }
 
-    private static ActiveGesture StartGesture(GestureKind kind, int cell, UiPointerEvent e) => new()
+    private ActiveGesture StartGesture(GestureKind kind, int cell, UiPointerEvent e) => new()
     {
         Kind = kind,
         Cell = cell,
@@ -2050,16 +2038,17 @@ public sealed class ViewportPanel : IEditorPanel
         StartY = e.Y,
         CurrentX = e.X,
         CurrentY = e.Y,
+        StartSpeed = _defaultSpeed,
     };
 
     private async Task PollHoverAsync(int cellIndex, double x, double y)
     {
         try
         {
-            var res = await PickAtAsync(cellIndex, x, y);
-            if (_hoveredEntity != res.Entity)
+            ulong[] over = (await PickAtAsync(cellIndex, x, y)).Entity is { } hit ? Drawn([Reached(hit)]) : [];
+            if (!over.AsSpan().SequenceEqual(_hovered))
             {
-                _hoveredEntity = res.Entity;
+                _hovered = over;
                 _options.RequestFrame();
             }
         }
@@ -2073,26 +2062,29 @@ public sealed class ViewportPanel : IEditorPanel
     {
         var pick = await PickAtAsync(cellIndex, x, y);
         var effectiveMods = mods.HasFlag(InputModifier.Meta) ? mods | InputModifier.Control : mods;
-        var id = pick.Entity.HasValue
-            ? ResolveSelectionId(pick.Entity.Value, pick.SceneId, drillIn: clickCount >= 2)
-            : null;
+        if (clickCount >= 2 && pick.Entity is { } part && App.LastIndex?.Promoted(part) is { } instance && instance != part)
+            _entered = instance;
+        var id = pick.Entity.HasValue ? ResolveSelectionId(pick.Entity.Value, pick.SceneId) : null;
         _options.Selection.Set(SelectionOps.Clicked(_options.Selection.Current, id, effectiveMods, StringComparer.Ordinal));
     }
 
     private async Task CompleteMarqueePickAsync(int cellIndex, double x0, double y0, double x1, double y1, InputModifier mods)
     {
-        var p0 = PixelOf(cellIndex, Math.Min(x0, x1), Math.Min(y0, y1));
-        var p1 = PixelOf(cellIndex, Math.Max(x0, x1), Math.Max(y0, y1));
-        if (!p0.HasValue || !p1.HasValue) return;
+        if (PixelsOf(cellIndex) is not { Width: > 0.0, Height: > 0.0 } pixels) return;
+        var a = PixelAt(pixels, x0, y0);
+        var b = PixelAt(pixels, x1, y1);
+        // The part of the box that is in the picture.
+        var (left, right) = (Math.Clamp(Math.Min(a.X, b.X), 0, (int)pixels.Width - 1), Math.Clamp(Math.Max(a.X, b.X), 0, (int)pixels.Width));
+        var (top, bottom) = (Math.Clamp(Math.Min(a.Y, b.Y), 0, (int)pixels.Height - 1), Math.Clamp(Math.Max(a.Y, b.Y), 0, (int)pixels.Height));
         try
         {
             var raw = await App.CallAsync("render.pick_rect", new JsonObject
             {
                 ["window"] = WindowOf(cellIndex),
-                ["x"] = p0.Value.X,
-                ["y"] = p0.Value.Y,
-                ["width"] = Math.Max(1.0, p1.Value.X - p0.Value.X),
-                ["height"] = Math.Max(1.0, p1.Value.Y - p0.Value.Y),
+                ["x"] = left,
+                ["y"] = top,
+                ["width"] = Math.Max(1, right - left),
+                ["height"] = Math.Max(1, bottom - top),
             }) as JsonObject;
             var picked = new List<string>();
             if (raw?["entities"] is JsonArray arr)
@@ -2101,7 +2093,7 @@ public sealed class ViewportPanel : IEditorPanel
                 {
                     if (item is not JsonObject record) continue;
                     var (entity, sceneId) = ReadPickRecord(record);
-                    if (entity.HasValue) picked.Add(ResolveSelectionId(entity.Value, sceneId, drillIn: false));
+                    if (entity.HasValue) picked.Add(ResolveSelectionId(entity.Value, sceneId));
                 }
             }
             var distinct = picked.Distinct(StringComparer.Ordinal).ToList();
@@ -2111,18 +2103,31 @@ public sealed class ViewportPanel : IEditorPanel
         catch (Exception ex) { EditorAsync.ReportIfUnexpected("viewport.pick_rect", ex); }
     }
 
-    private string ResolveSelectionId(ulong entity, string? sceneId, bool drillIn)
+    /// <summary>What a click on <paramref name="entity"/> selects: the Scene Instance it is part of, unless that one is entered.</summary>
+    private ulong Reached(ulong entity) =>
+        App.LastIndex?.Promoted(entity) is { } instance && instance != _entered ? instance : entity;
+
+    // Out of the Scene Instance once nothing of the Selection is in it.
+    private void LeaveInstance()
     {
-        var index = App.LastIndex;
-        if (!drillIn && index is not null)
+        if (_entered is null || App.LastIndex is not { } index) return;
+        foreach (var e in Selected(_options.Selection.Current).Entities)
         {
-            var promoted = index.Promoted(entity);
-            if (promoted != entity) return index.IdOf(promoted);
+            if (index.Promoted(e) == _entered) return;
         }
-        if (sceneId is { Length: > 0 }) return sceneId;
-        if (index is not null) return index.IdOf(entity);
-        return SelectionIds.ForEntity(entity, null);
+        _entered = null;
     }
+
+    private string ResolveSelectionId(ulong entity, string? sceneId)
+    {
+        var reached = Reached(entity);
+        if (reached == entity && sceneId is { Length: > 0 }) return sceneId;
+        return App.LastIndex?.IdOf(reached) ?? SelectionIds.ForEntity(reached, null);
+    }
+
+    /// <summary>What draws <paramref name="entities"/>: each, and all parts of a Scene Instance.</summary>
+    private ulong[] Drawn(IEnumerable<ulong> entities) =>
+        App.LastIndex is { } index ? [.. entities.SelectMany(e => index.Derived(e).Prepend(e)).Distinct()] : [.. entities];
 
     // ---- Gizmo & Volume Sync ----
 
@@ -2145,7 +2150,7 @@ public sealed class ViewportPanel : IEditorPanel
     {
         var placement = CurrentGizmoPlacement();
         var lens = LensOf(cellIndex);
-        var px = PixelOf(cellIndex, x, y);
+        var px = PixelIn(cellIndex, x, y);
         if (placement is null || !lens.HasValue || !px.HasValue) return null;
         var scale = _options.Surface()?.Tree.Scale ?? 1.0;
         return TransformGizmo.Hit(placement, lens.Value, px.Value.X, px.Value.Y, scale);
@@ -2233,17 +2238,16 @@ public sealed class ViewportPanel : IEditorPanel
 
     private void DragGrab(ActiveGrab grab, double x, double y, bool flipSnap)
     {
-        var lens = LensOf(grab.Cell);
-        var px = PixelOf(grab.Cell, x, y);
-        if (!lens.HasValue || !px.HasValue) return;
+        if (LensOf(grab.Cell) is not { } lens || PixelsOf(grab.Cell) is not { } pixels) return;
+        var px = PixelAt(pixels, x, y);
         var scale = _options.Surface()?.Tree.Scale ?? 1.0;
         var useMoveSnap = _snap.Enabled ^ flipSnap;
         var useAngleSnap = _angleSnap.Enabled ^ flipSnap;
         grab.Drag!.Move(TransformGizmo.DragChange(
             grab.Gizmo,
-            lens.Value,
-            px.Value.X,
-            px.Value.Y,
+            lens,
+            px.X,
+            px.Y,
             moveSnap: useMoveSnap ? _snap.Step : null,
             angleSnapDeg: useAngleSnap ? _angleSnap.Step : null,
             scale: scale));
@@ -2360,7 +2364,7 @@ public sealed class ViewportPanel : IEditorPanel
             }
 
             var boundsArr = new JsonArray();
-            foreach (var e in _cachedGizmo.Entities) boundsArr.Add((JsonNode?)JsonValue.Create(e));
+            foreach (var e in Drawn(_cachedGizmo.Entities)) boundsArr.Add((JsonNode?)JsonValue.Create(e));
             try
             {
                 var bObj = await targetApp.CallAsync("render.bounds", new JsonObject { ["entities"] = boundsArr }) as JsonObject;
@@ -2459,7 +2463,7 @@ public sealed class ViewportPanel : IEditorPanel
         }
 
         var shown = _show.Gizmos && !_volumes.IsDefaultOrEmpty;
-        var key = shown ? new VolumesKey(_volumes, SelectedEntities(_options.Selection.Current)) : default;
+        var key = shown ? new VolumesKey(_volumes, Selected(_options.Selection.Current).Entities) : default;
         for (var i = 0; i < _count; i++)
         {
             var layer = App.LeaseLayer(PanelIds.Viewport, IsPlaying ? PlayVolumeLayer : VolumeLayers[i]);
@@ -2495,28 +2499,25 @@ public sealed class ViewportPanel : IEditorPanel
     {
         if (_theme is null) return;
         var vpColors = _theme.Color.Viewport;
-        var sel = _options.Selection.Current;
-        var hoverList = _show.Outline && _hoveredEntity.HasValue ? new[] { _hoveredEntity.Value } : Array.Empty<ulong>();
-        var selList = _show.Outline ? SelectedEntities(sel) : Array.Empty<ulong>();
-        var activeEnt = _show.Outline && sel.Active is { } act ? ResolveSingleEntity(act) : null;
-        var activeList = activeEnt.HasValue ? new[] { activeEnt.Value } : Array.Empty<ulong>();
 
         var windows = IsPlaying ? PlayWindows : FirstWindows[_count];
-        App.LeaseLayer(PanelIds.Viewport, "hover").Highlight(windows, hoverList, 0, vpColors.Hover);
-        App.LeaseLayer(PanelIds.Viewport, "selection").Highlight(windows, selList, 1, vpColors.Selection);
-        App.LeaseLayer(PanelIds.Viewport, "active").Highlight(windows, activeList, 2, vpColors.Active);
+        var (_, drawn, active) = Selected(_options.Selection.Current);
+        App.LeaseLayer(PanelIds.Viewport, "hover").Highlight(windows, _show.Outline ? _hovered : [], 0, vpColors.Hover);
+        App.LeaseLayer(PanelIds.Viewport, "selection").Highlight(windows, _show.Outline ? drawn : [], 1, vpColors.Selection);
+        App.LeaseLayer(PanelIds.Viewport, "active").Highlight(windows, _show.Outline ? active : [], 2, vpColors.Active);
     }
 
-    // Resolves the selection once per selection or index change instead of every frame.
-    private ulong[] SelectedEntities(Selection<string> sel)
+    /// <summary>The Entities <paramref name="sel"/> names, what draws them, and what draws the active one; resolved once per selection or index change.</summary>
+    private (ulong[] Entities, ulong[] Drawn, ulong[] Active) Selected(Selection<string> sel)
     {
-        var (last, app, index, entities) = _highlighted;
+        var (last, app, index, selected) = _selected;
         var current = App.LastIndex;
         if (ReferenceEquals(app, App) && ReferenceEquals(index, current) && SameSelection(sel, last))
-            return entities;
-        entities = [.. ResolvedEntities(sel.Ids)];
-        _highlighted = (sel, App, current, entities);
-        return entities;
+            return selected;
+        ulong[] entities = [.. ResolvedEntities(sel.Ids)];
+        selected = (entities, Drawn(entities), Drawn(sel.Active is { } id && ResolveSingleEntity(id) is { } active ? [active] : []));
+        _selected = (sel, App, current, selected);
+        return selected;
     }
 
     private static bool SameSelection(Selection<string> a, Selection<string>? b) =>
@@ -2728,7 +2729,9 @@ public sealed class ViewportPanel : IEditorPanel
     {
         _volumes = [];
         _volumesDisabled = false;
-        _hoveredEntity = null;
+        _lastVolumesStamp = null;
+        _hovered = [];
+        _entered = null;
         _hotHandle = null;
         _hotCell = -1;
         InvalidateGizmoCache();
@@ -2737,11 +2740,7 @@ public sealed class ViewportPanel : IEditorPanel
     private void HandleAppReplaced(AppSession session)
     {
         if (!ReferenceEquals(session, App)) return;
-        _volumesDisabled = false;
-        _volumes = [];
-        _lastVolumesStamp = null;
-        _hoveredEntity = null;
-        InvalidateGizmoCache();
+        ForgetShownWorld();
         foreach (var cell in _cells)
         {
             cell.Camera = null;
@@ -2783,28 +2782,26 @@ public sealed class ViewportPanel : IEditorPanel
         return entry?.Rect;
     }
 
-    private (double X, double Y)? PixelOf(int cellIndex, double logicalX, double logicalY)
+    /// <summary>The cell's picture in screen pixels; its size is that of the cell's Window.</summary>
+    private DeviceRect? PixelsOf(int cellIndex) =>
+        _options.Surface() is { } s && PictureOf(cellIndex) is { } r ? UiPaint.SnapRect(r.X, r.Y, r.Width, r.Height, s.Tree.Scale) : null;
+
+    /// <summary>The pixel of the picture <paramref name="picture"/> a logical window point is on, or how far outside it is.</summary>
+    private (int X, int Y) PixelAt(DeviceRect picture, double x, double y)
     {
-        var s = _options.Surface();
-        var pic = PictureOf(cellIndex);
-        if (s is null || pic is null) return null;
-        var r = pic.Value;
-        if (logicalX < r.X || logicalY < r.Y || logicalX > r.X + r.Width || logicalY > r.Y + r.Height)
-            return null;
-        var k = s.Tree.Scale;
-        return ((logicalX - r.X) * k, (logicalY - r.Y) * k);
+        var scale = _options.Surface()!.Tree.Scale;
+        return ((int)(Math.Floor(x * scale) - picture.X), (int)(Math.Floor(y * scale) - picture.Y));
     }
 
-    private GizmoLens? LensOf(int cellIndex)
-    {
-        var s = _options.Surface();
-        var pic = PictureOf(cellIndex);
-        var cam = _cells[cellIndex].Camera;
-        if (s is null || pic is null || cam is null || pic.Value.Width <= 0 || pic.Value.Height <= 0)
-            return null;
-        var k = s.Tree.Scale;
-        return new GizmoLens(cam, pic.Value.Width * k, pic.Value.Height * k);
-    }
+    /// <summary>Like <see cref="PixelAt"/>, and nothing outside the cell's picture.</summary>
+    private (int X, int Y)? PixelIn(int cellIndex, double x, double y) =>
+        PixelsOf(cellIndex) is { } picture && PixelAt(picture, x, y) is var px &&
+        px.X >= 0 && px.Y >= 0 && px.X < picture.Width && px.Y < picture.Height ? px : null;
+
+    private GizmoLens? LensOf(int cellIndex) =>
+        _cells[cellIndex].Camera is { } cam && PixelsOf(cellIndex) is { Width: > 0.0, Height: > 0.0 } picture
+            ? new GizmoLens(cam, picture.Width, picture.Height)
+            : null;
 
     private List<ulong> ResolvedEntities(IReadOnlyList<string> ids)
     {
@@ -2913,6 +2910,15 @@ public sealed class ViewportPanel : IEditorPanel
         SettingsModal.ViewModes.Any(v => string.Equals(v.Mode, mode, StringComparison.Ordinal));
 
     private static double ClampSpeed(double speed) => Math.Clamp(speed, MinSpeed, MaxSpeed);
+
+    private void SetSpeed(double speed)
+    {
+        _defaultSpeed = ClampSpeed(speed);
+        foreach (var cell in _cells)
+        {
+            if (cell.Camera is { } cam) cell.Camera = cam with { Speed = _defaultSpeed };
+        }
+    }
 
     private static string FormatNumber(double value) =>
         value.ToString("0.####", CultureInfo.InvariantCulture);

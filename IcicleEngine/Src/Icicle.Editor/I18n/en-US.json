@@ -210,6 +210,7 @@
     "entityMoveDown": "Move Down",
     "searchEntityKinds": "Search kinds of entity",
     "copiedEntities": "Copied {n} entities",
+    "instancePartsStay": "Can't delete part of a scene instance: its scene defines it.",
     "hierarchyFilter": "Filter Entities",
     "hierarchyToggleHidden": "Hide in Viewport",
     "requiresSelection": "Requires a selection",

@@ -19,6 +19,7 @@ internal sealed class RealAppRig : IAsyncDisposable
     private readonly Dictionary<string, (App App, ProtocolSend Send)> _apps = new(StringComparer.Ordinal);
     private readonly EditorTaskPump _pump = new();
     private readonly CorePanelTestHarness.PlayDriver _play;
+    private readonly AppSession _game;
     private IReadOnlyList<IEditorPanel> _panels = [];
 
     public SelectionModel Selection { get; } = new();
@@ -52,10 +53,24 @@ internal sealed class RealAppRig : IAsyncDisposable
             var app = App.Create(new AppOptions([InspectionPlugin.Instance, .. plugins]));
             _apps[id] = (app, new InspectionServer(app).CreateHandler());
         }
-        Main = new AppSession(new AppSessionOptions("main", Connect, Selection, () => Now));
-        _play = new CorePanelTestHarness.PlayDriver(Main, new AppSession(new AppSessionOptions("play", Connect, Selection, () => Now)));
+        Main = Session("main");
+        _game = Session("play");
+        _play = new CorePanelTestHarness.PlayDriver(Main, _game);
         Services = new CorePanelTestHarness.StubServices(Selection, (_, m, p) => Main.CallAsync(m, p));
         Registry = new EditorCommandRegistry(() => Services, () => Main.Undo);
+    }
+
+    // Follows the App as the Editor does: what changed goes to the Panels, and what is gone leaves the Selection.
+    private AppSession Session(string id)
+    {
+        AppSession session = null!;
+        return session = new AppSession(new AppSessionOptions(id, Connect, Selection, () => Now, Changed: (gone, components) =>
+        {
+            foreach (var panel in _panels) panel.WorldChanged(session, components);
+            if (!ReferenceEquals(session, Play.Shown)) return;
+            _pump.RunBackground(session.IndexAsync, "world.index");
+            Selection.Prune(gone);
+        }));
     }
 
     public World World(string id = "main") => _apps[id].App.World;
@@ -123,9 +138,17 @@ internal sealed class RealAppRig : IAsyncDisposable
             [key] = value,
         }.ToJsonString();
         if (Refused == method) return Answer("error", new JsonObject { ["code"] = -32000, ["message"] = "Refused by the App." });
-        return Canned(method, request["params"] as JsonObject) is { } canned
-            ? Answer("result", canned)
-            : await _apps[id].Send(raw, ct);
+        var given = request["params"] as JsonObject;
+        if (Canned(method, given) is not { } canned) return await _apps[id].Send(raw, ct);
+        try
+        {
+            CorePanelTestHarness.EngineSchemas.Check(method, given);
+        }
+        catch (IcicleError refused)
+        {
+            return Answer("error", new JsonObject { ["code"] = refused.Code, ["message"] = refused.Message });
+        }
+        return Answer("result", canned);
     };
 
     /// <summary>Runs Editor frames, and the Apps with them, until <paramref name="met"/>.</summary>
@@ -152,6 +175,8 @@ internal sealed class RealAppRig : IAsyncDisposable
         foreach (var (app, _) in _apps.Values) app.Step(0.016);
         Run(() =>
         {
+            _pump.RunBackground(Main.Cache.PullAsync, "main.cache.pull");
+            if (Play.Playing) _pump.RunBackground(_game.Cache.PullAsync, "game.cache.pull");
             foreach (var panel in _panels) panel.Frame(new PanelFrame(0.016, Now, Visible: true));
         });
         _pump.Drain();
