@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -8,6 +9,7 @@ using Icicle.Render.ForwardPlus;
 using Icicle.Render.Gi;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
+using Icicle.Render.Shaders;
 using Icicle.Render.Textures;
 using Icicle.Render.VisibilityBuffer;
 using Icicle.WebGpu.Native;
@@ -476,7 +478,7 @@ public sealed class GiQualityTests
                 new LightmapBakeInstance { Id = 1, Mesh = box, World = BoxMatrix(0f, -0.1f, 0f, 2.0f, 0.2f, 2.0f), Albedo = (1f, 1f, 1f), ReceiveLightmap = true },
                 new LightmapBakeInstance { Id = 2, Mesh = box, World = BoxMatrix(0f, 1.5f, 0f, 4.0f, 0.1f, 4.0f), Albedo = (0f, 0f, 0f), Emissive = (0.01f, 0.01f, 0.01f), CastShadow = false, ReceiveLightmap = false },
             ],
-            DirectionalLights = [new LightmapDirectionalLight((0f, 1f, 0f), (3.14159f, 3.14159f, 3.14159f), CastShadows: true)],
+            Lights = [SceneLight.Directional(Vector3.UnitY, new(3.14159f))],
             SkyColor = (0f, 0f, 0f),
             GroundColor = (0f, 0f, 0f),
             Settings = new LightmapBakeSettings { AtlasSize = 64, TexelsPerUnit = 6f, Samples = 8, Bounces = 0, BakeDirect = true, Denoise = false },
@@ -679,7 +681,7 @@ public sealed class GiQualityTests
 
             app.Step(1.0 / 60.0);
 
-            var status = LightmapPlugin.BakeFromWorld(app.World, new LightmapBakeOverrides
+            var status = LightmapPlugin.Bake(app, new LightmapBakeOverrides
             {
                 AtlasSize = 64,
                 Samples = 32,
@@ -809,7 +811,7 @@ public sealed class GiQualityTests
                     ReceiveLightmap = false,
                 },
             ],
-            DirectionalLights = [new LightmapDirectionalLight((1f, 0.1f, 0f), (6f, 6f, 6f), CastShadows: true)],
+            Lights = [SceneLight.Directional(new(1f, 0.1f, 0f), new(6f))],
             SkyColor = (0f, 0f, 0f),
             GroundColor = (0f, 0f, 0f),
             Settings = new LightmapBakeSettings { AtlasSize = 64, TexelsPerUnit = 6f, Samples = 32, Bounces = 1, BakeDirect = false, Denoise = false },
@@ -818,109 +820,6 @@ public sealed class GiQualityTests
         Assert.True(
             bounceStats.MeanR > 0.08 && bounceStats.MeanG < 0.005 && bounceStats.MeanB < 0.005,
             $"Expected pure red bounce from baseColorTexture wall, got RGB=({bounceStats.MeanR:F4}, {bounceStats.MeanG:F4}, {bounceStats.MeanB:F4}).");
-    }
-
-    [Fact]
-    public async Task LightmapPluginAppliesToonBlendAndPerSectionMaterialOverrides()
-    {
-        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        var host = new TestGpuHost(gpu);
-        var app = App.Create(new AppOptions(
-            Plugins: [RenderPlugins.Default],
-            Host: host));
-        await app.StartAsync();
-        try
-        {
-            var world = app.World;
-            var assets = app.Assets;
-            world.InsertObjectResource(SceneLightingResources.SceneLighting, new Lighting([1f, 0.1f, 0f], [6f, 6f, 6f], [0f, 0f, 0f], [0f, 0f, 0f]));
-
-            var boxH = assets.Create("icicle.mesh:toon_box", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
-            var whiteMatH = assets.Create("icicle.material:toon_white", MaterialData.Create(
-                BuiltInShadingModels.Pbr,
-                new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorFactor"] = Vec(1.0, 1.0, 1.0, 1.0) }));
-
-            // Toon wall: base = red (1, 0, 0), shade = blue (0, 0, 1) => 0.7 * base + 0.3 * shade = (0.7, 0, 0.3).
-            const string sec0Ref = "icicle.material:toon_sec0";
-            const string sec1Ref = "icicle.material:toon_sec1_orig";
-            assets.Create(sec0Ref, MaterialData.Create(
-                BuiltInShadingModels.Toon,
-                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
-                {
-                    ["baseColorFactor"] = Vec(1.0, 0.0, 0.0, 1.0),
-                    ["shadeColorFactor"] = Vec(0.0, 0.0, 1.0, 1.0),
-                }));
-            var sec1OrigH = assets.Create(sec1Ref, MaterialData.Create(
-                BuiltInShadingModels.Pbr,
-                new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorFactor"] = Vec(0.0, 0.0, 0.0, 1.0) }));
-            var sec1OverrideH = assets.Create("icicle.material:toon_sec1_override", MaterialData.Create(
-                BuiltInShadingModels.Unlit,
-                new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorFactor"] = Vec(0.0, 20.0, 0.0, 1.0) }));
-
-            var multiH = assets.Create(
-                "icicle.mesh:toon_multi",
-                BuildTwoSectionBoxMesh(sec0Ref, sec1Ref, new Vector3(-1.2f, 1.2f, 0f), new Vector3(0f, 2.0f, 0f)));
-
-            var floor = world.Spawn(
-                CoreComponents.Transform.Init(("translation", new[] { 0f, -0.1f, 0f }), ("scale", new[] { 3f, 0.2f, 3f })),
-                MeshRendererComponents.MeshRenderer.Init(("mesh", boxH), ("material", whiteMatH)),
-                LightmapPlugin.LightmapStatic.Init(("castShadow", 1u), ("receiveLightmap", 1u)));
-
-            world.Spawn(
-                CoreComponents.Transform.Init(),
-                MeshRendererComponents.MeshRenderer.Init(("mesh", multiH), ("material", 0u)),
-                MeshRendererComponents.MaterialOverrides.Init(
-                    ("from", new uint[] { sec1OrigH, 0, 0, 0, 0, 0, 0, 0 }),
-                    ("to", new uint[] { sec1OverrideH, 0, 0, 0, 0, 0, 0, 0 })),
-                LightmapPlugin.LightmapStatic.Init(("castShadow", 1u), ("receiveLightmap", 0u)));
-
-            app.Step(1.0 / 60.0);
-
-            LightmapPlugin.BakeFromWorld(world, new LightmapBakeOverrides
-            {
-                AtlasSize = 64,
-                Samples = 32,
-                Bounces = 1,
-                TexelsPerUnit = 6f,
-                BakeDirect = false,
-                Denoise = false,
-            });
-
-            var store = world.GetObjectResource<LightmapRuntimeStore>(LightmapPlugin.RuntimeResource)!;
-            var baked = world.Get(floor, LightmapPlugin.BakedLightmap)!;
-            var st = (float[])baked["st"]!;
-            var atlas = store.Atlases[(int)(uint)baked["atlas"]!];
-            var rx = (int)Math.Round(st[2] * atlas.Size);
-            var ry = (int)Math.Round(st[3] * atlas.Size);
-            var cs = (int)Math.Round(st[0] * atlas.Size);
-            var u0 = rx + (int)Math.Ceiling((1.0 / 3.0 + 0.05) * cs);
-            var u1 = rx + (int)Math.Floor((2.0 / 3.0 - 0.05) * cs);
-            var v0 = ry + (int)Math.Ceiling((0.5 + 0.08) * cs);
-            var v1 = ry + (int)Math.Floor((1.0 - 0.08) * cs);
-            double sr = 0, sg = 0, sb = 0;
-            var n = 0;
-            for (var y = v0; y <= v1; y++)
-            {
-                for (var x = u0; x <= u1; x++)
-                {
-                    var o = (y * atlas.Size + x) * 3;
-                    sr += atlas.Linear[o];
-                    sg += atlas.Linear[o + 1];
-                    sb += atlas.Linear[o + 2];
-                    n++;
-                }
-            }
-            double meanR = sr / Math.Max(1, n), meanG = sg / Math.Max(1, n), meanB = sb / Math.Max(1, n);
-
-            // Section 0 (toon) bounces R:B ~ 7:3; Section 1 (overridden to green unlit) illuminates G strongly!
-            Assert.True(
-                meanR > 0.01 && meanB > 0.003 && meanR > meanB * 1.5 && meanG > 0.05,
-                $"Expected toon R>B>0 bounce and MaterialOverrides green unlit G>0.05, got RGB=({meanR:F4}, {meanG:F4}, {meanB:F4}).");
-        }
-        finally
-        {
-            await app.DisposeAsync();
-        }
     }
 
     [Fact]
@@ -988,5 +887,155 @@ public sealed class GiQualityTests
             var stats = SampleBoxTopFaceStats(result, 1);
             Assert.True(stats.MeanG > 0.05 && double.IsFinite(stats.MeanG), $"Expected clean finite green irradiance from guarded non-finite UV0, got {stats}");
         }
+    }
+
+    [Fact]
+    public async Task ALightFallsOffTheSameInTheShaderAndInTheBake()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        SceneLight[] lights =
+        [
+            SceneLight.Directional(new Vector3(1f, 2f, 3f), new Vector3(1f, 2f, 3f)),
+            SceneLight.Point(Vector3.Zero, new Vector3(4f, 2f, 1f), range: 6f),
+            SceneLight.Spot(Vector3.Zero, -Vector3.UnitY, new Vector3(5f, 5f, 5f), range: 6f, innerAngle: 0.3f, outerAngle: 0.6f),
+            SceneLight.Spot(Vector3.Zero, -Vector3.UnitY, new Vector3(5f, 5f, 5f), range: 6f, innerAngle: 0.7f, outerAngle: 0.5f),
+        ];
+        // At the light, near it, within and past the cone's rim, near the end of the range and past it.
+        Vector3[] points =
+        [
+            Vector3.Zero, new(0f, -0.05f, 0f), new(0f, -0.3f, 0f), new(0.5f, -1f, 0f), new(0.45f, -1f, 0.1f),
+            new(2f, -1f, 0f), new(0f, -5.9f, 0f), new(0f, -6f, 0f), new(0f, 3f, 0f),
+        ];
+
+        var libraries = new ShaderLibraries();
+        libraries.Add(BuiltInShadingModels.IcicleLibrary);
+        libraries.Add(new ShaderLibrary("falloff", new Dictionary<string, string>
+        {
+            ["./main.wesl"] = """
+import icicle::light::{GpuLight, arriving};
+@group(0) @binding(0) var<storage, read> lights: array<GpuLight>;
+@group(0) @binding(1) var<storage, read> points: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let l = arriving(lights[id.x], points[id.y].xyz);
+  let at = (id.y * arrayLength(&lights) + id.x) * 2u;
+  results[at] = vec4f(l.toward, l.distance);
+  results[at + 1u] = vec4f(l.color, 0.0);
+}
+""",
+        }));
+        var records = new byte[lights.Length * SceneLight.RecordBytes];
+        for (var i = 0; i < lights.Length; i++) lights[i].Pack(records.AsSpan(i * SceneLight.RecordBytes, SceneLight.RecordBytes), 0u);
+        var pointWords = points.SelectMany(static p => new[] { p.X, p.Y, p.Z, 0f }).ToArray();
+        IGpuBuffer Buffer(string label, int size, GpuBufferUsage usage) =>
+            session.CreateBuffer(new GpuBufferDescriptor { Label = label, Size = (ulong)size, Usage = GpuBufferUsage.Storage | usage });
+        var lightBuf = Buffer("lights", records.Length, GpuBufferUsage.CopyDst);
+        var pointBuf = Buffer("points", pointWords.Length * 4, GpuBufferUsage.CopyDst);
+        var outBuf = Buffer("results", lights.Length * points.Length * 32, GpuBufferUsage.CopySrc);
+        session.Device.Queue.WriteBuffer(lightBuf, 0, records);
+        session.Device.Queue.WriteBuffer(pointBuf, 0, MemoryMarshal.AsBytes(pointWords.AsSpan()));
+
+        using var module = session.Device.CreateShaderModule(new GpuShaderModuleDescriptor { Label = "falloff", Code = libraries.Link("falloff::main", session.Tier).Code });
+        using var pipeline = await session.Device.CreateComputePipelineAsync(new GpuComputePipelineDescriptor
+        {
+            Label = "falloff",
+            Compute = new GpuProgrammableStage { Module = module, EntryPoint = "main" },
+        });
+        using var layout = pipeline.GetBindGroupLayout(0);
+        using var group = session.Device.CreateBindGroup(new GpuBindGroupDescriptor
+        {
+            Label = "falloff",
+            Layout = layout,
+            Entries = [GpuBindGroupEntry.FromBuffer(0, lightBuf), GpuBindGroupEntry.FromBuffer(1, pointBuf), GpuBindGroupEntry.FromBuffer(2, outBuf)],
+        });
+        using var encoder = session.Device.CreateCommandEncoder();
+        using (var pass = encoder.BeginComputePass())
+        {
+            pass.SetPipeline(pipeline);
+            pass.SetBindGroup(0, group);
+            pass.DispatchWorkgroups((uint)lights.Length, (uint)points.Length);
+            pass.End();
+        }
+        using var commands = encoder.Finish();
+        session.Device.Queue.Submit([commands]);
+        var bytes = await session.ReadBufferAsync(outBuf);
+        var results = MemoryMarshal.Cast<byte, Vector4>(bytes.AsSpan()).ToArray();
+
+        var reached = 0;
+        for (var p = 0; p < points.Length; p++)
+        {
+            for (var i = 0; i < lights.Length; i++)
+            {
+                var at = (p * lights.Length + i) * 2;
+                var here = lights[i].Arriving(points[p]);
+                var there = new ArrivingLight(new Vector3(results[at].X, results[at].Y, results[at].Z), results[at].W, new Vector3(results[at + 1].X, results[at + 1].Y, results[at + 1].Z));
+                var close = Vector3.Distance(here.Toward, there.Toward) < 1e-5f &&
+                    MathF.Abs(here.Distance - there.Distance) <= 1e-5f * MathF.Max(1f, here.Distance) &&
+                    Vector3.Distance(here.Color, there.Color) <= 2e-3f * here.Color.Length();
+                Assert.True(close, $"Light {i} at {points[p]}: {here} in C#, {there} in the shader.");
+                if (here.Any) reached++;
+            }
+        }
+        Assert.InRange(reached, 15, lights.Length * points.Length - 5);
+        // One metre from a light of intensity 4 and a long range: 4 / (1 + 0.01), not the plain inverse square.
+        Assert.Equal(3.9603961f, SceneLight.Point(Vector3.Zero, new Vector3(4f), range: 1000f).Arriving(Vector3.UnitX).Color.X, 5);
+    }
+
+    [Fact]
+    public async Task TheBakeAndTheScreenReadTheSameMaterials()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        await using var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new TestGpuHost(gpu)));
+        await app.StartAsync();
+        MaterialData Pbr(double r, AlphaMode alpha = AlphaMode.Opaque) => MaterialData.Create(
+            BuiltInShadingModels.Pbr,
+            new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorFactor"] = Vec(r, 0.5, 0.25, 1.0), ["emissiveFactor"] = Vec(0.0, r, 0.0) },
+            new RenderState { AlphaMode = alpha });
+        const string firstRef = "icicle.material:parity_first";
+        const string secondRef = "icicle.material:parity_second";
+        var first = app.Assets.Create(firstRef, Pbr(0.1));
+        app.Assets.Create(secondRef, Pbr(0.2, AlphaMode.Blend));
+        var glow = app.Assets.Create("icicle.material:parity_glow", MaterialData.Create(BuiltInShadingModels.Unlit));
+        var toon = app.Assets.Create("icicle.material:parity_toon", MaterialData.Create(
+            BuiltInShadingModels.Toon,
+            new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorFactor"] = Vec(1.0, 0.0, 0.0, 1.0), ["shadeColorFactor"] = Vec(0.0, 0.0, 1.0, 1.0) }));
+        var broken = app.Assets.Load("icicle.material:parity_missing");
+        var mesh = app.Assets.Create("icicle.mesh:parity", BuildTwoSectionBoxMesh(firstRef, secondRef, Vector3.Zero, Vector3.UnitY));
+        var bare = app.Assets.Create("icicle.mesh:parity_bare", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
+        Entity Spawn(uint meshHandle, uint material, uint from = 0, uint to = 0) => app.World.Spawn(
+            MeshRendererComponents.MeshRenderer.Init(("mesh", meshHandle), ("material", material)),
+            MeshRendererComponents.MaterialOverrides.Init(("from", new uint[] { from, 0, 0, 0, 0, 0, 0, 0 }), ("to", new uint[] { to, 0, 0, 0, 0, 0, 0, 0 })),
+            LightmapPlugin.LightmapStatic.Init());
+        Entity[] spawned =
+        [
+            Spawn(mesh, 0), Spawn(mesh, toon), Spawn(mesh, 0, first, glow), Spawn(mesh, 0, first, broken), Spawn(mesh, glow, glow, toon),
+            Spawn(bare, 0), Spawn(bare, 0, 0, toon), Spawn(bare, broken),
+        ];
+        for (var i = 0; i < 3; i++) app.Step(1.0 / 60.0);
+
+        var pool = app.World.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)!.Instances;
+        var table = app.World.GetObjectResource<ForwardPlusRenderer>(ForwardPlusPlugin.Resource)!.Materials.GiMaterials.Pack();
+        var baked = LightmapPlugin.ReadScene(app).Instances.ToDictionary(static i => i.Id);
+        foreach (var e in spawned)
+        {
+            var slots = pool.SlotsOf(e.Raw);
+            Assert.Equal(slots is { Count: > 0 }, baked.ContainsKey(e.Raw));
+            if (slots is not { Count: > 0 } drawn) continue;
+            var materials = baked[e.Raw].SectionMaterials!;
+            Assert.Equal(drawn.Count, materials.Count);
+            for (var s = 0; s < drawn.Count; s++)
+            {
+                var slot = (int)pool.Words[(drawn.First + s) * InstancePool.RecordWords + 18];
+                var record = table.AsSpan(slot * GiMaterialTable.RecordWords, GiMaterialTable.RecordWords);
+                var floats = MemoryMarshal.Cast<uint, float>(record);
+                Assert.Equal((floats[0], floats[1], floats[2]), materials[s].Albedo);
+                Assert.Equal((floats[4], floats[5], floats[6]), materials[s].Emissive);
+                Assert.Equal((record[7] & 2u) != 0u, materials[s].Transparent);
+            }
+        }
+        Assert.Equal(5, baked.Count);
+        // Toon mixes 0.7 of its base with 0.3 of its shade.
+        Assert.Equal((0.7f, 0f, 0.3f), baked[spawned[1].Raw].SectionMaterials![0].Albedo);
     }
 }

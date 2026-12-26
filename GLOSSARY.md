@@ -1188,7 +1188,7 @@ _Avoid_: Zone, Region box, Bounding area
 _Avoid_: Sensor（那是物理碰撞器的无响应模式）, Physics trigger
 
 **Lightmap GI**:
-面向静态几何体的预计算全局光照方案：在烘焙阶段通过确定性多弹射光线追踪算出表面漫反射辐照度图集，运行期按静态网格的第二套纹理坐标采样，并可与实时 DDGI 混合或回退。
+面向静态几何体的预计算全局光照方案：在烘焙阶段通过确定性多弹射光线追踪算出表面漫反射辐照度图集，运行期按静态网格的第二套纹理坐标采样，并可与实时 DDGI 混合或回退。烘焙与屏幕用同一份规则读出灯光、材质与天空：屏幕上看不到或不挡光的东西，烘焙里也一样。
 _Avoid_: Baked shadow map, Static lighting only
 
 **Lightmap Importance Volume**:

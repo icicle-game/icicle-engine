@@ -172,8 +172,10 @@ public sealed class AssetResidency : IDisposable
         InstancePool instances,
         MaterialTable materials,
         Func<uint, int?> slotOf,
-        IDeformerPlacer? deformer = null) =>
-        new(
+        IDeformerPlacer? deformer = null)
+    {
+        Func<uint, bool> loaded = h => slotOf(h) is not null;
+        return new(
             session,
             instances,
             (meshHandle, materialHandle, overrides) =>
@@ -184,20 +186,7 @@ public sealed class AssetResidency : IDisposable
                 var slots = new uint[secCount];
                 for (var i = 0; i < secCount; i++)
                 {
-                    var mh = materialHandle != 0u ? materialHandle : resident.Materials[i];
-                    if (overrides is not null)
-                    {
-                        for (var k = 0; k < overrides.Value.From.Length; k++)
-                        {
-                            var from = overrides.Value.From[k];
-                            var to = overrides.Value.To[k];
-                            if (from != 0u && to != 0u && from == mh && slotOf(to) is not null)
-                            {
-                                mh = to;
-                                break;
-                            }
-                        }
-                    }
+                    var mh = MaterialOverridePairs.Shown(materialHandle, resident.Materials[i], overrides, loaded);
                     var slot = slotOf(mh);
                     if (slot is null) return null;
                     slots[i] = (uint)slot.Value;
@@ -206,6 +195,7 @@ public sealed class AssetResidency : IDisposable
             },
             deformer,
             slot => materials.OutlineReachOf(slot));
+    }
 
     private void SyncExisting()
     {

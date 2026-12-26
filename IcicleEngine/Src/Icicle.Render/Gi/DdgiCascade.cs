@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
 using Icicle.Render.Extract;
+using Icicle.Render.Materials;
 using Icicle.Render.Pools;
 using Icicle.Render.Shaders;
 
@@ -184,6 +185,8 @@ import icicle_ddgi_sdf::{
 };
 import icicle_instance_pool::Instance;
 import icicle_instance_sdf::instance_sdf;
+import icicle::shading::light_directional;
+import icicle::light::{LightBuffer, light_kind, arriving};
 
 @group(0) @binding(0) var<uniform> ddgi: DdgiUniforms;
 @group(0) @binding(1) var<uniform> sdf_cfg: GlobalSdfUniforms;
@@ -197,22 +200,7 @@ import icicle_instance_sdf::instance_sdf;
 @group(0) @binding(10) var global_nearest: texture_3d<u32>;
 @group(0) @binding(11) var<storage, read> instances: array<Instance>;
 
-struct DdgiLight {
-  pos_range: vec4f,
-  dir_kind: vec4f,
-  color_inner: vec4f,
-  spot_outer: vec4f,
-}
-
-struct DdgiLightBuffer {
-  count: u32,
-  _pad0: u32,
-  _pad1: u32,
-  _pad2: u32,
-  lights: array<DdgiLight>,
-}
-
-@group(0) @binding(13) var<storage, read> scene_lights: DdgiLightBuffer;
+@group(0) @binding(13) var<storage, read> scene_lights: LightBuffer;
 
 const no_instance = 0u;
 
@@ -400,34 +388,10 @@ const pi = 3.14159265359;
   let dyn_count = min(scene_lights.count, min(256u, arrayLength(&scene_lights.lights)));
   for (var li = 0u; li < dyn_count; li++) {
     let gl = scene_lights.lights[li];
-    let kind = u32(gl.dir_kind.w + 0.5);
-    var l_dir = gl.dir_kind.xyz;
-    var l_rad = gl.color_inner.rgb;
-    var l_max_t = max_dist;
-    if (kind != 0u) {
-      let to_light = gl.pos_range.xyz - hit_pos;
-      let dist_sq = dot(to_light, to_light);
-      let range = max(gl.pos_range.w, 1e-4);
-      if (dist_sq >= range * range) { continue; }
-      let dist = sqrt(dist_sq);
-      l_dir = to_light / max(dist, 1e-5);
-      let ratio = dist / range;
-      let ratio2 = ratio * ratio;
-      let win = max(0.0, 1.0 - ratio2 * ratio2);
-      var atten = (win * win) / (dist_sq + 0.01);
-      if (kind == 2u) {
-        let cos_theta = dot(-l_dir, gl.dir_kind.xyz);
-        let cos_outer = gl.spot_outer.x;
-        let cos_inner = max(gl.color_inner.w, cos_outer + 1e-4);
-        let cone = saturate((cos_theta - cos_outer) / (cos_inner - cos_outer));
-        if (cone <= 0.0) { continue; }
-        atten *= cone * cone;
-      }
-      l_rad *= atten;
-      l_max_t = max(dist - voxel, 0.0);
-    }
-    let l_ndl = dot(n_hit, l_dir);
-    if (l_ndl <= 0.0 || !any(l_rad > vec3f(0.0))) { continue; }
+    let l = arriving(gl, hit_pos);
+    let l_ndl = dot(n_hit, l.toward);
+    if (l_ndl <= 0.0 || !any(l.color > vec3f(0.0))) { continue; }
+    let l_max_t = select(max(l.distance - voxel, 0.0), max_dist, light_kind(gl) == light_directional);
     var l_vis = 1.0;
     if (l_max_t > 0.0) {
       l_vis = trace_global_sdf_shadow(
@@ -435,12 +399,12 @@ const pi = 3.14159265359;
         sdf_sampler,
         sdf_cfg,
         shadow_origin,
-        l_dir,
+        l.toward,
         l_max_t,
         16u,
       );
     }
-    direct += (l_rad * l_ndl * l_vis) / pi;
+    direct += (l.color * l_ndl * l_vis) / pi;
   }
 
   var indirect = vec3f(0.0);
@@ -1045,6 +1009,7 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
         libraries.Add(InstancePool.Library);
         libraries.Add(MeshSdfPool.Library);
         libraries.Add(InstanceSdf.Library);
+        libraries.Add(BuiltInShadingModels.IcicleLibrary);
         libraries.Add(CommonLibrary);
         libraries.Add(SdfLibrary);
         libraries.Add(GetPassesLibrary(distFmtWgsl));
