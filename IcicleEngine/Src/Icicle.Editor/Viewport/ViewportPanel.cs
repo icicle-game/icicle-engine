@@ -1215,7 +1215,7 @@ public sealed class ViewportPanel : IEditorPanel
         var win = WindowOf(index);
         var cell = _cells[index];
         var isFocused = index == _focused;
-        var playOutline = IsPlaying ? PlayEdge(t, _options.Play.State) : null;
+        var playOutline = IsPlaying ? PlayEdge(t, _options.Play.ShownState) : null;
         var cellOutline = _count > 1 && isFocused && playOutline is null
             ? new UiOutline(t.Stroke.Hairline, -t.Stroke.Hairline, t.Color.Accent.Base)
             : playOutline;

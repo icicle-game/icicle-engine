@@ -204,9 +204,11 @@ internal static class CorePanelTestHarness
     internal sealed class PlayDriver
     {
         private readonly EditorCommandRegistry _registry;
+        private readonly Func<UiSurface?>? _surface;
 
         public PlayDriver(AppSession main, AppSession game, Func<UiSurface?>? surface = null)
         {
+            _surface = surface;
             Session = new PlaySession(new PlaySessionOptions(
                 main,
                 game,
@@ -226,6 +228,8 @@ internal static class CorePanelTestHarness
         {
             var outcome = await _registry.RunAsync("play.toggle", null, CommandSource.Protocol);
             Assert.True(outcome.Ok, outcome.Message);
+            // The tree may be built again before the frame that tells the panels.
+            if (_surface?.Invoke() is { } shown) BuildTwoFrames(shown.Tree);
             Session.Frame(now);
         }
     }
