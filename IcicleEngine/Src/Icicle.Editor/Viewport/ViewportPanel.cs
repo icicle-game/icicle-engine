@@ -2485,6 +2485,7 @@ public sealed class ViewportPanel : IEditorPanel
         try
         {
             var res = await targetApp.CallAsync("volume.list");
+            if (!ReferenceEquals(targetApp, App)) return;
             // Drawing makes the App step, after which the Volumes are read again: only other Volumes may draw again.
             if (!JsonNode.DeepEquals(res, _volumesRead)) (_volumesRead, _volumes) = (res, VolumeGizmo.ParseList(res));
             if (versionBefore.HasValue)
@@ -2493,6 +2494,7 @@ public sealed class ViewportPanel : IEditorPanel
         catch (Exception ex)
         {
             EditorAsync.ReportIfUnexpected("viewport.poll_volumes", ex);
+            if (!ReferenceEquals(targetApp, App)) return;
             _volumesDisabled = true;
             (_volumesRead, _volumes) = (null, []);
         }
