@@ -384,7 +384,13 @@ public sealed class WorldTurnTests
         Assert.True(driver.Paused);
         Assert.Equal(entities, app.World.AliveEntityCount);
 
+        // Two rebuilds at once: the one that fails gives up only its own hold.
+        var other = driver.Hold();
         held.Dispose();
+        held.Dispose();
+        Assert.Equal(IcicleErrorCodes.BadState, await CodeAsync(client.CallAsync("world.spawn_entity", new JsonObject { ["components"] = new JsonObject() })));
+
+        other.Dispose();
         Assert.Null(await CodeAsync(client.CallAsync("world.spawn_entity", new JsonObject { ["components"] = new JsonObject() })));
         Assert.Equal(entities + 1, app.World.AliveEntityCount);
     }
