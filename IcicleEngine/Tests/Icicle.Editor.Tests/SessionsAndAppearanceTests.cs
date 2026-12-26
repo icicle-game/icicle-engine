@@ -845,6 +845,9 @@ public sealed class SessionsAndAppearanceTests
         Assert.Equal("en-US", appearance.Locale);
 
         // Save & delete custom theme
+        var numberAsColor = new JsonObject { ["id"] = "arctic", ["colors"] = new JsonObject { ["accent"] = 7 } };
+        Assert.Equal("editor.invalid_args", (await registry.RunAsync("view.save-theme", numberAsColor)).Code);
+        Assert.False(prefs.WrittenThemes.ContainsKey("arctic"));
         Assert.True((await registry.RunAsync("view.save-theme", new JsonObject { ["id"] = "arctic", ["name"] = "Arctic", ["mode"] = "dark" })).Ok);
         Assert.True(prefs.WrittenThemes.ContainsKey("arctic"));
         Assert.True((await registry.RunAsync("view.delete-theme", new JsonObject { ["id"] = "arctic" })).Ok);

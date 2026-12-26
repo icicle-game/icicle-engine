@@ -295,7 +295,7 @@ public sealed class AppearanceController
                     ["accent"] = JsonSchemaValidator.StringSchema(),
                     ["highlight"] = JsonSchemaValidator.StringSchema(),
                     ["contrast"] = JsonSchemaValidator.NumberSchema(),
-                    ["colors"] = JsonSchemaValidator.OpenObjectSchema(),
+                    ["colors"] = new JsonObject { ["type"] = "object", ["additionalProperties"] = JsonSchemaValidator.StringSchema() },
                 },
                 required: ["id"]),
             CustomArgsValidator = CommandArgs.CheckedProperty("id", ValidateNewThemeId),
