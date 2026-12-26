@@ -923,7 +923,8 @@ public sealed unsafe class DesktopNativeAddon : IDesktopNativeAddon
                         1 => PointerPhase.Down,
                         2 => PointerPhase.Up,
                         3 => PointerPhase.Cancel,
-                        _ => PointerPhase.Move,
+                        0 => PointerPhase.Move,
+                        _ => throw UnknownPhase(r),
                     };
                     var hasDelta = (r.Flags & 1) != 0;
                     (events ??= []).Add(new PointerInputEvent(
@@ -963,7 +964,8 @@ public sealed unsafe class DesktopNativeAddon : IDesktopNativeAddon
                         0 => ImePhase.Start,
                         1 => ImePhase.Update,
                         2 => ImePhase.Commit,
-                        _ => ImePhase.Cancel,
+                        3 => ImePhase.Cancel,
+                        _ => throw UnknownPhase(r),
                     };
                     int? cursor = (r.Flags & 2) != 0 ? r.PointerId : null;
                     (events ??= []).Add(new ImeInputEvent(
@@ -1006,6 +1008,9 @@ public sealed unsafe class DesktopNativeAddon : IDesktopNativeAddon
         var slice = text.Slice(offset, length);
         return slice.SequenceEqual("main"u8) ? "main" : Encoding.UTF8.GetString(slice);
     }
+
+    private static InvalidOperationException UnknownPhase(in IcicleDesktopEvent record) =>
+        new($"The desktop library sent a {(IcicleDesktopEventKind)record.Kind} event of the unknown phase {record.Phase}.");
 
     private static string ReadPooledString(ReadOnlySpan<byte> text, int offset, int length) =>
         length <= 0 ? string.Empty : Encoding.UTF8.GetString(text.Slice(offset, length));

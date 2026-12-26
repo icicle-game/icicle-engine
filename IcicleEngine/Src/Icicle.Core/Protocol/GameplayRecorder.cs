@@ -121,12 +121,8 @@ public sealed class GameplayRecorder
                         continue;
                     }
                 }
-                if (Encode(input) is { } value)
-                {
-                    value["window"] = input.Window;
-                    events.Add((JsonNode)value);
-                }
-                else _omitted++;
+                if (input is TextInputEvent or ImeInputEvent or DropInputEvent) _omitted++;
+                else events.Add((JsonNode)HostInputCodec.Encode(input));
             }
             if (events.Count > 0)
                 _steps.Add(new RunScriptStep(_deltas.Count, "input.send", new JsonObject { ["events"] = events }));
@@ -143,40 +139,5 @@ public sealed class GameplayRecorder
         }
         _deltas.Add(_app.Clock.UnscaledDelta);
         _hashes.Add(WorldHasher.Compute(world, _app.Assets.ResolveCanonicalForHash).Hash);
-    }
-
-    private static JsonObject? Encode(HostInputEvent input)
-    {
-        switch (input)
-        {
-            case KeyInputEvent key:
-                return new()
-                {
-                    ["kind"] = "key", ["phase"] = key.Phase == KeyPhase.Up ? "up" : "down",
-                    ["code"] = key.Code, ["repeat"] = key.Repeat, ["modifiers"] = (long)key.Modifiers,
-                };
-            case PointerInputEvent p:
-                var pointer = new JsonObject
-                {
-                    ["kind"] = "pointer", ["phase"] = p.Phase.ToString().ToLowerInvariant(), ["pointerId"] = (long)p.PointerId,
-                    ["x"] = p.X, ["y"] = p.Y, ["button"] = (long)p.Button, ["buttons"] = (long)p.Buttons,
-                    ["modifiers"] = (long)p.Modifiers,
-                };
-                if (p.Dx.HasValue) pointer["dx"] = p.Dx.Value;
-                if (p.Dy.HasValue) pointer["dy"] = p.Dy.Value;
-                return pointer;
-            case WheelInputEvent w:
-                return new() { ["kind"] = "wheel", ["x"] = w.X, ["y"] = w.Y, ["dx"] = w.Dx, ["dy"] = w.Dy, ["modifiers"] = (long)w.Modifiers };
-            case TouchInputEvent t:
-                return new() { ["kind"] = "touch", ["phase"] = t.Phase.ToString().ToLowerInvariant(), ["touchId"] = (long)t.TouchId, ["x"] = t.X, ["y"] = t.Y };
-            case GamepadInputEvent pad:
-                var axes = new JsonArray();
-                foreach (float axis in pad.Axes) axes.Add((JsonNode)(double)axis);
-                return new() { ["kind"] = "gamepad", ["gamepadId"] = (long)pad.GamepadId, ["connected"] = pad.Connected, ["buttons"] = (long)pad.Buttons, ["axes"] = axes };
-            case FocusInputEvent f:
-                return new() { ["kind"] = "focus", ["focused"] = f.Focused, ["background"] = f.Background };
-            default:
-                return null;
-        }
     }
 }

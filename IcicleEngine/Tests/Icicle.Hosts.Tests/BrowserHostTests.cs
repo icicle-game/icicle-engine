@@ -1179,6 +1179,17 @@ public sealed class BrowserHostTests
         Assert.True(host.CanBlock);
     }
 
+    [Theory]
+    [InlineData(1, 4)]
+    [InlineData(3, 2)]
+    [InlineData(5, 4)]
+    [InlineData(9, 4)]
+    public void BrowserInputRefusesAPhaseTheEngineDoesNotKnow(byte kind, byte phase)
+    {
+        byte[] record = [kind, 0, 0, 0, 0, phase, .. new byte[64]];
+        Assert.Contains($"phase {phase}", Assert.Throws<InvalidDataException>(() => BrowserInput.ParseBinaryEvents(record)).Message);
+    }
+
     [Fact]
     public void BrowserInputDecodesEveryEventKindAndGrowsItsBuffer()
     {
@@ -1194,7 +1205,7 @@ public sealed class BrowserHostTests
         // pointer: move with delta on "main"
         bw.Write((byte)1);
         WriteStr(bw, "main");
-        bw.Write((byte)0); // move
+        bw.Write((byte)PointerPhase.Move);
         bw.Write((byte)1); // hasDelta
         bw.Write(2);       // pointerId
         bw.Write(10.0);
