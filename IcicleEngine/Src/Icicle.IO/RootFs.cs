@@ -86,7 +86,6 @@ public sealed class RootFs : IHostFiles
         var source = Inside(from);
         var target = Inside(to);
 
-        // shortcut: a concurrent create between this check and Move is caught by overwrite: false on files.
         if (Path.Exists(target))
             throw new IOException($"\"{to}\" already exists.");
         if (!Path.Exists(source))
@@ -101,7 +100,7 @@ public sealed class RootFs : IHostFiles
             if (Directory.Exists(source))
                 Directory.Move(source, target);
             else
-                File.Move(source, target, overwrite: false);
+                AtomicFile.MoveNew(source, target);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {

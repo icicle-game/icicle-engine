@@ -226,6 +226,49 @@ public sealed class IoTests : IDisposable
     }
 
     [Fact]
+    public async Task AMoveNeverReplacesAFileThatAppearsMeanwhile()
+    {
+        var dir = CreateTempDir("icicle-io-move-");
+        var fs = new RootFs(dir);
+        const int Rounds = 2000;
+        for (var round = 0; round < Rounds; round++) await fs.WriteAsync($"from/{round}.txt", "moved"u8.ToArray());
+        Directory.CreateDirectory(Path.Combine(dir, "to"));
+        using var start = new Barrier(2);
+
+        // Each round is one race for a name between a move and another program that makes a file.
+        Task<List<int>> Racing(Action<int> take) => Task.Factory.StartNew(() =>
+        {
+            var won = new List<int>();
+            for (var round = 0; round < Rounds; round++)
+            {
+                start.SignalAndWait();
+                try
+                {
+                    take(round);
+                    won.Add(round);
+                }
+                catch (IOException) { }
+            }
+            return won;
+        }, TaskCreationOptions.LongRunning);
+        var moving = Racing(round => fs.MoveAsync($"from/{round}.txt", $"to/{round}.txt").GetAwaiter().GetResult());
+        var making = Racing(round =>
+        {
+            using var made = new FileStream(Path.Combine(dir, "to", $"{round}.txt"), FileMode.CreateNew, FileAccess.Write);
+            made.Write("made"u8);
+        });
+        var (moved, others) = (await moving, await making);
+
+        Assert.Equal(Enumerable.Range(0, Rounds), moved.Concat(others).Order());
+        foreach (var round in others)
+        {
+            Assert.Equal("made", await File.ReadAllTextAsync(Path.Combine(dir, "to", $"{round}.txt")));
+            Assert.Equal("moved", await File.ReadAllTextAsync(Path.Combine(dir, "from", $"{round}.txt")));
+        }
+        foreach (var round in moved) Assert.Equal("moved", await File.ReadAllTextAsync(Path.Combine(dir, "to", $"{round}.txt")));
+    }
+
+    [Fact]
     public async Task RootFsStopsPruningAtPruneStop()
     {
         var root = CreateTempDir("icicle-io-prune-");

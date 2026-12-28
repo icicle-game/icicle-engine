@@ -73,7 +73,6 @@ public static partial class AtomicFile
             Directory.CreateDirectory(parent);
 
         var temp = $"{file}.{Guid.NewGuid():D}.tmp";
-        var claimed = false;
         try
         {
             T result;
@@ -84,13 +83,8 @@ public static partial class AtomicFile
                     fs.Flush(flushToDisk: true);
             }
             cancellationToken.ThrowIfCancellationRequested();
-            if (!overwrite)
-            {
-                // Only CreateNew takes a name in one step; a move that does not overwrite looks first on Unix.
-                new FileStream(file, FileMode.CreateNew, FileAccess.Write).Dispose();
-                claimed = true;
-            }
-            File.Move(temp, file, overwrite: true);
+            if (overwrite) File.Move(temp, file, overwrite: true);
+            else MoveNew(temp, file);
             return result;
         }
         catch
@@ -99,13 +93,27 @@ public static partial class AtomicFile
             {
                 if (File.Exists(temp))
                     File.Delete(temp);
-                if (claimed)
-                    File.Delete(file);
             }
             catch
             {
                 // Preserve the original failure when temp cleanup fails.
             }
+            throw;
+        }
+    }
+
+    /// <summary>Moves a file to a path that is free; throws <see cref="IOException"/>, changing nothing, when it is taken.</summary>
+    public static void MoveNew(string source, string target)
+    {
+        // Only CreateNew takes a name in one step; a move that does not overwrite looks first on Unix.
+        new FileStream(target, FileMode.CreateNew, FileAccess.Write).Dispose();
+        try
+        {
+            File.Move(source, target, overwrite: true);
+        }
+        catch
+        {
+            File.Delete(target);
             throw;
         }
     }
