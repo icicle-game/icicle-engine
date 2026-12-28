@@ -919,6 +919,9 @@ public static partial class RenderPlugin
                     SceneLightingResources.FromWorld(ctx.World),
                     viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit)),
             RenderFeatureEntry.Define(
+                ScreenReflections.FeatureId,
+                static ctx => ScreenReflections.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
+            RenderFeatureEntry.Define(
                 VolumetricFog.FeatureId,
                 static ctx => VolumetricFog.Create(
                     ctx.Session,

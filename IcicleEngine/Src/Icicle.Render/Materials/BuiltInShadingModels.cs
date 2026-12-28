@@ -74,7 +74,7 @@ fn set_time(seconds: f32) {
             ["./pbr.wesl"] = """
 import icicle_pbr_params::Params;
 import icicle::shading::{SurfaceInput, LightSample};
-import icicle::gi::{irradiance, specular_indirect, has_env};
+import icicle::gi::{irradiance, reflection, has_env};
 import icicle_texture::sample;
 
 const pi = 3.14159265;
@@ -157,7 +157,6 @@ fn env_brdf_approx(spec_f0: vec3f, roughness: f32, ndv: f32) -> vec3f {
 
 fn indirect(s: Surface, v: vec3f) -> vec3f {
   let base_f0 = f0(s);
-  let spec = specular_indirect(reflect(-v, s.n), s.roughness);
   let diffuse_irradiance = irradiance(s.n);
   @if(icicle_alpha_blend) let a_cov = saturate(s.alpha);
   @if(icicle_alpha_blend) let spec_mask = saturate(a_cov * 20.0);
@@ -166,12 +165,12 @@ fn indirect(s: Surface, v: vec3f) -> vec3f {
     let brdf = env_brdf_approx(base_f0, s.roughness, ndv);
     let kd = (1.0 - min(brdf, vec3f(1.0))) * (1.0 - s.metallic);
     let diffuse = s.albedo * kd * diffuse_irradiance;
-    @if(icicle_alpha_blend) return (diffuse * a_cov + brdf * spec * spec_mask) * s.occlusion;
-    @if(!icicle_alpha_blend) return (diffuse + brdf * spec) * s.occlusion;
+    @if(icicle_alpha_blend) return diffuse * a_cov * s.occlusion + reflection(s.n, v, s.roughness, brdf * spec_mask * s.occlusion);
+    @if(!icicle_alpha_blend) return diffuse * s.occlusion + reflection(s.n, v, s.roughness, brdf * s.occlusion);
   }
   let diffuse = s.albedo * (1.0 - s.metallic) * diffuse_irradiance;
-  @if(icicle_alpha_blend) return (diffuse * a_cov + base_f0 * spec * spec_mask) * s.occlusion;
-  @if(!icicle_alpha_blend) return (diffuse + base_f0 * spec) * s.occlusion;
+  @if(icicle_alpha_blend) return diffuse * a_cov * s.occlusion + reflection(s.n, v, s.roughness, base_f0 * spec_mask * s.occlusion);
+  @if(!icicle_alpha_blend) return diffuse * s.occlusion + reflection(s.n, v, s.roughness, base_f0 * s.occlusion);
 }
 
 @if(!icicle_alpha_blend) fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {

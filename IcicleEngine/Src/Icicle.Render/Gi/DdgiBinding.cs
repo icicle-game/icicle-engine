@@ -1108,5 +1108,40 @@ fn specular_indirect(reflect_dir: vec3f, roughness: f32) -> vec3f {
   }
   return local_probe.rgb + fallback * remaining;
 }
+
+var<private> gi_surface_normal: vec3f;
+var<private> gi_surface_roughness: f32;
+var<private> gi_surface_weight: vec3f;
+var<private> gi_surface_reflected: vec3f;
+
+// The light a surface reflects of its surroundings, each channel times `weight`. A shading model adds it through this, once: where
+// the picture shows what the surface reflects, screen-space reflections then put that in its place.
+fn reflection(n: vec3f, v: vec3f, roughness: f32, weight: vec3f) -> vec3f {
+  gi_surface_normal = n;
+  gi_surface_roughness = roughness;
+  gi_surface_weight = weight;
+  gi_surface_reflected = weight * specular_indirect(reflect(-v, n), roughness);
+  return gi_surface_reflected;
+}
+
+fn pack_shared_exponent(color: vec3f) -> u32 {
+  let c = clamp(color, vec3f(0.0), vec3f(65000.0));
+  let most = max(max(c.r, max(c.g, c.b)), 1.52587890625e-5);
+  var exponent = floor(log2(most)) + 16.0;
+  if (round(most / exp2(exponent - 24.0)) > 511.0) { exponent += 1.0; }
+  let bits = vec3u(round(c / exp2(exponent - 24.0)));
+  return bits.r | (bits.g << 9u) | (bits.b << 18u) | (u32(exponent) << 27u);
+}
+
+// What the last `reflection` was of; all zero for a surface that reflects nothing.
+fn packed_surface() -> vec4u {
+  if (all(gi_surface_weight <= vec3f(0.0))) { return vec4u(0u); }
+  return vec4u(
+    pack2x16snorm(oct_encode(gi_surface_normal)),
+    pack4x8unorm(vec4f(gi_surface_weight, gi_surface_roughness)),
+    pack_shared_exponent(gi_surface_reflected),
+    0u,
+  );
+}
 """;
 }

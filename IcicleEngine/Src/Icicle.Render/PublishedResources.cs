@@ -17,6 +17,8 @@ public static class PublishedResources
     public const string SceneNormal = "icicle.sceneNormal";
     public const string SceneAo = "icicle.sceneAo";
     public const string FogVolume = "icicle.fogVolume";
+    /// <summary>What <c>icicle::gi::packed_surface</c> keeps of each opaque surface, while a screen-space effect reads it.</summary>
+    public const string SceneSurface = "icicle.sceneSurface";
     public const string SceneId = "icicle.sceneId";
     public const string Hzb = "icicle.hzb";
     public const string VisBuffer = "icicle.visBuffer";

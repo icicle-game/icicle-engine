@@ -89,6 +89,7 @@ public sealed class OpaqueGeometry : IDisposable
     private const int ShadowPassIndex = 1;
     private const int TransparentPassIndex = 4;
     private const int LocalShadowViewStride = 512;
+    private const GpuTextureFormat SurfaceFormat = GpuTextureFormat.Rgba32Uint;
 
     private static readonly GpuBlendState PremulBlend = new()
     {
@@ -221,6 +222,7 @@ public sealed class OpaqueGeometry : IDisposable
     private int _primaryTotal;
     private int _transparentTotal;
     private bool _basesDirty = true;
+    private bool _drawsSurfaces;
 
     public MaterialTable Materials { get; }
     public IGpuPipelineLayout RasterLayout { get; }
@@ -422,12 +424,12 @@ public sealed class OpaqueGeometry : IDisposable
     private static string ShortPassName(string featureId) =>
         featureId.StartsWith("icicle.", StringComparison.Ordinal) ? featureId[7..] : featureId;
 
-    private CachedPipeline<IGpuRenderPipeline>? PipelineOf(DrawBucketSpec spec, bool withReactive = false)
+    private CachedPipeline<IGpuRenderPipeline>? PipelineOf(DrawBucketSpec spec, bool withReactive = false, bool withSurface = false)
     {
         if (!_drawn.TryGetValue(spec.PassId, out var bd) || bd.Entries is null) return null;
         var isTransparent = spec.PassId == TransparentPass.Id;
         var reactive = isTransparent && withReactive;
-        var key = reactive ? $"{_path.KeyPrefix}{spec.Key}/reactive" : $"{_path.KeyPrefix}{spec.Key}";
+        var key = $"{_path.KeyPrefix}{spec.Key}{(reactive ? "/reactive" : withSurface ? "/surface" : "")}";
         if (_pipelines.TryGetValue(key, out var cached)) return cached;
 
         var isOpaque = spec.PassId == OpaquePass.Id;
@@ -447,8 +449,9 @@ public sealed class OpaqueGeometry : IDisposable
         }
         else
         {
-            targets = new GpuColorTargetState[bd.Formats.Length];
-            for (var i = 0; i < bd.Formats.Length; i++) targets[i] = new GpuColorTargetState { Format = bd.Formats[i] };
+            GpuTextureFormat[] formats = withSurface ? [.. bd.Formats, SurfaceFormat] : bd.Formats;
+            targets = new GpuColorTargetState[formats.Length];
+            for (var i = 0; i < formats.Length; i++) targets[i] = new GpuColorTargetState { Format = formats[i] };
         }
 
         cached = _session.Pipelines.Render(
@@ -470,7 +473,7 @@ public sealed class OpaqueGeometry : IDisposable
                     Label = key,
                     Layout = isTransparent ? _transparentLayout : IsShaded(spec.PassId) ? _shadedLayout : RasterLayout,
                     Vertex = new VertexStageState { EntryPoint = "vs" },
-                    Fragment = new FragmentStageState { EntryPoint = reactive ? "fs_reactive" : "fs", Targets = targets },
+                    Fragment = new FragmentStageState { EntryPoint = reactive ? "fs_reactive" : withSurface ? "fs_surface" : "fs", Targets = targets },
                     Primitive = new GpuPrimitiveState
                     {
                         CullMode = isOutline ? GpuCullMode.Front : spec.DoubleSided ? GpuCullMode.None : GpuCullMode.Back,
@@ -613,8 +616,11 @@ public sealed class OpaqueGeometry : IDisposable
             for (var b = 0; b < count; b++)
             {
                 var pipe = PipelineOf(specs[b]);
-                if (specs[b].PassId == OpaquePass.Id && pipe is { Pipeline: null })
-                    _pendingOpaque.Add((b, pipe));
+                if (specs[b].PassId == OpaquePass.Id)
+                {
+                    if (pipe is { Pipeline: null }) _pendingOpaque.Add((b, pipe));
+                    if (_drawsSurfaces && PipelineOf(specs[b], withSurface: true) is { Pipeline: null } recording) _pendingOpaque.Add((b, recording));
+                }
                 var found = -1;
                 for (var g = 0; g < groups.Count; g++)
                 {
@@ -865,6 +871,31 @@ public sealed class OpaqueGeometry : IDisposable
         });
     }
 
+    /// <summary>
+    /// Makes and publishes the target the opaque pass records surfaces in; null when no screen-space effect of the View reads it,
+    /// and while the pipelines that record are still compiling, so that the materials already on screen stay there.
+    /// </summary>
+    public GraphTexture? SurfaceOf(IGraphBuilder graph, ViewContext context)
+    {
+        var view = CameraView.FromContext(context);
+        var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;
+        if (!ScreenReflections.IsOn(view, postDisabled ? null : _frame.PostProcess, GetViewMode(view.Id))) return null;
+        if (_path.OpaqueEntries is not null && !_drawsSurfaces)
+        {
+            var ready = true;
+            foreach (var spec in Materials.DrawBucketSpecs)
+            {
+                if (spec.PassId == OpaquePass.Id) ready &= PipelineOf(spec, withSurface: true) is not { Status: PipelineStatus.Pending };
+            }
+            if (!ready) return null;
+            _drawsSurfaces = true;
+        }
+        var (width, height) = ViewSizeOf(view);
+        var surface = graph.CreateTexture(PublishedResources.SceneSurface, new GraphTextureDescriptor { Format = SurfaceFormat, Size = [width, height] });
+        graph.Publish(PublishedResources.SceneSurface, surface);
+        return surface;
+    }
+
     public void Draw(
         IGraphBuilder graph,
         ViewContext context,
@@ -884,6 +915,7 @@ public sealed class OpaqueGeometry : IDisposable
             graph.Published<GraphBuffer>(PublishedResources.VisibleClusters),
             offsetsBuf);
         var shading = ShadingOf(graph, context, pass);
+        var withSurface = pass.Id == OpaquePass.Id && color is { Count: > 1 };
 
         var reads = inputs.Reads();
         reads.Add(GraphAccess.Read(drawsBuf, GraphBufferUsage.Indirect));
@@ -906,7 +938,7 @@ public sealed class OpaqueGeometry : IDisposable
                 {
                     var spec = specs[order[s]];
                     if (spec.PassId == pass.Id)
-                        ready[s] = (pipelineOverride ?? PipelineOf(spec))?.Pipeline;
+                        ready[s] = (pipelineOverride ?? PipelineOf(spec, withSurface: withSurface))?.Pipeline;
                 }
 
                 Span<uint> dynOff = stackalloc uint[1];

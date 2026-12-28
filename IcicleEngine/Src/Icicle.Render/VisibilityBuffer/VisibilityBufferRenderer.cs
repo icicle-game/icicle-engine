@@ -27,6 +27,7 @@ public sealed class VisibilityBufferRenderer : IClusterStatsReader, IDisposable
             "icicle.visShadow",
             "icicle.visRaster",
             "icicle.visResolve",
+            "icicle.ssr",
             "icicle.visOutline",
             "icicle.ssao",
             "icicle.volumetricFog",
@@ -163,7 +164,7 @@ import icicle_draw::{view, world_normal, sun_shadow};
 import icicle_draw::surface_light::{light_surface, sun_light};
 import icicle_draw::lightmap::{apply_instance_lightmap, eval_instance_lightmap, lightmap_density_color};
 import icicle::shading::SurfaceInput;
-import icicle::gi::{set_hemisphere, set_gi_context, irradiance, lightmap_has_direct};
+import icicle::gi::{set_hemisphere, set_gi_context, irradiance, lightmap_has_direct, packed_surface};
 import icicle::frame::set_time;
 import icicle_draw::view_mode::{
   mode_unlit, mode_lighting, mode_wireframe, mode_lit_wireframe, mode_gi_irradiance, mode_lightmap, mode_lightmap_density, wireframe_base, neutral_lit,
@@ -177,6 +178,7 @@ import icicle_draw::view_mode::{
 @group(0) @binding(7) var vis_buffer: texture_2d<u32>;
 @group(0) @binding(8) var scene_color: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(9) var scene_normal: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(10) var scene_surface: texture_storage_2d<rgba32uint, write>;
 
 var<workgroup> aabb_min: array<vec3f, 64>;
 var<workgroup> aabb_max: array<vec3f, 64>;
@@ -372,6 +374,7 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
     rgb = lightmap_density_color(inst.lightmap_texture, inst.lightmap_params, inst.lightmap_st, input);
   } else {
     rgb = model::resolve(s, shade_tile(s, input, v, tile_count), v).rgb;
+    if (textureDimensions(scene_surface).x > 1u) { textureStore(scene_surface, px, packed_surface()); }
     if (mode == mode_lit_wireframe) {
       let fw = max(abs(b.ddx) + abs(b.ddy), vec3f(1e-6));
       let d = l / fw;
@@ -394,6 +397,15 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
     private readonly CachedPipeline<IGpuComputePipeline> _foldDispatchPipe;
     private readonly Dictionary<string, CachedPipeline<IGpuComputePipeline>> _resolvePipelines = new(StringComparer.Ordinal);
     private ShaderSource? _errorColor;
+
+    /// <summary>One pixel wide, by which the shader knows that nothing reads the surfaces.</summary>
+    private static readonly SharedKey<IGpuTexture> NoSurfaceKey = new(static session => session.CreateTexture(new GpuTextureDescriptor
+    {
+        Label = "icicle.sceneSurface.none",
+        Format = GpuTextureFormat.Rgba32Uint,
+        Size = new GpuExtent3D(1, 1, 1),
+        Usage = GpuTextureUsage.StorageBinding,
+    }));
 
     public MaterialTable Materials => _opaqueGeometry.Materials;
     public RenderPath Path => DefaultPath;
@@ -481,6 +493,7 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
                 C(7, tex: uints),
                 C(8, st: new GpuStorageTextureBindingLayout { Access = GpuStorageTextureAccess.WriteOnly, Format = GpuTextureFormat.Rgba16Float }),
                 C(9, st: new GpuStorageTextureBindingLayout { Access = GpuStorageTextureAccess.WriteOnly, Format = GpuTextureFormat.Rgba16Float }),
+                C(10, st: new GpuStorageTextureBindingLayout { Access = GpuStorageTextureAccess.WriteOnly, Format = GpuTextureFormat.Rgba32Uint }),
             ],
         });
 
@@ -526,7 +539,7 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
             "icicle.visResolve",
             after: ["icicle.visRaster"],
             before: ["icicle.visOutline", "icicle.tonemap"],
-            publishes: [PublishedResources.SceneColor, PublishedResources.SceneNormal, PublishedResources.SceneId],
+            publishes: [PublishedResources.SceneColor, PublishedResources.SceneNormal, PublishedResources.SceneId, PublishedResources.SceneSurface],
             setup: SetupResolve);
 
         Features =
@@ -620,6 +633,9 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
 
         var device = _session.Device;
         graph.RasterPass("visClear", new RasterPassDeclaration { Color = [sceneColor, sceneNormal, sceneId] }, static (_, _) => { });
+        var surface = _opaqueGeometry.SurfaceOf(graph, context);
+        if (surface is { } recorded)
+            graph.RasterPass("visClearSurface", new RasterPassDeclaration { Color = [recorded] }, static (_, _) => { });
 
         graph.ComputePass(
             "visClassify",
@@ -706,6 +722,7 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
                 [
                     GraphAccess.Write(sceneColor, GraphTextureUsage.Storage),
                     GraphAccess.Write(sceneNormal, GraphTextureUsage.Storage),
+                    .. surface is { } target ? [GraphAccess.Write(target, GraphTextureUsage.Storage)] : (GraphAccess[])[],
                 ],
             },
             (pass, r) =>
@@ -726,6 +743,7 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
                         GpuBindGroupEntry.FromTextureView(7, r.Texture(visBuffer).CreateView()),
                         GpuBindGroupEntry.FromTextureView(8, r.Texture(sceneColor).CreateView()),
                         GpuBindGroupEntry.FromTextureView(9, r.Texture(sceneNormal).CreateView()),
+                        GpuBindGroupEntry.FromTextureView(10, (surface is { } written ? r.Texture(written) : _session.Shared(NoSurfaceKey)).CreateView()),
                     ],
                 }));
                 shading.Bind(pass, r);

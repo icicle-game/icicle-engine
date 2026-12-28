@@ -22,6 +22,7 @@ public sealed class ForwardPlusRenderer : IDisposable
             "icicle.shadow",
             "icicle.prepass",
             "icicle.opaque",
+            "icicle.ssr",
             "icicle.wireframe",
             "icicle.outline",
             "icicle.ssao",
@@ -109,7 +110,7 @@ import icicle_draw::surface_light::{light_surface, sun_light};
 import icicle_draw::lightmap::{apply_instance_lightmap, eval_instance_lightmap, lightmap_density_color};
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, LightSample};
-import icicle::gi::{set_hemisphere, set_gi_context, irradiance, lightmap_has_direct};
+import icicle::gi::{set_hemisphere, set_gi_context, irradiance, lightmap_has_direct, packed_surface};
 import icicle_draw::view_mode::{
   mode_unlit, mode_lighting, mode_wireframe, mode_gi_irradiance, mode_lightmap, mode_lightmap_density, wireframe_base,
 };
@@ -119,7 +120,7 @@ import icicle_forward_plus::view_mode::neutral_lit;
   return vertex(v, i, view.clip_from_world);
 }
 
-@fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+fn shade_opaque(in: Varyings, front: bool) -> vec4f {
   let input = surface_input(in, front);
   let s = model::surface(params::load(header(in.material).params), input);
   let v = normalize(view.camera.xyz - in.world);
@@ -162,6 +163,20 @@ import icicle_forward_plus::view_mode::neutral_lit;
     );
   }
   return vec4f(model::resolve(s, shade(s, input, v), v).rgb, 1.0);
+}
+
+@fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  return shade_opaque(in, front);
+}
+
+struct Shaded {
+  @location(0) color: vec4f,
+  @location(1) surface: vec4u,
+}
+
+@fragment fn fs_surface(in: Varyings, @builtin(front_facing) front: bool) -> Shaded {
+  let color = shade_opaque(in, front);
+  return Shaded(color, packed_surface());
 }
 """;
 
@@ -218,7 +233,7 @@ import icicle_forward_plus::view_mode::neutral_lit;
         var opaque = new DelegateViewFeature(
             "icicle.opaque",
             after: ["icicle.prepass"],
-            publishes: [PublishedResources.SceneColor],
+            publishes: [PublishedResources.SceneColor, PublishedResources.SceneSurface],
             setup: (graph, context) =>
             {
                 var view = CameraView.FromContext(context);
@@ -239,7 +254,7 @@ import icicle_forward_plus::view_mode::neutral_lit;
                     "opaque",
                     OpaqueGeometry.OpaqueGeometry.OpaquePass,
                     graph.Published<GraphTexture>(PublishedResources.SceneDepth),
-                    [color]);
+                    _opaqueGeometry.SurfaceOf(graph, context) is { } surface ? [color, surface] : [color]);
                 graph.Publish(PublishedResources.SceneColor, color);
             });
 
