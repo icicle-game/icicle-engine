@@ -43,7 +43,7 @@ Scene Overrides 已经实现：Scene Instance 根上的 `icicle.SceneOverrides`�
 - 它由 `scene.instance_overrides` 的 `staleTargets` 报告，生成时跳过。
 - 实例自己的 Scene 尚未就绪时，它没有任何路径。
 
-**条目对组件的作用。** `SceneEntityOverride` 是唯一的规则：`ApplyTo` 把一个条目作用到 Entity 列出的组件上，`Then` 把内外两个条目合成一个，结果与先后作用相同。生成、嵌套折叠、写回源文件和撤销都用它。
+**条目对组件的作用。** `SceneEntityOverride` 是唯一的规则：`ApplyTo` 把一个条目作用到 Entity 列出的组件上，`Then` 把内外两个条目合成一个，结果与先后作用相同。生成、嵌套折叠、写回源文件和撤销都用它。对 Object Component，`set` 是整体替换，`{}` 也是一个值，照样记录；它没有可以单独撤销的字段，带 `field` 的撤销报 invalid params，写回期间又改过的整条保留。
 - `set` 改已有组件的字段；组件可以是列出的，也可以是因为别的组件依赖它才有的。Object Component 整个替换。
 - `add` 从默认值开始，已有该组件时也一样。
 - `remove` 忽略没有的组件；剩下的组件还依赖它时报错。

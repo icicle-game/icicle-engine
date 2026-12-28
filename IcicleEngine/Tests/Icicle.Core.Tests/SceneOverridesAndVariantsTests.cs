@@ -3650,9 +3650,12 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.False(overrides is null || overrides.IsEmpty);
     }
 
+    private static readonly ComponentDefinition Label = ComponentDefinition.DefineObject<string>(
+        "game.Label", serializer: new ValueSerializer<string>(static s => JsonNode.Parse(s), static json => json!.ToJsonString()));
+
     private sealed record HeldApply(App App, ProtocolClient Client, HeldReadSource Source, MemoryAssetSource Files, Entity Inst, ComponentDefinition Health);
 
-    /// <summary>Instance "inst" of writable assets/prop.scene ("hull" and "deck"), with an override of hull's hp to 35.</summary>
+    /// <summary>Instance "inst" of writable assets/prop.scene ("hull", and "deck" with a Label), with an override of hull's hp to 35.</summary>
     private static async Task<HeldApply> StartHeldApplyAsync(string plugin, Task? holdDisposal = null)
     {
         var (reqBase, health, _, _, _, _, _, _) = MakeTestComponents();
@@ -3662,6 +3665,7 @@ public sealed class SceneOverridesAndVariantsTests
 
             [components]
             "game.Health" = 1
+            "game.Label" = 1
 
             [[entities]]
             id = "hull"
@@ -3674,6 +3678,9 @@ public sealed class SceneOverridesAndVariantsTests
             [entities.components."game.Health"]
             hp = 50.0
             maxHp = 120.0
+            [entities.components."game.Label"]
+            text = "a"
+            by = "ann"
             """;
         var files = MemoryAssetSource.FromText("game.writable", new Dictionary<string, string> { ["assets/prop.scene"] = propToml });
         var source = new HeldReadSource(files);
@@ -3681,7 +3688,7 @@ public sealed class SceneOverridesAndVariantsTests
             Plugins: [new PluginDefinition(
                 plugin,
                 requires: [InspectionPlugin.Instance],
-                register: [reqBase, health, source],
+                register: [reqBase, health, Label, source],
                 dispose: holdDisposal is null ? null : (_, _) => new ValueTask(holdDisposal))],
             Mode: AppMode.Edit));
         await app.StartAsync();
@@ -3714,7 +3721,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         Assert.Equal(IcicleErrorCodes.BadState, err.Code);
         Assert.Equal(
-            "Wrote assets/prop.scene, but reloading icicle.scene:a800000003 failed: the disk went away; its applied overrides are now in the file.",
+            "Wrote assets/prop.scene, but: Reloading icicle.scene:a800000003 failed: the disk went away; its applied overrides are now in the file.",
             err.Message);
         Assert.True(err.Data!["written"]!.GetValue<bool>());
         Assert.Equal("assets/prop.scene", err.Data["file"]!.GetValue<string>());
@@ -3779,6 +3786,51 @@ public sealed class SceneOverridesAndVariantsTests
     }
 
     [Fact]
+    public async Task ApplyToSourceKeepsTheWholeObjectComponentThatWasEditedWhileItsWrittenSceneReloads()
+    {
+        var f = await StartHeldApplyAsync("game.apply_object_edit");
+        await using var app = f.App;
+        Task LabelAsync(string value) => f.Client.ApplyWorldOpsAsync(new JsonArray(new JsonObject
+        {
+            ["op"] = "insert",
+            ["entity"] = app.World.FindBySceneId("inst/deck")!.Value.Raw,
+            ["components"] = new JsonObject { [Label.Id] = JsonNode.Parse(value) },
+        }));
+        await LabelAsync("""{"text": "b", "by": "ann"}""");
+        TaskCompletionSource? release = null;
+        f.Source.Written = () => release = f.Source.HoldNextRead();
+
+        var call = f.Client.CallAsync("scene.instance_apply_to_source", new JsonObject { ["entity"] = f.Inst.Raw });
+        await f.Source.Reading.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await LabelAsync("""{"text": "b", "by": "eve"}""");
+        release!.SetResult();
+        await call.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var left = app.World.GetObject<SceneOverrideSet>(f.Inst, SceneComponents.SceneOverrides)!;
+        Assert.Equal("""{"by":"eve","text":"b"}""", left.Entities["deck"].Set[Label.Id]!.ToJsonString());
+    }
+
+    [Fact]
+    public async Task ApplyToSourceWhoseAppIsBeingRebuiltAfterItsWriteReportsTheWrite()
+    {
+        var f = await StartHeldApplyAsync("game.apply_rebuilt");
+        await using var app = f.App;
+        var driver = AppDriver.Start(app, static _ => { }, new DriveOptions(Paused: true));
+        TaskCompletionSource? release = null;
+        f.Source.Written = () => release = f.Source.HoldNextRead();
+
+        var call = f.Client.CallAsync("scene.instance_apply_to_source", new JsonObject { ["entity"] = f.Inst.Raw });
+        await f.Source.Reading.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        using var rebuild = driver.Hold();
+        release!.SetResult();
+        var err = await Assert.ThrowsAsync<IcicleError>(() => call);
+
+        Assert.Equal(IcicleErrorCodes.BadState, err.Code);
+        Assert.Equal("Wrote assets/prop.scene, but: The App is being rebuilt, so a change to it now would be lost.", err.Message);
+        Assert.True(err.Data!["written"]!.GetValue<bool>());
+    }
+
+    [Fact]
     public async Task ApplyToSourceWhoseInstanceIsDeletedWhileItsWrittenSceneReloadsReportsTheWrite()
     {
         var f = await StartHeldApplyAsync("game.apply_instance_deleted");
@@ -3815,7 +3867,7 @@ public sealed class SceneOverridesAndVariantsTests
         await disposing.WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(IcicleErrorCodes.BadState, err.Code);
-        Assert.Equal("Wrote assets/prop.scene; the App closed before its reload applied.", err.Message);
+        Assert.Equal("Wrote assets/prop.scene, but: The App closed before the reload applied.", err.Message);
         Assert.True(err.Data!["written"]!.GetValue<bool>());
         Assert.Equal("assets/prop.scene", err.Data["file"]!.GetValue<string>());
         Assert.Contains("hp = 35", Encoding.UTF8.GetString(await f.Files.ReadAsync("assets/prop.scene")), StringComparison.Ordinal);

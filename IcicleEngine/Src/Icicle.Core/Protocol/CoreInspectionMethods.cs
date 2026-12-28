@@ -1258,10 +1258,9 @@ public static class CoreInspectionMethods
         Open,
         static async (p, ctx) =>
         {
-            var world = ctx.App.World;
             var applied = await SceneOverrides.ApplyToSourceAsync(
                 ctx,
-                p.Entity(world, "entity"),
+                p.Entity(ctx.App.World, "entity"),
                 NonEmpty(p, "target"),
                 NonEmpty(p, "component")).ConfigureAwait(false);
             return new JsonObject
@@ -1271,7 +1270,7 @@ public static class CoreInspectionMethods
                 ["ref"] = applied.Ref,
                 ["applied"] = applied.Applied,
                 ["hasOverrides"] = applied.HasOverrides,
-                ["cursor"] = ctx.BetweenSteps(() => ChangeFeed.For(world).Cursor),
+                ["cursor"] = applied.Cursor,
             };
         });
 

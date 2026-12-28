@@ -24,8 +24,11 @@ public static partial class SceneOverrides
     /// <summary>The Scene Overrides of <see cref="Instance"/> in canonical form, with the targets its Scene no longer has.</summary>
     internal sealed record Inspection(Entity Instance, uint Scene, SceneOverrideSet Overrides, IReadOnlyList<string> StaleTargets);
 
-    /// <summary>What <see cref="ApplyToSourceAsync"/> wrote: the source file, its asset reference, and the overrides left.</summary>
-    internal sealed record SourceApply(Entity Instance, string Path, string Ref, bool Applied, bool HasOverrides);
+    /// <summary>
+    /// What <see cref="ApplyToSourceAsync"/> wrote: the source file, its asset reference, whether overrides are left, and
+    /// the Change Feed cursor right after it.
+    /// </summary>
+    internal sealed record SourceApply(Entity Instance, string Path, string Ref, bool Applied, bool HasOverrides, string Cursor);
 
     /// <summary>
     /// A structural edit: either the whole <see cref="Overrides"/> set, or changes to the removed and added Entities
@@ -69,6 +72,9 @@ public static partial class SceneOverrides
             throw IcicleError.InvalidParams("field", "requires \"component\"");
         if (component is not null && target is null)
             throw IcicleError.InvalidParams("component", "requires \"target\" or a derived member \"entity\"");
+        var compById = BuildComponentMap(world.Registry);
+        if (field is not null && compById.TryGetValue(component!, out var whole) && whole.IsObject)
+            throw IcicleError.InvalidParams("field", $"\"{component}\" is an Object Component, which an override replaces whole; revert it without \"field\"");
 
         var priorOv = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides);
         if (priorOv is null || priorOv.IsEmpty) return new EditResult(instance, false, SceneOverrideSet.Empty, []);
@@ -84,7 +90,6 @@ public static partial class SceneOverrides
         }
 
         // Plan every target and check RequiredBy constraints before changing anything.
-        var compById = BuildComponentMap(world.Registry);
         var plan = new List<(Entity Entity, SceneMemberRecord Rec, List<ComponentDefinition> Comps, JsonObject Left)>();
         foreach (var (relPath, targetEnt, rec, exOv) in inPlace)
         {
@@ -215,10 +220,11 @@ public static partial class SceneOverrides
             throw new IcicleError(IcicleErrorCodes.Forbidden, $"Source Scene \"{filePath}\" is read-only.", path: "entity");
 
         var priorOv = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides);
-        if (priorOv is null || priorOv.IsEmpty) return new SourceApply(instance, filePath, info.Ref, false, false);
+        string Cursor() => ChangeFeed.For(world).Cursor;
+        if (priorOv is null || priorOv.IsEmpty) return new SourceApply(instance, filePath, info.Ref, false, false, Cursor());
 
         var (toApply, _) = Resolving(() => SplitOverrides(priorOv, target, component, field: null, ScenePathMap.Of(world, instance)));
-        if (toApply.IsEmpty) return new SourceApply(instance, filePath, info.Ref, false, true);
+        if (toApply.IsEmpty) return new SourceApply(instance, filePath, info.Ref, false, true, Cursor());
 
         var sourceBytes = await assets.ReadFileAsync(filePath, cancellationToken).ConfigureAwait(false);
         var sourceText = Encoding.UTF8.GetString(sourceBytes);
@@ -238,7 +244,7 @@ public static partial class SceneOverrides
         try
         {
             await assets.SettledAsync().ConfigureAwait(false);
-            return AfterWrite(ctx, filePath, () =>
+            return AfterWrite(ctx, () =>
             {
                 RequireInstance(world, instance);
                 var eventWriter = world.Registry.GetEntry(MessageDefinition.Kind, CoreMessages.AssetEvent.Id) is not null
@@ -248,7 +254,7 @@ public static partial class SceneOverrides
 
                 // The file holds the applied overrides whether or not its reload worked; edits made since the split stay.
                 var live = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides) ?? SceneOverrideSet.Empty;
-                var remaining = Unwritten(live, toApply);
+                var remaining = Unwritten(live, toApply, BuildComponentMap(world.Registry));
                 if (remaining.IsEmpty)
                     world.Remove(instance, SceneComponents.SceneOverrides);
                 else
@@ -260,9 +266,9 @@ public static partial class SceneOverrides
                 {
                     throw new IcicleError(
                         IcicleErrorCodes.BadState,
-                        $"Wrote {filePath}, but reloading {info.Ref} failed: {reloaded.Error ?? reloaded.State.ToWireName()}; its applied overrides are now in the file.");
+                        $"Reloading {info.Ref} failed: {reloaded.Error ?? reloaded.State.ToWireName()}; its applied overrides are now in the file.");
                 }
-                return new SourceApply(instance, filePath, info.Ref, true, !remaining.IsEmpty);
+                return new SourceApply(instance, filePath, info.Ref, true, !remaining.IsEmpty, Cursor());
             });
         }
         catch (Exception ex)
@@ -272,17 +278,17 @@ public static partial class SceneOverrides
     }
 
     /// <summary>
-    /// Runs <paramref name="section"/> between Steps after <paramref name="path"/> was written, like
-    /// <see cref="InspectionContext.BetweenSteps{T}(Func{T})"/>; once the App's disposal began it reports the write instead.
+    /// Runs <paramref name="section"/> between Steps, like <see cref="InspectionContext.BetweenSteps{T}(Func{T})"/>, but
+    /// says that the reload did not apply once the App's disposal began.
     /// </summary>
-    private static T AfterWrite<T>(InspectionContext ctx, string path, Func<T> section)
+    private static T AfterWrite<T>(InspectionContext ctx, Func<T> section)
         => ctx.TryBetweenSteps(section, out var result)
             ? result
-            : throw new IcicleError(IcicleErrorCodes.BadState, $"Wrote {path}; the App closed before its reload applied.");
+            : throw new IcicleError(IcicleErrorCodes.BadState, "The App closed before the reload applied.");
 
     /// <summary>
-    /// <paramref name="error"/>, raised after <paramref name="file"/> was written, with <c>data.file</c> and
-    /// <c>data.written</c> so the caller knows the file changed; any other exception becomes a method failure.
+    /// <paramref name="error"/>, raised after <paramref name="file"/> was written, saying so in its message and with
+    /// <c>data.file</c> and <c>data.written</c>; any other exception becomes a method failure.
     /// </summary>
     private static IcicleError Written(string file, Exception error)
     {
@@ -290,31 +296,40 @@ public static partial class SceneOverrides
         var data = known?.Data is { } d ? (JsonObject)d.DeepClone() : new JsonObject();
         data["file"] = file;
         data["written"] = true;
+        var message = $"Wrote {file}, but: {error.Message}";
         return known is null
-            ? new IcicleError(IcicleErrorCodes.MethodFailed, error.Message, data, innerException: error)
-            : new IcicleError(known.Code, known.Message, data, known.Hint, known.Path, known.Candidates, known.JsonRpcCode, error);
+            ? new IcicleError(IcicleErrorCodes.MethodFailed, message, data, innerException: error)
+            : new IcicleError(known.Code, message, data, known.Hint, known.Path, known.Candidates, known.JsonRpcCode, error);
     }
 
     /// <summary>
     /// <paramref name="live"/> without what <paramref name="written"/> holds unchanged: per field of a set Component, per
-    /// added or removed Component, and whole removed and added Entities. An added Component or Entity edited since it
-    /// was written stays whole.
+    /// added or removed Component, and whole removed and added Entities. An Object Component, or an added Component or
+    /// Entity, that was edited since stays whole.
     /// </summary>
-    private static SceneOverrideSet Unwritten(SceneOverrideSet live, SceneOverrideSet written)
+    private static SceneOverrideSet Unwritten(
+        SceneOverrideSet live, SceneOverrideSet written, IReadOnlyDictionary<string, ComponentDefinition> compById)
     {
-        static Dictionary<string, JsonNode?> ChangedSets(IReadOnlyDictionary<string, JsonNode?> now, IReadOnlyDictionary<string, JsonNode?> then)
+        Dictionary<string, JsonNode?> ChangedSets(IReadOnlyDictionary<string, JsonNode?> now, IReadOnlyDictionary<string, JsonNode?> then)
         {
             var left = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
             foreach (var (cid, value) in now)
             {
                 if (!then.TryGetValue(cid, out var was))
+                {
                     left[cid] = value;
-                else if (value is JsonObject fields && was is JsonObject wasFields)
-                    left[cid] = new JsonObject(fields
+                }
+                else if (value is JsonObject fields && was is JsonObject wasFields && compById.TryGetValue(cid, out var c) && !c.IsObject)
+                {
+                    var changed = new JsonObject(fields
                         .Where(f => !wasFields.TryGetPropertyValue(f.Key, out var w) || !JsonNode.DeepEquals(f.Value, w))
                         .Select(static f => KeyValuePair.Create(f.Key, f.Value?.DeepClone())));
+                    if (changed.Count > 0) left[cid] = changed;
+                }
                 else if (!JsonNode.DeepEquals(value, was))
+                {
                     left[cid] = value;
+                }
             }
             return left;
         }

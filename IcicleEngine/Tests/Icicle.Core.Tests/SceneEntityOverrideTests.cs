@@ -321,6 +321,38 @@ public sealed class SceneEntityOverrideTests
     }
 
     [Fact]
+    public async Task AnObjectComponentEditedToAnEmptyObjectIsRecordedAndSavedAsOne()
+    {
+        var (app, scene, instance) = await StartAsync("""{"game.Note": {"text": "a"}}""");
+        await using var _ = app;
+        await EditAsync(app, new ProtocolClient(app.Inspection!.CreateHandler()), "inst", "game.Note");
+
+        var recorded = app.World.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides)!;
+        Spawn(app, "again", scene, recorded);
+        var saved = SceneCodec.ParseRaw(SceneCodec.SceneText(SceneCodec.SaveScene(app.World).Scene, app.Registry));
+
+        Assert.Equal("{}", app.World.GetObject<string>(app.World.FindBySceneId("again/node")!.Value, Note));
+        Assert.Equal(
+            """{"node":{"set":{"game.Note":{}}}}""",
+            saved["entities"]![0]!["components"]![SceneComponents.SceneOverrides.Id]!["entities"]!.ToJsonString());
+    }
+
+    [Fact]
+    public async Task AFieldOfAnObjectComponentCannotBeRevertedOnItsOwn()
+    {
+        var entry = Entry("""{"set": {"game.Note": {"text": "b", "by": "ann"}}}""");
+        var (app, _, instance) = await StartAsync("""{"game.Note": {"text": "a", "by": "ann"}}""", entry: entry);
+        await using var __ = app;
+
+        var error = Assert.Throws<IcicleError>(() => SceneOverrides.Revert(app.World, instance, "node", "game.Note", "text"));
+
+        Assert.Equal((IcicleErrorCodes.InvalidParams, "field"), (error.Code, error.Path));
+        Assert.Equal(
+            """{"by":"ann","text":"b"}""",
+            app.World.GetObject<string>(app.World.FindBySceneId("inst/node")!.Value, Note));
+    }
+
+    [Fact]
     public async Task ARevertThatLeavesOverridesTheEntityCannotTakeChangesNothing()
     {
         var entry = Entry("""{"remove": ["game.Lamp", "game.Spot"]}""");

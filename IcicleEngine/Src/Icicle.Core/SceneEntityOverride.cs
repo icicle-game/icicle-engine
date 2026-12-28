@@ -32,9 +32,10 @@ public sealed class SceneEntityOverride
             foreach (var (k, v) in set.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
             {
                 if (string.IsNullOrEmpty(k)) continue;
-                var cloned = SceneOverrides.CanonicalCloneNonNull(v);
-                if (cloned is JsonObject obj && obj.Count == 0) continue;
-                setMap[k] = cloned;
+                var value = SceneOverrides.CanonicalCloneNonNull(v);
+                // Overrides fold into the nested instance's own, so an empty set of them says nothing.
+                if (k == SceneComponents.SceneOverrides.Id && value is JsonObject { Count: 0 }) continue;
+                setMap[k] = value;
             }
         }
         Set = setMap;
