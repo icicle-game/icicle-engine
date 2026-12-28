@@ -12,8 +12,10 @@ public readonly record struct FileStamp(long Length, long LastWriteUtcTicks)
     {
         try
         {
-            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            return new FileStamp(RandomAccess.GetLength(handle), File.GetLastWriteTimeUtc(handle).Ticks);
+            // Not opened: that is slow for a whole Project, and can keep another program from writing the file.
+            var file = new FileInfo(path);
+            if (file.Attributes.HasFlag(FileAttributes.ReparsePoint) && file.ResolveLinkTarget(returnFinalTarget: true) is FileInfo target) file = target;
+            return new FileStamp(file.Length, file.LastWriteTimeUtc.Ticks);
         }
         catch
         {

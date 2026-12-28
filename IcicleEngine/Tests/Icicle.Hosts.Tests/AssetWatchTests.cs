@@ -112,4 +112,22 @@ public sealed class AssetWatchTests : IDisposable
         await UntilAsync(async () => (await ChangedAsync(client)).Contains("Assets/Hill.terrain"));
         await host.TryGetApp("main")!.Assets.SettledAsync();
     }
+
+    [Fact]
+    public async Task AChangeIsToldOfAFileThatCannotBeReadAndOfTheFileALinkLeadsTo()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var assets = Path.Combine(_root, "Assets");
+        Write("Assets/Locked.bin", "1");
+        Write("Elsewhere/Real.bin", "1");
+        File.CreateSymbolicLink(Path.Combine(assets, "Link.bin"), Path.Combine(_root, "Elsewhere", "Real.bin"));
+        File.SetUnixFileMode(Path.Combine(assets, "Locked.bin"), UnixFileMode.UserWrite);
+        var told = new TaskCompletionSource<IReadOnlyList<string>>();
+        using var watch = new FileAssetSource(new AssetMount("game", "", assets), watch: true).Watch(told.SetResult);
+
+        File.AppendAllText(Path.Combine(_root, "Elsewhere", "Real.bin"), "2");
+        File.AppendAllText(Path.Combine(assets, "Locked.bin"), "2");
+
+        Assert.Equal(["Link.bin", "Locked.bin"], await told.Task.WaitAsync(TimeSpan.FromSeconds(20)));
+    }
 }
