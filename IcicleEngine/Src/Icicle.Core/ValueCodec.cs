@@ -133,6 +133,11 @@ public static partial class ValueCodec
         if (field.Element is not null)
         {
             var arr = new JsonArray();
+            if (value is float[] numbers)
+            {
+                foreach (var number in numbers) arr.Add((JsonNode)JsonValue.Create(ShortestF32(number)));
+                return arr;
+            }
             var list = (System.Collections.IList)value;
             for (var i = 0; i < list.Count; i++)
             {
@@ -182,13 +187,7 @@ public static partial class ValueCodec
         if (component.IsTag)
             return new JsonObject();
         var record = value as IReadOnlyDictionary<string, object?> ?? new Dictionary<string, object?>();
-        var obj = new JsonObject();
-        foreach (var sf in component.Schema.Fields)
-        {
-            if (record.TryGetValue(sf.Name, out var fieldVal) && fieldVal is not null)
-                obj[sf.Name] = EncodeField(world, sf.Field, fieldVal, (e, _) => entityRef(e));
-        }
-        return obj;
+        return EncodePod(world, component.Schema, record, entityRef);
     }
 
     public static JsonNode? EncodeResource(World world, ResourceDefinition resource, object? value, Func<Entity, JsonNode?> entityRef)
@@ -196,22 +195,20 @@ public static partial class ValueCodec
         if (resource.IsObject)
             return EncodeObject(resource.Serializer, value, resource.Id);
         var record = value as IReadOnlyDictionary<string, object?> ?? new Dictionary<string, object?>();
-        var obj = new JsonObject();
-        foreach (var sf in resource.Schema.Fields)
-        {
-            if (record.TryGetValue(sf.Name, out var fieldVal) && fieldVal is not null)
-                obj[sf.Name] = EncodeField(world, sf.Field, fieldVal, (e, _) => entityRef(e));
-        }
-        return obj;
+        return EncodePod(world, resource.Schema, record, entityRef);
     }
 
-    public static JsonObject EncodeMessage(World world, MessageDefinition message, IReadOnlyDictionary<string, object?> record, Func<Entity, JsonNode?> entityRef)
+    public static JsonObject EncodeMessage(World world, MessageDefinition message, IReadOnlyDictionary<string, object?> record, Func<Entity, JsonNode?> entityRef) =>
+        EncodePod(world, message.Schema, record, entityRef);
+
+    private static JsonObject EncodePod(World world, ComponentSchema schema, IReadOnlyDictionary<string, object?> record, Func<Entity, JsonNode?> entityRef)
     {
         var obj = new JsonObject();
-        foreach (var sf in message.Schema.Fields)
+        Func<Entity, string, JsonNode?> nameOf = (e, _) => entityRef(e);
+        foreach (var sf in schema.Fields)
         {
             if (record.TryGetValue(sf.Name, out var fieldVal) && fieldVal is not null)
-                obj[sf.Name] = EncodeField(world, sf.Field, fieldVal, (e, _) => entityRef(e));
+                obj[sf.Name] = EncodeField(world, sf.Field, fieldVal, nameOf);
         }
         return obj;
     }
@@ -348,13 +345,13 @@ public static partial class ValueCodec
         if (json is not JsonObject obj)
             throw new SceneError(path, "must be an object");
 
-        var fieldNames = schema.Fields.Select(static f => f.Name).ToArray();
         var result = new Dictionary<string, object?>(obj.Count, StringComparer.Ordinal);
         foreach (var (name, raw) in obj)
         {
             var fieldPath = $"{path}.{name}";
             if (!schema.TryGetField(name, out var sf))
             {
+                var fieldNames = schema.Fields.Select(static f => f.Name).ToArray();
                 throw new SceneError(
                     fieldPath,
                     "is not a field",
@@ -437,21 +434,21 @@ public static partial class ValueCodec
             {
                 var fa = new float[arr.Count];
                 for (var i = 0; i < arr.Count; i++)
-                    fa[i] = Convert.ToSingle(DecodeFieldValue(elem, arr[i], $"{at}[{i}]", entityOf, assetOf, lazyAssetOf), CultureInfo.InvariantCulture);
+                    fa[i] = (float)DecodeNumber(elem, arr[i], at, i);
                 return fa;
             }
             if (field.Kind == FieldKind.Vector && elem.Kind == FieldKind.I32)
             {
                 var ia = new int[arr.Count];
                 for (var i = 0; i < arr.Count; i++)
-                    ia[i] = Convert.ToInt32(DecodeFieldValue(elem, arr[i], $"{at}[{i}]", entityOf, assetOf, lazyAssetOf), CultureInfo.InvariantCulture);
+                    ia[i] = (int)(long)DecodeNumber(elem, arr[i], at, i);
                 return ia;
             }
             if (field.Kind == FieldKind.Vector && elem.Kind == FieldKind.U32)
             {
                 var ua = new uint[arr.Count];
                 for (var i = 0; i < arr.Count; i++)
-                    ua[i] = Convert.ToUInt32(DecodeFieldValue(elem, arr[i], $"{at}[{i}]", entityOf, assetOf, lazyAssetOf), CultureInfo.InvariantCulture);
+                    ua[i] = (uint)(long)DecodeNumber(elem, arr[i], at, i);
                 return ua;
             }
             var items = new object[arr.Count];
@@ -529,6 +526,20 @@ public static partial class ValueCodec
             throw new SceneError(at, "must be a boolean");
         }
 
+        var number = DecodeNumber(field, raw, at);
+        return field.Kind switch
+        {
+            FieldKind.I32 => (int)(long)number,
+            FieldKind.U32 or FieldKind.Asset => (uint)(long)number,
+            FieldKind.F64 => number,
+            _ => (object)(float)number,
+        };
+    }
+
+    // The elements of a vector or matrix share the path of their field: only one that is wrong costs a path of its own.
+    private static double DecodeNumber(FieldSchema field, JsonNode? raw, string path, int index = -1)
+    {
+        string At() => index < 0 ? path : $"{path}[{index}]";
         var hasMin = field.Minimum.HasValue;
         var hasMax = field.Maximum.HasValue;
         var min = field.Minimum.GetValueOrDefault();
@@ -540,27 +551,27 @@ public static partial class ValueCodec
                 (hasMin && iv < min) || (hasMax && iv > max))
             {
                 throw new SceneError(
-                    at,
+                    At(),
                     "must be an integer in range",
                     hint: hasMin && hasMax ? $"It is an integer from {(long)min} to {(long)max}." : null);
             }
-            return field.Kind == FieldKind.I32 ? (object)(int)(long)iv : (uint)(long)iv;
+            return iv;
         }
 
         // F32 / F64
         if (!JsonSchemaValidator.TryGetDouble(raw, out var fv))
-            throw new SceneError(at, "must be a number");
+            throw new SceneError(At(), "must be a number");
         if ((hasMin && fv < min) || (hasMax && fv > max))
         {
             if (!hasMin)
-                throw new SceneError(at, $"must be at most {max.ToString(CultureInfo.InvariantCulture)}");
+                throw new SceneError(At(), $"must be at most {max.ToString(CultureInfo.InvariantCulture)}");
             if (!hasMax)
-                throw new SceneError(at, $"must be at least {min.ToString(CultureInfo.InvariantCulture)}");
+                throw new SceneError(At(), $"must be at least {min.ToString(CultureInfo.InvariantCulture)}");
             throw new SceneError(
-                at,
+                At(),
                 $"must be a number from {min.ToString(CultureInfo.InvariantCulture)} to {max.ToString(CultureInfo.InvariantCulture)}");
         }
-        return field.Kind == FieldKind.F64 ? (object)fv : (float)fv;
+        return fv;
     }
 
     /// <summary>Validates a version map against known state Components, ensuring every chained <c>v -&gt; v+1</c> migration exists.</summary>

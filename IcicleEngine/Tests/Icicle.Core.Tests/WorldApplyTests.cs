@@ -208,6 +208,18 @@ public sealed class WorldApplyTests
     }
 
     [Fact]
+    public async Task AWrongElementOfAVectorIsNamedByItsPlace()
+    {
+        await using var app = await StartHierarchyAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var error = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(JsonNode.Parse(
+            """[{"op":"spawn","components":{"icicle.Transform":{"translation":[0,"up",0]}}}]""")!.AsArray()));
+
+        Assert.Equal("Invalid params: \"ops[0].components.icicle.Transform.translation[1]\" must be a number.", error.Message);
+    }
+
+    [Fact]
     public async Task AnyExceptionOfASerializerNamesTheValueItCouldNotReadOrSave()
     {
         static ValueSerializer<string> Broken() => new(

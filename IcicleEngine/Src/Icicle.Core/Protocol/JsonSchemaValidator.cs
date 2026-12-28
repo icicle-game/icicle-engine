@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -32,7 +33,10 @@ public static class JsonSchemaValidator
         return RegexCache.GetOrAdd(pattern, static p => new Regex(p, RegexOptions.CultureInvariant | RegexOptions.Compiled));
     }
 
-    public static SchemaMismatch? Validate(JsonNode? value, JsonObject? schema, string path = "")
+    public static SchemaMismatch? Validate(JsonNode? value, JsonObject? schema, string path = "") => Within(path, Check(value, schema));
+
+    // The mismatch names its place in `value`. Only one that is found costs a path: every caller puts its own step in front.
+    private static SchemaMismatch? Check(JsonNode? value, JsonObject? schema)
     {
         if (schema is null || schema.Count == 0) return null;
 
@@ -42,11 +46,11 @@ public static class JsonSchemaValidator
             foreach (var branch in anyBranches)
             {
                 if (branch is not JsonObject bObj) continue;
-                var m = Validate(value, bObj, path);
+                var m = Check(value, bObj);
                 if (m is null) return null;
                 misses.Add(m.Message);
             }
-            return new SchemaMismatch(path, $"must match one of: {string.Join("; ", misses)}");
+            return new SchemaMismatch("", $"must match one of: {string.Join("; ", misses)}");
         }
 
         if (schema["oneOf"] is JsonArray oneBranches)
@@ -54,10 +58,10 @@ public static class JsonSchemaValidator
             if (value is JsonObject tagged && TagOf(oneBranches) is { } tag)
             {
                 if (!tagged.TryGetPropertyValue(tag, out var kind))
-                    return new SchemaMismatch(Join(path, tag), "is required");
+                    return new SchemaMismatch(tag, "is required");
                 foreach (var branch in oneBranches)
-                    if (NodesEqual(branch!["properties"]![tag]!["const"], kind)) return Validate(value, (JsonObject)branch, path);
-                return new SchemaMismatch(Join(path, tag), $"must be one of {string.Join(", ", oneBranches.Select(b => JsonUtil.ToCompactJson(b!["properties"]![tag]!["const"])))}");
+                    if (NodesEqual(branch!["properties"]![tag]!["const"], kind)) return Check(value, (JsonObject)branch);
+                return new SchemaMismatch(tag, $"must be one of {string.Join(", ", oneBranches.Select(b => JsonUtil.ToCompactJson(b!["properties"]![tag]!["const"])))}");
             }
 
             var matched = 0;
@@ -65,22 +69,22 @@ public static class JsonSchemaValidator
             foreach (var branch in oneBranches)
             {
                 if (branch is not JsonObject bObj) continue;
-                var m = Validate(value, bObj, path);
+                var m = Check(value, bObj);
                 if (m is null) matched++;
                 else misses.Add(m.Message);
             }
             if (matched != 1)
             {
                 return matched == 0
-                    ? new SchemaMismatch(path, $"must match one of: {string.Join("; ", misses)}")
-                    : new SchemaMismatch(path, "must match exactly one schema branch");
+                    ? new SchemaMismatch("", $"must match one of: {string.Join("; ", misses)}")
+                    : new SchemaMismatch("", "must match exactly one schema branch");
             }
         }
 
         if (schema.TryGetPropertyValue("const", out var constNode))
         {
             if (!NodesEqual(value, constNode))
-                return new SchemaMismatch(path, $"must be {JsonUtil.ToCompactJson(constNode)}");
+                return new SchemaMismatch("", $"must be {JsonUtil.ToCompactJson(constNode)}");
         }
 
         if (schema["enum"] is JsonArray enumArr)
@@ -93,46 +97,29 @@ public static class JsonSchemaValidator
             if (!found)
             {
                 var allowed = string.Join(", ", enumArr.Select(JsonUtil.ToCompactJson));
-                return new SchemaMismatch(path, $"must be one of {allowed}");
+                return new SchemaMismatch("", $"must be one of {allowed}");
             }
         }
 
-        if (schema.TryGetPropertyValue("type", out var typeNode) && typeNode is not null)
-        {
-            var expected = new List<string>(2);
-            if (typeNode is JsonValue tv && tv.TryGetValue<string>(out var single))
-            {
-                expected.Add(single);
-            }
-            else if (typeNode is JsonArray tArr)
-            {
-                foreach (var tItem in tArr)
-                {
-                    if (tItem is JsonValue iv && iv.TryGetValue<string>(out var ts)) expected.Add(ts);
-                }
-            }
-            if (expected.Count > 0 && !MatchesAnyType(value, expected))
-            {
-                return new SchemaMismatch(path, $"must be {string.Join(" or ", expected)}");
-            }
-        }
+        if (schema["type"] is { } type && !MatchesType(value, type))
+            return new SchemaMismatch("", $"must be {(type is JsonArray several ? string.Join(" or ", several.AsEnumerable()) : type.ToString())}");
 
         if (TryGetString(value, out var str))
         {
             if (TryGetDouble(schema["minLength"], out var minLen) && str.Length < minLen)
-                return new SchemaMismatch(path, $"must have length >= {(int)minLen}");
+                return new SchemaMismatch("", $"must have length >= {(int)minLen}");
             if (TryGetDouble(schema["maxLength"], out var maxLen) && str.Length > maxLen)
-                return new SchemaMismatch(path, $"must have length <= {(int)maxLen}");
+                return new SchemaMismatch("", $"must have length <= {(int)maxLen}");
             if (TryGetString(schema["pattern"], out var pat))
             {
                 if (!GetOrCompileRegex(pat).IsMatch(str))
-                    return new SchemaMismatch(path, $"must match pattern \"{pat}\"");
+                    return new SchemaMismatch("", $"must match pattern \"{pat}\"");
             }
             if (schema["x-icicle"] is JsonObject meta && TryGetDouble(meta["maxBytes"], out var maxBytes))
             {
                 var byteCount = System.Text.Encoding.UTF8.GetByteCount(str);
                 if (byteCount > maxBytes)
-                    return new SchemaMismatch(path, $"is longer than {(int)maxBytes} UTF-8 bytes");
+                    return new SchemaMismatch("", $"is longer than {(int)maxBytes} UTF-8 bytes");
             }
             return null;
         }
@@ -140,31 +127,30 @@ public static class JsonSchemaValidator
         if (TryGetDouble(value, out var num))
         {
             if (!double.IsFinite(num))
-                return new SchemaMismatch(path, "must be a finite number");
+                return new SchemaMismatch("", "must be a finite number");
             var minNode = schema["minimum"];
             if (TryGetDouble(minNode, out var min) && !double.IsNaN(min) && CompareNumbers(value, num, minNode, min) < 0)
-                return new SchemaMismatch(path, $"must be >= {FormatBound(minNode, min)}");
+                return new SchemaMismatch("", $"must be >= {FormatBound(minNode, min)}");
             var aboveNode = schema["exclusiveMinimum"];
             if (TryGetDouble(aboveNode, out var above) && !double.IsNaN(above) && CompareNumbers(value, num, aboveNode, above) <= 0)
-                return new SchemaMismatch(path, $"must be > {FormatBound(aboveNode, above)}");
+                return new SchemaMismatch("", $"must be > {FormatBound(aboveNode, above)}");
             var maxNode = schema["maximum"];
             if (TryGetDouble(maxNode, out var max) && !double.IsNaN(max) && CompareNumbers(value, num, maxNode, max) > 0)
-                return new SchemaMismatch(path, $"must be <= {FormatBound(maxNode, max)}");
+                return new SchemaMismatch("", $"must be <= {FormatBound(maxNode, max)}");
             return null;
         }
 
         if (value is JsonArray arr)
         {
             if (TryGetDouble(schema["minItems"], out var minItems) && arr.Count < (int)minItems)
-                return new SchemaMismatch(path, $"must contain at least {(int)minItems} items");
+                return new SchemaMismatch("", $"must contain at least {(int)minItems} items");
             if (TryGetDouble(schema["maxItems"], out var maxItems) && arr.Count > (int)maxItems)
-                return new SchemaMismatch(path, $"must contain at most {(int)maxItems} items");
+                return new SchemaMismatch("", $"must contain at most {(int)maxItems} items");
             if (schema["items"] is JsonObject itemSchema)
             {
                 for (var i = 0; i < arr.Count; i++)
                 {
-                    var m = Validate(arr[i], itemSchema, $"{path}[{i}]");
-                    if (m is not null) return m;
+                    if (Check(arr[i], itemSchema) is { } m) return Within($"[{i}]", m);
                 }
             }
             return null;
@@ -179,23 +165,20 @@ public static class JsonSchemaValidator
 
             foreach (var (key, child) in obj)
             {
-                var childPath = Join(path, key);
                 if (props is not null && props.TryGetPropertyValue(key, out var propNode))
                 {
                     if (propNode is JsonObject propSchema)
                     {
-                        var m = Validate(child, propSchema, childPath);
-                        if (m is not null) return m;
+                        if (Check(child, propSchema) is { } m) return Within(key, m);
                     }
                 }
                 else if (forbidAdditional)
                 {
-                    return new SchemaMismatch(childPath, "is not a known property");
+                    return new SchemaMismatch(key, "is not a known property");
                 }
                 else if (addSchema is not null)
                 {
-                    var m = Validate(child, addSchema, childPath);
-                    if (m is not null) return m;
+                    if (Check(child, addSchema) is { } m) return Within(key, m);
                 }
             }
 
@@ -205,7 +188,7 @@ public static class JsonSchemaValidator
                 {
                     if (TryGetString(reqItem, out var reqKey) && !obj.ContainsKey(reqKey))
                     {
-                        return new SchemaMismatch(Join(path, reqKey), "is required");
+                        return new SchemaMismatch(reqKey, "is required");
                     }
                 }
             }
@@ -227,27 +210,32 @@ public static class JsonSchemaValidator
         return tag;
     }
 
-    private static string Join(string path, string key) =>
-        string.IsNullOrEmpty(path) ? key : $"{path}.{key}";
-
-    private static bool MatchesAnyType(JsonNode? value, List<string> types)
-    {
-        foreach (var t in types)
+    [return: NotNullIfNotNull(nameof(mismatch))]
+    private static SchemaMismatch? Within(string outer, SchemaMismatch? mismatch) =>
+        mismatch is null || outer.Length == 0 ? mismatch : mismatch with
         {
-            var ok = t switch
-            {
-                "null" => value is null || (value is JsonValue nv && nv.GetValueKind() == JsonValueKind.Null),
-                "boolean" => value is JsonValue bv && bv.GetValueKind() is JsonValueKind.True or JsonValueKind.False,
-                "string" => TryGetString(value, out _),
-                "number" => TryGetDouble(value, out var d) && double.IsFinite(d),
-                "integer" => IsInteger(value),
-                "array" => value is JsonArray,
-                "object" => value is JsonObject,
-                _ => true,
-            };
-            if (ok) return true;
+            Path = mismatch.Path is "" or ['[', ..] ? outer + mismatch.Path : $"{outer}.{mismatch.Path}",
+        };
+
+    private static bool MatchesType(JsonNode? value, JsonNode type)
+    {
+        if (type is JsonArray several)
+        {
+            foreach (var one in several)
+                if (MatchesType(value, one!)) return true;
+            return false;
         }
-        return false;
+        return type.ToString() switch
+        {
+            "null" => value is null || (value is JsonValue nv && nv.GetValueKind() == JsonValueKind.Null),
+            "boolean" => value is JsonValue bv && bv.GetValueKind() is JsonValueKind.True or JsonValueKind.False,
+            "string" => TryGetString(value, out _),
+            "number" => TryGetDouble(value, out var d) && double.IsFinite(d),
+            "integer" => IsInteger(value),
+            "array" => value is JsonArray,
+            "object" => value is JsonObject,
+            _ => true,
+        };
     }
 
     /// <summary>The string of a JSON string, wherever the node came from.</summary>
