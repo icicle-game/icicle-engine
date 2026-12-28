@@ -43,7 +43,7 @@ public sealed class I18nTests
         ("vfxParams", 54),
         ("animGraph", 72),
         ("components", 78),
-        ("inspectorFields", 324),
+        ("inspectorFields", 327),
     ];
 
     [Fact]

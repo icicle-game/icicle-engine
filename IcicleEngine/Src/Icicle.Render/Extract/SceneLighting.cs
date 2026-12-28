@@ -136,6 +136,9 @@ public sealed record PostProcessSettings() : SettingsRow(LightingComponents.Post
     private static readonly ColumnField<float> AoRadiusField = LightingComponents.PostProcess.Schema.Column<float>("aoRadius");
     private static readonly ColumnField<float> AoIntensityField = LightingComponents.PostProcess.Schema.Column<float>("aoIntensity");
     private static readonly ColumnField<float> AoPowerField = LightingComponents.PostProcess.Schema.Column<float>("aoPower");
+    private static readonly ColumnField<uint> SsilEnabledField = LightingComponents.PostProcess.Schema.Column<uint>("ssilEnabled");
+    private static readonly ColumnField<float> SsilIntensityField = LightingComponents.PostProcess.Schema.Column<float>("ssilIntensity");
+    private static readonly ColumnField<float> SsilRadiusField = LightingComponents.PostProcess.Schema.Column<float>("ssilRadius");
     private static readonly ColumnField<uint> SsrEnabledField = LightingComponents.PostProcess.Schema.Column<uint>("ssrEnabled");
     private static readonly ColumnField<float> SsrIntensityField = LightingComponents.PostProcess.Schema.Column<float>("ssrIntensity");
     private static readonly ColumnField<float> SsrMaxRoughnessField = LightingComponents.PostProcess.Schema.Column<float>("ssrMaxRoughness");
@@ -170,6 +173,9 @@ public sealed record PostProcessSettings() : SettingsRow(LightingComponents.Post
     public float AoRadius { get => Get(AoRadiusField); init => Set(AoRadiusField, value); }
     public float AoIntensity { get => Get(AoIntensityField); init => Set(AoIntensityField, value); }
     public float AoPower { get => Get(AoPowerField); init => Set(AoPowerField, value); }
+    public bool SsilEnabled { get => Get(SsilEnabledField) != 0u; init => Set(SsilEnabledField, value ? 1u : 0u); }
+    public float SsilIntensity { get => Get(SsilIntensityField); init => Set(SsilIntensityField, value); }
+    public float SsilRadius { get => Get(SsilRadiusField); init => Set(SsilRadiusField, value); }
     public bool SsrEnabled { get => Get(SsrEnabledField) != 0u; init => Set(SsrEnabledField, value ? 1u : 0u); }
     public float SsrIntensity { get => Get(SsrIntensityField); init => Set(SsrIntensityField, value); }
     public float SsrMaxRoughness { get => Get(SsrMaxRoughnessField); init => Set(SsrMaxRoughnessField, value); }

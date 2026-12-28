@@ -879,7 +879,9 @@ public sealed class OpaqueGeometry : IDisposable
     {
         var view = CameraView.FromContext(context);
         var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;
-        if (!ScreenReflections.IsOn(view, postDisabled ? null : _frame.PostProcess, GetViewMode(view.Id))) return null;
+        var post = postDisabled ? null : _frame.PostProcess;
+        var mode = GetViewMode(view.Id);
+        if (!ScreenReflections.IsOn(view, post, mode) && !AoFeature.GathersLight(view, post, mode)) return null;
         if (_path.OpaqueEntries is not null && !_drawsSurfaces)
         {
             var ready = true;

@@ -74,7 +74,7 @@ fn set_time(seconds: f32) {
             ["./pbr.wesl"] = """
 import icicle_pbr_params::Params;
 import icicle::shading::{SurfaceInput, LightSample};
-import icicle::gi::{irradiance, reflection, has_env};
+import icicle::gi::{irradiance, reflection, scatter, has_env};
 import icicle_texture::sample;
 
 const pi = 3.14159265;
@@ -164,13 +164,13 @@ fn indirect(s: Surface, v: vec3f) -> vec3f {
     let ndv = saturate(dot(s.n, v));
     let brdf = env_brdf_approx(base_f0, s.roughness, ndv);
     let kd = (1.0 - min(brdf, vec3f(1.0))) * (1.0 - s.metallic);
-    let diffuse = s.albedo * kd * diffuse_irradiance;
-    @if(icicle_alpha_blend) return diffuse * a_cov * s.occlusion + reflection(s.n, v, s.roughness, brdf * spec_mask * s.occlusion);
-    @if(!icicle_alpha_blend) return diffuse * s.occlusion + reflection(s.n, v, s.roughness, brdf * s.occlusion);
+    let diffuse = scatter(diffuse_irradiance, s.albedo * kd * s.occlusion);
+    @if(icicle_alpha_blend) return diffuse * a_cov + reflection(s.n, v, s.roughness, brdf * spec_mask * s.occlusion);
+    @if(!icicle_alpha_blend) return diffuse + reflection(s.n, v, s.roughness, brdf * s.occlusion);
   }
-  let diffuse = s.albedo * (1.0 - s.metallic) * diffuse_irradiance;
-  @if(icicle_alpha_blend) return diffuse * a_cov * s.occlusion + reflection(s.n, v, s.roughness, base_f0 * spec_mask * s.occlusion);
-  @if(!icicle_alpha_blend) return diffuse * s.occlusion + reflection(s.n, v, s.roughness, base_f0 * s.occlusion);
+  let diffuse = scatter(diffuse_irradiance, s.albedo * (1.0 - s.metallic) * s.occlusion);
+  @if(icicle_alpha_blend) return diffuse * a_cov + reflection(s.n, v, s.roughness, base_f0 * spec_mask * s.occlusion);
+  @if(!icicle_alpha_blend) return diffuse + reflection(s.n, v, s.roughness, base_f0 * s.occlusion);
 }
 
 @if(!icicle_alpha_blend) fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
@@ -231,7 +231,7 @@ fn coverage(p: Params, i: SurfaceInput) -> f32 {
             ["./toon.wesl"] = """
 import icicle_toon_params::Params;
 import icicle::shading::{SurfaceInput, LightSample, VertexInput, OutlineExtent, light_directional};
-import icicle::gi::irradiance;
+import icicle::gi::{irradiance, scatter};
 import icicle_texture::sample;
 
 struct Surface {
@@ -283,7 +283,7 @@ fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
 
 fn indirect(s: Surface, v: vec3f) -> vec3f {
   let even = (irradiance(vec3f(0.0, 1.0, 0.0)) + irradiance(vec3f(0.0, -1.0, 0.0))) * 0.5;
-  return mix(irradiance(s.n), even, s.gi_equalization) * s.base;
+  return scatter(mix(irradiance(s.n), even, s.gi_equalization), s.base);
 }
 
 fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {

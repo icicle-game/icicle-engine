@@ -16,9 +16,6 @@ public static class ScreenReflections
 {
     public const string FeatureId = "icicle.ssr";
 
-    /// <summary>Each level is half as sharp as the one before.</summary>
-    private const uint BlurLevels = 7;
-
     private const string CommonWgsl = """
 struct Reflections {
   projection: mat4x4f,
@@ -167,34 +164,6 @@ fn trace(start: vec3f, dir: vec3f, size: vec2f) -> Hit {
 }
 """);
 
-    private static readonly ShaderSource BlurShader = ShaderSource.RawShader(
-        $"{FeatureId}.blur",
-        """
-@group(0) @binding(0) var sharper: texture_2d<f32>;
-@group(0) @binding(1) var smooth_sampler: sampler;
-@group(0) @binding(2) var blurred: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(3) var sharper_reach: texture_2d<f32>;
-@group(0) @binding(4) var blurred_reach: texture_storage_2d<rgba16float, write>;
-
-@compute @workgroup_size(8, 8) fn cs(@builtin(global_invocation_id) id: vec3u) {
-  let size = textureDimensions(blurred);
-  if (any(id.xy >= size)) { return; }
-  let uv = (vec2f(id.xy) + 0.5) / vec2f(size);
-  let t = 1.0 / vec2f(textureDimensions(sharper));
-  var sum = vec4f(0.0);
-  var meters = 0.0;
-  for (var y = -1.0; y <= 1.0; y += 2.0) {
-    for (var x = -1.0; x <= 1.0; x += 2.0) {
-      let at = uv + vec2f(x, y) * t;
-      sum += textureSampleLevel(sharper, smooth_sampler, at, 0.0);
-      meters += textureSampleLevel(sharper_reach, smooth_sampler, at, 0.0).r;
-    }
-  }
-  textureStore(blurred, id.xy, sum * 0.25);
-  textureStore(blurred_reach, id.xy, vec4f(meters * 0.25, 0.0, 0.0, 0.0));
-}
-""");
-
     private static readonly ShaderSource ApplyShader = ShaderSource.RawShader(
         $"{FeatureId}.apply",
         """
@@ -231,26 +200,11 @@ fn trace(start: vec3f, dir: vec3f, size: vec2f) -> Hit {
 }
 """ + FullscreenPass.VertexShader);
 
-    private static readonly SharedKey<IGpuSampler> SamplerKey = new(static session => session.Device.CreateSampler(new GpuSamplerDescriptor
-    {
-        Label = "icicle.ssr.smooth",
-        MagFilter = GpuFilterMode.Linear,
-        MinFilter = GpuFilterMode.Linear,
-        MipmapFilter = GpuFilterMode.Linear,
-        AddressModeU = GpuAddressMode.ClampToEdge,
-        AddressModeV = GpuAddressMode.ClampToEdge,
-    }));
-
     /// <summary>Whether a View shows screen-space reflections, for which its opaque pass records the surfaces it shades.</summary>
     public static bool IsOn(CameraView view, PostProcessSettings? post, ViewMode mode) =>
         post is { SsrEnabled: true, SsrIntensity: > 0f, SsrMaxRoughness: > 0f } &&
         mode is ViewMode.Lit or ViewMode.LitWireframe &&
         view.Path.Features.Contains(FeatureId);
-
-    private static CachedPipeline<IGpuComputePipeline> Compute(GpuSession session, string name, ShaderSource shader) =>
-        session.Pipelines.Compute(name, new ComputePipelineRequest(
-            () => shader,
-            new ComputePipelineState { Label = name, Compute = new ComputeStageState { EntryPoint = "cs" } }));
 
     public static IViewFeature Create(GpuSession session, IFrameInputs frame) =>
         new DelegateViewFeature(
@@ -259,11 +213,13 @@ fn trace(start: vec3f, dir: vec3f, size: vec2f) -> Hit {
             before: ["icicle.wireframe", "icicle.outline", "icicle.visOutline", "icicle.ssao", "icicle.volumetricFog", "icicle.sky", "icicle.upscale", "icicle.tonemap"],
             setup: (graph, context) =>
             {
+                var view = CameraView.FromContext(context);
                 if (graph.TryPublished<GraphTexture>(PublishedResources.SceneSurface) is not { } surface || frame.PostProcess is not { } post) return;
+                // Another effect may have asked for the surfaces. They are only there in the View Modes that show either.
+                if (!IsOn(view, post, ViewMode.Lit)) return;
                 var color = graph.Published<GraphTexture>(PublishedResources.SceneColor);
                 var depth = graph.Published<GraphTexture>(PublishedResources.SceneDepth);
                 var normal = graph.Published<GraphTexture>(PublishedResources.SceneNormal);
-                var view = CameraView.FromContext(context);
                 var (width, height) = OpaqueGeometry.OpaqueGeometry.ViewSizeOf(view);
 
                 var projection = view.JitteredProjection ?? view.Projection;
@@ -279,7 +235,7 @@ fn trace(start: vec3f, dir: vec3f, size: vec2f) -> Hit {
                 data[52] = BitConverter.UInt32BitsToSingle(view.IsOrthographic ? 1u : 0u);
                 var uniforms = graph.UploadBuffer<float>("icicle.ssr.frame", data);
 
-                var levels = Math.Min(BlurLevels, (uint)System.Numerics.BitOperations.Log2(Math.Max(width, height)) + 1u);
+                var levels = BlurLevels.CountOf(width, height, 7u);
                 var found = graph.CreateTexture("icicle.ssr.found", new GraphTextureDescriptor
                 {
                     Format = GpuTextureFormat.Rgba16Float,
@@ -293,11 +249,9 @@ fn trace(start: vec3f, dir: vec3f, size: vec2f) -> Hit {
                     Size = [width, height],
                     MipLevelCount = levels,
                 });
-                var smooth = session.Shared(SamplerKey);
-                var trace = Compute(session, "icicle.ssr.trace", TraceShader);
-                var blur = Compute(session, "icicle.ssr.blur", BlurShader);
-                static GpuTextureViewDescriptor Level(uint level) => new() { BaseMipLevel = level, MipLevelCount = 1 };
-
+                var trace = session.Pipelines.Compute("icicle.ssr.trace", new ComputePipelineRequest(
+                    static () => TraceShader,
+                    new ComputePipelineState { Label = "icicle.ssr.trace", Compute = new ComputeStageState { EntryPoint = "cs" } }));
                 graph.ComputePass(
                     "ssr_trace",
                     new PassDeclaration
@@ -314,9 +268,8 @@ fn trace(start: vec3f, dir: vec3f, size: vec2f) -> Hit {
                     },
                     (pass, r) =>
                     {
-                        if (trace.Pipeline is not { } tracing || blur.Pipeline is not { } blurring) return;
-                        var target = r.Texture(found);
-                        var distances = r.Texture(reach);
+                        if (trace.Pipeline is not { } tracing) return;
+                        IGpuTextureView Sharpest(GraphTexture of) => r.TrackTransient(r.Texture(of).CreateView(new GpuTextureViewDescriptor { MipLevelCount = 1 }));
                         pass.SetPipeline(tracing);
                         pass.SetBindGroup(0, r.TrackTransient(r.Device.CreateBindGroup(new GpuBindGroupDescriptor
                         {
@@ -329,31 +282,13 @@ fn trace(start: vec3f, dir: vec3f, size: vec2f) -> Hit {
                                 GpuBindGroupEntry.FromTextureView(2, r.Texture(normal).CreateView()),
                                 GpuBindGroupEntry.FromTextureView(3, r.Texture(surface).CreateView()),
                                 GpuBindGroupEntry.FromTextureView(4, r.Texture(color).CreateView()),
-                                GpuBindGroupEntry.FromTextureView(5, r.TrackTransient(target.CreateView(Level(0)))),
-                                GpuBindGroupEntry.FromTextureView(6, r.TrackTransient(distances.CreateView(Level(0)))),
+                                GpuBindGroupEntry.FromTextureView(5, Sharpest(found)),
+                                GpuBindGroupEntry.FromTextureView(6, Sharpest(reach)),
                             ],
                         })));
                         pass.DispatchWorkgroups((width + 7u) / 8u, (height + 7u) / 8u);
-
-                        pass.SetPipeline(blurring);
-                        for (var level = 1u; level < levels; level++)
-                        {
-                            pass.SetBindGroup(0, r.TrackTransient(r.Device.CreateBindGroup(new GpuBindGroupDescriptor
-                            {
-                                Label = "icicle.ssr.blur",
-                                Layout = blurring.GetBindGroupLayout(0),
-                                Entries =
-                                [
-                                    GpuBindGroupEntry.FromTextureView(0, r.TrackTransient(target.CreateView(Level(level - 1u)))),
-                                    GpuBindGroupEntry.FromSampler(1, smooth),
-                                    GpuBindGroupEntry.FromTextureView(2, r.TrackTransient(target.CreateView(Level(level)))),
-                                    GpuBindGroupEntry.FromTextureView(3, r.TrackTransient(distances.CreateView(Level(level - 1u)))),
-                                    GpuBindGroupEntry.FromTextureView(4, r.TrackTransient(distances.CreateView(Level(level)))),
-                                ],
-                            })));
-                            pass.DispatchWorkgroups((Math.Max(1u, width >> (int)level) + 7u) / 8u, (Math.Max(1u, height >> (int)level) + 7u) / 8u);
-                        }
                     });
+                BlurLevels.Add(graph, session, "ssr_blur", found, reach);
 
                 FullscreenPass.Add(graph, session, new FullscreenPassSpec
                 {
@@ -384,7 +319,7 @@ fn trace(start: vec3f, dir: vec3f, size: vec2f) -> Hit {
                         [2] = GraphAccess.Read(surface, GraphTextureUsage.Sampled),
                         [3] = GraphAccess.Read(found, GraphTextureUsage.Sampled),
                         [4] = GraphAccess.Read(reach, GraphTextureUsage.Sampled),
-                        [5] = PassBinding.Of(smooth),
+                        [5] = PassBinding.Of(BlurLevels.Sampler(session)),
                     },
                 });
             });

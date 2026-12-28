@@ -1113,6 +1113,14 @@ var<private> gi_surface_normal: vec3f;
 var<private> gi_surface_roughness: f32;
 var<private> gi_surface_weight: vec3f;
 var<private> gi_surface_reflected: vec3f;
+var<private> gi_surface_albedo: vec3f;
+
+// What a surface scatters of the light of its surroundings that falls on it. A shading model adds it through this, once: it tells
+// screen-space indirect light how much the surface scatters.
+fn scatter(light: vec3f, albedo: vec3f) -> vec3f {
+  gi_surface_albedo = albedo;
+  return light * albedo;
+}
 
 // The light a surface reflects of its surroundings, each channel times `weight`. A shading model adds it through this, once: where
 // the picture shows what the surface reflects, screen-space reflections then put that in its place.
@@ -1133,14 +1141,13 @@ fn pack_shared_exponent(color: vec3f) -> u32 {
   return bits.r | (bits.g << 9u) | (bits.b << 18u) | (u32(exponent) << 27u);
 }
 
-// What the last `reflection` was of; all zero for a surface that reflects nothing.
+// What the last `reflection` and `scatter` were of; all zero for a surface without them.
 fn packed_surface() -> vec4u {
-  if (all(gi_surface_weight <= vec3f(0.0))) { return vec4u(0u); }
   return vec4u(
     pack2x16snorm(oct_encode(gi_surface_normal)),
     pack4x8unorm(vec4f(gi_surface_weight, gi_surface_roughness)),
     pack_shared_exponent(gi_surface_reflected),
-    0u,
+    pack4x8unorm(vec4f(gi_surface_albedo, 0.0)),
   );
 }
 """;
