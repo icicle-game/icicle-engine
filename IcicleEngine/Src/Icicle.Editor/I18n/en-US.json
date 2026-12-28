@@ -1600,6 +1600,8 @@
     "fogMaxOpacity": "Fog Max Opacity",
     "fogScattering": "Fog Light Scattering",
     "fogAnisotropy": "Fog Scattering Anisotropy",
+    "volumetricFog": "Volumetric Fog",
+    "volumetricFogDistance": "Volumetric Fog Distance",
     "vignetteIntensity": "Vignette Intensity",
     "vignetteSmoothness": "Vignette Smoothness",
     "autoExposure": "Auto Exposure",

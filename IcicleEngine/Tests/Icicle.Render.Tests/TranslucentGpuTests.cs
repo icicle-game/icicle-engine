@@ -902,7 +902,8 @@ public sealed class TranslucentGpuTests
     [InlineData("linear")]
     [InlineData("exp2")]
     [InlineData("height")]
-    public async Task ParticlesFadeIntoDistanceFogLikeTranslucentMeshes(string fogMode)
+    [InlineData("height", true)]
+    public async Task ParticlesFadeIntoDistanceFogLikeTranslucentMeshes(string fogMode, bool volumetric = false)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
@@ -967,7 +968,7 @@ public sealed class TranslucentGpuTests
             ComponentInit Post(string mode) => LightingComponents.PostProcess.Init(
                 ("tonemap", "none"), ("exposure", 0f), ("fogMode", mode), ("fogColor", new[] { 0.1f, 0.2f, 0.8f }),
                 ("fogStart", 5f), ("fogEnd", 35f), ("fogDensity", 0.06f),
-                ("fogScattering", 0.2f), ("fogAnisotropy", 0f));
+                ("fogScattering", 0.2f), ("fogAnisotropy", 0f), ("volumetricFog", volumetric ? 1u : 0u));
             var post = app.World.Spawn(Post("none"));
             app.World.Spawn(
                 CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 5f })),

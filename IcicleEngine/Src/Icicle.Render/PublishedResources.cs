@@ -16,6 +16,7 @@ public static class PublishedResources
     public const string SceneDepth = "icicle.sceneDepth";
     public const string SceneNormal = "icicle.sceneNormal";
     public const string SceneAo = "icicle.sceneAo";
+    public const string FogVolume = "icicle.fogVolume";
     public const string SceneId = "icicle.sceneId";
     public const string Hzb = "icicle.hzb";
     public const string VisBuffer = "icicle.visBuffer";

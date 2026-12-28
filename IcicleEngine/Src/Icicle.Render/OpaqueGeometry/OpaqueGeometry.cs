@@ -4,6 +4,8 @@ using Icicle.Gpu;
 using Icicle.Render.Cull;
 using Icicle.Render.Deform;
 using Icicle.Render.Extract;
+using Icicle.Render.Features;
+using Icicle.Render.Fog;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Gi;
 using Icicle.Render.Materials;
@@ -136,7 +138,7 @@ public sealed class OpaqueGeometry : IDisposable
             return reads;
         }
 
-        public IGpuBindGroup Bind(IGpuDevice device, IGpuBindGroupLayout layout, IPassResources r)
+        public IGpuBindGroup Bind(IGpuDevice device, IGpuBindGroupLayout layout, IPassResources r, params ReadOnlySpan<GpuBindGroupEntry> more)
         {
             List<GpuBindGroupEntry> entries =
             [
@@ -147,6 +149,7 @@ public sealed class OpaqueGeometry : IDisposable
                 GpuBindGroupEntry.FromBuffer(4, r.Buffer(Visible)),
             ];
             if (Bucket is { } bucket) entries.Add(GpuBindGroupEntry.FromBuffer(5, r.Buffer(bucket), 0, 16));
+            entries.AddRange(more);
             return r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor { Layout = layout, Entries = entries }));
         }
     }
@@ -185,6 +188,8 @@ public sealed class OpaqueGeometry : IDisposable
     private readonly SunShadow _sunShadow;
     private readonly DdgiBindResources _gi;
     private readonly IGpuPipelineLayout _shadedLayout;
+    private readonly IGpuBindGroupLayout _transparentDrawLayout;
+    private readonly IGpuPipelineLayout _transparentLayout;
     private readonly ClusterCuller _culler;
     private readonly ConditionalWeakTable<ViewContext, CulledView> _culled = new();
     private readonly Dictionary<string, BucketDraw> _drawn;
@@ -289,11 +294,22 @@ public sealed class OpaqueGeometry : IDisposable
             Label = $"{path.Name}.draw",
             Entries = drawEntries,
         });
+        _transparentDrawLayout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
+        {
+            Label = $"{path.Name}.transparentDraw",
+            Entries =
+            [
+                .. drawEntries,
+                new() { Binding = 6, Visibility = GpuShaderStage.Fragment, Texture = new GpuTextureBindingLayout { SampleType = GpuTextureSampleType.Float, ViewDimension = GpuTextureViewDimension.D2Array } },
+                new() { Binding = 7, Visibility = GpuShaderStage.Fragment, Sampler = new GpuSamplerBindingLayout { Type = GpuSamplerBindingType.Filtering } },
+            ],
+        });
         _sunShadow = new SunShadow(_session, $"{path.Name}.shadow", path.ShadowStages);
         _gi = DdgiBinding.GetResources(_session);
         ShadingLayouts = [_pages.Layout, _sunShadow.Layout, _gi.Layout];
         RasterLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_drawLayout, _pages.Layout] });
         _shadedLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_drawLayout, _pages.Layout, _sunShadow.Layout, _gi.Layout] });
+        _transparentLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_transparentDrawLayout, _pages.Layout, _sunShadow.Layout, _gi.Layout] });
 
         _culler = new ClusterCuller(
             _session,
@@ -452,7 +468,7 @@ public sealed class OpaqueGeometry : IDisposable
                 new RenderPipelineState
                 {
                     Label = key,
-                    Layout = IsShaded(spec.PassId) ? _shadedLayout : RasterLayout,
+                    Layout = isTransparent ? _transparentLayout : IsShaded(spec.PassId) ? _shadedLayout : RasterLayout,
                     Vertex = new VertexStageState { EntryPoint = "vs" },
                     Fragment = new FragmentStageState { EntryPoint = reactive ? "fs_reactive" : "fs", Targets = targets },
                     Primitive = new GpuPrimitiveState
@@ -678,6 +694,7 @@ public sealed class OpaqueGeometry : IDisposable
         if (_frame.Sky is { Mode: SkyMode.Hdri, ResolvedEnvMap: not null } sky)
             (envRotSin, envRotCos) = MathF.SinCos(sky.EnvRotation);
         var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;
+        var post = postDisabled ? null : _frame.PostProcess;
         var uniforms = graph.UploadBuffer(
             PublishedResources.View,
             ViewUniform.Pack(
@@ -692,7 +709,8 @@ public sealed class OpaqueGeometry : IDisposable
                 envIntensity: envIntensity,
                 envRotCos: envRotCos,
                 envRotSin: envRotSin,
-                postProcess: postDisabled ? null : _frame.PostProcess));
+                postProcess: post,
+                fogVolumeRange: VolumetricFog.RangeOf(_session, view, post, GetViewMode(view.Id))));
 
         var lightsSrc = _frame.Lights ?? SceneLightingResources.EmptyLightsBuffer;
         if (!ReferenceEquals(lightsSrc, _sharedLights.LastRef))
@@ -1152,8 +1170,10 @@ public sealed class OpaqueGeometry : IDisposable
             graph.UploadBuffer("icicle.transparentVisible", _picked.Visible),
             _zeroBucket is not null ? graph.ImportBuffer($"{passName}.zeroBucket", _zeroBucket) : null);
         var shading = ShadingOf(graph, context, TransparentPass, images);
+        var froxels = VolumetricFog.Froxels(graph, _session);
         var reads = inputs.Reads();
         reads.AddRange(shading.Reads);
+        reads.Add(froxels.Access!.Value);
 
         var device = _session.Device;
         graph.RasterPass(
@@ -1167,7 +1187,13 @@ public sealed class OpaqueGeometry : IDisposable
             },
             (enc, r) =>
             {
-                enc.SetBindGroup(0, inputs.Bind(device, _drawLayout, r), inputs.Bucket is null ? [] : [0u]);
+                var group = inputs.Bind(
+                    device,
+                    _transparentDrawLayout,
+                    r,
+                    froxels.Entry(r, 6),
+                    GpuBindGroupEntry.FromSampler(7, CompositeFeature.LinearSampler(_session)));
+                enc.SetBindGroup(0, group, inputs.Bucket is null ? [] : [0u]);
                 shading.Bind(enc, r);
                 PickedDraws.Draw(enc, r, runs);
             });
@@ -1211,6 +1237,8 @@ public sealed class OpaqueGeometry : IDisposable
         _localShadowRasterLayout?.Dispose();
         RasterLayout.Dispose();
         _shadedLayout.Dispose();
+        _transparentDrawLayout.Dispose();
+        _transparentLayout.Dispose();
     }
 }
 

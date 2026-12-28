@@ -90,6 +90,8 @@ public static class LightingComponents
             ("fogMaxOpacity", FieldSchema.F32.Default(1f).Bounds(0, 1).Animatable()),
             ("fogScattering", FieldSchema.F32.Default(1f).Bounds(0, 10).Animatable()),
             ("fogAnisotropy", FieldSchema.F32.Default(0.2f).Bounds(-0.9, 0.9)),
+            ("volumetricFog", FieldSchema.U32.Default(0u)),
+            ("volumetricFogDistance", FieldSchema.F32.Default(64f).Bounds(1, 1000)),
             ("vignetteIntensity", FieldSchema.F32.Default(0f).Bounds(0, 1).Animatable()),
             ("vignetteSmoothness", FieldSchema.F32.Default(0.5f).Bounds(0.01, 1)),
             ("autoExposure", FieldSchema.U32.Default(0u)),

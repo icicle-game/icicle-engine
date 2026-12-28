@@ -404,7 +404,7 @@ struct Outline {
 
     private const string TransparentImportsWesl = """
 import icicle_draw::{view, instances, picked_vertex, surface_input, sun_shadow, Varyings};
-import icicle_view::in_fog;
+import icicle_view::{in_fog, fog_volume_before};
 import icicle_draw::surface_light::{light_surface, sun_light};
 import icicle_draw::view_mode::{mode_unlit, mode_lighting, neutral_lit};
 import icicle_material_table::header;
@@ -413,6 +413,9 @@ import icicle::gi::{set_hemisphere, lightmap_has_direct};
 """;
 
     private const string TransparentBodyWesl = Shade + """
+
+@group(0) @binding(6) var fog_volume: texture_2d_array<f32>;
+@group(0) @binding(7) var fog_sampler: sampler;
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
   return picked_vertex(v, i, view.clip_from_world);
@@ -448,7 +451,7 @@ fn shade_transparent(in: Varyings, front: bool) -> vec4f {
     a = saturate(c.a);
     rgb = select(c.rgb * a, c.rgb, model_resolve_premultiplied);
   }
-  rgb = in_fog(view, max(rgb, vec3f(0.0)), a, in.world, h.additive);
+  rgb = in_fog(view, fog_volume_before(view, fog_volume, fog_sampler, in.world), max(rgb, vec3f(0.0)), a, in.world, h.additive);
   return vec4f(max(rgb, vec3f(0.0)), select(a, 0.0, h.additive));
 }
 

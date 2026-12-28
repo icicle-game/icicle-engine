@@ -1600,6 +1600,8 @@
     "fogMaxOpacity": "雾最大不透明度",
     "fogScattering": "雾的光散射",
     "fogAnisotropy": "雾散射各向异性",
+    "volumetricFog": "体积雾",
+    "volumetricFogDistance": "体积雾距离",
     "vignetteIntensity": "暗角强度",
     "vignetteSmoothness": "暗角平滑度",
     "autoExposure": "自动曝光",

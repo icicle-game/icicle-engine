@@ -58,11 +58,19 @@ fn cascade_shadow(
 }
 
 // The fog in front of a premultiplied color. Additive light has nothing behind it to take the light of the fog, so it fades to black.
-fn in_fog(view: View, rgb: vec3f, alpha: f32, world: vec3f, additive: bool) -> vec3f {
+fn in_fog(view: View, in_volume: vec4f, rgb: vec3f, alpha: f32, world: vec3f, additive: bool) -> vec3f {
   if (view.fog.mode == fog_none) { return rgb; }
   let ray = fog_ray(view.fog, view.camera.y, world - view.camera.xyz);
-  let fog = fog_along(view.fog, ray, view.sun_direction.xyz, view.sun_color.rgb);
+  let fog = fog_before(view.fog, in_volume, ray, view.sun_direction.xyz, view.sun_color.rgb);
   return rgb * (1.0 - fog.a) + select(fog.rgb * alpha, vec3f(0.0), additive);
+}
+
+// What the View's froxels hold in front of a point: the `in_volume` of `in_fog`.
+fn fog_volume_before(view: View, volume: texture_2d_array<f32>, smp: sampler, world: vec3f) -> vec4f {
+  if (view.fog.volume_range == 0.0) { return vec4f(0.0); }
+  let clip = view.clip_from_world * vec4f(world, 1.0);
+  let uv = clip.xy / max(clip.w, 1e-4) * vec2f(0.5, -0.5) + 0.5;
+  return fog_in_volume(view.fog, volume, smp, uv, fog_ray(view.fog, view.camera.y, world - view.camera.xyz).dist);
 }
 """,
         });
@@ -96,7 +104,8 @@ fn in_fog(view: View, rgb: vec3f, alpha: f32, world: vec3f, additive: bool) -> v
         float envIntensity = 0f,
         float envRotCos = 1f,
         float envRotSin = 0f,
-        PostProcessSettings? postProcess = null)
+        PostProcessSettings? postProcess = null,
+        float fogVolumeRange = 0f)
     {
         var bytes = new byte[Bytes];
         var f32 = MemoryMarshal.Cast<byte, float>(bytes);
@@ -143,7 +152,7 @@ fn in_fog(view: View, rgb: vec3f, alpha: f32, world: vec3f, additive: bool) -> v
         f32[82] = envRotCos;
         f32[83] = envRotSin;
 
-        MemoryMarshal.Write(MemoryMarshal.AsBytes(f32[FogAt..]), FogUniform.Of(view, postProcess));
+        MemoryMarshal.Write(MemoryMarshal.AsBytes(f32[FogAt..]), FogUniform.Of(view, postProcess, fogVolumeRange));
 
         return bytes;
     }

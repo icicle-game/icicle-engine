@@ -1,6 +1,8 @@
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
 using Icicle.Render.Extract;
+using Icicle.Render.Features;
+using Icicle.Render.Fog;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Gi;
 using Icicle.Render.Materials;
@@ -67,7 +69,7 @@ public sealed class ParticleRenderer : IDisposable
           pcg_hash, sample_size_curve, sample_color_curve, transform_point, transform_vector
         };
         import icicle_texture::sample;
-        import icicle_view::{View, cascade_shadow, in_fog};
+        import icicle_view::{View, cascade_shadow, in_fog, fog_volume_before};
         import icicle::gi::{set_hemisphere, set_volume_gi_context, irradiance};
 
         struct ParticleViewUniform {
@@ -104,6 +106,8 @@ public sealed class ParticleRenderer : IDisposable
         @group(0) @binding(8) var shadow_sampler: sampler_comparison;
         @group(0) @binding(9) var<storage, read> sort_entries: array<SortEntry>;
         @group(0) @binding(10) var<uniform> scene_view: View;
+        @group(0) @binding(11) var fog_volume: texture_2d_array<f32>;
+        @group(0) @binding(12) var fog_sampler: sampler;
 
         @group(2) @binding(0) var<uniform> draw_em: EmitterDrawUniform;
 
@@ -115,6 +119,12 @@ public sealed class ParticleRenderer : IDisposable
           @location(3) color: vec4f,
           @location(4) quad_uv: vec2f,
           @location(5) @interpolate(flat) emitter_index: u32,
+          // Looked up at the corners: the fragment stage has no sampled texture left.
+          @location(6) fog_in_volume: vec4f,
+        }
+
+        fn fog_before_corner(world: vec3f) -> vec4f {
+          return fog_volume_before(scene_view, fog_volume, fog_sampler, world);
         }
 
         fn resolve_particle_slot(particle_idx: u32) -> vec2u {
@@ -285,7 +295,7 @@ public sealed class ParticleRenderer : IDisposable
         fn shade_particle(in: Varyings, is_mesh: bool) -> vec4f {
           let c = particle_color(in, is_mesh);
           let additive = (u32(configs[in.emitter_index].render_params.w) & 3u) == 2u;
-          return vec4f(in_fog(scene_view, c.rgb, c.a, in.world, additive), c.a);
+          return vec4f(in_fog(scene_view, in.fog_in_volume, c.rgb, c.a, in.world, additive), c.a);
         }
 
         struct ParticleReactiveOut {
@@ -302,7 +312,7 @@ public sealed class ParticleRenderer : IDisposable
     private const string BillboardWesl = """
         import icicle_particles_render::{
           view, particles, configs, resolve_particle_slot, Varyings, flipbook_uv, shade_particle,
-          ParticleReactiveOut, particle_reactive_value
+          ParticleReactiveOut, particle_reactive_value, fog_before_corner
         };
         import icicle_particles_common::{
           PARTICLE_FLAG_LOCAL_SPACE, sample_size_curve, sample_color_curve, transform_point, transform_vector
@@ -362,6 +372,7 @@ public sealed class ParticleRenderer : IDisposable
           let wp = world_pos + axis_x * (c.x * half_w) + axis_y * (c.y * half_h);
           out.clip = view.clip_from_world * vec4f(wp, 1.0);
           out.world = wp;
+          out.fog_in_volume = fog_before_corner(wp);
           out.normal = normalize(view.camera_pos.xyz - wp);
           out.uv = flipbook_uv(cfg, q_uv, p.pos_age.w, p.vel_life.w, p.seed_ribbon);
           out.color = col;
@@ -383,7 +394,7 @@ public sealed class ParticleRenderer : IDisposable
     private const string RibbonWesl = """
         import icicle_particles_render::{
           view, particles, configs, counters, draw_em, Varyings, shade_particle,
-          ParticleReactiveOut, particle_reactive_value
+          ParticleReactiveOut, particle_reactive_value, fog_before_corner
         };
         import icicle_particles_common::{
           Particle, EmitterGpuConfig,
@@ -461,6 +472,7 @@ public sealed class ParticleRenderer : IDisposable
 
           out.clip = view.clip_from_world * vec4f(wp, 1.0);
           out.world = wp;
+          out.fog_in_volume = fog_before_corner(wp);
           out.normal = normalize(view.camera_pos.xyz - wp);
           out.uv = vec2f(uv_u, uv_v);
           out.color = col;
@@ -482,7 +494,7 @@ public sealed class ParticleRenderer : IDisposable
     private const string MeshWesl = """
         import icicle_particles_render::{
           view, particles, configs, draw_em, resolve_particle_slot, Varyings, flipbook_uv, shade_particle,
-          ParticleReactiveOut, particle_reactive_value
+          ParticleReactiveOut, particle_reactive_value, fog_before_corner
         };
         import icicle_particles_common::{
           PARTICLE_FLAG_LOCAL_SPACE, PARTICLE_FLAG_ALIGN_TO_VELOCITY,
@@ -554,6 +566,7 @@ public sealed class ParticleRenderer : IDisposable
           let wp = world_pos + r_pos * sz;
           out.clip = view.clip_from_world * vec4f(wp, 1.0);
           out.world = wp;
+          out.fog_in_volume = fog_before_corner(wp);
           out.normal = normalize(r_norm);
           out.uv = flipbook_uv(cfg, l_uv, p.pos_age.w, p.vel_life.w, p.seed_ribbon);
           out.color = col;
@@ -668,7 +681,9 @@ public sealed class ParticleRenderer : IDisposable
                 new() { Binding = 7, Visibility = GpuShaderStage.Fragment, Texture = new GpuTextureBindingLayout { SampleType = GpuTextureSampleType.Depth, ViewDimension = GpuTextureViewDimension.D2Array } },
                 new() { Binding = 8, Visibility = GpuShaderStage.Fragment, Sampler = new GpuSamplerBindingLayout { Type = GpuSamplerBindingType.Comparison } },
                 new() { Binding = 9, Visibility = GpuShaderStage.Vertex, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.ReadOnlyStorage } },
-                new() { Binding = 10, Visibility = GpuShaderStage.Fragment, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.Uniform } },
+                new() { Binding = 10, Visibility = GpuShaderStage.Vertex | GpuShaderStage.Fragment, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.Uniform } },
+                new() { Binding = 11, Visibility = GpuShaderStage.Vertex, Texture = new GpuTextureBindingLayout { SampleType = GpuTextureSampleType.Float, ViewDimension = GpuTextureViewDimension.D2Array } },
+                new() { Binding = 12, Visibility = GpuShaderStage.Vertex, Sampler = new GpuSamplerBindingLayout { Type = GpuSamplerBindingType.Filtering } },
             ],
         });
         _drawGroup2Layout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
@@ -1004,6 +1019,8 @@ public sealed class ParticleRenderer : IDisposable
         if (sceneDepth is { } hsd) reads.Add(GraphAccess.Read(hsd, GraphTextureUsage.Sampled));
         if (shadowMap is { } hsm) reads.Add(GraphAccess.Read(hsm, GraphTextureUsage.Sampled));
         if (sceneView is { } hsv) reads.Add(GraphAccess.Read(hsv, GraphBufferUsage.Uniform));
+        var froxels = VolumetricFog.Froxels(graph, _session);
+        reads.Add(froxels.Access!.Value);
         reads.AddRange(giBinding.Reads);
 
         graph.RasterPass(
@@ -1034,6 +1051,8 @@ public sealed class ParticleRenderer : IDisposable
                         GpuBindGroupEntry.FromSampler(8, _shadowCompare),
                         GpuBindGroupEntry.FromBuffer(9, sortRes is not null ? res.Buffer(sortRes.SortEntries) : _sorter.DummySortEntries),
                         GpuBindGroupEntry.FromBuffer(10, sceneView is { } sv ? res.Buffer(sv) : _dummyView),
+                        froxels.Entry(res, 11),
+                        GpuBindGroupEntry.FromSampler(12, CompositeFeature.LinearSampler(_session)),
                     ],
                 }));
                 var drawGroup2 = res.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor

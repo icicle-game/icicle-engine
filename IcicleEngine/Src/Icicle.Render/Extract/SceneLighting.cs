@@ -123,6 +123,8 @@ public sealed record PostProcessSettings() : SettingsRow(LightingComponents.Post
     private static readonly ColumnField<float> FogMaxOpacityField = LightingComponents.PostProcess.Schema.Column<float>("fogMaxOpacity");
     private static readonly ColumnField<float> FogScatteringField = LightingComponents.PostProcess.Schema.Column<float>("fogScattering");
     private static readonly ColumnField<float> FogAnisotropyField = LightingComponents.PostProcess.Schema.Column<float>("fogAnisotropy");
+    private static readonly ColumnField<uint> VolumetricFogField = LightingComponents.PostProcess.Schema.Column<uint>("volumetricFog");
+    private static readonly ColumnField<float> VolumetricFogDistanceField = LightingComponents.PostProcess.Schema.Column<float>("volumetricFogDistance");
     private static readonly ColumnField<float> VignetteIntensityField = LightingComponents.PostProcess.Schema.Column<float>("vignetteIntensity");
     private static readonly ColumnField<float> VignetteSmoothnessField = LightingComponents.PostProcess.Schema.Column<float>("vignetteSmoothness");
     private static readonly ColumnField<uint> AutoExposureField = LightingComponents.PostProcess.Schema.Column<uint>("autoExposure");
@@ -151,6 +153,8 @@ public sealed record PostProcessSettings() : SettingsRow(LightingComponents.Post
     public float FogMaxOpacity { get => Get(FogMaxOpacityField); init => Set(FogMaxOpacityField, value); }
     public float FogScattering { get => Get(FogScatteringField); init => Set(FogScatteringField, value); }
     public float FogAnisotropy { get => Get(FogAnisotropyField); init => Set(FogAnisotropyField, value); }
+    public bool VolumetricFog { get => Get(VolumetricFogField) != 0u; init => Set(VolumetricFogField, value ? 1u : 0u); }
+    public float VolumetricFogDistance { get => Get(VolumetricFogDistanceField); init => Set(VolumetricFogDistanceField, value); }
     public float VignetteIntensity { get => Get(VignetteIntensityField); init => Set(VignetteIntensityField, value); }
     public float VignetteSmoothness { get => Get(VignetteSmoothnessField); init => Set(VignetteSmoothnessField, value); }
     public bool AutoExposure { get => Get(AutoExposureField) != 0u; init => Set(AutoExposureField, value ? 1u : 0u); }

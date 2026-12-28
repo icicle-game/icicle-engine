@@ -6,6 +6,7 @@ using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Render.Features;
+using Icicle.Render.Fog;
 using Icicle.Render.Materials;
 using Icicle.Render.Textures;
 using Icicle.Render.Upscale;
@@ -914,6 +915,12 @@ public static partial class RenderPlugin
             RenderFeatureEntry.Define(
                 AoFeature.FeatureId,
                 static ctx => AoFeature.Create(
+                    ctx.Session,
+                    SceneLightingResources.FromWorld(ctx.World),
+                    viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit)),
+            RenderFeatureEntry.Define(
+                VolumetricFog.FeatureId,
+                static ctx => VolumetricFog.Create(
                     ctx.Session,
                     SceneLightingResources.FromWorld(ctx.World),
                     viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit)),

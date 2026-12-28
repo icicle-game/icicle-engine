@@ -35,6 +35,8 @@ struct SkyUniforms {
 
 @group(0) @binding(0) var<uniform> sky: SkyUniforms;
 @group(0) @binding(1) var scene_depth: texture_depth_2d;
+@group(0) @binding(2) var fog_volume: texture_2d_array<f32>;
+@group(0) @binding(3) var fog_sampler: sampler;
 
 fn sky_view_position(uv: vec2f, depth: f32) -> vec3f {
   let p = sky.inv_proj * vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
@@ -51,7 +53,8 @@ fn sky_fog(uv: vec2f, depth: f32) -> vec4f {
   var along = (sky.world_from_view * vec4f(seen, 0.0)).xyz;
   if (depth == 0.0) { along += sky_ray_dir(uv) * fog_sky_distance; }
   let ray = fog_ray(sky.fog, sky.world_from_view[3].y, along);
-  return fog_along(sky.fog, ray, sky.sun_direction.xyz, sky.sun_color.rgb);
+  let in_volume = fog_in_volume(sky.fog, fog_volume, fog_sampler, uv, ray.dist);
+  return fog_before(sky.fog, in_volume, ray, sky.sun_direction.xyz, sky.sun_color.rgb);
 }
 
 @fragment fn fs(in: Fullscreen) -> @location(0) vec4f {
@@ -170,6 +173,8 @@ fn sky_background(uv: vec2f) -> vec4f {
             [
                 new() { Binding = 0, Visibility = GpuShaderStage.Fragment, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.Uniform } },
                 new() { Binding = 1, Visibility = GpuShaderStage.Fragment, Texture = new GpuTextureBindingLayout { SampleType = GpuTextureSampleType.Depth, ViewDimension = GpuTextureViewDimension.D2 } },
+                new() { Binding = 2, Visibility = GpuShaderStage.Fragment, Texture = new GpuTextureBindingLayout { SampleType = GpuTextureSampleType.Float, ViewDimension = GpuTextureViewDimension.D2Array } },
+                new() { Binding = 3, Visibility = GpuShaderStage.Fragment, Sampler = new GpuSamplerBindingLayout { Type = GpuSamplerBindingType.Filtering } },
             ],
         });
         var pipeLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor
@@ -216,7 +221,8 @@ fn sky_background(uv: vec2f) -> vec4f {
                 var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;
                 var post = postDisabled ? null : frame.PostProcess;
                 var view = CameraView.FromContext(context);
-                var fog = FogUniform.Of(view, post);
+                var hasFroxels = graph.TryPublished<GraphTexture>(PublishedResources.FogVolume) is not null;
+                var fog = FogUniform.Of(view, post, hasFroxels ? post!.VolumetricFogDistance : 0f);
                 if (sky is null && fog.Mode == 0u) return;
 
                 var color = graph.TryPublished<GraphTexture>(PublishedResources.SceneColor);
@@ -299,6 +305,7 @@ fn sky_background(uv: vec2f) -> vec4f {
                 MemoryMarshal.Write(MemoryMarshal.AsBytes(data[fogAt..]), fog);
 
                 var uniforms = graph.UploadBuffer<float>("icicle.sky.uniforms", data);
+                var froxels = VolumetricFog.Froxels(graph, session);
 
                 if (useHdriPipeline && renderer is not null)
                 {
@@ -316,6 +323,7 @@ fn sky_background(uv: vec2f) -> vec4f {
                             [
                                 GraphAccess.Read(uniforms, GraphBufferUsage.Uniform),
                                 GraphAccess.Read(depthTex, GraphTextureUsage.Sampled),
+                                froxels.Access!.Value,
                                 GraphAccess.Read(tableBuf, GraphBufferUsage.Storage),
                             ],
                         },
@@ -332,6 +340,8 @@ fn sky_background(uv: vec2f) -> vec4f {
                                 [
                                     GpuBindGroupEntry.FromBuffer(0, r.Buffer(uniforms)),
                                     GpuBindGroupEntry.FromTextureView(1, r.TrackTransient(r.Texture(depthTex).CreateView())),
+                                    froxels.Entry(r, 2),
+                                    GpuBindGroupEntry.FromSampler(3, CompositeFeature.LinearSampler(session)),
                                 ],
                             })));
                             pass.SetBindGroup(1, pages.GetBindGroup(r.Buffer(tableBuf)));
@@ -362,6 +372,8 @@ fn sky_background(uv: vec2f) -> vec4f {
                     {
                         [0] = GraphAccess.Read(uniforms, GraphBufferUsage.Uniform),
                         [1] = GraphAccess.Read(depth.Value, GraphTextureUsage.Sampled),
+                        [2] = froxels,
+                        [3] = PassBinding.Of(CompositeFeature.LinearSampler(session)),
                     },
                 });
             });

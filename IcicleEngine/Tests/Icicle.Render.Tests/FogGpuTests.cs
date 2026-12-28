@@ -33,7 +33,7 @@ public sealed class FogGpuTests
         };
     }
 
-    /// <summary>A 64 × 64 view of 60° from <see cref="Eye"/> along -Z, with colors shown as they are.</summary>
+    /// <summary>A square view of 60° from <see cref="Eye"/> along -Z, with colors shown as they are.</summary>
     private sealed class Stage : IAsyncDisposable
     {
         public const int Size = 64;
@@ -57,7 +57,7 @@ public sealed class FogGpuTests
                 CameraComponents.Camera.Init(("path", path), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
         }
 
-        public static async Task<Stage> CreateAsync(string path, float? orthographicHeight = null)
+        public static async Task<Stage> CreateAsync(string path, float? orthographicHeight = null, int size = Size)
         {
             var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
             var host = new TestGpuHost(gpu);
@@ -65,7 +65,7 @@ public sealed class FogGpuTests
                 Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
                 Host: host));
             await app.StartAsync();
-            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = Size, ["height"] = Size });
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = size, ["height"] = size });
             return new Stage(gpu, host, app, path, orthographicHeight);
         }
 
@@ -79,6 +79,29 @@ public sealed class FogGpuTests
             App.World.Spawn(
                 CoreComponents.Transform.Init(("rotation", new[] { rotation.X, rotation.Y, rotation.Z, rotation.W })),
                 LightingComponents.DirectionalLight.Init(("intensity", intensity), ("castShadows", castShadows ? 1u : 0u)));
+        }
+
+        public void Lamp(Vector3 position, float intensity, float range, bool castShadows = false) =>
+            App.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { position.X, position.Y, position.Z })),
+                LightingComponents.PointLight.Init(("intensity", intensity), ("range", range), ("castShadows", castShadows ? 1u : 0u)));
+
+        /// <summary>A black box that takes no light and gives shadow.</summary>
+        public void Block(Vector3 center, Vector3 halfExtents)
+        {
+            var mesh = App.Assets.Create($"icicle.mesh:block_{center}", BakedMesh.FromMeshData(Primitives.CreateBox(halfExtents.X, halfExtents.Y, halfExtents.Z)));
+            var material = App.Assets.Create($"icicle.material:block_{center}", MaterialData.Create(
+                BuiltInShadingModels.Unlit,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorFactor"] = new JsonArray(0.0, 0.0, 0.0, 1.0) }));
+            App.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { center.X, center.Y, center.Z })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", mesh), ("material", material)));
+        }
+
+        public async Task<string[]> PassesAsync()
+        {
+            var snapshot = (JsonObject?)await CallRpcAsync(App, "render.graph_snapshot");
+            return [.. snapshot!["passes"]!.AsArray().Select(p => p!["id"]!.GetValue<string>())];
         }
 
         public void Sky(float[] color) =>
@@ -129,10 +152,10 @@ public sealed class FogGpuTests
     }
 
     /// <summary>The direction in the world a pixel of the <see cref="Stage"/> looks along.</summary>
-    private static Vector3 RayOf(int x, int y)
+    private static Vector3 RayOf(int x, int y, int size = Stage.Size)
     {
         var tan = MathF.Tan(MathF.PI / 6f);
-        return Vector3.Normalize(new(((x + 0.5f) / Stage.Size * 2f - 1f) * tan, (1f - (y + 0.5f) / Stage.Size * 2f) * tan, -1f));
+        return Vector3.Normalize(new(((x + 0.5f) / size * 2f - 1f) * tan, (1f - (y + 0.5f) / size * 2f) * tan, -1f));
     }
 
     private static double ToSrgbByte(double linear) =>
@@ -262,5 +285,119 @@ public sealed class FogGpuTests
             Assert.Equal(expected, Pixel(image, 3, y).X, 2.0);
             Assert.Equal(expected, Pixel(image, 60, y).X, 2.0);
         }
+    }
+
+    [Theory]
+    [InlineData(ForwardPlusRenderer.PathId)]
+    [InlineData(VisibilityBufferRenderer.PathId)]
+    public async Task VolumetricFogInOpenSunlightIsTheHeightFogNearAndFar(string path)
+    {
+        await using var stage = await Stage.CreateAsync(path);
+        stage.Sun(Vector3.Normalize(new(0.5f, 0.6f, -1f)), 2f);
+        stage.Sky([0.3f, 0.1f, 0f]);
+        // One wall ends inside the froxels, one lies past them, and the sky is above both.
+        stage.Panel(new(-6f, 0f, -10f), 12f, 12f, [0f, 0f, 0f, 1f]);
+        stage.Panel(new(20f, 0f, -40f), 40f, 24f, [0f, 0f, 0f, 1f]);
+
+        (string, object?)[] Fog(uint volumetric) =>
+        [
+            ("fogMode", "height"), ("fogColor", new[] { 0.05f, 0.1f, 0.2f }), ("fogDensity", 0.06f), ("fogHeight", 2f),
+            ("fogHeightFalloff", 0.2f), ("fogMaxOpacity", 0.9f), ("volumetricFog", volumetric), ("volumetricFogDistance", 20f),
+        ];
+        var plain = await stage.ShootAsync(Fog(0u));
+        Assert.DoesNotContain(await stage.PassesAsync(), id => id.Contains("volumetricFog", StringComparison.Ordinal));
+        var volumetric = await stage.ShootAsync(Fog(1u));
+        Assert.Contains(await stage.PassesAsync(), id => id.Contains("volumetricFog", StringComparison.Ordinal));
+
+        for (var y = 2; y < Stage.Size; y += 5)
+        {
+            for (var x = 2; x < Stage.Size; x += 5)
+            {
+                var (expected, actual) = (Pixel(plain, x, y), Pixel(volumetric, x, y));
+                Assert.True(Vector3.Abs(expected - actual) is { X: <= 2f, Y: <= 2f, Z: <= 2f }, $"[{path}] ({x}, {y}): height fog {expected}, volumetric {actual}.");
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(ForwardPlusRenderer.PathId)]
+    [InlineData(VisibilityBufferRenderer.PathId)]
+    public async Task FogInTheShadeOfARoofGetsNoSunlight(string path)
+    {
+        await using var stage = await Stage.CreateAsync(path);
+        stage.Sun(Vector3.UnitY, 3f, castShadows: true);
+        stage.Sky([0f, 0f, 0f]);
+        stage.Panel(new(0f, 3f, -30f), 80f, 60f, [0f, 0f, 0f, 1f]);
+        // The roof covers the left half of what the camera sees, from right above the eye on.
+        stage.Block(new(-20f, 25f, -15f), new(20f, 0.5f, 16f));
+
+        (string, object?)[] Fog(float scattering, uint volumetric) =>
+        [
+            ("fogMode", "height"), ("fogColor", new[] { 0.02f, 0.02f, 0.02f }), ("fogDensity", 0.05f), ("fogHeightFalloff", 0f),
+            ("fogScattering", scattering), ("fogAnisotropy", 0f), ("volumetricFog", volumetric),
+        ];
+        var unlit = await stage.ShootAsync(Fog(0f, 0u));
+        var lit = await stage.ShootAsync(Fog(1f, 0u));
+        var volumetric = await stage.ShootAsync(Fog(1f, 1u));
+
+        foreach (var y in new[] { 20, 32, 44 })
+        {
+            Assert.Equal(Pixel(unlit, 12, y).X, Pixel(volumetric, 12, y).X, 3.0);
+            Assert.Equal(Pixel(lit, 51, y).X, Pixel(volumetric, 51, y).X, 3.0);
+            Assert.True(Pixel(volumetric, 51, y).X - Pixel(volumetric, 12, y).X > 60f);
+        }
+    }
+
+    [Fact]
+    public async Task ALampLightsTheFogAroundItAndABlockShadesTheFogBehindIt()
+    {
+        const int size = 256;
+        await using var stage = await Stage.CreateAsync(ForwardPlusRenderer.PathId, size: size);
+        stage.Sun(Vector3.UnitY, 0f);
+        stage.Sky([0f, 0f, 0f]);
+        stage.Panel(new(0f, 3f, -30f), 80f, 60f, [0f, 0f, 0f, 1f]);
+        var lamp = new Vector3(1f, 4f, -10f);
+        const float intensity = 60f, range = 8f, density = 0.05f, g = 0.4f;
+        stage.Lamp(lamp, intensity, range, castShadows: true);
+
+        var image = await stage.ShootAsync(
+            ("fogMode", "height"), ("fogColor", new[] { 0f, 0f, 0f }), ("fogDensity", density), ("fogHeightFalloff", 0f),
+            ("fogAnisotropy", g), ("volumetricFog", 1u));
+
+        // What one scattering sends to the eye, summed in small steps along each ray.
+        double Expected(int x, int y)
+        {
+            var ray = RayOf(x, y, size);
+            var sum = 0.0;
+            const int steps = 20_000;
+            const double step = 30.0 / steps;
+            for (var i = 0; i < steps; i++)
+            {
+                var t = (i + 0.5) * step;
+                var toLamp = lamp - (Stage.Eye + ray * (float)t);
+                var distance = (double)toLamp.Length();
+                if (distance >= range) continue;
+                var window = 1.0 - Math.Pow(distance / range, 4.0);
+                var cos = Vector3.Dot(ray, Vector3.Normalize(toLamp));
+                var phase = (1.0 - g * g) / (4.0 * Math.PI * Math.Pow(1.0 + g * g - 2.0 * g * cos, 1.5));
+                sum += intensity * window * window / (distance * distance + 0.01) * phase * density * Math.Exp(-density * t) * step;
+            }
+            return ToSrgbByte(sum);
+        }
+        foreach (var (x, y) in new[] { (175, 105), (120, 100), (150, 160), (200, 60), (90, 140) })
+        {
+            var expected = Expected(x, y);
+            Assert.InRange(expected, 15.0, 250.0);
+            Assert.True(Math.Abs(expected - Pixel(image, x, y).X) <= 0.06 * expected + 2.0, $"({x}, {y}): expected {expected:F1}, got {Pixel(image, x, y).X}.");
+        }
+
+        // A block left of the lamp, close to it: the fog further left lies in its shadow, the fog to the right stays lit.
+        stage.Block(new(-1f, 4f, -10f), new(0.1f, 6f, 6f));
+        var blocked = await stage.ShootAsync(
+            ("fogMode", "height"), ("fogColor", new[] { 0f, 0f, 0f }), ("fogDensity", density), ("fogHeightFalloff", 0f),
+            ("fogAnisotropy", g), ("volumetricFog", 1u));
+        Assert.True(Pixel(image, 60, 105).X > 25f && Pixel(blocked, 60, 105).X < 0.6f * Pixel(image, 60, 105).X,
+            $"Behind the block the fog went from {Pixel(image, 60, 105).X} to {Pixel(blocked, 60, 105).X}.");
+        Assert.Equal(Pixel(image, 200, 60).X, Pixel(blocked, 200, 60).X, 3.0);
     }
 }
