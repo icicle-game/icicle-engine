@@ -687,7 +687,33 @@ public sealed class AudioRuntimeAndProtocolTests
         Write(1f);
         fake.Updated.Clear();
         app.Step(0.1);
-        Assert.Equal([1f, 1f, 1f], fake.Updated.Select(static u => u.Update.Gain));
+        // The voices of the bus that was silent: two of them play on "sfx".
+        Assert.Equal(Enumerable.Repeat(1f, bus == "sfx" ? 2 : 3), fake.Updated.Select(static u => u.Update.Gain));
+    }
+
+    [Fact]
+    public async Task AVoiceThatPlaysOnAsItIsNeedsNoUpdate()
+    {
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 48_000) });
+        var fake = new FakeAudioBackend();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [new PluginDefinition("test.files", register: [mem]), TransformPlugin.Instance, AudioPlugin.Instance, InspectionPlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var clip = app.Assets.Load("icicle.audio:a.wav");
+        await app.Assets.SettledAsync();
+        var source = app.World.Spawn(AudioComponents.AudioSource.Init(("clip", clip), ("flags", (uint)(AudioSourceFlags.Loop | AudioSourceFlags.Autoplay))));
+        await client.CallAsync("audio.play", new JsonObject { ["clip"] = "icicle.audio:a.wav", ["loop"] = true });
+        for (var i = 0; i < 5; i++) app.Step(0.01);
+        fake.Updated.Clear();
+
+        app.Step(0.01);
+        Assert.Empty(fake.Updated);
+
+        app.World.Insert(source, AudioComponents.AudioSource.Init(("clip", clip), ("gain", 0.5f), ("state", "playing"), ("flags", (uint)AudioSourceFlags.Loop)));
+        for (var i = 0; i < 3; i++) app.Step(0.01);
+        Assert.Equal([0.5f], fake.Updated.Select(static u => u.Update.Gain));
     }
 
     [Fact]

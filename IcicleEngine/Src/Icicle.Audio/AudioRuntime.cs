@@ -33,6 +33,8 @@ public sealed class AudioRuntime : IDisposable
         public int VoiceId { get; } = voiceId;
         public uint ClipHandle { get; set; }
         public bool PlayingOnBackend { get; set; }
+        /// <summary>The last update of the voice that plays. The same one again is not sent: on the web each is a message to the page.</summary>
+        public AudioVoiceUpdate? Told { get; set; }
     }
 
     private sealed class TransientVoiceRecord(
@@ -55,6 +57,8 @@ public sealed class AudioRuntime : IDisposable
         public bool Loop { get; } = loop;
         public float Time { get; set; } = time;
         public bool StartedOnBackend { get; set; } = startedOnBackend;
+        /// <inheritdoc cref="EntityVoiceRecord.Told"/>
+        public AudioVoiceUpdate? Told { get; set; }
     }
 
     private readonly record struct ListenerCandidate(
@@ -485,6 +489,7 @@ public sealed class AudioRuntime : IDisposable
                             rolloff);
                         _backend.PlayVoice(rec.VoiceId, in voiceParams);
                         rec.PlayingOnBackend = true;
+                        rec.Told = null;
                     }
                     else
                     {
@@ -497,7 +502,9 @@ public sealed class AudioRuntime : IDisposable
                             refDist,
                             maxDist,
                             rolloff);
+                        if (rec.Told == voiceUpdate) continue;
                         _backend.UpdateVoice(rec.VoiceId, in voiceUpdate);
+                        rec.Told = voiceUpdate;
                     }
                 }
             });
@@ -553,11 +560,13 @@ public sealed class AudioRuntime : IDisposable
                     Spatial: false);
                 _backend.PlayVoice(id, in voiceParams);
                 v.StartedOnBackend = true;
+                v.Told = null;
             }
             else
             {
                 var voiceUpdate = new AudioVoiceUpdate(voiceGain, v.Pitch, v.Loop, Spatial: false);
-                _backend.UpdateVoice(id, in voiceUpdate);
+                if (v.Told != voiceUpdate) _backend.UpdateVoice(id, in voiceUpdate);
+                v.Told = voiceUpdate;
             }
 
             if (clip.Duration > 0.0)

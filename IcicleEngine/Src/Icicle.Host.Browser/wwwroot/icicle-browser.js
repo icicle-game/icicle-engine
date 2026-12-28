@@ -2166,7 +2166,8 @@ function createAudioOutput(decoded, statusChanged) {
   let closed = false;
   const sounds = new Map(); // data -> { buffer }: undefined while it is being decoded, null when there is nothing to play
   const voices = new Map();
-  const waiting = new Map(); // voice id -> { sound, params }: started, but its data is still being decoded
+  // voice id -> { sound, params, at, since }: started, but its data is still being decoded. It was `at` seconds in at `since`.
+  const waiting = new Map();
 
   function status() {
     if (!ctx) return { state: typeof globalThis.AudioContext === "function" ? "suspended" : "headless", sampleRate: 48000 };
@@ -2206,9 +2207,11 @@ function createAudioOutput(decoded, statusChanged) {
     } catch {}
   }
 
+  const rateOf = (params) => Math.max(0.01, params.pitch);
+
   function applyVoice(voice, params) {
     voice.gain.gain.value = Math.max(0, params.gain);
-    voice.source.playbackRate.value = Math.max(0.01, params.pitch);
+    voice.source.playbackRate.value = rateOf(params);
     voice.source.loop = params.loop;
     if (params.spatial !== Boolean(voice.panner)) {
       voice.gain.disconnect();
@@ -2229,14 +2232,20 @@ function createAudioOutput(decoded, statusChanged) {
     }
   }
 
-  function startVoice(voiceId, params, buffer) {
+  function startVoice(voiceId, params, buffer, offset) {
     const voice = { source: ctx.createBufferSource(), gain: ctx.createGain(), panner: undefined };
     voice.source.buffer = buffer;
     voice.source.connect(voice.gain);
     voice.gain.connect(masterGain);
     applyVoice(voice, params);
     voices.set(voiceId, voice);
-    voice.source.start(0, Math.max(0, params.offset));
+    voice.source.start(0, Math.max(0, offset));
+  }
+
+  // The game counts a voice's time from when it asked for it, whether or not there is sound yet.
+  function advance(waiter) {
+    waiter.at += (ctx.currentTime - waiter.since) * rateOf(waiter.params);
+    waiter.since = ctx.currentTime;
   }
 
   let background = false;
@@ -2265,7 +2274,10 @@ function createAudioOutput(decoded, statusChanged) {
         for (const [voiceId, voice] of [...waiting]) {
           if (voice.sound !== sound) continue;
           waiting.delete(voiceId);
-          if (buffer) startVoice(voiceId, voice.params, buffer);
+          if (!buffer) continue;
+          advance(voice);
+          if (voice.params.loop) startVoice(voiceId, voice.params, buffer, voice.at % buffer.duration);
+          else if (voice.at < buffer.duration) startVoice(voiceId, voice.params, buffer, voice.at);
         }
       };
       const audio = ensureContext();
@@ -2279,14 +2291,17 @@ function createAudioOutput(decoded, statusChanged) {
       stopVoice(voiceId);
       const sound = sounds.get(data);
       if (!sound) return;
-      if (sound.buffer) startVoice(voiceId, params, sound.buffer);
-      else if (sound.buffer === undefined) waiting.set(voiceId, { sound, params });
+      if (sound.buffer) startVoice(voiceId, params, sound.buffer, params.offset);
+      else if (sound.buffer === undefined) waiting.set(voiceId, { sound, params, at: params.offset, since: ctx.currentTime });
     },
     updateVoice(voiceId, params) {
       const voice = voices.get(voiceId);
       const waiter = waiting.get(voiceId);
       if (voice) applyVoice(voice, params);
-      else if (waiter) Object.assign(waiter.params, params);
+      else if (waiter) {
+        advance(waiter);
+        Object.assign(waiter.params, params);
+      }
     },
     stopVoice,
     setListener(pose) {

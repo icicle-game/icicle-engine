@@ -199,6 +199,23 @@ public abstract class BrowserAudioContractTests : HostAudioContractTests, IDispo
         Assert.Equal(3f, Assert.Single(Playing()).Rate);
     }
 
+    // One second of sound that the game started at 0.25 s, half a second before its data was decoded.
+    [Theory]
+    [InlineData(1f, 1f, false, new[] { 0.75 })]
+    [InlineData(3f, 3f, true, new[] { 0.75 })]
+    [InlineData(2f, 2f, false, new double[0])]
+    [InlineData(1f, 0.5f, false, new[] { 0.625 })]
+    public void AVoiceWhoseClipWasStillDecodingStartsWhereTheGameHasGotTo(float pitch, float later, bool loop, double[] offsets)
+    {
+        Audio.LoadClip(1, Wav(48000), AudioFormat.Wav);
+        Audio.PlayVoice(10, new AudioVoiceParams(1, 1f, pitch, loop, 0.25f, false));
+        _node.Page("audio.pass(0.25)");
+        Audio.UpdateVoice(10, new AudioVoiceUpdate(1f, later, loop, false));
+        _node.Page("audio.pass(0.25)");
+        Settle();
+        Assert.Equal(offsets, Numbers("return audio.offsets()"));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -209,6 +209,7 @@ function makeAudio() {
   // Decodes finish only when asked to, the latest first: a browser promises no order between two of them.
   const live = new Set(), decodes = [], gains = [];
   let first = { state: "running", sampleRate: 48000 };
+  let time = 0; // of every context: it stands still until a test passes some
   const listener = Object.fromEntries(["position", "forward", "up"].flatMap((v) => ["X", "Y", "Z"].map((axis) => [v + axis, new Param()])));
   class Node {
     constructor(kind) { this.kind = kind; }
@@ -217,14 +218,17 @@ function makeAudio() {
   }
   class Source extends Node {
     playbackRate = new Param();
-    start() { live.add(this); }
+    start(when, offset) { this.offset = offset; live.add(this); }
     stop() { live.delete(this); }
   }
   const pathOf = (node) => !node ? [] : [
     node.kind === "panner" ? `panner(${node.positionX.value},${node.positionY.value},${node.positionZ.value})` : node.kind, ...pathOf(node.out)];
   return {
+    pass: (seconds) => { time += seconds; },
+    offsets: () => [...live].map((s) => s.offset),
     startsAs: (state, sampleRate) => { first = { state, sampleRate }; },
     Context: class {
+      get currentTime() { return time; }
       state = first.state; sampleRate = first.sampleRate; listener = listener; destination = new Node("destination");
       createGain() {
         const node = Object.assign(new Node("gain"), { gain: new Param() });
@@ -236,7 +240,7 @@ function makeAudio() {
       decodeAudioData(data) {
         const isAudio = Buffer.from(data).toString("latin1", 0, 4) === "RIFF";
         return new Promise((resolve, reject) => decodes.push(() =>
-          isAudio ? resolve({ bytes: data.byteLength }) : reject(new DOMException("Unable to decode audio data", "EncodingError"))));
+          isAudio ? resolve({ bytes: data.byteLength, duration: (data.byteLength - 44) / 96000 }) : reject(new DOMException("Unable to decode audio data", "EncodingError"))));
       }
       async #turn(state) {
         await undefined;
