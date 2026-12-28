@@ -1230,7 +1230,7 @@ public sealed partial class AssetsPanel : IEditorPanel
         _file.Save();
         Invalidate();
         if (!held || items is null) return;
-        s!.Focus(items.Id);
+        s!.Focus(items.Id, s.State.Modality);
         var shown = Entries();
         var next = shown.FirstOrDefault(e => (left + "/").StartsWith(e.Path + "/", StringComparison.Ordinal)) ??
                    (shown.Count > 0 ? shown[0] : null);

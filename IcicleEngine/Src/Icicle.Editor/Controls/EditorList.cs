@@ -241,7 +241,7 @@ public sealed class EditorList<T> where T : notnull
         if (at < 0 || laid.Box.Node.Virtual is null) return laid.Build.Number > target.After;
         if (target.Focus)
         {
-            laid.Surface.FocusIndex(laid.Box.Id, at);
+            laid.Surface.FocusIndex(laid.Box.Id, at, laid.Surface.State.Modality);
             return true;
         }
         laid.Surface.Tree.ScrollToIndex(laid.Box.Id, at, UiScrollAlign.Center);

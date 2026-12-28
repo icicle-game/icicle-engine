@@ -780,6 +780,40 @@ public sealed class AssetsPanelTests
         await rig.SettleAsync();
     }
 
+    [Fact]
+    public async Task AFolderOpenedWithThePointerShowsNoTooltipOfTheFileThatGetsTheFocus()
+    {
+        await using var rig = new RealAppRig(new Dictionary<string, string> { ["assets/a.material"] = Wood, ["assets/b.txt"] = "", ["assets/c.txt"] = "" });
+        var panel = new AssetsPanel(new AssetsPanelOptions(
+            Main: rig.Main,
+            Assets: rig.Assets,
+            Messages: () => MessageCatalog.EnUs,
+            Surface: () => rig.Surface,
+            Menus: rig.Menus,
+            Rebuild: () => { },
+            RequestFrame: () => { },
+            Toast: rig.Services.Toast,
+            Can: _ => true,
+            ProjectName: () => "Demo",
+            ImportFiles: (_, _) => Task.CompletedTask,
+            Store: () => new CorePanelTestHarness.MemoryLayoutStore()));
+        await rig.StartAsync();
+        rig.Show((PanelIds.Assets, panel));
+        await rig.SettleAsync();
+
+        rig.Click("asset:assets");
+        rig.Click("asset:assets");
+        await rig.SettleAsync();
+
+        Assert.Equal("assets", panel.State().Folder);
+        Assert.Contains("asset:assets/a.material", rig.Surface!.State.FocusedId, StringComparison.Ordinal);
+        Assert.Null(rig.Surface.State.TooltipId);
+
+        // From the keyboard the focus is all that tells where one is.
+        rig.Key("ArrowRight");
+        Assert.Contains("asset:assets/b.txt", rig.Surface.State.TooltipId, StringComparison.Ordinal);
+    }
+
     private const string Wall = "assets/wall.material";
 
     [Fact]

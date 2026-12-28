@@ -183,7 +183,7 @@ public sealed class UiSurface
     private string _clipboard = string.Empty;
     private string _lastCursor = string.Empty;
     private bool _altAlone;
-    private (string List, int Index)? _pendingIndex;
+    private (string List, int Index, UiInputModality Modality)? _pendingIndex;
     private string _typed = string.Empty;
     private double _typedAt = double.NegativeInfinity;
     private ((double X, double Y) Apex, string Submenu)? _safe;
@@ -579,23 +579,23 @@ public sealed class UiSurface
     }
 
     /// <summary>Scrolls an item of a virtual list or grid into view and focuses it, once it is built.</summary>
-    public void FocusIndex(string listId, int index)
+    public void FocusIndex(string listId, int index, UiInputModality modality = UiInputModality.Keyboard)
     {
         ArgumentNullException.ThrowIfNull(listId);
         if (Tree.FindLayout(listId) is not { Node.Virtual.Count: > 0 and var count } list) return;
         var at = Math.Clamp(index, 0, count - 1);
         Tree.ScrollToIndex(listId, at);
-        _pendingIndex = (listId, at);
+        _pendingIndex = (listId, at, modality);
         FocusPending(list);
     }
 
     private void FocusPending(LaidOutUiNode list)
     {
-        var index = _pendingIndex!.Value.Index;
+        var (_, index, modality) = _pendingIndex!.Value;
         var item = Tree.VirtualItem(list, index);
         // Waits for the item to be built, unless the list has become too short for it.
         if (item is not null || index >= (list.Node.Virtual?.Count ?? 0)) _pendingIndex = null;
-        if (item is not null) SetFocus(item, UiInputModality.Keyboard);
+        if (item is not null) SetFocus(item, modality);
     }
 
     // The item of a virtual list that has the focus, or gets it once it is built.
