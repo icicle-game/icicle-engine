@@ -144,7 +144,7 @@ public sealed partial class WorldOpBatch
                     continue;
                 }
                 if (!has) throw IcicleError.Conflict($"{path}.{cid}", "expected component to be present");
-                var actual = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), static t => ValueCodec.EncodeEntityId(t));
+                var actual = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), ValueCodec.EncodeEntityId, e);
                 if (!MatchesExpected(world, c.Schema, ResolveRefs(c.Schema, expVal), actual, restore, partial))
                     throw IcicleError.Conflict($"{path}.{cid}", "does not match expected value");
             }
@@ -252,7 +252,7 @@ public sealed partial class WorldOpBatch
                             {
                                 if (!world.LocateOrThrow(e).Archetype.Has(c))
                                     throw IcicleError.InvalidParams(path, $"Entity {e} does not have \"{cid}\"");
-                                var current = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), ValueCodec.EncodeEntityId);
+                                var current = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), ValueCodec.EncodeEntityId, e);
                                 value = SceneOverrides.MergePatchWithIndexedArrays(current?.DeepClone(), cVal);
                             }
                             var decoded = DecodeValue(c, value, path, restore);
@@ -610,7 +610,7 @@ public sealed partial class WorldOpBatch
         {
             if (!ValueCodec.IsRestorable(c)) continue;
             values[c.Id] = _world.LocateOrThrow(entity).Archetype.Has(c)
-                ? ValueCodec.EncodeComponent(_world, c, _world.GetRaw(entity, c), t => NameOf(_world, t))
+                ? ValueCodec.EncodeComponent(_world, c, _world.GetRaw(entity, c), t => NameOf(_world, t), entity)
                 : null;
             RecordEntityFields(ref fields, c);
         }
@@ -815,7 +815,7 @@ public sealed partial class WorldOpBatch
             else if (ValueCodec.IsRestorable(c))
             {
                 present[c.Id] = ValueCodec.EncodeComponent(world, c, world.GetRaw(entity, c),
-                    t => renamed && t == entity ? ValueCodec.EncodeEntityId(t) : NameOf(world, t));
+                    t => renamed && t == entity ? ValueCodec.EncodeEntityId(t) : NameOf(world, t), entity);
             }
         }
         // Removing a dependency first would leave it required by its dependents.
@@ -887,7 +887,7 @@ public sealed partial class WorldOpBatch
                     }
                     if (restore && !target.IsNone && !ReferenceEquals(c, CoreComponents.ChildOf)) later = true;
                     return NameOf(world, target);
-                });
+                }, e);
                 (later ? ahead : comps)[c.Id] = json;
                 if (later) RecordEntityFields(ref insertRefs, c);
                 else RecordEntityFields(ref spawnRefs, c);

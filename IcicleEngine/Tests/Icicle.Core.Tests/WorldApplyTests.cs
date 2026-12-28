@@ -207,6 +207,48 @@ public sealed class WorldApplyTests
         Assert.Equal("text.components.game.Hull.points[1]", pasted.Path);
     }
 
+    [Fact]
+    public async Task AnyExceptionOfASerializerNamesTheValueItCouldNotReadOrSave()
+    {
+        static ValueSerializer<string> Broken() => new(
+            static s => s is "unsavable" ? throw new InvalidOperationException("no pen") : JsonValue.Create(s),
+            static j => j!.GetValue<string>() is "unreadable" ? throw new FormatException("no glasses") : j.GetValue<string>());
+        var note = ComponentDefinition.DefineObject<string>("game.Note", serializer: Broken());
+        var board = ResourceDefinition.DefineObject<string>("game.Board", serializer: Broken());
+        var plugin = new PluginDefinition("game.test", requires: [InspectionPlugin.Instance], register: [note, board]);
+        await using var app = App.Create(new AppOptions(Plugins: [plugin]));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var target = app.World.Spawn(CoreComponents.SceneId.Init("target"));
+
+        var op = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(JsonNode.Parse(
+            """[{"op":"insert","entity":"target","components":{"game.Note":"unreadable"}}]""")!.AsArray()));
+        Assert.Equal(
+            (IcicleErrorCodes.InvalidParams, "Invalid params: \"ops[0].components.game.Note\" could not be read: no glasses."),
+            (op.Code, op.Message));
+
+        var load = Assert.Throws<SceneError>(() => SceneCodec.LoadScene(app.World, JsonNode.Parse(
+            """{"format":"icicle.scene@1","components":{"game.Note":1},"entities":[{"id":"a","components":{"game.Note":"unreadable"}}]}""")!.AsObject(), SceneLoadMode.Merge));
+        Assert.Equal("entities[0].components.game.Note could not be read: no glasses", load.Message);
+        Assert.IsType<FormatException>(load.InnerException);
+
+        void SaveFails(string expected, Action save)
+        {
+            var error = Assert.Throws<SceneError>(save);
+            Assert.Equal(expected, error.Message);
+            Assert.IsType<InvalidOperationException>(error.InnerException);
+        }
+        app.World.Insert(target, note, "unsavable");
+        SaveFails("entities[0].components.game.Note could not be saved: no pen", () => SceneCodec.SaveScene(app.World));
+        SaveFails($"game.Note of {target} could not be saved: no pen", () => WorldHasher.Compute(app.World));
+        var get = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("world.entity", new() { ["entity"] = "target" }));
+        Assert.Contains($"game.Note of {target} could not be saved: no pen", get.Message);
+        app.World.Remove(target, note);
+        app.World.InsertObjectResource(board, "unsavable");
+        SaveFails("resources.game.Board could not be saved: no pen", () => SceneCodec.SaveScene(app.World));
+        SaveFails("game.Board could not be saved: no pen", () => WorldHasher.Compute(app.World));
+    }
+
     [Theory]
     [InlineData("owner")]
     [InlineData("component")]

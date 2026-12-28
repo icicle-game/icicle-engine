@@ -158,6 +158,7 @@ public static class WorldHasher
 
         public void WriteComponentForRecord(
             ComponentDefinition c,
+            Entity entity,
             Chunk chunk,
             int slot,
             int row,
@@ -168,11 +169,9 @@ public static class WorldHasher
             if (c.IsObject)
             {
                 var value = chunk.GetObjectsBySlot(slot)?[row];
-                var json = value is null
-                    ? null
-                    : (ReferenceEquals(c, SceneComponents.SceneOverrides) && value is SceneOverrideSet ov
-                        ? SceneOverrides.ToCanonicalJsonForHash(ov, store)
-                        : c.Serializer!.Save(value));
+                var json = ReferenceEquals(c, SceneComponents.SceneOverrides) && value is SceneOverrideSet ov
+                    ? SceneOverrides.ToCanonicalJsonForHash(ov, store)
+                    : ValueCodec.EncodeObject(c.Serializer, value, c.Id, entity);
                 WriteText(JsonUtil.ToCompactJson(json));
                 return;
             }
@@ -191,9 +190,7 @@ public static class WorldHasher
         {
             if (r.IsObject)
             {
-                var value = world.GetRawResource(r);
-                var json = value is null ? null : r.Serializer!.Save(value);
-                WriteText(JsonUtil.ToCompactJson(json));
+                WriteText(JsonUtil.ToCompactJson(ValueCodec.EncodeObject(r.Serializer, world.GetRawResource(r), r.Id)));
                 return;
             }
             WritePodWords(r.Schema, world.GetResourceWords(r), scratch, store, resolver, forResource: true);
@@ -982,7 +979,7 @@ public static class WorldHasher
             {
                 var (ci, slot) = archSlots[slotStart + k];
                 writer.WriteU32((uint)ci);
-                writer.WriteComponentForRecord(covComps[ci], chunk!, slot, row, scratch, store, resolver);
+                writer.WriteComponentForRecord(covComps[ci], e, chunk!, slot, row, scratch, store, resolver);
             }
             writer.WriteU32((uint)ranks[i]);
 

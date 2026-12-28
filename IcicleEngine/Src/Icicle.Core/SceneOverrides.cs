@@ -1237,7 +1237,7 @@ public static partial class SceneOverrides
                 }
                 else if (c.IsObject)
                 {
-                    var nowJson = CanonicalCloneNonNull(c.Serializer!.Save(rawNow!));
+                    var nowJson = CanonicalCloneNonNull(ValueCodec.EncodeObject(c.Serializer, rawNow, $"{errorPath}.{c.Id}")!);
                     if (assets is not null)
                         nowJson = CanonicalizeComponentJson(assets, compById, c.Id, nowJson, $"{errorPath}.{c.Id}");
                     var baseNode = inBaseExplicit ? baseEntity!.Components[c.Id] : null;
@@ -1437,7 +1437,7 @@ public static partial class SceneOverrides
         if (c.IsTag) return new JsonObject();
         if (c.IsObject)
         {
-            var saved = CanonicalCloneNonNull(c.Serializer!.Save(rawVal!));
+            var saved = CanonicalCloneNonNull(ValueCodec.EncodeObject(c.Serializer, rawVal, path)!);
             var assets = AssetStore.Of(world);
             if (assets is not null)
                 saved = CanonicalizeComponentJson(assets, BuildComponentMap(world.Registry), c.Id, saved, path);

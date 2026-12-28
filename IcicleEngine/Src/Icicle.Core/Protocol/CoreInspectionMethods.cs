@@ -523,7 +523,7 @@ public static class CoreInspectionMethods
         foreach (var c in selected)
         {
             if (c.IsObject && c.Serializer is null) continue;
-            comps[c.Id] = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), RefFmt);
+            comps[c.Id] = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), RefFmt, e);
         }
         var res = new JsonObject
         {
@@ -634,7 +634,7 @@ public static class CoreInspectionMethods
                 foreach (var c in select)
                 {
                     if (w.TryLocate(e, out var a, out _, out _) && a.Has(c) && (!c.IsObject || c.Serializer is not null))
-                        comps[c.Id] = ValueCodec.EncodeComponent(w, c, w.GetRaw(e, c), RefFmt);
+                        comps[c.Id] = ValueCodec.EncodeComponent(w, c, w.GetRaw(e, c), RefFmt, e);
                 }
                 var row = new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(e), ["components"] = comps };
                 var sid = ValueCodec.SceneIdOf(w, e);

@@ -1266,7 +1266,7 @@ public static class SceneCodec
             foreach (var c in snap.Coverage.Components)
             {
                 if (!ReferenceEquals(c, CoreComponents.SceneId) && arch.Has(c))
-                    comps[c.Id] = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), IdOf);
+                    comps[c.Id] = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), IdOf, e);
             }
             entityDetails.Add(new WorldEntityDetail(ids[e], e, h.Digest(), comps));
         }

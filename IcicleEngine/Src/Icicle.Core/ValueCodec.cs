@@ -18,8 +18,9 @@ public sealed class SceneError : Exception
         string path,
         string reason,
         IReadOnlyList<string>? candidates = null,
-        string? hint = null)
-        : base(string.IsNullOrEmpty(path) ? reason : $"{path} {reason}")
+        string? hint = null,
+        Exception? innerException = null)
+        : base(string.IsNullOrEmpty(path) ? reason : $"{path} {reason}", innerException)
     {
         Path = path;
         Reason = reason;
@@ -40,7 +41,8 @@ public sealed class SceneError : Exception
             data,
             hint: Hint,
             path: fullPath,
-            candidates: Candidates);
+            candidates: Candidates,
+            innerException: InnerException);
     }
 
     public IcicleError ToInvalidScene()
@@ -53,7 +55,8 @@ public sealed class SceneError : Exception
             data,
             hint: Hint,
             path: Path,
-            candidates: Candidates);
+            candidates: Candidates,
+            innerException: InnerException);
     }
 }
 
@@ -168,11 +171,14 @@ public static partial class ValueCodec
         };
     }
 
-    /// <summary>Encodes a full Component, Resource, or Message value to JSON (including default fields).</summary>
-    public static JsonNode? EncodeComponent(World world, ComponentDefinition component, object? value, Func<Entity, JsonNode?> entityRef)
+    /// <summary>
+    /// Encodes a full Component, Resource, or Message value to JSON (including default fields). An error of its
+    /// serializer names <paramref name="entity"/>, the one that has it.
+    /// </summary>
+    public static JsonNode? EncodeComponent(World world, ComponentDefinition component, object? value, Func<Entity, JsonNode?> entityRef, Entity? entity = null)
     {
         if (component.IsObject)
-            return value is null ? null : component.Serializer?.Save(value);
+            return EncodeObject(component.Serializer, value, component.Id, entity);
         if (component.IsTag)
             return new JsonObject();
         var record = value as IReadOnlyDictionary<string, object?> ?? new Dictionary<string, object?>();
@@ -188,7 +194,7 @@ public static partial class ValueCodec
     public static JsonNode? EncodeResource(World world, ResourceDefinition resource, object? value, Func<Entity, JsonNode?> entityRef)
     {
         if (resource.IsObject)
-            return value is null ? null : resource.Serializer?.Save(value);
+            return EncodeObject(resource.Serializer, value, resource.Id);
         var record = value as IReadOnlyDictionary<string, object?> ?? new Dictionary<string, object?>();
         var obj = new JsonObject();
         foreach (var sf in resource.Schema.Fields)
@@ -222,7 +228,7 @@ public static partial class ValueCodec
         Func<Entity, string, JsonNode?> idOf)
     {
         if (component.IsObject)
-            return value is null ? null : component.Serializer?.Save(value);
+            return EncodeObject(component.Serializer, value, path);
         return EncodeScenePod(world, component.Schema, value as IReadOnlyDictionary<string, object?>, path, idOf);
     }
 
@@ -234,7 +240,7 @@ public static partial class ValueCodec
         Func<Entity, string, JsonNode?> idOf)
     {
         if (resource.IsObject)
-            return value is null ? null : resource.Serializer?.Save(value);
+            return EncodeObject(resource.Serializer, value, path);
         return EncodeScenePod(world, resource.Schema, value as IReadOnlyDictionary<string, object?>, path, idOf);
     }
 
@@ -361,15 +367,27 @@ public static partial class ValueCodec
     }
 
     /// <summary>
-    /// The value of an Object Component or Object Resource. What its serializer finds wrong is an error at
+    /// What the serializer of an Object Component or Object Resource saves. Anything it throws is an error at
+    /// <paramref name="path"/> and, when given, of <paramref name="entity"/>.
+    /// </summary>
+    internal static JsonNode? EncodeObject(IValueSerializer? serializer, object? value, string path, Entity? entity = null)
+    {
+        if (value is null) return null;
+        try { return serializer?.Save(value); }
+        catch (Exception ex) { throw new SceneError(entity is null ? path : $"{path} of {entity}", $"could not be saved: {ex.Message}", innerException: ex); }
+    }
+
+    /// <summary>
+    /// The value of an Object Component or Object Resource. Anything its serializer throws is an error at
     /// <paramref name="path"/>, followed by the place the serializer names inside the value.
     /// </summary>
     internal static object DecodeObject(IValueSerializer serializer, JsonNode? json, string path)
     {
         string Within(string inner) => inner is "" or ['.' or '[', ..] ? path + inner : $"{path}.{inner}";
         try { return serializer.Load(json); }
-        catch (SceneError ex) { throw new SceneError(Within(ex.Path), ex.Reason, ex.Candidates, ex.Hint); }
-        catch (IcicleError ex) when (ex.Reason is { } why) { throw new SceneError(Within(ex.Path!), why, hint: ex.Hint); }
+        catch (SceneError ex) { throw new SceneError(Within(ex.Path), ex.Reason, ex.Candidates, ex.Hint, ex); }
+        catch (IcicleError ex) when (ex.Reason is { } why) { throw new SceneError(Within(ex.Path!), why, hint: ex.Hint, innerException: ex); }
+        catch (Exception ex) { throw new SceneError(path, $"could not be read: {ex.Message}", innerException: ex); }
     }
 
     // Scene plans defer Entity references as indices. Snippets and overrides already hold live Entities.
