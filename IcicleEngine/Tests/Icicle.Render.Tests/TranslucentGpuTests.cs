@@ -534,9 +534,9 @@ public sealed class TranslucentGpuTests
             AnimationComponents.SkinnedMesh.Init(("skeleton", skeleton)));
     }
 
-    private static MaterialData ImageMaterial(AlphaMode alphaMode) => MaterialData.Create(
+    private static MaterialData ImageMaterial(AlphaMode alphaMode, int image = 1) => MaterialData.Create(
         BuiltInShadingModels.Unlit,
-        new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorTexture"] = JsonValue.Create("icicle.image:1") },
+        new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorTexture"] = JsonValue.Create($"icicle.image:{image}") },
         new RenderState { AlphaMode = alphaMode, DoubleSided = true });
 
     private static void SpawnImageCamera(App app, int order, string pathId = ForwardPlusRenderer.PathId, uint image = 1u) => app.World.Spawn(
@@ -565,36 +565,17 @@ public sealed class TranslucentGpuTests
         AssertSamplesImageTooEarly(app);
     }
 
-    [Fact]
-    public async Task ALocalShadowReadsTheImageTargetItsCutOutCasterSamples()
-    {
-        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        await using var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: new TestGpuHost(gpu)));
-        await app.StartAsync();
-        await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
-        // Behind both Cameras and beside the light, so that only the light's shadow draws it.
-        app.World.Spawn(
-            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 10f })),
-            MeshRendererComponents.MeshRenderer.Init(
-                ("mesh", app.Assets.Create("icicle.mesh:cutout_caster", BakedMesh.FromMeshData(Primitives.CreateQuad(1f, 1f)))),
-                ("material", app.Assets.Create("icicle.material:cutout_caster", ImageMaterial(AlphaMode.Mask)))));
-        app.World.Spawn(LightingComponents.DirectionalLight.Init(("castShadows", 0u)));
-        app.World.Spawn(
-            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 8f })),
-            LightingComponents.PointLight.Init(("intensity", 100f), ("range", 9f), ("castShadows", 1u)));
-        SpawnImageCamera(app, order: 0, image: 2u);
-        SpawnImageCamera(app, order: 1);
-
-        AssertSamplesImageTooEarly(app);
-    }
-
     [Theory]
-    [InlineData(ForwardPlusRenderer.PathId, -1, true)]
-    [InlineData(ForwardPlusRenderer.PathId, 1, true)]
-    [InlineData(ForwardPlusRenderer.PathId, -1, false)]
-    [InlineData(VisibilityBufferRenderer.PathId, -1, true)]
-    [InlineData(VisibilityBufferRenderer.PathId, -1, false)]
-    public async Task AShadowOfACutOutThatShowsAnImageCanFallIntoTheViewThatRendersTheImage(string pathId, int order, bool local)
+    [InlineData(ForwardPlusRenderer.PathId, -1, true, 1)]
+    [InlineData(ForwardPlusRenderer.PathId, 1, true, 1)]
+    [InlineData(ForwardPlusRenderer.PathId, -1, false, 1)]
+    [InlineData(VisibilityBufferRenderer.PathId, -1, true, 1)]
+    [InlineData(VisibilityBufferRenderer.PathId, -1, false, 1)]
+    [InlineData(ForwardPlusRenderer.PathId, -2, true, 2)]
+    [InlineData(ForwardPlusRenderer.PathId, -2, false, 2)]
+    [InlineData(VisibilityBufferRenderer.PathId, -2, true, 2)]
+    [InlineData(VisibilityBufferRenderer.PathId, -2, false, 2)]
+    public async Task ShadowsOfCutOutsThatShowImagesCanFallIntoTheViewsThatRenderTheImages(string pathId, int order, bool local, int images)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         await using var app = App.Create(new AppOptions(
@@ -602,12 +583,17 @@ public sealed class TranslucentGpuTests
             Host: new TestGpuHost(gpu)));
         await app.StartAsync();
         await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
-        // Beside what the Camera sees, so that only a shadow pass draws it.
-        app.World.Spawn(
-            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 5f })),
-            MeshRendererComponents.MeshRenderer.Init(
-                ("mesh", app.Assets.Create("icicle.mesh:cutout_caster", BakedMesh.FromMeshData(Primitives.CreateQuad(1f, 1f)))),
-                ("material", app.Assets.Create("icicle.material:cutout_caster", ImageMaterial(AlphaMode.Mask)))));
+        var quad = app.Assets.Create("icicle.mesh:cutout_caster", BakedMesh.FromMeshData(Primitives.CreateQuad(1f, 1f)));
+        for (var image = 1; image <= images; image++)
+        {
+            // Beside what the Camera sees, so that only a shadow pass draws it. No order puts two Views before each other.
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 5f })),
+                MeshRendererComponents.MeshRenderer.Init(
+                    ("mesh", quad),
+                    ("material", app.Assets.Create($"icicle.material:cutout_caster_{image}", ImageMaterial(AlphaMode.Mask, image)))));
+            SpawnImageCamera(app, order + image - 1, pathId, (uint)image);
+        }
         app.World.Spawn(LightingComponents.DirectionalLight.Init(("castShadows", local ? 0u : 1u)));
         if (local)
         {
@@ -615,7 +601,6 @@ public sealed class TranslucentGpuTests
                 CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 7f })),
                 LightingComponents.PointLight.Init(("intensity", 100f), ("range", 9f), ("castShadows", 1u)));
         }
-        SpawnImageCamera(app, order, pathId);
 
         var device = Renderer.Of(app).Session.Device;
         device.PushErrorScope(GpuErrorFilter.Validation);

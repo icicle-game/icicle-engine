@@ -146,9 +146,10 @@ public static class ImageTargets
                 if (ReferenceEquals(views[i].Target, tex)) { last = i; break; }
             }
             if (last < 0) continue;
+            // A light draws its casters in every View, so no order of the Cameras can suit them all. A shadow pass writes only
+            // depth, so it samples what the Image held before this View, whether this one or a later one renders to it.
+            if (shadow && last >= at) continue;
             var named = $"image {image} (Texture Handle {handleOf($"icicle.image:{image}")})";
-            // A shadow pass writes only depth, so it samples what the Image held before this View.
-            if (shadow && ReferenceEquals(self.Target, tex)) continue;
             if (ReferenceEquals(self.Target, tex))
                 throw new InvalidOperationException($"View \"{viewId}\" samples {named}, which it renders to.");
             if (last > at)
