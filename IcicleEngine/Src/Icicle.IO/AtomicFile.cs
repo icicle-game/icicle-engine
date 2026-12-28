@@ -76,7 +76,8 @@ public static partial class AtomicFile
         try
         {
             T result;
-            await using (var fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 65536, useAsync: true))
+            var fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 65536, useAsync: true);
+            await using (fs.ConfigureAwait(false))
             {
                 result = await write(fs, cancellationToken).ConfigureAwait(false);
                 if (flushToDisk)

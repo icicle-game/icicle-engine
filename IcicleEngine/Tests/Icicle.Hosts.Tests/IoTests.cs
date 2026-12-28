@@ -225,6 +225,27 @@ public sealed class IoTests : IDisposable
         Assert.IsNotType<NotFoundError>(dirErr);
     }
 
+    // Of an Editor that is closing: it draws no more frames, so it runs nothing that is posted to it.
+    private sealed class StoppedContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state) { }
+    }
+
+    [Fact]
+    public async Task AFileIsWrittenWholeThoughTheThreadThatAskedForItRunsNothingMore()
+    {
+        var dir = CreateTempDir("icicle-io-stopped-");
+        var before = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new StoppedContext());
+        Task[] writes;
+        try { writes = [.. Enumerable.Range(0, 50).Select(i => AtomicFile.WriteWholeAsync(Path.Combine(dir, $"{i}.toml"), "text"u8.ToArray()))]; }
+        finally { SynchronizationContext.SetSynchronizationContext(before); }
+
+        await Task.WhenAll(writes).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(50, Directory.GetFiles(dir, "*.toml").Length);
+    }
+
     [Fact]
     public async Task AMoveNeverReplacesAFileThatAppearsMeanwhile()
     {
