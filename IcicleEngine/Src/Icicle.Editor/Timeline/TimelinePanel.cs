@@ -1040,6 +1040,7 @@ public sealed class TimelinePanel : IEditorPanel
         {
             Key = string.Create(CultureInfo.InvariantCulture, $"track-{channel}"),
             Role = UiRole.ListItem,
+            Focusable = false,
             Name = msg.Format(I18nKeys.TimelineTrack, ("target", name), ("path", c.Path)),
             States = new UiStates { Selected = picked },
             Style = new UiStyle { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center },
@@ -1112,6 +1113,8 @@ public sealed class TimelinePanel : IEditorPanel
             row: i => BuildTrack(ctx, i, width, focused),
             style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 }) with
         {
+            // Not a list to walk through: Up, Down, Home and End move the playhead.
+            Role = UiRole.Group,
             Name = msg.Get(I18nKeys.TimelineTracks),
             Focusable = true,
             DefaultFocus = true,

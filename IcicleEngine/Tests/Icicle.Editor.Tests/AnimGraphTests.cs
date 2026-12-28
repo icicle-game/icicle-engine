@@ -909,6 +909,19 @@ public sealed class AnimGraphTests
     }
 
     [Fact]
+    public async Task TabOnTheCanvasAsksForAStateToAdd()
+    {
+        await using var rig = await Rig.OpenAsync(AnimGraphModel.DefaultGraph(Idle));
+        rig.Apps.Services.OnQuickPick = static _ => (true, "1d");
+        rig.Apps.Surface!.Focus(rig.Find("animgraph-canvas")!.Id);
+
+        rig.Apps.Key("Tab");
+        await rig.Apps.UntilAsync(() => rig.Graph().States.Count == 2);
+
+        Assert.Equal(rig.Find("animgraph-canvas")!.Id, rig.Apps.Surface.State.FocusedId);
+    }
+
+    [Fact]
     public async Task OpeningAnotherGraphCommitsTheNameTypedForTheFirst()
     {
         await using var rig = await Rig.OpenAsync(AnimGraphModel.DefaultGraph(Idle), AnimGraphModel.DefaultGraph(Idle));

@@ -1210,6 +1210,13 @@ public sealed class AnimGraphPanel : IEditorPanel
                 SetView(graph, layer, AnimGraphModel.ZoomAt(v, pt, factor));
             },
             OnRightClick = e => OpenCanvasContextMenu(e, graph, layer, v),
+            OnKeyDown = e =>
+            {
+                // Tab would move the focus before the Shortcut is looked up.
+                if (e.Chord != "Tab") return;
+                e.Stop();
+                _options.Run("animgraph.add-state", CommandSource.Key);
+            },
         };
     }
 

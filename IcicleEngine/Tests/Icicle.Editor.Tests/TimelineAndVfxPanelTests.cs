@@ -195,6 +195,25 @@ public sealed class TimelineAndVfxPanelTests
     }
 
     [Fact]
+    public async Task TheTracksLeaveTheKeysThatMoveThePlayheadToTheShortcuts()
+    {
+        var (rig, _) = await ShowTimelineAsync(WalkText, [$"{TimelinePanel.ClipKind}:{Walk}"]);
+        await using var __ = rig;
+        await rig.UntilAsync(() => rig.Tree.FindKey("track-0") is not null);
+        var chords = new List<string>();
+        rig.Surface!.KeyRouting = new UiKeyRouting(Panel: (chord, _, _) =>
+        {
+            chords.Add(chord);
+            return true;
+        });
+
+        rig.Click("track-0");
+        foreach (var key in new[] { "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End" }) rig.Key(key);
+
+        Assert.Equal(["Left", "Right", "Up", "Down", "Home", "End"], chords);
+    }
+
+    [Fact]
     public async Task TheTimelineShowsAModelsKeysAndEditsACopyThatHoldsThemAll()
     {
         var (rig, panel) = await ShowTimelineAsync(WalkText, Run);
