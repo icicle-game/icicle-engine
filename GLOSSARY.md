@@ -1207,6 +1207,26 @@ _Avoid_: Skybox texture, HDRI cubemap, IBL map
 挂在实体上的局部镜面反射捕获体积，支持 OBB 平滑过渡、优先级混合、盒式视差投影（Box Projection）及场景六面 HDR 立方体贴图烘焙；复用现有 `TexturePages` 256 线性页面槽位与 `@group(3) @binding(8)` Uniform Buffer，不增加任何采样纹理或存储缓冲绑定。
 _Avoid_: Light probe, Cubemap actor, Specular volume
 
+**Height Fog**:
+密度随高度按指数下降的雾（`SkyEnvironment` 的 `fogMode = "height"`）。它盖住天空，朝太阳更亮；不透明表面、天空、半透明物体和粒子得到同样的雾。与只看距离、不影响天空的 `distance` 雾二选一。
+_Avoid_: Exponential fog, Ground fog, Atmosphere
+
+**Volumetric Fog**:
+相机附近按体素格计算的雾，格子里看得见灯光和阴影，所以光柱可见。它替换同一距离内的 Height Fog，更远处接回 Height Fog。
+_Avoid_: God rays, Light shafts, Volumetric lighting
+
+**Fog Volume**（`icicle.FogVolume`）:
+挂在 Volume 上、在一个区域里加雾的组件；密度为负时去掉那里的雾。重叠的 Fog Volume 相加，不按优先级覆盖。只在 Volumetric Fog 打开时可见。
+_Avoid_: Local fog, Density volume, Smoke volume
+
+**Screen-Space Reflections**（SSR）:
+不透明的光滑表面映出画面里已有的东西。它替换表面从 Reflection Probe 和天空得到的反射光，找不到时保留原来的。
+_Avoid_: Mirror, Planar reflection, Ray-traced reflection
+
+**Screen-Space Indirect Light**（SSIL）:
+画面里被照亮的东西照亮它近旁的不透明表面，补充 DDGI 看不到的近处细节；大范围的间接光仍然由 DDGI 或 Lightmap GI 负责。
+_Avoid_: SSGI, Color bleeding, Bounce light
+
 **TSR**:
 引擎内置的跨平台时域超分辨率后端（Temporal Super Resolution），结合抖动重建、运动矢量重投影与防闪烁历史累积将较低内部分辨率画面重建至显示分辨率；在开启超分且选择 `auto` 时，若无外部厂商硬件 SDK 可用，则作为一般情况下的默认后端。
 _Avoid_: TAA（仅抗锯齿不做超分）, FSR（另一套独立后端）

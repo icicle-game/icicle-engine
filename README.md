@@ -142,7 +142,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Audio` | Pure C# WAV/OGG/MP3 header parser, mixer buses, spatial attenuation, `AudioVolume`, `audio.*` RPCs |
 | `Icicle.Physics` | 2D/3D bodies, shapes, joints, character controller, deterministic queries, Volumes, pure C# 2.5D NavMesh, `physics.*` & `nav.*` RPCs |
 | `Icicle.Physics.Jolt` | Dual-target `JoltPhysics v5.7.0` (MIT) backend sharing one thin C ABI (`libicicle_jolt` via `[LibraryImport]` + `icicle-jolt.wasm` via `[JSImport]` / `JSType.MemoryView`) |
-| `Icicle.Render` | Pure C# WESL linker, Forward+, Visibility Buffer & `GeometryStreamer`, 2D path, Deformer, Toon/VRM, GPU Particles/VFX, Global SDF + DDGI, Lightmap GI, Motion Vectors + TSR/WGSL-FSR/FSR1, 31+ RPCs |
+| `Icicle.Render` | Pure C# WESL linker, Forward+, Visibility Buffer & `GeometryStreamer`, 2D path, Deformer, Toon/VRM, GPU Particles/VFX, Global SDF + DDGI, Lightmap GI, Height/Volumetric Fog, GTAO + SSIL, SSR, Motion Vectors + TSR/WGSL-FSR/FSR1, 31+ RPCs |
 | `Icicle.Importers` | 100% pure C# PNG/JPEG codecs, Mipmaps, Mesh SDF baker, MikkTSpace, Meshoptimizer, ClusterDAG, glTF 2.0/GLB & VRM 0.x/1.0 importers |
 | `Icicle.UI` | Retained GPU UI: Oklch design tokens, 4 WCAG-checked themes, 135×5 icons, Flexbox layout, `UiTree`, `BuildBoundary`, `UiPortal`, `VirtualList`, Kawase backdrop blur, 2D HUD & 3D world panels |
 | `Icicle.Editor` | Pure-protocol self-hosted GPU Editor (`12` panels, `220` commands, `1,646` `en-US`/`zh-CN` i18n keys, `en-XA` pseudoloc, zero dependency on `Icicle.Render`) |
