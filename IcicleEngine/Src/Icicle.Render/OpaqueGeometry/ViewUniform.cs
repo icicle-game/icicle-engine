@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Icicle.Render.Extract;
+using Icicle.Render.Fog;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Shaders;
 
@@ -13,17 +14,18 @@ public sealed record ViewMatrices(
     ShadowCascade Cascade,
     float[] ShadowPlanes);
 
-/// <summary>336-byte (84 u32 words) per-view uniform block and <c>icicle_view</c> WESL library.</summary>
+/// <summary>400-byte (100 u32 words) per-view uniform block and <c>icicle_view</c> WESL library.</summary>
 public static class ViewUniform
 {
-    public const int Words = 84;
+    private const int FogAt = 84;
+    public const int Words = FogAt + FogUniform.Words;
     public const int Bytes = Words * 4;
 
     public static readonly ShaderLibrary Library = new(
         "icicle_view",
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["./lib.wesl"] = """
+            ["./lib.wesl"] = FogUniform.Wesl + """
 struct View {
   clip_from_world: mat4x4f,
   view_from_world: mat4x4f,
@@ -37,6 +39,7 @@ struct View {
   mode: vec4u,
   frame: vec4f,
   env: vec4f,
+  fog: Fog,
 }
 
 fn cascade_shadow(
@@ -54,23 +57,12 @@ fn cascade_shadow(
   return textureSampleCompareLevel(map, compare, at, 0, p.z + shadow.y);
 }
 
-// Distance fog over a premultiplied color. Additive light has nothing behind it to take the fog color, so it fades to black.
-fn distance_fog(view: View, rgb: vec3f, alpha: f32, world: vec3f, additive: bool) -> vec3f {
-  let fog_mode = view.mode.z;
-  if (fog_mode == 0u) { return rgb; }
-  let dist = length(world - view.camera.xyz);
-  var fog_factor = 0.0;
-  if (fog_mode == 1u) {
-    let fog_start = view.ground.w;
-    let fog_end = view.shadow.w;
-    fog_factor = saturate((dist - fog_start) / max(fog_end - fog_start, 1e-4));
-  } else {
-    let fd = dist * view.frame.w;
-    fog_factor = 1.0 - exp(-(fd * fd));
-  }
-  if (additive) { return rgb * (1.0 - fog_factor); }
-  let fog_color = vec3f(view.sun_direction.w, view.sun_color.w, view.sky.w);
-  return mix(rgb, fog_color * alpha, fog_factor);
+// The fog in front of a premultiplied color. Additive light has nothing behind it to take the light of the fog, so it fades to black.
+fn in_fog(view: View, rgb: vec3f, alpha: f32, world: vec3f, additive: bool) -> vec3f {
+  if (view.fog.mode == fog_none) { return rgb; }
+  let ray = fog_ray(view.fog, view.camera.y, world - view.camera.xyz);
+  let fog = fog_along(view.fog, ray, view.sun_direction.xyz, view.sun_color.rgb);
+  return rgb * (1.0 - fog.a) + select(fog.rgb * alpha, vec3f(0.0), additive);
 }
 """,
         });
@@ -114,14 +106,6 @@ fn distance_fog(view: View, rgb: vec3f, alpha: f32, world: vec3f, additive: bool
         matrices.ViewFromWorld.CopyTo(f32.Slice(16));        // 16..31
         matrices.Cascade.ClipFromWorld.CopyTo(f32.Slice(32));// 32..47
 
-        var fogMode = postProcess?.FogMode switch
-        {
-            FogMode.Linear => 1u,
-            FogMode.Exp2 => 2u,
-            _ => 0u,
-        };
-        var fogColor = fogMode != 0u ? postProcess!.FogColor : default;
-
         f32[48] = view.Transform[3];
         f32[49] = view.Transform[7];
         f32[50] = view.Transform[11];
@@ -130,41 +114,36 @@ fn distance_fog(view: View, rgb: vec3f, alpha: f32, world: vec3f, additive: bool
         f32[52] = lighting.SunDirection[0];
         f32[53] = lighting.SunDirection[1];
         f32[54] = lighting.SunDirection[2];
-        f32[55] = fogColor.X;
 
         f32[56] = lighting.SunColor[0];
         f32[57] = lighting.SunColor[1];
         f32[58] = lighting.SunColor[2];
-        f32[59] = fogColor.Y;
 
         f32[60] = lighting.Sky[0];
         f32[61] = lighting.Sky[1];
         f32[62] = lighting.Sky[2];
-        f32[63] = fogColor.Z;
 
         f32[64] = lighting.Ground[0];
         f32[65] = lighting.Ground[1];
         f32[66] = lighting.Ground[2];
-        f32[67] = fogMode != 0u ? postProcess!.FogStart : 0f;
 
         f32[68] = 1.5f * matrices.Cascade.Texel;
         f32[69] = matrices.Cascade.Texel * matrices.Cascade.DepthPerMeter;
         f32[70] = skipShadow ? 1f : 0f;
-        f32[71] = fogMode != 0u ? postProcess!.FogEnd : 0f;
 
         u32[72] = (uint)mode;
         u32[73] = envTextureHandle;
-        u32[74] = fogMode;
 
         f32[76] = time;
         f32[77] = (float)view.Viewport.Width / Math.Max(1, view.Viewport.Height);
         f32[78] = view.Upscaling?.RenderScale ?? 1f;
-        f32[79] = fogMode != 0u ? postProcess!.FogDensity : 0f;
 
         f32[80] = envMaxMip;
         f32[81] = envIntensity;
         f32[82] = envRotCos;
         f32[83] = envRotSin;
+
+        MemoryMarshal.Write(MemoryMarshal.AsBytes(f32[FogAt..]), FogUniform.Of(view, postProcess));
 
         return bytes;
     }

@@ -243,7 +243,6 @@ struct AoApplyOut {
 
                 var proj = view.JitteredProjection ?? view.Projection;
                 var invProj = proj.Length == 16 ? ViewMath.Invert(proj) : ViewMath.Identity4x4;
-                var isOrtho = proj.Length == 16 && MathF.Abs(proj[11]) < 1e-5f && MathF.Abs(proj[15] - 1f) < 1e-5f;
                 var projScaleY = proj.Length == 16 ? MathF.Abs(proj[5]) * 0.5f * h : 0.5f * h;
 
                 Span<float> data = stackalloc float[24];
@@ -252,7 +251,7 @@ struct AoApplyOut {
                 data[17] = post.AoIntensity;
                 data[18] = post.AoPower;
                 data[19] = projScaleY;
-                data[20] = isOrtho ? 1f : 0f;
+                data[20] = view.IsOrthographic ? 1f : 0f;
                 var uniforms = graph.UploadBuffer<float>("icicle.ssao.uniforms", data);
 
                 var rawAo = graph.CreateTexture("icicle.ssao.raw", new GraphTextureDescriptor

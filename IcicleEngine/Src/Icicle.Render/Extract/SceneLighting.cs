@@ -101,6 +101,7 @@ public enum FogMode
     None = 0,
     Linear = 1,
     Exp2 = 2,
+    Height = 3,
 }
 
 /// <summary>The fields of <c>icicle.PostProcess</c>.</summary>
@@ -117,6 +118,11 @@ public sealed record PostProcessSettings() : SettingsRow(LightingComponents.Post
     private static readonly ColumnField<float> FogStartField = LightingComponents.PostProcess.Schema.Column<float>("fogStart");
     private static readonly ColumnField<float> FogEndField = LightingComponents.PostProcess.Schema.Column<float>("fogEnd");
     private static readonly ColumnField<float> FogDensityField = LightingComponents.PostProcess.Schema.Column<float>("fogDensity");
+    private static readonly ColumnField<float> FogHeightField = LightingComponents.PostProcess.Schema.Column<float>("fogHeight");
+    private static readonly ColumnField<float> FogHeightFalloffField = LightingComponents.PostProcess.Schema.Column<float>("fogHeightFalloff");
+    private static readonly ColumnField<float> FogMaxOpacityField = LightingComponents.PostProcess.Schema.Column<float>("fogMaxOpacity");
+    private static readonly ColumnField<float> FogScatteringField = LightingComponents.PostProcess.Schema.Column<float>("fogScattering");
+    private static readonly ColumnField<float> FogAnisotropyField = LightingComponents.PostProcess.Schema.Column<float>("fogAnisotropy");
     private static readonly ColumnField<float> VignetteIntensityField = LightingComponents.PostProcess.Schema.Column<float>("vignetteIntensity");
     private static readonly ColumnField<float> VignetteSmoothnessField = LightingComponents.PostProcess.Schema.Column<float>("vignetteSmoothness");
     private static readonly ColumnField<uint> AutoExposureField = LightingComponents.PostProcess.Schema.Column<uint>("autoExposure");
@@ -140,6 +146,11 @@ public sealed record PostProcessSettings() : SettingsRow(LightingComponents.Post
     public float FogStart { get => Get(FogStartField); init => Set(FogStartField, value); }
     public float FogEnd { get => Get(FogEndField); init => Set(FogEndField, value); }
     public float FogDensity { get => Get(FogDensityField); init => Set(FogDensityField, value); }
+    public float FogHeight { get => Get(FogHeightField); init => Set(FogHeightField, value); }
+    public float FogHeightFalloff { get => Get(FogHeightFalloffField); init => Set(FogHeightFalloffField, value); }
+    public float FogMaxOpacity { get => Get(FogMaxOpacityField); init => Set(FogMaxOpacityField, value); }
+    public float FogScattering { get => Get(FogScatteringField); init => Set(FogScatteringField, value); }
+    public float FogAnisotropy { get => Get(FogAnisotropyField); init => Set(FogAnisotropyField, value); }
     public float VignetteIntensity { get => Get(VignetteIntensityField); init => Set(VignetteIntensityField, value); }
     public float VignetteSmoothness { get => Get(VignetteSmoothnessField); init => Set(VignetteSmoothnessField, value); }
     public bool AutoExposure { get => Get(AutoExposureField) != 0u; init => Set(AutoExposureField, value ? 1u : 0u); }

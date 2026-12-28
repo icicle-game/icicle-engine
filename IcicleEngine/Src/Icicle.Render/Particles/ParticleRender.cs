@@ -67,7 +67,7 @@ public sealed class ParticleRenderer : IDisposable
           pcg_hash, sample_size_curve, sample_color_curve, transform_point, transform_vector
         };
         import icicle_texture::sample;
-        import icicle_view::{View, cascade_shadow, distance_fog};
+        import icicle_view::{View, cascade_shadow, in_fog};
         import icicle::gi::{set_hemisphere, set_volume_gi_context, irradiance};
 
         struct ParticleViewUniform {
@@ -285,7 +285,7 @@ public sealed class ParticleRenderer : IDisposable
         fn shade_particle(in: Varyings, is_mesh: bool) -> vec4f {
           let c = particle_color(in, is_mesh);
           let additive = (u32(configs[in.emitter_index].render_params.w) & 3u) == 2u;
-          return vec4f(distance_fog(scene_view, c.rgb, c.a, in.world, additive), c.a);
+          return vec4f(in_fog(scene_view, c.rgb, c.a, in.world, additive), c.a);
         }
 
         struct ParticleReactiveOut {
@@ -742,11 +742,8 @@ public sealed class ParticleRenderer : IDisposable
 
     public static SortCamera SortCameraFromView(CameraView view)
     {
-        float fx = -view.Transform[2], fy = -view.Transform[6], fz = -view.Transform[10];
-        var fl = MathF.Sqrt(fx * fx + fy * fy + fz * fz);
-        if (fl == 0f) fl = 1f;
-        var isOrtho = MathF.Abs(view.Projection[11]) < 1e-5f && MathF.Abs(view.Projection[15] - 1f) < 1e-5f;
-        return new SortCamera((view.Transform[3], view.Transform[7], view.Transform[11]), (fx / fl, fy / fl, fz / fl), isOrtho);
+        var forward = view.Forward;
+        return new SortCamera((view.Transform[3], view.Transform[7], view.Transform[11]), (forward.X, forward.Y, forward.Z), view.IsOrthographic);
     }
 
     public static DepthHistoryCamera DepthCameraFromView(CameraView view)

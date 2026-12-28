@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using Icicle.Core;
 using Icicle.Gpu;
@@ -67,6 +68,20 @@ public sealed record CameraView
     public float[]? PrevProjection { get; init; }
     public bool ResetHistory { get; init; }
     public ResolvedUpscaling? Upscaling { get; init; }
+
+    /// <summary>Whether the rays of the View are parallel, instead of parting from the eye.</summary>
+    public bool IsOrthographic => MathF.Abs(Projection[11]) < 1e-5f && MathF.Abs(Projection[15] - 1f) < 1e-5f;
+
+    /// <summary>The direction in the world the View looks along.</summary>
+    public Vector3 Forward
+    {
+        get
+        {
+            var along = -new Vector3(Transform[2], Transform[6], Transform[10]);
+            var length = along.Length();
+            return length == 0f ? along : along / length;
+        }
+    }
 
     /// <summary>Builds a <see cref="RenderView"/> linked to this <see cref="CameraView"/> for <see cref="RenderGraph.Render"/>.</summary>
     public RenderView ToRenderView(GpuColor? clear = null)

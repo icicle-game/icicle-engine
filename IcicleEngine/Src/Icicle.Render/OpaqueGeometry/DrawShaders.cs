@@ -404,7 +404,7 @@ struct Outline {
 
     private const string TransparentImportsWesl = """
 import icicle_draw::{view, instances, picked_vertex, surface_input, sun_shadow, Varyings};
-import icicle_view::distance_fog;
+import icicle_view::in_fog;
 import icicle_draw::surface_light::{light_surface, sun_light};
 import icicle_draw::view_mode::{mode_unlit, mode_lighting, neutral_lit};
 import icicle_material_table::header;
@@ -448,7 +448,7 @@ fn shade_transparent(in: Varyings, front: bool) -> vec4f {
     a = saturate(c.a);
     rgb = select(c.rgb * a, c.rgb, model_resolve_premultiplied);
   }
-  rgb = distance_fog(view, max(rgb, vec3f(0.0)), a, in.world, h.additive);
+  rgb = in_fog(view, max(rgb, vec3f(0.0)), a, in.world, h.additive);
   return vec4f(max(rgb, vec3f(0.0)), select(a, 0.0, h.additive));
 }
 

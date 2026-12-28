@@ -297,7 +297,7 @@ public sealed class LightingExtractTests
                 { IsAsset: true } => envMap,
                 { EnumNames: { } names } => names[^1],
                 { Kind: FieldKind.U32 } => 1u - (uint)fallback,
-                { Kind: FieldKind.F32 } => ((float)fallback + (float)schema.Maximum!) / 2f,
+                { Kind: FieldKind.F32 } => ((float)fallback + (float)((float)fallback < schema.Maximum! ? schema.Maximum : schema.Minimum!)) / 2f,
                 _ => new[] { 0.25f, 0.5f, 1f },
             };
             var before = Extracted();
