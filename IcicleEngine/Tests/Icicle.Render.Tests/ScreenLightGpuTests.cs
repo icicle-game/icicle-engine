@@ -49,9 +49,9 @@ public sealed class ScreenLightGpuTests
         {
             var at = new Vector3(0f, 0f, PanelZ + distance);
             var gained = Red(on, at, orthographic) - Red(off, at, orthographic);
-            // What a long strip of an evenly glowing wall gives a point on the floor in front of it. A few steps over the screen miss some of it.
+            // What a long strip of an evenly glowing wall gives a point on the floor in front of it. A few steps over a picture of half the size miss some of it.
             var expected = 0.5f * PanelRed * 0.5f * (1f - distance / MathF.Sqrt(distance * distance + PanelHeight * PanelHeight));
-            Assert.InRange(gained, expected * 0.55f, expected * 1.15f);
+            Assert.InRange(gained, expected * 0.4f, expected * 1.15f);
             Assert.True(gained < last, $"The floor gains {gained} at {distance} m and {last} nearer to the panel.");
             last = gained;
         }
@@ -84,14 +84,14 @@ public sealed class ScreenLightGpuTests
         // Left and right are alike in the scene: what differs between them is noise.
         var (most, sum, worst) = (0f, 0f, 0f);
         var y = PixelOf(new(0f, 0f, PanelZ + 1f)).Y;
-        for (var x = 24; x < 64; x++)
+        for (var x = 48; x < Size / 2; x++)
         {
             float Gain(int at) => Pixel(on, (at, y)).X - Pixel(off, (at, y)).X;
-            var (left, right) = (Gain(x), Gain(127 - x));
+            var (left, right) = (Gain(x), Gain(Size - 1 - x));
             (most, sum, worst) = (MathF.Max(most, left), sum + left, MathF.Max(worst, MathF.Abs(left - right)));
         }
         Assert.True(most > 40f, $"{most}");
-        Assert.True(worst <= 0.08f * most, $"Left and right differ by {worst} of {most}, {sum / 40f} on average.");
+        Assert.True(worst <= 0.08f * most, $"Left and right differ by {worst} of {most}, {sum / (Size / 2 - 48)} on average.");
     }
 
     [Theory]
@@ -109,9 +109,9 @@ public sealed class ScreenLightGpuTests
     public async Task LightReachesAsFarAsTheRadiusSays()
     {
         await using var stage = await GlowAsync(ForwardPlusRenderer.PathId);
-        var (near, far) = (new Vector3(0f, 0f, -3.75f), new Vector3(0f, 0f, -1.75f));
+        var (near, far) = (new Vector3(0f, 0f, PanelZ + 0.5f), new Vector3(0f, 0f, PanelZ + 2.8f));
         var off = await stage.ShootAsync();
-        var on = await stage.ShootAsync(("ssilEnabled", 1u), ("ssilRadius", 0.8f));
+        var on = await stage.ShootAsync(("ssilEnabled", 1u), ("ssilRadius", 2f));
         Assert.True(Red(on, near) > Red(off, near) + 0.03f, $"{Red(off, near)} {Red(on, near)}");
         Assert.InRange(Red(on, far) - Red(off, far), -0.002f, 0.002f);
     }

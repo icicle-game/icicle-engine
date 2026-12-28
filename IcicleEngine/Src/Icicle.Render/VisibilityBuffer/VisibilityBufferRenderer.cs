@@ -30,6 +30,7 @@ public sealed class VisibilityBufferRenderer : IClusterStatsReader, IDisposable
             "icicle.ssr",
             "icicle.visOutline",
             "icicle.ssao",
+            "icicle.ssil",
             "icicle.volumetricFog",
             "icicle.sky",
             "icicle.motion_vectors",

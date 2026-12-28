@@ -26,6 +26,7 @@ public sealed class ForwardPlusRenderer : IDisposable
             "icicle.wireframe",
             "icicle.outline",
             "icicle.ssao",
+            "icicle.ssil",
             "icicle.volumetricFog",
             "icicle.sky",
             "icicle.motion_vectors",

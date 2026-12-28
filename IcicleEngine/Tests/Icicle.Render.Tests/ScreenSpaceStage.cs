@@ -15,7 +15,7 @@ namespace Icicle.Render.Tests;
 /// <summary>A white floor at y = 0 under a dim blue sky light, and an evenly glowing panel that stands on it, 4 m in front of the eye's foot.</summary>
 internal sealed class ScreenSpaceStage : IAsyncDisposable
 {
-    private const int Size = 128;
+    public const int Size = 256;
     private static readonly Vector3 Eye = new(0f, 2f, 4f);
     private static readonly Quaternion Look = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -0.35f);
     private const float FovY = MathF.PI / 3f;

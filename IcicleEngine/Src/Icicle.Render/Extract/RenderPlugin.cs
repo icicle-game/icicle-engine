@@ -922,6 +922,9 @@ public static partial class RenderPlugin
                 ScreenReflections.FeatureId,
                 static ctx => ScreenReflections.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
             RenderFeatureEntry.Define(
+                ScreenLight.FeatureId,
+                static ctx => ScreenLight.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
+            RenderFeatureEntry.Define(
                 VolumetricFog.FeatureId,
                 static ctx => VolumetricFog.Create(
                     ctx.Session,
