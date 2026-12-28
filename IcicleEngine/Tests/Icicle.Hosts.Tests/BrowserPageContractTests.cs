@@ -278,6 +278,13 @@ public sealed class ThreadedBrowserPageTests() : BrowserPageContractTests(thread
         Assert.Equal(["ICICLE-START"], _node.Page("return failures")!.AsArray().Select(static code => (string?)code));
     }
 
+    [Fact]
+    public void AGameInAWorkerHasOneCanvasAndSaysSo()
+    {
+        var error = Assert.Throws<InvalidOperationException>(() => _bridge.CanvasAttach("other", "#icicle-canvas", syncDpr: true));
+        Assert.Contains("one canvas, that of window \"main\"", error.Message);
+    }
+
     [Theory]
     [InlineData("crossOriginIsolated = false", "#icicle-canvas", "Cross-Origin-Opener-Policy")]
     [InlineData("canvas.transferControlToOffscreen = undefined", "#icicle-canvas", "OffscreenCanvas")]

@@ -1164,6 +1164,7 @@ function measureCanvasMetrics(entry, notify = false) {
 export function canvasAttach(windowId, selectorOrId, syncDpr) {
   canvasDetach(windowId);
   const canvas = resolveCanvas(selectorOrId, windowId);
+  if (!canvas && page) throw new Error(`A game in a worker has one canvas, that of window "${GIVEN_WINDOW}": window "${windowId}" cannot have another.`);
   if (!canvas) throw new Error(`Canvas "${selectorOrId}" was not found for window "${windowId}".`);
   const ctx = canvas.getContext?.("webgpu") ?? null;
   const contextHandle = ctx ? allocGpu(ctx) : 0;
