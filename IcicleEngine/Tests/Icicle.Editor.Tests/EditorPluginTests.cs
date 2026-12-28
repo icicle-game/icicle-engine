@@ -847,12 +847,12 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
         {
             StepAndLayout(app, 3);
             var surface = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!.WindowSurface("main")!;
-            await KeyAsync(send, "KeyK", "k");
+            await KeyAsync(send, "KeyK", "k", "ctrl");
             StepAndLayout(app, 2);
             var field = surface.State.FocusedId;
             Assert.NotNull(field);
             string Shown() => surface.DisplayTextFor(surface.Tree.FindLayout(field)!);
-            await KeyAsync(send, "KeyV", "v");
+            await KeyAsync(send, "KeyV", "v", "ctrl");
             StepAndLayout(app, 1);
             Assert.Equal(string.Empty, Shown());
             surface.Tree.Build();
@@ -1068,13 +1068,48 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
         }
     }
 
-    private static Task<JsonNode?> KeyAsync(ProtocolSend send, string code, string key) =>
-        RpcAsync(send, EditorRpcMethods.Input, new JsonObject
+    private static Task<JsonNode?> KeyAsync(ProtocolSend send, string code, string key, params string[] modifiers)
+    {
+        JsonNode Event(string phase) => new JsonObject
         {
-            ["events"] = new JsonArray(
-                (JsonNode)new JsonObject { ["kind"] = "key", ["phase"] = "down", ["code"] = code, ["key"] = key, ["modifiers"] = new JsonArray("ctrl") },
-                (JsonNode)new JsonObject { ["kind"] = "key", ["phase"] = "up", ["code"] = code, ["key"] = key, ["modifiers"] = new JsonArray("ctrl") }),
-        });
+            ["kind"] = "key", ["phase"] = phase, ["code"] = code, ["key"] = key, ["modifiers"] = new JsonArray([.. modifiers.Select(static m => (JsonNode)m)]),
+        };
+        return RpcAsync(send, EditorRpcMethods.Input, new JsonObject { ["events"] = new JsonArray(Event("down"), Event("up")) });
+    }
+
+    [Fact]
+    public async Task AShortcutOfAPanelRunsWhileThatPanelHasTheFocus()
+    {
+        var (app, send, apps, tree) = await StartInAWindowAsync(static () => false);
+        await using (app)
+        {
+            async Task PressAsync(string panel, string code, string key, params string[] modifiers)
+            {
+                await RunCmdAsync(send, $"panel.focus.{panel}");
+                StepAndLayout(app, 2);
+                await KeyAsync(send, code, key, modifiers);
+                StepAndLayout(app, 5);
+            }
+            async Task<string> ToolAsync() => (await RpcAsync(send, EditorRpcMethods.State))!["context"]!["viewportTool"]!.GetValue<string>();
+            bool Renaming() => tree.FindKey("hierarchy-tree-rename") is not null;
+
+            await RunCmdAsync(send, "selection.set", new JsonObject { ["entities"] = new JsonArray("cube") });
+            await PressAsync("console", "F2", "F2");
+            await PressAsync("hierarchy", "KeyE", "e");
+            Assert.False(Renaming());
+            Assert.Equal("move", await ToolAsync());
+
+            await PressAsync("viewport", "KeyE", "e");
+            Assert.Equal("rotate", await ToolAsync());
+            await PressAsync("hierarchy", "F2", "F2");
+            Assert.True(Renaming());
+            await KeyAsync(send, "Escape", "Escape");
+            StepAndLayout(app, 5);
+
+            await PressAsync("hierarchy", "Delete", "Delete");
+            Assert.Equal("despawn", Assert.Single(apps.Sent("world.apply").SelectMany(static p => p["ops"]!.AsArray()))!["op"]!.GetValue<string>());
+        }
+    }
 
     private sealed class GatedClipboard(Task<string> text) : IHostInput
     {

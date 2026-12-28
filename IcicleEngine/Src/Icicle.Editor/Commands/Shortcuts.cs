@@ -58,6 +58,6 @@ public sealed class Shortcuts
 
     /// <summary>Builds a <see cref="UiKeyRouting"/> hook for <see cref="UiSurface.KeyRouting"/>.</summary>
     public UiKeyRouting ToKeyRouting() => new(
-        Panel: (_, chord, ev) => Run(chord, panelStage: true, ev.Repeat),
+        Panel: (chord, _, ev) => Run(chord, panelStage: true, ev.Repeat),
         Global: (chord, ev) => Run(chord, panelStage: false, ev.Repeat));
 }

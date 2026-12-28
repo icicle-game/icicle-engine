@@ -47,6 +47,8 @@ public sealed record UiInputState(
     UiDragState? Drag);
 
 /// <summary>Panel-scoped and global keyboard routing hooks evaluated after focused node and navigation.</summary>
+/// <param name="Panel">Gets the chord, the Panel with the focus and the event; returns whether it used the key.</param>
+/// <param name="Global">Gets the chord and the event of a key that no Panel used; returns whether it used the key.</param>
 public sealed record UiKeyRouting(
     Func<string, string, UiKeyEvent, bool>? Panel = null,
     Func<string, UiKeyEvent, bool>? Global = null);
