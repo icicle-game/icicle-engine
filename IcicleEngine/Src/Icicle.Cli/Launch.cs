@@ -117,7 +117,7 @@ public static partial class Launch
         new("dt", "Seconds per Step; 1/60 by default", "<seconds>"),
         new("script", "A Run Script", "<file>"),
         new("shot", "Screenshots a frame", "<frame>[:name]", Multiple: true),
-        new("out", "Where shots are written; .icicle/out by default", "<dir>"),
+        new("out", "Where shots are written, relative to the Project; .icicle/out by default", "<dir>"),
         new("golden", "The Golden Images shots are compared with", "<dir>"),
         new("tolerance", "How far a shot may be from its Golden Image", "<threshold>,<ratio>"),
         new("expect-hash", "The World Hash the run must end with", "<hash>"),
