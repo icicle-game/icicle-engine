@@ -495,6 +495,41 @@ public sealed class RenderGpuTests
     }
 
     [Fact]
+    public async Task GizmosAndTheGridAreDrawnOnlyInTheViewTheEditorsCameraTakesOver()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        await using var app = await StartRenderAppAsync(host, 96, 96);
+        Entity Camera(float height, params (string, object?)[] fields) => app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 5f })),
+            CameraComponents.Projection.Init(("kind", "orthographic"), ("scaling", "fixedHeight"), ("height", height), ("near", 0.1f), ("far", 100f)),
+            CameraComponents.Camera.Init(fields));
+        Camera(10f, ("path", "icicle.forwardPlus"), ("clearColor", new[] { 0f, 0f, 0f, 1f }));
+        var hud = Camera(2f, ("path", "icicle.2d"), ("order", 1), ("clear", "none"));
+        await CallRpcAsync(app, "render.set_view_override", JsonNode.Parse("""
+            {"override":{"transform":{"translation":[0,0,5],"rotation":[0,0,0,1]},"projection":{"kind":"orthographic","height":10,"near":0.1,"far":100}}}
+            """)!.AsObject());
+        await CallRpcAsync(app, "render.set_grid", new JsonObject { ["grid"] = new JsonObject { ["plane"] = "xy" } });
+        await CallRpcAsync(app, "render.debug_draw", JsonNode.Parse("""
+            {"layer":"gizmo","windows":["main"],"shapes":[{"kind":"polyline","points":[[-0.5,0.5,0],[0.5,0.5,0]],"width":3,"color":[1,1,0,1]}]}
+            """)!.AsObject());
+        app.Step(1.0 / 60.0);
+        await CallRpcAsync(app, "render.ready");
+        async Task<string> ShotAsync()
+        {
+            app.Step(1.0 / 60.0);
+            return (await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "shot/views.png" }))!["pixelHash"]!.GetValue<string>();
+        }
+
+        var withHud = await ShotAsync();
+        // The line is 1 of the 10 units of the Editor's View, and half the View of the other Camera.
+        Assert.True(ReadPixel(host.Images["shot/views.png"], 48, 43)[0] > 100, "the line shows");
+        app.World.Despawn(hud);
+
+        Assert.Equal(await ShotAsync(), withHud);
+    }
+
+    [Fact]
     public async Task ForwardPlusRendersPbrCubeAndSupportsPickAndRpcSuite()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);

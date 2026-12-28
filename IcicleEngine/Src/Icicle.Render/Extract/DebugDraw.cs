@@ -247,9 +247,9 @@ struct Out {
 
                     if (cache.Buffer is null) return;
                     var view = CameraView.FromContext(context);
+                    var overlaid = ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.TakesOverlays(view) == true;
                     var drawn = cache.Ranges
-                        .Where(r => r.Lines.Count + r.Triangles.Count > 0 &&
-                                    (r.Windows is null || (view.Window is not null && r.Windows.Contains(view.Window))))
+                        .Where(r => r.Lines.Count + r.Triangles.Count > 0 && (r.Windows is null || (overlaid && r.Windows.Contains(view.Window!))))
                         .ToArray();
                     if (drawn.Length == 0) return;
 

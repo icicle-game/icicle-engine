@@ -136,7 +136,7 @@ fn coverage(d: vec2f, width: f32) -> f32 {
             {
                 var views = ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource);
                 var view = CameraView.FromContext(context);
-                if (view.Window is null || views is null || !views.Grids.TryGetValue(view.Window, out var grid))
+                if (views?.TakesOverlays(view) != true || !views.Grids.TryGetValue(view.Window!, out var grid))
                     return;
 
                 var format = view.Target.Format;

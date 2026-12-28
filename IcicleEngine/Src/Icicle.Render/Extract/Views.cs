@@ -186,6 +186,12 @@ public sealed class RenderViews
 
     public bool IsOverridden(string viewId) => _overriddenIds.Contains(viewId);
 
+    /// <summary>
+    /// Whether what is laid over a Window, such as its grid and gizmos, goes into this View: into all of the Window's, but
+    /// where a View Override takes one over, only into that one.
+    /// </summary>
+    public bool TakesOverlays(CameraView view) => view.Window is { } window && (!HasOverride(window) || IsOverridden(view.Id));
+
     public bool Redraws(World world)
     {
         var step = world.GetObjectResource<StepNumber>(CoreResources.StepNumber)?.Value ?? -1;
