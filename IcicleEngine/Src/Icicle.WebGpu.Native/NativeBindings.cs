@@ -143,6 +143,9 @@ internal static unsafe partial class NativeBindings
     internal static partial void wgpuDevicePushErrorScope(nint device, uint filter);
 
     [LibraryImport(LibraryName)]
+    internal static partial void wgpuDevicePushThreadErrorScope(nint device, uint filter);
+
+    [LibraryImport(LibraryName)]
     internal static partial WgpuFuture wgpuDevicePopErrorScope(nint device, WgpuPopErrorScopeCallbackInfo callbackInfo);
 
     [LibraryImport(LibraryName)]

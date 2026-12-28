@@ -1154,13 +1154,14 @@ public sealed class NativeGpuDevice : INativeGpuDevice
 
     /// <summary>
     /// Collects the validation error of one creation. The device has a single stack of scopes, so nobody else may push or
-    /// pop one until this has.
+    /// pop one until this has. Other threads keep using the device meanwhile, so the scope takes only this thread's errors.
     /// </summary>
     private (T Made, Task<GpuError?> Error) CreateInScope<T>(Func<T> create)
     {
         lock (_scopeLock)
         {
-            PushErrorScope(GpuErrorFilter.Validation);
+            if (LiveHandle is var device and not 0)
+                wgpuDevicePushThreadErrorScope(device, ToErrorFilter(GpuErrorFilter.Validation));
             Task<GpuError?>? error = null;
             try
             {

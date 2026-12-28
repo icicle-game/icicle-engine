@@ -6,7 +6,7 @@
 
 **`@icicle-engine/webgpu-node` 的结构与边界。** 复用 Dawn `dawn.node` 的 C++ N-API 绑定与预生成的 IDL 胶水（`native/gen/` 提交入库，日常构建无需 Go），通过 `webgpu_cpp.h` 接到固定 tag 的 `wgpu-native` 上：
 - **仅启用 Vulkan 后端**：Linux 与 Windows 统一使用 `WGPUInstanceBackend_Vulkan`（软件回退走 Mesa lavapipe / `llvmpipe`），避免 GL 后端缺少绑定数组/subgroup 以及 DX12 在 Wine 下的着色器编译问题。
-- **补丁策略（`native/wgpu-native.patch`）**：将 `wgpu-native` 对非法输入或失效句柄直接中止进程的路径（标签设置、空 Error Scope 弹栈、提交/Surface 配置失败、`getMappedRange` 失败、QuerySet 重复释放等）改为返回标准 WebGPU 错误或空句柄。
+- **补丁策略（`native/wgpu-native.patch`）**：将 `wgpu-native` 对非法输入或失效句柄直接中止进程的路径（标签设置、空 Error Scope 弹栈、提交/Surface 配置失败、`getMappedRange` 失败、QuerySet 重复释放等）改为返回标准 WebGPU 错误或空句柄。补丁还加了 `wgpuDevicePushThreadErrorScope`：只收调用线程错误的 Error Scope。wgpu 的 Error Scope 属于整个 Device，创建管线时若用普通的 scope，别的线程同时出的错会让好管线被判失败，自己又没人报告。
 - **运行期与异步推进**：固定启用 `WGPUInstanceBackend_Vulkan` 与 `WGPUInstanceFlag_ValidationIndirectCall | WGPUInstanceFlag_DiscardHalLabels`（省去每帧 HAL 调试标签开销）；原生着色器模块改走 `wgpuDeviceCreateShaderModuleTrusted(..., WGPUShaderRuntimeChecks_None)` 跳过 Naga 软件越界与循环边界注入（仍完整执行 Naga WGSL 解析、类型与绑定校验，缓冲健壮性由 Vulkan 设备保障）。`GPUDeviceImpl` 侧以单 FIFO `_pendingOps` + 单微任务 + 单 `setTimeout(1)` 合并非阻塞轮询（每次仅调用一次 `wait=0` 的 `device_poll`），并暴露 `NativeGpuDevice.poll(): boolean` 供 Desktop Host 帧循环在每帧开始前主动排出已完成的异步操作；`GPUBufferImpl.mapAsync` 以代际计数保障 `unmap()`/`destroy()` 的 `AbortError` 语义不被并发重映射污染。
 - **着色器报错定位**：naga 在着色器编译阶段（`createShaderModule` / `getCompilationInfo`）报出的无行号错误（`lineNum === 0`）不再按偏移 0 误标为第 1 行，保留原始诊断信息。
 

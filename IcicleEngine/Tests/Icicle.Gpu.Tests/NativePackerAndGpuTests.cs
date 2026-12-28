@@ -909,6 +909,44 @@ public sealed class LlvmpipeNativeGpuTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task AnErrorOfAnotherThreadIsReportedAndNotTakenForOneOfThePipelineCreatedMeanwhile()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        var device = session.Device;
+        var reported = 0;
+        device.UncapturedError += _ => Interlocked.Increment(ref reported);
+        var (made, done) = (0, false);
+        var other = new Thread(() =>
+        {
+            for (; !Volatile.Read(ref done); made++)
+                device.CreateBuffer(new GpuBufferDescriptor { Size = 64, Usage = GpuBufferUsage.MapRead | GpuBufferUsage.Storage }).Dispose();
+        });
+        other.Start();
+        var failed = 0;
+        for (var i = 0; i < 100; i++)
+        {
+            using var module = device.CreateShaderModule(new GpuShaderModuleDescriptor { Code = $"@compute @workgroup_size(1) fn main() {{ let x = {i}; }}" });
+            try
+            {
+                using var pipeline = await device.CreateComputePipelineAsync(new GpuComputePipelineDescriptor
+                {
+                    Compute = new GpuProgrammableStage { Module = module, EntryPoint = "main" },
+                });
+                if ((await module.GetCompilationInfoAsync()).Messages.Count > 0) failed++;
+            }
+            catch (GpuPipelineException) { failed++; }
+        }
+        Volatile.Write(ref done, true);
+        other.Join();
+        device.Queue.Submit([]);
+        GpuErrorGuardAttribute.TakeErrors();
+
+        Assert.True(made > 0);
+        Assert.Equal((0, made), (failed, reported));
+    }
+
+    [Fact]
     public async Task LlvmpipeValidatesRequestDeviceFeaturesAndLimits()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
