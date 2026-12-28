@@ -757,6 +757,7 @@
     "navModifierVolume": "导航修改体积",
     "audioVolume": "音频体积",
     "lightmapImportanceVolume": "光照贴图重要体积",
+    "fogVolume": "雾体积",
     "subScene": "子场景",
     "streamingSource": "流式加载源",
     "reflectionProbe": "反射探针",
@@ -1394,6 +1395,7 @@
     "icicle.LightmapStatic": "静态光照贴图",
     "icicle.BakedLightmap": "已烘焙光照贴图",
     "icicle.LightmapImportanceVolume": "光照贴图重要体积",
+    "icicle.FogVolume": "雾体积",
     "icicle.SubScene": "子场景",
     "icicle.StreamingSource": "流式加载源",
     "icicle.WorldStreamingConfig": "世界流式加载"

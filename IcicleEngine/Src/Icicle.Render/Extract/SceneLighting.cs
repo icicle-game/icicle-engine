@@ -183,6 +183,10 @@ public sealed record ExtractedLightingData
     public PostProcessSettings? PostProcess { get; init; }
     public IReadOnlyList<LocalShadowCaster> LocalShadowCasters { get; init; } = [];
     public IReadOnlyList<ExtractedReflectionProbe> ReflectionProbes { get; init; } = [];
+    /// <summary>The records of <see cref="Fog.FogVolumes"/>.</summary>
+    public byte[] FogVolumes { get; init; } = [];
+    /// <summary>How many fog volumes of the Scene are past the limit and left out of <see cref="FogVolumes"/>.</summary>
+    public int FogVolumesNotShown { get; init; }
 }
 
 /// <summary>Live per-frame lighting and clock accessor passed into Render Features.</summary>
@@ -199,6 +203,7 @@ public interface IFrameInputs
     IReadOnlyList<LocalShadowCaster> LocalShadowCasters => [];
     IReadOnlyList<ExtractedReflectionProbe> ReflectionProbes => [];
     ReflectionProbeRuntimeStore? ReflectionProbeStore => null;
+    byte[] FogVolumes => [];
 }
 
 /// <summary>Simple immutable <see cref="IFrameInputs"/> for standalone / offscreen studios and tests.</summary>
@@ -255,6 +260,7 @@ public static class SceneLightingResources
             world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.LocalShadowCasters ?? [];
         public IReadOnlyList<ExtractedReflectionProbe> ReflectionProbes =>
             world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.ReflectionProbes ?? [];
+        public byte[] FogVolumes => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.FogVolumes ?? [];
         public ReflectionProbeRuntimeStore? ReflectionProbeStore =>
             world.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource);
     }

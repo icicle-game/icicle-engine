@@ -37,6 +37,7 @@ public static class VolumeGizmo
         ("icicle.NavModifierVolume", [0.98, 0.45, 0.20, 0.9]),
         ("icicle.AudioVolume", [0.95, 0.82, 0.22, 0.9]),
         ("icicle.LightmapImportanceVolume", [1.0, 0.92, 0.55, 0.95]),
+        ("icicle.FogVolume", [0.70, 0.84, 0.90, 0.9]),
     ];
 
     private static readonly double[] DefaultColor = [0.8, 0.86, 0.94, 0.8];

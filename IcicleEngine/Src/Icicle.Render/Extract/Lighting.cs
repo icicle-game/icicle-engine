@@ -1,8 +1,9 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
-using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Core;
+using Icicle.Render.Fog;
 using Icicle.Render.Gi;
 using Icicle.Render.OpaqueGeometry;
 
@@ -116,6 +117,13 @@ public static class LightingComponents
             ("priority", FieldSchema.I32.Default(0)),
             ("captureOffset", FieldSchema.Vec3f.Default(new[] { 0f, 0f, 0f }))),
         requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
+
+    public static ComponentDefinition FogVolume { get; } = ComponentDefinition.Define(
+        "icicle.FogVolume",
+        ComponentSchema.Create(
+            ("density", FieldSchema.F32.Default(0.1f).Bounds(-10, 10).Animatable()),
+            ("color", FieldSchema.Vec3f.Color().Default(new[] { 1f, 1f, 1f }).Animatable())),
+        requires: [VolumeComponents.Volume, VisibilityComponents.InheritedVisibility]);
 
     private static readonly QuerySpec DirectionalLightQuerySpec = new(
     [
@@ -457,6 +465,8 @@ public static class LightingComponents
             reflectionProbes = probesList.ToArray();
         }
 
+        var (fogVolumes, fogVolumesNotShown) = FogVolumes.Extract(world, hidden, previous?.FogVolumes);
+
         return new ExtractedLightingData
         {
             Lighting = illumination.Lighting,
@@ -470,6 +480,8 @@ public static class LightingComponents
             PostProcess = post,
             LocalShadowCasters = localCasters,
             ReflectionProbes = reflectionProbes,
+            FogVolumes = fogVolumes,
+            FogVolumesNotShown = fogVolumesNotShown,
         };
     }
 
@@ -631,6 +643,12 @@ public static class LightingPlugin
                     $"{next.LightsNotDrawn} of {next.LightCount + next.LightsNotDrawn} lights are not drawn: " +
                     $"a Scene draws at most {LightingComponents.MaxDynamicLights}, the first ones by Entity.");
             }
+            if (next.FogVolumesNotShown > 0 && prev is not { FogVolumesNotShown: > 0 })
+            {
+                ctx.Logger.Warn(
+                    $"{next.FogVolumesNotShown} fog volumes are not shown: " +
+                    $"a Scene shows at most {FogVolumes.Most}, the ones of the highest priority.");
+            }
             // Inserting moves World.Revision, so an unchanged scene must not write it again.
             if (prev is null || !SameContent(prev, next))
                 ctx.World.InsertObjectResource(SceneLightingResources.ExtractedLighting, next);
@@ -647,7 +665,8 @@ public static class LightingPlugin
         a.Lights.AsSpan().SequenceEqual(b.Lights) &&
         LightingComponents.SameCasters(a.LocalShadowCasters, b.LocalShadowCasters) &&
         LightingComponents.SameProbes(a.ReflectionProbes, b.ReflectionProbes) &&
-        a with { Lighting = b.Lighting, Lights = b.Lights, LocalShadowCasters = b.LocalShadowCasters, ReflectionProbes = b.ReflectionProbes } == b;
+        a.FogVolumes.AsSpan().SequenceEqual(b.FogVolumes) &&
+        a with { Lighting = b.Lighting, Lights = b.Lights, FogVolumes = b.FogVolumes, LocalShadowCasters = b.LocalShadowCasters, ReflectionProbes = b.ReflectionProbes } == b;
 
     public static InspectionMethodDefinition BakeReflectionProbesMethod { get; } = InspectionMethodDefinition.DefineAsync(
         "render.bake_reflection_probes",
@@ -717,6 +736,7 @@ public static class LightingPlugin
             LightingComponents.SkyEnvironment,
             LightingComponents.PostProcess,
             LightingComponents.ReflectionProbe,
+            LightingComponents.FogVolume,
             ReflectionProbeRuntimeStore.Resource,
             BakeReflectionProbesMethod,
             ClearReflectionProbesMethod,

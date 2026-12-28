@@ -26,7 +26,7 @@ public sealed class I18nTests
         ("categories", 18),
         ("themeDiagnostics", 15),
         ("console", 14),
-        ("hierarchy", 28),
+        ("hierarchy", 29),
         ("viewport", 123),
         ("fields", 13),
         ("fieldGallery", 21),
@@ -42,7 +42,7 @@ public sealed class I18nTests
         ("vfxPins", 5),
         ("vfxParams", 54),
         ("animGraph", 72),
-        ("components", 77),
+        ("components", 78),
         ("inspectorFields", 320),
     ];
 

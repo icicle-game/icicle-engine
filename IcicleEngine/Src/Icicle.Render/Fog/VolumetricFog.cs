@@ -33,6 +33,7 @@ import icicle::light::{GpuLight, LightBuffer, light_kind, arriving};
 struct Froxels {
   world_from_view: mat4x4f,
   inv_proj: mat4x4f,
+  volume_count: u32,
 }
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -42,8 +43,9 @@ struct Froxels {
 @group(0) @binding(4) var<storage, read> scene_lights: LightBuffer;
 @group(0) @binding(5) var<uniform> local_shadows: LocalShadowUniforms;
 @group(0) @binding(6) var volume: texture_storage_2d_array<rgba16float, write>;
+@group(0) @binding(7) var<storage, read> fog_volumes: array<FogVolume>;
 
-""" + LocalShadowAtlas.Wesl + """
+""" + FogVolumes.Wesl + LocalShadowAtlas.Wesl + """
 
 const samples = 4u;
 // Where in a tile each sample of a slice looks through it.
@@ -66,19 +68,28 @@ fn ray_through(uv: vec2f) -> Ray {
   return Ray(start, dir);
 }
 
-// The lights whose range the tile's column passes through, a bit for each.
+// The lights and the fog volumes whose range the tile's column passes through, a bit for each.
 var<private> reaching: array<u32, 8>;
+var<private> crossed: array<u32, 2>;
+
+fn passes_near(axis: Ray, corner: Ray, at: vec3f, reach: f32) -> bool {
+  let along = clamp(dot(at - axis.start, axis.dir), 0.0, view.fog.volume_range);
+  let center = axis.start + axis.dir * along;
+  let half_width = distance(center, corner.start + corner.dir * along);
+  return distance(at, center) <= reach + half_width;
+}
 
 fn find_reaching(axis: Ray, corner: Ray) {
   for (var i = 0u; i < min(scene_lights.count, 256u); i += 1u) {
     let gl = scene_lights.lights[i];
-    if (light_kind(gl) != light_directional) {
-      let along = clamp(dot(gl.pos_range.xyz - axis.start, axis.dir), 0.0, view.fog.volume_range);
-      let center = axis.start + axis.dir * along;
-      let half_width = distance(center, corner.start + corner.dir * along);
-      if (distance(gl.pos_range.xyz, center) > gl.pos_range.w + half_width) { continue; }
+    if (light_kind(gl) == light_directional || passes_near(axis, corner, gl.pos_range.xyz, gl.pos_range.w)) {
+      reaching[i / 32u] |= 1u << (i % 32u);
     }
-    reaching[i / 32u] |= 1u << (i % 32u);
+  }
+  for (var i = 0u; i < froxels.volume_count; i += 1u) {
+    let v = fog_volumes[i];
+    let at = -(v.axis_x.xyz * v.axis_x.w + v.axis_y.xyz * v.axis_y.w + v.axis_z.xyz * v.axis_z.w);
+    if (v.unbound != 0u || passes_near(axis, corner, at, v.reach)) { crossed[i / 32u] |= 1u << (i % 32u); }
   }
 }
 
@@ -112,6 +123,29 @@ fn scattered(ray: Ray, near: f32, far: f32) -> vec3f {
   return sum;
 }
 
+// What the fog volumes add around a point: the color of their fog times its density, and the densities added and cleared.
+struct LocalFog {
+  color: vec3f,
+  added: f32,
+  cleared: f32,
+}
+
+fn local_fog(world: vec3f) -> LocalFog {
+  var sum: LocalFog;
+  for (var word = 0u; word < 2u; word += 1u) {
+    var bits = crossed[word];
+    while (bits != 0u) {
+      let v = fog_volumes[word * 32u + firstTrailingBit(bits)];
+      bits &= bits - 1u;
+      let density = fog_volume_density(v, world);
+      sum.color += v.color * max(density, 0.0);
+      sum.added += max(density, 0.0);
+      sum.cleared += max(-density, 0.0);
+    }
+  }
+  return sum;
+}
+
 @compute @workgroup_size(8, 8) fn cs(@builtin(global_invocation_id) id: vec3u) {
   let size = textureDimensions(volume);
   if (any(id.xy >= size)) { return; }
@@ -121,6 +155,7 @@ fn scattered(ray: Ray, near: f32, far: f32) -> vec3f {
   var rays: array<Ray, samples>;
   for (var i = 0u; i < samples; i += 1u) { rays[i] = ray_through(center + spots[i] / vec2f(size)); }
 
+  let ambient = 0.5 * (view.sky.rgb + view.ground.rgb);
   var light = vec3f(0.0);
   var hidden = 0.0;
   var near = 0.0;
@@ -129,14 +164,25 @@ fn scattered(ray: Ray, near: f32, far: f32) -> vec3f {
     let far = view.fog.volume_range * end * end;
     let step = (far - near) / f32(samples);
     var arriving_light = vec3f(0.0);
+    var local_light = vec3f(0.0);
+    var added = 0.0;
+    var cleared = 0.0;
     for (var i = 0u; i < samples; i += 1u) {
       let begin = near + step * f32(i);
-      arriving_light += scattered(rays[i], begin, begin + step);
+      let here = scattered(rays[i], begin, begin + step);
+      arriving_light += here / f32(samples);
+      let fog = local_fog(rays[i].start + rays[i].dir * (begin + 0.5 * step));
+      local_light += fog.color * (here + ambient) * step;
+      added += fog.added * step;
+      cleared += fog.cleared * step;
     }
-    arriving_light /= f32(samples);
-    let depth = fog_height_depth(view.fog, axis.start.y + axis.dir.y * near, axis.dir.y, far - near);
-    let part = (1.0 - hidden) * (1.0 - exp(-depth));
-    light += (view.fog.color + arriving_light * view.fog.scattering) * part;
+    var everywhere = 0.0;
+    if (view.fog.mode == fog_height) {
+      everywhere = fog_height_depth(view.fog, axis.start.y + axis.dir.y * near, axis.dir.y, far - near);
+    }
+    let light_of_all = (view.fog.color + arriving_light * view.fog.scattering) * everywhere + local_light;
+    let part = (1.0 - hidden) * (1.0 - exp(-max(everywhere + added - cleared, 0.0)));
+    light += light_of_all / max(everywhere + added, 1e-9) * part;
     hidden += part;
     textureStore(volume, id.xy, slice, vec4f(light, hidden));
     near = far;
@@ -190,8 +236,9 @@ fn scattered(ray: Ray, near: f32, far: f32) -> vec3f {
     /// How many meters the froxels of a View reach; 0 when it has none, also while their shader still compiles:
     /// the height fog alone then fills in.
     /// </summary>
-    public static float RangeOf(GpuSession session, CameraView view, PostProcessSettings? post, ViewMode mode) =>
-        post is { VolumetricFog: true, FogMode: FogMode.Height } &&
+    public static float RangeOf(GpuSession session, CameraView view, IFrameInputs frame, PostProcessSettings? post, ViewMode mode) =>
+        post is { VolumetricFog: true } &&
+        (post.FogMode == FogMode.Height || frame.FogVolumes.Length > 0) &&
         mode is ViewMode.Lit or ViewMode.Lighting or ViewMode.LitWireframe or ViewMode.GiProbes &&
         view.Path.Features.Contains(FeatureId) &&
         session.Shared(ResourcesKey).Pipeline.Pipeline is not null
@@ -208,16 +255,19 @@ fn scattered(ray: Ray, near: f32, far: f32) -> vec3f {
             {
                 var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;
                 var view = CameraView.FromContext(context);
-                if (RangeOf(session, view, postDisabled ? null : frame.PostProcess, modeOf(view.Id)) == 0f) return;
+                if (RangeOf(session, view, frame, postDisabled ? null : frame.PostProcess, modeOf(view.Id)) == 0f) return;
 
                 var (width, height) = OpaqueGeometry.OpaqueGeometry.ViewSizeOf(view);
                 if (width == 0u || height == 0u) return;
                 var tile = Math.Max(TilePixels, (Math.Max(width, height) + MostTiles - 1u) / MostTiles);
                 var (columns, rows) = ((width + tile - 1u) / tile, (height + tile - 1u) / tile);
 
-                Span<float> data = stackalloc float[32];
+                var volumes = frame.FogVolumes;
+                Span<float> data = stackalloc float[36];
+                data.Clear();
                 ViewMath.FromAffine(view.Transform).CopyTo(data);
                 ViewMath.Invert(view.Projection).CopyTo(data[16..]);
+                data[32] = BitConverter.Int32BitsToSingle(volumes.Length / FogVolumes.RecordBytes);
 
                 var volume = graph.CreateTexture(PublishedResources.FogVolume, new GraphTextureDescriptor
                 {
@@ -238,6 +288,9 @@ fn scattered(ray: Ray, near: f32, far: f32) -> vec3f {
                         [4] = GraphAccess.Read(graph.Published<GraphBuffer>(PublishedResources.Lights), GraphBufferUsage.Storage),
                         [5] = GraphAccess.Read(graph.Published<GraphBuffer>(PublishedResources.LocalShadows), GraphBufferUsage.Uniform),
                         [6] = GraphAccess.Write(volume, GraphTextureUsage.Storage),
+                        [7] = GraphAccess.Read(
+                            graph.UploadBuffer("icicle.volumetricFog.volumes", volumes.Length > 0 ? volumes : new byte[FogVolumes.RecordBytes]),
+                            GraphBufferUsage.Storage),
                     },
                 });
                 graph.Publish(PublishedResources.FogVolume, volume);

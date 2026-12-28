@@ -54,6 +54,8 @@ fn sky_fog(uv: vec2f, depth: f32) -> vec4f {
   if (depth == 0.0) { along += sky_ray_dir(uv) * fog_sky_distance; }
   let ray = fog_ray(sky.fog, sky.world_from_view[3].y, along);
   let in_volume = fog_in_volume(sky.fog, fog_volume, fog_sampler, uv, ray.dist);
+  // Linear and exp2 fog leave the background alone.
+  if (depth == 0.0 && sky.fog.mode != fog_height) { return in_volume; }
   return fog_before(sky.fog, in_volume, ray, sky.sun_direction.xyz, sky.sun_color.rgb);
 }
 
@@ -61,11 +63,11 @@ fn sky_fog(uv: vec2f, depth: f32) -> vec4f {
   let size = textureDimensions(scene_depth);
   let depth = textureLoad(scene_depth, min(vec2u(in.uv * vec2f(size)), size - vec2u(1u)), 0);
   if (depth > 0.0) {
-    if (sky.fog.mode == fog_none) { discard; }
+    if (!has_fog(sky.fog)) { discard; }
     return sky_fog(in.uv, depth);
   }
   let background = sky_background(in.uv);
-  if (sky.fog.mode != fog_height) { return background; }
+  if (sky.fog.mode != fog_height && sky.fog.volume_range == 0.0) { return background; }
   let fog = sky_fog(in.uv, depth);
   return fog + background * (1.0 - fog.a);
 }
@@ -223,7 +225,7 @@ fn sky_background(uv: vec2f) -> vec4f {
                 var view = CameraView.FromContext(context);
                 var hasFroxels = graph.TryPublished<GraphTexture>(PublishedResources.FogVolume) is not null;
                 var fog = FogUniform.Of(view, post, hasFroxels ? post!.VolumetricFogDistance : 0f);
-                if (sky is null && fog.Mode == 0u) return;
+                if (sky is null && fog is { Mode: 0u, VolumeRange: 0f }) return;
 
                 var color = graph.TryPublished<GraphTexture>(PublishedResources.SceneColor);
                 var depth = graph.TryPublished<GraphTexture>(PublishedResources.SceneDepth);

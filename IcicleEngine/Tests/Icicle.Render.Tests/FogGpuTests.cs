@@ -400,4 +400,111 @@ public sealed class FogGpuTests
             $"Behind the block the fog went from {Pixel(image, 60, 105).X} to {Pixel(blocked, 60, 105).X}.");
         Assert.Equal(Pixel(image, 200, 60).X, Pixel(blocked, 200, 60).X, 3.0);
     }
+
+    /// <summary>A Volume of fog and where it is, with its fields as the CPU reads them.</summary>
+    private static (Entity Entity, VolumeData Volume, float[] Matrix) FogVolume(
+        Stage stage, Vector3 at, Quaternion rotation, Vector3 scale, float density, float[] color, params (string Name, object? Value)[] volume)
+    {
+        var entity = stage.App.World.Spawn(
+            CoreComponents.Transform.Init(
+                ("translation", new[] { at.X, at.Y, at.Z }),
+                ("rotation", new[] { rotation.X, rotation.Y, rotation.Z, rotation.W }),
+                ("scale", new[] { scale.X, scale.Y, scale.Z })),
+            VolumeComponents.Volume.Init(volume),
+            LightingComponents.FogVolume.Init(("density", density), ("color", color)));
+        var m = Matrix4x4.CreateScale(scale) * Matrix4x4.CreateFromQuaternion(rotation) * Matrix4x4.CreateTranslation(at);
+        return (entity, VolumeData.FromRecord(stage.App.World.Get(entity, VolumeComponents.Volume)!),
+            [m.M11, m.M21, m.M31, m.M41, m.M12, m.M22, m.M32, m.M42, m.M13, m.M23, m.M33, m.M43]);
+    }
+
+    [Theory]
+    [InlineData("box", ForwardPlusRenderer.PathId)]
+    [InlineData("sphere", VisibilityBufferRenderer.PathId)]
+    [InlineData("capsule", ForwardPlusRenderer.PathId)]
+    public async Task AFogVolumeFogsWhatItsVolumeWeighs(string shape, string path)
+    {
+        const int size = 128;
+        await using var stage = await Stage.CreateAsync(path, size: size);
+        stage.Sun(Vector3.UnitY, 6f);
+        stage.Sky([0f, 0f, 0f]);
+        stage.Panel(new(0f, 3f, -30f), 80f, 60f, [0f, 0f, 0f, 1f]);
+        const float density = 0.3f;
+        var rotation = Quaternion.CreateFromYawPitchRoll(0.5f, 0.3f, 0.2f);
+        var (_, volume, matrix) = FogVolume(
+            stage, new(0.5f, 3.5f, -10f), rotation, new(1.5f, 1f, 1.2f), density, [1f, 0.5f, 0.25f],
+            ("shape", shape), ("halfExtents", new[] { 1.5f, 1f, 2f }), ("radius", 1.2f), ("halfHeight", 1f), ("blendRadius", 1f));
+
+        var image = await stage.ShootAsync(("fogMode", "none"), ("fogAnisotropy", 0f), ("volumetricFog", 1u));
+
+        double Hidden(int x, int y)
+        {
+            var ray = RayOf(x, y, size);
+            var depth = 0.0;
+            const double step = 0.02;
+            for (var t = step / 2; t < 20.0; t += step)
+                depth += density * VolumeMath.EvaluateVolumeWeight(Stage.Eye + ray * (float)t, matrix, volume) * step;
+            return 1.0 - Math.Exp(-depth);
+        }
+        var (inside, outside) = (0, 0);
+        for (var y = 8; y < size; y += 16)
+        {
+            for (var x = 8; x < size; x += 16)
+            {
+                // A froxel is 8 pixels wide: the picture is as sharp as that.
+                var around = (from dx in new[] { -8, 0, 8 } from dy in new[] { -8, 0, 8 } select Hidden(x + dx, y + dy)).ToArray();
+                if (around.Min() > 0.15) inside++;
+                if (around.Max() == 0.0) outside++;
+                var actual = Pixel(image, x, y);
+                var arrives = 6.0 / (4.0 * Math.PI);
+                foreach (var (channel, albedo) in new[] { (0, 1.0), (1, 0.5), (2, 0.25) })
+                {
+                    var (low, high) = (ToSrgbByte(albedo * arrives * around.Min()), ToSrgbByte(albedo * arrives * around.Max()));
+                    Assert.True(actual[channel] >= low - 3.0 && actual[channel] <= high + 3.0, $"{shape} ({x}, {y}) channel {channel}: expected {low:F1} to {high:F1}, got {actual[channel]}.");
+                }
+            }
+        }
+        Assert.True(inside >= 2 && outside >= 10, $"{inside} pixels look through the fog, {outside} past it.");
+    }
+
+    [Fact]
+    public async Task AFogVolumeOfNegativeDensityClearsTheHeightFogInside()
+    {
+        await using var stage = await Stage.CreateAsync(ForwardPlusRenderer.PathId);
+        stage.Sun(Vector3.UnitY, 0f);
+        stage.Sky([0f, 0f, 0f]);
+        stage.Panel(new(0f, 3f, -30f), 80f, 60f, [0f, 0f, 0f, 1f]);
+        const float density = 0.04f;
+        // From 5 m to 25 m in front of the eye there is no fog, in the left half of the picture.
+        FogVolume(stage, new(-20f, 3f, -15f), Quaternion.Identity, Vector3.One, -10f, [1f, 1f, 1f],
+            ("shape", "box"), ("halfExtents", new[] { 20f, 30f, 10f }), ("blendRadius", 0f));
+
+        var image = await stage.ShootAsync(
+            ("fogMode", "height"), ("fogColor", new[] { 0.4f, 0.4f, 0.4f }), ("fogDensity", density), ("fogHeightFalloff", 0f), ("volumetricFog", 1u));
+
+        double Fogged(double meters) => ToSrgbByte(0.4 * (1.0 - Math.Exp(-density * meters)));
+        var slant = 1.0 / -RayOf(12, 32).Z;
+        Assert.Equal(Fogged(10.0 * slant), Pixel(image, 12, 32).X, 5.0);
+        Assert.Equal(Fogged(30.0 * slant), Pixel(image, 51, 32).X, 2.0);
+    }
+
+    [Fact]
+    public async Task FogVolumesShowOnlyInVolumetricFogAndWhileTheyAreVisible()
+    {
+        await using var stage = await Stage.CreateAsync(ForwardPlusRenderer.PathId);
+        stage.Sun(Vector3.UnitY, 6f);
+        stage.Sky([0f, 0f, 0f]);
+
+        async Task<bool> HasPassAsync(uint volumetric)
+        {
+            await stage.ShootAsync(("fogMode", "none"), ("volumetricFog", volumetric));
+            return (await stage.PassesAsync()).Any(id => id.Contains("volumetricFog", StringComparison.Ordinal));
+        }
+
+        Assert.False(await HasPassAsync(1u));
+        var (entity, _, _) = FogVolume(stage, new(0f, 3f, -10f), Quaternion.Identity, Vector3.One, 0.3f, [1f, 1f, 1f], ("radius", 2f), ("shape", "sphere"));
+        Assert.False(await HasPassAsync(0u));
+        Assert.True(await HasPassAsync(1u));
+        stage.App.World.Insert(entity, VisibilityComponents.Visibility.Init(("mode", "hidden")));
+        Assert.False(await HasPassAsync(1u));
+    }
 }

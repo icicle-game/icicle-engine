@@ -710,7 +710,7 @@ public sealed class OpaqueGeometry : IDisposable
                 envRotCos: envRotCos,
                 envRotSin: envRotSin,
                 postProcess: post,
-                fogVolumeRange: VolumetricFog.RangeOf(_session, view, post, GetViewMode(view.Id))));
+                fogVolumeRange: VolumetricFog.RangeOf(_session, view, _frame, post, GetViewMode(view.Id))));
 
         var lightsSrc = _frame.Lights ?? SceneLightingResources.EmptyLightsBuffer;
         if (!ReferenceEquals(lightsSrc, _sharedLights.LastRef))

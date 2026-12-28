@@ -28,7 +28,7 @@ public readonly struct FogUniform
     public float VolumeRange { get; init; }
 
     public static FogUniform Of(CameraView view, PostProcessSettings? post, float volumeRange) =>
-        post is null or { FogMode: FogMode.None }
+        post is null || (post.FogMode == FogMode.None && volumeRange == 0f)
             ? default
             : new FogUniform
             {
@@ -119,6 +119,10 @@ fn fog_along(fog: Fog, ray: FogRay, to_sun: vec3f, sun_color: vec3f) -> vec4f {
     light += sun_color * (fog.scattering * fog_phase(dot(ray.dir, normalize(to_sun)), fog.anisotropy));
   }
   return vec4f(light * hidden, hidden);
+}
+
+fn has_fog(fog: Fog) -> bool {
+  return fog.mode != fog_none || fog.volume_range > 0.0;
 }
 
 // What the froxels hold in front of a point `dist` meters away. They thicken with the square of the distance.

@@ -757,6 +757,7 @@
     "navModifierVolume": "Nav Modifier Volume",
     "audioVolume": "Audio Volume",
     "lightmapImportanceVolume": "Lightmap Importance Volume",
+    "fogVolume": "Fog Volume",
     "subScene": "Sub-Scene",
     "streamingSource": "Streaming Source",
     "reflectionProbe": "Reflection Probe",
@@ -1394,6 +1395,7 @@
     "icicle.LightmapStatic": "Lightmap Static",
     "icicle.BakedLightmap": "Baked Lightmap",
     "icicle.LightmapImportanceVolume": "Lightmap Importance Volume",
+    "icicle.FogVolume": "Fog Volume",
     "icicle.SubScene": "Sub-Scene",
     "icicle.StreamingSource": "Streaming Source",
     "icicle.WorldStreamingConfig": "World Streaming"
