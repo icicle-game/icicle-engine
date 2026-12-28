@@ -454,6 +454,27 @@ public sealed class AssetWriteTests
     }
 
     [Fact]
+    public async Task AFileMovedToAPathOfAnAssetThatIsStillLoadedKeepsAnsweringItsOwnRequest()
+    {
+        var (app, client, files) = await StartAsync();
+        await using var running = app;
+        await files.WriteAsync("assets/plain.txt", Encoding.UTF8.GetBytes("plain"));
+        await files.WriteAsync("assets/later.txt", Encoding.UTF8.GetBytes("before"));
+        var later = app.Assets.Load("game.mesh:assets/later.txt");
+        var plain = app.Assets.Load("game.mesh:assets/plain.txt");
+        await app.Assets.SettledAsync();
+        app.Assets.ApplyPending();
+        await files.RemoveAsync("assets/later.txt");
+
+        await AssetAuthoring.MoveAsync(app.Assets, "assets/plain.txt", "assets/later.txt");
+        await CallAsync(client, "asset.write", new() { ["path"] = "assets/later.txt", ["text"] = "edited" });
+        await app.Assets.SettledAsync();
+        app.Assets.ApplyPending();
+
+        Assert.Equal(["Ready edited", "Ready edited"], new[] { plain, later }.Select(h => $"{app.Assets.GetState(new AssetHandle(h))} {app.Assets.GetData<string>(h)}"));
+    }
+
+    [Fact]
     public async Task ConfiguringMergesIntoTheSettingsInEffectAndWritesOnlyWhatIsNotADefault()
     {
         var (app, client, files) = await StartAsync();

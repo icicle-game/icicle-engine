@@ -1433,23 +1433,29 @@ public sealed partial class AssetStore : IDisposable
 
     /// <summary>
     /// Makes <paramref name="slot"/> answer to <paramref name="path"/>. An earlier request for that path that failed, before
-    /// the file was there, is answered by this slot too; any other request for it keeps the path, and the slot its own.
+    /// the file was there, is answered by this slot too. Any other request stays the one found by the path; then the slot
+    /// keeps its own path, or when that is <paramref name="gone"/> loads from the new one as well.
     /// </summary>
-    private void RepathLocked(AssetSlot slot, string path)
+    private void RepathLocked(AssetSlot slot, string path, bool gone = false)
     {
+        var taken = false;
         if (_byRef.TryGetValue($"{slot.Kind}:{path}", out var prior) && prior != slot)
         {
-            if (prior.Data is not null || prior.PendingRelease ||
+            taken = prior.Data is not null || prior.PendingRelease ||
                 (prior.State != AssetState.Failed &&
-                 (prior.QueuedCommit?.Error is null || prior.QueuedCommit.Generation != prior.Generation))) return;
-            prior.Generation++;
-            _byHandle.Remove(prior.Handle);
-            Volatile.Write(ref _slots[prior.Handle], slot);
+                 (prior.QueuedCommit?.Error is null || prior.QueuedCommit.Generation != prior.Generation));
+            if (taken && !gone) return;
+            if (!taken)
+            {
+                prior.Generation++;
+                _byHandle.Remove(prior.Handle);
+                Volatile.Write(ref _slots[prior.Handle], slot);
+            }
         }
         var was = slot.Ref;
-        _byRef.Remove(was);
+        if (_byRef.GetValueOrDefault(was) == slot) _byRef.Remove(was);
         slot.Path = path;
-        _byRef[slot.Ref] = slot;
+        if (!taken) _byRef[slot.Ref] = slot;
         Changes.Push(new AssetChange(slot.Handle, slot.Ref, slot.Generation, "renamed", PreviousRef: was));
     }
 
@@ -1643,7 +1649,11 @@ public sealed partial class AssetStore : IDisposable
     private AssetSlot BeginUpdateLocked(string canonical, string kind, string path)
     {
         var slot = FindSlotLocked(canonical, kind, path);
-        if (slot is null) return RegisterSlotLocked(kind, path);
+        return slot is null ? RegisterSlotLocked(kind, path) : BeginUpdateLocked(slot);
+    }
+
+    private AssetSlot BeginUpdateLocked(AssetSlot slot)
+    {
         if (slot.State is AssetState.Released or AssetState.Failed)
         {
             slot.State = AssetState.Loading;
@@ -2025,7 +2035,7 @@ public sealed partial class AssetStore : IDisposable
                 if (slot.Path.StartsWith('#')) continue;
                 var (file, sub) = AssetReference.SplitName(slot.Path);
                 if (!string.Equals(file, fromPath, StringComparison.Ordinal)) continue;
-                RepathLocked(slot, toPath + sub);
+                RepathLocked(slot, toPath + sub, gone: true);
             }
         }
     }
@@ -2124,7 +2134,7 @@ public sealed partial class AssetStore : IDisposable
                 var (file, _) = AssetReference.SplitName(PathOf(slot.Path));
                 if (file.Length == 0) continue;
                 if (!paths.Contains(file) && !paths.Contains(file + AssetSuffixes.Import) && slot.Import?.Reads.Any(paths.Contains) != true) continue;
-                StartLoadLocked(BeginUpdateLocked(slot.Ref, slot.Kind, slot.Path));
+                StartLoadLocked(BeginUpdateLocked(slot));
                 reloaded.Add(MakeInfoLocked(slot));
             }
         }
