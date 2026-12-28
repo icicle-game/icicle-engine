@@ -52,9 +52,10 @@ public static class JoltPhysicsPlugin
         requires: [PhysicsPlugin.Instance],
         config: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
-            ["maxBodies"] = Count(10240),
-            ["maxBodyPairs"] = Count(65536),
-            ["maxContactConstraints"] = Count(10240),
+            // The most that Jolt can count; IcicleJolt.cpp has the same numbers.
+            ["maxBodies"] = Count(10240, 8_388_608),
+            ["maxBodyPairs"] = Count(65536, 107_374_182),
+            ["maxContactConstraints"] = Count(10240, 8_521_760),
             ["workerThreads"] = new JsonObject { ["anyOf"] = new JsonArray(new JsonObject { ["const"] = "auto" }, JsonSchemaValidator.IntegerSchema(0, int.MaxValue)), ["default"] = 0 },
             ["velocityIterations"] = Count(8),
             ["substeps"] = Count(1),
@@ -91,7 +92,7 @@ public static class JoltPhysicsPlugin
             ctx.World.GetObjectResource<JoltPhysicsWorld>(JoltWorldResource)?.Dispose();
         });
 
-    private static JsonObject Count(int usual) => JsonSchemaValidator.IntegerSchema(1, int.MaxValue).WithDefault(usual);
+    private static JsonObject Count(int usual, int most = int.MaxValue) => JsonSchemaValidator.IntegerSchema(1, most).WithDefault(usual);
 
     private static int ResolveWorkers(JsonFields cfg, IHost host) =>
         cfg.Json("workerThreads")!.GetValueKind() != JsonValueKind.String ? cfg.Integer("workerThreads")

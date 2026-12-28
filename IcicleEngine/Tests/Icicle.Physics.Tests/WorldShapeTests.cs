@@ -250,6 +250,26 @@ public sealed class WorldShapeTests
         Assert.Equal(0f, PositionOf(app, ball).Y, 1e-3f);
     }
 
+    [Theory]
+    [InlineData("box")]
+    [InlineData("sphere")]
+    public async Task ABlockingVolumeIsInTheNavMeshAsItsVolumeIsBeforePhysicsHasRun(string shape)
+    {
+        await using var app = await StartAsync();
+        var w = app.World;
+        w.Spawn(
+            At(default, Vector3.One),
+            VolumeComponents.Volume.Init(("shape", shape), ("halfExtents", new[] { 3f, 1f, 3f }), ("radius", 3f)),
+            PhysicsComponents.RigidBody.Init(("kind", "dynamic")),
+            PhysicsComponents.BlockingVolume.Init());
+
+        var spawned = NavGeometry.CollectStaticColliderTriangles(w);
+        app.Step(Dt);
+
+        Assert.NotEmpty(spawned);
+        Assert.Equal(NavGeometry.CollectStaticColliderTriangles(w), spawned);
+    }
+
     [Fact]
     public async Task ABlockingVolumeBlocksOnlyWhileItsVolumeIsEnabled()
     {

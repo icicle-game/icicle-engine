@@ -68,7 +68,9 @@ public sealed class PhysicsParamsTests
 
     [Theory]
     [InlineData("maxBodies", "0")]
-    [InlineData("maxBodies", "5000000000")]
+    [InlineData("maxBodies", "8388609")]
+    [InlineData("maxBodyPairs", "107374183")]
+    [InlineData("maxContactConstraints", "8521761")]
     [InlineData("workerThreads", "5000000000")]
     [InlineData("substeps", "1.5")]
     [InlineData("workerThreads", "\"many\"")]
@@ -79,6 +81,18 @@ public sealed class PhysicsParamsTests
         var plugin = PluginRef.From(JoltPhysicsPlugin.Instance, new JsonObject { [key] = JsonNode.Parse(value) });
         var error = Assert.Throws<AppBuildError>(() => App.Create(new AppOptions([TransformPlugin.Instance, plugin])));
         Assert.Contains($"wrong: \"{key}\" ", error.Message);
+    }
+
+    [Theory]
+    [InlineData(8_388_609, 16, 16)]
+    [InlineData(16, 107_374_183, 16)]
+    [InlineData(16, 16, 8_521_761)]
+    public void AJoltWorldIsNotMadeSmallerThanItWasAskedFor(int bodies, int pairs, int constraints)
+    {
+        new JoltPhysicsWorld(new PhysicsWorldOptions(MaxBodies: 8_388_608)).Dispose();
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            new JoltPhysicsWorld(new PhysicsWorldOptions(MaxBodies: bodies, MaxBodyPairs: pairs, MaxContactConstraints: constraints)).Dispose());
+        Assert.Contains($"{bodies} bodies, {pairs} body pairs and {constraints} contact constraints", error.Message);
     }
 
     [Fact]

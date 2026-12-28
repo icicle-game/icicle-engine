@@ -49,14 +49,19 @@ internal static class BodyRows
         var col = row.Read(PhysicsComponents.Collider)!;
         var tf = row.Read(CoreComponents.Transform)!;
         var vel = row.Read(PhysicsComponents.Velocity)!;
-        var shape = new QueryShape(
-            ParseShape((string)col["shape"]!),
-            ToVec3(col["halfExtents"]),
-            (float)col["radius"]!,
-            (float)col["halfHeight"]!,
-            row.Has(PhysicsComponents.ConvexHull) ? row.GetObject<Vector3[]>(PhysicsComponents.ConvexHull) : null);
+        // A BlockingVolume is static and has the shape of its Volume, also before the System that writes both to its
+        // RigidBody and Collider has run: a NavMesh is baked in Edit Mode, where it never does.
+        VolumeData? volume = row.Has(PhysicsComponents.BlockingVolume) ? VolumeData.FromRecord(row.Read(VolumeComponents.Volume)!) : null;
+        var shape = volume is { } v
+            ? new QueryShape(ParseShape(v.Shape), v.HalfExtents, v.Radius, v.HalfHeight, null)
+            : new QueryShape(
+                ParseShape((string)col["shape"]!),
+                ToVec3(col["halfExtents"]),
+                (float)col["radius"]!,
+                (float)col["halfHeight"]!,
+                row.Has(PhysicsComponents.ConvexHull) ? row.GetObject<Vector3[]>(PhysicsComponents.ConvexHull) : null);
         return new RigidBodyDesc(
-            RigidBodyKindExtensions.Parse((string)rb["kind"]!),
+            volume is null ? RigidBodyKindExtensions.Parse((string)rb["kind"]!) : RigidBodyKind.Static,
             false,
             ToVec3(tf["translation"]),
             PhysicsStep.NormalizeOrIdentity(ToVec4(tf["rotation"]).AsQuaternion()),

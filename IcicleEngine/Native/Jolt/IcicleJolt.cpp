@@ -1610,6 +1610,26 @@ IJ_API uint32_t ij_version(void) {
     return IJ_ABI_VERSION;
 }
 
+// The most that JoltPhysicsPlugin's config allows, on every target the same.
+static constexpr uint32_t kMaxBodies = 8388608, kMaxBodyPairs = 107374182, kMaxContactConstraints = 8521760;
+static_assert(kMaxBodies <= PhysicsSystem::cMaxBodiesLimit);
+static_assert(kMaxBodyPairs <= PhysicsSystem::cMaxBodyPairsLimit);
+static_assert(kMaxContactConstraints <= PhysicsSystem::cMaxContactConstraintsLimit);
+
+// Jolt writes to what an allocation answers without looking at it. So ask first for all that a world takes: two caches
+// of contacts when it is made, and the constraints in its first step.
+static bool HasMemoryForWorld(uint64_t bodies, uint64_t pairs, uint64_t constraints)
+{
+    constexpr uint64_t body_bytes = 64, pair_bytes = 40, manifold_bytes = 256, bucket_bytes = 2 * sizeof(uint32_t);
+    const uint64_t cache = pairs * (pair_bytes + bucket_bytes) + constraints * (manifold_bytes + bucket_bytes);
+    const uint64_t bytes = bodies * body_bytes + 2 * cache + constraints * ContactConstraintManager::cMaxConstraintSize;
+    if (bytes > SIZE_MAX) return false;
+    void* const memory = Allocate(static_cast<size_t>(bytes));
+    if (memory == nullptr) return false;
+    Free(memory);
+    return true;
+}
+
 IJ_API uint32_t ij_world_create(
     uint32_t max_bodies,
     uint32_t max_body_pairs,
@@ -1624,6 +1644,7 @@ IJ_API uint32_t ij_world_create(
     const uint32_t mb = std::max(max_bodies, 16u);
     const uint32_t mbp = std::max(max_body_pairs, 64u);
     const uint32_t mcc = std::max(max_contact_constraints, 64u);
+    if (mb > kMaxBodies || mbp > kMaxBodyPairs || mcc > kMaxContactConstraints || !HasMemoryForWorld(mb, mbp, mcc)) return 0;
 
     auto w = std::make_shared<WorldContext>();
     w->max_bodies = mb;

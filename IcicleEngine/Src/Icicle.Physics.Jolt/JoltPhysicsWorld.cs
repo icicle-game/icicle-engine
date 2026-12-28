@@ -111,7 +111,9 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
             (uint)Math.Max(1, opts.VelocityIterations),
             positionIterations: 2u);
         if (_world == 0u || _world == JoltAbi.InvalidHandle)
-            throw new InvalidOperationException("Failed to create Jolt physics world.");
+            throw new InvalidOperationException(
+                $"Jolt made no world for {_maxBodies} bodies, {opts.MaxBodyPairs} body pairs and {opts.MaxContactConstraints} contact constraints: " +
+                "that is more than it supports, or than there is memory for.");
 
         if (_bridge.WorldGetStats(_world, out var stats))
         {
