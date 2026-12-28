@@ -1108,6 +1108,72 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
         });
     }
 
+    private async Task<(App App, ProtocolSend Send, RealAppRig Apps, UiTree Tree)> StartInAWindowAsync(Func<bool> maximized)
+    {
+        var apps = await EditedAsync();
+        apps.Faked["host.window"] = _ => new JsonObject { ["width"] = 1280, ["height"] = 720, ["scaleFactor"] = 1, ["maximized"] = maximized(), ["fullscreen"] = false };
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), apps: apps);
+        StepAndLayout(app, 3);
+        return (app, send, apps, app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!.WindowSurface("main")!.Tree);
+    }
+
+    [Fact]
+    public async Task DraggingTheTitleBarMovesTheWindowThoughTheShellIsBuiltAgainAfterThePress()
+    {
+        var (app, send, apps, tree) = await StartInAWindowAsync(static () => false);
+        await using (app)
+        {
+            async Task PointerAsync(string phase, double x, double y)
+            {
+                await RpcAsync(send, EditorRpcMethods.Input, new JsonObject
+                {
+                    ["events"] = new JsonArray((JsonNode)new JsonObject { ["kind"] = "pointer", ["phase"] = phase, ["x"] = x, ["y"] = y, ["buttons"] = phase == "up" ? 0 : 1 }),
+                });
+                tree.Invalidate();
+                StepAndLayout(app, 1);
+            }
+            string[] Asked() => [.. apps.Sent("host.window_control").Select(static p => p["action"]!.GetValue<string>())];
+
+            await PointerAsync("down", 450, 20);
+            await PointerAsync("move", 452, 20);
+            Assert.Empty(Asked());
+            await PointerAsync("move", 460, 24);
+            await PointerAsync("move", 470, 30);
+            Assert.Equal(["start_move"], Asked());
+            await PointerAsync("up", 470, 30);
+
+            // The second press of a double click maximizes, and what it moves then moves nothing.
+            await PointerAsync("down", 500, 20);
+            await PointerAsync("up", 500, 20);
+            await PointerAsync("down", 500, 20);
+            await PointerAsync("move", 510, 24);
+            await PointerAsync("up", 510, 24);
+            Assert.Equal(["start_move", "maximize"], Asked());
+        }
+    }
+
+    [Fact]
+    public async Task TheWindowButtonRestoresOnceTheWindowManagerHasMaximizedTheWindow()
+    {
+        var maximized = false;
+        var (app, _, _, tree) = await StartInAWindowAsync(() => maximized);
+        await using (app)
+        {
+            Assert.NotNull(tree.FindKey("maximize"));
+
+            // The window got its new size before it counted as maximized.
+            tree.Width = 1600;
+            StepAndLayout(app, 3);
+            maximized = true;
+
+            await WaitUntilAsync(() =>
+            {
+                StepAndLayout(app, 1);
+                return tree.FindKey("restore") is not null;
+            });
+        }
+    }
+
     [Fact]
     public async Task IdleOnDemandEditorSendsTheGridToggleToTheEditedAppWithoutAManualStep()
     {

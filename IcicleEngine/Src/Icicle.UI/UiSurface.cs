@@ -1160,7 +1160,7 @@ public sealed class UiSurface
                     _text.Press(e.X, e.Y, extend: true, clickCount: 1);
                 }
                 var held = e with { Button = press?.Button ?? 0 };
-                var ev = MakePointerEvent(captured, capId, held, 0, static () => { });
+                var ev = MakePointerEvent(captured, capId, held, press?.ClickCount ?? 0, static () => { });
                 captured.Node.OnPointerMove?.Invoke(ev);
                 captured.Node.OnDrag?.Invoke(new UiDragEvent(ev, dx, dy, press?.StartX ?? e.X, press?.StartY ?? e.Y));
             }

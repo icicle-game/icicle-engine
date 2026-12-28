@@ -109,6 +109,7 @@ public static class EditorPlugin
         private readonly Dictionary<string, AppSession> _apps;
         private readonly AssetCatalogue _assets;
         private readonly StatusFeed _feed;
+        private readonly AppPoll _window;
         private readonly DesignTokens _defaults;
         private readonly FeedbackController _feedback;
         private readonly EditorCommandRegistry _registry;
@@ -224,6 +225,7 @@ public static class EditorPlugin
 
             // The Viewport draws the GPU and upscaler warnings the feed reads.
             _feed = new StatusFeed(_main, () => _viewport?.Invalidate());
+            _window = _main.Poll("host.window", AppSession.StatsMs, () => _main.CallAsync("host.window", new JsonObject()), ShowWindow);
 
             _defaults = DesignTokens.Resolve(_appearance.Theme, Density.Default, reduceMotion: false);
             _feedback = new FeedbackController(Now, _defaults.Motion.Delay, _defaults.Motion.Exit.DurationMs);
@@ -778,7 +780,7 @@ public static class EditorPlugin
                     {
                         ["action"] = isFullscreen ? "restore" : "fullscreen",
                     });
-                    await ReadWindowAsync();
+                    await _window.PullAsync();
                     return null;
                 })
             {
@@ -965,7 +967,7 @@ public static class EditorPlugin
 
             if (_projects is not null) _pump.RunBackground(_projects.LoadAsync, "projects.load");
             _pump.RunBackground(_sceneSession.StartAsync, "scene.start");
-            _pump.RunBackground(ReadWindowAsync, "host.window");
+            _pump.RunBackground(_window.PullAsync, "host.window");
             _pump.RunBackground(ReadHostAsync, "host.discover");
 
             ctx.OnStep(() =>
@@ -1006,8 +1008,8 @@ public static class EditorPlugin
                         _ui.RefreshDragPreview();
                     _previewCopies = copies;
 
-                    if (_nativeWindow is not null && Math.Abs(tree.Width - _builtWidth) > 0.0)
-                        _pump.RunBackground(ReadWindowAsync, "host.window");
+                    // Again and again: a window manager may maximize the window some time after it was asked to or gave it its size.
+                    if (_nativeWindow is not null) _window.Tick(nowMs);
                     if (!string.Equals(ReceiptPhase(), _builtPhase, StringComparison.Ordinal) ||
                         Math.Abs(tree.Width - _builtWidth) > 0.0)
                     {
@@ -1367,7 +1369,7 @@ public static class EditorPlugin
             try
             {
                 await _main.CallAsync("host.window_control", payload);
-                await ReadWindowAsync();
+                await _window.PullAsync();
             }
             catch (Exception ex)
             {
@@ -1400,24 +1402,17 @@ public static class EditorPlugin
             }
         }
 
-        private async Task ReadWindowAsync()
+        private void ShowWindow(JsonNode? answer)
         {
-            try
+            if (answer is not JsonObject win
+                || !JsonNodeHelpers.TryGetBool(win["maximized"], out var maximized)
+                || !JsonNodeHelpers.TryGetBool(win["fullscreen"], out var fullscreen)
+                || new NativeWindowState(maximized, fullscreen) is var now && now == _nativeWindow)
             {
-                var win = await _main.CallAsync("host.window", new JsonObject()) as JsonObject;
-                if (win is null) return;
-                if (!JsonNodeHelpers.TryGetBool(win["maximized"], out var maximized) ||
-                    !JsonNodeHelpers.TryGetBool(win["fullscreen"], out var fullscreen))
-                {
-                    return;
-                }
-                _nativeWindow = new NativeWindowState(maximized, fullscreen);
-                RebuildShell();
+                return;
             }
-            catch (Exception ex)
-            {
-                EditorAsync.ReportIfUnexpected("host.window", ex);
-            }
+            _nativeWindow = now;
+            RebuildShell();
         }
 
         // Nothing of a file that cannot be read.

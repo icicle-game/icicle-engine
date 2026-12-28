@@ -503,30 +503,21 @@ public static class HeaderView
             }
         }
 
-        (double X, double Y)? dragStart = null;
         return new UiNode
         {
             Key = "header",
             Style = new UiStyle { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center, FlexShrink = 0, Height = t.Size.Header },
             OnPointerDown = e =>
             {
-                if (!string.Equals(e.PressedId, e.NodeId, StringComparison.Ordinal) || e.Button != 0) return;
-                dragStart = null;
-                if (e.ClickCount == 2)
-                {
+                if (string.Equals(e.PressedId, e.NodeId, StringComparison.Ordinal) && e.Button == 0 && e.ClickCount == 2)
                     view.Control(maximized ? WindowAction.Restore : WindowAction.Maximize);
-                    return;
-                }
-                dragStart = (e.X, e.Y);
-                e.Capture();
             },
-            OnPointerMove = e =>
+            OnDrag = e =>
             {
-                if (dragStart is not { } start || double.Hypot(e.X - start.X, e.Y - start.Y) <= 3.0) return;
-                dragStart = null;
-                view.Control(WindowAction.StartMove);
+                // Once: as the pointer gets far enough from where it was pressed.
+                bool Far(double x, double y) => double.Hypot(x - e.StartX, y - e.StartY) > 3.0;
+                if (e.Button == 0 && e.ClickCount < 2 && Far(e.X, e.Y) && !Far(e.X - e.Dx, e.Y - e.Dy)) view.Control(WindowAction.StartMove);
             },
-            OnPointerUp = _ => dragStart = null,
             Children = headerKids,
         };
     }
