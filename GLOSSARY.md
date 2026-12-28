@@ -1208,7 +1208,7 @@ _Avoid_: Skybox texture, HDRI cubemap, IBL map
 _Avoid_: Light probe, Cubemap actor, Specular volume
 
 **Height Fog**:
-密度随高度按指数下降的雾（`SkyEnvironment` 的 `fogMode = "height"`）。它盖住天空，朝太阳更亮；不透明表面、天空、半透明物体和粒子得到同样的雾。与只看距离、不影响天空的 `distance` 雾二选一。
+密度随高度按指数下降的雾（`PostProcess` 的 `fogMode = "height"`）。它盖住天空，朝太阳更亮；不透明表面、天空、半透明物体和粒子得到同样的雾。与只看距离、不影响天空的 `linear`、`exp2` 雾只能选一种。
 _Avoid_: Exponential fog, Ground fog, Atmosphere
 
 **Volumetric Fog**:

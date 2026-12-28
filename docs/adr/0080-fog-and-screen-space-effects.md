@@ -2,9 +2,9 @@
 
 ## 雾
 
-**一份公式。** 雾的全部计算在 `FogUniform` 里：C# 记录和 WESL 在同一个文件。不透明表面、天空、半透明物体和粒子都调用它，所以同一处的雾处处相同。`SkyEnvironment.fogMode` 选公式：
+**一份公式。** 雾的全部计算在 `FogUniform` 里：C# 记录和 WESL 在同一个文件。不透明表面、天空、半透明物体和粒子都调用它，所以同一处的雾处处相同。`PostProcess.fogMode` 选公式：
 
-- `distance`：原有的距离雾，不影响天空。
+- `linear`、`exp2`：原有的距离雾，不影响天空。
 - `height`：密度随高度按指数下降，沿视线的积分有闭合解。它盖住天空，朝太阳的方向更亮（Henyey–Greenstein 相函数，`fogAnisotropy`）。
 
 **体积雾是同一种雾的近处部分。** `volumetricFog` 打开后，相机前 `volumetricFogDistance` 以内改用视锥体素格计算，超出的部分接回 `height` 的闭合解。体素格每格看得见太阳、点光和聚光的阴影，所以光穿过雾时可见，被挡住的地方是暗的。
