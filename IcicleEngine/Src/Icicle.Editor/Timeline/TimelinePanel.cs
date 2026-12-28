@@ -99,6 +99,8 @@ public sealed class TimelinePanel : IEditorPanel
     // The clips a model file imports to, once its file was read.
     private (string? File, IReadOnlyList<string> Clips) _model = (null, []);
     private string? _clip;
+    // The copy that Make Editable shows. The Player need not play it.
+    private string? _copy;
     private AssetDocument<ClipData>? _document;
     private ClipData? _seen;
     private double _time;
@@ -326,8 +328,9 @@ public sealed class TimelinePanel : IEditorPanel
         bool OfFile(string reference) =>
             file is not null && PathOf(reference).StartsWith($"{file}#", StringComparison.Ordinal);
 
+        var samePlayer = SameEntityRef((previous as PlayerTarget)?.Player, (next as PlayerTarget)?.Player);
         var keep = _clip is not null &&
-            (clips.Contains(_clip, StringComparer.Ordinal) || OfFile(_clip)) &&
+            (clips.Contains(_clip, StringComparer.Ordinal) || OfFile(_clip) || (_clip == _copy && samePlayer)) &&
             SameEntityRef(ActiveInstance, beforeInstance);
 
         if (!keep)
@@ -361,6 +364,7 @@ public sealed class TimelinePanel : IEditorPanel
         if (string.Equals(reference, _clip, StringComparison.Ordinal)) return;
         CancelTracks();
         _clip = reference;
+        _copy = null;
         OpenClip();
         _document?.Frame();
         _view = null;
@@ -1551,6 +1555,7 @@ public sealed class TimelinePanel : IEditorPanel
                     }
                 }
                 ShowClip(nextRef);
+                _copy = nextRef;
                 _follow.Refresh();
                 Bump();
                 return new JsonObject { ["path"] = written };

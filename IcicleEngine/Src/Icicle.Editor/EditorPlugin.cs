@@ -473,6 +473,7 @@ public static class EditorPlugin
                 Menus: _menus,
                 Surface: () => _ui,
                 Run: (id, source) => _pump.TrackOnPump(_registry.RunAsync(id, null, source, interactive: true), $"cmd:{id}"),
+                Status: SetStatus,
                 Toast: AddToast,
                 Rebuild: RebuildShell,
                 Now: Now,

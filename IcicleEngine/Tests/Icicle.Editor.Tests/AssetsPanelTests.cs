@@ -888,7 +888,7 @@ public sealed class AssetsPanelTests
             (PanelIds.VfxGraph, new VfxGraphPanel(new VfxGraphOptions(
                 rig.Main, rig.Assets, fields, rig.Menus, () => rig.Surface, static (_, _) => { }, rig.Services.Status, rig.Services.Toast, static () => { }, () => rig.Now))),
             (PanelIds.AnimGraph, new AnimGraphPanel(new AnimGraphOptions(
-                rig.Main, rig.Assets, fields, rig.Menus, () => rig.Surface, static (_, _) => { }, rig.Services.Toast, static () => { }, () => rig.Now))),
+                rig.Main, rig.Assets, fields, rig.Menus, () => rig.Surface, static (_, _) => { }, rig.Services.Status, rig.Services.Toast, static () => { }, () => rig.Now))),
             (PanelIds.Timeline, new TimelinePanel(new TimelineOptions(
                 rig.Main, rig.Assets, rig.Play, () => rig.Selection.Current, () => rig.Surface, rig.Services.Toast, static () => { }, static () => { }))));
         rig.Selection.Set(["hero"], "hero");

@@ -1605,7 +1605,7 @@ public sealed class VfxGraphPanel : IEditorPanel
                     Asset: shownAsset,
                     OnPick: anchor => EditorAsync.Track(PickAssetForSlotAsync(kind, currentRef, anchor, ApplyRef), "vfx.pick_asset"),
                     OnEdit: ApplyRef,
-                    OnPaste: text => EditorAsync.Track(PasteAssetForSlotAsync(kind, text, look.Label, ApplyRef), "vfx.paste_asset")));
+                    OnPaste: text => assets.PasteAsync(kind, text, look.Label, ApplyRef, _options.Status)));
 
                 var entries = currentRef is null ? [] : AssetReferenceMenu.Entries(assets.ShownDetailed(currentRef), currentRef);
                 return entries.Count > 0
@@ -1623,15 +1623,6 @@ public sealed class VfxGraphPanel : IEditorPanel
         if (from is null) return;
         var (picked, chosen) = await _options.Assets.PickAsync(from, kind, currentRef, anchor);
         if (picked) apply(new FieldEdit<string?>(FieldPhase.Set, _ => chosen ?? string.Empty));
-    }
-
-    private async Task PasteAssetForSlotAsync(string kind, string text, string kindLabel, Action<FieldEdit<string?>> apply)
-    {
-        var pasted = await _options.Assets.RefFromAsync(kind, text);
-        if (pasted is not null)
-            apply(new FieldEdit<string?>(FieldPhase.Set, _ => pasted));
-        else
-            _options.Status(m => m.Format(I18nKeys.InspectorNoSuchAsset, ("type", kindLabel)));
     }
 
     private UiNode BuildListField(BuildContext ctx, FieldSlot slot)

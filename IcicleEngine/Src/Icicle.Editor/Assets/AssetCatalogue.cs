@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Icicle.Core;
 using Icicle.Editor.Commands;
+using Icicle.Editor.Fields;
 using Icicle.Editor.I18n;
 using Icicle.UI.Tokens;
 
@@ -271,6 +272,19 @@ public sealed partial class AssetCatalogue : IAssetFileSource
         var flat = new List<string>();
         foreach (var r in results) flat.AddRange(r);
         return flat;
+    }
+
+    /// <summary>
+    /// Gives an Asset field the Asset that a pasted path, Asset Id or reference names; the status bar tells when it names
+    /// none of the kind, which is called <paramref name="kindLabel"/>.
+    /// </summary>
+    internal async Task PasteAsync(
+        string kind, string text, string kindLabel, Action<FieldEdit<string?>> edit, Action<Func<MessageCatalog, string>> status)
+    {
+        if (await RefFromAsync(kind, text) is { } pasted)
+            edit(new FieldEdit<string?>(FieldPhase.Set, _ => pasted));
+        else
+            status(m => m.Format(I18nKeys.InspectorNoSuchAsset, ("type", kindLabel)));
     }
 
     public async Task<string?> RefFromAsync(string kind, string text)

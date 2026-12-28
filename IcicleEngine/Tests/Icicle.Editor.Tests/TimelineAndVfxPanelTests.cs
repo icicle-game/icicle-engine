@@ -250,6 +250,29 @@ public sealed class TimelineAndVfxPanelTests
     }
 
     [Fact]
+    public async Task TheEditableCopyOfAClipThePlayerDoesNotPlayStaysShown()
+    {
+        var (rig, panel) = await ShowTimelineAsync(WalkText, [$"{TimelinePanel.ClipKind}:{Walk}"]);
+        await using var _ = rig;
+        await rig.UntilAsync(() => rig.Offers("timeline.pick-clip"));
+        await rig.RunAsync("timeline.pick-clip", new JsonObject { ["clip"] = Run });
+        await rig.UntilAsync(() => rig.Offers("timeline.make-editable"));
+
+        await rig.RunAsync("timeline.make-editable");
+        await rig.SettleAsync();
+        Assert.Equal("models/hero-Wave.anim", rig.Assets.PathOf(panel.State().Clip!));
+        await rig.UntilAsync(() => rig.Offers("timeline.add-key"));
+
+        // Another Entity shows its own clip, and coming back shows what the Player plays.
+        await rig.SpawnAsync("other", new JsonObject { ["icicle.AnimationPlayer"] = new JsonObject { ["clip"] = new JsonArray($"{TimelinePanel.ClipKind}:{Walk}", "", "", "") } });
+        rig.Selection.Set(["other"], "other");
+        await rig.UntilAsync(() => rig.Assets.PathOf(panel.State().Clip!) == Walk);
+        rig.Selection.Set(["hero"], "hero");
+        await rig.SettleAsync();
+        Assert.Equal(Walk, rig.Assets.PathOf(panel.State().Clip!));
+    }
+
+    [Fact]
     public async Task AssigningAClipFillsTheNextSlotAndIsOneUndoStep()
     {
         var (rig, _) = await ShowTimelineAsync(WalkText, [$"{TimelinePanel.ClipKind}:{Walk}"]);
@@ -379,6 +402,32 @@ public sealed class TimelineAndVfxPanelTests
         await rig.UntilAsync(() => panel.State().Nodes.Contains("1:spawn"));
 
         Assert.False((await rig.TryAsync("vfx.delete", new JsonObject { ["nodes"] = JsonUtil.StringArray(["0:shape"]) })).Ok);
+    }
+
+    [Fact]
+    public async Task AnAssetFieldOfTheVfxGraphTakesAPastedPath()
+    {
+        var (rig, _, _) = await ShowVfxAsync([(Sparks, VfxGraphModel.DefaultDocument())]);
+        await using var _ = rig;
+        rig.Files.SetText("fx/dot.png", "");
+        rig.Files.NotifyChanged("fx/dot.png");
+        await rig.RunAsync("vfx.open", new JsonObject { ["path"] = Sparks });
+        await rig.UntilAsync(() => rig.Tree.FindKey("node:0:output") is not null);
+        await rig.RunAsync("vfx.move-node", new JsonObject { ["node"] = "0:output", ["x"] = 100, ["y"] = 300 });
+        await rig.SettleAsync();
+        var node = rig.Tree.FindKey("node:0:output")!;
+        rig.Pointer(PointerPhase.Down, node.X + 20.0, node.Y + 12.0);
+        rig.Pointer(PointerPhase.Up, node.X + 20.0, node.Y + 12.0);
+        LaidOutUiNode? Field() => rig.Tree.PaintList.FirstOrDefault(static n => n.Id.Contains("texture", StringComparison.Ordinal) && n.Id.EndsWith("/asset", StringComparison.Ordinal));
+        await rig.UntilAsync(() => Field() is not null);
+
+        rig.Run(() =>
+        {
+            rig.Surface!.Copy("fx/dot.png");
+            rig.Surface.Focus(Field()!.Id);
+        });
+        rig.Key("v", InputModifier.Control);
+        await rig.UntilAsync(() => rig.Text(Sparks).Contains(rig.Assets.RefOf("icicle.texture", "fx/dot.png"), StringComparison.Ordinal));
     }
 
     [Fact]
@@ -521,7 +570,7 @@ public sealed class TimelineAndVfxPanelTests
         new Profiler.ProfilerPanel(new Profiler.ProfilerOptions(() => rig.Main, () => { })).Register(registry);
         new TimelinePanel(new TimelineOptions(rig.Main, rig.Assets, rig.Play, () => rig.Selection.Current, () => null, _ => { }, () => { }, () => { })).Register(registry);
         new VfxGraphPanel(new VfxGraphOptions(rig.Main, rig.Assets, fields, rig.Menus, () => null, (_, _) => { }, _ => { }, _ => { }, () => { }, () => 0.0)).Register(registry);
-        new AnimGraphPanel(new AnimGraphOptions(rig.Main, rig.Assets, fields, rig.Menus, () => null, (_, _) => { }, _ => { }, () => { }, () => 0.0)).Register(registry);
+        new AnimGraphPanel(new AnimGraphOptions(rig.Main, rig.Assets, fields, rig.Menus, () => null, (_, _) => { }, _ => { }, _ => { }, () => { }, () => 0.0)).Register(registry);
 
         var registered = registry.List().Select(static c => c.Id).OrderBy(static id => id, StringComparer.Ordinal).ToArray();
         Assert.Equal(44, registered.Length);

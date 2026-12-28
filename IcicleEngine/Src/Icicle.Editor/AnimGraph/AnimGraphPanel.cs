@@ -26,6 +26,7 @@ public sealed record AnimGraphOptions(
     IMenuController Menus,
     Func<UiSurface?> Surface,
     Action<string, CommandSource> Run,
+    Action<Func<MessageCatalog, string>> Status,
     Action<EditorToast> Toast,
     Action Rebuild,
     Func<double> Now,
@@ -1862,6 +1863,8 @@ public sealed class AnimGraphPanel : IEditorPanel
         var t = ctx.Tokens;
         var shown = string.IsNullOrWhiteSpace(currentRef) ? null : _options.Assets.Shown(currentRef);
         var look = _options.Assets.LookOf(AnimGraphModel.ClipKind, t);
+        void Edit(FieldEdit<string?> e) =>
+            EditorAsync.Track(EditFieldAsync(key, start, v => SetClip(v, set), _ => label, e), "animgraph.edit_clip");
         return _options.Fields.Asset(ctx, new AssetFieldSpec(
             Key: key,
             Label: label,
@@ -1870,12 +1873,8 @@ public sealed class AnimGraphPanel : IEditorPanel
             Look: look,
             Asset: shown,
             OnPick: anchor => EditorAsync.Track(PickClipAsync(start, set, anchor), "animgraph.pick_clip"),
-            OnEdit: e => EditorAsync.Track(EditFieldAsync(
-                key,
-                start,
-                v => SetClip(v, set),
-                _ => label,
-                e), "animgraph.edit_clip")));
+            OnEdit: Edit,
+            OnPaste: text => _options.Assets.PasteAsync(AnimGraphModel.ClipKind, text, look.Label, Edit, _options.Status)));
     }
 
     private async Task PickClipAsync(Func<string?> start, Func<string, AnimationGraphData?> set, string anchor)

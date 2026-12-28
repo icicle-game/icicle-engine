@@ -809,6 +809,36 @@ public sealed class AnimGraphTests
         await PickAsync(null, before);
     }
 
+    [Fact]
+    public async Task AClipFieldWithTheFocusTakesThePastedPathOfAClipAndSaysWhenThereIsNone()
+    {
+        const string run = "anims/run.anim";
+        await using var rig = await Rig.OpenAsync(AnimGraphModel.DefaultGraph(Idle));
+        rig.Apps.Files.SetText(run, "duration = 1.0\n");
+        rig.Apps.Files.NotifyChanged(run);
+        await rig.Apps.UntilAsync(() => rig.Apps.Assets.IdOf(run) is not null);
+        await rig.RunAsync("animgraph.add-state", new JsonObject { ["name"] = "run", ["kind"] = "clip" });
+        await rig.Apps.UntilAsync(() => rig.Find("ag/state/0/run/clip") is not null);
+        var before = rig.Graph().States[1].Clip;
+        void Paste(string text) => rig.Apps.Run(() =>
+        {
+            rig.Apps.Surface!.Copy(text);
+            rig.Apps.Surface.Focus(rig.Apps.Tree.PaintList.Single(static n => n.Id.EndsWith("/ag/state/0/run/clip/asset", StringComparison.Ordinal)).Id);
+        });
+
+        Paste("anims/nothing.anim");
+        rig.Apps.Key("v", InputModifier.Control);
+        await rig.Apps.UntilAsync(() => rig.Apps.Services.Statuses.Count > 0);
+        Assert.Equal("That isn't an Animation Clip of this project", rig.Apps.Services.Statuses[^1]);
+        Assert.Equal(before, rig.Graph().States[1].Clip);
+
+        Paste(run);
+        rig.Apps.Key("v", InputModifier.Control);
+        await rig.Apps.UntilAsync(() => rig.Graph().States[1].Clip == rig.Apps.Assets.RefOf(AnimGraphModel.ClipKind, run));
+        await rig.UndoAsync();
+        Assert.Equal(before, rig.Graph().States[1].Clip);
+    }
+
     [Theory]
     [InlineData("add-state", """{ "name": "jump" }""")]
     [InlineData("add-transition", """{ "from": "run", "to": "run" }""")]
@@ -917,6 +947,7 @@ public sealed class AnimGraphTests
                 Menus: Apps.Menus,
                 Surface: () => Apps.Surface,
                 Run: (id, src) => Apps.Run(() => _ = Apps.Registry.RunAsync(id, null, src, interactive: true)),
+                Status: Apps.Services.Status,
                 Toast: Apps.Services.Toast,
                 Rebuild: () => Rebuild(),
                 Now: () => Apps.Now,

@@ -140,7 +140,7 @@ public sealed record AssetFieldSpec(
     Action<string> OnPick,
     Action<FieldEdit<string?>> OnEdit,
     UiImageSource? Thumbnail = null,
-    Action<string>? OnPaste = null,
+    Func<string, Task>? OnPaste = null,
     string? DefaultValue = null,
     bool HasDefault = false,
     string? Disabled = null,
@@ -964,6 +964,13 @@ public sealed class EditorFields
                     }
                 }),
             OnClick = disabled ? null : e => spec.OnPick(e.NodeId),
+            OnKeyDown = disabled || spec.OnPaste is not { } paste ? null : e =>
+            {
+                if (e.Chord != "Ctrl+V" || _options.Surface() is not { } surface) return;
+                e.Stop();
+                async Task PasteAsync() => await paste(await surface.PasteAsync());
+                EditorAsync.Track(PasteAsync(), "fields.paste_asset");
+            },
             Children = kids,
         };
         return FieldRow(ctx, spec.Key, spec.Label, btn, modified && !disabled,
