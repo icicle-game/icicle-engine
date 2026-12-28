@@ -882,6 +882,79 @@ public sealed class GiQualityTests
         }
     }
 
+    /// <summary>Runs entry point <c>main</c> with the inputs at bindings 0.. and the buffer it writes at the next one; returns what it wrote.</summary>
+    private static async Task<byte[]> ComputeAsync(GpuSession session, string code, (uint X, uint Y) groups, int outBytes, params byte[][] inputs)
+    {
+        IGpuBuffer Buffer(int size, GpuBufferUsage usage) =>
+            session.CreateBuffer(new GpuBufferDescriptor { Label = "compute", Size = (ulong)size, Usage = GpuBufferUsage.Storage | usage });
+        var buffers = inputs.Select(i => Buffer(i.Length, GpuBufferUsage.CopyDst)).Append(Buffer(outBytes, GpuBufferUsage.CopySrc)).ToArray();
+        for (var i = 0; i < inputs.Length; i++) session.Device.Queue.WriteBuffer(buffers[i], 0, inputs[i]);
+
+        using var module = session.Device.CreateShaderModule(new GpuShaderModuleDescriptor { Label = "compute", Code = code });
+        using var pipeline = await session.Device.CreateComputePipelineAsync(new GpuComputePipelineDescriptor
+        {
+            Label = "compute",
+            Compute = new GpuProgrammableStage { Module = module, EntryPoint = "main" },
+        });
+        using var layout = pipeline.GetBindGroupLayout(0);
+        using var group = session.Device.CreateBindGroup(new GpuBindGroupDescriptor
+        {
+            Label = "compute",
+            Layout = layout,
+            Entries = [.. buffers.Select(static (b, i) => GpuBindGroupEntry.FromBuffer((uint)i, b))],
+        });
+        using var encoder = session.Device.CreateCommandEncoder();
+        using (var pass = encoder.BeginComputePass())
+        {
+            pass.SetPipeline(pipeline);
+            pass.SetBindGroup(0, group);
+            pass.DispatchWorkgroups(groups.X, groups.Y);
+            pass.End();
+        }
+        using var commands = encoder.Finish();
+        session.Device.Queue.Submit([commands]);
+        return await session.ReadBufferAsync(buffers[^1]);
+    }
+
+    [Fact]
+    public async Task AProbesSlotLeadsBackToItsPlaceOnBothSidesOfZero()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        var libraries = new ShaderLibraries();
+        libraries.Add(new ShaderLibrary("ddgi", new Dictionary<string, string>
+        {
+            ["./lib.wesl"] = DdgiBinding.DdgiCommonWesl,
+            ["./main.wesl"] = """
+import package::lib::{ddgi_toroidal_slot, ddgi_slot_to_grid};
+@group(0) @binding(0) var<storage, read> grid: array<vec4i>;
+@group(0) @binding(1) var<storage, read_write> results: array<vec4i>;
+@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let dims = vec3i(8, 6, 8);
+  let at = grid[id.x].xyz;
+  let slot = ddgi_toroidal_slot(at, dims);
+  results[id.x * 2u] = vec4i(slot, 0);
+  results[id.x * 2u + 1u] = vec4i(ddgi_slot_to_grid(slot, at - vec3i(grid[id.x].w), dims), 0);
+}
+""",
+        }));
+        // Every place within a few grids of zero, as each of the first six probes of the grid that holds it.
+        var places = Enumerable.Range(-20, 41).SelectMany(static at => Enumerable.Range(0, 6).Select(nth => (At: at, Nth: nth))).ToArray();
+        var words = places.SelectMany(static p => new[] { p.At, p.At, p.At, p.Nth }).ToArray();
+
+        var code = libraries.Link("ddgi::main", session.Tier, constants: new Dictionary<string, int> { ["ddgi_probes_group"] = 1, ["ddgi_probes_binding"] = 0 }).Code;
+        var bytes = await ComputeAsync(session, code, ((uint)places.Length, 1), places.Length * 32, MemoryMarshal.AsBytes(words.AsSpan()).ToArray());
+
+        var results = MemoryMarshal.Cast<byte, int>(bytes.AsSpan()).ToArray();
+        for (var i = 0; i < places.Length; i++)
+        {
+            var at = places[i].At;
+            var slot = results[(i * 8)..(i * 8 + 3)];
+            Assert.Equal([at - 8 * (int)Math.Floor(at / 8.0), at - 6 * (int)Math.Floor(at / 6.0), at - 8 * (int)Math.Floor(at / 8.0)], slot);
+            Assert.Equal([at, at, at], results[(i * 8 + 4)..(i * 8 + 7)]);
+        }
+    }
+
     [Fact]
     public async Task ALightFallsOffTheSameInTheShaderAndInTheBake()
     {
@@ -921,38 +994,13 @@ import icicle::light::{GpuLight, arriving};
         var records = new byte[lights.Length * SceneLight.RecordBytes];
         for (var i = 0; i < lights.Length; i++) lights[i].Pack(records.AsSpan(i * SceneLight.RecordBytes, SceneLight.RecordBytes), 0u);
         var pointWords = points.SelectMany(static p => new[] { p.X, p.Y, p.Z, 0f }).ToArray();
-        IGpuBuffer Buffer(string label, int size, GpuBufferUsage usage) =>
-            session.CreateBuffer(new GpuBufferDescriptor { Label = label, Size = (ulong)size, Usage = GpuBufferUsage.Storage | usage });
-        var lightBuf = Buffer("lights", records.Length, GpuBufferUsage.CopyDst);
-        var pointBuf = Buffer("points", pointWords.Length * 4, GpuBufferUsage.CopyDst);
-        var outBuf = Buffer("results", lights.Length * points.Length * 32, GpuBufferUsage.CopySrc);
-        session.Device.Queue.WriteBuffer(lightBuf, 0, records);
-        session.Device.Queue.WriteBuffer(pointBuf, 0, MemoryMarshal.AsBytes(pointWords.AsSpan()));
-
-        using var module = session.Device.CreateShaderModule(new GpuShaderModuleDescriptor { Label = "falloff", Code = libraries.Link("falloff::main", session.Tier).Code });
-        using var pipeline = await session.Device.CreateComputePipelineAsync(new GpuComputePipelineDescriptor
-        {
-            Label = "falloff",
-            Compute = new GpuProgrammableStage { Module = module, EntryPoint = "main" },
-        });
-        using var layout = pipeline.GetBindGroupLayout(0);
-        using var group = session.Device.CreateBindGroup(new GpuBindGroupDescriptor
-        {
-            Label = "falloff",
-            Layout = layout,
-            Entries = [GpuBindGroupEntry.FromBuffer(0, lightBuf), GpuBindGroupEntry.FromBuffer(1, pointBuf), GpuBindGroupEntry.FromBuffer(2, outBuf)],
-        });
-        using var encoder = session.Device.CreateCommandEncoder();
-        using (var pass = encoder.BeginComputePass())
-        {
-            pass.SetPipeline(pipeline);
-            pass.SetBindGroup(0, group);
-            pass.DispatchWorkgroups((uint)lights.Length, (uint)points.Length);
-            pass.End();
-        }
-        using var commands = encoder.Finish();
-        session.Device.Queue.Submit([commands]);
-        var bytes = await session.ReadBufferAsync(outBuf);
+        var bytes = await ComputeAsync(
+            session,
+            libraries.Link("falloff::main", session.Tier).Code,
+            ((uint)lights.Length, (uint)points.Length),
+            lights.Length * points.Length * 32,
+            records,
+            MemoryMarshal.AsBytes(pointWords.AsSpan()).ToArray());
         var results = MemoryMarshal.Cast<byte, Vector4>(bytes.AsSpan()).ToArray();
 
         var reached = 0;

@@ -577,14 +577,15 @@ fn ddgi_oct_border_source(t: vec2u, tile_size: u32) -> vec2u {
   return vec2u(select(inner_max, 1u, t.x == 0u), max_i - t.y);
 }
 
+// The remainder of a negative integer is undefined on Vulkan, so only -1 - x is ever divided for those.
 fn ddgi_toroidal_slot(grid_coord: vec3i, dims: vec3i) -> vec3i {
-  return ((grid_coord % dims) + dims) % dims;
+  let below = grid_coord < vec3i(0);
+  let rest = select(grid_coord, vec3i(-1) - grid_coord, below) % dims;
+  return select(rest, dims - vec3i(1) - rest, below);
 }
 
 fn ddgi_slot_to_grid(slot: vec3i, min_grid: vec3i, dims: vec3i) -> vec3i {
-  let min_mod = ((min_grid % dims) + dims) % dims;
-  let delta = ((slot - min_mod) % dims + dims) % dims;
-  return min_grid + delta;
+  return min_grid + ddgi_toroidal_slot(slot - min_grid, dims);
 }
 
 fn ddgi_atlas_uv(
