@@ -9,6 +9,7 @@ using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Dock;
 using Icicle.Editor.Fields;
+using Icicle.Editor.Hierarchy;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Menus;
 using Icicle.Editor.Selection;
@@ -778,6 +779,56 @@ public sealed class AssetsPanelTests
         Assert.Equal("/tmp/a.png", Assert.Single(Assert.Single(imported).Paths));
         Assert.Empty(rig.Toasts);
         await rig.SettleAsync();
+    }
+
+    [Fact]
+    public async Task TheFocusStaysInTheListWhenTheItemThatHadItIsRenamedOrDeleted()
+    {
+        await using var rig = new RealAppRig(new Dictionary<string, string> { ["assets/a.txt"] = "", ["assets/b.txt"] = "", ["assets/c.txt"] = "" });
+        var panel = new AssetsPanel(new AssetsPanelOptions(
+            Main: rig.Main,
+            Assets: rig.Assets,
+            Messages: () => MessageCatalog.EnUs,
+            Surface: () => rig.Surface,
+            Menus: rig.Menus,
+            Rebuild: () => { },
+            RequestFrame: () => { },
+            Toast: rig.Services.Toast,
+            Can: _ => true,
+            ProjectName: () => "Demo",
+            ImportFiles: (_, _) => Task.CompletedTask,
+            Store: () => new CorePanelTestHarness.MemoryLayoutStore()));
+        await rig.StartAsync(static world =>
+        {
+            for (var i = 0; i < 5; i++) world.Spawn(CoreComponents.SceneId.Init($"cube-{i}"), CoreComponents.Transform.Init());
+        });
+        var hierarchy = new HierarchyPanel(new HierarchyPanelOptions(
+            rig.Selection, rig.Main, rig.Play.Shown, () => rig.Main, () => rig.Surface, rig.Menus,
+            static () => Task.FromResult(new EntityAddPoint((0, 0), (0, 0, 0))), static () => { }, static () => { }, rig.Services.Toast));
+        rig.Show((PanelIds.Hierarchy, hierarchy), (PanelIds.Assets, panel));
+        await rig.SettleAsync();
+        rig.Click("asset:assets");
+        rig.Click("asset:assets");
+        await rig.SettleAsync();
+        rig.Key("ArrowRight");
+        await rig.SettleAsync();
+        Assert.Contains("asset:assets/b.txt", rig.Surface!.State.FocusedId, StringComparison.Ordinal);
+
+        Assert.True((await rig.Registry.RunAsync("assets.rename", interactive: true)).Ok);
+        await rig.SettleAsync();
+        rig.Type("bee");
+        rig.Key("Enter");
+        await rig.UntilAsync(() => rig.Tree.FindKey("asset:assets/bee.txt") is not null);
+        await rig.SettleAsync();
+        Assert.Equal(PanelIds.Assets, rig.Surface.FocusedPanel());
+        rig.Key("ArrowRight");
+        await rig.SettleAsync();
+        Assert.Contains("asset:assets/c.txt", rig.Surface.State.FocusedId, StringComparison.Ordinal);
+
+        await rig.RunAsync("assets.delete", new JsonObject { ["paths"] = new JsonArray("assets/c.txt") });
+        await rig.UntilAsync(() => rig.Tree.FindKey("asset:assets/c.txt") is null);
+        await rig.SettleAsync();
+        Assert.Equal(PanelIds.Assets, rig.Surface.FocusedPanel());
     }
 
     [Fact]

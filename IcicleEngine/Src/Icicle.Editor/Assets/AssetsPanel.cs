@@ -603,10 +603,8 @@ public sealed partial class AssetsPanel : IEditorPanel
                 if (string.IsNullOrWhiteSpace(bare))
                     throw new InvalidOperationException($"\"{name}\" is no file name.");
                 var to = Join(Paths.FolderOf(path), bare + ending);
-                var held = _list.TryGetFocused(out var focused) && string.Equals(focused, path, StringComparison.Ordinal);
                 if (!string.Equals(to, path, StringComparison.Ordinal))
                     await RelocateAsync(ctx, [path], _ => to);
-                if (held) _list.Focus(to);
                 return new JsonObject { ["path"] = to };
             })
         {

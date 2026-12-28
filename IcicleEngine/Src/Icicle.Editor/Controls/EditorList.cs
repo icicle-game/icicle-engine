@@ -45,6 +45,7 @@ public sealed class EditorList<T> where T : notnull
     private int _built;
     private PendingTarget? _wanted;
     private RenameState? _renaming;
+    private string? _focusedNode;
 
     public EditorList(EditorListOptions<T> options)
     {
@@ -135,18 +136,6 @@ public sealed class EditorList<T> where T : notnull
 
     public void FocusList() => Want(hasId: false, default, focus: true);
 
-    public bool TryGetFocused(out T id)
-    {
-        var info = FocusedRow();
-        if (info is { } f)
-        {
-            id = f.Id;
-            return true;
-        }
-        id = default!;
-        return false;
-    }
-
     public void StartRename(T id)
     {
         if (_options.Rename is null) return;
@@ -208,6 +197,18 @@ public sealed class EditorList<T> where T : notnull
         }
         if (_wanted is not null && Settle(_wanted))
             _wanted = null;
+        KeepFocus();
+    }
+
+    // An item that is renamed, moved or deleted takes the focus away with it: the selected item gets it, else the list.
+    private void KeepFocus()
+    {
+        if (_options.Surface() is not { } surface) return;
+        var before = _focusedNode;
+        _focusedNode = FocusedRow() is null ? null : surface.State.FocusedId;
+        if (before is null || surface.State.FocusedId is not null || _wanted is not null || surface.Tree.FindLayout(before) is not null) return;
+        if (_options.Get().Active is { } active && _options.Rows().Contains(active, _comparer)) Focus(active);
+        else FocusList();
     }
 
     private (UiSurface Surface, LaidOutUiNode Box, BuildSnapshot Build)? Laid()
@@ -222,8 +223,9 @@ public sealed class EditorList<T> where T : notnull
     private (int Index, T Id)? FocusedRow()
     {
         if (Laid() is not { Box.Node.Virtual: not null } n) return null;
-        var focused = n.Surface.State.FocusedId;
-        var at = focused is null ? null : n.Surface.Tree.VirtualIndexOf(focused);
+        var tree = n.Surface.Tree;
+        var focused = n.Surface.State.FocusedId is { } id ? tree.FindLayout(id) : null;
+        var at = focused?.Parent?.Id == n.Box.Id ? tree.VirtualIndexOf(focused.Id) : null;
         if (!at.HasValue || at.Value < 0 || at.Value >= n.Build.Ids.Count) return null;
         return (at.Value, n.Build.Ids[at.Value]);
     }
