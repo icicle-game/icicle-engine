@@ -162,9 +162,9 @@ public sealed class RenderOptimizationTests
             var expectedWorkBytes = 4UL * ((ulong)ClusterCuller.WorkHeaderWords + (ulong)expectedChunks * 4UL + (ulong)count * 2UL);
             Assert.Equal(expectedWorkBytes, workSize);
 
-            // Undrawn OpaquePass bucket is omitted under VisibilityBuffer: Prepass + Shadow + Prepass_pass2 = 3 * count (not 4 * count).
+            // Undrawn OpaquePass bucket is omitted under VisibilityBuffer: Prepass + Prepass_pass2 + 4 squares of the sun's shadow = 6 * count (not 7 * count).
             var visSize = recorder.Buffers.Last(b => b.Label.Contains(PublishedResources.VisibleClusters, StringComparison.Ordinal)).Size;
-            Assert.Equal(8UL * 3UL * count, visSize);
+            Assert.Equal(8UL * 6UL * count, visSize);
         }
         finally
         {
@@ -228,8 +228,7 @@ public sealed class RenderOptimizationTests
             Projection = proj,
             CameraPos = [0, 0, 0],
             CameraPlanes = planes,
-            ShadowPlanes = planes,
-            ShadowTexel = 0.1f,
+            Cascades = [new(new float[16], planes, 0.1f)],
             SunDirection = [0, 1, 0],
             BucketCount = 1,
             TotalCapacity = totalCap,
@@ -896,8 +895,7 @@ public sealed class RenderOptimizationTests
                         Projection = proj,
                         CameraPos = [0, 0, 0],
                         CameraPlanes = planes,
-                        ShadowPlanes = planes,
-                        ShadowTexel = 0.1f,
+                        Cascades = [new(new float[16], planes, 0.1f)],
                         SunDirection = [0, 1, 0],
                         BucketCount = 1,
                         TotalCapacity = count * 3,

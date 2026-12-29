@@ -276,9 +276,9 @@ public sealed class BakedEnvMapTests
     }
 
     [Fact]
-    public void ViewUniform_Stays400BytesAndPacksEnvRotationCosSinInEnvZw()
+    public void ViewUniform_PacksEnvRotationCosSinInEnvZw()
     {
-        Assert.Equal(400, ViewUniform.Bytes);
+        Assert.Equal(0, ViewUniform.Bytes % 16);
         var view = new CameraView
         {
             Id = "test",
@@ -289,21 +289,20 @@ public sealed class BakedEnvMapTests
             Projection = (float[])ViewMath.Identity4x4.Clone(),
             Transform = (float[])ViewMath.Identity3x4.Clone(),
         };
-        var mats = ViewUniform.ComputeMatrices(view, [0f, 1f, 0f], 50f, 512);
+        var mats = ViewUniform.ComputeMatrices(view, [0f, 1f, 0f], 50f, 4, 512);
 
         var defBytes = ViewUniform.Pack(view, mats, Lighting.Default, ViewMode.Lit, 0f);
-        Assert.Equal(400, defBytes.Length);
+        Assert.Equal(ViewUniform.Bytes, defBytes.Length);
         var defF = MemoryMarshal.Cast<byte, float>(defBytes);
-        Assert.Equal(1f, defF[82], 5);
-        Assert.Equal(0f, defF[83], 5);
+        Assert.Equal(1f, defF[78], 5);
+        Assert.Equal(0f, defF[79], 5);
 
         var angle = 1.1f;
         var (sinA, cosA) = MathF.SinCos(angle);
         var rotBytes = ViewUniform.Pack(view, mats, Lighting.Default, ViewMode.Lit, 0f, envRotCos: cosA, envRotSin: sinA);
-        Assert.Equal(400, rotBytes.Length);
         var rotF = MemoryMarshal.Cast<byte, float>(rotBytes);
-        Assert.Equal(cosA, rotF[82], 5);
-        Assert.Equal(sinA, rotF[83], 5);
+        Assert.Equal(cosA, rotF[78], 5);
+        Assert.Equal(sinA, rotF[79], 5);
     }
 
     [Fact]

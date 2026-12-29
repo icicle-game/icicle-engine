@@ -860,6 +860,7 @@ public static partial class RenderPlugin
                 ["castShadows"] = extracted?.CastShadows ?? true,
             };
             if (extracted?.ShadowDistance is float sd) obj["shadowDistance"] = sd;
+            if (extracted?.ShadowCascades is int sc) obj["shadowCascades"] = sc;
             if (extracted?.Sky is { } sky) obj["sky"] = sky.ToJson(ctx.App.World);
             if (extracted?.PostProcess is { } post) obj["postProcess"] = post.ToJson(ctx.App.World);
             return obj;

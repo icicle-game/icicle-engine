@@ -5,7 +5,7 @@ using Icicle.Render.Extract;
 namespace Icicle.Render.OpaqueGeometry;
 
 /// <summary>
-/// Layer 1 of the shadow map array: a square grid of tiles, 6 per shadow-casting PointLight (one per cube face) and 1
+/// The last layer of the shadow map array: a square grid of tiles, 6 per shadow-casting PointLight (one per cube face) and 1
 /// per SpotLight. Owns the tile budget, the grid and per-tile Reversed-Z matrices, the <c>LocalShadowUniforms</c> block,
 /// and the WGSL that samples a tile with its bias.
 /// </summary>
@@ -19,7 +19,7 @@ public static class LocalShadowAtlas
     /// <summary>A light that asks for shadow tiles; <c>Index</c> is its place in the light buffer.</summary>
     public readonly record struct Request(int Index, LocalShadowLight Light);
 
-    /// <summary>One atlas tile of caster <c>Caster</c> (its index in the caster list): its pixel rect in layer 1 and the clip-from-world matrix it renders with.</summary>
+    /// <summary>One atlas tile of caster <c>Caster</c> (its index in the caster list): its pixel rect in the layer and the clip-from-world matrix it renders with.</summary>
     public readonly record struct Tile(int Index, int Caster, uint X, uint Y, uint Size, float[] ClipFromWorld);
 
     /// <summary>
@@ -65,7 +65,8 @@ public static class LocalShadowAtlas
     /// <paramref name="tiles"/> with one entry per written tile, in caster order. Tiles past <see cref="MaxTiles"/> are
     /// dropped. Returns the tile count; at 0 the atlas is unused and <paramref name="uniforms"/> is left as it was.
     /// </summary>
-    public static int Layout(IReadOnlyList<LocalShadowCaster> casters, int atlasSize, Span<float> uniforms, List<Tile> tiles)
+    /// <param name="layer">The layer of the shadow map array the shader finds the atlas in.</param>
+    public static int Layout(IReadOnlyList<LocalShadowCaster> casters, int atlasSize, int layer, Span<float> uniforms, List<Tile> tiles)
     {
         tiles.Clear();
         var totalTiles = 0;
@@ -82,7 +83,7 @@ public static class LocalShadowAtlas
         block.Clear();
         block[0] = totalTiles;
         block[1] = invAtlas;
-        block[2] = 1f;
+        block[2] = layer;
         block[3] = 1f / tilePx;
 
         for (var ci = 0; ci < casters.Count; ci++)
@@ -129,7 +130,7 @@ public static class LocalShadowAtlas
 
     /// <summary>
     /// <c>icicle_draw</c> lib fragment: the uniform block structs and <c>local_shadow</c>, which biases the shaded point,
-    /// picks the tile (the cube face for a PointLight) and compares against layer 1. Expects the lib's <c>GpuLight</c>,
+    /// picks the tile (the cube face for a PointLight) and compares against the atlas layer. Expects the lib's <c>GpuLight</c>,
     /// <c>shadow_map</c>, <c>shadow_sampler</c> and <c>local_shadows</c>.
     /// </summary>
     internal static readonly string Wesl = $$"""
@@ -178,7 +179,7 @@ fn local_shadow(gl: GpuLight, kind: u32, world_pos: vec3f, normal: vec3f, dir: v
         let half_texel = 0.5 * local_shadows.info.y;
         let rect = tile.atlas_rect;
         let uv = clamp(rect.xy + tile_uv * rect.zw, rect.xy + half_texel, rect.xy + rect.zw - half_texel);
-        return textureSampleCompareLevel(shadow_map, shadow_sampler, uv, 1, ndc.z);
+        return textureSampleCompareLevel(shadow_map, shadow_sampler, uv, u32(local_shadows.info.z), ndc.z);
       }
     }
   }

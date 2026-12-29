@@ -89,9 +89,11 @@ fn arriving(gl: GpuLight, p: vec3f) -> ArrivingLight {
     public bool CastShadows { get; private init; }
     /// <summary>How far a Directional Light casts shadows; null leaves it to the shadow cascades.</summary>
     public float? ShadowDistance { get; private init; }
+    /// <summary>How many squares the shadow of a Directional Light is made of; null leaves it to the renderer.</summary>
+    public int? ShadowCascades { get; private init; }
     public float ShadowBias { get; private init; }
 
-    public static SceneLight Directional(Vector3 toward, Vector3 color, bool castShadows = true, float? shadowDistance = null, ulong entity = 0) => new()
+    public static SceneLight Directional(Vector3 toward, Vector3 color, bool castShadows = true, float? shadowDistance = null, ulong entity = 0, int? shadowCascades = null) => new()
     {
         Entity = entity,
         Kind = LightingComponents.KindDirectional,
@@ -101,6 +103,7 @@ fn arriving(gl: GpuLight, p: vec3f) -> ArrivingLight {
         CosOuter = 1f,
         CastShadows = castShadows,
         ShadowDistance = shadowDistance,
+        ShadowCascades = shadowCascades,
     };
 
     public static SceneLight Point(Vector3 position, Vector3 color, float range, bool castShadows = false, float shadowBias = 0f, ulong entity = 0) => new()

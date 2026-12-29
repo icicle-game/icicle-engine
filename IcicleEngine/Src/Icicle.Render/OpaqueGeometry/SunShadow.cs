@@ -3,7 +3,7 @@ using Icicle.Render.Extract;
 
 namespace Icicle.Render.OpaqueGeometry;
 
-/// <summary><c>@group(2)</c> bind group carrying the Reversed-Z shadow map array (Layer 0 sun, Layer 1 local atlas), comparison sampler, dynamic lights, and local shadow uniforms.</summary>
+/// <summary><c>@group(2)</c> bind group carrying the Reversed-Z shadow map array (the squares of the sun from the finest on, then the local atlas), comparison sampler, dynamic lights, and local shadow uniforms.</summary>
 public sealed class SunShadow : IDisposable
 {
     private static readonly SharedKey<IGpuBuffer> FallbackLightsKey = new(static s =>

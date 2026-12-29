@@ -182,15 +182,8 @@ public sealed class ParticleRenderer : IDisposable
         }
 
         fn particle_sun_shadow(world: vec3f, n: vec3f) -> f32 {
-          if (view.flags.y < 0.5 || scene_view.shadow.z > 0.5) { return 1.0; }
-          return cascade_shadow(
-            scene_view.light_clip_from_world,
-            scene_view.shadow,
-            shadow_map,
-            shadow_sampler,
-            world,
-            n,
-          );
+          if (view.flags.y < 0.5) { return 1.0; }
+          return cascade_shadow(scene_view, shadow_map, shadow_sampler, world, n);
         }
 
         fn hg_phase(cos_theta: f32, g: f32) -> f32 {

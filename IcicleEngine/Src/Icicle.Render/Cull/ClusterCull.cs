@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using Icicle.Gpu;
 using Icicle.Render.Features;
 using Icicle.Render.Materials;
+using Icicle.Render.OpaqueGeometry;
 using Icicle.Render.Pools;
 using Icicle.Render.Shaders;
 
@@ -10,7 +11,8 @@ namespace Icicle.Render.Cull;
 public sealed record VirtualGeometryOptions
 {
     public float LodErrorThreshold { get; init; } = 1.0f;
-    public float ShadowLodErrorThreshold { get; init; } = 2.5f;
+    /// <summary>In texels of the shadow map. Less than the 1.5 by which shaded points are moved off their surface, so that a simplified mesh does not shade the detailed one.</summary>
+    public float ShadowLodErrorThreshold { get; init; } = 1f;
     public bool EnableOcclusion { get; init; } = true;
     public bool EnableConeCull { get; init; } = true;
     public bool EnableLodCut { get; init; } = true;
@@ -46,8 +48,8 @@ public sealed record ViewCullFrame
     public required float[] Projection { get; init; }
     public required float[] CameraPos { get; init; }
     public required float[] CameraPlanes { get; init; }
-    public required float[] ShadowPlanes { get; init; }
-    public required float ShadowTexel { get; init; }
+    /// <summary>The squares of the sun's shadow. The clusters in the first go into the lists of the shadow pass, those in each further one into a set of lists after all others.</summary>
+    public required IReadOnlyList<ShadowCascade> Cascades { get; init; }
     public required float[] SunDirection { get; init; }
     public required int BucketCount { get; init; }
     public required int TotalCapacity { get; init; }
@@ -84,7 +86,7 @@ public sealed class ClusterCuller : IDisposable
     public const int VerticesPerCluster = 384;
     public const int OffsetAlignment = 256;
     public const int ChunkSize = 64;
-    public const int CullUniformWords = 144; // 576 B
+    public const int CullUniformWords = 128 + 24 * SunCascades.Most;
     public const int StatsWords = 16;        // 64 B
     public const int WorkHeaderWords = 20;
 
@@ -95,7 +97,7 @@ public sealed class ClusterCuller : IDisposable
     private const uint FlagEnableCone = 1u << 4;
     private const uint FlagEnableLod = 1u << 5;
 
-    private const string CullLibShader = """
+    private static readonly string CullLibShader = $$"""
 import icicle_geometry::{cluster_bounds, cluster_lod, cluster_lod_is_leaf, cluster_lod_is_root, no_page_base};
 import icicle_instance_pool::{Instance, instance_deformed};
 import icicle_material_table::{header, draw_bucket, no_draw_bucket};
@@ -106,7 +108,6 @@ struct CullUniforms {
   proj: mat4x4f,
   prev_proj: mat4x4f,
   camera_planes: array<vec4f, 6>,
-  shadow_planes: array<vec4f, 6>,
   camera_pos: vec4f,
   prev_camera_pos: vec4f,
   lod_params: vec4f,
@@ -115,6 +116,10 @@ struct CullUniforms {
   limits: vec4u,
   passes: vec4u,
   work_layout: vec4u,
+  // What to multiply an error in meters by for each square of the sun's shadow, so that 1 is as large as it may be.
+  shadow_scales: vec4f,
+  shadow_count: u32,
+  shadow_planes: array<array<vec4f, 6>, {{SunCascades.Most}}>,
 }
 
 const vertices_per_cluster = 384u;
@@ -138,8 +143,9 @@ const work_occluded_count = 16u;
 const work_chunk_count = 17u;
 const max_dispatch_x = 65535u;
 const mask_view = 1u;
-const mask_shadow = 2u;
-const mask_inst_hzb_occluded = 4u;
+const mask_inst_hzb_occluded = 2u;
+// Shifted left by the number of the square.
+const mask_shadow = 4u;
 
 @group(constants::bases_group) @binding(constants::bases_binding)
 var<storage, read> bases: array<u32>;
@@ -158,6 +164,11 @@ fn bucket_pending(idx: u32) -> bool {
 
 @if(icicle_tier_t0) fn first_instance_of(idx: u32) -> u32 { return 0u; }
 @if(!icicle_tier_t0) fn first_instance_of(idx: u32) -> u32 { return base_of(idx); }
+
+// The set of lists that clusters inside a square of the sun's shadow go into.
+fn shadow_lists(cascade: u32, bucket_count: u32) -> u32 {
+  return select((cascade + 1u) * bucket_count, 0u, cascade == 0u);
+}
 
 fn sphere_inside(planes: array<vec4f, 6>, sphere: vec4f) -> bool {
   var p = planes;
@@ -187,6 +198,22 @@ fn projected_error_px(
   return (error_w * proj_scale) / denom;
 }
 
+// The error of a level of detail, 1 where it is as large as it may be. In a shadow map, whose `shadow_scale` is more than 0, it may be as
+// large as on screen even where texels are finer than that: a surface would shade itself if the map held more detail than the screen shows.
+fn level_error(
+  sphere_w: vec4f,
+  error_w: f32,
+  cam_pos: vec3f,
+  proj_scale: f32,
+  z_near: f32,
+  is_ortho: bool,
+  threshold_px: f32,
+  shadow_scale: f32,
+) -> f32 {
+  let on_screen = projected_error_px(sphere_w, error_w, cam_pos, proj_scale, z_near, is_ortho) / threshold_px;
+  return select(on_screen, min(on_screen, error_w * shadow_scale), shadow_scale > 0.0);
+}
+
 fn cluster_on_cut(
   lod_sphere: vec4f,
   parent_sphere: vec4f,
@@ -200,15 +227,16 @@ fn cluster_on_cut(
   z_near: f32,
   is_ortho: bool,
   threshold_px: f32,
+  shadow_scale: f32,
 ) -> bool {
   let is_root = (packed_meta & cluster_lod_is_root) != 0u || parent_error < 0.0;
   let lod_s = vec4f(vec4f(lod_sphere.xyz, 1.0) * world, lod_sphere.w * scale);
-  if (projected_error_px(lod_s, lod_error * scale, cam_pos, proj_scale, z_near, is_ortho) > threshold_px) {
+  if (level_error(lod_s, lod_error * scale, cam_pos, proj_scale, z_near, is_ortho, threshold_px, shadow_scale) > 1.0) {
     return false;
   }
   if (is_root) { return true; }
   let par_s = vec4f(vec4f(parent_sphere.xyz, 1.0) * world, parent_sphere.w * scale);
-  return projected_error_px(par_s, parent_error * scale, cam_pos, proj_scale, z_near, is_ortho) > threshold_px;
+  return level_error(par_s, parent_error * scale, cam_pos, proj_scale, z_near, is_ortho, threshold_px, shadow_scale) > 1.0;
 }
 
 fn cone_backfacing(
@@ -322,7 +350,7 @@ fn hzb_occluded(
 
 @compute @workgroup_size(64) fn reset(@builtin(global_invocation_id) id: vec3u) {
   let idx = id.x;
-  let total_draws = cull.counts.y * 2u;
+  let total_draws = cull.counts.y * (1u + max(1u, cull.shadow_count));
   if (idx == 0u) {
     atomicStore(&dispatch_args[0], 0u);
     atomicStore(&dispatch_args[1], 1u);
@@ -356,9 +384,11 @@ fn hzb_occluded(
   let scale = max_world_scale(w);
   let sphere = vec4f(vec4f(inst.bounds.xyz, 1.0) * w, inst.bounds.w * scale);
   let in_view = sphere_inside(cull.camera_planes, sphere);
-  let has_shadow = cull.passes.y != 0xffffffffu;
-  let in_cascade = has_shadow && sphere_inside(cull.shadow_planes, sphere);
-  if (!in_view && !in_cascade) { return; }
+  var in_shadow = 0u;
+  for (var k = 0u; k < cull.shadow_count; k++) {
+    if (sphere_inside(cull.shadow_planes[k], sphere)) { in_shadow |= mask_shadow << k; }
+  }
+  if (!in_view && in_shadow == 0u) { return; }
 
   let flags = bitcast<u32>(cull.sun_flags.w);
   let enable_lod = (flags & flag_enable_lod) != 0u;
@@ -382,7 +412,7 @@ fn hzb_occluded(
 
   let mask =
     select(0u, mask_view, in_view) |
-    select(0u, mask_shadow, in_cascade) |
+    in_shadow |
     select(0u, mask_inst_hzb_occluded, inst_hzb_occ);
   let num_chunks = (count + chunk_size - 1u) / chunk_size;
   let first_chunk = atomicAdd(&work[work_chunk_count], num_chunks);
@@ -429,8 +459,8 @@ import icicle_geometry::{
 import icicle_instance_pool::{Instance, instance_deformed};
 import icicle_material_table::{header, draw_bucket, no_draw_bucket};
 import icicle_cluster_cull::{
-  CullUniforms, base_of, draw_word_of, bucket_pending, sphere_inside, max_world_scale, projected_error_px, cluster_on_cut,
-  cone_backfacing, hzb_occluded, flag_is_ortho, flag_prev_is_ortho, flag_hzb_valid,
+  CullUniforms, base_of, draw_word_of, bucket_pending, sphere_inside, max_world_scale, level_error, cluster_on_cut,
+  cone_backfacing, hzb_occluded, shadow_lists, flag_is_ortho, flag_prev_is_ortho, flag_hzb_valid,
   flag_enable_occlusion, flag_enable_cone, flag_enable_lod,
   stat_candidate, stat_pass1, stat_frustum, stat_cone, stat_lod_base, work_occluded_count, work_chunk_count, max_dispatch_x,
   mask_view, mask_shadow, mask_inst_hzb_occluded,
@@ -467,24 +497,25 @@ fn streamed_cut(
   z_near: f32,
   is_ortho: bool,
   threshold_px: f32,
+  shadow_scale: f32,
   enable_lod: bool,
 ) -> vec2u {
   let is_root = (packed_meta & cluster_lod_is_root) != 0u || parent_error < 0.0;
   let is_leaf = (packed_meta & cluster_lod_is_leaf) != 0u;
   let par_s = vec4f(vec4f(parent_sphere.xyz, 1.0) * w, parent_sphere.w * scale);
   let parent_splits = !enable_lod || is_root ||
-    projected_error_px(par_s, parent_error * scale, cam_pos, proj_scale, z_near, is_ortho) > threshold_px;
+    level_error(par_s, parent_error * scale, cam_pos, proj_scale, z_near, is_ortho, threshold_px, shadow_scale) > 1.0;
   if (!parent_splits) {
     return vec2u(0u, 0u);
   }
   let lod_s = vec4f(vec4f(lod_sphere.xyz, 1.0) * w, lod_sphere.w * scale);
-  let self_err_px = projected_error_px(lod_s, lod_error * scale, cam_pos, proj_scale, z_near, is_ortho);
-  let self_wants_split = !is_leaf && (!enable_lod || self_err_px > threshold_px);
+  let self_error = level_error(lod_s, lod_error * scale, cam_pos, proj_scale, z_near, is_ortho, threshold_px, shadow_scale);
+  let self_wants_split = !is_leaf && (!enable_lod || self_error > 1.0);
   if (!self_wants_split) {
     return vec2u(1u, 0u);
   }
   if (child_local != 0xffffu && !page_is_resident(page_base + child_local)) {
-    let raw_prio = u32(min(self_err_px * 16.0, f32(feedback_priority_mask)));
+    let raw_prio = u32(min(self_error * 16.0, f32(feedback_priority_mask)));
     let prio = select(feedback_priority_mask, max(1u, raw_prio), enable_lod);
     return vec2u(1u, prio);
   }
@@ -550,14 +581,14 @@ fn streamed_cut(
       let cut = streamed_cut(
         lod.lod_sphere, lod.parent_sphere, lod.lod_error, lod.parent_error, lod.packed_meta,
         inst.page_base, child_local, w, scale,
-        cull.camera_pos.xyz, cull.lod_params.x, cull.camera_pos.w, is_ortho, cull.lod_params.y, enable_lod,
+        cull.camera_pos.xyz, cull.lod_params.x, cull.camera_pos.w, is_ortho, cull.lod_params.y, 0.0, enable_lod,
       );
       on_cut = cut.x != 0u;
       missing_priority = cut.y;
     } else {
       on_cut = is_deformed || !enable_lod || cluster_on_cut(
         lod.lod_sphere, lod.parent_sphere, lod.lod_error, lod.parent_error, lod.packed_meta,
-        w, scale, cull.camera_pos.xyz, cull.lod_params.x, cull.camera_pos.w, is_ortho, cull.lod_params.y,
+        w, scale, cull.camera_pos.xyz, cull.lod_params.x, cull.camera_pos.w, is_ortho, cull.lod_params.y, 0.0,
       );
     }
     if (on_cut) {
@@ -632,27 +663,25 @@ fn streamed_cut(
     }
   }
 
-  if (!pending && (mask & mask_shadow) != 0u && shb != no_draw_bucket) {
+  if (pending || shb == no_draw_bucket) { return; }
+  let has_cluster_sphere = !is_deformed && cb.sphere.w > 0.0;
+  let ws = vec4f(vec4f(cb.sphere.xyz, 1.0) * w, cb.sphere.w * scale);
+  for (var k = 0u; k < cull.shadow_count; k++) {
+    if ((mask & (mask_shadow << k)) == 0u || (has_cluster_sphere && !sphere_inside(cull.shadow_planes[k], ws))) { continue; }
     var sh_cut = false;
     if (is_streamed) {
       sh_cut = streamed_cut(
         lod.lod_sphere, lod.parent_sphere, lod.lod_error, lod.parent_error, lod.packed_meta,
         inst.page_base, child_local, w, scale,
-        cull.camera_pos.xyz, cull.lod_params.z, 0.0, true, cull.lod_params.w, enable_lod,
+        cull.camera_pos.xyz, cull.lod_params.x, cull.camera_pos.w, is_ortho, cull.lod_params.y, cull.shadow_scales[k], enable_lod,
       ).x != 0u;
     } else {
       sh_cut = is_deformed || !enable_lod || cluster_on_cut(
         lod.lod_sphere, lod.parent_sphere, lod.lod_error, lod.parent_error, lod.packed_meta,
-        w, scale, cull.camera_pos.xyz, cull.lod_params.z, 0.0, true, cull.lod_params.w,
+        w, scale, cull.camera_pos.xyz, cull.lod_params.x, cull.camera_pos.w, is_ortho, cull.lod_params.y, cull.shadow_scales[k],
       );
     }
-    if (sh_cut) {
-      let has_cluster_sphere = !is_deformed && cb.sphere.w > 0.0;
-      let ws = vec4f(vec4f(cb.sphere.xyz, 1.0) * w, cb.sphere.w * scale);
-      if (!has_cluster_sphere || sphere_inside(cull.shadow_planes, ws)) {
-        append_bucket(shb, slot, c);
-      }
-    }
+    if (sh_cut) { append_bucket(shadow_lists(k, cull.counts.y) + shb, slot, c); }
   }
 }
 """;
@@ -994,58 +1023,66 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         frame.Projection.CopyTo(f32.Slice(32));
         (prev?.Projection ?? frame.Projection).CopyTo(f32.Slice(48));
         frame.CameraPlanes.CopyTo(f32.Slice(64));
-        frame.ShadowPlanes.CopyTo(f32.Slice(88));
-        f32[112] = frame.CameraPos[0];
-        f32[113] = frame.CameraPos[1];
-        f32[114] = frame.CameraPos[2];
-        f32[115] = zNear;
+        f32[88] = frame.CameraPos[0];
+        f32[89] = frame.CameraPos[1];
+        f32[90] = frame.CameraPos[2];
+        f32[91] = zNear;
         var pCam = prev?.CameraPos ?? frame.CameraPos;
-        f32[116] = pCam[0];
-        f32[117] = pCam[1];
-        f32[118] = pCam[2];
-        f32[119] = prev?.ZNear ?? zNear;
-        f32[120] = 0.5f * frame.Height * frame.Projection[5];
-        f32[121] = _vg.LodErrorThreshold;
-        f32[122] = frame.ShadowTexel > 0f ? 1f / frame.ShadowTexel : 0f;
-        f32[123] = _vg.ShadowLodErrorThreshold;
+        f32[92] = pCam[0];
+        f32[93] = pCam[1];
+        f32[94] = pCam[2];
+        f32[95] = prev?.ZNear ?? zNear;
+        f32[96] = 0.5f * frame.Height * frame.Projection[5];
+        f32[97] = _vg.LodErrorThreshold;
         var sunLen = MathF.Sqrt(
             frame.SunDirection[0] * frame.SunDirection[0] +
             frame.SunDirection[1] * frame.SunDirection[1] +
             frame.SunDirection[2] * frame.SunDirection[2]);
         if (sunLen < 1e-6f) sunLen = 1f;
-        f32[124] = frame.SunDirection[0] / sunLen;
-        f32[125] = frame.SunDirection[1] / sunLen;
-        f32[126] = frame.SunDirection[2] / sunLen;
-        u32[127] =
+        f32[100] = frame.SunDirection[0] / sunLen;
+        f32[101] = frame.SunDirection[1] / sunLen;
+        f32[102] = frame.SunDirection[2] / sunLen;
+        u32[103] =
             (isOrtho ? FlagIsOrtho : 0u) |
             ((prev?.IsOrtho ?? isOrtho) ? FlagPrevIsOrtho : 0u) |
             (prev is not null ? FlagHzbValid : 0u) |
             (_vg.EnableOcclusion ? FlagEnableOcclusion : 0u) |
             (_vg.EnableConeCull ? FlagEnableCone : 0u) |
             (_vg.EnableLodCut ? FlagEnableLod : 0u);
-        u32[128] = (uint)_instances.Length;
-        u32[129] = (uint)frame.BucketCount;
-        u32[130] = hzbDims.Width;
-        u32[131] = hzbDims.Height;
-        u32[132] = hzbDims.MipLevelCount;
-        u32[133] = (uint)maxChunks;
-        u32[134] = (uint)maxOccluded;
-        u32[135] = (uint)_passes.PassCount;
-        u32[136] = (uint)_passes.PrimaryPass;
-        u32[137] = _passes.ShadowPass < 0 ? 0xffffffffu : (uint)_passes.ShadowPass;
-        u32[138] = _passes.SecondaryPassMask;
-        u32[139] = _passes.OutlinePass < 0 ? 0xffffffffu : (uint)_passes.OutlinePass;
-        u32[140] = chunkBaseWord;
-        u32[141] = occludedBaseWord;
-        u32[142] = feedbackBaseWord;
-        u32[143] = (uint)feedbackPages;
+        u32[104] = (uint)_instances.Length;
+        u32[105] = (uint)frame.BucketCount;
+        u32[106] = hzbDims.Width;
+        u32[107] = hzbDims.Height;
+        u32[108] = hzbDims.MipLevelCount;
+        u32[109] = (uint)maxChunks;
+        u32[110] = (uint)maxOccluded;
+        u32[111] = (uint)_passes.PassCount;
+        u32[112] = (uint)_passes.PrimaryPass;
+        u32[113] = _passes.ShadowPass < 0 ? 0xffffffffu : (uint)_passes.ShadowPass;
+        u32[114] = _passes.SecondaryPassMask;
+        u32[115] = _passes.OutlinePass < 0 ? 0xffffffffu : (uint)_passes.OutlinePass;
+        u32[116] = chunkBaseWord;
+        u32[117] = occludedBaseWord;
+        u32[118] = feedbackBaseWord;
+        u32[119] = (uint)feedbackPages;
+
+        var shadowLists = Math.Max(1, frame.Cascades.Count);
+        if (_passes.ShadowPass >= 0)
+        {
+            u32[124] = (uint)frame.Cascades.Count;
+            for (var i = 0; i < frame.Cascades.Count; i++)
+            {
+                f32[120 + i] = 1f / (frame.Cascades[i].Texel * _vg.ShadowLodErrorThreshold);
+                frame.Cascades[i].Planes.CopyTo(f32.Slice(128 + 24 * i));
+            }
+        }
 
         var cullUniforms = graph.UploadBuffer("icicle.cullUniforms", rawBytes);
         var cullWork = graph.ImportBuffer("icicle.cullWork", work.Buffer.Buffer);
         var cullDispatch = graph.CreateBuffer("icicle.cullDispatch", new GraphBufferDescriptor(32));
         var prevWorlds = graph.ImportBuffer(PublishedResources.PrevWorlds, _instances.UploadPrevWorlds(_session));
         var bases = graph.ImportBuffer("icicle.cullBases", frame.BasesBuffer);
-        var draws = graph.CreateBuffer(PublishedResources.DrawBuckets, new GraphBufferDescriptor((ulong)Math.Max(32, 32 * frame.BucketCount)));
+        var draws = graph.CreateBuffer(PublishedResources.DrawBuckets, new GraphBufferDescriptor((ulong)(16 * (1 + shadowLists) * Math.Max(1, frame.BucketCount))));
         var visibleBytes = Math.Max(16UL, 8UL * (ulong)Math.Max(1, frame.TotalCapacity));
         if (GrowableBuffer.StorageRefusal(_session, "The Visible Clusters buffer", [visibleBytes]) is string visibleRefusal)
         {
@@ -1057,7 +1094,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         var bucketCount = frame.BucketCount;
         var empty = instanceCount == 0 || bucketCount == 0;
 
-        var resetItems = (uint)Math.Max(bucketCount * 2, feedbackPages);
+        var resetItems = (uint)Math.Max(bucketCount * (1 + shadowLists), feedbackPages);
         ComputeStage reset = new(_resetPipe, new(Math.Max(1u, (resetItems + 63u) / 64u)));
         ComputePass.Add(graph, new ComputePassSpec
         {

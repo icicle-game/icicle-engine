@@ -97,7 +97,7 @@ fn find_reaching(axis: Ray, corner: Ray) {
 fn scattered(ray: Ray, near: f32, far: f32) -> vec3f {
   let world = ray.start + ray.dir * mix(near, far, 0.5);
   let g = view.fog.anisotropy;
-  let sun = cascade_shadow(view.light_clip_from_world, view.shadow, shadow_map, shadow_sampler, world, vec3f(0.0));
+  let sun = cascade_shadow(view, shadow_map, shadow_sampler, world, vec3f(0.0));
   var sum = view.sun_color.rgb * (sun * fog_phase(dot(ray.dir, normalize(view.sun_direction.xyz)), g));
   for (var word = 0u; word < 8u; word += 1u) {
     var bits = reaching[word];

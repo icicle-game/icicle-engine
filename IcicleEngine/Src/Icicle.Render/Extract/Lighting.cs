@@ -33,7 +33,8 @@ public static class LightingComponents
             ("color", FieldSchema.Vec3f.Color().Default(new[] { 1f, 1f, 1f }).Animatable()),
             ("intensity", FieldSchema.F32.Default(3f).Bounds(0, 1000).Animatable()),
             ("castShadows", FieldSchema.U32.Default(1u)),
-            ("shadowDistance", FieldSchema.F32.Default(50f).Bounds(1, 500))),
+            ("shadowDistance", FieldSchema.F32.Default(100f).Bounds(1, 1000)),
+            ("shadowCascades", FieldSchema.U32.Default((uint)SunCascades.Most).Bounds(1, SunCascades.Most))),
         requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
 
     public static ComponentDefinition PointLight { get; } = ComponentDefinition.Define(
@@ -166,6 +167,7 @@ public static class LightingComponents
     private static readonly ColumnField<float> DirIntensity = DirectionalLight.Schema.Column<float>("intensity");
     private static readonly ColumnField<uint> DirCastShadows = DirectionalLight.Schema.Column<uint>("castShadows");
     private static readonly ColumnField<float> DirShadowDistance = DirectionalLight.Schema.Column<float>("shadowDistance");
+    private static readonly ColumnField<uint> DirShadowCascades = DirectionalLight.Schema.Column<uint>("shadowCascades");
 
     private static readonly ColumnField<Vector3> PointColor = PointLight.Schema.Column<Vector3>("color");
     private static readonly ColumnField<float> PointIntensity = PointLight.Schema.Column<float>("intensity");
@@ -280,7 +282,8 @@ public static class LightingComponents
                     dlCol.Get(DirColor, row) * dlCol.Get(DirIntensity, row),
                     dlCol.Get(DirCastShadows, row) != 0u,
                     dlCol.Get(DirShadowDistance, row),
-                    e.Raw));
+                    e.Raw,
+                    (int)dlCol.Get(DirShadowCascades, row)));
             }
         });
         world.Query(PointLightQuerySpec).ForEachChunk((chunk, from, to) =>
@@ -483,6 +486,7 @@ public static class LightingComponents
             LightsNotDrawn = illumination.Lights.Count - 1 - count,
             CastShadows = sun.CastShadows,
             ShadowDistance = sun.ShadowDistance,
+            ShadowCascades = sun.ShadowCascades,
             Sky = illumination.Sky,
             PostProcess = post,
             LocalShadowCasters = localCasters,

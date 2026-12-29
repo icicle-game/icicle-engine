@@ -28,6 +28,8 @@ public sealed record OpaqueGeometryOptions
     public required IFrameInputs Frame { get; init; }
     public int ShadowMapSize { get; init; } = 2048;
     public float ShadowDistance { get; init; } = 50f;
+    /// <summary>How many squares the sun's shadow is made of where the light does not say.</summary>
+    public int ShadowCascades { get; init; } = SunCascades.Most;
     public VirtualGeometryOptions? VirtualGeometry { get; init; }
     public IPageFeedbackSink? FeedbackSink { get; init; }
 }
@@ -88,7 +90,7 @@ public sealed class OpaqueGeometry : IDisposable
     private const int OffsetAlignment = 256;
     private const int ShadowPassIndex = 1;
     private const int TransparentPassIndex = 4;
-    private const int LocalShadowViewStride = 512;
+    private const int LocalShadowViewStride = (ViewUniform.Bytes + OffsetAlignment - 1) / OffsetAlignment * OffsetAlignment;
     private const GpuTextureFormat SurfaceFormat = GpuTextureFormat.Rgba32Uint;
 
     private static readonly GpuBlendState PremulBlend = new()
@@ -183,6 +185,7 @@ public sealed class OpaqueGeometry : IDisposable
     private readonly OpaquePath _path;
     private readonly int _shadowMapSize;
     private readonly float _shadowDistance;
+    private readonly int _shadowCascades;
     private readonly Dictionary<string, ShadingModelDefinition> _models = new(StringComparer.Ordinal);
     private readonly ShaderLibraries _libraries = new();
     private readonly IGpuBindGroupLayout _drawLayout;
@@ -221,6 +224,7 @@ public sealed class OpaqueGeometry : IDisposable
     private int _basesTotal;
     private int _primaryTotal;
     private int _transparentTotal;
+    private int _shadowLists = 1;
     private bool _basesDirty = true;
     private bool _drawsSurfaces;
 
@@ -249,6 +253,7 @@ public sealed class OpaqueGeometry : IDisposable
         _path = path;
         _shadowMapSize = options.ShadowMapSize;
         _shadowDistance = options.ShadowDistance;
+        _shadowCascades = options.ShadowCascades;
 
         _models[BuiltInShadingModels.PositionOnly.Id] = BuiltInShadingModels.PositionOnly;
         foreach (var m in options.Models) _models[m.Id] = m;
@@ -642,9 +647,15 @@ public sealed class OpaqueGeometry : IDisposable
         if (_pendingOpaque.RemoveAll(static b => b.Pipe.Pipeline is not null) != 0)
             _basesDirty = true;
         var room = Capacities();
+        if (ShadowCascades != _shadowLists)
+        {
+            _shadowLists = ShadowCascades;
+            _basesDirty = true;
+        }
         if (!_basesDirty) return;
 
-        var size = OffsetAlignment * Math.Max(2, count * 2);
+        // One set of lists for all passes, one for what the second culling pass reveals, and one for each further square of the sun's shadow.
+        var size = OffsetAlignment * Math.Max(2, count * (1 + _shadowLists));
         if (_bases.Size < (ulong)size) _bases.Grow((ulong)size);
         var words = new uint[size / 4];
         const int stride = OffsetAlignment / 4;
@@ -668,11 +679,18 @@ public sealed class OpaqueGeometry : IDisposable
                 total += (uint)room[b];
             }
         }
+        for (var list = 2; list <= _shadowLists; list++)
+        {
+            for (var b = 0; b < count; b++)
+            {
+                words[stride * (list * count + b)] = total;
+                if (specs[b].PassId == ShadowPass.Id) total += (uint)room[b];
+            }
+        }
         for (var slot = 0; slot < _drawOrder.Length; slot++)
         {
-            var b = _drawOrder[slot];
-            words[stride * b + 1] = (uint)slot;
-            words[stride * (count + b) + 1] = (uint)(count + slot);
+            for (var list = 0; list <= _shadowLists; list++)
+                words[stride * (list * count + _drawOrder[slot]) + 1] = (uint)(list * count + slot);
         }
         // The position-only prepass can be shared by ready and still-compiling materials.
         // Mark the color bucket so culling can omit just the latter from the shared draw.
@@ -685,8 +703,10 @@ public sealed class OpaqueGeometry : IDisposable
         _basesDirty = false;
     }
 
+    private int ShadowCascades => Math.Clamp(_frame.ShadowCascades ?? _shadowCascades, 1, SunCascades.Most);
+
     private ViewMatrices MatricesOf(CameraView view) =>
-        ViewUniform.ComputeMatrices(view, _frame.Lighting.SunDirection, _frame.ShadowDistance ?? _shadowDistance, _shadowMapSize);
+        ViewUniform.ComputeMatrices(view, _frame.Lighting.SunDirection, _frame.ShadowDistance ?? _shadowDistance, ShadowCascades, _shadowMapSize);
 
     private void SetupCull(IGraphBuilder graph, ViewContext context)
     {
@@ -741,8 +761,7 @@ public sealed class OpaqueGeometry : IDisposable
             Projection = view.Projection,
             CameraPos = [view.Transform[3], view.Transform[7], view.Transform[11]],
             CameraPlanes = matrices.CameraPlanes,
-            ShadowPlanes = matrices.ShadowPlanes,
-            ShadowTexel = matrices.Cascade.Texel,
+            Cascades = _frame.CastShadows ? matrices.Sun.All : [],
             SunDirection = lighting.SunDirection,
             BucketCount = _drawOrder.Length,
             TotalCapacity = _basesTotal,
@@ -778,7 +797,7 @@ public sealed class OpaqueGeometry : IDisposable
             graph.Publish(PublishedResources.ReflectionProbes, rpb);
     }
 
-    private List<int> SampledImages(ViewContext context, MaterialPass pass)
+    private List<int> SampledImages(ViewContext context, MaterialPass pass, float[]? planes = null)
     {
         var result = new List<int>();
         if (Materials.Images.Count == 0) return result;
@@ -797,8 +816,7 @@ public sealed class OpaqueGeometry : IDisposable
         }
         if (samplingSlots.Count == 0) return result;
 
-        var matrices = MatricesOf(CameraView.FromContext(context));
-        var planes = pass.Id == ShadowPass.Id ? matrices.ShadowPlanes : matrices.CameraPlanes;
+        planes ??= MatricesOf(CameraView.FromContext(context)).CameraPlanes;
         foreach (var slot in _instances.MaterialsInside(planes, samplingSlots))
         {
             if (Materials.Images.TryGetValue(slot, out var imgs)) result.AddRange(imgs);
@@ -906,18 +924,31 @@ public sealed class OpaqueGeometry : IDisposable
         GraphTexture depth,
         IReadOnlyList<GraphTexture>? color = null,
         CachedPipeline<IGpuRenderPipeline>? pipelineOverride = null,
-        bool revealed = false)
+        bool revealed = false) =>
+        Draw(
+            graph, name, pass, new RasterPassDeclaration { Color = color, Depth = depth }, graph.Published<GraphBuffer>(PublishedResources.View),
+            ShadingOf(graph, context, pass), revealed ? 1 : 0, pipelineOverride);
+
+    /// <summary>Draws one set of the culled lists: 0 what the first culling pass found, 1 what the second revealed, from 2 on the further squares of the sun's shadow.</summary>
+    private void Draw(
+        IGraphBuilder graph,
+        string name,
+        MaterialPass pass,
+        RasterPassDeclaration targets,
+        GraphBuffer view,
+        ShadingBinding shading,
+        int list,
+        CachedPipeline<IGpuRenderPipeline>? pipelineOverride = null)
     {
         var drawsBuf = graph.Published<GraphBuffer>(PublishedResources.DrawBuckets);
         var tier = _session.Tier;
         GraphBuffer? offsetsBuf = tier == CapabilityTier.T0 ? graph.ImportBuffer($"{name}.bases", _bases.Buffer) : null;
         var inputs = DrawInputs.Of(
             graph,
-            graph.Published<GraphBuffer>(PublishedResources.View),
+            view,
             graph.Published<GraphBuffer>(PublishedResources.VisibleClusters),
             offsetsBuf);
-        var shading = ShadingOf(graph, context, pass);
-        var withSurface = pass.Id == OpaquePass.Id && color is { Count: > 1 };
+        var withSurface = pass.Id == OpaquePass.Id && targets.Color is { Count: > 1 };
 
         var reads = inputs.Reads();
         reads.Add(GraphAccess.Read(drawsBuf, GraphBufferUsage.Indirect));
@@ -926,7 +957,7 @@ public sealed class OpaqueGeometry : IDisposable
         var device = _session.Device;
         graph.RasterPass(
             name,
-            new RasterPassDeclaration { Color = color, Depth = depth, Reads = reads },
+            targets with { Reads = reads },
             (enc, r) =>
             {
                 var group0 = inputs.Bind(device, _drawLayout, r);
@@ -934,7 +965,7 @@ public sealed class OpaqueGeometry : IDisposable
 
                 var order = _drawOrder;
                 var specs = Materials.DrawBucketSpecs;
-                var first = revealed ? order.Length : 0;
+                var first = list * order.Length;
                 var ready = new IGpuRenderPipeline?[order.Length];
                 for (var s = 0; s < order.Length; s++)
                 {
@@ -972,22 +1003,21 @@ public sealed class OpaqueGeometry : IDisposable
     {
         var casters = _frame.LocalShadowCasters;
         var uSpan = _localShadowUniforms.AsSpan();
-        var totalTiles = LocalShadowAtlas.Layout(casters, _shadowMapSize, uSpan, _localShadowTiles);
+        var sunLayers = _frame.CastShadows ? ShadowCascades : 1;
+        var totalTiles = LocalShadowAtlas.Layout(casters, _shadowMapSize, sunLayers, uSpan, _localShadowTiles);
         var hasLocal = totalTiles > 0;
 
         var depth = graph.CreateTexture(PublishedResources.ShadowMap, new GraphTextureDescriptor
         {
             Format = GpuTextureFormat.Depth32Float,
-            Size = hasLocal
-                ? [(uint)_shadowMapSize, (uint)_shadowMapSize, 2u]
-                : [(uint)_shadowMapSize, (uint)_shadowMapSize],
+            Size = [(uint)_shadowMapSize, (uint)_shadowMapSize, (uint)(sunLayers + (hasLocal ? 1 : 0))],
             ClearDepth = 0f,
         });
         var name = ShortPassName(_path.Features.Shadow);
         if (!_frame.CastShadows)
             graph.RasterPass(name, new RasterPassDeclaration { Depth = depth }, static (_, _) => { });
         else
-            Draw(graph, context, name, ShadowPass, depth);
+            DrawSunShadow(graph, context, name, depth);
 
         if (!hasLocal)
         {
@@ -1027,7 +1057,7 @@ public sealed class OpaqueGeometry : IDisposable
                     if (cand.Pick.MayTouch(light.Position, light.Range)) _casterCandidates.Add(cand);
                 }
             }
-            ViewUniform.PackLocalShadow(vSpan.Slice(tile.Index * viewStrideFloats, ViewUniform.Words), tile.ClipFromWorld, light.Position, _frame.Time);
+            ViewUniform.PackShadow(vSpan.Slice(tile.Index * viewStrideFloats, ViewUniform.Words), tile.ClipFromWorld, light.Position, _frame.Time);
 
             ViewMath.FrustumPlanes(tile.ClipFromWorld, planes);
             _tileSurviving.Clear();
@@ -1052,7 +1082,7 @@ public sealed class OpaqueGeometry : IDisposable
         {
             graph.RasterPass(
                 localPassName,
-                new RasterPassDeclaration { Depth = depth, DepthArrayLayer = 1u },
+                new RasterPassDeclaration { Depth = depth, DepthArrayLayer = (uint)sunLayers },
                 static (_, _) => { });
         }
         else
@@ -1073,7 +1103,7 @@ public sealed class OpaqueGeometry : IDisposable
             var drawLayout = _localShadowDrawLayout!;
             graph.RasterPass(
                 localPassName,
-                new RasterPassDeclaration { Depth = depth, DepthArrayLayer = 1u, Reads = reads },
+                new RasterPassDeclaration { Depth = depth, DepthArrayLayer = (uint)sunLayers, Reads = reads },
                 (enc, r) =>
                 {
                     var group0 = inputs.Bind(device, drawLayout, r);
@@ -1090,6 +1120,29 @@ public sealed class OpaqueGeometry : IDisposable
 
         graph.Publish(PublishedResources.ShadowMap, depth);
         graph.Publish(PublishedResources.LocalShadows, localShadowsBuf);
+    }
+
+    private void DrawSunShadow(IGraphBuilder graph, ViewContext context, string name, GraphTexture depth)
+    {
+        var view = CameraView.FromContext(context);
+        var cascades = MatricesOf(view).Sun.All;
+        for (var i = 0; i < cascades.Count; i++)
+        {
+            GraphBuffer from;
+            if (i == 0)
+            {
+                from = graph.Published<GraphBuffer>(PublishedResources.View);
+            }
+            else
+            {
+                var words = new float[ViewUniform.Words];
+                ViewUniform.PackShadow(words, cascades[i].ClipFromWorld, new(view.Transform[3], view.Transform[7], view.Transform[11]), _frame.Time);
+                from = graph.UploadBuffer<float>($"icicle.sunShadowView{i + 1}", words);
+            }
+            Draw(
+                graph, i == 0 ? name : $"{name}_{i + 1}", ShadowPass, new RasterPassDeclaration { Depth = depth, DepthArrayLayer = (uint)i }, from,
+                ShadingOf(graph, context, ShadowPass, SampledImages(context, ShadowPass, cascades[i].Planes)), i == 0 ? 0 : i + 1);
+        }
     }
 
     private void SetupRaster(IGraphBuilder graph, ViewContext context)

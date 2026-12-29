@@ -19,7 +19,7 @@ public sealed class LocalShadowAtlasTests
     {
         var uniforms = new float[LocalShadowAtlas.UniformBytes / 4];
         var tiles = new List<LocalShadowAtlas.Tile>();
-        var count = LocalShadowAtlas.Layout(casters, AtlasSize, uniforms, tiles);
+        var count = LocalShadowAtlas.Layout(casters, AtlasSize, 1, uniforms, tiles);
         return (count, uniforms, tiles);
     }
 

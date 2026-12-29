@@ -4,9 +4,6 @@ using System.Runtime.InteropServices;
 
 namespace Icicle.Render.ForwardPlus;
 
-/// <summary>A shadow cascade's orthographic reversed-Z clip-from-world matrix and texel scale.</summary>
-public sealed record ShadowCascade(float[] ClipFromWorld, float Texel, float DepthPerMeter);
-
 /// <summary>Column-major 4x4 matrix math (matching WGSL <c>mat4x4f</c>) and row-major 3x4 affine conversion.</summary>
 public static class ViewMath
 {
@@ -127,57 +124,5 @@ public static class ViewMath
             dst[at + 2] = p.Z * inv;
             dst[at + 3] = p.W * inv;
         }
-    }
-
-    /// <summary>Fits an orthographic reversed-Z directional shadow cascade around the camera frustum up to <paramref name="distance"/>.</summary>
-    public static ShadowCascade FitCascade(
-        ReadOnlySpan<float> clipFromWorld,
-        Vector3 toLight,
-        float distance,
-        float casters,
-        int size)
-    {
-        Matrix4x4.Invert(LoadTransposed(clipFromWorld), out var worldFromClip);
-        Span<Vector3> corners = stackalloc Vector3[8];
-        ReadOnlySpan<(float X, float Y)> ndc = [(-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f)];
-        var center = Vector3.Zero;
-        for (var i = 0; i < 4; i++)
-        {
-            var rn = Vector4.Transform(new Vector4(ndc[i].X, ndc[i].Y, 1f, 1f), worldFromClip);
-            var rf = Vector4.Transform(new Vector4(ndc[i].X, ndc[i].Y, 0f, 1f), worldFromClip);
-            var near = new Vector3(rn.X / rn.W, rn.Y / rn.W, rn.Z / rn.W);
-            var far = new Vector3(rf.X / rf.W, rf.Y / rf.W, rf.Z / rf.W);
-            var ray = far - near;
-            var rayLen = ray.Length();
-            var t = rayLen > 1e-6f ? MathF.Min(1f, distance / rayLen) : 1f;
-            var end = near + ray * t;
-            corners[2 * i] = near;
-            corners[2 * i + 1] = end;
-            center += near + end;
-        }
-        center /= 8f;
-
-        var r = 0f;
-        for (var i = 0; i < 8; i++)
-        {
-            var dist = (corners[i] - center).Length();
-            if (dist > r) r = dist;
-        }
-        r = MathF.Max(r, 1e-3f);
-
-        var z = Vector3.Normalize(toLight.LengthSquared() > 1e-12f ? toLight : Vector3.UnitY);
-        var up = MathF.Abs(z.Y) > 0.99f ? Vector3.UnitX : Vector3.UnitY;
-        var x = Vector3.Normalize(Vector3.Cross(up, z));
-        var y = Vector3.Cross(z, x);
-        var depth = 2f * r + casters;
-
-        float[] mat =
-        [
-            x.X / r, y.X / r, z.X / depth, 0f,
-            x.Y / r, y.Y / r, z.Y / depth, 0f,
-            x.Z / r, y.Z / r, z.Z / depth, 0f,
-            -Vector3.Dot(x, center) / r, -Vector3.Dot(y, center) / r, (r - Vector3.Dot(z, center)) / depth, 1f,
-        ];
-        return new ShadowCascade(mat, (2f * r) / size, 1f / depth);
     }
 }

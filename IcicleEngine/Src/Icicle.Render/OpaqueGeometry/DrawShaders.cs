@@ -174,15 +174,7 @@ fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
 }
 
 fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
-  if (view.shadow.z > 0.5) { return 1.0; }
-  return cascade_shadow(
-    view.light_clip_from_world,
-    view.shadow,
-    shadow_map,
-    shadow_sampler,
-    world,
-    n,
-  );
+  return cascade_shadow(view, shadow_map, shadow_sampler, world, n);
 }
 
 fn eval_dynamic_light(idx: u32, world_pos: vec3f, normal: vec3f) -> LightSample {

@@ -670,10 +670,6 @@ public sealed class RenderUnitTests
 
         var planes = ViewMath.FrustumPlanes(persp);
         Assert.Equal(24, planes.Length);
-
-        var cascade = ViewMath.FitCascade(persp, new Vector3(0.4f, 1f, 0.3f), 30f, 50f, 512);
-        Assert.Equal(16, cascade.ClipFromWorld.Length);
-        Assert.True(cascade.Texel > 0f);
     }
 
     [Fact]

@@ -119,6 +119,7 @@ public static class ThumbnailStudio
             Frame = new StaticFrameInputs { Lighting = Lighting.Default },
             ShadowMapSize = 512,
             ShadowDistance = 8f,
+            ShadowCascades = 1,
         });
         var features = new List<IRenderFeature>(fp.Features) { CompositeFeature.Create(session) };
         var graph = new RenderGraph(session, new RenderGraphOptions { Features = features });

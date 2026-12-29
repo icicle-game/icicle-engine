@@ -96,7 +96,7 @@ public sealed class LocalShadowAtlasGpuTests
             }));
 
     [Fact]
-    public async Task ZeroLocalShadowCasters_EmitsZeroLocalShadowPasses_AndSingleLayerShadowMap_OnBoth3dPaths()
+    public async Task ZeroLocalShadowCasters_EmitsZeroLocalShadowPasses_AndNoLayerForThem_OnBoth3dPaths()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
@@ -143,7 +143,7 @@ public sealed class LocalShadowAtlasGpuTests
                     .Select(r => r!.AsObject())
                     .Single(r => r["name"]!.GetValue<string>().EndsWith("/icicle.shadowMap", StringComparison.Ordinal));
                 var sizeArr = shadowRes["size"]!.AsArray();
-                Assert.Equal(2, sizeArr.Count); // 1-layer 2D depth map when 0 local casters
+                Assert.Equal(4UL, sizeArr[2]!.GetValue<ulong>()); // Only the squares of the sun's shadow.
                 AssertNoFailedPipelines(app);
             }
 
@@ -233,7 +233,6 @@ public sealed class LocalShadowAtlasGpuTests
             var shadowResOn = snapOn["resources"]!.AsArray()
                 .Select(r => r!.AsObject())
                 .Single(r => r["name"]!.GetValue<string>().EndsWith("/icicle.shadowMap", StringComparison.Ordinal));
-            Assert.Equal(3, shadowResOn["size"]!.AsArray().Count);
             Assert.Equal(2UL, shadowResOn["size"]!.AsArray()[2]!.GetValue<ulong>());
 
             await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "spot_on.png" });

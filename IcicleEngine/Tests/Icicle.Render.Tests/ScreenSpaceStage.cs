@@ -44,16 +44,57 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
     private readonly IGpu _gpu;
     private readonly TestGpuHost _host;
     private readonly Entity _post;
+    private readonly Entity _sun;
+    private Entity _camera;
+    private (Vector3 Eye, Quaternion Look) _view = (Eye, Look);
     public App App { get; }
 
     private ScreenSpaceStage(IGpu gpu, TestGpuHost host, App app)
     {
         (_gpu, _host, App) = (gpu, host, app);
         _post = app.World.Spawn(LightingComponents.PostProcess.Init());
+        _sun = app.World.Spawn(CoreComponents.Transform.Init(), LightingComponents.DirectionalLight.Init(("intensity", 0f), ("castShadows", 0u)));
     }
+
+    /// <summary>An empty stage in white sunlight that casts shadows.</summary>
+    public static async Task<ScreenSpaceStage> SunlitAsync(string path, Vector3 toSun, params (string Name, object? Value)[] sun)
+    {
+        var stage = await StartAsync(path, orthographic: false);
+        var turn = LookRotation(-toSun);
+        stage.App.World.Insert(stage._sun, CoreComponents.Transform.Init(("rotation", new[] { turn.X, turn.Y, turn.Z, turn.W })));
+        stage.App.World.Insert(stage._sun, LightingComponents.DirectionalLight.Init([("intensity", 2f), ("castShadows", 1u), .. sun]));
+        return stage;
+    }
+
+    /// <summary>The rotation that turns -Z to <paramref name="forward"/>.</summary>
+    private static Quaternion LookRotation(Vector3 forward)
+    {
+        var back = -Vector3.Normalize(forward);
+        var right = Vector3.Normalize(Vector3.Cross(MathF.Abs(back.Y) > 0.99f ? Vector3.UnitZ : Vector3.UnitY, back));
+        var up = Vector3.Cross(back, right);
+        return Quaternion.CreateFromRotationMatrix(new Matrix4x4(right.X, right.Y, right.Z, 0, up.X, up.Y, up.Z, 0, back.X, back.Y, back.Z, 0, 0, 0, 0, 1));
+    }
+
+    public void LookFrom(Vector3 eye, Vector3 at)
+    {
+        _view = (eye, LookRotation(at - eye));
+        App.World.Insert(_camera, CoreComponents.Transform.Init(
+            ("translation", new[] { eye.X, eye.Y, eye.Z }), ("rotation", new[] { _view.Look.X, _view.Look.Y, _view.Look.Z, _view.Look.W })));
+    }
+
+    /// <summary>The pixel the camera sees a point of the world at.</summary>
+    public (int X, int Y) At(Vector3 world) => PixelOf(world, _view.Eye, _view.Look, orthographic: false);
 
     public static async Task<ScreenSpaceStage> CreateAsync(
         string path, (float White, float Metallic, float Roughness) floor, (Vector2 Size, Vector3 Color) panel, bool orthographic = false)
+    {
+        var stage = await StartAsync(path, orthographic);
+        stage.Box("floor", new(0f, -0.1f, -6f), new(12f, 0.1f, 14f), BuiltInShadingModels.Pbr, new(floor.White), floor.Metallic, floor.Roughness);
+        stage.Box("panel", new(0f, panel.Size.Y / 2f, PanelZ - 0.05f), new(panel.Size.X / 2f, panel.Size.Y / 2f, 0.05f), BuiltInShadingModels.Unlit, panel.Color);
+        return stage;
+    }
+
+    private static async Task<ScreenSpaceStage> StartAsync(string path, bool orthographic)
     {
         var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
@@ -63,28 +104,29 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
         await app.StartAsync();
         await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = Size, ["height"] = Size });
         var stage = new ScreenSpaceStage(gpu, host, app);
-        app.World.Spawn(CoreComponents.Transform.Init(), LightingComponents.DirectionalLight.Init(("intensity", 0f), ("castShadows", 0u)));
         app.World.Spawn(LightingComponents.SkyEnvironment.Init(
             ("mode", "solid"), ("horizonColor", new[] { 0f, 0f, 0.3f }), ("zenithColor", new[] { 0f, 0f, 0.3f }), ("groundColor", new[] { 0f, 0f, 0.3f })));
-        stage.Box("floor", new(0f, -0.1f, -6f), new(12f, 0.1f, 14f), BuiltInShadingModels.Pbr, new(floor.White), floor.Metallic, floor.Roughness);
-        stage.Box("panel", new(0f, panel.Size.Y / 2f, PanelZ - 0.05f), new(panel.Size.X / 2f, panel.Size.Y / 2f, 0.05f), BuiltInShadingModels.Unlit, panel.Color);
-        app.World.Spawn(
+        stage._camera = app.World.Spawn(
             CoreComponents.Transform.Init(("translation", new[] { Eye.X, Eye.Y, Eye.Z }), ("rotation", new[] { Look.X, Look.Y, Look.Z, Look.W })),
             orthographic
-                ? CameraComponents.Projection.Init(("kind", "orthographic"), ("scaling", "fixedHeight"), ("height", 8f), ("near", 0.1f), ("far", 100f))
-                : CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", FovY), ("near", 0.1f), ("far", 100f)),
+                ? CameraComponents.Projection.Init(("kind", "orthographic"), ("scaling", "fixedHeight"), ("height", 8f), ("near", 0.1f), ("far", 500f))
+                : CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", FovY), ("near", 0.1f), ("far", 500f)),
             CameraComponents.Camera.Init(("path", path), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
         return stage;
     }
 
-    private void Box(string name, Vector3 center, Vector3 halfExtents, ShadingModelDefinition model, Vector3 color, float metallic = 0f, float roughness = 1f)
+    public Entity Box(string name, Vector3 center, Vector3 halfExtents, ShadingModelDefinition model, Vector3 color, float metallic = 0f, float roughness = 1f) =>
+        Place(BakedMesh.FromMeshData(Primitives.CreateBox(halfExtents.X, halfExtents.Y, halfExtents.Z)), center, Quaternion.Identity, model, color, metallic, roughness, name);
+
+    public Entity Place(
+        BakedMesh mesh, Vector3 at, Quaternion turn, ShadingModelDefinition model, Vector3 color, float metallic = 0f, float roughness = 1f, string name = "thing")
     {
         var parameters = new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorFactor"] = new JsonArray(color.X, color.Y, color.Z, 1.0) };
         if (model == BuiltInShadingModels.Pbr) (parameters["metallicFactor"], parameters["roughnessFactor"]) = (metallic, roughness);
-        App.World.Spawn(
-            CoreComponents.Transform.Init(("translation", new[] { center.X, center.Y, center.Z })),
+        return App.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { at.X, at.Y, at.Z }), ("rotation", new[] { turn.X, turn.Y, turn.Z, turn.W })),
             MeshRendererComponents.MeshRenderer.Init(
-                ("mesh", App.Assets.Create($"icicle.mesh:{name}", BakedMesh.FromMeshData(Primitives.CreateBox(halfExtents.X, halfExtents.Y, halfExtents.Z)))),
+                ("mesh", App.Assets.Create($"icicle.mesh:{name}", mesh)),
                 ("material", App.Assets.Create($"icicle.material:{name}", MaterialData.Create(model, parameters)))));
     }
 
@@ -132,9 +174,11 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
     }
 
     /// <summary>The pixel a point of the world is drawn at.</summary>
-    public static (int X, int Y) PixelOf(Vector3 world, bool orthographic = false)
+    public static (int X, int Y) PixelOf(Vector3 world, bool orthographic = false) => PixelOf(world, Eye, Look, orthographic);
+
+    private static (int X, int Y) PixelOf(Vector3 world, Vector3 eye, Quaternion look, bool orthographic)
     {
-        var p = Vector3.Transform(world - Eye, Quaternion.Conjugate(Look));
+        var p = Vector3.Transform(world - eye, Quaternion.Conjugate(look));
         var half = orthographic ? 4f : MathF.Tan(FovY / 2f) * -p.Z;
         return ((int)MathF.Floor((p.X / half * 0.5f + 0.5f) * Size), (int)MathF.Floor((0.5f - p.Y / half * 0.5f) * Size));
     }

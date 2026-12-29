@@ -11,13 +11,13 @@ public sealed record ViewMatrices(
     float[] ViewFromWorld,
     float[] ClipFromWorld,
     float[] CameraPlanes,
-    ShadowCascade Cascade,
-    float[] ShadowPlanes);
+    SunCascades Sun);
 
-/// <summary>400-byte (100 u32 words) per-view uniform block and <c>icicle_view</c> WESL library.</summary>
+/// <summary>The per-view uniform block and <c>icicle_view</c> WESL library.</summary>
 public static class ViewUniform
 {
-    private const int FogAt = 84;
+    private const int SunAt = 80;
+    private const int FogAt = SunAt + SunCascades.Words;
     public const int Words = FogAt + FogUniform.Words;
     public const int Bytes = Words * 4;
 
@@ -25,36 +25,22 @@ public static class ViewUniform
         "icicle_view",
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["./lib.wesl"] = FogUniform.Wesl + """
+            ["./lib.wesl"] = FogUniform.Wesl + SunCascades.Wesl + """
 struct View {
   clip_from_world: mat4x4f,
   view_from_world: mat4x4f,
+  // Of the first square of the sun's shadow; in a draw into a shadow map, of what it draws.
   light_clip_from_world: mat4x4f,
   camera: vec4f,
   sun_direction: vec4f,
   sun_color: vec4f,
   sky: vec4f,
   ground: vec4f,
-  shadow: vec4f,
   mode: vec4u,
   frame: vec4f,
   env: vec4f,
+  shadow: SunShadow,
   fog: Fog,
-}
-
-fn cascade_shadow(
-  light_clip_from_world: mat4x4f,
-  shadow: vec4f,
-  map: texture_depth_2d_array,
-  compare: sampler_comparison,
-  world: vec3f,
-  n: vec3f,
-) -> f32 {
-  if (shadow.z > 0.5) { return 1.0; }
-  let p = light_clip_from_world * vec4f(world + n * shadow.x, 1.0);
-  let at = p.xy * vec2f(0.5, -0.5) + 0.5;
-  if (any(at < vec2f(0.0)) || any(at > vec2f(1.0)) || p.z < 0.0 || p.z > 1.0) { return 1.0; }
-  return textureSampleCompareLevel(map, compare, at, 0, p.z + shadow.y);
 }
 
 // The fog in front of a premultiplied color. Additive light has nothing behind it to take the light of the fog, so it fades to black.
@@ -75,12 +61,10 @@ fn fog_volume_before(view: View, volume: texture_2d_array<f32>, smp: sampler, wo
 """,
         });
 
-    public static ViewMatrices ComputeMatrices(CameraView view, float[] sunDirection, float distance, int shadowMapSize)
+    public static ViewMatrices ComputeMatrices(CameraView view, float[] sunDirection, float shadowDistance, int cascades, int shadowMapSize)
     {
         var viewFromWorld = ViewMath.Invert(ViewMath.FromAffine(view.Transform));
         var unjittered = ViewMath.Multiply(view.Projection, viewFromWorld);
-        var toLight = new Vector3(sunDirection[0], sunDirection[1], sunDirection[2]);
-        var cascade = ViewMath.FitCascade(unjittered, toLight, distance, distance, shadowMapSize);
         var clipFromWorld = view.JitteredProjection is not null
             ? ViewMath.Multiply(view.JitteredProjection, viewFromWorld)
             : unjittered;
@@ -88,8 +72,7 @@ fn fog_volume_before(view: View, volume: texture_2d_array<f32>, smp: sampler, wo
             viewFromWorld,
             clipFromWorld,
             ViewMath.FrustumPlanes(unjittered),
-            cascade,
-            ViewMath.FrustumPlanes(cascade.ClipFromWorld));
+            SunCascades.Fit(view.Transform, view.Projection, new(sunDirection), shadowDistance, cascades, shadowMapSize));
     }
 
     public static byte[] Pack(
@@ -113,7 +96,7 @@ fn fog_volume_before(view: View, volume: texture_2d_array<f32>, smp: sampler, wo
 
         matrices.ClipFromWorld.CopyTo(f32);                  // 0..15
         matrices.ViewFromWorld.CopyTo(f32.Slice(16));        // 16..31
-        matrices.Cascade.ClipFromWorld.CopyTo(f32.Slice(32));// 32..47
+        matrices.Sun.All[0].ClipFromWorld.CopyTo(f32.Slice(32)); // 32..47
 
         f32[48] = view.Transform[3];
         f32[49] = view.Transform[7];
@@ -136,36 +119,33 @@ fn fog_volume_before(view: View, volume: texture_2d_array<f32>, smp: sampler, wo
         f32[65] = lighting.Ground[1];
         f32[66] = lighting.Ground[2];
 
-        f32[68] = 1.5f * matrices.Cascade.Texel;
-        f32[69] = matrices.Cascade.Texel * matrices.Cascade.DepthPerMeter;
-        f32[70] = skipShadow ? 1f : 0f;
+        u32[68] = (uint)mode;
+        u32[69] = envTextureHandle;
 
-        u32[72] = (uint)mode;
-        u32[73] = envTextureHandle;
+        f32[72] = time;
+        f32[73] = (float)view.Viewport.Width / Math.Max(1, view.Viewport.Height);
+        f32[74] = view.Upscaling?.RenderScale ?? 1f;
 
-        f32[76] = time;
-        f32[77] = (float)view.Viewport.Width / Math.Max(1, view.Viewport.Height);
-        f32[78] = view.Upscaling?.RenderScale ?? 1f;
+        f32[76] = envMaxMip;
+        f32[77] = envIntensity;
+        f32[78] = envRotCos;
+        f32[79] = envRotSin;
 
-        f32[80] = envMaxMip;
-        f32[81] = envIntensity;
-        f32[82] = envRotCos;
-        f32[83] = envRotSin;
-
+        matrices.Sun.Pack(f32[SunAt..], cast: !skipShadow);
         MemoryMarshal.Write(MemoryMarshal.AsBytes(f32[FogAt..]), FogUniform.Of(view, postProcess, fogVolumeRange));
 
         return bytes;
     }
 
-    /// <summary>The View a local light draws one shadow tile with: the tile's clip matrix, the light as the eye, a square target.</summary>
-    internal static void PackLocalShadow(Span<float> into, ReadOnlySpan<float> clipFromWorld, Vector3 light, float time)
+    /// <summary>The View a light draws one square of its shadow with: the square's clip matrix, the light as the eye.</summary>
+    internal static void PackShadow(Span<float> into, ReadOnlySpan<float> clipFromWorld, Vector3 light, float time)
     {
         into.Clear();
         clipFromWorld.CopyTo(into.Slice(32, 16));
         light.CopyTo(into.Slice(48, 3));
         into[51] = 1f;
-        into[76] = time;
-        into[77] = 1f;
-        into[78] = 1f;
+        into[72] = time;
+        into[73] = 1f;
+        into[74] = 1f;
     }
 }
