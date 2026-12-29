@@ -149,7 +149,7 @@ public sealed class RealCorpusImportTests
     [Fact]
     public void TemplateGlbCorpusCoversExpectedModels()
     {
-        Assert.Equal(30, ExampleGlbFiles().Count);
+        Assert.Equal(31, ExampleGlbFiles().Count);
     }
 
     [Theory]
