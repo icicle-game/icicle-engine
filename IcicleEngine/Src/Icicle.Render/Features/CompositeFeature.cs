@@ -397,7 +397,8 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
             {
                 var view = CameraView.FromContext(context);
                 var upscaled = graph.TryPublished<GraphTexture>(PublishedResources.UpscaledColor);
-                var scene = upscaled ?? graph.Published<GraphTexture>(PublishedResources.SceneColor);
+                var scene = graph.TryPublished<GraphTexture>(PublishedResources.MotionBlurredColor) ?? upscaled ??
+                    graph.Published<GraphTexture>(PublishedResources.SceneColor);
                 var format = view.Target.Format;
                 var encodeSrgb = FullscreenPass.IsSrgbFormat(format) ? 0.0 : 1.0;
                 var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;

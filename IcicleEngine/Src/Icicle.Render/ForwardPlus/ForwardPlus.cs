@@ -33,6 +33,7 @@ public sealed class ForwardPlusRenderer : IDisposable
             "icicle.transparent",
             "icicle.dof",
             "icicle.upscale",
+            "icicle.motionBlur",
             "icicle.tonemap",
             "icicle.view_mode",
             "icicle.grid",

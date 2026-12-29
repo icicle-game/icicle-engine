@@ -160,6 +160,8 @@ public sealed record PostProcessSettings() : SettingsRow(LightingComponents.Post
     private static readonly ColumnField<float> DofFocusDistanceField = LightingComponents.PostProcess.Schema.Column<float>("dofFocusDistance");
     private static readonly ColumnField<float> DofApertureField = LightingComponents.PostProcess.Schema.Column<float>("dofAperture");
     private static readonly ColumnField<float> DofBlurScaleField = LightingComponents.PostProcess.Schema.Column<float>("dofBlurScale");
+    private static readonly ColumnField<uint> MotionBlurEnabledField = LightingComponents.PostProcess.Schema.Column<uint>("motionBlurEnabled");
+    private static readonly ColumnField<float> MotionBlurShutterField = LightingComponents.PostProcess.Schema.Column<float>("motionBlurShutter");
 
     public TonemapOperator Tonemap { get => (TonemapOperator)Get(TonemapField); init => Set(TonemapField, (uint)value); }
     public float Exposure { get => Get(ExposureField); init => Set(ExposureField, value); }
@@ -212,6 +214,9 @@ public sealed record PostProcessSettings() : SettingsRow(LightingComponents.Post
     public float DofAperture { get => Get(DofApertureField); init => Set(DofApertureField, value); }
     /// <summary>How much more it blurs than a full-frame camera with the field of view of the View.</summary>
     public float DofBlurScale { get => Get(DofBlurScaleField); init => Set(DofBlurScaleField, value); }
+    public bool MotionBlurEnabled { get => Get(MotionBlurEnabledField) != 0u; init => Set(MotionBlurEnabledField, value ? 1u : 0u); }
+    /// <summary>How long the shutter is open, in seconds of game time.</summary>
+    public float MotionBlurShutter { get => Get(MotionBlurShutterField); init => Set(MotionBlurShutterField, value); }
     public float SsrThickness { get => Get(SsrThicknessField); init => Set(SsrThicknessField, value); }
 
     /// <summary>The loaded asset of <see cref="GradeLut"/>.</summary>

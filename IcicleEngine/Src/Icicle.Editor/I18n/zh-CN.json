@@ -1645,6 +1645,8 @@
     "dofFocusDistance": "对焦距离",
     "dofAperture": "光圈（f 值）",
     "dofBlurScale": "虚化倍数",
+    "motionBlurEnabled": "动态模糊",
+    "motionBlurShutter": "快门时间",
     "layer": "排序层",
     "source": "图像来源",
     "texture": "纹理",

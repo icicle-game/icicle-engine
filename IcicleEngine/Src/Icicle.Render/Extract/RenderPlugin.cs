@@ -893,6 +893,7 @@ public static partial class RenderPlugin
                 MotionVectorsFeature.FeatureId,
                 static ctx => MotionVectorsFeature.Create(
                     ctx.Session,
+                    SceneLightingResources.FromWorld(ctx.World),
                     viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit,
                     () => ctx.World.GetObjectResource<Deform.Deformer>(DeformExtractPlugin.DeformerResource))),
             RenderFeatureEntry.Define(
@@ -944,6 +945,12 @@ public static partial class RenderPlugin
             RenderFeatureEntry.Define(
                 DepthOfField.FeatureId,
                 static ctx => DepthOfField.Create(
+                    ctx.Session,
+                    SceneLightingResources.FromWorld(ctx.World),
+                    viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit)),
+            RenderFeatureEntry.Define(
+                MotionBlur.FeatureId,
+                static ctx => MotionBlur.Create(
                     ctx.Session,
                     SceneLightingResources.FromWorld(ctx.World),
                     viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit)),

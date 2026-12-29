@@ -1645,6 +1645,8 @@
     "dofFocusDistance": "Focus Distance",
     "dofAperture": "Aperture (f-number)",
     "dofBlurScale": "Focus Blur Scale",
+    "motionBlurEnabled": "Motion Blur",
+    "motionBlurShutter": "Shutter Time",
     "layer": "Sorting Layer",
     "source": "Source",
     "texture": "Texture",

@@ -128,7 +128,9 @@ public static class LightingComponents
             ("dofEnabled", FieldSchema.U32.Default(0u)),
             ("dofFocusDistance", FieldSchema.F32.Default(10f).Bounds(0.01, 100000).Animatable()),
             ("dofAperture", FieldSchema.F32.Default(2.8f).Bounds(0.5, 64).Animatable()),
-            ("dofBlurScale", FieldSchema.F32.Default(1f).Bounds(0, 16).Animatable())),
+            ("dofBlurScale", FieldSchema.F32.Default(1f).Bounds(0, 16).Animatable()),
+            ("motionBlurEnabled", FieldSchema.U32.Default(0u)),
+            ("motionBlurShutter", FieldSchema.F32.Default(1f / 120f).Bounds(0, 0.1).Animatable())),
         requires: [VisibilityComponents.InheritedVisibility]);
 
     public static ComponentDefinition ReflectionProbe { get; } = ComponentDefinition.Define(

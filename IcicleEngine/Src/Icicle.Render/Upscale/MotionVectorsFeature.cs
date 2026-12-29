@@ -248,6 +248,7 @@ struct MotionOut {
 
     public static IViewFeature Create(
         GpuSession session,
+        IFrameInputs? frame,
         Func<string, ViewMode> modeOf,
         Func<Deformer?>? deformerOf = null)
     {
@@ -273,6 +274,7 @@ struct MotionOut {
                     (view.Upscaling?.Temporal ?? false) ||
                     (view.Upscaling is not null && view.Upscaling.Backend != Core.UpscaleKind.WgslFsr1) ||
                     mode is ViewMode.MotionVectors or ViewMode.ReactiveMask ||
+                    MotionBlur.IsOn(view, frame, context.Options, mode) ||
                     forceMv;
                 if (!needsMotion) return;
 

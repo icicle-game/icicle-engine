@@ -53,6 +53,8 @@ public static class PublishedResources
     public const string MotionVectors = "icicle.motionVectors";
     public const string ReactiveMask = "icicle.reactiveMask";
     public const string UpscaledColor = "icicle.upscaledColor";
+    /// <summary>The picture in linear light after everything that moved in it blurred; there only while something can.</summary>
+    public const string MotionBlurredColor = "icicle.motionBlurredColor";
     public const string UiOverlay = "icicle.uiOverlay";
 
     public const string DeformJobs = "icicle.deformJobs";
