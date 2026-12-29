@@ -987,11 +987,12 @@ public sealed partial class AssetStore : IDisposable
         {
             ["world"] = SystemParam.World(),
             ["events"] = SystemParam.WriteMessages(CoreMessages.AssetEvent),
+            ["log"] = SystemParam.Log(),
         },
         run: static ctx =>
         {
             var store = Of(ctx.World);
-            store?.ApplyPending(ctx.MessagesWriter("events"));
+            store?.ApplyPending(ctx.MessagesWriter("events"), ctx.Logger);
         });
 
     [GeneratedRegex(@"^\.(?!(?:import|uid|icicle)$)[a-z][a-z0-9]*$")]
@@ -1828,8 +1829,8 @@ public sealed partial class AssetStore : IDisposable
     // Installed only for a recorded Step. Decoding may finish earlier on the replay host.
     internal IReadOnlyList<uint>? ReplayCommits { get; set; }
 
-    /// <summary>Applies all completed loads and queued releases in request order, emitting <c>icicle.AssetEvent</c>.</summary>
-    public int ApplyPending(MessageWriter? eventWriter = null)
+    /// <summary>Applies all completed loads and queued releases in request order, emitting <c>icicle.AssetEvent</c>, and logs those that failed.</summary>
+    public int ApplyPending(MessageWriter? eventWriter = null, ISystemLogger? log = null)
     {
         List<PendingCommit> ready;
         lock (_gate)
@@ -1909,6 +1910,7 @@ public sealed partial class AssetStore : IDisposable
                 applied++;
             }
 
+            if (item.Error is not null && eventName is not null) log?.Error($"\"{item.Slot.Ref}\" could not be loaded: {item.Error}");
             if (eventName is not null && eventWriter is not null)
             {
                 eventWriter.Write(("asset", item.Slot.Handle), ("event", eventName));

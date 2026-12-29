@@ -209,6 +209,7 @@ public sealed class AssetAndSceneTests
         Assert.Equal(AssetState.Failed, assets.GetState(bad));
         Assert.Equal(AssetState.Released, assets.GetState(gone));
         Assert.False(assets.HasPendingWork);
+        Assert.Contains("game.texture:bad.tex", Assert.Single(app.Log.Read().Records, static r => r.Level == LogLevel.Error).Message, StringComparison.Ordinal);
     }
 
     [Fact]
