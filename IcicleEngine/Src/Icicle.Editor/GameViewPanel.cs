@@ -383,6 +383,18 @@ public sealed class GameViewPanel : IEditorPanel
         });
 
         commands.Register(new EditorCommand(
+            "game.dev-console",
+            m => m.Get(I18nKeys.ViewportDevConsole),
+            async (_, _) =>
+            {
+                await DevConsoleLoan.OpenAsync(_options.Play.Main, _options.Play.Game, "main");
+                return null;
+            })
+        {
+            Enabled = _ => _options.Play.Playing ? null : static m => m.Get(I18nKeys.CommandsAvailableWhilePlaying),
+        });
+
+        commands.Register(new EditorCommand(
             "game.scale",
             m => m.Get(I18nKeys.ViewportGameSetScale),
             (_, args) =>

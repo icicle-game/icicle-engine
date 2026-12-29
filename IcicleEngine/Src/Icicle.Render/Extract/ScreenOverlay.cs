@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
@@ -86,8 +87,8 @@ public sealed class ScreenText : IDisposable
 }
 
 /// <summary>
-/// Renders <see cref="IScreenMessages"/> onto window targets outside <see cref="RenderGraph"/>
-/// so Graph Snapshots are identical with or without screen messages.
+/// Renders <see cref="IScreenMessages"/>, or the open <see cref="DevConsole"/>, onto window targets outside
+/// <see cref="RenderGraph"/> so Graph Snapshots are identical with or without them.
 /// </summary>
 public sealed class ScreenOverlay : IDisposable
 {
@@ -188,37 +189,164 @@ public sealed class ScreenOverlay : IDisposable
                     data[(row * width + x) * 4 + 3] = ChipAlpha;
             }
 
-            foreach (var g in chip.Layout.Glyphs)
+            Blit(data, width, height, chip.Layout, PadX, chip.Y + PadY, chip.Color, scale, 0, xEnd, rasterizeFn);
+        }
+        return new ScreenPicture(Device(left), Device(top), width, height, data);
+    }
+
+    /// <summary>Lays the glyphs of <paramref name="layout"/>, put at <paramref name="x"/> and <paramref name="y"/> in logical pixels, over <paramref name="data"/> from column <paramref name="from"/> to <paramref name="to"/>.</summary>
+    private static void Blit(
+        byte[] data, int width, int height, TextLayout layout, float x, float y, float[] color, float scale, int from, int to,
+        Func<int, uint, uint, uint, RasterizedGlyph> rasterizeFn)
+    {
+        foreach (var g in layout.Glyphs)
+        {
+            var quarters = (int)MathF.Round((x + (float)g.X) * scale * 4f);
+            var size26_6 = (uint)Math.Max(1, (int)MathF.Round((float)g.Size * scale * 64f));
+            var glyph = rasterizeFn(g.Instance, (uint)g.Glyph, size26_6, (uint)(quarters & 3));
+            var x0 = (quarters >> 2) + glyph.Left;
+            var y0 = (int)MathF.Round((y + (float)g.Y) * scale) - glyph.Top;
+            for (var gy = 0; gy < glyph.Height; gy++)
             {
-                var pen = (PadX + (float)g.X) * scale;
-                var quarters = (int)MathF.Round(pen * 4f);
-                var size26_6 = (uint)Math.Max(1, (int)MathF.Round((float)g.Size * scale * 64f));
-                var glyph = rasterizeFn(g.Instance, (uint)g.Glyph, size26_6, (uint)(quarters & 3));
-                var x0 = (quarters >> 2) + glyph.Left;
-                var y0 = Device(chip.Y + PadY + (float)g.Y) - glyph.Top;
-                for (var gy = 0; gy < glyph.Height; gy++)
+                var py = y0 + gy;
+                if (py < 0 || py >= height) continue;
+                for (var gx = 0; gx < glyph.Width; gx++)
                 {
-                    var py = y0 + gy;
-                    if (py < 0 || py >= height) continue;
-                    for (var gx = 0; gx < glyph.Width; gx++)
+                    var px = x0 + gx;
+                    if (px < from || px >= to) continue;
+                    var cov = glyph.Coverage[gy * glyph.Width + gx];
+                    if (cov == 0) continue;
+                    var a = cov / 255f;
+                    var at = (py * width + px) * 4;
+                    for (var c = 0; c < 4; c++)
                     {
-                        var px = x0 + gx;
-                        if (px < 0 || px >= xEnd) continue;
-                        var cov = glyph.Coverage[gy * glyph.Width + gx];
-                        if (cov == 0) continue;
-                        var a = cov / 255f;
-                        var inv = 1f - a;
-                        var at = (py * width + px) * 4;
-                        for (var c = 0; c < 4; c++)
-                        {
-                            var over = c < 3 && c < chip.Color.Length ? chip.Color[c] * 255f : 255f;
-                            data[at + c] = (byte)Math.Clamp((int)MathF.Round(over * a + data[at + c] * inv), 0, 255);
-                        }
+                        var over = c < 3 && c < color.Length ? color[c] * 255f : 255f;
+                        data[at + c] = (byte)Math.Clamp((int)MathF.Round(over * a + data[at + c] * (1f - a)), 0, 255);
                     }
                 }
             }
         }
-        return new ScreenPicture(Device(left), Device(top), width, height, data);
+    }
+
+    private const float ConsoleShare = 0.4f;
+    private const float ConsolePad = 8f;
+    private const float ColumnGap = 20f;
+    private const int MaxSuggestions = 10;
+
+    private static readonly TextStyle ConsoleStyle = new("mono", FontSize, LineHeight);
+    private static readonly float[] Said = [0.80f, 0.84f, 0.88f];
+    private static readonly float[] Typed = [1f, 1f, 1f];
+    private static readonly float[] Wrong = [1f, 0.50f, 0.45f];
+    private static readonly float[] Quiet = [0.52f, 0.58f, 0.65f];
+    private static readonly float[] Accent = [0.36f, 0.74f, 1f];
+
+    /// <summary>
+    /// Composes the open Dev Console over the whole width of a Window: what it said, the line being typed, and under it the
+    /// suggestions with what each holds. Returns null when the Window is too small for a line.
+    /// </summary>
+    public static ScreenPicture? ComposeConsole(
+        Func<string, TextStyle, TextLayoutOptions, TextLayout> layoutFn,
+        Func<int, uint, uint, uint, RasterizedGlyph> rasterizeFn,
+        DevConsole console,
+        int windowWidth,
+        int windowHeight,
+        ScreenLayout? screenLayout = null)
+    {
+        var scale = screenLayout?.Scale is float sc && sc > 0f ? sc : 1f;
+        var top = screenLayout?.InsetTop ?? 0f;
+        var room = windowWidth / scale - 2f * ConsolePad;
+        var tall = windowHeight / scale - top;
+        if (room < 10f * FontSize || tall < 3f * LineHeight) return null;
+        int Device(float logical) => (int)MathF.Round(logical * scale);
+
+        var oneLine = new TextLayoutOptions(Wrap: TextWrap.None, MaxLines: 1);
+        TextLayout One(string text) => layoutFn(text, ConsoleStyle, oneLine);
+
+        // The newest first, as many as there is room for: the less it has to say, the more of the game stays in sight.
+        var most = MathF.Max(1f, MathF.Floor(tall * ConsoleShare / LineHeight)) * LineHeight;
+        var lines = new List<(TextLayout Layout, float[] Color)>();
+        var needed = 0f;
+        void Add(TextLayout layout, float[] color)
+        {
+            lines.Add((layout, color));
+            needed += (float)layout.Height;
+        }
+        if (console.Scroll > 0) Add(One($"… {console.Scroll} more below"), Quiet);
+        var wrapped = new TextLayoutOptions(MaxWidth: room, Wrap: TextWrap.Word, MaxLines: MaxLines);
+        for (var i = console.Output.Count - 1 - console.Scroll; i >= 0 && needed < most; i--)
+        {
+            var line = console.Output[i];
+            Add(layoutFn(line.Text, ConsoleStyle, wrapped), line.IsError ? Wrong : line.IsInput ? Quiet : Said);
+        }
+
+        var said = MathF.Min(most, needed);
+        var typedAt = said + PadY;
+        var listAt = typedAt + LineHeight + 2f * PadY;
+        var all = console.Suggestions.Items;
+        var rows = Math.Min(Math.Min(all.Count, MaxSuggestions), (int)MathF.Max(0f, (tall - listAt) / LineHeight) - 1);
+        rows = Math.Max(0, rows);
+        var first = Math.Clamp(console.Picked - rows + 1, 0, Math.Max(0, all.Count - rows));
+        var more = all.Count > rows && rows > 0;
+        var bottom = rows == 0 ? listAt : listAt + (rows + (more ? 1 : 0)) * LineHeight + 2f * PadY;
+
+        var width = windowWidth;
+        var height = Math.Min(windowHeight, Device(bottom));
+        var data = new byte[width * height * 4];
+        void Fill(float from, float to, byte r, byte g, byte b, byte a)
+        {
+            // Premultiplied, like the glyphs over it.
+            Span<byte> pixel = [(byte)(r * a / 255), (byte)(g * a / 255), (byte)(b * a / 255), a];
+            var y0 = Math.Clamp(Device(from), 0, height);
+            var y1 = Math.Clamp(Device(to), y0, height);
+            MemoryMarshal.Cast<byte, uint>(data.AsSpan(y0 * width * 4, (y1 - y0) * width * 4)).Fill(MemoryMarshal.Read<uint>(pixel));
+        }
+        void Draw(TextLayout layout, float x, float y, float[] color, float from = 0f) =>
+            Blit(data, width, height, layout, x, y, color, scale, Device(from), width - Device(ConsolePad), rasterizeFn);
+
+        Fill(0f, said, 12, 16, 22, 226);
+        Fill(said, listAt, 24, 31, 41, 240);
+        Fill(listAt, bottom, 16, 21, 29, 240);
+
+        var y = said;
+        foreach (var (layout, color) in lines)
+        {
+            y -= (float)layout.Height;
+            Draw(layout, ConsolePad, y, color);
+        }
+
+        var prompt = One("> ");
+        Draw(prompt, ConsolePad, typedAt, Accent);
+        var lineX = ConsolePad + (float)prompt.CaretRect(2).X;
+        var typed = One(console.Line);
+        var caretX = console.Line.Length == 0 ? 0f : (float)typed.CaretRect(console.Caret).X;
+        // A line longer than the Window moves so that the caret stays in it.
+        var slide = MathF.Max(0f, caretX + 2f - (windowWidth / scale - ConsolePad - lineX));
+        if (console.Line.Length > 0) Draw(typed, lineX - slide, typedAt, Typed, lineX);
+        else Draw(One("a name, or help"), lineX + 6f, typedAt, Quiet);
+        var caretFrom = Device(lineX + caretX - slide);
+        for (var py = Device(typedAt + 2f); py < Math.Min(height, Device(typedAt + LineHeight - 2f)); py++)
+        {
+            for (var px = caretFrom; px < Math.Min(width, caretFrom + Math.Max(1, Device(1.5f))); px++)
+                for (var c = 0; c < 4; c++) data[(py * width + px) * 4 + c] = c < 3 ? (byte)(Accent[c] * 255f) : (byte)255;
+        }
+
+        var shown = all.Skip(first).Take(rows).ToArray();
+        var names = shown.Select(s => One(s.Text)).ToArray();
+        var values = shown.Select(s => s.Value.Length == 0 ? null : One(s.Value)).ToArray();
+        // Columns, but no name or value takes the room of what follows it.
+        var valueX = lineX + MathF.Min(room * 0.45f, names.Select(static l => (float)l.Width).DefaultIfEmpty().Max()) + ColumnGap;
+        var hintX = values.Any(static l => l is not null) ? valueX + MathF.Min(room * 0.2f, values.Max(static l => (float)(l?.Width ?? 0.0))) + ColumnGap : valueX;
+        for (var i = 0; i < shown.Length; i++)
+        {
+            var rowY = listAt + PadY + i * LineHeight;
+            var picked = first + i == console.Picked;
+            if (picked) Fill(rowY, rowY + LineHeight, 38, 72, 118, 250);
+            Draw(names[i], lineX, rowY, Typed);
+            if (values[i] is { } value) Draw(value, valueX, rowY, Accent);
+            if (shown[i].Hint.Length > 0) Draw(One(shown[i].Hint), hintX, rowY, picked ? Said : Quiet);
+        }
+        if (more) Draw(One($"{all.Count} in all"), lineX, listAt + PadY + rows * LineHeight, Quiet);
+        return new ScreenPicture(0, Device(top), width, height, data);
     }
 
     private IGpuRenderPipeline PipelineOf(GpuTextureFormat format)
@@ -285,11 +413,15 @@ public sealed class ScreenOverlay : IDisposable
         return sb.ToString();
     }
 
+    // It takes the place of the messages while it is open.
+    private DevConsole? OpenConsole => _world.FindObjectResource<DevConsole>(DevConsole.Resource) is { Window: not null } console ? console : null;
+
     private Shown? PictureOf(RenderWindow window, IGpuTexture target)
     {
-        var messages = ReadMessages(window.Id);
+        var console = OpenConsole is { } open && string.Equals(open.Window, window.Id, StringComparison.Ordinal) ? open : null;
+        var messages = console is null ? ReadMessages(window.Id) : [];
         _made.TryGetValue(window.Id, out var last);
-        if (messages.Count == 0 && last?.Picture is null) return null;
+        if (console is null && messages.Count == 0 && last?.Picture is null) return null;
 
         var engine = _text.Engine;
         if (engine is null) _ = _text.LoadAsync();
@@ -297,7 +429,7 @@ public sealed class ScreenOverlay : IDisposable
         var custom = _layouts.TryGetValue(window.Id, out var l) ? l : null;
         var scale = custom?.Scale ?? MathF.Max(1f, (float)(window.Presented?.ScaleFactor ?? 1.0));
         var effective = new ScreenLayout(scale, custom?.InsetTop, custom?.InsetRight, custom?.InsetBottom, custom?.InsetLeft);
-        var key = BuildCacheKey(messages, target.Width, target.Height, effective, engine?.Revision ?? -1);
+        var key = $"{console?.Revision}#{BuildCacheKey(messages, target.Width, target.Height, effective, engine?.Revision ?? -1)}";
         if (last is not null && string.Equals(last.Key, key, StringComparison.Ordinal)) return last.Picture;
 
         if (last?.Picture is { } oldPic)
@@ -306,9 +438,11 @@ public sealed class ScreenOverlay : IDisposable
             oldPic.Texture.Dispose();
         }
         Shown? shown = null;
-        if (engine is not null && messages.Count > 0)
+        if (engine is not null && (console is not null || messages.Count > 0))
         {
-            var drawn = Compose(
+            var drawn = console is not null
+                ? ComposeConsole((t, s, o) => engine.Layout(t, s, o), _text.Rasterize, console, (int)target.Width, (int)target.Height, effective)
+                : Compose(
                 (t, s, o) => engine.Layout(t, s, o),
                 _text.Rasterize,
                 messages,
@@ -401,7 +535,7 @@ public sealed class ScreenOverlay : IDisposable
 
     public async Task ReadyAsync()
     {
-        if (ReadMessages(null).Count == 0) return;
+        if (OpenConsole is null && ReadMessages(null).Count == 0) return;
         await _text.LoadAsync().ConfigureAwait(false);
         if (_text.Engine is { } eng)
             await eng.SettledAsync().ConfigureAwait(false);

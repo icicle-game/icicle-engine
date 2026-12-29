@@ -30,8 +30,10 @@ public sealed record PublishFeatures(
     bool Physics = false,
     bool Ui = false,
     bool Fonts = false,
-    bool Importers = false)
+    bool Importers = false,
+    bool DevConsole = false)
 {
+    /// <summary>Everything a Game may use; the Dev Console is for whoever publishes it to ask for.</summary>
     public static PublishFeatures All(bool importers = false) =>
         new(Audio: true, Physics: true, Ui: true, Fonts: true, Importers: importers);
 }
@@ -60,6 +62,8 @@ public sealed record PublishProjectOptions
     public bool WasmThreads { get; init; }
     /// <summary>Forces linking <c>Icicle.Text.Fonts</c> and calling <c>BuiltInFonts.Register()</c> even without detected UI/text usage.</summary>
     public bool IncludeFonts { get; init; }
+    /// <summary>Whether <c>`</c> opens the Dev Console in the published Game.</summary>
+    public bool DevConsole { get; init; }
     public string? RuntimeIdentifier { get; init; }
     public string? RepoRoot { get; init; }
     public string? NativeBuildDir { get; init; }
@@ -341,7 +345,8 @@ public static partial class Publish
         IReadOnlyList<string> sourceFiles,
         string? assetsDir = null,
         bool includeImporters = false,
-        bool includeFonts = false)
+        bool includeFonts = false,
+        bool devConsole = false)
     {
         var audio = false;
         var physics = false;
@@ -374,10 +379,10 @@ public static partial class Publish
             }
         }
 
-        if (ui)
+        if (ui || devConsole)
             fonts = true;
 
-        return new PublishFeatures(audio, physics, ui, fonts, includeImporters);
+        return new PublishFeatures(audio, physics, ui, fonts, includeImporters, devConsole);
     }
 
     private static bool ContainsAny(string text, string[] tokens)
@@ -904,7 +909,7 @@ public static partial class Publish
         {
             var prepared = await PreparedProjectBuild.PrepareAsync(
                 stage.ProjectDir, stage.Opened, repoRoot, includeImporters: !stage.ShouldBake,
-                includeFonts: options.IncludeFonts, cancellationToken).ConfigureAwait(false);
+                includeFonts: options.IncludeFonts, cancellationToken: cancellationToken, devConsole: options.DevConsole).ConfigureAwait(false);
             var tempDir = CreateTempStagingDir();
             try
             {

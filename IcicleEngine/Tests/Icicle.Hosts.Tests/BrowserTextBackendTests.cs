@@ -290,7 +290,7 @@ public sealed class BrowserTextBackendTests
         public void InputAttach(string windowId, string selectorOrId) => throw new NotSupportedException();
         public void InputDetach(string windowId) => throw new NotSupportedException();
         public int InputDrainBin(Span<byte> destination) => throw new NotSupportedException();
-        public void InputSetImeState(string windowId, bool active, float x, float y, float width, float height) => throw new NotSupportedException();
+        public void InputSetImeState(string windowId, bool active, float x, float y, float width, float height, bool latin) => throw new NotSupportedException();
         public void InputSetCursor(string windowId, string cursor) => throw new NotSupportedException();
         public void InputSetPointerLock(string windowId, bool locked) => throw new NotSupportedException();
         public string? InputTakeRecentPaste() => throw new NotSupportedException();

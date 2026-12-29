@@ -76,6 +76,7 @@ public sealed class App : IAsyncDisposable
         items.Add(CoreResources.Assets);
         items.Add(CoreResources.RedrawRequest);
         items.Add(CoreResources.ScreenMessages);
+        items.Add(ConsoleValues.Resource);
         items.Add(LaunchPolicy.Resource);
         items.Add(CoreComponents.ChildOf);
         items.Add(CoreComponents.SceneId);
@@ -307,6 +308,8 @@ public sealed class App : IAsyncDisposable
                         world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
                 });
             world.InsertObjectResource<IScreenMessages>(CoreResources.ScreenMessages, screen);
+
+            world.InsertObjectResource(ConsoleValues.Resource, new ConsoleValues());
 
             var collectProfile = options.Profile && host.Now().HasValue;
             var profiles = new RingFeed<StepProfileEntry>(ProfileHistoryCapacity);

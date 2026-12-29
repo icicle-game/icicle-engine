@@ -1560,7 +1560,7 @@ public sealed class BrowserHostTests
             InputEventsBin = [];
             return len;
         }
-        public void InputSetImeState(string windowId, bool active, float x, float y, float width, float height) => LastImeActive = active;
+        public void InputSetImeState(string windowId, bool active, float x, float y, float width, float height, bool latin) => LastImeActive = active;
         public void InputSetCursor(string windowId, string cursor) => LastCursor = cursor;
         public void InputSetPointerLock(string windowId, bool locked) => LastPointerLock = locked;
         public string? InputTakeRecentPaste()

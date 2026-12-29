@@ -188,11 +188,11 @@ public sealed class BrowserInput : IHostInput, IDisposable
         if (_disposed) return;
         if (state is null)
         {
-            _bridge.InputSetImeState(window, active: false, 0, 0, 0, 0);
+            _bridge.InputSetImeState(window, active: false, 0, 0, 0, 0, latin: false);
             return;
         }
         var (x, y, w, h) = state.Rect;
-        _bridge.InputSetImeState(window, active: true, x, y, w, h);
+        _bridge.InputSetImeState(window, active: true, x, y, w, h, state.Latin);
     }
 
     public void SetCursor(string window, string cursor)

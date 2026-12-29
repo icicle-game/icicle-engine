@@ -103,7 +103,8 @@ public interface IBrowserBridge
     /// fit it keeps them and returns the negated length they need.
     /// </summary>
     int InputDrainBin(Span<byte> destination);
-    void InputSetImeState(string windowId, bool active, float x, float y, float width, float height);
+    /// <param name="latin">Typed on the canvas, without an input method.</param>
+    void InputSetImeState(string windowId, bool active, float x, float y, float width, float height, bool latin);
     void InputSetCursor(string windowId, string cursor);
     void InputSetPointerLock(string windowId, bool locked);
     /// <summary>The text of a Ctrl+V pressed just now, once, or null.</summary>

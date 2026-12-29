@@ -31,6 +31,7 @@ public static class AudioPlugin
         {
             ["time"] = SystemParam.Res(CoreResources.Time),
             ["mixer"] = SystemParam.Res(AudioResources.AudioMixer),
+            ["console"] = SystemParam.Res(ConsoleValues.Resource),
             ["runtime"] = SystemParam.Res(AudioResources.AudioRuntime),
             ["assets"] = SystemParam.Res(CoreResources.Assets),
             ["assetEvents"] = SystemParam.ReadMessages(CoreMessages.AssetEvent),
@@ -47,7 +48,7 @@ public static class AudioPlugin
             var runtime = ctx.Resource<AudioRuntime>("runtime");
             var store = ctx.Resource<AssetStore>("assets");
             var dt = ctx.Resource<TimeData>("time").Dt;
-            var mixer = AudioRuntime.ReadMixer(ctx.ReadResourceWords("mixer"));
+            var mixer = AudioRuntime.ReadMixer(AudioResources.Console.Over(ctx.Resource<ConsoleValues>("console"), ctx.ReadResourceWords("mixer")));
 
             runtime.SyncStepDirect(
                 dt,
@@ -73,6 +74,7 @@ public static class AudioPlugin
             AudioComponents.AudioListener,
             AudioComponents.AudioVolume,
             AudioResources.AudioMixer,
+            .. AudioResources.Console.Variables,
             AudioResources.AudioRuntime,
             AudioMessages.AudioFinished,
             AudioSet,

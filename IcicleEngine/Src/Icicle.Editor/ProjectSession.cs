@@ -85,7 +85,8 @@ public sealed record PublishProjectRequest(
     string? Profile = null,
     bool? WasmThreads = null,
     bool? IncludeFonts = null,
-    long? Timestamp = null);
+    long? Timestamp = null,
+    bool? DevConsole = null);
 
 /// <summary>Output written by <see cref="IProjectSession.PublishAsync"/>.</summary>
 public sealed record PublishProjectResult(
@@ -478,6 +479,7 @@ public sealed class ProjectController
                 string? profile = obj is not null && JsonNodeHelpers.TryGetString(obj["profile"], out var ps) ? ps : null;
                 bool? wasmThreads = obj is not null && JsonNodeHelpers.TryGetBool(obj["wasmThreads"], out var th) ? th : null;
                 bool? includeFonts = obj is not null && JsonNodeHelpers.TryGetBool(obj["includeFonts"], out var incF) ? incF : null;
+                bool? devConsole = obj is not null && JsonNodeHelpers.TryGetBool(obj["devConsole"], out var dc) ? dc : null;
                 long? timestamp = obj is not null && JsonNodeHelpers.TryGetInt64(obj["timestamp"], out var tsVal) ? tsVal : null;
 
                 _publishing = true;
@@ -485,7 +487,7 @@ public sealed class ProjectController
                 _host.Rebuild();
                 try
                 {
-                    var result = await _host.Session.PublishAsync(new PublishProjectRequest(target, outDir, name, bake, profile, wasmThreads, includeFonts, timestamp));
+                    var result = await _host.Session.PublishAsync(new PublishProjectRequest(target, outDir, name, bake, profile, wasmThreads, includeFonts, timestamp, devConsole));
                     _lastPublishedDir = result.OutputDir;
                     ctx.Status(m => m.Format(I18nKeys.CommandsPublished, ("name", name)));
                     ctx.Toast(new EditorToast(
@@ -542,6 +544,7 @@ public sealed class ProjectController
                     ["profile"] = new JsonObject { ["enum"] = JsonUtil.StringArray(["aot", "split"]) },
                     ["wasmThreads"] = new JsonObject { ["type"] = "boolean" },
                     ["includeFonts"] = new JsonObject { ["type"] = "boolean" },
+                    ["devConsole"] = new JsonObject { ["type"] = "boolean" },
                     ["timestamp"] = new JsonObject { ["type"] = "integer" },
                 },
                 ["additionalProperties"] = false,

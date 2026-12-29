@@ -104,7 +104,7 @@ internal static class CorePanelTestHarness
     {
         private static readonly Lazy<Dictionary<string, (JsonObject Params, JsonObject Result, InspectionEffect Effect)>> Declared = new(static () =>
         {
-            return App.Assemble([InspectionPlugin.Instance, Icicle.Render.Extract.RenderPlugins.Default, UiPlugin.Plugin]).Registry
+            return App.Assemble([InspectionPlugin.Instance, Icicle.Render.Extract.RenderPlugins.Default, UiPlugin.Plugin, DevConsolePlugin.Instance]).Registry
                 .GetEntries(InspectionMethodDefinition.Kind)
                 .Select(static e => (e.Id, e.Value.ParamsSchema, e.Value.ResultSchema, e.Value.Effect))
                 .Concat(Host(static (_, _) => null).Select(static m => (m.Id, m.ParamsSchema, m.ResultSchema, m.Effect)))

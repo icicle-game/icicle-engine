@@ -262,6 +262,8 @@ public static class AudioResources
         version: 1,
         state: true);
 
+    internal static ConsoleOverrides Console { get; } = new(AudioMixer, static field => $"audio.{field}");
+
     public static ResourceDefinition AudioRuntime { get; } =
         ResourceDefinition.DefineObject<AudioRuntime>("icicle.AudioRuntime", version: 1, state: false);
 }

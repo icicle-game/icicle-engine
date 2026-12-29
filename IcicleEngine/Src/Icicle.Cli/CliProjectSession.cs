@@ -216,6 +216,7 @@ public sealed class CliProjectSession : IProjectSession
             BuildTimestamp = request.Timestamp,
             WasmThreads = request.WasmThreads ?? false,
             IncludeFonts = request.IncludeFonts ?? false,
+            DevConsole = request.DevConsole ?? false,
             RepoRoot = _cliOptions?.RepoRoot,
             NativeBuildDir = _cliOptions?.NativeBuildDir,
             ExtraPlugins = _cliOptions?.OfflineAssetPlugins ?? CliEnginePlugins.OfflineAssets,

@@ -554,6 +554,7 @@ public static class CliApp
             RuntimeIdentifier = rid,
             WasmThreads = bag.GetBool("wasm-threads"),
             IncludeFonts = bag.GetBool("include-fonts"),
+            DevConsole = bag.GetBool("dev-console"),
             RepoRoot = opts.RepoRoot,
             NativeBuildDir = opts.NativeBuildDir,
             ExtraPlugins = opts.OfflineAssetPlugins,

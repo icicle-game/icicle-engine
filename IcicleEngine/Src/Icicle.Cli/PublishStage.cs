@@ -218,7 +218,8 @@ public sealed class PreparedProjectBuild
         string repoRoot,
         bool includeImporters,
         bool includeFonts,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool devConsole = false)
     {
         ArgumentException.ThrowIfNullOrEmpty(projectDir);
         ArgumentNullException.ThrowIfNull(opened);
@@ -233,7 +234,7 @@ public sealed class PreparedProjectBuild
         var userRefs = game.CollectLibraries().Select(static library => library.ProjectFile).ToArray();
         var allScanSources = Publish.CollectScanSources(sources, userRefs);
         var assetsDir = Path.Combine(projectDir, opened.Manifest.AssetsDir);
-        var features = Publish.DetectFeatures(allScanSources, assetsDir, includeImporters, includeFonts);
+        var features = Publish.DetectFeatures(allScanSources, assetsDir, includeImporters, includeFonts, devConsole);
         return new PreparedProjectBuild(projectDir, repoRoot, game, sources, userRefs, features);
     }
 

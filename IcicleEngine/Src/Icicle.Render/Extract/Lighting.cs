@@ -33,10 +33,10 @@ public static class LightingComponents
         ComponentSchema.Create(
             ("color", FieldSchema.Vec3f.Color().Default(new[] { 1f, 1f, 1f }).Animatable()),
             ("intensity", FieldSchema.F32.Default(3f).Bounds(0, 1000).Animatable()),
-            ("castShadows", FieldSchema.U32.Default(1u)),
+            ("castShadows", FieldSchema.U32.Default(1u).Bounds(0, 1)),
             ("shadowDistance", FieldSchema.F32.Default(100f).Unit("m").Bounds(1, 1000)),
             ("shadowCascades", FieldSchema.U32.Default((uint)SunCascades.Most).Bounds(1, SunCascades.Most)),
-            ("virtualShadows", FieldSchema.U32.Default(0u)),
+            ("virtualShadows", FieldSchema.U32.Default(0u).Bounds(0, 1)),
             ("sourceAngle", FieldSchema.F32.Default(0.0093f).Unit("rad").Bounds(0, 0.5).Animatable())),
         requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
 
@@ -46,7 +46,7 @@ public static class LightingComponents
             ("color", FieldSchema.Vec3f.Color().Default(new[] { 1f, 1f, 1f }).Animatable()),
             ("intensity", FieldSchema.F32.Default(10f).Bounds(0, 10000).Animatable()),
             ("range", FieldSchema.F32.Default(10f).Bounds(0.01, 1000).Animatable()),
-            ("castShadows", FieldSchema.U32.Default(0u)),
+            ("castShadows", FieldSchema.U32.Default(0u).Bounds(0, 1)),
             ("shadowBias", FieldSchema.F32.Default(0.002f).Bounds(0, 0.1)),
             ("sourceRadius", FieldSchema.F32.Default(0f).Unit("m").Bounds(0, 10).Animatable())),
         requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
@@ -59,7 +59,7 @@ public static class LightingComponents
             ("range", FieldSchema.F32.Default(15f).Bounds(0.01, 1000).Animatable()),
             ("innerAngle", FieldSchema.F32.Default(0.35f).Bounds(0, 1.55).Animatable()),
             ("outerAngle", FieldSchema.F32.Default(0.55f).Bounds(0.01, 1.56).Animatable()),
-            ("castShadows", FieldSchema.U32.Default(0u)),
+            ("castShadows", FieldSchema.U32.Default(0u).Bounds(0, 1)),
             ("shadowBias", FieldSchema.F32.Default(0.002f).Bounds(0, 0.1)),
             ("sourceRadius", FieldSchema.F32.Default(0f).Unit("m").Bounds(0, 10).Animatable())),
         requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
@@ -83,7 +83,7 @@ public static class LightingComponents
         ComponentSchema.Create(
             ("tonemap", FieldSchema.EnumOf("pbrNeutral", "aces", "agx", "reinhard", "none")),
             ("exposure", FieldSchema.F32.Default(0f).Bounds(-10, 10).Animatable()),
-            ("bloomEnabled", FieldSchema.U32.Default(0u)),
+            ("bloomEnabled", FieldSchema.U32.Default(0u).Bounds(0, 1)),
             ("bloomThreshold", FieldSchema.F32.Default(1f).Bounds(0, 10).Animatable()),
             ("bloomIntensity", FieldSchema.F32.Default(0.35f).Bounds(0, 4).Animatable()),
             ("bloomKnee", FieldSchema.F32.Default(0.5f).Bounds(0, 1)),
@@ -97,7 +97,7 @@ public static class LightingComponents
             ("fogMaxOpacity", FieldSchema.F32.Default(1f).Bounds(0, 1).Animatable()),
             ("fogScattering", FieldSchema.F32.Default(1f).Bounds(0, 10).Animatable()),
             ("fogAnisotropy", FieldSchema.F32.Default(0.2f).Bounds(-0.9, 0.9)),
-            ("volumetricFog", FieldSchema.U32.Default(0u)),
+            ("volumetricFog", FieldSchema.U32.Default(0u).Bounds(0, 1)),
             ("volumetricFogDistance", FieldSchema.F32.Default(64f).Bounds(1, 1000)),
             ("gradeTemperature", FieldSchema.F32.Default(0f).Bounds(-100, 100).Animatable()),
             ("gradeTint", FieldSchema.F32.Default(0f).Bounds(-100, 100).Animatable()),
@@ -110,27 +110,27 @@ public static class LightingComponents
             ("gradeLutIntensity", FieldSchema.F32.Default(1f).Bounds(0, 1).Animatable()),
             ("vignetteIntensity", FieldSchema.F32.Default(0f).Bounds(0, 1).Animatable()),
             ("vignetteSmoothness", FieldSchema.F32.Default(0.5f).Bounds(0.01, 1)),
-            ("autoExposure", FieldSchema.U32.Default(0u)),
+            ("autoExposure", FieldSchema.U32.Default(0u).Bounds(0, 1)),
             ("autoExposureMinEv", FieldSchema.F32.Default(-4f).Bounds(-12, 12).Animatable()),
             ("autoExposureMaxEv", FieldSchema.F32.Default(6f).Bounds(-12, 16).Animatable()),
             ("autoExposureSpeedUp", FieldSchema.F32.Default(3f).Bounds(0.01, 20).Animatable()),
             ("autoExposureSpeedDown", FieldSchema.F32.Default(1.5f).Bounds(0.01, 20).Animatable()),
-            ("aoEnabled", FieldSchema.U32.Default(0u)),
+            ("aoEnabled", FieldSchema.U32.Default(0u).Bounds(0, 1)),
             ("aoRadius", FieldSchema.F32.Default(0.75f).Bounds(0.05, 10).Animatable()),
             ("aoIntensity", FieldSchema.F32.Default(1f).Bounds(0, 4).Animatable()),
             ("aoPower", FieldSchema.F32.Default(1.5f).Bounds(0.25, 8).Animatable()),
-            ("ssilEnabled", FieldSchema.U32.Default(0u)),
+            ("ssilEnabled", FieldSchema.U32.Default(0u).Bounds(0, 1)),
             ("ssilIntensity", FieldSchema.F32.Default(1f).Bounds(0, 8).Animatable()),
             ("ssilRadius", FieldSchema.F32.Default(3f).Bounds(0.05, 50).Animatable()),
-            ("ssrEnabled", FieldSchema.U32.Default(0u)),
+            ("ssrEnabled", FieldSchema.U32.Default(0u).Bounds(0, 1)),
             ("ssrIntensity", FieldSchema.F32.Default(1f).Bounds(0, 1).Animatable()),
             ("ssrMaxRoughness", FieldSchema.F32.Default(0.6f).Bounds(0, 1).Animatable()),
             ("ssrThickness", FieldSchema.F32.Default(0.25f).Bounds(0.001, 10)),
-            ("dofEnabled", FieldSchema.U32.Default(0u)),
+            ("dofEnabled", FieldSchema.U32.Default(0u).Bounds(0, 1)),
             ("dofFocusDistance", FieldSchema.F32.Default(10f).Bounds(0.01, 100000).Animatable()),
             ("dofAperture", FieldSchema.F32.Default(2.8f).Bounds(0.5, 64).Animatable()),
             ("dofBlurScale", FieldSchema.F32.Default(1f).Bounds(0, 16).Animatable()),
-            ("motionBlurEnabled", FieldSchema.U32.Default(0u)),
+            ("motionBlurEnabled", FieldSchema.U32.Default(0u).Bounds(0, 1)),
             ("motionBlurShutter", FieldSchema.F32.Default(1f / 120f).Bounds(0, 0.1).Animatable())),
         requires: [VisibilityComponents.InheritedVisibility]);
 
@@ -140,7 +140,7 @@ public static class LightingComponents
             ("envMap", FieldSchema.AssetRef("icicle.envMap")),
             ("halfExtents", FieldSchema.Vec3f.Default(new[] { 5f, 5f, 5f })),
             ("blendDistance", FieldSchema.F32.Default(1f).Bounds(0, 100)),
-            ("boxProjection", FieldSchema.U32.Default(1u)),
+            ("boxProjection", FieldSchema.U32.Default(1u).Bounds(0, 1)),
             ("intensity", FieldSchema.F32.Default(1f).Bounds(0, 10).Animatable()),
             ("priority", FieldSchema.I32.Default(0)),
             ("captureOffset", FieldSchema.Vec3f.Default(new[] { 0f, 0f, 0f }))),
@@ -280,6 +280,50 @@ public static class LightingComponents
         return blended;
     });
 
+    /// <summary>What the Dev Console lays over the post-processing, the sky and the sun, for drawing only.</summary>
+    internal static ConsoleOverrides ConsolePost { get; } = new(
+        PostProcess.Schema, static field => $"render.{field}", static world => SettingsRow.WordsOf(ScenePostProcess.Read(world, HiddenIn(world), () => ResolveSamplePosition(world, HiddenIn(world)))));
+
+    internal static ConsoleOverrides ConsoleSky { get; } = new(
+        SkyEnvironment.Schema, static field => $"render.sky.{field}", static world => SettingsRow.WordsOf(SceneSky.Read(world, HiddenIn(world), () => ResolveSamplePosition(world, HiddenIn(world)))));
+
+    internal static ConsoleOverrides ConsoleSun { get; } = new(
+        DirectionalLight.Schema, static field => $"render.sun.{field}", static world => FindSun(world)?.Words);
+
+    private static RenderHiddenState? HiddenIn(World world) => world.FindObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
+
+    // The drawn directional light of the lowest Entity.
+    private static (ulong Entity, uint[] Words)? FindSun(World world)
+    {
+        var hidden = HiddenIn(world);
+        (ulong Entity, uint[] Words)? sun = null;
+        world.Query(DirectionalLightQuerySpec).ForEachChunk((chunk, from, to) =>
+        {
+            chunk.TryGetColumn(DirectionalLight, out var lights);
+            chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visibility);
+            for (var row = from; row < to; row++)
+            {
+                var entity = chunk.Entities[row];
+                if (entity.Raw >= (sun?.Entity ?? ulong.MaxValue) || !VisibilityComponents.Drawn(visibility, row, hidden, entity)) continue;
+                sun = (entity.Raw, lights.Words.Slice(row * lights.StrideWords, lights.StrideWords).ToArray());
+            }
+        });
+        return sun;
+    }
+
+    private static SceneLight Directional(ReadOnlySpan<uint> words, int row, Vector3 toward, ulong entity) => SceneLight.Directional(
+        toward,
+        DirColor.Read(words, row) * DirIntensity.Read(words, row),
+        DirCastShadows.Read(words, row) != 0u,
+        new SunShadowSettings
+        {
+            Distance = DirShadowDistance.Read(words, row),
+            Cascades = (int)DirShadowCascades.Read(words, row),
+            SourceAngle = DirSourceAngle.Read(words, row),
+            Virtual = DirVirtualShadows.Read(words, row) != 0u,
+        },
+        entity);
+
     /// <summary>
     /// Reads what shines in the Scene, the same for drawing and for the lightmap bake. Sky Volumes blend over the base sky by
     /// <c>(priority, entity)</c>, as seen from <paramref name="viewpoint"/>. The bake has none: then only the Volumes without limits
@@ -310,18 +354,7 @@ public static class LightingComponents
                 if (!VisibilityComponents.Drawn(visCol, row, hidden, e))
                     continue;
                 var m = Placed(e, gtFloats.Slice(row * gtStride + GtMatrixOff, 12));
-                lights.Add(SceneLight.Directional(
-                    new Vector3(m[2], m[6], m[10]),
-                    dlCol.Get(DirColor, row) * dlCol.Get(DirIntensity, row),
-                    dlCol.Get(DirCastShadows, row) != 0u,
-                    new SunShadowSettings
-                    {
-                        Distance = dlCol.Get(DirShadowDistance, row),
-                        Cascades = (int)dlCol.Get(DirShadowCascades, row),
-                        SourceAngle = dlCol.Get(DirSourceAngle, row),
-                        Virtual = dlCol.Get(DirVirtualShadows, row) != 0u,
-                    },
-                    e.Raw));
+                lights.Add(Directional(dlCol.Words, row * dlCol.StrideWords, new Vector3(m[2], m[6], m[10]), e.Raw));
             }
         });
         world.Query(PointLightQuerySpec).ForEachChunk((chunk, from, to) =>
@@ -394,9 +427,14 @@ public static class LightingComponents
             ? lights[sunAt]
             : SceneLight.Directional(new Vector3(fallback.SunDirection), new Vector3(fallback.SunColor));
         if (sunAt >= 0) lights.RemoveAt(sunAt);
+        // A bake is of the Scene alone.
+        var console = viewpoint is null ? null : world.FindObjectResource<ConsoleValues>(ConsoleValues.Resource);
+        if (sunAt >= 0 && console is not null && ConsoleSun.Any(console))
+            sun = Directional(ConsoleSun.Over(console, FindSun(world)!.Value.Words), 0, sun.Direction, sun.Entity);
         lights.Insert(0, sun);
 
         var sky = SceneSky.Read(world, hidden, viewpoint);
+        if (viewpoint is not null) sky = SettingsRow.Overridden(sky, ConsoleSky, world);
         var skyAmbient = fallback.Sky;
         var groundAmbient = fallback.Ground;
         if (sky is not null)
@@ -441,7 +479,7 @@ public static class LightingComponents
         Vector3 SamplePos() => cachedPos ??= ResolveSamplePosition(world, hidden);
 
         // 1. PostProcess + Volume blending
-        var post = ScenePostProcess.Read(world, hidden, SamplePos);
+        var post = SettingsRow.Overridden(ScenePostProcess.Read(world, hidden, SamplePos), ConsolePost, world);
         if (post is { GradeLut: not 0u } && world.FindObjectResource<AssetStore>(CoreResources.Assets)?.GetData(post.GradeLut) is ColorLut lut)
             post = post with { ResolvedLut = lut };
 
@@ -789,6 +827,9 @@ public static class LightingPlugin
             LightingComponents.PostProcess,
             LightingComponents.ReflectionProbe,
             LightingComponents.FogVolume,
+            .. LightingComponents.ConsolePost.Variables,
+            .. LightingComponents.ConsoleSky.Variables,
+            .. LightingComponents.ConsoleSun.Variables,
             ReflectionProbeRuntimeStore.Resource,
             BakeReflectionProbesMethod,
             ClearReflectionProbesMethod,

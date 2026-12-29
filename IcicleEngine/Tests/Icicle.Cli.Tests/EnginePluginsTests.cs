@@ -126,7 +126,7 @@ public sealed class EnginePluginsTests : IDisposable
         Assert.DoesNotContain("icicle.UiRuntime", await ResourcesAsync());
         Assert.Contains("icicle.InputFrame", await ResourcesAsync());
 
-        Assert.Null(await RunAsync("icicle.ui", "icicle.hostInput"));
+        Assert.Null(await RunAsync("icicle.ui", "icicle.devConsole", "icicle.hostInput"));
         Assert.DoesNotContain("icicle.InputFrame", await ResourcesAsync());
 
         Assert.Contains("\"icicle.hostInput\" was removed, but \"icicle.ui\" requires it.", await RunAsync("icicle.hostInput"), StringComparison.Ordinal);

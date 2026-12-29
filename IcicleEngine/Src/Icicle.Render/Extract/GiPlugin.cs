@@ -54,7 +54,7 @@ public static class GiPlugin
             var world = ctx.World;
             var runtime = world.GetObjectResource<GiRuntime>(GiRuntime.Resource);
             if (runtime is null) return;
-            var cfg = world.GetResource(GlobalIllumination);
+            var cfg = GiResources.Read(world);
             var enabled = GiResources.ReadBool(cfg, "enabled", false);
             runtime.Enabled = enabled;
             runtime.DebugProbeRadius = GiResources.ReadFloat(cfg, "debugProbeRadius", 0.15f);
@@ -106,7 +106,7 @@ public static class GiPlugin
             Renderer.LiveOf(ctx.App);
             var world = ctx.App.World;
             var runtime = world.GetObjectResource<GiRuntime>(GiRuntime.Resource);
-            var cfg = world.GetResource(GlobalIllumination);
+            var cfg = GiResources.Read(world);
             var meshSdf = ReadMeshSdfStats(world.GetObjectResource<AssetResidency>(AssetResidency.Resource));
             var s = runtime is not null
                 ? runtime.Stats() with { MeshSdf = meshSdf }
@@ -140,6 +140,7 @@ public static class GiPlugin
         register:
         [
             GlobalIllumination,
+            .. GiResources.Console.Variables,
             GiRuntime.Resource,
             .. RenderFeatureEntry.FromResource<GiRuntime>(GiRuntime.Resource, static rt => rt.Features, "icicle.gi"),
             ExtractSystem,
@@ -178,7 +179,7 @@ public static class GiPlugin
                         runtime.Ddgi.Record(graph, in sdfHandles);
                     });
 
-                var cfg = world.GetResource(GlobalIllumination);
+                var cfg = GiResources.Read(world);
                 runtime = new GiRuntime(
                     giFeature,
                     GiResources.ReadBool(cfg, "enabled", false),
@@ -203,7 +204,7 @@ public static class GiPlugin
                     },
                     () =>
                     {
-                        var curCfg = world.GetResource(GlobalIllumination);
+                        var curCfg = GiResources.Read(world);
                         var meshSdf = ReadMeshSdfStats(residency);
                         if (runtime?.GlobalSdf is null || runtime.Ddgi is null)
                             return DefaultStats(curCfg, runtime?.Enabled ?? false, meshSdf);

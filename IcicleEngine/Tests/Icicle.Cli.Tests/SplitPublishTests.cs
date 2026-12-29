@@ -90,6 +90,25 @@ public sealed class SplitPublishTests : IDisposable
     }
 
     [Fact]
+    public void APublishedGameHasTheDevConsoleAndTheFontsItNeedsOnlyWhenAskedFor()
+    {
+        static string[] Programs(PublishFeatures features) =>
+        [
+            Publish.GenerateDesktopProgram("game", "demo", features: features),
+            Publish.GenerateDesktopSplitProgram("demo", features),
+            Publish.GenerateWebProgram("game", features: features),
+            Publish.GenerateMobileBoot("game", features, "content/base-7.icpak", digest: null),
+        ];
+        Assert.All(Programs(Publish.DetectFeatures([])), static program => Assert.DoesNotContain("DevConsolePlugin", program));
+        Assert.All(Programs(PublishFeatures.All()), static program => Assert.DoesNotContain("DevConsolePlugin", program));
+        Assert.All(Programs(Publish.DetectFeatures([], devConsole: true)), static program =>
+        {
+            Assert.Contains("DevConsolePlugin.Instance,", program);
+            Assert.Contains("BuiltInFonts.Register();", program);
+        });
+    }
+
+    [Fact]
     public void SplitGeneratorsEmitR2RHostAndGameCsproj()
     {
         var repo = "/repo";

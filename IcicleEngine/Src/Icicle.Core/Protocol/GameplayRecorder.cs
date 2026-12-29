@@ -121,7 +121,7 @@ public sealed class GameplayRecorder
                         continue;
                     }
                 }
-                if (input is TextInputEvent or ImeInputEvent or DropInputEvent) _omitted++;
+                if (input is TextInputEvent or ImeInputEvent or DropInputEvent || frame.IsTaken(index)) _omitted++;
                 else events.Add((JsonNode)HostInputCodec.Encode(input));
             }
             if (events.Count > 0)

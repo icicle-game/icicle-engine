@@ -12,6 +12,7 @@ public sealed class InputFrameStore(IHostInput? hostInput = null)
     private readonly List<HostInputEvent> _queued = [];
     private HostInputEvent[] _current = [];
     private readonly HashSet<int> _consumed = [];
+    private readonly HashSet<int> _taken = [];
 
     private readonly Dictionary<string, WindowFocus> _focus = new(StringComparer.Ordinal);
 
@@ -32,9 +33,19 @@ public sealed class InputFrameStore(IHostInput? hostInput = null)
 
     public bool IsConsumed(int index) => _consumed.Contains(index);
 
+    /// <summary>Consumes it for all of the game: its UI does not see it and a recording does not keep it.</summary>
+    public void Take(int index)
+    {
+        Consume(index);
+        _taken.Add(index);
+    }
+
+    public bool IsTaken(int index) => _taken.Contains(index);
+
     public IReadOnlyList<HostInputEvent> Step(IHostInput? sourceOverride = null)
     {
         _consumed.Clear();
+        _taken.Clear();
         var source = sourceOverride ?? HostInput;
         var batch = new List<HostInputEvent>();
         if (source is not null) batch.AddRange(source.Drain());
@@ -62,16 +73,20 @@ public sealed class InputFrameStore(IHostInput? hostInput = null)
     }
 }
 
-/// <summary>Registers <c>icicle.InputFrame</c>, <c>icicle.input.consume</c>, and <c>icicle.input.drain</c>.</summary>
+/// <summary>Registers <c>icicle.InputFrame</c>, <c>icicle.input.consume_first</c>, <c>icicle.input.consume</c>, and <c>icicle.input.drain</c>.</summary>
 public static class HostInputPlugin
 {
     public const string ConsumeSetId = "icicle.input.consume";
+    public const string ConsumeFirstSetId = "icicle.input.consume_first";
     public const string DrainSystemId = "icicle.input.drain";
 
     public static ResourceDefinition InputFrame { get; } =
         ResourceDefinition.DefineObject<InputFrameStore>("icicle.InputFrame", state: false);
 
     public static SystemSetDefinition ConsumeSet { get; } = new(ConsumeSetId);
+
+    /// <summary>What takes input before the game's own UI does.</summary>
+    public static SystemSetDefinition ConsumeFirstSet { get; } = new(ConsumeFirstSetId, new Anchors(Before: [ConsumeSetId]));
 
     public static SystemDefinition DrainSystem { get; } = SystemDefinition.Define(
         DrainSystemId,
@@ -84,7 +99,7 @@ public static class HostInputPlugin
 
     public static PluginDefinition Instance { get; } = new(
         "icicle.hostInput",
-        register: [InputFrame, ConsumeSet, DrainSystem],
+        register: [InputFrame, ConsumeSet, ConsumeFirstSet, DrainSystem],
         startSync: (ctx, _) => ctx.World.InsertObjectResource(InputFrame, new InputFrameStore(ctx.Host.Input)));
 }
 
@@ -601,7 +616,7 @@ public static class InputPlugin
     public static SystemDefinition StepSystem { get; } = SystemDefinition.Define(
         StepSystemId,
         on: CoreSchedules.First,
-        after: [HostInputPlugin.DrainSystemId, HostInputPlugin.ConsumeSetId],
+        after: [HostInputPlugin.DrainSystemId, HostInputPlugin.ConsumeFirstSetId, HostInputPlugin.ConsumeSetId],
         edit: EditPolicy.Skip,
         pinned: true,
         paramsMap: new()

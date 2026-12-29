@@ -1017,7 +1017,8 @@ public sealed unsafe class DesktopNativeAddon : IDesktopNativeAddon
 
     public bool SetImeState(string windowId, HostImeState? state)
     {
-        if (state is null)
+        // Keys type characters without an input method too.
+        if (state is null or { Latin: true })
             return DesktopNativeBindings.icicle_desktop_set_ime_state(windowId, 0, 0, 0, 0, 0, 0) != 0;
 
         var cursor = state.Selection?.End ?? 0;

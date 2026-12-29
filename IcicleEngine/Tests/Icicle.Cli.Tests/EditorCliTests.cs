@@ -126,7 +126,7 @@ public sealed class EditorCliTests : IDisposable
             Bake: true,
             Profile: "aot",
             WasmThreads: true,
-            IncludeFonts: true,
+            DevConsole: true,
             Timestamp: 4000L));
 
         Assert.Equal(4000L, res.BuildTimestamp);
@@ -134,6 +134,7 @@ public sealed class EditorCliTests : IDisposable
         Assert.Contains("<WasmStripILAfterAOT>true</WasmStripILAfterAOT>", capturedCsproj!);
         Assert.Contains("<WasmEnableThreads>true</WasmEnableThreads>", capturedCsproj!);
         Assert.Contains("BuiltInFonts.Register();", capturedProgram!);
+        Assert.Contains("DevConsolePlugin.Instance,", capturedProgram!);
         Assert.True(File.Exists(Path.Combine(res.OutputDir, "worker.js")));
         Assert.True(File.Exists(Path.Combine(res.OutputDir, "icicle-text.wasm")));
 
@@ -297,7 +298,7 @@ public sealed class EditorCliTests : IDisposable
                 Assert.NotNull(mainInfo);
 
                 var commands = (await editorClient.CallAsync("editor.commands", new JsonObject()))!.AsArray();
-                Assert.Equal(220, commands.Count);
+                Assert.Equal(222, commands.Count);
 
                 var state = (await editorClient.CallAsync("editor.state", new JsonObject()))!.AsObject();
                 Assert.Equal("glacier", state["theme"]!.AsObject()["active"]!.GetValue<string>());

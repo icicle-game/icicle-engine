@@ -389,6 +389,8 @@ public static class PhysicsResources
         "icicle.Gravity",
         ComponentSchema.Create(("value", FieldSchema.Vec3f.Default(new[] { 0f, -9.81f, 0f }))));
 
+    internal static ConsoleOverrides ConsoleGravity { get; } = new(Gravity, static _ => "physics.gravity");
+
     /// <summary>How many collision steps each FixedUpdate takes.</summary>
     public static ResourceDefinition<uint> PhysicsSettings { get; } = ResourceDefinition.Define<uint>(
         "icicle.PhysicsSettings",

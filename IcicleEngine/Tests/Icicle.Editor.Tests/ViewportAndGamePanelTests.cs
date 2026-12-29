@@ -1395,6 +1395,114 @@ public sealed class ViewportAndGamePanelTests
         Assert.All(stopped.Viewports, static v => Assert.NotNull(v.Camera));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheDevConsoleOfTheViewportHasTheKeyboardUntilItClosesOrSomethingElseTakesIt(bool closes)
+    {
+        string? open = null;
+        string? focus = null;
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        rpc.Handler = (_, method, p) =>
+        {
+            if (method == "console.open") open = p!["window"]?.GetValue<string>();
+            if (method == "host.set_input_focus") focus = p!["appId"]?.GetValue<string>();
+            return Task.FromResult<JsonNode?>(method switch
+            {
+                "console.state" => new JsonObject { ["window"] = open },
+                "host.window" => new JsonObject { ["inputFocus"] = focus is null ? null : new JsonObject { ["appId"] = focus } },
+                _ => new JsonObject(),
+            });
+        };
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        UiSurface? surface = null;
+        var panel = new ViewportPanel(new ViewportPanelOptions(
+            Play: CorePanelTestHarness.Play(main, main), Selection: sel, Surface: () => surface, Rebuild: () => { }, RequestFrame: () => { }, Feed: new CorePanelTestHarness.StubFeed()));
+        var registry = new EditorCommandRegistry(() => new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p)), () => main.Undo);
+        panel.Register(registry);
+
+        Assert.True((await registry.RunAsync("viewport.dev-console", null, CommandSource.Key)).Ok);
+        Assert.Equal((panel.WindowOf(0), "main"), (open, focus));
+        // The native window takes only a rectangle with a size, and a press inside of it would not come back to the Editor.
+        var rect = rpc.Calls.Last(static c => c.Method == "host.set_input_focus").Params!["rect"]!;
+        double Of(string name) => rect[name]!.GetValue<double>();
+        Assert.True(Of("width") > 0 && Of("height") > 0 && Of("x") + Of("width") <= 0 && Of("y") + Of("height") <= 0);
+
+        if (closes) open = null;
+        else focus = null;
+        for (var i = 0; i < 100 && (open is not null || focus is not null); i++) await Task.Delay(20);
+        Assert.Equal((null, null), (open, focus));
+        Assert.Empty(rpc.Rejected);
+    }
+
+    [Fact]
+    public async Task TheKeyboardComesBackWhenTheAppOfTheDevConsoleIsGone()
+    {
+        string? focus = null;
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        rpc.Handler = (_, method, p) =>
+        {
+            if (method == "host.set_input_focus") focus = p!["appId"]?.GetValue<string>();
+            return method switch
+            {
+                "console.state" => Task.FromException<JsonNode?>(new InvalidOperationException("no such App")),
+                "host.window" => Task.FromResult<JsonNode?>(new JsonObject { ["inputFocus"] = new JsonObject { ["appId"] = focus } }),
+                _ => Task.FromResult<JsonNode?>(new JsonObject()),
+            };
+        };
+        var sel = new SelectionModel();
+        AppSession Session(string id) => new(new AppSessionOptions(id, rpc.Connect, sel, () => 0.0));
+        await DevConsoleLoan.OpenAsync(Session("main"), Session("play"), "main");
+        Assert.Equal("play", focus);
+        for (var i = 0; i < 100 && focus is not null; i++) await Task.Delay(20);
+        Assert.Null(focus);
+    }
+
+    [Fact]
+    public async Task ADevConsoleOpenedElsewhereIsNotClosedByTheOneBefore()
+    {
+        var open = new Dictionary<string, string?>();
+        string? focus = null;
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        rpc.Handler = (app, method, p) =>
+        {
+            if (method == "console.open") open[app] = p!["window"]?.GetValue<string>();
+            if (method == "host.set_input_focus") focus = p!["appId"]?.GetValue<string>();
+            return Task.FromResult<JsonNode?>(method switch
+            {
+                "console.state" => new JsonObject { ["window"] = open.GetValueOrDefault(app) },
+                "host.window" => new JsonObject { ["inputFocus"] = new JsonObject { ["appId"] = focus } },
+                _ => new JsonObject(),
+            });
+        };
+        var sel = new SelectionModel();
+        AppSession Session(string id) => new(new AppSessionOptions(id, rpc.Connect, sel, () => 0.0));
+        var (main, play) = (Session("main"), Session("play"));
+        await DevConsoleLoan.OpenAsync(main, main, "main");
+        await DevConsoleLoan.OpenAsync(main, play, "main");
+        await Task.Delay(400);
+        Assert.Equal((null, "main", "play"), (open["main"], open["play"], focus));
+    }
+
+    [Fact]
+    public async Task ADevConsoleThatCannotHaveTheKeyboardIsClosedAgain()
+    {
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        rpc.Handler = static (_, method, _) => method == "host.set_input_focus"
+            ? Task.FromException<JsonNode?>(new InvalidOperationException("no native window"))
+            : Task.FromResult<JsonNode?>(new JsonObject());
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        UiSurface? surface = null;
+        var panel = new ViewportPanel(new ViewportPanelOptions(
+            Play: CorePanelTestHarness.Play(main, main), Selection: sel, Surface: () => surface, Rebuild: () => { }, RequestFrame: () => { }, Feed: new CorePanelTestHarness.StubFeed()));
+        var registry = new EditorCommandRegistry(() => new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p)), () => main.Undo);
+        panel.Register(registry);
+        Assert.False((await registry.RunAsync("viewport.dev-console", null, CommandSource.Key)).Ok);
+        Assert.Null(rpc.Calls.Last(static c => c.Method == "console.open").Params!["window"]);
+    }
+
     [Fact]
     public async Task GameViewPanelFitCommandsInputFocusAndMemoBoundariesWork()
     {
@@ -1445,6 +1553,8 @@ public sealed class ViewportAndGamePanelTests
         Assert.True((await registry.RunAsync("game.scale", new JsonObject { ["scale"] = 2.0 }, CommandSource.Protocol)).Ok);
         Assert.True((await registry.RunAsync("game.toggle-stats", new JsonObject { ["visible"] = true }, CommandSource.Protocol)).Ok);
         Assert.False((await registry.RunAsync("game.scale", new JsonObject { ["scale"] = 3.0 }, CommandSource.Protocol)).Ok);
+        Assert.True((await registry.RunAsync("game.dev-console", null, CommandSource.Protocol)).Ok);
+        Assert.Equal(["play", "main"], rpc.Calls.Where(static c => c.Method is "console.open" or "host.set_input_focus").Select(static c => c.App));
 
         var st = panel.State();
         Assert.Equal("16:9", st.Size);
@@ -1699,8 +1809,8 @@ public sealed class ViewportAndGamePanelTests
             .ToArray();
 
         Assert.Equal(expected, actual);
-        // 23 assets + 17 hierarchy/entity + 13 inspector + 36 tool/viewport + 3 game + 3 dnd = 95
-        Assert.Equal(95, actual.Length);
+        // 23 assets + 17 hierarchy/entity + 13 inspector + 37 tool/viewport + 4 game + 3 dnd = 97
+        Assert.Equal(97, actual.Length);
     }
 
     private static string FindEnUsJson()

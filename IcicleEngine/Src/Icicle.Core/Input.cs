@@ -71,10 +71,12 @@ public enum TouchPhase
     Cancel,
 }
 
+/// <param name="Latin">Only names and numbers are typed, so the Host keeps the input method off.</param>
 public sealed record HostImeState(
     (float X, float Y, float Width, float Height) Rect,
     string? Text = null,
-    (int Start, int End)? Selection = null);
+    (int Start, int End)? Selection = null,
+    bool Latin = false);
 
 /// <summary>Normalized input event delivered from a Host (9 variants).</summary>
 public abstract record HostInputEvent(string Window);

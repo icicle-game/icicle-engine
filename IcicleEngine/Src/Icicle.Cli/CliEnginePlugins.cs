@@ -25,6 +25,7 @@ public static class CliEnginePlugins
         new(JoltPhysicsPlugin.Instance, "JoltPhysicsPlugin.Instance", static features => features.Physics),
         new(HostInputPlugin.Instance, "HostInputPlugin.Instance", static _ => true),
         new(UiPlugin.Plugin, "UiPlugin.Plugin", static features => features.Ui),
+        new(DevConsolePlugin.Instance, "DevConsolePlugin.Instance", static features => features.DevConsole),
     ];
 
     /// <summary>All of them; <c>--without</c> leaves one out.</summary>

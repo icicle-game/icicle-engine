@@ -27,6 +27,30 @@ public sealed class PhysicsCoreTests
     private static float[] QuatZ(float radians) => [0f, 0f, MathF.Sin(radians * 0.5f), MathF.Cos(radians * 0.5f)];
 
     [Fact]
+    public async Task TheDevConsoleSetsGravityOverThatOfTheScene()
+    {
+        await using var app = App.Create(new AppOptions([TransformPlugin.Instance, VolumePlugin.Instance, JoltPhysicsPlugin.Instance, DevConsolePlugin.Instance], ExecutorMode: ExecutorMode.Single));
+        await app.StartAsync();
+        var ball = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 10f, 0f })),
+            PhysicsComponents.RigidBody.Init(("kind", "dynamic")),
+            PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", 0.5f)));
+        float Fall()
+        {
+            for (var i = 0; i < 10; i++) app.Step(1.0 / 60);
+            return ((float[])app.World.Get(ball, PhysicsComponents.Velocity)!["linear"]!)[1];
+        }
+
+        Assert.True(Fall() < -1f);
+        var console = app.World.GetObjectResource(DevConsole.Resource)!;
+        Assert.Equal("physics.gravity = 0 20 0", Assert.Single(console.Run("physics.gravity 0 20 0")).Text);
+        Assert.True(Fall() > 1f);
+        Assert.Equal([0f, -9.81f, 0f], (float[])app.World.GetResource(PhysicsResources.Gravity)["value"]!);
+        console.Run("reset all");
+        Assert.True(Fall() < 1.5f);
+    }
+
+    [Fact]
     public async Task SceneTransitionRetiresJoltBodiesAfterEachSwitch()
     {
         static string Scene(int x) => $"""

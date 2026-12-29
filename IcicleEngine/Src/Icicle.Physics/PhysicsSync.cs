@@ -165,7 +165,12 @@ public static class PhysicsStep
     private static readonly ColumnField<uint> Cm2Flags = PhysicsComponents.CharacterMove2D.Schema.Column<uint>("flags");
     private static readonly ColumnField<Vector2> Cm2Velocity = PhysicsComponents.CharacterMove2D.Schema.Column<Vector2>("velocity");
 
-    internal static readonly ColumnField<Vector3> GravityValue = PhysicsResources.Gravity.Schema.Column<Vector3>("value");
+    private static readonly ColumnField<Vector3> GravityValue = PhysicsResources.Gravity.Schema.Column<Vector3>("value");
+
+    /// <summary>What pulls in this Step, from the params "gravity" and "console".</summary>
+    internal static Vector3 GravityOf(SystemContext ctx) =>
+        GravityValue.Read(PhysicsResources.ConsoleGravity.Over(ctx.Resource<ConsoleValues>("console"), ctx.ReadResourceWords("gravity")), 0);
+
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool SameVec3(Vector3 a, float[] last, int off) =>
@@ -390,6 +395,7 @@ public static class PhysicsStep
             ["queries"] = SystemParam.ResMut(PhysicsResources.Queries),
             ["log"] = SystemParam.Log(),
             ["gravity"] = SystemParam.Res(PhysicsResources.Gravity),
+            ["console"] = SystemParam.Res(ConsoleValues.Resource),
             ["fixed"] = SystemParam.Res(CoreResources.FixedTime),
             ["bodies"] = SystemParam.Query(BodyRows.Terms),
             ["bodies2d"] = SystemParam.Query(BodyRows.Terms2D),
@@ -429,7 +435,7 @@ public static class PhysicsStep
             var s = ctx.Resource<PhysicsSyncState>("state");
             if (!ctx.TryResource<IPhysicsWorld>("physicsWorld", out var pw)) return;
 
-            pw.SetGravity(GravityValue.Read(ctx.ReadResourceWords("gravity"), 0));
+            pw.SetGravity(GravityOf(ctx));
             var dt = ctx.Resource<FixedTimeData>("fixed").Step;
 
             var bodies3d = ctx.Query("bodies");

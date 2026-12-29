@@ -36,7 +36,7 @@ public sealed record KeymapReadResult(
     IReadOnlyDictionary<string, ImmutableArray<string>> Bindings,
     ImmutableArray<KeymapProblem> Problems);
 
-/// <summary>Canonical chord parsing, all 92 default Editor bindings, <c>keymap.toml</c> reading, and conflict detection.</summary>
+/// <summary>Canonical chord parsing, all default Editor bindings, <c>keymap.toml</c> reading, and conflict detection.</summary>
 public static partial class Keymap
 {
     private const string EntityWhen = "focusedPanel == 'viewport' || focusedPanel == 'hierarchy'";
@@ -49,7 +49,7 @@ public static partial class Keymap
     [GeneratedRegex(@"focusedPanel\s*==\s*'([^']*)'", RegexOptions.CultureInvariant)]
     private static partial Regex FocusedPanelRegex();
 
-    /// <summary>All 92 default Editor command shortcut bindings keyed by command id.</summary>
+    /// <summary>All default Editor command shortcut bindings keyed by command id.</summary>
     public static readonly FrozenDictionary<string, DefaultBinding> DefaultBindings = BuildDefaultBindings();
 
     /// <summary>
@@ -286,6 +286,8 @@ public static partial class Keymap
         d["viewport.view-right"] = new(["Numpad3"], When: ViewportWhen);
         d["viewport.view-left"] = new(["Ctrl+Numpad3"], When: ViewportWhen);
         d["viewport.toggle-projection"] = new(["Numpad5"], When: ViewportWhen);
+        d["viewport.dev-console"] = new(["`", "Shift+`"], When: ViewportWhen);
+        d["game.dev-console"] = new(["`", "Shift+`"], When: Panel("game"));
 
         // Panels.
         d["hierarchy.filter"] = new(["Ctrl+F"], When: Panel("hierarchy"));

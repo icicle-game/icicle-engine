@@ -112,9 +112,9 @@ public sealed class CommandsWhenKeymapTests
     }
 
     [Fact]
-    public void DefaultKeymapHas95ValidCanonicalBindingsAndExpectedRepeats()
+    public void DefaultKeymapHas97ValidCanonicalBindingsAndExpectedRepeats()
     {
-        Assert.Equal(95, Keymap.DefaultBindings.Count);
+        Assert.Equal(97, Keymap.DefaultBindings.Count);
         foreach (var (id, binding) in Keymap.DefaultBindings)
         {
             Assert.True(EditorCommandRegistry.IsValidCommandId(id), $"Invalid command id {id}");

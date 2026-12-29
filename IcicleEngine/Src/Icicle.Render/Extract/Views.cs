@@ -42,6 +42,8 @@ public sealed class RenderViews
     private RenderPath? _sceneSource;
     private readonly HashSet<string> _overriddenIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, GridSettings> _grids = new(StringComparer.Ordinal);
+    private ConsoleValues? _console;
+    private int _consoleRevisionSeen;
     private readonly Dictionary<string, UpscalingSettings> _windowUpscaling = new(StringComparer.Ordinal);
     private readonly Dictionary<Entity, UpscalingSettings> _cameraUpscaling = [];
     private readonly Dictionary<string, RenderedView> _rendered = new(StringComparer.Ordinal);
@@ -107,6 +109,7 @@ public sealed class RenderViews
     {
         if (!Enabled) return;
         _editing = editing;
+        _console = world.FindObjectResource<ConsoleValues>(ConsoleValues.Resource);
         var hidden = world.FindObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
         _inspectingVisibility = hidden is { Only: true } or { Entities.Count: > 0 };
         _extracted = CameraComponents.ExtractViews(world, _targets, out _sceneSource);
@@ -172,6 +175,25 @@ public sealed class RenderViews
     public UpscalingSettings? UpscalingSetting(string window) =>
         _windowUpscaling.GetValueOrDefault(window);
 
+    /// <summary><see cref="UpscalingSetting"/> under what the Dev Console has set.</summary>
+    internal UpscalingSettings? UpscalingOf(string window) =>
+        window == "main" && _console is { } values ? RenderViewsPlugin.Upscaling(UpscalingSetting(window), values) : UpscalingSetting(window);
+
+    /// <summary>What <see cref="SetMode"/> set for <paramref name="window"/>.</summary>
+    public ViewMode WindowMode(string window) => _windowModes.GetValueOrDefault(window, ViewMode.Lit);
+
+    /// <summary>Throws when the GPU has no upscaler <paramref name="backend"/>.</summary>
+    internal void RequireUpscaler(string backend)
+    {
+        if (UpscaleSelection.ResolveRequestedBackend(backend, NativeUpscaler, AdapterInfo) is not null) return;
+        var available = string.Join(", ", UpscaleSelection.AvailableBackends(NativeUpscaler, AdapterInfo));
+        throw new IcicleError(
+            IcicleErrorCodes.BadState,
+            $"Upscaler \"{backend}\" is unavailable. Available backends: {available}.",
+            path: "backend",
+            hint: $"Choose one of: {available}, or \"auto\".");
+    }
+
     public void RemoveWindow(string window)
     {
         _overrides.Remove(window);
@@ -210,10 +232,13 @@ public sealed class RenderViews
         // A System that writes a resource on every Step would move Revision every frame, so writes are judged by
         // the Revision a Step started with and by component ticks written during it.
         var assetChanges = world.GetObjectResource<AssetStore>(CoreResources.Assets)?.Changes.End ?? 0;
+        var consoleRevision = _console?.Revision ?? 0;
         var changed = Interlocked.Exchange(ref _inputsChanged, 0) == 1 ||
                       _revisionAtStepStart != _lastRenderedRevision ||
-                      assetChanges != _assetChangesSeen;
+                      assetChanges != _assetChangesSeen ||
+                      consoleRevision != _consoleRevisionSeen;
         _assetChangesSeen = assetChanges;
+        _consoleRevisionSeen = consoleRevision;
         _lastRenderedStep = world.GetObjectResource<StepNumber>(CoreResources.StepNumber)?.Value ?? -1;
         _lastRenderedRevision = world.Revision;
         foreach (var v in _views)
@@ -368,9 +393,8 @@ public sealed class RenderViews
                     upSetting = cu;
                 else if (v.Window is not null &&
                          lowest3dByWindow.TryGetValue(v.Window, out var lid) &&
-                         lid == v.Id &&
-                         _windowUpscaling.TryGetValue(v.Window, out var wu))
-                    upSetting = wu;
+                         lid == v.Id)
+                    upSetting = UpscalingOf(v.Window);
             }
             var resolved = UpscaleSelection.ResolveFor(
                 upSetting,
@@ -732,15 +756,7 @@ public static class RenderViewsPlugin
                 rv.SetUpscaling(win, null, camera);
                 return new JsonObject();
             }
-            if (UpscaleSelection.ResolveRequestedBackend(backend, rv.NativeUpscaler, rv.AdapterInfo) is null)
-            {
-                var avail = string.Join(", ", UpscaleSelection.AvailableBackends(rv.NativeUpscaler, rv.AdapterInfo));
-                throw new IcicleError(
-                    IcicleErrorCodes.BadState,
-                    $"Upscaler \"{backend}\" is unavailable. Available backends: {avail}.",
-                    path: "backend",
-                    hint: $"Choose one of: {avail}, or \"auto\".");
-            }
+            rv.RequireUpscaler(backend);
             rv.SetUpscaling(
                 win,
                 new UpscalingSettings(
@@ -751,6 +767,51 @@ public static class RenderViewsPlugin
                 camera);
             return new JsonObject();
         });
+
+    // shortcut: the main Window only, name the Window too when a game with several needs it.
+    private static ConsoleVariable OfMainWindow(
+        string id, FieldSchema field, string description, Func<RenderViews, object> read,
+        Action<RenderViews, object>? write = null, Action<RenderViews, object>? check = null)
+    {
+        static RenderViews Of(World world) => world.GetObjectResource<RenderViews>(RenderViews.Resource)!;
+        return new(
+            id, field, description,
+            world => read(Of(world)),
+            write is null ? null : (world, value) => write(Of(world), value),
+            check is null ? null : (world, value) => check(Of(world), value));
+    }
+
+    private static readonly ConsoleVariable Upscaler = OfMainWindow(
+        "render.upscaler", FieldSchema.EnumOf([.. UpscaleMath.PreferenceNames]).Default("none"), "What turns fewer drawn pixels into those of the main Window.",
+        static views => views.UpscalingSetting("main")?.Backend ?? "none",
+        check: static (views, backend) => { if ((string)backend != "none") views.RequireUpscaler((string)backend); });
+
+    private static readonly ConsoleVariable UpscaleQualityName = OfMainWindow(
+        "render.upscaleQuality", FieldSchema.EnumOf([.. UpscaleMath.QualityNames]).Default(UpscalingDefaults.Quality.ToWireName()),
+        "How many pixels are drawn while render.upscaler is not none.",
+        static views => (views.UpscalingSetting("main") ?? UpscalingDefaults).Quality.ToWireName());
+
+    private static readonly ConsoleVariable RenderScale = OfMainWindow(
+        "render.renderScale", FieldSchema.F32.Default(1f).Bounds(0.1, 1),
+        "The part of the width and height that is drawn while render.upscaler is not none, in place of render.upscaleQuality.",
+        static views => views.UpscalingOf("main") is { } up ? up.RenderScale ?? (float)(1.0 / UpscaleMath.DefaultScaleDivisor(up.Quality)) : 1f);
+
+    private static readonly ConsoleVariable[] Console =
+    [
+        OfMainWindow("render.viewMode", FieldSchema.EnumOf(ViewModeExtensions.WireNames), "What the 3D Views of the main Window show.",
+            static views => views.WindowMode("main").ToWireName(), static (views, mode) => views.SetMode("main", ViewModeExtensions.Parse((string)mode))),
+        Upscaler, UpscaleQualityName, RenderScale,
+    ];
+
+    /// <summary><paramref name="setting"/> of the main Window under what the Dev Console has set.</summary>
+    internal static UpscalingSettings? Upscaling(UpscalingSettings? setting, ConsoleValues console)
+    {
+        var up = setting ?? UpscalingDefaults with { Backend = "none" };
+        if (console.TryGet<string>(Upscaler, out var backend)) up = up with { Backend = backend };
+        if (console.TryGet<string>(UpscaleQualityName, out var quality)) up = up with { Quality = UpscaleMath.ParseQuality(quality), RenderScale = null };
+        if (console.TryGet<float>(RenderScale, out var scale)) up = up with { RenderScale = scale };
+        return up.Backend == "none" ? null : up;
+    }
 
     public static PluginDefinition Plugin { get; } = new(
         "icicle.renderViews",
@@ -765,6 +826,7 @@ public static class RenderViewsPlugin
             SetViewModeMethod,
             SetGridMethod,
             SetUpscalingMethod,
+            .. Console,
         ],
         startSync: static (ctx, _) =>
         {

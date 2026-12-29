@@ -121,6 +121,33 @@ public abstract class BrowserPageContractTests : IDisposable
     }
 
     [Fact]
+    public void LatinTextIsTypedWithoutAnInputMethodAndItsKeysDoNothingElseOnThePage()
+    {
+        // From a text field, which had the input method.
+        _input.SetImeState("main", new HostImeState((0, 0, 1, 1)));
+        _input.SetImeState("main", new HostImeState((0, 0, 1, 1), Latin: true));
+        Assert.Equal("true,true,true,false,false,true", PageText("""
+            if (document.activeElement !== canvas) throw new Error("The canvas has no focus.");
+            const taken = (key, more) => fire(canvas, "keydown", { code: key, key, ...more }).defaultPrevented;
+            return [taken("a"), taken("/"), taken("Tab"), taken("c", { ctrlKey: true }), taken("F5"), taken("@", { ctrlKey: true, altKey: true, getModifierState: (name) => name === "AltGraph" })].join();
+            """));
+        AssertInput(
+            new KeyInputEvent("main", KeyPhase.Down, "a", "a"),
+            new TextInputEvent("main", "a"),
+            new KeyInputEvent("main", KeyPhase.Down, "/", "/"),
+            new TextInputEvent("main", "/"),
+            new KeyInputEvent("main", KeyPhase.Down, "Tab", "Tab"),
+            new KeyInputEvent("main", KeyPhase.Down, "c", "c", false, InputModifier.Control),
+            new KeyInputEvent("main", KeyPhase.Down, "F5", "F5"),
+            new KeyInputEvent("main", KeyPhase.Down, "@", "@", false, InputModifier.Control | InputModifier.Alt),
+            new TextInputEvent("main", "@"));
+
+        _input.SetImeState("main", null);
+        Assert.False((bool)_node.Page("""return fire(canvas, "keydown", { code: "KeyB", key: "b" }).defaultPrevented""")!);
+        AssertInput(new KeyInputEvent("main", KeyPhase.Down, "KeyB", "b"));
+    }
+
+    [Fact]
     public void LosingTheWindowReleasesWhatIsHeldFirst()
     {
         _node.Page("""

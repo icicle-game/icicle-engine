@@ -47,6 +47,7 @@ public static class PhysicsPlugin
             PhysicsComponents.BlockingVolume,
             PhysicsComponents.FootIk,
             PhysicsResources.Gravity,
+            .. PhysicsResources.ConsoleGravity.Variables,
             PhysicsResources.PhysicsSettings,
             PhysicsResources.Backend,
             PhysicsResources.World,

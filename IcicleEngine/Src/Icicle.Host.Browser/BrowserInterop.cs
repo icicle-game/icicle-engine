@@ -230,7 +230,7 @@ public static partial class BrowserInterop
     public static partial int InputDrainBin([JSMarshalAs<JSType.MemoryView>] Span<byte> destination);
 
     [JSImport("inputSetImeState", ModuleName)]
-    public static partial void InputSetImeState(string windowId, bool active, float x, float y, float width, float height);
+    public static partial void InputSetImeState(string windowId, bool active, float x, float y, float width, float height, bool latin);
 
     [JSImport("inputSetCursor", ModuleName)]
     public static partial void InputSetCursor(string windowId, string cursor);
@@ -579,8 +579,8 @@ public static partial class BrowserInterop
             BrowserInterop.InputAttach(windowId, selectorOrId);
         public void InputDetach(string windowId) => BrowserInterop.InputDetach(windowId);
         public int InputDrainBin(Span<byte> destination) => BrowserInterop.InputDrainBin(destination);
-        public void InputSetImeState(string windowId, bool active, float x, float y, float width, float height) =>
-            BrowserInterop.InputSetImeState(windowId, active, x, y, width, height);
+        public void InputSetImeState(string windowId, bool active, float x, float y, float width, float height, bool latin) =>
+            BrowserInterop.InputSetImeState(windowId, active, x, y, width, height, latin);
         public void InputSetCursor(string windowId, string cursor) => BrowserInterop.InputSetCursor(windowId, cursor);
         public void InputSetPointerLock(string windowId, bool locked) =>
             BrowserInterop.InputSetPointerLock(windowId, locked);

@@ -100,6 +100,16 @@ public static class GiResources
             ("cascadeRadii", FieldSchema.Vec4f.Default(new[] { 0f, 0f, 0f, 0f })),
             ("debugProbeRadius", FieldSchema.F32.Default(0.15f).Bounds(0.01, 2))));
 
+    internal static ConsoleOverrides Console { get; } = new(GlobalIllumination, static field => $"gi.{field}");
+
+    /// <summary>The settings to draw with: those of the Scene under what the Dev Console set.</summary>
+    internal static Dictionary<string, object?> Read(World world)
+    {
+        var words = world.GetResourceWords(GlobalIllumination);
+        return GlobalIllumination.Schema.ReadRecord(
+            world.FindObjectResource<ConsoleValues>(ConsoleValues.Resource) is { } values ? Console.Over(values, words) : words, 0);
+    }
+
     internal static bool ReadBool(IReadOnlyDictionary<string, object?> rec, string key, bool fallback)
     {
         if (!rec.TryGetValue(key, out var raw) || raw is null) return fallback;

@@ -441,6 +441,7 @@ public sealed class UiRuntime : IDisposable
 
         for (var i = 0; i < events.Count; i++)
         {
+            if (i < frameCount && activeFrame!.IsTaken(i)) continue;
             var ev = events[i];
             var windowSurface = WindowSurface(ev.Window);
             var scale = windowSurface?.Tree.Scale ?? 1.0;

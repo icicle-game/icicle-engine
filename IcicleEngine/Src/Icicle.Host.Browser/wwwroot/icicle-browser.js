@@ -1600,6 +1600,7 @@ export function inputAttach(windowId, selectorOrId) {
   let pollingGamepads = false;
   let composing = false;
   let imeOn = false;
+  let latinOn = false;
   let pasteKey = false;
   let textarea = null;
   let lastPointer = [0, 0];
@@ -1730,6 +1731,15 @@ export function inputAttach(windowId, selectorOrId) {
     });
   };
 
+  // The canvas gets no text from the browser, and an input method does not work there.
+  const latinEvent = (e) => {
+    const alone = !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (!latinOn || !(alone || e.getModifierState?.("AltGraph")) || /^F\d+$/.test(e.key)) return;
+    // Tab would leave the canvas, and Firefox searches the page at a slash.
+    e.preventDefault?.();
+    if ([...String(e.key ?? "")].length === 1) enqueue({ kind: "text", window: windowId, text: e.key });
+  };
+
   const pasteEvent = (e) => {
     const data = e.clipboardData;
     if (!pasteKey || !data) return;
@@ -1796,9 +1806,10 @@ export function inputAttach(windowId, selectorOrId) {
     return el;
   };
 
-  const applyImeState = (active, x, y, width, height) => {
+  const applyImeState = (active, x, y, width, height, latin) => {
     const wasOn = imeOn;
-    imeOn = Boolean(active);
+    imeOn = Boolean(active) && !latin;
+    latinOn = Boolean(active) && Boolean(latin);
     if (!imeOn) {
       composing = false;
       if (textarea) {
@@ -1866,7 +1877,10 @@ export function inputAttach(windowId, selectorOrId) {
       paths: Array.from(files, (f) => f.name),
     });
   });
-  listen(canvas, "keydown", (e) => keyEvent("down", e));
+  listen(canvas, "keydown", (e) => {
+    keyEvent("down", e);
+    latinEvent(e);
+  });
   listen(canvas, "keyup", (e) => keyEvent("up", e));
   listen(canvas, "paste", pasteEvent);
   listen(canvas, "blur", blurEvent);
@@ -2117,9 +2131,9 @@ export function inputDrainBin(destView) {
   return len;
 }
 
-export function inputSetImeState(windowId, active, x, y, width, height) {
-  page?.tell("inputSetImeState", windowId, active, x, y, width, height);
-  inputWindows.get(windowId)?.applyImeState(active, x, y, width, height);
+export function inputSetImeState(windowId, active, x, y, width, height, latin) {
+  page?.tell("inputSetImeState", windowId, active, x, y, width, height, latin);
+  inputWindows.get(windowId)?.applyImeState(active, x, y, width, height, latin);
 }
 
 export function inputSetCursor(windowId, cursor) {

@@ -195,6 +195,7 @@ public static partial class Launch
         new("no-bake", "Skip baking Assets before publishing (desktop aot only)", IsBoolean: true),
         new("wasm-threads", "Enable WebAssembly multithreading (WasmEnableThreads); web bundles only", IsBoolean: true),
         new("include-fonts", "Always link built-in embedded fonts even without detected UI/text usage", IsBoolean: true),
+        new("dev-console", "Let players open the Dev Console with ` and change settings of the running game; links the built-in fonts", IsBoolean: true),
     ];
 
     public static IReadOnlyList<FlagSpec> PatchFlags { get; } =

@@ -100,6 +100,30 @@ public sealed class AudioRuntimeAndProtocolTests
 
 
     [Fact]
+    public async Task TheDevConsoleSetsAVolumeOverThatOfTheMixer()
+    {
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 48_000) });
+        var fake = new FakeAudioBackend();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [new PluginDefinition("test.files", register: [mem]), AudioPlugin.Instance, DevConsolePlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+        var clip = app.Assets.Load("icicle.audio:a.wav");
+        await app.Assets.SettledAsync();
+        app.World.Spawn(AudioComponents.AudioSource.Init(("clip", clip), ("state", "playing")));
+        app.Step(0.01);
+        Assert.Equal(1f, Assert.Single(fake.Played).Params.Gain, 4);
+
+        app.World.GetObjectResource(DevConsole.Resource)!.Run("audio.master 0.25");
+        app.Step(0.01);
+        Assert.Equal(0.25f, fake.Updated[^1].Update.Gain, 4);
+        Assert.Equal(1f, app.World.GetResource(AudioResources.AudioMixer)["master"]);
+
+        // A bit per bus: this one is the music.
+        Assert.Equal("audio.muted = 2", app.World.GetObjectResource(DevConsole.Resource)!.Run("audio.muted 2")[0].Text);
+    }
+
+    [Fact]
     public void AudioStatusAndPlaybackResultsKeepHighGenerationEntityIdsExact()
     {
         const ulong raw = 9_007_199_254_740_993UL;

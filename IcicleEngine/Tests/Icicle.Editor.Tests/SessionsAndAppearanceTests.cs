@@ -598,6 +598,7 @@ public sealed class SessionsAndAppearanceTests
         Assert.Null(session.Published[^1].Profile);
         Assert.Null(session.Published[^1].WasmThreads);
         Assert.Null(session.Published[^1].IncludeFonts);
+        Assert.Null(session.Published[^1].DevConsole);
         Assert.True((await registry.RunAsync("project.reveal-published")).Ok);
         Assert.Equal(["/tmp/out"], session.Revealed);
 
@@ -610,11 +611,13 @@ public sealed class SessionsAndAppearanceTests
             ["profile"] = "aot",
             ["wasmThreads"] = true,
             ["includeFonts"] = true,
+            ["devConsole"] = true,
         });
         Assert.True(pubOpts.Ok);
         Assert.Equal("aot", session.Published[^1].Profile);
         Assert.True(session.Published[^1].WasmThreads);
         Assert.True(session.Published[^1].IncludeFonts);
+        Assert.True(session.Published[^1].DevConsole);
 
         var oldThreads = await registry.RunAsync("project.publish", new JsonObject
         {

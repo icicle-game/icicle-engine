@@ -129,8 +129,8 @@ internal sealed class NodeBridge : BrowserHostTests.FakeBrowserBridge, IBrowserB
         Convert.FromBase64String((string)answer[1]!).CopyTo(destination);
         return (int)answer[0]!;
     }
-    void IBrowserBridge.InputSetImeState(string windowId, bool active, float x, float y, float width, float height) =>
-        Call("inputSetImeState", windowId, active, x, y, width, height);
+    void IBrowserBridge.InputSetImeState(string windowId, bool active, float x, float y, float width, float height, bool latin) =>
+        Call("inputSetImeState", windowId, active, x, y, width, height, latin);
     void IBrowserBridge.InputSetCursor(string windowId, string cursor) => Call("inputSetCursor", windowId, cursor);
     void IBrowserBridge.InputSetPointerLock(string windowId, bool locked) => Call("inputSetPointerLock", windowId, locked);
     string? IBrowserBridge.InputTakeRecentPaste() => (string?)Call("inputTakeRecentPaste");

@@ -819,6 +819,15 @@ public sealed class ViewportPanel : IEditorPanel
         });
 
         commands.Register(new EditorCommand(
+            "viewport.dev-console",
+            m => m.Get(I18nKeys.ViewportDevConsole),
+            async (_, _) =>
+            {
+                await DevConsoleLoan.OpenAsync(_options.Play.Main, App, WindowOf(_focused));
+                return null;
+            }));
+
+        commands.Register(new EditorCommand(
             "viewport.frame-selection",
             m => m.Get(I18nKeys.ViewportFrameSelection),
             async (_, _) =>

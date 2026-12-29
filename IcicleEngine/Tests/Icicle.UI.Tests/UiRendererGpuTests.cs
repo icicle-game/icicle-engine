@@ -1183,6 +1183,49 @@ public sealed class UiRendererGpuTests
     }
 
     [Fact]
+    public async Task TheUiOfTheGameGetsNoInputWhileTheDevConsoleIsOpen()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var input = new HostInputQueue();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default, UiPlugin.Plugin, DevConsolePlugin.Instance], Host: new TestUiGpuHost(gpu, input)));
+        await app.StartAsync();
+        var clicks = 0;
+        var keys = 0;
+        var tree = new UiTree(new UiNode
+        {
+            Key = "button",
+            Style = new UiStyle { Width = 100.0, Height = 100.0 },
+            Focusable = true,
+            OnClick = _ => clicks++,
+            OnKeyDown = _ => keys++,
+        }, 100, 100);
+        tree.Layout();
+        app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!.SetWindowUi("main", tree);
+        void Click()
+        {
+            var down = new PointerInputEvent("main", PointerPhase.Down, 1, 50, 50, Button: 0, Buttons: 1);
+            var key = new KeyInputEvent("main", KeyPhase.Down, "KeyA", "a");
+            input.Push(down, down with { Phase = PointerPhase.Up, Buttons = 0 }, key, key with { Phase = KeyPhase.Up });
+            app.Step(0.01);
+        }
+        void Toggle()
+        {
+            input.Push(new KeyInputEvent("main", KeyPhase.Down, "Backquote", "`"), new KeyInputEvent("main", KeyPhase.Up, "Backquote", "`"));
+            app.Step(0.01);
+        }
+
+        Click();
+        Assert.Equal((1, 1), (clicks, keys));
+        Toggle();
+        Click();
+        Assert.Equal((1, 1), (clicks, keys));
+        Toggle();
+        Click();
+        Assert.Equal((2, 2), (clicks, keys));
+    }
+
+    [Fact]
     public async Task UiPluginRendersHudOver3dHandlesScaledInputAndWorldSurfaceRaycastAndRpcs()
     {
         const int width = 128;

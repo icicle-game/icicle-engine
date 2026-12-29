@@ -151,6 +151,7 @@ public static class PhysicsVolumes
         {
             ["state"] = SystemParam.Res(PhysicsResources.SyncState),
             ["gravity"] = SystemParam.Res(PhysicsResources.Gravity),
+            ["console"] = SystemParam.Res(ConsoleValues.Resource),
             ["hierarchy"] = SystemParam.Hierarchy(),
             ["volumes"] = SystemParam.Query([
                 QueryTerm.Read(PhysicsComponents.PhysicsVolume),
@@ -187,7 +188,7 @@ public static class PhysicsVolumes
             sync.ActiveVolumes = VolumeMath.Collect<PhysicsVolumeData>(volQuery, ReadPhysicsVolume, now: true);
             if (sync.ActiveVolumes.Count == 0) return;
 
-            var wg = PhysicsStep.GravityValue.Read(ctx.ReadResourceWords("gravity"), 0);
+            var wg = PhysicsStep.GravityOf(ctx);
 
             ctx.Query("bodies").ForEachChunk((chunk, from, to) =>
                 EvaluateBodies(sync, wg, chunk, from, to, PhysicsComponents.RigidBody, PhysicsComponents.Collider, ColliderLayers, false));

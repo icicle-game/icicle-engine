@@ -40,6 +40,18 @@ public abstract record SettingsRow
         return blended;
     }
 
+    /// <summary><paramref name="settings"/>, or the defaults without any, with what the Dev Console set; as they are when it set nothing.</summary>
+    internal static T? Overridden<T>(T? settings, ConsoleOverrides console, World world) where T : SettingsRow, new()
+    {
+        if (world.FindObjectResource<ConsoleValues>(ConsoleValues.Resource) is not { } values || !console.Any(values)) return settings;
+        var next = new T();
+        settings?._words.CopyTo(next._words, 0);
+        console.Apply(values, next._words);
+        return next;
+    }
+
+    internal static uint[]? WordsOf(SettingsRow? settings) => settings is null ? null : [.. settings._words];
+
     /// <summary>The settings as the Component is written in a Scene, with every field.</summary>
     internal JsonNode? ToJson(World world) =>
         ValueCodec.EncodeComponent(world, _component, _component.Schema.ReadRecord(_words, 0), ValueCodec.EncodeEntityId);
