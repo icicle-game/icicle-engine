@@ -38,6 +38,7 @@ public static class VolumeGizmo
         ("icicle.AudioVolume", [0.95, 0.82, 0.22, 0.9]),
         ("icicle.LightmapImportanceVolume", [1.0, 0.92, 0.55, 0.95]),
         ("icicle.FogVolume", [0.70, 0.84, 0.90, 0.9]),
+        ("icicle.Decal", [0.98, 0.62, 0.30, 0.9]),
     ];
 
     private static readonly double[] DefaultColor = [0.8, 0.86, 0.94, 0.8];
@@ -139,6 +140,23 @@ public static class VolumeGizmo
                 EmitWireShape(outArr, b, vol, vol.BlendRadius, ColorFor(vol, true, 0.45), 1.0);
             if (selected && includeHandles)
                 EmitHandles(outArr, b, vol, mainColor);
+        }
+        return outArr;
+    }
+
+    /// <summary>The box of each Decal, and an arrow along which it throws its Material. <paramref name="matrices"/> holds 12 numbers for each.</summary>
+    public static JsonArray DecalShapesJson(ReadOnlySpan<double> matrices)
+    {
+        var outArr = new JsonArray();
+        for (var i = 0; i + 12 <= matrices.Length; i += 12)
+        {
+            var box = new VolumeGizmoInfo(0, "box", new Vec3D(0.5, 0.5, 0.5), 0, 0, 0, true, false, matrices.Slice(i, 12).ToArray(), ["icicle.Decal"]);
+            if (BasisOf(box.Matrix) is not { } b) continue;
+            var color = ColorFor(box, true, 1.0);
+            EmitWireShape(outArr, b, box, 0.0, color, 2.0);
+            Vec3D At(double x, double z) => b.Point(x * b.Sx, 0, z * b.Sz);
+            outArr.Add((JsonNode)Polyline([At(0, 0.5), At(0, 0)], false, 2.0, color, true));
+            outArr.Add((JsonNode)Polyline([At(-0.05, 0.1), At(0, 0), At(0.05, 0.1)], false, 2.0, color, true));
         }
         return outArr;
     }

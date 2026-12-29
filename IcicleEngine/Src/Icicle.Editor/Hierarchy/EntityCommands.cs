@@ -55,6 +55,7 @@ public sealed class EntityCommands
         new("icicle.AudioVolume", "audioVolume", "audio-volume", static () => new JsonObject()),
         new("icicle.LightmapImportanceVolume", "lightmapImportanceVolume", "lightmap-importance-volume", static () => new JsonObject()),
         new("icicle.FogVolume", "fogVolume", "fog-volume", static () => new JsonObject()),
+        new("icicle.Decal", "decal", "decal", static () => new JsonObject()),
         new("icicle.SubScene", "subScene", "sub-scene", static () => new JsonObject(),
             ExtraComponents: static () => new JsonObject { ["icicle.Volume"] = new JsonObject() }),
         new("icicle.StreamingSource", "streamingSource", "streaming-source", static () => new JsonObject()),

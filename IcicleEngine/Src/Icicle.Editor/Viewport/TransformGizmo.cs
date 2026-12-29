@@ -845,7 +845,7 @@ public static class TransformGizmo
         return outArr;
     }
 
-    private static double[] WorldOf(GizmoTarget t) => Multiply(t.ParentMatrix, MatrixOf(t.Local));
+    internal static double[] WorldOf(GizmoTarget t) => Multiply(t.ParentMatrix, MatrixOf(t.Local));
     private static Vec3D TranslationOf(double[] m) => new(m[3], m[7], m[11]);
 
     private static Vec3D TransformPoint(double[] m, Vec3D p) => new(

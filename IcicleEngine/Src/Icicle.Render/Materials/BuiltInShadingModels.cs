@@ -40,6 +40,19 @@ struct LightSample {
   kind: u32,
 }
 
+// What a Decal lays over a surface. A Shading Model that Decals show on has a function `decal(s: Surface, d: DecalLayer) -> Surface`.
+struct DecalLayer {
+  // How much of the surface it hides, and how much of the surface's own normal.
+  cover: f32,
+  normal_cover: f32,
+  base_color: vec3f,
+  metallic: f32,
+  normal: vec3f,
+  roughness: f32,
+  emissive: vec3f,
+  occlusion: f32,
+}
+
 struct VertexInput {
   position: vec3f,
   normal: vec3f,
@@ -73,7 +86,7 @@ fn set_time(seconds: f32) {
             ["./global_sdf.wesl"] = DdgiBinding.GlobalSdfWesl,
             ["./pbr.wesl"] = """
 import icicle_pbr_params::Params;
-import icicle::shading::{SurfaceInput, LightSample};
+import icicle::shading::{SurfaceInput, LightSample, DecalLayer};
 import icicle::gi::{irradiance, reflection, scatter, has_env};
 import icicle_texture::sample;
 
@@ -117,6 +130,18 @@ fn surface(p: Params, i: SurfaceInput) -> Surface {
     p.roughness_factor * mr.g,
     p.emissive_factor * texel(p, p.emissive_texture, p.emissive_texture_tex_coord, i).rgb,
     occlusion,
+  );
+}
+
+fn decal(s: Surface, d: DecalLayer) -> Surface {
+  return Surface(
+    mix(s.albedo, d.base_color, d.cover),
+    s.alpha,
+    normalize(mix(s.n, d.normal, d.normal_cover)),
+    mix(s.metallic, d.metallic, d.cover),
+    mix(s.roughness, d.roughness, d.cover),
+    mix(s.emissive, d.emissive, d.cover),
+    mix(s.occlusion, d.occlusion, d.cover),
   );
 }
 
@@ -195,7 +220,7 @@ fn coverage(p: Params, i: SurfaceInput) -> f32 {
 """,
             ["./unlit.wesl"] = """
 import icicle_unlit_params::Params;
-import icicle::shading::{SurfaceInput, LightSample};
+import icicle::shading::{SurfaceInput, LightSample, DecalLayer};
 import icicle_texture::sample;
 
 struct Surface {
@@ -210,6 +235,10 @@ fn texel(p: Params, handle: u32, uv_set: u32, i: SurfaceInput) -> vec4f {
 
 fn surface(p: Params, i: SurfaceInput) -> Surface {
   return Surface(p.base_color_factor * texel(p, p.base_color_texture, p.base_color_texture_tex_coord, i) * i.color);
+}
+
+fn decal(s: Surface, d: DecalLayer) -> Surface {
+  return Surface(vec4f(mix(s.color.rgb, d.base_color, d.cover), s.color.a));
 }
 
 fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
@@ -230,7 +259,7 @@ fn coverage(p: Params, i: SurfaceInput) -> f32 {
 """,
             ["./toon.wesl"] = """
 import icicle_toon_params::Params;
-import icicle::shading::{SurfaceInput, LightSample, VertexInput, OutlineExtent, light_directional};
+import icicle::shading::{SurfaceInput, LightSample, DecalLayer, VertexInput, OutlineExtent, light_directional};
 import icicle::gi::{irradiance, scatter};
 import icicle_texture::sample;
 
@@ -269,6 +298,16 @@ fn surface(p: Params, i: SurfaceInput) -> Surface {
     p.outline_color_factor,
     p.outline_lighting_mix_factor,
   );
+}
+
+// The shaded side of the Decal is as much darker as that of the surface.
+fn decal(bare: Surface, d: DecalLayer) -> Surface {
+  var s = bare;
+  s.base = mix(bare.base, d.base_color, d.cover);
+  s.shade = mix(bare.shade, d.base_color * min(bare.shade / max(bare.base, vec3f(1e-3)), vec3f(1.0)), d.cover);
+  s.n = normalize(mix(bare.n, d.normal, d.normal_cover));
+  s.emissive = mix(bare.emissive, d.emissive, d.cover);
+  return s;
 }
 
 fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
@@ -417,7 +456,7 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
             .. EmissiveFields(),
             .. UvTransformFields(),
         ],
-        Functions = ["coverage"],
+        Functions = ["coverage", "decal"],
     });
 
     public static readonly ShadingModelDefinition Unlit = ShadingModelDefinition.Define(new ShadingModelOptions
@@ -427,7 +466,7 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
         Migrate = MigrateFrom1,
         Shader = new ShadingModelShader(IcicleLibrary, "icicle::unlit"),
         Schema = [.. BaseColorFields(), .. UvTransformFields()],
-        Functions = ["coverage"],
+        Functions = ["coverage", "decal"],
     });
 
     public static readonly ShadingModelDefinition Toon = ShadingModelDefinition.Define(new ShadingModelOptions
@@ -486,7 +525,7 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
             Kv("faceShadowSoftnessFactor", MaterialSchema.Param(FieldSchema.F32, new ParamOptions { Default = JsonValue.Create(0.0), Min = 0, Title = "Face Softness", Evaluated = false })),
             .. UvTransformFields(),
         ],
-        Functions = ["coverage", "outline_extent", "outline_color"],
+        Functions = ["coverage", "decal", "outline_extent", "outline_color"],
         Participates = (pass, p) =>
         {
             if (pass != "icicle.outline") return true;

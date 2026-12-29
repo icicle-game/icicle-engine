@@ -123,7 +123,8 @@ import icicle_forward_plus::view_mode::neutral_lit;
 
 fn shade_opaque(in: Varyings, front: bool) -> vec4f {
   let input = surface_input(in, front);
-  let s = model::surface(params::load(header(in.material).params), input);
+  set_footprint(dpdx(in.world) * view.frame.z, dpdy(in.world) * view.frame.z);
+  let s = with_decals(model::surface(params::load(header(in.material).params), input), input, in.clip.xy, instances[in.slot].flags);
   let v = normalize(view.camera.xyz - in.world);
   let mode = view.mode.x;
   if (mode == mode_unlit) {
@@ -199,7 +200,7 @@ struct Shaded {
         {
             var snake = MaterialSchema.SnakeCase(model.Id);
             modules[$"./prepass/{snake}.wesl"] = DrawShaders.ModelEntry(model, PrepassEntry);
-            modules[$"./opaque/{snake}.wesl"] = DrawShaders.ModelEntry(model, OpaqueEntry);
+            modules[$"./opaque/{snake}.wesl"] = DrawShaders.OpaqueModelEntry(model, OpaqueEntry);
         }
         return ShaderLibrary.GetOrAdd("icicle_forward_plus", modules);
     }

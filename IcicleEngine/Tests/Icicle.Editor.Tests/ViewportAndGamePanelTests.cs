@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Render.Decals;
 using Icicle.Core.Protocol;
 using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
@@ -1126,12 +1127,16 @@ public sealed class ViewportAndGamePanelTests
     }
 
     // The Viewport of a real App whose World holds a box Volume, `zone`.
-    private static async Task<(RealAppRig Rig, ViewportPanel Panel)> ShowZoneAsync()
+    private static async Task<(RealAppRig Rig, ViewportPanel Panel)> ShowZoneAsync(Action<World>? more = null)
     {
         var rig = new RealAppRig();
         var panel = new ViewportPanel(new ViewportPanelOptions(
             rig.Play, rig.Selection, () => rig.Surface, () => { }, () => { }, new CorePanelTestHarness.StubFeed()));
-        await rig.StartAsync(static world => world.Spawn(CoreComponents.SceneId.Init("zone"), CoreComponents.Transform.Init(), VolumeComponents.Volume.Init()));
+        await rig.StartAsync(world =>
+        {
+            world.Spawn(CoreComponents.SceneId.Init("zone"), CoreComponents.Transform.Init(), VolumeComponents.Volume.Init());
+            more?.Invoke(world);
+        });
         rig.Show((PanelIds.Viewport, panel));
         await rig.UntilAsync(() => panel.State().Viewports[0].Camera is not null);
         return (rig, panel);
@@ -1155,6 +1160,33 @@ public sealed class ViewportAndGamePanelTests
         Assert.All(layers, static p => Assert.Equal("main", p["windows"]!.AsArray().Single()!.GetValue<string>()));
 
         // What changes elsewhere in the World takes neither away.
+        rig.Calls.Clear();
+        await rig.SpawnAsync("other");
+        await rig.SettleAsync();
+        Assert.Empty(rig.Sent("render.debug_draw"));
+    }
+
+    [Fact]
+    public async Task ASelectedDecalShowsItsBoxUnderItsParentAndOthersDoNot()
+    {
+        var (rig, _) = await ShowZoneAsync(static world =>
+        {
+            var parent = world.Spawn(CoreComponents.Transform.Init(("translation", new[] { 10f, 0f, 0f })));
+            world.Spawn(CoreComponents.SceneId.Init("sticker"), CoreComponents.ChildOf.Init(("parent", parent)),
+                CoreComponents.Transform.Init(("scale", new[] { 2f, 4f, 6f })), DecalPlugin.Decal.Init());
+        });
+        await using var __ = rig;
+        double[][] Corners() => [.. rig.Sent("render.debug_draw").Last(static p => p["layer"]!.GetValue<string>() == "editor.volumes:main")["shapes"]!.AsArray()
+            .SelectMany(static s => s!["points"]?.AsArray() ?? []).Select(static p => p!.AsArray().Select(static v => v!.GetValue<double>()).ToArray())];
+        await rig.SettleAsync();
+        Assert.DoesNotContain(Corners(), static c => c[0] > 5);
+
+        rig.Selection.Set(["sticker"], "sticker");
+        await rig.SettleAsync();
+        var box = Corners().Where(static c => c[0] > 5).ToArray();
+        Assert.Equal([9.0, -2.0, -3.0], [box.Min(static c => c[0]), box.Min(static c => c[1]), box.Min(static c => c[2])]);
+        Assert.Equal([11.0, 2.0, 3.0], [box.Max(static c => c[0]), box.Max(static c => c[1]), box.Max(static c => c[2])]);
+
         rig.Calls.Clear();
         await rig.SpawnAsync("other");
         await rig.SettleAsync();

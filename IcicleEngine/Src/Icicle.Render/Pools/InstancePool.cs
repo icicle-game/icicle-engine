@@ -86,6 +86,8 @@ public sealed class InstancePool : IDisposable
 {
     /// <summary>Instance flag bit 0: vertex streams rewritten by a deformer.</summary>
     public const uint FlagDeformed = 1u;
+    /// <summary>Instance flag bit 1: Decals leave it out.</summary>
+    public const uint FlagWithoutDecals = 2u;
     internal const int RecordWords = 32;
     internal const int RecordBytes = RecordWords * 4;
     internal const int PrevWorldWords = 12;
@@ -98,6 +100,7 @@ public sealed class InstancePool : IDisposable
         {
             ["./lib.wesl"] = """
 const instance_deformed = 1u;
+const instance_without_decals = 2u;
 
 struct Instance {
   world: mat3x4f,

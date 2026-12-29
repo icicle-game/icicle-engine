@@ -27,6 +27,7 @@ public static class Icons
         ("icicle.NavModifierVolume", IconName.Grid),
         ("icicle.LightmapImportanceVolume", IconName.LightPoint),
         ("icicle.FogVolume", IconName.Vfx),
+        ("icicle.Decal", IconName.Material),
         ("icicle.SubScene", IconName.Scene),
         ("icicle.StreamingSource", IconName.Pin),
         ("icicle.Volume", IconName.Collider),

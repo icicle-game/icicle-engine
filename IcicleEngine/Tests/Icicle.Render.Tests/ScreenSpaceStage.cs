@@ -44,7 +44,7 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
     private readonly IGpu _gpu;
     private readonly TestGpuHost _host;
     private readonly Entity _post;
-    private readonly Entity _sun;
+    public Entity Sun { get; }
     private Entity _camera;
     private (Vector3 Eye, Quaternion Look) _view = (Eye, Look);
     public App App { get; }
@@ -53,7 +53,7 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
     {
         (_gpu, _host, App) = (gpu, host, app);
         _post = app.World.Spawn(LightingComponents.PostProcess.Init());
-        _sun = app.World.Spawn(CoreComponents.Transform.Init(), LightingComponents.DirectionalLight.Init(("intensity", 0f), ("castShadows", 0u)));
+        Sun = app.World.Spawn(CoreComponents.Transform.Init(), LightingComponents.DirectionalLight.Init(("intensity", 0f), ("castShadows", 0u)));
     }
 
     /// <summary>An empty stage in white sunlight that casts shadows.</summary>
@@ -61,8 +61,8 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
     {
         var stage = await StartAsync(path, orthographic: false);
         var turn = LookRotation(-toSun);
-        stage.App.World.Insert(stage._sun, CoreComponents.Transform.Init(("rotation", new[] { turn.X, turn.Y, turn.Z, turn.W })));
-        stage.App.World.Insert(stage._sun, LightingComponents.DirectionalLight.Init([("intensity", 2f), ("castShadows", 1u), .. sun]));
+        stage.App.World.Insert(stage.Sun, CoreComponents.Transform.Init(("rotation", new[] { turn.X, turn.Y, turn.Z, turn.W })));
+        stage.App.World.Insert(stage.Sun, LightingComponents.DirectionalLight.Init([("intensity", 2f), ("castShadows", 1u), .. sun]));
         return stage;
     }
 

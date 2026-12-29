@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using Icicle.Gpu;
 using Icicle.Render.Cull;
 using Icicle.Render.Deform;
+using Icicle.Render.Decals;
 using Icicle.Render.Extract;
 using Icicle.Render.Features;
 using Icicle.Render.Fog;
@@ -211,6 +212,7 @@ public sealed class OpaqueGeometry : IDisposable
     private readonly PickedDraws _picked = new();
     private IGpuBindGroupLayout? _localShadowDrawLayout;
     private IGpuPipelineLayout? _localShadowRasterLayout;
+    private readonly byte[] _decalBlock = new byte[DecalTiles.Bytes];
     private readonly float[] _localShadowUniforms = new float[LocalShadowAtlas.UniformBytes / 4];
     private float[] _localShadowViewsScratch = [];
     private ShaderSource? _errorColor;
@@ -365,6 +367,7 @@ public sealed class OpaqueGeometry : IDisposable
                 PublishedResources.DrawBuckets,
                 PublishedResources.VisibleClusters,
                 PublishedResources.ReflectionProbes,
+                PublishedResources.Decals,
             ],
             setup: SetupCull);
 
@@ -748,6 +751,8 @@ public sealed class OpaqueGeometry : IDisposable
         var instBuf = graph.ImportBuffer(PublishedResources.InstancePool, _instances.Upload(_session));
         var matBuf = graph.ImportBuffer(PublishedResources.Materials, Materials.Upload(_session));
         var (w, h) = ViewSizeOf(view);
+        if (_frame.Decals is { Count: > 0 } decals && DecalTiles.Pack(decals, matrices.ClipFromWorld, matrices.CameraPlanes, w, h, _decalBlock))
+            graph.Publish(PublishedResources.Decals, graph.UploadBuffer(PublishedResources.Decals, (ReadOnlySpan<byte>)_decalBlock));
 
         var cullFrame = new ViewCullFrame
         {
@@ -845,16 +850,18 @@ public sealed class OpaqueGeometry : IDisposable
         var map = graph.Published<GraphTexture>(PublishedResources.ShadowMap);
         var lights = graph.TryPublished<GraphBuffer>(PublishedResources.Lights);
         var localShadows = graph.TryPublished<GraphBuffer>(PublishedResources.LocalShadows);
+        var decals = graph.TryPublished<GraphBuffer>(PublishedResources.Decals);
         var giBind = DdgiBinding.GraphBinding(graph, _session.Device, _gi, $"{_path.Name}.ddgi");
         reads.Add(GraphAccess.Read(map, GraphTextureUsage.Sampled));
         if (lights is { } lb) reads.Add(GraphAccess.Read(lb, GraphBufferUsage.Storage));
         if (localShadows is { } lsb) reads.Add(GraphAccess.Read(lsb, GraphBufferUsage.Uniform));
+        if (decals is { } db) reads.Add(GraphAccess.Read(db, GraphBufferUsage.Uniform));
         reads.AddRange(giBind.Reads);
 
         return new ShadingBinding(reads, (enc, r) =>
         {
             enc.SetBindGroup(1, _pages.GetBindGroup(r.Buffer(table)));
-            enc.SetBindGroup(2, _sunShadow.CreateBindGroup(r, map, lights, localShadows));
+            enc.SetBindGroup(2, _sunShadow.CreateBindGroup(r, map, lights, localShadows, decals));
             enc.SetBindGroup(3, giBind.BindGroup(r));
         });
     }
@@ -865,6 +872,7 @@ public sealed class OpaqueGeometry : IDisposable
         var map = graph.Published<GraphTexture>(PublishedResources.ShadowMap);
         var lights = graph.TryPublished<GraphBuffer>(PublishedResources.Lights);
         var localShadows = graph.TryPublished<GraphBuffer>(PublishedResources.LocalShadows);
+        var decals = graph.TryPublished<GraphBuffer>(PublishedResources.Decals);
         var giBind = DdgiBinding.GraphBinding(graph, _session.Device, _gi, $"{_path.Name}.ddgi");
         var reads = new List<GraphAccess> { GraphAccess.Read(table, GraphBufferUsage.Storage) };
         reads.AddRange(ImageTargets.ImageReads(
@@ -877,11 +885,12 @@ public sealed class OpaqueGeometry : IDisposable
         reads.Add(GraphAccess.Read(map, GraphTextureUsage.Sampled));
         if (lights is { } lb) reads.Add(GraphAccess.Read(lb, GraphBufferUsage.Storage));
         if (localShadows is { } lsb) reads.Add(GraphAccess.Read(lsb, GraphBufferUsage.Uniform));
+        if (decals is { } db) reads.Add(GraphAccess.Read(db, GraphBufferUsage.Uniform));
         reads.AddRange(giBind.Reads);
         return new ComputeShadingBinding(reads, (enc, r) =>
         {
             enc.SetBindGroup(1, _pages.GetBindGroup(r.Buffer(table)));
-            enc.SetBindGroup(2, _sunShadow.CreateBindGroup(r, map, lights, localShadows));
+            enc.SetBindGroup(2, _sunShadow.CreateBindGroup(r, map, lights, localShadows, decals));
             enc.SetBindGroup(3, giBind.BindGroup(r));
         });
     }

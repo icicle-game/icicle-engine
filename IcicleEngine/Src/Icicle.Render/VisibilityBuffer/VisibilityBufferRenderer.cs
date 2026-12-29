@@ -233,6 +233,8 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
   var s2 = 0u;
   var b: BaryDeriv;
   var world_pos = vec3f(0.0);
+  var world_ddx = vec3f(0.0);
+  var world_ddy = vec3f(0.0);
 
   if (is_active) {
     let payload = vis - 1u;
@@ -269,6 +271,8 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
       let ndc = vec2f(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0);
       b = calc_bary_deriv(pc0, pc1, pc2, ndc, vp);
       world_pos = pw0 * b.lambda.x + pw1 * b.lambda.y + pw2 * b.lambda.z;
+      world_ddx = pw0 * b.ddx.x + pw1 * b.ddx.y + pw2 * b.ddx.z;
+      world_ddy = pw0 * b.ddy.x + pw1 * b.ddy.y + pw2 * b.ddy.z;
     }
   }
 
@@ -346,7 +350,8 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
   let view_n = normalize((view.view_from_world * vec4f(input.normal, 0.0)).xyz);
   textureStore(scene_normal, px, vec4f(view_n, 0.0));
 
-  let s = model::surface(params::load(mat_params), input);
+  set_footprint(world_ddx * grad_scale, world_ddy * grad_scale);
+  let s = with_decals(model::surface(params::load(mat_params), input), input, vec2f(px), inst.flags);
   let v = normalize(view.camera.xyz - world_pos);
   let mode = view.mode.x;
   var rgb: vec3f;
@@ -422,7 +427,7 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
         {
             var id = MaterialSchema.SnakeCase(model.Id);
             modules[$"./raster/{id}.wesl"] = DrawShaders.ModelEntry(model, VisRasterEntry);
-            modules[$"./resolve/{id}.wesl"] = DrawShaders.ModelEntry(model, ResolveEntry);
+            modules[$"./resolve/{id}.wesl"] = DrawShaders.OpaqueModelEntry(model, ResolveEntry);
         }
         return ShaderLibrary.GetOrAdd("icicle_vis", modules);
     }

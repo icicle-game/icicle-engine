@@ -1,4 +1,5 @@
 using System.Text;
+using Icicle.Render.Decals;
 using Icicle.Render.Materials;
 using Icicle.Render.Shaders;
 
@@ -15,6 +16,10 @@ public static class DrawShaders
             ["materials_group"] = 0,
             ["materials_binding"] = 3,
         };
+
+    /// <summary>An entry that shades opaque surfaces: <see cref="ModelEntry"/> with <c>set_footprint</c> and <c>with_decals</c>.</summary>
+    public static string OpaqueModelEntry(ShadingModelDefinition model, string entry) =>
+        ModelEntry(model, DecalTiles.LayOverImports + entry + DecalTiles.LayOver(model.HasFunction("decal")));
 
     public static string ModelEntry(ShadingModelDefinition model, string entry) =>
         $"import {model.Shader.Module} as model;\nimport {model.ParamsLibrary.Name} as params;\n{entry}";
@@ -478,6 +483,7 @@ struct TransparentReactiveOut {
             ["./view_mode.wesl"] = ViewModeWesl,
             ["./lightmap.wesl"] = LightmapWesl,
             ["./surface_light.wesl"] = SurfaceLightWesl,
+            ["./decals.wesl"] = DecalTiles.Wesl,
         };
         foreach (var model in models)
         {

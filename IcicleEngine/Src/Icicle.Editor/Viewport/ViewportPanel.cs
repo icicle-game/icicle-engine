@@ -121,13 +121,15 @@ public sealed class ViewportPanel : IEditorPanel
     private const double TopLeftPeekTop = 2.0;
     private const int VolumePollStride = 4;
 
-    private readonly struct VolumesKey(ImmutableArray<VolumeGizmoInfo> volumes, ulong[] selected) : IEquatable<VolumesKey>
+    private readonly struct VolumesKey(ImmutableArray<VolumeGizmoInfo> volumes, ulong[] selected, double[] decals) : IEquatable<VolumesKey>
     {
+        public double[] Decals { get; } = decals;
         public ImmutableArray<VolumeGizmoInfo> Volumes { get; } = volumes;
         public ulong[] Selected { get; } = selected;
 
         public bool Equals(VolumesKey other) =>
             Volumes == other.Volumes &&
+            Decals.AsSpan().SequenceEqual(other.Decals) &&
             (ReferenceEquals(Selected, other.Selected) || Selected.AsSpan().SequenceEqual(other.Selected));
 
         public override bool Equals(object? obj) => obj is VolumesKey other && Equals(other);
@@ -2468,16 +2470,39 @@ public sealed class ViewportPanel : IEditorPanel
             }
         }
 
-        var shown = _show.Gizmos && !_volumes.IsDefaultOrEmpty;
-        var key = shown ? new VolumesKey(_volumes, Selected(_options.Selection.Current).Entities) : default;
+        var decals = _show.Gizmos ? SelectedDecals() : [];
+        var shown = _show.Gizmos && (!_volumes.IsDefaultOrEmpty || decals.Length > 0);
+        var key = shown ? new VolumesKey(_volumes.IsDefault ? [] : _volumes, Selected(_options.Selection.Current).Entities, decals) : default;
         for (var i = 0; i < _count; i++)
         {
             var layer = App.LeaseLayer(PanelIds.Viewport, IsPlaying ? PlayVolumeLayer : VolumeLayers[i]);
             if (shown)
-                layer.Draw(WindowsOfCell(i), in key, static k => VolumeGizmo.ShapesJson(k.Volumes, new HashSet<ulong>(k.Selected)));
+                layer.Draw(WindowsOfCell(i), in key, static k =>
+                {
+                    var shapes = VolumeGizmo.ShapesJson(k.Volumes, new HashSet<ulong>(k.Selected));
+                    foreach (var shape in VolumeGizmo.DecalShapesJson(k.Decals)) shapes.Add(shape!.DeepClone());
+                    return shapes;
+                });
             else
                 layer.Clear();
         }
+    }
+
+    /// <summary>The world matrices of the selected Decals, 12 numbers each, as the drag under way leaves them.</summary>
+    private double[] SelectedDecals()
+    {
+        if (App.LastIndex is not { } index) return [];
+        var grab = Grab;
+        var selected = grab?.Moving ?? _cachedGizmo;
+        var matrices = new List<double>();
+        for (var i = 0; i < selected.Entities.Length; i++)
+        {
+            if (!index.ComponentsOf(selected.Entities[i]).Contains("icicle.Decal", StringComparer.Ordinal)) continue;
+            var target = selected.Targets[i];
+            if (grab is not null && !selected.Nested[i]) target = target with { Local = TransformGizmo.ApplyChange(grab.Gizmo.Change, target) };
+            matrices.AddRange(TransformGizmo.WorldOf(target));
+        }
+        return [.. matrices];
     }
 
     private async Task PollVolumesAsync(AppSession targetApp, long? versionBefore)

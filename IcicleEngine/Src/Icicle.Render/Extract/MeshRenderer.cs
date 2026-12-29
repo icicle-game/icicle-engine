@@ -44,7 +44,8 @@ public sealed class MeshExtractTarget(
     InstancePool instances,
     Func<uint, uint, MaterialOverridePairs?, ResolvedMesh?> resolve,
     IDeformerPlacer? deformer = null,
-    Func<int, OutlineReach?>? outlineReach = null)
+    Func<int, OutlineReach?>? outlineReach = null,
+    Func<uint, int?>? decalMaterial = null)
 {
     public GpuSession Session { get; } = session;
     public InstancePool Instances { get; } = instances;
@@ -52,6 +53,9 @@ public sealed class MeshExtractTarget(
 
     public ResolvedMesh? Resolve(uint mesh, uint material, MaterialOverridePairs? overrides = null) =>
         resolve(mesh, material, overrides);
+
+    /// <summary>The slot of a Material that Decals can lay over surfaces; null for one that is not loaded or of another Shading Model than <c>icicle.pbr</c>.</summary>
+    public uint? DecalMaterial(uint material) => (uint?)decalMaterial?.Invoke(material);
 
     public OutlineReach? OutlineReach(int materialSlot) =>
         outlineReach?.Invoke(materialSlot);
@@ -66,7 +70,8 @@ public static class MeshRendererComponents
         "icicle.MeshRenderer",
         ComponentSchema.Create(
             ("mesh", FieldSchema.AssetRef("icicle.mesh")),
-            ("material", FieldSchema.AssetRef("icicle.material"))),
+            ("material", FieldSchema.AssetRef("icicle.material")),
+            ("receivesDecals", FieldSchema.U32.Default(1u))),
         track: true,
         requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
 
@@ -104,6 +109,7 @@ public static class MeshRendererPlugin
     private static readonly int GlobalMatrixAt = CoreComponents.GlobalTransform.Schema.UnmaskedOffset("matrix");
     private static readonly ColumnField<uint> MeshField = MeshRendererComponents.MeshRenderer.Schema.Column<uint>("mesh");
     private static readonly ColumnField<uint> MaterialField = MeshRendererComponents.MeshRenderer.Schema.Column<uint>("material");
+    private static readonly ColumnField<uint> ReceivesDecalsField = MeshRendererComponents.MeshRenderer.Schema.Column<uint>("receivesDecals");
     private static readonly int OverrideFromAt = MeshRendererComponents.MaterialOverrides.Schema.UnmaskedOffset("from");
     private static readonly int OverrideToAt = MeshRendererComponents.MaterialOverrides.Schema.UnmaskedOffset("to");
 
@@ -137,6 +143,7 @@ public static class MeshRendererPlugin
         float[] worldMatrix,
         uint mesh,
         uint material,
+        bool receivesDecals,
         bool shown,
         bool isDeforming,
         MaterialOverridePairs? overrides,
@@ -180,7 +187,7 @@ public static class MeshRendererPlugin
                 ClusterCount = (uint)s.ClusterCount,
                 LeafClusterCount = (uint)s.LeafClusterCount,
                 Material = i < resolved.Materials.Length ? resolved.Materials[i] : 0u,
-                Flags = region is null ? 0u : InstancePool.FlagDeformed,
+                Flags = (region is null ? 0u : InstancePool.FlagDeformed) | (receivesDecals ? 0u : InstancePool.FlagWithoutDecals),
                 DeformVertexBase = region ?? (uint)gm.VertexBase,
                 StaticVertexBase = (uint)gm.StaticVertexBase,
                 InstanceData = 0u,
@@ -253,7 +260,7 @@ public static class MeshRendererPlugin
                 var shown = VisibilityComponents.Drawn(vCol, r, hidden, e);
                 var overrides = shown ? ReadOverrides(chunk, r, tracker) : null;
                 PlaceEntity(target, world, e, tracker.MatScratch, mCol.Get(MeshField, r),
-                    mCol.Get(MaterialField, r), shown, IsDeformingArchetype(chunk.Archetype), overrides, full);
+                    mCol.Get(MaterialField, r), mCol.Get(ReceivesDecalsField, r) != 0u, shown, IsDeformingArchetype(chunk.Archetype), overrides, full);
             }
 
             foreach (var e in previouslyWarned)
@@ -290,7 +297,7 @@ public static class MeshRendererPlugin
                     var shown = VisibilityComponents.Drawn(vCol, r, hidden, e);
                     var overrides = shown ? ReadOverrides(chunk, r, tracker) : null;
                     PlaceEntity(target, world, e, matBuf, mCol.Get(MeshField, r), mCol.Get(MaterialField, r),
-                        shown, isDeforming, overrides, full);
+                        mCol.Get(ReceivesDecalsField, r) != 0u, shown, isDeforming, overrides, full);
                 }
             }
 

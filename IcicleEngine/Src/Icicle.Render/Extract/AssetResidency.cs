@@ -194,7 +194,8 @@ public sealed class AssetResidency : IDisposable
                 return new ResolvedMesh(resident.Mesh, slots, resident.SdfIds);
             },
             deformer,
-            slot => materials.OutlineReachOf(slot));
+            slot => materials.OutlineReachOf(slot),
+            material => _residentMaterials.TryGetValue(material, out var m) && m.ShadingModel == BuiltInShadingModels.Pbr.Id ? slotOf(material) : null);
     }
 
     private void SyncExisting()

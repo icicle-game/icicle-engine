@@ -1,5 +1,6 @@
 using System.Numerics;
 using Icicle.Core;
+using Icicle.Render.Decals;
 using Icicle.Render.Gi;
 using Icicle.Render.OpaqueGeometry;
 
@@ -221,6 +222,7 @@ public interface IFrameInputs
     IReadOnlyList<ExtractedReflectionProbe> ReflectionProbes => [];
     ReflectionProbeRuntimeStore? ReflectionProbeStore => null;
     byte[] FogVolumes => [];
+    IReadOnlyList<PlacedDecal> Decals => [];
 }
 
 /// <summary>Simple immutable <see cref="IFrameInputs"/> for standalone / offscreen studios and tests.</summary>
@@ -278,6 +280,7 @@ public static class SceneLightingResources
         public IReadOnlyList<ExtractedReflectionProbe> ReflectionProbes =>
             world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.ReflectionProbes ?? [];
         public byte[] FogVolumes => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.FogVolumes ?? [];
+        public IReadOnlyList<PlacedDecal> Decals => world.GetObjectResource<PlacedDecals>(DecalPlugin.Extracted)?.All ?? [];
         public ReflectionProbeRuntimeStore? ReflectionProbeStore =>
             world.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource);
     }
