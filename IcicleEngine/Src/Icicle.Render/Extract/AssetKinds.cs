@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Render.Features;
 using Icicle.Render.Gi;
 using Icicle.Render.Materials;
 using Icicle.Render.Particles;
@@ -66,6 +67,14 @@ public static class RenderAssets
         look: new AssetLook("Environment", "texture", "texture"),
         bakedVersion: 1,
         encode: static env => BakedEnvMapCodec.Encode(env));
+
+    public static AssetKindDefinition ColorLut { get; } = AssetKindDefinition.DefineSync<ColorLut>(
+        "icicle.colorLut",
+        decode: static (bytes, _) => Features.ColorLut.Decode(bytes),
+        look: new AssetLook("Color LUT", "texture", "texture"),
+        bakedVersion: 1,
+        describe: static lut => new JsonObject { ["size"] = lut.Size },
+        encode: static lut => lut.Encode());
 
     public static AssetKindDefinition Material { get; } = AssetKindDefinition.DefineSync<MaterialData>(
         "icicle.material",
@@ -145,6 +154,7 @@ public static class RenderAssetsPlugin
             RenderAssets.Mesh,
             RenderAssets.Texture,
             RenderAssets.EnvMap,
+            RenderAssets.ColorLut,
             RenderAssets.Material,
             RenderAssets.Vfx,
             Thumbnailers.TextureThumbnailer,

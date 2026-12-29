@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Core.Protocol;
 using Icicle.Core;
+using Icicle.Render.Features;
 using Icicle.Render.Fog;
 using Icicle.Render.Gi;
 using Icicle.Render.OpaqueGeometry;
@@ -97,6 +98,15 @@ public static class LightingComponents
             ("fogAnisotropy", FieldSchema.F32.Default(0.2f).Bounds(-0.9, 0.9)),
             ("volumetricFog", FieldSchema.U32.Default(0u)),
             ("volumetricFogDistance", FieldSchema.F32.Default(64f).Bounds(1, 1000)),
+            ("gradeTemperature", FieldSchema.F32.Default(0f).Bounds(-100, 100).Animatable()),
+            ("gradeTint", FieldSchema.F32.Default(0f).Bounds(-100, 100).Animatable()),
+            ("gradeContrast", FieldSchema.F32.Default(1f).Bounds(0, 4).Animatable()),
+            ("gradeSaturation", FieldSchema.F32.Default(1f).Bounds(0, 4).Animatable()),
+            ("gradeShadows", FieldSchema.Vec3f.Color().Default(new[] { 1f, 1f, 1f }).Animatable()),
+            ("gradeMidtones", FieldSchema.Vec3f.Color().Default(new[] { 1f, 1f, 1f }).Animatable()),
+            ("gradeHighlights", FieldSchema.Vec3f.Color().Default(new[] { 1f, 1f, 1f }).Animatable()),
+            ("gradeLut", FieldSchema.AssetRef("icicle.colorLut")),
+            ("gradeLutIntensity", FieldSchema.F32.Default(1f).Bounds(0, 1).Animatable()),
             ("vignetteIntensity", FieldSchema.F32.Default(0f).Bounds(0, 1).Animatable()),
             ("vignetteSmoothness", FieldSchema.F32.Default(0.5f).Bounds(0.01, 1)),
             ("autoExposure", FieldSchema.U32.Default(0u)),
@@ -251,7 +261,16 @@ public static class LightingComponents
             // The short way round.
             EnvRotation = under.EnvRotation + MathF.IEEERemainder(over.EnvRotation - under.EnvRotation, MathF.Tau) * weight,
         });
-    private static readonly SceneSettings<PostProcessSettings> ScenePostProcess = new(PostProcess, SettingsRow.Blend);
+
+    private static readonly SceneSettings<PostProcessSettings> ScenePostProcess = new(PostProcess, static (under, over, weight) =>
+    {
+        var blended = SettingsRow.Blend(under, over, weight);
+        if (under.GradeLut == over.GradeLut) return blended;
+        // Without a LUT is the same as with any at no intensity. shortcut: two LUTs change over at half the weight, sample both to fade.
+        if (under.GradeLut == 0u) return blended with { GradeLut = over.GradeLut, GradeLutIntensity = over.GradeLutIntensity * weight };
+        if (over.GradeLut == 0u) return blended with { GradeLut = under.GradeLut, GradeLutIntensity = under.GradeLutIntensity * (1f - weight) };
+        return blended;
+    });
 
     /// <summary>
     /// Reads what shines in the Scene, the same for drawing and for the lightmap bake. Sky Volumes blend over the base sky by
@@ -414,6 +433,8 @@ public static class LightingComponents
 
         // 1. PostProcess + Volume blending
         var post = ScenePostProcess.Read(world, hidden, SamplePos);
+        if (post is { GradeLut: not 0u } && world.FindObjectResource<AssetStore>(CoreResources.Assets)?.GetData(post.GradeLut) is ColorLut lut)
+            post = post with { ResolvedLut = lut };
 
         // 2. Lights and sky
         var illumination = ReadIllumination(world, SamplePos);

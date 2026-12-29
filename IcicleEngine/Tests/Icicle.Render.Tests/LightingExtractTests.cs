@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Render.Extract;
+using Icicle.Render.Features;
 using Icicle.Render.OpaqueGeometry;
 using Icicle.Render.Gi;
 
@@ -238,7 +239,7 @@ public sealed class LightingExtractTests
         await app.StartAsync();
         var world = app.World;
         var component = settings == "sky" ? LightingComponents.SkyEnvironment : LightingComponents.PostProcess;
-        var envMap = app.Assets.Create("icicle.envMap:other", new object());
+        var envMap = app.Assets.Create(settings == "sky" ? "icicle.envMap:other" : "icicle.colorLut:other", new object());
         var everywhere = world.Spawn();
         var volume = world.Spawn();
         ExtractedLightingData Extracted() => world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting)!;
@@ -263,7 +264,7 @@ public sealed class LightingExtractTests
             var json = (await CallRpcAsync(app, "render.lighting_info"))![settings]!.AsObject().Single(f => f.Key == field).Value;
             AssertSame(expected, expected switch
             {
-                uint handle when component.Schema.GetField(field).Field.IsAsset => json is null ? 0u : (string?)json == "icicle.envMap:other" ? envMap : handle + 1u,
+                uint handle when component.Schema.GetField(field).Field.IsAsset => json is null ? 0u : ((string)json!).EndsWith(":other", StringComparison.Ordinal) ? envMap : handle + 1u,
                 uint => json!.GetValue<uint>(),
                 string => json!.GetValue<string>(),
                 float => json!.GetValue<float>(),
@@ -306,6 +307,8 @@ public sealed class LightingExtractTests
             Assert.False(ReferenceEquals(before, Extracted()), $"{field}: a change of {fallback} to {other} did not replace what was extracted.");
 
             object Blended(object under, object over, float weight) =>
+                // A LUT stays while the other side has none: its intensity fades instead.
+                field == "gradeLut" ? envMap :
                 under is not (float or float[]) ? weight < 0.5f ? under : over :
                 Floats(under).Zip(Floats(over), (a, b) => a + (b - a) * weight).ToArray() is var mixed && under is float ? mixed[0] : mixed;
             void InsertVolume(float weight, ComponentInit init)
@@ -327,6 +330,34 @@ public sealed class LightingExtractTests
         }
 
         static float[] Floats(object value) => value as float[] ?? [(float)value];
+    }
+
+    [Fact]
+    public async Task ALutFadesWithTheWeightOfItsVolume()
+    {
+        await using var app = CreateApp();
+        await app.StartAsync();
+        var world = app.World;
+        var warm = app.Assets.Create("icicle.colorLut:warm", new ColorLut(2, new byte[64]));
+        var cold = app.Assets.Create("icicle.colorLut:cold", new ColorLut(2, new byte[64]));
+        var everywhere = world.Spawn();
+        var volume = world.Spawn();
+        (uint Lut, float Intensity) Blended(uint under, uint over, float weight)
+        {
+            world.Insert(everywhere, LightingComponents.PostProcess.Init(("gradeLut", under), ("gradeLutIntensity", 0.8f)));
+            world.Insert(volume, VolumeComponents.Volume.Init(("flags", 3u), ("weight", weight)));
+            world.Insert(volume, LightingComponents.PostProcess.Init(("gradeLut", over), ("gradeLutIntensity", 0.4f)));
+            app.Step(1.0 / 60.0);
+            var post = world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting)!.PostProcess!;
+            Assert.NotNull(post.ResolvedLut);
+            return (post.GradeLut, MathF.Round(post.GradeLutIntensity, 4));
+        }
+
+        Assert.Equal((warm, 0.1f), Blended(0u, warm, 0.25f));
+        Assert.Equal((warm, 0.2f), Blended(warm, 0u, 0.75f));
+        Assert.Equal((warm, 0.7f), Blended(warm, warm, 0.25f));
+        Assert.Equal((warm, 0.7f), Blended(warm, cold, 0.25f));
+        Assert.Equal((cold, 0.5f), Blended(warm, cold, 0.75f));
     }
 
     [Fact]

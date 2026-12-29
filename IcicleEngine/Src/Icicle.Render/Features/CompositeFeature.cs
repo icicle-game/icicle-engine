@@ -9,7 +9,7 @@ namespace Icicle.Render.Features;
 /// <c>icicle.tonemap</c>: tonemaps a View's HDR color (<c>icicle.upscaledColor</c> or <c>icicle.sceneColor</c>)
 /// and composites it, premultiplied, over the View's target inside its viewport. Supports 1-pass fast path
 /// and full post-processing with 4-level downsample + 3-level tent upsample bloom, exposure,
-/// PBR Neutral / ACES / AgX / Reinhard / None tonemapping, vignette, and sRGB encoding.
+/// color grading, PBR Neutral / ACES / AgX / Reinhard / None tonemapping, a color LUT, vignette, and sRGB encoding.
 /// </summary>
 public static class CompositeFeature
 {
@@ -237,15 +237,21 @@ struct BloomParams {
 }
 """ + FullscreenPass.VertexShader);
 
-    private static readonly ShaderSource PostCompositeShader = ShaderSource.RawShader(
-        "icicle.tonemap.post",
+    private static readonly ShaderSource PostCompositeShader = PostComposite("icicle.tonemap.post", "", "");
+    private static readonly ShaderSource PostCompositeLutShader = PostComposite(
+        "icicle.tonemap.post.lut", ColorGrading.LutWgsl, "rgb = mix(rgb, looked_up(rgb), saturate(s.a));");
+
+    private static ShaderSource PostComposite(string id, string lut, string applyLut) => ShaderSource.RawShader(
+        id,
         """
 override encode_srgb: bool;
 override has_bloom: bool;
+override has_grade: bool;
 
 struct PostUniforms {
   tone_params: vec4f,
   vig_params: vec4f,
+  grade: array<vec4f, 6>,
 }
 
 @group(0) @binding(0) var<uniform> post: PostUniforms;
@@ -253,7 +259,7 @@ struct PostUniforms {
 @group(0) @binding(2) var bloom_tex: texture_2d<f32>;
 @group(0) @binding(3) var lin_sampler: sampler;
 @group(0) @binding(4) var<uniform> exposure: vec4f;
-""" + TonemapCommonWgsl + """
+""" + TonemapCommonWgsl + ColorGrading.Wgsl + lut + """
 fn aces_filmic(x: vec3f) -> vec3f {
   let a = 2.51;
   let b = 0.03;
@@ -298,6 +304,9 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
     rgb += textureSampleLevel(bloom_tex, lin_sampler, in.uv, 0.0).rgb * post.tone_params.y;
   }
 
+  // Where nothing is drawn there is nothing to change: what is behind the View shows as it is.
+  if (has_grade) { rgb = mix(rgb, graded(rgb), saturate(s.a)); }
+
   let tm = u32(post.tone_params.z + 0.5);
   if (tm == 1u) {
     rgb = neutral(rgb);
@@ -308,6 +317,7 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
   } else if (tm == 4u) {
     rgb = reinhard_tonemap(rgb);
   }
+""" + applyLut + """
 
   let vig_intensity = post.vig_params.x;
   if (vig_intensity > 0.0) {
@@ -613,24 +623,39 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                     bloomOutput = mips[0];
                 }
 
-                Span<float> postFloats = stackalloc float[8]
-                {
-                    manualExposureMul,
-                    wantBloom ? post.BloomIntensity : 0f,
-                    TonemapIndex(post.Tonemap),
-                    0f,
-                    post.VignetteIntensity,
-                    post.VignetteSmoothness,
-                    0f,
-                    0f,
-                };
+                var grades = ColorGrading.Changes(post);
+                var lut = post.GradeLutIntensity > 0f ? post.ResolvedLut : null;
+                Span<float> postFloats = stackalloc float[8 + ColorGrading.Floats];
+                postFloats[0] = manualExposureMul;
+                postFloats[1] = wantBloom ? post.BloomIntensity : 0f;
+                postFloats[2] = TonemapIndex(post.Tonemap);
+                postFloats[3] = 0f;
+                postFloats[4] = post.VignetteIntensity;
+                postFloats[5] = post.VignetteSmoothness;
+                postFloats[6] = 0f;
+                postFloats[7] = 0f;
+                ColorGrading.Pack(post, postFloats[8..]);
                 var postUniforms = graph.UploadBuffer<float>("icicle.post.uniforms", postFloats);
+
+                var bindings = new Dictionary<uint, PassBinding>
+                {
+                    [0] = GraphAccess.Read(postUniforms, GraphBufferUsage.Uniform),
+                    [1] = GraphAccess.Read(scene, GraphTextureUsage.Sampled),
+                    [2] = GraphAccess.Read(bloomOutput, GraphTextureUsage.Sampled),
+                    [3] = PassBinding.Of(sampler),
+                    [4] = GraphAccess.Read(exposureBuf, GraphBufferUsage.Uniform),
+                };
+                if (lut is not null)
+                {
+                    var texture = graph.PerView("icicle.colorLut", () => new ColorLutTexture(session)).Of(lut);
+                    bindings[5] = GraphAccess.Read(graph.ImportTexture("icicle.colorLut", texture), GraphTextureUsage.Sampled);
+                }
 
                 FullscreenPass.Add(graph, session, new FullscreenPassSpec
                 {
                     Name = "composite",
-                    Key = $"icicle.tonemap.post/{format}/{wantBloom}",
-                    Shader = static () => PostCompositeShader,
+                    Key = $"icicle.tonemap.post/{format}/{wantBloom}/{grades}/{lut is not null}",
+                    Shader = lut is null ? static () => PostCompositeShader : static () => PostCompositeLutShader,
                     Fragment = new FragmentStageState
                     {
                         EntryPoint = "fs",
@@ -646,18 +671,12 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                         {
                             ["encode_srgb"] = encodeSrgb,
                             ["has_bloom"] = wantBloom ? 1.0 : 0.0,
+                            ["has_grade"] = grades ? 1.0 : 0.0,
                         },
                     },
                     Color = [context.Target],
                     Viewport = view.Viewport,
-                    Bindings = new Dictionary<uint, PassBinding>
-                    {
-                        [0] = GraphAccess.Read(postUniforms, GraphBufferUsage.Uniform),
-                        [1] = GraphAccess.Read(scene, GraphTextureUsage.Sampled),
-                        [2] = GraphAccess.Read(bloomOutput, GraphTextureUsage.Sampled),
-                        [3] = PassBinding.Of(sampler),
-                        [4] = GraphAccess.Read(exposureBuf, GraphBufferUsage.Uniform),
-                    },
+                    Bindings = bindings,
                 });
             });
 }

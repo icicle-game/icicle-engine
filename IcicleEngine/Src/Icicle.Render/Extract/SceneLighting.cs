@@ -1,6 +1,7 @@
 using System.Numerics;
 using Icicle.Core;
 using Icicle.Render.Decals;
+using Icicle.Render.Features;
 using Icicle.Render.Gi;
 using Icicle.Render.OpaqueGeometry;
 
@@ -128,6 +129,15 @@ public sealed record PostProcessSettings() : SettingsRow(LightingComponents.Post
     private static readonly ColumnField<float> FogAnisotropyField = LightingComponents.PostProcess.Schema.Column<float>("fogAnisotropy");
     private static readonly ColumnField<uint> VolumetricFogField = LightingComponents.PostProcess.Schema.Column<uint>("volumetricFog");
     private static readonly ColumnField<float> VolumetricFogDistanceField = LightingComponents.PostProcess.Schema.Column<float>("volumetricFogDistance");
+    private static readonly ColumnField<float> GradeTemperatureField = LightingComponents.PostProcess.Schema.Column<float>("gradeTemperature");
+    private static readonly ColumnField<float> GradeTintField = LightingComponents.PostProcess.Schema.Column<float>("gradeTint");
+    private static readonly ColumnField<float> GradeContrastField = LightingComponents.PostProcess.Schema.Column<float>("gradeContrast");
+    private static readonly ColumnField<float> GradeSaturationField = LightingComponents.PostProcess.Schema.Column<float>("gradeSaturation");
+    private static readonly ColumnField<Vector3> GradeShadowsField = LightingComponents.PostProcess.Schema.Column<Vector3>("gradeShadows");
+    private static readonly ColumnField<Vector3> GradeMidtonesField = LightingComponents.PostProcess.Schema.Column<Vector3>("gradeMidtones");
+    private static readonly ColumnField<Vector3> GradeHighlightsField = LightingComponents.PostProcess.Schema.Column<Vector3>("gradeHighlights");
+    private static readonly ColumnField<uint> GradeLutField = LightingComponents.PostProcess.Schema.Column<uint>("gradeLut");
+    private static readonly ColumnField<float> GradeLutIntensityField = LightingComponents.PostProcess.Schema.Column<float>("gradeLutIntensity");
     private static readonly ColumnField<float> VignetteIntensityField = LightingComponents.PostProcess.Schema.Column<float>("vignetteIntensity");
     private static readonly ColumnField<float> VignetteSmoothnessField = LightingComponents.PostProcess.Schema.Column<float>("vignetteSmoothness");
     private static readonly ColumnField<uint> AutoExposureField = LightingComponents.PostProcess.Schema.Column<uint>("autoExposure");
@@ -165,6 +175,15 @@ public sealed record PostProcessSettings() : SettingsRow(LightingComponents.Post
     public float FogAnisotropy { get => Get(FogAnisotropyField); init => Set(FogAnisotropyField, value); }
     public bool VolumetricFog { get => Get(VolumetricFogField) != 0u; init => Set(VolumetricFogField, value ? 1u : 0u); }
     public float VolumetricFogDistance { get => Get(VolumetricFogDistanceField); init => Set(VolumetricFogDistanceField, value); }
+    public float GradeTemperature { get => Get(GradeTemperatureField); init => Set(GradeTemperatureField, value); }
+    public float GradeTint { get => Get(GradeTintField); init => Set(GradeTintField, value); }
+    public float GradeContrast { get => Get(GradeContrastField); init => Set(GradeContrastField, value); }
+    public float GradeSaturation { get => Get(GradeSaturationField); init => Set(GradeSaturationField, value); }
+    public Vector3 GradeShadows { get => Get(GradeShadowsField); init => Set(GradeShadowsField, value); }
+    public Vector3 GradeMidtones { get => Get(GradeMidtonesField); init => Set(GradeMidtonesField, value); }
+    public Vector3 GradeHighlights { get => Get(GradeHighlightsField); init => Set(GradeHighlightsField, value); }
+    public uint GradeLut { get => Get(GradeLutField); init => Set(GradeLutField, value); }
+    public float GradeLutIntensity { get => Get(GradeLutIntensityField); init => Set(GradeLutIntensityField, value); }
     public float VignetteIntensity { get => Get(VignetteIntensityField); init => Set(VignetteIntensityField, value); }
     public float VignetteSmoothness { get => Get(VignetteSmoothnessField); init => Set(VignetteSmoothnessField, value); }
     public bool AutoExposure { get => Get(AutoExposureField) != 0u; init => Set(AutoExposureField, value ? 1u : 0u); }
@@ -183,6 +202,9 @@ public sealed record PostProcessSettings() : SettingsRow(LightingComponents.Post
     public float SsrIntensity { get => Get(SsrIntensityField); init => Set(SsrIntensityField, value); }
     public float SsrMaxRoughness { get => Get(SsrMaxRoughnessField); init => Set(SsrMaxRoughnessField, value); }
     public float SsrThickness { get => Get(SsrThicknessField); init => Set(SsrThicknessField, value); }
+
+    /// <summary>The loaded asset of <see cref="GradeLut"/>.</summary>
+    public ColorLut? ResolvedLut { get; init; }
 }
 
 /// <summary>Extracted dynamic light buffer, sky, and post-processing snapshot populated during Extract.</summary>
