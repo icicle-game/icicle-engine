@@ -390,7 +390,7 @@ import icicle_view::{View, page_inner, page_border};
 import icicle_instance_pool::{Instance, instance_deformed};
 import icicle_geometry::no_page_base;
 import icicle_cluster_cull::{max_world_scale};
-import icicle_shadow_pages::{PageFrame, window_start, texel_width, folded, rows_at, drawn_at, drawn_levels, chunk_count};
+import icicle_shadow_pages::{PageFrame, window_start, texel_width, folded, rows_at, drawn_at, drawn_levels, chunk_count, pair_count, asked_count};
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> frame: PageFrame;
@@ -440,6 +440,18 @@ fn touches_drawn(sphere: vec4f) -> bool {
   cluster_args[1] = groups.y;
   cluster_args[2] = 1u;
 }
+
+// Where all clusters had room they are not looked at again; else what was listed is forgotten.
+@compute @workgroup_size(1) fn prepare_again() {
+  let count = atomicLoad(&work[pair_count]);
+  atomicStore(&work[asked_count], count);
+  if (count <= frame.most_pairs) {
+    cluster_args[0] = 0u;
+    return;
+  }
+  atomicStore(&work[pair_count], 0u);
+  for (var key = 0u; key < {{SunPages.Layers}}u * frame.buckets; key++) { atomicStore(&work[drawn_at + 3u * frame.slots + key], 0u); }
+}
 """;
 
     private static readonly string ClustersWesl = $$"""
@@ -450,7 +462,7 @@ import icicle_material_table::{draw_bucket, no_draw_bucket};
 import icicle_cluster_cull::{max_world_scale, vertices_per_cluster};
 import icicle_shadow_pages::{
   PageFrame, cell_of, window_start, texel_width, folded, max_dispatch_x, rows_at, drawn_at, cell_slot, drawn_levels, chunk_count, pair_count, no_room,
-  asked_count, missing_count, cells_at, cell_drawn, coarse_first,
+  missing_count, cells_at, cell_drawn, coarse_first,
 };
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -476,8 +488,8 @@ fn on_cut(lod: ClusterLod, inst: Instance, scale: f32, width: f32) -> bool {
   return is_streamed && child != 0xffffu && !page_is_resident(inst.page_base + child);
 }
 
-// Lists a cluster for each page it touches, or only counts it.
-fn cull(wg: vec3u, index: u32, is_counting: bool) {
+// Lists a cluster for each page it touches: first for all, whose clusters it counts, and again for those that `fit` left if not all had room.
+fn cull(wg: vec3u, index: u32, is_again: bool) {
   let chunk = wg.x + wg.y * max_dispatch_x;
   if (chunk >= min(atomicLoad(&work[chunk_count]), frame.most_chunks)) { return; }
   let counts_at = drawn_at + 3u * frame.slots;
@@ -518,10 +530,10 @@ fn cull(wg: vec3u, index: u32, is_counting: bool) {
         found &= found - 1u;
         let place = (atomicLoad(&work[cell_of(first + vec2i(column, row), level)]) >> cell_slot) - 1u;
         let in_page = drawn_at + frame.slots + place;
-        if (is_counting) { atomicAdd(&work[in_page], 1u); continue; }
-        if (atomicLoad(&work[in_page]) == no_room) { continue; }
+        if (!is_again) { atomicAdd(&work[in_page], 1u); }
+        else if (atomicLoad(&work[in_page]) == no_room) { continue; }
         let pair = atomicAdd(&work[pair_count], 1u);
-        if (pair >= frame.most_pairs) { return; }
+        if (pair >= frame.most_pairs) { continue; }
         let key = place / per_layer * frame.buckets + list;
         pairs[3u * pair] = slot | place << {{InstanceBits}}u;
         pairs[3u * pair + 1u] = c;
@@ -532,12 +544,12 @@ fn cull(wg: vec3u, index: u32, is_counting: bool) {
   }
 }
 
-@compute @workgroup_size(64) fn count_clusters(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) index: u32) {
-  cull(wg, index, true);
-}
-
 @compute @workgroup_size(64) fn cull_clusters(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) index: u32) {
   cull(wg, index, false);
+}
+
+@compute @workgroup_size(64) fn cull_again(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) index: u32) {
+  cull(wg, index, true);
 }
 
 var<workgroup> counts: array<u32, 256>;
@@ -550,7 +562,6 @@ var<workgroup> counts: array<u32, 256>;
     let cell = atomicLoad(&work[cells_at + coarse_first(index * cells_each + i)]);
     if ((cell & cell_drawn) != 0u) { count += atomicLoad(&work[drawn_at + frame.slots + (cell >> cell_slot) - 1u]); }
   }
-  if (count > 0u) { atomicAdd(&work[asked_count], count); }
   counts[index] = count;
   workgroupBarrier();
   var last = 0u;
@@ -836,8 +847,8 @@ const page_slot_shift = {{InstanceBits}}u;
             ["bases_group"] = 0, ["bases_binding"] = 5,
         };
         _assign = Compute(0, "assign", constants, "reset", "want_seen", "want_air", "want_coarser", "limit", "keep", "assign", "list", "prepare");
-        _cullInstances = Compute(1, "instances", constants, "cull_instances", "prepare_clusters");
-        _cullClusters = Compute(2, "clusters", constants, "count_clusters", "fit", "cull_clusters", "order");
+        _cullInstances = Compute(1, "instances", constants, "cull_instances", "prepare_clusters", "prepare_again");
+        _cullClusters = Compute(2, "clusters", constants, "cull_clusters", "fit", "cull_again", "order");
         _sort = Compute(3, "sort", constants, "sort")[0];
         _table = Compute(4, "table", constants, "find_highest", "write_table");
         _nearest = device.CreateSampler(new GpuSamplerDescriptor { Label = "icicle.shadowPages.nearest" });
@@ -957,11 +968,11 @@ const page_slot_shift = {{InstanceBits}}u;
                 [6] = GraphAccess.Write(args, GraphBufferUsage.Storage),
             },
         });
-        ComputePass.Add(graph, new ComputePassSpec
+        void Instances(string name, params ComputeStage[] stages) => ComputePass.Add(graph, new ComputePassSpec
         {
-            Name = "shadowPagesInstances",
+            Name = name,
             Layout = _layouts[1],
-            Stages = [new(_cullInstances[0], Workgroups.From(args)), new(_cullInstances[1], new(1))],
+            Stages = stages,
             Bindings = new Dictionary<uint, PassBinding>
             {
                 [0] = view,
@@ -971,15 +982,11 @@ const page_slot_shift = {{InstanceBits}}u;
                 [4] = GraphAccess.Write(clusterArgs, GraphBufferUsage.Storage),
             },
         });
-        ComputePass.Add(graph, new ComputePassSpec
+        void Clusters(string name, params ComputeStage[] stages) => ComputePass.Add(graph, new ComputePassSpec
         {
-            Name = "shadowPagesClusters",
+            Name = name,
             Layout = _layouts[2],
-            Stages =
-            [
-                new(_cullClusters[0], Workgroups.From(clusterArgs)), new(_cullClusters[1], new(1)),
-                new(_cullClusters[2], Workgroups.From(clusterArgs)), new(_cullClusters[3], new(1)),
-            ],
+            Stages = stages,
             Bindings = new Dictionary<uint, PassBinding>
             {
                 [0] = view,
@@ -994,6 +1001,10 @@ const page_slot_shift = {{InstanceBits}}u;
                 [9] = GraphAccess.Write(sortArgs, GraphBufferUsage.Storage),
             },
         });
+        Instances("shadowPagesInstances", new(_cullInstances[0], Workgroups.From(args)), new(_cullInstances[1], new(1)));
+        Clusters("shadowPagesClusters", new(_cullClusters[0], Workgroups.From(clusterArgs)), new(_cullClusters[1], new(1)));
+        Instances("shadowPagesFit", new ComputeStage(_cullInstances[2], new(1)));
+        Clusters("shadowPagesAgain", new(_cullClusters[2], Workgroups.From(clusterArgs)), new(_cullClusters[3], new(1)));
         ComputePass.Add(graph, new ComputePassSpec
         {
             Name = "shadowPagesSort",
