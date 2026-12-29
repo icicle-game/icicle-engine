@@ -237,7 +237,7 @@ public sealed class FieldGalleryPanel : IEditorPanel
             Text = new UiText(G(look), EditorControls.TextStyleOf(t.Type.Heading)),
             Style = new UiStyle
             {
-                Padding = Edges.Symmetric(8.0, t.Size.Pad.Panel),
+                Padding = Edges.Symmetric(8.0, 0.0),
                 Color = t.Color.Text.Primary,
             },
         };
@@ -256,7 +256,7 @@ public sealed class FieldGalleryPanel : IEditorPanel
                 Width = 320.0,
                 FlexShrink = 0.0,
                 FlexDirection = FlexDirection.Column,
-                Padding = new Edges(0.0, 0.0, 12.0, 0.0),
+                Padding = new Edges(0.0, t.Size.Pad.Panel, 12.0, t.Size.Pad.Panel),
             },
             Children = children,
         };

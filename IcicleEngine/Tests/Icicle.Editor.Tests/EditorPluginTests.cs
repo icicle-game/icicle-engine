@@ -947,8 +947,8 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
             if (chosenIn == "play") await ToggleAsync();
             await RunCmdAsync(send, "selection.set", new JsonObject { ["entities"] = new JsonArray("lamp") });
             var before = await ColorAsync(chosenIn);
-            await PressAsync($"{field}/color/swatch");
-            await PressAsync($"{field}.l/slider/track");
+            await PressAsync($"{field}/control/color/swatch");
+            await PressAsync($"{field}.l/control/slider/track");
             await UntilAsync(() => ColorAsync(chosenIn).Result != before);
             var chosen = await ColorAsync(chosenIn);
 

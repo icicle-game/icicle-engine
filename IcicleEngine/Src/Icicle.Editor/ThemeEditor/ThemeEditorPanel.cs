@@ -34,7 +34,7 @@ public sealed record ThemeEditorHost(
 /// </summary>
 public sealed class ThemeEditorPanel : IEditorPanel
 {
-    private const double LabelWidth = 100.0;
+    internal const double LabelWidth = 84.0;
 
     private readonly ThemeEditorHost _host;
     private readonly Dictionary<string, object> _starts = new(StringComparer.Ordinal);
@@ -355,7 +355,8 @@ public sealed class ThemeEditorPanel : IEditorPanel
                 Height = t.Size.FieldRow,
                 FlexDirection = FlexDirection.Row,
                 AlignItems = AlignItems.Center,
-                Padding = new Edges(0.0, t.Size.Pad.Panel + 20.0, 0.0, t.Size.Pad.Panel),
+                Gap = t.Size.Gap.Inline,
+                Padding = new Edges(0.0, t.Size.Pad.Panel + EditorFields.ResetGap + EditorFields.ResetSlot, 0.0, t.Size.Pad.Panel),
             },
             Children =
             [
@@ -513,7 +514,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
                 "builtin-note",
                 msg.Get(I18nKeys.ThemeEditorBuiltinNote),
                 t.Color.Text.Tertiary,
-                new Edges(0.0, t.Size.Pad.Panel, 4.0, t.Size.Pad.Panel + LabelWidth)));
+                new Edges(0.0, t.Size.Pad.Panel, 4.0, t.Size.Pad.Panel + LabelWidth + t.Size.Gap.Inline)));
         }
 
         bodyChildren.Add(Heading(t, "seeds", msg.Get(I18nKeys.ThemeEditorSeeds)));

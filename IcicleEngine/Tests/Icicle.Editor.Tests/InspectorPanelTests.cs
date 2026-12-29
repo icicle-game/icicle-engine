@@ -11,6 +11,7 @@ using Icicle.Editor.Palette;
 using Icicle.Editor.Selection;
 using Icicle.Render;
 using Icicle.Render.Materials;
+using Icicle.Text;
 using Icicle.UI;
 using Icicle.UI.Tokens;
 using Xunit;
@@ -283,6 +284,8 @@ public sealed class InspectorPanelTests
     private static readonly PluginDefinition Game = new("game", register:
     [
         ComponentDefinition.Define("game.CustomComp", ComponentSchema.Create(("myCustomProp", FieldSchema.F32))),
+        ComponentDefinition.Define("game.LabelComp", ComponentSchema.Create(("a", FieldSchema.F32), ("speed", FieldSchema.F32))),
+        ComponentDefinition.Define("game.LongComp", ComponentSchema.Create(("howFastTheWaterRisesInTheCave", FieldSchema.F32))),
         ComponentDefinition.Define("game.OtherComp", ComponentSchema.Create(("count", FieldSchema.I32))),
     ]);
 
@@ -294,13 +297,16 @@ public sealed class InspectorPanelTests
         public RealAppRig App { get; }
         public InspectorPanel Panel { get; }
         public string? Asset { get; set; }
+        /// <summary>What the Editor measures its text with, once a test lays text out.</summary>
+        public TextEngine? Text { get; set; }
 
         private Rig(Dictionary<string, string> files, PluginRef[] plugins)
         {
             App = new RealAppRig(files, plugins);
             Panel = new InspectorPanel(new InspectorPanelOptions(
                 App.Main, App.Assets, () => App.Play.Shown, () => App.Selection.Current, () => Asset,
-                new EditorFields(new FieldsOptions(() => Panel!.Invalidate(), () => App.Surface, LabelPercent: 38.0, MinLabelWidth: 108.0, MaxLabelWidth: 168.0)),
+                new EditorFields(new FieldsOptions(() => Panel!.Invalidate(), () => App.Surface, LabelPercent: 42.0, MinLabelWidth: 108.0, MaxLabelWidth: 168.0,
+                    Measure: text => Text is null ? null : UiText.LayoutUiText(Text, text, null).MaxContentWidth)),
                 App.Menus, () => App.Surface, () => { }, () => App.Now,
                 new CorePanelTestHarness.MemoryPreferences(), _ => "main.scene"));
         }
@@ -352,7 +358,7 @@ public sealed class InspectorPanelTests
         public bool Overridden(string component) => FindNodeByKey(Card(component)!, "head")!.Style!.Border is not null;
 
         public bool IntensityIsReadOnly =>
-            FindNodeByKey(Card("icicle.PointLight")!, "icicle.PointLight/intensity")!.Children![1].States?.Disabled == true;
+            FindNodeByKey(Card("icicle.PointLight")!, "icicle.PointLight/intensity")!.Children![1].Children![0].States?.Disabled == true;
 
         /// <summary>The first node with a key in a row of the Panel, or in what the row opened.</summary>
         public LaidOutUiNode? InRow(string row, string key) =>
@@ -594,7 +600,7 @@ public sealed class InspectorPanelTests
         var receipt = Assert.Single(app.Services.Receipts);
         Assert.Equal(("已复制 点光源", "Copied Point Light"), (receipt(MessageCatalog.ZhCn), receipt(MessageCatalog.EnUs)));
 
-        app.Surface!.Focus(app.Tree.PaintList.First(static n => n.Id.EndsWith("/icicle.PointLight/range/icicle.PointLight/range", StringComparison.Ordinal)).Id);
+        app.Surface!.Focus(app.Tree.PaintList.First(static n => n.Id.EndsWith("/icicle.PointLight/range/control/icicle.PointLight/range", StringComparison.Ordinal)).Id);
         app.Key("ArrowUp");
         await app.SettleAsync();
         var undo = app.Undo.UndoLabel!;
@@ -624,12 +630,11 @@ public sealed class InspectorPanelTests
         Assert.Equal("透明模式", Label(rig.In(MessageCatalog.ZhCn), $"{path}/renderState/alphaMode"));
     }
 
-    [Fact]
-    public async Task TheLabelsTakeAShareOfTheWidthWithoutABuild()
+    /// <summary>The Panel in a tree of its own, with real text, laid out at a width without building it again.</summary>
+    private static async Task<Func<double, UiTree>> LaidOutAsync(Rig rig)
     {
-        await using var rig = await Rig.StartAsync();
-        await rig.App.SpawnAsync("e1", new JsonObject { ["game.CustomComp"] = new JsonObject() });
-        await rig.SelectAsync("e1");
+        rig.Text = await TextEngine.LoadAsync();
+        rig.Panel.Invalidate();
         var (tokens, panel) = (CorePanelTestHarness.DefaultTokens(), rig.Panel);
         var tree = new UiTree(
             ui => new UiNode
@@ -638,24 +643,95 @@ public sealed class InspectorPanelTests
                 Style = new UiStyle { Width = DimensionValue.Percent(100), Height = DimensionValue.Percent(100), FlexDirection = FlexDirection.Column },
                 Children =
                 [
-                    ui.Memo("panel:inspector", [tokens, panel.Version], () => panel.Build(new BuildContext(tokens, MessageCatalog.ZhCn, id => new UiTooltip(id), ui))),
+                    ui.Memo("panel:inspector", [tokens, panel.Version], () => panel.Build(new BuildContext(tokens, MessageCatalog.EnUs, id => new UiTooltip(id), ui))),
                 ],
             },
-            width: 240,
-            height: 400) { CheckBoundaries = true };
-
-        double MeasureAt(double width)
+            height: 900) { CheckBoundaries = true };
+        return width =>
         {
             tree.Width = width;
             tree.Invalidate();
             tree.Build();
-            tree.Layout();
-            return tree.FindKey("label")!.Width;
+            tree.Layout(rig.Text);
+            return tree;
+        };
+    }
+
+    [Fact]
+    public async Task TheFieldsOfACardStartRightAfterItsWidestLabel()
+    {
+        await using var rig = await Rig.StartAsync();
+        await rig.App.SpawnAsync("e1", new JsonObject { ["game.LabelComp"] = new JsonObject(), ["icicle.Transform"] = new JsonObject() });
+        await rig.SelectAsync("e1");
+        var layout = await LaidOutAsync(rig);
+
+        double Label(double width, string row) => layout(width).PaintList.Single(n => n.Id.EndsWith($"/{row}/label", StringComparison.Ordinal)).Width;
+
+        foreach (var width in new[] { 300.0, 380.0, 600.0 })
+        {
+            // Both cards have short labels, so their fields line up.
+            Assert.Equal(64.0, Label(width, "game.LabelComp/a"));
+            Assert.Equal(64.0, Label(width, "game.LabelComp/speed"));
+            Assert.Equal(64.0, Label(width, "icicle.Transform/translation"));
+        }
+    }
+
+    [Fact]
+    public async Task ALongLabelTakesNoMoreThanItsShareOfTheWidth()
+    {
+        await using var rig = await Rig.StartAsync();
+        await rig.App.SpawnAsync("e1", new JsonObject { ["game.LongComp"] = new JsonObject() });
+        await rig.SelectAsync("e1");
+        var layout = await LaidOutAsync(rig);
+
+        double Label(double width) => layout(width).FindKey("label")!.Width;
+
+        Assert.Equal(108.0, Label(240.0), 1);
+        Assert.Equal(142.0, Label(360.0), 1);
+        Assert.Equal(168.0, Label(520.0), 1);
+    }
+
+    [Fact]
+    public async Task EveryNumberOfATransformIsShownInFull()
+    {
+        await using var rig = await Rig.StartAsync();
+        await rig.SelectAsync(await SpawnedAsync("near", 0.625, -12.345, 1.5));
+        var layout = await LaidOutAsync(rig);
+
+        async Task<string> SpawnedAsync(string id, params double[] at)
+        {
+            await rig.App.SpawnAsync(id, new JsonObject
+            {
+                ["icicle.Transform"] = new JsonObject
+                {
+                    ["translation"] = new JsonArray([.. at.Select(v => (JsonNode)v)]),
+                    ["rotation"] = new JsonArray(0.1, 0.7, 0.1, 0.7),
+                    ["scale"] = new JsonArray(1.125, 1, 1),
+                },
+            });
+            return id;
         }
 
-        Assert.Equal(108.0, MeasureAt(240.0), 1);
-        Assert.Equal(129.2, MeasureAt(360.0), 1);
-        Assert.Equal(168.0, MeasureAt(520.0), 1);
+        // Whether the numbers of a row are beside its label.
+        bool ShowsAll(double width, string row)
+        {
+            var tree = layout(width);
+            var numbers = tree.PaintList.Where(n => n.Id.Contains("/icicle.Transform/", StringComparison.Ordinal) && n.Id.EndsWith("/value", StringComparison.Ordinal)).ToArray();
+            Assert.Equal(9, numbers.Length);
+            Assert.Empty(numbers.Select(tree.CutText).OfType<UiTooltip>().Select(cut => $"{cut.Title} at {width}"));
+            Assert.All(numbers, n => Assert.True(n.X + n.Width < width));
+            LaidOutUiNode At(string key) => tree.PaintList.Single(n => n.Id.EndsWith($"/icicle.Transform/{row}/{key}", StringComparison.Ordinal));
+            return At("control").Y < At("label").Y + At("label").Height;
+        }
+
+        Assert.True(ShowsAll(320.0, "translation"));
+        Assert.True(ShowsAll(380.0, "translation"));
+        await rig.SelectAsync(await SpawnedAsync("far", -1234.567, 0.625, 98765.432));
+        Assert.False(ShowsAll(260.0, "translation"));
+        Assert.False(ShowsAll(300.0, "translation"));
+        Assert.False(ShowsAll(320.0, "translation"));
+        Assert.True(ShowsAll(320.0, "scale"));
+        Assert.True(ShowsAll(600.0, "translation"));
     }
 
     [Fact]
@@ -670,7 +746,7 @@ public sealed class InspectorPanelTests
         {
             var panel = rig.App.Tree.FindKey(PanelIds.Inspector)!;
             var (label, reset) = (rig.InRow(row, "label")!, rig.InRow(row, "reset")!);
-            Assert.Equal((12.0, 8.0), (label.X - panel.X, panel.X + panel.Width - (reset.X + reset.Width)));
+            Assert.Equal((12.0, 10.0), (label.X - panel.X, panel.X + panel.Width - (reset.X + reset.Width)));
         }
 
         AssertClear("icicle.PointLight/intensity");

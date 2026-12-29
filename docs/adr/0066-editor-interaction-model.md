@@ -383,10 +383,11 @@ ADR-0062 定了出现与消失的机制，ADR-0063 定了三行文案。行为�
 - **编辑与提交**：Enter 提交；Tab / Shift+Tab 提交并移动；点别处提交；Esc 还原。无法求值时字段内描边变 `status.danger`，下方一行 `type.caption` `status.danger` 的错误文字（ADR-0063 的"发生了什么"，例如 "Unexpected “)” at 5"），Enter 被拦下；带着非法值失焦则还原，状态栏回执 "Reverted Position X"。文本、颜色文本、Inspector 里的名称与列表里的改名是同一套规则（`UiTextInput.OnCommit`）：草稿只在编辑期间存在，没改过就不写；换选或字段消失时提交给原来的 Entity；颜色文本的非法值只描边，没有错误文字。
 - **表达式**：数字（`1e-3`、`.5`）、`+ − * / % ^`、一元负号、括号、常量 `pi`、`tau`，函数 `sqrt abs min max round floor ceil`；开头为 `+=`、`-=`、`*=`、`/=` 时相对当前值运算；可带与字段单位同量纲的后缀并换算：长度 `m` `cm` `mm` `km`，角度 `°` `deg` `rad`。全角数字与符号先做 NFKC 归一。自写递归下降解析，不用 `eval`。返回 `{value} | {error, at}`。
 - **多选混合值**：显示 `—`；从混合值拖改时每个 Entity 按同一增量相对于各自的起始值变化；键入的值写给全部；`+=` 一类对每个各自相对。任一个与默认值不同就显示重置箭头。
-- **重置为默认**：行右端预留 16 的槽（布局不跳），值与默认值不同时显示 `reset` 图标按钮（Lucide `rotate-ccw`，ADR-0065）（`text.tertiary`，悬停 `text.secondary`），Tooltip "Reset to Default" + 描述行给出默认值；默认值取 schema 的 `default`，没有就是类型的零值。也在字段右键菜单里（`inspector.reset-value`）。
+- **标签列**：宽度取同一张卡片里最长的标签（按加粗算，改值时不跳），按 32 分档、至少 64，所以多数卡片的字段对齐而又紧跟标签；最多占 42%，再长的标签截断并给 Tooltip。
+- **重置为默认**：行右端预留 16 的槽（布局不跳），与卡片标题的 `⋯` 上下对齐，值与默认值不同时显示 `reset` 图标按钮（Lucide `rotate-ccw`，ADR-0065）（`text.tertiary`，悬停 `text.secondary`），Tooltip "Reset to Default" + 描述行给出默认值；默认值取 schema 的 `default`，没有就是类型的零值。也在字段右键菜单里（`inspector.reset-value`）。
 - **不做**：滚轮改值（滚轮永远滚动 Panel，避免滚过时误改）；Houdini 的中键数值阶梯；Blender 的竖拖多字段同时编辑。
 
-**向量字段**：2 / 3 / 4 个分量排在一行，分量间隔 4、等宽，每个分量最窄 56，放不下时整行的标签移到字段上方一行。每个分量内左侧是轴字母 X / Y / Z（`axis.x` / `axis.y` / `axis.z`，W 用 `text.tertiary`，`type.bodyStrong`），轴字母就是该分量的拖改把手。行标签拖改时所有分量以同一增量变化。`icicle.Transform` 的 scale 行在标签列的右端多一个 16 的比例锁开关（开启时改一个分量，其余按同比例变化），开关状态是 User Preference `inspector.scaleLock`。放在标签列而不是重置槽左侧：后者会让 scale 行的分量比上下两行窄 20、X / Y / Z 列对不齐，320 宽的 Inspector 里还会把分量压到 56 以下（外壳原型实测）。颜色字段（`x-icicle.color`）不是向量字段，是色块加 Popover。
+**向量字段**：2 / 3 / 4 个分量排在一行，分量间隔 4、等宽。数字从不截断：每个分量至少留出 `-12.345` 的宽度，数字更长时留它自己的宽度；放不下时整行的标签移到字段上方一行，仍放不下就折行。轴用框左缘 3 px 的竖条表示（`axis.x` / `axis.y` / `axis.z`，W 用 `text.tertiary`），与资产字段的竖条是同一个；字母只在无障碍名称里，`m` 这样的单位只在标签的 Tooltip 里，`°` 与 `%` 留在数字后面。行标签拖改时所有分量以同一增量变化。`icicle.Transform` 的 scale 行在标签列的右端多一个 16 的比例锁开关（开启时改一个分量，其余按同比例变化），开关状态是 User Preference `inspector.scaleLock`。放在标签列而不是重置槽左侧：后者会让 scale 行的分量比上下两行窄 20、X / Y / Z 列对不齐，320 宽的 Inspector 里还会把分量压到放不下数字（外壳原型实测）。颜色字段（`x-icicle.color`）不是向量字段，是色块加 Popover。
 
 ## 选择
 

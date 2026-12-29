@@ -69,9 +69,9 @@ public sealed class InlineEditTests
 
         private string Path => kind switch
         {
-            "text" => "test.Card/title/input",
-            "colour" => "test.Card/tint/color/text",
-            "number" => "test.Card/count/test.Card/count",
+            "text" => "test.Card/title/control/input",
+            "colour" => "test.Card/tint/control/color/text",
+            "number" => "test.Card/count/control/test.Card/count",
             "name" => "inspector-head/name",
             _ => "hierarchy-tree-rename",
         };
@@ -287,7 +287,7 @@ public sealed class InlineEditTests
     {
         await using var rig = await Rig.StartAsync("number");
         rig.App.Click("elsewhere");
-        rig.App.Surface!.Focus(rig.App.Tree.PaintList.First(static n => n.Id.EndsWith("/test.Card/count/test.Card/count", StringComparison.Ordinal)).Id);
+        rig.App.Surface!.Focus(rig.App.Tree.PaintList.First(static n => n.Id.EndsWith("/test.Card/count/control/test.Card/count", StringComparison.Ordinal)).Id);
         rig.App.Key("ArrowUp");
         await rig.App.SettleAsync();
         Assert.Equal("6", await rig.WrittenAsync());

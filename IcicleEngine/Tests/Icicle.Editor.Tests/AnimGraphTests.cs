@@ -802,7 +802,7 @@ public sealed class AnimGraphTests
                 Assert.NotNull(rig.Apps.Tree.FindLayout(spec.Anchor!));
                 return (true, Assert.Single(spec.Items, i => i.Value == choice).Value);
             };
-            rig.Apps.Click(rig.Apps.Tree.PaintList.Single(static n => n.Id.EndsWith("/ag/state/0/run/clip/asset", StringComparison.Ordinal)).Id);
+            rig.Apps.Click(rig.Apps.Tree.PaintList.Single(static n => n.Id.EndsWith("/ag/state/0/run/clip/control/asset", StringComparison.Ordinal)).Id);
             await rig.Apps.UntilAsync(() => rig.Graph().States[1].Clip == makes);
         }
         await PickAsync(clip, clip);
@@ -823,7 +823,7 @@ public sealed class AnimGraphTests
         void Paste(string text) => rig.Apps.Run(() =>
         {
             rig.Apps.Surface!.Copy(text);
-            rig.Apps.Surface.Focus(rig.Apps.Tree.PaintList.Single(static n => n.Id.EndsWith("/ag/state/0/run/clip/asset", StringComparison.Ordinal)).Id);
+            rig.Apps.Surface.Focus(rig.Apps.Tree.PaintList.Single(static n => n.Id.EndsWith("/ag/state/0/run/clip/control/asset", StringComparison.Ordinal)).Id);
         });
 
         Paste("anims/nothing.anim");

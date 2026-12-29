@@ -387,7 +387,8 @@ public static class EditorPlugin
                 },
                 Surface: () => _ui,
                 Reverted: TellReverted,
-                LabelPercent: 38.0,
+                Measure: MeasureText,
+                LabelPercent: 42.0,
                 MinLabelWidth: 108.0,
                 MaxLabelWidth: 168.0));
 
@@ -425,7 +426,10 @@ public static class EditorPlugin
                     RebuildShell();
                 },
                 Surface: () => _ui,
-                Reverted: TellReverted));
+                Reverted: TellReverted,
+                Measure: MeasureText,
+                LabelWidth: ThemeEditorPanel.LabelWidth,
+                PadSides: true));
             _themeEditor = new ThemeEditorPanel(new ThemeEditorHost(
                 Fields: themeFields,
                 Theme: () => _appearance.Theme,
@@ -448,7 +452,9 @@ public static class EditorPlugin
                         RebuildShell();
                     },
                     Surface: () => _ui,
-                    Reverted: TellReverted)),
+                    Reverted: TellReverted,
+                    Measure: MeasureText,
+                    PadSides: true)),
                 Menus: _menus,
                 Surface: () => _ui,
                 Run: (id, source) => _pump.TrackOnPump(_registry.RunAsync(id, null, source, interactive: true), $"cmd:{id}"),
@@ -471,7 +477,8 @@ public static class EditorPlugin
                         RebuildShell();
                     },
                     Surface: () => _ui,
-                    Reverted: TellReverted)),
+                    Reverted: TellReverted,
+                    Measure: MeasureText)),
                 Menus: _menus,
                 Surface: () => _ui,
                 Run: (id, source) => _pump.TrackOnPump(_registry.RunAsync(id, null, source, interactive: true), $"cmd:{id}"),
@@ -1276,9 +1283,7 @@ public static class EditorPlugin
                 CodeError: _code.LastError);
 
             var engine = _runtime?.Atlas.Engine;
-            Func<UiText, double>? measure = engine is not null && tree.Width > 0.0
-                ? text => UiText.LayoutUiText(engine, text, null, locale).MaxContentWidth
-                : null;
+            Func<UiText, double>? measure = engine is not null && tree.Width > 0.0 ? text => MeasureText(text)!.Value : null;
             var statusFit = measure is not null ? new StatusBarFit(tree.Width, measure) : null;
 
             var start = OnStart();
@@ -1442,6 +1447,9 @@ public static class EditorPlugin
             _play.Configure(settings);
             _panels.Configure(settings);
         }
+
+        private double? MeasureText(UiText text) =>
+            _runtime?.Atlas.Engine is { } engine ? UiText.LayoutUiText(engine, text, null, _appearance.Locale).MaxContentWidth : null;
 
         private void TellReverted(string field) =>
             SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field)));

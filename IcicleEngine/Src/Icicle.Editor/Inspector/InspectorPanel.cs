@@ -1724,7 +1724,7 @@ public sealed partial class InspectorPanel : IEditorPanel
             {
                 Key = "items",
                 Style = new UiStyle { FlexDirection = FlexDirection.Column, Padding = new Edges(0.0, 0.0, 0.0, t.Size.Indent) },
-                Children = items.Select(it => BuildFieldNode(ctx, it, owner, [.. path, it.Key], readOnly)).ToArray(),
+                Children = _options.Fields.FitLabels(t, items.Select(it => BuildFieldNode(ctx, it, owner, [.. path, it.Key], readOnly)).ToArray()),
             });
         }
         return new UiNode { Key = key, Style = new UiStyle { FlexDirection = FlexDirection.Column }, Children = kids };
@@ -1895,13 +1895,13 @@ public sealed partial class InspectorPanel : IEditorPanel
                     FlexDirection = FlexDirection.Row,
                     AlignItems = AlignItems.Center,
                     Gap = 4.0,
-                    Padding = Edges.Symmetric(0.0, 4.0),
+                    Padding = new Edges(0.0, 0.0, 0.0, 4.0),
                 },
                 OnRightClick = menu is not null ? e => _options.Menus.Context(menu, e.X, e.Y, e.Keyboard) : null,
                 Children = headKids,
             },
         };
-        if (open) children.Add(Body(body()));
+        if (open) children.Add(Body(t, body()));
         return new UiNode
         {
             Key = $"card-{id}",
@@ -2376,7 +2376,7 @@ public sealed partial class InspectorPanel : IEditorPanel
         {
             Key = $"asset-{path}",
             Style = new UiStyle { FlexDirection = FlexDirection.Column, Padding = new Edges(0.0, 0.0, 8.0, 0.0) },
-            Children = [Body(children)],
+            Children = [Body(ctx.Tokens, children)],
         };
     }
 
@@ -2593,12 +2593,12 @@ public sealed partial class InspectorPanel : IEditorPanel
         Text = new UiText(content, EditorControls.TextStyleOf(ctx.Tokens.Type.Caption), Verbatim: verbatim),
     };
 
-    /// <summary>Rows between the edges of the Panel, in line with its header.</summary>
-    private static UiNode Body(IReadOnlyList<UiNode> rows) => new()
+    /// <summary>Rows between the edges of the Panel, in line with the card heads: what resets a field is below what opens the menu of the card.</summary>
+    private UiNode Body(DesignTokens t, IReadOnlyList<UiNode> rows) => new()
     {
         Key = "body",
-        Style = new UiStyle { FlexDirection = FlexDirection.Column, Padding = new Edges(0.0, 8.0, 0.0, 12.0) },
-        Children = rows,
+        Style = new UiStyle { FlexDirection = FlexDirection.Column, Padding = new Edges(0.0, 10.0, 0.0, 12.0) },
+        Children = _options.Fields.FitLabels(t, rows),
     };
 
     private static UiNode Row(UiNode node) => new() { Key = $"{node.Key}-row", Children = [node] };

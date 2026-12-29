@@ -191,7 +191,9 @@ public sealed record FieldsOptions(
     Action<string>? Reverted = null,
     double? LabelPercent = null,
     double? MinLabelWidth = null,
-    double? MaxLabelWidth = null);
+    double? MaxLabelWidth = null,
+    Func<UiText, double?>? Measure = null,
+    bool PadSides = false);
 
 /// <summary>
 /// Full suite of Inspector property field widgets (Bool/Checkbox/Toggle, Int, Float/Number, String/Text,
@@ -201,7 +203,14 @@ public sealed record FieldsOptions(
 public sealed class EditorFields
 {
     private const string Dash = "—";
-    private const double ResetSlot = 16.0;
+    // A vector keeps room for this in every component, so its row does not move at each digit that is typed or dragged.
+    private const string UsualNumber = "-12.345";
+    private const double VectorGap = 4.0;
+    internal const double ResetSlot = 16.0;
+    private const double LabelExtra = 16.0;
+    private const double LabelGap = 4.0;
+    private const double LabelStep = 32.0;
+    internal const double ResetGap = 6.0;
     private const double StripeWidth = 3.0;
     private const double ColorPopoverWidth = 300.0;
     private static readonly string[] DefaultAxes = ["X", "Y", "Z", "W"];
@@ -304,7 +313,7 @@ public sealed class EditorFields
         var disabled = spec.Disabled is not null;
         var modified = !spec.Value.IsMixed && spec.DefaultValue.HasValue &&
             Math.Abs(spec.Value.Value - spec.DefaultValue.Value) > 1e-6;
-        var control = BuildNumberCell(ctx, spec.Key, spec.Label, spec.Value, nspec, disabled, spec.Disabled, axisLabel: null, axisColor: null, spec.OnEdit);
+        var control = BuildNumberCell(ctx, spec.Key, spec.Label, spec.Value, nspec, disabled, spec.Disabled, axisColor: null, spec.OnEdit);
         return FieldRow(ctx, spec.Key, spec.Label, control, modified && !disabled,
             spec.DefaultValue is { } d ? () => spec.OnEdit(new FieldEdit<double>(FieldPhase.Set, _ => d)) : null,
             spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
@@ -323,7 +332,7 @@ public sealed class EditorFields
         var disabled = spec.Disabled is not null;
         var count = spec.Values.Count;
         var axes = spec.Axes ?? DefaultAxes;
-        UiColor? AxisColor(int i) => i switch
+        UiColor AxisColor(int i) => i switch
         {
             0 => t.Color.Axis.X,
             1 => t.Color.Axis.Y,
@@ -348,7 +357,6 @@ public sealed class EditorFields
                 nspec,
                 disabled,
                 spec.Disabled,
-                axName,
                 AxisColor(i),
                 compEdit =>
                 {
@@ -379,20 +387,27 @@ public sealed class EditorFields
                 Icon: lk.On ? IconName.Link : IconName.Unlink,
                 Tooltip: new UiTooltip(ctx.Messages.Get(I18nKeys.FieldsLockProportions)),
                 On: lk.On,
-                Size: 16,
+                Size: LabelExtra,
                 Glyph: t.Size.IconXs,
                 OnClick: _ => lk.OnToggle()))
             : null;
 
+        double WidthOf(string number) => MeasureText(new UiText(number, EditorControls.TextStyleOf(t.Type.Body, ["tnum"]), Verbatim: true));
+        var widest = spec.Values.Select(v => WidthOf(Shown(v, nspec, axis: true))).Append(WidthOf(UsualNumber)).Max();
+        var cellWidth = Math.Ceiling(widest) + StripeWidth + AxisPadding.Left + AxisPadding.Right;
+        var labelTooltip = nspec.Unit is { } unit && !IsSuffix(unit) && spec.LabelTooltip is { } tip
+            ? tip with { Data = [.. tip.Data ?? [], unit] }
+            : spec.LabelTooltip;
         var rowControl = new UiNode
         {
             Key = "vec",
-            Style = new UiStyle { FlexDirection = FlexDirection.Row, FlexGrow = 1, MinWidth = 0, Gap = 4.0 },
-            Children = cells,
+            Style = new UiStyle { FlexDirection = FlexDirection.Row, FlexWrap = FlexWrap.Wrap, FlexGrow = 1, FlexBasis = 0, MinWidth = 0, Gap = VectorGap },
+            Children = cells.Select(cell => cell with { Style = cell.Style! with { FlexBasis = cellWidth } }).ToArray(),
         };
         return FieldRow(ctx, spec.Key, spec.Label, rowControl, modified && !disabled,
             spec.DefaultValue is { } d ? () => spec.OnEdit(new FieldEdit<double[]>(FieldPhase.Set, _ => (double[])d.Clone())) : null,
-            spec.Disabled, labelExtra, spec.LabelTooltip, spec.LabelVerbatim);
+            spec.Disabled, labelExtra, labelTooltip, spec.LabelVerbatim,
+            controlWidth: count * (cellWidth + VectorGap) - VectorGap);
     }
 
     /// <summary>Edits a unit quaternion <c>[x, y, z, w]</c> via XYZ Euler angles in degrees.</summary>
@@ -690,7 +705,7 @@ public sealed class EditorFields
             ],
         };
 
-        var numCell = BuildNumberCell(ctx, $"{spec.Key}.num", spec.Label, spec.Value, nspec, disabled, spec.Disabled, null, null, spec.OnEdit) with
+        var numCell = BuildNumberCell(ctx, $"{spec.Key}.num", spec.Label, spec.Value, nspec, disabled, spec.Disabled, null, spec.OnEdit) with
         {
             Style = new UiStyle { Width = 56, FlexShrink = 0 },
         };
@@ -864,17 +879,7 @@ public sealed class EditorFields
 
         var kids = new List<UiNode>(4)
         {
-            new()
-            {
-                Key = "stripe",
-                Style = new UiStyle
-                {
-                    Width = StripeWidth,
-                    Height = DimensionValue.Percent(100),
-                    FlexShrink = 0,
-                    Background = missing ? t.Color.Status.Danger : spec.Look.Color,
-                },
-            },
+            Stripe("stripe", missing ? t.Color.Status.Danger : spec.Look.Color),
         };
         if (spec.Thumbnail is not null)
         {
@@ -1178,7 +1183,6 @@ public sealed class EditorFields
         NumberSpec spec,
         bool disabled,
         string? disabledReason,
-        string? axisLabel,
         UiColor? axisColor,
         Action<FieldEdit<double>> onEdit)
     {
@@ -1235,29 +1239,9 @@ public sealed class EditorFields
             };
         }
 
-        var shown = value.IsMixed
-            ? Dash
-            : spec.Unit is not null
-                ? $"{NumberFieldMath.FormatNumber(value.Value, spec)}{(spec.Unit is "°" or "%" ? string.Empty : " ")}{spec.Unit}"
-                : NumberFieldMath.FormatNumber(value.Value, spec);
-
+        var shown = Shown(value, spec, axis: axisColor is not null);
         var kids = new List<UiNode>(2);
-        if (axisLabel is not null)
-        {
-            kids.Add(new UiNode
-            {
-                Key = "axis",
-                Text = new UiText(axisLabel, EditorControls.TextStyleOf(t.Type.Caption), Verbatim: true),
-                Style = new UiStyle
-                {
-                    Width = 14,
-                    FlexShrink = 0,
-                    AlignItems = AlignItems.Center,
-                    JustifyContent = JustifyContent.Center,
-                    Color = disabled ? t.Color.Text.Disabled : axisColor ?? t.Color.Text.Tertiary,
-                },
-            });
-        }
+        if (axisColor is not null) kids.Add(Stripe("axis", disabled ? t.Color.Text.Disabled : axisColor.Value));
         kids.Add(new UiNode
         {
             Key = "value",
@@ -1266,6 +1250,7 @@ public sealed class EditorFields
             {
                 FlexGrow = 1,
                 MinWidth = 0,
+                Margin = axisColor is not null ? AxisPadding : null,
                 Color = disabled ? t.Color.Text.Disabled : value.IsMixed ? t.Color.Text.Tertiary : t.Color.Text.Primary,
             },
         });
@@ -1284,8 +1269,8 @@ public sealed class EditorFields
                 AlignItems = AlignItems.Center,
                 FlexGrow = 1,
                 MinWidth = 0,
-                Gap = 2.0,
-                Padding = new Edges(0, 6, 0, axisLabel is not null ? 2 : 6),
+                Overflow = axisColor is not null ? OverflowMode.Clip : null,
+                Padding = axisColor is not null ? null : Edges.Symmetric(0, 6),
                 Cursor = disabled ? "default" : "ew-resize",
             },
             Variants = disabled ? new UiVariants() : InputVariants(t, error: false),
@@ -1359,7 +1344,8 @@ public sealed class EditorFields
         string? disabledReason,
         UiNode? labelExtra = null,
         UiTooltip? labelTooltip = null,
-        bool labelVerbatim = false)
+        bool labelVerbatim = false,
+        double? controlWidth = null)
     {
         var t = ctx.Tokens;
         var labelKids = new List<UiNode>(2)
@@ -1392,9 +1378,14 @@ public sealed class EditorFields
             Style = new UiStyle
             {
                 FlexDirection = FlexDirection.Row,
+                // Without the room for its numbers a vector goes below its label.
+                FlexWrap = controlWidth is null ? null : FlexWrap.Wrap,
                 AlignItems = AlignItems.Center,
                 MinHeight = t.Size.FieldRow,
-                Gap = t.Size.Gap.Inline,
+                Padding = Edges.Symmetric(
+                    controlWidth is null ? 0.0 : (t.Size.FieldRow - t.Size.Control) / 2.0,
+                    _options.PadSides ? t.Size.Pad.Panel : 0.0),
+                Gap = new Gap(2.0, t.Size.Gap.Inline),
             },
             Children =
             [
@@ -1412,14 +1403,88 @@ public sealed class EditorFields
                         FlexShrink = 0,
                         FlexDirection = FlexDirection.Row,
                         AlignItems = AlignItems.Center,
-                        Gap = 4.0,
+                        Gap = LabelGap,
                     },
                     Children = labelKids,
                 },
-                control,
-                resetNode,
+                new UiNode
+                {
+                    Key = "control",
+                    Style = new UiStyle
+                    {
+                        FlexDirection = FlexDirection.Row,
+                        AlignItems = AlignItems.Center,
+                        JustifyContent = JustifyContent.SpaceBetween,
+                        FlexGrow = 1,
+                        FlexBasis = controlWidth is { } wanted ? wanted + ResetGap + ResetSlot : 0.0,
+                        MinWidth = 0,
+                        Gap = ResetGap,
+                    },
+                    Children = [control, resetNode],
+                },
             ],
         };
+    }
+
+    private static readonly Edges AxisPadding = new(0.0, 4.0, 0.0, 5.0);
+
+    /// <summary>The colored left edge of a box.</summary>
+    private static UiNode Stripe(string key, UiColor color) => new()
+    {
+        Key = key,
+        Style = new UiStyle { Width = StripeWidth, Height = DimensionValue.Percent(100), FlexShrink = 0, Background = color },
+    };
+
+    /// <summary>Whether a unit is written right after the number.</summary>
+    private static bool IsSuffix(string unit) => unit is "°" or "%";
+
+    /// <summary>A number as its box shows it. Beside an axis a longer unit is left to the tooltip of the label.</summary>
+    private static string Shown(FieldValue<double> value, NumberSpec spec, bool axis)
+    {
+        if (value.IsMixed) return Dash;
+        var number = NumberFieldMath.FormatNumber(value.Value, spec);
+        return spec.Unit is not { } unit ? number : IsSuffix(unit) ? number + unit : axis ? number : $"{number} {unit}";
+    }
+
+    // shortcut: without a text engine, which is only so where nothing is drawn, a character counts as 8 px.
+    private double MeasureText(UiText text) => _options.Measure?.Invoke(text) ?? text.PlainText.Length * 8.0;
+
+    /// <summary>
+    /// Rows whose labels are no wider than the widest of them needs, so that the fields start right after it. The widths
+    /// go in steps, so that the fields of most groups line up.
+    /// </summary>
+    public IReadOnlyList<UiNode> FitLabels(DesignTokens t, IReadOnlyList<UiNode> rows)
+    {
+        ArgumentNullException.ThrowIfNull(t);
+        ArgumentNullException.ThrowIfNull(rows);
+        static UiNode? LabelOf(UiNode row) => row.Children is [{ Key: "label" } label, ..] ? label : null;
+
+        // As if every value was changed, or the fields would move when the first one is.
+        var strong = EditorControls.TextStyleOf(t.Type.BodyStrong);
+        var widest = 2.0 * LabelStep;
+        foreach (var row in rows)
+        {
+            if (LabelOf(row)?.Children is not [{ Text: { } text }, ..] parts) continue;
+            widest = Math.Max(widest, MeasureText(text with { Style = strong }) + (parts.Count - 1) * (LabelExtra + LabelGap));
+        }
+        widest = Math.Ceiling(widest / LabelStep) * LabelStep;
+        return rows.Select(row => LabelOf(row) is { } label
+            ? row with
+            {
+                Children =
+                [
+                    label with
+                    {
+                        Style = label.Style! with
+                        {
+                            MinWidth = Math.Min(widest, _options.MinLabelWidth ?? widest),
+                            MaxWidth = Math.Min(widest, _options.MaxLabelWidth ?? widest),
+                        },
+                    },
+                    .. row.Children!.Skip(1),
+                ],
+            }
+            : row).ToArray();
     }
 
     private static UiStyle InputBoxStyle(DesignTokens t, bool disabled, bool error) => new()
