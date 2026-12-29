@@ -654,8 +654,29 @@ public sealed class InspectorPanelTests
         }
 
         Assert.Equal(108.0, MeasureAt(240.0), 1);
-        Assert.Equal(136.8, MeasureAt(360.0), 1);
+        Assert.Equal(129.2, MeasureAt(360.0), 1);
         Assert.Equal(168.0, MeasureAt(520.0), 1);
+    }
+
+    [Fact]
+    public async Task TheRowsKeepClearOfBothEdgesOfThePanel()
+    {
+        const string material = "assets/wood.material";
+        await using var rig = await Rig.StartAsync(new() { [material] = "shadingModel = \"icicle.pbr@2\"\n[params]\nroughnessFactor = 0.4\n" });
+        await rig.App.SpawnAsync("e1", Light(12));
+        await rig.SelectAsync("e1");
+
+        void AssertClear(string row)
+        {
+            var panel = rig.App.Tree.FindKey(PanelIds.Inspector)!;
+            var (label, reset) = (rig.InRow(row, "label")!, rig.InRow(row, "reset")!);
+            Assert.Equal((12.0, 8.0), (label.X - panel.X, panel.X + panel.Width - (reset.X + reset.Width)));
+        }
+
+        AssertClear("icicle.PointLight/intensity");
+        rig.Asset = material;
+        await rig.App.UntilAsync(() => rig.InRow($"{material}/params/roughnessFactor", "reset") is not null);
+        AssertClear($"{material}/params/roughnessFactor");
     }
 
     [Fact]

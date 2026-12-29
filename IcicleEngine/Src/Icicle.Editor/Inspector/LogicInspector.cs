@@ -20,7 +20,7 @@ public sealed partial class InspectorPanel
     {
         var doc = _logic.At(path);
         if (doc.Doc is not { } graph)
-            return doc.Error is null ? [] : [Padded(Caption(ctx, "logic-error", doc.Error, verbatim: true))];
+            return doc.Error is null ? [] : [Row(Caption(ctx, "logic-error", doc.Error, verbatim: true))];
         if (!ReferenceEquals(graph, _previewGraph))
         {
             _previewGraph = graph;
@@ -44,9 +44,9 @@ public sealed partial class InspectorPanel
             })));
         }
 
-        nodes.Add(Padded(Caption(ctx, "logic-state",
+        nodes.Add(Row(Caption(ctx, "logic-state",
             $"{m.Get(I18nKeys.InspectorLogicScore)}  {_previewState.Score}    {m.Get(_previewState.Open ? I18nKeys.InspectorLogicOpen : I18nKeys.InspectorLogicClosed)}")));
-        nodes.Add(Padded(new UiNode
+        nodes.Add(Row(new UiNode
         {
             Key = "logic-preview",
             Style = new UiStyle { FlexDirection = FlexDirection.Row, Gap = 4, AlignItems = AlignItems.Center },
@@ -87,14 +87,14 @@ public sealed partial class InspectorPanel
                 source => Save(LogicEditor.Connect(graph, node.Id, pin, source)));
         }
         if (LogicEditor.CanRemove(graph, node.Id))
-            nodes.Add(Padded(EditorControls.Button(t, new ButtonSpec("logic-delete", m.Get(I18nKeys.InspectorLogicDelete),
+            nodes.Add(Row(EditorControls.Button(t, new ButtonSpec("logic-delete", m.Get(I18nKeys.InspectorLogicDelete),
                 _ => Save(LogicEditor.Remove(graph, node.Id)), Icon: IconName.Delete))));
         if (graph.Nodes.Count < LogicGraph.MaxNodes)
         {
             Choose("op", m.Get(I18nKeys.InspectorLogicOperation), _addOp.ToString(),
                 Enum.GetNames<LogicOp>().Select(name => new DropdownOption(name, name)),
                 value => { _addOp = Enum.Parse<LogicOp>(value); Invalidate(); });
-            nodes.Add(Padded(EditorControls.Button(t, new ButtonSpec("logic-add", m.Get(I18nKeys.InspectorLogicAdd), _ =>
+            nodes.Add(Row(EditorControls.Button(t, new ButtonSpec("logic-add", m.Get(I18nKeys.InspectorLogicAdd), _ =>
             {
                 var next = LogicEditor.Add(graph, _addOp);
                 _logicNode = next.Nodes[^1].Id;

@@ -19,7 +19,7 @@ public sealed partial class InspectorPanel
     {
         var doc = _tileMaps.At(path);
         if (doc.Doc is not { } map)
-            return doc.Error is null ? [] : [Padded(Caption(ctx, "tile-error", doc.Error, verbatim: true))];
+            return doc.Error is null ? [] : [Row(Caption(ctx, "tile-error", doc.Error, verbatim: true))];
         var t = ctx.Tokens;
         var m = ctx.Messages;
         var layer = Math.Min(_tileLayer, map.Layers.Count - 1);
@@ -27,7 +27,7 @@ public sealed partial class InspectorPanel
         var firstY = Math.Min(_tileY, map.Height - 1);
         var nodes = new List<UiNode>
         {
-            Padded(Caption(ctx, "bounds", $"{map.Width} × {map.Height}  {map.TileSetRef}", verbatim: true)),
+            Row(Caption(ctx, "bounds", $"{map.Width} × {map.Height}  {map.TileSetRef}", verbatim: true)),
             _options.Fields.Dropdown(ctx, new DropdownFieldSpec(
                 Key: path + "/layer", Label: m.Get(I18nKeys.InspectorTileLayer), Value: map.Layers[layer],
                 Options: map.Layers.Select(name => new DropdownOption(name, name)).ToArray(),
@@ -38,7 +38,7 @@ public sealed partial class InspectorPanel
                     if (_tileLayer < 0) _tileLayer = 0;
                     Invalidate();
                 })),
-            Padded(EditorControls.Segmented(t, new SegmentedSpec("tile-tool", m.Get(I18nKeys.InspectorTileBrush), _brush,
+            Row(EditorControls.Segmented(t, new SegmentedSpec("tile-tool", m.Get(I18nKeys.InspectorTileBrush), _brush,
                 [new("paint", m.Get(I18nKeys.InspectorTilePaint)), new("erase", m.Get(I18nKeys.InspectorTileErase)),
                     new("fill", m.Get(I18nKeys.InspectorTileFill))], value => { _brush = value; Invalidate(); }))),
         };
@@ -97,13 +97,13 @@ public sealed partial class InspectorPanel
                     OnClick = _ => Paint(x, y),
                 });
             }
-            nodes.Add(Padded(new UiNode
+            nodes.Add(Row(new UiNode
             {
                 Key = $"row-{row}", Children = cells,
                 Style = new UiStyle { FlexDirection = FlexDirection.Row, Gap = 2, Height = 28 },
             }));
         }
-        if (_overFillLimit) nodes.Add(Padded(Caption(ctx, "tile-limit", m.Get(I18nKeys.InspectorTileLimit))));
+        if (_overFillLimit) nodes.Add(Row(Caption(ctx, "tile-limit", m.Get(I18nKeys.InspectorTileLimit))));
         return nodes;
     }
 }

@@ -1698,7 +1698,6 @@ public sealed partial class InspectorPanel : IEditorPanel
                     FlexDirection = FlexDirection.Row,
                     AlignItems = AlignItems.Center,
                     Gap = 4.0,
-                    Padding = new Edges(0.0, t.Size.Pad.Panel, 0.0, t.Size.Pad.Panel - 4.0),
                     Color = t.Color.Text.Secondary,
                 },
                 Variants = new UiVariants { Hover = new UiPaintStyle { Color = t.Color.Text.Primary } },
@@ -1902,7 +1901,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                 Children = headKids,
             },
         };
-        if (open) children.AddRange(body());
+        if (open) children.Add(Body(body()));
         return new UiNode
         {
             Key = $"card-{id}",
@@ -2204,7 +2203,7 @@ public sealed partial class InspectorPanel : IEditorPanel
             {
                 FlexShrink = 0.0,
                 Height = MaterialFiles.PreviewSize + 16.0,
-                Margin = new Edges(4.0, 8.0, 4.0, 8.0),
+                Margin = Edges.Symmetric(4.0, 0.0),
                 Radius = t.Radius.Md,
                 Background = t.Color.Surface.App,
                 AlignItems = AlignItems.Center,
@@ -2231,7 +2230,7 @@ public sealed partial class InspectorPanel : IEditorPanel
         var docEntry = _materials.At(path);
         var doc = docEntry.Doc;
         if (doc is null)
-            return docEntry.Error is null ? [] : [Padded(Caption(ctx, "material-error", docEntry.Error, verbatim: true))];
+            return docEntry.Error is null ? [] : [Row(Caption(ctx, "material-error", docEntry.Error, verbatim: true))];
 
         var models = _materials.Models;
         static string ShortModel(string id)
@@ -2337,7 +2336,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                     {
                         FlexShrink = 0.0,
                         Height = MaterialFiles.PreviewSize + 16.0,
-                        Margin = new Edges(4.0, 8.0, 4.0, 8.0),
+                        Margin = Edges.Symmetric(4.0, 0.0),
                         Radius = ctx.Tokens.Radius.Md,
                         Background = ctx.Tokens.Color.Surface.App,
                         AlignItems = AlignItems.Center,
@@ -2360,24 +2359,24 @@ public sealed partial class InspectorPanel : IEditorPanel
                     _textureSize = (thumb, null);
                     EditorAsync.Track(ReadTextureSizeAsync($"{shownKind}:{path}", thumb), "inspector.texture_size");
                 }
-                if (_textureSize.Text is { } size) list.Add(Padded(Caption(ctx, "texture-size", size, verbatim: true)));
+                if (_textureSize.Text is { } size) list.Add(Row(Caption(ctx, "texture-size", size, verbatim: true)));
             }
             else
             {
-                list.Add(Padded(Caption(ctx, "nothing", ctx.Messages.Get(I18nKeys.InspectorNothingToEdit))));
+                list.Add(Row(Caption(ctx, "nothing", ctx.Messages.Get(I18nKeys.InspectorNothingToEdit))));
             }
             children = list;
         }
         else
         {
-            children = [Padded(Caption(ctx, "nothing", ctx.Messages.Get(I18nKeys.InspectorNothingToEdit)))];
+            children = [Row(Caption(ctx, "nothing", ctx.Messages.Get(I18nKeys.InspectorNothingToEdit)))];
         }
 
         return new UiNode
         {
             Key = $"asset-{path}",
             Style = new UiStyle { FlexDirection = FlexDirection.Column, Padding = new Edges(0.0, 0.0, 8.0, 0.0) },
-            Children = children,
+            Children = [Body(children)],
         };
     }
 
@@ -2594,12 +2593,15 @@ public sealed partial class InspectorPanel : IEditorPanel
         Text = new UiText(content, EditorControls.TextStyleOf(ctx.Tokens.Type.Caption), Verbatim: verbatim),
     };
 
-    private static UiNode Padded(UiNode node) => new()
+    /// <summary>Rows between the edges of the Panel, in line with its header.</summary>
+    private static UiNode Body(IReadOnlyList<UiNode> rows) => new()
     {
-        Key = $"{node.Key}-row",
-        Style = new UiStyle { Padding = Edges.Symmetric(0.0, 12.0) },
-        Children = [node],
+        Key = "body",
+        Style = new UiStyle { FlexDirection = FlexDirection.Column, Padding = new Edges(0.0, 8.0, 0.0, 12.0) },
+        Children = rows,
     };
+
+    private static UiNode Row(UiNode node) => new() { Key = $"{node.Key}-row", Children = [node] };
 
     private static JsonNode? GetIn(JsonNode? root, ReadOnlySpan<string> path)
     {

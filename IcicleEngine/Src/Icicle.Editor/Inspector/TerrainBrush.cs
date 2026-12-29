@@ -36,12 +36,12 @@ public sealed partial class InspectorPanel
     {
         var doc = _terrains.At(path);
         if (doc.Doc is not { } field)
-            return doc.Error is null ? [] : [Padded(Caption(ctx, "terrain-error", doc.Error, verbatim: true))];
+            return doc.Error is null ? [] : [Row(Caption(ctx, "terrain-error", doc.Error, verbatim: true))];
         var m = ctx.Messages;
         var t = ctx.Tokens;
         var nodes = new List<UiNode>
         {
-            Padded(EditorControls.Segmented(t, new SegmentedSpec("sculpt", m.Get(I18nKeys.InspectorTerrainBrush),
+            Row(EditorControls.Segmented(t, new SegmentedSpec("sculpt", m.Get(I18nKeys.InspectorTerrainBrush),
                 _lower ? "lower" : "raise",
                 [new("raise", m.Get(I18nKeys.InspectorRaiseHeight)), new("lower", m.Get(I18nKeys.InspectorLowerHeight))],
                 value => { _lower = value == "lower"; Invalidate(); }))),
@@ -89,7 +89,7 @@ public sealed partial class InspectorPanel
                         g => TerrainBrush.ApplyAsync(doc, g, x, z, _radius, _lower ? -_strength : _strength)), "inspector.terrain"),
                 });
             }
-            nodes.Add(Padded(new UiNode
+            nodes.Add(Row(new UiNode
             {
                 Key = $"sample-{row}", Children = cells,
                 Style = new UiStyle { FlexDirection = FlexDirection.Row, Gap = 1, Height = 25 },
