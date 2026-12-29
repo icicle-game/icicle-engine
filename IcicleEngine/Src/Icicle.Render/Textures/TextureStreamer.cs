@@ -75,6 +75,8 @@ public sealed class TextureStreamer
     private readonly ConcurrentQueue<(ViewFeedback View, IReadOnlyList<PlacedPages> Table, uint[]? Bits)> _read = new();
     private readonly List<Task> _loads = [];
     private readonly List<Loaded> _waiting = [];
+    // What to tell the log of at the next Tick: between Steps there is none.
+    private readonly List<string> _failures = [];
     private readonly List<(Entry Entry, TextureTile Tile)> _queue = [];
     private (Entry Entry, TexturePage Page)[]? _victims;
     private int _firstVictim;
@@ -139,6 +141,7 @@ public sealed class TextureStreamer
 
     internal void Remove(PagedTexture pages)
     {
+        _planned = false;
         if (!_entries.Remove(pages, out var entry)) return;
         entry.Gone = true;
         _order.Remove(entry);
@@ -148,19 +151,21 @@ public sealed class TextureStreamer
             _resident--;
             _freeableBytes -= pages.Cache.SlotBytes;
         }
-        _planned = false;
     }
 
-    /// <summary>Loads all of the Texture whether or not a View notes it, as something samples it that Views do not see.</summary>
-    public void KeepWhole(PagedTexture pages)
+    /// <summary>Whether to load all of the Texture whether or not a View notes it, as something samples it that Views do not see.</summary>
+    public void KeepWhole(PagedTexture pages, bool whole)
     {
-        if (pages.KeptWhole) return;
-        pages.KeptWhole = true;
+        if (pages.KeptWhole == whole) return;
+        pages.KeptWhole = whole;
         _planned = false;
     }
 
     /// <summary>Marks the Residency Budget as changed.</summary>
     internal void Replan() => _planned = false;
+
+    /// <summary>The number of the current frame.</summary>
+    internal int Frame => _frame;
 
     /// <summary>Once a frame, before Views are drawn: takes in what was read, mounts it, and asks for more.</summary>
     public void Tick(ISystemLogger? log = null)
@@ -171,14 +176,15 @@ public sealed class TextureStreamer
 
     /// <summary>
     /// The buffer, all zero, into which the passes of a View note the pages they sample, for a pass that is about to be
-    /// recorded; null when all pages fit or what the View noted before is still being read back.
+    /// recorded; null when all pages fit or what a View noted before is still being read back.
     /// </summary>
     public IGpuBuffer? FeedbackOf(string view, TextureTable table)
     {
         if (!Asks) return null;
         if (!_views.TryGetValue(view, out var feedback)) _views[view] = feedback = new ViewFeedback();
         feedback.LastDrawn = _frame;
-        if (feedback.Reading is not null || feedback.Recorded)
+        // All Views note in the same frames. Else each would find the other read back in the frame that it asked for, and ask for another one.
+        if (feedback.Recorded || _views.Values.Any(static other => other.Reading is not null))
         {
             // Whichever comes second, this or the end of the reading, asks for the frame that notes what is on screen now.
             feedback.DrawnSince = true;
@@ -217,10 +223,10 @@ public sealed class TextureStreamer
 
     /// <summary>
     /// Waits until everything wanted is held, loading as fast as it can, and returns whether another draw could show more: pages
-    /// came or went meanwhile, or a View was drawn while what it had noted before was still being read back.
+    /// came or went meanwhile, or a View was drawn, in frame <paramref name="since"/> or later, while pages were still being read back.
     /// <paramref name="between"/> runs what touches the pages between Steps.
     /// </summary>
-    internal async Task<bool> SettleAsync(Action<Action> between)
+    internal async Task<bool> SettleAsync(Action<Action> between, int since = 0)
     {
         var before = Changes;
         while (true)
@@ -231,7 +237,7 @@ public sealed class TextureStreamer
                 Advance(LoadsWhileWaiting, log: null);
                 pending = [.. _loads, .. _views.Values.Select(static view => view.Reading).OfType<Task>()];
             });
-            if (pending.Length == 0) return Changes != before || _views.Values.Any(static view => view.DrawnSince);
+            if (pending.Length == 0) return Changes != before || _views.Values.Any(view => view.DrawnSince && view.LastDrawn >= since);
             await Task.WhenAll(pending).ConfigureAwait(false);
         }
     }
@@ -316,7 +322,12 @@ public sealed class TextureStreamer
             loaded.Entry.Underway.Remove(loaded.Tile);
             loaded.Entry.Failed.Add(loaded.Tile);
             _planned = false;
-            log?.Error($"The part \"{loaded.Tile.ChunkIdOf(loaded.Entry.Texture.Tiles ?? "")}\" of a Texture could not be read, so a coarser one stays: {loaded.Error.Message}");
+            _failures.Add($"The part \"{loaded.Tile.ChunkIdOf(loaded.Entry.Texture.Tiles ?? "")}\" of a Texture could not be read, so a coarser one stays: {loaded.Error.Message}");
+        }
+        if (log is not null)
+        {
+            foreach (var failure in _failures) log.Error(failure);
+            _failures.Clear();
         }
         foreach (var (id, view) in _views)
         {

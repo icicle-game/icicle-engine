@@ -142,6 +142,7 @@ fn picked(position: vec4f) -> u32 {
     {
         var pipelines = state.Session.Pipelines;
         var pageRounds = 0;
+        var frame = 0;
         for (var attempt = 0; ; attempt++)
         {
             var settledBefore = new HashSet<string>(StringComparer.Ordinal);
@@ -154,6 +155,7 @@ fn picked(position: vec4f) -> u32 {
             {
                 ThrowIfLost(app, state);
                 draw();
+                frame = state.Pages.Streamer.Frame;
                 state.Pages.Streamer.OnSubmitted();
                 ThrowIfLost(app, state);
             });
@@ -173,7 +175,7 @@ fn picked(position: vec4f) -> u32 {
             }
             // What a cutout shows depends on its pages, so the next draw can want others; a scene whose Textures keep taking
             // each other's room is left as it is after a few rounds.
-            var settled = !await state.Pages.Streamer.SettleAsync(step => AsCall(app).BetweenSteps(step)).ConfigureAwait(false);
+            var settled = !await state.Pages.Streamer.SettleAsync(step => AsCall(app).BetweenSteps(step), frame).ConfigureAwait(false);
             if (settled || ++pageRounds == 8) return;
         }
     }

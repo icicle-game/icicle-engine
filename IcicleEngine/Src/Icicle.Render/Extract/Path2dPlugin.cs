@@ -55,7 +55,12 @@ public static class Path2dPlugin
                 });
                 var slotOf = residency.AddMaterialTable(path.Materials);
                 pool.TextureHandle = tex => residency.TextureHandleOf(tex);
-                pool.MaterialSlot = mat => mat == 0u ? 0u : (slotOf(mat) is int s ? (uint)s : NoSlot);
+                pool.MaterialSlot = mat =>
+                {
+                    if (mat == 0u) return 0u;
+                    residency.KeepTexturesOf(mat);
+                    return slotOf(mat) is int s ? (uint)s : NoSlot;
+                };
                 r.Own(Resource, path);
             }).ConfigureAwait(false);
         });

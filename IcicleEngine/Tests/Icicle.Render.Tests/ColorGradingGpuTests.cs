@@ -48,6 +48,7 @@ public sealed class ColorGradingGpuTests
         await using var stage = await StageAsync();
         await ShowsAsync(stage, new(0.36f, 0.18f, 0.09f), new(0.36f, 0.18f, 0.09f));
         await ShowsAsync(stage, new(0.36f, 0.18f, 0.09f), new(0.72f, 0.18f, 0.045f), ("gradeContrast", 2f));
+        await ShowsAsync(stage, new(0.5f, 0.1f, 0f), new(0.18f), ("gradeContrast", 0f));
         await ShowsAsync(stage, new(0.5f, 0.25f, 0.1f), new(0.29232f), ("gradeSaturation", 0f));
         await ShowsAsync(stage, new(0.5f, 0.25f, 0.1f), new(0.70768f, 0.20768f, 0f), ("gradeSaturation", 2f));
     }

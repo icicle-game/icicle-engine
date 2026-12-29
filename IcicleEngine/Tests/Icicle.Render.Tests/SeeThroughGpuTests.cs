@@ -90,6 +90,13 @@ public sealed class SeeThroughGpuTests
         // A body twice as big is twice as thick.
         stage.App.World.Insert(pane, CoreComponents.Transform.Init(("translation", new[] { 0f, 1f, 0f }), ("scale", new[] { 2f, 2f, 2f })));
         Is(0.25f, (await SeenAsync(stage, new(0f, 1f, 0f))).Y);
+
+        // A thin pane takes no light, however dark a body of it would be.
+        stage.App.World.Despawn(pane);
+        Pane(stage, new(0f, 1f, 0f), 1f, ("attenuationDistance", 0.001f), ("attenuationColor", new JsonArray(1f, 0.25f, 0f)), ("specularFactor", 0f));
+        var thin = await SeenAsync(stage, new(0f, 1f, 0f));
+        Is(1f, thin.Y);
+        Is(1f, thin.Z);
     }
 
     [Theory]

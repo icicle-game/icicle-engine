@@ -18,10 +18,11 @@ public sealed class CubeLutImporterTests
     [Fact]
     public async Task ACubeFileBecomesAColorLutWithRedChangingFastest()
     {
-        var lut = await ImportAsync("""
+        var lut = await ImportAsync("\uFEFF" + """
             # made by hand
             TITLE "Eight colors"
             LUT_3D_SIZE 2
+            LUT_3D_INPUT_RANGE 0.0 1.0
             DOMAIN_MIN 0.0 0.0 0.0
             DOMAIN_MAX 1.0 1.0 1.0
 
@@ -51,6 +52,8 @@ public sealed class CubeLutImporterTests
     [InlineData("LUT_3D_SIZE 2\n0 0 0\n1 1 1", "2 of 2³")]
     [InlineData("LUT_3D_SIZE 2\n0 0 0\n0 0 0\n0 0 0\n0 0 0\n0 0 0\n0 0 0\n0 0 0\n0 0 0\n0 0 0", "more than 2³")]
     [InlineData("LUT_3D_SIZE 2\nDOMAIN_MAX 2 2 2\n0 0 0", "from 0 to 1")]
+    [InlineData("LUT_3D_SIZE 2\nLUT_3D_INPUT_RANGE 0 2\n0 0 0", "from 0 to 1")]
+    [InlineData("LUT_3D_SIZE 2\n0 0 0\nLUT_3D_SIZE 2", "a second time")]
     [InlineData("LUT_3D_SIZE 2\n0 zero 0", "\"0 zero 0\" is not three numbers")]
     [InlineData("LUT_3D_SIZE 2\n0 0 NaN", "is not three numbers")]
     [InlineData("TITLE \"empty\"", "no LUT_3D_SIZE")]

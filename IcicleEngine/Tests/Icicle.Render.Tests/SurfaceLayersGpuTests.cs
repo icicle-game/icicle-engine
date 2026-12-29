@@ -85,9 +85,11 @@ public sealed class SurfaceLayersGpuTests
     [InlineData(VisibilityBufferRenderer.PathId)]
     public async Task ACoatLiesFlatOverABumpySurface(string path)
     {
-        async Task<float> SunSpot(params (string, JsonNode?)[] more)
+        async Task<float> SunSpot(bool tangents, params (string, JsonNode?)[] more)
         {
             await using var stage = await StageAsync(path, Vector3.Zero, 0.2f, White, 1f, 0.2f);
+            var plane = Primitives.CreatePlane(6f, 6f);
+            for (var i = 0; i < plane.Normals.Length; i++) if (!tangents && i % 7 >= 3) plane.Normals[i] = 0f;
             // The normal of the whole plane leans 30 degrees to one side.
             stage.App.Assets.Create("icicle.texture:lean", new BakedTexture
             {
@@ -95,15 +97,16 @@ public sealed class SurfaceLayersGpuTests
                 SourceSize = (1, 1), Width = 1, Height = 1, Levels = [[191, 128, 238, 255]],
             });
             stage.Place(
-                BakedMesh.FromMeshData(Primitives.CreatePlane(6f, 6f)), new(0f, 0.01f, 0f), Quaternion.Identity, BuiltInShadingModels.Pbr, White, 1f, 0.2f, "bumpy",
+                BakedMesh.FromMeshData(plane), new(0f, 0.01f, 0f), Quaternion.Identity, BuiltInShadingModels.Pbr, White, 1f, 0.2f, "bumpy",
                 more: [("normalTexture", "icicle.texture:lean"), .. more]);
             return (await SeenAsync(stage, 1f)).X;
         }
-        Assert.True(await SunSpot() < 0.05f, "The bumpy metal mirrors the sun straight up.");
-        Assert.True(await SunSpot(("clearcoatFactor", 1f), ("clearcoatRoughnessFactor", 0.2f)) > 0.3f, "The coat does not mirror the sun straight up.");
+        Assert.True(await SunSpot(true) < 0.05f, "The bumpy metal mirrors the sun straight up.");
+        Assert.True(await SunSpot(true, ("clearcoatFactor", 1f), ("clearcoatRoughnessFactor", 0.2f)) > 0.3f, "The coat does not mirror the sun straight up.");
         Assert.True(
-            await SunSpot(("clearcoatFactor", 1f), ("clearcoatRoughnessFactor", 0.2f), ("clearcoatNormalTexture", "icicle.texture:lean")) < 0.05f,
+            await SunSpot(true, ("clearcoatFactor", 1f), ("clearcoatRoughnessFactor", 0.2f), ("clearcoatNormalTexture", "icicle.texture:lean")) < 0.05f,
             "The coat does not follow its own normal map.");
+        Assert.True(await SunSpot(false) > 0.3f, "A mesh without tangents does not show its plain normal.");
     }
 
     [Theory]

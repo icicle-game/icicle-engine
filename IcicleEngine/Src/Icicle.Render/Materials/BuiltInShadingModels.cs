@@ -127,7 +127,8 @@ struct Surface {
   @if(icicle_pbr_transmission) transmitted: f32,
   @if(icicle_pbr_transmission) ior: f32,
   @if(icicle_pbr_transmission) thickness: f32,
-  @if(icicle_pbr_transmission) left_after_meter: vec3f,
+  // What a meter of the body takes of the light, as the exponent of e.
+  @if(icicle_pbr_transmission) absorbed: vec3f,
 }
 
 fn texel(p: Params, handle: u32, uv_set: u32, i: SurfaceInput) -> vec4f {
@@ -138,7 +139,8 @@ fn texel(p: Params, handle: u32, uv_set: u32, i: SurfaceInput) -> vec4f {
 
 fn mapped_normal(p: Params, handle: u32, uv_set: u32, scale: f32, i: SurfaceInput) -> vec3f {
   let n = normalize(i.normal);
-  if (handle == 0u) { return n; }
+  // A mesh without tangents has none to turn the normal by.
+  if (handle == 0u || all(i.tangent.xyz == vec3f(0.0))) { return n; }
   let t = normalize(i.tangent.xyz);
   let b = cross(n, t) * i.tangent.w;
   let ns = texel(p, handle, uv_set, i).xyz;
@@ -210,8 +212,7 @@ fn surface(p: Params, i: SurfaceInput) -> Surface {
     s.transmitted = p.transmission_factor * texel(p, p.transmission_texture, p.transmission_texture_tex_coord, i).r;
     s.ior = max(p.ior, 1.0);
     s.thickness = p.thickness_factor * texel(p, p.thickness_texture, p.thickness_texture_tex_coord, i).g;
-    s.left_after_meter = vec3f(1.0);
-    if (p.attenuation_distance > 0.0) { s.left_after_meter = pow(max(p.attenuation_color, vec3f(1e-9)), vec3f(1.0 / p.attenuation_distance)); }
+    if (p.attenuation_distance > 0.0) { s.absorbed = -log(max(p.attenuation_color, vec3f(1e-9))) / max(p.attenuation_distance, 1e-6); }
   }
   return s;
 }
@@ -449,7 +450,7 @@ fn indirect(s: Surface, v: vec3f) -> vec3f {
     refract(-v, s.n, 1.0 / s.ior) * thickness,
     // Glass that bends no light does not spread it either.
     s.roughness * saturate(s.ior * 2.0 - 2.0),
-    s.albedo * share * pow(s.left_after_meter, vec3f(thickness)),
+    s.albedo * share * exp(-s.absorbed * thickness),
   );
 }
 

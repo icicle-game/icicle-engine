@@ -317,7 +317,11 @@ public static class MaterialMappers
     {
         if ((string?)renderState["alphaMode"] == "mask") ctx.Warn("a material that light goes through is blended; its alphaCutoff is ignored.");
         // An opaque material ignores its alpha; a blended one does not.
-        if ((string?)renderState["alphaMode"] == "opaque" && @params["baseColorFactor"] is JsonArray { Count: 4 } color) color[3] = 1.0;
+        if ((string?)renderState["alphaMode"] == "opaque")
+        {
+            if (@params["baseColorFactor"] is JsonArray { Count: 4 } color) color[3] = 1.0;
+            if (@params.ContainsKey("baseColorTexture")) ctx.Warn("a material that light goes through is blended; the alpha of its base color texture counts, though it is opaque.");
+        }
         renderState["alphaMode"] = "blend";
     }
 

@@ -270,7 +270,7 @@ public sealed class AdvancedRenderUnitTests
         Assert.Equal(0, streamer.Stats().Pages.Loading);
     }
 
-    private sealed class ListLogger : ISystemLogger
+    internal sealed class ListLogger : ISystemLogger
     {
         public List<(string Level, string Message)> Entries { get; } = [];
         public void Debug(string message, JsonNode? data = null) => Entries.Add(("debug", message));

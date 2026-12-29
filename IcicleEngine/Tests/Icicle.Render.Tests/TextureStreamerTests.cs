@@ -64,10 +64,18 @@ public sealed class TextureStreamerTests
         }
 
         /// <summary>One frame of a View that samples these pages.</summary>
-        public void Draw(string view, params (string Key, TexturePage Page)[] sampled)
+        public void Draw(string view, params (string Key, TexturePage Page)[] sampled) => Draw([view], sampled);
+
+        public void Draw(string[] views, params (string Key, TexturePage Page)[] sampled)
         {
             Pages.Streamer.Tick();
             Table.Upload(Session);
+            foreach (var view in views) Note(view, sampled);
+            Pages.Streamer.OnSubmitted();
+        }
+
+        private void Note(string view, (string Key, TexturePage Page)[] sampled)
+        {
             if (Pages.Streamer.FeedbackOf(view, Table) is not { } buffer) return;
             var bits = new uint[buffer.Size / 4];
             foreach (var (key, page) in sampled)
@@ -76,7 +84,6 @@ public sealed class TextureStreamerTests
                 bits[word >> 5] |= 1u << (word & 31);
             }
             Session.Device.Queue.WriteBuffer(buffer, 0, MemoryMarshal.AsBytes(bits.AsSpan()));
-            Pages.Streamer.OnSubmitted();
         }
 
         public async Task SettleAsync(string view, params (string Key, TexturePage Page)[] sampled)
@@ -216,6 +223,77 @@ public sealed class TextureStreamerTests
     }
 
     [Fact]
+    public async Task ViewsNoteWhatTheySampleInTheSameFrames()
+    {
+        using var stage = await Stage.CreateAsync();
+        stage.Pages.Budget = 40 * PageBytes;
+        stage.Add("a", 1024);
+        var page = ("a", new TexturePage(0, 5, 2));
+        await stage.SettleAsync("left", page);
+        await stage.SettleAsync("right", page);
+
+        // Else the frame that the end of one reading asks for would find the other one not at its end, over and over.
+        stage.Draw("left", page);
+        Assert.Null(stage.Pages.Streamer.FeedbackOf("right", stage.Table));
+        await stage.Pages.Streamer.SettleAsync(static step => step());
+        var asked = 0;
+        stage.Pages.Streamer.OnWorkReady = () => Interlocked.Increment(ref asked);
+        stage.Draw(["left", "right"], page);
+        Assert.False(await stage.Pages.Streamer.SettleAsync(static step => step()));
+        Assert.Equal(0, asked);
+    }
+
+    [Fact]
+    public async Task ACaptureDoesNotWaitForTheNextFrameOfAnotherView()
+    {
+        using var stage = await Stage.CreateAsync();
+        stage.Pages.Budget = 40 * PageBytes;
+        stage.Add("a", 1024);
+        var page = ("a", new TexturePage(0, 5, 2));
+        await stage.SettleAsync("window", page);
+        await stage.SettleAsync("capture", page);
+        stage.Draw("capture", page);
+        stage.Draw("window", page);
+        // The window was drawn while the capture's pages were read back.
+        Assert.True(await stage.Pages.Streamer.SettleAsync(static step => step()));
+
+        stage.Draw("capture", page);
+
+        Assert.False(await stage.Pages.Streamer.SettleAsync(static step => step(), stage.Pages.Streamer.Frame));
+    }
+
+    [Fact]
+    public async Task TheRoomOfATextureThatIsNotStreamedGoesToOnesThatAre()
+    {
+        using var stage = await Stage.CreateAsync();
+        stage.Pages.Budget = 90 * PageBytes;
+        var whole = stage.Pages.Add(TexturePagesGpuTests.Noise(1024, 256, SamplerKind.LinearRepeat, seed: 2));
+        stage.Add("a", 1024);
+        await stage.Pages.Streamer.SettleAsync(static step => step());
+        Assert.NotEqual("64 16 4 1", stage.Held("a"));
+
+        stage.Pages.Remove(whole);
+        await stage.Pages.Streamer.SettleAsync(static step => step());
+
+        Assert.Equal("64 16 4 1", stage.Held("a"));
+    }
+
+    [Fact]
+    public async Task ATileThatCannotBeReadIsReportedInTheNextFrame()
+    {
+        using var stage = await Stage.CreateAsync();
+        stage.Broken = "a/1-0-0.bin";
+        stage.Add("a", 2048);
+        await stage.Pages.Streamer.SettleAsync(static step => step());
+
+        var log = new AdvancedRenderUnitTests.ListLogger();
+        stage.Pages.Streamer.Tick(log);
+        stage.Pages.Streamer.Tick(log);
+
+        Assert.Contains("the disk is broken", Assert.Single(log.Entries).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ATileThatCannotBeReadLeavesTheCoarserLevelInItsPlace()
     {
         using var stage = await Stage.CreateAsync();
@@ -271,10 +349,14 @@ public sealed class TextureStreamerTests
         stage.Pages.Budget = 30 * PageBytes;
         stage.Add("a", 1024);
         stage.Add("b", 512, seed: 2);
-        stage.Pages.Streamer.KeepWhole(stage["b"]);
+        stage.Pages.Streamer.KeepWhole(stage["b"], true);
 
         await stage.SettleAsync("view", ("a", new TexturePage(2, 0, 0)));
-
         Assert.Equal("16 4 1", stage.Held("b"));
+
+        // From then on it gives way as others do.
+        stage.Pages.Streamer.KeepWhole(stage["b"], false);
+        await stage.SettleAsync("view", [.. stage["a"].Pages().Where(static page => page.Level == 0).Take(20).Select(static page => ("a", page))]);
+        Assert.NotEqual("16 4 1", stage.Held("b"));
     }
 }

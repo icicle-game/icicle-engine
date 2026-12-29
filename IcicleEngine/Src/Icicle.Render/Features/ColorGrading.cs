@@ -50,7 +50,7 @@ fn graded(scene_light: vec3f) -> vec3f {
   let g = post.grade;
   var c = max(vec3f(dot(g[0].xyz, scene_light), dot(g[1].xyz, scene_light), dot(g[2].xyz, scene_light)), vec3f(0.0));
   // A power leaves middle gray where it is, and never goes below black.
-  c = 0.18 * pow(c / 0.18, vec3f(g[0].w));
+  c = 0.18 * pow(max(c, vec3f(1e-9)) / 0.18, vec3f(g[0].w));
   let weights = vec3f(0.2126, 0.7152, 0.0722);
   let luma = dot(c, weights);
   let shadows = 1.0 - smoothstep(0.0, 0.3, luma);

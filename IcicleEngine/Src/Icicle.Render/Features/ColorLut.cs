@@ -33,16 +33,23 @@ public sealed record ColorLut(int Size, byte[] Texels)
         var size = 0;
         byte[] texels = [];
         var read = 0;
-        foreach (var raw in text.AsSpan().EnumerateLines())
+        foreach (var raw in text.AsSpan().TrimStart('\uFEFF').EnumerateLines())
         {
             var line = raw.Trim();
             if (line.IsEmpty || line[0] == '#' || line.StartsWith("TITLE")) continue;
             if (line.StartsWith("LUT_1D_SIZE")) throw new InvalidDataException("It has a 1D LUT. Only 3D LUTs are read.");
             if (line.StartsWith("LUT_3D_SIZE"))
             {
+                if (size != 0) throw new InvalidDataException($"\"{line}\" gives the size a second time.");
                 if (!int.TryParse(line["LUT_3D_SIZE".Length..], NumberStyles.Integer, CultureInfo.InvariantCulture, out size) || size is < 2 or > MostPerSide)
                     throw new InvalidDataException($"\"{line}\": a LUT has from 2 to {MostPerSide} colors a side.");
                 texels = new byte[size * size * size * TexelBytes];
+                continue;
+            }
+            if (line.StartsWith("LUT_3D_INPUT_RANGE"))
+            {
+                if (Three($"{line["LUT_3D_INPUT_RANGE".Length..]} 0") != Vector3.UnitY)
+                    throw new InvalidDataException($"\"{line}\": only LUTs over colors from 0 to 1 are read.");
                 continue;
             }
             if (line.StartsWith("DOMAIN_MIN") || line.StartsWith("DOMAIN_MAX"))

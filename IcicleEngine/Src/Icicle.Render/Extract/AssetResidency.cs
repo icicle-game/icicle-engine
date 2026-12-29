@@ -37,7 +37,9 @@ public sealed class AssetResidency : IDisposable
     private readonly Dictionary<uint, string[]> _unresolvedMeshMaterials = [];
     private readonly Dictionary<uint, TexturePlacement> _residentTextures = [];
     private readonly Dictionary<uint, uint> _textureHandles = [];
-    private readonly HashSet<string> _wholeTextures = new(StringComparer.Ordinal);
+    private readonly HashSet<uint> _unseenMaterials = [];
+    private readonly Dictionary<uint, string[]> _wholeOf = [];
+    private readonly Dictionary<string, int> _wholeTextures = new(StringComparer.Ordinal);
     private readonly Dictionary<uint, MaterialData> _residentMaterials = [];
     private readonly Dictionary<MaterialTable, Dictionary<uint, int>> _materialTables = [];
     private readonly Dictionary<uint, AssetPlacementRecord> _placements = [];
@@ -110,24 +112,42 @@ public sealed class AssetResidency : IDisposable
         if (info is null) return 0u;
         var resolved = _textures.HandleOf(info.Ref);
         _textureHandles[handle] = resolved;
-        KeepWhole(info.Ref);
+        KeepWhole(handle);
         return resolved;
     }
 
-    // For a Material that is drawn where Views do not note the pages they sample.
-    private void KeepTexturesWhole(MaterialData material)
+    /// <summary>Notes that <paramref name="material"/> is drawn where Views do not note which pages it samples, so all of its Textures are kept.</summary>
+    public void KeepTexturesOf(uint material)
     {
-        foreach (var value in material.Params.Values)
+        if (_unseenMaterials.Add(material)) KeepTexturesOf(material, _residentMaterials.GetValueOrDefault(material));
+    }
+
+    // Views note only what opaque surfaces sample, and the holes of a cutout also shape shadows that no View sees.
+    private void KeepTexturesOf(uint handle, MaterialData? material)
+    {
+        string[] now = material is not null && (material.RenderState.AlphaMode != AlphaMode.Opaque || _unseenMaterials.Contains(handle))
+            ? [.. material.Params.Values.OfType<JsonValue>()
+                .Select(static value => value.TryGetValue<string>(out var reference) ? reference : "")
+                .Where(static reference => reference.StartsWith(TextureRefPrefix, StringComparison.Ordinal)).Distinct()]
+            : [];
+        _wholeOf.Remove(handle, out var before);
+        if (now.Length > 0) _wholeOf[handle] = now;
+        foreach (var reference in now) _wholeTextures[reference] = _wholeTextures.GetValueOrDefault(reference) + 1;
+        foreach (var reference in before ?? [])
         {
-            if (value is JsonValue json && json.TryGetValue<string>(out var reference) && reference.StartsWith(TextureRefPrefix, StringComparison.Ordinal))
-                KeepWhole(reference);
+            if (--_wholeTextures[reference] == 0) _wholeTextures.Remove(reference);
+        }
+        if (now.Length == 0 && before is null) return;
+        foreach (var (texture, placement) in _residentTextures)
+        {
+            if (now.Contains(placement.Key) || before?.Contains(placement.Key) == true) KeepWhole(texture);
         }
     }
 
-    private void KeepWhole(string reference)
+    private void KeepWhole(uint texture)
     {
-        if (!_wholeTextures.Add(reference)) return;
-        if (_residentTextures.Values.FirstOrDefault(placement => placement.Key == reference)?.Paged is { } paged) _pages.Streamer.KeepWhole(paged);
+        if (_residentTextures.GetValueOrDefault(texture) is { Paged: { } paged } placement)
+            _pages.Streamer.KeepWhole(paged, _textureHandles.ContainsKey(texture) || _wholeTextures.ContainsKey(placement.Key));
     }
 
     /// <summary>Subscribes a <see cref="MaterialTable"/> to live material residency updates and returns its slot lookup.</summary>
@@ -222,7 +242,7 @@ public sealed class AssetResidency : IDisposable
             material =>
             {
                 if (!_residentMaterials.TryGetValue(material, out var m) || m.ShadingModel != BuiltInShadingModels.Pbr.Id) return null;
-                KeepTexturesWhole(m);
+                KeepTexturesOf(material);
                 return slotOf(material);
             });
     }
@@ -343,7 +363,8 @@ public sealed class AssetResidency : IDisposable
         }
 
         _residentTextures[handle] = placement;
-        if (placement.Paged is { } paged && _wholeTextures.Contains(reference)) _pages.Streamer.KeepWhole(paged);
+        if (_textureHandles.ContainsKey(handle)) _textureHandles[handle] = _textures.HandleOf(reference);
+        KeepWhole(handle);
         return _placements[handle] = new AssetPlacementRecord(reference, RenderAssets.Texture.Id, "resident");
     }
 
@@ -372,8 +393,7 @@ public sealed class AssetResidency : IDisposable
         }
         var mat = raw with { Params = canonicalParams };
         _residentMaterials[handle] = mat;
-        // Views note only what opaque surfaces sample, and the holes of a cutout also shape shadows that no View sees.
-        if (mat.RenderState.AlphaMode != AlphaMode.Opaque) KeepTexturesWhole(mat);
+        KeepTexturesOf(handle, mat);
         foreach (var (table, slots) in _materialTables)
             WriteMaterialToTable(table, slots, handle, mat);
         _placements[handle] = new AssetPlacementRecord(reference, RenderAssets.Material.Id, "resident");
@@ -382,6 +402,8 @@ public sealed class AssetResidency : IDisposable
     private void RemoveMaterial(uint handle)
     {
         _residentMaterials.Remove(handle);
+        _unseenMaterials.Remove(handle);
+        KeepTexturesOf(handle, null);
         foreach (var (table, slots) in _materialTables)
             WriteMaterialToTable(table, slots, handle, null);
     }

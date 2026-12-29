@@ -142,6 +142,12 @@ public sealed class MaterialMappersTests
         // Opaque glTF materials ignore their alpha.
         Assert.Equal(alphaMode == "OPAQUE" ? 1.0 : 0.4, read.Params["baseColorFactor"]![3]!.GetValue<double>());
 
+        // That of a texture cannot be left out.
+        warnings.Clear();
+        raw["pbrMetallicRoughness"]!["baseColorTexture"] = JsonNode.Parse("""{ "index": 2 }""");
+        MaterialMappers.PbrMaterialMapper.Map(raw, ctx);
+        Assert.Equal(alphaMode == "OPAQUE", warnings.Any(static w => w.Contains("base color texture", StringComparison.Ordinal)));
+
         raw["extensions"]!["KHR_materials_transmission"]!["transmissionFactor"] = 0.0;
         raw["alphaMode"] = "OPAQUE";
         Assert.Equal(AlphaMode.Opaque, MaterialCodec.Read(MaterialMappers.PbrMaterialMapper.Map(raw, ctx), [BuiltInShadingModels.Pbr]).RenderState.AlphaMode);

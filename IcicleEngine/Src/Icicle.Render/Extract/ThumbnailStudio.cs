@@ -155,7 +155,12 @@ public static class ThumbnailStudio
         var slotOf = residency.AddMaterialTable(flat.Materials);
         pool.TextureHandle = tex => residency.TextureHandleOf(tex);
         pool.ImageHandle = static _ => 0u;
-        pool.MaterialSlot = mat => mat == 0u ? 0u : (slotOf(mat) is int s ? (uint)s : 0xFFFF_FFFFu);
+        pool.MaterialSlot = mat =>
+        {
+            if (mat == 0u) return 0u;
+            residency.KeepTexturesOf(mat);
+            return slotOf(mat) is int s ? (uint)s : 0xFFFF_FFFFu;
+        };
         var features = new List<IRenderFeature>(flat.Features) { CompositeFeature.Create(session) };
         return new Studio2d
         {
