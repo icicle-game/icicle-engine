@@ -102,6 +102,8 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
     public IReadOnlyList<DrawBucketSpec> DrawBucketSpecs => _drawBucketSpecs;
     public IReadOnlyList<ShadingBinSpec> ShadingBins => _shadingBins;
     public int BucketsVersion => _bucketsVersion;
+    /// <summary>Monotonic counter incremented whenever what a material that things may have draws, or where it has holes, may have changed.</summary>
+    internal int ShapesVersion { get; private set; }
     public int SlotCount => _slots.Count;
 
     public MaterialTable(
@@ -174,6 +176,11 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
     {
         var entry = CreateSlot(material);
         var sameLayout = slot < _slots.Count && _slots[slot] is { } prev && ReferenceEquals(prev.Model, entry.Model);
+        if (slot < _slots.Count && _slots[slot] is { } old &&
+            (material.RenderState.AlphaMode == AlphaMode.Mask || !old.Buckets.AsSpan().SequenceEqual(entry.Buckets)))
+        {
+            ShapesVersion++;
+        }
         while (_slots.Count <= slot) _slots.Add(null);
         _slots[slot] = entry;
         GiMaterials.Set(slot, material, entry.Model);

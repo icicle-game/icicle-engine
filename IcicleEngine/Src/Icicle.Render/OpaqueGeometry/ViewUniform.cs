@@ -17,7 +17,8 @@ public sealed record ViewMatrices(
 public static class ViewUniform
 {
     private const int SunAt = 80;
-    private const int FogAt = SunAt + SunCascades.Words;
+    private const int PagesAt = SunAt + SunCascades.Words;
+    private const int FogAt = PagesAt + SunPages.Words;
     public const int Words = FogAt + FogUniform.Words;
     public const int Bytes = Words * 4;
 
@@ -25,11 +26,11 @@ public static class ViewUniform
         "icicle_view",
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["./lib.wesl"] = FogUniform.Wesl + SoftShadows.Wesl + SunCascades.Wesl + """
+            ["./lib.wesl"] = FogUniform.Wesl + SoftShadows.Wesl + SunCascades.Wesl + SunPages.Wesl + """
 struct View {
   clip_from_world: mat4x4f,
   view_from_world: mat4x4f,
-  // Of the first square of the sun's shadow; in a draw into a shadow map, of what it draws.
+  // Of the first square of the sun's shadow, or of its pages; in a draw into a shadow map, of what it draws.
   light_clip_from_world: mat4x4f,
   camera: vec4f,
   sun_direction: vec4f,
@@ -40,6 +41,7 @@ struct View {
   frame: vec4f,
   env: vec4f,
   shadow: SunShadow,
+  pages: SunPages,
   fog: Fog,
 }
 
@@ -88,7 +90,8 @@ fn fog_volume_before(view: View, volume: texture_2d_array<f32>, smp: sampler, wo
         float envRotCos = 1f,
         float envRotSin = 0f,
         PostProcessSettings? postProcess = null,
-        float fogVolumeRange = 0f)
+        float fogVolumeRange = 0f,
+        SunPages? pages = null)
     {
         var bytes = new byte[Bytes];
         var f32 = MemoryMarshal.Cast<byte, float>(bytes);
@@ -96,7 +99,7 @@ fn fog_volume_before(view: View, volume: texture_2d_array<f32>, smp: sampler, wo
 
         matrices.ClipFromWorld.CopyTo(f32);                  // 0..15
         matrices.ViewFromWorld.CopyTo(f32.Slice(16));        // 16..31
-        matrices.Sun.All[0].ClipFromWorld.CopyTo(f32.Slice(32)); // 32..47
+        (pages?.ClipFromWorld ?? matrices.Sun.All[0].ClipFromWorld).CopyTo(f32.Slice(32)); // 32..47
 
         f32[48] = view.Transform[3];
         f32[49] = view.Transform[7];
@@ -131,7 +134,8 @@ fn fog_volume_before(view: View, volume: texture_2d_array<f32>, smp: sampler, wo
         f32[78] = envRotCos;
         f32[79] = envRotSin;
 
-        matrices.Sun.Pack(f32[SunAt..], cast: !skipShadow);
+        matrices.Sun.Pack(f32[SunAt..], cast: !skipShadow, pages?.Depth);
+        pages?.Pack(f32[PagesAt..]);
         MemoryMarshal.Write(MemoryMarshal.AsBytes(f32[FogAt..]), FogUniform.Of(view, postProcess, fogVolumeRange));
 
         return bytes;

@@ -76,7 +76,7 @@ public sealed class LightingExtractTests
                 ("color", new[] { 1f, 0.5f, 0.25f }),
                 ("intensity", 4f),
                 ("castShadows", 0u),
-                ("shadowDistance", 120f), ("shadowCascades", 2u), ("sourceAngle", 0.02f)));
+                ("shadowDistance", 120f), ("shadowCascades", 2u), ("virtualShadows", 1u), ("sourceAngle", 0.02f)));
 
         // Secondary directional packed into dynamic buffer.
         var qPitchNeg90 = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.PI * 0.5f);
@@ -159,7 +159,7 @@ public sealed class LightingExtractTests
         Assert.Equal([1f, 0f, 0f], extracted.Lighting.SunDirection.Select(static v => MathF.Round(v, 5)).ToArray());
         Assert.Equal([4f, 2f, 1f], extracted.Lighting.SunColor);
         Assert.False(extracted.CastShadows);
-        Assert.Equal(new SunShadowSettings { Distance = 120f, Cascades = 2, SourceAngle = 0.02f }, extracted.SunShadow);
+        Assert.Equal(new SunShadowSettings { Distance = 120f, Cascades = 2, Virtual = true, SourceAngle = 0.02f }, extracted.SunShadow);
 
         Assert.Equal(3, extracted.LightCount);
         Assert.True(dirExtra.Raw < point.Raw && point.Raw < spot.Raw);

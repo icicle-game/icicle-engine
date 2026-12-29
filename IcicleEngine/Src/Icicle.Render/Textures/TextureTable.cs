@@ -122,6 +122,9 @@ public sealed class TextureTable : ITextureHandleResolver, IDisposable
     /// <summary>Monotonic counter incremented whenever an entry of the GPU table changed; pages that come and go do not count.</summary>
     public int Revision { get; private set; }
 
+    /// <summary>Monotonic counter incremented whenever pages came or went of Textures that are kept whole, as those with holes are.</summary>
+    internal int WholeRevision { get; private set; }
+
     /// <summary>Raw CPU table words: 8 u32 per slot, including slot 0, then the page tables.</summary>
     public ReadOnlySpan<uint> Words
     {
@@ -211,6 +214,7 @@ public sealed class TextureTable : ITextureHandleResolver, IDisposable
         {
             if (placed.Revision == placed.Texture.Revision) continue;
             Copy(placed);
+            if (placed.Texture.KeptWhole) WholeRevision++;
             session.Device.Queue.WriteBuffer(_buffer, 4UL * (ulong)placed.First, MemoryMarshal.AsBytes(placed.Texture.Words));
         }
         return _buffer;

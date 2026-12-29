@@ -15,9 +15,14 @@ public sealed class SunShadowGpuTests
     /// <summary>From -X, 45 degrees up: a thing casts a shadow as long as it is high towards +X.</summary>
     private static readonly Vector3 ToSun = new(-1f, 1f, 0f);
 
+    /// <summary>The visibility buffer, with pages in place of squares.</summary>
+    private const string Pages = "pages";
+
     private static async Task<ScreenSpaceStage> FieldAsync(string path, params (string, object?)[] sun)
     {
-        var stage = await SunlitAsync(path, ToSun, sun);
+        var stage = path == Pages
+            ? await SunlitAsync(VisibilityBufferRenderer.PathId, ToSun, [("virtualShadows", 1u), .. sun])
+            : await SunlitAsync(path, ToSun, sun);
         stage.Box("field", new(0f, -0.1f, -200f), new(100f, 0.1f, 250f), BuiltInShadingModels.Pbr, new(0.8f));
         return stage;
     }
@@ -28,6 +33,7 @@ public sealed class SunShadowGpuTests
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
     [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(Pages)]
     public async Task ThingsFarAwayAndThinThingsNearByCastShadowsInOnePicture(string path)
     {
         await using var stage = await FieldAsync(path);
@@ -46,6 +52,7 @@ public sealed class SunShadowGpuTests
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
     [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(Pages)]
     public async Task AShadowThatRunsIntoTheDistanceHasNoGapsAndFadesOutAtItsEnd(string path)
     {
         await using var stage = await FieldAsync(path, ("shadowDistance", 100f));
@@ -91,13 +98,19 @@ public sealed class SunShadowGpuTests
     }
 
     [Theory]
-    [InlineData(0.5f, 6f)]
-    [InlineData(1.5f, 6f)]
-    [InlineData(2.35f, 6f)]
-    [InlineData(-3f, 30f)]
-    public async Task TheLevelOfDetailInTheShadowMapDoesNotShadeTheOneOnScreen(float offsetInTexels, float eyeHeight)
+    [InlineData(0u, 0.5f, 6f)]
+    [InlineData(0u, 1.5f, 6f)]
+    [InlineData(0u, 2.35f, 6f)]
+    [InlineData(0u, -3f, 30f)]
+    [InlineData(1u, 0.5f, 6f)]
+    [InlineData(1u, 1.5f, 6f)]
+    [InlineData(1u, 2.35f, 6f)]
+    [InlineData(1u, -3f, 30f)]
+    public async Task TheLevelOfDetailInTheShadowMapDoesNotShadeTheOneOnScreen(uint virtualShadows, float offsetInTexels, float eyeHeight)
     {
-        await using var stage = await SunlitAsync(ForwardPlusRenderer.PathId, ToSun, ("shadowDistance", 40f), ("shadowCascades", 1u));
+        await using var stage = await SunlitAsync(
+            virtualShadows == 0u ? ForwardPlusRenderer.PathId : VisibilityBufferRenderer.PathId, ToSun,
+            ("shadowDistance", 40f), ("shadowCascades", 1u), ("virtualShadows", virtualShadows));
         const float texel = 0.0362f;
         // From near by the detailed square is on screen, from high up the simplified one.
         stage.Place(Simplified(offsetInTexels * texel, offsetInTexels > 0f ? 15f : 0.1f), new(0f, 0f, -6f), Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.PI / 2f), BuiltInShadingModels.Pbr, new(0.8f));
@@ -137,6 +150,10 @@ public sealed class SunShadowGpuTests
     [InlineData(ForwardPlusRenderer.PathId, 2f, 0.05f)]
     [InlineData(ForwardPlusRenderer.PathId, 10f, 0.02f)]
     [InlineData(VisibilityBufferRenderer.PathId, 10f, 0.02f)]
+    [InlineData(Pages, 2f, 0.05f)]
+    [InlineData(Pages, 10f, 0.02f)]
+    [InlineData(Pages, 25f, 0.01f)]
+    [InlineData(Pages, 20f, 0.0093f)]
     [InlineData(ForwardPlusRenderer.PathId, 25f, 0.01f)]
     [InlineData(ForwardPlusRenderer.PathId, 20f, 0.0093f)]
     public async Task TheEdgeOfAShadowIsAsWideAsTheSunMakesItThatFarFromTheThing(string path, float height, float sourceAngle)
@@ -165,10 +182,64 @@ public sealed class SunShadowGpuTests
         }
     }
 
-    [Fact]
-    public async Task ThinThingsCastEvenShadowsAndNoneAtAllHighUp()
+    [Theory]
+    [InlineData(ForwardPlusRenderer.PathId)]
+    [InlineData(Pages)]
+    public async Task TheShadowOfAStraightEdgeIsStraight(string path)
     {
-        await using var stage = await FieldAsync(ForwardPlusRenderer.PathId);
+        await using var stage = await FieldAsync(path);
+        var roof = stage.Box("roof", default, new(10f, 0.1f, 40f), BuiltInShadingModels.Pbr, new(0.8f));
+        // From below the roof straight down at the shadow of its edge.
+        stage.LookFrom(new(0f, 6f, -8f), new(0f, 0f, -8f));
+        foreach (var sourceAngle in new[] { 0.011f, 0.0155f })
+        {
+            stage.App.World.Insert(stage.Sun, LightingComponents.DirectionalLight.Init(
+                ("intensity", 2f), ("castShadows", 1u), ("virtualShadows", path == Pages ? 1u : 0u), ("sourceAngle", sourceAngle)));
+            // How far from square to the sun the edge is. The texels of the map are turned, so that those of buildings do not run along their
+            // rows; the last one does, and only the width of the blur hides its steps.
+            foreach (var (degrees, limit) in new[] { (2f, 0.1f), (8f, 0.1f), (-5f, 0.1f), (36f, 0.2f) })
+            {
+                var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitY, degrees * MathF.PI / 180f);
+                var at = new Vector3(-10f, 10f, -8f) - Vector3.Transform(new(10f, 0f, 0f), turn);
+                stage.App.World.Insert(roof, CoreComponents.Transform.Init(
+                    ("translation", new[] { at.X, at.Y, at.Z }), ("rotation", new[] { turn.X, turn.Y, turn.Z, turn.W })));
+                var edge = Edge(await stage.ShootAsync());
+                Assert.True(edge.Count > 50, $"At {degrees} degrees only {edge.Count} rows show the edge.");
+                var (row, middle) = (edge.Average(e => e.Row), edge.Average(e => e.Middle));
+                var slope = edge.Sum(e => (e.Row - row) * (e.Middle - middle)) / edge.Sum(e => (e.Row - row) * (e.Row - row));
+                var off = edge.Max(e => MathF.Abs(e.Middle - middle - slope * (e.Row - row))) / edge.Average(e => e.Width);
+                Assert.True(off < limit, $"A sun of {sourceAngle}, {degrees} degrees: the edge is off by {off} of the width of its blur.");
+            }
+        }
+    }
+
+    /// <summary>Where each row of a picture is half as bright as it gets, and how many pixels it takes from 15 % to 85 % of that.</summary>
+    private static List<(float Row, float Middle, float Width)> Edge(RgbaImage image)
+    {
+        var edge = new List<(float, float, float)>();
+        for (var y = 40; y < image.Height - 40; y++)
+        {
+            var row = Enumerable.Range(0, image.Width).Select(x => Linear(Pixel(image, (x, y)).X)).ToArray();
+            var (dark, bright) = (row.Min(), row.Max());
+            float At(float share)
+            {
+                var level = dark + share * (bright - dark);
+                var x = Enumerable.Range(1, row.Length - 1).First(x => row[x - 1] <= level != row[x] <= level);
+                return x - 1 + (level - row[x - 1]) / (row[x] - row[x - 1]);
+            }
+            if (bright < 2f * dark) continue;
+            var (from, middle, to) = (At(0.15f), At(0.5f), At(0.85f));
+            if (MathF.Min(from, to) > 8f && MathF.Max(from, to) < image.Width - 8f) edge.Add((y, middle, MathF.Abs(to - from)));
+        }
+        return edge;
+    }
+
+    [Theory]
+    [InlineData(ForwardPlusRenderer.PathId)]
+    [InlineData(Pages)]
+    public async Task ThinThingsCastEvenShadowsAndNoneAtAllHighUp(string path)
+    {
+        await using var stage = await FieldAsync(path);
         // Rods along Z, 2 cm wide. The sun's disk seems 1.9 cm wide from 2 m away, and 9 cm from 10 m.
         stage.Box("rod", new(-1.4f, 1.4f, -4f), new(0.01f, 0.01f, 3f), BuiltInShadingModels.Pbr, new(0.8f));
         stage.Box("high rod", new(-9.8f, 10f, -4f), new(0.01f, 0.01f, 3f), BuiltInShadingModels.Pbr, new(0.8f));
@@ -182,12 +253,15 @@ public sealed class SunShadowGpuTests
     }
 
     [Theory]
-    [InlineData(0f)]
-    [InlineData(0.0093f)]
-    [InlineData(0.05f)]
-    public async Task NothingShadesAnEmptyField(float sourceAngle)
+    [InlineData(ForwardPlusRenderer.PathId, 0u, 0f)]
+    [InlineData(ForwardPlusRenderer.PathId, 0u, 0.0093f)]
+    [InlineData(ForwardPlusRenderer.PathId, 0u, 0.05f)]
+    [InlineData(VisibilityBufferRenderer.PathId, 1u, 0f)]
+    [InlineData(VisibilityBufferRenderer.PathId, 1u, 0.0093f)]
+    [InlineData(VisibilityBufferRenderer.PathId, 1u, 0.05f)]
+    public async Task NothingShadesAnEmptyField(string path, uint virtualShadows, float sourceAngle)
     {
-        await using var stage = await SunlitAsync(ForwardPlusRenderer.PathId, Vector3.Normalize(new(0.62f, 0.55f, 0.18f)), ("sourceAngle", sourceAngle));
+        await using var stage = await SunlitAsync(path, Vector3.Normalize(new(0.62f, 0.55f, 0.18f)), ("sourceAngle", sourceAngle), ("virtualShadows", virtualShadows));
         stage.Box("field", new(0f, -0.1f, -200f), new(100f, 0.1f, 250f), BuiltInShadingModels.Pbr, new(0.8f));
         for (var i = 0; i < 6; i++)
         {

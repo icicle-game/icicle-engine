@@ -68,7 +68,8 @@ import icicle_geometry::{
   cluster_lod, cluster_lod_is_leaf, page_is_resident, no_page_base,
 };
 import icicle_instance_pool::{Instance, instance_deformed};
-import icicle_view::{View, ShadowPlace, soft_cascade_shadow, lamp_shadow};
+import icicle_view::{View, ShadowPlace, soft_sun_shadow, lamp_shadow};
+@if(icicle_shadow_pages) import icicle_shadow_pages::page_instance;
 import icicle::shading::{SurfaceInput, LightSample, light_directional, light_point};
 import icicle::light::{GpuLight, LightBuffer, light_kind, arriving};
 import icicle::frame::set_time;
@@ -85,6 +86,7 @@ import icicle::frame::set_time;
 @group(2) @binding(2) var<storage, read> scene_lights: LightBuffer;
 @group(2) @binding(3) var<uniform> local_shadows: LocalShadowUniforms;
 @group(2) @binding(4) var shadow_nearest: sampler;
+@group(2) @binding(6) var shadow_pages: texture_2d<u32>;
 
 @if(icicle_tier_t0) fn first_visible() -> u32 { return bucket.x; }
 @if(!icicle_tier_t0) fn first_visible() -> u32 { return 0u; }
@@ -113,7 +115,8 @@ fn world_normal(n: vec3f, world: mat3x4f) -> vec3f {
 fn vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> Varyings {
   var out: Varyings;
   let index = first_visible() + instance_index;
-  let entry = visible[index];
+  var entry = visible[index];
+  @if(icicle_shadow_pages) entry.x &= page_instance;
   let c = cluster(entry.y);
   if (vertex_index / 3u >= c.triangle_count) { return out; }
   let inst = instances[entry.x];
@@ -181,7 +184,7 @@ fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
 }
 
 fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
-  return soft_cascade_shadow(view, shadow_map, shadow_sampler, shadow_nearest, world, n);
+  return soft_sun_shadow(view, shadow_map, shadow_pages, shadow_sampler, shadow_nearest, world, n);
 }
 
 fn eval_dynamic_light(idx: u32, world_pos: vec3f, normal: vec3f) -> LightSample {
@@ -419,7 +422,10 @@ fn neutral_lit(
     }
 
     private const string ShadowEntryWesl = """
+@if(icicle_shadow_pages) enable clip_distances;
 import icicle_draw::{view, vertex, picked_vertex, surface_input, Varyings};
+@if(icicle_shadow_pages) import icicle_draw::visible;
+@if(icicle_shadow_pages) import icicle_shadow_pages::{place_on_map, page_slot_shift};
 import icicle_material_table::header;
 import icicle::shading::SurfaceInput;
 """ + AlphaTest + """
@@ -430,6 +436,34 @@ import icicle::shading::SurfaceInput;
 
 @vertex fn vs_picked(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
   return picked_vertex(v, i, view.light_clip_from_world);
+}
+
+@if(icicle_shadow_pages) @group(0) @binding(6) var<storage, read> page_slots: array<vec4i>;
+
+// `Varyings`, and how far a vertex is within its page.
+@if(icicle_shadow_pages) struct PageVaryings {
+  @builtin(position) @invariant clip: vec4f,
+  @location(0) world: vec3f,
+  @location(1) normal: vec3f,
+  @location(2) tangent: vec4f,
+  @location(3) uv: vec2f,
+  @location(4) color: vec4f,
+  @location(5) @interpolate(flat) slot: u32,
+  @location(6) @interpolate(flat) material: u32,
+  @location(7) uv1: vec2f,
+  @builtin(clip_distances) inside: array<f32, 4>,
+}
+
+@if(icicle_shadow_pages) @vertex fn vs_page(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> PageVaryings {
+  let out = vertex(v, i, view.light_clip_from_world);
+  if (out.clip.w == 0.0) {
+    var empty: PageVaryings;
+    return empty;
+  }
+  let slot = visible[i].x >> page_slot_shift;
+  let on_map = place_on_map(view.pages, out.clip, slot, page_slots[slot]);
+  let inside = array<f32, 4>(on_map.inside.x, on_map.inside.y, on_map.inside.z, on_map.inside.w);
+  return PageVaryings(on_map.clip, out.world, out.normal, out.tangent, out.uv, out.color, out.slot, out.material, out.uv1, inside);
 }
 
 @fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) {

@@ -13,6 +13,8 @@ public sealed record SunShadowSettings
     public int Cascades { get; init; } = SunCascades.Most;
     /// <summary>How large the sun looks, in radians; 0 makes its shadows hard.</summary>
     public float SourceAngle { get; init; } = 0.0093f;
+    /// <summary>Whether Views that can do it have <see cref="SunPages"/> in place of squares.</summary>
+    public bool Virtual { get; init; }
 }
 
 /// <summary>One square of the sun's shadow: its orthographic reversed-Z clip-from-world matrix, the planes around it and how many meters a texel is wide.</summary>
@@ -54,10 +56,7 @@ public sealed class SunCascades
         var axis = farCenter - nearCenter;
         var depth = axis.Length();
 
-        var z = Vector3.Normalize(toSun.LengthSquared() > 1e-12f ? toSun : Vector3.UnitY);
-        var x = Vector3.Normalize(Vector3.Cross(MathF.Abs(z.Y) > 0.99f ? Vector3.UnitX : Vector3.UnitY, z));
-        var y = Vector3.Cross(z, x);
-
+        var (x, y, z) = Axes(toSun);
         var count = Math.Clamp(settings.Cascades, 1, Most);
         var all = new ShadowCascade[count];
         var records = new float[Words];
@@ -106,11 +105,24 @@ public sealed class SunCascades
         return new SunCascades(all, records);
     }
 
-    /// <summary>Writes the <c>SunShadow</c> of the shader, without shadows if not <paramref name="cast"/>.</summary>
-    internal void Pack(Span<float> into, bool cast)
+    /// <summary>
+    /// Of a map that looks from the sun: to its right, up in it, and back to the sun. The map is turned by a slope of 1 : 2. The edges of
+    /// buildings, upright or level, would else run almost along rows of texels, and their shadows show where they get from one to the next.
+    /// </summary>
+    internal static (Vector3 X, Vector3 Y, Vector3 Z) Axes(Vector3 toSun)
+    {
+        var z = Vector3.Normalize(toSun.LengthSquared() > 1e-12f ? toSun : Vector3.UnitY);
+        var level = Vector3.Normalize(Vector3.Cross(MathF.Abs(z.Y) > 0.99f ? Vector3.UnitX : Vector3.UnitY, z));
+        var x = Vector3.Normalize(2f * level + Vector3.Cross(z, level));
+        return (x, Vector3.Cross(z, x), z);
+    }
+
+    /// <summary>Writes the <c>SunShadow</c> of the shader, without shadows if not <paramref name="cast"/>. Of pages the map is <paramref name="depth"/> meters deep.</summary>
+    internal void Pack(Span<float> into, bool cast, float? depth = null)
     {
         _records.CopyTo(into);
         if (!cast) into[24] = 0f;
+        if (depth is { } meters) into[26] = meters;
     }
 
     private static float Snap(float at, float texel) => (float)(Math.Floor((double)at / texel) * texel);
@@ -266,17 +278,21 @@ fn soft_cascade_shadow(
   let leaving = 1.0 - min(p.within[i] / {{Fade}}, 1.0);
   var radius = blur / widths[i];
   if (next < {{Most}}u) { radius = max(radius, narrowest_blur * mix(1.0, widths[next] / widths[i], leaving)); }
-  while (next < {{Most}}u && radius > widest_blur && radius * widths[i] >= narrowest_blur * widths[next]) {
+  // From where a blur is too wide for this square to where it is all left to the next one.
+  var until = select(0.0, max(narrowest_blur * widths[next] / widths[i], widest_blur + 0.5), next < {{Most}}u);
+  while (next < {{Most}}u && radius >= until) {
     radius *= widths[i] / widths[next];
     i = next;
     next = square_after(p, i);
+    until = select(0.0, max(narrowest_blur * widths[next] / widths[i], widest_blur + 0.5), next < {{Most}}u);
   }
   // Nothing finds what a wider blur would need.
   if (next >= {{Most}}u) { radius = min(radius, search_reach); }
   var lit = blurred_shadow(map, compare, ShadowPlace(vec2f(u[i], v[i]), p.z[i], i, vec2f(slope_u[i], slope_v[i])), clamp(radius, narrowest_blur, widest_blur));
-  if (next < {{Most}}u && radius > widest_blur) {
-    let until = narrowest_blur * widths[next] / widths[i];
-    lit = mix(lit, blurred_shadow(map, compare, ShadowPlace(vec2f(u[next], v[next]), p.z[next], next, vec2f(slope_u[next], slope_v[next])), narrowest_blur), saturate((radius - widest_blur) / (until - widest_blur)));
+  // At its border a square has given way to the next one, however narrow the blur is.
+  let over = max(saturate((radius - widest_blur) / (until - widest_blur)), select(0.0, saturate(4.0 * leaving - 3.0), i == first));
+  if (next < {{Most}}u && over > 0.0) {
+    lit = mix(lit, blurred_shadow(map, compare, ShadowPlace(vec2f(u[next], v[next]), p.z[next], next, vec2f(slope_u[next], slope_v[next])), max(radius * widths[i] / widths[next], narrowest_blur)), over);
   }
   return mix(1.0, lit, strength);
 }

@@ -865,6 +865,7 @@ public static partial class RenderPlugin
                 obj["shadowDistance"] = shadow.Distance;
                 obj["shadowCascades"] = shadow.Cascades;
                 obj["sourceAngle"] = shadow.SourceAngle;
+                obj["virtualShadows"] = shadow.Virtual;
             }
             if (extracted?.Sky is { } sky) obj["sky"] = sky.ToJson(ctx.App.World);
             if (extracted?.PostProcess is { } post) obj["postProcess"] = post.ToJson(ctx.App.World);

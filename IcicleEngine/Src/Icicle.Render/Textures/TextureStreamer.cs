@@ -48,7 +48,6 @@ public sealed class TextureStreamer
         public readonly int[] LastWanted = new int[pages.Count];
         public readonly HashSet<TextureTile> Underway = [];
         public readonly HashSet<TextureTile> Failed = [];
-        public bool Whole;
         public bool Gone;
     }
 
@@ -155,8 +154,8 @@ public sealed class TextureStreamer
     /// <summary>Loads all of the Texture whether or not a View notes it, as something samples it that Views do not see.</summary>
     public void KeepWhole(PagedTexture pages)
     {
-        if (!_entries.TryGetValue(pages, out var entry) || entry.Whole) return;
-        entry.Whole = true;
+        if (pages.KeptWhole) return;
+        pages.KeptWhole = true;
         _planned = false;
     }
 
@@ -380,7 +379,7 @@ public sealed class TextureStreamer
         {
             var depth = entry.Depth;
             Array.Clear(entry.Target);
-            if (!Asks || entry.Whole)
+            if (!Asks || entry.Pages.KeptWhole)
             {
                 Array.Clear(depth);
             }

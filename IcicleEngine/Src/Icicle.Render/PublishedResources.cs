@@ -12,6 +12,8 @@ public static class PublishedResources
     public const string DrawBuckets = "icicle.drawBuckets";
     public const string VisibleClusters = "icicle.visibleClusters";
     public const string ShadowMap = "icicle.shadowMap";
+    /// <summary>Where in the shadow map each of the <c>SunPages</c> is, while the View has them.</summary>
+    public const string ShadowPages = "icicle.shadowPages";
     public const string LocalShadows = "icicle.localShadows";
     public const string Decals = "icicle.decals";
     public const string SceneDepth = "icicle.sceneDepth";

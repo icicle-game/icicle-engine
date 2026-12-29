@@ -57,6 +57,8 @@ public sealed record OpaquePath
     public required OpaqueRasterSpec Raster { get; init; }
     public string? OpaqueEntries { get; init; }
     public GpuShaderStage ShadowStages { get; init; } = GpuShaderStage.Fragment;
+    /// <summary>Whether the sun's shadow can have <see cref="SunPages"/>: the depth of the scene is known before anything looks shadows up.</summary>
+    public bool ShadowPages { get; init; }
 }
 
 public sealed record DrawBucketState(
@@ -180,7 +182,7 @@ public sealed class OpaqueGeometry : IDisposable
         "icicle_draw::vis_raster", [GpuTextureFormat.R32Uint], new Dictionary<string, bool>(StringComparer.Ordinal) { ["icicle_vis_id"] = true });
     private static readonly Dictionary<string, bool> FeedbackConditions = new(StringComparer.Ordinal) { [TexturePages.FeedbackCondition] = true };
 
-    private sealed record CulledView(ViewCullFrame Frame, ViewCullState State);
+    private sealed record CulledView(ViewCullFrame Frame, ViewCullState State, ViewMatrices Matrices, SunPages? Pages, GraphTexture? PageMap, bool Air);
 
     private readonly GpuSession _session;
     private readonly GeometryPool _geometry;
@@ -204,10 +206,14 @@ public sealed class OpaqueGeometry : IDisposable
     private readonly IGpuPipelineLayout _glassLayout;
     private readonly ClusterCuller _culler;
     private readonly TextureFeedback _feedback;
+    private readonly VirtualShadow? _virtual;
+    private readonly IGpuBindGroupLayout? _pageDrawLayout;
+    private readonly IGpuPipelineLayout? _pageRasterLayout;
     private readonly ConditionalWeakTable<ViewContext, CulledView> _culled = new();
     private readonly Dictionary<string, BucketDraw> _drawn;
     private readonly Dictionary<string, CachedPipeline<IGpuRenderPipeline>> _pipelines = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CachedPipeline<IGpuRenderPipeline>> _localShadowPipelines = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, CachedPipeline<IGpuRenderPipeline>> _pagePipelines = new(StringComparer.Ordinal);
     private readonly GrowableBuffer _bases;
     private readonly IGpuBuffer? _zeroBucket;
     private readonly SharedLights _sharedLights;
@@ -228,6 +234,7 @@ public sealed class OpaqueGeometry : IDisposable
     private float[] _localShadowViewsScratch = [];
     private ShaderSource? _errorColor;
     private int[] _drawOrder = [];
+    private int[] _shadowOrder = [];
     private readonly List<(int Bucket, CachedPipeline<IGpuRenderPipeline> Pipe)> _pendingOpaque = [];
     private int[] _cachedCapacities = [];
     private int _cachedInstancesVersion = -1;
@@ -281,6 +288,7 @@ public sealed class OpaqueGeometry : IDisposable
         _libraries.Add(Barycentrics.Library);
         foreach (var lib in path.Libraries(modelList)) _libraries.Add(lib);
         _libraries.Add(DrawShaders.BuildLibrary(modelList));
+        _libraries.Add(VirtualShadow.Library);
         foreach (var m in modelList)
         {
             _libraries.Add(m.ParamsLibrary);
@@ -350,6 +358,21 @@ public sealed class OpaqueGeometry : IDisposable
             options.VirtualGeometry,
             options.FeedbackSink);
 
+        if (path.ShadowPages && VirtualShadow.Fits(_session, _shadowMapSize))
+        {
+            _virtual = new VirtualShadow(_session, _geometry, _instances, options.VirtualGeometry ?? new(), _shadowMapSize);
+            _pageDrawLayout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
+            {
+                Label = $"{path.Name}.shadowPageDraw",
+                Entries =
+                [
+                    .. drawEntries,
+                    new() { Binding = 6, Visibility = GpuShaderStage.Vertex, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.ReadOnlyStorage } },
+                ],
+            });
+            _pageRasterLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_pageDrawLayout, _pages.Layout] });
+        }
+
         _feedback = new TextureFeedback(
             _session,
             _pages,
@@ -407,7 +430,7 @@ public sealed class OpaqueGeometry : IDisposable
         RasterFeature = new DelegateViewFeature(
             path.Features.Raster,
             after: [path.Features.Shadow],
-            publishes: [.. path.Raster.Targets.Select(kv => kv.Key), PublishedResources.SceneDepth, PublishedResources.Hzb],
+            publishes: [.. path.Raster.Targets.Select(kv => kv.Key), PublishedResources.SceneDepth, PublishedResources.Hzb, PublishedResources.ShadowPages],
             setup: SetupRaster);
 
         OutlineFeature = new DelegateViewFeature(
@@ -429,7 +452,12 @@ public sealed class OpaqueGeometry : IDisposable
         string root,
         IReadOnlyDictionary<string, bool>? conditions = null,
         IReadOnlyDictionary<string, int>? constants = null) =>
-        _libraries.Link(root, _session.Tier, _session.Device.Features, conditions, constants ?? DrawShaders.DrawConstants);
+        _libraries.Link(
+            root,
+            _session.Tier,
+            _session.Device.Features,
+            new Dictionary<string, bool>(conditions ?? new Dictionary<string, bool>(), StringComparer.Ordinal) { [SunPages.Condition] = _virtual is not null },
+            constants ?? DrawShaders.DrawConstants);
 
     public ShaderSource LinkModel(
         string module,
@@ -601,6 +629,34 @@ public sealed class OpaqueGeometry : IDisposable
         return cached;
     }
 
+    private CachedPipeline<IGpuRenderPipeline> PagePipelineOf(DrawBucketSpec spec)
+    {
+        if (_pagePipelines.TryGetValue(spec.Key, out var cached)) return cached;
+        var key = $"{_path.KeyPrefix}page/{spec.Key}";
+        return _pagePipelines[spec.Key] = _session.Pipelines.Render(
+            $"{key}/{_session.Tier}",
+            new RenderPipelineRequest(
+                () => LinkModel("icicle_draw::shadow", spec.ModelId, spec.Switches, new Dictionary<string, bool>(StringComparer.Ordinal)
+                {
+                    ["icicle_alpha_mask"] = spec.AlphaMode == AlphaMode.Mask,
+                    ["icicle_shadow_pages"] = true,
+                }),
+                new RenderPipelineState
+                {
+                    Label = key,
+                    Layout = _pageRasterLayout!,
+                    Vertex = new VertexStageState { EntryPoint = "vs_page" },
+                    Fragment = new FragmentStageState { EntryPoint = "fs", Targets = [] },
+                    Primitive = new GpuPrimitiveState { CullMode = spec.DoubleSided ? GpuCullMode.None : GpuCullMode.Back },
+                    DepthStencil = new GpuDepthStencilState
+                    {
+                        Format = GpuTextureFormat.Depth32Float,
+                        DepthWriteEnabled = true,
+                        DepthCompare = GpuCompareFunction.Greater,
+                    },
+                }));
+    }
+
     private int[] Capacities()
     {
         if (_instances.ClustersVersion == _cachedInstancesVersion && Materials.BucketsVersion == _cachedMaterialsVersion)
@@ -673,6 +729,7 @@ public sealed class OpaqueGeometry : IDisposable
                 foreach (var b in list) order[pos++] = b;
             }
             _drawOrder = order;
+            _shadowOrder = [.. order.Where(b => specs[b].PassId == ShadowPass.Id)];
             _basesDirty = true;
         }
 
@@ -724,6 +781,7 @@ public sealed class OpaqueGeometry : IDisposable
             for (var list = 0; list <= _shadowLists; list++)
                 words[stride * (list * count + _drawOrder[slot]) + 1] = (uint)(list * count + slot);
         }
+        for (var i = 0; i < _shadowOrder.Length; i++) words[stride * _shadowOrder[i] + 3] = (uint)i;
         // The position-only prepass can be shared by ready and still-compiling materials.
         // Mark the color bucket so culling can omit just the latter from the shared draw.
         foreach (var (bucket, _) in _pendingOpaque)
@@ -753,6 +811,9 @@ public sealed class OpaqueGeometry : IDisposable
             (envRotSin, envRotCos) = MathF.SinCos(sky.EnvRotation);
         var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;
         var post = postDisabled ? null : _frame.PostProcess;
+        var suppressProbes = context.Options.TryGetValue("suppressReflectionProbes", out var sp) && sp is true;
+        var fogVolumeRange = VolumetricFog.RangeOf(_session, view, _frame, post, GetViewMode(view.Id));
+        var placed = suppressProbes ? null : PlacePages(graph, view);
         var uniforms = graph.UploadBuffer(
             PublishedResources.View,
             ViewUniform.Pack(
@@ -768,7 +829,8 @@ public sealed class OpaqueGeometry : IDisposable
                 envRotCos: envRotCos,
                 envRotSin: envRotSin,
                 postProcess: post,
-                fogVolumeRange: VolumetricFog.RangeOf(_session, view, _frame, post, GetViewMode(view.Id))));
+                fogVolumeRange: fogVolumeRange,
+                pages: placed?.Pages));
 
         var lightsSrc = _frame.Lights ?? SceneLightingResources.EmptyLightsBuffer;
         if (!ReferenceEquals(lightsSrc, _sharedLights.LastRef))
@@ -795,7 +857,7 @@ public sealed class OpaqueGeometry : IDisposable
             Projection = view.Projection,
             CameraPos = [view.Transform[3], view.Transform[7], view.Transform[11]],
             CameraPlanes = matrices.CameraPlanes,
-            Cascades = _frame.CastShadows ? matrices.Sun.All : [],
+            Cascades = _frame.CastShadows && placed is null ? matrices.Sun.All : [],
             SunDirection = lighting.SunDirection,
             BucketCount = _drawOrder.Length,
             TotalCapacity = _basesTotal,
@@ -807,9 +869,8 @@ public sealed class OpaqueGeometry : IDisposable
             GeometryBuffer = geomBuf,
         };
         var state = _culler.SetupPass1(graph, cullFrame);
-        _culled.AddOrUpdate(context, new CulledView(cullFrame, state));
+        _culled.AddOrUpdate(context, new CulledView(cullFrame, state, matrices, placed?.Pages, placed?.Map, fogVolumeRange > 0f));
 
-        var suppressProbes = context.Options.TryGetValue("suppressReflectionProbes", out var sp) && sp is true;
         GraphBuffer? reflProbesBuf = null;
         if (!suppressProbes && _frame.ReflectionProbeStore is { } probeStore)
         {
@@ -884,7 +945,9 @@ public sealed class OpaqueGeometry : IDisposable
         var localShadows = graph.TryPublished<GraphBuffer>(PublishedResources.LocalShadows);
         var decals = graph.TryPublished<GraphBuffer>(PublishedResources.Decals);
         var giBind = DdgiBinding.GraphBinding(graph, _session.Device, _gi, $"{_path.Name}.ddgi");
+        var pages = SunShadow.PagesOf(graph, _session);
         reads.Add(GraphAccess.Read(map, GraphTextureUsage.Sampled));
+        reads.Add(GraphAccess.Read(pages, GraphTextureUsage.Sampled));
         if (lights is { } lb) reads.Add(GraphAccess.Read(lb, GraphBufferUsage.Storage));
         if (localShadows is { } lsb) reads.Add(GraphAccess.Read(lsb, GraphBufferUsage.Uniform));
         if (decals is { } db) reads.Add(GraphAccess.Read(db, GraphBufferUsage.Uniform));
@@ -893,7 +956,7 @@ public sealed class OpaqueGeometry : IDisposable
         return new ShadingBinding(reads, (enc, r) =>
         {
             enc.SetBindGroup(1, _pages.GetBindGroup(r.Buffer(table)));
-            enc.SetBindGroup(2, _sunShadow.CreateBindGroup(r, map, lights, localShadows, decals));
+            enc.SetBindGroup(2, _sunShadow.CreateBindGroup(r, map, pages, lights, localShadows, decals));
             enc.SetBindGroup(3, giBind.BindGroup(r));
         });
     }
@@ -914,7 +977,9 @@ public sealed class OpaqueGeometry : IDisposable
             _views.Views,
             _views.Targets.Images,
             _textures.HandleOf));
+        var pages = SunShadow.PagesOf(graph, _session);
         reads.Add(GraphAccess.Read(map, GraphTextureUsage.Sampled));
+        reads.Add(GraphAccess.Read(pages, GraphTextureUsage.Sampled));
         if (lights is { } lb) reads.Add(GraphAccess.Read(lb, GraphBufferUsage.Storage));
         if (localShadows is { } lsb) reads.Add(GraphAccess.Read(lsb, GraphBufferUsage.Uniform));
         if (decals is { } db) reads.Add(GraphAccess.Read(db, GraphBufferUsage.Uniform));
@@ -922,7 +987,7 @@ public sealed class OpaqueGeometry : IDisposable
         return new ComputeShadingBinding(reads, (enc, r) =>
         {
             enc.SetBindGroup(1, _pages.GetBindGroup(r.Buffer(table)));
-            enc.SetBindGroup(2, _sunShadow.CreateBindGroup(r, map, lights, localShadows, decals));
+            enc.SetBindGroup(2, _sunShadow.CreateBindGroup(r, map, pages, lights, localShadows, decals));
             enc.SetBindGroup(3, giBind.BindGroup(r));
         });
     }
@@ -1041,11 +1106,12 @@ public sealed class OpaqueGeometry : IDisposable
     {
         var casters = _frame.LocalShadowCasters;
         var uSpan = _localShadowUniforms.AsSpan();
-        var sunLayers = _frame.CastShadows ? ShadowCascades : 1;
+        var pageMap = _culled.TryGetValue(context, out var culled) ? culled.PageMap : null;
+        var sunLayers = pageMap is not null ? SunPages.Layers : _frame.CastShadows ? ShadowCascades : 1;
         var totalTiles = LocalShadowAtlas.Layout(casters, _shadowMapSize, sunLayers, uSpan, _localShadowTiles);
         var hasLocal = totalTiles > 0;
 
-        var depth = graph.CreateTexture(PublishedResources.ShadowMap, new GraphTextureDescriptor
+        var depth = pageMap ?? graph.CreateTexture(PublishedResources.ShadowMap, new GraphTextureDescriptor
         {
             Format = GpuTextureFormat.Depth32Float,
             Size = [(uint)_shadowMapSize, (uint)_shadowMapSize, (uint)(sunLayers + (hasLocal ? 1 : 0))],
@@ -1054,7 +1120,7 @@ public sealed class OpaqueGeometry : IDisposable
         var name = ShortPassName(_path.Features.Shadow);
         if (!_frame.CastShadows)
             graph.RasterPass(name, new RasterPassDeclaration { Depth = depth }, static (_, _) => { });
-        else
+        else if (pageMap is null)
             DrawSunShadow(graph, context, name, depth);
 
         if (!hasLocal)
@@ -1121,7 +1187,7 @@ public sealed class OpaqueGeometry : IDisposable
             graph.RasterPass(
                 localPassName,
                 new RasterPassDeclaration { Depth = depth, DepthArrayLayer = (uint)sunLayers },
-                static (_, _) => { });
+                (enc, _) => EmptyKept(enc));
         }
         else
         {
@@ -1144,6 +1210,7 @@ public sealed class OpaqueGeometry : IDisposable
                 new RasterPassDeclaration { Depth = depth, DepthArrayLayer = (uint)sunLayers, Reads = reads },
                 (enc, r) =>
                 {
+                    EmptyKept(enc);
                     var group0 = inputs.Bind(device, drawLayout, r);
                     shading.Bind(enc, r);
                     foreach (var (tile, tileRuns) in plans)
@@ -1158,6 +1225,75 @@ public sealed class OpaqueGeometry : IDisposable
 
         graph.Publish(PublishedResources.ShadowMap, depth);
         graph.Publish(PublishedResources.LocalShadows, localShadowsBuf);
+
+        void EmptyKept(IGpuRenderPassEncoder pass)
+        {
+            if (pageMap is not null) _virtual!.EmptyLayer(pass);
+        }
+    }
+
+    /// <summary>The pages of the sun's shadow of a View; null when it has squares, or none.</summary>
+    private (SunPages Pages, GraphTexture Map)? PlacePages(IGraphBuilder graph, CameraView view)
+    {
+        var settings = _frame.SunShadow ?? _defaultSunShadow;
+        if (_virtual is null || !settings.Virtual || !_frame.CastShadows) return null;
+        var specs = Materials.DrawBucketSpecs;
+        var ready = 0;
+        var images = 0;
+        foreach (var bucket in _shadowOrder)
+        {
+            if (PagePipelineOf(specs[bucket]).Pipeline is not null) ready++;
+            if (specs[bucket].PositionOnly) continue;
+            // Holes come from Textures, whose details come and go, and may move.
+            images = _models[specs[bucket].ModelId].AsksForTime ? HashCode.Combine(images, _frame.Time) : HashCode.Combine(images, _textures.Revision, _textures.WholeRevision);
+        }
+        return _virtual.Place(graph, view, new(_frame.Lighting.SunDirection), settings, _frame.LocalShadowCasters.Count > 0, (ready, Materials.ShapesVersion, images));
+    }
+
+    /// <summary>Draws the pages of the sun's shadow that the View needs and does not have.</summary>
+    private void DrawPages(IGraphBuilder graph, ViewContext context, GraphTexture depth, (uint Width, uint Height) size)
+    {
+        if (_virtual is null || !_culled.TryGetValue(context, out var culled) || culled.PageMap is not { } map) return;
+        var air = culled.Air || _transparentSlots.Count > 0 || graph.TryPublished<GraphBuffer>(PublishedResources.ParticlePool) is not null;
+        var lists = _virtual.Setup(
+            graph, context.Id, depth, size, culled.Matrices.ClipFromWorld, air, ShadowPassIndex, _shadowOrder.Length, _primaryTotal + _transparentTotal, _bases.Buffer);
+        var view = graph.Published<GraphBuffer>(PublishedResources.View);
+        var inputs = DrawInputs.Of(graph, view, lists.Visible, bucket: null);
+        // What is in the pages can be anywhere around the camera.
+        float[] everywhere = [.. Enumerable.Repeat<float[]>([0f, 0f, 0f, 1f], 6).SelectMany(static p => p)];
+        var shading = ShadingOf(graph, context, ShadowPass, SampledImages(context, ShadowPass, everywhere));
+        List<GraphAccess> reads =
+        [
+            .. inputs.Reads(),
+            .. shading.Reads,
+            GraphAccess.Read(lists.Slots, GraphBufferUsage.Storage),
+            GraphAccess.Read(lists.Work, GraphBufferUsage.Storage),
+            GraphAccess.Read(lists.Draws, GraphBufferUsage.Indirect),
+            GraphAccess.Read(lists.Args, GraphBufferUsage.Indirect),
+        ];
+        var specs = Materials.DrawBucketSpecs;
+        var order = _shadowOrder;
+        for (var layer = 0; layer < SunPages.Layers; layer++)
+        {
+            var into = layer;
+            graph.RasterPass(
+                $"visShadowPages{layer + 1}",
+                new RasterPassDeclaration { Depth = map, DepthArrayLayer = (uint)layer, Reads = reads },
+                (enc, r) =>
+                {
+                    _virtual.Empty(enc, r, lists, view, into);
+                    enc.SetBindGroup(0, inputs.Bind(_session.Device, _pageDrawLayout!, r, GpuBindGroupEntry.FromBuffer(6, r.Buffer(lists.Slots))));
+                    shading.Bind(enc, r);
+                    for (var i = 0; i < order.Length; i++)
+                    {
+                        if (PagePipelineOf(specs[order[i]]).Pipeline is not { } pipeline) continue;
+                        r.DrawBucket(specs[order[i]].Key);
+                        enc.SetPipeline(pipeline);
+                        enc.DrawIndirect(r.Buffer(lists.Draws), (ulong)(16 * (into * order.Length + i)));
+                    }
+                });
+        }
+        _virtual.Publish(graph, lists, map);
     }
 
     private void DrawSunShadow(IGraphBuilder graph, ViewContext context, string name, GraphTexture depth)
@@ -1213,6 +1349,7 @@ public sealed class OpaqueGeometry : IDisposable
         }
         foreach (var (tName, tTex) in targets) graph.Publish(tName, tTex);
         graph.Publish(PublishedResources.SceneDepth, depth);
+        DrawPages(graph, context, depth, (w, h));
         SetupTextureFeedback(graph, context, (w, h));
     }
 
@@ -1385,7 +1522,12 @@ public sealed class OpaqueGeometry : IDisposable
         return [.. list];
     }
 
-    public Task<ClusterStats> ReadClusterStatsAsync(string viewId) => _culler.ReadStatsAsync(viewId);
+    public async Task<ClusterStats> ReadClusterStatsAsync(string viewId)
+    {
+        var stats = await _culler.ReadStatsAsync(viewId).ConfigureAwait(false);
+        return _virtual is null ? stats : stats with { ShadowPages = await _virtual.ReadStatsAsync(viewId).ConfigureAwait(false) };
+    }
+
     public Task<uint[]> ReadPageFeedbackAsync(string viewId) => _culler.ReadPageFeedbackAsync(viewId);
 
     public async Task ReadyAsync()
@@ -1404,6 +1546,9 @@ public sealed class OpaqueGeometry : IDisposable
             _zeroBucket.Dispose();
         }
         _feedback.Dispose();
+        _virtual?.Dispose();
+        _pageRasterLayout?.Dispose();
+        _pageDrawLayout?.Dispose();
         _sunShadow.Dispose();
         _drawLayout.Dispose();
         _localShadowDrawLayout?.Dispose();

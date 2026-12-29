@@ -1575,6 +1575,7 @@
     "castShadows": "投射阴影",
     "shadowDistance": "阴影距离",
     "shadowCascades": "阴影级联数",
+    "virtualShadows": "虚拟阴影",
     "sourceAngle": "光源角直径",
     "sourceRadius": "光源半径",
     "receivesDecals": "接受贴花",

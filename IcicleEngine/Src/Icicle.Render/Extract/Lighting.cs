@@ -36,6 +36,7 @@ public static class LightingComponents
             ("castShadows", FieldSchema.U32.Default(1u)),
             ("shadowDistance", FieldSchema.F32.Default(100f).Unit("m").Bounds(1, 1000)),
             ("shadowCascades", FieldSchema.U32.Default((uint)SunCascades.Most).Bounds(1, SunCascades.Most)),
+            ("virtualShadows", FieldSchema.U32.Default(0u)),
             ("sourceAngle", FieldSchema.F32.Default(0.0093f).Unit("rad").Bounds(0, 0.5).Animatable())),
         requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
 
@@ -187,6 +188,7 @@ public static class LightingComponents
     private static readonly ColumnField<uint> DirCastShadows = DirectionalLight.Schema.Column<uint>("castShadows");
     private static readonly ColumnField<float> DirShadowDistance = DirectionalLight.Schema.Column<float>("shadowDistance");
     private static readonly ColumnField<uint> DirShadowCascades = DirectionalLight.Schema.Column<uint>("shadowCascades");
+    private static readonly ColumnField<uint> DirVirtualShadows = DirectionalLight.Schema.Column<uint>("virtualShadows");
     private static readonly ColumnField<float> DirSourceAngle = DirectionalLight.Schema.Column<float>("sourceAngle");
 
     private static readonly ColumnField<Vector3> PointColor = PointLight.Schema.Column<Vector3>("color");
@@ -317,6 +319,7 @@ public static class LightingComponents
                         Distance = dlCol.Get(DirShadowDistance, row),
                         Cascades = (int)dlCol.Get(DirShadowCascades, row),
                         SourceAngle = dlCol.Get(DirSourceAngle, row),
+                        Virtual = dlCol.Get(DirVirtualShadows, row) != 0u,
                     },
                     e.Raw));
             }

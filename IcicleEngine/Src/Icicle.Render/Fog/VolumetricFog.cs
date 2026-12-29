@@ -26,7 +26,7 @@ public static class VolumetricFog
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["./lib.wesl"] = """
-import icicle_view::{View, cascade_shadow, fog_phase, fog_height_depth, fog_height, fog_slices};
+import icicle_view::{View, hard_sun_shadow, fog_phase, fog_height_depth, fog_height, fog_slices};
 import icicle::shading::{light_directional, light_point};
 import icicle::light::{GpuLight, LightBuffer, light_kind, arriving};
 
@@ -44,6 +44,7 @@ struct Froxels {
 @group(0) @binding(5) var<uniform> local_shadows: LocalShadowUniforms;
 @group(0) @binding(6) var volume: texture_storage_2d_array<rgba16float, write>;
 @group(0) @binding(7) var<storage, read> fog_volumes: array<FogVolume>;
+@group(0) @binding(8) var shadow_pages: texture_2d<u32>;
 
 """ + FogVolumes.Wesl + LocalShadowAtlas.Wesl + """
 
@@ -97,7 +98,7 @@ fn find_reaching(axis: Ray, corner: Ray) {
 fn scattered(ray: Ray, near: f32, far: f32) -> vec3f {
   let world = ray.start + ray.dir * mix(near, far, 0.5);
   let g = view.fog.anisotropy;
-  let sun = cascade_shadow(view, shadow_map, shadow_sampler, world, vec3f(0.0));
+  let sun = hard_sun_shadow(view, shadow_map, shadow_pages, shadow_sampler, world, vec3f(0.0));
   var sum = view.sun_color.rgb * (sun * fog_phase(dot(ray.dir, normalize(view.sun_direction.xyz)), g));
   for (var word = 0u; word < 8u; word += 1u) {
     var bits = reaching[word];
@@ -217,7 +218,7 @@ fn local_fog(world: vec3f) -> LocalFog {
             session.Pipelines.Compute(
                 $"{FeatureId}/{session.Tier}",
                 new ComputePipelineRequest(
-                    () => libraries.Link("icicle_volumetric_fog", session.Tier, session.Device.Features),
+                    () => libraries.Link("icicle_volumetric_fog", session.Tier, session.Device.Features, new Dictionary<string, bool>(StringComparer.Ordinal) { [SunPages.Condition] = true }),
                     new ComputePipelineState { Label = FeatureId, Compute = new ComputeStageState { EntryPoint = "cs" } })),
             SunShadow.CreateShadowSampler(session));
     });
@@ -291,6 +292,7 @@ fn local_fog(world: vec3f) -> LocalFog {
                         [7] = GraphAccess.Read(
                             graph.UploadBuffer("icicle.volumetricFog.volumes", volumes.Length > 0 ? volumes : new byte[FogVolumes.RecordBytes]),
                             GraphBufferUsage.Storage),
+                        [8] = GraphAccess.Read(SunShadow.PagesOf(graph, session), GraphTextureUsage.Sampled),
                     },
                 });
                 graph.Publish(PublishedResources.FogVolume, volume);

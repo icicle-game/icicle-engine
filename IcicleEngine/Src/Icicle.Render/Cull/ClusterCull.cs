@@ -25,7 +25,11 @@ public sealed record ClusterStats(
     uint CulledFrustum,
     uint CulledCone,
     uint CulledHzb,
-    uint[] LodDistribution);
+    uint[] LodDistribution)
+{
+    /// <summary>What the pages of the sun's shadow did; null for a View whose sun has squares or no shadow.</summary>
+    public SunPageStats? ShadowPages { get; init; }
+}
 
 public readonly record struct ClusterCullerPassConfig(
     int PassCount,
@@ -800,7 +804,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
     private readonly Dictionary<string, WorkBuffer> _workBuffers = new(StringComparer.Ordinal);
     private bool _loggedWorkClamp;
 
-    private static readonly ShaderLibrary CullLibrary = new(
+    internal static readonly ShaderLibrary CullLibrary = new(
         "icicle_cluster_cull",
         new Dictionary<string, string>(StringComparer.Ordinal)
         {

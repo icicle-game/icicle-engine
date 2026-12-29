@@ -53,7 +53,7 @@ public readonly record struct InstancePick
     internal Func<InstancePick, (Vector3 Center, float Radius)>? PosedSphere { get; init; }
 
     // Nobody knows where vertices are that no deformer posed, and a mesh without a radius says nothing about its size.
-    private (Vector3 Center, float Radius) Sphere =>
+    internal (Vector3 Center, float Radius) Sphere =>
         Deformed ? PosedSphere?.Invoke(this) ?? (Center, float.PositiveInfinity)
         : (Center, Radius > 0f ? Radius : float.PositiveInfinity);
 
@@ -143,6 +143,7 @@ struct Instance {
     private readonly DirtyBitset _drawnSlots = new();
     private readonly HashSet<int> _freedSlots = [];
     private readonly Dictionary<int, int> _clustersByMaterial = [];
+    private readonly HashSet<int> _deformedSlots = [];
     private int _clustersVersion;
     private GrowableBuffer? _records;
     private GrowableBuffer? _prevRecords;
@@ -152,6 +153,9 @@ struct Instance {
 
     /// <summary>The world sphere around a deformed Instance as it is posed; set by the Deformer that poses this pool.</summary>
     internal Func<InstancePick, (Vector3 Center, float Radius)>? PosedSphere { get; set; }
+
+    /// <summary>Those who are told where Instances change.</summary>
+    internal List<ChangedPlaces> Watching { get; } = [];
 
     public InstancePool(GpuSession? session = null)
     {
@@ -242,6 +246,33 @@ struct Instance {
             PosedSphere = PosedSphere,
         };
         return true;
+    }
+
+    private void NoteChange(int slot)
+    {
+        if (Watching.Count == 0 || !TryPick(slot, out var pick) || pick.Deformed) return;
+        var (center, radius) = pick.Sphere;
+        foreach (var changed in Watching) changed.Add(new(center, radius));
+    }
+
+    /// <summary>Adds the world spheres around the Instances of the sections of meshes that begin at <paramref name="clusters"/>.</summary>
+    internal void AddSpheresOf(IReadOnlySet<uint> clusters, List<Vector4> into)
+    {
+        for (var s = 0; s < Length; s++)
+        {
+            if (clusters.Contains(_words[s * RecordWords + 16]) && TryPick(s, out var pick)) into.Add(new(pick.Sphere.Center, pick.Sphere.Radius));
+        }
+    }
+
+    /// <summary>The world spheres around all deformed Instances as they are posed now.</summary>
+    internal List<Vector4> PosedSpheres()
+    {
+        var all = new List<Vector4>(_deformedSlots.Count);
+        foreach (var slot in _deformedSlots)
+        {
+            if (TryPick(slot, out var pick)) all.Add(new(pick.Sphere.Center, pick.Sphere.Radius));
+        }
+        return all;
     }
 
     /// <summary>The slots of <paramref name="materials"/> the GPU culler may draw inside <paramref name="planes"/>.</summary>
@@ -363,6 +394,8 @@ struct Instance {
             var at = s * RecordWords;
             var oldClusters = (int)_words[at + 17];
             if (oldClusters > 0) AdjustClusters((int)_words[at + 18], -oldClusters);
+            NoteChange(s);
+            _deformedSlots.Remove(s);
             Array.Clear(_words, at, RecordWords);
             Array.Clear(_prevWorlds, s * PrevWorldWords, PrevWorldWords);
             if (_freshSlots.Count > 0) _freshSlots.Remove(s);
@@ -423,7 +456,6 @@ struct Instance {
     public void Write(int slot, in InstanceRecord record)
     {
         var at = slot * RecordWords;
-        var f32 = MemoryMarshal.Cast<uint, float>(_words.AsSpan());
         var oldClusters = (int)_words[at + 17];
         var oldMaterial = (int)_words[at + 18];
         var newClusters = (int)record.ClusterCount;
@@ -434,34 +466,29 @@ struct Instance {
             if (newClusters > 0) AdjustClusters(newMaterial, newClusters);
         }
 
-        record.World.AsSpan(0, 12).CopyTo(f32.Slice(at, 12));
-        record.Bounds.AsSpan(0, 4).CopyTo(f32.Slice(at + 12, 4));
-        _words[at + 16] = record.FirstCluster;
-        _words[at + 17] = record.ClusterCount;
-        _words[at + 18] = record.Material;
-        _words[at + 19] = record.Flags;
-        _words[at + 20] = record.DeformVertexBase;
-        _words[at + 21] = record.StaticVertexBase;
-        _words[at + 22] = record.InstanceData;
-        _words[at + 23] = record.LeafClusterCount ?? record.ClusterCount;
-        _words[at + 24] = record.SdfId;
-        _words[at + 25] = record.PageBase;
-        _words[at + 26] = record.LightmapTexture;
-        _words[at + 27] = record.LightmapParams;
-        if (record.LightmapSt is float[] st)
-        {
-            f32[at + 28] = st.Length > 0 ? st[0] : 0f;
-            f32[at + 29] = st.Length > 1 ? st[1] : 0f;
-            f32[at + 30] = st.Length > 2 ? st[2] : 0f;
-            f32[at + 31] = st.Length > 3 ? st[3] : 0f;
-        }
-        else
-        {
-            f32[at + 28] = 0f;
-            f32[at + 29] = 0f;
-            f32[at + 30] = 0f;
-            f32[at + 31] = 0f;
-        }
+        Span<uint> words = stackalloc uint[RecordWords];
+        words.Clear();
+        var f32 = MemoryMarshal.Cast<uint, float>(words);
+        record.World.AsSpan(0, 12).CopyTo(f32);
+        record.Bounds.AsSpan(0, 4).CopyTo(f32[12..]);
+        words[16] = record.FirstCluster;
+        words[17] = record.ClusterCount;
+        words[18] = record.Material;
+        words[19] = record.Flags;
+        words[20] = record.DeformVertexBase;
+        words[21] = record.StaticVertexBase;
+        words[22] = record.InstanceData;
+        words[23] = record.LeafClusterCount ?? record.ClusterCount;
+        words[24] = record.SdfId;
+        words[25] = record.PageBase;
+        words[26] = record.LightmapTexture;
+        words[27] = record.LightmapParams;
+        if (record.LightmapSt is float[] st) st.AsSpan(0, Math.Min(4, st.Length)).CopyTo(f32[28..]);
+        // An Asset that changes writes all Instances again, most of them as they were; what lies past here is no part of their shape.
+        var changes = !words[..26].SequenceEqual(_words.AsSpan(at, 26));
+        if (changes) NoteChange(slot);
+        words.CopyTo(_words.AsSpan(at));
+        if (changes) NoteChange(slot);
 
         if (_freshSlots.Count > 0 && _freshSlots.Contains(slot))
         {
@@ -471,6 +498,8 @@ struct Instance {
         if (_freedSlots.Count > 0) _freedSlots.Remove(slot);
         _writtenSlots.MarkDirty(slot);
         _dirty.MarkDirty(slot);
+        if ((record.Flags & FlagDeformed) != 0u) _deformedSlots.Add(slot);
+        else _deformedSlots.Remove(slot);
     }
 
     public bool WriteLightmap(
@@ -520,7 +549,10 @@ struct Instance {
         {
             var slot = first + i;
             var at = slot * RecordWords;
+            var moves = Watching.Count > 0 && !src.SequenceEqual(f32.Slice(at, PrevWorldWords));
+            if (moves) NoteChange(slot);
             src.CopyTo(f32.Slice(at, PrevWorldWords));
+            if (moves) NoteChange(slot);
             if (hasFresh && _freshSlots.Contains(slot))
             {
                 src.CopyTo(_prevWorlds.AsSpan(slot * PrevWorldWords, PrevWorldWords));

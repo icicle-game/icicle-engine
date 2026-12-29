@@ -369,6 +369,7 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
                     [new(PublishedResources.VisBuffer, GpuTextureFormat.R32Uint)],
                     new Dictionary<string, bool>(StringComparer.Ordinal) { ["icicle_vis_id"] = true }),
                 ShadowStages = GpuShaderStage.Fragment | GpuShaderStage.Compute,
+                ShadowPages = true,
             });
 
         static GpuBindGroupLayoutEntry C(uint b, GpuBufferBindingLayout? buf = null, GpuTextureBindingLayout? tex = null, GpuStorageTextureBindingLayout? st = null) =>

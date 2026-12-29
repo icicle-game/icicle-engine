@@ -68,6 +68,9 @@ public sealed class PagedTexture
     /// <summary>The tail first, then a square grid of pages for each level, from the coarsest to the finest.</summary>
     internal ReadOnlySpan<uint> Words => _words;
 
+    /// <summary>All pages load whether or not a View notes them, as something samples the Texture that Views do not see.</summary>
+    internal bool KeptWhole { get; set; }
+
     /// <summary>Counts the changes of <see cref="Words"/>.</summary>
     internal int Revision { get; private set; }
 

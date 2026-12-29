@@ -92,6 +92,11 @@ public sealed partial class ShadingModelDefinition : IDefinedEntry
         ParamsLibrary = paramsLibrary;
     }
 
+    /// <summary>Whether the shader of the model asks for the time, so that a surface may change while nothing else does.</summary>
+    internal bool AsksForTime => _asksForTime ??= Shader.Library.Modules.Values.Any(static source => source.Contains("icicle::frame", StringComparison.Ordinal));
+
+    private bool? _asksForTime;
+
     public bool HasFunction(string name)
     {
         for (var i = 0; i < Functions.Count; i++)

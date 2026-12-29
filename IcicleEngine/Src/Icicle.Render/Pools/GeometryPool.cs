@@ -568,7 +568,19 @@ fn uv1(v: u32) -> vec2f {
             Streaming = streamed ? mesh.Streaming : null,
         };
         _ranges.Add(resident, new AllocationRecord(at, need));
+        NoteChange(resident);
         return resident;
+    }
+
+    /// <summary>Those who are told which meshes are new, or got or lost pages.</summary>
+    internal List<ChangedPlaces> Watching { get; } = [];
+
+    private void NoteChange(GeometryMesh mesh)
+    {
+        foreach (var changed in Watching)
+        {
+            foreach (var section in mesh.Sections) changed.Sections.Add((uint)section.FirstCluster);
+        }
     }
 
     public GeometryPageAllocation MountPage(GeometryMesh mesh, int localPage, BakedMeshPage page)
@@ -623,6 +635,7 @@ fn uv1(v: u32) -> vec2f {
             WriteStream(4, 4 * (firstCluster + meta.ClusterOffset), relocLen, MemoryMarshal.AsBytes(relocated));
             Span<uint> descriptor = [(uint)at[CounterVertices], (uint)at[CounterStaticVertices], PageFlagResident, 0u];
             WriteStream(11, 4 * (pageBase + localPage), 4, MemoryMarshal.AsBytes(descriptor));
+            NoteChange(mesh);
         }
         finally
         {
@@ -648,6 +661,7 @@ fn uv1(v: u32) -> vec2f {
             throw new ArgumentOutOfRangeException(nameof(localPage), $"Cannot unmount streaming page {localPage}.");
         Span<uint> cleared = [0u, 0u, 0u, 0u];
         WriteStream(11, 4 * (pageBase + localPage), 4, MemoryMarshal.AsBytes(cleared));
+        NoteChange(mesh);
     }
 
     public void ReleasePage(GeometryPageAllocation alloc)

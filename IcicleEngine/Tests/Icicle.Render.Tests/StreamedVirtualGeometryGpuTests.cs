@@ -8,6 +8,7 @@ using Icicle.Render.Extract;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
+using Icicle.Render.VisibilityBuffer;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Render.Tests;
@@ -303,8 +304,10 @@ public sealed class StreamedVirtualGeometryGpuTests
         }
     }
 
-    [Fact]
-    public async Task StreamedOpaqueMesh_CastsCompleteLocalShadow_BeforeAndAfterPage1Mounts()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StreamedOpaqueMesh_CastsCompleteShadow_AfterPage1Mounts(bool sunPages)
     {
         var (streamedMesh, page1Bytes) = BuildTwoPageStreamedQuad("page1");
         var chunkSource = new BakedChunkSource(
@@ -347,16 +350,19 @@ public sealed class StreamedVirtualGeometryGpuTests
 
             // Place the streamed quad horizontally at y = 3.0 (rotated -90 deg around X) below the SpotLight at y = 6.0.
             // Page 0 root ([-1,+1]) shadows x in [-2,+2]; Page 1 leaves ([-2.2,+2.2]) shadow x in [-4.4,+4.4], z in [-4,+4].
+            // Below the sun, which shines straight down, a quad twice as large does.
             var flatRot = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.PI * 0.5f);
             app.World.Spawn(
                 CoreComponents.Transform.Init(
                     ("translation", new[] { 0f, 3.0f, 0f }),
-                    ("rotation", new[] { flatRot.X, flatRot.Y, flatRot.Z, flatRot.W })),
+                    ("rotation", new[] { flatRot.X, flatRot.Y, flatRot.Z, flatRot.W }),
+                    ("scale", sunPages ? new[] { 2f, 2f, 2f } : new[] { 1f, 1f, 1f })),
                 MeshRendererComponents.MeshRenderer.Init(("mesh", blockerHandle), ("material", whiteMat)));
 
             app.World.Spawn(
-                CoreComponents.Transform.Init(),
-                LightingComponents.DirectionalLight.Init(("intensity", 0f), ("castShadows", 0u)));
+                CoreComponents.Transform.Init(("rotation", new[] { flatRot.X, flatRot.Y, flatRot.Z, flatRot.W })),
+                LightingComponents.DirectionalLight.Init(
+                    ("intensity", sunPages ? 2f : 0f), ("castShadows", sunPages ? 1u : 0u), ("virtualShadows", sunPages ? 1u : 0u)));
             app.World.Spawn(LightingComponents.SkyEnvironment.Init(
                 ("mode", "solid"),
                 ("zenithColor", new[] { 0f, 0f, 0f }),
@@ -372,11 +378,11 @@ public sealed class StreamedVirtualGeometryGpuTests
                     ("rotation", LookAtRotationQuat(spotPos, Vector3.Zero))),
                 LightingComponents.SpotLight.Init(
                     ("color", new[] { 1f, 1f, 1f }),
-                    ("intensity", 180f),
+                    ("intensity", sunPages ? 0f : 180f),
                     ("range", 25f),
                     ("innerAngle", 0.9f),
                     ("outerAngle", 1.15f),
-                    ("castShadows", 1u)));
+                    ("castShadows", sunPages ? 0u : 1u)));
 
             // Camera below y=3 looking at (0,0,0) sees x in [-5.3, +5.3] across y=32 on the floor.
             var camEye = new Vector3(0f, 2.2f, 9.0f);
@@ -386,7 +392,7 @@ public sealed class StreamedVirtualGeometryGpuTests
                     ("translation", new[] { camEye.X, camEye.Y, camEye.Z }),
                     ("rotation", LookAtRotationQuat(camEye, camTarget))),
                 CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
-                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+                CameraComponents.Camera.Init(("path", sunPages ? VisibilityBufferRenderer.PathId : ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
 
             var device = Renderer.Of(app).Session.Device;
             device.PushErrorScope(GpuErrorFilter.Validation);

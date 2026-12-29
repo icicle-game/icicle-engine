@@ -69,7 +69,7 @@ public sealed class ParticleRenderer : IDisposable
           pcg_hash, sample_size_curve, sample_color_curve, transform_point, transform_vector
         };
         import icicle_texture::sample;
-        import icicle_view::{View, cascade_shadow, in_fog, fog_volume_before};
+        import icicle_view::{View, hard_sun_shadow, in_fog, fog_volume_before};
         import icicle::gi::{set_hemisphere, set_volume_gi_context, irradiance};
 
         struct ParticleViewUniform {
@@ -104,6 +104,7 @@ public sealed class ParticleRenderer : IDisposable
         @group(0) @binding(6) var scene_depth: texture_depth_2d;
         @group(0) @binding(7) var shadow_map: texture_depth_2d_array;
         @group(0) @binding(8) var shadow_sampler: sampler_comparison;
+        @group(0) @binding(13) var shadow_pages: texture_2d<u32>;
         @group(0) @binding(9) var<storage, read> sort_entries: array<SortEntry>;
         @group(0) @binding(10) var<uniform> scene_view: View;
         @group(0) @binding(11) var fog_volume: texture_2d_array<f32>;
@@ -183,7 +184,7 @@ public sealed class ParticleRenderer : IDisposable
 
         fn particle_sun_shadow(world: vec3f, n: vec3f) -> f32 {
           if (view.flags.y < 0.5) { return 1.0; }
-          return cascade_shadow(scene_view, shadow_map, shadow_sampler, world, n);
+          return hard_sun_shadow(scene_view, shadow_map, shadow_pages, shadow_sampler, world, n);
         }
 
         fn hg_phase(cos_theta: f32, g: f32) -> f32 {
@@ -677,6 +678,7 @@ public sealed class ParticleRenderer : IDisposable
                 new() { Binding = 10, Visibility = GpuShaderStage.Vertex | GpuShaderStage.Fragment, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.Uniform } },
                 new() { Binding = 11, Visibility = GpuShaderStage.Vertex, Texture = new GpuTextureBindingLayout { SampleType = GpuTextureSampleType.Float, ViewDimension = GpuTextureViewDimension.D2Array } },
                 new() { Binding = 12, Visibility = GpuShaderStage.Vertex, Sampler = new GpuSamplerBindingLayout { Type = GpuSamplerBindingType.Filtering } },
+                new() { Binding = 13, Visibility = GpuShaderStage.Fragment, Texture = new GpuTextureBindingLayout { SampleType = GpuTextureSampleType.Uint } },
             ],
         });
         _drawGroup2Layout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
@@ -818,7 +820,8 @@ public sealed class ParticleRenderer : IDisposable
         cached = _session.Pipelines.Render(
             key,
             new RenderPipelineRequest(
-                () => _libraries.Link($"icicle_particles_render::{kind}", tier, _session.Device.Features, constants: _linkConstants),
+                () => _libraries.Link(
+                    $"icicle_particles_render::{kind}", tier, _session.Device.Features, new Dictionary<string, bool>(StringComparer.Ordinal) { [SunPages.Condition] = true }, _linkConstants),
                 new RenderPipelineState
                 {
                     Label = key,
@@ -1011,6 +1014,8 @@ public sealed class ParticleRenderer : IDisposable
         if (geomH is { } hg) reads.Add(GraphAccess.Read(hg, GraphBufferUsage.Storage));
         if (sceneDepth is { } hsd) reads.Add(GraphAccess.Read(hsd, GraphTextureUsage.Sampled));
         if (shadowMap is { } hsm) reads.Add(GraphAccess.Read(hsm, GraphTextureUsage.Sampled));
+        var shadowPages = SunShadow.PagesOf(graph, _session);
+        reads.Add(GraphAccess.Read(shadowPages, GraphTextureUsage.Sampled));
         if (sceneView is { } hsv) reads.Add(GraphAccess.Read(hsv, GraphBufferUsage.Uniform));
         var froxels = VolumetricFog.Froxels(graph, _session);
         reads.Add(froxels.Access!.Value);
@@ -1046,6 +1051,7 @@ public sealed class ParticleRenderer : IDisposable
                         GpuBindGroupEntry.FromBuffer(10, sceneView is { } sv ? res.Buffer(sv) : _dummyView),
                         froxels.Entry(res, 11),
                         GpuBindGroupEntry.FromSampler(12, CompositeFeature.LinearSampler(_session)),
+                        GpuBindGroupEntry.FromTextureView(13, res.Texture(shadowPages).CreateView()),
                     ],
                 }));
                 var drawGroup2 = res.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor

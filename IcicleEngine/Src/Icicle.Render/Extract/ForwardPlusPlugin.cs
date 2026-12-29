@@ -89,7 +89,7 @@ public static class ForwardPlusPlugin
             foreach (var c in stats.LodDistribution)
                 lodArr.Add((JsonNode?)JsonValue.Create(c));
 
-            return new JsonObject
+            var result = new JsonObject
             {
                 ["view"] = chosen.Id,
                 ["path"] = chosen.Path.Id,
@@ -101,6 +101,18 @@ public static class ForwardPlusPlugin
                 ["culledHzb"] = stats.CulledHzb,
                 ["lodDistribution"] = lodArr,
             };
+            if (stats.ShadowPages is { } pages)
+            {
+                result["shadowPages"] = new JsonObject
+                {
+                    ["wanted"] = pages.Wanted,
+                    ["drawn"] = pages.Drawn,
+                    ["missing"] = pages.Missing,
+                    ["clusters"] = pages.Clusters,
+                    ["mostClusters"] = pages.MostClusters,
+                };
+            }
+            return result;
         });
 
     public static PluginDefinition Plugin { get; } = new(

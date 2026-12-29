@@ -4,7 +4,7 @@ using Icicle.Render.Extract;
 
 namespace Icicle.Render.OpaqueGeometry;
 
-/// <summary><c>@group(2)</c> bind group carrying the Reversed-Z shadow map array (the squares of the sun from the finest on, then the local atlas), comparison sampler, dynamic lights, local shadow uniforms, a sampler that reads the map as it is, and the Decals of the View.</summary>
+/// <summary><c>@group(2)</c> bind group carrying the Reversed-Z shadow map array (the squares of the sun from the finest on, then the local atlas), comparison sampler, dynamic lights, local shadow uniforms, a sampler that reads the map as it is, the Decals of the View, and where in the map its <see cref="SunPages"/> are.</summary>
 public sealed class SunShadow : IDisposable
 {
     private static readonly SharedKey<IGpuBuffer> FallbackLightsKey = new(static s =>
@@ -18,6 +18,19 @@ public sealed class SunShadow : IDisposable
         s.Device.Queue.WriteBuffer(lights, 0, SceneLightingResources.EmptyLightsBuffer);
         return lights;
     });
+
+    /// <summary>For a View without <see cref="SunPages"/>.</summary>
+    private static readonly SharedKey<IGpuTexture> NoPagesKey = new(static session => session.CreateTexture(new GpuTextureDescriptor
+    {
+        Label = "icicle.shadowPages.none",
+        Format = GpuTextureFormat.R32Uint,
+        Size = new GpuExtent3D(1, 1, 1),
+        Usage = GpuTextureUsage.TextureBinding,
+    }));
+
+    /// <summary>What shaders that look the sun's shadow up bind as the table of its pages.</summary>
+    public static GraphTexture PagesOf(IGraphBuilder graph, GpuSession session) =>
+        graph.TryPublished<GraphTexture>(PublishedResources.ShadowPages) ?? graph.ImportTexture("icicle.shadowPages.none", session.Shared(NoPagesKey));
 
     private readonly IGpuDevice _device;
     private readonly IGpuSampler _sampler;
@@ -48,6 +61,7 @@ public sealed class SunShadow : IDisposable
                 new() { Binding = 3, Visibility = visibility, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.Uniform } },
                 new() { Binding = 4, Visibility = visibility, Sampler = new GpuSamplerBindingLayout { Type = GpuSamplerBindingType.NonFiltering } },
                 new() { Binding = 5, Visibility = visibility, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.Uniform } },
+                new() { Binding = 6, Visibility = visibility, Texture = new GpuTextureBindingLayout { SampleType = GpuTextureSampleType.Uint } },
             ],
         });
     }
@@ -64,6 +78,7 @@ public sealed class SunShadow : IDisposable
     public IGpuBindGroup CreateBindGroup(
         IPassResources resources,
         GraphTexture shadowMap,
+        GraphTexture pages,
         GraphBuffer? lights = null,
         GraphBuffer? localShadows = null,
         GraphBuffer? decals = null) =>
@@ -78,6 +93,7 @@ public sealed class SunShadow : IDisposable
                 GpuBindGroupEntry.FromBuffer(3, localShadows is { } ls ? resources.Buffer(ls) : _fallbackLocalShadows),
                 GpuBindGroupEntry.FromSampler(4, _nearest),
                 GpuBindGroupEntry.FromBuffer(5, decals is { } d ? resources.Buffer(d) : _noDecals),
+                GpuBindGroupEntry.FromTextureView(6, resources.Texture(pages).CreateView()),
             ],
         }));
 

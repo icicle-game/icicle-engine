@@ -11,7 +11,7 @@ internal static class SoftShadows
 {
     /// <summary>The narrowest and the widest tent, in texels. Below, the texels of the map show; above, the taps do not reach.</summary>
     public const float Narrowest = 1.5f;
-    public const float Widest = 3.5f;
+    public const float Widest = 6f;
 
     /// <summary>How far from a point the search for what blocks the sun sees, in texels.</summary>
     public const float Reach = 2f;
@@ -78,32 +78,37 @@ fn tent_until(x: vec4f) -> vec4f {
   return 0.5 + t * (1.0 - 0.5 * abs(t));
 }
 
-// How much of the light arrives under a tent of `radius` texels.
+// How much of the light arrives under a tent of `radius` texels, by taps of 2 x 2 texels each, 4 x 4 of them at a time.
 fn blurred_shadow(map: texture_depth_2d_array, compare: sampler_comparison, place: ShadowPlace, radius: f32) -> f32 {
   let texel = 1.0 / f32(textureDimensions(map).x);
-  let start = floor(place.at - radius);
-  let steps = vec4f(0.0, 2.0, 4.0, 6.0);
-  let left = (start.x - place.at.x + steps) / radius;
-  let top = (start.y - place.at.y + steps) / radius;
-  let x0 = tent_until(left);
-  let x2 = tent_until(left + 2.0 / radius);
-  let y0 = tent_until(top);
-  let y2 = tent_until(top + 2.0 / radius);
-  let across = x2 - x0;
-  let down = y2 - y0;
-  // Between the middles of two texels, so that the sampler weighs them as the tent does.
-  let x = start.x + steps + 0.5 + (x2 - tent_until(left + 1.0 / radius)) / max(across, vec4f(1e-6));
-  let y = start.y + steps + 0.5 + (y2 - tent_until(top + 1.0 / radius)) / max(down, vec4f(1e-6));
   // The sampler compares four texels at once, some of them half a texel further along the slope.
   let start_z = place.z + 0.5 * (abs(place.slope.x) + abs(place.slope.y));
+  let first = floor(place.at - radius);
+  let end = place.at + radius;
+  let steps = vec4f(0.0, 2.0, 4.0, 6.0);
   var lit = 0.0;
-  for (var j = 0; j < 4; j++) {
-    if (down[j] <= 1e-5) { continue; }
-    for (var i = 0; i < 4; i++) {
-      if (across[i] <= 1e-5) { continue; }
-      let at = vec2f(x[i], y[j]);
-      let z = max(start_z + dot(place.slope, at - place.at), 0.0);
-      lit += across[i] * down[j] * textureSampleCompareLevel(map, compare, at * texel, place.layer, z);
+  for (var part = 0u; part < 4u; part++) {
+    let start = first + 8.0 * vec2f(f32(part & 1u), f32(part >> 1u));
+    if (any(start >= end)) { continue; }
+    let left = (start.x - place.at.x + steps) / radius;
+    let top = (start.y - place.at.y + steps) / radius;
+    let x0 = tent_until(left);
+    let x2 = tent_until(left + 2.0 / radius);
+    let y0 = tent_until(top);
+    let y2 = tent_until(top + 2.0 / radius);
+    let across = x2 - x0;
+    let down = y2 - y0;
+    // Between the middles of two texels, so that the sampler weighs them as the tent does.
+    let x = start.x + steps + 0.5 + (x2 - tent_until(left + 1.0 / radius)) / max(across, vec4f(1e-6));
+    let y = start.y + steps + 0.5 + (y2 - tent_until(top + 1.0 / radius)) / max(down, vec4f(1e-6));
+    for (var j = 0; j < 4; j++) {
+      if (down[j] <= 1e-5) { continue; }
+      for (var i = 0; i < 4; i++) {
+        if (across[i] <= 1e-5) { continue; }
+        let at = vec2f(x[i], y[j]);
+        let z = max(start_z + dot(place.slope, at - place.at), 0.0);
+        lit += across[i] * down[j] * textureSampleCompareLevel(map, compare, at * texel, place.layer, z);
+      }
     }
   }
   return lit;

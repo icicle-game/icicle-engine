@@ -180,6 +180,14 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
         return snapshot!["passes"]!.AsArray().Any(p => p!["id"]!.GetValue<string>().Contains(id, StringComparison.Ordinal));
     }
 
+    /// <summary>What the pages of the sun's shadow did in the last frame: how many something looks at, were drawn, and are missing.</summary>
+    public async Task<(uint Wanted, uint Drawn, uint Missing)> ShadowPagesAsync()
+    {
+        var pages = (await CallRpcAsync(App, "render.cluster_stats"))!["shadowPages"];
+        Assert.True(pages is not null, "The sun's shadow has no pages.");
+        return (pages["wanted"]!.GetValue<uint>(), pages["drawn"]!.GetValue<uint>(), pages["missing"]!.GetValue<uint>());
+    }
+
     public async ValueTask DisposeAsync()
     {
         await App.DisposeAsync();
