@@ -466,6 +466,7 @@ public sealed class TextureStreamer
         }
         _waiting.Clear();
         _waiting.AddRange(kept);
+        _pages.SubmitNextLevels();
     }
 
     private void Mount(Entry entry, TextureTile tile, TexturePage page, byte[] pixels)

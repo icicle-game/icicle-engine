@@ -5,8 +5,8 @@ namespace Icicle.Render.Tests;
 
 public sealed class TexturePlacementTests
 {
-    // A 4x4 Texture is one page of plain texels: 136 by 136 of 4 bytes.
-    private const ulong PageBytes = 73_984;
+    // A 4x4 Texture is one page of plain texels: 144 by 144 of 4 bytes, and a quarter of them again.
+    private const ulong PageBytes = 103_680;
 
     private static TexturePages SmallPages(GpuSession session) =>
         new(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1), atlas: new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 16));

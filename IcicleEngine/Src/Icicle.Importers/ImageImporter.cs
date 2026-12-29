@@ -12,7 +12,7 @@ namespace Icicle.Importers;
 public static class ImageImporter
 {
     public const string Id = "icicle.image";
-    public const int Version = 8;
+    public const int Version = 9;
 
     private static readonly char[] ForbiddenSliceNameChars = ['#', ':', '\\'];
 

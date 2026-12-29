@@ -728,7 +728,7 @@ public sealed class CompressedTextureTests
             // Each is 16 + 4 + 1 pages and the tail, of 34 by 34 blocks of 16 bytes: a quarter of what plain texels take.
             var stat = pages.Stats().Single(s => s.Key == "pages/bc7-rgba-unorm");
             Assert.Equal(44, stat.Slots.Used);
-            Assert.Equal(44UL * 18_496UL, stat.Bytes.Used);
+            Assert.Equal(44UL * 25_920UL, stat.Bytes.Used);
 
             textures.Place("tex/gradA", eA);
             textures.Place("tex/solidB", eB);
@@ -835,7 +835,7 @@ public sealed class CompressedTextureTests
             GpuTextureFormat.Bc7RgbaUnormSrgb);
         using var textures = new TextureTable(pages.White);
         textures.Place("tex/bc7", pages.Add(bc7));
-        Assert.Equal(22UL * 73_984UL, pages.Stats()[0].Bytes.Used);
+        Assert.Equal(22UL * 103_680UL, pages.Stats()[0].Bytes.Used);
         var pixels = await SamplePageEntryOnGpuAsync(session, pages, textures, textures.HandleOf("tex/bc7"), 1, 1, lod: 0f);
         // sRGB 120, 200, 80 as linear light.
         Assert.InRange(pixels[0], 46, 52);
@@ -1071,11 +1071,15 @@ public sealed class CompressedTextureTests
 
         pages.Add(astcTex);
 
-        // 16 + 4 + 1 pages and the tail, each a square of 34 blocks.
-        Assert.Equal(22, astcDev.Writes.Count);
+        // 16 + 4 + 1 pages and the tail, each a square of 36 blocks, and what the tail holds in the next mip level.
+        Assert.Equal(23, astcDev.Writes.Count);
+        Assert.Equal((GpuTextureFormat.Astc4x4UnormSrgb, 1u, 18u * 16u, 18u, new GpuExtent3D(72, 72, 1)), astcDev.Writes[1]);
+        astcDev.Writes.RemoveAt(1);
         Assert.All(astcDev.Writes, static write => Assert.Equal(
-            (GpuTextureFormat.Astc4x4UnormSrgb, 0u, 34u * 16u, 34u, new GpuExtent3D(136, 136, 1)), write));
-        Assert.Empty(astcDev.Copies);
+            (GpuTextureFormat.Astc4x4UnormSrgb, 0u, 36u * 16u, 36u, new GpuExtent3D(144, 144, 1)), write));
+        // The others get that from the page one level up.
+        Assert.Equal(21, astcDev.Copies.Count);
+        Assert.All(astcDev.Copies, static copy => Assert.Equal((GpuTextureFormat.Astc4x4UnormSrgb, 1u, new GpuExtent3D(72, 72, 1)), copy));
     }
 
     [Fact]
@@ -1087,7 +1091,7 @@ public sealed class CompressedTextureTests
         using var session = GpuSession.CreateBorrowed(bcDev);
 
         using var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1), bindGroup: 1);
-        pages.Budget = 22UL * 18_496UL; // Exactly the pages of one 512x512 Texture.
+        pages.Budget = 22UL * 25_920UL; // Exactly the pages of one 512x512 Texture.
 
         var rgba512 = MakeFullMipRgbaTexture(512, TextureColorSpace.Srgb, 120, 180, 90, 255);
         var bc7512 = BlockTextureCodec.TranscodeMipChain(rgba512, GpuTextureFormat.Bc7RgbaUnormSrgb);

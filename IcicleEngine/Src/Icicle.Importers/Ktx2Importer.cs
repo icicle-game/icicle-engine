@@ -13,7 +13,7 @@ namespace Icicle.Importers;
 public static class Ktx2Importer
 {
     public const string Id = "icicle.ktx2";
-    public const int Version = 3;
+    public const int Version = 4;
 
     private static JsonObject BuildSettingsSchema()
     {

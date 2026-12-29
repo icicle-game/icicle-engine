@@ -159,13 +159,14 @@ public sealed class TexturePages : IDisposable
             Usage = GpuTextureUsage.TextureBinding,
         });
 
-        // Repeating is up to the shader, and none of these textures has mips.
+        // Repeating is up to the shader.
         _samplers = [Sampler("linear", GpuFilterMode.Linear), Sampler("nearest", GpuFilterMode.Nearest)];
         IGpuSampler Sampler(string name, GpuFilterMode filter) => session.Device.CreateSampler(new GpuSamplerDescriptor
         {
             Label = $"icicle.texturePages.{name}",
             MagFilter = filter,
             MinFilter = filter,
+            MipmapFilter = filter,
         });
 
         const GpuShaderStage vis = GpuShaderStage.Fragment | GpuShaderStage.Compute;
@@ -290,14 +291,16 @@ public sealed class TexturePages : IDisposable
                 var slot = cache.Take();
                 paged.Mount(page, slot);
                 cache.Write(slot, page == paged.Tail
-                    ? paged.TailOf(held)
+                    ? paged.TailOf(held, next: false)
                     : TextureTile.Cut(
                         held.Levels[page.Level], Math.Max(1, paged.Width >> page.Level), Math.Max(1, paged.Height >> page.Level), format,
                         page.X * PagedTexture.PageSize - PagedTexture.Border, page.Y * PagedTexture.PageSize - PagedTexture.Border,
                         PagedTexture.SlotSize, PagedTexture.SlotSize));
+                if (page == paged.Tail) cache.Write(slot, paged.TailOf(held, next: true), level: 1);
             }
             if (streamed) Streamer.Add(paged, texture, format, read);
             else Streamer.Replan();
+            cache.Submit();
         }
         catch
         {
@@ -306,6 +309,13 @@ public sealed class TexturePages : IDisposable
             throw;
         }
         return new TextureTableEntry(group + (srgb ? 0 : 1), 0, texture.Sampler, Pages: paged);
+    }
+
+    /// <summary>Gives the pages that were mounted since the next mip level of their part.</summary>
+    internal void SubmitNextLevels()
+    {
+        _texels.Submit();
+        _blocks?.Submit();
     }
 
     private ulong UsedBytes => (ulong)_texels.Used * _texels.SlotBytes + (_blocks is null ? 0UL : (ulong)_blocks.Used * _blocks.SlotBytes);
@@ -798,28 +808,14 @@ fn sample_image(entry: vec4u, handle: u32, uv: vec2f) -> vec4f {
   }
 }
 
-// Blends the two mip levels around lod, each from the page that holds it.
+// Blends the two mip levels around lod, which the slot of a page has both; where its own page is not there, a coarser one stands in.
 fn sample_pages(entry: vec4u, size: vec2f, uv: vec2f, lod: f32) -> vec4f {
-  let level = clamp(select(lod, floor(lod + 0.5), (entry.z & nearest) != 0u), 0.0, f32((entry.w >> 8u) & 255u));
-  let fine = u32(level);
-  let page = page_at(entry, size, uv, fine);
-  let color = page_texel(entry.x, page);
-  let beyond = level - f32(fine);
-  if (beyond == 0.0 || page.level > fine) { return color; }
-  return mix(color, page_texel(entry.x, page_at(entry, size, uv, fine + 1u)), beyond);
-}
-
-struct Page {
-  texel: vec2f,
-  layer: u32,
-  level: u32,
-}
-
-// Where the texel of the level lies in the page cache; in a coarser level while its own page is not there.
-fn page_at(entry: vec4u, size: vec2f, uv: vec2f, wanted: u32) -> Page {
+  let asked = clamp(select(lod, floor(lod + 0.5), (entry.z & nearest) != 0u), 0.0, f32((entry.w >> 8u) & 255u));
+  let wanted = u32(asked);
   let paged = entry.w & 255u;
   var word = entry.y;
-  var texel = level_texel(entry.z, size, uv, wanted);
+  var beyond = asked - f32(wanted);
+  var texel = level_texel(entry.z, size, uv, wanted, 0.5);
   if (wanted < paged) {
     let across = 1u << (paged - 1u - wanted);
     let page = vec2u(texel / page_size);
@@ -828,28 +824,35 @@ fn page_at(entry: vec4u, size: vec2f, uv: vec2f, wanted: u32) -> Page {
   @if({{FeedbackCondition}}) atomicOr(&wanted_pages[word >> 5u], 1u << (word & 31u));
   let slot = texture_table[word >> 2u][word & 3u];
   let level = max(wanted, (slot >> 10u) & 15u);
-  if (level > wanted) { texel = level_texel(entry.z, size, uv, level); }
-  if (level < paged) { texel -= page_size * floor(texel / page_size); } else { texel += tail_cell(level - paged); }
-  return Page(vec2f(vec2u(slot, slot >> 5u) & vec2u(31u)) * slot_size + border + texel, slot >> 14u, level);
+  if (level > wanted) {
+    beyond = 0.0;
+    texel = level_texel(entry.z, size, uv, level, 0.5);
+  }
+  var corner = vec2f(vec2u(slot, slot >> 5u) & vec2u(31u)) * slot_size + border;
+  if (level < paged) { corner -= page_size * floor(texel / page_size); } else { corner += tail_cell(level - paged); }
+  if ((entry.z & clamped) == 0u || beyond == 0.0) { return page_texel(entry.x, corner + texel, slot >> 14u, beyond); }
+  // Half a texel of the next level is a whole one of this.
+  let next = level_texel(entry.z, size, uv, level, 1.0);
+  return mix(page_texel(entry.x, corner + texel, slot >> 14u, 0.0), page_texel(entry.x, corner + next, slot >> 14u, 1.0), beyond);
 }
 
-fn level_texel(kind: u32, size: vec2f, uv: vec2f, level: u32) -> vec2f {
+fn page_texel(cache: u32, at: vec2f, layer: u32, level: f32) -> vec4f {
+  switch cache {
+{{Fetch(BlockGroups, 4, i => $"return textureSampleLevel(page_group_{i}, page_linear, at / {(i < TexelGroups ? blockSize : texelSize)}, layer, level);")}}
+  }
+}
+
+// The texel of a level at uv; a clamped Texture ends that far from its edge.
+fn level_texel(kind: u32, size: vec2f, uv: vec2f, level: u32, end: f32) -> vec2f {
   let across = max(size / f32(1u << level), vec2f(1.0));
   var texel = min(fract(uv) * across, across - 1.0 / 256.0);
-  if ((kind & clamped) != 0u) { texel = clamp(uv * across, vec2f(0.5), across - 0.5); }
+  if ((kind & clamped) != 0u) { texel = clamp(uv * across, min(vec2f(end), 0.5 * across), max(across - end, 0.5 * across)); }
   return select(texel, floor(texel) + 0.5, (kind & nearest) != 0u);
 }
 
-// The tail holds the {{PagedTexture.TailSize}} texel level on its left and the smaller ones in a column beside it, at these rows of 4x4 blocks.
+// Where in the tail the levels are that share it, from the largest.
 fn tail_cell(index: u32) -> vec2f {
-  if (index == 0u) { return vec2f(0.0); }
-  return vec2f({{PagedTexture.TailColumn}}.0, f32((0x{{PagedTexture.TailRows:x}}u >> (5u * (index - 1u))) & 31u) * 4.0);
-}
-
-fn page_texel(cache: u32, page: Page) -> vec4f {
-  switch cache {
-{{Fetch(BlockGroups, 4, i => $"return textureSampleLevel(page_group_{i}, page_linear, page.texel / {(i < TexelGroups ? blockSize : texelSize)}, page.layer, 0.0);")}}
-  }
+  return vec2f((vec2u(0x{{PagedTexture.TailColumns:x}}u, 0x{{PagedTexture.TailRows:x}}u) >> vec2u(4u * index)) & vec2u(15u)) * 8.0;
 }
 """,
         });

@@ -212,7 +212,7 @@ public sealed class EnvMapCacheTests
 
         // Under a budget of one map a failed swap has already freed the old map, so its sky bakes again.
         using var tightPages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
-        tightPages.Budget = 6 * 136 * 136 * 4;
+        tightPages.Budget = 6 * 144 * 144 * 5;
         using var tightTextures = new TextureTable(tightPages.White);
         using var tight = new EnvMapCache(tightPages, tightTextures);
         tight.Resolve(sky1, lighting);

@@ -13,7 +13,7 @@ namespace Icicle.Render.Tests;
 
 public sealed class TextureStreamingGpuTests
 {
-    private const ulong PageBytes = 4 * PagedTexture.SlotSize * PagedTexture.SlotSize;
+    private const ulong PageBytes = 5 * PagedTexture.SlotSize * PagedTexture.SlotSize;
 
     /// <summary>A floor and three walls around the camera, each under its own 1024 texel Texture: 342 pages in all.</summary>
     private static async Task<ScreenSpaceStage> RoomAsync(string path, ulong pages)

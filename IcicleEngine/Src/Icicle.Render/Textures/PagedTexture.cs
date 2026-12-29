@@ -16,8 +16,11 @@ public sealed class PagedTexture
     /// <summary>Texels of a mip level along one side of a page.</summary>
     public const int PageSize = 128;
 
-    /// <summary>Texels of the neighbouring pages kept around each page, so that filtering does not see its edge: one compressed block.</summary>
-    public const int Border = 4;
+    /// <summary>
+    /// Texels of the neighbouring pages kept around each page, so that filtering does not see its edge: two compressed blocks, as
+    /// a slot holds the next mip level of its page too, and one block is left of them there.
+    /// </summary>
+    public const int Border = 8;
 
     public const int SlotSize = PageSize + 2 * Border;
     public const int TailSize = 64;
@@ -28,11 +31,11 @@ public sealed class PagedTexture
     /// <summary>How many levels of a Texture of <see cref="MaxSize"/> are cut into pages.</summary>
     internal const int MostPagedLevels = 8;
 
-    /// <summary>Texels from the left of the tail to the column of its smaller levels.</summary>
-    internal const int TailColumn = TailSize + 2 * Border;
+    /// <summary>Where in the tail each of its levels is, from 64 texels to 1, in 8 texels and 4 bits each: at 0, 10, 10, 0, 3, 6 and 9 from the left.</summary>
+    internal const uint TailColumns = 0x9630AA0;
 
-    /// <summary>The row of each smaller level of the tail in 4x4 blocks, 5 bits each: 0, 10, 16, 20, 23, 26 for 32, 16, 8, 4, 2 and 1 texels.</summary>
-    internal const uint TailRows = 0u | (10u << 5) | (16u << 10) | (20u << 15) | (23u << 20) | (26u << 25);
+    /// <summary>And at 0, 0, 6, 10, 10, 10 and 10 from the top.</summary>
+    internal const uint TailRows = 0xAAAA600;
 
     private readonly int[] _slots;
     private readonly uint[] _words;
@@ -104,23 +107,26 @@ public sealed class PagedTexture
     }
 
     /// <summary>
-    /// The pixels of the tail out of <paramref name="texture"/>, which holds all levels in it: the largest on the left, the
-    /// smaller ones in a column beside it, each with a border.
+    /// The pixels of the tail out of <paramref name="texture"/>, which holds all levels in it, each with a border and beside the
+    /// others; or with <paramref name="next"/> those that its slot holds in the next mip level, where each level has the one after it.
     /// </summary>
-    internal byte[] TailOf(BakedTexture texture)
+    internal byte[] TailOf(BakedTexture texture, bool next)
     {
+        var scale = next ? 2 : 1;
         var format = texture.EffectiveFormat;
         var (blockWidth, _, blockBytes) = format.BlockFootprint();
         var (unit, unitBytes) = ((int)blockWidth, (int)blockBytes);
-        var across = SlotSize / unit;
+        var across = SlotSize / scale / unit;
         var slot = new byte[across * across * unitBytes];
-        for (var level = PagedLevels; level < LevelCount; level++)
+        for (var place = PagedLevels; place < LevelCount; place++)
         {
-            var index = level - PagedLevels;
-            var (x, y) = index == 0 ? (0, 0) : (TailColumn, (int)((TailRows >> (5 * (index - 1))) & 31u) * 4);
-            var side = Math.Max(Border, TailSize >> index) + 2 * Border;
+            var index = place - PagedLevels;
+            var (x, y) = ((int)((TailColumns >> (4 * index)) & 15u) * 8 / scale, (int)((TailRows >> (4 * index)) & 15u) * 8 / scale);
+            var side = (Math.Max(8, TailSize >> index) + 2 * Border) / scale;
+            // There is nothing after the last one.
+            var level = Math.Min(next ? place + 1 : place, LevelCount - 1);
             var cell = TextureTile.Cut(
-                texture.Levels[level - texture.FirstLevel], Math.Max(1, Width >> level), Math.Max(1, Height >> level), format, -Border, -Border, side, side);
+                texture.Levels[level - texture.FirstLevel], Math.Max(1, Width >> level), Math.Max(1, Height >> level), format, -Border / scale, -Border / scale, side, side);
             var rowBytes = side / unit * unitBytes;
             for (var row = 0; row < side / unit; row++)
                 cell.AsSpan(row * rowBytes, rowBytes).CopyTo(slot.AsSpan(((y / unit + row) * across + x / unit) * unitBytes));
@@ -128,10 +134,14 @@ public sealed class PagedTexture
         return slot;
     }
 
-    /// <summary>Points the page, and the finer ones it stands in for, at <paramref name="slot"/>.</summary>
+    /// <summary>
+    /// Points the page, and the finer ones it stands in for, at <paramref name="slot"/>, which gets the next mip level of its part
+    /// from the page one level up. That one has to be there.
+    /// </summary>
     internal void Mount(TexturePage page, int slot)
     {
         _slots[IndexOf(page)] = slot;
+        if (page.Level < PagedLevels) Cache.CopyNextLevel(_slots[IndexOf(ParentOf(page))], page.X & 1, page.Y & 1, slot);
         Show(page, Cache.WordOf(slot, page.Level));
         Revision++;
     }

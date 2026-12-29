@@ -32,7 +32,7 @@ public sealed class ImageImporterTests
             p => source.ReadAsync(p));
 
         Assert.Equal("icicle.image", ImageImporter.Definition.Id);
-        Assert.Equal(8, ImageImporter.Definition.Version);
+        Assert.Equal(9, ImageImporter.Definition.Version);
         Assert.True(result.Assets.TryGetValue("", out byte[]? bakedBytes));
 
         BakedTexture tex = BakedTextureCodec.Decode(bakedBytes);
@@ -75,14 +75,14 @@ public sealed class ImageImporterTests
         string[] ids = ["texture/0-0-0.bin", "texture/0-0-1.bin", "texture/0-1-0.bin", "texture/0-1-1.bin", "texture/1-0-0.bin"];
         Assert.Equal(ids, result.Chunks!.Keys.Order(StringComparer.Ordinal));
 
-        // The second tile of the lower row begins with the texel 4 to the left of and above (512, 512).
+        // The second tile of the lower row begins with the texel 8 to the left of and above (512, 512).
         byte[] tile = result.Chunks["texture/0-1-1.bin"];
-        byte[] texels = format.IsCompressed() ? BlockTextureCodec.Decode(tile, 520, 520, format) : tile;
-        Assert.Equal(520 * 520 * 4, texels.Length);
-        Assert.InRange(texels[0], 508 / 4 - 1, 508 / 4 + 1);
-        Assert.InRange(texels[1], 508 / 4 - 1, 508 / 4 + 1);
+        byte[] texels = format.IsCompressed() ? BlockTextureCodec.Decode(tile, 528, 528, format) : tile;
+        Assert.Equal(528 * 528 * 4, texels.Length);
+        Assert.InRange(texels[0], 504 / 4 - 1, 504 / 4 + 1);
+        Assert.InRange(texels[1], 504 / 4 - 1, 504 / 4 + 1);
         // Past the right edge it goes on from the left one.
-        Assert.InRange(texels[4 * 519], 0, 2);
+        Assert.InRange(texels[4 * 527], 0, 2);
     }
 
     [Fact]

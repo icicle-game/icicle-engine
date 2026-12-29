@@ -8,7 +8,7 @@ namespace Icicle.Render.Tests;
 
 public sealed class TextureStreamerTests
 {
-    private const ulong PageBytes = 4 * PagedTexture.SlotSize * PagedTexture.SlotSize;
+    private const ulong PageBytes = 5 * PagedTexture.SlotSize * PagedTexture.SlotSize;
 
     /// <summary>Texture Pages in plain texels with a place for the chunks of the Textures in them.</summary>
     private sealed class Stage : IDisposable
@@ -111,6 +111,7 @@ public sealed class TextureStreamerTests
         // Without reading anything it has the levels that came with it.
         Assert.Equal("0 0 4 1", stage.Held("a"));
         Assert.Empty(stage.Read);
+        await TexturePagesGpuTests.AssertShowsAsync(stage.Session, stage.Pages, stage.Table, "a", texture, 2.5f);
 
         Assert.True(await stage.Pages.Streamer.SettleAsync(static step => step()));
 

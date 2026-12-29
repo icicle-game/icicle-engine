@@ -204,7 +204,7 @@ public sealed class Ktx2ImporterTests
             p => source.ReadAsync(p));
 
         Assert.Equal("icicle.ktx2", Ktx2Importer.Definition.Id);
-        Assert.Equal(3, Ktx2Importer.Definition.Version);
+        Assert.Equal(4, Ktx2Importer.Definition.Version);
         var baked = BakedTextureCodec.Decode(result.Assets[""]);
         Assert.Equal(TextureUsage.Wrap, baked.Usage);
         Assert.Equal(expectedCs, baked.ColorSpace);
@@ -325,7 +325,7 @@ public sealed class Ktx2ImporterTests
         public IGpuTexture CreateTexture(GpuTextureDescriptor descriptor) => new StubTexture(descriptor);
         public IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null) => new StubSampler();
         public IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor) => new StubBindGroupLayout();
-        public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null) => throw new NotSupportedException();
+        public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null) => new StubCommandEncoder();
         public IGpuBuffer CreateBuffer(GpuBufferDescriptor descriptor) => throw new NotSupportedException();
         public IGpuPipelineLayout CreatePipelineLayout(GpuPipelineLayoutDescriptor descriptor) => throw new NotSupportedException();
         public IGpuBindGroup CreateBindGroup(GpuBindGroupDescriptor descriptor) => throw new NotSupportedException();
@@ -354,6 +354,24 @@ public sealed class Ktx2ImporterTests
             public GpuTextureUsage Usage => d.Usage;
             public IGpuTextureView CreateView(GpuTextureViewDescriptor? descriptor = null) => this;
             public void Destroy() { }
+            public void Dispose() { }
+        }
+
+        private sealed class StubCommandEncoder : IGpuCommandEncoder, IGpuCommandBuffer
+        {
+            public string Label { get; set; } = string.Empty;
+            public IGpuRenderPassEncoder BeginRenderPass(GpuRenderPassDescriptor descriptor) => throw new NotSupportedException();
+            public IGpuComputePassEncoder BeginComputePass(GpuComputePassDescriptor? descriptor = null) => throw new NotSupportedException();
+            public void CopyBufferToBuffer(IGpuBuffer source, ulong sourceOffset, IGpuBuffer destination, ulong destinationOffset, ulong size) => throw new NotSupportedException();
+            public void CopyBufferToTexture(in GpuTexelCopyBufferInfo source, in GpuTexelCopyTextureInfo destination, GpuExtent3D copySize) => throw new NotSupportedException();
+            public void CopyTextureToBuffer(in GpuTexelCopyTextureInfo source, in GpuTexelCopyBufferInfo destination, GpuExtent3D copySize) => throw new NotSupportedException();
+            public void CopyTextureToTexture(in GpuTexelCopyTextureInfo source, in GpuTexelCopyTextureInfo destination, GpuExtent3D copySize) { }
+            public void ClearBuffer(IGpuBuffer buffer, ulong offset = 0, ulong? size = null) => throw new NotSupportedException();
+            public void ResolveQuerySet(IGpuQuerySet querySet, uint firstQuery, uint queryCount, IGpuBuffer destination, ulong destinationOffset) => throw new NotSupportedException();
+            public void PushDebugGroup(string groupLabel) { }
+            public void PopDebugGroup() { }
+            public void InsertDebugMarker(string markerLabel) { }
+            public IGpuCommandBuffer Finish(GpuCommandBufferDescriptor? descriptor = null) => this;
             public void Dispose() { }
         }
 
