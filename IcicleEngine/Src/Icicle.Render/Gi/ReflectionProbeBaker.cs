@@ -683,7 +683,7 @@ public static class ReflectionProbeBaker
                         }
 
                         var assets = AssetStore.Of(_world);
-                        if (assets is not null && assets.HasPendingWork)
+                        if (assets is { HasPendingWork: true } || state.Pages.Streamer.IsLoading)
                         {
                             _settledFrames = 0;
                             return;

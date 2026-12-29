@@ -1,5 +1,6 @@
 using System.Text;
 using Icicle.Core;
+using Icicle.Gpu;
 using Icicle.Render.Textures;
 
 namespace Icicle.Importers.Tests;
@@ -31,7 +32,7 @@ public sealed class ImageImporterTests
             p => source.ReadAsync(p));
 
         Assert.Equal("icicle.image", ImageImporter.Definition.Id);
-        Assert.Equal(6, ImageImporter.Definition.Version);
+        Assert.Equal(7, ImageImporter.Definition.Version);
         Assert.True(result.Assets.TryGetValue("", out byte[]? bakedBytes));
 
         BakedTexture tex = BakedTextureCodec.Decode(bakedBytes);
@@ -49,6 +50,58 @@ public sealed class ImageImporterTests
         Assert.Equal(100, tex.Levels[^1][1]);
         Assert.Equal(50, tex.Levels[^1][2]);
         Assert.Equal(255, tex.Levels[^1][3]);
+    }
+
+    [Theory]
+    [InlineData("", GpuTextureFormat.Bc7RgbaUnormSrgb)]
+    [InlineData("compression = \"none\"\n", GpuTextureFormat.Rgba8UnormSrgb)]
+    [InlineData("sampler = \"nearest-repeat\"\n", GpuTextureFormat.Rgba8UnormSrgb)]
+    public async Task TheLargeLevelsOfATextureAreStoredInTiles(string settings, GpuTextureFormat format)
+    {
+        byte[] rgba = new byte[1024 * 1024 * 4];
+        for (int i = 0; i < 1024 * 1024; i++)
+            (rgba[4 * i], rgba[4 * i + 1], rgba[4 * i + 2], rgba[4 * i + 3]) = ((byte)(i % 1024 / 4), (byte)(i / 1024 / 4), 90, 255);
+        var source = new MemoryAssetSource("test", new Dictionary<string, byte[]>
+        {
+            ["wall.png"] = PngCodec.EncodeRgba8(1024, 1024, rgba),
+            ["wall.png.import"] = Encoding.UTF8.GetBytes(settings),
+        });
+
+        ImportResult result = await ImportPipeline.ImportAssetAsync(ImageImporter.Definition, "wall.png", p => source.ReadAsync(p));
+
+        BakedTexture tex = BakedTextureCodec.Decode(result.Assets[""]);
+        Assert.Equal((1024, 1024), (tex.Width, tex.Height));
+        Assert.Equal(format, tex.EffectiveFormat);
+        Assert.Equal((2, 9), (tex.FirstLevel, tex.Levels.Count));
+        Assert.Equal((256, 256), tex.FirstSize);
+        // 8 by 8 pages in level 0 and 4 by 4 in level 1, up to 4 by 4 a tile.
+        string[] ids = ["texture/0-0-0.bin", "texture/0-0-1.bin", "texture/0-1-0.bin", "texture/0-1-1.bin", "texture/1-0-0.bin"];
+        Assert.Equal(ids, result.Chunks!.Keys.Order(StringComparer.Ordinal));
+
+        // The second tile of the lower row begins with the texel 4 to the left of and above (512, 512).
+        byte[] tile = result.Chunks["texture/0-1-1.bin"];
+        byte[] texels = format.IsCompressed() ? BlockTextureCodec.Decode(tile, 520, 520, format) : tile;
+        Assert.Equal(520 * 520 * 4, texels.Length);
+        Assert.InRange(texels[0], 508 / 4 - 1, 508 / 4 + 1);
+        Assert.InRange(texels[1], 508 / 4 - 1, 508 / 4 + 1);
+        // Past the right edge it goes on from the left one.
+        Assert.InRange(texels[4 * 519], 0, 2);
+    }
+
+    [Fact]
+    public async Task ATextureThatIsNotStreamedHoldsAllItsLevels()
+    {
+        var source = new MemoryAssetSource("test", new Dictionary<string, byte[]>
+        {
+            ["wall.png"] = MakeSolidPng(512, 512, 10, 20, 30),
+            ["wall.png.import"] = Encoding.UTF8.GetBytes("streaming = false\n"),
+        });
+
+        ImportResult result = await ImportPipeline.ImportAssetAsync(ImageImporter.Definition, "wall.png", p => source.ReadAsync(p));
+
+        BakedTexture tex = BakedTextureCodec.Decode(result.Assets[""]);
+        Assert.Equal((0, 10), (tex.FirstLevel, tex.Levels.Count));
+        Assert.Null(result.Chunks);
     }
 
     [Fact]

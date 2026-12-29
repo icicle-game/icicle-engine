@@ -59,22 +59,6 @@ const max_dispatch_x = 65535u;
 fn tile_list_base(b: u32, max_tiles: u32) -> u32 { return b * (max_tiles + 1u); }
 """;
 
-    private static readonly string VisRasterEntry = $$"""
-import icicle_draw::{view, vertex, surface_input, Varyings};
-import icicle_material_table::header;
-import icicle::shading::SurfaceInput;
-{{DrawShaders.AlphaTest}}
-
-@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
-  return vertex(v, i, view.clip_from_world);
-}
-
-@fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) u32 {
-  alpha_test(surface_input(in, front), in.material);
-  return in.vis_id;
-}
-""";
-
     private static readonly IReadOnlyDictionary<string, int> ClassifyConstants =
         new Dictionary<string, int>(StringComparer.Ordinal)
         {
@@ -82,7 +66,7 @@ import icicle::shading::SurfaceInput;
             ["materials_binding"] = 4,
         };
 
-    private static readonly IReadOnlyDictionary<string, int> ResolveConstants =
+    internal static readonly IReadOnlyDictionary<string, int> ResolveConstants =
         new Dictionary<string, int>(StringComparer.Ordinal)
         {
             ["geometry_group"] = 0,
@@ -159,11 +143,10 @@ fn bin_count() -> u32 { return arrayLength(&resolve_dispatch) / 4u; }
 """;
 
     private static readonly string ResolveEntry = $$"""
-import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal, tangent, uv, uv1, color};
 import icicle_instance_pool::Instance;
 import icicle_material_table::header;
-import icicle_barycentrics::{BaryDeriv, calc_bary_deriv};
-import icicle_draw::{view, world_normal, sun_shadow};
+import icicle_draw::{view, sun_shadow};
+import icicle_draw::triangle::{Triangle, triangle_at, surface_input_of};
 import icicle_draw::surface_light::{light_surface, sun_light};
 import icicle_draw::lightmap::{apply_instance_lightmap, eval_instance_lightmap, lightmap_density_color};
 import icicle::shading::SurfaceInput;
@@ -227,20 +210,10 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
   var slot = 0u;
   var inst: Instance;
   var mat_params = 0u;
-  var d0 = 0u;
-  var d1 = 0u;
-  var d2 = 0u;
-  var s0 = 0u;
-  var s1 = 0u;
-  var s2 = 0u;
-  var b: BaryDeriv;
-  var world_pos = vec3f(0.0);
-  var world_ddx = vec3f(0.0);
-  var world_ddy = vec3f(0.0);
+  var seen: Triangle;
 
   if (is_active) {
     let payload = vis - 1u;
-    let tri = payload & 0x7fu;
     let entry = visible[payload >> 7u];
     slot = entry.x;
     inst = instances[slot];
@@ -248,39 +221,14 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
     mat_params = mat_h.params;
     is_active = mat_h.shading_bin == bin_cfg.bin;
     if (is_active) {
-      let c = cluster(entry.y);
-      let k0 = cluster_vertex(c, tri * 3u);
-      let k1 = cluster_vertex(c, tri * 3u + 1u);
-      let k2 = cluster_vertex(c, tri * 3u + 2u);
-
-      let vbases = vertex_bases(entry.y, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
-      d0 = vbases.x + k0;
-      d1 = vbases.x + k1;
-      d2 = vbases.x + k2;
-      s0 = vbases.y + k0;
-      s1 = vbases.y + k1;
-      s2 = vbases.y + k2;
-
-      let pw0 = vec4f(position(d0), 1.0) * inst.world;
-      let pw1 = vec4f(position(d1), 1.0) * inst.world;
-      let pw2 = vec4f(position(d2), 1.0) * inst.world;
-      let pc0 = view.clip_from_world * vec4f(pw0, 1.0);
-      let pc1 = view.clip_from_world * vec4f(pw1, 1.0);
-      let pc2 = view.clip_from_world * vec4f(pw2, 1.0);
-
-      let vp = vec2f(bin_cfg.size);
-      let at = (vec2f(px) + 0.5) / vp;
-      let ndc = vec2f(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0);
-      b = calc_bary_deriv(pc0, pc1, pc2, ndc, vp);
-      world_pos = pw0 * b.lambda.x + pw1 * b.lambda.y + pw2 * b.lambda.z;
-      world_ddx = pw0 * b.ddx.x + pw1 * b.ddx.y + pw2 * b.ddx.z;
-      world_ddy = pw0 * b.ddy.x + pw1 * b.ddy.y + pw2 * b.ddy.z;
+      let size = vec2f(bin_cfg.size);
+      seen = triangle_at(inst, entry.y, payload & 0x7fu, (vec2f(px) + 0.5) / size, size);
     }
   }
 
   // All barriers stay in top-level uniform control flow across the 8x8 workgroup.
-  aabb_min[lidx] = select(vec3f(1e30), world_pos, is_active);
-  aabb_max[lidx] = select(vec3f(-1e30), world_pos, is_active);
+  aabb_min[lidx] = select(vec3f(1e30), seen.world, is_active);
+  aabb_max[lidx] = select(vec3f(-1e30), seen.world, is_active);
   if (lidx == 0u) { atomicStore(&tile_light_count, 0u); }
   workgroupBarrier();
 
@@ -307,54 +255,17 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
 
   if (!is_active) { return; }
   let tile_count = min(atomicLoad(&tile_light_count), 256u);
+  let b = seen.at;
   let l = b.lambda;
-
-  let n_local = normal(d0) * l.x + normal(d1) * l.y + normal(d2) * l.z;
-  let n_raw = world_normal(n_local, inst.world);
-  let n = select(-n_raw, n_raw, b.front_facing);
-
-  let t0_raw = tangent(d0);
-  let t1_raw = tangent(d1);
-  let t2_raw = tangent(d2);
-  let t0 = vec4f(vec4f(t0_raw.xyz, 0.0) * inst.world, t0_raw.w);
-  let t1 = vec4f(vec4f(t1_raw.xyz, 0.0) * inst.world, t1_raw.w);
-  let t2 = vec4f(vec4f(t2_raw.xyz, 0.0) * inst.world, t2_raw.w);
-  let tan_interp = t0 * l.x + t1 * l.y + t2 * l.z;
-
-  let grad_scale = view.frame.z;
-  let u0 = uv(s0);
-  let u1 = uv(s1);
-  let u2 = uv(s2);
-  let uv0_val = u0 * l.x + u1 * l.y + u2 * l.z;
-  let uv0_ddx = (u0 * b.ddx.x + u1 * b.ddx.y + u2 * b.ddx.z) * grad_scale;
-  let uv0_ddy = (u0 * b.ddy.x + u1 * b.ddy.y + u2 * b.ddy.z) * grad_scale;
-
-  let u1_0 = uv1(s0);
-  let u1_1 = uv1(s1);
-  let u1_2 = uv1(s2);
-  let uv1_val = u1_0 * l.x + u1_1 * l.y + u1_2 * l.z;
-  let uv1_ddx = (u1_0 * b.ddx.x + u1_1 * b.ddx.y + u1_2 * b.ddx.z) * grad_scale;
-  let uv1_ddy = (u1_0 * b.ddy.x + u1_1 * b.ddy.y + u1_2 * b.ddy.z) * grad_scale;
-
-  let col0 = color(s0);
-  let col1 = color(s1);
-  let col2 = color(s2);
-  let col_val = col0 * l.x + col1 * l.y + col2 * l.z;
-
   set_time(view.frame.x);
-  let input = SurfaceInput(
-    world_pos, n, tan_interp,
-    uv0_val, uv0_ddx, uv0_ddy,
-    uv1_val, uv1_ddx, uv1_ddy,
-    col_val, slot, b.front_facing,
-  );
+  let input = surface_input_of(seen, inst, slot);
 
   let view_n = normalize((view.view_from_world * vec4f(input.normal, 0.0)).xyz);
   textureStore(scene_normal, px, vec4f(view_n, 0.0));
 
-  set_footprint(world_ddx * grad_scale, world_ddy * grad_scale);
+  set_footprint(seen.world_ddx * view.frame.z, seen.world_ddy * view.frame.z);
   let s = with_decals(model::surface(params::load(mat_params), input), input, vec2f(px), inst.flags);
-  let v = normalize(view.camera.xyz - world_pos);
+  let v = normalize(view.camera.xyz - seen.world);
   let mode = view.mode.x;
   var rgb: vec3f;
   if (mode == mode_unlit) {
@@ -428,7 +339,6 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
         foreach (var model in models)
         {
             var id = MaterialSchema.SnakeCase(model.Id);
-            modules[$"./raster/{id}.wesl"] = DrawShaders.ModelEntry(model, VisRasterEntry);
             modules[$"./resolve/{id}.wesl"] = DrawShaders.OpaqueModelEntry(model, ResolveEntry);
         }
         return ShaderLibrary.GetOrAdd("icicle_vis", modules);
@@ -453,9 +363,9 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
                     Shade: "icicle.visResolve",
                     Outline: "icicle.visOutline",
                     Transparent: "icicle.visTransparent"),
-                Libraries = static models => [Barycentrics.Library, BuildLibrary(models)],
+                Libraries = static models => [BuildLibrary(models)],
                 Raster = new OpaqueRasterSpec(
-                    "icicle_vis::raster",
+                    "icicle_draw::vis_raster",
                     [new(PublishedResources.VisBuffer, GpuTextureFormat.R32Uint)],
                     new Dictionary<string, bool>(StringComparer.Ordinal) { ["icicle_vis_id"] = true }),
                 ShadowStages = GpuShaderStage.Fragment | GpuShaderStage.Compute,

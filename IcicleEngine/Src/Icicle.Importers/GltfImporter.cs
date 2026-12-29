@@ -22,7 +22,7 @@ namespace Icicle.Importers;
 public static partial class GltfImporter
 {
     public const string Id = "icicle.gltf";
-    public const int Version = 17;
+    public const int Version = 18;
     public const int MaxMorphTargets = 128;
 
     // Path ids grow with name length times depth; this bounds their memory and the Scene file they are written to.
@@ -263,7 +263,7 @@ public static partial class GltfImporter
             return (true, tc);
         }
 
-        // Bake requested PNG/JPEG textures as full-page wrapped mipmapped textures (parallelized when multiple).
+        // Bake requested PNG/JPEG textures as wrapped mipmapped textures (parallelized when multiple).
         if (textureOrder.Count > 0)
         {
             var bakedTextures = new byte[]?[textureOrder.Count];
@@ -289,7 +289,7 @@ public static partial class GltfImporter
                     (false, false) => SamplerKind.LinearRepeat,
                 };
                 TextureColorSpace cs = BakedTextureCodec.ParseColorSpace(colorSpaceStr);
-                bakedTextures[ti] = ImageImporter.BakeWrappedTexture(texName, imgBytes.Span, cs, samplerKind);
+                bakedTextures[ti] = ImageImporter.BakeWrappedTexture(texName, imgBytes.Span, cs, samplerKind, ImporterSettings.TilesOf(ctx));
             });
             for (int ti = 0; ti < textureOrder.Count; ti++)
             {

@@ -13,6 +13,7 @@ using Icicle.Render.Materials;
 using Icicle.Render.Pools;
 using Icicle.Render.Shaders;
 using Icicle.Render.Textures;
+using Icicle.Render.VisibilityBuffer;
 
 namespace Icicle.Render.OpaqueGeometry;
 
@@ -173,6 +174,12 @@ public sealed class OpaqueGeometry : IDisposable
     });
 
     private sealed record BucketDraw(string? Entries, GpuTextureFormat[] Formats, IReadOnlyDictionary<string, bool>? Conditions);
+
+    /// <summary>The visibility buffer that <see cref="TextureFeedback"/> looks at on a path that has none of its own.</summary>
+    private static readonly BucketDraw FeedbackDraw = new(
+        "icicle_draw::vis_raster", [GpuTextureFormat.R32Uint], new Dictionary<string, bool>(StringComparer.Ordinal) { ["icicle_vis_id"] = true });
+    private static readonly Dictionary<string, bool> FeedbackConditions = new(StringComparer.Ordinal) { [TexturePages.FeedbackCondition] = true };
+
     private sealed record CulledView(ViewCullFrame Frame, ViewCullState State);
 
     private readonly GpuSession _session;
@@ -194,6 +201,7 @@ public sealed class OpaqueGeometry : IDisposable
     private readonly IGpuBindGroupLayout _transparentDrawLayout;
     private readonly IGpuPipelineLayout _transparentLayout;
     private readonly ClusterCuller _culler;
+    private readonly TextureFeedback _feedback;
     private readonly ConditionalWeakTable<ViewContext, CulledView> _culled = new();
     private readonly Dictionary<string, BucketDraw> _drawn;
     private readonly Dictionary<string, CachedPipeline<IGpuRenderPipeline>> _pipelines = new(StringComparer.Ordinal);
@@ -267,6 +275,7 @@ public sealed class OpaqueGeometry : IDisposable
         _libraries.Add(InstancePool.Library);
         _libraries.Add(MaterialTable.Library);
         _libraries.Add(_pages.Library);
+        _libraries.Add(Barycentrics.Library);
         foreach (var lib in path.Libraries(modelList)) _libraries.Add(lib);
         _libraries.Add(DrawShaders.BuildLibrary(modelList));
         foreach (var m in modelList)
@@ -329,6 +338,13 @@ public sealed class OpaqueGeometry : IDisposable
                 OutlinePass: 3),
             options.VirtualGeometry,
             options.FeedbackSink);
+
+        _feedback = new TextureFeedback(
+            _session,
+            _pages,
+            _textures,
+            Materials,
+            bin => LinkModel("icicle_draw::sampled_pages", bin.ModelId, bin.Switches, FeedbackConditions, VisibilityBufferRenderer.ResolveConstants));
 
         _drawn = new Dictionary<string, BucketDraw>(StringComparer.Ordinal)
         {
@@ -429,12 +445,13 @@ public sealed class OpaqueGeometry : IDisposable
     private static string ShortPassName(string featureId) =>
         featureId.StartsWith("icicle.", StringComparison.Ordinal) ? featureId[7..] : featureId;
 
-    private CachedPipeline<IGpuRenderPipeline>? PipelineOf(DrawBucketSpec spec, bool withReactive = false, bool withSurface = false)
+    private CachedPipeline<IGpuRenderPipeline>? PipelineOf(DrawBucketSpec spec, bool withReactive = false, bool withSurface = false, bool forFeedback = false)
     {
-        if (!_drawn.TryGetValue(spec.PassId, out var bd) || bd.Entries is null) return null;
+        var bd = forFeedback ? FeedbackDraw : _drawn.GetValueOrDefault(spec.PassId);
+        if (bd?.Entries is null) return null;
         var isTransparent = spec.PassId == TransparentPass.Id;
         var reactive = isTransparent && withReactive;
-        var key = $"{_path.KeyPrefix}{spec.Key}{(reactive ? "/reactive" : withSurface ? "/surface" : "")}";
+        var key = $"{_path.KeyPrefix}{spec.Key}{(reactive ? "/reactive" : withSurface ? "/surface" : forFeedback ? "/feedback" : "")}";
         if (_pipelines.TryGetValue(key, out var cached)) return cached;
 
         var isOpaque = spec.PassId == OpaquePass.Id;
@@ -933,7 +950,7 @@ public sealed class OpaqueGeometry : IDisposable
         bool revealed = false) =>
         Draw(
             graph, name, pass, new RasterPassDeclaration { Color = color, Depth = depth }, graph.Published<GraphBuffer>(PublishedResources.View),
-            ShadingOf(graph, context, pass), revealed ? 1 : 0, pipelineOverride);
+            ShadingOf(graph, context, pass), revealed ? 1 : 0, pipelineOverride is null ? null : _ => pipelineOverride);
 
     /// <summary>Draws one set of the culled lists: 0 what the first culling pass found, 1 what the second revealed, from 2 on the further squares of the sun's shadow.</summary>
     private void Draw(
@@ -944,7 +961,7 @@ public sealed class OpaqueGeometry : IDisposable
         GraphBuffer view,
         ShadingBinding shading,
         int list,
-        CachedPipeline<IGpuRenderPipeline>? pipelineOverride = null)
+        Func<DrawBucketSpec, CachedPipeline<IGpuRenderPipeline>?>? pipelines = null)
     {
         var drawsBuf = graph.Published<GraphBuffer>(PublishedResources.DrawBuckets);
         var tier = _session.Tier;
@@ -977,7 +994,7 @@ public sealed class OpaqueGeometry : IDisposable
                 {
                     var spec = specs[order[s]];
                     if (spec.PassId == pass.Id)
-                        ready[s] = (pipelineOverride ?? PipelineOf(spec, withSurface: withSurface))?.Pipeline;
+                        ready[s] = (pipelines is null ? PipelineOf(spec, withSurface: withSurface) : pipelines(spec))?.Pipeline;
                 }
 
                 Span<uint> dynOff = stackalloc uint[1];
@@ -1181,6 +1198,35 @@ public sealed class OpaqueGeometry : IDisposable
         }
         foreach (var (tName, tTex) in targets) graph.Publish(tName, tTex);
         graph.Publish(PublishedResources.SceneDepth, depth);
+        SetupTextureFeedback(graph, context, (w, h));
+    }
+
+    private void SetupTextureFeedback(IGraphBuilder graph, ViewContext context, (uint Width, uint Height) size)
+    {
+        var own = graph.TryPublished<GraphTexture>(PublishedResources.VisBuffer);
+        // As in the feedback pass itself, nothing is noted while part of it would be missing.
+        if (own is null && _pages.Streamer.Asks &&
+            Materials.DrawBucketSpecs.Any(spec => spec.PassId == PrepassPass.Id && PipelineOf(spec, forFeedback: true) is { Status: PipelineStatus.Pending })) return;
+        if (_feedback.BufferFor(context.Id) is not { } wanted) return;
+        if (own is not { } visBuffer)
+        {
+            uint[] small = [(size.Width + TextureFeedback.Step - 1) / TextureFeedback.Step, (size.Height + TextureFeedback.Step - 1) / TextureFeedback.Step];
+            visBuffer = graph.CreateTexture("icicle.textureFeedbackVis", new GraphTextureDescriptor { Format = GpuTextureFormat.R32Uint, Size = small });
+            var depth = graph.CreateTexture("icicle.textureFeedbackDepth", new GraphTextureDescriptor
+            {
+                Format = GpuTextureFormat.Depth32Float,
+                Size = small,
+                ClearDepth = 0f,
+            });
+            for (var list = 0; list < 2; list++)
+            {
+                Draw(
+                    graph, $"textureFeedbackVis{list}", PrepassPass, new RasterPassDeclaration { Color = [visBuffer], Depth = depth },
+                    graph.Published<GraphBuffer>(PublishedResources.View), ShadingOf(graph, context, PrepassPass), list,
+                    spec => PipelineOf(spec, forFeedback: true));
+            }
+        }
+        _feedback.Setup(graph, wanted, visBuffer, size, everyPixel: own is not null);
     }
 
     private void SetupOutline(IGraphBuilder graph, ViewContext context)
@@ -1324,6 +1370,7 @@ public sealed class OpaqueGeometry : IDisposable
             _zeroBucket.Destroy();
             _zeroBucket.Dispose();
         }
+        _feedback.Dispose();
         _sunShadow.Dispose();
         _drawLayout.Dispose();
         _localShadowDrawLayout?.Dispose();

@@ -31,6 +31,9 @@ internal static class ImporterSettings
         return (usage, sampler, (anchor[0], anchor[1]));
     }
 
+    /// <summary>Takes the large levels of a Texture that is stored in tiles; null when the setting <c>streaming</c> is off, for code that reads all levels from the Asset itself.</summary>
+    public static Action<string, byte[]>? TilesOf(ImportContext ctx) => ctx.Settings.BoolOrNull("streaming") ?? true ? ctx.EmitChunk : null;
+
     public static JsonObject NumbersSchema(int count) => new()
     {
         ["type"] = "array",

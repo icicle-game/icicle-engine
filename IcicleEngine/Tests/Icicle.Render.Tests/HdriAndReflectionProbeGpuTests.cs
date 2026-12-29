@@ -615,7 +615,7 @@ public sealed class HdriAndReflectionProbeGpuTests
             Assert.True(lossPx.R > 120 && lossPx.B > 120 && lossPx.R > lossPx.G + 60,
                 $"Expected baked MAGENTA probe reflection to survive device loss, got {lossPx}");
 
-            // 4. Clear reflection probes via RPC -> mirror returns to dark and linear 256 page layer count stays non-negative (no double-free).
+            // 4. Clear reflection probes via RPC -> mirror returns to dark and page count stays non-negative (no double-free).
             var clearRes = (JsonObject?)await CallRpcAsync(app, "render.clear_reflection_probes");
             Assert.NotNull(clearRes);
             Assert.True(clearRes["cleared"]!.GetValue<bool>());
@@ -625,8 +625,8 @@ public sealed class HdriAndReflectionProbeGpuTests
             Assert.True(clearedPx.R < 20 && clearedPx.G < 20 && clearedPx.B < 20,
                 $"Expected dark mirror after clear_reflection_probes, got {clearedPx}");
 
-            var used256 = rebuilt.Pages.Stats().Single(s => s.Key == "wrap/rgba8unorm/256").Layers.Used;
-            Assert.True(used256 >= 0, $"wrap/rgba8unorm/256 used layer count must never go negative (double-free), got {used256}");
+            var used = rebuilt.Pages.Stats().Single(s => s.Key == "pages/rgba8unorm").Slots.Used;
+            Assert.True(used >= 0, $"The count of used pages must never go negative (double-free), got {used}");
             AssertNoFailedPipelines(app);
         }
         finally

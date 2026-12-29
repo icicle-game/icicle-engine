@@ -7,8 +7,8 @@ public enum TexturePlaceholder
     Magenta,
 }
 
-/// <summary>Outcome of <see cref="TexturePlacement.Replace"/>; <paramref name="Reason"/> says why a Texture was placed a Size Tier lower or refused.</summary>
-public readonly record struct TexturePlacementResult(bool Placed, int Width, string? Reason);
+/// <summary>Outcome of <see cref="TexturePlacement.Replace"/>; <paramref name="Reason"/> says why a Texture was refused.</summary>
+public readonly record struct TexturePlacementResult(bool Placed, string? Reason = null);
 
 /// <summary>
 /// One Texture Table key and the Texture Page entry placed under it. <see cref="Replace"/> places the new Texture before it
@@ -20,6 +20,9 @@ public sealed class TexturePlacement(TexturePages pages, TextureTable table, str
 {
     private TextureTableEntry? _entry;
 
+    /// <summary>The placed Texture if it is one cut into pages.</summary>
+    public PagedTexture? Paged => _entry?.Pages;
+
     /// <summary>The Texture Table key; when its asset is renamed, the owner moves it so the old key is left to whoever holds it now.</summary>
     public string Key { get; internal set; } = key;
 
@@ -27,40 +30,25 @@ public sealed class TexturePlacement(TexturePages pages, TextureTable table, str
     public uint Handle { get; private set; }
 
     /// <summary>
-    /// Places <paramref name="texture"/> under the key, then frees the Texture placed before. When the Texture Page Group
-    /// refuses it (Residency Budget, Size Tier, device layer limit) the old Texture is freed to make room and the
-    /// placement retried. With <paramref name="downgrade"/> a refused <c>wrap</c> Texture then drops its top mip, one
-    /// Size Tier at a time, and <see cref="TexturePlacementResult.Reason"/> keeps the first refusal. A refusal that
-    /// remains is returned with its last reason rather than thrown.
+    /// Places <paramref name="texture"/> under the key, then frees the Texture placed before. When the Texture Pages refuse
+    /// it (Residency Budget, device layer limit) the old Texture is freed to make room and the placement retried. A refusal
+    /// that remains is returned with its reason rather than thrown. With <paramref name="read"/> the Texture is streamed
+    /// (<see cref="TexturePages.AddStreamed"/>).
     /// </summary>
-    public TexturePlacementResult Replace(BakedTexture texture, bool downgrade = false)
+    public TexturePlacementResult Replace(BakedTexture texture, Func<string, Task<byte[]>>? read = null)
     {
-        var candidate = texture;
-        string? firstReason = null;
         TextureTableEntry next;
         while (true)
         {
             try
             {
-                next = pages.Add(candidate);
+                next = read is null ? pages.Add(texture) : pages.AddStreamed(texture, read);
                 break;
             }
             catch (ArgumentOutOfRangeException ex)
             {
-                if (_entry is not null)
-                {
-                    Release(TexturePlaceholder.White);
-                    continue;
-                }
-                firstReason ??= ex.Message;
-                if (!downgrade || candidate.Usage != TextureUsage.Wrap || candidate.Levels.Count < 2)
-                    return new TexturePlacementResult(false, candidate.Width, ex.Message);
-                candidate = candidate with
-                {
-                    Width = Math.Max(1, candidate.Width >> 1),
-                    Height = Math.Max(1, candidate.Height >> 1),
-                    Levels = candidate.Levels.Skip(1).ToArray(),
-                };
+                if (_entry is null) return new TexturePlacementResult(false, ex.Message);
+                Release(TexturePlaceholder.White);
             }
         }
         try
@@ -76,7 +64,7 @@ public sealed class TexturePlacement(TexturePages pages, TextureTable table, str
         _entry = next;
         Handle = table.HandleOf(Key);
         if (old is not null) pages.Remove(old);
-        return new TexturePlacementResult(true, candidate.Width, firstReason);
+        return new TexturePlacementResult(true);
     }
 
     /// <summary>

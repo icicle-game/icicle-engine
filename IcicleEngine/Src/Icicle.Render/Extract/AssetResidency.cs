@@ -21,13 +21,14 @@ public readonly record struct AssetResidencyEvent(uint Asset, string Event);
 
 /// <summary>
 /// Keeps <c>icicle.mesh</c>, <c>icicle.texture</c>, and <c>icicle.material</c> assets resident on the GPU
-/// within optional per-group and geometry residency budgets, automatically downgrading <c>wrap</c> textures
-/// by dropping top mip levels when a size tier is full and logging warnings for refused assets.
+/// within their Residency Budgets, logging a warning for each asset that is refused.
 /// </summary>
 public sealed class AssetResidency : IDisposable
 {
     public static ResourceDefinition Resource { get; } =
         ResourceDefinition.DefineObject<AssetResidency>("icicle.AssetResidency", state: false);
+
+    private const string TextureRefPrefix = "icicle.texture:";
 
     private readonly AssetStore _assets;
     private readonly TexturePages _pages;
@@ -36,6 +37,7 @@ public sealed class AssetResidency : IDisposable
     private readonly Dictionary<uint, string[]> _unresolvedMeshMaterials = [];
     private readonly Dictionary<uint, TexturePlacement> _residentTextures = [];
     private readonly Dictionary<uint, uint> _textureHandles = [];
+    private readonly HashSet<string> _wholeTextures = new(StringComparer.Ordinal);
     private readonly Dictionary<uint, MaterialData> _residentMaterials = [];
     private readonly Dictionary<MaterialTable, Dictionary<uint, int>> _materialTables = [];
     private readonly Dictionary<uint, AssetPlacementRecord> _placements = [];
@@ -45,6 +47,7 @@ public sealed class AssetResidency : IDisposable
     public GeometryPool Geometry { get; }
     public MeshSdfPool MeshSdf { get; }
     public GeometryStreamer Streamer { get; }
+    public TextureStreamer TextureStreamer => _pages.Streamer;
     public IPageFeedbackSink FeedbackSink => Streamer;
 
     public AssetResidency(
@@ -75,14 +78,11 @@ public sealed class AssetResidency : IDisposable
             OnWorkReady = onStreamingWorkReady,
         });
 
+        pages.Streamer.OnWorkReady = onStreamingWorkReady;
         if (budgets is not null)
         {
-            var texBudgets = new Dictionary<string, ulong>(StringComparer.Ordinal);
-            foreach (var (k, v) in budgets)
-            {
-                if (k != "geometry") texBudgets[k] = v;
-            }
-            pages.Budgets = texBudgets;
+            if (budgets.TryGetValue("textures", out var textureBudget)) pages.Budget = textureBudget;
+            if (budgets.TryGetValue("atlas", out var atlasBudget)) pages.AtlasBudget = atlasBudget;
         }
 
         pages.OnRepack = moves =>
@@ -98,6 +98,10 @@ public sealed class AssetResidency : IDisposable
     public ResidentMesh? MeshOf(uint handle) =>
         handle != 0u && _meshes.TryGetValue(handle, out var rm) ? rm : null;
 
+    /// <summary>
+    /// The Texture Handle of the Asset <paramref name="handle"/> for a feature that samples it without Views noting which
+    /// pages, so all of them are kept.
+    /// </summary>
     public uint TextureHandleOf(uint handle)
     {
         if (handle == 0u) return 0u;
@@ -106,7 +110,24 @@ public sealed class AssetResidency : IDisposable
         if (info is null) return 0u;
         var resolved = _textures.HandleOf(info.Ref);
         _textureHandles[handle] = resolved;
+        KeepWhole(info.Ref);
         return resolved;
+    }
+
+    // For a Material that is drawn where Views do not note the pages they sample.
+    private void KeepTexturesWhole(MaterialData material)
+    {
+        foreach (var value in material.Params.Values)
+        {
+            if (value is JsonValue json && json.TryGetValue<string>(out var reference) && reference.StartsWith(TextureRefPrefix, StringComparison.Ordinal))
+                KeepWhole(reference);
+        }
+    }
+
+    private void KeepWhole(string reference)
+    {
+        if (!_wholeTextures.Add(reference)) return;
+        if (_residentTextures.Values.FirstOrDefault(placement => placement.Key == reference)?.Paged is { } paged) _pages.Streamer.KeepWhole(paged);
     }
 
     /// <summary>Subscribes a <see cref="MaterialTable"/> to live material residency updates and returns its slot lookup.</summary>
@@ -162,7 +183,10 @@ public sealed class AssetResidency : IDisposable
 
     public ResidencyReport Report()
     {
-        var records = _placements.Values.OrderBy(r => r.Asset, StringComparer.Ordinal).ToArray();
+        var records = _placements
+            .Select(kv => _residentTextures.GetValueOrDefault(kv.Key)?.Paged is { } paged ? kv.Value with { Pages = TextureStreamer.PagesOf(paged) } : kv.Value)
+            .OrderBy(r => r.Asset, StringComparer.Ordinal)
+            .ToArray();
         return new ResidencyReport(Geometry.Stats(), _pages.Stats(), records);
     }
 
@@ -195,7 +219,12 @@ public sealed class AssetResidency : IDisposable
             },
             deformer,
             slot => materials.OutlineReachOf(slot),
-            material => _residentMaterials.TryGetValue(material, out var m) && m.ShadingModel == BuiltInShadingModels.Pbr.Id ? slotOf(material) : null);
+            material =>
+            {
+                if (!_residentMaterials.TryGetValue(material, out var m) || m.ShadingModel != BuiltInShadingModels.Pbr.Id) return null;
+                KeepTexturesWhole(m);
+                return slotOf(material);
+            });
     }
 
     private void SyncExisting()
@@ -256,9 +285,7 @@ public sealed class AssetResidency : IDisposable
         {
             rec = _placements[handle] = new AssetPlacementRecord(reference, kind, "refused", ex.Message);
         }
-        if (rec?.Placement == "downgraded")
-            log?.Warn($"Texture \"{reference}\" downgraded from {rec.FromSize} to {rec.ToSize}: {rec.Reason}");
-        else if (rec?.Placement == "refused")
+        if (rec?.Placement == "refused")
             log?.Warn($"Asset \"{reference}\" refused by residency budget: {rec.Reason}");
     }
 
@@ -306,18 +333,18 @@ public sealed class AssetResidency : IDisposable
         }
 
         var placement = new TexturePlacement(_pages, _textures, reference);
-        var placed = placement.Replace(baked, downgrade: true);
+        var path = _assets.GetInfo(handle)!.Path;
+        var placed = placement.Replace(baked, async chunk => await _assets.ReadChunkAsync(path, chunk).ConfigureAwait(false)
+            ?? throw new InvalidDataException("it is not among the imported files."));
         if (!placed.Placed)
         {
             RemoveTexture(handle, reference, released: false);
             return _placements[handle] = new AssetPlacementRecord(reference, RenderAssets.Texture.Id, "refused", placed.Reason);
         }
 
-        _textureHandles[handle] = placement.Handle;
         _residentTextures[handle] = placement;
-        return _placements[handle] = placed.Reason is null
-            ? new AssetPlacementRecord(reference, RenderAssets.Texture.Id, "resident")
-            : new AssetPlacementRecord(reference, RenderAssets.Texture.Id, "downgraded", placed.Reason, baked.Width, placed.Width);
+        if (placement.Paged is { } paged && _wholeTextures.Contains(reference)) _pages.Streamer.KeepWhole(paged);
+        return _placements[handle] = new AssetPlacementRecord(reference, RenderAssets.Texture.Id, "resident");
     }
 
     private void RemoveTexture(uint handle, string reference, bool released)
@@ -334,7 +361,7 @@ public sealed class AssetResidency : IDisposable
         foreach (var (k, v) in raw.Params)
         {
             if (v is JsonValue jv && jv.TryGetValue<string>(out var s) &&
-                s.StartsWith("icicle.texture:", StringComparison.Ordinal))
+                s.StartsWith(TextureRefPrefix, StringComparison.Ordinal))
             {
                 canonicalParams[k] = JsonValue.Create(_assets.CanonicalRef(s));
             }
@@ -345,6 +372,8 @@ public sealed class AssetResidency : IDisposable
         }
         var mat = raw with { Params = canonicalParams };
         _residentMaterials[handle] = mat;
+        // Views note only what opaque surfaces sample, and the holes of a cutout also shape shadows that no View sees.
+        if (mat.RenderState.AlphaMode != AlphaMode.Opaque) KeepTexturesWhole(mat);
         foreach (var (table, slots) in _materialTables)
             WriteMaterialToTable(table, slots, handle, mat);
         _placements[handle] = new AssetPlacementRecord(reference, RenderAssets.Material.Id, "resident");
@@ -426,6 +455,7 @@ public static class AssetResidencyPlugin
             }
             if (list is not null) residency.BeginFrame(list, ctx.Logger);
             residency.Streamer.Tick(ctx.Logger);
+            residency.TextureStreamer.Tick(ctx.Logger);
         });
 
     public static InspectionMethodDefinition ResidencyMethod { get; } = InspectionMethodDefinition.DefineSync(
@@ -469,7 +499,7 @@ public static class AssetResidencyPlugin
                 var pObj = new JsonObject
                 {
                     ["key"] = p.Key,
-                    ["layers"] = new JsonObject { ["used"] = p.Layers.Used, ["capacity"] = p.Layers.Capacity },
+                    ["slots"] = new JsonObject { ["used"] = p.Slots.Used, ["capacity"] = p.Slots.Capacity },
                     ["bytes"] = bObj,
                 };
                 if (p.HoleArea is long ha) pObj["holeArea"] = ha;
@@ -502,8 +532,7 @@ public static class AssetResidencyPlugin
                     ["placement"] = a.Placement,
                 };
                 if (a.Reason is not null) aObj["reason"] = a.Reason;
-                if (a.FromSize is int fs) aObj["from"] = fs;
-                if (a.ToSize is int ts) aObj["size"] = ts;
+                if (a.Pages is { } held) aObj["pages"] = new JsonObject { ["resident"] = held.Resident, ["total"] = held.Total };
                 assetsArr.Add((JsonNode?)aObj);
             }
 
@@ -548,6 +577,16 @@ public static class AssetResidencyPlugin
                     },
                 };
             }
+            var textures = residency.TextureStreamer.Stats();
+            if (textures.Total > 0)
+            {
+                result["textureStreaming"] = new JsonObject
+                {
+                    ["pages"] = new JsonObject { ["total"] = textures.Total, ["wanted"] = textures.Wanted, ["resident"] = textures.Resident },
+                    ["tiles"] = new JsonObject { ["loading"] = textures.LoadingTiles, ["failed"] = textures.FailedTiles },
+                    ["feedback"] = textures.Asks,
+                };
+            }
             return result;
         });
 
@@ -555,7 +594,18 @@ public static class AssetResidencyPlugin
         "icicle.assetResidency",
         config: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
-            ["budgets"] = new() { ["type"] = "object", ["additionalProperties"] = JsonSchemaValidator.IntegerSchema(0, long.MaxValue), ["default"] = new JsonObject() },
+            ["budgets"] = new()
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject
+                {
+                    ["geometry"] = JsonSchemaValidator.IntegerSchema(0, long.MaxValue),
+                    ["textures"] = JsonSchemaValidator.IntegerSchema(0, long.MaxValue),
+                    ["atlas"] = JsonSchemaValidator.IntegerSchema(0, long.MaxValue),
+                },
+                ["additionalProperties"] = false,
+                ["default"] = new JsonObject(),
+            },
         }),
         requires: [RenderAssetsPlugin.Plugin, RenderPlugin.Plugin],
         register: [AssetResidency.Resource, SyncSystem, ResidencyMethod],

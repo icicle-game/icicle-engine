@@ -5,7 +5,7 @@ using Icicle.Render.Shaders;
 
 namespace Icicle.Render.OpaqueGeometry;
 
-/// <summary><c>icicle_draw</c> WESL library: shared vertex pull, lighting/shadow evaluation, view modes, lightmaps, shadow &amp; outline entry points.</summary>
+/// <summary><c>icicle_draw</c> WESL library: shared vertex pull, visibility buffer, lighting/shadow evaluation, view modes, lightmaps, shadow &amp; outline entry points.</summary>
 public static class DrawShaders
 {
     public static readonly IReadOnlyDictionary<string, int> DrawConstants =
@@ -206,6 +206,103 @@ fn light_intersects_aabb(idx: u32, bmin: vec3f, bmax: vec3f) -> bool {
   let range = max(gl.pos_range.w, 1e-4);
   let d = p - clamp(p, bmin, bmax);
   return dot(d, d) <= range * range;
+}
+""";
+
+    /// <summary>What an entry of the visibility buffer sees at a pixel, rebuilt from the vertices of its triangle.</summary>
+    private const string TriangleWesl = """
+import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal, tangent, uv, uv1, color};
+import icicle_instance_pool::Instance;
+import icicle_barycentrics::{BaryDeriv, calc_bary_deriv};
+import icicle_draw::{view, world_normal};
+import icicle::shading::SurfaceInput;
+
+struct Triangle {
+  // Its vertices in the streams that deform, and in those that do not.
+  moving: vec3u,
+  still: vec3u,
+  at: BaryDeriv,
+  world: vec3f,
+  world_ddx: vec3f,
+  world_ddy: vec3f,
+}
+
+// Of an instance, where a pixel sees it that lies at the fraction `at` of a View of `size` pixels.
+fn triangle_at(inst: Instance, cluster_index: u32, index: u32, at: vec2f, size: vec2f) -> Triangle {
+  let c = cluster(cluster_index);
+  let corners = vec3u(cluster_vertex(c, index * 3u), cluster_vertex(c, index * 3u + 1u), cluster_vertex(c, index * 3u + 2u));
+  let bases = vertex_bases(cluster_index, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
+  let moving = bases.x + corners;
+  let p0 = vec4f(position(moving.x), 1.0) * inst.world;
+  let p1 = vec4f(position(moving.y), 1.0) * inst.world;
+  let p2 = vec4f(position(moving.z), 1.0) * inst.world;
+  let b = calc_bary_deriv(
+    view.clip_from_world * vec4f(p0, 1.0),
+    view.clip_from_world * vec4f(p1, 1.0),
+    view.clip_from_world * vec4f(p2, 1.0),
+    vec2f(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0),
+    size,
+  );
+  return Triangle(
+    moving,
+    bases.y + corners,
+    b,
+    p0 * b.lambda.x + p1 * b.lambda.y + p2 * b.lambda.z,
+    p0 * b.ddx.x + p1 * b.ddx.y + p2 * b.ddx.z,
+    p0 * b.ddy.x + p1 * b.ddy.y + p2 * b.ddy.z,
+  );
+}
+
+fn surface_input_of(t: Triangle, inst: Instance, slot: u32) -> SurfaceInput {
+  let l = t.at.lambda;
+  let grad_scale = view.frame.z;
+  let ddx = t.at.ddx * grad_scale;
+  let ddy = t.at.ddy * grad_scale;
+
+  let n_raw = world_normal(normal(t.moving.x) * l.x + normal(t.moving.y) * l.y + normal(t.moving.z) * l.z, inst.world);
+  let t0 = tangent(t.moving.x);
+  let t1 = tangent(t.moving.y);
+  let t2 = tangent(t.moving.z);
+  let along = vec4f(vec4f(t0.xyz, 0.0) * inst.world, t0.w) * l.x
+    + vec4f(vec4f(t1.xyz, 0.0) * inst.world, t1.w) * l.y
+    + vec4f(vec4f(t2.xyz, 0.0) * inst.world, t2.w) * l.z;
+
+  let a0 = uv(t.still.x);
+  let a1 = uv(t.still.y);
+  let a2 = uv(t.still.z);
+  let b0 = uv1(t.still.x);
+  let b1 = uv1(t.still.y);
+  let b2 = uv1(t.still.z);
+  return SurfaceInput(
+    t.world,
+    select(-n_raw, n_raw, t.at.front_facing),
+    along,
+    a0 * l.x + a1 * l.y + a2 * l.z,
+    a0 * ddx.x + a1 * ddx.y + a2 * ddx.z,
+    a0 * ddy.x + a1 * ddy.y + a2 * ddy.z,
+    b0 * l.x + b1 * l.y + b2 * l.z,
+    b0 * ddx.x + b1 * ddx.y + b2 * ddx.z,
+    b0 * ddy.x + b1 * ddy.y + b2 * ddy.z,
+    color(t.still.x) * l.x + color(t.still.y) * l.y + color(t.still.z) * l.z,
+    slot,
+    t.at.front_facing,
+  );
+}
+""";
+
+    private const string VisRasterEntryWesl = """
+import icicle_draw::{view, vertex, surface_input, Varyings};
+import icicle_material_table::header;
+import icicle::shading::SurfaceInput;
+""" + AlphaTest + """
+
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
+  return vertex(v, i, view.clip_from_world);
+}
+
+@fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) u32 {
+  alpha_test(surface_input(in, front), in.material);
+  return in.vis_id;
 }
 """;
 
@@ -484,11 +581,14 @@ struct TransparentReactiveOut {
             ["./lightmap.wesl"] = LightmapWesl,
             ["./surface_light.wesl"] = SurfaceLightWesl,
             ["./decals.wesl"] = DecalTiles.Wesl,
+            ["./triangle.wesl"] = TriangleWesl,
         };
         foreach (var model in models)
         {
             var id = MaterialSchema.SnakeCase(model.Id);
             modules[$"./shadow/{id}.wesl"] = ModelEntry(model, ShadowEntryWesl);
+            modules[$"./vis_raster/{id}.wesl"] = ModelEntry(model, VisRasterEntryWesl);
+            modules[$"./sampled_pages/{id}.wesl"] = ModelEntry(model, TextureFeedback.Entry);
             if (model.HasFunction("outline_extent") && model.HasFunction("outline_color"))
                 modules[$"./outline/{id}.wesl"] = ModelEntry(model, OutlineEntryWesl);
             var premul = string.Equals(model.Id, BuiltInShadingModels.Pbr.Id, StringComparison.Ordinal) ? "true" : "false";

@@ -137,8 +137,7 @@ public sealed record AssetPlacementRecord(
     string Kind,
     string Placement,
     string? Reason = null,
-    int? FromSize = null,
-    int? ToSize = null);
+    (int Resident, int Total)? Pages = null);
 
 public sealed record ResidencyReport(
     GeometryPoolStats Geometry,

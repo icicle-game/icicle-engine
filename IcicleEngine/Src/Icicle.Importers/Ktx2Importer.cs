@@ -7,13 +7,13 @@ using Icicle.Render.Textures;
 namespace Icicle.Importers;
 
 /// <summary>
-/// Pure managed KTX2 v2.0 importer (<c>icicle.ktx2</c> v1) producing <see cref="BakedTexture"/>
+/// Pure managed KTX2 v2.0 importer (<c>icicle.ktx2</c>) producing <see cref="BakedTexture"/>
 /// assets with a zero-transcode fast path for complete SizeTier mip chains.
 /// </summary>
 public static class Ktx2Importer
 {
     public const string Id = "icicle.ktx2";
-    public const int Version = 1;
+    public const int Version = 2;
 
     private static JsonObject BuildSettingsSchema()
     {
@@ -28,6 +28,7 @@ public static class Ktx2Importer
             {
                 ["usage"] = new JsonObject { ["enum"] = new JsonArray("wrap", "atlas") },
                 ["sampler"] = new JsonObject { ["enum"] = samplers },
+                ["streaming"] = new JsonObject { ["type"] = "boolean" },
                 ["pixelsPerUnit"] = new JsonObject { ["type"] = "number" },
                 ["anchor"] = ImporterSettings.NumbersSchema(2),
                 ["nineSlice"] = ImporterSettings.NumbersSchema(4),
@@ -127,7 +128,7 @@ public static class Ktx2Importer
             outFormat = ktx.Format;
         }
 
-        byte[] baked = BakedTextureCodec.Encode(new BakedTexture
+        var texture = new BakedTexture
         {
             ColorSpace = colorSpace,
             Usage = usage,
@@ -140,8 +141,11 @@ public static class Ktx2Importer
             Height = outHeight,
             Levels = outLevels,
             Format = outFormat,
-        });
+        };
 
-        return new Dictionary<string, byte[]>(StringComparer.Ordinal) { [""] = baked };
+        return new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            [""] = BakedTextureCodec.Encode(ImporterSettings.TilesOf(ctx) is { } emit ? TextureTile.Split(texture, "texture", emit) : texture),
+        };
     }
 }

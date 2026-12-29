@@ -114,19 +114,11 @@ public static class BlockTextureCodec
         if (srcFormat == dstFormat)
             return src;
 
-        var srcCompressed = srcFormat.IsCompressed();
-        var dstCompressed = dstFormat.IsCompressed();
         var newLevels = new byte[src.Levels.Count][];
         for (var i = 0; i < src.Levels.Count; i++)
         {
-            var mw = Math.Max(1, src.Width >> i);
-            var mh = Math.Max(1, src.Height >> i);
-            var rgba = srcCompressed
-                ? Decode(src.Levels[i], mw, mh, srcFormat)
-                : src.Levels[i];
-            newLevels[i] = dstCompressed
-                ? Encode(rgba, mw, mh, dstFormat)
-                : rgba;
+            var level = src.FirstLevel + i;
+            newLevels[i] = Convert(src.Levels[i], Math.Max(1, src.Width >> level), Math.Max(1, src.Height >> level), srcFormat, dstFormat);
         }
 
         return src with
@@ -135,6 +127,14 @@ public static class BlockTextureCodec
             ColorSpace = dstFormat.IsSrgb() ? TextureColorSpace.Srgb : TextureColorSpace.Linear,
             Levels = newLevels,
         };
+    }
+
+    /// <summary>The same image in another format; <paramref name="pixels"/> itself when it has that format already.</summary>
+    public static byte[] Convert(byte[] pixels, int width, int height, GpuTextureFormat from, GpuTextureFormat to)
+    {
+        if (from == to) return pixels;
+        var rgba = from.IsCompressed() ? Decode(pixels, width, height, from) : pixels;
+        return to.IsCompressed() ? Encode(rgba, width, height, to) : rgba;
     }
 
     public static int EncodedByteLength(int width, int height, GpuTextureFormat format)

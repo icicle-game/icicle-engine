@@ -94,13 +94,21 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
         return stage;
     }
 
-    private static async Task<ScreenSpaceStage> StartAsync(string path, bool orthographic)
+    /// <summary>An empty stage whose Textures may take that many bytes.</summary>
+    public static Task<ScreenSpaceStage> WithTextureBudgetAsync(string path, ulong bytes) =>
+        StartAsync(path, orthographic: false, new Dictionary<string, JsonObject>(StringComparer.Ordinal)
+        {
+            ["icicle.assetResidency"] = new() { ["budgets"] = new JsonObject { ["textures"] = bytes } },
+        });
+
+    private static async Task<ScreenSpaceStage> StartAsync(string path, bool orthographic, IReadOnlyDictionary<string, JsonObject>? configure = null)
     {
         var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
             Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
-            Host: host));
+            Host: host,
+            Configure: configure));
         await app.StartAsync();
         await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = Size, ["height"] = Size });
         var stage = new ScreenSpaceStage(gpu, host, app);

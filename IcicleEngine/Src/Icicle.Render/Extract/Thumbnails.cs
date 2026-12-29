@@ -261,10 +261,11 @@ public static class Thumbnailers
                 ?? throw new IcicleError(IcicleErrorCodes.BadState, "Texture asset data is unavailable.");
             var (sw, sh) = baked.SourceSize;
             var scale = Math.Min(1.0, (double)size / Math.Max(1, Math.Max(sw, sh)));
-            var mip0 = baked.EffectiveFormat.IsCompressed()
-                ? BlockTextureCodec.Decode(baked.Levels[0], baked.Width, baked.Height, baked.EffectiveFormat)
+            var (width, height) = baked.FirstSize;
+            var pixels = baked.EffectiveFormat.IsCompressed()
+                ? BlockTextureCodec.Decode(baked.Levels[0], width, height, baked.EffectiveFormat)
                 : baked.Levels[0];
-            var level = new RgbaImage(baked.Width, baked.Height, mip0);
+            var level = new RgbaImage(width, height, pixels);
             return Task.FromResult(PngEncoder.Resize(
                 level,
                 Math.Max(1, (int)Math.Round(sw * scale)),

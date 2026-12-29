@@ -12,7 +12,7 @@ namespace Icicle.Importers;
 public static class ImageImporter
 {
     public const string Id = "icicle.image";
-    public const int Version = 6;
+    public const int Version = 7;
 
     private static readonly char[] ForbiddenSliceNameChars = ['#', ':', '\\'];
 
@@ -31,6 +31,7 @@ public static class ImageImporter
                 ["usage"] = new JsonObject { ["enum"] = new JsonArray("wrap", "atlas") },
                 ["sampler"] = new JsonObject { ["enum"] = samplers },
                 ["compression"] = new JsonObject { ["enum"] = new JsonArray("none", "bc7", "bc3", "bc1", "astc4x4") },
+                ["streaming"] = new JsonObject { ["type"] = "boolean" },
                 ["pixelsPerUnit"] = new JsonObject { ["type"] = "number" },
                 ["anchor"] = ImporterSettings.NumbersSchema(2),
                 ["nineSlice"] = ImporterSettings.NumbersSchema(4),
@@ -90,7 +91,10 @@ public static class ImageImporter
         }
     }
 
-    /// <summary>Encodes a decoded RGBA8 image into a <see cref="BakedTexture"/> byte payload.</summary>
+    /// <summary>
+    /// Encodes a decoded RGBA8 image into a <see cref="BakedTexture"/> byte payload. The large levels of a <c>wrap</c> Texture
+    /// go to <paramref name="emitTile"/> if given, under chunk ids that begin with <paramref name="tiles"/>.
+    /// </summary>
     public static byte[] BakeTexture(
         DecodedImage image,
         TextureColorSpace colorSpace,
@@ -99,7 +103,9 @@ public static class ImageImporter
         float pixelsPerUnit = 100f,
         (float X, float Y)? anchor = null,
         (int Left, int Top, int Right, int Bottom)? nineSlice = null,
-        GpuTextureFormat format = GpuTextureFormat.Undefined)
+        GpuTextureFormat format = GpuTextureFormat.Undefined,
+        string tiles = "texture",
+        Action<string, byte[]>? emitTile = null)
     {
         byte[][] levels;
         int width;
@@ -137,7 +143,7 @@ public static class ImageImporter
             levels = encoded;
         }
 
-        return BakedTextureCodec.Encode(new BakedTexture
+        var baked = new BakedTexture
         {
             ColorSpace = colorSpace,
             Usage = usage,
@@ -150,15 +156,23 @@ public static class ImageImporter
             Height = height,
             Levels = levels,
             Format = format,
-        });
+        };
+        return BakedTextureCodec.Encode(emitTile is null ? baked : TextureTile.Split(baked, tiles, emitTile));
     }
 
-    private static GpuTextureFormat ResolveCompressionFormat(string? compression, TextureColorSpace colorSpace)
+    /// <summary>
+    /// The format of <paramref name="compression"/>. Unless it is named, a <c>wrap</c> Texture over 256 texels is BC7, but not
+    /// one whose texels are to be seen one by one.
+    /// </summary>
+    private static GpuTextureFormat ResolveCompressionFormat(
+        string? compression, DecodedImage image, TextureColorSpace colorSpace, TextureUsage usage, SamplerKind sampler)
     {
         bool srgb = colorSpace == TextureColorSpace.Srgb;
+        bool large = usage == TextureUsage.Wrap && !sampler.IsNearest() && MipmapGenerator.ChooseSizeTier(image.Width, image.Height) > 256;
         return compression switch
         {
-            null or "" or "none" => GpuTextureFormat.Undefined,
+            null when large => srgb ? GpuTextureFormat.Bc7RgbaUnormSrgb : GpuTextureFormat.Bc7RgbaUnorm,
+            null or "none" => GpuTextureFormat.Undefined,
             "bc7" => srgb ? GpuTextureFormat.Bc7RgbaUnormSrgb : GpuTextureFormat.Bc7RgbaUnorm,
             "bc3" => srgb ? GpuTextureFormat.Bc3RgbaUnormSrgb : GpuTextureFormat.Bc3RgbaUnorm,
             "bc1" => srgb ? GpuTextureFormat.Bc1RgbaUnormSrgb : GpuTextureFormat.Bc1RgbaUnorm,
@@ -167,13 +181,18 @@ public static class ImageImporter
         };
     }
 
-    /// <summary>Decodes and bakes a PNG or JPEG as a full-page wrapped mipmapped texture for 3D materials.</summary>
+    /// <summary>Decodes and bakes a PNG or JPEG as a wrapped mipmapped texture for 3D materials (<see cref="BakeTexture"/>).</summary>
     public static byte[] BakeWrappedTexture(
         string name,
         ReadOnlySpan<byte> bytes,
         TextureColorSpace colorSpace,
-        SamplerKind sampler) =>
-        BakeTexture(DecodeImage(name, bytes), colorSpace, TextureUsage.Wrap, sampler);
+        SamplerKind sampler,
+        Action<string, byte[]>? emitTile)
+    {
+        var image = DecodeImage(name, bytes);
+        var format = ResolveCompressionFormat(null, image, colorSpace, TextureUsage.Wrap, sampler);
+        return BakeTexture(image, colorSpace, TextureUsage.Wrap, sampler, format: format, tiles: name, emitTile: emitTile);
+    }
 
     private static async Task<IReadOnlyDictionary<string, byte[]>> ImportAsync(ImportContext ctx)
     {
@@ -191,13 +210,11 @@ public static class ImageImporter
         TextureColorSpace colorSpace = BakedTextureCodec.ParseColorSpace(s.String("colorSpace"));
         var (usage, sampler, anchor) = ImporterSettings.MainTexture(ctx, width, height, colorSpace);
         (int, int, int, int)? nineSlice = ImporterSettings.NineSlice(s);
-        GpuTextureFormat targetFormat = s.StringOrNull("compression") is { } compression
-            ? ResolveCompressionFormat(compression, colorSpace)
-            : GpuTextureFormat.Undefined;
+        GpuTextureFormat targetFormat = ResolveCompressionFormat(s.StringOrNull("compression"), image, colorSpace, usage, sampler);
 
         var assets = new Dictionary<string, byte[]>(StringComparer.Ordinal)
         {
-            [""] = BakeTexture(image, colorSpace, usage, sampler, pixelsPerUnit, anchor, nineSlice, targetFormat),
+            [""] = BakeTexture(image, colorSpace, usage, sampler, pixelsPerUnit, anchor, nineSlice, targetFormat, emitTile: ImporterSettings.TilesOf(ctx)),
         };
 
         if (s.ObjectsOrNull("slices") is { } slices)

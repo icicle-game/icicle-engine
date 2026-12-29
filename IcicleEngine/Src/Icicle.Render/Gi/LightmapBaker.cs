@@ -528,8 +528,7 @@ public static class LightmapBaker
         if (!double.IsFinite(v)) v = 0.0;
         if (tex.Levels.Count == 0 || tex.Width <= 0 || tex.Height <= 0)
             return (1.0, 1.0, 1.0);
-        var w = tex.Width;
-        var h = tex.Height;
+        var (w, h) = tex.FirstSize;
         var pixels = tex.EffectiveFormat.IsCompressed()
             ? BlockTextureCodec.Decode(tex.Levels[0], w, h, tex.EffectiveFormat)
             : tex.Levels[0];
@@ -842,7 +841,7 @@ public static class LightmapBaker
                 return tex;
             if (decodedTextures.TryGetValue(tex, out var cached))
                 return cached;
-            var rgba0 = BlockTextureCodec.Decode(tex.Levels[0], tex.Width, tex.Height, tex.EffectiveFormat);
+            var rgba0 = BlockTextureCodec.Decode(tex.Levels[0], tex.FirstSize.Width, tex.FirstSize.Height, tex.EffectiveFormat);
             var decoded = tex with { Format = GpuTextureFormat.Undefined, Levels = [rgba0] };
             decodedTextures[tex] = decoded;
             return decoded;

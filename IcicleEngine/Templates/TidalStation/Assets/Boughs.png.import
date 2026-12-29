@@ -1,3 +1,5 @@
 id = "tdneed1e01"
 colorSpace = "linear"
 usage = "wrap"
+compression = "none"
+streaming = false

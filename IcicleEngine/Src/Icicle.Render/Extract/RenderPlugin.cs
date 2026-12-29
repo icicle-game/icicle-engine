@@ -387,6 +387,7 @@ public static partial class RenderPlugin
                 ImageTargets.WithImageCopies(renderViews, state.Images),
                 new RenderFrameOptions { Advances = advances, Stats = state.FrameStats, Step = step });
             world.GetObjectResource<AssetResidency>(AssetResidency.Resource)?.Streamer.OnSubmitted();
+            state.Pages.Streamer.OnSubmitted();
 
             var overlayTargets = new List<(RenderWindow, IGpuTexture, bool)>();
             foreach (var w in state.Windows.All)

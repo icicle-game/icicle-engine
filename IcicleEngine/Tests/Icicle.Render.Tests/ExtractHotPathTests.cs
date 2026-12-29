@@ -883,66 +883,35 @@ public sealed class ExtractHotPathGpuTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task RefusedTextureKeepsItsHandleOnMagentaEvenAfterLayerReuse(bool reload)
+    public async Task RefusedTextureKeepsItsHandleOnMagentaEvenAfterPageReuse(bool reload)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         await using var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new TestGpuHost(gpu)));
         await app.StartAsync();
         var residency = app.World.GetObjectResource<AssetResidency>(AssetResidency.Resource)!;
         var renderer = app.World.GetObjectResource<Renderer>(Renderer.Resource)!;
-        renderer.Pages.Budgets = new Dictionary<string, ulong> { ["wrap/rgba8unorm-srgb/512"] = 0 };
         var table = renderer.Textures;
-        uint[] Slot(uint h) => table.Words.Slice((int)h * TextureTable.WordsPerEntry, TextureTable.WordsPerEntry).ToArray();
-        static BakedTexture Wrap(int size) => SolidTexture(0, 0, 0) with
-        {
-            Usage = TextureUsage.Wrap, Width = size, Height = size, SourceSize = (size, size),
-            Levels = [new byte[size * size * 4]],
-        };
+        static BakedTexture Wrap() => TexturePagesGpuTests.Noise(256, 256, SamplerKind.LinearRepeat, space: TextureColorSpace.Srgb);
+        // Its sides are no powers of two.
+        static BakedTexture Refused() => Wrap() with { Width = 300 };
 
         const string reference = "icicle.texture:test/a.tex";
-        var handle = app.Assets.Create(reference, Wrap(reload ? 256 : 512));
+        var handle = app.Assets.Create(reference, reload ? Wrap() : Refused());
         app.Step(1.0 / 60.0);
         var texture = residency.TextureHandleOf(handle);
         if (reload)
         {
-            var original = Slot(texture);
-            app.Assets.Replace(reference, Wrap(512));
-            var other = app.Assets.Create("icicle.texture:test/b.tex", Wrap(256));
+            var original = TexturePlacementTests.Slot(table, texture);
+            app.Assets.Replace(reference, Refused());
+            var other = app.Assets.Create("icicle.texture:test/b.tex", Wrap());
             app.Step(1.0 / 60.0);
-            Assert.Equal(original, Slot(residency.TextureHandleOf(other)));
+            Assert.Equal(original, TexturePlacementTests.Slot(table, residency.TextureHandleOf(other)));
         }
         Assert.Equal("refused", residency.Report().Assets.Single(a => a.Asset == reference).Placement);
         Assert.Equal(AssetState.Ready, app.Assets.GetInfo(handle)!.State);
         Assert.Equal(texture, residency.TextureHandleOf(handle));
         table.Place("expected", renderer.Pages.Magenta);
-        Assert.Equal(Slot(table.HandleOf("expected")), Slot(texture));
-    }
-
-    [Fact]
-    public async Task TextureOverItsSizeTierBudgetIsDowngradedOneTierAndReportsBothSizes()
-    {
-        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        await using var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new TestGpuHost(gpu)));
-        await app.StartAsync();
-        var residency = app.World.GetObjectResource<AssetResidency>(AssetResidency.Resource)!;
-        var renderer = app.World.GetObjectResource<Renderer>(Renderer.Resource)!;
-        renderer.Pages.Budgets = new Dictionary<string, ulong> { ["wrap/rgba8unorm-srgb/512"] = 0 };
-        int Used256() => renderer.Pages.Stats().Single(s => s.Key == "wrap/rgba8unorm-srgb/256").Layers.Used;
-
-        const string reference = "icicle.texture:test/big.tex";
-        app.Assets.Create(reference, SolidTexture(0, 0, 0) with
-        {
-            Usage = TextureUsage.Wrap, Width = 512, Height = 512, SourceSize = (512, 512),
-            Levels = [new byte[512 * 512 * 4], new byte[256 * 256 * 4]],
-        });
-        app.Step(1.0 / 60.0);
-
-        var record = residency.Report().Assets.Single(a => a.Asset == reference);
-        Assert.Equal("downgraded", record.Placement);
-        Assert.Equal(512, record.FromSize);
-        Assert.Equal(256, record.ToSize);
-        Assert.Contains("Residency Budget", record.Reason);
-        Assert.Equal(1, Used256());
+        Assert.Equal(TexturePlacementTests.Slot(table, table.HandleOf("expected")), TexturePlacementTests.Slot(table, texture));
     }
 
     [Fact]

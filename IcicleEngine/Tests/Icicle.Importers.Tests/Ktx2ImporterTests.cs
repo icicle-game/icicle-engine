@@ -204,7 +204,7 @@ public sealed class Ktx2ImporterTests
             p => source.ReadAsync(p));
 
         Assert.Equal("icicle.ktx2", Ktx2Importer.Definition.Id);
-        Assert.Equal(1, Ktx2Importer.Definition.Version);
+        Assert.Equal(2, Ktx2Importer.Definition.Version);
         var baked = BakedTextureCodec.Decode(result.Assets[""]);
         Assert.Equal(TextureUsage.Wrap, baked.Usage);
         Assert.Equal(expectedCs, baked.ColorSpace);
@@ -395,14 +395,13 @@ public sealed class Ktx2ImporterTests
         Assert.Equal(TextureUsage.Wrap, baked.Usage);
         Assert.Equal(512, baked.Width);
         Assert.Equal(512, baked.Height);
-        Assert.Equal(10, baked.Levels.Count);
+        Assert.Equal((1, 9), (baked.FirstLevel, baked.Levels.Count));
 
         using var device = new StubGpuDevice();
         using var session = GpuSession.CreateBorrowed(device);
         using var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
-        var entry = pages.Add(baked);
-        Assert.Equal(0, entry.Layer);
-        Assert.Equal(1, pages.Stats().Single(s => s.Key == "wrap/rgba8unorm/512").Layers.Used);
+        var entry = pages.AddStreamed(baked, id => Task.FromResult(result.Chunks![id]));
+        Assert.NotNull(entry.Pages);
 
         source.SetText(path + ".import", settings + "usage = \"atlas\"\n");
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>

@@ -1,2 +1,4 @@
 id = "tdmntr7s01"
 usage = "wrap"
+compression = "none"
+streaming = false

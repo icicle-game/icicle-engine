@@ -498,7 +498,7 @@ public sealed class GiQualityTests
             SourceSize = (2, 2),
             Width = 2,
             Height = 2,
-            Levels = [pixels],
+            Levels = [pixels, pixels[..4]],
         };
     }
 

@@ -23,9 +23,6 @@ public sealed class AssetResidencyTests
         };
     }
 
-    private static (uint Group, uint Layer) Slot(TextureTable table, uint handle) =>
-        (table.Words[(int)handle * TextureTable.WordsPerEntry], table.Words[(int)handle * TextureTable.WordsPerEntry + 1]);
-
     [Theory]
     [InlineData("reloaded")]
     [InlineData("released")]
@@ -42,8 +39,8 @@ public sealed class AssetResidencyTests
         using var session = GpuSession.CreateBorrowed(device);
         using var pages = new TexturePages(
             session,
-            new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1),
-            groups: [new TexturePageGroup(GpuTextureFormat.Rgba8Unorm, 4, 4, TextureUsage.Wrap), new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 16, 1, TextureUsage.Atlas)]);
+            new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1),
+            atlas: new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 16));
         using var table = new TextureTable();
         using var residency = new AssetResidency(session, assets, pages, table);
 
@@ -55,11 +52,11 @@ public sealed class AssetResidencyTests
         var takesOldName = assets.Create("icicle.texture:assets/a.tex", Wrap(4));
         assets.ApplyPending();
         residency.BeginFrame([new AssetResidencyEvent(takesOldName, "loaded")]);
-        var oldNameSlot = Slot(table, table.HandleOf("icicle.texture:assets/a.tex"));
+        var oldNameSlot = TexturePlacementTests.Slot(table, table.HandleOf("icicle.texture:assets/a.tex"));
 
         residency.BeginFrame([new AssetResidencyEvent(renamed, ev)]);
 
-        Assert.Equal(oldNameSlot, Slot(table, table.HandleOf("icicle.texture:assets/a.tex")));
+        Assert.Equal(oldNameSlot, TexturePlacementTests.Slot(table, table.HandleOf("icicle.texture:assets/a.tex")));
         if (ev == "reloaded") Assert.Equal(residency.TextureHandleOf(renamed), table.HandleOf("icicle.texture:assets/b.tex"));
     }
 }

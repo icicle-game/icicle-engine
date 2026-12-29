@@ -210,12 +210,9 @@ public sealed class EnvMapCacheTests
         cache.Resolve(sky1, lighting);
         Assert.Equal(3, cache.BakeCount);
 
-        // Under a one-layer budget a failed swap has already freed the old map, so its sky bakes again.
+        // Under a budget of one map a failed swap has already freed the old map, so its sky bakes again.
         using var tightPages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
-        tightPages.Budgets = new Dictionary<string, ulong>(StringComparer.Ordinal)
-        {
-            ["wrap/rgba8unorm/256"] = new TexturePageGroup(GpuTextureFormat.Rgba8Unorm, 256, 1, TextureUsage.Wrap).LayerBytes(),
-        };
+        tightPages.Budget = 6 * 136 * 136 * 4;
         using var tightTextures = new TextureTable(tightPages.White);
         using var tight = new EnvMapCache(tightPages, tightTextures);
         tight.Resolve(sky1, lighting);
@@ -292,12 +289,7 @@ public sealed class EnvMapCacheTests
         using var pages = new TexturePages(
             session,
             new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1),
-            bindGroup: 1,
-            groups:
-            [
-                new TexturePageGroup(GpuTextureFormat.Rgba8Unorm, 256, Layers: DdgiBinding.MaxReflectionProbes, TextureUsage.Wrap),
-                new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 2048, Layers: 1, TextureUsage.Atlas),
-            ]);
+            bindGroup: 1);
         using var textures = new TextureTable(pages.White);
         using var store = new ReflectionProbeRuntimeStore();
 

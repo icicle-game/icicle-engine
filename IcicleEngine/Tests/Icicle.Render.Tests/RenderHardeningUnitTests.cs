@@ -168,9 +168,7 @@ public sealed class RenderHardeningUnitTests
         using var session = await GpuSession.CreateAsync(gpu);
         using var pages = new TexturePages(
             session,
-            new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1),
-            bindGroup: 1,
-            groups: TexturePages.DefaultGroupsFor(session.Features));
+            new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1), bindGroup: 1);
         using var textures = new TextureTable(pages.White);
         using var store = new ReflectionProbeRuntimeStore();
 

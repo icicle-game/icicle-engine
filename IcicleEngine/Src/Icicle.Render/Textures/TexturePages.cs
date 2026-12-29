@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Icicle.Gpu;
@@ -7,107 +6,55 @@ using Icicle.Render.Shaders;
 
 namespace Icicle.Render.Textures;
 
-/// <summary>Configuration of one <c>texture_2d_array</c> page group sharing format and edge size.</summary>
-public sealed record TexturePageGroup(
-    GpuTextureFormat Format,
-    int Size,
-    int Layers = 1,
-    TextureUsage Usage = TextureUsage.Wrap)
+/// <summary>Format and edge size of a <c>texture_2d_array</c> whose layers hold whole images.</summary>
+public sealed record TexturePageGroup(GpuTextureFormat Format, int Size, int Layers = 1)
 {
-    public string Key => $"{Usage.ToWireName()}/{Format.ToWebGpuString()}/{Size}";
-
     public ulong LayerBytes()
     {
-        var (bw, bh, blockBytes) = Format.BlockFootprint();
-        ulong LevelBytes(int s)
-        {
-            var bx = ((ulong)s + bw - 1UL) / bw;
-            var by = ((ulong)s + bh - 1UL) / bh;
-            return bx * by * blockBytes;
-        }
-        if (Usage == TextureUsage.Atlas) return LevelBytes(Size);
-        ulong bytes = 0;
-        for (var s = Size; s >= 1; s >>= 1) bytes += LevelBytes(s);
-        return bytes;
+        var (blockWidth, blockHeight, blockBytes) = Format.BlockFootprint();
+        return ((ulong)Size + blockWidth - 1UL) / blockWidth * (((ulong)Size + blockHeight - 1UL) / blockHeight) * blockBytes;
     }
 }
 
 public readonly record struct AtlasRegion(int Layer, int X, int Y, int Width, int Height);
 
-public readonly record struct TexturePageLayerStats(int Used, int Capacity);
+public readonly record struct TexturePageSlotStats(int Used, int Capacity);
 
 public readonly record struct TexturePageByteStats(ulong Used, ulong Capacity, ulong? Budget = null);
 
+/// <summary>What one texture of the page cache, or the atlas, holds; a slot is a page of a Texture there and a whole layer here.</summary>
 public sealed record TexturePageGroupStats(
     string Key,
-    TexturePageLayerStats Layers,
+    TexturePageSlotStats Slots,
     TexturePageByteStats Bytes,
     long? HoleArea = null);
 
 /// <summary>
-/// Manages GPU <c>texture_2d_array</c> page groups bound at <c>@group(bindGroup)</c>:
-/// 9 default asset groups (<c>wrap</c> 256/512/1024/2048 x sRGB/linear + <c>atlas</c> 2048 sRGB),
-/// a dynamic <c>renderTargets</c> group, unbudgeted white/magenta placeholders, shelf packing with
-/// edge borders + tallest-first repack, and the generated <c>icicle_texture</c> WESL library.
+/// Every Texture a material can sample, behind the few bindings of <c>@group(bindGroup)</c>: <c>wrap</c> Textures are cut into
+/// pages (<see cref="PagedTexture"/>) in a cache of compressed blocks and one of plain texels, <c>atlas</c> ones are packed on
+/// shelves with their edges repeated around them, and the <c>renderTargets</c> layers take what Views draw. Generates the
+/// <c>icicle_texture</c> WESL library that samples them all by Texture Handle.
 /// </summary>
 public sealed class TexturePages : IDisposable
 {
-    public static readonly IReadOnlyList<TexturePageGroup> DefaultGroups = BuildDefaultGroups();
+    /// <summary>What the pages of <c>wrap</c> Textures may take when no Residency Budget is given.</summary>
+    public const ulong DefaultBudget = 256UL << 20;
 
-    private static readonly int FirstPageBinding = 1 + SamplerKindExtensions.All.Length;
+    /// <summary>Where in <c>@group(0)</c> a shader linked with <see cref="FeedbackCondition"/> has the buffer in which it marks the page table entries it looks up.</summary>
+    internal const uint WantedBinding = 6;
+    internal const string FeedbackCondition = "icicle_texture_feedback";
 
-    /// <summary>
-    /// Builds the 9 default asset page groups using the best GPU-native block format supported by
-    /// <paramref name="features"/> for 512/1024/2048 wrap tiers while keeping 256 wrap tiers and the
-    /// 2048 atlas uncompressed, preserving the exact 10-binding <c>@group(1)</c> budget.
-    /// </summary>
-    public static IReadOnlyList<TexturePageGroup> DefaultGroupsFor(IReadOnlySet<string> features)
-    {
-        ArgumentNullException.ThrowIfNull(features);
-        GpuTextureFormat largeSrgb;
-        GpuTextureFormat largeLinear;
-        if (features.Contains("texture-compression-bc"))
-        {
-            largeSrgb = GpuTextureFormat.Bc7RgbaUnormSrgb;
-            largeLinear = GpuTextureFormat.Bc7RgbaUnorm;
-        }
-        else if (features.Contains("texture-compression-astc"))
-        {
-            largeSrgb = GpuTextureFormat.Astc4x4UnormSrgb;
-            largeLinear = GpuTextureFormat.Astc4x4Unorm;
-        }
-        else
-        {
-            return DefaultGroups;
-        }
+    // The order of the bindings behind the samplers, and the group a Texture Table entry names.
+    private const int BlockGroups = 0;
+    private const int TexelGroups = 2;
+    private const int AtlasGroup = 4;
+    private const int RenderTargetsGroup = 5;
+    private const int GroupCount = 6;
+    private const int FirstPageBinding = 3;
 
-        return
-        [
-            new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 256, 1, TextureUsage.Wrap),
-            new TexturePageGroup(GpuTextureFormat.Rgba8Unorm, 256, 1, TextureUsage.Wrap),
-            new TexturePageGroup(largeSrgb, 512, 1, TextureUsage.Wrap),
-            new TexturePageGroup(largeLinear, 512, 1, TextureUsage.Wrap),
-            new TexturePageGroup(largeSrgb, 1024, 1, TextureUsage.Wrap),
-            new TexturePageGroup(largeLinear, 1024, 1, TextureUsage.Wrap),
-            new TexturePageGroup(largeSrgb, 2048, 1, TextureUsage.Wrap),
-            new TexturePageGroup(largeLinear, 2048, 1, TextureUsage.Wrap),
-            new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 2048, 1, TextureUsage.Atlas),
-        ];
-    }
-
-    private static TexturePageGroup[] BuildDefaultGroups()
-    {
-        int[] sizes = [256, 512, 1024, 2048];
-        GpuTextureFormat[] formats = [GpuTextureFormat.Rgba8UnormSrgb, GpuTextureFormat.Rgba8Unorm];
-        var list = new List<TexturePageGroup>(9);
-        foreach (var size in sizes)
-        {
-            foreach (var format in formats)
-                list.Add(new TexturePageGroup(format, size, 1, TextureUsage.Wrap));
-        }
-        list.Add(new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 2048, 1, TextureUsage.Atlas));
-        return [.. list];
-    }
+    // Slots along one side of a layer: about 4.5 MiB each way.
+    private const int BlockSlotsAcross = 16;
+    private const int TexelSlotsAcross = 8;
 
     private sealed class Shelf(int layer, int y, int height)
     {
@@ -117,13 +64,11 @@ public sealed class TexturePages : IDisposable
         public int X;
     }
 
-    private sealed class Pages(TexturePageGroup config)
+    private sealed class Atlas(TexturePageGroup config)
     {
         public readonly TexturePageGroup Config = config;
         public IGpuTexture? Texture;
         public int Capacity;
-        public readonly List<int> Free = [];
-        public int Used;
         public readonly List<Shelf> Shelves = [];
         public readonly List<int> Tops = [];
         public readonly List<AtlasRegion> Holes = [];
@@ -147,7 +92,9 @@ public sealed class TexturePages : IDisposable
 
     private readonly GpuSession _session;
     private readonly IGpuSampler[] _samplers;
-    private readonly Pages[] _pages;
+    private readonly PageCache? _blocks;
+    private readonly PageCache _texels;
+    private readonly Atlas _atlas;
     private IGpuTexture _renderTargets;
     private readonly IGpuTexture _emptyPage;
     private TextureTableEntry? _white;
@@ -156,7 +103,7 @@ public sealed class TexturePages : IDisposable
     private int _bindGroupsVersion = -1;
     private readonly ConditionalWeakTable<IGpuBuffer, BindGroupPair> _bindGroups = new();
 
-    public int RenderTargetGroup { get; }
+    public int RenderTargetGroup => RenderTargetsGroup;
 
     /// <summary>Monotonic counter incremented whenever page pixels may have changed.</summary>
     public int Revision { get; private set; }
@@ -165,19 +112,37 @@ public sealed class TexturePages : IDisposable
     public void MarkRenderTargetsWritten() => Revision++;
     public IGpuBindGroupLayout Layout { get; }
     public ShaderLibrary Library { get; }
-    public IReadOnlyDictionary<string, ulong> Budgets { get; set; } = new Dictionary<string, ulong>(StringComparer.Ordinal);
+
+    /// <summary>The bytes all pages of <c>wrap</c> Textures together may take.</summary>
+    public ulong Budget
+    {
+        get;
+        set
+        {
+            field = value;
+            Streamer.Replan();
+        }
+    }
+
+    /// <summary>Loads the pages of the Textures added with <see cref="AddStreamed"/>.</summary>
+    public TextureStreamer Streamer { get; }
+
+    /// <summary>The bytes the layers of the atlas may take; without it, as many layers as the device allows.</summary>
+    public ulong? AtlasBudget { get; set; }
     public Action<IReadOnlyDictionary<TextureTableEntry, TextureTableEntry>>? OnRepack { get; set; }
 
-    public TexturePages(
-        GpuSession session,
-        TexturePageGroup renderTargets,
-        int bindGroup = 1,
-        IReadOnlyList<TexturePageGroup>? groups = null)
+    public TexturePages(GpuSession session, TexturePageGroup renderTargets, int bindGroup = 1, TexturePageGroup? atlas = null)
     {
         _session = session;
-        var assetGroups = groups ?? DefaultGroupsFor(session.Features);
-        _pages = new Pages[assetGroups.Count];
-        for (var i = 0; i < assetGroups.Count; i++) _pages[i] = new Pages(assetGroups[i]);
+        Streamer = new TextureStreamer(session, this);
+        Budget = DefaultBudget;
+        _blocks = session.Features.Contains("texture-compression-bc")
+            ? new PageCache(session, "icicle.texturePages.bc7", GpuTextureFormat.Bc7RgbaUnormSrgb, GpuTextureFormat.Bc7RgbaUnorm, BlockSlotsAcross)
+            : session.Features.Contains("texture-compression-astc")
+                ? new PageCache(session, "icicle.texturePages.astc", GpuTextureFormat.Astc4x4UnormSrgb, GpuTextureFormat.Astc4x4Unorm, BlockSlotsAcross)
+                : null;
+        _texels = new PageCache(session, "icicle.texturePages.rgba8", GpuTextureFormat.Rgba8UnormSrgb, GpuTextureFormat.Rgba8Unorm, TexelSlotsAcross);
+        _atlas = new Atlas(atlas ?? new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 2048));
 
         _renderTargets = session.CreateTexture(new GpuTextureDescriptor
         {
@@ -193,27 +158,18 @@ public sealed class TexturePages : IDisposable
             Size = new GpuExtent3D(1, 1, 1),
             Usage = GpuTextureUsage.TextureBinding,
         });
-        RenderTargetGroup = assetGroups.Count;
 
-        _samplers = new IGpuSampler[SamplerKindExtensions.All.Length];
-        for (var i = 0; i < _samplers.Length; i++)
+        // Repeating is up to the shader, and none of these textures has mips.
+        _samplers = [Sampler("linear", GpuFilterMode.Linear), Sampler("nearest", GpuFilterMode.Nearest)];
+        IGpuSampler Sampler(string name, GpuFilterMode filter) => session.Device.CreateSampler(new GpuSamplerDescriptor
         {
-            var kind = SamplerKindExtensions.All[i];
-            var filter = kind.IsNearest() ? GpuFilterMode.Nearest : GpuFilterMode.Linear;
-            var addr = kind.IsRepeat() ? GpuAddressMode.Repeat : GpuAddressMode.ClampToEdge;
-            _samplers[i] = session.Device.CreateSampler(new GpuSamplerDescriptor
-            {
-                Label = $"icicle.{kind.ToWireName()}",
-                MagFilter = filter,
-                MinFilter = filter,
-                MipmapFilter = filter,
-                AddressModeU = addr,
-                AddressModeV = addr,
-            });
-        }
+            Label = $"icicle.texturePages.{name}",
+            MagFilter = filter,
+            MinFilter = filter,
+        });
 
         const GpuShaderStage vis = GpuShaderStage.Fragment | GpuShaderStage.Compute;
-        var layoutEntries = new List<GpuBindGroupLayoutEntry>(1 + _samplers.Length + assetGroups.Count + 1)
+        var layoutEntries = new List<GpuBindGroupLayoutEntry>(FirstPageBinding + GroupCount)
         {
             new()
             {
@@ -231,7 +187,7 @@ public sealed class TexturePages : IDisposable
                 Sampler = new GpuSamplerBindingLayout { Type = GpuSamplerBindingType.Filtering },
             });
         }
-        for (var i = 0; i < assetGroups.Count + 1; i++)
+        for (var i = 0; i < GroupCount; i++)
         {
             layoutEntries.Add(new GpuBindGroupLayoutEntry
             {
@@ -249,19 +205,11 @@ public sealed class TexturePages : IDisposable
             Label = PublishedResources.TexturePages,
             Entries = layoutEntries,
         });
-        Library = BuildSampleLibrary(assetGroups.Count + 1, bindGroup);
+        Library = SampleLibraries.GetOrAdd(bindGroup, BuildSampleLibrary);
     }
 
-    public IReadOnlyList<IGpuTexture> Groups
-    {
-        get
-        {
-            var list = new IGpuTexture[_pages.Length + 1];
-            for (var i = 0; i < _pages.Length; i++) list[i] = _pages[i].Texture ?? _emptyPage;
-            list[_pages.Length] = _renderTargets;
-            return list;
-        }
-    }
+    /// <summary>The atlas, while an image is packed there.</summary>
+    public IGpuTexture? AtlasTexture => _atlas.Texture;
 
     public IGpuTexture RenderTargetTexture => _renderTargets;
 
@@ -274,7 +222,14 @@ public sealed class TexturePages : IDisposable
     /// <summary>Unbudgeted 1x1 magenta placeholder packed in the sRGB atlas.</summary>
     public TextureTableEntry Magenta => _magenta ??= AddInternal(Solid([255, 0, 255, 255]), budgeted: false);
 
+    /// <summary>Places a Texture with all its pages, which stay until it is removed.</summary>
     public TextureTableEntry Add(BakedTexture texture) => AddInternal(texture, budgeted: true);
+
+    /// <summary>
+    /// Places a Texture of which only the tail stays: the <see cref="Streamer"/> loads its other pages, and takes them away again
+    /// for others. <paramref name="read"/> reads the chunk of a tile that <paramref name="texture"/> does not hold.
+    /// </summary>
+    public TextureTableEntry AddStreamed(BakedTexture texture, Func<string, Task<byte[]>>? read) => AddInternal(texture, budgeted: true, streamed: true, read);
 
     private static BakedTexture Solid(byte[] rgba) => new()
     {
@@ -289,53 +244,119 @@ public sealed class TexturePages : IDisposable
         Levels = [rgba],
     };
 
-    private TextureTableEntry AddInternal(BakedTexture texture, bool budgeted)
+    private TextureTableEntry AddInternal(BakedTexture texture, bool budgeted, bool streamed = false, Func<string, Task<byte[]>>? read = null)
     {
-        var isSrgb = texture.ColorSpace == TextureColorSpace.Srgb;
-        var effectiveFormat = texture.EffectiveFormat;
-        var isWrap = texture.Usage == TextureUsage.Wrap;
-        var index = -1;
-        for (var i = 0; i < _pages.Length; i++)
-        {
-            var cfg = _pages[i].Config;
-            if (cfg.Usage != texture.Usage || cfg.Format.IsSrgb() != isSrgb)
-                continue;
-            if (isWrap && (cfg.Size != texture.Width || cfg.Size != texture.Height))
-                continue;
-            if (cfg.Format == effectiveFormat)
-            {
-                index = i;
-                break;
-            }
-            if (index < 0)
-                index = i;
-        }
-        if (index < 0)
-        {
-            var sizeMsg = isWrap ? $" of {texture.Width}x{texture.Height}" : "";
-            throw new ArgumentOutOfRangeException(
-                nameof(texture),
-                $"No Texture Page Group holds {texture.Usage.ToWireName()} {effectiveFormat.ToWebGpuString()} Textures{sizeMsg}.");
-        }
-
-        // Pre-check layer & budget feasibility before spending CPU time on block compression.
-        if (isWrap)
-        {
-            var pages = _pages[index];
-            var nextLayers = (pages.Free.Count > 0 ? pages.Free[^1] : pages.Used) + 1;
-            ComputeTargetCapacity(index, nextLayers, budgeted: true);
-        }
-
-        var targetFormat = _pages[index].Config.Format;
-        var upload = isWrap && effectiveFormat != targetFormat
-            ? BlockTextureCodec.TranscodeMipChain(texture, targetFormat)
-            : texture;
-        var entry = isWrap ? AddWhole(index, upload) : AddPacked(index, upload, budgeted);
+        var entry = texture.Usage == TextureUsage.Wrap ? AddPaged(texture, streamed, read) : AddPacked(texture, budgeted);
         var physical = (texture.SourceSize.Width / texture.PixelsPerUnit, texture.SourceSize.Height / texture.PixelsPerUnit);
         var placed = entry with { Size = physical };
-        if (!isWrap) _pages[index].Images.Add(placed);
+        if (texture.Usage == TextureUsage.Atlas) _atlas.Images.Add(placed);
         Revision++;
         return placed;
+    }
+
+    private TextureTableEntry AddPaged(BakedTexture texture, bool streamed, Func<string, Task<byte[]>>? read)
+    {
+        var srgb = texture.ColorSpace == TextureColorSpace.Srgb;
+        var (cache, group) = _blocks is not null && texture.EffectiveFormat.IsCompressed()
+            ? (_blocks, BlockGroups)
+            : (_texels, TexelGroups);
+        var paged = new PagedTexture(cache, texture.Width, texture.Height);
+        if (texture.FirstLevel + texture.Levels.Count != paged.LevelCount || texture.FirstLevel > (streamed ? paged.PagedLevels : 0))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(texture),
+                $"A {texture.Width}x{texture.Height} wrap Texture needs its {paged.LevelCount} mip levels, not {texture.Levels.Count} from level {texture.FirstLevel} on.");
+        }
+        TexturePage[] pages = streamed ? [paged.Tail] : [.. paged.Pages()];
+        var needed = (ulong)pages.Length * cache.SlotBytes;
+        if (PinnedBytes + needed > Budget)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(texture), $"The Texture Pages that have to stay need {PinnedBytes + needed} bytes, more than their Residency Budget of {Budget}.");
+        }
+        if (!TryMakeRoom(cache, pages.Length, evict: true))
+            throw new ArgumentOutOfRangeException(nameof(texture), "The Texture Pages are full: they have as many layers as the device allows.");
+
+        var format = cache.FormatOf(texture.ColorSpace);
+        // The tail holds every level it needs; the levels that are streamed are converted tile by tile.
+        var held = streamed
+            ? texture with { Levels = [.. texture.Levels.Skip(paged.PagedLevels - texture.FirstLevel)], FirstLevel = paged.PagedLevels }
+            : texture;
+        held = BlockTextureCodec.TranscodeMipChain(held, format);
+        try
+        {
+            foreach (var page in pages)
+            {
+                var slot = cache.Take();
+                paged.Mount(page, slot);
+                cache.Write(slot, page == paged.Tail
+                    ? paged.TailOf(held)
+                    : TextureTile.Cut(
+                        held.Levels[page.Level], Math.Max(1, paged.Width >> page.Level), Math.Max(1, paged.Height >> page.Level), format,
+                        page.X * PagedTexture.PageSize - PagedTexture.Border, page.Y * PagedTexture.PageSize - PagedTexture.Border,
+                        PagedTexture.SlotSize, PagedTexture.SlotSize));
+            }
+            if (streamed) Streamer.Add(paged, texture, format, read);
+            else Streamer.Replan();
+        }
+        catch
+        {
+            Streamer.Remove(paged);
+            Free(paged);
+            throw;
+        }
+        return new TextureTableEntry(group + (srgb ? 0 : 1), 0, texture.Sampler, Pages: paged);
+    }
+
+    private ulong UsedBytes => (ulong)_texels.Used * _texels.SlotBytes + (_blocks is null ? 0UL : (ulong)_blocks.Used * _blocks.SlotBytes);
+
+    private ulong PinnedBytes => UsedBytes - Streamer.FreeableBytes;
+
+    /// <summary>What the pages that have to stay leave of the budget, or of the layers the device allows if those are fewer.</summary>
+    internal ulong BytesForStreaming
+    {
+        get
+        {
+            var cache = _blocks ?? _texels;
+            var most = Math.Min(Budget, (ulong)_session.Device.Limits.MaxTextureArrayLayers * (ulong)cache.SlotsPerLayer * cache.SlotBytes);
+            return most > PinnedBytes ? most - PinnedBytes : 0UL;
+        }
+    }
+
+    /// <summary>
+    /// Makes room for that many more pages within the Residency Budget and what the device allows, and returns whether there is
+    /// any. Takes no page away for it when <paramref name="evict"/> is null, else those that are not wanted, and all that can go when it is true.
+    /// </summary>
+    internal bool TryMakeRoom(PageCache cache, int pages, bool? evict)
+    {
+        while (true)
+        {
+            var fits = UsedBytes + (ulong)pages * cache.SlotBytes <= Budget;
+            if (fits && (cache.Used + pages <= cache.Capacity || TryGrow(cache, cache.Used + pages))) return true;
+            // A page of the same cache leaves a slot as well as bytes.
+            if (evict is not { } wanted || !(Streamer.Evict(cache, wanted) || (!fits && Streamer.Evict(null, wanted)))) return false;
+        }
+    }
+
+    private bool TryGrow(PageCache cache, int slots)
+    {
+        var most = (int)_session.Device.Limits.MaxTextureArrayLayers;
+        var layers = (slots + cache.SlotsPerLayer - 1) / cache.SlotsPerLayer;
+        if (layers > most) return false;
+        // Twice as many, so that adding Textures one by one does not copy the cache each time, but not past what the budget lets it use.
+        var othersBytes = UsedBytes - (ulong)cache.Used * cache.SlotBytes;
+        var useful = (int)Math.Min((ulong)most, ((Budget - othersBytes) / cache.SlotBytes + (ulong)cache.SlotsPerLayer - 1UL) / (ulong)cache.SlotsPerLayer);
+        cache.Grow(Math.Max(layers, Math.Min(2 * cache.Layers, useful)));
+        _pagesVersion++;
+        return true;
+    }
+
+    private static void Free(PagedTexture paged)
+    {
+        foreach (var page in paged.Pages())
+        {
+            if (paged.SlotOf(page) >= 0) paged.Cache.Give(paged.Unmount(page));
+        }
     }
 
     public TextureTableEntry[] PlaceImages(IReadOnlyList<(uint Width, uint Height)> sizes)
@@ -383,53 +404,46 @@ public sealed class TexturePages : IDisposable
 
     public void Remove(TextureTableEntry entry)
     {
-        if ((uint)entry.Group >= (uint)_pages.Length) return;
-        var pages = _pages[entry.Group];
-        if (pages.Config.Usage == TextureUsage.Wrap)
+        if (entry.Pages is { } paged)
         {
-            pages.Free.Add(entry.Layer);
+            Streamer.Remove(paged);
+            Free(paged);
             return;
         }
+        if (entry.Group != AtlasGroup) return;
         var rect = entry.Rect ?? UvRect.WholePage;
-        for (var i = 0; i < pages.Images.Count; i++)
+        for (var i = 0; i < _atlas.Images.Count; i++)
         {
-            var e = pages.Images[i];
+            var e = _atlas.Images[i];
             if (e.Layer == entry.Layer && e.Rect is { } r && r.X == rect.X && r.Y == rect.Y)
             {
-                pages.Images.RemoveAt(i);
+                _atlas.Images.RemoveAt(i);
                 break;
             }
         }
-        pages.Holes.Add(ComputeRegion(pages.Config.Size, entry));
+        _atlas.Holes.Add(ComputeRegion(_atlas.Config.Size, entry));
     }
 
-    public IReadOnlyList<AtlasRegion> Holes(int group) =>
-        (uint)group < (uint)_pages.Length ? _pages[group].Holes : [];
+    /// <summary>The regions of the atlas whose image is gone and that no other image has taken yet.</summary>
+    public IReadOnlyList<AtlasRegion> Holes => _atlas.Holes;
 
     public IReadOnlyList<TexturePageGroupStats> Stats()
     {
-        var result = new TexturePageGroupStats[_pages.Length];
-        for (var i = 0; i < _pages.Length; i++)
+        var result = new List<TexturePageGroupStats>(3);
+        foreach (var cache in new[] { _blocks, _texels })
         {
-            var p = _pages[i];
-            var key = p.Config.Key;
-            var isWrap = p.Config.Usage == TextureUsage.Wrap;
-            var usedLayers = isWrap ? p.Used - p.Free.Count : p.Tops.Count;
-            var per = p.Config.LayerBytes();
-            ulong? budget = TryGetBudget(p.Config, out var b) ? b : null;
-            long? holeArea = null;
-            if (!isWrap)
-            {
-                long area = 0;
-                foreach (var h in p.Holes) area += (long)h.Width * h.Height;
-                holeArea = area;
-            }
-            result[i] = new TexturePageGroupStats(
-                key,
-                new TexturePageLayerStats(usedLayers, p.Capacity),
-                new TexturePageByteStats((ulong)usedLayers * per, (ulong)p.Capacity * per, budget),
-                holeArea);
+            if (cache is null) continue;
+            result.Add(new TexturePageGroupStats(
+                $"pages/{cache.Linear.ToWebGpuString()}",
+                new TexturePageSlotStats(cache.Used, cache.Capacity),
+                new TexturePageByteStats((ulong)cache.Used * cache.SlotBytes, (ulong)cache.Capacity * cache.SlotBytes, Budget)));
         }
+        var layerBytes = _atlas.Config.LayerBytes();
+        result.Add(new TexturePageGroupStats(
+            "atlas",
+            new TexturePageSlotStats(_atlas.Tops.Count, _atlas.Capacity),
+            new TexturePageByteStats((ulong)_atlas.Tops.Count * layerBytes, (ulong)_atlas.Capacity * layerBytes, AtlasBudget),
+            _atlas.Holes.Sum(static hole => (long)hole.Width * hole.Height)));
         return result;
     }
 
@@ -449,29 +463,33 @@ public sealed class TexturePages : IDisposable
         var cached = sampleRenderTargets ? pair.WithRenderTargets : pair.WithoutRenderTargets;
         if (cached is not null) return cached;
 
-        var entries = new List<GpuBindGroupEntry>(1 + _samplers.Length + _pages.Length + 1)
+        var entries = new List<GpuBindGroupEntry>(FirstPageBinding + GroupCount)
         {
             GpuBindGroupEntry.FromBuffer(0, table),
         };
         for (var i = 0; i < _samplers.Length; i++)
             entries.Add(GpuBindGroupEntry.FromSampler((uint)(1 + i), _samplers[i]));
 
-        var arrayView = new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D2Array };
-        var tempViews = new IGpuTextureView[_pages.Length + 1];
+        var views = new List<IGpuTextureView>(GroupCount);
+        void Bind(IGpuTexture? texture, GpuTextureFormat? format = null)
+        {
+            var view = (texture ?? _emptyPage).CreateView(new GpuTextureViewDescriptor
+            {
+                Dimension = GpuTextureViewDimension.D2Array,
+                Format = texture is null ? null : format,
+            });
+            entries.Add(GpuBindGroupEntry.FromTextureView((uint)(FirstPageBinding + views.Count), view));
+            views.Add(view);
+        }
         IGpuBindGroup group;
         try
         {
-            for (var i = 0; i < _pages.Length; i++)
-            {
-                var tex = _pages[i].Texture ?? _emptyPage;
-                var view = tex.CreateView(arrayView);
-                tempViews[i] = view;
-                entries.Add(GpuBindGroupEntry.FromTextureView((uint)(FirstPageBinding + i), view));
-            }
-            var rtTex = sampleRenderTargets ? _renderTargets : _emptyPage;
-            var rtView = rtTex.CreateView(arrayView);
-            tempViews[_pages.Length] = rtView;
-            entries.Add(GpuBindGroupEntry.FromTextureView((uint)(FirstPageBinding + _pages.Length), rtView));
+            Bind(_blocks?.Texture, _blocks?.Srgb);
+            Bind(_blocks?.Texture, _blocks?.Linear);
+            Bind(_texels.Texture, _texels.Srgb);
+            Bind(_texels.Texture, _texels.Linear);
+            Bind(_atlas.Texture);
+            Bind(sampleRenderTargets ? _renderTargets : null);
 
             group = _session.Device.CreateBindGroup(new GpuBindGroupDescriptor
             {
@@ -482,43 +500,18 @@ public sealed class TexturePages : IDisposable
         }
         finally
         {
-            for (var i = 0; i < tempViews.Length; i++)
-                tempViews[i]?.Dispose();
+            foreach (var view in views) view.Dispose();
         }
         if (sampleRenderTargets) pair.WithRenderTargets = group;
         else pair.WithoutRenderTargets = group;
         return group;
     }
 
-    private TextureTableEntry AddWhole(int group, BakedTexture texture)
+    private TextureTableEntry AddPacked(BakedTexture texture, bool budgeted)
     {
-        var pages = _pages[group];
-        var layer = pages.Free.Count > 0 ? pages.Free[^1] : pages.Used;
-        var page = Reserve(group, layer + 1, budgeted: true);
-        var (bw, bh, blockBytes) = pages.Config.Format.BlockFootprint();
-        var mipCount = Math.Min(texture.Levels.Count, (int)page.MipLevelCount);
-
-        for (var mip = 0; mip < mipCount; mip++)
-        {
-            var mipW = (uint)Math.Max(1, texture.Width >> mip);
-            var mipH = (uint)Math.Max(1, texture.Height >> mip);
-            var blocksX = (mipW + bw - 1u) / bw;
-            var blocksY = (mipH + bh - 1u) / bh;
-            _session.Device.Queue.WriteTexture(
-                new GpuTexelCopyTextureInfo { Texture = page, MipLevel = (uint)mip, Origin = new GpuOrigin3D(0, 0, (uint)layer) },
-                texture.Levels[mip],
-                new GpuTexelCopyBufferLayout { BytesPerRow = blocksX * blockBytes, RowsPerImage = blocksY },
-                new GpuExtent3D(blocksX * bw, blocksY * bh, 1));
-        }
-
-        if (pages.Free.Count > 0) pages.Free.RemoveAt(pages.Free.Count - 1);
-        else pages.Used++;
-        return new TextureTableEntry(group, layer, texture.Sampler);
-    }
-
-    private TextureTableEntry AddPacked(int group, BakedTexture texture, bool budgeted)
-    {
-        var pages = _pages[group];
+        var pages = _atlas;
+        if (texture.ColorSpace == TextureColorSpace.Srgb != pages.Config.Format.IsSrgb())
+            throw new ArgumentOutOfRangeException(nameof(texture), $"The atlas holds {pages.Config.Format.ToWebGpuString()} images, not {texture.ColorSpace.ToWireName()} ones.");
         var size = pages.Config.Size;
         var border = texture.Sampler.IsNearest() ? 1 : 2;
         var width = texture.Width + 2 * border;
@@ -531,11 +524,11 @@ public sealed class TexturePages : IDisposable
         }
 
         var spot = Shelve(pages.Shelves, pages.Tops, size, pages.Capacity, width, height);
-        if (spot is null && pages.Holes.Count > 0 && Repack(group))
+        if (spot is null && pages.Holes.Count > 0 && Repack())
             spot = Shelve(pages.Shelves, pages.Tops, size, pages.Capacity, width, height);
         if (spot is null)
         {
-            Reserve(group, pages.Tops.Count + 1, budgeted);
+            ReserveLayers(pages.Tops.Count + 1, budgeted);
             spot = Shelve(pages.Shelves, pages.Tops, size, pages.Capacity, width, height)
                 ?? throw new InvalidOperationException("Failed to shelve image after reserving atlas layer.");
         }
@@ -565,7 +558,7 @@ public sealed class TexturePages : IDisposable
             new GpuExtent3D((uint)width, (uint)height, 1));
 
         return new TextureTableEntry(
-            group,
+            AtlasGroup,
             spot.Value.Layer,
             texture.Sampler,
             new UvRect(
@@ -575,116 +568,56 @@ public sealed class TexturePages : IDisposable
                 (float)texture.Height / size));
     }
 
-    private bool TryGetBudget(TexturePageGroup cfg, out ulong budget)
+    private void ReserveLayers(int layers, bool budgeted)
     {
-        if (Budgets.Count == 0)
+        if (_atlas.Texture is not null && _atlas.Capacity >= layers) return;
+        var most = (int)_session.Device.Limits.MaxTextureArrayLayers;
+        if (layers > most)
+            throw new ArgumentOutOfRangeException(nameof(layers), $"The atlas is full: it has {most} layers, the most the device allows.");
+
+        var capacity = Math.Max(_atlas.Texture is null ? _atlas.Config.Layers : 2 * _atlas.Capacity, layers);
+        capacity = Math.Min(capacity, most);
+        if (budgeted && AtlasBudget is { } budget)
         {
-            budget = 0;
-            return false;
-        }
-        if (Budgets.TryGetValue(cfg.Key, out budget))
-            return true;
-        var usage = cfg.Usage.ToWireName();
-        var isSrgb = cfg.Format.IsSrgb();
-        if (Budgets.TryGetValue($"{usage}/{(isSrgb ? "srgb" : "linear")}/{cfg.Size}", out budget))
-            return true;
-        if (cfg.Format.IsCompressed() &&
-            Budgets.TryGetValue($"{usage}/{(isSrgb ? "rgba8unorm-srgb" : "rgba8unorm")}/{cfg.Size}", out budget))
-            return true;
-        budget = 0;
-        return false;
-    }
-
-    private int ComputeTargetCapacity(int group, int layers, bool budgeted)
-    {
-        var pages = _pages[group];
-        if (pages.Texture is not null && pages.Capacity >= layers)
-            return pages.Capacity;
-
-        var max = (int)_session.Device.Limits.MaxTextureArrayLayers;
-        if (layers > max)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(layers),
-                $"Texture Page Group {group} is full: it has {max} layers, the most the device allows.");
-        }
-
-        var cfg = pages.Config;
-        var capacity = Math.Max(1, pages.Texture is not null ? 2 * pages.Capacity : cfg.Layers);
-        while (capacity < layers) capacity *= 2;
-        capacity = Math.Min(capacity, max);
-
-        if (budgeted && TryGetBudget(cfg, out var budget))
-        {
-            var perLayer = cfg.LayerBytes();
-            var allowed = (int)Math.Min((ulong)int.MaxValue, budget / perLayer);
-            capacity = Math.Min(capacity, allowed);
+            var layerBytes = _atlas.Config.LayerBytes();
+            capacity = (int)Math.Min((ulong)capacity, budget / layerBytes);
             if (capacity < layers)
             {
                 throw new ArgumentOutOfRangeException(
-                    nameof(layers),
-                    $"Texture Page Group {cfg.Key} needs {(ulong)layers * perLayer} bytes, more than its Residency Budget of {budget}.");
+                    nameof(layers), $"The atlas needs {(ulong)layers * layerBytes} bytes, more than its Residency Budget of {budget}.");
             }
         }
 
-        return capacity;
-    }
-
-    private IGpuTexture Reserve(int group, int layers, bool budgeted)
-    {
-        var pages = _pages[group];
-        if (pages.Texture is not null && pages.Capacity >= layers) return pages.Texture;
-
-        var device = _session.Device;
-        var cfg = pages.Config;
-        var capacity = ComputeTargetCapacity(group, layers, budgeted);
-
-        var texture = CreatePagesTexture(group, capacity);
-        var old = pages.Texture;
-        if (old is not null)
+        var texture = CreateAtlasTexture(capacity);
+        if (_atlas.Texture is { } old)
         {
-            var (bw, bh, _) = cfg.Format.BlockFootprint();
-            using var encoder = device.CreateCommandEncoder(new GpuCommandEncoderDescriptor { Label = "icicle.texturePages.grow" });
-            for (uint mip = 0; mip < texture.MipLevelCount; mip++)
-            {
-                var mipSize = (uint)Math.Max(1, cfg.Size >> (int)mip);
-                var copyW = ((mipSize + bw - 1u) / bw) * bw;
-                var copyH = ((mipSize + bh - 1u) / bh) * bh;
-                encoder.CopyTextureToTexture(
-                    new GpuTexelCopyTextureInfo { Texture = old, MipLevel = mip },
-                    new GpuTexelCopyTextureInfo { Texture = texture, MipLevel = mip },
-                    new GpuExtent3D(copyW, copyH, (uint)pages.Capacity));
-            }
-            using var cmd = encoder.Finish();
-            device.Queue.Submit([cmd]);
+            var size = (uint)_atlas.Config.Size;
+            using var encoder = _session.Device.CreateCommandEncoder(new GpuCommandEncoderDescriptor { Label = "icicle.texturePages.grow" });
+            encoder.CopyTextureToTexture(
+                new GpuTexelCopyTextureInfo { Texture = old },
+                new GpuTexelCopyTextureInfo { Texture = texture },
+                new GpuExtent3D(size, size, (uint)_atlas.Capacity));
+            using var commands = encoder.Finish();
+            _session.Device.Queue.Submit([commands]);
             old.Destroy();
             old.Dispose();
         }
-        pages.Texture = texture;
-        pages.Capacity = capacity;
+        _atlas.Texture = texture;
+        _atlas.Capacity = capacity;
         _pagesVersion++;
-        return texture;
     }
 
-    private IGpuTexture CreatePagesTexture(int group, int capacity)
+    private IGpuTexture CreateAtlasTexture(int capacity) => _session.CreateTexture(new GpuTextureDescriptor
     {
-        var cfg = _pages[group].Config;
-        var mipLevels = cfg.Usage == TextureUsage.Wrap
-            ? (uint)(BitOperations.Log2((uint)cfg.Size) + 1)
-            : 1u;
-        return _session.CreateTexture(new GpuTextureDescriptor
-        {
-            Label = $"icicle.texturePages.{group}",
-            Format = cfg.Format,
-            Size = new GpuExtent3D((uint)cfg.Size, (uint)cfg.Size, (uint)capacity),
-            MipLevelCount = mipLevels,
-            Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.CopyDst | GpuTextureUsage.CopySrc,
-        });
-    }
+        Label = "icicle.texturePages.atlas",
+        Format = _atlas.Config.Format,
+        Size = new GpuExtent3D((uint)_atlas.Config.Size, (uint)_atlas.Config.Size, (uint)capacity),
+        Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.CopyDst | GpuTextureUsage.CopySrc,
+    });
 
-    private bool Repack(int group)
+    private bool Repack()
     {
-        var pages = _pages[group];
+        var pages = _atlas;
         var size = pages.Config.Size;
         var count = pages.Images.Count;
         var regions = new AtlasRegion[count];
@@ -707,7 +640,7 @@ public sealed class TexturePages : IDisposable
             spots[i] = spot.Value;
         }
 
-        var texture = CreatePagesTexture(group, pages.Capacity);
+        var texture = CreateAtlasTexture(pages.Capacity);
         using var encoder = _session.Device.CreateCommandEncoder(new GpuCommandEncoderDescriptor { Label = "icicle.texturePages.repack" });
         var moves = new Dictionary<TextureTableEntry, TextureTableEntry>(count);
         for (var i = 0; i < count; i++)
@@ -800,76 +733,126 @@ public sealed class TexturePages : IDisposable
             (int)MathF.Round(rect.Height * size) + 2 * border);
     }
 
-    private static readonly ConcurrentDictionary<(int GroupCount, int BindGroup), ShaderLibrary> SampleLibraries = new();
+    private static readonly ConcurrentDictionary<int, ShaderLibrary> SampleLibraries = new();
 
-    private static ShaderLibrary BuildSampleLibrary(int groupCount, int bindGroup) =>
-        SampleLibraries.GetOrAdd((groupCount, bindGroup), static key => BuildSampleLibraryCore(key.GroupCount, key.BindGroup));
-
-    private static ShaderLibrary BuildSampleLibraryCore(int groupCount, int bindGroup)
+    private static ShaderLibrary BuildSampleLibrary(int bindGroup)
     {
-        var sb = new StringBuilder();
-        sb.AppendLine($"@group({bindGroup}) @binding(0) var<storage, read> texture_table: array<vec4u>;");
-        for (var i = 0; i < SamplerKindExtensions.All.Length; i++)
-            sb.AppendLine($"@group({bindGroup}) @binding({1 + i}) var {SamplerKindExtensions.All[i].ToWgslName()}: sampler;");
-        for (var i = 0; i < groupCount; i++)
-            sb.AppendLine($"@group({bindGroup}) @binding({FirstPageBinding + i}) var page_group_{i}: texture_2d_array<f32>;");
+        string Fetch(int first, int count, Func<int, string> line)
+        {
+            var cases = new StringBuilder();
+            for (var i = first; i < first + count; i++)
+                cases.AppendLine($"    {(i == first + count - 1 ? "default" : $"case {i}u")}: {{ {line(i)} }}");
+            return cases.ToString().TrimEnd();
+        }
+        var bindings = string.Join('\n', Enumerable.Range(0, GroupCount).Select(
+            i => $"@group({bindGroup}) @binding({FirstPageBinding + i}) var page_group_{i}: texture_2d_array<f32>;"));
+        var blockSize = $"{BlockSlotsAcross * PagedTexture.SlotSize}.0";
+        var texelSize = $"{TexelSlotsAcross * PagedTexture.SlotSize}.0";
+        return ShaderLibrary.GetOrAdd("icicle_texture", new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["./lib.wesl"] = $$"""
+// Two rows for each Texture Handle, then the page tables of the wrap Textures.
+@group({{bindGroup}}) @binding(0) var<storage, read> texture_table: array<vec4u>;
+@group({{bindGroup}}) @binding(1) var page_linear: sampler;
+@group({{bindGroup}}) @binding(2) var page_nearest: sampler;
+{{bindings}}
+@if({{FeedbackCondition}}) @group(0) @binding({{WantedBinding}}) var<storage, read_write> wanted_pages: array<atomic<u32>>;
 
-        sb.AppendLine();
-        sb.AppendLine("fn sample_page(page: texture_2d_array<f32>, kind: u32, uv: vec2f, layer: u32, ddx: vec2f, ddy: vec2f) -> vec4f {");
-        sb.AppendLine("  switch kind {");
-        for (var i = 0; i < SamplerKindExtensions.All.Length; i++)
-        {
-            var tag = i == SamplerKindExtensions.All.Length - 1 ? "default" : $"case {i}u";
-            var name = SamplerKindExtensions.All[i].ToWgslName();
-            sb.AppendLine($"    {tag}: {{ return textureSampleGrad(page, {name}, uv, layer, ddx, ddy); }}");
-        }
-        sb.AppendLine("  }");
-        sb.AppendLine("}");
-        sb.AppendLine();
-        sb.AppendLine("fn sample(handle: u32, uv: vec2f, ddx: vec2f, ddy: vec2f) -> vec4f {");
-        sb.AppendLine("  if (handle == 0u) { return vec4f(1.0); }");
-        sb.AppendLine("  let entry = texture_table[2u * handle];");
-        sb.AppendLine("  let rect = bitcast<vec4f>(texture_table[2u * handle + 1u]);");
-        sb.AppendLine("  let at = rect.xy + uv * rect.zw;");
-        sb.AppendLine("  let dx = ddx * rect.zw;");
-        sb.AppendLine("  let dy = ddy * rect.zw;");
-        sb.AppendLine("  switch entry.x {");
-        for (var i = 0; i < groupCount; i++)
-        {
-            var tag = i == groupCount - 1 ? "default" : $"case {i}u";
-            sb.AppendLine($"    {tag}: {{ return sample_page(page_group_{i}, entry.z, at, entry.y, dx, dy); }}");
-        }
-        sb.AppendLine("  }");
-        sb.AppendLine("}");
-        sb.AppendLine();
-        sb.AppendLine("fn sample_page_level(page: texture_2d_array<f32>, kind: u32, uv: vec2f, layer: u32, lod: f32) -> vec4f {");
-        sb.AppendLine("  switch kind {");
-        for (var i = 0; i < SamplerKindExtensions.All.Length; i++)
-        {
-            var tag = i == SamplerKindExtensions.All.Length - 1 ? "default" : $"case {i}u";
-            var name = SamplerKindExtensions.All[i].ToWgslName();
-            sb.AppendLine($"    {tag}: {{ return textureSampleLevel(page, {name}, uv, layer, lod); }}");
-        }
-        sb.AppendLine("  }");
-        sb.AppendLine("}");
-        sb.AppendLine();
-        sb.AppendLine("fn sample_level(handle: u32, uv: vec2f, lod: f32) -> vec4f {");
-        sb.AppendLine("  if (handle == 0u) { return vec4f(1.0); }");
-        sb.AppendLine("  let entry = texture_table[2u * handle];");
-        sb.AppendLine("  let rect = bitcast<vec4f>(texture_table[2u * handle + 1u]);");
-        sb.AppendLine("  let at = rect.xy + uv * rect.zw;");
-        sb.AppendLine("  switch entry.x {");
-        for (var i = 0; i < groupCount; i++)
-        {
-            var tag = i == groupCount - 1 ? "default" : $"case {i}u";
-            sb.AppendLine($"    {tag}: {{ return sample_page_level(page_group_{i}, entry.z, at, entry.y, lod); }}");
-        }
-        sb.AppendLine("  }");
-        sb.AppendLine("}");
+const clamped = 1u;
+const nearest = 2u;
+const page_size = {{PagedTexture.PageSize}}.0;
+const slot_size = {{PagedTexture.SlotSize}}.0;
+const border = {{PagedTexture.Border}}.0;
 
-        return ShaderLibrary.GetOrAdd(
-            "icicle_texture",
-            new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = sb.ToString() });
+fn sample(handle: u32, uv: vec2f, ddx: vec2f, ddy: vec2f) -> vec4f {
+  if (handle == 0u) { return vec4f(1.0); }
+  let entry = texture_table[2u * handle];
+  if (entry.x >= {{AtlasGroup}}u) { return sample_image(entry, handle, uv); }
+  let size = size_of(entry);
+  let dx = ddx * size;
+  let dy = ddy * size;
+  return sample_pages(entry, size, uv, 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-12)));
+}
+
+fn sample_level(handle: u32, uv: vec2f, lod: f32) -> vec4f {
+  if (handle == 0u) { return vec4f(1.0); }
+  let entry = texture_table[2u * handle];
+  if (entry.x >= {{AtlasGroup}}u) { return sample_image(entry, handle, uv); }
+  return sample_pages(entry, size_of(entry), uv, lod);
+}
+
+fn size_of(entry: vec4u) -> vec2f {
+  return vec2f(vec2u(1u) << ((vec2u(entry.w) >> vec2u(16u, 24u)) & vec2u(31u)));
+}
+
+fn sample_image(entry: vec4u, handle: u32, uv: vec2f) -> vec4f {
+  let rect = bitcast<vec4f>(texture_table[2u * handle + 1u]);
+  let at = rect.xy + uv * rect.zw;
+  if ((entry.z & nearest) != 0u) {
+    switch entry.x {
+{{Fetch(AtlasGroup, 2, static i => $"return textureSampleLevel(page_group_{i}, page_nearest, at, entry.y, 0.0);")}}
+    }
+  }
+  switch entry.x {
+{{Fetch(AtlasGroup, 2, static i => $"return textureSampleLevel(page_group_{i}, page_linear, at, entry.y, 0.0);")}}
+  }
+}
+
+// Blends the two mip levels around lod, each from the page that holds it.
+fn sample_pages(entry: vec4u, size: vec2f, uv: vec2f, lod: f32) -> vec4f {
+  let level = clamp(select(lod, floor(lod + 0.5), (entry.z & nearest) != 0u), 0.0, f32((entry.w >> 8u) & 255u));
+  let fine = u32(level);
+  let page = page_at(entry, size, uv, fine);
+  let color = page_texel(entry.x, page);
+  let beyond = level - f32(fine);
+  if (beyond == 0.0 || page.level > fine) { return color; }
+  return mix(color, page_texel(entry.x, page_at(entry, size, uv, fine + 1u)), beyond);
+}
+
+struct Page {
+  texel: vec2f,
+  layer: u32,
+  level: u32,
+}
+
+// Where the texel of the level lies in the page cache; in a coarser level while its own page is not there.
+fn page_at(entry: vec4u, size: vec2f, uv: vec2f, wanted: u32) -> Page {
+  let paged = entry.w & 255u;
+  var word = entry.y;
+  var texel = level_texel(entry.z, size, uv, wanted);
+  if (wanted < paged) {
+    let across = 1u << (paged - 1u - wanted);
+    let page = vec2u(texel / page_size);
+    word += 1u + (0x55555555u & (across * across - 1u)) + page.y * across + page.x;
+  }
+  @if({{FeedbackCondition}}) atomicOr(&wanted_pages[word >> 5u], 1u << (word & 31u));
+  let slot = texture_table[word >> 2u][word & 3u];
+  let level = max(wanted, (slot >> 10u) & 15u);
+  if (level > wanted) { texel = level_texel(entry.z, size, uv, level); }
+  if (level < paged) { texel -= page_size * floor(texel / page_size); } else { texel += tail_cell(level - paged); }
+  return Page(vec2f(vec2u(slot, slot >> 5u) & vec2u(31u)) * slot_size + border + texel, slot >> 14u, level);
+}
+
+fn level_texel(kind: u32, size: vec2f, uv: vec2f, level: u32) -> vec2f {
+  let across = max(size / f32(1u << level), vec2f(1.0));
+  var texel = min(fract(uv) * across, across - 1.0 / 256.0);
+  if ((kind & clamped) != 0u) { texel = clamp(uv * across, vec2f(0.5), across - 0.5); }
+  return select(texel, floor(texel) + 0.5, (kind & nearest) != 0u);
+}
+
+// The tail holds the {{PagedTexture.TailSize}} texel level on its left and the smaller ones in a column beside it, at these rows of 4x4 blocks.
+fn tail_cell(index: u32) -> vec2f {
+  if (index == 0u) { return vec2f(0.0); }
+  return vec2f({{PagedTexture.TailColumn}}.0, f32((0x{{PagedTexture.TailRows:x}}u >> (5u * (index - 1u))) & 31u) * 4.0);
+}
+
+fn page_texel(cache: u32, page: Page) -> vec4f {
+  switch cache {
+{{Fetch(BlockGroups, 4, i => $"return textureSampleLevel(page_group_{i}, page_linear, page.texel / {(i < TexelGroups ? blockSize : texelSize)}, page.layer, 0.0);")}}
+  }
+}
+""",
+        });
     }
 
     private void DisposeBindGroups()
@@ -879,15 +862,12 @@ public sealed class TexturePages : IDisposable
 
     public void Dispose()
     {
+        Streamer.Dispose();
         DisposeBindGroups();
-        foreach (var p in _pages)
-        {
-            if (p.Texture is { } pt)
-            {
-                pt.Destroy();
-                pt.Dispose();
-            }
-        }
+        _blocks?.Dispose();
+        _texels.Dispose();
+        _atlas.Texture?.Destroy();
+        _atlas.Texture?.Dispose();
         _renderTargets.Destroy();
         _renderTargets.Dispose();
         _emptyPage.Destroy();

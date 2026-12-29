@@ -133,13 +133,15 @@ fn picked(position: vec4f) -> u32 {
     private static InspectionContext AsCall(App app) => new(app, InspectionConnection.None);
 
     /// <summary>
-    /// Runs <paramref name="draw"/> between Steps, up to 3 times until every pipeline it used had settled before it began.
+    /// Runs <paramref name="draw"/> between Steps, up to 3 times until every pipeline it used had settled before it began, and
+    /// again while it wants pages of Textures that were not there.
     /// Each run throws <see cref="RendererState.LostError"/> unless <paramref name="state"/> is still live before and after the draw,
     /// and BadState once the App's disposal began.
     /// </summary>
     internal static async Task DrawAsync(App app, RendererState state, Action draw)
     {
         var pipelines = state.Session.Pipelines;
+        var pageRounds = 0;
         for (var attempt = 0; ; attempt++)
         {
             var settledBefore = new HashSet<string>(StringComparer.Ordinal);
@@ -152,6 +154,7 @@ fn picked(position: vec4f) -> u32 {
             {
                 ThrowIfLost(app, state);
                 draw();
+                state.Pages.Streamer.OnSubmitted();
                 ThrowIfLost(app, state);
             });
             var needsRetry = false;
@@ -163,8 +166,15 @@ fn picked(position: vec4f) -> u32 {
                     break;
                 }
             }
-            if (!needsRetry || attempt == 2) return;
-            await pipelines.ReadyAsync().ConfigureAwait(false);
+            if (needsRetry && attempt < 2)
+            {
+                await pipelines.ReadyAsync().ConfigureAwait(false);
+                continue;
+            }
+            // What a cutout shows depends on its pages, so the next draw can want others; a scene whose Textures keep taking
+            // each other's room is left as it is after a few rounds.
+            var settled = !await state.Pages.Streamer.SettleAsync(step => AsCall(app).BetweenSteps(step)).ConfigureAwait(false);
+            if (settled || ++pageRounds == 8) return;
         }
     }
 

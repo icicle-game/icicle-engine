@@ -5,12 +5,11 @@ namespace Icicle.Render.Tests;
 
 public sealed class TexturePlacementTests
 {
-    private static readonly TexturePageGroup Wrap4 = new(GpuTextureFormat.Rgba8Unorm, 4, 1, TextureUsage.Wrap);
-    private static readonly TexturePageGroup Wrap2 = new(GpuTextureFormat.Rgba8Unorm, 2, 1, TextureUsage.Wrap);
-    private static readonly TexturePageGroup Atlas = new(GpuTextureFormat.Rgba8UnormSrgb, 16, 1, TextureUsage.Atlas);
+    // A 4x4 Texture is one page of plain texels: 136 by 136 of 4 bytes.
+    private const ulong PageBytes = 73_984;
 
-    private static TexturePages SmallPages(GpuSession session, params TexturePageGroup[] groups) =>
-        new(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1), bindGroup: 1, groups: groups.Length > 0 ? groups : [Wrap4, Wrap2, Atlas]);
+    private static TexturePages SmallPages(GpuSession session) =>
+        new(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1), atlas: new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 16));
 
     private static BakedTexture Wrap(int size)
     {
@@ -39,13 +38,16 @@ public sealed class TexturePlacementTests
         Levels = [new byte[width * height * 4]],
     };
 
-    private static int Used(TexturePages pages, TexturePageGroup group) =>
-        pages.Stats().Single(s => s.Key == group.Key).Layers.Used;
+    private static int Used(TexturePages pages) => pages.Stats().Single(static s => s.Key == "pages/rgba8unorm").Slots.Used;
 
-    private static (uint Group, uint Layer) Slot(TextureTable table, uint handle) =>
-        (table.Words[(int)handle * TextureTable.WordsPerEntry], table.Words[(int)handle * TextureTable.WordsPerEntry + 1]);
+    /// <summary>The group a handle names and what is behind it: the atlas layer, or the page that holds a small wrap Texture.</summary>
+    internal static (uint Group, uint Place) Slot(TextureTable table, uint handle)
+    {
+        var entry = table.Words.Slice((int)handle * TextureTable.WordsPerEntry, TextureTable.WordsPerEntry);
+        return (entry[0], entry[0] < 4u ? table.Words[(int)entry[1]] : entry[1]);
+    }
 
-    private static (uint Group, uint Layer) At(TextureTableEntry entry) => ((uint)entry.Group, (uint)entry.Layer);
+    private static (uint Group, uint Place) At(TextureTableEntry entry) => ((uint)entry.Group, (uint)entry.Layer);
 
     [Fact]
     public void Replace_PointsTheKeyAtTheNewTextureBeforeFreeingTheOldOne()
@@ -57,12 +59,12 @@ public sealed class TexturePlacementTests
         var placement = new TexturePlacement(pages, table, "test:key");
 
         var first = placement.Replace(Wrap(4));
-        Assert.Equal(new TexturePlacementResult(true, 4, null), first);
+        Assert.Equal(new TexturePlacementResult(true), first);
         Assert.Equal(table.HandleOf("test:key"), placement.Handle);
         var firstSlot = Slot(table, placement.Handle);
 
         Assert.True(placement.Replace(Wrap(4)).Placed);
-        Assert.Equal(1, Used(pages, Wrap4));
+        Assert.Equal(1, Used(pages));
         Assert.Equal(table.HandleOf("test:key"), placement.Handle);
         Assert.NotEqual(firstSlot, Slot(table, placement.Handle));
     }
@@ -84,7 +86,7 @@ public sealed class TexturePlacementTests
 
         Assert.Equal(handle, placement.Handle);
         Assert.Equal(slot, Slot(table, handle));
-        Assert.Equal(1, Used(pages, Wrap4));
+        Assert.Equal(1, Used(pages));
     }
 
     [Fact]
@@ -93,7 +95,7 @@ public sealed class TexturePlacementTests
         using var device = new FaultingGpuDevice();
         using var session = GpuSession.CreateBorrowed(device);
         using var pages = SmallPages(session);
-        pages.Budgets = new Dictionary<string, ulong>(StringComparer.Ordinal) { [Wrap4.Key] = 0 };
+        pages.Budget = 0;
         using var table = new TextureTable();
         var placement = new TexturePlacement(pages, table, "test:key");
 
@@ -102,23 +104,22 @@ public sealed class TexturePlacementTests
         Assert.False(refused.Placed);
         Assert.Contains("Residency Budget", refused.Reason);
         Assert.Equal(0u, placement.Handle);
-        Assert.Equal(0, Used(pages, Wrap4));
+        Assert.Equal(0, Used(pages));
     }
 
     [Fact]
-    public void Replace_UnderAOneLayerBudget_FreesTheOldTextureToMakeRoomForTheNewOne()
+    public void Replace_UnderAOnePageBudget_FreesTheOldTextureToMakeRoomForTheNewOne()
     {
         using var device = new FaultingGpuDevice();
         using var session = GpuSession.CreateBorrowed(device);
         using var pages = SmallPages(session);
-        pages.Budgets = new Dictionary<string, ulong>(StringComparer.Ordinal) { [Wrap4.Key] = Wrap4.LayerBytes() };
+        pages.Budget = PageBytes;
         using var table = new TextureTable(pages.White);
         var placement = new TexturePlacement(pages, table, "test:key");
         placement.Replace(Wrap(4));
 
-        Assert.Equal(new TexturePlacementResult(true, 4, null), placement.Replace(Wrap(4)));
-        Assert.Equal(1, Used(pages, Wrap4));
-        Assert.Equal(1, pages.Stats().Single(s => s.Key == Wrap4.Key).Layers.Capacity);
+        Assert.Equal(new TexturePlacementResult(true), placement.Replace(Wrap(4)));
+        Assert.Equal(1, Used(pages));
 
         // Once the old Texture is gone there is nothing to roll back to: the key shows white and nothing is freed twice.
         var handle = placement.Handle;
@@ -128,34 +129,7 @@ public sealed class TexturePlacementTests
         Assert.Equal(At(pages.White), Slot(table, handle));
         device.FailWriteTexture = false;
         placement.Release(TexturePlaceholder.White);
-        Assert.Equal(0, Used(pages, Wrap4));
-    }
-
-    [Fact]
-    public void Replace_WithDowngrade_DropsTopMipsUntilASmallerSizeTierHasRoom()
-    {
-        using var device = new FaultingGpuDevice();
-        using var session = GpuSession.CreateBorrowed(device);
-        using var pages = SmallPages(session);
-        pages.Budgets = new Dictionary<string, ulong>(StringComparer.Ordinal) { [Wrap4.Key] = 0 };
-        using var table = new TextureTable();
-        var placement = new TexturePlacement(pages, table, "test:key");
-
-        Assert.False(placement.Replace(Wrap(4)).Placed);
-        var downgraded = placement.Replace(Wrap(4), downgrade: true);
-
-        Assert.True(downgraded.Placed);
-        Assert.Equal(2, downgraded.Width);
-        Assert.Contains($"{Wrap4.Key} needs", downgraded.Reason);
-        Assert.Equal(1, Used(pages, Wrap2));
-        Assert.Equal(0, Used(pages, Wrap4));
-
-        // Past the smallest Size Tier the refusal names the last tier tried.
-        pages.Budgets = new Dictionary<string, ulong>(StringComparer.Ordinal) { [Wrap4.Key] = 0, [Wrap2.Key] = 0 };
-        var other = new TexturePlacement(pages, table, "test:other");
-        var refused = other.Replace(Wrap(4), downgrade: true);
-        Assert.False(refused.Placed);
-        Assert.StartsWith("No Texture Page Group holds", refused.Reason);
+        Assert.Equal(0, Used(pages));
     }
 
     [Fact]
@@ -173,7 +147,7 @@ public sealed class TexturePlacementTests
         placement.Release(TexturePlaceholder.White);
 
         Assert.Equal(0u, placement.Handle);
-        Assert.Equal(0, Used(pages, Wrap4));
+        Assert.Equal(0, Used(pages));
         Assert.Equal(At(pages.White), Slot(table, handle));
         placement.Release(TexturePlaceholder.Magenta);
         Assert.Equal(At(pages.Magenta), Slot(table, handle));
@@ -225,27 +199,28 @@ public sealed class TexturePlacementTests
 
             Assert.Equal(0u, placement.Handle);
             Assert.Equal(slot, Slot(table, handle));
-            Assert.Equal(1, Used(pages, Wrap4));
+            Assert.Equal(1, Used(pages));
         }
     }
 
     [Fact]
-    public void Release_ToWhiteWithoutAnSrgbAtlasGroup_ThrowsAndKeepsTheTexturePlaced()
+    public void Release_WhenThePlaceholderCannotBeMade_ThrowsAndKeepsTheTexturePlaced()
     {
         using var device = new FaultingGpuDevice();
         using var session = GpuSession.CreateBorrowed(device);
-        using var pages = SmallPages(session, Wrap4);
+        using var pages = SmallPages(session);
         using var table = new TextureTable();
         var placement = new TexturePlacement(pages, table, "test:key");
         placement.Replace(Wrap(4));
         var handle = placement.Handle;
         var slot = Slot(table, handle);
 
-        Assert.Throws<ArgumentOutOfRangeException>(() => placement.Release(TexturePlaceholder.White));
+        device.FailCreateTexture = true;
+        Assert.Throws<InvalidOperationException>(() => placement.Release(TexturePlaceholder.White));
 
         Assert.Equal(handle, placement.Handle);
         Assert.Equal(slot, Slot(table, handle));
-        Assert.Equal(1, Used(pages, Wrap4));
+        Assert.Equal(1, Used(pages));
     }
 
     [Fact]
@@ -259,14 +234,14 @@ public sealed class TexturePlacementTests
         var second = new TexturePlacement(pages, table, "test:key");
         first.Replace(Wrap(4));
         second.Replace(Wrap(4));
-        var secondLayer = Slot(table, second.Handle).Layer;
+        var secondSlot = Slot(table, second.Handle);
 
         first.Release(TexturePlaceholder.White);
         var third = new TexturePlacement(pages, table, "test:third");
         third.Replace(Wrap(4));
 
-        Assert.NotEqual(secondLayer, Slot(table, third.Handle).Layer);
-        Assert.Equal(2, Used(pages, Wrap4));
+        Assert.NotEqual(secondSlot, Slot(table, third.Handle));
+        Assert.Equal(2, Used(pages));
     }
 
     [Fact]
@@ -291,6 +266,6 @@ public sealed class TexturePlacementTests
         new TexturePlacement(pages, table, "test:third").Replace(Sprite(12, 8));
         second.Release(TexturePlaceholder.White);
 
-        Assert.Equal(0, pages.Holes(2).Single().Y);
+        Assert.Equal(0, pages.Holes.Single().Y);
     }
 }

@@ -31,12 +31,23 @@ public sealed record BakedTexture
     public (int Left, int Top, int Right, int Bottom)? NineSlice { get; init; }
     public required int Width { get; init; }
     public required int Height { get; init; }
+
+    /// <summary>The mip levels from <see cref="FirstLevel"/> on.</summary>
     public required IReadOnlyList<byte[]> Levels { get; init; }
+
+    /// <summary>The finest of <see cref="Levels"/>; the finer ones, if any, are stored in <see cref="TextureTile"/>s.</summary>
+    public int FirstLevel { get; init; }
+
+    /// <summary>What the chunk ids of its tiles begin with; null when <see cref="Levels"/> has every level.</summary>
+    public string? Tiles { get; init; }
     public GpuTextureFormat Format { get; init; } = GpuTextureFormat.Undefined;
 
     public GpuTextureFormat EffectiveFormat => Format != GpuTextureFormat.Undefined
         ? Format
         : (ColorSpace == TextureColorSpace.Srgb ? GpuTextureFormat.Rgba8UnormSrgb : GpuTextureFormat.Rgba8Unorm);
+
+    /// <summary>The size of the first of <see cref="Levels"/>.</summary>
+    public (int Width, int Height) FirstSize => (Math.Max(1, Width >> FirstLevel), Math.Max(1, Height >> FirstLevel));
 }
 
 /// <summary>AOT-safe binary codec for <see cref="BakedTexture"/>.</summary>
@@ -105,6 +116,11 @@ public static class BakedTextureCodec
             w.WriteNumber("width", texture.Width);
             w.WriteNumber("height", texture.Height);
             w.WriteNumber("levelCount", texture.Levels.Count);
+            if (texture.Tiles is not null)
+            {
+                w.WriteNumber("firstLevel", texture.FirstLevel);
+                w.WriteString("tiles", texture.Tiles);
+            }
             var defaultFormat = texture.ColorSpace == TextureColorSpace.Srgb
                 ? GpuTextureFormat.Rgba8UnormSrgb
                 : GpuTextureFormat.Rgba8Unorm;
@@ -145,8 +161,10 @@ public static class BakedTextureCodec
         if (width <= 0 || height <= 0)
             throw new InvalidDataException($"BakedTexture has invalid dimensions {width}x{height} with {levelCount} levels.");
         var maxLevels = BitOperations.Log2((uint)Math.Max(width, height)) + 1;
-        if (levelCount <= 0 || levelCount > maxLevels)
-            throw new InvalidDataException($"BakedTexture has invalid levelCount {levelCount} for {width}x{height} (expected 1..{maxLevels}).");
+        var tiles = root.TryGetProperty("tiles", out var tilesEl) ? tilesEl.GetString() : null;
+        var firstLevel = tiles is null ? 0 : root.GetProperty("firstLevel").GetInt32();
+        if (levelCount <= 0 || firstLevel < 0 || levelCount > maxLevels - firstLevel)
+            throw new InvalidDataException($"BakedTexture has invalid levelCount {levelCount} from level {firstLevel} for {width}x{height} (expected 1..{maxLevels}).");
         var colorSpace = ParseColorSpace(root.GetProperty("colorSpace").GetString()!);
         var format = GpuTextureFormat.Undefined;
         if (root.TryGetProperty("format", out var fmtEl) && fmtEl.ValueKind == JsonValueKind.String)
@@ -179,8 +197,8 @@ public static class BakedTextureCodec
         var levels = new byte[levelCount][];
         for (var i = 0; i < levelCount; i++)
         {
-            var mw = Math.Max(1, width >> i);
-            var mh = Math.Max(1, height >> i);
+            var mw = Math.Max(1, width >> (firstLevel + i));
+            var mh = Math.Max(1, height >> (firstLevel + i));
             long blocksX = (mw + bw - 1L) / bw;
             long blocksY = (mh + bh - 1L) / bh;
             long sizeLong = blocksX * blocksY * blockBytes;
@@ -202,6 +220,8 @@ public static class BakedTextureCodec
             Width = width,
             Height = height,
             Levels = levels,
+            FirstLevel = firstLevel,
+            Tiles = tiles,
             Format = format,
         };
     }
