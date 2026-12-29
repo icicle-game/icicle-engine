@@ -4,7 +4,7 @@
 
 **基于 .NET 11（C#）构建的确定性、WebGPU 原生、支持 AI 检视的 3D 与 2D 游戏引擎，面向原生桌面端（Vulkan / `wgpu-native`、NativeAOT）、Web 端（`.NET 11 browser-wasm` + `navigator.gpu`）与移动端工程导出（Android Vulkan / iOS Metal）。**
 
-Icicle Engine 融合了纯托管面向数据（SoA）的 ECS 核心、GPU 驱动的 WebGPU Forward+ 与 Visibility Buffer 渲染管线、跨平台逐位确定性的 `JoltPhysics v5.7.0`（原生 + SIMD128 WASM）与纯 C# 2.5D NavMesh、纯 C# glTF/GLB/VRM 及图像/SDF/ClusterDAG 导入器、跨平台空间音频、自托管 GPU 编辑器（`12` 个可停靠面板、`222` 条命令、`1,646` 条 `en-US` / `zh-CN` 本地化词条），以及一等公民的 JSON-RPC 2.0 检视协议与零依赖 MCP 服务。
+Icicle Engine 融合了纯托管面向数据（SoA）的 ECS 核心、GPU 驱动的 WebGPU Forward+ 与 Visibility Buffer 渲染管线、跨平台逐位确定性的 `JoltPhysics v5.7.0`（原生 + SIMD128 WASM）与纯 C# 2.5D NavMesh、纯 C# glTF/GLB/VRM 及图像/SDF/ClusterDAG 导入器、跨平台空间音频、自托管 GPU 编辑器（`12` 个可停靠面板、`223` 条命令、`1,779` 条 `en-US` / `zh-CN` 本地化词条），以及一等公民的 JSON-RPC 2.0 检视协议与零依赖 MCP 服务。
 
 ![Icicle Engine 编辑器 — Tidal Station（Glacier 暗色主题）](docs/images/editor-glacier-zh.png)
 
@@ -70,11 +70,16 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Trail --script attempt.r
 # Cliff Gate（山门）：地形编辑、双踏板机关与强类型逻辑图规则
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Pass --template cliff-gate
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Pass --script Pass/checks.run --shot 11:Open --shot 15:Raised --shot 19:Undo
+
+# Night Watch（守夜人）：守卫的巡逻、追赶与搜索由状态树决定
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Watch --template night-watch
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop Watch
 ```
 
 - **[Tidal Station](IcicleEngine/Templates/TidalStation/README.md)**：以第一人称游览引道、透平大厅、溢洪道与控制室（`WASD` 移动，`T` 触发 96 秒自动导览，`Esc`/`F1` 打开实时画质设置）。
 - **灯塔小径（Lantern Trail）**：使用方向键或手柄点亮灯塔沿途的灯并抵达终点。
 - **山门（Cliff Gate）**：两次踩踏不同压力板开启山门（左右键移动，空格键切换地形笔刷编辑）。
+- **守夜人（Night Watch）**：偷走宝物并带回绿色垫子，别被守卫抓住（`WASD`、方向键或手柄摇杆）。在编辑器里播放时选中守卫，可以看到激活的状态和换状态的原因。
 
 ### 创建、运行、编辑、压测与发布项目
 
@@ -135,7 +140,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 
 | 工程 | 职责 |
 | --- | --- |
-| `Icicle.Core` | 16B 对齐 SoA ECS（`World`/`Archetype`/`Chunk`）、调度器、SIMD `Transform`、TOML 1.0、资产、场景、Volume、动画/VRM、玩法模块（`SceneTransition`、`SaveStore`、`LogicGraph`、`TileMap`、`Terrain`、`RollbackSession`、`GameLocale`）、WL `WorldHash`、JSON-RPC 2.0 检视协议 |
+| `Icicle.Core` | 16B 对齐 SoA ECS（`World`/`Archetype`/`Chunk`）、调度器、SIMD `Transform`、TOML 1.0、资产、场景、Volume、动画/VRM、玩法模块（`SceneTransition`、`SaveStore`、`LogicGraph`、`StateTree`、`TileMap`、`Terrain`、`RollbackSession`、`GameLocale`）、WL `WorldHash`、JSON-RPC 2.0 检视协议 |
 | `Icicle.Generators` | 兼容 AOT 的 Roslyn 增量源生成器（`[IcicleComponent]`、强类型编辑器 i18n） |
 | `Icicle.Gpu` | 平台无关 WebGPU 抽象、`PipelineCache`、`RenderGraph` |
 | `Icicle.WebGpu.Native` | 基于 `[LibraryImport]` 的零开销直连 `libwgpu_native`（`wgpu-native`）后端 |
@@ -147,7 +152,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Render` | 纯 C# WESL 着色器链接器、Forward+、Visibility Buffer 与 `GeometryStreamer`、2D 路径、Deformer、Toon/VRM、GPU 粒子/VFX、Global SDF + DDGI、Lightmap GI、Motion Vectors + TSR/WGSL-FSR/FSR1、31+ 项 RPC |
 | `Icicle.Importers` | 100% 纯 C# PNG/JPEG 编解码器、Mipmap、Mesh SDF 烘焙器、MikkTSpace、Meshoptimizer、ClusterDAG、glTF 2.0/GLB 与 VRM 0.x/1.0 导入器 |
 | `Icicle.UI` | 保留式 GPU UI：Oklch 设计令牌、4 套 WCAG 校验主题、135×5 图标、Flexbox 布局、`UiTree`、`BuildBoundary`、`UiPortal`、`VirtualList`、Kawase 背景模糊、2D HUD 与 3D 世界面板 |
-| `Icicle.Editor` | 纯协议自托管 GPU 编辑器（`12` 个面板、`222` 条命令、`1,646` 条 `en-US`/`zh-CN` 本地化词条、`en-XA` 伪本地化，零依赖 `Icicle.Render`） |
+| `Icicle.Editor` | 纯协议自托管 GPU 编辑器（`12` 个面板、`223` 条命令、`1,779` 条 `en-US`/`zh-CN` 本地化词条、`en-XA` 伪本地化，零依赖 `Icicle.Render`） |
 | `Icicle.IO` | 根目录隔离的 `RootFs`、原子文件写入、`AssetIdScanner`、偏好存储、本地回环 HTTP 服务器、模板复制器 |
 | `Icicle.Host.Native` | 无头 `AppHost`、`HeadlessRunner`、HTTP/stdio RPC、离线 `ProjectBaker`（`content/*.icpak`）、`ContentPackStore`（仅挂载头部的 CRC-32 校验、统一 `ContentPackIndex`、按需切片读取）、`SplitGameLoader`、`ProjectIds`、Roslyn `.cs` 热重载（`PublishAot=true` 下自动剔除） |
 | `Icicle.Host.Desktop` | GLFW 窗口、`miniaudio` 音频、Vulkan 超分探测与适配、输入焦点路由（`Shift+F1`）、系统字体回退 |

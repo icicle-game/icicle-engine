@@ -250,6 +250,14 @@ _Avoid_: UUID, Name, Persistent id, Entity id
 **Logic Graph**
 以布尔值和整数为连线类型的无环游戏规则，存放于 `.logic`。按依赖顺序计算当前分数与开门状态。输入来自游戏维护的区域占用状态，实例数据由 `icicle.Logic` 组件持有。
 
+**State Tree**:
+层级状态，存放于 `.statetree`，用于角色 AI。一个状态激活时，它和外面各层状态给出的 Component 都在 Entity 上，离开时去掉；做事的是读这些 Component 的 System。Entity 用 `icicle.StateTree` 引用它，当前所处的状态也存在这个 Component 里。
+_Avoid_: Behavior Tree, State Machine（动画的那种是 Animation Graph）, Blackboard（条件直接读 Component）
+
+**State Tree Event**:
+发给一个 Entity 的状态树的 Message `icicle.StateTreeEvent`，带一个名字。它最多引起一次转移；当时没有转移等它，就作废。
+_Avoid_: Signal, Trigger, Animation Event（那是动画播到某处发出的）
+
 **Game Catalog**
 游戏用的多语言词条表，存放于 `.locale`。由 GameLocale 选择语言、回退词条、替换变量并通知界面刷新，与编辑器语言独立。
 

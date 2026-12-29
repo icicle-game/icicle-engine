@@ -49,6 +49,66 @@ icicle=IcicleEngine/Src/Icicle.Cli/bin/Release/net11.0/icicle
 
 程序生成的地形、植被、瓦片和山门示例实体带有 `SceneComponents.Generated`。保存 Scene 时会跳过带此标记的整棵子树，World Hash 仍覆盖运行时状态。游戏加载时应根据原始资产再创建这类实体。
 
+## 守夜人与状态树
+
+```bash
+"$icicle" new Watch --template night-watch
+"$icicle" run Watch --script Watch/checks.run --adapter software
+"$icicle" desktop Watch
+```
+
+[NightWatch](../IcicleEngine/Templates/NightWatch) 是一个潜行小游戏：用 WASD、方向键或左摇杆偷走宝物，带回绿色垫子。守卫的行为由 `Assets/Guard.statetree` 决定。示例脚本让玩家走进守卫的视线，再触发警报，检查八处状态。
+
+状态树决定 Entity 现在有哪些 Component，System 负责做事。游戏的 `requires` 加上 `StateTreePlugin.Instance`，Entity 加上 `icicle.StateTree`，指向一个 `.statetree`。下面是节选：
+
+```toml
+format = "icicle.stateTree@1"
+
+[[states]]
+name = "duty"
+
+[[states.transitions]]
+to = "chase"
+when = [{ component = "watch.Sight", field = "sees", op = "is", value = true }]
+
+[[states]]
+name = "walk"
+parent = "duty"
+
+[states.components."icicle.NavAgent"]
+speed = 1.8
+active = 1
+
+[[states.transitions]]
+to = "rest"
+when = [{ component = "icicle.NavAgentState", field = "status", op = "is", value = "arrived" }]
+```
+
+| 写在状态里的 | 作用 |
+| --- | --- |
+| `parent` | 在哪个状态里面。里外各层同时激活，最多 8 层，整棵树最多 256 个状态 |
+| `when` | 全部成立才能进入 |
+| `components` | 激活时给 Entity 的 Component，没写的字段取默认值，离开时去掉。里外两层不能给同一个 |
+| `set` | 进入时写一次的字段，Entity 本来就要有这个 Component |
+| `transitions` | `to` 加上 `on`（事件）、`after`（在这个状态里过了几秒）、`when`（条件）里的至少一项，写了的都要满足 |
+
+条件的 `op` 有 `present`、`absent`、`is`、`isNot`、`less`、`atMost`、`greater`、`atLeast`，以及比较距离的 `closer`、`farther`（字段是 Entity 或位置，数值是米）。名字和类型在加载时检查。
+
+- **先后。** 从最里面的状态往外找第一条能走的转移，最后是整棵树的 `[[transitions]]`。走完接着找，直到没有能走的。一步超过 16 次会报错并写明在哪两个状态之间打转。
+- **进入。** 目标和它里面的状态重新进入，外面共同的状态不动。目标里面有状态时，按列表顺序取第一个能进入的。目标进不去就试下一条。从外面转到已经激活的状态不算转移，所以“看见就追”可以一直成立。
+- **一步之内条件不变。** 状态给的 Component 在这一步换完之后才加上。两条转移的条件同时成立又互相指向对方，就会打转。示例把 `caught` 放在 `duty` 外面，正是为了抓到人以后不再回到 `chase`。
+- **重新开始。** 换状态时，新状态给的 Component 每个字段都重新写，由它派生的状态也从头开始。例子里 `walk` 每次给一个新的 `NavAgent`，上一次的“已到达”不会留下来。
+- **时机。** 在 Update 运行，编辑时不运行。要影响本步判断的 System 用 `before: [StateTreePlugin.StepSystemId]`，用到状态所给 Component 的用 `after`。
+
+System 发事件：
+
+```csharp
+// paramsMap: ["events"] = SystemParam.WriteMessages(StateTreePlugin.Event)
+ctx.MessagesWriter("events").Write(new Dictionary<string, object?> { ["entity"] = guard, ["name"] = "alarm" });
+```
+
+在编辑器选中 `.statetree` 可以编辑，资产面板的“新建”里有“新建状态树”。播放时选中带状态树的 Entity，检查器显示激活的状态、待了多久，以及最近几次转移的原因。agent 和脚本用协议方法 `ai.state_tree` 读到同样的内容，用 `ai.send_event` 发事件。
+
 ## 运行约定
 
 - **输入。** 逐帧读取 `ActionTransitions`，固定更新消费跨帧保留的变化序列。同一步内各系统观察到相同序列。短按、双击和多个绑定合并后仍按发生顺序报告。UI 消费、失焦和暂停会影响交给游戏的输入。`ActionMapConfig` 可通过 `ToJson` 和 `Parse` 持久化。
