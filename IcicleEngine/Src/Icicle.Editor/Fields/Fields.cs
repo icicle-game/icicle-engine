@@ -402,7 +402,15 @@ public sealed class EditorFields
         {
             Key = "vec",
             Style = new UiStyle { FlexDirection = FlexDirection.Row, FlexWrap = FlexWrap.Wrap, FlexGrow = 1, FlexBasis = 0, MinWidth = 0, Gap = VectorGap },
-            Children = cells.Select(cell => cell with { Style = cell.Style! with { FlexBasis = cellWidth } }).ToArray(),
+            // Four numbers wrap as two and two.
+            Children = count == 4 ? [Pair(0), Pair(2)] : cells.Select(Sized).ToArray(),
+        };
+        UiNode Sized(UiNode cell) => cell with { Style = cell.Style! with { FlexBasis = cellWidth } };
+        UiNode Pair(int first) => new()
+        {
+            Key = $"pair{first}",
+            Style = new UiStyle { FlexDirection = FlexDirection.Row, FlexGrow = 1, FlexBasis = 2.0 * cellWidth + VectorGap, MinWidth = 0, Gap = VectorGap },
+            Children = [Sized(cells[first]), Sized(cells[first + 1])],
         };
         return FieldRow(ctx, spec.Key, spec.Label, rowControl, modified && !disabled,
             spec.DefaultValue is { } d ? () => spec.OnEdit(new FieldEdit<double[]>(FieldPhase.Set, _ => (double[])d.Clone())) : null,
@@ -1366,11 +1374,22 @@ public sealed class EditorFields
         };
         if (labelExtra is not null) labelKids.Add(labelExtra);
 
-        var resetNode = modified && onReset is not null
-            ? EditorControls.IconButton(t, new IconButtonSpec(
-                "reset", IconName.Reset, new UiTooltip(ctx.Messages.Get(I18nKeys.FieldsResetToDefault)),
-                Size: ResetSlot, Glyph: t.Size.IconXs, OnClick: _ => onReset()))
-            : new UiNode { Key = "reset-space", Style = new UiStyle { Width = ResetSlot, FlexShrink = 0 } };
+        UiNode[] resetNode = modified && onReset is not null
+            ?
+            [
+                new UiNode
+                {
+                    Key = "reset-slot",
+                    Style = new UiStyle { Position = PositionMode.Absolute, Right = 0.0, Top = 0.0, Bottom = 0.0, AlignItems = AlignItems.Center },
+                    Children =
+                    [
+                        EditorControls.IconButton(t, new IconButtonSpec(
+                            "reset", IconName.Reset, new UiTooltip(ctx.Messages.Get(I18nKeys.FieldsResetToDefault)),
+                            Size: ResetSlot, Glyph: t.Size.IconXs, OnClick: _ => onReset())),
+                    ],
+                },
+            ]
+            : [];
 
         return new UiNode
         {
@@ -1414,13 +1433,13 @@ public sealed class EditorFields
                     {
                         FlexDirection = FlexDirection.Row,
                         AlignItems = AlignItems.Center,
-                        JustifyContent = JustifyContent.SpaceBetween,
                         FlexGrow = 1,
                         FlexBasis = controlWidth is { } wanted ? wanted + ResetGap + ResetSlot : 0.0,
                         MinWidth = 0,
-                        Gap = ResetGap,
+                        // Room for the reset button that a control which wraps is measured without.
+                        Padding = new Edges(0.0, ResetGap + ResetSlot, 0.0, 0.0),
                     },
-                    Children = [control, resetNode],
+                    Children = [control, .. resetNode],
                 },
             ],
         };

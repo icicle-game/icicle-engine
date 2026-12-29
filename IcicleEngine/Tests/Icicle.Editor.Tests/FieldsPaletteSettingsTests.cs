@@ -209,6 +209,38 @@ public sealed class FieldsPaletteSettingsTests
         Assert.Equal(12.0, lastUndoValue);
     }
 
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void ARowOfAVectorIsAsHighAsItsNumbersAtEveryWidth(int count)
+    {
+        var ctx = MakeCtx();
+        var fields = new EditorFields(new FieldsOptions(() => { }, () => null));
+        var tree = new UiTree(
+            new UiNode
+            {
+                Key = "root",
+                Style = new UiStyle { FlexDirection = FlexDirection.Column, Width = DimensionValue.Percent(100), AlignItems = AlignItems.Stretch },
+                Children = [fields.Vector(ctx, new VectorFieldSpec("v", "Radii", new FieldValue<double>[count], _ => { }, DefaultValue: new double[count]))],
+            },
+            height: 400);
+        for (var width = 200.0; width <= 500.0; width++)
+        {
+            tree.Width = width;
+            tree.Invalidate();
+            tree.Layout(null);
+            var row = tree.FindKey("v")!;
+            for (var i = 0; i < count; i++)
+            {
+                var number = tree.FindKey($"v.{i}")!;
+                Assert.True(number.Y >= row.Y && number.Y + number.Height <= row.Y + row.Height, $"Number {i} is outside of its row at {width}");
+            }
+            // None of four is alone in a line.
+            if (count == 4) Assert.Equal(tree.FindKey("v.2")!.Y, tree.FindKey("v.3")!.Y);
+        }
+    }
+
     [Fact]
     public void EditorFieldsRendersAllWidgetsHandlesQuatRoundTripAndRatioLock()
     {
