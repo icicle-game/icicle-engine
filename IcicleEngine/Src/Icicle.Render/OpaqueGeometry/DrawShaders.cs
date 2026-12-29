@@ -504,7 +504,7 @@ import icicle_view::{in_fog, fog_volume_before};
 import icicle_draw::surface_light::{light_surface, sun_light};
 import icicle_draw::view_mode::{mode_unlit, mode_lighting, neutral_lit};
 import icicle_material_table::header;
-import icicle::shading::{SurfaceInput, LightSample};
+import icicle::shading::{SurfaceInput, LightSample, Transmission};
 import icicle::gi::{set_hemisphere, lightmap_has_direct};
 """;
 
@@ -512,6 +512,18 @@ import icicle::gi::{set_hemisphere, lightmap_has_direct};
 
 @group(0) @binding(6) var fog_volume: texture_2d_array<f32>;
 @group(0) @binding(7) var fog_sampler: sampler;
+// The picture of what does not blend, each level half as sharp, and in its alpha the depth of it.
+@if(icicle_see_through) @group(0) @binding(8) var behind: texture_2d<f32>;
+@if(icicle_see_through) @group(0) @binding(9) var behind_sampler: sampler;
+
+@if(icicle_see_through) fn seen_through(in: Varyings, t: Transmission) -> vec3f {
+  let size = vec2f(textureDimensions(behind));
+  let exit = view.clip_from_world * vec4f(in.world + t.path, 1.0);
+  var uv = exit.xy / exit.w * vec2f(0.5, -0.5) + 0.5;
+  // Where something in front of the surface is in the way of the bent view, the straight one.
+  if (textureLoad(behind, vec2i(clamp(uv * size, vec2f(0.0), size - 1.0)), 0).a > in.clip.z) { uv = in.clip.xy / size; }
+  return textureSampleLevel(behind, behind_sampler, uv, t.blur * log2(size.x)).rgb * t.tint;
+}
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
   return picked_vertex(v, i, view.clip_from_world);
@@ -547,7 +559,18 @@ fn shade_transparent(in: Varyings, front: bool) -> vec4f {
     a = saturate(c.a);
     rgb = select(c.rgb * a, c.rgb, model_resolve_premultiplied);
   }
-  rgb = in_fog(view, fog_volume_before(view, fog_volume, fog_sampler, in.world), max(rgb, vec3f(0.0)), a, in.world, h.additive);
+  var hides = a;
+  @if(icicle_see_through) var through = vec3f(0.0);
+  @if(icicle_see_through) if (mode != mode_lighting) {
+    let world = instances[in.slot].world;
+    let volume = abs(dot(world[0].xyz, cross(world[1].xyz, world[2].xyz)));
+    let t = model::transmission(s, v, pow(volume, 1.0 / 3.0));
+    through = seen_through(in, t);
+    // The picture behind has its fog already.
+    hides *= 1.0 - max(t.tint.r, max(t.tint.g, t.tint.b));
+  }
+  rgb = in_fog(view, fog_volume_before(view, fog_volume, fog_sampler, in.world), max(rgb, vec3f(0.0)), hides, in.world, h.additive);
+  @if(icicle_see_through) rgb += through;
   return vec4f(max(rgb, vec3f(0.0)), select(a, 0.0, h.additive));
 }
 

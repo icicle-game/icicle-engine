@@ -53,6 +53,16 @@ struct DecalLayer {
   occlusion: f32,
 }
 
+// What a surface lets through of the picture behind it. A Shading Model with a part "transmission" has a function
+// `transmission(s: Surface, v: vec3f, scale: f32) -> Transmission`, which materials with the alpha mode "blend" that use the part are drawn with.
+struct Transmission {
+  // From the surface to where the ray leaves the body again, in meters.
+  path: vec3f,
+  // 0 shows it as it is, 1 as blurred as it gets.
+  blur: f32,
+  tint: vec3f,
+}
+
 struct VertexInput {
   position: vec3f,
   normal: vec3f,
@@ -86,7 +96,7 @@ fn set_time(seconds: f32) {
             ["./global_sdf.wesl"] = DdgiBinding.GlobalSdfWesl,
             ["./pbr.wesl"] = """
 import icicle_pbr_params::Params;
-import icicle::shading::{SurfaceInput, LightSample, DecalLayer};
+import icicle::shading::{SurfaceInput, LightSample, DecalLayer, Transmission};
 import icicle::gi::{irradiance, reflection, scatter, has_env};
 import icicle_texture::sample;
 
@@ -112,6 +122,12 @@ struct Surface {
   @if(icicle_pbr_clearcoat) coat: f32,
   @if(icicle_pbr_clearcoat) coat_roughness: f32,
   @if(icicle_pbr_clearcoat) coat_n: vec3f,
+  // The share of the light that is not mirrored which goes through instead of being scattered, and what it goes through:
+  // how thick the body is, and how much of each color is left after a meter of it.
+  @if(icicle_pbr_transmission) transmitted: f32,
+  @if(icicle_pbr_transmission) ior: f32,
+  @if(icicle_pbr_transmission) thickness: f32,
+  @if(icicle_pbr_transmission) left_after_meter: vec3f,
 }
 
 fn texel(p: Params, handle: u32, uv_set: u32, i: SurfaceInput) -> vec4f {
@@ -190,6 +206,13 @@ fn surface(p: Params, i: SurfaceInput) -> Surface {
     s.coat_roughness = p.clearcoat_roughness_factor * texel(p, p.clearcoat_roughness_texture, p.clearcoat_roughness_texture_tex_coord, i).g;
     s.coat_n = mapped_normal(p, p.clearcoat_normal_texture, p.clearcoat_normal_texture_tex_coord, p.clearcoat_normal_texture_scale, i);
   }
+  @if(icicle_pbr_transmission) {
+    s.transmitted = p.transmission_factor * texel(p, p.transmission_texture, p.transmission_texture_tex_coord, i).r;
+    s.ior = max(p.ior, 1.0);
+    s.thickness = p.thickness_factor * texel(p, p.thickness_texture, p.thickness_texture_tex_coord, i).g;
+    s.left_after_meter = vec3f(1.0);
+    if (p.attenuation_distance > 0.0) { s.left_after_meter = pow(max(p.attenuation_color, vec3f(1e-9)), vec3f(1.0 / p.attenuation_distance)); }
+  }
   return s;
 }
 
@@ -208,6 +231,7 @@ fn decal(bare: Surface, d: DecalLayer) -> Surface {
   @if(icicle_pbr_anisotropy) s.b = cross(s.n, s.t);
   @if(icicle_pbr_anisotropy) s.anisotropy = bare.anisotropy * (1.0 - d.cover);
   @if(icicle_pbr_sheen) s.sheen_color = bare.sheen_color * (1.0 - d.cover);
+  @if(icicle_pbr_transmission) s.transmitted = bare.transmitted * (1.0 - d.cover);
   return s;
 }
 
@@ -289,6 +313,14 @@ fn under_layers(s: Surface, v: vec3f) -> f32 {
   return share;
 }
 
+// The share of the light that is neither mirrored nor taken by metal which the surface scatters.
+@if(!(icicle_pbr_transmission && icicle_alpha_blend)) fn scatters(s: Surface) -> f32 {
+  return 1.0 - s.metallic;
+}
+@if(icicle_pbr_transmission && icicle_alpha_blend) fn scatters(s: Surface) -> f32 {
+  return (1.0 - s.metallic) * (1.0 - s.transmitted);
+}
+
 fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
   @if(icicle_pbr_clearcoat) return base_direct(s, l, v) + coat_direct(s, l, v);
   @if(!icicle_pbr_clearcoat) return base_direct(s, l, v);
@@ -315,7 +347,7 @@ fn base_direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
   let base_f0 = f0(s);
   let x = pow5(clamp(1.0 - dot(v, h), 0.0, 1.0));
   let f = base_f0 + (f90(s) - base_f0) * x;
-  var diffuse = not_reflected(s, f, x) * (1.0 - s.metallic) * s.albedo / pi;
+  var diffuse = not_reflected(s, f, x) * scatters(s) * s.albedo / pi;
   var specular = mirrored * f;
   @if(icicle_pbr_sheen || icicle_pbr_clearcoat) {
     let share = under_layers(s, v);
@@ -346,12 +378,12 @@ fn indirect(s: Surface, v: vec3f) -> vec3f {
   let ndv = saturate(dot(s.n, v));
   let diffuse_irradiance = irradiance(s.n);
   var weight = base_f0;
-  var kd = vec3f(1.0 - s.metallic);
+  var kd = vec3f(scatters(s));
   if (has_env()) {
     @if(!icicle_pbr_specular) weight = env_brdf_approx(base_f0, saturate(50.0 * base_f0.g), s.roughness, ndv);
-    @if(!icicle_pbr_specular) kd = (1.0 - min(weight, vec3f(1.0))) * (1.0 - s.metallic);
+    @if(!icicle_pbr_specular) kd = (1.0 - min(weight, vec3f(1.0))) * scatters(s);
     @if(icicle_pbr_specular) weight = env_brdf_approx(base_f0, f90(s), s.roughness, ndv);
-    @if(icicle_pbr_specular) kd = vec3f((1.0 - min(max3(env_brdf_approx(s.dielectric_f0, s.dielectric_f90, s.roughness, ndv)), 1.0)) * (1.0 - s.metallic));
+    @if(icicle_pbr_specular) kd = vec3f((1.0 - min(max3(env_brdf_approx(s.dielectric_f0, s.dielectric_f90, s.roughness, ndv)), 1.0)) * scatters(s));
   }
   @if(icicle_alpha_blend) let a_cov = saturate(s.alpha);
   @if(icicle_alpha_blend) let spec_mask = saturate(a_cov * 20.0);
@@ -405,6 +437,20 @@ fn indirect(s: Surface, v: vec3f) -> vec3f {
     emissive *= 1.0 - coat;
   }
   return vec4f(lit + emissive, alpha_eff);
+}
+
+@if(icicle_pbr_transmission) fn transmission(s: Surface, v: vec3f, scale: f32) -> Transmission {
+  let ndv = saturate(dot(s.n, v));
+  let thickness = s.thickness * scale;
+  @if(!icicle_pbr_specular) let mirrored = env_brdf_approx(vec3f(0.04), 1.0, s.roughness, ndv);
+  @if(icicle_pbr_specular) let mirrored = env_brdf_approx(s.dielectric_f0, s.dielectric_f90, s.roughness, ndv);
+  let share = saturate(s.alpha) * (1.0 - min(max3(mirrored), 1.0)) * (1.0 - s.metallic) * s.transmitted * under_layers(s, v);
+  return Transmission(
+    refract(-v, s.n, 1.0 / s.ior) * thickness,
+    // Glass that bends no light does not spread it either.
+    s.roughness * saturate(s.ior * 2.0 - 2.0),
+    s.albedo * share * pow(s.left_after_meter, vec3f(thickness)),
+  );
 }
 
 fn coverage(p: Params, i: SurfaceInput) -> f32 {
@@ -685,6 +731,19 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
             Kv("anisotropyStrength", Scalar("Anisotropy", 0.0, max: 1, "Stretches reflections along the tangents of the mesh, as on brushed metal. A mesh without tangents shows none.")),
             Kv("anisotropyRotation", Scalar("Anisotropy Turn", 0.0, max: null, "Radians, counterclockwise from the tangent.", min: null)),
             .. MapFields("anisotropyTexture", "Anisotropy", "Red and green are the direction, blue scales Anisotropy."),
+            Kv("transmissionFactor", Scalar("Transmission", 0.0, max: 1, "How much of the light that is not mirrored goes through, as through glass. Needs the alpha mode blend.")),
+            .. MapFields("transmissionTexture", "Transmission", "Red scales Transmission."),
+            Kv("thicknessFactor", Scalar("Thickness", 0.0, max: null, "How thick the body is, in the units of the mesh. 0 is a thin pane, which does not bend the view.")),
+            .. MapFields("thicknessTexture", "Thickness", "Green scales Thickness."),
+            Kv("attenuationDistance", Scalar("Attenuation Distance", 0.0, max: null, "Meters of the body after which white light has the Attenuation Color. 0: it takes none.")),
+            Kv("attenuationColor", MaterialSchema.Param(FieldSchema.Vec3f.Color(), new ParamOptions
+            {
+                Default = MaterialSchema.Vec(1, 1, 1),
+                Min = 0,
+                Max = 1,
+                Title = "Attenuation Color",
+                Doc = "Linear RGB.",
+            })),
         ],
         Functions = ["coverage", "decal"],
         Parts =
@@ -692,6 +751,7 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
             new("clearcoat", "clearcoatFactor"),
             new("sheen", "sheenColorFactor"),
             new("anisotropy", "anisotropyStrength"),
+            new(ShadingModelPart.Transmission, "transmissionFactor"),
             new("specular", "ior", "specularFactor", "specularTexture", "specularColorFactor", "specularColorTexture"),
         ],
     });

@@ -112,6 +112,41 @@ public sealed class MaterialMappersTests
         Assert.Equal(("4/srgb", "4/srgb"), (Of("specularTexture"), Of("specularColorTexture")));
     }
 
+    [Theory]
+    [InlineData("OPAQUE", 0)]
+    [InlineData("BLEND", 0)]
+    [InlineData("MASK", 1)]
+    public void PbrMapperBlendsWhatLightGoesThrough(string alphaMode, int warned)
+    {
+        var raw = JsonNode.Parse("""
+        {
+          "pbrMetallicRoughness": { "baseColorFactor": [0.5, 0.6, 0.7, 0.4] },
+          "extensions": {
+            "KHR_materials_transmission": { "transmissionFactor": 0.9, "transmissionTexture": { "index": 0 } },
+            "KHR_materials_volume": {
+              "thicknessFactor": 0.2, "thicknessTexture": { "index": 1 }, "attenuationDistance": 3.0, "attenuationColor": [0.1, 0.2, 0.3]
+            }
+          }
+        }
+        """)!.AsObject();
+        raw["alphaMode"] = alphaMode;
+        var warnings = new List<string>();
+        var ctx = new MaterialMapContext(static (src, cs) => src is null ? null : $"icicle.texture:model.glb#texture/{src["index"]}/{cs}", warnings.Add);
+
+        var read = MaterialCodec.Read(MaterialMappers.PbrMaterialMapper.Map(raw, ctx), [BuiltInShadingModels.Pbr]);
+        Assert.Equal(warned, warnings.Count);
+        Assert.Equal(AlphaMode.Blend, read.RenderState.AlphaMode);
+        string Of(string name) => read.Params[name]!.ToJsonString().Trim('"').Replace("icicle.texture:model.glb#texture/", "", StringComparison.Ordinal);
+        Assert.Equal(("0.9", "0/linear", "0.2", "1/linear"), (Of("transmissionFactor"), Of("transmissionTexture"), Of("thicknessFactor"), Of("thicknessTexture")));
+        Assert.Equal(("3.0", "[0.1,0.2,0.3]"), (Of("attenuationDistance"), Of("attenuationColor")));
+        // Opaque glTF materials ignore their alpha.
+        Assert.Equal(alphaMode == "OPAQUE" ? 1.0 : 0.4, read.Params["baseColorFactor"]![3]!.GetValue<double>());
+
+        raw["extensions"]!["KHR_materials_transmission"]!["transmissionFactor"] = 0.0;
+        raw["alphaMode"] = "OPAQUE";
+        Assert.Equal(AlphaMode.Opaque, MaterialCodec.Read(MaterialMappers.PbrMaterialMapper.Map(raw, ctx), [BuiltInShadingModels.Pbr]).RenderState.AlphaMode);
+    }
+
     [Fact]
     public void PbrMapperMapsBlendAlphaModeWithZeroWarnings()
     {

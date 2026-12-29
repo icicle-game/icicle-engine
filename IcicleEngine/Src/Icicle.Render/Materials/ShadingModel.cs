@@ -19,7 +19,11 @@ public delegate JsonObject MaterialParamsMigration(JsonObject oldParams);
 /// A part of a Shading Model that costs nothing where it is not used: it is compiled, as <c>@if(&lt;model&gt;_&lt;name&gt;)</c>, only for materials
 /// that give one of <paramref name="UsedBy"/> another value than its default.
 /// </summary>
-public sealed record ShadingModelPart(string Name, params string[] UsedBy);
+public sealed record ShadingModelPart(string Name, params string[] UsedBy)
+{
+    /// <summary>The part of a model that shows the picture behind the surface: its blended materials are drawn with the function <c>transmission</c>.</summary>
+    public const string Transmission = "transmission";
+}
 
 /// <summary>Input options for <see cref="ShadingModelDefinition.Define"/>.</summary>
 public sealed record ShadingModelOptions

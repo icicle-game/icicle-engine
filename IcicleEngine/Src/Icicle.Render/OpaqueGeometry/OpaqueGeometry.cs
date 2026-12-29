@@ -200,6 +200,8 @@ public sealed class OpaqueGeometry : IDisposable
     private readonly IGpuPipelineLayout _shadedLayout;
     private readonly IGpuBindGroupLayout _transparentDrawLayout;
     private readonly IGpuPipelineLayout _transparentLayout;
+    private readonly IGpuBindGroupLayout _glassDrawLayout;
+    private readonly IGpuPipelineLayout _glassLayout;
     private readonly ClusterCuller _culler;
     private readonly TextureFeedback _feedback;
     private readonly ConditionalWeakTable<ViewContext, CulledView> _culled = new();
@@ -218,6 +220,7 @@ public sealed class OpaqueGeometry : IDisposable
     private readonly List<LocalShadowTilePlan> _localShadowPlans = [];
     private readonly List<LocalShadowAtlas.Tile> _localShadowTiles = [];
     private readonly PickedDraws _picked = new();
+    private readonly PickedDraws _pickedGlass = new();
     private IGpuBindGroupLayout? _localShadowDrawLayout;
     private IGpuPipelineLayout? _localShadowRasterLayout;
     private readonly byte[] _decalBlock = new byte[DecalTiles.Bytes];
@@ -309,14 +312,21 @@ public sealed class OpaqueGeometry : IDisposable
             Label = $"{path.Name}.draw",
             Entries = drawEntries,
         });
-        _transparentDrawLayout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
+        GpuBindGroupLayoutEntry[] transparentEntries =
+        [
+            .. drawEntries,
+            new() { Binding = 6, Visibility = GpuShaderStage.Fragment, Texture = new GpuTextureBindingLayout { SampleType = GpuTextureSampleType.Float, ViewDimension = GpuTextureViewDimension.D2Array } },
+            new() { Binding = 7, Visibility = GpuShaderStage.Fragment, Sampler = new GpuSamplerBindingLayout { Type = GpuSamplerBindingType.Filtering } },
+        ];
+        _transparentDrawLayout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor { Label = $"{path.Name}.transparentDraw", Entries = transparentEntries });
+        _glassDrawLayout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
         {
-            Label = $"{path.Name}.transparentDraw",
+            Label = $"{path.Name}.glassDraw",
             Entries =
             [
-                .. drawEntries,
-                new() { Binding = 6, Visibility = GpuShaderStage.Fragment, Texture = new GpuTextureBindingLayout { SampleType = GpuTextureSampleType.Float, ViewDimension = GpuTextureViewDimension.D2Array } },
-                new() { Binding = 7, Visibility = GpuShaderStage.Fragment, Sampler = new GpuSamplerBindingLayout { Type = GpuSamplerBindingType.Filtering } },
+                .. transparentEntries,
+                new() { Binding = 8, Visibility = GpuShaderStage.Fragment, Texture = new GpuTextureBindingLayout { SampleType = GpuTextureSampleType.Float } },
+                new() { Binding = 9, Visibility = GpuShaderStage.Fragment, Sampler = new GpuSamplerBindingLayout { Type = GpuSamplerBindingType.Filtering } },
             ],
         });
         _sunShadow = new SunShadow(_session, $"{path.Name}.shadow", path.ShadowStages);
@@ -325,6 +335,7 @@ public sealed class OpaqueGeometry : IDisposable
         RasterLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_drawLayout, _pages.Layout] });
         _shadedLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_drawLayout, _pages.Layout, _sunShadow.Layout, _gi.Layout] });
         _transparentLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_transparentDrawLayout, _pages.Layout, _sunShadow.Layout, _gi.Layout] });
+        _glassLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_glassDrawLayout, _pages.Layout, _sunShadow.Layout, _gi.Layout] });
 
         _culler = new ClusterCuller(
             _session,
@@ -438,6 +449,9 @@ public sealed class OpaqueGeometry : IDisposable
         return Link($"{module}::{snake}", merged, constants);
     }
 
+    /// <summary>Whether a Draw Bucket of the transparent pass shows the picture behind it.</summary>
+    private static bool IsGlass(DrawBucketSpec spec) => spec.Switches.Contains(ShadingModelPart.Transmission, StringComparer.Ordinal);
+
     private static bool IsShaded(string passId) =>
         passId == OpaquePass.Id || passId == OutlinePass.Id || passId == TransparentPass.Id;
 
@@ -449,6 +463,7 @@ public sealed class OpaqueGeometry : IDisposable
         var bd = forFeedback ? FeedbackDraw : _drawn.GetValueOrDefault(spec.PassId);
         if (bd?.Entries is null) return null;
         var isTransparent = spec.PassId == TransparentPass.Id;
+        var isGlass = isTransparent && IsGlass(spec);
         var reactive = isTransparent && withReactive;
         var key = $"{_path.KeyPrefix}{spec.Key}{(reactive ? "/reactive" : withSurface ? "/surface" : forFeedback ? "/feedback" : "")}";
         if (_pipelines.TryGetValue(key, out var cached)) return cached;
@@ -487,12 +502,13 @@ public sealed class OpaqueGeometry : IDisposable
                     }
                     cond["icicle_alpha_mask"] = spec.AlphaMode == AlphaMode.Mask;
                     if (isTransparent) cond["icicle_alpha_blend"] = spec.AlphaMode == AlphaMode.Blend;
+                    if (isGlass) cond["icicle_see_through"] = true;
                     return LinkModel(bd.Entries, spec.ModelId, spec.Switches, cond);
                 },
                 new RenderPipelineState
                 {
                     Label = key,
-                    Layout = isTransparent ? _transparentLayout : IsShaded(spec.PassId) ? _shadedLayout : RasterLayout,
+                    Layout = isGlass ? _glassLayout : isTransparent ? _transparentLayout : IsShaded(spec.PassId) ? _shadedLayout : RasterLayout,
                     Vertex = new VertexStageState { EntryPoint = "vs" },
                     Fragment = new FragmentStageState { EntryPoint = reactive ? "fs_reactive" : withSurface ? "fs_surface" : "fs", Targets = targets },
                     Primitive = new GpuPrimitiveState
@@ -502,7 +518,7 @@ public sealed class OpaqueGeometry : IDisposable
                     DepthStencil = new GpuDepthStencilState
                     {
                         Format = GpuTextureFormat.Depth32Float,
-                        DepthWriteEnabled = !(isOpaque || isTransparent),
+                        DepthWriteEnabled = isGlass || !(isOpaque || isTransparent),
                         DepthCompare = isOpaque
                             ? GpuCompareFunction.Equal
                             : isOutline || isTransparent
@@ -1291,50 +1307,68 @@ public sealed class OpaqueGeometry : IDisposable
         var specs = Materials.DrawBucketSpecs;
 
         _picked.Clear();
+        _pickedGlass.Clear();
         var images = new List<int>();
         foreach (var (pick, bucket, _) in _sortedTransparent)
         {
             if (PipelineOf(specs[bucket], withReactive) is not { } pipe) continue;
-            _picked.Add(pick, pipe, specs[bucket].Key);
+            (IsGlass(specs[bucket]) ? _pickedGlass : _picked).Add(pick, pipe, specs[bucket].Key);
             if (Materials.Images.TryGetValue(pick.Material, out var sampled)) images.AddRange(sampled);
         }
-        var runs = _picked.ToRuns();
-        if (runs.Length == 0) return;
 
-        var passName = ShortPassName(_path.Features.Transparent);
-        var inputs = DrawInputs.Of(
-            graph,
-            graph.Published<GraphBuffer>(PublishedResources.View),
-            graph.UploadBuffer("icicle.transparentVisible", _picked.Visible),
-            _zeroBucket is not null ? graph.ImportBuffer($"{passName}.zeroBucket", _zeroBucket) : null);
-        var shading = ShadingOf(graph, context, TransparentPass, images);
-        var froxels = VolumetricFog.Froxels(graph, _session);
-        var reads = inputs.Reads();
-        reads.AddRange(shading.Reads);
-        reads.Add(froxels.Access!.Value);
+        var name = ShortPassName(_path.Features.Transparent);
+        // Of glass only the nearest counts, so it hides by depth, but only other glass: what blends stays in view behind it.
+        if (_pickedGlass.ToRuns() is { Length: > 0 } glass)
+        {
+            var (width, height) = ViewSizeOf(CameraView.FromContext(context));
+            var behind = PictureBehind.Add(graph, _session, sceneColor, sceneDepth, width, height);
+            var glassDepth = graph.CreateTexture("icicle.glassDepth", new GraphTextureDescriptor { Format = GpuTextureFormat.Depth32Float, Size = [width, height] });
+            graph.CopyPass(
+                $"{name}Depth",
+                new PassDeclaration { Reads = [GraphAccess.Read(sceneDepth, GraphTextureUsage.CopySrc)], Writes = [GraphAccess.Write(glassDepth, GraphTextureUsage.CopyDst)] },
+                (encoder, r) => encoder.CopyTextureToTexture(
+                    new GpuTexelCopyTextureInfo { Texture = r.Texture(sceneDepth) },
+                    new GpuTexelCopyTextureInfo { Texture = r.Texture(glassDepth) },
+                    new GpuExtent3D(width, height, 1)));
+            DrawPicked($"{name}Glass", _pickedGlass, glass, glassDepth, behind);
+        }
+        if (_picked.ToRuns() is { Length: > 0 } runs) DrawPicked(name, _picked, runs, sceneDepth, behind: null);
 
-        var device = _session.Device;
-        graph.RasterPass(
-            passName,
-            new RasterPassDeclaration
-            {
-                Color = reactiveMask is { } rm ? [sceneColor, rm] : [sceneColor],
-                Depth = sceneDepth,
-                DepthReadOnly = true,
-                Reads = reads,
-            },
-            (enc, r) =>
-            {
-                var group = inputs.Bind(
-                    device,
-                    _transparentDrawLayout,
-                    r,
-                    froxels.Entry(r, 6),
-                    GpuBindGroupEntry.FromSampler(7, CompositeFeature.LinearSampler(_session)));
-                enc.SetBindGroup(0, group, inputs.Bucket is null ? [] : [0u]);
-                shading.Bind(enc, r);
-                PickedDraws.Draw(enc, r, runs);
-            });
+        void DrawPicked(string passName, PickedDraws picked, PickedDraws.Run[] runs, GraphTexture depth, GraphTexture? behind)
+        {
+            var inputs = DrawInputs.Of(
+                graph,
+                graph.Published<GraphBuffer>(PublishedResources.View),
+                graph.UploadBuffer(behind is null ? "icicle.transparentVisible" : "icicle.glassVisible", picked.Visible),
+                _zeroBucket is not null ? graph.ImportBuffer($"{passName}.zeroBucket", _zeroBucket) : null);
+            var shading = ShadingOf(graph, context, TransparentPass, images);
+            var froxels = VolumetricFog.Froxels(graph, _session);
+            var reads = inputs.Reads();
+            reads.AddRange(shading.Reads);
+            reads.Add(froxels.Access!.Value);
+            if (behind is not null) reads.Add(GraphAccess.Read(behind.Value, GraphTextureUsage.Sampled));
+
+            var device = _session.Device;
+            graph.RasterPass(
+                passName,
+                new RasterPassDeclaration
+                {
+                    Color = reactiveMask is { } rm ? [sceneColor, rm] : [sceneColor],
+                    Depth = depth,
+                    DepthReadOnly = behind is null,
+                    Reads = reads,
+                },
+                (enc, r) =>
+                {
+                    List<GpuBindGroupEntry> more = [froxels.Entry(r, 6), GpuBindGroupEntry.FromSampler(7, CompositeFeature.LinearSampler(_session))];
+                    if (behind is not null)
+                        more.AddRange([GpuBindGroupEntry.FromTextureView(8, r.Texture(behind.Value).CreateView()), GpuBindGroupEntry.FromSampler(9, BlurLevels.Sampler(_session))]);
+                    var group = inputs.Bind(device, behind is null ? _transparentDrawLayout : _glassDrawLayout, r, [.. more]);
+                    enc.SetBindGroup(0, group, inputs.Bucket is null ? [] : [0u]);
+                    shading.Bind(enc, r);
+                    PickedDraws.Draw(enc, r, runs);
+                });
+        }
     }
 
     public DrawBucketState[] GetDrawBuckets()
@@ -1378,6 +1412,8 @@ public sealed class OpaqueGeometry : IDisposable
         _shadedLayout.Dispose();
         _transparentDrawLayout.Dispose();
         _transparentLayout.Dispose();
+        _glassDrawLayout.Dispose();
+        _glassLayout.Dispose();
     }
 }
 

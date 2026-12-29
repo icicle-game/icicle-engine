@@ -51,11 +51,13 @@ public static class MaterialMappers
         ("KHR_materials_anisotropy", ["anisotropyStrength", "anisotropyRotation"], [("anisotropyTexture", "linear")]),
         ("KHR_materials_specular", ["specularFactor", "specularColorFactor"], [("specularTexture", "srgb"), ("specularColorTexture", "srgb")]),
         ("KHR_materials_ior", ["ior"], []),
+        ("KHR_materials_transmission", ["transmissionFactor"], [("transmissionTexture", "linear")]),
+        ("KHR_materials_volume", ["thicknessFactor", "attenuationDistance", "attenuationColor"], [("thicknessTexture", "linear")]),
     ];
 
     /// <summary>
     /// Default fallback mapper translating glTF metallic-roughness materials to <c>icicle.pbr@2</c>, with their clear coat, sheen, anisotropy,
-    /// specular and IOR extensions.
+    /// specular, IOR, transmission and volume extensions.
     /// </summary>
     public static MaterialMapperDefinition PbrMaterialMapper { get; } = new(
         id: "icicle.gltf.pbr",
@@ -83,11 +85,14 @@ public static class MaterialMappers
                 }
                 SetIfPresent(@params, "clearcoatNormalTextureScale", ObjOf(extension["clearcoatNormalTexture"])?["scale"]);
             }
+            var renderState = RenderStateOf(m, ctx);
+            if (TryGetNumber(@params["transmissionFactor"], out double transmission) && transmission > 0.0)
+                BlendTransmitting(@params, renderState, ctx);
             return new JsonObject
             {
                 ["shadingModel"] = "icicle.pbr@2",
                 ["params"] = @params,
-                ["renderState"] = RenderStateOf(m, ctx),
+                ["renderState"] = renderState,
             };
         });
 
@@ -305,6 +310,15 @@ public static class MaterialMappers
         SetStringIfPresent(@params, "emissiveTexture", ctx.Texture(m["emissiveTexture"], "srgb"));
         SetTexCoordIfOne(@params, "emissiveTextureTexCoord", m["emissiveTexture"]);
         return @params;
+    }
+
+    // Only what is blended shows the picture behind it.
+    private static void BlendTransmitting(JsonObject @params, JsonObject renderState, MaterialMapContext ctx)
+    {
+        if ((string?)renderState["alphaMode"] == "mask") ctx.Warn("a material that light goes through is blended; its alphaCutoff is ignored.");
+        // An opaque material ignores its alpha; a blended one does not.
+        if ((string?)renderState["alphaMode"] == "opaque" && @params["baseColorFactor"] is JsonArray { Count: 4 } color) color[3] = 1.0;
+        renderState["alphaMode"] = "blend";
     }
 
     private static JsonObject RenderStateOf(JsonObject m, MaterialMapContext ctx)
