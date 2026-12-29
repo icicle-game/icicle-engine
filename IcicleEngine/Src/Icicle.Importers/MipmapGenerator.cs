@@ -3,10 +3,11 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using Icicle.Render.Textures;
 
 namespace Icicle.Importers;
 
-/// <summary>Resampling to power-of-two size tiers and linear-light 2x2 mipmap chain generation.</summary>
+/// <summary>Resampling to power-of-two sides and linear-light 2x2 mipmap chain generation.</summary>
 public static class MipmapGenerator
 {
     private const int LinearSteps = 65535;
@@ -24,75 +25,77 @@ public static class MipmapGenerator
         return v - down >= 0.5 ? down + 1.0 : down;
     }
 
-    public static int ChooseSizeTier(int width, int height, int minSize = 256, int maxSize = 2048)
+    /// <summary>The sides of the <c>wrap</c> Texture made from an image of that size: for each the nearest power of two that a Texture can have.</summary>
+    public static (int Width, int Height) ChooseSize(int width, int height)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(minSize);
-        ArgumentOutOfRangeException.ThrowIfLessThan(maxSize, minSize);
+        return (Nearest(width), Nearest(height));
 
-        int longest = Math.Max(width, height);
-        int exp = Math.Clamp((int)JsRound(Math.Log2(longest)), 0, 30);
-        return Math.Clamp(1 << exp, minSize, maxSize);
+        static int Nearest(int side) => Math.Min(1 << (int)JsRound(Math.Log2(side)), PagedTexture.MaxSize);
     }
 
     /// <summary>
-    /// Resamples an RGBA8 image to <paramref name="targetSize"/> x <paramref name="targetSize"/> (power of two)
+    /// Resamples an RGBA8 image to <paramref name="targetWidth"/> x <paramref name="targetHeight"/> (powers of two)
     /// and generates every 2x2 box-filtered mip level down to 1x1.
     /// </summary>
     public static byte[][] GenerateMipChain(
         ReadOnlySpan<byte> rgba,
         int width,
         int height,
-        int targetSize,
+        int targetWidth,
+        int targetHeight,
         bool nearest = false,
         bool srgb = true)
     {
-        ValidateInputs(rgba, width, height, targetSize, out int levelCount, out _);
+        ValidateInputs(rgba, width, height, targetWidth, targetHeight, out int levelCount, out _);
         byte[][] levels = new byte[levelCount][];
-        levels[0] = new byte[checked(targetSize * targetSize * 4)];
+        levels[0] = new byte[checked(targetWidth * targetHeight * 4)];
 
         float[] colorLut = srgb ? SrgbToLinearTable : ByteToUnitTable;
         float[] alphaLut = ByteToUnitTable;
-        ResampleSquare(rgba, width, height, targetSize, nearest, srgb, colorLut, alphaLut, levels[0]);
-
-        int half = targetSize >> 1;
-        if (half == 0)
+        Resample(rgba, width, height, targetWidth, targetHeight, nearest, srgb, colorLut, alphaLut, levels[0]);
+        if (levelCount == 1)
             return levels;
 
-        float[] lightA = ArrayPool<float>.Shared.Rent(checked(half * half * 4));
-        float[] lightB = half > 1 ? ArrayPool<float>.Shared.Rent(checked((half >> 1) * (half >> 1) * 4)) : [];
+        // shortcut: the light of the second level is held whole in floats, 1 GiB for a Texture of 16384 a side; work in bands if imports run out of memory.
+        float[] lightA = LightOf(1);
+        float[] lightB = levelCount > 2 ? LightOf(2) : [];
+        float[] LightOf(int level) => ArrayPool<float>.Shared.Rent(checked(Math.Max(1, targetWidth >> level) * Math.Max(1, targetHeight >> level) * 4));
         try
         {
             float[] srcLight = lightA;
             float[] dstLight = lightA;
             byte[] baseLevel = levels[0];
-            int levelIdx = 1;
-            for (int s = half; s > 0; s >>= 1, levelIdx++)
+            for (int levelIdx = 1; levelIdx < levelCount; levelIdx++)
             {
-                byte[] dst = new byte[s * s * 4];
+                int columns = Math.Max(1, targetWidth >> levelIdx);
+                int rows = Math.Max(1, targetHeight >> levelIdx);
+                byte[] dst = new byte[columns * rows * 4];
                 levels[levelIdx] = dst;
-                int size = s;
-                int rowStride = size * 8;
-                bool fromBase = size == half;
+                // Where a side is down to one texel, that one stands for both.
+                int srcStride = Math.Max(1, targetWidth >> (levelIdx - 1)) * 4;
+                int right = targetWidth >> (levelIdx - 1) > 1 ? 4 : 0;
+                int down = targetHeight >> (levelIdx - 1) > 1 ? srcStride : 0;
+                bool fromBase = levelIdx == 1;
                 float[] curSrc = srcLight;
                 float[] curDst = dstLight;
 
                 void ProcessRow(int y)
                 {
                     ref float dstRef = ref MemoryMarshal.GetArrayDataReference(curDst);
-                    int srcRow = y * 2 * (size * 2) * 4;
-                    int dstRow = y * size * 4;
+                    int srcRow = y * 2 * srcStride;
+                    int dstRow = y * columns * 4;
                     if (fromBase)
                     {
-                        for (int x = 0; x < size; x++)
+                        for (int x = 0; x < columns; x++)
                         {
                             int from = srcRow + x * 8;
-                            int below = from + rowStride;
-                            var v00 = Vector128.Create(colorLut[baseLevel[from]], colorLut[baseLevel[from + 1]], colorLut[baseLevel[from + 2]], alphaLut[baseLevel[from + 3]]);
-                            var v10 = Vector128.Create(colorLut[baseLevel[from + 4]], colorLut[baseLevel[from + 5]], colorLut[baseLevel[from + 6]], alphaLut[baseLevel[from + 7]]);
-                            var v01 = Vector128.Create(colorLut[baseLevel[below]], colorLut[baseLevel[below + 1]], colorLut[baseLevel[below + 2]], alphaLut[baseLevel[below + 3]]);
-                            var v11 = Vector128.Create(colorLut[baseLevel[below + 4]], colorLut[baseLevel[below + 5]], colorLut[baseLevel[below + 6]], alphaLut[baseLevel[below + 7]]);
+                            int below = from + down;
+                            var v00 = Lit(from);
+                            var v10 = Lit(from + right);
+                            var v01 = Lit(below);
+                            var v11 = Lit(below + right);
                             var avg = Avg4Simd(v00, v10, v01, v11);
                             int outAt = dstRow + x * 4;
                             avg.StoreUnsafe(ref dstRef, (nuint)outAt);
@@ -102,14 +105,14 @@ public static class MipmapGenerator
                     else
                     {
                         ref float srcRef = ref MemoryMarshal.GetArrayDataReference(curSrc);
-                        for (int x = 0; x < size; x++)
+                        for (int x = 0; x < columns; x++)
                         {
                             int from = srcRow + x * 8;
-                            int below = from + rowStride;
+                            int below = from + down;
                             var v00 = Vector128.LoadUnsafe(ref srcRef, (nuint)from);
-                            var v10 = Vector128.LoadUnsafe(ref srcRef, (nuint)(from + 4));
+                            var v10 = Vector128.LoadUnsafe(ref srcRef, (nuint)(from + right));
                             var v01 = Vector128.LoadUnsafe(ref srcRef, (nuint)below);
-                            var v11 = Vector128.LoadUnsafe(ref srcRef, (nuint)(below + 4));
+                            var v11 = Vector128.LoadUnsafe(ref srcRef, (nuint)(below + right));
                             var avg = Avg4Simd(v00, v10, v01, v11);
                             int outAt = dstRow + x * 4;
                             avg.StoreUnsafe(ref dstRef, (nuint)outAt);
@@ -118,10 +121,13 @@ public static class MipmapGenerator
                     }
                 }
 
-                if (size >= 64)
-                    ImporterParallel.For(0, size, ProcessRow);
+                Vector128<float> Lit(int at) =>
+                    Vector128.Create(colorLut[baseLevel[at]], colorLut[baseLevel[at + 1]], colorLut[baseLevel[at + 2]], alphaLut[baseLevel[at + 3]]);
+
+                if (columns * rows >= 64 * 64)
+                    ImporterParallel.For(0, rows, ProcessRow);
                 else
-                    for (int y = 0; y < size; y++)
+                    for (int y = 0; y < rows; y++)
                         ProcessRow(y);
 
                 srcLight = curDst;
@@ -143,15 +149,16 @@ public static class MipmapGenerator
         ReadOnlySpan<byte> rgba,
         int width,
         int height,
-        int targetSize,
+        int targetWidth,
+        int targetHeight,
         bool nearest = false,
         bool srgb = true)
     {
-        ValidateInputs(rgba, width, height, targetSize, out _, out long totalBytes);
+        ValidateInputs(rgba, width, height, targetWidth, targetHeight, out _, out long totalBytes);
         if (totalBytes > Array.MaxLength)
             throw new InvalidDataException("mip chain needs more memory than there is");
 
-        byte[][] levels = GenerateMipChain(rgba, width, height, targetSize, nearest, srgb);
+        byte[][] levels = GenerateMipChain(rgba, width, height, targetWidth, targetHeight, nearest, srgb);
         byte[] packed = new byte[(int)totalBytes];
         int offset = 0;
         foreach (byte[] level in levels)
@@ -166,43 +173,44 @@ public static class MipmapGenerator
         ReadOnlySpan<byte> rgba,
         int width,
         int height,
-        int targetSize,
+        int targetWidth,
+        int targetHeight,
         out int levelCount,
         out long totalBytes)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
-        if (targetSize <= 0 || !BitOperations.IsPow2((uint)targetSize))
-            throw new ArgumentOutOfRangeException(nameof(targetSize), "Target size must be a positive power of two.");
+        if (!BitOperations.IsPow2(targetWidth) || !BitOperations.IsPow2(targetHeight))
+            throw new ArgumentOutOfRangeException(nameof(targetWidth), $"Both sides of {targetWidth}x{targetHeight} must be positive powers of two.");
 
         long expected = (long)width * height * 4L;
         if (rgba.Length != expected)
             throw new ArgumentException($"Expected {expected} RGBA8 bytes for {width}x{height}, got {rgba.Length}.", nameof(rgba));
 
-        levelCount = 0;
+        levelCount = BitOperations.Log2((uint)Math.Max(targetWidth, targetHeight)) + 1;
         totalBytes = 0;
-        for (int s = targetSize; s > 0; s >>= 1)
+        for (int level = 0; level < levelCount; level++)
         {
-            long levelBytes = (long)s * s * 4L;
+            long levelBytes = Math.Max(1L, targetWidth >> level) * Math.Max(1L, targetHeight >> level) * 4L;
             if (levelBytes > Array.MaxLength)
                 throw new InvalidDataException("mip level needs more memory than there is");
             totalBytes = checked(totalBytes + levelBytes);
-            levelCount++;
         }
     }
 
-    private static void ResampleSquare(
+    private static void Resample(
         ReadOnlySpan<byte> rgba,
         int width,
         int height,
-        int size,
+        int columns,
+        int rows,
         bool nearest,
         bool srgb,
         float[] colorLut,
         float[] alphaLut,
         byte[] dst)
     {
-        if (width == size && height == size)
+        if (width == columns && height == rows)
         {
             rgba.CopyTo(dst);
             return;
@@ -210,11 +218,11 @@ public static class MipmapGenerator
 
         if (nearest)
         {
-            int[] cols = ArrayPool<int>.Shared.Rent(size);
+            int[] cols = ArrayPool<int>.Shared.Rent(columns);
             try
             {
-                for (int x = 0; x < size; x++)
-                    cols[x] = Math.Min((int)(uint)Math.Floor((x + 0.5) * width / size), width - 1) * 4;
+                for (int x = 0; x < columns; x++)
+                    cols[x] = Math.Min((int)(uint)Math.Floor((x + 0.5) * width / columns), width - 1) * 4;
                 unsafe
                 {
                     fixed (byte* pRgba = rgba)
@@ -223,9 +231,9 @@ public static class MipmapGenerator
                         void NearestRow(int y)
                         {
                             byte* src = (byte*)srcPtr;
-                            int srcRow = Math.Min((int)(uint)Math.Floor((y + 0.5) * height / size), height - 1) * width * 4;
-                            int dstRow = y * size * 4;
-                            for (int x = 0; x < size; x++)
+                            int srcRow = Math.Min((int)(uint)Math.Floor((y + 0.5) * height / rows), height - 1) * width * 4;
+                            int dstRow = y * columns * 4;
+                            for (int x = 0; x < columns; x++)
                             {
                                 int s = srcRow + cols[x];
                                 int d = dstRow + x * 4;
@@ -235,8 +243,8 @@ public static class MipmapGenerator
                                 dst[d + 3] = src[s + 3];
                             }
                         }
-                        if (size >= 64) ImporterParallel.For(0, size, NearestRow);
-                        else for (int y = 0; y < size; y++) NearestRow(y);
+                        if (columns * rows >= 64 * 64) ImporterParallel.For(0, rows, NearestRow);
+                        else for (int y = 0; y < rows; y++) NearestRow(y);
                     }
                 }
             }
@@ -247,11 +255,11 @@ public static class MipmapGenerator
             return;
         }
 
-        Between[] columns = ArrayPool<Between>.Shared.Rent(size);
+        Between[] across = ArrayPool<Between>.Shared.Rent(columns);
         try
         {
-            for (int x = 0; x < size; x++)
-                columns[x] = new Between(x, width, size);
+            for (int x = 0; x < columns; x++)
+                across[x] = new Between(x, width, columns);
 
             unsafe
             {
@@ -261,15 +269,15 @@ public static class MipmapGenerator
                     void BilinearRow(int y)
                     {
                         byte* src = (byte*)srcPtr;
-                        var ry = new Between(y, height, size);
+                        var ry = new Between(y, height, rows);
                         int top = ry.A * width * 4;
                         int bottom = ry.B * width * 4;
                         double wy0 = 1.0 - ry.T;
                         double wy1 = ry.T;
-                        int dstRow = y * size * 4;
-                        for (int x = 0; x < size; x++)
+                        int dstRow = y * columns * 4;
+                        for (int x = 0; x < columns; x++)
                         {
-                            Between cx = columns[x];
+                            Between cx = across[x];
                             int ca = cx.A * 4;
                             int cb = cx.B * 4;
                             double wx0 = 1.0 - cx.T;
@@ -283,14 +291,14 @@ public static class MipmapGenerator
                             WriteTexel(r, g, b, a, srgb, dst, dstRow + x * 4);
                         }
                     }
-                    if (size >= 64) ImporterParallel.For(0, size, BilinearRow);
-                    else for (int y = 0; y < size; y++) BilinearRow(y);
+                    if (columns * rows >= 64 * 64) ImporterParallel.For(0, rows, BilinearRow);
+                    else for (int y = 0; y < rows; y++) BilinearRow(y);
                 }
             }
         }
         finally
         {
-            ArrayPool<Between>.Shared.Return(columns);
+            ArrayPool<Between>.Shared.Return(across);
         }
     }
 

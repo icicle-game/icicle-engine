@@ -32,7 +32,7 @@ public sealed class ImageImporterTests
             p => source.ReadAsync(p));
 
         Assert.Equal("icicle.image", ImageImporter.Definition.Id);
-        Assert.Equal(7, ImageImporter.Definition.Version);
+        Assert.Equal(8, ImageImporter.Definition.Version);
         Assert.True(result.Assets.TryGetValue("", out byte[]? bakedBytes));
 
         BakedTexture tex = BakedTextureCodec.Decode(bakedBytes);
@@ -40,11 +40,8 @@ public sealed class ImageImporterTests
         Assert.Equal(TextureColorSpace.Srgb, tex.ColorSpace);
         Assert.Equal(SamplerKind.LinearRepeat, tex.Sampler);
         Assert.Equal((16, 16), tex.SourceSize);
-        Assert.Equal(256, tex.Width);
-        Assert.Equal(256, tex.Height);
-        // 256 -> 128 -> 64 -> 32 -> 16 -> 8 -> 4 -> 2 -> 1 = 9 mip levels
-        Assert.Equal(9, tex.Levels.Count);
-        Assert.Equal(256 * 256 * 4, tex.Levels[0].Length);
+        Assert.Equal((16, 16, 5), (tex.Width, tex.Height, tex.Levels.Count));
+        Assert.Equal(16 * 16 * 4, tex.Levels[0].Length);
         Assert.Equal(4, tex.Levels[^1].Length);
         Assert.Equal(200, tex.Levels[^1][0]);
         Assert.Equal(100, tex.Levels[^1][1]);

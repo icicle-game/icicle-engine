@@ -99,7 +99,7 @@ public static class LightmapUv
         return dst;
     }
 
-    /// <summary>Builds a full-mip linear <c>rgba8unorm</c> RGBM <see cref="BakedTexture"/> fitted to a wrap SizeTier.</summary>
+    /// <summary>Builds a full-mip linear <c>rgba8unorm</c> RGBM <see cref="BakedTexture"/> of the nearest of a few square sizes.</summary>
     public static BakedTexture BuildRgbmBakedTexture(
         ReadOnlySpan<float> linearRgb,
         int width,

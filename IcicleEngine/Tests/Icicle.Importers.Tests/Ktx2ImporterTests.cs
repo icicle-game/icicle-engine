@@ -157,23 +157,23 @@ public sealed class Ktx2ImporterTests
         var allocDelta2 = GC.GetAllocatedBytesForCurrentThread() - allocBefore2;
         Assert.True(allocDelta2 < 1024 * 1024, $"Expected 4096x4096 ZLIB ratio bomb rejection before allocation, allocated {allocDelta2} bytes.");
 
-        // 3) 8192x8192 RGBA8 with 2 mips exceeds total uncompressed byte cap (256 MiB + 64 MiB = 320 MiB > 256 MiB).
-        var twoMip = new byte[80 + 48 + 300_000];
+        // 3) 16384x8192 RGBA8 with 2 mips exceeds total uncompressed byte cap (512 MiB + 128 MiB = 640 MiB > 512 MiB).
+        var twoMip = new byte[80 + 48 + 550_000];
         ReadOnlySpan<byte> magic2 = [0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A];
         magic2.CopyTo(twoMip);
         BinaryPrimitives.WriteUInt32LittleEndian(twoMip.AsSpan(12, 4), 37u);
         BinaryPrimitives.WriteUInt32LittleEndian(twoMip.AsSpan(16, 4), 1u);
-        BinaryPrimitives.WriteUInt32LittleEndian(twoMip.AsSpan(20, 4), 8192u);
+        BinaryPrimitives.WriteUInt32LittleEndian(twoMip.AsSpan(20, 4), 16384u);
         BinaryPrimitives.WriteUInt32LittleEndian(twoMip.AsSpan(24, 4), 8192u);
         BinaryPrimitives.WriteUInt32LittleEndian(twoMip.AsSpan(36, 4), 1u);
         BinaryPrimitives.WriteUInt32LittleEndian(twoMip.AsSpan(40, 4), 2u);
         BinaryPrimitives.WriteUInt32LittleEndian(twoMip.AsSpan(44, 4), 3u);
         BinaryPrimitives.WriteUInt64LittleEndian(twoMip.AsSpan(80, 8), 128ul);
-        BinaryPrimitives.WriteUInt64LittleEndian(twoMip.AsSpan(88, 8), 260_000ul);
-        BinaryPrimitives.WriteUInt64LittleEndian(twoMip.AsSpan(96, 8), 8192ul * 8192ul * 4ul);
+        BinaryPrimitives.WriteUInt64LittleEndian(twoMip.AsSpan(88, 8), 530_000ul);
+        BinaryPrimitives.WriteUInt64LittleEndian(twoMip.AsSpan(96, 8), 16384ul * 8192ul * 4ul);
         BinaryPrimitives.WriteUInt64LittleEndian(twoMip.AsSpan(104, 8), 128ul);
-        BinaryPrimitives.WriteUInt64LittleEndian(twoMip.AsSpan(112, 8), 70_000ul);
-        BinaryPrimitives.WriteUInt64LittleEndian(twoMip.AsSpan(120, 8), 4096ul * 4096ul * 4ul);
+        BinaryPrimitives.WriteUInt64LittleEndian(twoMip.AsSpan(112, 8), 140_000ul);
+        BinaryPrimitives.WriteUInt64LittleEndian(twoMip.AsSpan(120, 8), 8192ul * 4096ul * 4ul);
         var allocBefore3 = GC.GetAllocatedBytesForCurrentThread();
         Assert.Throws<InvalidDataException>(() => Ktx2Codec.Decode(twoMip));
         var allocDelta3 = GC.GetAllocatedBytesForCurrentThread() - allocBefore3;
@@ -191,7 +191,7 @@ public sealed class Ktx2ImporterTests
     [InlineData(GpuTextureFormat.Bc3RgbaUnormSrgb, TextureColorSpace.Srgb, false)]
     [InlineData(GpuTextureFormat.Bc1RgbaUnormSrgb, TextureColorSpace.Srgb, false)]
     [InlineData(GpuTextureFormat.Rgba8UnormSrgb, TextureColorSpace.Srgb, false)]
-    public async Task Ktx2ImporterFastPathPassesTierMipChainZeroTranscode(
+    public async Task Ktx2ImporterPassesACompleteMipChainOnUnchanged(
         GpuTextureFormat format, TextureColorSpace expectedCs, bool zlib)
     {
         var levels = MakeCompressedMipChain(256, format, 210, 95, 40, 255);
@@ -204,7 +204,7 @@ public sealed class Ktx2ImporterTests
             p => source.ReadAsync(p));
 
         Assert.Equal("icicle.ktx2", Ktx2Importer.Definition.Id);
-        Assert.Equal(2, Ktx2Importer.Definition.Version);
+        Assert.Equal(3, Ktx2Importer.Definition.Version);
         var baked = BakedTextureCodec.Decode(result.Assets[""]);
         Assert.Equal(TextureUsage.Wrap, baked.Usage);
         Assert.Equal(expectedCs, baked.ColorSpace);
@@ -218,7 +218,7 @@ public sealed class Ktx2ImporterTests
     }
 
     [Fact]
-    public async Task Ktx2ImporterResamplesSingleMipOrNonTierTexturesToFullCompressedMipChain()
+    public async Task Ktx2ImporterCompletesTheMipChainOfATextureThatLacksIt()
     {
         var singleMip = BlockTextureCodec.Encode(MakeSolidRgba(32, 32, 60, 170, 220, 255), 32, 32, GpuTextureFormat.Bc7RgbaUnormSrgb);
         var ktxBytes = Ktx2Codec.Encode(32, 32, GpuTextureFormat.Bc7RgbaUnormSrgb, [singleMip], zlibCompress: true);
@@ -233,9 +233,7 @@ public sealed class Ktx2ImporterTests
         Assert.Equal(TextureUsage.Wrap, baked.Usage);
         Assert.Equal(GpuTextureFormat.Bc7RgbaUnormSrgb, baked.EffectiveFormat);
         Assert.Equal((32, 32), baked.SourceSize);
-        Assert.Equal(256, baked.Width);
-        Assert.Equal(256, baked.Height);
-        Assert.Equal(9, baked.Levels.Count);
+        Assert.Equal((32, 32, 6), (baked.Width, baked.Height, baked.Levels.Count));
 
         var decodedMipLast = BlockTextureCodec.Decode(baked.Levels[^1], 1, 1, baked.EffectiveFormat);
         Assert.InRange(decodedMipLast[0], 56, 64);
@@ -302,11 +300,10 @@ public sealed class Ktx2ImporterTests
 
         var baked = BakedTextureCodec.Decode(result.Assets[""]);
         Assert.Equal(expectedFormat, baked.EffectiveFormat);
-        Assert.Equal(256, baked.Width);
-        Assert.Equal(9, baked.Levels.Count);
+        Assert.Equal((16, 5), (baked.Width, baked.Levels.Count));
         var expectedMip0Bytes = expectedFormat.IsCompressed()
-            ? BlockTextureCodec.EncodedByteLength(256, 256, expectedFormat)
-            : 256 * 256 * 4;
+            ? BlockTextureCodec.EncodedByteLength(16, 16, expectedFormat)
+            : 16 * 16 * 4;
         Assert.Equal(expectedMip0Bytes, baked.Levels[0].Length);
     }
 
@@ -393,8 +390,7 @@ public sealed class Ktx2ImporterTests
 
         Assert.Equal(TextureColorSpace.Linear, baked.ColorSpace);
         Assert.Equal(TextureUsage.Wrap, baked.Usage);
-        Assert.Equal(512, baked.Width);
-        Assert.Equal(512, baked.Height);
+        Assert.Equal((512, 256), (baked.Width, baked.Height));
         Assert.Equal((1, 9), (baked.FirstLevel, baked.Levels.Count));
 
         using var device = new StubGpuDevice();

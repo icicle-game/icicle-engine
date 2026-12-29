@@ -21,8 +21,7 @@ public static class Ktx2Codec
 {
     private const int HeaderBytes = 80;
     private const int LevelIndexEntryBytes = 24;
-    private const long MaxPixels = 64L * 1024L * 1024L;
-    private const long MaxTotalUncompressedBytes = 256L * 1024L * 1024L;
+    private const long MaxTotalUncompressedBytes = 512L * 1024L * 1024L;
     private const long MaxDeflateExpansionRatio = 1032L;
     private const uint SupercompressionNone = 0u;
     private const uint SupercompressionBasisLz = 1u;
@@ -106,8 +105,7 @@ public static class Ktx2Codec
         if (!TryMapVkFormat(vkFormat, out var format))
             throw new InvalidDataException($"Unsupported KTX2 VkFormat {vkFormat}.");
 
-        if (pixelWidth == 0 || pixelHeight == 0 || pixelWidth > 16384 || pixelHeight > 16384 ||
-            (long)pixelWidth * pixelHeight > MaxPixels)
+        if (pixelWidth == 0 || pixelHeight == 0 || pixelWidth > PagedTexture.MaxSize || pixelHeight > PagedTexture.MaxSize)
             throw new InvalidDataException($"Unsupported KTX2 2D dimensions {pixelWidth}x{pixelHeight}.");
         if (pixelDepth > 1)
             throw new InvalidDataException($"3D KTX2 textures (pixelDepth={pixelDepth}) are not supported.");

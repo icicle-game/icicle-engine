@@ -895,7 +895,7 @@ public static partial class MicroBenchmarkRegistry
             {
                 var encoded = ImporterPng.EncodeRgba8(size, size, rgba);
                 var decoded = ImporterPng.Decode(encoded);
-                var mips = MipmapGenerator.GeneratePackedMipChain(decoded.Pixels, decoded.Width, decoded.Height, targetSize: size);
+                var mips = MipmapGenerator.GeneratePackedMipChain(decoded.Pixels, decoded.Width, decoded.Height, size, size);
                 pngBytes = encoded.Length;
                 mipBytes = mips.Length;
             },

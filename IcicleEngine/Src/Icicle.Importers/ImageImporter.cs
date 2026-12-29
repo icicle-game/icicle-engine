@@ -7,12 +7,12 @@ namespace Icicle.Importers;
 
 /// <summary>
 /// Pure managed PNG/JPEG importer (<c>icicle.image</c>) producing <see cref="BakedTexture"/>
-/// assets with SizeTier wrap mip chains, optional GPU block compression, atlas textures, and optional sprite-sheet slices.
+/// assets with mip chains for <c>wrap</c> ones, optional GPU block compression, atlas textures, and optional sprite-sheet slices.
 /// </summary>
 public static class ImageImporter
 {
     public const string Id = "icicle.image";
-    public const int Version = 7;
+    public const int Version = 8;
 
     private static readonly char[] ForbiddenSliceNameChars = ['#', ':', '\\'];
 
@@ -112,17 +112,16 @@ public static class ImageImporter
         int height;
         if (usage == TextureUsage.Wrap)
         {
-            int tier = MipmapGenerator.ChooseSizeTier(image.Width, image.Height);
+            (width, height) = MipmapGenerator.ChooseSize(image.Width, image.Height);
             bool nearest = sampler is SamplerKind.NearestRepeat or SamplerKind.NearestClamp;
             levels = MipmapGenerator.GenerateMipChain(
                 image.Pixels,
                 image.Width,
                 image.Height,
-                tier,
+                width,
+                height,
                 nearest: nearest,
                 srgb: colorSpace == TextureColorSpace.Srgb);
-            width = tier;
-            height = tier;
         }
         else
         {
@@ -168,7 +167,8 @@ public static class ImageImporter
         string? compression, DecodedImage image, TextureColorSpace colorSpace, TextureUsage usage, SamplerKind sampler)
     {
         bool srgb = colorSpace == TextureColorSpace.Srgb;
-        bool large = usage == TextureUsage.Wrap && !sampler.IsNearest() && MipmapGenerator.ChooseSizeTier(image.Width, image.Height) > 256;
+        var (width, height) = MipmapGenerator.ChooseSize(image.Width, image.Height);
+        bool large = usage == TextureUsage.Wrap && !sampler.IsNearest() && Math.Max(width, height) > 256;
         return compression switch
         {
             null when large => srgb ? GpuTextureFormat.Bc7RgbaUnormSrgb : GpuTextureFormat.Bc7RgbaUnorm,

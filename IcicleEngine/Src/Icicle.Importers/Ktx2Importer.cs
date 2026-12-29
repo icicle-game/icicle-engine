@@ -8,12 +8,12 @@ namespace Icicle.Importers;
 
 /// <summary>
 /// Pure managed KTX2 v2.0 importer (<c>icicle.ktx2</c>) producing <see cref="BakedTexture"/>
-/// assets with a zero-transcode fast path for complete SizeTier mip chains.
+/// assets with a zero-transcode fast path for complete mip chains whose sides are powers of two.
 /// </summary>
 public static class Ktx2Importer
 {
     public const string Id = "icicle.ktx2";
-    public const int Version = 2;
+    public const int Version = 3;
 
     private static JsonObject BuildSettingsSchema()
     {
@@ -53,8 +53,6 @@ public static class Ktx2Importer
         settingsSchema: BuildSettingsSchema(),
         defaults: BuildDefaults());
 
-    private static bool IsWrapTierSize(int size) => size is 256 or 512 or 1024 or 2048;
-
     private static async Task<IReadOnlyDictionary<string, byte[]>> ImportAsync(ImportContext ctx)
     {
         float pixelsPerUnit = ImporterSettings.PixelsPerUnit(ctx);
@@ -81,10 +79,9 @@ public static class Ktx2Importer
 
         if (usage == TextureUsage.Wrap)
         {
-            int fullMips = BitOperations.Log2((uint)ktx.Width) + 1;
-            if (ktx.Width == ktx.Height && IsWrapTierSize(ktx.Width) && ktx.Levels.Count == fullMips)
+            int fullMips = BitOperations.Log2((uint)Math.Max(ktx.Width, ktx.Height)) + 1;
+            if (MipmapGenerator.ChooseSize(ktx.Width, ktx.Height) == (ktx.Width, ktx.Height) && ktx.Levels.Count == fullMips)
             {
-                // Fast path: square wrap SizeTier with complete mip chain passes compressed bytes zero-transcode.
                 outWidth = ktx.Width;
                 outHeight = ktx.Height;
                 outLevels = ktx.Levels;
@@ -95,20 +92,17 @@ public static class Ktx2Importer
                 byte[] rgba0 = ktx.Format.IsCompressed()
                     ? BlockTextureCodec.Decode(ktx.Levels[0], ktx.Width, ktx.Height, ktx.Format)
                     : ktx.Levels[0];
-                int tier = MipmapGenerator.ChooseSizeTier(ktx.Width, ktx.Height);
+                (outWidth, outHeight) = MipmapGenerator.ChooseSize(ktx.Width, ktx.Height);
                 bool nearest = sampler is SamplerKind.NearestRepeat or SamplerKind.NearestClamp;
                 byte[][] rgbaLevels = MipmapGenerator.GenerateMipChain(
-                    rgba0, ktx.Width, ktx.Height, tier, nearest, srgb: colorSpace == TextureColorSpace.Srgb);
+                    rgba0, ktx.Width, ktx.Height, outWidth, outHeight, nearest, srgb: colorSpace == TextureColorSpace.Srgb);
 
-                outWidth = tier;
-                outHeight = tier;
                 if (ktx.Format.IsCompressed() && BlockTextureCodec.CanEncode(ktx.Format))
                 {
                     var encodedLevels = new byte[rgbaLevels.Length][];
                     for (int i = 0; i < rgbaLevels.Length; i++)
                     {
-                        int mw = Math.Max(1, tier >> i);
-                        encodedLevels[i] = BlockTextureCodec.Encode(rgbaLevels[i], mw, mw, ktx.Format);
+                        encodedLevels[i] = BlockTextureCodec.Encode(rgbaLevels[i], Math.Max(1, outWidth >> i), Math.Max(1, outHeight >> i), ktx.Format);
                     }
                     outLevels = encodedLevels;
                     outFormat = ktx.Format;

@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using Icicle.Render.Textures;
 
 namespace Icicle.Importers;
 
@@ -9,7 +10,7 @@ namespace Icicle.Importers;
 public static class JpegCodec
 {
     private const uint MaxScans = 100;
-    private const uint MaxPixels = 100_000_000;
+    private const uint MaxPixels = PagedTexture.MaxSize * PagedTexture.MaxSize;
     private const ulong MaxVisits = 2_000_000_000;
     private const uint VisitsPerBlock = 8;
 
@@ -438,7 +439,7 @@ public static class JpegCodec
             if (Width == 0 || Height == 0)
                 throw new InvalidDataException("its frame header has no size");
             if ((ulong)Width * Height > MaxPixels)
-                throw new InvalidDataException("it has more than 100 million pixels");
+                throw new InvalidDataException($"it has more than {MaxPixels} pixels");
             if (n is not (1 or 3 or 4))
                 throw new InvalidDataException($"it has {n} color components; only 1, 3 and 4 are supported");
             if (end - at - 6 < (int)(n * 3))

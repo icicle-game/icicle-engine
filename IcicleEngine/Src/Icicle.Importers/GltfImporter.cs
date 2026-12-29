@@ -22,7 +22,7 @@ namespace Icicle.Importers;
 public static partial class GltfImporter
 {
     public const string Id = "icicle.gltf";
-    public const int Version = 18;
+    public const int Version = 19;
     public const int MaxMorphTargets = 128;
 
     // Path ids grow with name length times depth; this bounds their memory and the Scene file they are written to.
