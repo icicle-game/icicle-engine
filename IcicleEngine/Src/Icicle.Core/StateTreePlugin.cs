@@ -1,0 +1,221 @@
+using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
+using Icicle.Core.Protocol;
+
+namespace Icicle.Core;
+
+/// <summary>Runs the <see cref="StateTree"/> of every Entity that has one: a Game that uses them requires this Plugin.</summary>
+public static class StateTreePlugin
+{
+    public const string StepSystemId = "icicle.stateTree.step";
+
+    /// <summary>
+    /// <c>state</c> and <c>seconds</c> are where the tree is: the innermost active state and how long each active one, outermost first,
+    /// has been so. They are kept in a Scene and count for the World Hash.
+    /// </summary>
+    public static ComponentDefinition Component { get; } = ComponentDefinition.Define(
+        "icicle.StateTree",
+        ComponentSchema.Create(
+            ("tree", FieldSchema.AssetRef(StateTree.KindId)),
+            ("enabled", FieldSchema.Bool.Default(true)),
+            ("state", FieldSchema.U32),
+            ("seconds", FieldSchema.Array(FieldSchema.F32, StateTree.MaxDepth))));
+
+    /// <summary>Something that happened to an Entity, for its tree to act on. One that no transition waits for now is forgotten.</summary>
+    public static MessageDefinition Event { get; } = MessageDefinition.Define(
+        "icicle.StateTreeEvent", ComponentSchema.Create(("entity", FieldSchema.EntityRef), ("name", FieldSchema.FixedString(32))));
+
+    private static readonly ObjectResourceDefinition<StateTreeRunner> Runner =
+        ResourceDefinition.DefineObject<StateTreeRunner>("icicle.StateTrees", state: false);
+
+    private static readonly SystemDefinition Step = SystemDefinition.Define(
+        StepSystemId,
+        on: CoreSchedules.Update,
+        edit: EditPolicy.Skip,
+        paramsMap: new()
+        {
+            ["world"] = SystemParam.World(),
+            ["time"] = SystemParam.Res(CoreResources.Time),
+            ["events"] = SystemParam.ReadMessages(Event),
+        },
+        run: static ctx => ctx.World.GetObjectResource(Runner)!.Step(ctx.World, ctx.Resource<TimeData>("time"), ctx.MessagesReader("events")));
+
+    private static readonly InspectionMethodDefinition StateMethod = InspectionMethodDefinition.DefineSync(
+        "ai.state_tree",
+        "Tells which states of an Entity's State Tree are active, outermost first and for how many seconds, and its last transitions with what caused them.",
+        InspectionEffect.Read,
+        JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["entity"] = ValueCodec.EntityRefSchema }, ["entity"]),
+        JsonSchemaValidator.OpenObjectSchema(),
+        static (p, ctx) =>
+        {
+            var world = ctx.App.World;
+            var entity = p.Entity(world, "entity");
+            var runner = world.GetObjectResource(Runner)!;
+            var (plan, leaf, seconds) = StateTreeRunner.Read(world, entity)
+                ?? throw new IcicleError(IcicleErrorCodes.BadState, $"Entity {entity} has no {Component.Id}.", path: "entity");
+            return new JsonObject
+            {
+                ["tree"] = plan?.Reference,
+                ["active"] = new JsonArray([.. (leaf < 0 ? [] : plan!.States[leaf].Path).Select((state, i) => (JsonNode)new JsonObject
+                {
+                    ["name"] = plan!.States[state].Source.Name,
+                    ["seconds"] = Math.Round(seconds[i], 3),
+                })]),
+                ["recent"] = new JsonArray([.. runner.Recent(entity).Select(static t => (JsonNode)new JsonObject
+                {
+                    ["step"] = t.Step, ["from"] = t.From, ["to"] = t.To, ["why"] = t.Why,
+                })]),
+            };
+        });
+
+    private static readonly InspectionMethodDefinition SendMethod = InspectionMethodDefinition.DefineSync(
+        "ai.send_event",
+        "Sends an event to an Entity's State Tree, which acts on it in the next Step.",
+        InspectionEffect.Control,
+        JsonSchemaValidator.ObjectSchema(
+            new Dictionary<string, JsonObject> { ["entity"] = ValueCodec.EntityRefSchema, ["event"] = JsonSchemaValidator.StringSchema() }, ["entity", "event"]),
+        JsonSchemaValidator.OpenObjectSchema(),
+        static (p, ctx) =>
+        {
+            var world = ctx.App.World;
+            world.Messages.Write(Event, new Dictionary<string, object?> { ["entity"] = p.Entity(world, "entity"), ["name"] = p.String("event") });
+            return new JsonObject();
+        });
+
+    public static PluginDefinition Instance { get; } = new(
+        "icicle.stateTree",
+        requires: [TransformPlugin.Instance],
+        register: [StateTree.Kind, Component, Event, Runner, Step, StateMethod, SendMethod],
+        startSync: static (ctx, _) => ctx.World.InsertObjectResource(Runner, new StateTreeRunner()));
+
+    /// <summary>The names of the active states of <paramref name="entity"/>, outermost first; none before its tree has started.</summary>
+    public static IReadOnlyList<string> ActiveStates(World world, Entity entity) =>
+        StateTreeRunner.Read(world, entity) is var (plan, leaf, _) && leaf >= 0 ? [.. plan!.States[leaf].Path.Select(s => plan.States[s].Source.Name)] : [];
+}
+
+/// <summary>A change of state that happened. <paramref name="From"/> is null for the start.</summary>
+internal readonly record struct StateTreeTrace(Entity Entity, uint Step, string? From, string To, string Why);
+
+internal sealed class StateTreeRunner
+{
+    /// <summary>More than a tree that makes sense takes in one Step.</summary>
+    private const int MaxTransitions = 16;
+    private const int MaxTraces = 256;
+
+    private static readonly ColumnField<uint> TreeField = StateTreePlugin.Component.Schema.Column<uint>("tree");
+    private static readonly ColumnField<bool> EnabledField = StateTreePlugin.Component.Schema.Column<bool>("enabled");
+    private static readonly ColumnField<uint> StateField = StateTreePlugin.Component.Schema.Column<uint>("state");
+    private static readonly int SecondsAt = StateTreePlugin.Component.Schema.UnmaskedOffset("seconds");
+
+    private readonly Dictionary<Entity, List<string>> _events = [];
+    private readonly List<(Entity Entity, StateTreePlan Plan)> _moving = [];
+    private readonly Queue<StateTreeTrace> _traces = new(MaxTraces);
+
+    private static Span<float> SecondsOf(ColumnView column, int row) => column.Floats.Slice(row * column.StrideWords + SecondsAt, StateTree.MaxDepth);
+
+    /// <summary>Null for an Entity without a tree. The plan is null while its Asset is not loaded, and the leaf is -1 before it starts.</summary>
+    public static (StateTreePlan? Plan, int Leaf, float[] Seconds)? Read(World world, Entity entity)
+    {
+        if (!world.TryLocate(entity, out var archetype, out var chunk, out var row) || !archetype.TryGetSlot(StateTreePlugin.Component, out var slot)) return null;
+        var column = chunk.GetColumn(slot);
+        var plan = AssetStore.Of(world)?.GetData<StateTree>(column.Get(TreeField, row))?.Plan;
+        return (plan, plan?.IndexOf(column.Get(StateField, row)) ?? -1, SecondsOf(column, row).ToArray());
+    }
+
+    public IEnumerable<StateTreeTrace> Recent(Entity entity) => _traces.Where(t => t.Entity == entity);
+
+    public void Step(World world, TimeData time, MessageReader events)
+    {
+        _events.Clear();
+        foreach (var record in events.Read())
+        {
+            ref var of = ref CollectionsMarshal.GetValueRefOrAddDefault(_events, (Entity)record["entity"]!, out _);
+            (of ??= []).Add((string)record["name"]!);
+        }
+
+        // Most stay where they are, so only those that do not are taken out of their rows.
+        var assets = AssetStore.Of(world)!;
+        _moving.Clear();
+        world.Query(new QuerySpec([QueryTerm.Write(StateTreePlugin.Component)])).ForEachChunk((chunk, from, to) =>
+        {
+            if (!chunk.TryGetColumn(StateTreePlugin.Component, out var column)) return;
+            var entities = chunk.Entities;
+            for (var row = from; row < to; row++)
+            {
+                if (!column.Get(EnabledField, row) || assets.GetData<StateTree>(column.Get(TreeField, row))?.Plan is not { } plan) continue;
+                var leaf = plan.IndexOf(column.Get(StateField, row));
+                if (leaf >= 0)
+                {
+                    var seconds = SecondsOf(column, row);
+                    for (var i = 0; i < plan.States[leaf].Path.Length; i++) seconds[i] += time.Dt;
+                    if (!plan.Next(world, entities[row], leaf, seconds, _events.GetValueOrDefault(entities[row]), out _, out _, out _)) continue;
+                }
+                _moving.Add((entities[row], plan));
+            }
+        });
+        foreach (var (entity, plan) in _moving) Move(world, entity, plan, time.Frame);
+    }
+
+    private void Move(World world, Entity entity, StateTreePlan plan, uint step)
+    {
+        var (_, first, seconds) = Read(world, entity)!.Value;
+        var events = _events.GetValueOrDefault(entity);
+        var before = first < 0 ? [] : plan.States[first].Path;
+        var kept = before.Length;
+        var leaf = first;
+        if (leaf < 0)
+        {
+            leaf = plan.Select(world, entity, -1, 0);
+            // Nothing can be entered yet.
+            if (leaf < 0) return;
+            seconds.AsSpan().Clear();
+            Trace(null, leaf, "it started");
+        }
+        for (var n = 0; plan.Next(world, entity, leaf, seconds, events, out var taken, out var to, out var stay); n++)
+        {
+            if (n == MaxTransitions)
+            {
+                throw new InvalidOperationException(
+                    $"The State Tree of Entity {entity} does not settle: after {MaxTransitions} transitions in one Step it goes from \"{Name(leaf)}\" to \"{Name(to)}\".");
+            }
+            if (taken.Source.On is { } used) events!.Remove(used);
+            Trace(Name(leaf), to, taken.Source.Why);
+            kept = Math.Min(kept, stay);
+            seconds.AsSpan(stay).Clear();
+            leaf = to;
+        }
+
+        var after = plan.States[leaf].Path;
+        var entered = after.AsSpan(kept).ToArray();
+        for (var i = before.Length - 1; i >= kept; i--)
+        {
+            foreach (var (component, _) in plan.States[before[i]].Components.Reverse())
+            {
+                if (!entered.Any(s => plan.States[s].Components.Any(c => c.Component == component))) world.Remove(entity, component);
+            }
+        }
+        foreach (var state in entered)
+        {
+            foreach (var (component, value) in plan.States[state].Components) world.Insert(entity, component, value);
+            foreach (var (component, fields) in plan.States[state].Set)
+            {
+                if (!world.LocateOrThrow(entity).Archetype.Has(component))
+                    throw new InvalidOperationException($"State \"{Name(state)}\" sets {component.Id}, which Entity {entity} does not have.");
+                world.Insert(entity, component, fields);
+            }
+        }
+
+        var (archetype, chunk, row) = world.LocateOrThrow(entity);
+        var column = chunk.GetColumn(archetype.GetSlot(StateTreePlugin.Component));
+        column.Set(StateField, row, plan.States[leaf].Id);
+        seconds.CopyTo(SecondsOf(column, row));
+
+        string Name(int state) => plan.States[state].Source.Name;
+
+        void Trace(string? from, int to, string why)
+        {
+            if (_traces.Count == MaxTraces) _traces.Dequeue();
+            _traces.Enqueue(new StateTreeTrace(entity, step, from, Name(to), why));
+        }
+    }
+}

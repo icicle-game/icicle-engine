@@ -231,6 +231,7 @@ public static partial class RegistryRules
         "lightmap",
         "particles",
         "physics",
+        "ai",
         "nav",
         "volume",
         "audio",
