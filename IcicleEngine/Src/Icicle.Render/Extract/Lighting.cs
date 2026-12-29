@@ -124,7 +124,11 @@ public static class LightingComponents
             ("ssrEnabled", FieldSchema.U32.Default(0u)),
             ("ssrIntensity", FieldSchema.F32.Default(1f).Bounds(0, 1).Animatable()),
             ("ssrMaxRoughness", FieldSchema.F32.Default(0.6f).Bounds(0, 1).Animatable()),
-            ("ssrThickness", FieldSchema.F32.Default(0.25f).Bounds(0.001, 10))),
+            ("ssrThickness", FieldSchema.F32.Default(0.25f).Bounds(0.001, 10)),
+            ("dofEnabled", FieldSchema.U32.Default(0u)),
+            ("dofFocusDistance", FieldSchema.F32.Default(10f).Bounds(0.01, 100000).Animatable()),
+            ("dofAperture", FieldSchema.F32.Default(2.8f).Bounds(0.5, 64).Animatable()),
+            ("dofBlurScale", FieldSchema.F32.Default(1f).Bounds(0, 16).Animatable())),
         requires: [VisibilityComponents.InheritedVisibility]);
 
     public static ComponentDefinition ReflectionProbe { get; } = ComponentDefinition.Define(

@@ -941,6 +941,12 @@ public static partial class RenderPlugin
                     ctx.Session,
                     SceneLightingResources.FromWorld(ctx.World),
                     () => ctx.World.GetObjectResource<Renderer>(Renderer.Resource))),
+            RenderFeatureEntry.Define(
+                DepthOfField.FeatureId,
+                static ctx => DepthOfField.Create(
+                    ctx.Session,
+                    SceneLightingResources.FromWorld(ctx.World),
+                    viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit)),
             RenderFeatureEntry.Define(CompositeFeature.FeatureId, static ctx => CompositeFeature.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
             SetWindowSizeMethod,
             ScreenOverlay.SetScreenLayoutMethod,

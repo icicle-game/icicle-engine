@@ -31,6 +31,7 @@ public sealed class ForwardPlusRenderer : IDisposable
             "icicle.sky",
             "icicle.motion_vectors",
             "icicle.transparent",
+            "icicle.dof",
             "icicle.upscale",
             "icicle.tonemap",
             "icicle.view_mode",

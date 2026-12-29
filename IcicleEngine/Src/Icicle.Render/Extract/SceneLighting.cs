@@ -156,6 +156,10 @@ public sealed record PostProcessSettings() : SettingsRow(LightingComponents.Post
     private static readonly ColumnField<float> SsrIntensityField = LightingComponents.PostProcess.Schema.Column<float>("ssrIntensity");
     private static readonly ColumnField<float> SsrMaxRoughnessField = LightingComponents.PostProcess.Schema.Column<float>("ssrMaxRoughness");
     private static readonly ColumnField<float> SsrThicknessField = LightingComponents.PostProcess.Schema.Column<float>("ssrThickness");
+    private static readonly ColumnField<uint> DofEnabledField = LightingComponents.PostProcess.Schema.Column<uint>("dofEnabled");
+    private static readonly ColumnField<float> DofFocusDistanceField = LightingComponents.PostProcess.Schema.Column<float>("dofFocusDistance");
+    private static readonly ColumnField<float> DofApertureField = LightingComponents.PostProcess.Schema.Column<float>("dofAperture");
+    private static readonly ColumnField<float> DofBlurScaleField = LightingComponents.PostProcess.Schema.Column<float>("dofBlurScale");
 
     public TonemapOperator Tonemap { get => (TonemapOperator)Get(TonemapField); init => Set(TonemapField, (uint)value); }
     public float Exposure { get => Get(ExposureField); init => Set(ExposureField, value); }
@@ -201,6 +205,13 @@ public sealed record PostProcessSettings() : SettingsRow(LightingComponents.Post
     public bool SsrEnabled { get => Get(SsrEnabledField) != 0u; init => Set(SsrEnabledField, value ? 1u : 0u); }
     public float SsrIntensity { get => Get(SsrIntensityField); init => Set(SsrIntensityField, value); }
     public float SsrMaxRoughness { get => Get(SsrMaxRoughnessField); init => Set(SsrMaxRoughnessField, value); }
+    public bool DofEnabled { get => Get(DofEnabledField) != 0u; init => Set(DofEnabledField, value ? 1u : 0u); }
+    /// <summary>How far away things are sharp, in meters.</summary>
+    public float DofFocusDistance { get => Get(DofFocusDistanceField); init => Set(DofFocusDistanceField, value); }
+    /// <summary>The f-number of the lens: the smaller, the wider it opens and the more it blurs.</summary>
+    public float DofAperture { get => Get(DofApertureField); init => Set(DofApertureField, value); }
+    /// <summary>How much more it blurs than a full-frame camera with the field of view of the View.</summary>
+    public float DofBlurScale { get => Get(DofBlurScaleField); init => Set(DofBlurScaleField, value); }
     public float SsrThickness { get => Get(SsrThicknessField); init => Set(SsrThicknessField, value); }
 
     /// <summary>The loaded asset of <see cref="GradeLut"/>.</summary>
