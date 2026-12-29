@@ -33,8 +33,9 @@ public static class LightingComponents
             ("color", FieldSchema.Vec3f.Color().Default(new[] { 1f, 1f, 1f }).Animatable()),
             ("intensity", FieldSchema.F32.Default(3f).Bounds(0, 1000).Animatable()),
             ("castShadows", FieldSchema.U32.Default(1u)),
-            ("shadowDistance", FieldSchema.F32.Default(100f).Bounds(1, 1000)),
-            ("shadowCascades", FieldSchema.U32.Default((uint)SunCascades.Most).Bounds(1, SunCascades.Most))),
+            ("shadowDistance", FieldSchema.F32.Default(100f).Unit("m").Bounds(1, 1000)),
+            ("shadowCascades", FieldSchema.U32.Default((uint)SunCascades.Most).Bounds(1, SunCascades.Most)),
+            ("sourceAngle", FieldSchema.F32.Default(0.0093f).Unit("rad").Bounds(0, 0.5).Animatable())),
         requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
 
     public static ComponentDefinition PointLight { get; } = ComponentDefinition.Define(
@@ -44,7 +45,8 @@ public static class LightingComponents
             ("intensity", FieldSchema.F32.Default(10f).Bounds(0, 10000).Animatable()),
             ("range", FieldSchema.F32.Default(10f).Bounds(0.01, 1000).Animatable()),
             ("castShadows", FieldSchema.U32.Default(0u)),
-            ("shadowBias", FieldSchema.F32.Default(0.002f).Bounds(0, 0.1))),
+            ("shadowBias", FieldSchema.F32.Default(0.002f).Bounds(0, 0.1)),
+            ("sourceRadius", FieldSchema.F32.Default(0f).Unit("m").Bounds(0, 10).Animatable())),
         requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
 
     public static ComponentDefinition SpotLight { get; } = ComponentDefinition.Define(
@@ -56,7 +58,8 @@ public static class LightingComponents
             ("innerAngle", FieldSchema.F32.Default(0.35f).Bounds(0, 1.55).Animatable()),
             ("outerAngle", FieldSchema.F32.Default(0.55f).Bounds(0.01, 1.56).Animatable()),
             ("castShadows", FieldSchema.U32.Default(0u)),
-            ("shadowBias", FieldSchema.F32.Default(0.002f).Bounds(0, 0.1))),
+            ("shadowBias", FieldSchema.F32.Default(0.002f).Bounds(0, 0.1)),
+            ("sourceRadius", FieldSchema.F32.Default(0f).Unit("m").Bounds(0, 10).Animatable())),
         requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
 
     public static ComponentDefinition SkyEnvironment { get; } = ComponentDefinition.Define(
@@ -168,12 +171,14 @@ public static class LightingComponents
     private static readonly ColumnField<uint> DirCastShadows = DirectionalLight.Schema.Column<uint>("castShadows");
     private static readonly ColumnField<float> DirShadowDistance = DirectionalLight.Schema.Column<float>("shadowDistance");
     private static readonly ColumnField<uint> DirShadowCascades = DirectionalLight.Schema.Column<uint>("shadowCascades");
+    private static readonly ColumnField<float> DirSourceAngle = DirectionalLight.Schema.Column<float>("sourceAngle");
 
     private static readonly ColumnField<Vector3> PointColor = PointLight.Schema.Column<Vector3>("color");
     private static readonly ColumnField<float> PointIntensity = PointLight.Schema.Column<float>("intensity");
     private static readonly ColumnField<float> PointRange = PointLight.Schema.Column<float>("range");
     private static readonly ColumnField<uint> PointCastShadows = PointLight.Schema.Column<uint>("castShadows");
     private static readonly ColumnField<float> PointShadowBias = PointLight.Schema.Column<float>("shadowBias");
+    private static readonly ColumnField<float> PointSourceRadius = PointLight.Schema.Column<float>("sourceRadius");
 
     private static readonly ColumnField<Vector3> SpotColor = SpotLight.Schema.Column<Vector3>("color");
     private static readonly ColumnField<float> SpotIntensity = SpotLight.Schema.Column<float>("intensity");
@@ -182,6 +187,7 @@ public static class LightingComponents
     private static readonly ColumnField<float> SpotOuter = SpotLight.Schema.Column<float>("outerAngle");
     private static readonly ColumnField<uint> SpotCastShadows = SpotLight.Schema.Column<uint>("castShadows");
     private static readonly ColumnField<float> SpotShadowBias = SpotLight.Schema.Column<float>("shadowBias");
+    private static readonly ColumnField<float> SpotSourceRadius = SpotLight.Schema.Column<float>("sourceRadius");
 
     private static readonly ColumnField<uint> ProbeEnvMap = ReflectionProbe.Schema.Column<uint>("envMap");
     private static readonly ColumnField<Vector3> ProbeHalfExtents = ReflectionProbe.Schema.Column<Vector3>("halfExtents");
@@ -281,9 +287,13 @@ public static class LightingComponents
                     new Vector3(m[2], m[6], m[10]),
                     dlCol.Get(DirColor, row) * dlCol.Get(DirIntensity, row),
                     dlCol.Get(DirCastShadows, row) != 0u,
-                    dlCol.Get(DirShadowDistance, row),
-                    e.Raw,
-                    (int)dlCol.Get(DirShadowCascades, row)));
+                    new SunShadowSettings
+                    {
+                        Distance = dlCol.Get(DirShadowDistance, row),
+                        Cascades = (int)dlCol.Get(DirShadowCascades, row),
+                        SourceAngle = dlCol.Get(DirSourceAngle, row),
+                    },
+                    e.Raw));
             }
         });
         world.Query(PointLightQuerySpec).ForEachChunk((chunk, from, to) =>
@@ -312,7 +322,8 @@ public static class LightingComponents
                     range,
                     plCol.Get(PointCastShadows, row) != 0u,
                     plCol.Get(PointShadowBias, row),
-                    e.Raw));
+                    e.Raw,
+                    plCol.Get(PointSourceRadius, row)));
             }
         });
         world.Query(SpotLightQuerySpec).ForEachChunk((chunk, from, to) =>
@@ -344,7 +355,8 @@ public static class LightingComponents
                     slCol.Get(SpotOuter, row),
                     slCol.Get(SpotCastShadows, row) != 0u,
                     slCol.Get(SpotShadowBias, row),
-                    e.Raw));
+                    e.Raw,
+                    slCol.Get(SpotSourceRadius, row)));
             }
         });
 
@@ -429,7 +441,7 @@ public static class LightingComponents
                 if (l.CastShadows && l.Kind != KindDirectional)
                 {
                     (shadowRequests ??= []).Add(new LocalShadowAtlas.Request(
-                        i, new LocalShadowLight(l.Kind, l.Position, l.Direction, l.Range, l.OuterAngle, l.ShadowBias)));
+                        i, new LocalShadowLight(l.Kind, l.Position, l.Direction, l.Range, l.OuterAngle, l.ShadowBias, l.SourceRadius)));
                 }
             }
             Span<uint> shadowSlots = stackalloc uint[count];
@@ -485,8 +497,7 @@ public static class LightingComponents
             LightCount = count,
             LightsNotDrawn = illumination.Lights.Count - 1 - count,
             CastShadows = sun.CastShadows,
-            ShadowDistance = sun.ShadowDistance,
-            ShadowCascades = sun.ShadowCascades,
+            SunShadow = sun.SunShadow,
             Sky = illumination.Sky,
             PostProcess = post,
             LocalShadowCasters = localCasters,

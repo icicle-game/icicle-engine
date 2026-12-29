@@ -27,9 +27,8 @@ public sealed record OpaqueGeometryOptions
     public required RenderViews Views { get; init; }
     public required IFrameInputs Frame { get; init; }
     public int ShadowMapSize { get; init; } = 2048;
-    public float ShadowDistance { get; init; } = 50f;
-    /// <summary>How many squares the sun's shadow is made of where the light does not say.</summary>
-    public int ShadowCascades { get; init; } = SunCascades.Most;
+    /// <summary>How the sun casts shadows where the scene has no Directional Light.</summary>
+    public SunShadowSettings SunShadow { get; init; } = new();
     public VirtualGeometryOptions? VirtualGeometry { get; init; }
     public IPageFeedbackSink? FeedbackSink { get; init; }
 }
@@ -184,8 +183,7 @@ public sealed class OpaqueGeometry : IDisposable
     private readonly IFrameInputs _frame;
     private readonly OpaquePath _path;
     private readonly int _shadowMapSize;
-    private readonly float _shadowDistance;
-    private readonly int _shadowCascades;
+    private readonly SunShadowSettings _defaultSunShadow;
     private readonly Dictionary<string, ShadingModelDefinition> _models = new(StringComparer.Ordinal);
     private readonly ShaderLibraries _libraries = new();
     private readonly IGpuBindGroupLayout _drawLayout;
@@ -252,8 +250,7 @@ public sealed class OpaqueGeometry : IDisposable
         _envCache = EnvMapCache.ForSession(_session, _pages, _textures);
         _path = path;
         _shadowMapSize = options.ShadowMapSize;
-        _shadowDistance = options.ShadowDistance;
-        _shadowCascades = options.ShadowCascades;
+        _defaultSunShadow = options.SunShadow;
 
         _models[BuiltInShadingModels.PositionOnly.Id] = BuiltInShadingModels.PositionOnly;
         foreach (var m in options.Models) _models[m.Id] = m;
@@ -703,10 +700,10 @@ public sealed class OpaqueGeometry : IDisposable
         _basesDirty = false;
     }
 
-    private int ShadowCascades => Math.Clamp(_frame.ShadowCascades ?? _shadowCascades, 1, SunCascades.Most);
+    private int ShadowCascades => Math.Clamp((_frame.SunShadow ?? _defaultSunShadow).Cascades, 1, SunCascades.Most);
 
     private ViewMatrices MatricesOf(CameraView view) =>
-        ViewUniform.ComputeMatrices(view, _frame.Lighting.SunDirection, _frame.ShadowDistance ?? _shadowDistance, ShadowCascades, _shadowMapSize);
+        ViewUniform.ComputeMatrices(view, _frame.Lighting.SunDirection, _frame.SunShadow ?? _defaultSunShadow, _shadowMapSize);
 
     private void SetupCull(IGraphBuilder graph, ViewContext context)
     {

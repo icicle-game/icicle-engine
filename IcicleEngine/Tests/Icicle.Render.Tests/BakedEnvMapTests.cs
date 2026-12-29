@@ -289,7 +289,7 @@ public sealed class BakedEnvMapTests
             Projection = (float[])ViewMath.Identity4x4.Clone(),
             Transform = (float[])ViewMath.Identity3x4.Clone(),
         };
-        var mats = ViewUniform.ComputeMatrices(view, [0f, 1f, 0f], 50f, 4, 512);
+        var mats = ViewUniform.ComputeMatrices(view, [0f, 1f, 0f], new(), 512);
 
         var defBytes = ViewUniform.Pack(view, mats, Lighting.Default, ViewMode.Lit, 0f);
         Assert.Equal(ViewUniform.Bytes, defBytes.Length);

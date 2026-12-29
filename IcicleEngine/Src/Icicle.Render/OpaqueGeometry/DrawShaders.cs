@@ -63,12 +63,13 @@ import icicle_geometry::{
   cluster_lod, cluster_lod_is_leaf, page_is_resident, no_page_base,
 };
 import icicle_instance_pool::{Instance, instance_deformed};
-import icicle_view::{View, cascade_shadow};
+import icicle_view::{View, ShadowPlace, soft_cascade_shadow, lamp_shadow};
 import icicle::shading::{SurfaceInput, LightSample, light_directional, light_point};
 import icicle::light::{GpuLight, LightBuffer, light_kind, arriving};
 import icicle::frame::set_time;
 
 {{LocalShadowAtlas.Wesl}}
+{{LocalShadowAtlas.SoftWesl}}
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(2) var<storage, read> instances: array<Instance>;
 @group(0) @binding(4) var<storage, read> visible: array<vec2u>;
@@ -78,6 +79,7 @@ import icicle::frame::set_time;
 @group(2) @binding(1) var shadow_sampler: sampler_comparison;
 @group(2) @binding(2) var<storage, read> scene_lights: LightBuffer;
 @group(2) @binding(3) var<uniform> local_shadows: LocalShadowUniforms;
+@group(2) @binding(4) var shadow_nearest: sampler;
 
 @if(icicle_tier_t0) fn first_visible() -> u32 { return bucket.x; }
 @if(!icicle_tier_t0) fn first_visible() -> u32 { return 0u; }
@@ -174,7 +176,7 @@ fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
 }
 
 fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
-  return cascade_shadow(view, shadow_map, shadow_sampler, world, n);
+  return soft_cascade_shadow(view, shadow_map, shadow_sampler, shadow_nearest, world, n);
 }
 
 fn eval_dynamic_light(idx: u32, world_pos: vec3f, normal: vec3f) -> LightSample {
@@ -183,7 +185,7 @@ fn eval_dynamic_light(idx: u32, world_pos: vec3f, normal: vec3f) -> LightSample 
   let l = arriving(gl, world_pos);
   var shadow = 1.0;
   if (kind != light_directional && any(l.color > vec3f(0.0))) {
-    shadow = local_shadow(gl, kind, world_pos, normal, l.toward, l.distance);
+    shadow = soft_local_shadow(gl, kind, world_pos, normal, l.toward, l.distance);
   }
   return LightSample(l.toward, l.color, shadow, kind);
 }

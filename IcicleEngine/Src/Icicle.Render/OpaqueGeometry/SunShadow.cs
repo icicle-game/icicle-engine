@@ -3,7 +3,7 @@ using Icicle.Render.Extract;
 
 namespace Icicle.Render.OpaqueGeometry;
 
-/// <summary><c>@group(2)</c> bind group carrying the Reversed-Z shadow map array (the squares of the sun from the finest on, then the local atlas), comparison sampler, dynamic lights, and local shadow uniforms.</summary>
+/// <summary><c>@group(2)</c> bind group carrying the Reversed-Z shadow map array (the squares of the sun from the finest on, then the local atlas), comparison sampler, dynamic lights, local shadow uniforms, and a sampler that reads the map as it is.</summary>
 public sealed class SunShadow : IDisposable
 {
     private static readonly SharedKey<IGpuBuffer> FallbackLightsKey = new(static s =>
@@ -20,6 +20,7 @@ public sealed class SunShadow : IDisposable
 
     private readonly IGpuDevice _device;
     private readonly IGpuSampler _sampler;
+    private readonly IGpuSampler _nearest;
     private readonly IGpuBuffer _fallbackLights;
     private readonly IGpuBuffer _fallbackLocalShadows;
 
@@ -30,6 +31,7 @@ public sealed class SunShadow : IDisposable
     {
         _device = session.Device;
         _sampler = CreateShadowSampler(session);
+        _nearest = _device.CreateSampler(new GpuSamplerDescriptor { Label = "icicle.shadowNearest" });
         _fallbackLights = session.Shared(FallbackLightsKey);
         _fallbackLocalShadows = LocalShadowAtlas.EmptyUniforms(session);
         Layout = _device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
@@ -41,6 +43,7 @@ public sealed class SunShadow : IDisposable
                 new() { Binding = 1, Visibility = visibility, Sampler = new GpuSamplerBindingLayout { Type = GpuSamplerBindingType.Comparison } },
                 new() { Binding = 2, Visibility = visibility, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.ReadOnlyStorage } },
                 new() { Binding = 3, Visibility = visibility, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.Uniform } },
+                new() { Binding = 4, Visibility = visibility, Sampler = new GpuSamplerBindingLayout { Type = GpuSamplerBindingType.NonFiltering } },
             ],
         });
     }
@@ -68,12 +71,14 @@ public sealed class SunShadow : IDisposable
                 GpuBindGroupEntry.FromSampler(1, _sampler),
                 GpuBindGroupEntry.FromBuffer(2, lights is { } lb ? resources.Buffer(lb) : _fallbackLights),
                 GpuBindGroupEntry.FromBuffer(3, localShadows is { } ls ? resources.Buffer(ls) : _fallbackLocalShadows),
+                GpuBindGroupEntry.FromSampler(4, _nearest),
             ],
         }));
 
     public void Dispose()
     {
         _sampler.Dispose();
+        _nearest.Dispose();
         Layout.Dispose();
     }
 }

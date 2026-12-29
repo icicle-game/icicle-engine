@@ -17,7 +17,7 @@ public sealed class SunCascadesTests
         return [x.X, y.X, z.X, at.X, x.Y, y.Y, z.Y, at.Y, x.Z, y.Z, z.Z, at.Z];
     }
 
-    private static SunCascades Fit(Vector3 eye, Quaternion look, int count = 4) => SunCascades.Fit(Placed(eye, look), Lens, ToSun, 100f, count, Size);
+    private static SunCascades Fit(Vector3 eye, Quaternion look, int count = 4) => SunCascades.Fit(Placed(eye, look), Lens, ToSun, new() { Cascades = count }, Size);
 
     [Theory]
     [InlineData(1)]

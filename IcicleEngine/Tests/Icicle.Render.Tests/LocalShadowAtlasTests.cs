@@ -47,8 +47,8 @@ public sealed class LocalShadowAtlasTests
     public void Layout_WritesTheHeaderAndEachTileRectIntoTheUniformBlock()
     {
         Assert.Equal(64, LocalShadowAtlas.MaxTiles);
-        // WGSL LocalShadowUniforms: info vec4f, then 64 x (clip_from_world mat4x4f + atlas_rect vec4f).
-        Assert.Equal(16 + 64 * 80, LocalShadowAtlas.UniformBytes);
+        // WGSL LocalShadowUniforms: info vec4f, then 64 x (clip_from_world mat4x4f + atlas_rect vec4f + depth_shift, softness and padding).
+        Assert.Equal(16 + 64 * 96, LocalShadowAtlas.UniformBytes);
 
         var (count, uniforms, tiles) = Layout(
             Point(0, new Vector3(1f, 2f, 3f), 10f),
@@ -60,9 +60,11 @@ public sealed class LocalShadowAtlasTests
         Assert.Equal(7, tiles.Count);
         var spot = tiles[6];
         Assert.Equal((6, 1, 1024u, 512u, 512u), (spot.Index, spot.Caster, spot.X, spot.Y, spot.Size));
-        Assert.Equal(spot.ClipFromWorld, uniforms[124..140]);
-        Assert.Equal([0.5f, 0.25f, 0.25f, 0.25f], uniforms[140..144]);
-        Assert.All(uniforms[144..], static f => Assert.Equal(0f, f));
+        Assert.Equal(spot.ClipFromWorld, uniforms[148..164]);
+        Assert.Equal([0.5f, 0.25f, 0.25f, 0.25f], uniforms[164..168]);
+        // Its near plane is 7.5 cm from it. It is not a soft light.
+        Assert.Equal([0.075f / 14.925f, 0f], uniforms[168..170]);
+        Assert.All(uniforms[170..], static f => Assert.Equal(0f, f));
     }
 
     [Fact]

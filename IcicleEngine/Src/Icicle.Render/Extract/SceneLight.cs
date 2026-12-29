@@ -87,13 +87,13 @@ fn arriving(gl: GpuLight, p: vec3f) -> ArrivingLight {
     public float CosOuter { get; private init; }
     public float OuterAngle { get; private init; }
     public bool CastShadows { get; private init; }
-    /// <summary>How far a Directional Light casts shadows; null leaves it to the shadow cascades.</summary>
-    public float? ShadowDistance { get; private init; }
-    /// <summary>How many squares the shadow of a Directional Light is made of; null leaves it to the renderer.</summary>
-    public int? ShadowCascades { get; private init; }
+    /// <summary>How a Directional Light casts shadows; null leaves it to the renderer.</summary>
+    public SunShadowSettings? SunShadow { get; private init; }
+    /// <summary>The size of a Point or Spot Light's lamp, in meters; 0 makes its shadows hard.</summary>
+    public float SourceRadius { get; private init; }
     public float ShadowBias { get; private init; }
 
-    public static SceneLight Directional(Vector3 toward, Vector3 color, bool castShadows = true, float? shadowDistance = null, ulong entity = 0, int? shadowCascades = null) => new()
+    public static SceneLight Directional(Vector3 toward, Vector3 color, bool castShadows = true, SunShadowSettings? sunShadow = null, ulong entity = 0) => new()
     {
         Entity = entity,
         Kind = LightingComponents.KindDirectional,
@@ -102,11 +102,10 @@ fn arriving(gl: GpuLight, p: vec3f) -> ArrivingLight {
         CosInner = 1f,
         CosOuter = 1f,
         CastShadows = castShadows,
-        ShadowDistance = shadowDistance,
-        ShadowCascades = shadowCascades,
+        SunShadow = sunShadow,
     };
 
-    public static SceneLight Point(Vector3 position, Vector3 color, float range, bool castShadows = false, float shadowBias = 0f, ulong entity = 0) => new()
+    public static SceneLight Point(Vector3 position, Vector3 color, float range, bool castShadows = false, float shadowBias = 0f, ulong entity = 0, float sourceRadius = 0f) => new()
     {
         Entity = entity,
         Kind = LightingComponents.KindPoint,
@@ -118,11 +117,12 @@ fn arriving(gl: GpuLight, p: vec3f) -> ArrivingLight {
         CosOuter = 1f,
         CastShadows = castShadows,
         ShadowBias = MathF.Max(0f, shadowBias),
+        SourceRadius = MathF.Max(0f, sourceRadius),
     };
 
     public static SceneLight Spot(
         Vector3 position, Vector3 direction, Vector3 color, float range, float innerAngle, float outerAngle,
-        bool castShadows = false, float shadowBias = 0f, ulong entity = 0)
+        bool castShadows = false, float shadowBias = 0f, ulong entity = 0, float sourceRadius = 0f)
     {
         var inner = MathF.Min(innerAngle, outerAngle);
         var outer = MathF.Max(outerAngle, inner + 1e-4f);
@@ -139,6 +139,7 @@ fn arriving(gl: GpuLight, p: vec3f) -> ArrivingLight {
             OuterAngle = outer,
             CastShadows = castShadows,
             ShadowBias = MathF.Max(0f, shadowBias),
+            SourceRadius = MathF.Max(0f, sourceRadius),
         };
     }
 

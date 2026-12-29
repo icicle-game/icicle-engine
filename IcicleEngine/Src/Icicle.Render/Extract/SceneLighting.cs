@@ -1,6 +1,7 @@
 using System.Numerics;
 using Icicle.Core;
 using Icicle.Render.Gi;
+using Icicle.Render.OpaqueGeometry;
 
 namespace Icicle.Render.Extract;
 
@@ -11,7 +12,8 @@ public readonly record struct LocalShadowLight(
     Vector3 Direction,
     float Range,
     float OuterAngle,
-    float ShadowBias);
+    float ShadowBias,
+    float SourceRadius = 0f);
 
 /// <summary>Local PointLight (6 cube-face tiles) or SpotLight (1 tile) shadow caster with its allocated atlas tile span.</summary>
 public readonly record struct LocalShadowCaster(LocalShadowLight Light, int TileBase, int TileCount);
@@ -192,8 +194,8 @@ public sealed record ExtractedLightingData
     /// <summary>How many lights of the Scene are past the limit and left out of <see cref="Lights"/>.</summary>
     public int LightsNotDrawn { get; init; }
     public bool CastShadows { get; init; } = true;
-    public float? ShadowDistance { get; init; }
-    public int? ShadowCascades { get; init; }
+    /// <summary>Null without a Directional Light.</summary>
+    public SunShadowSettings? SunShadow { get; init; }
     public SkySettings? Sky { get; init; }
     public PostProcessSettings? PostProcess { get; init; }
     public IReadOnlyList<LocalShadowCaster> LocalShadowCasters { get; init; } = [];
@@ -212,8 +214,7 @@ public interface IFrameInputs
     float DeltaTime => 0f;
     byte[]? Lights { get; }
     bool CastShadows { get; }
-    float? ShadowDistance { get; }
-    int? ShadowCascades => null;
+    SunShadowSettings? SunShadow { get; }
     SkySettings? Sky { get; }
     PostProcessSettings? PostProcess { get; }
     IReadOnlyList<LocalShadowCaster> LocalShadowCasters => [];
@@ -230,8 +231,7 @@ public sealed class StaticFrameInputs : IFrameInputs
     public float DeltaTime { get; set; }
     public byte[]? Lights { get; set; }
     public bool CastShadows { get; set; } = true;
-    public float? ShadowDistance { get; set; }
-    public int? ShadowCascades { get; set; }
+    public SunShadowSettings? SunShadow { get; set; }
     public SkySettings? Sky { get; set; }
     public PostProcessSettings? PostProcess { get; set; }
     public IReadOnlyList<LocalShadowCaster> LocalShadowCasters { get; set; } = [];
@@ -270,8 +270,7 @@ public static class SceneLightingResources
 
         public byte[]? Lights => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.Lights;
         public bool CastShadows => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.CastShadows ?? true;
-        public float? ShadowDistance => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.ShadowDistance;
-        public int? ShadowCascades => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.ShadowCascades;
+        public SunShadowSettings? SunShadow => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.SunShadow;
         public SkySettings? Sky => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.Sky;
         public PostProcessSettings? PostProcess => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.PostProcess;
         public IReadOnlyList<LocalShadowCaster> LocalShadowCasters =>

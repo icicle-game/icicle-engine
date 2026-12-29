@@ -1,4 +1,6 @@
 using System.Numerics;
+using Icicle.Core;
+using Icicle.Render.Extract;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
@@ -103,5 +105,127 @@ public sealed class SunShadowGpuTests
         var image = await stage.ShootAsync();
         foreach (var at in new Vector3[] { new(0f, 0f, -6f), new(-1.3f, 0f, -5f), new(1.7f, 0f, -8f) })
             Assert.True(Pixel(image, stage.At(at)).X > 140f, $"{offsetInTexels} texels: the square is {Pixel(image, stage.At(at))} at {at}.");
+    }
+
+    private static float Linear(float srgb) => MathF.Pow((srgb / 255f + 0.055f) / 1.055f, 2.4f);
+
+    /// <summary>How much of the light reaches the points from <paramref name="from"/> to <paramref name="to"/>, by the pixels along the line, between a shaded and a lit point.</summary>
+    private static List<(float At, float Reaching)> Profile(ScreenSpaceStage stage, RgbaImage image, Vector3 from, Vector3 to, Vector3 shaded, Vector3 lit)
+    {
+        var (dark, bright) = (Linear(Pixel(image, stage.At(shaded)).X), Linear(Pixel(image, stage.At(lit)).X));
+        Assert.True(bright > dark + 0.2f, $"The shaded point is {dark}, the lit one {bright}.");
+        var profile = new List<(float, float)>();
+        var last = (-1, -1);
+        for (var i = 0; i <= 1000; i++)
+        {
+            var at = stage.At(Vector3.Lerp(from, to, i / 1000f));
+            if (at == last) continue;
+            last = at;
+            profile.Add((i / 1000f * Vector3.Distance(from, to), (Linear(Pixel(image, at).X) - dark) / (bright - dark)));
+        }
+        return profile;
+    }
+
+    /// <summary>The share of a disk on one side of a straight edge that is <paramref name="at"/> radii from its center.</summary>
+    private static float DiskBeyond(float at)
+    {
+        var s = Math.Clamp(at, -1f, 1f);
+        return 0.5f + (s * MathF.Sqrt(1f - s * s) + MathF.Asin(s)) / MathF.PI;
+    }
+
+    [Theory]
+    [InlineData(ForwardPlusRenderer.PathId, 2f, 0.05f)]
+    [InlineData(ForwardPlusRenderer.PathId, 10f, 0.02f)]
+    [InlineData(VisibilityBufferRenderer.PathId, 10f, 0.02f)]
+    [InlineData(ForwardPlusRenderer.PathId, 25f, 0.01f)]
+    [InlineData(ForwardPlusRenderer.PathId, 20f, 0.0093f)]
+    public async Task TheEdgeOfAShadowIsAsWideAsTheSunMakesItThatFarFromTheThing(string path, float height, float sourceAngle)
+    {
+        await using var stage = await FieldAsync(path, ("sourceAngle", sourceAngle));
+        // Its top edge is above x = -height, so that the middle of the shadow's edge is at x = 0.
+        stage.Box("wall", new(-height - 0.5f, height / 2f, -4f), new(0.5f, height / 2f, 40f), BuiltInShadingModels.Pbr, new(0.8f));
+        // Across the light, then along the ground, which the light meets at 45 degrees.
+        var radius = MathF.Tan(sourceAngle / 2f) * height * MathF.Sqrt(2f) * MathF.Sqrt(2f);
+        stage.LookFrom(new(0f, 4f * radius + 0.3f, -3.99f), new(0f, 0f, -4f));
+        var image = await stage.ShootAsync();
+        var profile = Profile(stage, image, new(-2f * radius, 0f, -4f), new(2f * radius, 0f, -4f), new(-2.2f * radius, 0f, -4f), new(2.2f * radius, 0f, -4f));
+        Assert.True(profile.Count > 100);
+        for (var i = 0; i < profile.Count; i++)
+        {
+            var (at, reaching) = profile[i];
+            var expected = DiskBeyond((at - 2f * radius) / radius);
+            Assert.True(MathF.Abs(reaching - expected) < 0.1f, $"{at - 2f * radius} m from the middle of an edge {radius} m wide {reaching} of the light arrives, not {expected}.");
+            if (i > 0) Assert.True(MathF.Abs(reaching - profile[i - 1].Reaching) < 0.05f, $"The light jumps from {profile[i - 1].Reaching} to {reaching} at {at}.");
+        }
+        // Along the edge nothing changes.
+        foreach (var x in new[] { -0.6f, 0f, 0.6f })
+        {
+            var along = Profile(stage, image, new(x * radius, 0f, -4f - 2f * radius), new(x * radius, 0f, -4f + 2f * radius), new(-2.2f * radius, 0f, -4f), new(2.2f * radius, 0f, -4f));
+            Assert.True(along.Max(p => p.Reaching) - along.Min(p => p.Reaching) < 0.05f, $"At {x} the light along the edge is from {along.Min(p => p.Reaching)} to {along.Max(p => p.Reaching)}.");
+        }
+    }
+
+    [Fact]
+    public async Task ThinThingsCastEvenShadowsAndNoneAtAllHighUp()
+    {
+        await using var stage = await FieldAsync(ForwardPlusRenderer.PathId);
+        // Rods along Z, 2 cm wide. The sun's disk seems 1.9 cm wide from 2 m away, and 9 cm from 10 m.
+        stage.Box("rod", new(-1.4f, 1.4f, -4f), new(0.01f, 0.01f, 3f), BuiltInShadingModels.Pbr, new(0.8f));
+        stage.Box("high rod", new(-9.8f, 10f, -4f), new(0.01f, 0.01f, 3f), BuiltInShadingModels.Pbr, new(0.8f));
+        stage.LookFrom(new(0.1f, 0.5f, -3.99f), new(0.1f, 0f, -4f));
+        var image = await stage.ShootAsync();
+        (Vector3 Shaded, Vector3 Lit) ends = (new(0f, 0f, -4f), new(-0.1f, 0f, -4f));
+        var low = Profile(stage, image, new(0f, 0f, -4.2f), new(0f, 0f, -3.8f), ends.Shaded, ends.Lit);
+        Assert.True(low.All(p => p.Reaching is > -0.15f and < 0.15f), $"Under the low rod the light is from {low.Min(p => p.Reaching)} to {low.Max(p => p.Reaching)}.");
+        var high = Profile(stage, image, new(0.2f, 0f, -4.2f), new(0.2f, 0f, -3.8f), ends.Shaded, ends.Lit);
+        Assert.True(high.Max(p => p.Reaching) - high.Min(p => p.Reaching) < 0.08f && high.Min(p => p.Reaching) > 0.5f, $"Under the high rod the light is from {high.Min(p => p.Reaching)} to {high.Max(p => p.Reaching)}.");
+    }
+
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(0.0093f)]
+    [InlineData(0.05f)]
+    public async Task NothingShadesAnEmptyField(float sourceAngle)
+    {
+        await using var stage = await SunlitAsync(ForwardPlusRenderer.PathId, Vector3.Normalize(new(0.62f, 0.55f, 0.18f)), ("sourceAngle", sourceAngle));
+        stage.Box("field", new(0f, -0.1f, -200f), new(100f, 0.1f, 250f), BuiltInShadingModels.Pbr, new(0.8f));
+        for (var i = 0; i < 6; i++)
+        {
+            // The first square ends a few meters away.
+            var eye = new Vector3(0.7f * i, 1.7f, -0.3f * i);
+            stage.LookFrom(eye, eye + new Vector3(0f, -1.7f, -2f));
+            var image = await stage.ShootAsync();
+            var levels = Enumerable.Range(0, 256 * 256).Select(p => Pixel(image, (p % 256, p / 256)).X).ToArray();
+            Assert.True(levels.Min() > levels.Max() - 12f, $"From {eye} the field is from {levels.Min()} to {levels.Max()}.");
+        }
+    }
+
+    [Theory]
+    [InlineData(ForwardPlusRenderer.PathId, "icicle.PointLight")]
+    [InlineData(VisibilityBufferRenderer.PathId, "icicle.PointLight")]
+    [InlineData(ForwardPlusRenderer.PathId, "icicle.SpotLight")]
+    public async Task ALampCastsShadowsAsSoftAsItIsLarge(string path, string kind)
+    {
+        await using var stage = await SunlitAsync(path, ToSun, ("intensity", 0f), ("castShadows", 0u));
+        stage.Box("field", new(0f, -0.1f, 0f), new(20f, 0.1f, 20f), BuiltInShadingModels.Pbr, new(0.8f));
+        // From a lamp 4 m up, the edge of a plate 2 m up casts its shadow on the floor as far from the edge as the edge is from the lamp.
+        stage.Box("plate", new(-2f, 2f, 0f), new(2f, 0.01f, 3f), BuiltInShadingModels.Pbr, new(0.8f));
+        var down = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.PI / 2f);
+        var component = kind == "icicle.PointLight" ? LightingComponents.PointLight : LightingComponents.SpotLight;
+        var lamp = stage.App.World.Spawn(CoreComponents.Transform.Init(("translation", new[] { 0f, 4f, 0f }), ("rotation", new[] { down.X, down.Y, down.Z, down.W })));
+        foreach (var radius in new[] { 0f, 0.02f, 0.04f })
+        {
+            stage.App.World.Insert(lamp, component.Init(("intensity", 30f), ("range", 12f), ("castShadows", 1u), ("sourceRadius", radius)));
+            stage.LookFrom(new(0.05f, 0.4f, 0.01f), new(0.05f, 0f, 0f));
+            var image = await stage.ShootAsync();
+            // Lamp and floor are as far from the edge, so the blur has the size of the lamp.
+            var profile = Profile(stage, image, new(-0.15f, 0f, 0f), new(0.15f, 0f, 0f), new(-0.15f, 0f, 0f), new(0.15f, 0f, 0f));
+            foreach (var (at, reaching) in profile)
+            {
+                var x = at - 0.15f;
+                var expected = radius == 0f ? (x < 0f ? 0f : 1f) : DiskBeyond(x / radius);
+                if (radius > 0f || MathF.Abs(x) > 0.02f) Assert.True(MathF.Abs(reaching - expected) < 0.15f, $"[{path}] {kind} of {radius} m: {x} m from the edge {reaching} of the light arrives, not {expected}.");
+            }
+        }
     }
 }

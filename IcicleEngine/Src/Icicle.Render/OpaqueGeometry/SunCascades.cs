@@ -4,6 +4,17 @@ using Icicle.Render.ForwardPlus;
 
 namespace Icicle.Render.OpaqueGeometry;
 
+/// <summary>How the sun casts shadows.</summary>
+public sealed record SunShadowSettings
+{
+    /// <summary>How far from the camera shadows are drawn, in meters. Things this far towards the sun still cast them.</summary>
+    public float Distance { get; init; } = 100f;
+    /// <summary>How many squares the shadow is made of.</summary>
+    public int Cascades { get; init; } = SunCascades.Most;
+    /// <summary>How large the sun looks, in radians; 0 makes its shadows hard.</summary>
+    public float SourceAngle { get; init; } = 0.0093f;
+}
+
 /// <summary>One square of the sun's shadow: its orthographic reversed-Z clip-from-world matrix, the planes around it and how many meters a texel is wide.</summary>
 public sealed record ShadowCascade(float[] ClipFromWorld, float[] Planes, float Texel);
 
@@ -33,10 +44,10 @@ public sealed class SunCascades
 
     /// <param name="worldFromView">Row-major 3x4.</param>
     /// <param name="projection">Column-major, without jitter.</param>
-    /// <param name="distance">How far from the camera the last slice ends, in meters. Things this far towards the sun still cast shadows.</param>
     /// <param name="size">Texels along the side of a square.</param>
-    public static SunCascades Fit(ReadOnlySpan<float> worldFromView, ReadOnlySpan<float> projection, Vector3 toSun, float distance, int count, int size)
+    public static SunCascades Fit(ReadOnlySpan<float> worldFromView, ReadOnlySpan<float> projection, Vector3 toSun, SunShadowSettings settings, int size)
     {
+        var distance = settings.Distance;
         var viewFromClip = ViewMath.Invert(projection);
         var (nearCenter, nearHalf) = Section(viewFromClip, 1f);
         var (farCenter, farHalf) = Section(viewFromClip, 0f);
@@ -47,10 +58,11 @@ public sealed class SunCascades
         var x = Vector3.Normalize(Vector3.Cross(MathF.Abs(z.Y) > 0.99f ? Vector3.UnitX : Vector3.UnitY, z));
         var y = Vector3.Cross(z, x);
 
-        count = Math.Clamp(count, 1, Most);
+        var count = Math.Clamp(settings.Cascades, 1, Most);
         var all = new ShadowCascade[count];
         var records = new float[Words];
         records[24] = distance;
+        records[27] = SoftShadows.TentOfDisk * MathF.Tan(settings.SourceAngle / 2f);
         records.AsSpan(4, Most).Fill(2f);
         var first = default((Vector3 Center, float Radius, float Depth));
         var from = 0f;
@@ -77,7 +89,12 @@ public sealed class SunCascades
             ];
             all[i] = new ShadowCascade(clipFromWorld, ViewMath.FrustumPlanes(clipFromWorld), texel);
 
-            if (i == 0) first = (center, radius, deep);
+            if (i == 0)
+            {
+                first = (center, radius, deep);
+                records[25] = radius;
+                records[26] = deep;
+            }
             records[i] = first.Radius / radius;
             records[4 + i] = (first.Center.X - center.X) / radius;
             records[8 + i] = (first.Center.Y - center.Y) / radius;
@@ -125,9 +142,39 @@ struct SunShadow {
   depth_offset: vec4f,
   normal_offset: vec4f,
   distance: f32,
+  // Half the width and the depth of the first square in meters.
+  half_width: f32,
+  depth: f32,
+  // How much wider the blur of a shadow gets with each meter to what casts it, 0 for hard shadows.
+  softness: f32,
 }
 
-// How much of the sun reaches a point.
+// Where a point is in each of the squares, and how far within it.
+struct SunPlaces {
+  x: vec4f,
+  y: vec4f,
+  z: vec4f,
+  within: vec4f,
+}
+
+fn sun_places(view: View, world: vec3f, n: vec3f) -> SunPlaces {
+  let s = view.shadow;
+  let at = view.light_clip_from_world * vec4f(world, 1.0);
+  let outward = view.light_clip_from_world * vec4f(n, 0.0);
+  let x = (at.x + outward.x * s.normal_offset) * s.scale + s.offset_x;
+  let y = (at.y + outward.y * s.normal_offset) * s.scale + s.offset_y;
+  let z = (at.z + outward.z * s.normal_offset) * s.depth_scale + s.depth_offset;
+  return SunPlaces(x, y, z, select(vec4f(0.0), 1.0 - max(abs(x), abs(y)), z >= vec4f(0.0) & z <= vec4f(1.0)));
+}
+
+// How much of a shadow is left at a point: 1 near the camera, 0 at the shadow distance.
+fn sun_shadow_strength(view: View, world: vec3f) -> f32 {
+  let depth = -(view.view_from_world * vec4f(world, 1.0)).z;
+  if (depth >= view.shadow.distance) { return 0.0; }
+  return min((view.shadow.distance - depth) / ({{Fade}} * view.shadow.distance), 1.0);
+}
+
+// How much of the sun reaches a point, with hard shadows.
 fn cascade_shadow(
   view: View,
   map: texture_depth_2d_array,
@@ -135,24 +182,103 @@ fn cascade_shadow(
   world: vec3f,
   n: vec3f,
 ) -> f32 {
-  let s = view.shadow;
-  let depth = -(view.view_from_world * vec4f(world, 1.0)).z;
-  if (depth >= s.distance) { return 1.0; }
-  let at = view.light_clip_from_world * vec4f(world, 1.0);
-  let outward = view.light_clip_from_world * vec4f(n, 0.0);
-  let x = (at.x + outward.x * s.normal_offset) * s.scale + s.offset_x;
-  let y = (at.y + outward.y * s.normal_offset) * s.scale + s.offset_y;
-  let z = (at.z + outward.z * s.normal_offset) * s.depth_scale + s.depth_offset;
-  let within = select(vec4f(0.0), 1.0 - max(abs(x), abs(y)), z >= vec4f(0.0) & z <= vec4f(1.0));
+  let strength = sun_shadow_strength(view, world);
+  if (strength == 0.0) { return 1.0; }
+  let p = sun_places(view, world, n);
   var lit = 0.0;
   var rest = 1.0;
   for (var i = 0u; i < {{Most}}u && rest > 0.0; i++) {
-    if (within[i] <= 0.0) { continue; }
-    let share = rest * min(within[i] / {{Fade}}, 1.0);
-    lit += share * textureSampleCompareLevel(map, compare, vec2f(x[i], y[i]) * vec2f(0.5, -0.5) + 0.5, i, z[i]);
+    if (p.within[i] <= 0.0) { continue; }
+    let share = rest * min(p.within[i] / {{Fade}}, 1.0);
+    lit += share * textureSampleCompareLevel(map, compare, vec2f(p.x[i], p.y[i]) * vec2f(0.5, -0.5) + 0.5, i, p.z[i]);
     rest -= share;
   }
-  return mix(1.0, lit + rest, min((s.distance - depth) / ({{Fade}} * s.distance), 1.0));
+  return mix(1.0, lit + rest, strength);
+}
+
+fn square_after(p: SunPlaces, i: u32) -> u32 {
+  var next = i + 1u;
+  while (next < {{Most}}u && p.within[next] <= 0.0) { next += 1u; }
+  return next;
+}
+
+// How much of the sun's disk a surface sees. A blur that is wide for the texels of one square is narrow for those of the next.
+fn soft_cascade_shadow(
+  view: View,
+  map: texture_depth_2d_array,
+  compare: sampler_comparison,
+  nearest: sampler,
+  world: vec3f,
+  n: vec3f,
+) -> f32 {
+  let s = view.shadow;
+  let outward = view.light_clip_from_world * vec4f(n, 0.0);
+  // Of what faces away from the sun nothing shows.
+  if (s.softness == 0.0 || outward.z <= 0.0) { return cascade_shadow(view, map, compare, world, n); }
+  let strength = sun_shadow_strength(view, world);
+  if (strength == 0.0) { return 1.0; }
+  let own = sun_places(view, world, n);
+  let fine = square_after(own, 0xffffffffu);
+  if (fine >= {{Most}}u) { return 1.0; }
+  // The same place in all squares: an offset by the size of their own texels would move the edges of shadows apart.
+  let coarser = min(square_after(own, fine), {{Most - 1}}u);
+  let offset = mix(s.normal_offset[coarser], s.normal_offset[fine], min(own.within[fine] / {{Fade}}, 1.0));
+  var p = sun_places(view, world + n * offset, vec3f(0.0));
+  let size = f32(textureDimensions(map).x);
+  // The search looks at whole texels around the point.
+  p.within -= 2.0 * search_reach / size;
+  let first = square_after(p, 0xffffffffu);
+  if (first >= {{Most}}u) { return 1.0; }
+
+  let tilt = -outward.xy * s.half_width * s.half_width / (max(outward.z * s.depth, 0.1) * s.depth) * vec2f(2.0, -2.0) / size;
+  // In texels of the squares, and what a texel of each adds to the depth of the surface.
+  let u = (p.x * 0.5 + 0.5) * size;
+  let v = (0.5 - p.y * 0.5) * size;
+  let slope_u = tilt.x * s.depth_scale / s.scale;
+  let slope_v = tilt.y * s.depth_scale / s.scale;
+
+  // Of a texel in each square, and the radius of the blur, in meters.
+  let widths = 2.0 * s.half_width / (s.scale * size);
+  var blur = 0.0;
+  var last_blur = 0.0;
+  var rest = 1.0;
+  for (var i = first; i < {{Most}}u; i = square_after(p, i)) {
+    let blur_of_depth = s.softness * s.depth / s.depth_scale[i];
+    let found = find_blockers(map, nearest, ShadowPlace(vec2f(u[i], v[i]), p.z[i], i, vec2f(slope_u[i], slope_v[i])), blur_of_depth / widths[i]);
+    if (found.any) { last_blur = found.nearer * blur_of_depth; }
+    // What finer texels show may be too thin for these.
+    if (last_blur == 0.0) { continue; }
+    // Everything that matters to a narrow blur is within what was searched. To a wider one more may, further out: look at larger texels.
+    let share = rest * saturate(2.0 * (narrowest_blur - last_blur / widths[i])) * min(p.within[i] / {{Fade}}, 1.0);
+    blur += share * last_blur;
+    rest -= share;
+    if (rest <= 0.0) {
+      if (found.all) { return 1.0 - strength; }
+      break;
+    }
+  }
+  if (last_blur == 0.0) { return 1.0; }
+  blur += rest * last_blur;
+
+  var i = first;
+  var next = square_after(p, i);
+  // Towards the border of a square the blur widens until the next one takes over.
+  let leaving = 1.0 - min(p.within[i] / {{Fade}}, 1.0);
+  var radius = blur / widths[i];
+  if (next < {{Most}}u) { radius = max(radius, narrowest_blur * mix(1.0, widths[next] / widths[i], leaving)); }
+  while (next < {{Most}}u && radius > widest_blur && radius * widths[i] >= narrowest_blur * widths[next]) {
+    radius *= widths[i] / widths[next];
+    i = next;
+    next = square_after(p, i);
+  }
+  // Nothing finds what a wider blur would need.
+  if (next >= {{Most}}u) { radius = min(radius, search_reach); }
+  var lit = blurred_shadow(map, compare, ShadowPlace(vec2f(u[i], v[i]), p.z[i], i, vec2f(slope_u[i], slope_v[i])), clamp(radius, narrowest_blur, widest_blur));
+  if (next < {{Most}}u && radius > widest_blur) {
+    let until = narrowest_blur * widths[next] / widths[i];
+    lit = mix(lit, blurred_shadow(map, compare, ShadowPlace(vec2f(u[next], v[next]), p.z[next], next, vec2f(slope_u[next], slope_v[next])), narrowest_blur), saturate((radius - widest_blur) / (until - widest_blur)));
+  }
+  return mix(1.0, lit, strength);
 }
 """);
 }

@@ -13,7 +13,9 @@ public static class LocalShadowAtlas
 {
     public const int MaxTiles = 64;
     private const int HeaderFloats = 4;
-    private const int TileFloats = 20;
+    private const int TileFloats = 24;
+    /// <summary>How many texels past its edges the cube face of a small PointLight shows, and that of one with soft shadows.</summary>
+    private const int FaceMargin = 1, SoftFaceMargin = SoftShadows.WidestOfLamp + 1;
     public const int UniformBytes = (HeaderFloats + MaxTiles * TileFloats) * sizeof(float);
 
     /// <summary>A light that asks for shadow tiles; <c>Index</c> is its place in the light buffer.</summary>
@@ -98,7 +100,7 @@ public static class LocalShadowAtlas
                 var tx = (uint)((tileIdx % gridDim) * tilePx);
                 var ty = (uint)((tileIdx / gridDim) * tilePx);
                 var mat = light.Kind == LightingComponents.KindPoint
-                    ? PointLightFaceClipFromWorld(light.Position, light.Range, f, tilePx)
+                    ? PointLightFaceClipFromWorld(light.Position, light.Range, f, tilePx, light.SourceRadius > 0f ? SoftFaceMargin : FaceMargin)
                     : SpotLightClipFromWorld(light.Position, light.Direction, light.Range, light.OuterAngle);
 
                 var uAt = HeaderFloats + tileIdx * TileFloats;
@@ -107,6 +109,9 @@ public static class LocalShadowAtlas
                 block[uAt + 17] = ty * invAtlas;
                 block[uAt + 18] = uSize;
                 block[uAt + 19] = uSize;
+                var (near, far) = DepthRange(light.Range);
+                block[uAt + 20] = (float)(near / (far - near));
+                block[uAt + 21] = light.SourceRadius;
                 tiles.Add(new Tile(tileIdx, ci, tx, ty, (uint)tilePx, mat));
             }
         }
@@ -137,6 +142,10 @@ public static class LocalShadowAtlas
 struct LocalShadowTile {
   clip_from_world: mat4x4f,
   atlas_rect: vec4f,
+  // Turns a depth back into 1 / meters when added to it.
+  depth_shift: f32,
+  // The radius of the blur a meter behind something that is a meter from the light, 0 for hard shadows.
+  softness: f32,
 }
 
 struct LocalShadowUniforms {
@@ -144,14 +153,26 @@ struct LocalShadowUniforms {
   tiles: array<LocalShadowTile, {{MaxTiles}}>,
 }
 
-fn local_shadow(gl: GpuLight, kind: u32, world_pos: vec3f, normal: vec3f, dir: vec3f, dist: f32) -> f32 {
+// Where a shaded point is in the tile a light sees it in, moved off its surface by the bias. Its count is 0 where no tile shows it.
+struct LocalPlace {
+  tile: u32,
+  count: u32,
+  world: vec3f,
+  clip: vec4f,
+  // Of a texel, in meters for each meter from the light.
+  width: f32,
+}
+
+fn local_place(gl: GpuLight, kind: u32, world_pos: vec3f, normal: vec3f, dir: vec3f, dist: f32) -> LocalPlace {
+  var none: LocalPlace;
   let shadow_slot = bitcast<u32>(gl.spot_outer.y);
-  if (shadow_slot == 0u) { return 1.0; }
+  if (shadow_slot == 0u) { return none; }
   let n_len_sq = dot(normal, normal);
   let n = select(dir, normal * inverseSqrt(max(n_len_sq, 1e-12)), n_len_sq > 1e-12);
   let bias_dir = select(dir, n, dot(n, dir) > 0.0);
   let base_span = select(2.0, gl.spot_outer.w, gl.spot_outer.w > 0.0);
-  let span_scale = select(base_span, base_span * (1.0 + 2.0 * local_shadows.info.w), kind == light_point);
+  let margin = select({{FaceMargin}}.0, {{SoftFaceMargin}}.0, local_shadows.tiles[min(shadow_slot, {{MaxTiles}}u) - 1u].softness > 0.0);
+  let span_scale = select(base_span, base_span * (1.0 + 2.0 * margin * local_shadows.info.w), kind == light_point);
   let world_bias = max(gl.spot_outer.z, 1.5 * dist * span_scale * local_shadows.info.w);
   let biased_pos = world_pos + bias_dir * world_bias;
   var tile_idx = shadow_slot - 1u;
@@ -169,21 +190,52 @@ fn local_shadow(gl: GpuLight, kind: u32, world_pos: vec3f, normal: vec3f, dir: v
     tile_idx += face;
   }
   let tile_count = u32(local_shadows.info.x + 0.5);
-  if (tile_idx < tile_count && tile_idx < {{MaxTiles}}u) {
-    let tile = local_shadows.tiles[tile_idx];
-    let clip = tile.clip_from_world * vec4f(biased_pos, 1.0);
-    if (clip.w > 0.0) {
-      let ndc = clip.xyz / clip.w;
-      let tile_uv = ndc.xy * vec2f(0.5, -0.5) + 0.5;
-      if (all(tile_uv >= vec2f(0.0)) && all(tile_uv <= vec2f(1.0)) && ndc.z > 0.0 && ndc.z <= 1.0) {
-        let half_texel = 0.5 * local_shadows.info.y;
-        let rect = tile.atlas_rect;
-        let uv = clamp(rect.xy + tile_uv * rect.zw, rect.xy + half_texel, rect.xy + rect.zw - half_texel);
-        return textureSampleCompareLevel(shadow_map, shadow_sampler, uv, u32(local_shadows.info.z), ndc.z);
-      }
-    }
-  }
-  return 1.0;
+  if (tile_idx >= tile_count || tile_idx >= {{MaxTiles}}u) { return none; }
+  let clip = local_shadows.tiles[tile_idx].clip_from_world * vec4f(biased_pos, 1.0);
+  if (clip.w <= 0.0 || any(abs(clip.xy) > vec2f(clip.w)) || clip.z <= 0.0 || clip.z > clip.w) { return none; }
+  return LocalPlace(tile_idx, 1u, biased_pos, clip, span_scale * local_shadows.info.w);
+}
+
+fn atlas_uv(tile: u32, clip: vec4f) -> vec2f {
+  let rect = local_shadows.tiles[tile].atlas_rect;
+  return rect.xy + (clip.xy / clip.w * vec2f(0.5, -0.5) + 0.5) * rect.zw;
+}
+
+fn local_shadow(gl: GpuLight, kind: u32, world_pos: vec3f, normal: vec3f, dir: vec3f, dist: f32) -> f32 {
+  let place = local_place(gl, kind, world_pos, normal, dir, dist);
+  if (place.count == 0u) { return 1.0; }
+  let rect = local_shadows.tiles[place.tile].atlas_rect;
+  let half_texel = 0.5 * local_shadows.info.y;
+  let uv = clamp(atlas_uv(place.tile, place.clip), rect.xy + half_texel, rect.xy + rect.zw - half_texel);
+  return textureSampleCompareLevel(shadow_map, shadow_sampler, uv, u32(local_shadows.info.z), place.clip.z / place.clip.w);
+}
+""";
+
+    /// <summary>
+    /// <c>soft_local_shadow</c>, how much of a light's lamp a surface sees. Expects what <see cref="Wesl"/> expects, <c>shadow_nearest</c>,
+    /// and the soft shadow functions of <c>icicle_view</c>.
+    /// </summary>
+    internal const string SoftWesl = """
+fn soft_local_shadow(gl: GpuLight, kind: u32, world_pos: vec3f, normal: vec3f, dir: vec3f, dist: f32) -> f32 {
+  let place = local_place(gl, kind, world_pos, normal, dir, dist);
+  if (place.count == 0u) { return 1.0; }
+  let tile = local_shadows.tiles[place.tile];
+  if (tile.softness == 0.0) { return local_shadow(gl, kind, world_pos, normal, dir, dist); }
+  let size = 1.0 / local_shadows.info.y;
+  let at = atlas_uv(place.tile, place.clip) * size;
+  let z = place.clip.z / place.clip.w;
+  // Depth changes evenly over the map across a flat surface: two more points on it tell how much.
+  let n = normalize(normal);
+  let t = normalize(cross(n, select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.x) > 0.5))) * 0.02 * place.clip.w;
+  let c1 = tile.clip_from_world * vec4f(place.world + t, 1.0);
+  let c2 = tile.clip_from_world * vec4f(place.world + cross(n, t), 1.0);
+  let d1 = vec3f(atlas_uv(place.tile, c1) * size - at, c1.z / c1.w - z);
+  let d2 = vec3f(atlas_uv(place.tile, c2) * size - at, c2.z / c2.w - z);
+  let area = d1.x * d2.y - d1.y * d2.x;
+  let slope = select(vec2f(0.0), vec2f(d1.z * d2.y - d1.y * d2.z, d1.x * d2.z - d1.z * d2.x) / area, abs(area) > 1e-4 && c1.w > 0.0 && c2.w > 0.0);
+  let low = tile.atlas_rect.xy * size;
+  let blur = tile.softness / ((z + tile.depth_shift) * place.clip.w * place.width);
+  return lamp_shadow(shadow_map, shadow_sampler, shadow_nearest, ShadowPlace(at, z, u32(local_shadows.info.z), slope), blur, low, low + tile.atlas_rect.zw * size);
 }
 """;
 
@@ -200,8 +252,7 @@ fn local_shadow(gl: GpuLight, kind: u32, world_pos: vec3f, normal: vec3f, dir: v
     private static float[] SpotLightClipFromWorld(Vector3 position, Vector3 emitDirection, float range, float outerAngle)
     {
         var fovY = Math.Clamp(2.0 * outerAngle, 0.02, Math.PI - 0.02);
-        var near = Math.Clamp(range * 0.005, 0.02, 0.25);
-        var far = Math.Max((double)range, near + 0.1);
+        var (near, far) = DepthRange(range);
         var fwd = NormalizeOr(emitDirection, -Vector3.UnitY);
         var upHint = MathF.Abs(fwd.Y) > 0.99f ? Vector3.UnitZ : Vector3.UnitY;
         return PerspectiveLookClipFromWorld(position, fwd, upHint, fovY, near, far);
@@ -209,9 +260,9 @@ fn local_shadow(gl: GpuLight, kind: u32, world_pos: vec3f, normal: vec3f, dir: v
 
     /// <summary>
     /// Computes a Reversed-Z perspective clip-from-world matrix for one PointLight cube face (0:+X, 1:-X, 2:+Y, 3:-Y, 4:+Z, 5:-Z)
-    /// with 1-texel border expansion. <c>local_shadow</c> widens the PointLight bias span by the same <c>1 + 2 / tilePx</c>.
+    /// that shows <paramref name="margin"/> texels past its edges. <c>local_shadow</c> widens the PointLight bias span by as much.
     /// </summary>
-    private static float[] PointLightFaceClipFromWorld(Vector3 position, float range, int faceIndex, int tilePx)
+    private static float[] PointLightFaceClipFromWorld(Vector3 position, float range, int faceIndex, int tilePx, int margin)
     {
         var (fwd, upHint) = faceIndex switch
         {
@@ -222,10 +273,15 @@ fn local_shadow(gl: GpuLight, kind: u32, world_pos: vec3f, normal: vec3f, dir: v
             4 => (Vector3.UnitZ, Vector3.UnitY),
             _ => (-Vector3.UnitZ, Vector3.UnitY),
         };
-        var fovY = 2.0 * Math.Atan(1.0 + 2.0 / Math.Max(4, tilePx));
-        var near = Math.Clamp(range * 0.005, 0.02, 0.25);
-        var far = Math.Max((double)range, near + 0.1);
+        var fovY = 2.0 * Math.Atan(1.0 + 2.0 * margin / Math.Max(4 * margin, tilePx));
+        var (near, far) = DepthRange(range);
         return PerspectiveLookClipFromWorld(position, fwd, upHint, fovY, near, far);
+    }
+
+    private static (double Near, double Far) DepthRange(float range)
+    {
+        var near = Math.Clamp(range * 0.005, 0.02, 0.25);
+        return (near, Math.Max((double)range, near + 0.1));
     }
 
     private static float[] PerspectiveLookClipFromWorld(

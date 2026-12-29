@@ -25,7 +25,7 @@ public static class ViewUniform
         "icicle_view",
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["./lib.wesl"] = FogUniform.Wesl + SunCascades.Wesl + """
+            ["./lib.wesl"] = FogUniform.Wesl + SoftShadows.Wesl + SunCascades.Wesl + """
 struct View {
   clip_from_world: mat4x4f,
   view_from_world: mat4x4f,
@@ -61,7 +61,7 @@ fn fog_volume_before(view: View, volume: texture_2d_array<f32>, smp: sampler, wo
 """,
         });
 
-    public static ViewMatrices ComputeMatrices(CameraView view, float[] sunDirection, float shadowDistance, int cascades, int shadowMapSize)
+    public static ViewMatrices ComputeMatrices(CameraView view, float[] sunDirection, SunShadowSettings shadow, int shadowMapSize)
     {
         var viewFromWorld = ViewMath.Invert(ViewMath.FromAffine(view.Transform));
         var unjittered = ViewMath.Multiply(view.Projection, viewFromWorld);
@@ -72,7 +72,7 @@ fn fog_volume_before(view: View, volume: texture_2d_array<f32>, smp: sampler, wo
             viewFromWorld,
             clipFromWorld,
             ViewMath.FrustumPlanes(unjittered),
-            SunCascades.Fit(view.Transform, view.Projection, new(sunDirection), shadowDistance, cascades, shadowMapSize));
+            SunCascades.Fit(view.Transform, view.Projection, new(sunDirection), shadow, shadowMapSize));
     }
 
     public static byte[] Pack(
