@@ -203,6 +203,101 @@ public sealed class VirtualShadowGpuTests
         AssertShade("The right half of the whole pane", right, beside);
     }
 
+    /// <summary>A pane 2 m up with holes where its Texture has them; the shadows of its halves fall on the field 2 m further along +X.</summary>
+    private static void Pane(ScreenSpaceStage stage, string texture) => stage.Place(
+        BakedMesh.FromMeshData(Primitives.CreateQuad(4f, 1f)), new(-2f, 2f, -8f), Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.PI / 2f),
+        BuiltInShadingModels.Pbr, new(1f), name: "pane", state: new RenderState { AlphaMode = AlphaMode.Mask, AlphaCutoff = 0.5f, DoubleSided = true },
+        more: ("baseColorTexture", texture));
+
+    [Fact]
+    public async Task HolesFollowATextureInTheFrameThatChangesIt()
+    {
+        static BakedTexture Halves(byte left, byte right) => new()
+        {
+            ColorSpace = TextureColorSpace.Srgb, Usage = TextureUsage.Atlas, Sampler = SamplerKind.NearestClamp,
+            SourceSize = (2, 1), Width = 2, Height = 1, Levels = [[255, 255, 255, left, 255, 255, 255, right]],
+        };
+        await using var stage = await FieldAsync();
+        stage.App.Assets.Create("icicle.texture:halves", Halves(255, 0));
+        Pane(stage, "icicle.texture:halves");
+        await stage.ShootAsync();
+        stage.App.Assets.Replace("icicle.texture:halves", Halves(0, 255));
+        var image = (await NextAsync(stage)).Image;
+        var beside = Pixel(image, stage.At(new(3f, 0f, -8f)));
+        AssertShade("The right half", Pixel(image, stage.At(new(1f, 0f, -8f))), beside);
+        Assert.True(Pixel(image, stage.At(new(-1f, 0f, -8f))).X > 0.9f * beside.X, "The left half still casts a shadow.");
+    }
+
+    [Fact]
+    public async Task HolesFollowWhatACameraDraws()
+    {
+        await using var stage = await FieldAsync();
+        Pane(stage, "icicle.image:1");
+        static ComponentInit Drawing(float alpha) => CameraComponents.Camera.Init(
+            ("path", "icicle.2d"), ("order", -1), ("target", "image"), ("image", 1u), ("width", 16u), ("height", 16u), ("clearColor", new[] { 1f, 1f, 1f, alpha }));
+        var camera = stage.App.World.Spawn(At(0f, 0f, 0f), CameraComponents.Projection.Init(("kind", "orthographic"), ("height", 1f)), Drawing(1f));
+        var image = await stage.ShootAsync();
+        var beside = Pixel(image, stage.At(new(3f, 0f, -8f)));
+        AssertShade("The pane", Pixel(image, stage.At(new(0f, 0f, -8f))), beside);
+        stage.App.World.Insert(camera, Drawing(0f));
+        image = (await NextAsync(stage)).Image;
+        Assert.True(Pixel(image, stage.At(new(0f, 0f, -8f))).X > 0.9f * beside.X, "The pane still casts a shadow.");
+    }
+
+    [Fact]
+    public async Task WhatMovesInAFrameThatFailsIsDrawnInTheNextOne()
+    {
+        // A Camera that draws an image of the field from above.
+        static Entity Drawing(ScreenSpaceStage stage, uint image, int order) => stage.App.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 8f, -8f }), ("rotation", new[] { -MathF.Sqrt(0.5f), 0f, 0f, MathF.Sqrt(0.5f) })),
+            CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", 1f), ("near", 0.1f), ("far", 100f)),
+            CameraComponents.Camera.Init(
+                ("path", VisibilityBufferRenderer.PathId), ("order", order), ("target", "image"), ("image", image), ("width", 128u), ("height", 128u)));
+        await using var stage = await FieldAsync();
+        var post = Post(stage, -1f, -8f);
+        var camera = Drawing(stage, 1u, 0);
+        await stage.ShootAsync();
+
+        // It sees what a later one draws, which cannot be.
+        var later = Drawing(stage, 2u, 1);
+        var screen = stage.Place(
+            BakedMesh.FromMeshData(Primitives.CreateQuad(1f, 1f)), new(-2f, 1f, -10f), Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.PI / 2f),
+            BuiltInShadingModels.Unlit, new(1f), name: "screen", more: ("baseColorTexture", "icicle.image:2"));
+        void Fail() => Assert.Throws<InvalidOperationException>(() =>
+        {
+            for (var i = 0; i < 3; i++) stage.App.Step(1.0 / 60.0);
+        });
+        Fail();
+        stage.App.World.Insert(post, At(0.5f, 1f, -7f));
+        Fail();
+        stage.App.World.Despawn(screen);
+        stage.App.World.Despawn(later);
+        stage.App.Step(1.0 / 60.0);
+        var moved = await stage.ScreenshotAsync(camera);
+
+        await using var fresh = await FieldAsync();
+        Post(fresh, 0.5f, -7f);
+        camera = Drawing(fresh, 1u, 0);
+        await fresh.ShootAsync();
+        AssertSame(await fresh.ScreenshotAsync(camera), moved, "The thing that moved");
+    }
+
+    [Fact]
+    public async Task WhatIsFarInTheAirIsInTheShadowToo()
+    {
+        await using var stage = await FieldAsync();
+        stage.App.World.Insert(stage.Sun, LightingComponents.DirectionalLight.Init(
+            ("intensity", 2f), ("castShadows", 1u), ("virtualShadows", 1u), ("shadowDistance", 1000f)));
+        // The camera sees neither the rock nor the field.
+        stage.Box("rock", new(-600f, 890f, -380f), new(25f), BuiltInShadingModels.Pbr, new(0.8f));
+        stage.Place(
+            BakedMesh.FromMeshData(Primitives.CreateQuad(200f, 200f)), new(0f, 290f, -380f), Quaternion.CreateFromAxisAngle(Vector3.UnitY, -MathF.PI / 4f),
+            BuiltInShadingModels.Pbr, new(0.8f), name: "sail", state: new RenderState { AlphaMode = AlphaMode.Blend });
+        stage.LookFrom(new(0f, 0f, 0f), new(0f, 290f, -380f));
+        var image = await stage.ShootAsync();
+        AssertShade("The sail", Pixel(image, stage.At(new(0f, 290f, -380f))), Pixel(image, stage.At(new(0f, 198f, -380f))));
+    }
+
     [Fact]
     public async Task LampsShareTheMapAndLeaveNothingBehindInIt()
     {

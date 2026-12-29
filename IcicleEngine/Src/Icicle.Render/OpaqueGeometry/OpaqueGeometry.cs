@@ -1237,6 +1237,8 @@ public sealed class OpaqueGeometry : IDisposable
     {
         var settings = _frame.SunShadow ?? _defaultSunShadow;
         if (_virtual is null || !settings.Virtual || !_frame.CastShadows) return null;
+        // Only then the table tells what changed in it.
+        _textures.Upload(_session);
         var specs = Materials.DrawBucketSpecs;
         var ready = 0;
         var images = 0;
@@ -1246,6 +1248,11 @@ public sealed class OpaqueGeometry : IDisposable
             if (specs[bucket].PositionOnly) continue;
             // Holes come from Textures, whose details come and go, and may move.
             images = _models[specs[bucket].ModelId].AsksForTime ? HashCode.Combine(images, _frame.Time) : HashCode.Combine(images, _textures.Revision, _textures.WholeRevision);
+        }
+        foreach (var (slot, _) in Materials.Images)
+        {
+            // Or from what a Camera draws.
+            if (Materials.DrawBucketOf(slot, ShadowPassIndex) is int bucket && !specs[bucket].PositionOnly) images = HashCode.Combine(images, _pages.Revision);
         }
         return _virtual.Place(graph, view, new(_frame.Lighting.SunDirection), settings, _frame.LocalShadowCasters.Count > 0, (ready, Materials.ShapesVersion, images));
     }
@@ -1291,6 +1298,7 @@ public sealed class OpaqueGeometry : IDisposable
                         enc.SetPipeline(pipeline);
                         enc.DrawIndirect(r.Buffer(lists.Draws), (ulong)(16 * (into * order.Length + i)));
                     }
+                    if (into == SunPages.Layers - 1) _virtual.Drew(context.Id);
                 });
         }
         _virtual.Publish(graph, lists, map);

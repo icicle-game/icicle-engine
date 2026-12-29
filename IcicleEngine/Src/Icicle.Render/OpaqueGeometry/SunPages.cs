@@ -119,10 +119,11 @@ const page_inner = {{Inner}}.0;
 const finest_texel = {{FinestTexel}};
 
 // The level whose texels are as wide as they are to be at a point `depth` meters in front of the camera, which is between two of them. Levels
-// whose pages do not reach that far from the camera do not count.
+// whose pages do not reach that far from the camera do not count; where none does, it is past the last one.
 fn page_level(v: SunPages, at: vec2f, depth: f32) -> f32 {
   let away = abs(at - v.eye);
-  return log2(max(max(v.pixel_per_meter * depth + v.pixel, max(away.x, away.y) / {{Grid / 2 - 1}}.0), 1.0));
+  let width = clamp(v.pixel_per_meter * depth + v.pixel, 1.0, {{1 << (Levels - 1)}}.0);
+  return log2(max(width, max(away.x, away.y) / {{Grid / 2 - 1}}.0));
 }
 
 // Of a point in pages of the finest level.
@@ -161,7 +162,9 @@ fn page_shadow(view: View, map: texture_depth_2d_array, pages: texture_2d<u32>, 
   if (strength == 0.0) { return 1.0; }
   let at = (view.light_clip_from_world * vec4f(world, 1.0)).xy;
   let depth = -(view.view_from_world * vec4f(world, 1.0)).z;
-  let level = first_page(pages, at, u32(ceil(page_level(view.pages, at, depth))) + coarser);
+  let fit = page_level(view.pages, at, depth);
+  if (fit > f32(page_levels - 1u)) { return 1.0; }
+  let level = first_page(pages, at, min(u32(ceil(fit)) + coarser, page_levels - 1u));
   if (level >= page_levels) { return 1.0; }
   let moved = (view.light_clip_from_world * vec4f(world + n * (1.5 * finest_texel * exp2(f32(level))), 1.0)).xyz;
   let place = place_in_page(view.pages, pages, at, moved, vec2f(0.0), level);

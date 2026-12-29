@@ -168,9 +168,11 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
         return image;
     }
 
-    public async Task<RgbaImage> ScreenshotAsync()
+    public async Task<RgbaImage> ScreenshotAsync(Entity? camera = null)
     {
-        await CallRpcAsync(App, "render.screenshot", new JsonObject { ["path"] = "shot.png" });
+        var options = new JsonObject { ["path"] = "shot.png" };
+        if (camera is { } other) options["view"] = $"camera-{other.Raw}";
+        await CallRpcAsync(App, "render.screenshot", options);
         return _host.Images["shot.png"];
     }
 
@@ -183,7 +185,7 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
     /// <summary>What the pages of the sun's shadow did in the last frame: how many something looks at, were drawn, and are missing.</summary>
     public async Task<(uint Wanted, uint Drawn, uint Missing)> ShadowPagesAsync()
     {
-        var pages = (await CallRpcAsync(App, "render.cluster_stats"))!["shadowPages"];
+        var pages = (await CallRpcAsync(App, "render.cluster_stats", new JsonObject { ["view"] = $"camera-{_camera.Raw}" }))!["shadowPages"];
         Assert.True(pages is not null, "The sun's shadow has no pages.");
         return (pages["wanted"]!.GetValue<uint>(), pages["drawn"]!.GetValue<uint>(), pages["missing"]!.GetValue<uint>());
     }

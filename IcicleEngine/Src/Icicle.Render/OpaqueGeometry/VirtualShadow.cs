@@ -14,8 +14,8 @@ namespace Icicle.Render.OpaqueGeometry;
 /// <summary>What the <see cref="SunPages"/> of a View did in its last frame.</summary>
 /// <param name="Wanted">Pages that something looked at.</param>
 /// <param name="Drawn">Those that were not there yet, or in which something had moved.</param>
-/// <param name="Missing">Those the map had no room for; coarser ones took their place.</param>
-/// <param name="Clusters">How many clusters were drawn, once for each page they touch.</param>
+/// <param name="Missing">Those the map, or their clusters the lists of the frame, had no room for; coarser ones took their place.</param>
+/// <param name="Clusters">How many clusters were to be drawn, once for each page they touch.</param>
 /// <param name="MostClusters">How many there is room for.</param>
 public sealed record SunPageStats(uint Wanted, uint Drawn, uint Missing, uint Clusters, uint MostClusters);
 
@@ -47,7 +47,7 @@ internal sealed class VirtualShadow : IDisposable
     /// <summary>Pixels of the View along a side for each ray through the air that is looked at.</summary>
     private const uint AirStep = 32;
 
-    // shortcut: clusters past this many a frame are left out of their pages until something moves there; list them in several rounds when scenes reach it.
+    // shortcut: fine pages wait for the next frame when more clusters than this are to be drawn; draw in several rounds when scenes reach it.
     private const int MostPairs = 1 << 21;
 
     private static readonly string FrameWesl = $$"""
@@ -81,6 +81,7 @@ const wanted_count = 6u;
 const missing_count = 7u;
 const chunk_count = 8u;
 const pair_count = 9u;
+const asked_count = 10u;
 const cells_at = {{HeaderWords}}u;
 const rows_at = {{RowsAt}}u;
 const drawn_at = {{SlotsAt}}u;
@@ -90,12 +91,23 @@ const cell_wanted = 1u;
 const cell_drawn = 2u;
 const cell_slot = 2u;
 
+// What is noted of each place in the map. First, whether it is free and empty, or has a page that nothing looks at.
+const free_empty = 1u;
+const free_unseen = 2u;
+// Then how many clusters are to be drawn into its page, or that there is no room for them in this frame.
+const no_room = 0xffffffffu;
+
 const cells_per_level = {{SunPages.Grid * SunPages.Grid}}u;
 const max_dispatch_x = 65535u;
 
 fn cell_of(page: vec2i, level: u32) -> u32 {
   let at = vec2u(page_place(page, level));
   return cells_at + at.y * {{SunPages.Grid}}u + at.x;
+}
+
+// The cells of the table from those of the coarsest level on.
+fn coarse_first(number: u32) -> u32 {
+  return (page_levels - 1u - number / cells_per_level) * cells_per_level + number % cells_per_level;
 }
 
 fn window_start(v: SunPages, level: u32) -> vec2i {
@@ -115,7 +127,7 @@ fn folded(groups: u32) -> vec2u {
 import icicle_view::{View, page_at, page_level, page_levels, page_grid, page_inner, page_border};
 import icicle_shadow_pages::{
   PageFrame, cell_of, window_start, cells_at, rows_at, drawn_at, cells_per_level, cell_wanted, cell_drawn, cell_slot,
-  drawn_count, drawn_in_layer, drawn_levels, wanted_count, missing_count,
+  drawn_count, drawn_in_layer, drawn_levels, wanted_count, missing_count, free_empty, free_unseen, texel_width, coarse_first,
 };
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -131,14 +143,17 @@ import icicle_shadow_pages::{
   if (id.x < drawn_at) { atomicStore(&work[id.x], 0u); }
 }
 
-fn want(world: vec3f, coarser: u32) {
+// Returns how wide the page at that point is, in meters.
+fn want(world: vec3f, coarser: u32) -> f32 {
   let away = -(view.view_from_world * vec4f(world, 1.0)).z;
-  if (away >= view.shadow.distance) { return; }
   let at = (view.light_clip_from_world * vec4f(world, 1.0)).xy;
-  let level = u32(ceil(page_level(view.pages, at, away))) + coarser;
-  if (level >= page_levels) { return; }
-  let cell = cell_of(page_at(at, level), level);
-  if (atomicLoad(&work[cell]) == 0u) { atomicStore(&work[cell], cell_wanted); }
+  let fit = page_level(view.pages, at, away);
+  let level = min(u32(ceil(fit)) + coarser, page_levels - 1u);
+  if (away < view.shadow.distance && fit <= f32(page_levels - 1u)) {
+    let cell = cell_of(page_at(at, level), level);
+    if (atomicLoad(&work[cell]) == 0u) { atomicStore(&work[cell], cell_wanted); }
+  }
+  return texel_width(level) * page_inner;
 }
 
 fn unprojected(uv: vec2f, z: f32) -> vec3f {
@@ -150,7 +165,7 @@ fn unprojected(uv: vec2f, z: f32) -> vec3f {
   let size = textureDimensions(depth);
   if (any(id.xy >= size)) { return; }
   let z = textureLoad(depth, id.xy, 0);
-  if (z > 0.0) { want(unprojected((vec2f(id.xy) + 0.5) / vec2f(size), z), 0u); }
+  if (z > 0.0) { _ = want(unprojected((vec2f(id.xy) + 0.5) / vec2f(size), z), 0u); }
 }
 
 // Along a ray up to the farthest that is seen near it, in steps by which a page is not missed.
@@ -170,7 +185,10 @@ fn unprojected(uv: vec2f, z: f32) -> vec3f {
   let per_step = -(view.view_from_world * vec4f(ray, 0.0)).z;
   var end = view.shadow.distance;
   if (farthest > 0.0) { end = min(end, -(view.view_from_world * vec4f(unprojected(uv, farthest), 1.0)).z); }
-  for (var away = max(start, 0.1); away < end; away *= 1.3) { want(near + ray * ((away - start) / per_step), {{CoarserInAir}}u); }
+  let per_meter = per_step / length(ray);
+  var away = start;
+  for (var i = 0u; i < 64u && away < end; i++) { away += per_meter * want(near + ray * ((away - start) / per_step), {{CoarserInAir}}u); }
+  _ = want(near + ray * ((end - start) / per_step), {{CoarserInAir}}u);
 }
 
 // The page of a level that has a place in the table, by its number in the level.
@@ -191,6 +209,27 @@ fn page_in(cell: u32, level: u32) -> vec2i {
   }
 }
 
+// Of more pages than there are places for, those of coarse levels are the ones to have: finer ones can do without. Which they are does not
+// depend on what is there already.
+@compute @workgroup_size(256) fn limit(@builtin(local_invocation_index) index: u32) {
+  let cells_each = {{Cells / 256}}u;
+  var count = 0u;
+  for (var i = 0u; i < cells_each; i++) { count += u32(atomicLoad(&work[cells_at + coarse_first(index * cells_each + i)]) != 0u); }
+  if (count > 0u) { atomicAdd(&work[wanted_count], count); }
+  counts[index] = count;
+  workgroupBarrier();
+  var rank = before(index);
+  for (var i = 0u; i < cells_each; i++) {
+    let cell = cells_at + coarse_first(index * cells_each + i);
+    if (atomicLoad(&work[cell]) == 0u) { continue; }
+    if (rank >= frame.slots) {
+      atomicStore(&work[cell], 0u);
+      atomicAdd(&work[missing_count], 1u);
+    }
+    rank++;
+  }
+}
+
 fn changed(page: vec4i) -> bool {
   let scale = exp2(-f32(page.z));
   let middle = (vec2f(page.xy) + 0.5);
@@ -206,7 +245,7 @@ fn changed(page: vec4i) -> bool {
   return false;
 }
 
-// Keeps the pages that are looked at in their places. What is free then: 1 nothing, 2 a page that nothing looks at now.
+// Keeps the pages that are looked at in their places.
 @compute @workgroup_size(64) fn keep(@builtin(global_invocation_id) id: vec3u) {
   let slot = id.x;
   if (slot >= frame.slots) { return; }
@@ -225,7 +264,7 @@ fn changed(page: vec4i) -> bool {
     if (is_changed) { page.w = 0; }
   }
   slots[slot] = page;
-  atomicStore(&work[drawn_at + frame.slots + slot], select(1u, 2u, page.w != 0));
+  atomicStore(&work[drawn_at + frame.slots + slot], select(free_empty, free_unseen, page.w != 0));
 }
 
 var<workgroup> counts: array<u32, 256>;
@@ -237,7 +276,7 @@ fn before(index: u32) -> u32 {
   return sum;
 }
 
-// Gives the wanted pages without a place the free ones in order, those of coarse levels first: finer ones can do without.
+// Gives the wanted pages without a place the free ones.
 @compute @workgroup_size(256) fn assign(@builtin(local_invocation_index) index: u32) {
   let slots_each = (frame.slots + 255u) / 256u;
   let first_slot = index * slots_each;
@@ -246,7 +285,7 @@ fn before(index: u32) -> u32 {
   let free_list = is_free + frame.slots;
   var free = 0u;
   // Empty places, then those whose pages nothing looks at.
-  for (var kind = 1u; kind <= 2u; kind++) {
+  for (var kind = free_empty; kind <= free_unseen; kind++) {
     var count = 0u;
     for (var slot = first_slot; slot < end_slot; slot++) { count += u32(atomicLoad(&work[is_free + slot]) == kind); }
     counts[index] = count;
@@ -264,33 +303,20 @@ fn before(index: u32) -> u32 {
 
   let cells_each = {{Cells / 256}}u;
   var count = 0u;
-  var wanted = 0u;
-  for (var i = 0u; i < cells_each; i++) {
-    let cell = atomicLoad(&work[cells_at + coarse_first(index * cells_each + i)]);
-    wanted += u32(cell != 0u);
-    count += u32(cell == cell_wanted);
-  }
-  if (wanted > 0u) { atomicAdd(&work[wanted_count], wanted); }
+  for (var i = 0u; i < cells_each; i++) { count += u32(atomicLoad(&work[cells_at + index * cells_each + i]) == cell_wanted); }
   counts[index] = count;
   workgroupBarrier();
   var next = before(index);
   for (var i = 0u; i < cells_each; i++) {
-    let number = coarse_first(index * cells_each + i);
+    let number = index * cells_each + i;
     if (atomicLoad(&work[cells_at + number]) != cell_wanted) { continue; }
-    if (next < free) {
-      let slot = atomicLoad(&work[free_list + next]);
-      let level = number / cells_per_level;
-      slots[slot] = vec4i(page_in(number % cells_per_level, level), i32(level), 1);
-      atomicStore(&work[cells_at + number], (slot + 1u) << cell_slot | cell_drawn | cell_wanted);
-    } else {
-      atomicAdd(&work[missing_count], 1u);
-    }
+    let slot = atomicLoad(&work[free_list + next]);
+    let level = number / cells_per_level;
+    slots[slot] = vec4i(page_in(number % cells_per_level, level), i32(level), 1);
+    atomicStore(&work[is_free + slot], 0u);
+    atomicStore(&work[cells_at + number], (slot + 1u) << cell_slot | cell_drawn | cell_wanted);
     next++;
   }
-}
-
-fn coarse_first(number: u32) -> u32 {
-  return (page_levels - 1u - number / cells_per_level) * cells_per_level + number % cells_per_level;
 }
 
 // What is to be drawn: the places of each layer, and a bit in the row of a page.
@@ -423,7 +449,8 @@ import icicle_instance_pool::{Instance, instance_deformed};
 import icicle_material_table::{draw_bucket, no_draw_bucket};
 import icicle_cluster_cull::{max_world_scale, vertices_per_cluster};
 import icicle_shadow_pages::{
-  PageFrame, cell_of, window_start, texel_width, folded, max_dispatch_x, rows_at, drawn_at, cell_slot, drawn_levels, chunk_count, pair_count,
+  PageFrame, cell_of, window_start, texel_width, folded, max_dispatch_x, rows_at, drawn_at, cell_slot, drawn_levels, chunk_count, pair_count, no_room,
+  asked_count, missing_count, cells_at, cell_drawn, coarse_first,
 };
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -449,7 +476,8 @@ fn on_cut(lod: ClusterLod, inst: Instance, scale: f32, width: f32) -> bool {
   return is_streamed && child != 0xffffu && !page_is_resident(inst.page_base + child);
 }
 
-@compute @workgroup_size(64) fn cull_clusters(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) index: u32) {
+// Lists a cluster for each page it touches, or only counts it.
+fn cull(wg: vec3u, index: u32, is_counting: bool) {
   let chunk = wg.x + wg.y * max_dispatch_x;
   if (chunk >= min(atomicLoad(&work[chunk_count]), frame.most_chunks)) { return; }
   let counts_at = drawn_at + 3u * frame.slots;
@@ -489,6 +517,9 @@ fn on_cut(lod: ClusterLod, inst: Instance, scale: f32, width: f32) -> bool {
         let column = i32(firstTrailingBit(found));
         found &= found - 1u;
         let place = (atomicLoad(&work[cell_of(first + vec2i(column, row), level)]) >> cell_slot) - 1u;
+        let in_page = drawn_at + frame.slots + place;
+        if (is_counting) { atomicAdd(&work[in_page], 1u); continue; }
+        if (atomicLoad(&work[in_page]) == no_room) { continue; }
         let pair = atomicAdd(&work[pair_count], 1u);
         if (pair >= frame.most_pairs) { return; }
         let key = place / per_layer * frame.buckets + list;
@@ -497,6 +528,41 @@ fn on_cut(lod: ClusterLod, inst: Instance, scale: f32, width: f32) -> bool {
         pairs[3u * pair + 2u] = key;
         atomicAdd(&work[counts_at + key], 1u);
       }
+    }
+  }
+}
+
+@compute @workgroup_size(64) fn count_clusters(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) index: u32) {
+  cull(wg, index, true);
+}
+
+@compute @workgroup_size(64) fn cull_clusters(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) index: u32) {
+  cull(wg, index, false);
+}
+
+var<workgroup> counts: array<u32, 256>;
+
+// Leaves out the pages that there is no room for all clusters of in this frame, those of fine levels first.
+@compute @workgroup_size(256) fn fit(@builtin(local_invocation_index) index: u32) {
+  let cells_each = {{Cells / 256}}u;
+  var count = 0u;
+  for (var i = 0u; i < cells_each; i++) {
+    let cell = atomicLoad(&work[cells_at + coarse_first(index * cells_each + i)]);
+    if ((cell & cell_drawn) != 0u) { count += atomicLoad(&work[drawn_at + frame.slots + (cell >> cell_slot) - 1u]); }
+  }
+  if (count > 0u) { atomicAdd(&work[asked_count], count); }
+  counts[index] = count;
+  workgroupBarrier();
+  var last = 0u;
+  for (var i = 0u; i < index; i++) { last += counts[i]; }
+  for (var i = 0u; i < cells_each; i++) {
+    let cell = atomicLoad(&work[cells_at + coarse_first(index * cells_each + i)]);
+    if ((cell & cell_drawn) == 0u) { continue; }
+    let in_page = drawn_at + frame.slots + (cell >> cell_slot) - 1u;
+    last += atomicLoad(&work[in_page]);
+    if (last > frame.most_pairs) {
+      atomicStore(&work[in_page], no_room);
+      atomicAdd(&work[missing_count], 1u);
     }
   }
 }
@@ -539,7 +605,7 @@ import icicle_shadow_pages::{PageFrame, drawn_at, pair_count, max_dispatch_x};
 
     private static readonly string TableWesl = $$"""
 import icicle_view::{View, page_levels, page_texels};
-import icicle_shadow_pages::{PageFrame, cells_at, drawn_at, drawn_in_layer, cells_per_level, cell_slot};
+import icicle_shadow_pages::{cells_at, drawn_at, drawn_in_layer, cells_per_level, cell_slot, no_room};
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var map: texture_depth_2d_array;
@@ -550,7 +616,8 @@ import icicle_shadow_pages::{PageFrame, cells_at, drawn_at, drawn_in_layer, cell
 
 var<workgroup> highest: atomic<u32>;
 
-// Notes how near to the sun the highest thing in each page is that was drawn. The bits of positive numbers are in their order.
+// Notes how near to the sun the highest thing in each page is that was drawn, or that it is to be drawn again. The bits of positive numbers
+// are in their order.
 @compute @workgroup_size(256) fn find_highest(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) index: u32) {
   let layer = wg.y;
   let is_there = wg.x < work[drawn_in_layer + layer];
@@ -568,16 +635,19 @@ var<workgroup> highest: atomic<u32>;
     atomicMax(&highest, bitcast<u32>(most));
   }
   workgroupBarrier();
-  if (is_there && index == 0u) { slots[slot].w = i32(atomicLoad(&highest)) + 1; }
+  if (is_there && index == 0u) {
+    let had_room = work[drawn_at + {{SunPages.Layers}}u * view.pages.tiles * view.pages.tiles + slot] != no_room;
+    slots[slot].w = select(0, i32(atomicLoad(&highest)) + 1, had_room);
+  }
 }
 
 // The table for the shaders that look shadows up.
 @compute @workgroup_size(8, 8) fn write_table(@builtin(global_invocation_id) id: vec3u) {
   let level = id.y / {{SunPages.Grid}}u;
   let entry = work[cells_at + level * cells_per_level + (id.y % {{SunPages.Grid}}u) * {{SunPages.Grid}}u + id.x] >> cell_slot;
-  var depth = 0u;
-  if (entry != 0u) { depth = u32(slots[entry - 1u].w - 1); }
-  textureStore(table, id.xy, vec4u(entry, depth, 0u, 0u));
+  var there = 0;
+  if (entry != 0u) { there = slots[entry - 1u].w; }
+  textureStore(table, id.xy, select(vec4u(0u), vec4u(entry, u32(there - 1), 0u, 0u), there != 0));
 }
 """;
 
@@ -649,6 +719,9 @@ const page_slot_shift = {{InstanceBits}}u;
         public (int Pipelines, int Shapes, int Images) Drawn;
         public List<Vector4> Posed = [];
         public bool NoneLeft = true;
+
+        /// <summary>Whether a frame was set up that is not drawn yet. One that never is leaves the pages without what changed for it.</summary>
+        public bool IsPending;
         public uint MostClusters;
 
         /// <summary>The map, with a layer for the lamps from the first frame on that has one.</summary>
@@ -708,7 +781,7 @@ const page_slot_shift = {{InstanceBits}}u;
     /// <summary>Whether a device can draw pages into a map of this size.</summary>
     public static bool Fits(GpuSession session, int size) =>
         session.Tier != CapabilityTier.T0 && session.Features.Contains(ClipFeature) &&
-        size % SunPages.PageTexels == 0 && PagesOf(size) is > 0 and < MostPages;
+        size % SunPages.PageTexels == 0 && PagesOf(size) is > 0 and <= MostPages;
 
     /// <param name="size">Texels along a side of the shadow map.</param>
     public VirtualShadow(GpuSession session, GeometryPool geometry, InstancePool instances, VirtualGeometryOptions detail, int size)
@@ -762,9 +835,9 @@ const page_slot_shift = {{InstanceBits}}u;
             ["materials_group"] = 0, ["materials_binding"] = 4,
             ["bases_group"] = 0, ["bases_binding"] = 5,
         };
-        _assign = Compute(0, "assign", constants, "reset", "want_seen", "want_air", "want_coarser", "keep", "assign", "list", "prepare");
+        _assign = Compute(0, "assign", constants, "reset", "want_seen", "want_air", "want_coarser", "limit", "keep", "assign", "list", "prepare");
         _cullInstances = Compute(1, "instances", constants, "cull_instances", "prepare_clusters");
-        _cullClusters = Compute(2, "clusters", constants, "cull_clusters", "order");
+        _cullClusters = Compute(2, "clusters", constants, "count_clusters", "fit", "cull_clusters", "order");
         _sort = Compute(3, "sort", constants, "sort")[0];
         _table = Compute(4, "table", constants, "find_highest", "write_table");
         _nearest = device.CreateSampler(new GpuSamplerDescriptor { Label = "icicle.shadowPages.nearest" });
@@ -811,7 +884,7 @@ const page_slot_shift = {{InstanceBits}}u;
         if (!IsReady || _instances.Length > MostInstances) return null;
         var kept = graph.PerView("icicle.shadowPages", () => _kept[view.Id] = new Kept(_session, this, view.Id, _size));
         var pages = SunPages.Place(view, toSun, settings, _size / SunPages.PageTexels, kept.Pages);
-        kept.NoneLeft |= kept.Pages is null || !pages.HasGridOf(kept.Pages) || kept.Drawn != drawn;
+        kept.NoneLeft |= kept.IsPending || kept.Pages is null || !pages.HasGridOf(kept.Pages) || kept.Drawn != drawn;
         (kept.Pages, kept.Drawn) = (pages, drawn);
         return (pages, graph.ImportTexture(PublishedResources.ShadowMap, kept.MapFor(lamps)));
     }
@@ -827,7 +900,7 @@ const page_slot_shift = {{InstanceBits}}u;
         var slots = PagesOf(_size);
         var lists = SunPages.Layers * Math.Max(1, buckets);
         var mostChunks = ClusterCuller.ComputeWorkChunkBudget(_instances.Length, clusters, 0);
-        var mostPairs = (int)Math.Clamp(4L * clusters, 1 << 18, MostPairs);
+        var mostPairs = (int)Math.Clamp(16L * clusters, 1 << 18, MostPairs);
         var workBytes = 4UL * ((ulong)(SlotsAt + 3 * slots + lists) + ChunkWords * (ulong)mostChunks);
         if (kept.Work.Size < workBytes) kept.Work.Grow(workBytes);
 
@@ -842,7 +915,7 @@ const page_slot_shift = {{InstanceBits}}u;
             (uint)mostChunks, (uint)mostPairs,
         ];
         numbers.CopyTo(frame[16..]);
-        (kept.NoneLeft, kept.MostClusters) = (false, (uint)mostPairs);
+        (kept.NoneLeft, kept.IsPending, kept.MostClusters) = (false, true, (uint)mostPairs);
 
         var view = GraphAccess.Read(graph.Published<GraphBuffer>(PublishedResources.View), GraphBufferUsage.Uniform);
         var instances = GraphAccess.Read(graph.Published<GraphBuffer>(PublishedResources.InstancePool), GraphBufferUsage.Storage);
@@ -861,7 +934,7 @@ const page_slot_shift = {{InstanceBits}}u;
         ReadOnlySpan<Workgroups> groups =
         [
             new((SlotsAt + 255) / 256), new((size.Width + 7) / 8, (size.Height + 7) / 8), new((size.Width + rays - 1) / rays, (size.Height + rays - 1) / rays),
-            new(1), new((uint)(slots + 63) / 64), new(1), new(Cells / 256), new(1),
+            new(1), new(1), new((uint)(slots + 63) / 64), new(1), new(Cells / 256), new(1),
         ];
         var stages = new List<ComputeStage>();
         for (var i = 0; i < _assign.Length; i++)
@@ -902,7 +975,11 @@ const page_slot_shift = {{InstanceBits}}u;
         {
             Name = "shadowPagesClusters",
             Layout = _layouts[2],
-            Stages = [new(_cullClusters[0], Workgroups.From(clusterArgs)), new(_cullClusters[1], new(1))],
+            Stages =
+            [
+                new(_cullClusters[0], Workgroups.From(clusterArgs)), new(_cullClusters[1], new(1)),
+                new(_cullClusters[2], Workgroups.From(clusterArgs)), new(_cullClusters[3], new(1)),
+            ],
             Bindings = new Dictionary<uint, PassBinding>
             {
                 [0] = view,
@@ -932,6 +1009,9 @@ const page_slot_shift = {{InstanceBits}}u;
         });
         return new Lists(draws, visible, slotBuffer, work, args);
     }
+
+    /// <summary>Notes that the pages for this frame are drawn.</summary>
+    public void Drew(string viewId) => _kept[viewId].IsPending = false;
 
     /// <summary>Publishes the table of pages, after they are drawn.</summary>
     public void Publish(IGraphBuilder graph, Lists lists, GraphTexture map)
@@ -998,7 +1078,7 @@ const page_slot_shift = {{InstanceBits}}u;
         if (!_kept.TryGetValue(viewId, out var kept) || !kept.Work.IsAllocated) return null;
         var bytes = await _session.ReadBufferAsync(kept.Work.Buffer, 0, HeaderWords * 4).ConfigureAwait(false);
         var counts = MemoryMarshal.Cast<byte, uint>(bytes);
-        return new SunPageStats(counts[6], counts[0], counts[7], counts[9], kept.MostClusters);
+        return new SunPageStats(counts[6], counts[0], counts[7], counts[10], kept.MostClusters);
     }
 
     public void Dispose()
