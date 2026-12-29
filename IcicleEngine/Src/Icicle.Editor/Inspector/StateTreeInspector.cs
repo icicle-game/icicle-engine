@@ -74,6 +74,7 @@ public sealed partial class InspectorPanel
         var at = tree.States.ToList().IndexOf(state).ToString(CultureInfo.InvariantCulture);
         return
         [
+            .. doc.LoadError is not { } error ? (IEnumerable<UiNode>)[] : [Body(ctx.Tokens, [Row(Caption(ctx, "state-tree-error", error, verbatim: true) with { Style = new UiStyle { Color = ctx.Tokens.Color.Status.Danger, MinWidth = 0.0 } })])],
             BuildCard(ctx, "state-tree:states", m.Get(I18nKeys.InspectorStateTreeStates), IconName.Hierarchy, () => StateRows(ctx, path, tree, state.Name),
                 menu: null, titleVerbatim: false),
             BuildCard(ctx, "state-tree:state", state.Name, IconName.Step, () => StateBody(ctx, path, tree, state, at), menu: null),
@@ -195,14 +196,14 @@ public sealed partial class InspectorPanel
         {
             foreach (var (field, _) in values)
             {
-                if (SubjectOf(component, field) is not { Field: { } schema } subject) continue;
-                rows.Add(StateTreeItem(ctx, $"{path}/states/{at}/set/{component}/{field}", SubjectText(m, subject), $"{component}.{field}", verbatim: true,
+                var subject = SubjectOf(component, field);
+                rows.Add(StateTreeItem(ctx, $"{path}/states/{at}/set/{component}/{field}", subject is null ? $"{component}.{field}" : SubjectText(m, subject), $"{component}.{field}", verbatim: true,
                     [Remove(ctx, path, tree => StateTreeEditor.Change(tree, state.Name, s =>
                     {
                         var left = Merged(s.Set.GetValueOrDefault(component), field, null);
                         return s with { Set = With(s.Set, component, left.Count == 0 ? null : left) };
                     }))],
-                    () => [BuildFieldNode(ctx, schema, new FieldOwner(OwnerKind.StateTree, path, [], component), ["states", at, "set", component, field], readOnly: false)]));
+                    () => subject?.Field is not { } schema ? [] : [BuildFieldNode(ctx, schema, new FieldOwner(OwnerKind.StateTree, path, [], component), ["states", at, "set", component, field], readOnly: false)]));
             }
         }
 

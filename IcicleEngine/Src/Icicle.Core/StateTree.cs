@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Numerics;
+using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core.Protocol;
 
@@ -69,6 +70,8 @@ public sealed class StateTree
     public const string Format = "icicle.stateTree@1";
     public const int MaxStates = 256;
     public const int MaxDepth = 8;
+    /// <summary>In UTF-8, for a longer one does not fit a Message.</summary>
+    public const int MaxEventBytes = 32;
 
     private static readonly string[] OpNames = [.. Enum.GetNames<StateTreeOp>().Select(static n => char.ToLowerInvariant(n[0]) + n[1..])];
 
@@ -221,8 +224,10 @@ public sealed class StateTree
     {
         var at = $"transition {i + 1} of {of}";
         Only(t, at, "to", "on", "after", "when");
+        var on = Text(t["on"]);
+        if (on is not null && Encoding.UTF8.GetByteCount(on) > MaxEventBytes) throw new FormatException($"{at}: \"{on}\" is longer than the {MaxEventBytes} bytes of an event");
         return new StateTreeTransition(
-            Text(t["to"]) ?? throw new FormatException($"{at} has no \"to\""), Text(t["on"]),
+            Text(t["to"]) ?? throw new FormatException($"{at} has no \"to\""), on,
             t["after"] is { } after ? AuthoredAsset.Float(after) : null, Conditions(t["when"], at));
     });
 
@@ -280,8 +285,10 @@ internal sealed class StateTreePlan
         public int[] Path { get; set; } = [];
         public int[] Children { get; set; } = [];
         public Condition[] When { get; set; } = [];
-        /// <summary>With a value for every field, for the state before may have given the same Component.</summary>
+        /// <summary>With a value for every field, for the Entity may have the Component already.</summary>
         public (ComponentDefinition Component, Dictionary<string, object?> Value)[] Components { get; set; } = [];
+        /// <summary>What goes when it is left, unless the rest of the Entity requires it: its Components and what they work out for themselves.</summary>
+        public ComponentDefinition[] Leaving { get; set; } = [];
         public (ComponentDefinition Component, Dictionary<string, object?> Fields)[] Set { get; set; } = [];
         public Transition[] Transitions { get; set; } = [];
     }
@@ -314,21 +321,22 @@ internal sealed class StateTreePlan
             state.Set = [.. source.Set.Select(v => (Find(v.Key, of), Values(Find(v.Key, of), v.Value, $"{of}: set.{v.Key}")))];
             state.Transitions = Compile(source.Transitions, of);
         }
-        foreach (var state in States.OrderBy(static s => s.Path.Length))
+        foreach (var state in States)
         {
             var of = $"state \"{state.Source.Name}\"";
             var given = new List<(ComponentDefinition Component, Dictionary<string, object?> Value)>();
-            var had = state.Path.SkipLast(1).SelectMany(outer => States[outer].Components).Select(static c => c.Component).ToHashSet();
             foreach (var (name, json) in state.Source.Components)
             {
                 var component = Find(name, of);
                 if (component.IsObject || ReferenceEquals(component, StateTreePlugin.Component))
                     throw new FormatException($"{of}: a state cannot give {name}");
-                // What a Component works out for itself starts anew with it, so nothing is read that is left from the last time.
-                foreach (var derived in ValueCodec.RequiredBy(component).Where(c => c.IsDerived && !had.Contains(c) && given.All(g => g.Component != c))) given.Add((derived, Whole(derived, [])));
-                given.Add((component, Whole(component, Values(component, json, $"{of}: components.{name}"))));
+                var value = Values(component, json, $"{of}: components.{name}");
+                component.Schema.FillDefaults(value);
+                given.Add((component, value));
             }
             state.Components = [.. given];
+            var components = given.Select(static g => g.Component).Reverse().ToArray();
+            state.Leaving = [.. components.Concat(components.SelectMany(ValueCodec.RequiredBy).Where(static c => c.IsDerived)).Distinct()];
         }
         Transitions = Compile(tree.Transitions, "the tree");
 
@@ -345,12 +353,6 @@ internal sealed class StateTreePlan
             if (ctx.Registry.GetEntry(ComponentDefinition.Kind, name) is { } entry) return entry.Value;
             var close = RegistryRules.Closest(name, ctx.Registry.GetEntries(ComponentDefinition.Kind).Select(static c => c.Value.Id));
             throw new FormatException($"{of}: there is no Component \"{name}\"{(close.Count > 0 ? $"; did you mean {string.Join(", ", close)}?" : "")}");
-        }
-
-        static Dictionary<string, object?> Whole(ComponentDefinition component, Dictionary<string, object?> given)
-        {
-            var row = new uint[component.Schema.StrideWords];
-            return component.Schema.Fields.ToDictionary(static f => f.Name, f => given.TryGetValue(f.Name, out var value) ? value : f.Field.Read(row, f.WordOffset), StringComparer.Ordinal);
         }
 
         Dictionary<string, object?> Values(ComponentDefinition component, JsonObject json, string at) => ValueCodec.DecodeFields(

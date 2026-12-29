@@ -19,6 +19,9 @@ public sealed class StateTreeTests
         ("value", FieldSchema.I32.Default(100)), ("kind", FieldSchema.EnumOf("flesh", "metal")), ("frozen", FieldSchema.Bool), ("name", FieldSchema.FixedString(16))));
     private static readonly ComponentDefinition Target = ComponentDefinition.Define("mygame.Target", ComponentSchema.Create(
         ("entity", FieldSchema.EntityRef), ("home", FieldSchema.Vec3f)));
+    private static readonly ComponentDefinition Lamp = ComponentDefinition.Define("mygame.Lamp", ComponentSchema.Create(("power", FieldSchema.F32)), requires: [CoreComponents.Transform]);
+    private static readonly ComponentDefinition TripState = ComponentDefinition.Define("mygame.TripState", ComponentSchema.Create(("arrived", FieldSchema.Bool)), derived: true);
+    private static readonly ComponentDefinition Trip = ComponentDefinition.Define("mygame.Trip", ComponentSchema.Create(("speed", FieldSchema.F32)), requires: [CoreComponents.Transform, TripState]);
 
     private const string Guard = """
         format = "icicle.stateTree@1"
@@ -71,7 +74,7 @@ public sealed class StateTreeTests
         on = "sawPlayer"
         """;
 
-    private sealed class Rig(App app, uint tree) : IAsyncDisposable
+    private sealed class Rig(App app, uint tree, MemoryAssetSource files) : IAsyncDisposable
     {
         public App App => app;
         public World World => app.World;
@@ -86,6 +89,16 @@ public sealed class StateTreeTests
 
         public void Step(double dt = 0.1) => app.Step(dt);
 
+        /// <summary>Another text for the file, or another file.</summary>
+        public async Task<uint> WriteAsync(string text, string path = Path)
+        {
+            files.SetText(path, text);
+            var handle = path == Path ? app.Assets.Reload(Reference) : app.Assets.Load("icicle.stateTree:" + path);
+            await app.Assets.SettledAsync();
+            Step(0);
+            return handle;
+        }
+
         public string Log => string.Join("\n", app.Log.Read().Records.Where(static r => r.Level == LogLevel.Error).Select(static r => r.Message));
 
         public ValueTask DisposeAsync() => app.DisposeAsync();
@@ -93,17 +106,18 @@ public sealed class StateTreeTests
 
     private static async Task<Rig> StartAsync(string text = Guard, AppMode mode = AppMode.Play, ExecutorMode executor = ExecutorMode.Single)
     {
+        var files = MemoryAssetSource.FromText("mygame.files", new Dictionary<string, string> { [Path] = text });
         var app = App.Create(new AppOptions(
             [
                 StateTreePlugin.Instance, InspectionPlugin.Instance,
-                new PluginDefinition("mygame", register: [Alive, Walk, Wait, Chase, Dead, Health, Target, MemoryAssetSource.FromText("mygame.files", new Dictionary<string, string> { [Path] = text })]),
+                new PluginDefinition("mygame", register: [Alive, Walk, Wait, Chase, Dead, Health, Target, Lamp, TripState, Trip, files]),
             ],
             Host: new MultithreadedHost(coreBudget: 2), ExecutorMode: executor, Mode: mode));
         await app.StartAsync();
         var tree = app.Assets.Load(Reference);
         await app.Assets.SettledAsync();
         app.Step(0);
-        var rig = new Rig(app, tree);
+        var rig = new Rig(app, tree, files);
         rig.Guard = app.World.Spawn(
             StateTreePlugin.Component.Init(("tree", tree)), Health.Init(), Target.Init(), CoreComponents.Transform.Init(TransformData.Identity));
         return rig;
@@ -158,12 +172,8 @@ public sealed class StateTreeTests
         rig.World.Insert(rig.Guard, Walk, new Dictionary<string, object?> { ["done"] = 1f });
         rig.Send("sawPlayer");
         rig.World.Insert(rig.Guard, Health, new Dictionary<string, object?> { ["value"] = -5 });
-        var chases = 0;
-        rig.App.OnStep(() => chases += rig.World.Get(rig.Guard, Chase) is null ? 0 : 1);
         rig.Step();
         Assert.Equal("Dead | Dead", rig.Now);
-        // The states between are left before anything sees their Components.
-        Assert.Equal(0, chases);
         rig.Send("sawPlayer");
         rig.Step();
         // No way out of it says otherwise: the transition to Dead holds again at once.
@@ -289,34 +299,175 @@ public sealed class StateTreeTests
     }
 
     [Fact]
-    public async Task AComponentThatTheNextStateGivesTooStartsAnewInPlace()
+    public async Task EveryStateOnTheWayIsReallyEnteredAndLeft()
     {
         await using var rig = await StartAsync("""
             format = "icicle.stateTree@1"
             [[states]]
-            name = "ThereAndBack"
+            name = "Rest"
+            [[states.transitions]]
+            to = "Shout"
+            on = "go"
             [[states]]
-            name = "There"
-            parent = "ThereAndBack"
+            name = "Shout"
+            [states.set."mygame.Health"]
+            frozen = true
             [states.components."mygame.Chase"]
             speed = 2.0
             [[states.transitions]]
-            to = "Back"
-            on = "there"
+            to = "Run"
+            after = 0.0
             [[states]]
-            name = "Back"
-            parent = "ThereAndBack"
+            name = "Run"
             [states.components."mygame.Chase"]
             """);
-        var removed = 0;
+        var (added, removed) = (0ul, 0ul);
+        rig.App.OnStep(() =>
+        {
+            var (a, b) = (rig.World.Messages.Live(LifecycleMessage.Added(Chase)), rig.World.Messages.Live(LifecycleMessage.Removed(Chase)));
+            (added, removed) = ((ulong)(a.End - a.First), (ulong)(b.End - b.First));
+        });
         rig.Step();
-        Assert.Equal(2f, rig.World.Get(rig.Guard, Chase)!["speed"]);
-        rig.App.OnStep(() => removed += rig.World.Messages.Live(LifecycleMessage.Removed(Chase)) is var (first, end) && end > first ? 1 : 0);
-        rig.Send("there");
+        rig.Send("go");
         rig.Step();
-        Assert.EndsWith("> Back | Chase", rig.Now, StringComparison.Ordinal);
+        Assert.Equal("Run | Chase", rig.Now);
+        Assert.Equal(true, rig.World.Get(rig.Guard, Health)!["frozen"]);
         Assert.Equal(0f, rig.World.Get(rig.Guard, Chase)!["speed"]);
-        Assert.Equal(0, removed);
+        Assert.Equal((2ul, 1ul), (added, removed));
+    }
+
+    [Fact]
+    public async Task WhatTheRestOfTheEntityRequiresStaysWhenAStateIsLeft()
+    {
+        await using var rig = await StartAsync("""
+            format = "icicle.stateTree@1"
+            [[states]]
+            name = "Off"
+            [[states.transitions]]
+            to = "Low"
+            on = "next"
+            [[states]]
+            name = "Low"
+            [states.components."mygame.Lamp"]
+            power = 1.0
+            [[states.transitions]]
+            to = "High"
+            on = "next"
+            [[states]]
+            name = "High"
+            [states.components."mygame.Lamp"]
+            power = 2.0
+            [[states.transitions]]
+            to = "Off"
+            on = "next"
+            """);
+        var there = TransformData.Identity with { Translation = new Vector3(5, 6, 7) };
+        rig.World.Insert(rig.Guard, CoreComponents.Transform.Init(there));
+        var others = Enumerable.Range(0, 3).Select(_ => rig.World.Spawn(
+            StateTreePlugin.Component.Init(("tree", rig.Tree)), Health.Init(), Target.Init(), CoreComponents.Transform.Init(there))).ToArray();
+        Entity[] all = [rig.Guard, .. others];
+        rig.Step();
+        foreach (var (state, power) in new[] { ("Low", 1f), ("High", 2f), ("Off", (float?)null), ("Low", 1f) })
+        {
+            foreach (var each in all) rig.Send("next", each);
+            rig.Step();
+            foreach (var each in all)
+            {
+                Assert.Equal(state, Assert.Single(StateTreePlugin.ActiveStates(rig.World, each)));
+                Assert.Equal(power, rig.World.Get(each, Lamp)?["power"]);
+                var place = (float[])rig.World.Get(each, CoreComponents.GlobalTransform)!["matrix"]!;
+                Assert.Equal((5f, 6f, 7f), (place[3], place[7], place[11]));
+            }
+        }
+        Assert.Equal(4, rig.World.Archetypes.Where(static a => a.Has(StateTreePlugin.Component)).Sum(static a => a.Chunks.Sum(static c => c.Length)));
+    }
+
+    [Fact]
+    public async Task ANewStateStartsWithItsOwnComponentsNotWithWhatTheLastOneFound()
+    {
+        await using var rig = await StartAsync("""
+            format = "icicle.stateTree@1"
+            [[states]]
+            name = "ToGate"
+            [states.components."mygame.Trip"]
+            [[states.transitions]]
+            to = "ToTower"
+            when = [{ component = "mygame.TripState", field = "arrived", op = "is", value = true }]
+            [[states]]
+            name = "ToTower"
+            [states.components."mygame.Trip"]
+            [[states.transitions]]
+            to = "ToGate"
+            when = [{ component = "mygame.TripState", field = "arrived", op = "is", value = true }]
+            """);
+        rig.Step();
+        foreach (var state in new[] { "ToTower", "ToGate" })
+        {
+            rig.World.Insert(rig.Guard, TripState, new Dictionary<string, object?> { ["arrived"] = true });
+            rig.Step();
+            Assert.Equal(state, Assert.Single(StateTreePlugin.ActiveStates(rig.World, rig.Guard)));
+            Assert.Equal(false, rig.World.Get(rig.Guard, TripState)!["arrived"]);
+        }
+    }
+
+    [Fact]
+    public async Task AnEntityFieldThatAStateLeavesOutPointsAtNone()
+    {
+        await using var rig = await StartAsync("""
+            format = "icicle.stateTree@1"
+            [[states]]
+            name = "Look"
+            [states.components."mygame.Target"]
+            home = [1.0, 0.0, 0.0]
+            """);
+        rig.Step();
+        Assert.Equal(Entity.None, rig.World.Get(rig.Guard, Target)!["entity"]);
+    }
+
+    [Fact]
+    public async Task AChangedFileIsEnteredAnewInTheSameState()
+    {
+        await using var rig = await StartAsync();
+        rig.Step();
+        Assert.Equal("Life > Patrol > Walk | Alive Walk", rig.Now);
+
+        // Walk gives something else, and has a state inside.
+        var changed = Guard.Replace("""
+            [states.components."mygame.Walk"]
+            speed = 2.0
+            """, """
+            [states.components."mygame.Wait"]
+            """, StringComparison.Ordinal).Replace("\n[[transitions]]\nto = \"Dead\"", "\n[[states]]\nname = \"Stroll\"\nparent = \"Walk\"\n\n[[transitions]]\nto = \"Dead\"", StringComparison.Ordinal);
+        await rig.WriteAsync(changed);
+        rig.Step();
+        Assert.Equal("Life > Patrol > Walk > Stroll | Alive Wait", rig.Now);
+
+        // Without that state it starts over.
+        rig.Send("sawPlayer");
+        rig.Step();
+        Assert.Equal("Life > Chase | Alive Chase", rig.Now);
+        await rig.WriteAsync(Guard.Replace("\"Chase\"", "\"Hunt\"", StringComparison.Ordinal));
+        rig.Step();
+        Assert.Equal("Life > Patrol > Walk | Alive Walk", rig.Now);
+        Assert.Equal(1, rig.World.Archetypes.Where(static a => a.Has(StateTreePlugin.Component)).Sum(static a => a.Chunks.Sum(static c => c.Length)));
+    }
+
+    [Fact]
+    public async Task AnotherTreeStartsFromItsBeginning()
+    {
+        await using var rig = await StartAsync();
+        rig.Step();
+        var other = await rig.WriteAsync("""
+            format = "icicle.stateTree@1"
+            [[states]]
+            name = "Rest"
+            [states.components."mygame.Wait"]
+            [[states]]
+            name = "Walk"
+            """, "Assets/Other.statetree");
+        rig.World.Insert(rig.Guard, StateTreePlugin.Component, new Dictionary<string, object?> { ["tree"] = other });
+        rig.Step();
+        Assert.Equal("Rest | Wait", rig.Now);
     }
 
     [Fact]
@@ -341,6 +492,7 @@ public sealed class StateTreeTests
 
     [Theory]
     [InlineData("[[states]]\nname = \"A\"\n[[states]]\nname = \"A\"", "there are two states \"A\"")]
+    [InlineData("[[states]]\nname = \"A\"\n[[states.transitions]]\nto = \"A\"\non = \"一个名字太长太长的事件\"", "transition 1 of state \"A\": \"一个名字太长太长的事件\" is longer than the 32 bytes of an event")]
     [InlineData("[[states]]\nname = \"A\"\nparent = \"B\"", "state \"A\": there is no parent \"B\"")]
     [InlineData("[[states]]\nname = \"A\"\nparent = \"B\"\n[[states]]\nname = \"B\"\nparent = \"A\"", "state \"A\" is inside itself")]
     [InlineData("[[states]]\nname = \"A\"\n[[transitions]]\nto = \"B\"\non = \"x\"", "transition 1 of the tree: there is no state \"B\"")]

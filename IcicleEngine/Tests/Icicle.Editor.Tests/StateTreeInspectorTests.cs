@@ -166,6 +166,21 @@ public sealed partial class InspectorPanelTests
     }
 
     [Fact]
+    public async Task WhyTheGameDoesNotLoadATreeIsSaidAndWhatIsWrongCanBeRemoved()
+    {
+        await using var rig = await StartGuardAsync();
+        Assert.Null(rig.App.Tree.FindKey("state-tree-error"));
+        var broken = StateTreeEditor.Change(GuardTree, "rest", static s => s with { Set = new Dictionary<string, JsonObject> { ["game.Gone"] = new() { ["speed"] = 1 } } });
+        await rig.App.Main.CallAsync("asset.write", new JsonObject { ["path"] = Guard, ["json"] = broken.ToJson() });
+        await ShowAsync(rig, "rest");
+        await rig.App.UntilAsync(() => rig.App.Tree.FindKey("state-tree-error")?.Node.Text!.PlainText == "state \"rest\": there is no Component \"game.Gone\"");
+
+        await PressAsync(rig, $"{Guard}/states/2/set/game.Gone/speed", "remove");
+        Assert.Empty(State(rig, "rest").Set);
+        await rig.App.UntilAsync(() => rig.App.Tree.FindKey("state-tree-error") is null);
+    }
+
+    [Fact]
     public async Task ConditionsAreMadeOfComponentsAndTheirFields()
     {
         await using var rig = await StartGuardAsync();
@@ -230,6 +245,17 @@ public sealed partial class InspectorPanelTests
             ["ops"] = new JsonArray(new JsonObject { ["op"] = "insert", ["entity"] = "guard", ["components"] = new JsonObject { ["game.Watch"] = new JsonObject { ["target"] = "guard" } } }),
         });
         await app.UntilAsync(() => rig.InRow("game.Watch/target", "value")?.Node.Text!.PlainText == "guard");
+        // Also one in the place of an Entity that is gone.
+        await RealAppRig.SpawnAsync(app.Game, "gone", []);
+        await app.Game.CallAsync("world.despawn_entity", new JsonObject { ["entity"] = "gone" });
+        await RealAppRig.SpawnAsync(app.Game, "visitor", []);
+        await app.UntilAsync(() => app.Game.LastIndex?.EntityOf("visitor") is not null);
+        Assert.True(new Entity(app.Game.LastIndex!.EntityOf("visitor")!.Value).Generation > 0);
+        await app.Game.CallAsync("world.apply", new JsonObject
+        {
+            ["ops"] = new JsonArray(new JsonObject { ["op"] = "insert", ["entity"] = "guard", ["components"] = new JsonObject { ["game.Watch"] = new JsonObject { ["target"] = "visitor" } } }),
+        });
+        await app.UntilAsync(() => rig.InRow("game.Watch/target", "value")?.Node.Text!.PlainText == "visitor");
 
         await app.Game.CallAsync("ai.send_event", new JsonObject { ["entity"] = "guard", ["event"] = "seen" });
         await app.UntilAsync(() => app.Tree.FindKey("state-tree-active")?.Node.Text!.PlainText.StartsWith("chase", StringComparison.Ordinal) == true);

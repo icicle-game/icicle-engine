@@ -75,6 +75,8 @@ public sealed class AssetDocument<T>
         ? AssetDocumentState.Previewing
         : _failed ? AssetDocumentState.Failed : AssetDocumentState.Saved;
     public string? Error { get; private set; }
+    /// <summary>Why the App could not load the file as it is now, which may still be read and edited here.</summary>
+    public string? LoadError { get; private set; }
 
     internal AssetDocument(AssetDocumentsOptions<T> options, string path)
     {
@@ -126,7 +128,13 @@ public sealed class AssetDocument<T>
                 return;
             }
             var gen = JsonNodeHelpers.TryGetInt64(info["generation"], out var g) ? g : 0L;
-            if (gen == _generation && _hasFile) return;
+            var was = LoadError;
+            LoadError = JsonNodeHelpers.TryGetString(info["error"], out var error) ? error : null;
+            if (gen == _generation && _hasFile)
+            {
+                if (LoadError != was) _options.Rebuild();
+                return;
+            }
 
             var json = Editable ? await ReadJsonAsync() : null;
             var doc = await _options.Decode(info, json);

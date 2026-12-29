@@ -23,7 +23,7 @@ public static class StateTreePlugin
 
     /// <summary>Something that happened to an Entity, for its tree to act on. One that no transition waits for now is forgotten.</summary>
     public static MessageDefinition Event { get; } = MessageDefinition.Define(
-        "icicle.StateTreeEvent", ComponentSchema.Create(("entity", FieldSchema.EntityRef), ("name", FieldSchema.FixedString(32))));
+        "icicle.StateTreeEvent", ComponentSchema.Create(("entity", FieldSchema.EntityRef), ("name", FieldSchema.FixedString(StateTree.MaxEventBytes))));
 
     private static readonly ObjectResourceDefinition<StateTreeRunner> Runner =
         ResourceDefinition.DefineObject<StateTreeRunner>("icicle.StateTrees", state: false);
@@ -110,6 +110,9 @@ internal sealed class StateTreeRunner
     private readonly Dictionary<Entity, List<string>> _events = [];
     private readonly List<(Entity Entity, StateTreePlan Plan)> _moving = [];
     private readonly Queue<StateTreeTrace> _traces = new(MaxTraces);
+    private readonly List<ComponentDefinition> _leaving = [];
+    /// <summary>By the index of an Entity: the plan that gave it what its active states give, which is another one after the file or the tree was changed.</summary>
+    private (Entity Entity, StateTreePlan? Plan)[] _plans = [];
 
     private static Span<float> SecondsOf(ColumnView column, int row) => column.Floats.Slice(row * column.StrideWords + SecondsAt, StateTree.MaxDepth);
 
@@ -144,7 +147,7 @@ internal sealed class StateTreeRunner
             {
                 if (!column.Get(EnabledField, row) || assets.GetData<StateTree>(column.Get(TreeField, row))?.Plan is not { } plan) continue;
                 var leaf = plan.IndexOf(column.Get(StateField, row));
-                if (leaf >= 0)
+                if (leaf >= 0 && ReferenceEquals(PlanOf(entities[row]) ??= plan, plan))
                 {
                     var seconds = SecondsOf(column, row);
                     for (var i = 0; i < plan.States[leaf].Path.Length; i++) seconds[i] += time.Dt;
@@ -156,20 +159,36 @@ internal sealed class StateTreeRunner
         foreach (var (entity, plan) in _moving) Move(world, entity, plan, time.Frame);
     }
 
+    /// <summary>Null when there is none yet, as after a saved Scene was loaded.</summary>
+    private ref StateTreePlan? PlanOf(Entity entity)
+    {
+        if (entity.Index >= _plans.Length) Array.Resize(ref _plans, Math.Max((int)entity.Index + 1, _plans.Length * 2));
+        ref var of = ref _plans[entity.Index];
+        if (of.Entity != entity) of = (entity, null);
+        return ref of.Plan;
+    }
+
     private void Move(World world, Entity entity, StateTreePlan plan, uint step)
     {
-        var (_, first, seconds) = Read(world, entity)!.Value;
+        var (archetype, chunk, row) = world.LocateOrThrow(entity);
+        var column = chunk.GetColumn(archetype.GetSlot(StateTreePlugin.Component));
+        var (id, seconds) = (column.Get(StateField, row), SecondsOf(column, row).ToArray());
         var events = _events.GetValueOrDefault(entity);
-        var before = first < 0 ? [] : plan.States[first].Path;
-        var kept = before.Length;
-        var leaf = first;
-        if (leaf < 0)
+        var leaf = plan.IndexOf(id);
+
+        ref var by = ref PlanOf(entity);
+        if (leaf < 0 || !ReferenceEquals(by, plan))
         {
-            leaf = plan.Select(world, entity, -1, 0);
+            var before = by is null ? null : by.IndexOf(id) is >= 0 and var was ? by.States[was] : null;
+            if (before is not null) Leave(world, entity, by!, before.Path);
+            // A changed file goes on in the same state, another tree starts from its beginning.
+            leaf = leaf >= 0 && by!.Reference == plan.Reference ? plan.Select(world, entity, leaf, 0) : -1;
+            if (leaf < 0) leaf = plan.Select(world, entity, -1, 0);
+            by = plan;
+            if (leaf >= 0) Trace(before?.Source.Name, leaf, before is null ? "it started" : "its tree was changed");
+            Enter(leaf, 0);
             // Nothing can be entered yet.
             if (leaf < 0) return;
-            seconds.AsSpan().Clear();
-            Trace(null, leaf, "it started");
         }
         for (var n = 0; plan.Next(world, entity, leaf, seconds, events, out var taken, out var to, out var stay); n++)
         {
@@ -180,42 +199,44 @@ internal sealed class StateTreeRunner
             }
             if (taken.Source.On is { } used) events!.Remove(used);
             Trace(Name(leaf), to, taken.Source.Why);
-            kept = Math.Min(kept, stay);
-            seconds.AsSpan(stay).Clear();
+            Leave(world, entity, plan, plan.States[leaf].Path.AsSpan(stay));
+            Enter(to, stay);
             leaf = to;
         }
 
-        var after = plan.States[leaf].Path;
-        var entered = after.AsSpan(kept).ToArray();
-        for (var i = before.Length - 1; i >= kept; i--)
-        {
-            foreach (var (component, _) in plan.States[before[i]].Components.Reverse())
-            {
-                if (!entered.Any(s => plan.States[s].Components.Any(c => c.Component == component))) world.Remove(entity, component);
-            }
-        }
-        foreach (var state in entered)
-        {
-            foreach (var (component, value) in plan.States[state].Components) world.Insert(entity, component, value);
-            foreach (var (component, fields) in plan.States[state].Set)
-            {
-                if (!world.LocateOrThrow(entity).Archetype.Has(component))
-                    throw new InvalidOperationException($"State \"{Name(state)}\" sets {component.Id}, which Entity {entity} does not have.");
-                world.Insert(entity, component, fields);
-            }
-        }
-
-        var (archetype, chunk, row) = world.LocateOrThrow(entity);
-        var column = chunk.GetColumn(archetype.GetSlot(StateTreePlugin.Component));
-        column.Set(StateField, row, plan.States[leaf].Id);
-        seconds.CopyTo(SecondsOf(column, row));
-
         string Name(int state) => plan.States[state].Source.Name;
+
+        // The first of the states around it are active already.
+        void Enter(int state, int stay)
+        {
+            foreach (var each in state < 0 ? [] : plan.States[state].Path.AsSpan(stay))
+            {
+                foreach (var (component, value) in plan.States[each].Components) world.Insert(entity, component, value);
+                foreach (var (component, fields) in plan.States[each].Set)
+                {
+                    if (!world.LocateOrThrow(entity).Archetype.Has(component))
+                        throw new InvalidOperationException($"State \"{Name(each)}\" sets {component.Id}, which Entity {entity} does not have.");
+                    world.Insert(entity, component, fields);
+                }
+            }
+            seconds.AsSpan(stay).Clear();
+            var (archetype, chunk, row) = world.LocateOrThrow(entity);
+            var column = chunk.GetColumn(archetype.GetSlot(StateTreePlugin.Component));
+            column.Set(StateField, row, state < 0 ? 0 : plan.States[state].Id);
+            seconds.CopyTo(SecondsOf(column, row));
+        }
 
         void Trace(string? from, int to, string why)
         {
             if (_traces.Count == MaxTraces) _traces.Dequeue();
             _traces.Enqueue(new StateTreeTrace(entity, step, from, Name(to), why));
         }
+    }
+
+    private void Leave(World world, Entity entity, StateTreePlan plan, ReadOnlySpan<int> states)
+    {
+        _leaving.Clear();
+        for (var i = states.Length - 1; i >= 0; i--) _leaving.AddRange(plan.States[states[i]].Leaving);
+        world.RemoveUnrequired(entity, _leaving);
     }
 }

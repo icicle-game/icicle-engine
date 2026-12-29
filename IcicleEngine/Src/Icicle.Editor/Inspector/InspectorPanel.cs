@@ -1668,8 +1668,8 @@ public sealed partial class InspectorPanel : IEditorPanel
             case EntityFieldShape:
             {
                 // By the name that the Hierarchy shows.
-                string Named(JsonNode? value) => ulong.TryParse(FormatDisplayText(value), NumberStyles.None, CultureInfo.InvariantCulture, out var raw) && raw != Entity.None.Raw
-                    ? _options.World().LastIndex?.IdOf(raw) ?? SelectionIds.ForEntity(raw, null)
+                string Named(JsonNode? value) => ValueCodec.TryDecodeEntityId(value, out var entity) && entity != Entity.None
+                    ? _options.World().LastIndex?.IdOf(entity.Raw) ?? SelectionIds.ForEntity(entity.Raw, null)
                     : ctx.Messages.Get(I18nKeys.InspectorNone);
                 return _options.Fields.Text(ctx, new TextFieldSpec(
                     key, displayLabel, merged.IsMixed ? FieldValue<string>.Mixed : FieldValue<string>.Of(Named(merged.Uniform)),

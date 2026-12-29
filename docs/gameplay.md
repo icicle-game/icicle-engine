@@ -88,16 +88,17 @@ when = [{ component = "icicle.NavAgentState", field = "status", op = "is", value
 | --- | --- |
 | `parent` | 在哪个状态里面。里外各层同时激活，最多 8 层，整棵树最多 256 个状态 |
 | `when` | 全部成立才能进入 |
-| `components` | 激活时给 Entity 的 Component，没写的字段取默认值，离开时去掉。里外两层不能给同一个 |
-| `set` | 进入时写一次的字段，Entity 本来就要有这个 Component |
+| `components` | 激活时给 Entity 的 Component，没写的字段取默认值，离开时去掉。Entity 原来就有的也一样会被覆盖和去掉，但其他 Component 还需要的会留下。里外两层不能给同一个 |
+| `set` | 进入时写一次的字段，Entity 要有这个 Component |
 | `transitions` | `to` 加上 `on`（事件）、`after`（在这个状态里过了几秒）、`when`（条件）里的至少一项，写了的都要满足 |
 
 条件的 `op` 有 `present`、`absent`、`is`、`isNot`、`less`、`atMost`、`greater`、`atLeast`，以及比较距离的 `closer`、`farther`（字段是 Entity 或位置，数值是米）。名字和类型在加载时检查。
 
 - **先后。** 从最里面的状态往外找第一条能走的转移，最后是整棵树的 `[[transitions]]`。走完接着找，直到没有能走的。一步超过 16 次会报错并写明在哪两个状态之间打转。
 - **进入。** 目标和它里面的状态重新进入，外面共同的状态不动。目标里面有状态时，按列表顺序取第一个能进入的。目标进不去就试下一条。从外面转到已经激活的状态不算转移，所以“看见就追”可以一直成立。
-- **一步之内条件不变。** 状态给的 Component 在这一步换完之后才加上。两条转移的条件同时成立又互相指向对方，就会打转。示例把 `caught` 放在 `duty` 外面，正是为了抓到人以后不再回到 `chase`。
-- **重新开始。** 换状态时，新状态给的 Component 每个字段都重新写，由它派生的状态也从头开始。例子里 `walk` 每次给一个新的 `NavAgent`，上一次的“已到达”不会留下来。
+- **重新开始。** 换状态时先去掉旧状态给的 Component，再加上新状态给的，由它派生的 Component 也从头开始。相邻两个状态都给 `NavAgent`、都等“已到达”，也会各走各的路。
+- **打转。** 两条转移互相指向对方，条件又都不受状态影响，就会打转，例如一直成立的“看见玩家”。示例把 `caught` 放在 `duty` 外面，正是为了抓到人以后不再回到 `chase`。
+- **改文件。** 运行中改了文件，Entity 按新文件重新进入原来的状态；那个状态没有了或进不去，就从头开始。换成另一个状态树总是从头开始。
 - **时机。** 在 Update 运行，编辑时不运行。要影响本步判断的 System 用 `before: [StateTreePlugin.StepSystemId]`，用到状态所给 Component 的用 `after`。
 
 System 发事件：
