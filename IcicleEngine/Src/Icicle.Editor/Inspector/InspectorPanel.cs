@@ -54,7 +54,7 @@ public sealed partial class InspectorPanel : IEditorPanel
     private static readonly FrozenSet<string> HiddenComponents =
         new[] { "icicle.SceneId", "icicle.ChildOf", VisibilityComponent }.ToFrozenSet(StringComparer.Ordinal);
 
-    private enum OwnerKind { Component, Resource, Material }
+    private enum OwnerKind { Component, Resource, Material, StateTree }
 
     private sealed record FieldOwner(OwnerKind Kind, string Id, IReadOnlyList<string> Entities, string? SchemaId = null)
     {
@@ -224,6 +224,7 @@ public sealed partial class InspectorPanel : IEditorPanel
             Rebuild: Invalidate,
             Now: options.Now));
         _logic = LogicEditor.Documents(options.Main, toast => Context()?.Toast(toast), Invalidate);
+        _stateTrees = StateTreeEditor.Documents(options.Main, toast => Context()?.Toast(toast), Invalidate);
         _terrains = TerrainBrush.Documents(options.Main, toast => Context()?.Toast(toast), Invalidate);
         _tileMaps = TileBrush.Documents(options.Main, toast => Context()?.Toast(toast), Invalidate);
         options.Assets.OnChanged(paths =>
@@ -231,6 +232,7 @@ public sealed partial class InspectorPanel : IEditorPanel
             _tileMaps.Changed(paths);
             _terrains.Changed(paths);
             _logic.Changed(paths);
+            _stateTrees.Changed(paths);
             _materials.Changed(paths);
             Invalidate();
         });
@@ -348,6 +350,7 @@ public sealed partial class InspectorPanel : IEditorPanel
             if (AssetId.EndsIn(path, AssetSuffixes.TileMap)) _tileMaps.At(path).Frame();
             if (AssetId.EndsIn(path, AssetSuffixes.Terrain)) _terrains.At(path).Frame();
             if (AssetId.EndsIn(path, AssetSuffixes.Logic)) _logic.At(path).Frame();
+            if (AssetId.EndsIn(path, AssetSuffixes.StateTree)) _stateTrees.At(path).Frame();
         }
     }
 
@@ -412,10 +415,12 @@ public sealed partial class InspectorPanel : IEditorPanel
                         if (ok) map[id] = vals;
                     }
                     var nextOverrides = await FetchOverridesAsync(app, sel, map);
+                    var stateTree = await ReadStateTreeAsync(app, map);
                     if (since == _writes && ReferenceEquals(app, _options.World()))
                     {
                         _data = map;
                         _overrides = nextOverrides;
+                        _stateTreeNow = stateTree;
                     }
                 }
             }
@@ -502,10 +507,12 @@ public sealed partial class InspectorPanel : IEditorPanel
                     () =>
                     {
                         var body = InspectorSchema.FieldsOf(schema)
+                            .Where(f => id != StateTreeComponent || f.Key is "tree" or "enabled")
                             .Select(f => BuildFieldNode(ctx, f, owner, [f.Key], readOnly: isReadOnly))
                             .ToList();
                         if (isInstanceCard && hasOverrides && !isReadOnly)
                             body.Add(BuildSceneOverridesActions(ctx));
+                        if (id == StateTreeComponent) body.AddRange(StateTreeNow(ctx));
                         return body;
                     },
                     menu: isReadOnly ? null : BuildCardMenu(id, isCompOverridden, hasOverrides),
@@ -1291,13 +1298,14 @@ public sealed partial class InspectorPanel : IEditorPanel
     {
         OwnerKind.Resource => _resources.GetValueOrDefault(owner.Id),
         OwnerKind.Material => _materials.At(owner.Id).Doc,
+        OwnerKind.StateTree => StateTreeJson(owner.Id),
         _ => _data.TryGetValue(id, out var map) ? map.GetValueOrDefault(owner.Id) : null,
     };
 
     private JsonNode? ValueAt(FieldOwner owner, string[] path, JsonNode? fallback, string id)
     {
         var found = GetIn(RawOwnerValue(owner, id), path);
-        return found ?? (owner.Kind == OwnerKind.Material ? fallback : null);
+        return found ?? (owner.Kind is OwnerKind.Material or OwnerKind.StateTree ? fallback : null);
     }
 
     private List<string> CommonComponents()
@@ -1397,26 +1405,9 @@ public sealed partial class InspectorPanel : IEditorPanel
             I18nKeys.InspectorChange,
             ("field", InspectorSchema.FieldLabel(bound.Owner.SchemaOwnerId, bound.Field, m, out _)));
         if (bound.Owner.Kind == OwnerKind.Material)
-        {
-            var doc = _materials.At(bound.Owner.Id);
-            if (!doc.HasFile || doc.File is null) return Task.CompletedTask;
-            var matTarget = new DelegateFieldTarget<JsonNode?, JsonNode?, JsonObject>(
-                key: bound.Key,
-                label: label,
-                undo: _options.Main.Undo,
-                start: () => ToDisplay(shape, GetIn(doc.File, bound.Path) ?? bound.Default),
-                next: (from, apply) => (JsonObject)(SetIn(doc.File, bound.Path, ToWire(shape, apply(from?.DeepClone()))) ?? new JsonObject()),
-                preview: (nextDoc, _) =>
-                {
-                    doc.Preview(nextDoc);
-                    return Task.CompletedTask;
-                },
-                write: (nextDoc, group) => doc.CommitAsync(nextDoc, group),
-                revert: () => doc.RevertAsync());
-            var matTask = _gestures.EditAsync(matTarget, edit, into);
-            Invalidate();
-            return matTask;
-        }
+            return EditDocumentAsync(_materials.At(bound.Owner.Id), static doc => doc, static json => json);
+        if (bound.Owner.Kind == OwnerKind.StateTree)
+            return EditDocumentAsync(_stateTrees.At(bound.Owner.Id), tree => WithWholeArray(tree.ToJson(), bound.Path), StateTree.Parse);
 
         var world = _inspectedApp ?? _options.World();
         var ids = OwnerIds(bound.Owner);
@@ -1443,6 +1434,26 @@ public sealed partial class InspectorPanel : IEditorPanel
         var task = _gestures.EditAsync(worldTarget, edit, into);
         Invalidate();
         return task;
+
+        Task EditDocumentAsync<T>(AssetDocument<T> doc, Func<T, JsonObject> encode, Func<JsonObject, T> decode) where T : class
+        {
+            if (!doc.HasFile || doc.File is null) return Task.CompletedTask;
+            var edited = _gestures.EditAsync(new DelegateFieldTarget<JsonNode?, JsonNode?, T>(
+                key: bound.Key,
+                label: label,
+                undo: _options.Main.Undo,
+                start: () => ToDisplay(shape, GetIn(encode(doc.File), bound.Path) ?? bound.Default),
+                next: (from, apply) => decode((JsonObject)(SetIn(encode(doc.File), bound.Path, ToWire(shape, apply(from?.DeepClone()))) ?? new JsonObject())),
+                preview: (next, _) =>
+                {
+                    doc.Preview(next);
+                    return Task.CompletedTask;
+                },
+                write: (next, group) => doc.CommitAsync(next, group),
+                revert: () => doc.RevertAsync()), edit, into);
+            Invalidate();
+            return edited;
+        }
     }
 
     private UiNode BuildFieldNode(BuildContext ctx, SchemaField f, FieldOwner owner, string[] path, bool readOnly)
@@ -1654,6 +1665,16 @@ public sealed partial class InspectorPanel : IEditorPanel
                     LabelTooltip: labelTooltip,
                     LabelVerbatim: labelVerbatim));
             }
+            case EntityFieldShape:
+            {
+                // By the name that the Hierarchy shows.
+                string Named(JsonNode? value) => ulong.TryParse(FormatDisplayText(value), NumberStyles.None, CultureInfo.InvariantCulture, out var raw) && raw != Entity.None.Raw
+                    ? _options.World().LastIndex?.IdOf(raw) ?? SelectionIds.ForEntity(raw, null)
+                    : ctx.Messages.Get(I18nKeys.InspectorNone);
+                return _options.Fields.Text(ctx, new TextFieldSpec(
+                    key, displayLabel, merged.IsMixed ? FieldValue<string>.Mixed : FieldValue<string>.Of(Named(merged.Uniform)),
+                    static _ => { }, Disabled: ctx.Messages.Get(I18nKeys.InspectorNotEditable), LabelTooltip: labelTooltip, LabelVerbatim: labelVerbatim));
+            }
             case GroupFieldShape grp:
                 return BuildGroupNode(ctx, f, displayLabel, localized, labelTooltip, grp.Fields, owner, path, readOnly);
             default:
@@ -1661,7 +1682,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                     key, displayLabel,
                     merged.IsMixed || merged.HasElementMix
                         ? FieldValue<string>.Mixed
-                        : FieldValue<string>.Of(JsonUtil.ToCompactJson(merged.Uniform)),
+                        : FieldValue<string>.Of(FormatDisplayText(merged.Uniform)),
                     static _ => { },
                     Disabled: ctx.Messages.Get(I18nKeys.InspectorNotEditable),
                     LabelTooltip: labelTooltip,
@@ -2302,7 +2323,8 @@ public sealed partial class InspectorPanel : IEditorPanel
 
     private UiNode BuildAssetView(BuildContext ctx, string path)
     {
-        IReadOnlyList<UiNode> children;
+        IReadOnlyList<UiNode> children = [];
+        IReadOnlyList<UiNode>? cards = null;
         var kind = _options.Assets.KindOf(path);
         var isTexture = AssetId.EndsIn(path, ".png") || string.Equals(kind, "icicle.texture", StringComparison.Ordinal);
         var isEnvMap = AssetId.EndsIn(path, ".hdr") || AssetId.EndsIn(path, ".exr") || string.Equals(kind, "icicle.envMap", StringComparison.Ordinal);
@@ -2321,6 +2343,10 @@ public sealed partial class InspectorPanel : IEditorPanel
         else if (AssetId.EndsIn(path, AssetSuffixes.Logic))
         {
             children = BuildLogic(ctx, path);
+        }
+        else if (AssetId.EndsIn(path, AssetSuffixes.StateTree))
+        {
+            cards = BuildStateTree(ctx, path);
         }
         else if (isTexture || isEnvMap)
         {
@@ -2376,7 +2402,7 @@ public sealed partial class InspectorPanel : IEditorPanel
         {
             Key = $"asset-{path}",
             Style = new UiStyle { FlexDirection = FlexDirection.Column, Padding = new Edges(0.0, 0.0, 8.0, 0.0) },
-            Children = [Body(ctx.Tokens, children)],
+            Children = cards ?? [Body(ctx.Tokens, children)],
         };
     }
 

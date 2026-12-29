@@ -781,6 +781,24 @@ public sealed class AssetsPanelTests
         await rig.SettleAsync();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AStateTreeIsMadeOnlyForAGameThatRunsThem(bool runs)
+    {
+        await using var rig = new RealAppRig([], runs ? [StateTreePlugin.Instance] : []);
+        var panel = new AssetsPanel(new AssetsPanelOptions(
+            Main: rig.Main, Assets: rig.Assets, Messages: () => MessageCatalog.EnUs, Surface: () => rig.Surface, Menus: rig.Menus, Rebuild: () => { }, RequestFrame: () => { },
+            Toast: rig.Services.Toast, Can: _ => true, ProjectName: () => "Demo", ImportFiles: (_, _) => Task.CompletedTask, Store: () => new CorePanelTestHarness.MemoryLayoutStore()));
+        await rig.StartAsync();
+        rig.Show((PanelIds.Assets, panel));
+        await rig.SettleAsync();
+        Assert.Equal(runs, rig.Offers("assets.new-state-tree"));
+        if (!runs) return;
+        var made = await rig.RunAsync("assets.new-state-tree", new JsonObject { ["name"] = "guard" });
+        Assert.Contains("[[states]]\nname = \"idle\"", rig.Text(made!["path"]!.GetValue<string>()));
+    }
+
     [Fact]
     public async Task TheFocusStaysInTheListWhenTheItemThatHadItIsRenamedOrDeleted()
     {

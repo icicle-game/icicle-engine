@@ -1,0 +1,109 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 3
+call = "ai.state_tree"
+
+[steps.params]
+entity = "guard"
+
+[steps.expect]
+active = [{ name = "duty" }, { name = "calm" }, { name = "walk" }]
+
+[[steps]]
+frame = 5
+call = "input.send"
+
+[steps.params]
+events = [{ kind = "key", code = "KeyW", phase = "down" }]
+
+[[steps]]
+frame = 217
+call = "input.send"
+
+[steps.params]
+events = [{ kind = "key", code = "KeyW", phase = "up" }]
+
+[[steps]]
+frame = 200
+call = "ai.state_tree"
+
+[steps.params]
+entity = "guard"
+
+[steps.expect]
+active = [{ name = "duty" }, { name = "chase" }]
+
+[[steps]]
+frame = 216
+call = "ai.state_tree"
+
+[steps.params]
+entity = "guard"
+
+[steps.expect]
+active = [{ name = "caught" }]
+
+[[steps]]
+frame = 310
+call = "ai.state_tree"
+
+[steps.params]
+entity = "guard"
+
+[steps.expect]
+active = [{ name = "duty" }, { name = "calm" }, { name = "walk" }]
+
+[[steps]]
+frame = 330
+call = "world.apply"
+
+[steps.params]
+ops = [{ op = "mutate", entity = "thief", components = { "icicle.Transform" = { translation = [10.0, 0.0, -7.0] } } }]
+
+[[steps]]
+frame = 333
+call = "ai.state_tree"
+
+[steps.params]
+entity = "guard"
+
+[steps.expect]
+active = [{ name = "duty" }, { name = "search" }, { name = "hurry" }]
+
+[[steps]]
+frame = 333
+call = "world.get_components"
+
+[steps.params]
+entity = "relic"
+
+[steps.expect]
+components = { "watch.Relic" = { taken = true } }
+
+[[steps]]
+frame = 335
+call = "world.apply"
+
+[steps.params]
+ops = [{ op = "mutate", entity = "thief", components = { "icicle.Transform" = { translation = [-10.0, 0.0, 6.0] } } }]
+
+[[steps]]
+frame = 337
+call = "world.get_components"
+
+[steps.params]
+entity = "relic"
+
+[steps.expect]
+components = { "watch.Relic" = { taken = false } }
+
+[[steps]]
+frame = 720
+call = "ai.state_tree"
+
+[steps.params]
+entity = "guard"
+
+[steps.expect]
+active = [{ name = "duty" }, { name = "search" }, { name = "look around" }]

@@ -373,7 +373,7 @@ public sealed partial class AssetsPanel : IEditorPanel
         return path;
     }
 
-    /// <summary>Registers all 23 browser-owned <c>assets.*</c> commands into <paramref name="commands"/>.</summary>
+    /// <summary>Registers all 24 browser-owned <c>assets.*</c> commands into <paramref name="commands"/>.</summary>
     public void Register(EditorCommandRegistry commands)
     {
         ArgumentNullException.ThrowIfNull(commands);
@@ -851,6 +851,25 @@ public sealed partial class AssetsPanel : IEditorPanel
         });
 
         commands.Register(new EditorCommand(
+            Id: "assets.new-state-tree",
+            Title: static m => m.Get(I18nKeys.AssetsNewStateTree),
+            Run: async (ctx, args) =>
+            {
+                var obj = args as JsonObject;
+                var name = JsonNodeHelpers.TryGetString(obj?["name"], out var n) ? n : null;
+                var folder = JsonNodeHelpers.TryGetString(obj?["folder"], out var f) ? f : null;
+                var path = await CreateAuthoredAsync(
+                    ctx, "new-state-tree", AssetSuffixes.StateTree, new StateTree([new StateTreeState("idle")]).ToJson(), name, folder);
+                return new JsonObject { ["path"] = path };
+            })
+        {
+            Icon = IconName.Hierarchy,
+            ParamsSchema = (JsonObject)createAssetArgs.DeepClone(),
+            // Without the Plugin nothing in the Game reads the file.
+            Enabled = _ => _assets.KindOf("a" + AssetSuffixes.StateTree).Length > 0 ? null : static m => m.Get(I18nKeys.AssetsRequiresStateTrees),
+        });
+
+        commands.Register(new EditorCommand(
             Id: "assets.new-script",
             Title: static m => m.Get(I18nKeys.AssetsNewScript),
             Run: async (ctx, args) =>
@@ -1293,6 +1312,7 @@ public sealed partial class AssetsPanel : IEditorPanel
             [
                 new MenuCommand("assets.new-material"),
                 new MenuCommand("assets.new-scene"),
+                new MenuCommand("assets.new-state-tree"),
                 new MenuCommand("assets.new-script"),
             ]),
         ];

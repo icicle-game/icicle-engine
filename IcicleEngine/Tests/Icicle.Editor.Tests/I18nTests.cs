@@ -14,13 +14,13 @@ public sealed class I18nTests
     private static readonly (string Section, int Count)[] ExpectedSections =
     [
         ("shell", 43),
-        ("start", 63),
+        ("start", 65),
         ("panels", 12),
         ("profiler", 13),
         ("dock", 35),
         ("menus", 10),
         ("commands", 206),
-        ("descriptions", 222),
+        ("descriptions", 223),
         ("settings", 55),
         ("palette", 7),
         ("categories", 18),
@@ -33,17 +33,17 @@ public sealed class I18nTests
         ("common", 18),
         ("themeEditor", 27),
         ("dnd", 10),
-        ("inspector", 55),
+        ("inspector", 94),
         ("timeline", 16),
-        ("assets", 59),
-        ("assetTypes", 13),
+        ("assets", 61),
+        ("assetTypes", 14),
         ("vfx", 33),
         ("vfxNodes", 5),
         ("vfxPins", 5),
         ("vfxParams", 54),
         ("animGraph", 72),
-        ("components", 79),
-        ("inspectorFields", 384),
+        ("components", 81),
+        ("inspectorFields", 385),
     ];
 
     [Fact]

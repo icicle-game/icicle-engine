@@ -20,6 +20,7 @@ public sealed record BoolFieldShape : FieldShape;
 public sealed record StringFieldShape : FieldShape;
 public sealed record AssetFieldShape(string AssetKind) : FieldShape;
 public sealed record GroupFieldShape(ImmutableArray<SchemaField> Fields) : FieldShape;
+public sealed record EntityFieldShape : FieldShape;
 public sealed record JsonFieldShape : FieldShape;
 
 /// <summary>One field entry parsed from a component, resource, or shading-model JSON Schema.</summary>
@@ -282,7 +283,7 @@ public static class InspectorSchema
         if (JsonNodeHelpers.TryGetString(hints["asset"], out var assetKind))
             return new AssetFieldShape(assetKind);
         if (JsonNodeHelpers.TryGetBool(hints["entity"], out var isEnt) && isEnt)
-            return new JsonFieldShape();
+            return new EntityFieldShape();
         if (json["enum"] is JsonArray enumArr)
         {
             var opts = ImmutableArray.CreateBuilder<string>(enumArr.Count);

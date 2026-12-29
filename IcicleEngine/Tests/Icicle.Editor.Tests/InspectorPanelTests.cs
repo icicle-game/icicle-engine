@@ -18,7 +18,7 @@ using Xunit;
 
 namespace Icicle.Editor.Tests;
 
-public sealed class InspectorPanelTests
+public sealed partial class InspectorPanelTests
 {
     [Theory]
     [InlineData((byte)0)]
@@ -287,6 +287,8 @@ public sealed class InspectorPanelTests
         ComponentDefinition.Define("game.LabelComp", ComponentSchema.Create(("a", FieldSchema.F32), ("speed", FieldSchema.F32))),
         ComponentDefinition.Define("game.LongComp", ComponentSchema.Create(("howFastTheWaterRisesInTheCave", FieldSchema.F32))),
         ComponentDefinition.Define("game.OtherComp", ComponentSchema.Create(("count", FieldSchema.I32))),
+        ComponentDefinition.Define("game.Watch", ComponentSchema.Create(("target", FieldSchema.EntityRef), ("awake", FieldSchema.Bool))),
+        ComponentDefinition.Define("game.ListComp", ComponentSchema.Create(("steps", FieldSchema.Array(FieldSchema.F32, 5)))),
     ]);
 
     private static JsonObject Light(double intensity) => new() { ["icicle.PointLight"] = new JsonObject { ["intensity"] = intensity } };

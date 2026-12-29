@@ -294,6 +294,15 @@ public sealed class EditorFields
                 Color = disabled ? t.Color.Text.Disabled : t.Color.Text.Primary,
             },
             Variants = disabled ? new UiVariants() : InputVariants(t, error: false),
+            Children = !disabled ? null :
+            [
+                new UiNode
+                {
+                    Key = "value",
+                    Style = new UiStyle { MinWidth = 0 },
+                    Text = new UiText(spec.Value.IsMixed ? Dash : spec.Value.Value, EditorControls.TextStyleOf(t.Type.Body), Verbatim: true, MaxLines: 1),
+                },
+            ],
         };
         return FieldRow(ctx, spec.Key, spec.Label, box, modified && !disabled,
             spec.DefaultValue is not null ? () => spec.OnEdit(new FieldEdit<string>(FieldPhase.Set, _ => spec.DefaultValue)) : null,

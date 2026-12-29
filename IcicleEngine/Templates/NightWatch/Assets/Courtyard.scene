@@ -1,0 +1,357 @@
+id = "nw6s1t2v3w"
+format = "icicle.scene@1"
+
+[components]
+"icicle.Camera" = 1
+"icicle.ChildOf" = 1
+"icicle.Collider" = 1
+"icicle.DirectionalLight" = 1
+"icicle.MeshRenderer" = 1
+"icicle.PointLight" = 1
+"icicle.Projection" = 1
+"icicle.RigidBody" = 1
+"icicle.SpotLight" = 1
+"icicle.StateTree" = 1
+"icicle.Transform" = 1
+"watch.Lamp" = 1
+"watch.Relic" = 1
+"watch.Route" = 1
+"watch.Sight" = 1
+"watch.Thief" = 1
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.02, 0.03, 0.06, 1.0]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.72
+near = 0.1
+far = 100.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 21.0, 14.0]
+rotation = [-0.480989, -0.0, -0.0, 0.876727]
+
+[[entities]]
+id = "moon"
+
+[entities.components."icicle.DirectionalLight"]
+color = [0.45, 0.58, 0.9]
+intensity = 0.7
+
+[entities.components."icicle.Transform"]
+rotation = [-0.522687, -0.0, -0.0, 0.852525]
+
+[[entities]]
+id = "ground"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Box"
+material = "icicle.material:nw4a1b2c0d"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.1, 0.0]
+scale = [25.0, 0.2, 17.0]
+
+[[entities]]
+id = "wall_north"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Box"
+material = "icicle.material:nw4a1b2c1d"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.0, -8.5]
+scale = [26.0, 2.0, 1.0]
+
+[[entities]]
+id = "wall_south"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Box"
+material = "icicle.material:nw4a1b2c1d"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.5, 8.5]
+scale = [26.0, 1.0, 1.0]
+
+[[entities]]
+id = "wall_west"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Box"
+material = "icicle.material:nw4a1b2c1d"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-12.5, 1.0, 0.0]
+scale = [1.0, 2.0, 16.0]
+
+[[entities]]
+id = "wall_east"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Box"
+material = "icicle.material:nw4a1b2c1d"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [12.5, 1.0, 0.0]
+scale = [1.0, 2.0, 16.0]
+
+[[entities]]
+id = "wall_a"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Box"
+material = "icicle.material:nw4a1b2c1d"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-5.0, 1.0, 2.0]
+scale = [1.0, 2.0, 7.0]
+
+[[entities]]
+id = "wall_b"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Box"
+material = "icicle.material:nw4a1b2c1d"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [1.0, 1.0, -3.0]
+scale = [7.0, 2.0, 1.0]
+
+[[entities]]
+id = "wall_c"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Box"
+material = "icicle.material:nw4a1b2c1d"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [5.0, 1.0, 3.5]
+scale = [1.0, 2.0, 5.0]
+
+[[entities]]
+id = "crate_a"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Box"
+material = "icicle.material:nw4a1b2c2d"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-8.5, 0.7, -2.0]
+scale = [1.6, 1.4, 1.6]
+
+[[entities]]
+id = "crate_b"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Box"
+material = "icicle.material:nw4a1b2c2d"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [8.8, 0.7, -0.5]
+scale = [1.6, 1.4, 1.6]
+
+[[entities]]
+id = "crate_c"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Box"
+material = "icicle.material:nw4a1b2c2d"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.7, 2.5]
+scale = [1.6, 1.4, 1.6]
+
+[[entities]]
+id = "gate"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Box"
+material = "icicle.material:nw4a1b2c6d"
+
+[entities.components."icicle.Transform"]
+translation = [-10.0, 0.02, 6.0]
+scale = [2.4, 0.05, 2.4]
+
+[[entities]]
+id = "relic"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Sphere"
+material = "icicle.material:nw4a1b2c5d"
+
+[entities.components."icicle.Transform"]
+translation = [10.0, 0.7, -6.0]
+scale = [0.7, 0.7, 0.7]
+
+[entities.components."watch.Relic"]
+
+[[entities]]
+id = "relic_glow"
+
+[entities.components."icicle.ChildOf"]
+parent = "relic"
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.75, 0.3]
+intensity = 5.0
+range = 5.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.0, 0.0]
+
+[[entities]]
+id = "thief"
+
+[entities.components."icicle.Transform"]
+translation = [-10.0, 0.0, 6.0]
+
+[entities.components."watch.Thief"]
+
+[[entities]]
+id = "thief_body"
+
+[entities.components."icicle.ChildOf"]
+parent = "thief"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Sphere"
+material = "icicle.material:nw4a1b2c4d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.75, 0.0]
+scale = [0.9, 1.6, 0.9]
+
+[[entities]]
+id = "guard"
+
+[entities.components."icicle.StateTree"]
+tree = "icicle.stateTree:nw5g4r3d2t"
+
+[entities.components."icicle.Transform"]
+translation = [-2.0, 0.0, -6.0]
+rotation = [0.0, 0.707107, 0.0, 0.707107]
+
+[entities.components."watch.Route"]
+points = [[-7.5, 0.0, -6.0], [7.5, 0.0, -6.0], [9.0, 0.0, 5.5], [-2.0, 0.0, 5.5]]
+
+[entities.components."watch.Sight"]
+thief = "thief"
+
+[[entities]]
+id = "guard_body"
+
+[entities.components."icicle.ChildOf"]
+parent = "guard"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Sphere"
+material = "icicle.material:nw4a1b2c3d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.85, 0.0]
+scale = [1.0, 1.8, 1.0]
+
+[[entities]]
+id = "guard_nose"
+
+[entities.components."icicle.ChildOf"]
+parent = "guard"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Box"
+material = "icicle.material:nw4a1b2c5d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.35, -0.5]
+scale = [0.22, 0.22, 0.3]
+
+[[entities]]
+id = "guard_lamp"
+
+[entities.components."icicle.ChildOf"]
+parent = "guard"
+
+[entities.components."icicle.SpotLight"]
+intensity = 160.0
+range = 12.0
+innerAngle = 0.45
+outerAngle = 0.65
+castShadows = 1
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.5, -0.5]
+rotation = [-0.139543, -0.0, -0.0, 0.990216]
+
+[entities.components."watch.Lamp"]

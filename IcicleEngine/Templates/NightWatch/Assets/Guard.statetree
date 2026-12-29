@@ -1,0 +1,116 @@
+id = "nw5g4r3d2t"
+format = "icicle.stateTree@1"
+
+[[states]]
+name = "duty"
+
+[[states.transitions]]
+to = "chase"
+when = [{ component = "watch.Sight", field = "sees", op = "is", value = true }]
+
+[[states.transitions]]
+to = "search"
+on = "alarm"
+
+[[states]]
+name = "calm"
+parent = "duty"
+
+[states.components."watch.Lantern"]
+color = [1.0, 0.85, 0.55]
+
+[[states]]
+name = "walk"
+parent = "calm"
+
+[states.components."icicle.NavAgent"]
+speed = 1.8
+active = 1
+
+[states.components."watch.Goal"]
+
+[[states.transitions]]
+to = "rest"
+when = [{ component = "icicle.NavAgentState", field = "status", op = "is", value = "arrived" }]
+
+[[states]]
+name = "rest"
+parent = "calm"
+
+[states.components."watch.Turn"]
+speed = 0.9
+
+[[states.transitions]]
+to = "walk"
+after = 1.4
+
+[[states]]
+name = "search"
+parent = "duty"
+
+[states.components."watch.Lantern"]
+color = [1.0, 0.5, 0.1]
+
+[[states]]
+name = "hurry"
+parent = "search"
+
+[states.components."icicle.NavAgent"]
+speed = 2.8
+active = 1
+
+[states.components."watch.Goal"]
+lastSeen = true
+
+[[states.transitions]]
+to = "look around"
+when = [{ component = "icicle.NavAgentState", field = "status", op = "is", value = "arrived" }]
+
+[[states.transitions]]
+to = "calm"
+after = 10.0
+
+[[states]]
+name = "look around"
+parent = "search"
+
+[states.components."watch.Turn"]
+speed = 2.6
+
+[[states.transitions]]
+to = "calm"
+after = 2.5
+
+[[states]]
+name = "chase"
+parent = "duty"
+
+[states.components."icicle.NavAgent"]
+speed = 3.8
+active = 1
+
+[states.components."watch.Goal"]
+lastSeen = true
+
+[states.components."watch.Lantern"]
+color = [1.0, 0.12, 0.08]
+
+[[states.transitions]]
+to = "caught"
+when = [{ component = "watch.Sight", field = "thief", op = "closer", value = 1.1 }]
+
+[[states.transitions]]
+to = "search"
+when = [{ component = "watch.Sight", field = "sees", op = "is", value = false }]
+
+[[states]]
+name = "caught"
+
+[states.components."watch.Caught"]
+
+[states.components."watch.Lantern"]
+color = [1.0, 1.0, 1.0]
+
+[[states.transitions]]
+to = "duty"
+after = 1.5

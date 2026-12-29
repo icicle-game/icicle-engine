@@ -72,9 +72,19 @@ public sealed class StateTree
 
     private static readonly string[] OpNames = [.. Enum.GetNames<StateTreeOp>().Select(static n => char.ToLowerInvariant(n[0]) + n[1..])];
 
+    // A state, what it gives and each way out of it have lines of their own.
+    private static readonly TomlEmitSchema Layout = new(new JsonObject
+    {
+        ["properties"] = new JsonObject
+        {
+            ["states"] = Tables(new JsonObject { ["components"] = new JsonObject(), ["set"] = new JsonObject(), ["transitions"] = Tables([]) }),
+            ["transitions"] = Tables([]),
+        },
+    });
+
     public static AssetKindDefinition Kind { get; } = AuthoredAsset.Define<StateTree>(
-        KindId, AssetSuffixes.StateTree, new("State Tree", "graph", "script"), Parse, static tree => tree.ToJson(),
-        resolve: static (tree, ctx) => tree.Plan = new StateTreePlan(tree, ctx), dependencies: static tree => tree.Plan?.Assets ?? []);
+        KindId, AssetSuffixes.StateTree, new("State Tree", "hierarchy", "script"), Parse, static tree => tree.ToJson(),
+        resolve: static (tree, ctx) => tree.Plan = new StateTreePlan(tree, ctx), dependencies: static tree => tree.Plan?.Assets ?? [], layout: Layout);
 
     public StateTree(IReadOnlyList<StateTreeState> states, IReadOnlyList<StateTreeTransition>? transitions = null)
     {
@@ -185,6 +195,9 @@ public sealed class StateTree
         if (Transitions.Count > 0) doc["transitions"] = Ways(Transitions);
         return doc;
     }
+
+    private static JsonObject Tables(JsonObject properties) =>
+        new() { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "object", ["properties"] = properties } };
 
     private static string? Text(JsonNode? node) =>
         node is null ? null : JsonSchemaValidator.TryGetString(node, out var text) ? text : throw new FormatException($"{JsonUtil.ToCompactJson(node)} must be a text");
