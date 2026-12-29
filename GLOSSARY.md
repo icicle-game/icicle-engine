@@ -314,6 +314,18 @@ _Avoid_: Gizmo（gizmo 是用它画出的交互件）, Overlay, Debug lines
 打在 App 的 Window 画面上的一行字，有寿命，可按 key 原位替换；System、Game 代码和协议客户端都能打，属于机器状态，不属于 World。
 _Avoid_: Toast（那是 Editor 界面的提示）, Log Record（那是日志）, HUD text, Print（那是动作）, Overlay
 
+**Dev Console**:
+App 自己画面上的命令行，用 `` ` `` 开关，按名字读写 Console Variable、执行 Console Command；属于机器状态，不属于 World。
+_Avoid_: Console（那是 Editor 看日志的 Panel）, Terminal, Cheat console
+
+**Console Variable**:
+有名字、类型和取值范围，能在 Dev Console 里读写的一个值。它要么由 Dev Console 自己保存，要么代表别处的一项状态，要么盖在 Scene 的一项设置上面；`reset` 撤销在 Dev Console 里做的改动。
+_Avoid_: CVar, Setting（那是 Scene 或 Project 里存着的）, Flag
+
+**Console Command**:
+在 Dev Console 里按名字执行的一个动作，参数全部必填。
+_Avoid_: Command（那是 System 对 World 的延迟修改，或 Editor 的操作）, Cheat
+
 **Ground Grid**:
 按 Window 设置、画在某个世界平面上的参考网格，属于渲染侧状态，不属于 World。
 _Avoid_: Grid（太泛，也可能指 Snap）, Floor, Debug Draw
