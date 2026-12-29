@@ -605,6 +605,22 @@ _Avoid_: Shader, Material instance, Effect
 Shading Model 对 Material 参数的声明：每个参数的名字、类型、默认值和取值范围；是参数的 GPU 布局、TS 类型和 JSON Schema 的唯一来源。
 _Avoid_: Material layout, Property block, Uniform layout, Parameter struct
 
+**Shading Model Part**:
+Shading Model 里只有用到它的 Material 才编译的一段，例如 `icicle.pbr` 的清漆或透射。它声明哪些参数属于自己；Material 把其中一个改离默认值就用到了它。
+_Avoid_: Feature flag, Switch（那是 Material 显式拨的开关）, Keyword
+
+**Clear Coat**:
+盖在 PBR 表面上的一层透明漆，自己反射光，可以有自己的法线；下面的表面只得到它放过的光。Decal 在它下面。
+_Avoid_: Varnish, Second specular, Lacquer
+
+**Sheen**:
+布料表面短绒的光泽，从侧面看最亮。
+_Avoid_: Fuzz, Velvet, Rim light
+
+**Transmission**:
+光穿过 Material 的比例。看过去是背后的画面，按折射率和厚度弯折、按粗糙度模糊、按厚度染色；只对 `blend` 的 Material 有效。
+_Avoid_: Transparency（alpha 是覆盖多少，不是透过多少）, Opacity, Refraction（那只是弯折）
+
 **Render State**:
 Material 里会改变 GPU 固定功能状态的那几项，例如 alpha 模式和是否双面；它和 Shading Model 一起决定 Material 落入哪个 Draw Bucket。
 _Avoid_: Pipeline state, Material flags, Blend mode（泛指时）
@@ -728,7 +744,7 @@ _Avoid_: SDF face shadow, Face ramp, Face lightmap
 _Avoid_: Shader chunk, Shader include, Shader package
 
 **Shader Variant**:
-同一份着色器源码在一组编译条件下得到的一份具体着色器；条件只来自 Capability Tier、Optional Feature、Material Pass、Render State 和 Shading Model 声明的有限开关。
+同一份着色器源码在一组编译条件下得到的一份具体着色器；条件只来自 Capability Tier、Optional Feature、Material Pass、Render State、Shading Model 声明的有限开关和 Material 用到的 Shading Model Part。
 _Avoid_: Permutation, Keyword combination, Shader instance
 
 ### 空间与相机
@@ -1058,23 +1074,23 @@ Mesh 中使用同一个 Material 的那部分 Cluster，带一个默认 Material
 _Avoid_: Submesh, Primitive, Material slot
 
 **Texture**:
-一张图像连同它的色彩空间和 sampler 种类，驻留在某个 Texture Page 里，经 Texture Handle 被引用。
+一张图像连同它的色彩空间和 sampler 种类，驻留在一些 Texture Page 或图集的一块区域里，经 Texture Handle 被引用。
 _Avoid_: Image（图像只是像素）, Sprite（Sprite 是 Entity 上的绘制单位）
 
 **Texture Page**:
-存放 Texture 像素的一层固定尺寸存储；一层可以整层放一张 Texture，也可以打包多张图像（图集）。
-_Avoid_: Page（Page 是 ECS 的内存块）, Atlas, Layer
+平铺的 Texture 的一级 mip 上 128×128 纹素的一块，是它加载和让位的最小单位。最粗的几级合成一页（尾页），一直都在。
+_Avoid_: Page（Page 是 ECS 的内存块）, Tile（那是一次读取的一组页）, Layer
+
+**Texture Streaming**:
+只让画面采样到的 Texture Page 占用显存的加载方式：放得下 Residency Budget 时全部加载，放不下时按各 View 记下的采样来决定。缺的页由更粗的一级代替。超大贴图也靠它，没有另外一套“虚拟纹理”。
+_Avoid_: Virtual texturing, Mip streaming, Sparse texture
 
 **Texture Page Group**:
-格式、边长、mip 层数都相同的一组 Texture Page，在绑定上作为一个整体。
+格式和边长都相同的一组纹理层，在绑定上作为一个整体；图集和以图像为目标的 View 用它。
 _Avoid_: Texture array, Atlas group, Page set
 
-**Size Tier**:
-整层放置的 Texture 可取的固定边长之一；导入时图像被重采样到某一档。
-_Avoid_: Mip level, Texture size class, LOD
-
 **Texture Table**:
-GPU 上以 Texture Handle 为下标的表，每项记录 Texture 所在的 Texture Page Group、层、区域和 sampler 种类。
+GPU 上以 Texture Handle 为下标的表，每项记录 Texture 的页表或它在图集里的区域，以及 sampler 种类。
 _Avoid_: Descriptor table, Resource table（那是 WebGPU 的 bindless 表）, Texture index
 
 **Release**:
@@ -1090,7 +1106,7 @@ _Avoid_: Garbage collection, Auto-unload, Recursive release
 _Avoid_: Upload, GPU cache, Streaming
 
 **Residency Budget**:
-App 为一个 Texture Page Group、Geometry Pool 或 GPU 粒子池设定的 GPU 字节上限；放不下时 Texture 降一档 Size Tier 或不驻留，粒子系统暂不显示，非流式 Asset 不会被逐出，流式网格的未用非根 Geometry Page 则按 LRU 自底向上逐出并保持 Page 0 常驻。
+App 为全部 Texture Page、图集、Geometry Pool 或 GPU 粒子池设定的 GPU 字节上限；放不下时 Texture 让出久未采样的页、再让出最细一级，粒子系统暂不显示，非流式 Asset 不会被逐出，流式网格的未用非根 Geometry Page 则按 LRU 自底向上逐出并保持 Page 0 常驻。
 _Avoid_: Memory limit, VRAM quota, Pool size
 
 **Thumbnail**:
@@ -1206,6 +1222,42 @@ _Avoid_: Skybox texture, HDRI cubemap, IBL map
 **Reflection Probe**（`icicle.ReflectionProbe`）:
 挂在实体上的局部镜面反射捕获体积，支持 OBB 平滑过渡、优先级混合、盒式视差投影（Box Projection）及场景六面 HDR 立方体贴图烘焙；复用现有 `TexturePages` 256 线性页面槽位与 `@group(3) @binding(8)` Uniform Buffer，不增加任何采样纹理或存储缓冲绑定。
 _Avoid_: Light probe, Cubemap actor, Specular volume
+
+**Sun Cascades**:
+太阳影子的通用做法：最多 4 个正方形，各覆盖视锥的一段，越远越粗。所有路径和设备都能用。
+_Avoid_: CSM（缩写只用于代码）, Shadow split
+
+**Virtual Shadow**:
+太阳影子的另一种做法（`DirectionalLight.virtualShadows`）：一张纹素和屏幕像素一样细的大阴影图，只有画面看到的 Shadow Page 才存在，没有变化就不重画。只在可见性缓冲路径上；别处用 Sun Cascades。
+_Avoid_: VSM（也指方差阴影）, Ray-traced shadow, Cached shadow map
+
+**Shadow Page**:
+Virtual Shadow 里 128×128 纹素的一块，是分配和重画的最小单位；放不下时由更粗的一页代替。
+_Avoid_: Shadow tile, Shadow cascade, Page（Page 是 ECS 的内存块）
+
+**Soft Shadow**:
+边缘宽度由光源大小和遮挡物距离决定的影子。太阳的大小是 `sourceAngle`，点光和聚光的是 `sourceRadius`；0 就是硬边。
+_Avoid_: PCSS, Blurred shadow, Contact shadow
+
+**Decal**（`icicle.Decal`）:
+沿 Entity 的 −Z 投到一个盒子里、盖在不透明表面上的一份 PBR Material。它是表面的一层，不是另一个物体。
+_Avoid_: Sticker, Projected texture, Overlay
+
+**Color Grading**:
+曝光之后、色调映射之前对画面颜色的调整：白平衡、对比度、饱和度，以及暗部、中间调、亮部各自的着色（`PostProcess` 的 `grade*`）。
+_Avoid_: Color correction, Filter, Tint
+
+**Color LUT**（`icicle.colorLut`）:
+从 `.cube` 导入的三维颜色表，在色调映射之后把显示颜色换成另一种。
+_Avoid_: Palette, Ramp, Lookup texture
+
+**Depth of Field**:
+对焦距离以外的东西按光圈虚化；近处虚化的东西会盖过后面清晰的边缘。
+_Avoid_: Bokeh（那是光斑的样子）, Focus blur, Background blur
+
+**Motion Blur**:
+快门打开的那段游戏时间里移动过的东西沿运动方向拉开。快门以秒计，所以与帧率无关；时间停住就没有。
+_Avoid_: Trail, Ghosting, Camera blur
 
 **Height Fog**:
 密度随高度按指数下降的雾（`PostProcess` 的 `fogMode = "height"`）。它盖住天空，朝太阳更亮；不透明表面、天空、半透明物体和粒子得到同样的雾。与只看距离、不影响天空的 `linear`、`exp2` 雾只能选一种。

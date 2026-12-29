@@ -1,5 +1,7 @@
 # 资产回收与显存预算：显式 Release 在 Step 开头生效；驻留结果不回流到 Asset；超出预算时先降档再拒绝，从不逐出
 
+> 平铺纹理的部分（逐页组的预算、降到低一档、从不逐出）已被 ADR-0083 取代：它们按页驻留，放不下时先让出最细一级。Release、网格、图集和粒子池仍以本文为准。
+
 Asset 的生命周期只由显式调用决定：`assets.load` 持有一个 Asset，`assets.release` 放弃它。引擎不做引用计数，也不自动回收。Release 和加载一样，只在 Step 开头（`icicle.applyAssetLoads`）按请求顺序生效，并写出 `released` 资产事件。在它生效前，Asset 的状态不变，只是 `pending` 为真。如果 Release 生效前又对同一 Asset 调用了 `load`，这次 Release 就被撤销，不产生事件。渲染侧的驻留只在收到事件时变化：收到 `released` 时，交还 Geometry Pool 区段、整层 Texture Page、图集区域和 Material Table 记录，然后由 MeshRenderer 的 Extract 重新放置全部实体。仍被实体或其他 Asset 引用的 Asset 照样释放，效果等同于"尚未加载"：纹理退回白色占位，网格和材质不画，同时写一条 App 日志，给出引用者的数量。想知道哪些 Asset 还能放心释放，可以用只读查询列出某个 Asset 的引用者，或者列出没有任何引用者的 Asset。引用者的范围是：所有组件和 Resource 里 `asset` 字段的值（Component Schema 知道这些字段在哪），以及 Asset 解码时经 `ctx.load` 请求的依赖。什么时候释放由 Game 或 agent 决定：切关时、按自己的节奏，或者交给第三方 Plugin 里的一个 System。
 
 每个 Texture Page Group 和 Geometry Pool 可以各自配置一个 Residency Budget，即最多向 GPU 申请多少字节。它和设备上限（`maxTextureArrayLayers`、`maxStorageBufferBindingSize`）一起限制扩容。WebGPU 不提供查询显存总量或剩余量的接口，只会在分配失败后报出 `GPUOutOfMemoryError`，所以预算只能由 App 明确设定，默认不设，只受设备上限约束。一张整层纹理放不进它的 Size Tier 时，先降档：同色彩空间、低一档的页组里还有空间，就丢掉 Baked Data 的第一级 mip 放进去。这一级 mip 正好是低一档的尺寸，不需要在运行时重采样。降到最小一档仍放不下，或者放不下的是网格、图集图像，就拒绝驻留：纹理指向品红占位，网格不画，写一条 App 日志。降档和拒绝都不会改变 Asset 的状态，`assets.info` 仍然报告 `ready`。驻留的结果取决于显卡和预算，如果让它回流成 `failed`，Game 的 System 就能看到，World 的走向会随显卡不同而改变，这违反 ADR-0003。所以驻留状态只通过 `render.residency` 和 App 日志被观察。

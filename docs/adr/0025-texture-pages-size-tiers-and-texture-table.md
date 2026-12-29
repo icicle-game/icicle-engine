@@ -1,5 +1,7 @@
 # 纹理驻留：按格式和方形尺寸档分组的固定数量 Texture Page Group，导入时重采样到尺寸档；Texture Table 让纹理可以搬动
 
+> Size Tier、按尺寸分组的 Texture Page Group、整层放置和“预算超出时的回退”已被 ADR-0083 取代：平铺纹理按页放进两个共用的缓存。Texture Table、Texture Handle 的间接寻址和图集仍以本文为准。
+
 在 T1（以及 T0）上，所有资产纹理住在少数几个 Texture Page Group 里。一个 Texture Page Group 是一个 `texture_2d_array`，同组的 Texture Page（数组的一层）格式相同、边长相同、mip 层数相同。纹理的放置方式有两种，由 Import Settings 的 `usage` 决定：
 
 - **整层**（`wrap`）：一张纹理独占一层，硬件 repeat 寻址和完整 mip 链都照常工作，供 3D Material 使用。边长只有四个 Size Tier：256、512、1024、2048，都是方形的 2 的幂。导入时把图像重采样到与原图长边最接近的一档（按 log2 取整：1025 取 1024，1600 取 2048；超出 2048 的缩小并给出警告）；原图本来就是 2 的幂、用 nearest 采样时按整数倍放大，像素不变形。mipmap 在导入时生成，sRGB 图像在线性空间里下采样。
