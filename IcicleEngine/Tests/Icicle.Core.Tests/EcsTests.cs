@@ -210,6 +210,26 @@ public sealed class EcsTests
     }
 
     [Fact]
+    public void AComponentThatAnotherOneRequiresIsNotRemoved()
+    {
+        var under = ComponentDefinition.Define("game.Under", ComponentSchema.Create(("value", FieldSchema.U32)));
+        var over = ComponentDefinition.DefineTag("game.Over", requires: [under]);
+        using var world = new World(BuildRegistry(CoreComponents.ChildOf, under, over));
+        var first = world.Spawn(over.Init(), under.Init(("value", 1u)));
+        var second = world.Spawn(over.Init(), under.Init(("value", 2u)));
+
+        var error = Assert.Throws<InvalidOperationException>(() => world.Remove(first, under));
+        Assert.Equal($"Entity {first} keeps \"game.Under\": \"game.Over\" requires it.", error.Message);
+        world.Insert(first, under, new Dictionary<string, object?> { ["value"] = 3u });
+        Assert.Equal((3u, 2u), ((uint)world.Get(first, under)!["value"]!, (uint)world.Get(second, under)!["value"]!));
+
+        world.Remove(first, over);
+        world.Remove(first, under);
+        Assert.Null(world.Get(first, under));
+        Assert.Equal(2u, world.Get(second, under)!["value"]);
+    }
+
+    [Fact]
     public void WorldHandlesSoaChunksSwapRemoveRecyclingAndRequiredComponents()
     {
         var baseComp = ComponentDefinition.Define(

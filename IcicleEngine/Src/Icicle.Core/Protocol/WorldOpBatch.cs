@@ -477,9 +477,9 @@ public sealed partial class WorldOpBatch
             }
         }
 
+        SceneOverrides.ValidateRemoveRequired(_world, entity, toRemove, $"{path}.components");
         if (member.HasValue)
         {
-            SceneOverrides.ValidateDerivedRemoveRequired(_world, entity, toRemove, $"{path}.components");
             _instances.CaptureOwners(member.Value);
         }
         else if (directOverridesRemoved)
@@ -490,7 +490,7 @@ public sealed partial class WorldOpBatch
 
         var inverse = RestoreComponents(_world, entity, toRemove);
         _inverses.Add(inverse);
-        foreach (var c in toRemove) _world.Remove(entity, c);
+        _world.RemoveUnrequired(entity, toRemove);
         // The subtree is derived, so it is not in the inverse: putting the Scene Instance back spawns it again.
         if (instanceRemoved) SceneSpawn.Unspawn(_world, entity);
 

@@ -105,7 +105,7 @@ public static partial class SceneOverrides
 
             var comps = exOv.Set.Keys.Concat(exOv.Add.Keys).Concat(exOv.Remove).Order(StringComparer.Ordinal).Distinct()
                 .Where(compById.ContainsKey).Select(id => compById[id]).ToList();
-            ValidateDerivedRemoveRequired(world, targetEnt, [.. comps.Where(c => !left.ContainsKey(c.Id))], "component");
+            ValidateRemoveRequired(world, targetEnt, [.. comps.Where(c => !left.ContainsKey(c.Id))], "component");
             plan.Add((targetEnt, rec, comps, left));
         }
 
@@ -119,8 +119,9 @@ public static partial class SceneOverrides
                 {
                     snapshot.CaptureOwners(rec);
                     foreach (var c in comps) snapshot.Capture(targetEnt, c);
-                    foreach (var c in comps)
-                        RestoreDerivedComponentInPlace(world, targetEnt, rec, c, left, $"entities.{rec.RelativePath}.{c.Id}");
+                    world.RemoveUnrequired(targetEnt, [.. comps.Where(c => !left.ContainsKey(c.Id))]);
+                    foreach (var c in comps.Where(c => left.ContainsKey(c.Id)))
+                        RestoreDerivedComponentInPlace(world, targetEnt, rec, c, left[c.Id], $"entities.{rec.RelativePath}.{c.Id}");
                     touchedMembers.Add(rec);
                 }
                 ApplyUpdatedOverrideSetToRoot(world, paths, instance, touchedMembers, remaining);
@@ -620,7 +621,14 @@ public static partial class SceneOverrides
         internal Unspawned? Restore(bool respawning = false)
         {
             Unspawned? unspawned = null;
-            for (var i = _members.Count - 1; i >= 0; i--) Put(_members[i]);
+            for (var i = _members.Count - 1; i >= 0; i--)
+            {
+                if (_members[i].Had) Put(_members[i]);
+            }
+            foreach (var added in _members.Where(static m => !m.Had).GroupBy(static m => m.Entity))
+            {
+                if (world.Alive(added.Key)) world.RemoveUnrequired(added.Key, [.. added.Select(static m => m.Component)]);
+            }
             foreach (var (overrides, spawned) in _owners)
             {
                 var instance = overrides.Entity;

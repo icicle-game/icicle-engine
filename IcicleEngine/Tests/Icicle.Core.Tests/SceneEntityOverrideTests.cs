@@ -367,6 +367,24 @@ public sealed class SceneEntityOverrideTests
         Assert.Equal(["game.Lamp", "game.Spot"], app.World.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides)!.Entities["node"].Remove);
     }
 
+    [Fact]
+    public async Task WhatOverridesAddedGoesAsAWholeWhateverRequiresWhat()
+    {
+        var (app, _, instance) = await StartAsync("{}", entry: Entry("""{"add": {"game.Lamp": {"power": 3}, "game.Lit": {}, "game.Spot": {}}}"""));
+        await using var running = app;
+        Assert.StartsWith("Lamp 3; Lit; Spot", Live(app, "inst"), StringComparison.Ordinal);
+
+        SceneOverrides.Revert(app.World, instance, "node", null, null);
+        Assert.Equal("", Live(app, "inst"));
+
+        var node = app.World.FindBySceneId("inst/node")!.Value;
+        var snapshot = new SceneOverrides.EditSnapshot(app.World);
+        foreach (var component in new[] { Lit, Lamp, Spot }) snapshot.Capture(node, component);
+        app.World.Insert(node, Lit);
+        Assert.Null(snapshot.Restore());
+        Assert.Equal("", Live(app, "inst"));
+    }
+
     private const string LampOn = """{"set": {"game.Lamp": {"power": 2}}, "add": {"game.Lit": {}}}""";
 
     private static async Task<string> HashAsync(ProtocolClient client) => (await client.WorldHashAsync())!["hash"]!.GetValue<string>();

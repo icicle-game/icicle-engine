@@ -51,6 +51,28 @@ public sealed class WorldApplyTests
     }
 
     [Fact]
+    public async Task RemovingComponentsMindsWhatRequiresThem()
+    {
+        var lamp = ComponentDefinition.DefineTag("game.Lamp", requires: [CoreComponents.Transform]);
+        await using var app = App.Create(new AppOptions(Plugins: [new PluginDefinition("game", requires: [InspectionPlugin.Instance, TransformPlugin.Instance], register: [lamp])]));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var entity = app.World.Spawn(CoreComponents.SceneId.Init("lamp"), lamp.Init(), CoreComponents.Transform.Init(("translation", new float[] { 1, 2, 3 })));
+        Task<JsonNode?> RemoveAsync(string components) => client.ApplyWorldOpsAsync([new JsonObject { ["op"] = "remove", ["entity"] = "lamp", ["components"] = JsonNode.Parse(components) }]);
+
+        var error = await Assert.ThrowsAsync<IcicleError>(() => RemoveAsync("""["icicle.Transform"]"""));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, error.Code);
+        Assert.Contains("cannot remove \"icicle.Transform\" because \"game.Lamp\" requires it", error.Message, StringComparison.Ordinal);
+
+        // Both at once, in either order.
+        var removed = await RemoveAsync("""["icicle.Transform", "game.Lamp"]""");
+        Assert.Equal((null, null), (app.World.Get(entity, lamp), app.World.Get(entity, CoreComponents.Transform)));
+        await client.ApplyWorldOpsAsync(removed!["inverse"]!.AsArray());
+        Assert.NotNull(app.World.Get(entity, lamp));
+        Assert.Equal(new float[] { 1, 2, 3 }, app.World.Get(entity, CoreComponents.Transform)!["translation"]);
+    }
+
+    [Fact]
     public async Task UndoClearsNonParentReferencesThatAreNoLongerAlive()
     {
         var schema = ComponentSchema.Create(("to", FieldSchema.EntityRef));

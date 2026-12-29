@@ -94,7 +94,7 @@ public sealed class InspectionParamsTests
         ["world.spawn_entity"] = new() { ["components"] = Transform(1, 2, 3) },
         ["world.despawn_entity"] = new() { ["entity"] = Actor },
         ["world.insert_components"] = new() { ["entity"] = Actor, ["components"] = Transform(1, 2, 3) },
-        ["world.remove_components"] = new() { ["entity"] = Actor, ["components"] = new JsonArray("icicle.AnimationPlayer") },
+        ["world.remove_components"] = new() { ["entity"] = Actor, ["components"] = new JsonArray("icicle.AnimationController") },
         ["world.mutate_components"] = new() { ["entity"] = Actor, ["components"] = Transform(1, 2, 3), ["expect"] = Transform(0, 0, 0) },
         ["world.reparent_entity"] = new() { ["entity"] = District, ["parent"] = Actor },
         ["world.duplicate"] = new() { ["entity"] = Actor },

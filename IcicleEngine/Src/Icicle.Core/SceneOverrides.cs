@@ -1143,7 +1143,7 @@ public static partial class SceneOverrides
     }
 
     /// <summary>Validates that removing <paramref name="removing"/> from <paramref name="entity"/> will not leave a kept component missing a required dependency.</summary>
-    internal static void ValidateDerivedRemoveRequired(
+    internal static void ValidateRemoveRequired(
         World world,
         Entity entity,
         IReadOnlyList<ComponentDefinition> removing,
@@ -1654,19 +1654,10 @@ public static partial class SceneOverrides
             new SceneOverrideSet(overrides.Versions, remEntities, remRemoved, remAdded));
     }
 
-    /// <summary>
-    /// Gives a live derived Entity the value <paramref name="target"/> lists for <paramref name="c"/>, or takes
-    /// <paramref name="c"/> off when it lists none.
-    /// </summary>
+    /// <summary>Gives a live derived Entity <paramref name="targetJson"/> as the value of <paramref name="c"/>.</summary>
     private static void RestoreDerivedComponentInPlace(
-        World world, Entity targetEntity, SceneMemberRecord member, ComponentDefinition c, JsonObject target, string path)
+        World world, Entity targetEntity, SceneMemberRecord member, ComponentDefinition c, JsonNode? targetJson, string path)
     {
-        if (!target.TryGetPropertyValue(c.Id, out var targetJson))
-        {
-            world.Remove(targetEntity, c);
-            return;
-        }
-
         var ledger = SceneInstanceLedger.For(world);
         object ResolveSceneEntity(JsonNode? raw, string at)
         {

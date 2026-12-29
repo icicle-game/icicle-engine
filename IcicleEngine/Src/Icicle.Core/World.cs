@@ -1279,11 +1279,14 @@ public sealed unsafe class World : IHierarchy, IDisposable
         }
     }
 
+    /// <summary>Does nothing when the Entity has no such Component, and throws when another one that it has requires it.</summary>
     public void Remove(Entity entity, ComponentDefinition component)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var (from, chunk, row) = LocateOrThrow(entity);
         if (!from.Has(component)) return;
+        var transition = GetRemoveTransition(from, component);
+        if (ReferenceEquals(transition.Target, from)) throw Required(entity, from, component);
 
         var isChildOf = ReferenceEquals(component, CoreComponents.ChildOf);
         if (ReferenceEquals(component, CoreComponents.SceneId))
@@ -1291,7 +1294,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
             UpdateSceneId(entity, chunk.GetObjectsBySlot(from.SceneIdSlot)?[row] as string, null);
         }
 
-        MoveRow(entity, from, chunk, row, GetRemoveTransition(from, component));
+        MoveRow(entity, from, chunk, row, transition);
         Revision++;
 
         if (component.Track)
@@ -1304,6 +1307,25 @@ public sealed unsafe class World : IHierarchy, IDisposable
         {
             Detach(entity.Index);
             Link(entity.Index, 1, 0);
+        }
+    }
+
+    private static InvalidOperationException Required(Entity entity, Archetype archetype, ComponentDefinition component) =>
+        new($"Entity {entity} keeps \"{component.Id}\": \"{archetype.Components.First(c => ValueCodec.RequiredBy(c).Contains(component)).Id}\" requires it.");
+
+    /// <summary>Removes those of <paramref name="components"/> that nothing else the Entity has requires, in whatever order they are given.</summary>
+    internal void RemoveUnrequired(Entity entity, IReadOnlyList<ComponentDefinition> components)
+    {
+        for (var removed = true; removed;)
+        {
+            removed = false;
+            foreach (var component in components)
+            {
+                var from = LocateOrThrow(entity).Archetype;
+                if (!from.Has(component) || ReferenceEquals(GetRemoveTransition(from, component).Target, from)) continue;
+                Remove(entity, component);
+                removed = true;
+            }
         }
     }
 
