@@ -369,6 +369,34 @@ public sealed class GltfImporterTests
         Assert.Equal(1f, MathF.Abs(tw), 4);
     }
 
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("""KHR_materials_anisotropy": { "anisotropyStrength": 0.5 }""", true)]
+    [InlineData("""KHR_materials_clearcoat": { "clearcoatNormalTexture": { "index": 0 } }""", true)]
+    [InlineData("""KHR_materials_clearcoat": { "clearcoatFactor": 1 }""", false)]
+    public async Task OnlyMeshesWhoseMaterialReadsTangentsGetThem(string extension, bool tangents)
+    {
+        byte[] bin = TestHelpers.ConcatBytes(
+            FloatsToBytes(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f), FloatsToBytes(0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f), FloatsToBytes(0f, 0f, 1f, 0f, 0f, 1f));
+        string json = $$"""
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [{ "byteLength": {{bin.Length}} }],
+          "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": 36 }, { "buffer": 0, "byteOffset": 36, "byteLength": 36 }, { "buffer": 0, "byteOffset": 72, "byteLength": 24 }],
+          "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0] },
+            { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3" },
+            { "bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2" }
+          ],
+          "materials": [{ "name": "Hull", "extensions": { {{(extension.Length == 0 ? "" : "\"" + extension)}} } }],
+          "meshes": [{ "name": "Card", "primitives": [{ "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 }, "material": 0 }] }]
+        }
+        """;
+        ImportResult res = await ImportGlbAsync(GltfDocumentTests.BuildGlb(json, bin), importToml: "sdfResolution = 0\n");
+        var normals = BakedMeshCodec.Decode(res.Assets["mesh/Card"]).Normals;
+        Assert.Equal(tangents ? 1f : 0f, new System.Numerics.Vector3(normals[3], normals[4], normals[5]).Length(), 3);
+    }
+
     [Fact]
     public async Task ImportsSyntheticVrm1WithMToonExpressionsLookAtSpringBoneMorphsAndSkin()
     {

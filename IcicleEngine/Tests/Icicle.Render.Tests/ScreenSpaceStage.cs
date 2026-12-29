@@ -45,6 +45,7 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
     private readonly TestGpuHost _host;
     private readonly Entity _post;
     public Entity Sun { get; }
+    private Entity _sky;
     private Entity _camera;
     private (Vector3 Eye, Quaternion Look) _view = (Eye, Look);
     public App App { get; }
@@ -112,8 +113,7 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
         await app.StartAsync();
         await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = Size, ["height"] = Size });
         var stage = new ScreenSpaceStage(gpu, host, app);
-        app.World.Spawn(LightingComponents.SkyEnvironment.Init(
-            ("mode", "solid"), ("horizonColor", new[] { 0f, 0f, 0.3f }), ("zenithColor", new[] { 0f, 0f, 0.3f }), ("groundColor", new[] { 0f, 0f, 0.3f })));
+        stage._sky = app.World.Spawn(EvenSky(new(0f, 0f, 0.3f)));
         stage._camera = app.World.Spawn(
             CoreComponents.Transform.Init(("translation", new[] { Eye.X, Eye.Y, Eye.Z }), ("rotation", new[] { Look.X, Look.Y, Look.Z, Look.W })),
             orthographic
@@ -127,16 +127,27 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
         Place(BakedMesh.FromMeshData(Primitives.CreateBox(halfExtents.X, halfExtents.Y, halfExtents.Z)), center, Quaternion.Identity, model, color, metallic, roughness, name);
 
     public Entity Place(
-        BakedMesh mesh, Vector3 at, Quaternion turn, ShadingModelDefinition model, Vector3 color, float metallic = 0f, float roughness = 1f, string name = "thing")
+        BakedMesh mesh, Vector3 at, Quaternion turn, ShadingModelDefinition model, Vector3 color, float metallic = 0f, float roughness = 1f, string name = "thing",
+        RenderState? state = null, params (string Name, JsonNode? Value)[] more)
     {
         var parameters = new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorFactor"] = new JsonArray(color.X, color.Y, color.Z, 1.0) };
         if (model == BuiltInShadingModels.Pbr) (parameters["metallicFactor"], parameters["roughnessFactor"]) = (metallic, roughness);
+        foreach (var (key, value) in more) parameters[key] = value;
         return App.World.Spawn(
             CoreComponents.Transform.Init(("translation", new[] { at.X, at.Y, at.Z }), ("rotation", new[] { turn.X, turn.Y, turn.Z, turn.W })),
             MeshRendererComponents.MeshRenderer.Init(
                 ("mesh", App.Assets.Create($"icicle.mesh:{name}", mesh)),
-                ("material", App.Assets.Create($"icicle.material:{name}", MaterialData.Create(model, parameters)))));
+                ("material", App.Assets.Create($"icicle.material:{name}", MaterialData.Create(model, parameters, state)))));
     }
+
+    private static ComponentInit EvenSky(Vector3 light)
+    {
+        var color = new[] { light.X, light.Y, light.Z };
+        return LightingComponents.SkyEnvironment.Init(("mode", "solid"), ("horizonColor", color), ("zenithColor", color), ("groundColor", color));
+    }
+
+    /// <summary>Makes the light from every side that color.</summary>
+    public void LightEvenly(Vector3 light) => App.World.Insert(_sky, EvenSky(light));
 
     public void Set(params (string Name, object? Value)[] post) =>
         App.World.Insert(_post, LightingComponents.PostProcess.Init([("tonemap", "none"), ("exposure", 0f), .. post]));

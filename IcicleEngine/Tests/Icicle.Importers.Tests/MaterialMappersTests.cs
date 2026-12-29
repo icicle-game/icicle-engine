@@ -72,6 +72,47 @@ public sealed class MaterialMappersTests
     }
 
     [Fact]
+    public void PbrMapperMapsCoatSheenAnisotropyAndReflectionStrength()
+    {
+        var raw = JsonNode.Parse("""
+        {
+          "extensions": {
+            "KHR_materials_clearcoat": {
+              "clearcoatFactor": 0.9, "clearcoatTexture": { "index": 0 },
+              "clearcoatRoughnessFactor": 0.1, "clearcoatRoughnessTexture": { "index": 0, "texCoord": 1 },
+              "clearcoatNormalTexture": { "index": 1, "scale": 0.5 }
+            },
+            "KHR_materials_sheen": {
+              "sheenColorFactor": [0.1, 0.2, 0.3], "sheenColorTexture": { "index": 2 },
+              "sheenRoughnessFactor": 0.4, "sheenRoughnessTexture": { "index": 2 }
+            },
+            "KHR_materials_anisotropy": { "anisotropyStrength": 0.6, "anisotropyRotation": 1.5, "anisotropyTexture": { "index": 3 } },
+            "KHR_materials_specular": {
+              "specularFactor": 0.7, "specularTexture": { "index": 4 },
+              "specularColorFactor": [2.0, 1.0, 0.5], "specularColorTexture": { "index": 4 }
+            },
+            "KHR_materials_ior": { "ior": 1.8 }
+          }
+        }
+        """)!.AsObject();
+        var warnings = new List<string>();
+        var ctx = new MaterialMapContext(static (src, cs) => src is null ? null : $"icicle.texture:model.glb#texture/{src["index"]}/{cs}", warnings.Add);
+
+        var read = MaterialCodec.Read(MaterialMappers.PbrMaterialMapper.Map(raw, ctx), [BuiltInShadingModels.Pbr]).Params;
+        Assert.Empty(warnings);
+        string Of(string name) => read[name]!.ToJsonString().Trim('"').Replace("icicle.texture:model.glb#texture/", "", StringComparison.Ordinal);
+        Assert.Equal(("0.9", "0.1", "0.5"), (Of("clearcoatFactor"), Of("clearcoatRoughnessFactor"), Of("clearcoatNormalTextureScale")));
+        Assert.Equal(("0/linear", "0/linear", "1/linear"), (Of("clearcoatTexture"), Of("clearcoatRoughnessTexture"), Of("clearcoatNormalTexture")));
+        Assert.Equal(("0", "1"), (Of("clearcoatTextureTexCoord"), Of("clearcoatRoughnessTextureTexCoord")));
+        Assert.Equal(("[0.1,0.2,0.3]", "0.4"), (Of("sheenColorFactor"), Of("sheenRoughnessFactor")));
+        // The roughness of the sheen is in the alpha of what is usually the same image: one Texture serves both.
+        Assert.Equal(("2/srgb", "2/srgb"), (Of("sheenColorTexture"), Of("sheenRoughnessTexture")));
+        Assert.Equal(("0.6", "1.5", "3/linear"), (Of("anisotropyStrength"), Of("anisotropyRotation"), Of("anisotropyTexture")));
+        Assert.Equal(("0.7", "[2.0,1.0,0.5]", "1.8"), (Of("specularFactor"), Of("specularColorFactor"), Of("ior")));
+        Assert.Equal(("4/srgb", "4/srgb"), (Of("specularTexture"), Of("specularColorTexture")));
+    }
+
+    [Fact]
     public void PbrMapperMapsBlendAlphaModeWithZeroWarnings()
     {
         var raw = new JsonObject { ["alphaMode"] = "BLEND" };

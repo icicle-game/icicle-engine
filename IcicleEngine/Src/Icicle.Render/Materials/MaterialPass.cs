@@ -67,21 +67,7 @@ public sealed record DrawBucketSpec(
         var posOnly = pass.PositionOnly && alphaMode == AlphaMode.Opaque && !model.HasFunction("deform");
         var modelId = posOnly ? "icicle.positionOnly" : model.Id;
 
-        string[] switches;
-        if (posOnly || model.Switches.Count == 0)
-        {
-            switches = [];
-        }
-        else
-        {
-            var active = new List<string>(model.Switches.Count);
-            foreach (var sw in model.Switches)
-            {
-                if (material.Switches.TryGetValue(sw, out var enabled) && enabled) active.Add(sw);
-            }
-            switches = [.. active];
-        }
-
+        var switches = posOnly ? [] : model.CompiledWith(material);
         var program = switches.Length == 0 ? modelId : $"{modelId}+{string.Join("+", switches)}";
         return new DrawBucketSpec(
             $"{pass.Id}/{program}/{rsKey}",

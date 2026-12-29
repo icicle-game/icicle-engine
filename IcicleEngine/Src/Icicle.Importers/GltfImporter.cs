@@ -22,7 +22,7 @@ namespace Icicle.Importers;
 public static partial class GltfImporter
 {
     public const string Id = "icicle.gltf";
-    public const int Version = 19;
+    public const int Version = 20;
     public const int MaxMorphTargets = 128;
 
     // Path ids grow with name length times depth; this bounds their memory and the Scene file they are written to.
@@ -254,13 +254,18 @@ public static partial class GltfImporter
             return MaterialRef(defaultMaterial);
         }
 
-        (bool HasNormalTex, int NormalTexCoord) NormalTextureInfoOf(GltfPrimitive p)
+        // The UV set that the tangents of a primitive follow, or null when its material reads no tangents.
+        int? TangentUvOf(GltfPrimitive p)
         {
-            if (p.Material is not int mi) return (false, 0);
-            var nt = effectiveMaterials[mi]["normalTexture"] as JsonObject;
-            if (nt is null || !TryGetInt(nt["index"], out _)) return (false, 0);
-            int tc = TryGetInt(nt["texCoord"], out int v) ? v : 0;
-            return (true, tc);
+            if (p.Material is not int mi) return null;
+            var extensions = effectiveMaterials[mi]["extensions"] as JsonObject;
+            var anisotropy = extensions?["KHR_materials_anisotropy"] as JsonObject;
+            foreach (var texture in (JsonNode?[])
+                [effectiveMaterials[mi]["normalTexture"], extensions?["KHR_materials_clearcoat"]?["clearcoatNormalTexture"], anisotropy?["anisotropyTexture"]])
+            {
+                if (texture is JsonObject info && TryGetInt(info["index"], out _)) return TryGetInt(info["texCoord"], out int set) ? set : 0;
+            }
+            return anisotropy is null ? null : 0;
         }
 
         // Bake requested PNG/JPEG textures as wrapped mipmapped textures (parallelized when multiple).
@@ -362,14 +367,12 @@ public static partial class GltfImporter
             foreach (var (prim, origIndex) in validPrimitives)
             {
                 string matRef = MaterialOf(prim);
-                var (hasNormalTex, normalTexCoord) = NormalTextureInfoOf(prim);
                 string what = $"{meshName}: primitive {origIndex}";
                 var (pStreams, pIndices) = BuildPrimitiveStreams(
                     doc,
                     what,
                     prim,
-                    hasNormalTex,
-                    normalTexCoord,
+                    TangentUvOf(prim),
                     morphDeltas,
                     targetCount,
                     WarnInfluences);
@@ -911,8 +914,7 @@ public static partial class GltfImporter
         GltfDocument doc,
         string what,
         GltfPrimitive p,
-        bool hasNormalTex,
-        int normalTexCoord,
+        int? tangentUv,
         MorphDeltaBuilder deltas,
         int targetCount,
         Action warnInfluences)
@@ -1007,8 +1009,8 @@ public static partial class GltfImporter
                 morphNorm[t] = RequireVertexCount(doc.ReadAccessorAsFloats(mnIdx), vertexCount, 3, what, $"targets[{t}].NORMAL");
         }
 
-        string tangentUvKey = $"TEXCOORD_{normalTexCoord}";
-        float[]? tuv = hasNormalTex && !hasProvidedTangent && p.Attributes.TryGetValue(tangentUvKey, out int tuvIdx)
+        string tangentUvKey = $"TEXCOORD_{tangentUv}";
+        float[]? tuv = tangentUv is not null && !hasProvidedTangent && p.Attributes.TryGetValue(tangentUvKey, out int tuvIdx)
             ? RequireVertexCount(doc.ReadAccessorAsFloats(tuvIdx), vertexCount, 2, what, tangentUvKey)
             : null;
 

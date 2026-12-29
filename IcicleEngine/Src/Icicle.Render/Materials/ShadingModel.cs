@@ -15,6 +15,12 @@ public readonly record struct ShadingModelShader(ShaderLibrary Library, string M
 /// <summary>Migrates material params JSON from version <c>v</c> to <c>v + 1</c>.</summary>
 public delegate JsonObject MaterialParamsMigration(JsonObject oldParams);
 
+/// <summary>
+/// A part of a Shading Model that costs nothing where it is not used: it is compiled, as <c>@if(&lt;model&gt;_&lt;name&gt;)</c>, only for materials
+/// that give one of <paramref name="UsedBy"/> another value than its default.
+/// </summary>
+public sealed record ShadingModelPart(string Name, params string[] UsedBy);
+
 /// <summary>Input options for <see cref="ShadingModelDefinition.Define"/>.</summary>
 public sealed record ShadingModelOptions
 {
@@ -24,6 +30,7 @@ public sealed record ShadingModelOptions
     public required ShadingModelShader Shader { get; init; }
     public required IReadOnlyList<KeyValuePair<string, MaterialField>> Schema { get; init; }
     public IReadOnlyList<string>? Switches { get; init; }
+    public IReadOnlyList<ShadingModelPart>? Parts { get; init; }
     public IReadOnlyList<string>? Functions { get; init; }
     public Func<string, IReadOnlyDictionary<string, JsonNode?>, bool>? Participates { get; init; }
     public Func<IReadOnlyDictionary<string, JsonNode?>, OutlineReach>? OutlineReach { get; init; }
@@ -51,6 +58,7 @@ public sealed partial class ShadingModelDefinition : IDefinedEntry
     public IReadOnlyList<KeyValuePair<string, MaterialField>> Schema { get; }
     public IReadOnlyDictionary<string, MaterialField> SchemaByName { get; }
     public IReadOnlyList<string> Switches { get; }
+    public IReadOnlyList<ShadingModelPart> Parts { get; }
     public IReadOnlyList<string> Functions { get; }
     public Func<string, IReadOnlyDictionary<string, JsonNode?>, bool>? Participates { get; }
     public Func<IReadOnlyDictionary<string, JsonNode?>, OutlineReach>? OutlineReach { get; }
@@ -71,6 +79,7 @@ public sealed partial class ShadingModelDefinition : IDefinedEntry
         foreach (var (k, v) in Schema) byName[k] = v;
         SchemaByName = byName;
         Switches = options.Switches is null ? [] : [.. options.Switches];
+        Parts = options.Parts is null ? [] : [.. options.Parts];
         Functions = options.Functions is null ? [] : [.. options.Functions];
         Participates = options.Participates;
         OutlineReach = options.OutlineReach;
@@ -86,6 +95,23 @@ public sealed partial class ShadingModelDefinition : IDefinedEntry
             if (Functions[i] == name) return true;
         }
         return false;
+    }
+
+    /// <summary>What the shaders of <paramref name="material"/> are compiled with: the switches that are on in it, then the parts it uses.</summary>
+    public string[] CompiledWith(MaterialData material)
+    {
+        if (Switches.Count + Parts.Count == 0) return [];
+        bool Uses(ShadingModelPart part) =>
+            part.UsedBy.Any(name => material.Params.TryGetValue(name, out var value) && !MaterialCodec.JsonEquals(value, SchemaByName[name].DefaultValue()));
+        return [.. Switches.Where(sw => material.Switches.TryGetValue(sw, out var on) && on), .. Parts.Where(Uses).Select(static part => part.Name)];
+    }
+
+    /// <summary>The link conditions of the model's shaders compiled with <paramref name="active"/> switches and parts.</summary>
+    public IEnumerable<KeyValuePair<string, bool>> ConditionsOf(IReadOnlyList<string>? active)
+    {
+        var model = MaterialSchema.SnakeCase(Id);
+        return Switches.Concat(Parts.Select(static part => part.Name))
+            .Select(name => KeyValuePair.Create($"{model}_{MaterialSchema.SnakeCase(name)}", active is not null && active.Contains(name, StringComparer.Ordinal)));
     }
 
     public void Apply(IAppBuilder app) => app.Add(RegistryKind, this);
@@ -125,6 +151,17 @@ public sealed partial class ShadingModelDefinition : IDefinedEntry
         {
             throw new InvalidOperationException(
                 $"{options.Id} declares {switchCount} switches, which make {(switchCount < 31 ? 1 << switchCount : int.MaxValue)} combinations; at most {MaxSwitchCombinations} are allowed.");
+        }
+
+        foreach (var part in options.Parts ?? [])
+        {
+            if (options.Switches?.Contains(part.Name, StringComparer.Ordinal) == true)
+                throw new InvalidOperationException($"\"{part.Name}\" is both a switch and a part of {options.Id}.");
+            foreach (var param in part.UsedBy)
+            {
+                if (!options.Schema.Any(field => field.Key == param))
+                    throw new InvalidOperationException($"Part \"{part.Name}\" of {options.Id} is used by \"{param}\", which is not one of its params.");
+            }
         }
 
         var layout = MaterialLayout.Compute(options.Schema);

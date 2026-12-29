@@ -502,8 +502,7 @@ struct Out {
         {
             ["icicle_alpha_mask"] = spec.AlphaMode == AlphaMode.Mask,
         };
-        foreach (var name in model.Switches)
-            conditions[$"{snake}_{MaterialSchema.SnakeCase(name)}"] = spec.Switches.Contains(name, StringComparer.Ordinal);
+        foreach (var (name, on) in model.ConditionsOf(spec.Switches)) conditions[name] = on;
 
         cached = _session.Pipelines.Render(
             $"{spec.Key}/{_session.Tier}",

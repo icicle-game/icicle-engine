@@ -100,6 +100,18 @@ struct Surface {
   roughness: f32,
   emissive: vec3f,
   occlusion: f32,
+  // What it reflects straight on and from the side where it is no metal.
+  @if(icicle_pbr_specular) dielectric_f0: vec3f,
+  @if(icicle_pbr_specular) dielectric_f90: f32,
+  // The direction its reflections are stretched in, the one across it, and how much.
+  @if(icicle_pbr_anisotropy) t: vec3f,
+  @if(icicle_pbr_anisotropy) b: vec3f,
+  @if(icicle_pbr_anisotropy) anisotropy: f32,
+  @if(icicle_pbr_sheen) sheen_color: vec3f,
+  @if(icicle_pbr_sheen) sheen_roughness: f32,
+  @if(icicle_pbr_clearcoat) coat: f32,
+  @if(icicle_pbr_clearcoat) coat_roughness: f32,
+  @if(icicle_pbr_clearcoat) coat_n: vec3f,
 }
 
 fn texel(p: Params, handle: u32, uv_set: u32, i: SurfaceInput) -> vec4f {
@@ -108,110 +120,291 @@ fn texel(p: Params, handle: u32, uv_set: u32, i: SurfaceInput) -> vec4f {
   return sample(handle, uv, select(i.uv0_ddx, i.uv1_ddx, second) * p.uv_scale, select(i.uv0_ddy, i.uv1_ddy, second) * p.uv_scale);
 }
 
+fn mapped_normal(p: Params, handle: u32, uv_set: u32, scale: f32, i: SurfaceInput) -> vec3f {
+  let n = normalize(i.normal);
+  if (handle == 0u) { return n; }
+  let t = normalize(i.tangent.xyz);
+  let b = cross(n, t) * i.tangent.w;
+  let ns = texel(p, handle, uv_set, i).xyz;
+  let raw_xy = ns.xy * 2.0 - 1.0;
+  let raw_z = select(ns.z * 2.0 - 1.0, sqrt(max(1.0 - dot(raw_xy, raw_xy), 1e-6)), ns.z < 0.01);
+  let m = vec3f(raw_xy * scale, raw_z);
+  return normalize(t * m.x + b * m.y + n * m.z);
+}
+
+// A surface without a coat, sheen or a direction, that reflects like most plastics.
+fn plain_surface(albedo: vec3f, n: vec3f, metallic: f32, roughness: f32) -> Surface {
+  var s: Surface;
+  s.albedo = albedo;
+  s.alpha = 1.0;
+  s.n = n;
+  s.metallic = metallic;
+  s.roughness = roughness;
+  s.occlusion = 1.0;
+  @if(icicle_pbr_specular) s.dielectric_f0 = vec3f(0.04);
+  @if(icicle_pbr_specular) s.dielectric_f90 = 1.0;
+  @if(icicle_pbr_anisotropy) s.t = normalize(cross(n, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.9)));
+  @if(icicle_pbr_anisotropy) s.b = cross(n, s.t);
+  @if(icicle_pbr_clearcoat) s.coat_n = n;
+  return s;
+}
+
 fn surface(p: Params, i: SurfaceInput) -> Surface {
   let base = p.base_color_factor * texel(p, p.base_color_texture, p.base_color_texture_tex_coord, i) * i.color;
   let mr = texel(p, p.metallic_roughness_texture, p.metallic_roughness_texture_tex_coord, i);
-  var n = normalize(i.normal);
-  if (p.normal_texture != 0u) {
-    let t = normalize(i.tangent.xyz);
-    let b = cross(n, t) * i.tangent.w;
-    let ns = texel(p, p.normal_texture, p.normal_texture_tex_coord, i).xyz;
-    let raw_xy = ns.xy * 2.0 - 1.0;
-    let raw_z = select(ns.z * 2.0 - 1.0, sqrt(max(1.0 - dot(raw_xy, raw_xy), 1e-6)), ns.z < 0.01);
-    let m = vec3f(raw_xy * p.normal_texture_scale, raw_z);
-    n = normalize(t * m.x + b * m.y + n * m.z);
-  }
-  let occlusion = 1.0 + p.occlusion_strength * (texel(p, p.occlusion_texture, p.occlusion_texture_tex_coord, i).r - 1.0);
-  return Surface(
+  var s = plain_surface(
     base.rgb,
-    base.a,
-    n,
+    mapped_normal(p, p.normal_texture, p.normal_texture_tex_coord, p.normal_texture_scale, i),
     p.metallic_factor * mr.b,
     p.roughness_factor * mr.g,
-    p.emissive_factor * texel(p, p.emissive_texture, p.emissive_texture_tex_coord, i).rgb,
-    occlusion,
   );
+  s.alpha = base.a;
+  s.emissive = p.emissive_factor * texel(p, p.emissive_texture, p.emissive_texture_tex_coord, i).rgb;
+  s.occlusion = 1.0 + p.occlusion_strength * (texel(p, p.occlusion_texture, p.occlusion_texture_tex_coord, i).r - 1.0);
+  @if(icicle_pbr_specular) {
+    let straight = (p.ior - 1.0) / (p.ior + 1.0);
+    let color = p.specular_color_factor * texel(p, p.specular_color_texture, p.specular_color_texture_tex_coord, i).rgb;
+    s.dielectric_f90 = p.specular_factor * texel(p, p.specular_texture, p.specular_texture_tex_coord, i).a;
+    s.dielectric_f0 = min(straight * straight * color, vec3f(1.0)) * s.dielectric_f90;
+  }
+  @if(icicle_pbr_anisotropy) {
+    let along = i.tangent.xyz - s.n * dot(s.n, i.tangent.xyz);
+    if (dot(along, along) > 1e-8) {
+      let t = normalize(along);
+      let b = cross(s.n, t) * i.tangent.w;
+      let m = texel(p, p.anisotropy_texture, p.anisotropy_texture_tex_coord, i).xyz;
+      let drawn = m.xy * 2.0 - 1.0;
+      let dir = select(vec2f(1.0, 0.0), normalize(drawn), p.anisotropy_texture != 0u && dot(drawn, drawn) > 1e-4);
+      let turn = vec2f(cos(p.anisotropy_rotation), sin(p.anisotropy_rotation));
+      s.t = t * (dir.x * turn.x - dir.y * turn.y) + b * (dir.x * turn.y + dir.y * turn.x);
+      s.b = cross(s.n, s.t);
+      s.anisotropy = p.anisotropy_strength * m.z;
+    }
+  }
+  @if(icicle_pbr_sheen) {
+    s.sheen_color = p.sheen_color_factor * texel(p, p.sheen_color_texture, p.sheen_color_texture_tex_coord, i).rgb;
+    s.sheen_roughness = p.sheen_roughness_factor * texel(p, p.sheen_roughness_texture, p.sheen_roughness_texture_tex_coord, i).a;
+  }
+  @if(icicle_pbr_clearcoat) {
+    s.coat = p.clearcoat_factor * texel(p, p.clearcoat_texture, p.clearcoat_texture_tex_coord, i).r;
+    s.coat_roughness = p.clearcoat_roughness_factor * texel(p, p.clearcoat_roughness_texture, p.clearcoat_roughness_texture_tex_coord, i).g;
+    s.coat_n = mapped_normal(p, p.clearcoat_normal_texture, p.clearcoat_normal_texture_tex_coord, p.clearcoat_normal_texture_scale, i);
+  }
+  return s;
 }
 
-fn decal(s: Surface, d: DecalLayer) -> Surface {
-  return Surface(
-    mix(s.albedo, d.base_color, d.cover),
-    s.alpha,
-    normalize(mix(s.n, d.normal, d.normal_cover)),
-    mix(s.metallic, d.metallic, d.cover),
-    mix(s.roughness, d.roughness, d.cover),
-    mix(s.emissive, d.emissive, d.cover),
-    mix(s.occlusion, d.occlusion, d.cover),
-  );
+// A Decal lies on the surface, under its coat.
+fn decal(bare: Surface, d: DecalLayer) -> Surface {
+  var s = bare;
+  s.albedo = mix(bare.albedo, d.base_color, d.cover);
+  s.n = normalize(mix(bare.n, d.normal, d.normal_cover));
+  s.metallic = mix(bare.metallic, d.metallic, d.cover);
+  s.roughness = mix(bare.roughness, d.roughness, d.cover);
+  s.emissive = mix(bare.emissive, d.emissive, d.cover);
+  s.occlusion = mix(bare.occlusion, d.occlusion, d.cover);
+  @if(icicle_pbr_specular) s.dielectric_f0 = mix(bare.dielectric_f0, vec3f(0.04), d.cover);
+  @if(icicle_pbr_specular) s.dielectric_f90 = mix(bare.dielectric_f90, 1.0, d.cover);
+  @if(icicle_pbr_anisotropy) s.t = normalize(bare.t - s.n * dot(s.n, bare.t));
+  @if(icicle_pbr_anisotropy) s.b = cross(s.n, s.t);
+  @if(icicle_pbr_anisotropy) s.anisotropy = bare.anisotropy * (1.0 - d.cover);
+  @if(icicle_pbr_sheen) s.sheen_color = bare.sheen_color * (1.0 - d.cover);
+  return s;
 }
 
-fn f0(s: Surface) -> vec3f {
+fn pow5(x: f32) -> f32 {
+  let x2 = x * x;
+  return x2 * x2 * x;
+}
+
+fn max3(c: vec3f) -> f32 {
+  return max(c.r, max(c.g, c.b));
+}
+
+@if(!icicle_pbr_specular) fn f0(s: Surface) -> vec3f {
   return mix(vec3f(0.04), s.albedo, s.metallic);
+}
+@if(icicle_pbr_specular) fn f0(s: Surface) -> vec3f {
+  return mix(s.dielectric_f0, s.albedo, s.metallic);
+}
+
+@if(!icicle_pbr_specular) fn f90(s: Surface) -> f32 {
+  return 1.0;
+}
+@if(icicle_pbr_specular) fn f90(s: Surface) -> f32 {
+  return mix(s.dielectric_f90, 1.0, s.metallic);
+}
+
+// How much of the light that a surface reflects at `x` it does not scatter.
+@if(!icicle_pbr_specular) fn not_reflected(s: Surface, reflected: vec3f, x: f32) -> vec3f {
+  return 1.0 - reflected;
+}
+@if(icicle_pbr_specular) fn not_reflected(s: Surface, reflected: vec3f, x: f32) -> vec3f {
+  return vec3f(1.0 - max3(s.dielectric_f0 + (s.dielectric_f90 - s.dielectric_f0) * x));
+}
+
+// GGX: the share of the microfacets that mirror l to v, times how many of them are in sight.
+fn ggx(n: vec3f, h: vec3f, a: f32, ndl: f32, ndv: f32) -> f32 {
+  let ndh = saturate(dot(n, h));
+  let a2 = a * a;
+  let k = ndh * ndh * (a2 - 1.0) + 1.0;
+  let d = a2 / (pi * k * k);
+  let vis = 0.5 / (ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2) + 1e-5);
+  return d * vis;
+}
+
+@if(icicle_pbr_anisotropy) fn stretched_ggx(s: Surface, l: vec3f, v: vec3f, h: vec3f, a: f32, ndl: f32, ndv: f32) -> f32 {
+  let at = mix(a, 1.0, s.anisotropy * s.anisotropy);
+  let f = vec3f(a * dot(s.t, h), at * dot(s.b, h), at * a * dot(s.n, h));
+  let w2 = at * a / max(dot(f, f), 1e-12);
+  let d = at * a * w2 * w2 / pi;
+  let from_eye = length(vec3f(at * dot(s.t, v), a * dot(s.b, v), ndv));
+  let from_light = length(vec3f(at * dot(s.t, l), a * dot(s.b, l), ndl));
+  return d * 0.5 / (ndl * from_eye + ndv * from_light + 1e-5);
+}
+
+// Charlie: fibres that stand up from the cloth.
+@if(icicle_pbr_sheen) fn charlie(s: Surface, h: vec3f, ndl: f32, ndv: f32) -> f32 {
+  let r = max(s.sheen_roughness, 0.1);
+  let a = r * r;
+  let ndh = saturate(dot(s.n, h));
+  let d = (2.0 + 1.0 / a) * pow(max(1.0 - ndh * ndh, 0.0078125), 0.5 / a) / (2.0 * pi);
+  return d * saturate(1.0 / (4.0 * (ndl + ndv - ndl * ndv)));
+}
+
+// The share of an even light that such cloth throws back: a fit to the sum of `charlie` over the hemisphere, off by 0.034 at most.
+@if(icicle_pbr_sheen) fn sheen_share(s: Surface, ndv: f32) -> f32 {
+  let q = 1.0 / (max(s.sheen_roughness, 0.1) + 0.05);
+  return exp(min(0.0, -1.03 + 0.485 * q - 0.03 * q * q + ndv * (-0.217 - 1.078 * q - 0.094 * q * q)));
+}
+
+@if(icicle_pbr_clearcoat) fn coat_reflects(s: Surface, v: vec3f) -> f32 {
+  return s.coat * (0.04 + 0.96 * pow5(1.0 - saturate(abs(dot(s.coat_n, v)))));
+}
+
+// The share of the light on the base that the layers on it let through.
+fn under_layers(s: Surface, v: vec3f) -> f32 {
+  var share = 1.0;
+  @if(icicle_pbr_sheen) share *= 1.0 - max3(s.sheen_color) * sheen_share(s, max(dot(s.n, v), 1e-4));
+  @if(icicle_pbr_clearcoat) share *= 1.0 - coat_reflects(s, v);
+  return share;
 }
 
 fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
+  @if(icicle_pbr_clearcoat) return base_direct(s, l, v) + coat_direct(s, l, v);
+  @if(!icicle_pbr_clearcoat) return base_direct(s, l, v);
+}
+
+@if(icicle_pbr_clearcoat) fn coat_direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
+  let ndl = min(dot(s.coat_n, l.direction), 1.0);
+  if (ndl <= 0.0) { return vec3f(0.0); }
+  let a = max(s.coat_roughness * s.coat_roughness, 1e-3);
+  var mirrored = coat_reflects(s, v) * ggx(s.coat_n, normalize(l.direction + v), a, ndl, max(dot(s.coat_n, v), 1e-4));
+  @if(icicle_alpha_blend) mirrored *= saturate(s.alpha * 20.0);
+  return mirrored * l.color * l.shadow * ndl;
+}
+
+fn base_direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
   let ndl = dot(s.n, l.direction);
   if (ndl <= 0.0) { return vec3f(0.0); }
   let ndl_c = min(ndl, 1.0);
   let ndv = max(dot(s.n, v), 1e-4);
   let h = normalize(l.direction + v);
-  let ndh = saturate(dot(s.n, h));
   let a = max(s.roughness * s.roughness, 1e-3);
-  let a2 = a * a;
-  let k = ndh * ndh * (a2 - 1.0) + 1.0;
-  let d = a2 / (pi * k * k);
-  let vis = 0.5 / (ndl_c * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl_c * ndl_c * (1.0 - a2) + a2) + 1e-5);
+  @if(!icicle_pbr_anisotropy) let mirrored = ggx(s.n, h, a, ndl_c, ndv);
+  @if(icicle_pbr_anisotropy) let mirrored = stretched_ggx(s, l.direction, v, h, a, ndl_c, ndv);
   let base_f0 = f0(s);
-  let x = clamp(1.0 - dot(v, h), 0.0, 1.0);
-  let x2 = x * x;
-  let f = base_f0 + (1.0 - base_f0) * (x2 * x2 * x);
-  let diffuse = (1.0 - f) * (1.0 - s.metallic) * s.albedo / pi;
+  let x = pow5(clamp(1.0 - dot(v, h), 0.0, 1.0));
+  let f = base_f0 + (f90(s) - base_f0) * x;
+  var diffuse = not_reflected(s, f, x) * (1.0 - s.metallic) * s.albedo / pi;
+  var specular = mirrored * f;
+  @if(icicle_pbr_sheen || icicle_pbr_clearcoat) {
+    let share = under_layers(s, v);
+    diffuse *= share;
+    specular *= share;
+  }
+  @if(icicle_pbr_sheen) {
+    var cloth = s.sheen_color * charlie(s, h, ndl_c, ndv);
+    @if(icicle_pbr_clearcoat) cloth *= 1.0 - coat_reflects(s, v);
+    diffuse += cloth;
+  }
   @if(icicle_alpha_blend) let a_cov = saturate(s.alpha);
-  @if(icicle_alpha_blend) return (diffuse * a_cov + d * vis * f * saturate(a_cov * 20.0)) * l.color * l.shadow * ndl_c;
-  @if(!icicle_alpha_blend) return (diffuse + d * vis * f) * l.color * l.shadow * ndl_c;
+  @if(icicle_alpha_blend) return (diffuse * a_cov + specular * saturate(a_cov * 20.0)) * l.color * l.shadow * ndl_c;
+  @if(!icicle_alpha_blend) return (diffuse + specular) * l.color * l.shadow * ndl_c;
 }
 
-fn env_brdf_approx(spec_f0: vec3f, roughness: f32, ndv: f32) -> vec3f {
+fn env_brdf_approx(spec_f0: vec3f, spec_f90: f32, roughness: f32, ndv: f32) -> vec3f {
   let c0 = vec4f(-1.0, -0.0275, -0.572, 0.022);
   let c1 = vec4f(1.0, 0.0425, 1.04, -0.04);
   let r = roughness * c0 + c1;
   let a004 = min(r.x * r.x, exp2(-9.28 * ndv)) * r.x + r.y;
   let ab = vec2f(-1.04, 1.04) * a004 + r.zw;
-  return max(spec_f0 * ab.x + saturate(50.0 * spec_f0.g) * ab.y, vec3f(0.0));
+  return max(spec_f0 * ab.x + spec_f90 * ab.y, vec3f(0.0));
 }
 
 fn indirect(s: Surface, v: vec3f) -> vec3f {
   let base_f0 = f0(s);
+  let ndv = saturate(dot(s.n, v));
   let diffuse_irradiance = irradiance(s.n);
+  var weight = base_f0;
+  var kd = vec3f(1.0 - s.metallic);
+  if (has_env()) {
+    @if(!icicle_pbr_specular) weight = env_brdf_approx(base_f0, saturate(50.0 * base_f0.g), s.roughness, ndv);
+    @if(!icicle_pbr_specular) kd = (1.0 - min(weight, vec3f(1.0))) * (1.0 - s.metallic);
+    @if(icicle_pbr_specular) weight = env_brdf_approx(base_f0, f90(s), s.roughness, ndv);
+    @if(icicle_pbr_specular) kd = vec3f((1.0 - min(max3(env_brdf_approx(s.dielectric_f0, s.dielectric_f90, s.roughness, ndv)), 1.0)) * (1.0 - s.metallic));
+  }
   @if(icicle_alpha_blend) let a_cov = saturate(s.alpha);
   @if(icicle_alpha_blend) let spec_mask = saturate(a_cov * 20.0);
-  if (has_env()) {
-    let ndv = saturate(dot(s.n, v));
-    let brdf = env_brdf_approx(base_f0, s.roughness, ndv);
-    let kd = (1.0 - min(brdf, vec3f(1.0))) * (1.0 - s.metallic);
-    let diffuse = scatter(diffuse_irradiance, s.albedo * kd * s.occlusion);
-    @if(icicle_alpha_blend) return diffuse * a_cov + reflection(s.n, v, s.roughness, brdf * spec_mask * s.occlusion);
-    @if(!icicle_alpha_blend) return diffuse + reflection(s.n, v, s.roughness, brdf * s.occlusion);
+  @if(icicle_alpha_blend) weight *= spec_mask;
+  var scattered = s.albedo * kd * s.occlusion;
+  var mirrored = weight * s.occlusion;
+  @if(icicle_pbr_sheen || icicle_pbr_clearcoat) {
+    let share = under_layers(s, v);
+    scattered *= share;
+    mirrored *= share;
   }
-  let diffuse = scatter(diffuse_irradiance, s.albedo * (1.0 - s.metallic) * s.occlusion);
-  @if(icicle_alpha_blend) return diffuse * a_cov + reflection(s.n, v, s.roughness, base_f0 * spec_mask * s.occlusion);
-  @if(!icicle_alpha_blend) return diffuse + reflection(s.n, v, s.roughness, base_f0 * s.occlusion);
+  @if(icicle_pbr_sheen) {
+    var cloth = s.sheen_color * sheen_share(s, max(dot(s.n, v), 1e-4)) * s.occlusion;
+    @if(icicle_pbr_clearcoat) cloth *= 1.0 - coat_reflects(s, v);
+    scattered += cloth;
+  }
+  var light = scatter(diffuse_irradiance, scattered);
+  @if(icicle_alpha_blend) light *= a_cov;
+  var n = s.n;
+  @if(icicle_pbr_anisotropy) {
+    // Mirrors about the plane across the brushing, less so where the surface is rough.
+    let bent = v - s.b * dot(s.b, v);
+    let less = 1.0 - s.anisotropy * (1.0 - s.roughness);
+    n = normalize(mix(bent / max(length(bent), 1e-4), s.n, max(less * less * less * less, 1e-3)));
+  }
+  @if(!icicle_pbr_clearcoat) return light + reflection(n, v, s.roughness, mirrored);
+  @if(icicle_pbr_clearcoat) {
+    var coat = coat_reflects(s, v) * s.occlusion;
+    @if(icicle_alpha_blend) coat *= spec_mask;
+    // Screen-space reflections go in place of the last: let that be the one that mirrors most clearly.
+    let last = coat * (1.0 - s.coat_roughness) > max3(mirrored) * (1.0 - s.roughness);
+    light += reflection(select(s.coat_n, n, last), v, select(s.coat_roughness, s.roughness, last), select(vec3f(coat), mirrored, last));
+    return light + reflection(select(n, s.coat_n, last), v, select(s.roughness, s.coat_roughness, last), select(mirrored, vec3f(coat), last));
+  }
 }
 
 @if(!icicle_alpha_blend) fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
-  return vec4f(lit + s.emissive, s.alpha);
+  @if(icicle_pbr_clearcoat) return vec4f(lit + s.emissive * (1.0 - coat_reflects(s, v)), s.alpha);
+  @if(!icicle_pbr_clearcoat) return vec4f(lit + s.emissive, s.alpha);
 }
 @if(icicle_alpha_blend) fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
   let a_cov = saturate(s.alpha);
   let spec_mask = saturate(a_cov * 20.0);
   let base_f0 = f0(s);
-  let ndv = saturate(dot(s.n, v));
-  let x = 1.0 - ndv;
-  let x2 = x * x;
-  let fresnel = base_f0 + (1.0 - base_f0) * (x2 * x2 * x);
-  let f_max = max(fresnel.r, max(fresnel.g, fresnel.b));
-  let alpha_eff = saturate(a_cov + (1.0 - a_cov) * f_max * spec_mask);
-  return vec4f(lit + s.emissive * a_cov, alpha_eff);
+  let fresnel = base_f0 + (f90(s) - base_f0) * pow5(1.0 - saturate(dot(s.n, v)));
+  var alpha_eff = saturate(a_cov + (1.0 - a_cov) * max3(fresnel) * spec_mask);
+  var emissive = s.emissive * a_cov;
+  @if(icicle_pbr_clearcoat) {
+    let coat = coat_reflects(s, v);
+    alpha_eff += (1.0 - alpha_eff) * coat * spec_mask;
+    emissive *= 1.0 - coat;
+  }
+  return vec4f(lit + emissive, alpha_eff);
 }
 
 fn coverage(p: Params, i: SurfaceInput) -> f32 {
@@ -434,6 +627,12 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
         })),
     ];
 
+    private static MaterialField Scalar(string title, double value, double? max, string? doc = null, double? min = 0) =>
+        MaterialSchema.Param(FieldSchema.F32, new ParamOptions { Default = JsonValue.Create(value), Min = min, Max = max, Title = title, Doc = doc });
+
+    private static KeyValuePair<string, MaterialField>[] MapFields(string name, string title, string? doc = null) =>
+        [Kv(name, Map($"{title} Map", doc)), Kv($"{name}TexCoord", TexCoord($"{title} UV"))];
+
     public static readonly ShadingModelDefinition Pbr = ShadingModelDefinition.Define(new ShadingModelOptions
     {
         Id = "icicle.pbr",
@@ -455,8 +654,46 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
             Kv("occlusionStrength", MaterialSchema.Param(FieldSchema.F32, new ParamOptions { Default = JsonValue.Create(1.0), Min = 0, Max = 1, Title = "Occlusion" })),
             .. EmissiveFields(),
             .. UvTransformFields(),
+            Kv("ior", Scalar("IOR", 1.5, max: null, "The index of refraction: 1.33 is water, 1.5 glass and most plastics, 2.42 diamond.")),
+            Kv("specularFactor", Scalar("Specular", 1.0, max: 1, "How strongly a surface that is no metal reflects.")),
+            .. MapFields("specularTexture", "Specular", "Alpha scales Specular."),
+            Kv("specularColorFactor", MaterialSchema.Param(FieldSchema.Vec3f.Color(), new ParamOptions
+            {
+                Default = MaterialSchema.Vec(1, 1, 1),
+                Min = 0,
+                Title = "Specular Color",
+                Doc = "Linear RGB. Tints what a surface that is no metal reflects straight on.",
+            })),
+            .. MapFields("specularColorTexture", "Specular Color"),
+            Kv("clearcoatFactor", Scalar("Clearcoat", 0.0, max: 1, "A thin clear coat over everything else, as on car paint.")),
+            .. MapFields("clearcoatTexture", "Clearcoat", "Red scales Clearcoat."),
+            Kv("clearcoatRoughnessFactor", Scalar("Clearcoat Rough", 0.0, max: 1)),
+            .. MapFields("clearcoatRoughnessTexture", "Clearcoat Rough", "Green scales Clearcoat Rough."),
+            .. MapFields("clearcoatNormalTexture", "Clearcoat Normal", "Without one the coat is as smooth as the mesh, whatever the Normal Map says."),
+            Kv("clearcoatNormalTextureScale", Scalar("Clearcoat Normal Scale", 1.0, max: null)),
+            Kv("sheenColorFactor", MaterialSchema.Param(FieldSchema.Vec3f.Color(), new ParamOptions
+            {
+                Default = MaterialSchema.Vec(0, 0, 0),
+                Min = 0,
+                Max = 1,
+                Title = "Sheen",
+                Doc = "Linear RGB. The shine of cloth, brightest seen from the side.",
+            })),
+            .. MapFields("sheenColorTexture", "Sheen"),
+            Kv("sheenRoughnessFactor", Scalar("Sheen Rough", 0.0, max: 1, "Low values are shown as 0.1.")),
+            .. MapFields("sheenRoughnessTexture", "Sheen Rough", "Alpha scales Sheen Rough."),
+            Kv("anisotropyStrength", Scalar("Anisotropy", 0.0, max: 1, "Stretches reflections along the tangents of the mesh, as on brushed metal. A mesh without tangents shows none.")),
+            Kv("anisotropyRotation", Scalar("Anisotropy Turn", 0.0, max: null, "Radians, counterclockwise from the tangent.", min: null)),
+            .. MapFields("anisotropyTexture", "Anisotropy", "Red and green are the direction, blue scales Anisotropy."),
         ],
         Functions = ["coverage", "decal"],
+        Parts =
+        [
+            new("clearcoat", "clearcoatFactor"),
+            new("sheen", "sheenColorFactor"),
+            new("anisotropy", "anisotropyStrength"),
+            new("specular", "ior", "specularFactor", "specularTexture", "specularColorFactor", "specularColorTexture"),
+        ],
     });
 
     public static readonly ShadingModelDefinition Unlit = ShadingModelDefinition.Define(new ShadingModelOptions

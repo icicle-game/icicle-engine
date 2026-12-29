@@ -300,7 +300,7 @@ public static partial class MaterialCodec
         return root;
     }
 
-    private static bool JsonEquals(JsonNode? a, JsonNode? b)
+    internal static bool JsonEquals(JsonNode? a, JsonNode? b)
     {
         if (a is null && b is null) return true;
         if (a is null || b is null) return false;

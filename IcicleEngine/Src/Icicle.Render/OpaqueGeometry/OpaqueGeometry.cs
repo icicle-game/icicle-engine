@@ -434,8 +434,7 @@ public sealed class OpaqueGeometry : IDisposable
         {
             foreach (var (k, v) in conditions) merged[k] = v;
         }
-        foreach (var sw in model.Switches)
-            merged[$"{snake}_{MaterialSchema.SnakeCase(sw)}"] = switches is not null && switches.Contains(sw, StringComparer.Ordinal);
+        foreach (var (name, on) in model.ConditionsOf(switches)) merged[name] = on;
         return Link($"{module}::{snake}", merged, constants);
     }
 

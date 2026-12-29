@@ -375,17 +375,13 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
             buckets[i] = num;
         }
 
-        var activeSwitches = new List<string>(model.Switches.Count);
-        foreach (var sw in model.Switches)
-        {
-            if (material.Switches.TryGetValue(sw, out var enabled) && enabled) activeSwitches.Add(sw);
-        }
+        var activeSwitches = model.CompiledWith(material);
         var binKey = $"{model.Id}/{string.Join(",", activeSwitches)}";
         if (!_shadingBinNumbers.TryGetValue(binKey, out var shadingBin))
         {
             shadingBin = _shadingBins.Count;
             _shadingBinNumbers[binKey] = shadingBin;
-            _shadingBins.Add(new ShadingBinSpec(binKey, model.Id, [.. activeSwitches]));
+            _shadingBins.Add(new ShadingBinSpec(binKey, model.Id, activeSwitches));
         }
 
         var paramWords = new uint[model.Layout.RowCount * 4];

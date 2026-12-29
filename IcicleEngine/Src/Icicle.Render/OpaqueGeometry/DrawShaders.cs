@@ -386,7 +386,7 @@ fn sun_light(input: SurfaceInput) -> LightSample {
         return """
 import icicle::shading::{SurfaceInput, LightSample, light_directional};
 import icicle::gi::{set_hemisphere, set_gi_context};
-import icicle::pbr::{Surface, direct, indirect};
+import icicle::pbr::{plain_surface, direct, indirect};
 import icicle_draw::{dynamic_light_count, eval_dynamic_light};
 
 """ + consts + """
@@ -402,7 +402,7 @@ fn neutral_lit(
   shadow_factor: f32,
 ) -> vec3f {
   let n = normalize(input.normal);
-  let s = Surface(vec3f(0.6), 1.0, n, 0.0, 0.8, vec3f(0.0), 1.0);
+  let s = plain_surface(vec3f(0.6), n, 0.0, 0.8);
   set_hemisphere(sky, ground);
   set_gi_context(input.position, n, v);
   let sun = LightSample(normalize(sun_dir), sun_col, shadow_factor, light_directional);

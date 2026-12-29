@@ -597,6 +597,31 @@ public sealed class RenderUnitTests
     }
 
     [Fact]
+    public void OnlyMaterialsThatUseAPartOfAShadingModelCompileIt()
+    {
+        static string BinOf(params (string Name, JsonNode? Value)[] parameters)
+        {
+            using var textures = new TextureTable(new TextureTableEntry(0, 0, SamplerKind.LinearRepeat, new UvRect(0, 0, 1, 1), (1, 1)));
+            var table = new MaterialTable(BuiltInShadingModels.All, OpaqueGeometry.OpaqueGeometry.MaterialPasses, textures);
+            var material = MaterialData.Create(BuiltInShadingModels.Pbr, parameters.ToDictionary(static p => p.Name, static p => p.Value, StringComparer.Ordinal));
+            table.Add(material);
+            var bucket = DrawBucketSpec.Of(OpaqueGeometry.OpaqueGeometry.OpaquePass, BuiltInShadingModels.Pbr, material)!;
+            Assert.Equal(table.ShadingBins[0].Switches, bucket.Switches);
+            return string.Join(",", table.ShadingBins[0].Switches);
+        }
+        Assert.Equal("", BinOf(("roughnessFactor", 0.2)));
+        // Values without an effect: a rough coat that is not there, a direction without a stretch.
+        Assert.Equal("", BinOf(("clearcoatRoughnessFactor", 0.5), ("sheenRoughnessFactor", 0.5), ("anisotropyRotation", 1.0), ("ior", 1.5)));
+        Assert.Equal("clearcoat", BinOf(("clearcoatFactor", 0.5)));
+        Assert.Equal("sheen", BinOf(("sheenColorFactor", new JsonArray(0.0, 0.0, 0.1))));
+        Assert.Equal("anisotropy", BinOf(("anisotropyStrength", 0.5)));
+        Assert.Equal("specular", BinOf(("ior", 1.33)));
+        Assert.Equal("specular", BinOf(("specularColorFactor", new JsonArray(1.0, 1.0, 0.5))));
+        Assert.Equal("specular", BinOf(("specularTexture", "icicle.texture:a")));
+        Assert.Equal("clearcoat,anisotropy", BinOf(("anisotropyStrength", 0.5), ("clearcoatFactor", 1)));
+    }
+
+    [Fact]
     public void SortKey64BitPreservesOrderIncludingNegativeZeroAndNaN()
     {
         var negZero = SortKeyPacker.Pack(0, 0, -0.0f);

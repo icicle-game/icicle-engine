@@ -41,10 +41,25 @@ public static class MaterialMappers
         ("uvAnimationMaskTexture", "linear"),
     ];
 
-    /// <summary>Default fallback mapper translating glTF metallic-roughness materials to <c>icicle.pbr@2</c>.</summary>
+    // An extension names its params as the Shading Model does. A texture of which only the alpha is read is asked for as the color it
+    // usually shares an image with: one Texture then serves both, and alpha is linear either way.
+    private static readonly (string Extension, string[] Values, (string Name, string ColorSpace)[] Textures)[] PbrExtensions =
+    [
+        ("KHR_materials_clearcoat", ["clearcoatFactor", "clearcoatRoughnessFactor"],
+            [("clearcoatTexture", "linear"), ("clearcoatRoughnessTexture", "linear"), ("clearcoatNormalTexture", "linear")]),
+        ("KHR_materials_sheen", ["sheenColorFactor", "sheenRoughnessFactor"], [("sheenColorTexture", "srgb"), ("sheenRoughnessTexture", "srgb")]),
+        ("KHR_materials_anisotropy", ["anisotropyStrength", "anisotropyRotation"], [("anisotropyTexture", "linear")]),
+        ("KHR_materials_specular", ["specularFactor", "specularColorFactor"], [("specularTexture", "srgb"), ("specularColorTexture", "srgb")]),
+        ("KHR_materials_ior", ["ior"], []),
+    ];
+
+    /// <summary>
+    /// Default fallback mapper translating glTF metallic-roughness materials to <c>icicle.pbr@2</c>, with their clear coat, sheen, anisotropy,
+    /// specular and IOR extensions.
+    /// </summary>
     public static MaterialMapperDefinition PbrMaterialMapper { get; } = new(
         id: "icicle.gltf.pbr",
-        version: 1,
+        version: 2,
         extension: "",
         map: static (m, ctx) =>
         {
@@ -57,6 +72,17 @@ public static class MaterialMappers
             SetStringIfPresent(@params, "occlusionTexture", ctx.Texture(m["occlusionTexture"], "linear"));
             SetTexCoordIfOne(@params, "occlusionTextureTexCoord", m["occlusionTexture"]);
             SetIfPresent(@params, "occlusionStrength", ObjOf(m["occlusionTexture"])?["strength"]);
+            foreach (var (name, values, textures) in PbrExtensions)
+            {
+                if (ObjOf(ObjOf(m["extensions"])?[name]) is not { } extension) continue;
+                foreach (var value in values) SetIfPresent(@params, value, extension[value]);
+                foreach (var (texture, colorSpace) in textures)
+                {
+                    SetStringIfPresent(@params, texture, ctx.Texture(extension[texture], colorSpace));
+                    SetTexCoordIfOne(@params, $"{texture}TexCoord", extension[texture]);
+                }
+                SetIfPresent(@params, "clearcoatNormalTextureScale", ObjOf(extension["clearcoatNormalTexture"])?["scale"]);
+            }
             return new JsonObject
             {
                 ["shadingModel"] = "icicle.pbr@2",
