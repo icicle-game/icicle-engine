@@ -166,18 +166,25 @@ public sealed partial class InspectorPanelTests
     }
 
     [Fact]
-    public async Task WhyTheGameDoesNotLoadATreeIsSaidAndWhatIsWrongCanBeRemoved()
+    public async Task WhyTheGameDoesNotLoadATreeIsSaidInFullAndWhatIsWrongCanBeRemoved()
     {
         await using var rig = await StartGuardAsync();
         Assert.Null(rig.App.Tree.FindKey("state-tree-error"));
         var broken = StateTreeEditor.Change(GuardTree, "rest", static s => s with { Set = new Dictionary<string, JsonObject> { ["game.Gone"] = new() { ["speed"] = 1 } } });
         await rig.App.Main.CallAsync("asset.write", new JsonObject { ["path"] = Guard, ["json"] = broken.ToJson() });
-        await ShowAsync(rig, "rest");
         await rig.App.UntilAsync(() => rig.App.Tree.FindKey("state-tree-error")?.Node.Text!.PlainText == "state \"rest\": there is no Component \"game.Gone\"");
 
+        await ShowAsync(rig, "rest");
         await PressAsync(rig, $"{Guard}/states/2/set/game.Gone/speed", "remove");
         Assert.Empty(State(rig, "rest").Set);
         await rig.App.UntilAsync(() => rig.App.Tree.FindKey("state-tree-error") is null);
+
+        // In as many lines as it takes.
+        await rig.App.Main.CallAsync("asset.write", new JsonObject { ["path"] = Guard, ["json"] = broken.ToJson() });
+        await rig.App.UntilAsync(() => rig.App.Tree.FindKey("state-tree-error") is not null);
+        var laidOut = await LaidOutAsync(rig);
+        double Height(double width) => laidOut(width).FindKey("state-tree-error")!.Rect.Height;
+        Assert.Equal(2.0 * Height(900), Height(260));
     }
 
     [Fact]

@@ -6,6 +6,7 @@ using Icicle.Editor.Commands;
 using Icicle.Editor.Controls;
 using Icicle.Editor.Fields;
 using Icicle.Editor.I18n;
+using Icicle.Text;
 using Icicle.UI;
 using Icicle.UI.Icons;
 
@@ -74,7 +75,12 @@ public sealed partial class InspectorPanel
         var at = tree.States.ToList().IndexOf(state).ToString(CultureInfo.InvariantCulture);
         return
         [
-            .. doc.LoadError is not { } error ? (IEnumerable<UiNode>)[] : [Body(ctx.Tokens, [Row(Caption(ctx, "state-tree-error", error, verbatim: true) with { Style = new UiStyle { Color = ctx.Tokens.Color.Status.Danger, MinWidth = 0.0 } })])],
+            .. doc.LoadError is not { } error ? (IEnumerable<UiNode>)[] : [Body(ctx.Tokens, [Row(new UiNode
+            {
+                Key = "state-tree-error",
+                Style = new UiStyle { Color = ctx.Tokens.Color.Status.Danger },
+                Text = new UiText(error, EditorControls.TextStyleOf(ctx.Tokens.Type.Caption), Verbatim: true, Wrap: TextWrap.Word),
+            })])],
             BuildCard(ctx, "state-tree:states", m.Get(I18nKeys.InspectorStateTreeStates), IconName.Hierarchy, () => StateRows(ctx, path, tree, state.Name),
                 menu: null, titleVerbatim: false),
             BuildCard(ctx, "state-tree:state", state.Name, IconName.Step, () => StateBody(ctx, path, tree, state, at), menu: null),
