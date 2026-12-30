@@ -12,7 +12,7 @@ public enum NavAgentStatus : uint
     Idle = 0,
     /// <summary>It is on its way.</summary>
     Moving = 1,
-    /// <summary>It is within its stopping distance of the target.</summary>
+    /// <summary>It is within its stopping distance of the target, or of the nearest place on the NavMesh for a target off it.</summary>
     Arrived = 2,
     /// <summary>No NavMesh is baked, or no path leads to the target.</summary>
     Unreachable = 3,
@@ -49,10 +49,6 @@ public sealed class NavMeshStore : IResource<NavMeshStore>
             }
         }
     }
-
-    public void Set(NavMesh? mesh) => Mesh = mesh;
-
-    public void Clear() => Mesh = null;
 }
 
 /// <summary>How a <see cref="NavAgent"/> gets on. The navigation System writes it in every fixed update, and a Game only reads it.</summary>
@@ -61,9 +57,11 @@ public partial struct NavAgentState
 {
     /// <summary>Whether the agent is off, on its way, there, or without a way to its target.</summary>
     public NavAgentStatus Status;
-    /// <summary>Meters left along the path to the target, without height; 0 when idle or unreachable.</summary>
+    /// <summary>What is left of the path to the target, without height; 0 when idle or unreachable.</summary>
+    [IcicleField(Unit = "m")]
     public float RemainingDistance;
     /// <summary>Corner of the path in the world that the agent walks to; its target once it is there, its own position when idle or unreachable.</summary>
+    [IcicleField(Unit = "m")]
     public Vector3 NextWaypoint;
 }
 
@@ -71,18 +69,19 @@ public partial struct NavAgentState
 [IcicleComponent("icicle.NavAgent", Requires = [typeof(NavAgentState), typeof(Transform)])]
 public partial struct NavAgent
 {
-    /// <summary>Where to walk, in the world. For a place off the NavMesh the agent stops at the nearest point of the mesh, and counts as moving unless that is within <see cref="StoppingDistance"/>.</summary>
+    /// <summary>Where to walk, in the world. For a place off the NavMesh the agent walks to the nearest point of the mesh and has arrived there.</summary>
+    [IcicleField(Unit = "m")]
     public Vector3 Target;
 
-    /// <summary>Walking speed in meters per second.</summary>
-    [IcicleField(Min = 0)]
+    /// <summary>Walking speed.</summary>
+    [IcicleField(Min = 0, Unit = "m/s")]
     public float Speed = 4f;
 
-    /// <summary>Distance to <see cref="Target"/> in meters, without height, at which the agent has arrived and stops.</summary>
-    [IcicleField(Min = 0.01)]
+    /// <summary>Distance to <see cref="Target"/>, without height, at which the agent has arrived and stops.</summary>
+    [IcicleField(Min = 0.01, Unit = "m")]
     public float StoppingDistance = 0.25f;
 
-    /// <summary>Whether the agent walks. Switched off, it no longer writes the <see cref="CharacterMove"/>, so a character goes on with its last velocity until the Game stops it.</summary>
+    /// <summary>Whether the agent walks. Switched off, it stops its character once and then leaves the <see cref="CharacterMove"/> to the Game.</summary>
     [IcicleField(AsNumber = true)]
     public bool Active;
 }
@@ -232,6 +231,19 @@ public static class NavPlugin
         state.Set(StateNextWaypoint, row, waypoint);
     }
 
+    private static void StopCharacter(in RowLocation at)
+    {
+        if (at.Chunk is null || !at.Chunk.TryGetColumn(PhysicsComponents.CharacterMove, out var move)) return;
+        move.Set(PhysicsStep.CmVelocity, at.Row, new Vector3(0f, move.Get(PhysicsStep.CmVelocity, at.Row).Y, 0f));
+    }
+
+    /// <summary>The character stops in the Step that ends the walk; after that its velocity belongs to the game.</summary>
+    private static void GiveUp(in ColumnView state, int row, NavAgentStatus status, Vector3 position, in RowLocation character)
+    {
+        if (state.Get(StateStatus, row) != (uint)status) StopCharacter(in character);
+        WriteAgentState(in state, row, status, 0f, position);
+    }
+
     /// <summary>
     /// Works out where agents can walk from the static Colliders that are there now, and lets every <see cref="NavAgent"/> use
     /// it: call it again when the level has changed.
@@ -241,7 +253,7 @@ public static class NavPlugin
         ArgumentNullException.ThrowIfNull(world);
         var tris = NavGeometry.CollectStaticColliderTriangles(world);
         var baked = NavMeshBaker.Bake(tris, parameters ?? new NavBakeParams());
-        world.GetObjectResource<NavMeshStore>(NavResources.NavMeshResource)?.Set(baked);
+        world.GetObjectResource<NavMeshStore>(NavResources.NavMeshResource)?.Mesh = baked;
         return baked;
     }
 
@@ -302,12 +314,12 @@ public static class NavPlugin
                 var speed = agCol.Get(AgentSpeed, aRow);
                 var stopDist = agCol.Get(AgentStoppingDistance, aRow);
 
-                var hasMove = moves.Locate(entity, ref mLoc) && mLoc.Chunk is not null;
+                if (!moves.Locate(entity, ref mLoc)) mLoc = default;
 
                 if (agCol.Get(AgentActive, aRow) == 0u)
                 {
                     store.PathCache.Remove(entity);
-                    WriteAgentState(stCol, aRow, NavAgentStatus.Idle, 0f, pos);
+                    GiveUp(in stCol, aRow, NavAgentStatus.Idle, pos, in mLoc);
                     continue;
                 }
 
@@ -316,17 +328,14 @@ public static class NavPlugin
                 {
                     store.PathCache.Remove(entity);
                     WriteAgentState(stCol, aRow, NavAgentStatus.Arrived, distToGoal, target);
-                    if (hasMove && mLoc.Chunk!.TryGetColumn(PhysicsComponents.CharacterMove, out var mvCol))
-                    {
-                        mvCol.Set(PhysicsStep.CmVelocity, mLoc.Row, new Vector3(0f, mvCol.Get(PhysicsStep.CmVelocity, mLoc.Row).Y, 0f));
-                    }
+                    StopCharacter(in mLoc);
                     continue;
                 }
 
                 if (mesh is null || mesh.Polys.Count == 0)
                 {
                     store.PathCache.Remove(entity);
-                    WriteAgentState(stCol, aRow, NavAgentStatus.Unreachable, 0f, pos);
+                    GiveUp(in stCol, aRow, NavAgentStatus.Unreachable, pos, in mLoc);
                     continue;
                 }
 
@@ -350,7 +359,7 @@ public static class NavPlugin
                 if (path.Length < 2)
                 {
                     store.PathCache[entity] = new CachedAgentPath(mesh, pos, target, path, 0);
-                    WriteAgentState(stCol, aRow, NavAgentStatus.Unreachable, 0f, pos);
+                    GiveUp(in stCol, aRow, NavAgentStatus.Unreachable, pos, in mLoc);
                     continue;
                 }
 
@@ -368,6 +377,15 @@ public static class NavPlugin
                     remaining += Hypot2(path[i + 1].X - path[i].X, path[i + 1].Z - path[i].Z);
                 }
 
+                // The path of a target off the mesh ends at the nearest place on it.
+                if (remaining <= stopDist)
+                {
+                    store.PathCache[entity] = new CachedAgentPath(mesh, pos, target, path, wpIdx);
+                    WriteAgentState(stCol, aRow, NavAgentStatus.Arrived, remaining, path[^1]);
+                    StopCharacter(in mLoc);
+                    continue;
+                }
+
                 var dx = wp.X - pos.X;
                 var dz = wp.Z - pos.Z;
                 var len = Hypot2(dx, dz);
@@ -377,7 +395,7 @@ public static class NavPlugin
                 var vz = len > 1e-5f ? (dz / len) * moveSpeed : 0f;
 
                 var nextStart = pos;
-                if (hasMove && mLoc.Chunk!.TryGetColumn(PhysicsComponents.CharacterMove, out var moveCol))
+                if (mLoc.Chunk is not null && mLoc.Chunk.TryGetColumn(PhysicsComponents.CharacterMove, out var moveCol))
                 {
                     moveCol.Set(PhysicsStep.CmVelocity, mLoc.Row, new Vector3(vx, moveCol.Get(PhysicsStep.CmVelocity, mLoc.Row).Y, vz));
                     // The character moves after this system; expect it one step further along.
@@ -568,7 +586,7 @@ public static class NavPlugin
         {
             var store = ctx.App.World.GetObjectResource<NavMeshStore>(NavResources.NavMeshResource);
             var had = store?.Mesh is not null;
-            store?.Clear();
+            store?.Mesh = null;
             return new JsonObject { ["cleared"] = had };
         });
 
@@ -613,5 +631,5 @@ public static class NavPlugin
             }
         },
         startSync: static (ctx, _) => ctx.World.InsertObjectResource(NavResources.NavMeshResource, new NavMeshStore()),
-        disposeSync: static (ctx, _) => ctx.World.GetObjectResource<NavMeshStore>(NavResources.NavMeshResource)?.Clear());
+        disposeSync: static (ctx, _) => ctx.World.GetObjectResource<NavMeshStore>(NavResources.NavMeshResource)?.Mesh = null);
 }

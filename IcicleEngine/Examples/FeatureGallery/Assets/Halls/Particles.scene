@@ -22,7 +22,7 @@ enabled = true
 preset = "test"
 giIntensity = 1.25
 hysteresis = 0.9
-cascadeRadii = [16.0, 0.0, 0.0, 0.0]
+cascadeRadii = [16.0, 0.0, 0.0]
 
 [resources."icicle.WorldStreamingConfig"]
 enabled = false

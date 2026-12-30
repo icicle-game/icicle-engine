@@ -130,6 +130,24 @@ public sealed class FootIkTests
         Assert.Equal(0f, tb.Weight, 4);
     }
 
+    [Fact]
+    public async Task AFootIsLetGoWhenItsFootIkIsSwitchedOff()
+    {
+        await using var app = await StartAppAsync();
+        var w = app.World;
+        w.Spawn(new Transform(new(0f, 0.1f, 0f)), new RigidBody { Kind = RigidBodyKind.Static }, new Collider { HalfExtents = new(1f, 0.25f, 1f) });
+        var hip = w.Spawn(new Transform(new(0f, 1.2f, 0f)));
+        var knee = w.Spawn(new ChildOf(hip), new Transform(new(0f, -0.6f, 0f)));
+        var ankle = w.Spawn(new ChildOf(knee), new Transform(new(0f, -0.6f, 0f)));
+        var ik = w.Spawn(new FootIk(), new TwoBoneIk { RootJoint = hip, MidJoint = knee, EndJoint = ankle, PolePos = new(0f, 0.6f, 2f) });
+        app.Step(1.0 / 60.0);
+        Assert.Equal(1f, w.Get<TwoBoneIk>(ik).Weight);
+
+        w.Set(ik, w.Get<FootIk>(ik) with { Enabled = false });
+        app.Step(1.0 / 60.0);
+        Assert.Equal(0f, w.Get<TwoBoneIk>(ik).Weight);
+    }
+
     [Theory]
     [InlineData("rayOriginOffset")]
     [InlineData("rayDistance")]

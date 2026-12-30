@@ -80,7 +80,7 @@ public sealed class AnimationGraphTests
             blendType = "2d"
             paramX = "moveX"
             paramY = "moveY"
-            mode = "clamp"
+            mode = "once"
 
             [[states.children]]
             clip = "anims/fwd.anim"
@@ -130,7 +130,8 @@ public sealed class AnimationGraphTests
         Assert.Equal(AnimationStateKind.Blend2D, parsed.States[2].Kind);
         Assert.Equal("moveX", parsed.States[2].ParamX);
         Assert.Equal("moveY", parsed.States[2].ParamY);
-        Assert.Equal(AnimationStateMode.Clamp, parsed.States[2].Mode);
+        Assert.Equal(AnimationWrap.Once, parsed.States[2].Mode);
+        Assert.Throws<FormatException>(() => AnimationGraphCodec.FromToml(toml.Replace("\"once\"", "\"clamp\"", StringComparison.Ordinal), "test.animgraph"));
 
         Assert.Equal(2, parsed.Transitions.Count);
         Assert.Equal("idle", parsed.Transitions[0].From);

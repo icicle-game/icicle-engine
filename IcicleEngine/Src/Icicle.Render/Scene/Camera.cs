@@ -60,7 +60,6 @@ public sealed record CameraView
     /// <summary>The part of the window or image that the Camera fills, in pixels from the top left.</summary>
     public required (int X, int Y, int Width, int Height) Viewport { get; init; }
     public float[]? ClearColor { get; init; }
-    public uint Layers { get; init; } = 1u;
     /// <summary>The projection matrix as 16 numbers, column after column, from the space of the Camera to the picture.</summary>
     public required float[] Projection { get; init; }
     /// <summary>The world matrix of the Camera as three rows of four numbers, with its position in 3, 7 and 11.</summary>
@@ -163,17 +162,21 @@ public partial struct Projection
 {
     /// <summary>How distance changes the size of things.</summary>
     public ProjectionKind Kind;
-    /// <summary>Angle in radians that a <see cref="ProjectionKind.Perspective"/> Camera sees from bottom to top.</summary>
+    /// <summary>Angle that a <see cref="ProjectionKind.Perspective"/> Camera sees from bottom to top.</summary>
+    [IcicleField(Unit = "rad")]
     public float FovY = MathF.PI / 4f;
-    /// <summary>Distance in meters before which nothing shows. It must be above 0 for <see cref="ProjectionKind.Perspective"/> and may be below 0 for <see cref="ProjectionKind.Orthographic"/>.</summary>
+    /// <summary>Distance before which nothing shows. It must be above 0 for <see cref="ProjectionKind.Perspective"/> and may be below 0 for <see cref="ProjectionKind.Orthographic"/>.</summary>
+    [IcicleField(Unit = "m")]
     public float Near = 0.1f;
-    /// <summary>Distance in meters beyond which nothing shows.</summary>
+    /// <summary>Distance beyond which nothing shows.</summary>
+    [IcicleField(Unit = "m")]
     public float Far = 1000f;
     /// <summary>What decides how much an <see cref="ProjectionKind.Orthographic"/> Camera shows.</summary>
     public OrthographicScaling Scaling;
     /// <summary>Pixels that a meter takes on the target, with the Scaling <see cref="OrthographicScaling.PixelsPerUnit"/>.</summary>
     public float PixelsPerUnit = 100f;
-    /// <summary>Meters that show from bottom to top, with the Scaling <see cref="OrthographicScaling.FixedHeight"/>.</summary>
+    /// <summary>How much shows from bottom to top, with the Scaling <see cref="OrthographicScaling.FixedHeight"/>.</summary>
+    [IcicleField(Unit = "m")]
     public float Height = 10f;
     /// <summary>The matrix from view space to clip space of a <see cref="ProjectionKind.Custom"/> projection, column by column. Depth is 1 at the near plane and 0 at the far one.</summary>
     public Matrix4x4 Matrix = Matrix4x4.Identity;
@@ -202,10 +205,8 @@ public partial struct Camera
     [IcicleField(Color = true, Premultiplied = true)]
     public Vector4 ClearColor = new(0f, 0f, 0f, 1f);
 
-    /// <summary>A bit mask that is reported with the View. It does not change what the Camera draws.</summary>
-    public uint Layers = 1u;
-    /// <summary>The Render Path that draws the picture: <c>icicle.forwardPlus</c> or <c>icicle.visibilityBuffer</c> for 3D, <c>icicle.2d</c> for Sprites. It must be set: a Camera with an empty or unknown one is an error.</summary>
-    public FixedString64 Path;
+    /// <summary>The Render Path that draws the picture: <c>icicle.forwardPlus</c> or <c>icicle.visibilityBuffer</c> for 3D, <c>icicle.2d</c> for Sprites. An unknown one is an error.</summary>
+    public FixedString64 Path = "icicle.forwardPlus";
 }
 
 /// <summary><c>icicle.Camera</c>, <c>icicle.Projection</c>, reversed-Z projection math, and view extraction.</summary>
@@ -390,7 +391,6 @@ public static class CameraComponents
             var clearMode = (string)cam["clear"]!;
             var clearColor = clearMode == "color" ? (float[])cam["clearColor"]! : null;
             var order = (int)cam["order"]!;
-            var layers = (uint)cam["layers"]!;
 
             items.Add((
                 isImage ? $"image {imageId}" : $"window:{window}",
@@ -404,7 +404,6 @@ public static class CameraComponents
                     Order = order,
                     Viewport = (x, y, w, h),
                     ClearColor = clearColor,
-                    Layers = layers,
                     Projection = ProjectionMatrix(proj, w, h),
                     Transform = TransformMath.CurrentGlobalMatrix(world, e, row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix")).ToArray(),
                 }));

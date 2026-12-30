@@ -65,7 +65,7 @@ public static class PhysicsVolumes
                 {
                     extraAccel -= wg * (av.Buoyancy * w);
                 }
-                extraAccel += av.Force * w;
+                extraAccel += av.Acceleration * w;
                 linDrag = Lerp(linDrag, av.LinearDrag, w);
                 angDrag = Lerp(angDrag, av.AngularDrag, w);
             }
@@ -107,7 +107,7 @@ public static class PhysicsVolumes
                 {
                     accel -= wg * (av.Buoyancy * w);
                 }
-                accel += av.Force * w;
+                accel += av.Acceleration * w;
                 linDrag = Lerp(linDrag, av.LinearDrag, w);
             }
 

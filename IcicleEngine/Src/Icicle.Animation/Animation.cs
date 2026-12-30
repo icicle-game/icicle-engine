@@ -57,7 +57,8 @@ public partial struct AnimationPlayer
     [IcicleField(AssetKind = "icicle.animationClip")]
     public PerSlot<AssetHandle> Clip;
 
-    /// <summary>Position of each slot in its clip, in seconds. The engine advances it by Speed; write it to jump.</summary>
+    /// <summary>Position of each slot in its clip. The engine advances it by Speed; write it to jump.</summary>
+    [IcicleField(Unit = "s")]
     public PerSlot<float> Time;
     /// <summary>Playback rate of each slot: 1 is normal, 0 holds the pose, a negative value plays backwards.</summary>
     public PerSlot<float> Speed = new(1f);
@@ -85,11 +86,14 @@ public partial struct AnimationController
     public int StateIndex = -1;
     /// <summary>Index of the state a transition is fading to, written by the engine; -1 when no transition runs.</summary>
     public int NextStateIndex = -1;
-    /// <summary>Seconds spent in the current state, multiplied by the speed of the state. The engine writes it and compares it with exit times.</summary>
+    /// <summary>Time spent in the current state, multiplied by the speed of the state. The engine writes it and compares it with exit times.</summary>
+    [IcicleField(Unit = "s")]
     public float StateTime;
-    /// <summary>Seconds since the running transition began, written by the engine.</summary>
+    /// <summary>Time since the running transition began, written by the engine.</summary>
+    [IcicleField(Unit = "s")]
     public float TransitionTime;
-    /// <summary>Length of the running transition in seconds, written by the engine; 0 when none runs.</summary>
+    /// <summary>Length of the running transition, written by the engine; 0 when none runs.</summary>
+    [IcicleField(Unit = "s")]
     public float TransitionDuration;
     /// <summary>Value of the first parameter of the graph. A bool or trigger is on when it is not 0; a trigger returns to 0 when a transition uses it.</summary>
     public float Param0;
@@ -314,19 +318,22 @@ public sealed record AnimationClip(
     }
 }
 
-/// <summary>Plays up to three layers of Animation Clips over the <see cref="AnimationPlayer"/> of its Entity, which it needs, with four slots each. The engine adds it when the Animation Graph has layers, and an enabled <see cref="AnimationController"/> then writes all of it.</summary>
-[IcicleComponent("icicle.AnimationLayers")]
+/// <summary>Plays up to three layers of Animation Clips over the <see cref="AnimationPlayer"/> of its Entity, with four slots each. The engine adds it when the Animation Graph has layers, and an enabled <see cref="AnimationController"/> then writes all of it.</summary>
+[IcicleComponent("icicle.AnimationLayers", Requires = [typeof(AnimationPlayer)])]
 public partial struct AnimationLayers
 {
     /// <summary>Index of the current state of each layer in the graph, written by the engine; -1 before the first Step and for a layer the graph does not have.</summary>
     public PerLayer<int> StateIndex = new(-1);
     /// <summary>Index of the state each layer is fading to, written by the engine; -1 when no transition runs.</summary>
     public PerLayer<int> NextStateIndex = new(-1);
-    /// <summary>Seconds each layer has spent in its current state, multiplied by the speed of the state. The engine writes it.</summary>
+    /// <summary>Time each layer has spent in its current state, multiplied by the speed of the state. The engine writes it.</summary>
+    [IcicleField(Unit = "s")]
     public PerLayer<float> StateTime;
-    /// <summary>Seconds since the running transition of each layer began, written by the engine.</summary>
+    /// <summary>Time since the running transition of each layer began, written by the engine.</summary>
+    [IcicleField(Unit = "s")]
     public PerLayer<float> TransitionTime;
-    /// <summary>Length of the running transition of each layer in seconds, written by the engine; 0 when none runs.</summary>
+    /// <summary>Length of the running transition of each layer, written by the engine; 0 when none runs.</summary>
+    [IcicleField(Unit = "s")]
     public PerLayer<float> TransitionDuration;
     /// <summary>How strongly each layer applies over what is below it, from 0 to 1. 0 turns the layer off.</summary>
     public PerLayer<float> LayerWeight = new(1f);
@@ -337,7 +344,8 @@ public partial struct AnimationLayers
     [IcicleField(AssetKind = "icicle.animationClip")]
     public PerLayerSlot<AssetHandle> Clip;
 
-    /// <summary>Position of each slot in its clip, in seconds. The engine advances it by Speed.</summary>
+    /// <summary>Position of each slot in its clip. The engine advances it by Speed.</summary>
+    [IcicleField(Unit = "s")]
     public PerLayerSlot<float> Time;
     /// <summary>Playback rate of each slot: 1 is normal, 0 holds the pose, a negative value plays backwards.</summary>
     public PerLayerSlot<float> Speed = new(1f);

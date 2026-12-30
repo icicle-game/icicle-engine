@@ -17,7 +17,7 @@ enabled = true
 preset = "test"
 giIntensity = 1.2
 hysteresis = 0.9
-cascadeRadii = [18.0, 0.0, 0.0, 0.0]
+cascadeRadii = [18.0, 0.0, 0.0]
 
 [[entities]]
 id = "camera"

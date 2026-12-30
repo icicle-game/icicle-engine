@@ -314,19 +314,17 @@ import icicle_texture::sample;
 import icicle::shading::SurfaceInput;
 import icicle::gi::set_lightmap_irradiance;
 
-const LIGHTMAP_RGBM_MAX = 16.0;
-
 fn eval_instance_lightmap(tex: u32, params: u32, st: vec4f, input: SurfaceInput) -> vec4f {
   if (tex == 0u && (params & 1u) == 0u) { return vec4f(0.0); }
-  let intensity = f32(params >> 16u) * (1.0 / 4095.0);
+  let strength = unpack2x16float(params).y;
   if (tex != 0u) {
     let lm_uv = input.uv1 * st.xy + st.zw;
     let lm_ddx = input.uv1_ddx * st.xy;
     let lm_ddy = input.uv1_ddy * st.xy;
     let rgbm = sample(tex, lm_uv, lm_ddx, lm_ddy);
-    return vec4f(rgbm.rgb * (rgbm.a * LIGHTMAP_RGBM_MAX) * intensity, 1.0);
+    return vec4f(rgbm.rgb * (rgbm.a * strength), 1.0);
   }
-  return vec4f(st.rgb * intensity, 2.0);
+  return vec4f(st.rgb * strength, 2.0);
 }
 
 fn apply_instance_lightmap(tex: u32, params: u32, st: vec4f, input: SurfaceInput) {

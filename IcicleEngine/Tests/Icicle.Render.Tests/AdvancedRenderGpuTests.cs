@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -60,6 +61,31 @@ public sealed class AdvancedRenderGpuTests
             Images[path] = image;
             return Task.CompletedTask;
         };
+    }
+
+    [Fact]
+    public async Task ForceFieldsPastTheLimitAreReportedOnceWithTheirNumber()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        await using var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin], Host: new TestGpuHost(gpu)));
+        await app.StartAsync();
+        void SpawnFields(int count, bool enabled = true)
+        {
+            for (var i = 0; i < count; i++) app.World.Spawn(ParticlePlugin.ParticleForceField.Init(("enabled", enabled ? 1u : 0u)));
+        }
+        string[] Warnings() => app.Log.Read(minLevel: LogLevel.Warn).Records.Select(static r => r.Message).ToArray();
+
+        SpawnFields(64);
+        SpawnFields(5, enabled: false);
+        app.Step(1.0 / 60.0);
+        Assert.Empty(Warnings());
+
+        SpawnFields(3);
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+        SpawnFields(1);
+        app.Step(1.0 / 60.0);
+        Assert.Equal(["3 of 67 force fields push no particles: at most 64 count at once."], Warnings());
     }
 
     [Fact]
@@ -585,6 +611,50 @@ public sealed class AdvancedRenderGpuTests
         {
             await app.DisposeAsync();
         }
+    }
+
+    [Fact]
+    public async Task ALightmapLooksTheSameWhateverTheBrightestLightThatItsBakeCouldKeep()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        await using var app = App.Create(new AppOptions(
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, LightmapBakePlugin.Plugin],
+            Host: host));
+        await app.StartAsync();
+        await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+        // Light of 0.5 from every side falls on a white floor that fills the picture: it shows 0.5.
+        app.World.Spawn(new SkyEnvironment { Mode = SkyMode.Solid, ZenithColor = new(0.5f), HorizonColor = new(0.5f), GroundColor = new(0.5f) });
+        app.World.Spawn(new DirectionalLight { Intensity = 0f });
+        app.World.Spawn(new PostProcess { Tonemap = TonemapOperator.None, Exposure = 0f });
+        app.World.Spawn(
+            new Transform(new(0f, 3f, 0f), Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.PI / 2f)),
+            CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId)));
+        var mesh = app.Assets.Create("icicle.mesh:range_floor", BakedMesh.FromMeshData(Primitives.CreateBox(5f, 0.1f, 5f)));
+        var white = app.Assets.Create("icicle.material:range_white", MaterialData.Create(
+            BuiltInShadingModels.Pbr,
+            new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorFactor"] = new JsonArray(1.0, 1.0, 1.0, 1.0), ["metallicFactor"] = 0.0, ["roughnessFactor"] = 1.0 }));
+        app.World.Spawn(new Transform(), MeshRendererComponents.MeshRenderer.Init(("mesh", mesh), ("material", white)), new LightmapStatic());
+
+        async Task<byte> FloorAsync(float maxRange)
+        {
+            app.World.SetResource(new LightmapGI { MaxRange = maxRange, AtlasSize = 64, TexelsPerUnit = 1f, Samples = 8, Bounces = 0 });
+            app.Step(1.0 / 60.0);
+            LightmapPlugin.Bake(app);
+            // The setting of the next bake does not change what the last one made.
+            app.World.SetResource(app.World.Resource<LightmapGI>() with { MaxRange = 16f });
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "range.png" });
+            return host.Images["range.png"].Pixels[(16 * 32 + 16) * 4];
+        }
+
+        // 0.5 is 188 in sRGB; what a rough white surface reflects of a sky is a little off that.
+        var usual = await FloorAsync(16f);
+        Assert.InRange(usual, 175, 195);
+        Assert.InRange(await FloorAsync(4f), usual - 2, usual + 2);
+        Assert.InRange(await FloorAsync(64f), usual - 4, usual + 4);
     }
 
     [Fact]

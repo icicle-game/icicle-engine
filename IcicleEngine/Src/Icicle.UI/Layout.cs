@@ -112,7 +112,7 @@ public enum AlignSelf : byte
 /// <summary>Whether a node stands in line with its siblings.</summary>
 public enum PositionMode : byte
 {
-    /// <summary>In line with its siblings, which is the default; Left, Top, Right and Bottom do nothing.</summary>
+    /// <summary>In line with its siblings, which is the default; Left, Top, Right and Bottom move it from there, while its siblings stay.</summary>
     Relative,
     /// <summary>Where Left, Top, Right and Bottom put it in its parent; its siblings leave no room for it.</summary>
     Absolute,
@@ -1008,6 +1008,10 @@ public static class Layout
                         var cy = contentY + (isRow ? crossOffset : mainPos);
                         var cw = isRow ? item.MainSize : crossSize;
                         var ch = isRow ? crossSize : item.MainSize;
+                        // Offsets move the node alone: its siblings stay where they are without them.
+                        var cs = item.Child.Style;
+                        cx += ResolveDimension(cs?.Left, contentWidth) ?? -ResolveDimension(cs?.Right, contentWidth) ?? 0.0;
+                        cy += ResolveDimension(cs?.Top, contentHeight) ?? -ResolveDimension(cs?.Bottom, contentHeight) ?? 0.0;
 
                         results[item.Index] = LayoutNodeCached(item.Child, cx, cy, cw, ch, clipRect);
                         cursor += mMainStart + item.MainSize + mMainEnd + stepGap;

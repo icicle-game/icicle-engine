@@ -122,7 +122,7 @@ public sealed class InspectionParamsTests
     public Task EveryCoreMethodGivesOneAnswerForEveryFormOfANumber() => ParamForms.AssertOneAnswerAsync(NewAppAsync, Samples);
 
     [Fact]
-    public async Task ANumberAMethodCannotHoldIsRefusedByItsKey()
+    public async Task AValueAMethodCannotHoldIsRefusedByItsKey()
     {
         await using var app = await NewAppAsync();
         var client = new ProtocolClient(app.Inspection.CreateHandler());
@@ -136,6 +136,7 @@ public sealed class InspectionParamsTests
         await RefusedAsync("perf.profiles", new() { ["limit"] = 1L << 32 }, "limit");
         await RefusedAsync("log.read", new() { ["limit"] = 1L << 32 }, "limit");
         await RefusedAsync("volume.query_point", new() { ["point"] = new JsonArray(0, 0, 0), ["channelMask"] = 1L << 32 }, "channelMask");
+        await RefusedAsync("scene.load", new() { ["path"] = "a.scene", ["mode"] = "merge" }, "mode");
     }
 
     [Fact]

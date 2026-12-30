@@ -40,8 +40,7 @@ Draws the World as its Entity sees it, looking along -Z with +Y up. Brings `icic
 | `viewport` | 4 × number | `[0, 0, 1, 1]` | The part of the target to draw into: x, y, width and height from its top left, as shares from 0 to 1. |
 | `clear` | `color`, `none` |  | What is behind everything the Camera draws. |
 | `clearColor` | 4 × number, a color | `[0, 0, 0, 1]` | The color behind everything, with the Clear Color. Where its alpha is below 1, earlier Cameras show through. |
-| `layers` | whole number, at least 0 | `1` | A bit mask that is reported with the View. It does not change what the Camera draws. |
-| `path` | text |  | The Render Path that draws the picture: icicle.forwardPlus or icicle.visibilityBuffer for 3D, icicle.2d for Sprites. It must be set: a Camera with an empty or unknown one is an error. |
+| `path` | text | `"icicle.forwardPlus"` | The Render Path that draws the picture: icicle.forwardPlus or icicle.visibilityBuffer for 3D, icicle.2d for Sprites. An unknown one is an error. |
 
 ### icicle.ChildOf
 
@@ -59,7 +58,7 @@ The box is 1 m wide and scales with the Transform. It throws the Material along 
 | --- | --- | --- | --- |
 | `material` | `icicle.material` Asset |  | The Material laid over surfaces. It must be of the Shading Model icicle.pbr, or nothing shows. |
 | `opacity` | number, 0 to 1 | `1` | How much the Decal covers what is under it; 0 hides it. |
-| `maxAngle` | number, 0 to 3.141592653589793 | `1.5707964` | The largest angle in radians between a surface and the Decal's +Z at which the Decal shows; it fades out over the last 10 degrees. At π it also covers sides and backs. |
+| `maxAngle` | number, 0 to 3.141592653589793, in rad | `1.5707964` | The largest angle between a surface and the Decal's +Z at which the Decal shows; it fades out over the last 10 degrees. At π it also covers sides and backs. |
 | `sortOrder` | whole number |  | Where Decals overlap, the higher one lies on top. |
 
 ### icicle.Deformed
@@ -134,7 +133,7 @@ Gives meshes that touch its Volume other lightmap detail, and limits Light Probe
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
 | `texelScale` | number, 0.1 to 16 | `1` | Multiplies the texels per meter of meshes that touch the Volume. Where several overlap, the largest counts. |
-| `probeSpacing` | number, 0 to 64 |  | Meters between Light Probes; 0 leaves it to the other Volumes and the lightmap settings. The smallest of all Volumes counts for every probe. |
+| `probeSpacing` | number, 0 to 64, in m |  | Distance between the Light Probes in the Volume; 0 leaves it to the lightmap settings. Where several Volumes that name one overlap, the smallest counts. |
 
 ### icicle.LightmapStatic
 
@@ -181,9 +180,9 @@ Light that shines from the Entity in all directions. Brings `icicle.Transform`, 
 | --- | --- | --- | --- |
 | `color` | 3 × number, a color | `[1, 1, 1]` | Color of the light, multiplied by Intensity. |
 | `intensity` | number, 0 to 10000 | `10` | Brightness one meter away; it falls with the square of the distance. 0 turns the light off. |
-| `range` | number, 0.01 to 1000 | `10` | Distance in meters at which the light has faded to nothing. |
+| `range` | number, 0.01 to 1000, in m | `10` | Distance at which the light has faded to nothing. |
 | `castShadows` | whole number, 0 to 1 |  | Whether things cast shadows in this light. A Scene has room for 64 shadow maps, of which a Point Light takes 6; a light that finds too few left casts none. |
-| `shadowBias` | number, 0 to 0.1 | `0.002` | How far in meters a point is moved off its surface before it is tested for shadow, so that the surface does not shadow itself. It is never less than one and a half texels of the shadow map. |
+| `shadowBias` | number, 0 to 0.1, in m | `0.002` | How far a point is moved off its surface before it is tested for shadow, so that the surface does not shadow itself. It is never less than one and a half texels of the shadow map. |
 | `sourceRadius` | number, 0 to 10, in m |  | Radius of the lamp, for shadows only. The larger, the softer a shadow gets away from what casts it; 0 makes hard edges. |
 
 ### icicle.PostProcess
@@ -200,16 +199,16 @@ Fog, screen effects, exposure and colors of the picture, for Cameras on a 3D Ren
 | `bloomKnee` | number, 0 to 1 | `0.5` | How gradually the glow sets in around BloomThreshold, as a share of it; 0 is a sharp limit. |
 | `fogMode` | `none`, `linear`, `exp2`, `height` |  | How the fog that fills the whole Scene thickens. |
 | `fogColor` | 3 × number, a color | `[0.62, 0.74, 0.88]` | Color of the fog. It stays the same in the dark; FogScattering adds the light of the lights to it. |
-| `fogStart` | number, 0 to 5000 | `20` | Distance in meters at which Linear fog begins. |
-| `fogEnd` | number, 0.1 to 10000 | `120` | Distance in meters at which Linear fog is at its thickest. |
+| `fogStart` | number, 0 to 5000, in m | `20` | Distance at which Linear fog begins. |
+| `fogEnd` | number, 0.1 to 10000, in m | `120` | Distance at which Linear fog is at its thickest. |
 | `fogDensity` | number, 0 to 1 | `0.015` | Thickness per meter of Exp2 fog, and of Height fog at FogHeight. |
-| `fogHeight` | number, -10000 to 10000 |  | World height in meters at which Height fog is as thick as FogDensity says; it is thicker below. |
+| `fogHeight` | number, -10000 to 10000, in m |  | World height at which Height fog is as thick as FogDensity says; it is thicker below. |
 | `fogHeightFalloff` | number, 0 to 10 | `0.2` | How fast Height fog thins out upward: at 0.2 it halves every 3.5 meters, at 0 it is the same at all heights. |
 | `fogMaxOpacity` | number, 0 to 1 | `1` | The largest share of what is behind it that fog hides; at 1 it can hide everything. |
 | `fogScattering` | number, 0 to 10 | `1` | How strongly Height fog lights up in the light of the sun, and of all lights where VolumetricFog reaches. Fog Volumes ignore it. |
 | `fogAnisotropy` | number, -0.9 to 0.9 | `0.2` | Where fog lights up most: above 0 when looking toward a light, below 0 when looking away from it, at 0 equally. |
 | `volumetricFog` | whole number, 0 to 1 |  | Computes the fog near the Camera so that lights and shadows show in it as shafts. It needs Height fog or a Fog Volume. |
-| `volumetricFogDistance` | number, 1 to 1000 | `64` | How many meters from the Camera VolumetricFog reaches. Beyond it Fog Volumes do not show; Linear and Exp2 fog only begin there. |
+| `volumetricFogDistance` | number, 1 to 1000, in m | `64` | How far from the Camera VolumetricFog reaches. Beyond it Fog Volumes do not show; Linear and Exp2 fog only begin there. |
 | `gradeTemperature` | number, -100 to 100 |  | White balance: above 0 the picture gets warmer, below 0 cooler. |
 | `gradeTint` | number, -100 to 100 |  | White balance: above 0 the picture turns toward magenta, below 0 toward green. |
 | `gradeContrast` | number, 0 to 4 | `1` | Contrast around middle gray: 1 changes nothing, 0 makes all brightness the same. |
@@ -227,22 +226,22 @@ Fog, screen effects, exposure and colors of the picture, for Cameras on a 3D Ren
 | `autoExposureSpeedUp` | number, 0.01 to 20 | `3` | How fast the exposure adapts when the picture gets brighter: at 1 it covers 63 % of the way in a second, at 3 it covers 95 %. |
 | `autoExposureSpeedDown` | number, 0.01 to 20 | `1.5` | How fast the exposure adapts when the picture gets darker: at 1 it covers 63 % of the way in a second, at 3 it covers 95 %. |
 | `aoEnabled` | whole number, 0 to 1 |  | Darkens corners and places where opaque surfaces come close to each other (ambient occlusion). |
-| `aoRadius` | number, 0.05 to 10 | `0.75` | How far in meters surfaces darken each other, up to 64 pixels of the picture. |
+| `aoRadius` | number, 0.05 to 10, in m | `0.75` | How far surfaces darken each other, up to 64 pixels of the picture. |
 | `aoIntensity` | number, 0 to 4 | `1` | How strong the darkening is; 0 shows none. |
 | `aoPower` | number, 0.25 to 8 | `1.5` | Exponent of the darkening: above 1 it gets deeper, below 1 lighter. |
 | `ssilEnabled` | whole number, 0 to 1 |  | Lets what is bright in the picture light the opaque surfaces near it (screen-space indirect light). |
 | `ssilIntensity` | number, 0 to 8 | `1` | Multiplies that light; 0 turns it off. |
-| `ssilRadius` | number, 0.05 to 50 | `3` | How far in meters surfaces light each other. |
+| `ssilRadius` | number, 0.05 to 50, in m | `3` | How far surfaces light each other. |
 | `ssrEnabled` | whole number, 0 to 1 |  | Lets smooth opaque surfaces reflect what the picture shows (screen-space reflections). Where it shows nothing fitting, Reflection Probes and the sky stay. |
 | `ssrIntensity` | number, 0 to 1 | `1` | How much of these reflections replaces those of Reflection Probes and the sky; 0 turns them off. |
 | `ssrMaxRoughness` | number, 0 to 1 | `0.6` | Roughness from which surfaces no longer reflect the picture; the reflection fades out over the last quarter below it. |
-| `ssrThickness` | number, 0.001 to 10 | `0.25` | How thick in meters things in the picture count as. A reflected ray that passes farther behind them goes on. |
+| `ssrThickness` | number, 0.001 to 10, in m | `0.25` | How thick things in the picture count as. A reflected ray that passes farther behind them goes on. |
 | `dofEnabled` | whole number, 0 to 1 |  | Blurs what is nearer or farther than DofFocusDistance (depth of field). It does nothing for an orthographic Camera. |
-| `dofFocusDistance` | number, 0.01 to 100000 | `10` | Distance in meters at which things are sharp. |
+| `dofFocusDistance` | number, 0.01 to 100000, in m | `10` | Distance at which things are sharp. |
 | `dofAperture` | number, 0.5 to 64 | `2.8` | The f-number of the lens: the smaller, the stronger the blur. |
 | `dofBlurScale` | number, 0 to 16 | `1` | Multiplies the blur: 1 is that of a full-frame camera with the same field of view, 0 turns it off. |
 | `motionBlurEnabled` | whole number, 0 to 1 |  | Blurs what moves across the picture along its way, also when only the Camera moves. While game time stands still there is no blur. |
-| `motionBlurShutter` | number, 0 to 0.1 | `0.008333334` | How long the shutter is open, in seconds of game time: the longer, the longer the streaks. 0 turns the blur off. |
+| `motionBlurShutter` | number, 0 to 0.1, in s | `0.008333334` | How long the shutter is open, in game time: the longer, the longer the streaks. 0 turns the blur off. |
 
 ### icicle.Projection
 
@@ -251,12 +250,12 @@ How a Camera maps the World to its picture.
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
 | `kind` | `perspective`, `orthographic`, `custom` |  | How distance changes the size of things. |
-| `fovY` | number | `0.7853982` | Angle in radians that a Perspective Camera sees from bottom to top. |
-| `near` | number | `0.1` | Distance in meters before which nothing shows. It must be above 0 for Perspective and may be below 0 for Orthographic. |
-| `far` | number | `1000` | Distance in meters beyond which nothing shows. |
+| `fovY` | number, in rad | `0.7853982` | Angle that a Perspective Camera sees from bottom to top. |
+| `near` | number, in m | `0.1` | Distance before which nothing shows. It must be above 0 for Perspective and may be below 0 for Orthographic. |
+| `far` | number, in m | `1000` | Distance beyond which nothing shows. |
 | `scaling` | `pixelsPerUnit`, `fixedHeight` |  | What decides how much an Orthographic Camera shows. |
 | `pixelsPerUnit` | number | `100` | Pixels that a meter takes on the target, with the Scaling PixelsPerUnit. |
-| `height` | number | `10` | Meters that show from bottom to top, with the Scaling FixedHeight. |
+| `height` | number, in m | `10` | How much shows from bottom to top, with the Scaling FixedHeight. |
 | `matrix` | 16 × number | `[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]` | The matrix from view space to clip space of a Custom projection, column by column. Depth is 1 at the near plane and 0 at the far one. |
 
 ### icicle.ReflectionProbe
@@ -266,12 +265,12 @@ A box in which shiny surfaces reflect what is around its Entity instead of the s
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
 | `envMap` | `icicle.envMap` Asset |  | The Environment Map to reflect. Empty takes the one baked for this Entity; without either the probe does nothing. |
-| `halfExtents` | 3 × number | `[5, 5, 5]` | Half the size of the box in meters along the Entity's axes, before its scale. |
-| `blendDistance` | number, 0 to 100 | `1` | How many meters inside the box the reflection takes to reach full strength; 0 makes a sharp edge. |
+| `halfExtents` | 3 × number, in m | `[5, 5, 5]` | Half the size of the box along the Entity's axes, before its scale. |
+| `blendDistance` | number, 0 to 100, in m | `1` | How far inside the box the reflection reaches full strength; 0 makes a sharp edge. |
 | `boxProjection` | whole number, 0 to 1 | `1` | Reflects as if the surroundings were on the sides of the box, as in a room. Off, they are infinitely far away. |
 | `intensity` | number, 0 to 10 | `1` | Multiplies the reflection; 0 turns the probe off. |
 | `priority` | whole number |  | Where probes overlap, the higher one covers the lower; of equal ones the smallest box does. |
-| `captureOffset` | 3 × number |  | Where the surroundings are baked from, in meters from the Entity along its axes, before its scale. |
+| `captureOffset` | 3 × number, in m |  | How far from the Entity, along its axes and before its scale, the surroundings are baked from. |
 
 ### icicle.SceneId
 
@@ -307,11 +306,11 @@ The sky behind a 3D Scene, with the ambient light and the reflections it gives. 
 | `zenithColor` | 3 × number, a color | `[0.16, 0.34, 0.72]` | Color of the sky straight up. Ambient light from above is the mean of it and HorizonColor. |
 | `horizonColor` | 3 × number, a color | `[0.62, 0.76, 0.92]` | Color of the sky at the horizon, and of all of it in the mode Solid. |
 | `groundColor` | 3 × number, a color | `[0.14, 0.12, 0.1]` | Color of the sky straight down, and of the ambient light from below. |
-| `sunDiscSize` | number, 0 to 0.5 | `0.02` | Radius in radians of the sun's disc in the mode Procedural. It does not change how soft shadows are. |
+| `sunDiscSize` | number, 0 to 0.5, in rad | `0.02` | Radius of the sun's disc in the mode Procedural. It does not change how soft shadows are. |
 | `sunDiscIntensity` | number, 0 to 200 | `20` | Brightness of the sun's disc in the mode Procedural. 0 leaves only the halo around it. |
 | `ambientIntensity` | number, 0 to 10 | `1` | Multiplies the ambient light and the reflections of the sky. In the mode Hdri the visible sky too. |
 | `envMap` | `icicle.envMap` Asset |  | The Environment Map that is the sky in the mode Hdri; other modes ignore it. |
-| `envRotation` | number, -6.2831855 to 6.2831855 |  | Turns EnvMap around the vertical axis, in radians. |
+| `envRotation` | number, -6.2831855 to 6.2831855, in rad |  | Turns EnvMap around the vertical axis. |
 
 ### icicle.SortKey
 
@@ -349,11 +348,11 @@ Light that shines from the Entity in a cone along its -Z. Brings `icicle.Transfo
 | --- | --- | --- | --- |
 | `color` | 3 × number, a color | `[1, 1, 1]` | Color of the light, multiplied by Intensity. |
 | `intensity` | number, 0 to 10000 | `20` | Brightness one meter away in the middle of the cone; it falls with the square of the distance. 0 turns the light off. |
-| `range` | number, 0.01 to 1000 | `15` | Distance in meters at which the light has faded to nothing. |
-| `innerAngle` | number, 0 to 1.55 | `0.35` | Angle in radians from the middle of the cone up to which the light is at full brightness. It counts as OuterAngle when it is larger. |
-| `outerAngle` | number, 0.01 to 1.56 | `0.55` | Angle in radians from the middle of the cone to its edge, where the light ends: half of the whole opening. |
+| `range` | number, 0.01 to 1000, in m | `15` | Distance at which the light has faded to nothing. |
+| `innerAngle` | number, 0 to 1.55, in rad | `0.35` | Angle from the middle of the cone up to which the light is at full brightness. It counts as OuterAngle when it is larger. |
+| `outerAngle` | number, 0.01 to 1.56, in rad | `0.55` | Angle from the middle of the cone to its edge, where the light ends: half of the whole opening. |
 | `castShadows` | whole number, 0 to 1 |  | Whether things cast shadows in this light. A Scene has room for 64 shadow maps, of which a Spot Light takes 1; a light that finds none left casts none. |
-| `shadowBias` | number, 0 to 0.1 | `0.002` | How far in meters a point is moved off its surface before it is tested for shadow, so that the surface does not shadow itself. It is never less than one and a half texels of the shadow map. |
+| `shadowBias` | number, 0 to 0.1, in m | `0.002` | How far a point is moved off its surface before it is tested for shadow, so that the surface does not shadow itself. It is never less than one and a half texels of the shadow map. |
 | `sourceRadius` | number, 0 to 10, in m |  | Radius of the lamp, for shadows only. The larger, the softer a shadow gets away from what casts it; 0 makes hard edges. |
 
 ### icicle.Sprite
@@ -367,7 +366,7 @@ A rectangle that shows a texture or a part of it. Only Cameras on the Render Pat
 | `image` | whole number, at least 0 |  | Number of the Image Target to show, with the Source Image: that of the Camera that draws it. |
 | `rect` | 4 × number | `[0, 0, 1, 1]` | The part of the texture to show: x, y, width and height from its top left, as shares from 0 to 1. |
 | `color` | 4 × number, a color | `[1, 1, 1, 1]` | Multiplies the colors and the opacity of the texture. |
-| `size` | 2 × number |  | Width and height in meters; 0, 0 takes the size of the shown part of Texture. An Image Target has no size of its own, so it needs one here. |
+| `size` | 2 × number, in m |  | Width and height; 0, 0 takes the size of the shown part of the texture, or of the Image Target at 100 pixels a meter. |
 | `anchor` | 2 × number | `[0.5, 0.5]` | The point of the rectangle that lies on the Entity: 0, 0 is the bottom left and 1, 1 the top right. |
 | `flags` | whole number, at least 0 |  | 1 mirrors left and right, 2 mirrors top and bottom, 3 does both. |
 | `material` | `icicle.material` Asset |  | Material that draws the rectangle. Empty shows the texture unlit. |
@@ -379,7 +378,6 @@ A place around which each SubScene loads, such as the player. Without any, the f
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
 | `enabled` | true or false | `true` | Off, nothing loads around this Entity. |
-| `weight` | number, at least 0 | `1` | Has no effect on what loads; scene.streaming_status only shows it. |
 | `radiusScale` | number, at least 0.01 | `1` | Factor on the radii of every SubScene as seen from here: 2 loads from twice as far away. |
 | `channelMask` | whole number, at least 0 | `4294967295` | Loads only a SubScene whose Channel shares a bit with this. |
 
@@ -406,26 +404,7 @@ How far the SubScene of this Entity is loaded. World Streaming writes it, and a 
 | `sceneHandle` | whole number, at least 0 |  | Asset handle of the Scene while it is in use; 0 when unloaded. |
 | `spawnedEntities` | whole number, at least 0 |  | Entities of the Scene that exist so far; while unloading, those still to be despawned. |
 | `totalEntities` | whole number, at least 0 |  | Entities that the Scene has in all; 0 until it has been read. |
-| `distance` | number |  | Meters from the surface of the Volume to the nearest source, divided by its RadiusScale and negative inside. The largest number there is when no source counts. |
-
-### icicle.ToonFace
-
-Where a toon character's face points: its head Joint and the head's own axes. No Shading Model reads it, so it does not change the picture.
-
-| Field | Value | Default | Meaning |
-| --- | --- | --- | --- |
-| `head` | Entity |  | The head Joint. It has no effect on the picture. |
-| `forward` | 3 × number | `[0, 0, 1]` | The way the face looks, in the axes of the head Joint. It has no effect on the picture. |
-| `right` | 3 × number | `[-1, 0, 0]` | The right of the face, in the axes of the head Joint. It has no effect on the picture. |
-
-### icicle.ToonLight
-
-A light direction of its own for one toon character. No Shading Model reads it, so it does not change the picture.
-
-| Field | Value | Default | Meaning |
-| --- | --- | --- | --- |
-| `direction` | 3 × number | `[0, 1, 0]` | The direction of the light. It has no effect on the picture. |
-| `weight` | number, 0 to 1 |  | How much Direction takes the place of the Scene's light. It has no effect on the picture. |
+| `distance` | number, in m |  | Distance from the surface of the Volume to the nearest source, divided by its RadiusScale and negative inside. The largest number there is when no source counts. |
 
 ### icicle.Transform
 
@@ -491,9 +470,9 @@ Drives the AnimationPlayer of its Entity by an Animation Graph. Brings `icicle.A
 | `enabled` | whole number, 0 to 1 | `1` | Off, the graph stands still and the Animation Player plays on with the slots it has. |
 | `stateIndex` | whole number | `-1` | Index of the current state in the graph, written by the engine. -1 enters the default state in the next Step. |
 | `nextStateIndex` | whole number | `-1` | Index of the state a transition is fading to, written by the engine; -1 when no transition runs. |
-| `stateTime` | number |  | Seconds spent in the current state, multiplied by the speed of the state. The engine writes it and compares it with exit times. |
-| `transitionTime` | number |  | Seconds since the running transition began, written by the engine. |
-| `transitionDuration` | number |  | Length of the running transition in seconds, written by the engine; 0 when none runs. |
+| `stateTime` | number, in s |  | Time spent in the current state, multiplied by the speed of the state. The engine writes it and compares it with exit times. |
+| `transitionTime` | number, in s |  | Time since the running transition began, written by the engine. |
+| `transitionDuration` | number, in s |  | Length of the running transition, written by the engine; 0 when none runs. |
 | `param0` | number |  | Value of the first parameter of the graph. A bool or trigger is on when it is not 0; a trigger returns to 0 when a transition uses it. |
 | `param1` | number |  | Value of the second parameter of the graph, as Param0. |
 | `param2` | number |  | Value of the third parameter of the graph, as Param0. |
@@ -506,19 +485,19 @@ Drives the AnimationPlayer of its Entity by an Animation Graph. Brings `icicle.A
 
 ### icicle.AnimationLayers
 
-Plays up to three layers of Animation Clips over the AnimationPlayer of its Entity, which it needs, with four slots each. The engine adds it when the Animation Graph has layers, and an enabled AnimationController then writes all of it.
+Plays up to three layers of Animation Clips over the AnimationPlayer of its Entity, with four slots each. The engine adds it when the Animation Graph has layers, and an enabled AnimationController then writes all of it. Brings `icicle.AnimationPlayer`.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
 | `stateIndex` | 3 × whole number | `[-1, -1, -1]` | Index of the current state of each layer in the graph, written by the engine; -1 before the first Step and for a layer the graph does not have. |
 | `nextStateIndex` | 3 × whole number | `[-1, -1, -1]` | Index of the state each layer is fading to, written by the engine; -1 when no transition runs. |
-| `stateTime` | 3 × number |  | Seconds each layer has spent in its current state, multiplied by the speed of the state. The engine writes it. |
-| `transitionTime` | 3 × number |  | Seconds since the running transition of each layer began, written by the engine. |
-| `transitionDuration` | 3 × number |  | Length of the running transition of each layer in seconds, written by the engine; 0 when none runs. |
+| `stateTime` | 3 × number, in s |  | Time each layer has spent in its current state, multiplied by the speed of the state. The engine writes it. |
+| `transitionTime` | 3 × number, in s |  | Time since the running transition of each layer began, written by the engine. |
+| `transitionDuration` | 3 × number, in s |  | Length of the running transition of each layer, written by the engine; 0 when none runs. |
 | `layerWeight` | 3 × number | `[1, 1, 1]` | How strongly each layer applies over what is below it, from 0 to 1. 0 turns the layer off. |
 | `blendMode` | 3 × `override`, `additive` |  | How each layer combines with what is below it. |
 | `clip` | 12 × `icicle.animationClip` Asset |  | The Animation Clip of each slot: four slots of the first layer, then of the second, then of the third. An empty slot plays nothing. |
-| `time` | 12 × number |  | Position of each slot in its clip, in seconds. The engine advances it by Speed. |
+| `time` | 12 × number, in s |  | Position of each slot in its clip. The engine advances it by Speed. |
 | `speed` | 12 × number | `[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]` | Playback rate of each slot: 1 is normal, 0 holds the pose, a negative value plays backwards. |
 | `weight` | 12 × number |  | Share of each slot in the blend of its own layer, relative to the other slots of that layer. At 0 the slot has no effect. |
 | `mode` | 12 × `loop`, `once` |  | What each slot does when its clip ends. |
@@ -530,7 +509,7 @@ Plays up to four Animation Clips at once, each at a weight.
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
 | `clip` | 4 × `icicle.animationClip` Asset |  | The Animation Clip of each slot. An empty slot plays nothing. |
-| `time` | 4 × number |  | Position of each slot in its clip, in seconds. The engine advances it by Speed; write it to jump. |
+| `time` | 4 × number, in s |  | Position of each slot in its clip. The engine advances it by Speed; write it to jump. |
 | `speed` | 4 × number | `[1, 1, 1, 1]` | Playback rate of each slot: 1 is normal, 0 holds the pose, a negative value plays backwards. |
 | `weight` | 4 × number |  | Share of each slot in the blend, relative to the other slots that drive the same property. At 0 the slot has no effect and sends no AnimationEvent. |
 | `weightRate` | 4 × number |  | Change of Weight per second, for fades. A rising Weight stops at 1; a falling one that reaches 0 empties the slot. |
@@ -545,9 +524,9 @@ Bends a chain of joints so that its end reaches a target.
 | `endJoint` | Entity |  | The last Joint of the chain, brought to the target; without one nothing happens. Out of reach, the chain stretches straight toward the target. |
 | `chainLength` | whole number, 2 to 8 | `3` | How many Joints above EndJoint turn, counted up through its parents. The chain is shorter when there are fewer parents. |
 | `targetEntity` | Entity |  | The Entity whose position EndJoint reaches for. Without one, TargetPos is used. |
-| `targetPos` | 3 × number |  | World position in meters that EndJoint reaches for when there is no TargetEntity. |
+| `targetPos` | 3 × number, in m |  | World position that EndJoint reaches for when there is no TargetEntity. |
 | `iterations` | whole number, 1 to 32 | `10` | The most passes the solver makes in a Step; more bring a long chain closer to the target. It stops earlier within Tolerance. |
-| `tolerance` | number, 0.0001 to 1 | `0.001` | Distance from the target in meters at which the solver stops. |
+| `tolerance` | number, 0.0001 to 1, in m | `0.001` | Distance from the target at which the solver stops. |
 | `weight` | number, 0 to 1 | `1` | How far the Joints turn from their animated pose to the solved one: 0 leaves the pose, 1 reaches the target. |
 | `enabled` | true or false | `true` | Off, the Joints keep their animated pose. |
 
@@ -565,8 +544,8 @@ How far the clips of a Player with RootMotion went when they last advanced. The 
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `move` | 3 × number |  | The way in meters, along the axes the Player had before it turned and before its scale. |
-| `turn` | number |  | The turn about the Y axis of the Player in radians, to the left when positive. |
+| `move` | 3 × number, in m |  | The way along the axes the Player had before it turned and before its scale. |
+| `turn` | number, in rad |  | The turn about the Y axis of the Player, to the left when positive. |
 | `share` | number |  | Part of the pose that comes from clips with travel, from 0 to 1. A character adds the rest of the velocity in its CharacterMove: none of it at 1, all at 0. |
 | `height` | true or false |  | Whether one of the clips moves up and down as well. A character then goes exactly that high, and gravity rests. |
 
@@ -580,9 +559,9 @@ Bends the middle joint of three so that the end joint reaches a target: an arm o
 | `midJoint` | Entity |  | The Joint that bends, such as an elbow or knee; a descendant of RootJoint. |
 | `endJoint` | Entity |  | The Joint brought to the target, such as a hand or foot; a descendant of MidJoint. Out of reach, the limb stretches straight toward the target. |
 | `targetEntity` | Entity |  | The Entity whose position EndJoint reaches for. Without one, TargetPos is used. |
-| `targetPos` | 3 × number |  | World position in meters that EndJoint reaches for when there is no TargetEntity. |
+| `targetPos` | 3 × number, in m |  | World position that EndJoint reaches for when there is no TargetEntity. |
 | `poleEntity` | Entity |  | The Entity toward which MidJoint bends. Without one, PolePos is used. |
-| `polePos` | 3 × number | `[0, 0, 1]` | World position in meters toward which MidJoint bends when there is no PoleEntity. It is a point, not a direction. |
+| `polePos` | 3 × number, in m | `[0, 0, 1]` | World position toward which MidJoint bends when there is no PoleEntity. It is a point, not a direction. |
 | `weight` | number, 0 to 1 | `1` | How far the Joints turn from their animated pose to the solved one: 0 leaves the pose, 1 reaches the target. |
 | `enabled` | true or false | `true` | Off, the Joints keep their animated pose. |
 
@@ -607,7 +586,7 @@ Plays one audio clip, either the same everywhere or from the position of its Ent
 | `clip` | `icicle.audio` Asset |  | The audio clip to play. Without one nothing plays. |
 | `bus` | `master`, `music`, `sfx`, `voice`, `ui` | `"sfx"` | The bus whose gain in AudioMixer and AudioVolume applies to this source. |
 | `state` | `stopped`, `playing`, `paused` |  | Set Playing to start the sound, and Paused or Stopped to silence it. The engine sets Stopped at the end of a clip that does not loop. |
-| `time` | number, at least 0, in s |  | Position in the clip where the sound starts. The engine advances it while the source plays and sets 0 at the end; a change during play does not move the sound. |
+| `time` | number, at least 0, in s |  | Position in the clip. The engine advances it while the source plays and sets it to 0 when it stops; write it while the source plays to move the sound there. |
 | `gain` | number, at least 0 | `1` | Loudness factor, multiplied by the gain of the bus: 0 is silent, 1 leaves the clip as it is. |
 | `pitch` | number, 0.01 to 16 | `1` | Playback rate: 2 plays twice as fast and an octave higher, 0.5 half as fast and an octave lower. |
 | `flags` | whole number, at least 0 |  | Options: Loop, Spatial, Autoplay and Muted. |
@@ -635,12 +614,12 @@ Plants a foot on the ground below it: finds the ground with a ray and aims the l
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `rayOriginOffset` | number, at least 0 | `0.5` | How far above the animated foot the ray starts, in meters, so that it also finds ground higher than the foot. |
-| `rayDistance` | number, at least 0.01 | `1.2` | Length of the ray down from its start, in meters. Ground further below leaves the foot to the animation. |
-| `footHeightOffset` | number, at least 0 | `0.05` | Height in meters at which the foot Joint is held above the ground, such as that of the ankle. |
+| `rayOriginOffset` | number, at least 0, in m | `0.5` | How far above the animated foot the ray starts, so that it also finds ground higher than the foot. |
+| `rayDistance` | number, at least 0.01, in m | `1.2` | Length of the ray down from its start. Ground further below leaves the foot to the animation. |
+| `footHeightOffset` | number, at least 0, in m | `0.05` | Height at which the foot Joint is held above the ground, such as that of the ankle. |
 | `layerMask` | whole number, at least 0 | `4294967295` | Bits of the Layers of the Colliders that count as ground. Sensors and the character itself never do. |
 | `maxWeight` | number, 0 to 1 | `1` | How far the leg follows the ground while there is some, given to the TwoBoneIk as its weight; 0 leaves the leg to the animation. |
-| `enabled` | true or false | `true` | Off, the TwoBoneIk is no longer written and keeps its last target and weight. |
+| `enabled` | true or false | `true` | Whether the foot follows the ground. Off, the weight of the TwoBoneIk is 0 and the leg is left to the animation. |
 
 ## With `[plugins."icicle.logic"]`
 
@@ -664,10 +643,10 @@ Walks a root Entity over the baked NavMesh, through its CharacterMove when it ha
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `target` | 3 × number |  | Where to walk, in the world. For a place off the NavMesh the agent stops at the nearest point of the mesh, and counts as moving unless that is within StoppingDistance. |
-| `speed` | number, at least 0 | `4` | Walking speed in meters per second. |
-| `stoppingDistance` | number, at least 0.01 | `0.25` | Distance to Target in meters, without height, at which the agent has arrived and stops. |
-| `active` | whole number, 0 to 1 |  | Whether the agent walks. Switched off, it no longer writes the CharacterMove, so a character goes on with its last velocity until the Game stops it. |
+| `target` | 3 × number, in m |  | Where to walk, in the world. For a place off the NavMesh the agent walks to the nearest point of the mesh and has arrived there. |
+| `speed` | number, at least 0, in m/s | `4` | Walking speed. |
+| `stoppingDistance` | number, at least 0.01, in m | `0.25` | Distance to Target, without height, at which the agent has arrived and stops. |
+| `active` | whole number, 0 to 1 |  | Whether the agent walks. Switched off, it stops its character once and then leaves the CharacterMove to the Game. |
 
 ### icicle.NavAgentState
 
@@ -676,8 +655,8 @@ How a NavAgent gets on. The navigation System writes it in every fixed update, a
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
 | `status` | `idle`, `moving`, `arrived`, `unreachable` |  | Whether the agent is off, on its way, there, or without a way to its target. |
-| `remainingDistance` | number |  | Meters left along the path to the target, without height; 0 when idle or unreachable. |
-| `nextWaypoint` | 3 × number |  | Corner of the path in the world that the agent walks to; its target once it is there, its own position when idle or unreachable. |
+| `remainingDistance` | number, in m |  | What is left of the path to the target, without height; 0 when idle or unreachable. |
+| `nextWaypoint` | 3 × number, in m |  | Corner of the path in the world that the agent walks to; its target once it is there, its own position when idle or unreachable. |
 
 ### icicle.NavBoundsVolume
 
@@ -701,11 +680,11 @@ Pushes the particles of all Particle Systems that are inside its shape. At most 
 | --- | --- | --- | --- |
 | `kind` | `wind`, `attractor`, `repulsor`, `vortex`, `turbulence` |  | Which way particles are pushed. |
 | `shape` | `global`, `sphere`, `box` |  | Where the field works. |
-| `strength` | number | `5` | Acceleration in meters per second squared; below 0 it pushes the other way. |
-| `radius` | number, 0.001 to 10000 | `5` | Radius of the Sphere in meters. The Entity's scale does not change it. |
+| `strength` | number, in m/s² | `5` | Acceleration; below 0 it pushes the other way. |
+| `radius` | number, 0.001 to 10000, in m | `5` | Radius of the Sphere. The Entity's scale does not change it. |
 | `falloff` | number, 0 to 4 | `1` | How the field weakens toward the edge of a Sphere or Box: 0 not at all, 1 evenly, more keeps it to the middle. |
 | `direction` | 3 × number | `[1, 0, 0]` | The way Wind blows and the axis of a Vortex, in the Entity's axes. Its length does not matter. |
-| `halfExtents` | 3 × number | `[1, 1, 1]` | Half the size of the Box in meters along the world's axes. The Entity's rotation and scale do not change it. |
+| `halfExtents` | 3 × number, in m | `[1, 1, 1]` | Half the size of the Box along the world's axes. The Entity's rotation and scale do not change it. |
 | `frequency` | number, 0.001 to 100 | `1` | How fine Turbulence is, per meter: the higher, the smaller the swirls. |
 | `enabled` | whole number, 0 to 1 | `1` | Off, the field pushes nothing. |
 
@@ -721,7 +700,7 @@ Plays a VFX Effect where its Entity is. Brings `icicle.Transform`, `icicle.Inher
 | `playbackSpeed` | number, 0 to 10 | `1` | How fast time passes for the effect: 2 is twice as fast, 0 stands still. |
 | `seed` | whole number, at least 0 |  | Picks a random variation; the same one always looks the same. 0 takes one from the Entity. |
 | `emissionScale` | number, 0 to 100 | `1` | Multiplies the steady rate at which Emitters emit; bursts stay as they are. |
-| `time` | number |  | Seconds the effect has played, which the engine counts up each Step. To start over, set it to 0 and change ResetNonce. |
+| `time` | number, in s |  | How long the effect has played, which the engine counts up each Step. To start over, set it to 0 and change ResetNonce. |
 | `stepCount` | whole number, at least 0 |  | Steps the effect has played, counted by the engine. It varies the particles that other particles give off. |
 | `resetNonce` | whole number, at least 0 |  | Any change to this number removes all living particles. It leaves Time as it is. |
 
@@ -737,11 +716,11 @@ A capsule that walks, climbs steps and pushes bodies as CharacterMove says, with
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `radius` | number, at least 0.01 | `0.35` | Radius of the capsule in meters. The scale of the Transform does not change it. |
-| `halfHeight` | number, at least 0.01 | `0.55` | Half the height of the straight part of the capsule in meters: the whole is twice HalfHeight plus Radius high, with the Entity at its center. |
-| `maxSlopeAngle` | number, 0 to 1.56 | `0.7853982` | Steepest ground it can walk on, in radians from level. |
-| `stepUpHeight` | number, at least 0 | `0.4` | Highest step in meters that it climbs without a jump; 0 climbs none. |
-| `stickToFloorDistance` | number, at least 0 | `0.5` | How far in meters the ground may drop away under a walking character, as on stairs, before it falls instead of following; 0 follows no drop. |
+| `radius` | number, at least 0.01, in m | `0.35` | Radius of the capsule. The scale of the Transform does not change it. |
+| `halfHeight` | number, at least 0.01, in m | `0.55` | Half the height of the straight part of the capsule: the whole is twice HalfHeight plus Radius high, with the Entity at its center. |
+| `maxSlopeAngle` | number, 0 to 1.56, in rad | `0.7853982` | Steepest ground it can walk on; level ground is 0. |
+| `stepUpHeight` | number, at least 0, in m | `0.4` | Highest step that it climbs without a jump; 0 climbs none. |
+| `stickToFloorDistance` | number, at least 0, in m | `0.5` | How far the ground may drop away under a walking character, as on stairs, before it falls instead of following; 0 follows no drop. |
 | `mass` | number, at least 0 | `70` | Kilograms with which it presses on the dynamic body it stands on. 0 counts as 70. |
 | `maxStrength` | number, at least 0 | `100` | Largest force in newtons with which it pushes dynamic bodies out of its way; 0 pushes none. |
 | `gravityScale` | number | `1` | How strongly Gravity pulls it while it is in the air; 0 lets it float. |
@@ -754,11 +733,11 @@ A capsule that walks, climbs steps and pushes 2D bodies as CharacterMove2D says,
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `radius` | number, at least 0.01 | `0.35` | Radius of the capsule in meters. The scale of the Transform does not change it. |
-| `halfHeight` | number, at least 0.01 | `0.55` | Half the height of the straight part of the capsule in meters: the whole is twice HalfHeight plus Radius high, with the Entity at its center. |
-| `maxSlopeAngle` | number, 0 to 1.56 | `0.7853982` | Steepest ground it can walk on, in radians from level. |
-| `stepUpHeight` | number, at least 0 | `0.4` | Highest step in meters that it climbs without a jump; 0 climbs none. |
-| `stickToFloorDistance` | number, at least 0 | `0.5` | How far in meters the ground may drop away under a walking character, as on stairs, before it falls instead of following; 0 follows no drop. |
+| `radius` | number, at least 0.01, in m | `0.35` | Radius of the capsule. The scale of the Transform does not change it. |
+| `halfHeight` | number, at least 0.01, in m | `0.55` | Half the height of the straight part of the capsule: the whole is twice HalfHeight plus Radius high, with the Entity at its center. |
+| `maxSlopeAngle` | number, 0 to 1.56, in rad | `0.7853982` | Steepest ground it can walk on; level ground is 0. |
+| `stepUpHeight` | number, at least 0, in m | `0.4` | Highest step that it climbs without a jump; 0 climbs none. |
+| `stickToFloorDistance` | number, at least 0, in m | `0.5` | How far the ground may drop away under a walking character, as on stairs, before it falls instead of following; 0 follows no drop. |
 | `mass` | number, at least 0 | `70` | Kilograms with which it presses on the dynamic body it stands on. 0 counts as 70. |
 | `maxStrength` | number, at least 0 | `100` | Largest force in newtons with which it pushes dynamic bodies out of its way; 0 pushes none. |
 | `gravityScale` | number | `1` | How strongly Gravity pulls it while it is in the air; 0 lets it float. |
@@ -771,7 +750,7 @@ What the Game wants a CharacterController to do in the next physics step.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `velocity` | 3 × number |  | Wanted velocity in meters per second, which stays until the Game changes it. X and Z add to the velocity of the ground it stands on; Y counts only together with the jump flag. |
+| `velocity` | 3 × number, in m/s |  | Wanted velocity, which stays until the Game changes it. X and Z add to the velocity of the ground it stands on; Y counts only together with the jump flag. |
 | `flags` | whole number, at least 0 |  | Sum of 1 to jump, also in the air, with the Y of Velocity, and 2 to put the character where its Transform is and stop its fall. The next physics step sets it to 0. |
 
 ### icicle.CharacterMove2D
@@ -780,7 +759,7 @@ What the Game wants a CharacterController2D to do in the next physics step.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `velocity` | 2 × number |  | Wanted velocity in meters per second, which stays until the Game changes it. X adds to the velocity of the ground it stands on; Y counts only together with the jump flag. |
+| `velocity` | 2 × number, in m/s |  | Wanted velocity, which stays until the Game changes it. X adds to the velocity of the ground it stands on; Y counts only together with the jump flag. |
 | `flags` | whole number, at least 0 |  | Sum of 1 to jump, also in the air, with the Y of Velocity, and 2 to put the character where its Transform is and stop its fall. The next physics step sets it to 0. |
 
 ### icicle.CharacterState
@@ -791,8 +770,8 @@ What became of a CharacterController in the latest physics step. Physics writes 
 | --- | --- | --- | --- |
 | `groundState` | `inAir`, `onGround`, `onSteepGround`, `notSupported` |  | What it stands on after the latest physics step: nothing, walkable ground, ground steeper than MaxSlopeAngle, or something it touches that does not carry it. |
 | `groundNormal` | 3 × number |  | Direction away from the ground it touches, of length 1; zero in the air. |
-| `groundVelocity` | 3 × number |  | Velocity of the ground under it in meters per second, such as that of a moving platform; zero in the air. |
-| `velocity` | 3 × number |  | Velocity in meters per second that the latest physics step moved it with, including gravity, the ground and Volumes. The character may have moved less, as against a wall. |
+| `groundVelocity` | 3 × number, in m/s |  | Velocity of the ground under it, such as that of a moving platform; zero in the air. |
+| `velocity` | 3 × number, in m/s |  | Velocity that the latest physics step moved it with, including gravity, the ground and Volumes. The character may have moved less, as against a wall. |
 
 ### icicle.CharacterState2D
 
@@ -802,8 +781,8 @@ What became of a CharacterController2D in the latest physics step. Physics write
 | --- | --- | --- | --- |
 | `groundState` | `inAir`, `onGround`, `onSteepGround`, `notSupported` |  | What it stands on after the latest physics step: nothing, walkable ground, ground steeper than MaxSlopeAngle, or something it touches that does not carry it. |
 | `groundNormal` | 2 × number |  | Direction away from the ground it touches, of length 1; zero in the air. |
-| `groundVelocity` | 2 × number |  | Velocity of the ground under it in meters per second, such as that of a moving platform; zero in the air. |
-| `velocity` | 2 × number |  | Velocity in meters per second that the latest physics step moved it with, including gravity, the ground and Volumes. The character may have moved less, as against a wall. |
+| `groundVelocity` | 2 × number, in m/s |  | Velocity of the ground under it, such as that of a moving platform; zero in the air. |
+| `velocity` | 2 × number, in m/s |  | Velocity that the latest physics step moved it with, including gravity, the ground and Volumes. The character may have moved less, as against a wall. |
 
 ### icicle.Collider
 
@@ -812,9 +791,9 @@ Shape and surface of a RigidBody, without which it does nothing. Its size follow
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
 | `shape` | `box`, `sphere`, `capsule`, `cylinder`, `convexHull` |  | The shape around the Entity, with capsules and cylinders along Y. convexHull wraps the points of an icicle.ConvexHull Component. |
-| `halfExtents` | 3 × number, at least 0 | `[0.5, 0.5, 0.5]` | Half the size of a box along each of its axes, in meters. |
-| `radius` | number, at least 0 | `0.5` | Radius of a sphere, capsule or cylinder, in meters. |
-| `halfHeight` | number, at least 0 | `0.5` | Half the height of a cylinder, or of the straight part of a capsule without its round ends, in meters. |
+| `halfExtents` | 3 × number, at least 0, in m | `[0.5, 0.5, 0.5]` | Half the size of a box along each of its axes. |
+| `radius` | number, at least 0, in m | `0.5` | Radius of a sphere, capsule or cylinder. |
+| `halfHeight` | number, at least 0, in m | `0.5` | Half the height of a cylinder, or of the straight part of a capsule without its round ends. |
 | `friction` | number, at least 0 | `0.2` | Grip of the surface: 0 slides, 1 holds well. A contact takes the square root of the product of the values of both Colliders. |
 | `restitution` | number, 0 to 1 |  | Share of its speed that a hit gives back: 0 does not bounce, 1 bounces back in full. A contact takes the larger value of both Colliders. |
 | `density` | number, at least 0 | `1000` | Kilograms per cubic meter, used when the Mass is 0. 0 counts as 1000, the density of water. |
@@ -829,10 +808,10 @@ Shape and surface of a RigidBody2D, without which it does nothing. Its size foll
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
 | `shape` | `circle`, `box`, `capsule`, `polygon` |  | The shape around the Entity, with a capsule along Y. polygon takes its corners from Vertices. |
-| `halfExtents` | 2 × number, at least 0 | `[0.5, 0.5]` | Half the width and half the height of a box, in meters. |
-| `radius` | number, at least 0 | `0.5` | Radius of a circle or capsule, in meters. |
-| `halfHeight` | number, at least 0 | `0.5` | Half the height of the straight part of a capsule without its round ends, in meters. |
-| `vertices` | 8 × 2 × number |  | Corners of a polygon in meters from the Entity, in any order. Dents are filled: the shape is the convex outline around them. |
+| `halfExtents` | 2 × number, at least 0, in m | `[0.5, 0.5]` | Half the width and half the height of a box. |
+| `radius` | number, at least 0, in m | `0.5` | Radius of a circle or capsule. |
+| `halfHeight` | number, at least 0, in m | `0.5` | Half the height of the straight part of a capsule without its round ends. |
+| `vertices` | 8 × 2 × number, in m |  | Corners of a polygon as seen from the Entity, in any order. Dents are filled: the shape is the convex outline around them. |
 | `vertexCount` | whole number, at least 0 |  | How many of the Vertices count, from 3 to 8; with fewer than 3 a polygon gets no body. |
 | `friction` | number, at least 0 | `0.2` | Grip of the surface: 0 slides, 1 holds well. A contact takes the square root of the product of the values of both Colliders. |
 | `restitution` | number, 0 to 1 |  | Share of its speed that a hit gives back: 0 does not bounce, 1 bounces back in full. A contact takes the larger value of both Colliders. |
@@ -914,11 +893,11 @@ Spatial region modifying gravity, drag, buoyancy, and acceleration without rebui
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `gravity` | 3 × number | `[0, -9.81, 0]` | Meters per second squared that replace gravity and the GravityScale of a dynamic body inside, when Flags has the bit 1. Characters do not feel it. |
+| `gravity` | 3 × number, in m/s² | `[0, -9.81, 0]` | What replaces gravity and the GravityScale of a dynamic body inside, when Flags has the bit 1. Characters do not feel it. |
 | `gravityScale` | number | `1` | Factor on the gravity of dynamic bodies inside, when Flags does not have the bit 1. Characters do not feel it. |
-| `linearDrag` | number, at least 0 |  | Added to the LinearDamping of dynamic bodies inside. On a character it slows the fall and what Force adds, but not the walk. |
+| `linearDrag` | number, at least 0 |  | Added to the LinearDamping of dynamic bodies inside. On a character it slows the fall and what Acceleration adds, but not the walk. |
 | `angularDrag` | number, at least 0 |  | Added to the AngularDamping of dynamic bodies inside. |
-| `force` | 3 × number |  | Wind or current: an acceleration in meters per second squared along the axes of the world, the same for a light and a heavy body. |
+| `acceleration` | 3 × number, in m/s² |  | Wind or current along the axes of the world. It speeds up a light and a heavy body alike. |
 | `buoyancy` | number, at least 0 |  | Lift in multiples of the gravity of the World, when Flags has the bit 2: 1 lets a body float in place, more makes it rise, whatever its density. |
 | `flags` | whole number, at least 0 | `4` | Sum of 1 to replace gravity by Gravity, 2 to turn on Buoyancy, and 4 to act on characters as well. |
 | `filterMask` | whole number, at least 0 | `4294967295` | Acts only on bodies and characters whose Layers share a bit with this. They count as inside by their position, not by their shape. |
@@ -955,9 +934,9 @@ A moving body's poses after the latest two physics steps; zero rotation means no
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `previousTranslation` | 3 × number |  | Position after the physics step before the latest one, in meters. |
+| `previousTranslation` | 3 × number, in m |  | Position after the physics step before the latest one. |
 | `previousRotation` | 4 × number |  | Rotation after the physics step before the latest one. |
-| `translation` | 3 × number |  | Position after the latest physics step, in meters. |
+| `translation` | 3 × number, in m |  | Position after the latest physics step. |
 | `rotation` | 4 × number |  | Rotation after the latest physics step. |
 
 ### icicle.Velocity
@@ -966,8 +945,8 @@ How fast a body moves and turns. Physics writes it after every physics step; wha
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `linear` | 3 × number |  | Meters per second along the axes of the world. |
-| `angular` | 3 × number |  | Radians per second around the axes of the world. |
+| `linear` | 3 × number, in m/s |  | Speed along the axes of the world. |
+| `angular` | 3 × number, in rad/s |  | How fast it turns around the axes of the world. |
 
 ### icicle.Velocity2D
 
@@ -975,8 +954,8 @@ How fast a 2D body moves and turns. Physics writes it after every physics step; 
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `linear` | 2 × number |  | Meters per second along the X and Y of the world. |
-| `angular` | number |  | Radians per second, counterclockwise when positive. |
+| `linear` | 2 × number, in m/s |  | Speed along the X and Y of the world. |
+| `angular` | number, in rad/s |  | How fast it turns, counterclockwise when positive. |
 
 ## With `[plugins."icicle.stateTree"]`
 
@@ -1011,13 +990,13 @@ How strongly a VRM character shows each of its Expressions.
 
 ### icicle.vrm.LookAt
 
-Turns the eyes of the VRM character on this Entity toward a target, within the limits of the VRM. A VRM that looks by Expression gets its lookUp, lookDown, lookLeft and lookRight weights written instead.
+Turns the eyes of the VRM character on this Entity toward a target, within the limits of the VRM. A VRM that looks by Expression gets its lookUp, lookDown, lookLeft and lookRight weights written instead. Brings `icicle.vrm.Model`.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
 | `mode` | `off`, `entity`, `point` |  | What the eyes follow. |
 | `target` | Entity |  | The Entity to look at in Entity mode. The Step fails when that mode has none. |
-| `point` | 3 × number |  | World position in meters to look at in Point mode. |
+| `point` | 3 × number, in m |  | World position to look at in Point mode. |
 
 ### icicle.vrm.Model
 
@@ -1049,9 +1028,9 @@ A shape that Spring Bones cannot enter, such as a head or a leg; it moves with i
 | `model` | Entity |  | The root Entity of the VRM character; only chains with the same Model collide with it. |
 | `groups` | whole number, at least 0 |  | The collider groups it belongs to, one bit each. A chain collides with it when its ColliderGroups has one of these bits. |
 | `shape` | `sphere`, `capsule` |  | Whether it is a sphere at Offset or a capsule from Offset to Tail. |
-| `offset` | 3 × number |  | Center of the sphere, or first end of the capsule, in the local space of the Entity. |
-| `tail` | 3 × number |  | Second end of the capsule, in the local space of the Entity. A sphere ignores it. |
-| `radius` | number |  | Radius of the shape, multiplied by the scale of the Entity. |
+| `offset` | 3 × number, in m |  | Center of the sphere, or first end of the capsule, in the local space of the Entity. |
+| `tail` | 3 × number, in m |  | Second end of the capsule, in the local space of the Entity. A sphere ignores it. |
+| `radius` | number, in m |  | Radius of the shape, multiplied by the scale of the Entity. |
 
 ### icicle.vrm.SpringColliderWorld
 
@@ -1059,9 +1038,9 @@ Where a VrmSpringCollider is in the world. The engine writes it; a Game only rea
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `from` | 3 × number |  | World position in meters of the center of the sphere, or of the first end of the capsule. |
-| `to` | 3 × number |  | World position in meters of the second end of the capsule; the same as From for a sphere. |
-| `radius` | number |  | Radius in meters, with the scale of the Entity. |
+| `from` | 3 × number, in m |  | World position of the center of the sphere, or of the first end of the capsule. |
+| `to` | 3 × number, in m |  | World position of the second end of the capsule; the same as From for a sphere. |
+| `radius` | number, in m |  | Radius, with the scale of the Entity. |
 
 ### icicle.vrm.SpringJoint
 
@@ -1070,11 +1049,11 @@ Lets one Joint of a VrmSpringChain swing, as for hair or a skirt. The engine add
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
 | `next` | Entity |  | The next Joint of the chain, a descendant of this one. The chain ends at a Joint without this Component. |
-| `stiffness` | number |  | How strongly the Joint returns to its rest rotation: the pull moves its end by this many meters per second. 0 lets it hang freely. |
+| `stiffness` | number | `1` | How strongly the Joint returns to its rest rotation: the pull moves its end by this many meters per second. 0 lets it hang freely. |
 | `gravityPower` | number |  | How strongly GravityDir pulls: it moves the end of the Joint by this many meters per second. 0 turns the pull off. |
 | `gravityDir` | 3 × number | `[0, -1, 0]` | Direction of the pull in the world. Its length multiplies GravityPower. |
-| `dragForce` | number |  | Share of its motion the end of the Joint loses in every simulation step of at most 1/60 second: 0 keeps swinging, 1 has no momentum. |
-| `hitRadius` | number |  | Radius in meters around the end of the Joint that a VrmSpringCollider pushes away. The scale of the character does not change it. |
-| `tail` | 3 × number |  | Where the end of the Joint is, in the world or, in Center space, relative to the Center Entity. The engine writes it. |
-| `prevTail` | 3 × number |  | Where the end of the Joint was one simulation step earlier, in the same space as Tail. The engine writes it. |
+| `dragForce` | number | `0.5` | Share of its motion the end of the Joint loses in every simulation step of at most 1/60 second: 0 keeps swinging, 1 has no momentum. |
+| `hitRadius` | number, in m |  | Radius around the end of the Joint that a VrmSpringCollider pushes away. The scale of the character does not change it. |
+| `tail` | 3 × number, in m |  | Where the end of the Joint is, in the world or, in Center space, relative to the Center Entity. The engine writes it. |
+| `prevTail` | 3 × number, in m |  | Where the end of the Joint was one simulation step earlier, in the same space as Tail. The engine writes it. |
 | `rest` | 4 × number |  | The local rotation the Joint returns to. The engine takes it from the Transform while it is all zeros, so set it to zeros to start over from the present pose. |

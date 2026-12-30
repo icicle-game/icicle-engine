@@ -557,7 +557,7 @@ public sealed class ExtractHotPathTests
             Assert.Equal(2, imgCalls);
             Assert.Equal(2, matCalls);
             Assert.Equal(2, bucketCalls);
-            Assert.Equal(2, sizeCalls);
+            Assert.Equal(4, sizeCalls);
         }
 
         // Frame 2: steady-state update (0 visibility flips -> 100% parallel write path).
@@ -577,7 +577,7 @@ public sealed class ExtractHotPathTests
             Assert.Equal(2, imgCalls);
             Assert.Equal(2, matCalls);
             Assert.Equal(2, bucketCalls);
-            Assert.Equal(2, sizeCalls);
+            Assert.Equal(4, sizeCalls);
         }
 
         // Frame 3: interleaved hide + show + despawn + spawn (exercises deterministic free-list replay).
@@ -621,7 +621,7 @@ public sealed class ExtractHotPathTests
             Assert.Equal(2, imgCalls);
             Assert.Equal(2, matCalls);
             Assert.Equal(2, bucketCalls);
-            Assert.Equal(2, sizeCalls);
+            Assert.Equal(4, sizeCalls);
         }
 
         // Frame 4: post-transition steady-state verification.
@@ -686,21 +686,9 @@ public sealed class ExtractHotPathTests
                     continue;
                 }
                 var sp = spCol.Get<Sprite>(r);
-                var data = new SpriteData
-                {
-                    Source = sp.Source == SpriteSource.Image ? "image" : "texture",
-                    Texture = sp.Texture,
-                    Image = sp.Image,
-                    Rect = [sp.Rect.X, sp.Rect.Y, sp.Rect.Z, sp.Rect.W],
-                    Color = [sp.Color.X, sp.Color.Y, sp.Color.Z, sp.Color.W],
-                    Size = [sp.Size.X, sp.Size.Y],
-                    Anchor = [sp.Anchor.X, sp.Anchor.Y],
-                    Flags = sp.Flags,
-                    Material = sp.Material,
-                };
                 var kBase = r * kStride;
                 var key = new SortKeyValue(ku[kBase + sortKeyHiOff], ku[kBase + sortKeyLoOff]);
-                refPool.Write(e, data, gf.Slice(r * gStride + gMatOff, 12), key);
+                refPool.Write(e, sp, gf.Slice(r * gStride + gMatOff, 12), key);
             }
         });
         refPool.Sort();

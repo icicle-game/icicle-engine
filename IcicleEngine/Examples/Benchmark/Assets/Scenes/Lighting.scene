@@ -26,7 +26,7 @@ normalBias = 0.2
 viewBias = 0.1
 bounceIntensity = 1.0
 relocationEnabled = true
-cascadeRadii = [0.0, 0.0, 0.0, 0.0]
+cascadeRadii = [0.0, 0.0, 0.0]
 debugProbeRadius = 0.15
 
 [[entities]]

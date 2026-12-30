@@ -376,6 +376,56 @@ public sealed class PhysicsRpcAndNavPluginTests
         Assert.Equal(1, store.PathSearches);
     }
 
+    [Theory]
+    [InlineData(NavAgentStatus.Idle)]
+    [InlineData(NavAgentStatus.Unreachable)]
+    public async Task ACharacterStopsOnceWhenItsAgentGivesUpAndThenBelongsToTheGame(NavAgentStatus status)
+    {
+        var (app, _) = await StartRpcAppAsync();
+        await using var _ = app;
+        var w = app.World;
+        var store = BakeFloor(w);
+        var agent = w.Spawn(
+            new Transform(new(-6f, 0.95f, 0f)),
+            new CharacterController { Radius = 0.35f, HalfHeight = 0.55f },
+            new NavAgent { Target = new(6f, 0f, 0f), Active = true });
+        for (var i = 0; i < 10; i++) app.Step(1.0 / 60.0);
+        Assert.Equal(4f, w.Get<CharacterMove>(agent).Velocity.X, 3);
+
+        if (status == NavAgentStatus.Idle) w.Set(agent, w.Get<NavAgent>(agent) with { Active = false });
+        else store.Mesh = null;
+        app.Step(1.0 / 60.0);
+        Assert.Equal(status, w.Get<NavAgentState>(agent).Status);
+        Assert.Equal(default, w.Get<CharacterMove>(agent).Velocity);
+
+        w.Set(agent, w.Get<CharacterMove>(agent) with { Velocity = new(0f, 0f, 2f) });
+        for (var i = 0; i < 10; i++) app.Step(1.0 / 60.0);
+        Assert.Equal(new(0f, 0f, 2f), w.Get<CharacterMove>(agent).Velocity);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAgentArrivesAtThePlaceOnTheNavMeshThatIsNearestToATargetOffIt(bool character)
+    {
+        var (app, _) = await StartRpcAppAsync();
+        await using var _ = app;
+        var w = app.World;
+        var store = BakeFloor(w);
+        var agent = w.Spawn(new Transform(new(6f, character ? 0.95f : 0f, 0f)), new NavAgent { Target = new(15f, 0f, 0f), Active = true });
+        if (character) w.Set(agent, new CharacterController { Radius = 0.35f, HalfHeight = 0.55f });
+
+        for (var i = 0; i < 120; i++) app.Step(1.0 / 60.0);
+
+        // The floor ends at 10, and the mesh a cell or less before that.
+        Assert.InRange(w.Get<Transform>(agent).Translation.X, 9f, 10f);
+        var state = w.Get<NavAgentState>(agent);
+        Assert.Equal(NavAgentStatus.Arrived, state.Status);
+        Assert.InRange(state.RemainingDistance, 0f, 0.25f);
+        if (character) Assert.Equal(default, w.Get<CharacterMove>(agent).Velocity);
+        Assert.Equal(1, store.PathSearches);
+    }
+
     [Fact]
     public async Task DespawnedMovingNavAgents_LeaveNoCachedPaths()
     {

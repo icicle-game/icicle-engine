@@ -416,6 +416,13 @@ public sealed class DndDockAndShellTests
         // Re-opening via panel.focus.inspector restores it
         Assert.True((await registry.RunAsync("panel.focus.inspector")).Ok);
         Assert.NotNull(DockModel.GroupOf(dock.Layout!, PanelIds.Inspector));
+
+        // The middle mouse button closes the tab under it.
+        FrameOnce();
+        var tab = tree.FindKey($"tab-{PanelIds.Inspector}")!;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 0, tab.X + 4.0, tab.Y + 4.0, Button: 1, Buttons: 4));
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 0, tab.X + 4.0, tab.Y + 4.0, Button: 1, Buttons: 0));
+        Assert.Null(DockModel.GroupOf(dock.Layout!, PanelIds.Inspector));
     }
 
     [Theory]

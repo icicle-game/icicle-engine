@@ -1128,9 +1128,12 @@ public sealed class DockView
                     if (_layout is not null) Change(DockModel.Activate(_layout, panel));
                 },
                 DuringDrag: true),
+            OnPointerDown = e =>
+            {
+                if (e.Button == 1) Close(panel);
+            },
             OnClick = e =>
             {
-                if (e.Button == 1) { Close(panel); return; }
                 if (e.ClickCount == 2) { Maximize(g.Id); return; }
                 if (_layout is not null) Change(DockModel.Activate(_layout, panel));
             },

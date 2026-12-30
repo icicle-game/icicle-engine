@@ -141,11 +141,12 @@ public sealed class RenderViews : IResource<RenderViews>
     public bool HasOverride(string window) => _overrides.ContainsKey(window);
 
     /// <summary>
-    /// Shows the window in another way, such as lighting only, or just the View of <paramref name="camera"/>;
+    /// Shows the window in another way, such as lighting only, or just the View of <paramref name="camera"/>, which only "main" has;
     /// <see cref="ViewMode.Lit"/> goes back to normal.
     /// </summary>
     public void SetMode(string window, ViewMode mode, Entity? camera = null)
     {
+        RequireCameras(window, camera);
         if (camera is { } c)
         {
             if (mode == ViewMode.Lit) _cameraModes.Remove(c);
@@ -166,11 +167,13 @@ public sealed class RenderViews : IResource<RenderViews>
     }
 
     /// <summary>
-    /// Draws the 3D picture of the window, or just that of <paramref name="camera"/>, smaller and scales it up; null goes back to
-    /// full size. When the GPU lacks the upscaler nothing happens, whereas <see cref="Upscale"/> throws.
+    /// Draws the 3D picture of the window, or just that of <paramref name="camera"/>, which only "main" has, smaller and scales it
+    /// up; null goes back to full size. Throws when the GPU has no such upscaler.
     /// </summary>
     public void SetUpscaling(string window, UpscalingSettings? settings, Entity? camera = null)
     {
+        RequireCameras(window, camera);
+        if (settings is not null && settings.Backend != "none") RequireUpscaler(settings.Backend);
         if (camera is { } c)
         {
             if (settings is null || settings.Backend == "none") _cameraUpscaling.Remove(c);
@@ -184,11 +187,10 @@ public sealed class RenderViews : IResource<RenderViews>
         Resolve();
     }
 
-    /// <summary>Like <see cref="SetUpscaling"/>, but throws when the GPU has no such upscaler.</summary>
-    public void Upscale(string window, UpscalingSettings? settings, Entity? camera = null)
+    private static void RequireCameras(string window, Entity? camera)
     {
-        if (settings is not null) RequireUpscaler(settings.Backend);
-        SetUpscaling(window, settings, camera);
+        if (camera is not null && window != "main")
+            throw new ArgumentException($"A camera cannot be named for Window \"{window}\": only main has Cameras.", nameof(camera));
     }
 
     public UpscalingSettings? UpscalingSetting(string window) =>
@@ -374,7 +376,6 @@ public sealed class RenderViews : IResource<RenderViews>
                     Order = 0,
                     Viewport = (0, 0, (int)tex.Width, (int)tex.Height),
                     ClearColor = [0f, 0f, 0f, 1f],
-                    Layers = 1u,
                     Projection = [.. ViewMath.Identity4x4],
                     Transform = [.. ViewMath.Identity3x4],
                 };
@@ -622,7 +623,6 @@ public static class RenderViewsPlugin
                         JsonValue.Create(v.Viewport.Height)),
                     ["mode"] = rv.ModeOf(v.Id).ToWireName(),
                     ["overridden"] = rv.IsOverridden(v.Id),
-                    ["layers"] = v.Layers,
                     ["transform"] = RenderJson.Floats(v.Transform),
                     ["projection"] = RenderJson.Floats(v.Projection),
                 };
@@ -775,7 +775,7 @@ public static class RenderViewsPlugin
                 rv.SetUpscaling(win, null, camera);
                 return new JsonObject();
             }
-            rv.Upscale(
+            rv.SetUpscaling(
                 win,
                 new UpscalingSettings(
                     backend,

@@ -13,10 +13,9 @@ public sealed class TileSprites(World world, float cellSize = 1f, Vector2 origin
     /// Draws the tiles in <paramref name="view"/> and removes those outside it, and returns how many blocks of 16 by 16 cells it
     /// built: 0 when nothing had to change.
     /// </summary>
-    /// <param name="texture">The texture to draw them with: <see cref="TileSet.TextureHandle"/>.</param>
-    public int Sync(TileMap map, TileSet tiles, TileArea view, uint texture) => SyncBlocks(map, tiles, view, texture);
+    public int Sync(TileMap map, TileSet tiles, TileArea view) => SyncBlocks(map, tiles, view);
 
-    protected override IEnumerable<Entity> Spawn(TileChunk chunk, TileSet set, uint texture)
+    protected override IEnumerable<Entity> Spawn(TileChunk chunk, TileSet set)
     {
         foreach (var (x, y, id) in chunk.Cells())
         {
@@ -24,7 +23,7 @@ public sealed class TileSprites(World world, float cellSize = 1f, Vector2 origin
             sprite.Size = new Vector2(CellSize);
             if (set.Tiles.TryGetValue(id, out var tile))
             {
-                sprite.Texture = texture;
+                sprite.Texture = set.TextureHandle;
                 sprite.Rect = tile.Rect;
             }
             else sprite.Color = new Vector4(1, 0, 1, 1);

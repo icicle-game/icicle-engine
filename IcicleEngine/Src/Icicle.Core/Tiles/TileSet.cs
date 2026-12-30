@@ -18,15 +18,16 @@ public sealed class TileSet
         "icicle.tileSet", AssetSuffixes.TileSet, new("Tile Set", "image", "texture"), Parse, static value => value.ToJson(),
         static (value, ctx) => value.TextureHandle = ctx.Load(value.Texture), static value => [value.Texture]);
 
-    /// <summary>The Asset handle of the texture; 0 when code made the Tile Set.</summary>
+    /// <summary>The Asset handle of the texture, which comes with a Tile Set that was loaded; code that makes one gives it.</summary>
     public uint TextureHandle { get; private set; }
     public string Texture { get; }
     public IReadOnlyDictionary<int, Tile> Tiles { get; }
 
-    public TileSet(string texture, IEnumerable<Tile> tiles)
+    public TileSet(string texture, IEnumerable<Tile> tiles, uint textureHandle = 0)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(texture);
         Texture = texture;
+        TextureHandle = textureHandle;
         var entries = new Dictionary<int, Tile>();
         foreach (var tile in tiles)
         {

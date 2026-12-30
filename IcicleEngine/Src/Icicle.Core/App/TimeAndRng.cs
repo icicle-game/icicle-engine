@@ -255,6 +255,4 @@ public static class Mulberry32
             return (t ^ (t >> 14)) / 4294967296.0;
         }
     }
-
-    public static double NextDouble(World world) => Xoshiro256StarStar.NextDouble(world);
 }

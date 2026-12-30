@@ -174,7 +174,7 @@ public sealed class PhysicsQueryAndDeterminismTests
             }
 
             // Launch a wrecking sphere driven by the World's seeded Rng!
-            var jitter = (float)(Mulberry32.NextDouble(w) - 0.5) * 0.4f;
+            var jitter = (float)(Xoshiro256StarStar.NextDouble(w) - 0.5) * 0.4f;
             var ball = w.Spawn(
                 CoreComponents.Transform.Init(("translation", Vec3(jitter, 1.0f, 5f))),
                 PhysicsComponents.RigidBody.Init(("kind", "dynamic")),

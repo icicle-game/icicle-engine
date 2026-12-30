@@ -735,6 +735,60 @@ public sealed class AudioRuntimeAndProtocolTests
         Assert.Equal(Enumerable.Repeat(1f, bus == "sfx" ? 2 : 3), fake.Updated.Select(static u => u.Update.Gain));
     }
 
+    private static async Task<(App App, FakeAudioBackend Voices, Entity Source)> PlayASource()
+    {
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 96_000) });
+        var fake = new FakeAudioBackend();
+        var app = App.Create(new AppOptions(
+            Plugins: [new PluginDefinition("test.files", register: [mem]), TransformPlugin.Instance, AudioPlugin.Instance, InspectionPlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+        var clip = app.Assets.Load("icicle.audio:a.wav");
+        await app.Assets.SettledAsync();
+        var source = app.World.Spawn(new AudioSource { Clip = clip, State = AudioPlayState.Playing });
+        app.Step(0.25);
+        app.Step(0.25);
+        return (app, fake, source);
+    }
+
+    [Theory]
+    [InlineData(AudioPlayState.Stopped, 0f)]
+    [InlineData(AudioPlayState.Paused, 0.5f)]
+    public async Task AStoppedSourceStartsOverAndAPausedOneGoesOnWhereItWas(AudioPlayState silent, float startsAt)
+    {
+        var (app, voices, source) = await PlayASource();
+        await using var _ = app;
+
+        app.World.Set(source, app.World.Get<AudioSource>(source) with { State = silent });
+        app.Step(0.25);
+        Assert.Single(voices.Stopped);
+        Assert.Equal(startsAt, app.World.Get<AudioSource>(source).Time, 4);
+
+        app.World.Set(source, app.World.Get<AudioSource>(source) with { State = AudioPlayState.Playing });
+        app.Step(0.25);
+        Assert.Equal([0f, startsAt], voices.Played.Select(static voice => voice.Params.Offset));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATimeWrittenWhileTheClipPlaysMovesTheSound(bool byProtocol)
+    {
+        var (app, voices, source) = await PlayASource();
+        await using var _ = app;
+
+        if (byProtocol)
+            await new ProtocolClient(app.Inspection.CreateHandler()).CallAsync("audio.play", new JsonObject { ["entity"] = source.Raw, ["offset"] = 1.25 });
+        else
+            app.World.Set(source, app.World.Get<AudioSource>(source) with { Time = 1.25f });
+        app.Step(0.25);
+        app.Step(0.25);
+
+        Assert.Single(voices.Stopped);
+        Assert.Equal([0f, 1.25f], voices.Played.Select(static voice => voice.Params.Offset));
+        Assert.Equal(1.75f, app.World.Get<AudioSource>(source).Time, 4);
+    }
+
     [Fact]
     public async Task AVoiceThatPlaysOnAsItIsNeedsNoUpdate()
     {

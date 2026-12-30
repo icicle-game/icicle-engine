@@ -16,11 +16,13 @@ public partial struct TwoBoneIk
     public Entity EndJoint;
     /// <summary>The Entity whose position EndJoint reaches for. Without one, TargetPos is used.</summary>
     public Entity TargetEntity;
-    /// <summary>World position in meters that EndJoint reaches for when there is no TargetEntity.</summary>
+    /// <summary>World position that EndJoint reaches for when there is no TargetEntity.</summary>
+    [IcicleField(Unit = "m")]
     public Vector3 TargetPos;
     /// <summary>The Entity toward which MidJoint bends. Without one, PolePos is used.</summary>
     public Entity PoleEntity;
-    /// <summary>World position in meters toward which MidJoint bends when there is no PoleEntity. It is a point, not a direction.</summary>
+    /// <summary>World position toward which MidJoint bends when there is no PoleEntity. It is a point, not a direction.</summary>
+    [IcicleField(Unit = "m")]
     public Vector3 PolePos = new(0f, 0f, 1f);
 
     /// <summary>How far the Joints turn from their animated pose to the solved one: 0 leaves the pose, 1 reaches the target.</summary>
@@ -44,15 +46,16 @@ public partial struct FabrikIk
 
     /// <summary>The Entity whose position EndJoint reaches for. Without one, TargetPos is used.</summary>
     public Entity TargetEntity;
-    /// <summary>World position in meters that EndJoint reaches for when there is no TargetEntity.</summary>
+    /// <summary>World position that EndJoint reaches for when there is no TargetEntity.</summary>
+    [IcicleField(Unit = "m")]
     public Vector3 TargetPos;
 
     /// <summary>The most passes the solver makes in a Step; more bring a long chain closer to the target. It stops earlier within Tolerance.</summary>
     [IcicleField(Min = 1, Max = 32)]
     public uint Iterations = 10u;
 
-    /// <summary>Distance from the target in meters at which the solver stops.</summary>
-    [IcicleField(Min = 0.0001, Max = 1)]
+    /// <summary>Distance from the target at which the solver stops.</summary>
+    [IcicleField(Min = 0.0001, Max = 1, Unit = "m")]
     public float Tolerance = 0.001f;
 
     /// <summary>How far the Joints turn from their animated pose to the solved one: 0 leaves the pose, 1 reaches the target.</summary>

@@ -30,7 +30,7 @@ public static class Path2dPlugin
                 "icicle.sprite.cull",
                 "icicle.transparent2d"),
             RegistryOverrides.Order(RenderFeatureEntry.RegistryKind, "icicle.tonemap", new Anchors(After: ["icicle.transparent2d"])),
-            RegistryOverrides.Order(SystemDefinition.Kind, "icicle.sprite.extract", new Anchors(After: ["icicle.residency.sync"])),
+            RegistryOverrides.Order(SystemDefinition.Kind, "icicle.sprite.extract", new Anchors(After: ["icicle.residency.sync", "icicle.render.targets"])),
         ],
         start: static async (ctx, _, _) =>
         {

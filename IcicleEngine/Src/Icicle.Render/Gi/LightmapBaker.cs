@@ -45,7 +45,7 @@ public sealed record LightmapBakeInstance
 /// <summary>A box in the Scene where the bake is finer.</summary>
 /// <param name="Bounds">Its least X, Y and Z, then its greatest, in meters.</param>
 /// <param name="TexelScale">How many times finer lightmaps are in it, from 0.1; where boxes overlap the greatest counts.</param>
-/// <param name="ProbeSpacing">Meters between light probes, from 0.25, and 0 for no wish; the smallest of all boxes holds for every probe.</param>
+/// <param name="ProbeSpacing">Meters between light probes, from 0.25, and 0 for that of the settings; where boxes that name one overlap the smallest counts.</param>
 public sealed record LightmapImportanceRegion(float[] Bounds, float TexelScale, float ProbeSpacing);
 
 /// <summary>How fine a bake is, and how long it takes.</summary>
@@ -55,11 +55,11 @@ public sealed record LightmapBakeSettings
     public float TexelsPerUnit { get; init; } = 4f;
     /// <summary>Rays that each texel of a lightmap sends out, from 1 to 512; a light probe sends 8 to 32 of them.</summary>
     public int Samples { get; init; } = 32;
-    /// <summary>How often light is reflected on its way to a lightmap, from 0 to 6; light probes always take it once.</summary>
+    /// <summary>How often light is reflected on its way to a lightmap or a light probe, from 0 to 6.</summary>
     public int Bounces { get; init; } = 2;
     public bool BakeDirect { get; init; }
     public float ProbeSpacing { get; init; } = 2f;
-    /// <summary>Limit on the volumetric grid, clamped to 8 through 65536 probes per bake.</summary>
+    /// <summary>The most light probes a grid can have, from 8 to 65536; a grid that would need more has them further apart.</summary>
     public int ProbeBudget { get; init; } = LightmapBaker.MaxProbes;
     public float MaxRange { get; init; } = LightmapUv.DefaultRgbMMax;
     public bool Denoise { get; init; } = true;
@@ -91,7 +91,13 @@ public readonly record struct LightmapAllocation(
     int WidthPx,
     int HeightPx);
 
-public sealed record BakedLightmapAtlas(int Size, float[] Linear, byte[] Rgbm, BakedTexture Texture);
+/// <summary>One baked lightmap.</summary>
+/// <param name="Size">Texels along each side.</param>
+/// <param name="Linear">The light as red, green and blue for each texel.</param>
+/// <param name="Rgbm">The same as four bytes for each texel: a color, and in alpha the part of <paramref name="MaxRange"/> it is multiplied by.</param>
+/// <param name="Texture">The Texture that shows it.</param>
+/// <param name="MaxRange">The brightest light its bytes can hold.</param>
+public sealed record BakedLightmapAtlas(int Size, float[] Linear, byte[] Rgbm, BakedTexture Texture, float MaxRange);
 
 /// <summary>Uniform 3D volumetric irradiance probe grid (<c>E / pi</c> linear RGB per probe).</summary>
 /// <param name="Origin">The place of the first probe in the world.</param>
@@ -117,12 +123,12 @@ public sealed record LightmapBakeStats(
 /// <summary>What a bake computed.</summary>
 /// <param name="Atlases">The lightmaps.</param>
 /// <param name="Allocations">Where in the lightmaps each instance is, by its <see cref="LightmapBakeInstance.Id"/>.</param>
-/// <param name="Probes">The light probes; null when there was no mesh.</param>
+/// <param name="Probes">The light probes, for <see cref="LightmapBaker.SampleProbes"/>: a grid for each box that asks for a distance of its own, the closest first, and last the one around all. Empty when there was no mesh.</param>
 /// <param name="Stats">How large it all became.</param>
 public sealed record LightmapBakeResult(
     IReadOnlyList<BakedLightmapAtlas> Atlases,
     IReadOnlyDictionary<ulong, LightmapAllocation> Allocations,
-    LightmapProbeGrid? Probes,
+    IReadOnlyList<LightmapProbeGrid> Probes,
     LightmapBakeStats Stats);
 
 public readonly record struct ProbeSample(
@@ -670,6 +676,19 @@ public static class LightmapBaker
         return (1.0 + sign * nx * nx * a, sign * b, -sign * nx, b, sign + ny * ny * a, -ny);
     }
 
+    /// <summary>A direction off a surface that reflects evenly: ray <paramref name="si"/> of <paramref name="rayCount"/>, each in its own slice of the circle.</summary>
+    private static (double X, double Y, double Z) ScatterDirection(double nx, double ny, double nz, uint seed, int si, int rayCount)
+    {
+        var r1 = (si + PcgHash(seed)) / rayCount;
+        var r2 = PcgHash(seed ^ 0x9e3779b9u);
+        var phi = TwoPi * r1;
+        var sinTheta = Math.Sqrt(Math.Max(0.0, r2));
+        var cosTheta = Math.Sqrt(Math.Max(0.0, 1.0 - r2));
+        double lx = Math.Cos(phi) * sinTheta, ly = Math.Sin(phi) * sinTheta, lz = cosTheta;
+        var (tx, ty, tz, bx, by, bz) = OrthonormalBasis(nx, ny, nz);
+        return (tx * lx + bx * ly + nx * lz, ty * lx + by * ly + ny * lz, tz * lx + bz * ly + nz * lz);
+    }
+
     private static (double R, double G, double B) EvalHemisphereSky(
         double dy,
         (float R, float G, float B) sky,
@@ -798,8 +817,19 @@ public static class LightmapBaker
         }
     }
 
-    /// <summary>Trilinearly samples a baked 3D <see cref="LightmapProbeGrid"/> at <paramref name="worldPos"/>.</summary>
-    public static ProbeSample SampleProbeGrid(LightmapProbeGrid grid, (float X, float Y, float Z) worldPos)
+    /// <summary>The light at <paramref name="worldPos"/> between the probes of the first grid it lies in, or else that at the edge of the last grid.</summary>
+    public static ProbeSample SampleProbes(IReadOnlyList<LightmapProbeGrid> grids, (float X, float Y, float Z) worldPos)
+    {
+        ProbeSample sample = default;
+        foreach (var grid in grids)
+        {
+            sample = SampleProbeGrid(grid, worldPos);
+            if (sample.InsideBounds) break;
+        }
+        return sample;
+    }
+
+    private static ProbeSample SampleProbeGrid(LightmapProbeGrid grid, (float X, float Y, float Z) worldPos)
     {
         var (dx, dy, dz) = grid.Dims;
         var (ox, oy, oz) = grid.Origin;
@@ -1167,6 +1197,63 @@ public static class LightmapBaker
             return (dr, dg, db);
         }
 
+        // Adds the light that arrives along a ray: what the sky sends, or what the surface it meets reflects, up to `bounces` surfaces far.
+        void FollowRay(
+            double ox, double oy, double oz, double dx, double dy, double dz,
+            uint seedA, int seedB, int si, int rayCount, int[] stack, ref RayHit hit, ref double accR, ref double accG, ref double accB)
+        {
+            double thrR = 1, thrG = 1, thrB = 1;
+            for (var b = 1; ; b++)
+            {
+                if (!TraceBvh(rayTris, rayCastShadow, nodes, order, ox, oy, oz, dx, dy, dz, 1e6, false, -1, stack, ref hit))
+                {
+                    var sky = EvalHemisphereSky(dy, input.SkyColor, input.GroundColor);
+                    accR += thrR * sky.R; accG += thrG * sky.G; accB += thrB * sky.B;
+                    return;
+                }
+
+                ref readonly var hTri = ref allTrisArr[hit.TriIndex];
+                double hx = ox + dx * hit.T, hy = oy + dy * hit.T, hz = oz + dz * hit.T;
+                double hu = hit.U, hv = hit.V;
+                var w0 = 1.0 - hu - hv;
+                double hnx = hTri.N0x * w0 + hTri.N1x * hu + hTri.N2x * hv;
+                double hny = hTri.N0y * w0 + hTri.N1y * hu + hTri.N2y * hv;
+                double hnz = hTri.N0z * w0 + hTri.N1z * hu + hTri.N2z * hv;
+                var nLen = Math.Sqrt(hnx * hnx + hny * hny + hnz * hnz);
+                if (nLen > 1e-6) { hnx /= nLen; hny /= nLen; hnz /= nLen; }
+                else { hnx = hTri.Fnx; hny = hTri.Fny; hnz = hTri.Fnz; }
+                if (hnx * dx + hny * dy + hnz * dz > 0.0) { hnx = -hnx; hny = -hny; hnz = -hnz; }
+
+                // Emissive illumination is sampled via NEE at each vertex to avoid double-counting.
+                ref readonly var hMat = ref materialsArr[hTri.MaterialIndex];
+                if (!hMat.HasAlbedo) return;
+                var (ar, ag, ab) = EvalTriangleAlbedo(in hTri, in hMat, w0, hu, hv);
+                if (ar > 0.0 || ag > 0.0 || ab > 0.0)
+                {
+                    var dir = EvalDirect(hx, hy, hz, hnx, hny, hnz, bounced: true, stack, ref hit);
+                    if (emissiveTris.Length > 0)
+                    {
+                        var nee = SampleEmissiveNee(
+                            hx, hy, hz, hnx, hny, hnz,
+                            isProbe: false,
+                            seed: HashSeed(seedA, seedB, si, b + 100),
+                            stratum: -1,
+                            strataCount: 1,
+                            stack, ref hit);
+                        dir = (dir.R + nee.R, dir.G + nee.G, dir.B + nee.B);
+                    }
+                    accR += thrR * ar * dir.R;
+                    accG += thrG * ag * dir.G;
+                    accB += thrB * ab * dir.B;
+                }
+
+                thrR *= ar; thrG *= ag; thrB *= ab;
+                if (b == bounces || thrR + thrG + thrB < 1e-4) return;
+                (dx, dy, dz) = ScatterDirection(hnx, hny, hnz, HashSeed(seedA, seedB, si, b + 1), si, rayCount);
+                ox = hx + hnx * 2e-3; oy = hy + hny * 2e-3; oz = hz + hnz * 2e-3;
+            }
+        }
+
         (double R, double G, double B) EvalIndirect(
             double px, double py, double pz, double nx, double ny, double nz,
             uint seedA, int seedB, int rayCount, int[] stack, ref RayHit hit)
@@ -1204,72 +1291,8 @@ public static class LightmapBaker
                         stack, ref hit);
                     accR += er; accG += eg; accB += eb;
                 }
-                double curPx = px, curPy = py, curPz = pz;
-                double curNx = nx, curNy = ny, curNz = nz;
-                double thrR = 1, thrG = 1, thrB = 1;
-                for (var b = 0; b < bounces; b++)
-                {
-                    var seed = HashSeed(seedA, seedB, si, b + 1);
-                    var r1 = (si + PcgHash(seed)) / rayCount;
-                    var r2 = PcgHash(seed ^ 0x9e3779b9u);
-                    var phi = TwoPi * r1;
-                    var sinTheta = Math.Sqrt(Math.Max(0.0, r2));
-                    var cosTheta = Math.Sqrt(Math.Max(0.0, 1.0 - r2));
-                    double lx = Math.Cos(phi) * sinTheta, ly = Math.Sin(phi) * sinTheta, lz = cosTheta;
-
-                    var (tx, ty, tz, bx, by, bz) = OrthonormalBasis(curNx, curNy, curNz);
-                    double dx = tx * lx + bx * ly + curNx * lz;
-                    double dy = ty * lx + by * ly + curNy * lz;
-                    double dz = tz * lx + bz * ly + curNz * lz;
-                    double ox = curPx + curNx * 2e-3, oy = curPy + curNy * 2e-3, oz = curPz + curNz * 2e-3;
-
-                    if (!TraceBvh(rayTris, rayCastShadow, nodes, order, ox, oy, oz, dx, dy, dz, 1e6, false, -1, stack, ref hit))
-                    {
-                        var sky = EvalHemisphereSky(dy, input.SkyColor, input.GroundColor);
-                        accR += thrR * sky.R; accG += thrG * sky.G; accB += thrB * sky.B;
-                        break;
-                    }
-
-                    ref readonly var hTri = ref allTrisArr[hit.TriIndex];
-                    double hx = ox + dx * hit.T, hy = oy + dy * hit.T, hz = oz + dz * hit.T;
-                    double hu = hit.U, hv = hit.V;
-                    var w0 = 1.0 - hu - hv;
-                    double hnx = hTri.N0x * w0 + hTri.N1x * hu + hTri.N2x * hv;
-                    double hny = hTri.N0y * w0 + hTri.N1y * hu + hTri.N2y * hv;
-                    double hnz = hTri.N0z * w0 + hTri.N1z * hu + hTri.N2z * hv;
-                    var nLen = Math.Sqrt(hnx * hnx + hny * hny + hnz * hnz);
-                    if (nLen > 1e-6) { hnx /= nLen; hny /= nLen; hnz /= nLen; }
-                    else { hnx = hTri.Fnx; hny = hTri.Fny; hnz = hTri.Fnz; }
-                    if (hnx * dx + hny * dy + hnz * dz > 0.0) { hnx = -hnx; hny = -hny; hnz = -hnz; }
-
-                    // Emissive illumination is sampled via NEE at each vertex to avoid double-counting.
-                    ref readonly var hMat = ref materialsArr[hTri.MaterialIndex];
-                    if (!hMat.HasAlbedo) break;
-                    var (ar, ag, ab) = EvalTriangleAlbedo(in hTri, in hMat, w0, hu, hv);
-                    if (ar > 0.0 || ag > 0.0 || ab > 0.0)
-                    {
-                        var dir = EvalDirect(hx, hy, hz, hnx, hny, hnz, bounced: true, stack, ref hit);
-                        if (emissiveTris.Length > 0)
-                        {
-                            var nee = SampleEmissiveNee(
-                                hx, hy, hz, hnx, hny, hnz,
-                                isProbe: false,
-                                seed: HashSeed(seedA, seedB, si, b + 101),
-                                stratum: -1,
-                                strataCount: 1,
-                                stack, ref hit);
-                            dir = (dir.R + nee.R, dir.G + nee.G, dir.B + nee.B);
-                        }
-                        accR += thrR * ar * dir.R;
-                        accG += thrG * ag * dir.G;
-                        accB += thrB * ab * dir.B;
-                    }
-
-                    thrR *= ar; thrG *= ag; thrB *= ab;
-                    if (thrR + thrG + thrB < 1e-4) break;
-                    curPx = hx; curPy = hy; curPz = hz;
-                    curNx = hnx; curNy = hny; curNz = hnz;
-                }
+                var (dx, dy, dz) = ScatterDirection(nx, ny, nz, HashSeed(seedA, seedB, si, 1), si, rayCount);
+                FollowRay(px + nx * 2e-3, py + ny * 2e-3, pz + nz * 2e-3, dx, dy, dz, seedA, seedB, si, rayCount, stack, ref hit, ref accR, ref accG, ref accB);
             }
             var inv = 1.0 / rayCount;
             return (accR * inv, accG * inv, accB * inv);
@@ -1442,35 +1465,12 @@ public static class LightmapBaker
             var rgbm = texture.Width == atlasSize && texture.Height == atlasSize
                 ? texture.Levels[0]
                 : LightmapUv.EncodeLinearAtlasToRgbm(wa.Linear, atlasSize, atlasSize, maxRange);
-            atlases[i] = new BakedLightmapAtlas(atlasSize, wa.Linear, rgbm, texture);
+            atlases[i] = new BakedLightmapAtlas(atlasSize, wa.Linear, rgbm, texture, maxRange);
         }
 
-        // Build 3D volumetric probe grid.
-        LightmapProbeGrid? probes = null;
-        double pMinX = double.PositiveInfinity, pMinY = double.PositiveInfinity, pMinZ = double.PositiveInfinity;
-        double pMaxX = double.NegativeInfinity, pMaxY = double.NegativeInfinity, pMaxZ = double.NegativeInfinity;
-        var spacingTarget = Math.Max(0.25, s.ProbeSpacing > 0f ? s.ProbeSpacing : 2.0);
-
-        if (input.ImportanceVolumes.Count > 0)
-        {
-            var minOverride = double.PositiveInfinity;
-            foreach (var iv in input.ImportanceVolumes)
-            {
-                var b = iv.Bounds;
-                if (b[0] < pMinX) pMinX = b[0]; if (b[1] < pMinY) pMinY = b[1]; if (b[2] < pMinZ) pMinZ = b[2];
-                if (b[3] > pMaxX) pMaxX = b[3]; if (b[4] > pMaxY) pMaxY = b[4]; if (b[5] > pMaxZ) pMaxZ = b[5];
-                if (iv.ProbeSpacing > 0f && iv.ProbeSpacing < minOverride) minOverride = iv.ProbeSpacing;
-            }
-            if (double.IsFinite(minOverride)) spacingTarget = Math.Max(0.25, minOverride);
-        }
-        else if (double.IsFinite(sceneMinX))
-        {
-            pMinX = sceneMinX - 0.5; pMinY = sceneMinY - 0.5; pMinZ = sceneMinZ - 0.5;
-            pMaxX = sceneMaxX + 0.5; pMaxY = sceneMaxY + 0.5; pMaxZ = sceneMaxZ + 0.5;
-        }
-
-        var probeCount = 0;
-        if (double.IsFinite(pMinX) && allTris.Count > 0)
+        // Light probes: a grid for each box that names a distance, the closest first, and last one around them all.
+        var probes = new List<LightmapProbeGrid>();
+        void BakeProbes(double pMinX, double pMinY, double pMinZ, double pMaxX, double pMaxY, double pMaxZ, double spacingTarget)
         {
             double extX = Math.Max(0.1, pMaxX - pMinX), extY = Math.Max(0.1, pMaxY - pMinY), extZ = Math.Max(0.1, pMaxZ - pMinZ);
             int budget = Math.Clamp(s.ProbeBudget, 8, 65536);
@@ -1486,7 +1486,7 @@ public static class LightmapBaker
                 else break;
             }
             double sx = extX / Math.Max(1, nx - 1), sy = extY / Math.Max(1, ny - 1), sz = extZ / Math.Max(1, nz - 1);
-            probeCount = nx * ny * nz;
+            var probeCount = nx * ny * nz;
             var data = new float[probeCount * 3];
             var probeRays = Math.Clamp(samples, 8, 32);
             var goldenAngle = Math.PI * (3.0 - Math.Sqrt(5.0));
@@ -1519,52 +1519,48 @@ public static class LightmapBaker
                     var rad = Math.Sqrt(Math.Max(0.0, 1.0 - dy * dy));
                     var phi = goldenAngle * r;
                     double dx = Math.Cos(phi) * rad, dz = Math.Sin(phi) * rad;
-                    if (!TraceBvh(rayTris, rayCastShadow, nodes, order, px, py, pz, dx, dy, dz, 1e6, false, -1, localStack, ref localHit))
+                    if (bounces == 0)
                     {
                         var sky = EvalHemisphereSky(dy, input.SkyColor, input.GroundColor);
                         sr += sky.R; sg += sky.G; sb += sky.B;
                         continue;
                     }
-                    ref readonly var hTri = ref allTrisArr[localHit.TriIndex];
-                    double hx = px + dx * localHit.T, hy = py + dy * localHit.T, hz = pz + dz * localHit.T;
-                    double hu = localHit.U, hv = localHit.V, w0 = 1.0 - hu - hv;
-                    double hnx = hTri.N0x * w0 + hTri.N1x * hu + hTri.N2x * hv;
-                    double hny = hTri.N0y * w0 + hTri.N1y * hu + hTri.N2y * hv;
-                    double hnz = hTri.N0z * w0 + hTri.N1z * hu + hTri.N2z * hv;
-                    var nLen = Math.Sqrt(hnx * hnx + hny * hny + hnz * hnz);
-                    if (nLen > 1e-6) { hnx /= nLen; hny /= nLen; hnz /= nLen; }
-                    else { hnx = hTri.Fnx; hny = hTri.Fny; hnz = hTri.Fnz; }
-                    if (hnx * dx + hny * dy + hnz * dz > 0.0) { hnx = -hnx; hny = -hny; hnz = -hnz; }
-                    ref readonly var hMat = ref materialsArr[hTri.MaterialIndex];
-                    if (hMat.HasAlbedo)
-                    {
-                        var (ar, ag, ab) = EvalTriangleAlbedo(in hTri, in hMat, w0, hu, hv);
-                        if (ar > 0.0 || ag > 0.0 || ab > 0.0)
-                        {
-                            var dir = EvalDirect(hx, hy, hz, hnx, hny, hnz, bounced: true, localStack, ref localHit);
-                            if (emissiveTris.Length > 0 && bounces > 0)
-                            {
-                                var nee = SampleEmissiveNee(
-                                    hx, hy, hz, hnx, hny, hnz,
-                                    isProbe: false,
-                                    seed: HashSeed(0x517cc1b7u, pi, r, 101),
-                                    stratum: -1,
-                                    strataCount: 1,
-                                    localStack, ref localHit);
-                                dir = (dir.R + nee.R, dir.G + nee.G, dir.B + nee.B);
-                            }
-                            sr += ar * dir.R;
-                            sg += ag * dir.G;
-                            sb += ab * dir.B;
-                        }
-                    }
+                    FollowRay(px, py, pz, dx, dy, dz, 0x517cc1b7u, pi, r, probeRays, localStack, ref localHit, ref sr, ref sg, ref sb);
                 }
                 var off = pi * 3;
                 data[off] = (float)Math.Clamp(sr / probeRays, 0.0, maxRange);
                 data[off + 1] = (float)Math.Clamp(sg / probeRays, 0.0, maxRange);
                 data[off + 2] = (float)Math.Clamp(sb / probeRays, 0.0, maxRange);
             });
-            probes = new LightmapProbeGrid(((float)pMinX, (float)pMinY, (float)pMinZ), ((float)sx, (float)sy, (float)sz), (nx, ny, nz), data);
+            probes.Add(new LightmapProbeGrid(((float)pMinX, (float)pMinY, (float)pMinZ), ((float)sx, (float)sy, (float)sz), (nx, ny, nz), data));
+        }
+
+        if (allTris.Count > 0)
+        {
+            var spacing = Math.Max(0.25, s.ProbeSpacing > 0f ? s.ProbeSpacing : 2.0);
+            if (input.ImportanceVolumes.Count == 0)
+            {
+                BakeProbes(sceneMinX - 0.5, sceneMinY - 0.5, sceneMinZ - 0.5, sceneMaxX + 0.5, sceneMaxY + 0.5, sceneMaxZ + 0.5, spacing);
+            }
+            else
+            {
+                static bool Holds(float[] outer, float[] inner) =>
+                    Enumerable.Range(0, 3).All(axis => outer[axis] <= inner[axis] && outer[axis + 3] >= inner[axis + 3]);
+                var own = new List<LightmapImportanceRegion>();
+                foreach (var region in input.ImportanceVolumes.Where(static region => region.ProbeSpacing > 0f).OrderBy(static region => region.ProbeSpacing))
+                {
+                    // Inside a box with closer probes its own would never be looked at.
+                    if (!own.Exists(closer => Holds(closer.Bounds, region.Bounds))) own.Add(region);
+                }
+                foreach (var region in own)
+                    BakeProbes(region.Bounds[0], region.Bounds[1], region.Bounds[2], region.Bounds[3], region.Bounds[4], region.Bounds[5], Math.Max(0.25, region.ProbeSpacing));
+                float[] all =
+                [
+                    .. Enumerable.Range(0, 3).Select(axis => input.ImportanceVolumes.Min(region => region.Bounds[axis])),
+                    .. Enumerable.Range(3, 3).Select(axis => input.ImportanceVolumes.Max(region => region.Bounds[axis])),
+                ];
+                if (own.Count == 0 || !Holds(own[^1].Bounds, all)) BakeProbes(all[0], all[1], all[2], all[3], all[4], all[5], spacing);
+            }
         }
 
         return new LightmapBakeResult(
@@ -1575,7 +1571,7 @@ public static class LightmapBaker
                 atlases.Length,
                 atlasSize,
                 allocations.Count,
-                probeCount,
+                probes.Sum(static grid => grid.Irradiance.Length / 3),
                 allTris.Count,
                 irrCount,
                 irrCount > 0 ? irrSum / irrCount : 0.0,

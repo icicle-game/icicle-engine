@@ -63,7 +63,7 @@ internal sealed partial class Station
             Settings = new() { Samples = 32, ProbeBudget = 17000, Bounces = 1 },
             Lights = [SceneLight.Directional(new(-.822f,.429f,.371f), new(12.25f,8.2f,4.46f))],
             SkyColor = (.47f,.62f,.85f), GroundColor = (.14f,.17f,.18f),
-        }).Probes!;
+        }).Probes[0];
     }
 }
 

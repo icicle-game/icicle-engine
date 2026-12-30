@@ -8,7 +8,6 @@ public abstract class TileEntities : IDisposable
     private sealed record Block(TileChunk Source, IReadOnlyList<Entity> Entities);
     private readonly Dictionary<TileChunkKey, Block> _live = [];
     private TileSet? _set;
-    private uint _texture;
     private bool _disposed;
     protected World World { get; }
     protected float CellSize { get; }
@@ -24,12 +23,12 @@ public abstract class TileEntities : IDisposable
     public IReadOnlyList<Entity> Entities(TileChunkKey key) =>
         _live.TryGetValue(key, out var block) ? block.Entities : Array.Empty<Entity>();
 
-    protected abstract IEnumerable<Entity> Spawn(TileChunk chunk, TileSet set, uint texture);
+    protected abstract IEnumerable<Entity> Spawn(TileChunk chunk, TileSet set);
 
     protected ComponentInit At(float x, float y) =>
         CoreComponents.Transform.Init(new Transform { Translation = new(Origin + new Vector2(x, y) * CellSize, 0) });
 
-    protected int SyncBlocks(TileMap map, TileSet set, TileArea area, uint texture)
+    protected int SyncBlocks(TileMap map, TileSet set, TileArea area)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var exiting = new HashSet<TileChunkKey>(_live.Keys);
@@ -38,7 +37,7 @@ public abstract class TileEntities : IDisposable
         {
             foreach (var chunk in map.Visible(area))
             {
-                if (set == _set && texture == _texture && _live.TryGetValue(chunk.Key, out var current)
+                if (set == _set && _live.TryGetValue(chunk.Key, out var current)
                     && current.Source == chunk && current.Entities.All(World.Alive))
                 {
                     exiting.Remove(chunk.Key);
@@ -46,7 +45,7 @@ public abstract class TileEntities : IDisposable
                 }
                 var entities = new List<Entity>();
                 changed.Add(chunk.Key, new Block(chunk, entities.AsReadOnly()));
-                foreach (var e in Spawn(chunk, set, texture)) entities.Add(e);
+                foreach (var e in Spawn(chunk, set)) entities.Add(e);
             }
         }
         catch
@@ -57,7 +56,7 @@ public abstract class TileEntities : IDisposable
         foreach (var key in exiting)
             if (_live.Remove(key, out var previous)) Release(previous);
         foreach (var (key, block) in changed) _live.Add(key, block);
-        (_set, _texture) = (set, texture);
+        _set = set;
         return changed.Count;
     }
 

@@ -54,8 +54,8 @@ Light that bounces between surfaces around the Camera, computed while the Game r
 | `viewBias` | number, 0 to 2 | `0.1` | How far toward the Camera a point looks the probes up, as a share of their spacing; it adds to NormalBias. |
 | `bounceIntensity` | number, 0 to 2 | `1` | Multiplies the light of every bounce after the first; 0 leaves one bounce. |
 | `relocationEnabled` | true or false | `true` | Moves probes out of walls and away from surfaces. Off, probes inside walls are left out instead. |
-| `cascadeRadii` | 4 × number |  | How far each cascade reaches from its middle, in meters, the finest first. 0 keeps the value of Preset, and values past its number of cascades do nothing. |
-| `debugProbeRadius` | number, 0.01 to 2 | `0.15` | Radius in meters of the spheres that stand for probes in the View Mode giProbes. |
+| `cascadeRadii` | 3 × number, in m |  | How far each cascade reaches from its middle, the finest first. 0 keeps the value of Preset. The lower presets have fewer cascades and use the first ones. |
+| `debugProbeRadius` | number, 0.01 to 2, in m | `0.15` | Radius of the spheres that stand for probes in the View Mode giProbes. |
 
 #### icicle.InputActions
 
@@ -74,13 +74,13 @@ How lightmaps and Light Probes are baked, and how what was baked shows.
 | `enabled` | whole number, 0 to 1 | `1` | Shows baked light. Off, what was baked is kept but not used. |
 | `mode` | `baked`, `hybrid`, `realtime` |  | How baked light and real-time GI go together. |
 | `bakeDirect` | whole number, 0 to 1 |  | Bakes the direct light of all lights too. Such surfaces then get no direct light while the Game runs, so nothing that moves casts a shadow on them. |
-| `bounces` | whole number, 0 to 6 | `2` | How many times a bake follows light from surface to surface. 0 gives the light of the sky with nothing in its way, and that of glowing surfaces. |
+| `bounces` | whole number, 0 to 6 | `2` | How many times a bake follows light from surface to surface, for lightmaps and Light Probes alike. 0 gives the light of the sky with nothing in its way, and that of glowing surfaces. |
 | `samples` | whole number, 1 to 512 | `32` | Rays per texel in a bake: more take longer and leave less noise. |
 | `texelsPerUnit` | number, 0.25 to 64 | `4` | Texels per meter of surface in a bake. One Entity gets at most a whole atlas. |
 | `atlasSize` | whole number, 16 to 2048 | `256` | Texels along each side of an atlas; a bake makes as many atlases as it needs. |
 | `intensity` | number, 0 to 16 | `1` | Multiplies all baked light, without a new bake. |
-| `probeSpacing` | number, 0.25 to 64 | `2` | Meters between the baked Light Probes, which light what has no lightmap. A Lightmap Importance Volume can ask for another distance. |
-| `maxRange` | number, 1 to 64 | `16` | The brightest light a bake keeps; what is brighter is cut off. Lightmaps are drawn as if this were 16, so any other value makes them too bright or too dark. |
+| `probeSpacing` | number, 0.25 to 64, in m | `2` | Distance between the baked Light Probes, which light what has no lightmap. A Lightmap Importance Volume can ask for another one. |
+| `maxRange` | number, 1 to 64 | `16` | The brightest light a bake keeps; what is brighter is cut off. A larger value keeps bright spots and shows dark places in coarser steps. |
 
 #### icicle.LightmapRuntime
 
@@ -188,7 +188,7 @@ The acceleration that pulls dynamic bodies and characters everywhere.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `value` | 3 × number | `[0, -9.81, 0]` | Meters per second squared along the axes of the world. Characters feel only the Y of it. |
+| `value` | 3 × number, in m/s² | `[0, -9.81, 0]` | Acceleration along the axes of the world. Characters feel only the Y of it. |
 
 #### icicle.PhysicsBackend
 

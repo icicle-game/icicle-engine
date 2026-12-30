@@ -21,13 +21,6 @@ public enum AnimationStateKind
     Blend2D,
 }
 
-public enum AnimationStateMode
-{
-    Loop,
-    Once,
-    Clamp,
-}
-
 public enum AnimationConditionOp
 {
     Eq,
@@ -78,19 +71,17 @@ public static class AnimationGraphWireNames
         _ => throw new FormatException($"\"{path}\" has unknown parameter type \"{text}\"."),
     };
 
-    public static string ToWireName(this AnimationStateMode mode) => mode switch
+    public static string ToWireName(this AnimationWrap mode) => mode switch
     {
-        AnimationStateMode.Loop => "loop",
-        AnimationStateMode.Once => "once",
-        AnimationStateMode.Clamp => "clamp",
+        AnimationWrap.Loop => "loop",
+        AnimationWrap.Once => "once",
         _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, null),
     };
 
-    public static AnimationStateMode ParseStateMode(string? text, string path) => text switch
+    public static AnimationWrap ParseStateMode(string? text, string path) => text switch
     {
-        null or "" or "loop" => AnimationStateMode.Loop,
-        "once" => AnimationStateMode.Once,
-        "clamp" => AnimationStateMode.Clamp,
+        null or "" or "loop" => AnimationWrap.Loop,
+        "once" => AnimationWrap.Once,
         _ => throw new FormatException($"\"{path}\" has unknown animation state mode \"{text}\"."),
     };
 
@@ -139,7 +130,7 @@ public sealed record AnimationStateData(
     AnimationStateKind Kind,
     string? Clip = null,
     float Speed = 1f,
-    AnimationStateMode Mode = AnimationStateMode.Loop,
+    AnimationWrap Mode = AnimationWrap.Loop,
     string? Param = null,
     string? ParamX = null,
     string? ParamY = null,
@@ -368,7 +359,7 @@ public sealed record AnimationGraphState(
     string? ClipRef,
     uint ClipHandle,
     float Speed,
-    AnimationStateMode Mode,
+    AnimationWrap Mode,
     int ParamIndex,
     int ParamXIndex,
     int ParamYIndex,
@@ -963,7 +954,7 @@ public static class AnimationGraphCodec
             }
 
             if (s.Speed != 1f) so["speed"] = ValueCodec.ShortestF32(s.Speed);
-            if (s.Mode != AnimationStateMode.Loop) so["mode"] = s.Mode.ToWireName();
+            if (s.Mode != AnimationWrap.Loop) so["mode"] = s.Mode.ToWireName();
 
             if (s.Kind != AnimationStateKind.Clip)
             {
@@ -1596,9 +1587,6 @@ public static class AnimationGraphRuntime
         }
     }
 
-    private static uint PlayerModeOf(AnimationStateMode mode) =>
-        mode == AnimationStateMode.Loop ? 0u : 1u;
-
     internal static int EvaluateState(
         AnimationGraphState state,
         ReadOnlySpan<float> p,
@@ -1607,7 +1595,7 @@ public static class AnimationGraphRuntime
         Span<DesiredSlot> output)
     {
         if (maxSlots <= 0 || scale <= 0f) return 0;
-        var mode = PlayerModeOf(state.Mode);
+        var mode = (uint)state.Mode;
         if (state.Kind == AnimationStateKind.Clip)
         {
             if (state.ClipHandle == 0u) return 0;

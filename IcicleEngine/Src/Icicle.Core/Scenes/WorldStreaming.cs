@@ -40,7 +40,8 @@ public partial struct SubSceneState
     public uint SpawnedEntities;
     /// <summary>Entities that the Scene has in all; 0 until it has been read.</summary>
     public uint TotalEntities;
-    /// <summary>Meters from the surface of the Volume to the nearest source, divided by its RadiusScale and negative inside. The largest number there is when no source counts.</summary>
+    /// <summary>Distance from the surface of the Volume to the nearest source, divided by its RadiusScale and negative inside. The largest number there is when no source counts.</summary>
+    [IcicleField(Unit = "m")]
     public float Distance;
 }
 
@@ -50,10 +51,6 @@ public partial struct StreamingSource
 {
     /// <summary>Off, nothing loads around this Entity.</summary>
     public bool Enabled = true;
-
-    /// <summary>Has no effect on what loads; <c>scene.streaming_status</c> only shows it.</summary>
-    [IcicleField(Min = 0)]
-    public float Weight = 1f;
 
     /// <summary>Factor on the radii of every <see cref="SubScene"/> as seen from here: 2 loads from twice as far away.</summary>
     [IcicleField(Min = 0.01)]
@@ -315,7 +312,6 @@ public sealed class WorldStreamingRuntime : IResource<WorldStreamingRuntime>
     internal readonly record struct SourceSnapshot(
         Entity Entity,
         Vector3 Position,
-        float Weight,
         float RadiusScale,
         uint ChannelMask,
         bool FallbackCamera);
@@ -358,7 +354,6 @@ public static class WorldStreamingPlugin
     private static readonly ColumnField<bool> SubSceneCascadeRelease = WorldStreamingComponents.SubScene.Schema.Column<bool>("cascadeRelease");
 
     private static readonly ColumnField<bool> SourceEnabled = WorldStreamingComponents.StreamingSource.Schema.Column<bool>("enabled");
-    private static readonly ColumnField<float> SourceWeight = WorldStreamingComponents.StreamingSource.Schema.Column<float>("weight");
     private static readonly ColumnField<float> SourceRadiusScale = WorldStreamingComponents.StreamingSource.Schema.Column<float>("radiusScale");
     private static readonly ColumnField<uint> SourceChannelMask = WorldStreamingComponents.StreamingSource.Schema.Column<uint>("channelMask");
 
@@ -411,9 +406,8 @@ public static class WorldStreamingPlugin
                     if (!ssCol.Get(SourceEnabled, row)) continue;
                     var e = entities[row];
                     var mat = TransformMath.CurrentGlobalMatrix(world, e, gtSlot >= 0 ? gtFloats.Slice(row * 12, 12) : default);
-                    var weight = MathF.Max(0f, ssCol.Get(SourceWeight, row));
                     var radiusScale = MathF.Max(0.01f, ssCol.Get(SourceRadiusScale, row));
-                    dst.Add(new WorldStreamingRuntime.SourceSnapshot(e, new Vector3(mat[3], mat[7], mat[11]), weight, radiusScale, ssCol.Get(SourceChannelMask, row), false));
+                    dst.Add(new WorldStreamingRuntime.SourceSnapshot(e, new Vector3(mat[3], mat[7], mat[11]), radiusScale, ssCol.Get(SourceChannelMask, row), false));
                 }
             }
         }
@@ -453,7 +447,7 @@ public static class WorldStreamingPlugin
         if (hasBest)
         {
             var mat = MatrixOf(world, bestEntity);
-            dst.Add(new WorldStreamingRuntime.SourceSnapshot(bestEntity, new Vector3(mat[3], mat[7], mat[11]), 1f, 1f, 0xFFFF_FFFFu, true));
+            dst.Add(new WorldStreamingRuntime.SourceSnapshot(bestEntity, new Vector3(mat[3], mat[7], mat[11]), 1f, 0xFFFF_FFFFu, true));
         }
     }
 
@@ -1044,7 +1038,6 @@ public static class WorldStreamingPlugin
                     ["entity"] = ValueCodec.EncodeEntityId(s.Entity),
                     ["position"] = Vec3Json(s.Position),
                     ["enabled"] = true,
-                    ["weight"] = ValueCodec.ShortestF32(s.Weight),
                     ["radiusScale"] = ValueCodec.ShortestF32(s.RadiusScale),
                     ["channelMask"] = s.ChannelMask,
                     ["fallbackCamera"] = s.FallbackCamera,

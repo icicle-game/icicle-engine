@@ -486,6 +486,27 @@ public sealed class FogGpuTests
         Assert.Equal(Fogged(30.0 * slant), Pixel(image, 51, 32).X, 2.0);
     }
 
+    [Theory]
+    [InlineData("linear")]
+    [InlineData("exp2")]
+    public async Task DistanceFogStartsAtTheEyeAlsoWhereAFogVolumeIsInTheScene(string mode)
+    {
+        await using var stage = await Stage.CreateAsync(ForwardPlusRenderer.PathId);
+        stage.Sun(Vector3.UnitY, 0f);
+        stage.Sky([0f, 0f, 0f]);
+        stage.Panel(new(0f, 3f, -30f), 80f, 60f, [0f, 0f, 0f, 1f]);
+        // Behind the eye, where it fogs nothing that the picture shows.
+        FogVolume(stage, new(0f, 3f, 20f), Quaternion.Identity, Vector3.One, 1f, [1f, 1f, 1f], ("shape", "sphere"), ("radius", 2f));
+
+        var image = await stage.ShootAsync(
+            ("fogMode", mode), ("fogColor", new[] { 0.4f, 0.4f, 0.4f }), ("fogStart", 0f), ("fogEnd", 60f), ("fogDensity", 0.02f),
+            ("volumetricFog", 1u), ("volumetricFogDistance", 25f));
+
+        var meters = 30.0 / -RayOf(32, 32).Z;
+        var hidden = mode == "linear" ? meters / 60.0 : 1.0 - Math.Exp(-Math.Pow(0.02 * meters, 2.0));
+        Assert.Equal(ToSrgbByte(0.4 * hidden), Pixel(image, 32, 32).X, 2.0);
+    }
+
     [Fact]
     public async Task FogVolumesShowOnlyInVolumetricFogAndWhileTheyAreVisible()
     {

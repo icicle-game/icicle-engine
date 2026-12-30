@@ -369,6 +369,9 @@ public sealed class TexturePages : IDisposable
         }
     }
 
+    /// <summary>Pixels of an Image Target that take a meter: as many as those of a texture that says nothing else.</summary>
+    private const float ImagePixelsPerUnit = 100f;
+
     public TextureTableEntry[] PlaceImages(IReadOnlyList<(uint Width, uint Height)> sizes)
     {
         if (sizes.Count == 0) return [];
@@ -407,7 +410,8 @@ public sealed class TexturePages : IDisposable
                 RenderTargetGroup,
                 i,
                 SamplerKind.LinearClamp,
-                new UvRect(0.5f * inv, 0.5f * inv, MathF.Max(0f, sizes[i].Width - 1f) * inv, MathF.Max(0f, sizes[i].Height - 1f) * inv));
+                new UvRect(0.5f * inv, 0.5f * inv, MathF.Max(0f, sizes[i].Width - 1f) * inv, MathF.Max(0f, sizes[i].Height - 1f) * inv),
+                (sizes[i].Width / ImagePixelsPerUnit, sizes[i].Height / ImagePixelsPerUnit));
         }
         return result;
     }

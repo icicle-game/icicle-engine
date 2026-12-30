@@ -41,7 +41,8 @@ public partial struct Sprite
     [IcicleField(Color = true)]
     public Vector4 Color = new(1f, 1f, 1f, 1f);
 
-    /// <summary>Width and height in meters; 0, 0 takes the size of the shown part of <see cref="Texture"/>. An Image Target has no size of its own, so it needs one here.</summary>
+    /// <summary>Width and height; 0, 0 takes the size of the shown part of the texture, or of the Image Target at 100 pixels a meter.</summary>
+    [IcicleField(Unit = "m")]
     public Vector2 Size;
     /// <summary>The point of the rectangle that lies on the Entity: 0, 0 is the bottom left and 1, 1 the top right.</summary>
     public Vector2 Anchor = new(0.5f, 0.5f);
@@ -61,20 +62,6 @@ public readonly record struct SpritePoolBuffers(
     IGpuBuffer Records,
     IGpuBuffer Sorted,
     IGpuBuffer Segments);
-
-/// <summary>Snapshot of an <c>icicle.Sprite</c> component for direct CPU submission.</summary>
-public sealed record SpriteData
-{
-    public string Source { get; init; } = "texture";
-    public uint Texture { get; init; }
-    public uint Image { get; init; }
-    public float[] Rect { get; init; } = [0f, 0f, 1f, 1f];
-    public float[] Color { get; init; } = [1f, 1f, 1f, 1f];
-    public float[] Size { get; init; } = [0f, 0f];
-    public float[] Anchor { get; init; } = [0.5f, 0.5f];
-    public uint Flags { get; init; }
-    public uint Material { get; init; }
-}
 
 /// <summary>
 /// CPU + GPU Sprite Pool storing 112-byte (<c>28 u32</c>) records per slot in WGSL <c>Sprite</c> layout:
@@ -107,6 +94,7 @@ public sealed class SpritePool : IDisposable, IResource<SpritePool>
     public Func<uint, uint> ImageHandle { get; set; } = static _ => 0u;
     public Func<uint, uint> MaterialSlot { get; set; } = static material => material;
     public Func<uint, int> DrawBucket { get; set; } = static _ => 0;
+    /// <summary>Size in meters of what a handle of <see cref="TextureHandle"/> or <see cref="ImageHandle"/> stands for.</summary>
     public Func<uint, (float Width, float Height)> TextureSize { get; set; } = static _ => (0f, 0f);
 
     private const uint DenseEntityCap = 2_097_152u;
@@ -118,7 +106,6 @@ public sealed class SpritePool : IDisposable, IResource<SpritePool>
     private readonly Stack<int> _free = [];
     private readonly DirtyBitset _dirty = new();
     private uint[] _words = [];
-    private readonly uint[] _scratch = new uint[RecordWords];
     private uint[] _segWords = [];
     private bool _reordered = true;
     private GrowableBuffer? _records;
@@ -236,35 +223,23 @@ public sealed class SpritePool : IDisposable, IResource<SpritePool>
         Sorted.Delete(slot);
     }
 
-    public static (float Width, float Height) ResolveSpriteSize(
-        float w,
-        float h,
-        uint texture,
-        ReadOnlySpan<float> rect,
-        Func<uint, (float Width, float Height)> textureSize)
+    private uint HandleOf(in Sprite sprite) =>
+        sprite.Source == SpriteSource.Image ? ImageHandle(sprite.Image) : TextureHandle(sprite.Texture);
+
+    /// <summary>Width and height in meters that <paramref name="sprite"/> is drawn with.</summary>
+    public Vector2 SizeOf(in Sprite sprite)
     {
-        var (tw, th) = w == 0f && h == 0f ? textureSize(texture) : (0f, 0f);
-        return (w != 0f ? w : tw * rect[2], h != 0f ? h : th * rect[3]);
+        if (sprite.Size != Vector2.Zero) return sprite.Size;
+        var (w, h) = TextureSize(HandleOf(sprite));
+        return new Vector2(w * sprite.Rect.Z, h * sprite.Rect.W);
     }
 
-    public void Write(Entity entity, SpriteData sprite, ReadOnlySpan<float> transform, SortKeyValue key)
+    public void Write(Entity entity, in Sprite sprite, ReadOnlySpan<float> transform, SortKeyValue key)
     {
-        var floats = MemoryMarshal.Cast<uint, float>(_scratch.AsSpan());
-        _scratch.AsSpan().Clear();
-        transform[..12].CopyTo(floats.Slice(WordTransform, 12));
-        sprite.Color.AsSpan(0, 4).CopyTo(floats.Slice(WordColor, 4));
-        sprite.Rect.AsSpan(0, 4).CopyTo(floats.Slice(WordRect, 4));
-        var (sw, sh) = ResolveSpriteSize(sprite.Size[0], sprite.Size[1], sprite.Texture, sprite.Rect, TextureSize);
-        floats[WordSize] = sw;
-        floats[WordSize + 1] = sh;
-        sprite.Anchor.AsSpan(0, 2).CopyTo(floats.Slice(WordAnchor, 2));
-        _scratch[WordTexture] = string.Equals(sprite.Source, "image", StringComparison.Ordinal)
-            ? ImageHandle(sprite.Image)
-            : TextureHandle(sprite.Texture);
         var material = MaterialSlot(sprite.Material);
-        _scratch[WordMaterial] = material;
-        _scratch[WordFlags] = sprite.Flags;
-        Put(entity, material, key);
+        WriteRaw(
+            entity, HandleOf(sprite), sprite.Rect, sprite.Color, SizeOf(sprite), sprite.Anchor, sprite.Flags,
+            material, DrawBucket(material), transform, key);
     }
 
     internal void WriteRaw(
@@ -328,13 +303,6 @@ public sealed class SpritePool : IDisposable, IResource<SpritePool>
             to[i] = from[i];
         }
         return changed;
-    }
-
-    private void Put(Entity entity, uint material, SortKeyValue key)
-    {
-        var slot = Allocate(entity);
-        if (Store(_words.AsSpan(slot * RecordWords, RecordWords), _scratch) != 0u) _dirty.MarkDirty(slot);
-        Sorted.Set(slot, key, DrawBucket(material));
     }
 
     public void Sort()
@@ -687,7 +655,6 @@ public static class SpritePlugin
                     continue;
                 }
                 var isImage = spCol.Get(SpriteComponents.SpriteSource, r) == 1u;
-                var texture = spCol.Get(SpriteComponents.SpriteTexture, r);
                 uint resolvedTex;
                 if (isImage)
                 {
@@ -702,6 +669,7 @@ public static class SpritePlugin
                 }
                 else
                 {
+                    var texture = spCol.Get(SpriteComponents.SpriteTexture, r);
                     if (!hasLastTex || texture != lastTex)
                     {
                         lastTex = texture;
@@ -729,10 +697,10 @@ public static class SpritePlugin
                 var size = spCol.Get(SpriteComponents.SpriteSize, r);
                 if (size == Vector2.Zero)
                 {
-                    if (!hasLastTexSize || texture != lastTexSizeKey)
+                    if (!hasLastTexSize || resolvedTex != lastTexSizeKey)
                     {
-                        (lastTexW, lastTexH) = texSizeFn(texture);
-                        lastTexSizeKey = texture;
+                        (lastTexW, lastTexH) = texSizeFn(resolvedTex);
+                        lastTexSizeKey = resolvedTex;
                         hasLastTexSize = true;
                     }
                     size = new Vector2(lastTexW * rect.Z, lastTexH * rect.W);
@@ -859,7 +827,6 @@ public static class SpritePlugin
                         }
 
                         var isImage = spCol.Get(SpriteComponents.SpriteSource, r) == 1u;
-                        var texture = spCol.Get(SpriteComponents.SpriteTexture, r);
                         uint resolvedTex;
                         if (isImage)
                         {
@@ -874,6 +841,7 @@ public static class SpritePlugin
                         }
                         else
                         {
+                            var texture = spCol.Get(SpriteComponents.SpriteTexture, r);
                             if (!hasLastTex || texture != lastTex)
                             {
                                 lastTex = texture;
@@ -901,10 +869,10 @@ public static class SpritePlugin
                         var size = spCol.Get(SpriteComponents.SpriteSize, r);
                         if (size == Vector2.Zero)
                         {
-                            if (!hasLastTexSize || texture != lastTexSizeKey)
+                            if (!hasLastTexSize || resolvedTex != lastTexSizeKey)
                             {
-                                (lastTexW, lastTexH) = scratch.ResolveTexSize(texture, texSizeFn);
-                                lastTexSizeKey = texture;
+                                (lastTexW, lastTexH) = scratch.ResolveTexSize(resolvedTex, texSizeFn);
+                                lastTexSizeKey = resolvedTex;
                                 hasLastTexSize = true;
                             }
                             size = new Vector2(lastTexW * rect.Z, lastTexH * rect.W);
@@ -1016,17 +984,16 @@ public static class SpritePlugin
                     }
                     var gf = gCol.Floats;
                     var isImage = spCol.Get(SpriteComponents.SpriteSource, r) == 1u;
-                    var texture = spCol.Get(SpriteComponents.SpriteTexture, r);
                     var resolvedTex = isImage
                         ? scratch.ResolveImg(spCol.Get(SpriteComponents.SpriteImage, r), imgFn)
-                        : scratch.ResolveTex(texture, texFn);
+                        : scratch.ResolveTex(spCol.Get(SpriteComponents.SpriteTexture, r), texFn);
                     var resolvedMat = scratch.ResolveMat(spCol.Get(SpriteComponents.SpriteMaterial, r), matFn);
                     var resolvedBucket = scratch.ResolveBucket(resolvedMat, bucketFn);
                     var rect = spCol.Get(SpriteComponents.SpriteRect, r);
                     var size = spCol.Get(SpriteComponents.SpriteSize, r);
                     if (size == Vector2.Zero)
                     {
-                        var (tw, th) = scratch.ResolveTexSize(texture, texSizeFn);
+                        var (tw, th) = scratch.ResolveTexSize(resolvedTex, texSizeFn);
                         size = new Vector2(tw * rect.Z, th * rect.W);
                     }
                     pool.WriteRaw(

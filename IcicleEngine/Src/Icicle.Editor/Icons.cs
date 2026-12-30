@@ -15,7 +15,6 @@ public static class Icons
         ("icicle.SkyEnvironment", IconName.LightDirectional),
         ("icicle.ReflectionProbe", IconName.LightPoint),
         ("icicle.PostProcess", IconName.Vfx),
-        ("icicle.ToonLight", IconName.LightDirectional),
         ("icicle.AudioSource", IconName.Audio),
         ("icicle.AudioListener", IconName.Audio),
         ("icicle.AudioVolume", IconName.Audio),

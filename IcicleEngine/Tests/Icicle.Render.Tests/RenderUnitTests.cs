@@ -186,12 +186,12 @@ public sealed class RenderUnitTests
             Host: new MinimalCpuHost()));
         await app.StartAsync();
         var world = app.World;
-        var atlas = new TileSet("Assets/Test.png", [new(1, new(.5f, 0, .5f, 1))]);
+        var atlas = new TileSet("Assets/Test.png", [new(1, new(.5f, 0, .5f, 1))], textureHandle: 5);
         var map = new TileMap(1024, 4, ["Base", "Top"]).Paint(1, new(15, 2, 2, 1), 1);
         var view = new TileArea(0, 0, 32, 4);
         var before = world.AliveEntityCount;
         using var sprites = new TileSprites(world, cellSize: 10);
-        Assert.Equal(2, sprites.Sync(map, atlas, view, 5));
+        Assert.Equal(2, sprites.Sync(map, atlas, view));
         app.Step(1.0 / 60);
         var left = Assert.Single(sprites.Entities(new(1, 0, 0)));
         var right = Assert.Single(sprites.Entities(new(1, 1, 0)));
@@ -200,16 +200,16 @@ public sealed class RenderUnitTests
         Assert.Equal(new(10, 10), tile.Size);
         Assert.Equal(5u, tile.Texture.Value);
         Assert.NotNull(world.GetObjectResource<SpritePool>(SpritePool.Resource)!.SlotOf(left));
-        Assert.Equal(0, sprites.Sync(map, atlas, view, 5));
+        Assert.Equal(0, sprites.Sync(map, atlas, view));
         map = map.Paint(1, new(16, 2, 1, 1), 9);
-        Assert.Equal(1, sprites.Sync(map, atlas, view, 5));
+        Assert.Equal(1, sprites.Sync(map, atlas, view));
         Assert.True(world.Alive(left));
         Assert.False(world.Alive(right));
         var missing = Assert.Single(sprites.Entities(new(1, 1, 0)));
         Assert.True(world.TryGet(missing, SpriteComponents.Sprite, out var placeholder));
         Assert.Equal(new(1, 0, 1, 1), placeholder.Color);
-        atlas = new TileSet(atlas.Texture, [new(9, new(0, 0, 1, 1))]);
-        sprites.Sync(map, atlas, new(16, 0, 10, 4), 6);
+        atlas = new TileSet(atlas.Texture, [new(9, new(0, 0, 1, 1))], textureHandle: 6);
+        sprites.Sync(map, atlas, new(16, 0, 10, 4));
         Assert.False(world.Alive(left));
         Assert.False(world.Alive(missing));
         Assert.True(world.TryGet(Assert.Single(sprites.Entities(new(1, 1, 0))), SpriteComponents.Sprite, out var reloaded));
@@ -1166,7 +1166,7 @@ public sealed class RenderUnitTests
         var world = app.World;
 
         var pool = world.GetObjectResource<SpritePool>(SpritePool.Resource)!;
-        pool.TextureSize = static tex => tex == 5u ? (64f, 32f) : (0f, 0f);
+        pool.TextureSize = static handle => handle switch { 5u => (64f, 32f), 1009u => (6.4f, 3.6f), _ => (0f, 0f) };
         pool.ImageHandle = static img => img + 1000u;
 
         // Default rect [0,0,1,1], color [1,1,1,1], anchor [0.5,0.5] are XOR-masked in raw Chunk columns.
@@ -1188,7 +1188,15 @@ public sealed class RenderUnitTests
                 ("material", 4u)),
             SpriteComponents.Sorting.Init(("layer", 0u), ("order", -1)));
 
+        // Without a size of its own a Sprite is as large as the part of the image that it shows.
+        var imageSprite = world.Spawn(
+            SpriteComponents.Sprite.Init(("source", "image"), ("image", 9u), ("rect", new[] { 0f, 0f, 0.5f, 1f })),
+            SpriteComponents.Sorting.Init(("layer", 0u), ("order", 5)));
+
         app.Step(1.0 / 60.0);
+
+        var iFloats = MemoryMarshal.Cast<uint, float>(pool.Records.Slice(pool.SlotOf(imageSprite)!.Value * SpritePool.RecordWords, SpritePool.RecordWords));
+        Assert.Equal([3.2f, 3.6f], iFloats.Slice(SpritePool.WordSize, 2).ToArray());
 
         var dSlot = pool.SlotOf(defaultSprite)!.Value;
         var dWords = pool.Records.Slice(dSlot * SpritePool.RecordWords, SpritePool.RecordWords);
@@ -1209,7 +1217,7 @@ public sealed class RenderUnitTests
         Assert.Equal(1009u, cWords[SpritePool.WordTexture]);
         Assert.Equal(4u, cWords[SpritePool.WordMaterial]);
         Assert.Equal(3u, cWords[SpritePool.WordFlags]);
-        Assert.Equal([cSlot, dSlot], pool.Sorted.Slots);
+        Assert.Equal([cSlot, dSlot, pool.SlotOf(imageSprite)!.Value], pool.Sorted.Slots);
 
         // LightingComponents.ExtractFromWorld reuses previous Lights byte[] when light bytes match.
         world.Spawn(

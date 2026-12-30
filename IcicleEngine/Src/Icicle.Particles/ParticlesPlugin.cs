@@ -57,6 +57,7 @@ public sealed class ParticleRuntime : IDisposable, IResource<ParticleRuntime>
     public VfxPreviewState Preview { get; }
     public int SpawnedLastStep { get; internal set; }
     public int ForceFieldCount { get; internal set; }
+    internal int ForceFieldsLeftOut { get; set; }
 
     public ParticleRuntime(ParticleSimulator simulator, ParticleRenderer renderer, VfxPreviewState? previousPreview = null)
     {
@@ -235,6 +236,7 @@ public static class ParticlePlugin
             ["systems"] = SystemParam.Query([QueryTerm.Read(ParticleSystem), QueryTerm.Read(CoreComponents.GlobalTransform), QueryTerm.Read(VisibilityComponents.InheritedVisibility)]),
             ["fields"] = SystemParam.Query([QueryTerm.Read(ParticleForceField), QueryTerm.Read(CoreComponents.GlobalTransform)]),
             ["time"] = SystemParam.Res(CoreResources.Time),
+            ["log"] = SystemParam.Log(),
         },
         run: static ctx =>
         {
@@ -294,11 +296,16 @@ public static class ParticlePlugin
             }
 
             var extractedFields = new List<ParticleForceFieldInput>();
+            var fieldsLeftOut = 0;
             ctx.Query("fields").ForEach((entity, row) =>
             {
-                if (extractedFields.Count >= ParticleSimulator.MaxForceFields) return;
                 var ff = row.Read(ParticleForceField)!;
                 if ((uint)ff["enabled"]! == 0u) return;
+                if (extractedFields.Count >= ParticleSimulator.MaxForceFields)
+                {
+                    fieldsLeftOut++;
+                    return;
+                }
                 var m = TransformMath.CurrentGlobalMatrix(world, entity, row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix"));
                 var d = (float[])ff["direction"]!;
                 var ext = (float[])ff["halfExtents"]!;
@@ -318,6 +325,13 @@ public static class ParticlePlugin
             });
             sim.SetForceFields(extractedFields);
             runtime.ForceFieldCount = extractedFields.Count;
+            if (fieldsLeftOut > 0 && runtime.ForceFieldsLeftOut == 0)
+            {
+                ctx.Logger.Warn(
+                    $"{fieldsLeftOut} of {extractedFields.Count + fieldsLeftOut} force fields push no particles: " +
+                    $"at most {ParticleSimulator.MaxForceFields} count at once.");
+            }
+            runtime.ForceFieldsLeftOut = fieldsLeftOut;
 
             var aliveEntities = new HashSet<Entity>();
             var draws = new List<ParticleDrawEntry>();

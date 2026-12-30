@@ -253,6 +253,25 @@ public sealed class LayoutTests
     }
 
     [Fact]
+    public void ANodeInLineMovesByItsOffsetsAndItsSiblingsStay()
+    {
+        var result = Layout.ComputeLayout(new LayoutNode
+        {
+            Style = new LayoutStyle { Width = 220, Height = 120, FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Start, Padding = 10 },
+            Children =
+            [
+                new LayoutNode { Style = new LayoutStyle { Width = 40, Height = 30, Left = 5, Top = -4 } },
+                new LayoutNode { Style = new LayoutStyle { Width = 40, Height = 30, Right = 6, Bottom = 7 } },
+                // Left and Top win, and a share is one of the content of the parent: 200 x 100.
+                new LayoutNode { Style = new LayoutStyle { Width = 40, Height = 30, Left = DimensionValue.Percent(10), Right = 99, Top = DimensionValue.Percent(50), Bottom = 99 } },
+                new LayoutNode { Style = new LayoutStyle { Width = 40, Height = 30 } },
+            ],
+        }, 220, 120);
+        Assert.Equal([(15.0, 6.0), (44.0, 3.0), (110.0, 60.0), (130.0, 10.0)], result.Children.Select(static c => (c.X, c.Y)));
+        Assert.All(result.Children, static c => Assert.Equal((40.0, 30.0), (c.Width, c.Height)));
+    }
+
+    [Fact]
     public void OverflowClipIntersectsNestedClipRectsAndInvisibleChildCollapses()
     {
         var tree = new LayoutNode

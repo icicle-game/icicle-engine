@@ -23,8 +23,8 @@ public partial struct Decal
     [IcicleField(Min = 0, Max = 1, Animatable = true)]
     public float Opacity = 1f;
 
-    /// <summary>The largest angle in radians between a surface and the Decal's +Z at which the Decal shows; it fades out over the last 10 degrees. At π it also covers sides and backs.</summary>
-    [IcicleField(Min = 0, Max = Math.PI)]
+    /// <summary>The largest angle between a surface and the Decal's +Z at which the Decal shows; it fades out over the last 10 degrees. At π it also covers sides and backs.</summary>
+    [IcicleField(Min = 0, Max = Math.PI, Unit = "rad")]
     public float MaxAngle = MathF.PI / 2f;
 
     /// <summary>Where Decals overlap, the higher one lies on top.</summary>

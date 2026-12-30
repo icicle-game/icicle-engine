@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 
 namespace Icicle.Cli.Tests.Docs;
@@ -53,6 +54,23 @@ public sealed class DocsTests
         "settings" => EngineReference.Settings(),
         _ => await EngineReference.CommandsAsync(),
     });
+
+    /// <summary>Limits and motors of a joint change their unit with its kind, so only they name it in words.</summary>
+    [Fact]
+    public void AComponentFieldGivesItsUnitWhereTheInspectorShowsIt()
+    {
+        var page = new EngineReference().Components();
+        foreach (var expected in new[]
+        {
+            "| `fovY` | number, in rad |", "| `outerAngle` | number, 0.01 to 1.56, in rad |", "| `envRotation` | number, -6.2831855 to 6.2831855, in rad |",
+            "| `maxAngle` | number, 0 to 3.141592653589793, in rad |", "| `aoRadius` | number, 0.05 to 10, in m |", "| `motionBlurShutter` | number, 0 to 0.1, in s |",
+        })
+            Assert.Contains(expected, page);
+
+        var joint = page.IndexOf("### icicle.PhysicsJoint\n", StringComparison.Ordinal);
+        var rest = page.Remove(joint, page.IndexOf("\n### ", joint, StringComparison.Ordinal) - joint);
+        Assert.DoesNotContain(rest.Split('\n'), static row => Regex.IsMatch(row, @"\| ((Meters|Radians|Seconds)\b[^|]*|[^|]*\bin (meters|radians|seconds)\b[^|]*)\|$"));
+    }
 
     public static TheoryData<string> Written => new(WrittenPages.Of(Repository));
 

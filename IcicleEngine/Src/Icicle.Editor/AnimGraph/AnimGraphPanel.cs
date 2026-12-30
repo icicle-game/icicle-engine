@@ -1594,7 +1594,6 @@ public sealed class AnimGraphPanel : IEditorPanel
                 [
                     new("loop", "loop"),
                     new("once", "once"),
-                    new("clamp", "clamp"),
                 ],
                 OnEdit: e => EditorAsync.Track(EditFieldAsync(
                     $"ag/state/{layer}/{stateName}/mode",

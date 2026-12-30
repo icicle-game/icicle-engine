@@ -84,9 +84,9 @@ What an `AudioSource` does now.
 
 Used in: TidalStation.
 
-- `Stopped`: Silent. Time stays where it is, so set it to 0 to start from the beginning.
+- `Stopped`: Silent, and Time goes back to 0: the clip starts over the next time it plays.
 - `Playing`: Heard, and Time advances.
-- `Paused`: Silent, and Time stays where it is.
+- `Paused`: Silent, and Time stays where it is: the clip goes on from there.
 
 ## AudioPlugin
 
@@ -132,7 +132,7 @@ Used in: TidalStation.
 - `AssetHandle Clip`: The audio clip to play. Without one nothing plays.
 - `AudioBus Bus`: The bus whose gain in `AudioMixer` and `AudioVolume` applies to this source.
 - `AudioPlayState State`: Set Playing to start the sound, and Paused or Stopped to silence it. The engine sets Stopped at the end of a clip that does not loop.
-- `float Time`: Position in the clip where the sound starts. The engine advances it while the source plays and sets 0 at the end; a change during play does not move the sound.
+- `float Time`: Position in the clip. The engine advances it while the source plays and sets it to 0 when it stops; write it while the source plays to move the sound there.
 - `float Gain`: Loudness factor, multiplied by the gain of the bus: 0 is silent, 1 leaves the clip as it is.
 - `float Pitch`: Playback rate: 2 plays twice as fast and an octave higher, 0.5 half as fast and an octave lower.
 - `AudioSourceFlags Flags`: Options: Loop, Spatial, Autoplay and Muted.

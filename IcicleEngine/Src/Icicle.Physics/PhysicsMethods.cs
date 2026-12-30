@@ -14,7 +14,7 @@ public static class PhysicsMethods
     private static JsonObject ShapeSchema => JsonSchemaValidator.ObjectSchema(
         new Dictionary<string, JsonObject>
         {
-            ["shape"] = JsonSchemaValidator.EnumSchema("box", "rect", "sphere", "capsule", "cylinder", "convexHull", "circle", "polygon", "polygon2d"),
+            ["shape"] = JsonSchemaValidator.EnumSchema("box", "sphere", "capsule", "cylinder", "convexHull", "circle", "polygon"),
             ["halfExtents"] = NumberArraySchema,
             ["radius"] = JsonSchemaValidator.NumberSchema().WithDefault(0.5),
             ["halfHeight"] = JsonSchemaValidator.NumberSchema().WithDefault(0.5),
@@ -118,9 +118,9 @@ public static class PhysicsMethods
     private static QueryShape2D ReadShape2D(JsonFields s) => s.String("shape") switch
     {
         "circle" => QueryShape2D.Circle(s.Float("radius")),
-        "box" or "rect" => QueryShape2D.Box(s.FloatsOrNull("halfExtents", 2) is { } half ? new Vector2(half) : new Vector2(0.5f)),
+        "box" => QueryShape2D.Box(s.FloatsOrNull("halfExtents", 2) is { } half ? new Vector2(half) : new Vector2(0.5f)),
         "capsule" => QueryShape2D.Capsule(s.Float("radius"), s.Float("halfHeight")),
-        "polygon" or "polygon2d" => QueryShape2D.Polygon(ReadPolygon2DVertices(s)),
+        "polygon" => QueryShape2D.Polygon(ReadPolygon2DVertices(s)),
         _ => throw s.Invalid("shape", "must be one of circle, box, capsule, polygon"),
     };
 

@@ -48,6 +48,7 @@ public sealed class PhysicsParamsTests
     [InlineData("physics.raycast", """{"origin":[0,9,0],"direction":[0,-1,0],"maxDistance":1e300}""", "maxDistance")]
     [InlineData("physics.raycast", """{"origin":[0,9,0],"direction":[0,-1,0],"maxDistance":20,"mask":4294967296}""", "mask")]
     [InlineData("physics.overlap", """{"shape":{"shape":"polygon","vertices":[[0,0],[1,0,0],[0,1]]},"pose":{"translation":[0,0]},"dim":"2d"}""", "shape.vertices[1]")]
+    [InlineData("physics.overlap", """{"shape":{"shape":"rect"},"pose":{"translation":[0,0]},"dim":"2d"}""", "shape.shape")]
     [InlineData("nav.find_path", """{"start":[0,0,4],"goal":[4,0,4],"maxPoints":65537}""", "maxPoints")]
     public async Task AValueAMethodCannotHoldIsRefusedByItsKey(string method, string parameters, string path)
     {

@@ -98,6 +98,16 @@ public sealed partial class InspectorPanelTests
         Assert.False(partial.Elements[2].IsMixed);
     }
 
+    /// <summary>A list too long for one row shows each number in a row of its own, which has to say the unit as well.</summary>
+    [Fact]
+    public void EachRowOfALongListSaysItsUnit()
+    {
+        var times = InspectorSchema.FieldsOf(Icicle.Animation.AnimationLayers.Definition.ToJsonSchema()).Single(static f => f.Key == "time");
+        var rows = Assert.IsType<GroupFieldShape>(times.Shape).Fields;
+        Assert.Equal(12, rows.Length);
+        Assert.All(rows, static row => Assert.Equal("s", Assert.IsType<NumberFieldShape>(row.Shape).Spec.Unit));
+    }
+
     [Fact]
     public void MaterialFilesWithShadingModelPreservesCompatibleParamsAndDropsInvalidEnums()
     {

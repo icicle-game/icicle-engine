@@ -123,14 +123,15 @@ public partial struct VrmExpressionPreview
 }
 
 /// <summary>Turns the eyes of the VRM character on this Entity toward a target, within the limits of the VRM. A VRM that looks by Expression gets its lookUp, lookDown, lookLeft and lookRight weights written instead.</summary>
-[IcicleComponent("icicle.vrm.LookAt")]
+[IcicleComponent("icicle.vrm.LookAt", Requires = [typeof(VrmModel)])]
 public partial struct VrmLookAt
 {
     /// <summary>What the eyes follow.</summary>
     public VrmLookAtMode Mode;
     /// <summary>The Entity to look at in Entity mode. The Step fails when that mode has none.</summary>
     public Entity Target;
-    /// <summary>World position in meters to look at in Point mode.</summary>
+    /// <summary>World position to look at in Point mode.</summary>
+    [IcicleField(Unit = "m")]
     public Vector3 Point;
 }
 
@@ -141,18 +142,21 @@ public partial struct VrmSpringJoint
     /// <summary>The next Joint of the chain, a descendant of this one. The chain ends at a Joint without this Component.</summary>
     public Entity Next;
     /// <summary>How strongly the Joint returns to its rest rotation: the pull moves its end by this many meters per second. 0 lets it hang freely.</summary>
-    public float Stiffness;
+    public float Stiffness = 1f;
     /// <summary>How strongly GravityDir pulls: it moves the end of the Joint by this many meters per second. 0 turns the pull off.</summary>
     public float GravityPower;
     /// <summary>Direction of the pull in the world. Its length multiplies GravityPower.</summary>
     public Vector3 GravityDir = new(0f, -1f, 0f);
     /// <summary>Share of its motion the end of the Joint loses in every simulation step of at most 1/60 second: 0 keeps swinging, 1 has no momentum.</summary>
-    public float DragForce;
-    /// <summary>Radius in meters around the end of the Joint that a <see cref="VrmSpringCollider"/> pushes away. The scale of the character does not change it.</summary>
+    public float DragForce = 0.5f;
+    /// <summary>Radius around the end of the Joint that a <see cref="VrmSpringCollider"/> pushes away. The scale of the character does not change it.</summary>
+    [IcicleField(Unit = "m")]
     public float HitRadius;
     /// <summary>Where the end of the Joint is, in the world or, in Center space, relative to the Center Entity. The engine writes it.</summary>
+    [IcicleField(Unit = "m")]
     public Vector3 Tail;
     /// <summary>Where the end of the Joint was one simulation step earlier, in the same space as Tail. The engine writes it.</summary>
+    [IcicleField(Unit = "m")]
     public Vector3 PrevTail;
     /// <summary>The local rotation the Joint returns to. The engine takes it from the Transform while it is all zeros, so set it to zeros to start over from the present pose.</summary>
     public Quaternion Rest;
@@ -180,11 +184,14 @@ public partial struct VrmSpringChain
 [IcicleComponent("icicle.vrm.SpringColliderWorld", Derived = true)]
 public partial struct VrmSpringColliderWorld
 {
-    /// <summary>World position in meters of the center of the sphere, or of the first end of the capsule.</summary>
+    /// <summary>World position of the center of the sphere, or of the first end of the capsule.</summary>
+    [IcicleField(Unit = "m")]
     public Vector3 From;
-    /// <summary>World position in meters of the second end of the capsule; the same as From for a sphere.</summary>
+    /// <summary>World position of the second end of the capsule; the same as From for a sphere.</summary>
+    [IcicleField(Unit = "m")]
     public Vector3 To;
-    /// <summary>Radius in meters, with the scale of the Entity.</summary>
+    /// <summary>Radius, with the scale of the Entity.</summary>
+    [IcicleField(Unit = "m")]
     public float Radius;
 }
 
@@ -199,10 +206,13 @@ public partial struct VrmSpringCollider
     /// <summary>Whether it is a sphere at Offset or a capsule from Offset to Tail.</summary>
     public VrmSpringColliderShape Shape;
     /// <summary>Center of the sphere, or first end of the capsule, in the local space of the Entity.</summary>
+    [IcicleField(Unit = "m")]
     public Vector3 Offset;
     /// <summary>Second end of the capsule, in the local space of the Entity. A sphere ignores it.</summary>
+    [IcicleField(Unit = "m")]
     public Vector3 Tail;
     /// <summary>Radius of the shape, multiplied by the scale of the Entity.</summary>
+    [IcicleField(Unit = "m")]
     public float Radius;
 }
 

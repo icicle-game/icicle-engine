@@ -27,6 +27,16 @@ public sealed class SaveStoreTests
     }
 
     [Fact]
+    public async Task ASaveKnowsWhenItWasMade()
+    {
+        var store = Store(new MemoryStorage());
+        var before = DateTimeOffset.UtcNow;
+        await store.SaveAsync("a", 1);
+        var savedAt = DateTimeOffset.FromUnixTimeMilliseconds((long)(await store.LoadAsync("a"))!.SavedAt);
+        Assert.InRange(savedAt, before.AddMilliseconds(-1), DateTimeOffset.UtcNow);
+    }
+
+    [Fact]
     public async Task ProjectsAndProfilesIsolateSavesSettingsAndRecoveryOnOneOrigin()
     {
         var shared = new MemoryStorage();

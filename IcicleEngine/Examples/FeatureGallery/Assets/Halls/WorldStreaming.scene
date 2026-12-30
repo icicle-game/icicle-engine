@@ -133,7 +133,6 @@ material = "icicle.material:ws4a1b2d1n"
 
 [entities.components."icicle.StreamingSource"]
 enabled = true
-weight = 1.0
 radiusScale = 1.0
 
 [entities.components."icicle.Transform"]

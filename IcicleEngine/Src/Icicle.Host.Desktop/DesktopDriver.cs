@@ -426,7 +426,7 @@ public static class DesktopDriver
                     app.BetweenSteps(() =>
                     {
                         if (app.World.FindObjectResource<RenderViews>(RenderViews.Resource) is { } views)
-                            views.Upscale("main", off ? null : new UpscalingSettings(
+                            views.SetUpscaling("main", off ? null : new UpscalingSettings(
                                 pref, options.UpscaleQuality ?? UpscaleQuality.Quality, (float)(options.UpscaleSharpness ?? 0)));
                         else if (!off)
                             problem = "the Game does not render.";

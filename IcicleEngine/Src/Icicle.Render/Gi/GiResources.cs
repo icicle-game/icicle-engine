@@ -128,11 +128,12 @@ public partial struct GlobalIllumination
 
     /// <summary>Moves probes out of walls and away from surfaces. Off, probes inside walls are left out instead.</summary>
     public bool RelocationEnabled = true;
-    /// <summary>How far each cascade reaches from its middle, in meters, the finest first. 0 keeps the value of <see cref="Preset"/>, and values past its number of cascades do nothing.</summary>
-    public Vector4 CascadeRadii;
+    /// <summary>How far each cascade reaches from its middle, the finest first. 0 keeps the value of <see cref="Preset"/>. The lower presets have fewer cascades and use the first ones.</summary>
+    [IcicleField(Unit = "m")]
+    public Vector3 CascadeRadii;
 
-    /// <summary>Radius in meters of the spheres that stand for probes in the View Mode <c>giProbes</c>.</summary>
-    [IcicleField(Min = 0.01, Max = 2)]
+    /// <summary>Radius of the spheres that stand for probes in the View Mode <c>giProbes</c>.</summary>
+    [IcicleField(Min = 0.01, Max = 2, Unit = "m")]
     public float DebugProbeRadius = 0.15f;
 }
 

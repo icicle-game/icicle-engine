@@ -24,9 +24,11 @@ public partial struct RootMotion
 [IcicleComponent("icicle.RootMotionStep", Derived = true)]
 public partial struct RootMotionStep
 {
-    /// <summary>The way in meters, along the axes the Player had before it turned and before its scale.</summary>
+    /// <summary>The way along the axes the Player had before it turned and before its scale.</summary>
+    [IcicleField(Unit = "m")]
     public Vector3 Move;
-    /// <summary>The turn about the Y axis of the Player in radians, to the left when positive.</summary>
+    /// <summary>The turn about the Y axis of the Player, to the left when positive.</summary>
+    [IcicleField(Unit = "rad")]
     public float Turn;
     /// <summary>Part of the pose that comes from clips with travel, from 0 to 1. A character adds the rest of the velocity in its CharacterMove: none of it at 1, all at 0.</summary>
     public float Share;

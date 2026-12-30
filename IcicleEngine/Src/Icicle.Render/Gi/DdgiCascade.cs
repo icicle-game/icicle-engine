@@ -49,8 +49,8 @@ public static class GiPresets
     };
 
     /// <summary>The preset's radii, but for those of <paramref name="overrides"/> above zero.</summary>
-    public static float[] ResolveRadii(GiPreset preset, Vector4 overrides) =>
-        ResolveRadii(preset, [overrides.X, overrides.Y, overrides.Z, overrides.W]);
+    public static float[] ResolveRadii(GiPreset preset, Vector3 overrides) =>
+        ResolveRadii(preset, [overrides.X, overrides.Y, overrides.Z]);
 
     public static float[] ResolveRadii(GiPreset preset, ReadOnlySpan<float> overrideRadii)
     {

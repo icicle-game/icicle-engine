@@ -38,11 +38,12 @@ public partial struct ParticleForceField
     public ForceFieldKind Kind;
     /// <summary>Where the field works.</summary>
     public ForceFieldShape Shape;
-    /// <summary>Acceleration in meters per second squared; below 0 it pushes the other way.</summary>
+    /// <summary>Acceleration; below 0 it pushes the other way.</summary>
+    [IcicleField(Unit = "m/s²")]
     public float Strength = 5f;
 
-    /// <summary>Radius of the <see cref="ForceFieldShape.Sphere"/> in meters. The Entity's scale does not change it.</summary>
-    [IcicleField(Min = 0.001, Max = 10000)]
+    /// <summary>Radius of the <see cref="ForceFieldShape.Sphere"/>. The Entity's scale does not change it.</summary>
+    [IcicleField(Min = 0.001, Max = 10000, Unit = "m")]
     public float Radius = 5f;
 
     /// <summary>How the field weakens toward the edge of a <see cref="ForceFieldShape.Sphere"/> or <see cref="ForceFieldShape.Box"/>: 0 not at all, 1 evenly, more keeps it to the middle.</summary>
@@ -51,7 +52,8 @@ public partial struct ParticleForceField
 
     /// <summary>The way <see cref="ForceFieldKind.Wind"/> blows and the axis of a <see cref="ForceFieldKind.Vortex"/>, in the Entity's axes. Its length does not matter.</summary>
     public Vector3 Direction = new(1f, 0f, 0f);
-    /// <summary>Half the size of the <see cref="ForceFieldShape.Box"/> in meters along the world's axes. The Entity's rotation and scale do not change it.</summary>
+    /// <summary>Half the size of the <see cref="ForceFieldShape.Box"/> along the world's axes. The Entity's rotation and scale do not change it.</summary>
+    [IcicleField(Unit = "m")]
     public Vector3 HalfExtents = Vector3.One;
 
     /// <summary>How fine <see cref="ForceFieldKind.Turbulence"/> is, per meter: the higher, the smaller the swirls.</summary>
@@ -159,7 +161,8 @@ public partial struct ParticleSystem
     [IcicleField(Min = 0, Max = 100)]
     public float EmissionScale = 1f;
 
-    /// <summary>Seconds the effect has played, which the engine counts up each Step. To start over, set it to 0 and change <see cref="ResetNonce"/>.</summary>
+    /// <summary>How long the effect has played, which the engine counts up each Step. To start over, set it to 0 and change <see cref="ResetNonce"/>.</summary>
+    [IcicleField(Unit = "s")]
     public float Time;
     /// <summary>Steps the effect has played, counted by the engine. It varies the particles that other particles give off.</summary>
     public uint StepCount;

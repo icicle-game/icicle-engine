@@ -398,8 +398,8 @@ public sealed class AdvancedRenderUnitTests
         Assert.InRange(LightmapBaker.Bake(input).Stats.ProbeCount, 8, LightmapBaker.MaxProbes);
         var dense = LightmapBaker.Bake(input with { Settings = input.Settings with { ProbeBudget = 2500 } });
         Assert.Empty(dense.Atlases);
-        Assert.Equal((11,5,41), dense.Probes!.Dims);
-        var center = LightmapBaker.SampleProbeGrid(dense.Probes, (0,1,0)).Irradiance;
+        Assert.Equal((11,5,41), dense.Probes[0].Dims);
+        var center = LightmapBaker.SampleProbes(dense.Probes, (0,1,0)).Irradiance;
         Assert.True(center.R > .2f && center.R > 5*center.G && center.G > center.B);
         var small = LightmapBaker.Bake(input with { Settings = input.Settings with { ProbeBudget = 64 } });
         Assert.InRange(small.Stats.ProbeCount, 8, 64);
@@ -456,8 +456,8 @@ public sealed class AdvancedRenderUnitTests
         Assert.Equal(bakeA.Atlases[0].Rgbm, bakeB.Atlases[0].Rgbm);
         Assert.Equal(256, bakeA.Atlases[0].Texture.Width);
         Assert.Equal(9, bakeA.Atlases[0].Texture.Levels.Count); // 256..1
-        Assert.NotNull(bakeA.Probes);
-        Assert.Equal(bakeA.Probes!.Irradiance, bakeB.Probes!.Irradiance);
+        Assert.Single(bakeA.Probes);
+        Assert.Equal(bakeA.Probes[0].Irradiance, bakeB.Probes[0].Irradiance);
         Assert.True(bakeA.Stats.BakedTexels > 0);
         Assert.True(bakeA.Stats.AverageIrradiance > 0);
 
@@ -473,13 +473,13 @@ public sealed class AdvancedRenderUnitTests
                 0f, 0f, 8f,  2f, 0f, 8f,
                 0f, 4f, 8f,  2f, 4f, 8f,
             ]);
-        var mid = LightmapBaker.SampleProbeGrid(grid, (1f, 1f, 1f));
+        var mid = LightmapBaker.SampleProbes([grid], (1f, 1f, 1f));
         Assert.True(mid.InsideBounds);
         Assert.Equal(1f, mid.Irradiance.R, precision: 5);
         Assert.Equal(2f, mid.Irradiance.G, precision: 5);
         Assert.Equal(4f, mid.Irradiance.B, precision: 5);
 
-        var outside = LightmapBaker.SampleProbeGrid(grid, (5f, -3f, 2f));
+        var outside = LightmapBaker.SampleProbes([grid], (5f, -3f, 2f));
         Assert.False(outside.InsideBounds);
         Assert.Equal(2f, outside.Irradiance.R, precision: 5);
         Assert.Equal(0f, outside.Irradiance.G, precision: 5);
@@ -522,7 +522,7 @@ public sealed class AdvancedRenderUnitTests
         Assert.Same(a.Atlases[0].Rgbm, a.Atlases[0].Texture.Levels[0]);
         Assert.Equal(a.Atlases[0].Linear, b.Atlases[0].Linear);
         Assert.Equal(a.Atlases[0].Rgbm, b.Atlases[0].Rgbm);
-        Assert.Equal(a.Probes!.Irradiance, b.Probes!.Irradiance);
+        Assert.Equal(a.Probes[0].Irradiance, b.Probes[0].Irradiance);
         Assert.Equal(a.Stats.BakedTexels, b.Stats.BakedTexels);
         Assert.Equal(BitConverter.DoubleToInt64Bits(a.Stats.AverageIrradiance), BitConverter.DoubleToInt64Bits(b.Stats.AverageIrradiance));
     }

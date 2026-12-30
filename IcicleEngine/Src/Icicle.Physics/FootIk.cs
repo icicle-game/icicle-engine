@@ -8,16 +8,16 @@ namespace Icicle.Physics;
 [IcicleComponent("icicle.FootIk", Requires = [typeof(TwoBoneIk)])]
 public partial struct FootIk
 {
-    /// <summary>How far above the animated foot the ray starts, in meters, so that it also finds ground higher than the foot.</summary>
-    [IcicleField(Min = 0)]
+    /// <summary>How far above the animated foot the ray starts, so that it also finds ground higher than the foot.</summary>
+    [IcicleField(Min = 0, Unit = "m")]
     public float RayOriginOffset = 0.5f;
 
-    /// <summary>Length of the ray down from its start, in meters. Ground further below leaves the foot to the animation.</summary>
-    [IcicleField(Min = 0.01)]
+    /// <summary>Length of the ray down from its start. Ground further below leaves the foot to the animation.</summary>
+    [IcicleField(Min = 0.01, Unit = "m")]
     public float RayDistance = 1.2f;
 
-    /// <summary>Height in meters at which the foot Joint is held above the ground, such as that of the ankle.</summary>
-    [IcicleField(Min = 0)]
+    /// <summary>Height at which the foot Joint is held above the ground, such as that of the ankle.</summary>
+    [IcicleField(Min = 0, Unit = "m")]
     public float FootHeightOffset = 0.05f;
 
     /// <summary>Bits of the Layers of the Colliders that count as ground. Sensors and the character itself never do.</summary>
@@ -27,7 +27,7 @@ public partial struct FootIk
     [IcicleField(Min = 0, Max = 1, Slider = [0, 1])]
     public float MaxWeight = 1f;
 
-    /// <summary>Off, the <see cref="TwoBoneIk"/> is no longer written and keeps its last target and weight.</summary>
+    /// <summary>Whether the foot follows the ground. Off, the weight of the <see cref="TwoBoneIk"/> is 0 and the leg is left to the animation.</summary>
     public bool Enabled = true;
 }
 
@@ -73,7 +73,12 @@ public static class FootIkPlugin
                 for (var row = from; row < to; row++)
                 {
                     var foot = footCol.Get<FootIk>(row);
-                    if (!foot.Enabled) continue;
+                    if (!foot.Enabled)
+                    {
+                        var free = ikCol.Get<TwoBoneIk>(row) with { Weight = 0f };
+                        ikCol.Set(row, in free);
+                        continue;
+                    }
                     JointPose.RequireFinite(Name, entities[row], "rayOriginOffset", foot.RayOriginOffset);
                     JointPose.RequireFinite(Name, entities[row], "rayDistance", foot.RayDistance);
                     JointPose.RequireFinite(Name, entities[row], "footHeightOffset", foot.FootHeightOffset);

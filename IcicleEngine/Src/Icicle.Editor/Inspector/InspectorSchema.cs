@@ -306,6 +306,12 @@ public static class InspectorSchema
         {
             var n = (int)minItems;
             var items = json["items"] as JsonObject ?? new JsonObject();
+            // What is said of the list holds for each of its elements.
+            if (hints["unit"] is { } unit)
+            {
+                items = items.DeepClone().AsObject();
+                items["x-icicle"] = new JsonObject { ["unit"] = unit.DeepClone() };
+            }
             if (hints["color"] is JsonObject color)
             {
                 var space = JsonNodeHelpers.TryGetString(color["space"], out var sp) ? sp : "linear";
@@ -315,12 +321,7 @@ public static class InspectorSchema
                 return new RotationFieldShape();
             var itemType = JsonNodeHelpers.TryGetString(items["type"], out var it) ? it : null;
             if (itemType is "number" or "integer" && n is >= 2 and <= 4)
-            {
-                var spec = ReadNumberSpec(items);
-                if (JsonNodeHelpers.TryGetString(hints["unit"], out var unit))
-                    spec = spec with { Unit = unit };
-                return new VectorFieldShape(n, spec);
-            }
+                return new VectorFieldShape(n, ReadNumberSpec(items));
             var defArr = json["default"] as JsonArray;
             var elemFields = ImmutableArray.CreateBuilder<SchemaField>(n);
             for (var i = 0; i < n; i++)

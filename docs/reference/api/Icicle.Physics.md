@@ -73,7 +73,7 @@ What the Game wants a `CharacterController` to do in the next physics step.
 
 Used in: FirstPerson, ThirdPerson.
 
-- `Vector3 Velocity`: Wanted velocity in meters per second, which stays until the Game changes it. X and Z add to the velocity of the ground it stands on; Y counts only together with the jump flag.
+- `Vector3 Velocity`: Wanted velocity, which stays until the Game changes it. X and Z add to the velocity of the ground it stands on; Y counts only together with the jump flag.
 - `CharacterMoveFlags Flags`: Sum of 1 to jump, also in the air, with the Y of `CharacterMove.Velocity`, and 2 to put the character where its Transform is and stop its fall. The next physics step sets it to 0.
 
 ## CharacterMove2D
@@ -84,7 +84,7 @@ What the Game wants a `CharacterController2D` to do in the next physics step.
 
 Used in: Platformer.
 
-- `Vector2 Velocity`: Wanted velocity in meters per second, which stays until the Game changes it. X adds to the velocity of the ground it stands on; Y counts only together with the jump flag.
+- `Vector2 Velocity`: Wanted velocity, which stays until the Game changes it. X adds to the velocity of the ground it stands on; Y counts only together with the jump flag.
 - `CharacterMoveFlags Flags`: Sum of 1 to jump, also in the air, with the Y of `CharacterMove2D.Velocity`, and 2 to put the character where its Transform is and stop its fall. The next physics step sets it to 0.
 
 ## CharacterMoveFlags
@@ -109,8 +109,8 @@ Used in: FirstPerson, ThirdPerson.
 
 - `CharacterGroundState GroundState`: What it stands on after the latest physics step: nothing, walkable ground, ground steeper than MaxSlopeAngle, or something it touches that does not carry it.
 - `Vector3 GroundNormal`: Direction away from the ground it touches, of length 1; zero in the air.
-- `Vector3 GroundVelocity`: Velocity of the ground under it in meters per second, such as that of a moving platform; zero in the air.
-- `Vector3 Velocity`: Velocity in meters per second that the latest physics step moved it with, including gravity, the ground and Volumes. The character may have moved less, as against a wall.
+- `Vector3 GroundVelocity`: Velocity of the ground under it, such as that of a moving platform; zero in the air.
+- `Vector3 Velocity`: Velocity that the latest physics step moved it with, including gravity, the ground and Volumes. The character may have moved less, as against a wall.
 
 ## CharacterState2D
 
@@ -122,8 +122,8 @@ Used in: Platformer.
 
 - `CharacterGroundState GroundState`: What it stands on after the latest physics step: nothing, walkable ground, ground steeper than MaxSlopeAngle, or something it touches that does not carry it.
 - `Vector2 GroundNormal`: Direction away from the ground it touches, of length 1; zero in the air.
-- `Vector2 GroundVelocity`: Velocity of the ground under it in meters per second, such as that of a moving platform; zero in the air.
-- `Vector2 Velocity`: Velocity in meters per second that the latest physics step moved it with, including gravity, the ground and Volumes. The character may have moved less, as against a wall.
+- `Vector2 GroundVelocity`: Velocity of the ground under it, such as that of a moving platform; zero in the air.
+- `Vector2 Velocity`: Velocity that the latest physics step moved it with, including gravity, the ground and Volumes. The character may have moved less, as against a wall.
 
 ## Collider
 
@@ -134,9 +134,9 @@ Shape and surface of a `RigidBody`, without which it does nothing. Its size foll
 Used in: Benchmark, NightWatch, PhysicsPile.
 
 - `ColliderShapeKind Shape`: The shape around the Entity, with capsules and cylinders along Y. `convexHull` wraps the points of an `icicle.ConvexHull` Component.
-- `Vector3 HalfExtents`: Half the size of a box along each of its axes, in meters.
-- `float Radius`: Radius of a sphere, capsule or cylinder, in meters.
-- `float HalfHeight`: Half the height of a cylinder, or of the straight part of a capsule without its round ends, in meters.
+- `Vector3 HalfExtents`: Half the size of a box along each of its axes.
+- `float Radius`: Radius of a sphere, capsule or cylinder.
+- `float HalfHeight`: Half the height of a cylinder, or of the straight part of a capsule without its round ends.
 - `float Friction`: Grip of the surface: 0 slides, 1 holds well. A contact takes the square root of the product of the values of both Colliders.
 - `float Restitution`: Share of its speed that a hit gives back: 0 does not bounce, 1 bounces back in full. A contact takes the larger value of both Colliders.
 - `float Density`: Kilograms per cubic meter, used when the `RigidBody.Mass` is 0. 0 counts as 1000, the density of water.
@@ -208,10 +208,10 @@ Walks a root Entity over the baked NavMesh, through its `CharacterMove` when it 
 
 Used in: NightWatch.
 
-- `Vector3 Target`: Where to walk, in the world. For a place off the NavMesh the agent stops at the nearest point of the mesh, and counts as moving unless that is within `NavAgent.StoppingDistance`.
-- `float Speed`: Walking speed in meters per second.
-- `float StoppingDistance`: Distance to `NavAgent.Target` in meters, without height, at which the agent has arrived and stops.
-- `bool Active`: Whether the agent walks. Switched off, it no longer writes the `CharacterMove`, so a character goes on with its last velocity until the Game stops it.
+- `Vector3 Target`: Where to walk, in the world. For a place off the NavMesh the agent walks to the nearest point of the mesh and has arrived there.
+- `float Speed`: Walking speed.
+- `float StoppingDistance`: Distance to `NavAgent.Target`, without height, at which the agent has arrived and stops.
+- `bool Active`: Whether the agent walks. Switched off, it stops its character once and then leaves the `CharacterMove` to the Game.
 
 ## NavAgentState
 
@@ -222,7 +222,7 @@ How a `NavAgent` gets on. The navigation System writes it in every fixed update,
 Used in: NightWatch.
 
 - `NavAgentStatus Status`: Whether the agent is off, on its way, there, or without a way to its target.
-- `float RemainingDistance`: Meters left along the path to the target, without height; 0 when idle or unreachable.
+- `float RemainingDistance`: What is left of the path to the target, without height; 0 when idle or unreachable.
 - `Vector3 NextWaypoint`: Corner of the path in the world that the agent walks to; its target once it is there, its own position when idle or unreachable.
 
 ## NavAgentStatus
@@ -235,7 +235,7 @@ Used in: NightWatch.
 
 - `Idle`: The agent is not active.
 - `Moving`: It is on its way.
-- `Arrived`: It is within its stopping distance of the target.
+- `Arrived`: It is within its stopping distance of the target, or of the nearest place on the NavMesh for a target off it.
 - `Unreachable`: No NavMesh is baked, or no path leads to the target.
 
 ## NavMesh
@@ -262,8 +262,6 @@ Runtime NavMesh resource holder inserted by `NavPlugin`.
 Used in: NightWatch.
 
 - `NavMesh? Mesh`: Where agents can walk; null, and no agent finds a way, until the game bakes or sets it.
-- `void Set(NavMesh? mesh)`
-- `void Clear()`
 
 ## NavNearestResult
 
@@ -477,5 +475,5 @@ How fast a body moves and turns. Physics writes it after every physics step; wha
 
 Used in: Benchmark, PhysicsPile.
 
-- `Vector3 Linear`: Meters per second along the axes of the world.
-- `Vector3 Angular`: Radians per second around the axes of the world.
+- `Vector3 Linear`: Speed along the axes of the world.
+- `Vector3 Angular`: How fast it turns around the axes of the world.

@@ -290,7 +290,7 @@ Whether a node stands in line with its siblings.
 
 Used in: Benchmark, LanternTrail, TidalStation.
 
-- `Relative`: In line with its siblings, which is the default; Left, Top, Right and Bottom do nothing.
+- `Relative`: In line with its siblings, which is the default; Left, Top, Right and Bottom move it from there, while its siblings stay.
 - `Absolute`: Where Left, Top, Right and Bottom put it in its parent; its siblings leave no room for it.
 
 ## Radii
@@ -489,7 +489,7 @@ Used in: Benchmark, FeatureGallery, LanternTrail, StarCatch, TidalStation.
 - `UiDrag? Drag`
 - `UiDrop? Drop`
 - `UiHoverIntent? HoverIntent`
-- `Action<UiPointerEvent>? OnClick`: Called when the node is clicked with the left or middle mouse button or a finger, or when Enter or Space is pressed while it has the focus.
+- `Action<UiPointerEvent>? OnClick`: Called when the node is clicked with the left mouse button or a finger, or when Enter or Space is pressed while it has the focus. Another button shows in `UiNode.OnPointerDown`.
 - `Action<UiPointerEvent>? OnRightClick`
 - `Action<UiPointerEvent>? OnPointerDown`
 - `Action<UiPointerEvent>? OnPointerUp`
@@ -674,11 +674,11 @@ Used in: Benchmark, FeatureGallery, LanternTrail, StarCatch, TidalStation.
 - `Edges? Padding`: Room between the edges of the node and its content, in logical pixels.
 - `Edges? Margin`
 - `Gap? Gap`: Room between the children, in logical pixels.
-- `PositionMode? Position`: Whether the node stands in line with its siblings, as by default, or where `UiStyle.Left`, `UiStyle.Top`, `UiStyle.Right` and `UiStyle.Bottom` put it.
-- `DimensionValue? Top`: How far the node is from the top of its parent, only with `PositionMode.Absolute`.
-- `DimensionValue? Right`: How far the node is from the right edge of its parent, only with `PositionMode.Absolute`.
-- `DimensionValue? Bottom`: How far the node is from the bottom of its parent, only with `PositionMode.Absolute`.
-- `DimensionValue? Left`: How far the node is from the left edge of its parent, only with `PositionMode.Absolute`.
+- `PositionMode? Position`: Whether the node stands in line with its siblings, as by default, or only where `UiStyle.Left`, `UiStyle.Top`, `UiStyle.Right` and `UiStyle.Bottom` put it.
+- `DimensionValue? Top`: How far the node is from the top of its parent with `PositionMode.Absolute`, else how far it moves down.
+- `DimensionValue? Right`: How far the node is from the right edge of its parent with `PositionMode.Absolute`, else how far it moves to the left.
+- `DimensionValue? Bottom`: How far the node is from the bottom of its parent with `PositionMode.Absolute`, else how far it moves up.
+- `DimensionValue? Left`: How far the node is from the left edge of its parent with `PositionMode.Absolute`, else how far it moves to the right.
 - `OverflowMode? Overflow`
 - `ScrollAxis? ScrollAxis`
 - `UiFill? Background`: What fills the box: a color or a gradient; nothing by default.

@@ -516,4 +516,25 @@ public sealed class VrmTests
         Assert.Equal(tail, (float[])after["tail"]!);
         Assert.Equal(prevTail, (float[])after["prevTail"]!);
     }
+
+    [Fact]
+    public async Task ASpringJointMadeByHandSwingsLikeOneAVrmFileGivesNoNumbersFor()
+    {
+        await using var app = CreateVrmApp();
+        await app.StartAsync();
+
+        var joint = app.World.Get<VrmSpringJoint>(app.World.Spawn(new VrmSpringJoint()));
+
+        Assert.Equal((1f, 0f, 0.5f, 0f), (joint.Stiffness, joint.GravityPower, joint.DragForce, joint.HitRadius));
+    }
+
+    [Fact]
+    public async Task AnimationLayersBringTheirPlayerAndLookAtBringsItsModel()
+    {
+        await using var app = CreateVrmApp();
+        await app.StartAsync();
+
+        Assert.True(app.World.Has<AnimationPlayer>(app.World.Spawn(new AnimationLayers())));
+        Assert.True(app.World.Has<VrmModel>(app.World.Spawn(new VrmLookAt())));
+    }
 }

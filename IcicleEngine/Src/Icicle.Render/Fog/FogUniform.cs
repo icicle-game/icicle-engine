@@ -137,7 +137,8 @@ fn fog_in_volume(fog: Fog, volume: texture_2d_array<f32>, smp: sampler, uv: vec2
 // All the fog a ray goes through: what the froxels hold of it, then the rest.
 fn fog_before(fog: Fog, in_volume: vec4f, ray: FogRay, to_sun: vec3f, sun_color: vec3f) -> vec4f {
   var rest = ray;
-  if (fog.volume_range > 0.0) {
+  // The froxels hold the height fog, and never the fog by distance.
+  if (fog.volume_range > 0.0 && fog.mode == fog_height) {
     let passed = min(ray.dist, fog.volume_range);
     rest = FogRay(ray.dir, ray.dist - passed, ray.start_y + ray.dir.y * passed);
   }

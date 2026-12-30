@@ -46,11 +46,11 @@ Used in: Benchmark, FeatureGallery.
 
 - `ForceFieldKind Kind`: Which way particles are pushed.
 - `ForceFieldShape Shape`: Where the field works.
-- `float Strength`: Acceleration in meters per second squared; below 0 it pushes the other way.
-- `float Radius`: Radius of the `ForceFieldShape.Sphere` in meters. The Entity's scale does not change it.
+- `float Strength`: Acceleration; below 0 it pushes the other way.
+- `float Radius`: Radius of the `ForceFieldShape.Sphere`. The Entity's scale does not change it.
 - `float Falloff`: How the field weakens toward the edge of a `ForceFieldShape.Sphere` or `ForceFieldShape.Box`: 0 not at all, 1 evenly, more keeps it to the middle.
 - `Vector3 Direction`: The way `ForceFieldKind.Wind` blows and the axis of a `ForceFieldKind.Vortex`, in the Entity's axes. Its length does not matter.
-- `Vector3 HalfExtents`: Half the size of the `ForceFieldShape.Box` in meters along the world's axes. The Entity's rotation and scale do not change it.
+- `Vector3 HalfExtents`: Half the size of the `ForceFieldShape.Box` along the world's axes. The Entity's rotation and scale do not change it.
 - `float Frequency`: How fine `ForceFieldKind.Turbulence` is, per meter: the higher, the smaller the swirls.
 - `bool Enabled`: Off, the field pushes nothing.
 
@@ -120,7 +120,7 @@ Used in: Benchmark.
 - `float PlaybackSpeed`: How fast time passes for the effect: 2 is twice as fast, 0 stands still.
 - `uint Seed`: Picks a random variation; the same one always looks the same. 0 takes one from the Entity.
 - `float EmissionScale`: Multiplies the steady rate at which Emitters emit; bursts stay as they are.
-- `float Time`: Seconds the effect has played, which the engine counts up each Step. To start over, set it to 0 and change `ParticleSystem.ResetNonce`.
+- `float Time`: How long the effect has played, which the engine counts up each Step. To start over, set it to 0 and change `ParticleSystem.ResetNonce`.
 - `uint StepCount`: Steps the effect has played, counted by the engine. It varies the particles that other particles give off.
 - `uint ResetNonce`: Any change to this number removes all living particles. It leaves `ParticleSystem.Time` as it is.
 

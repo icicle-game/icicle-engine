@@ -1192,7 +1192,7 @@ public sealed class UiSurface
                     while (at is not null && at.Node.OnRightClick is null) at = at.Parent;
                     at?.Node.OnRightClick?.Invoke(ev);
                 }
-                else if (e.Button < 2)
+                else if (e.Button == 0)
                 {
                     entry.Node.OnClick?.Invoke(ev);
                 }

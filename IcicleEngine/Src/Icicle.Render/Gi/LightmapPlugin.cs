@@ -56,7 +56,7 @@ public sealed class LightmapRuntimeStore : IDisposable
     private readonly List<TexturePlacement> _placements = [];
 
     public IReadOnlyList<BakedLightmapAtlas> Atlases { get; private set; } = [];
-    public LightmapProbeGrid? Probes { get; private set; }
+    public IReadOnlyList<LightmapProbeGrid> Probes { get; private set; } = [];
     public LightmapBakeStats? LastStats { get; private set; }
     public int Version { get; private set; }
 
@@ -77,7 +77,7 @@ public sealed class LightmapRuntimeStore : IDisposable
         _placements.Clear();
     }
 
-    public void SetBaked(IReadOnlyList<BakedLightmapAtlas> atlases, LightmapProbeGrid? probes, LightmapBakeStats stats)
+    public void SetBaked(IReadOnlyList<BakedLightmapAtlas> atlases, IReadOnlyList<LightmapProbeGrid> probes, LightmapBakeStats stats)
     {
         ReleaseGpu();
         Atlases = atlases;
@@ -89,10 +89,10 @@ public sealed class LightmapRuntimeStore : IDisposable
 
     public bool Clear()
     {
-        var had = Atlases.Count > 0 || Probes is not null || LastStats is not null;
+        var had = Atlases.Count > 0 || Probes.Count > 0 || LastStats is not null;
         ReleaseGpu();
         Atlases = [];
-        Probes = null;
+        Probes = [];
         LastStats = null;
         Version++;
         return had;
@@ -103,7 +103,7 @@ public sealed class LightmapRuntimeStore : IDisposable
         ReleaseGpu();
         _renderer = null;
         Atlases = [];
-        Probes = null;
+        Probes = [];
         LastStats = null;
     }
 
@@ -153,7 +153,7 @@ public partial struct LightmapGI
     [IcicleField(AsNumber = true)]
     public bool BakeDirect;
 
-    /// <summary>How many times a bake follows light from surface to surface. 0 gives the light of the sky with nothing in its way, and that of glowing surfaces.</summary>
+    /// <summary>How many times a bake follows light from surface to surface, for lightmaps and Light Probes alike. 0 gives the light of the sky with nothing in its way, and that of glowing surfaces.</summary>
     [IcicleField(Min = 0, Max = 6)]
     public uint Bounces = 2u;
 
@@ -173,11 +173,11 @@ public partial struct LightmapGI
     [IcicleField(Min = 0, Max = 16)]
     public float Intensity = 1f;
 
-    /// <summary>Meters between the baked Light Probes, which light what has no lightmap. A Lightmap Importance Volume can ask for another distance.</summary>
-    [IcicleField(Min = 0.25, Max = 64)]
+    /// <summary>Distance between the baked Light Probes, which light what has no lightmap. A Lightmap Importance Volume can ask for another one.</summary>
+    [IcicleField(Min = 0.25, Max = 64, Unit = "m")]
     public float ProbeSpacing = 2f;
 
-    /// <summary>The brightest light a bake keeps; what is brighter is cut off. Lightmaps are drawn as if this were 16, so any other value makes them too bright or too dark.</summary>
+    /// <summary>The brightest light a bake keeps; what is brighter is cut off. A larger value keeps bright spots and shows dark places in coarser steps.</summary>
     [IcicleField(Min = 1, Max = 64)]
     public float MaxRange = LightmapUv.DefaultRgbMMax;
 }
@@ -224,8 +224,8 @@ public partial struct LightmapImportanceVolume
     [IcicleField(Min = 0.1, Max = 16)]
     public float TexelScale = 1f;
 
-    /// <summary>Meters between Light Probes; 0 leaves it to the other Volumes and the lightmap settings. The smallest of all Volumes counts for every probe.</summary>
-    [IcicleField(Min = 0, Max = 64)]
+    /// <summary>Distance between the Light Probes in the Volume; 0 leaves it to the lightmap settings. Where several Volumes that name one overlap, the smallest counts.</summary>
+    [IcicleField(Min = 0, Max = 64, Unit = "m")]
     public float ProbeSpacing;
 }
 
@@ -246,11 +246,12 @@ public static class LightmapPlugin
 
     public static ResourceDefinition RuntimeResource => LightmapRuntimeStore.Resource;
 
-    public static uint PackLightmapParams(float intensity, bool hasProbe, bool hybrid, bool bakedDirect)
+    /// <param name="strength">What the light read from the atlas or the probe is multiplied by; for an atlas that includes its <see cref="BakedLightmapAtlas.MaxRange"/>.</param>
+    private static uint PackLightmapParams(float strength, bool hasProbe, bool hybrid, bool bakedDirect)
     {
-        var q = (uint)Math.Clamp((int)Math.Round(Math.Clamp(intensity, 0f, 16f) * 4095.0, MidpointRounding.AwayFromZero), 0, 0xffff);
+        var half = strength > 0f ? BitConverter.HalfToUInt16Bits((Half)MathF.Min(strength, 65504f)) : 0u;
         var flags = (hasProbe ? 1u : 0u) | (hybrid ? 2u : 0u) | (bakedDirect ? 4u : 0u);
-        return (q << 16) | flags;
+        return (half << 16) | flags;
     }
 
     /// <summary>
@@ -509,11 +510,11 @@ public static class LightmapPlugin
             var enabled = GiEnabled.Read(cfgWords, 0) != 0u;
             var mode = GiMode.Read(cfgWords, 0);
             var active = enabled && mode != 2u;
-            var probes = active ? store.Probes : null;
+            var probes = store.Probes;
             var instances = target.Instances;
             var state = PoolStates.GetOrCreateValue(instances);
 
-            if (!active || (store.Atlases.Count == 0 && probes is null))
+            if (!active || (store.Atlases.Count == 0 && probes.Count == 0))
             {
                 if (!state.HasNonZero) return;
                 var clearedDirty = false;
@@ -551,12 +552,13 @@ public static class LightmapPlugin
 
                     if (hasLm)
                     {
-                        var handle = store.HandleOf((int)lmCol.Get(LmAtlas, r));
+                        var atlas = (int)lmCol.Get(LmAtlas, r);
+                        var handle = store.HandleOf(atlas);
                         if (handle != 0u)
                         {
                             var st = lmCol.Get(LmSt, r);
                             var p = PackLightmapParams(
-                                lmCol.Get(LmIntensity, r) * globalIntensity,
+                                lmCol.Get(LmIntensity, r) * globalIntensity * store.Atlases[atlas].MaxRange,
                                 hasProbe: false,
                                 hybrid: hybrid,
                                 bakedDirect: (lmCol.Get(LmFlags, r) & BakedLightmapFlags.IncludesDirect) != 0u);
@@ -567,10 +569,10 @@ public static class LightmapPlugin
                         }
                     }
 
-                    if (probes is not null)
+                    if (probes.Count > 0)
                     {
                         var m = TransformMath.CurrentGlobalMatrix(world, e, gtCol.Floats.Slice(r * gtCol.StrideWords + GtMatrixOff, 12));
-                        var sample = LightmapBaker.SampleProbeGrid(probes, (m[3], m[7], m[11]));
+                        var sample = LightmapBaker.SampleProbes(probes, (m[3], m[7], m[11]));
                         var p = PackLightmapParams(globalIntensity, hasProbe: true, hybrid: hybrid, bakedDirect: false);
                         if (instances.WriteLightmap(sl.First, sl.Count, 0u, p, sample.Irradiance.R, sample.Irradiance.G, sample.Irradiance.B, 1f))
                             dirty = true;
@@ -678,8 +680,8 @@ public static class LightmapPlugin
         static (args, ctx) =>
         {
             var at = args.Floats("position", 3);
-            var grid = ctx.App.World.GetObjectResource<LightmapRuntimeStore>(RuntimeResource)?.Probes;
-            if (grid is null)
+            var probes = ctx.App.World.GetObjectResource<LightmapRuntimeStore>(RuntimeResource)?.Probes ?? [];
+            if (probes.Count == 0)
             {
                 return new JsonObject
                 {
@@ -688,7 +690,7 @@ public static class LightmapPlugin
                     ["irradiance"] = RenderJson.Floats([0f, 0f, 0f]),
                 };
             }
-            var s = LightmapBaker.SampleProbeGrid(grid, (at[0], at[1], at[2]));
+            var s = LightmapBaker.SampleProbes(probes, (at[0], at[1], at[2]));
             return new JsonObject
             {
                 ["hasProbes"] = true,

@@ -149,6 +149,43 @@ public sealed class ViewMethodTests
         Assert.Equal("lit  false", await MainAsync());
     }
 
+    [Fact]
+    public async Task ACameraThatNamesNoRenderPathDrawsIn3D()
+    {
+        var (app, client) = await StartAsync();
+        await using var _ = app;
+        using var device = new FaultingGpuDevice();
+        app.World.GetObjectResource<RenderViews>(RenderViews.Resource)!.Targets = new ViewTargets(
+            new Dictionary<string, IGpuTexture>(StringComparer.Ordinal)
+            {
+                ["main"] = device.CreateTexture(new GpuTextureDescriptor { Size = new GpuExtent3D(320, 180), Format = GpuTextureFormat.Rgba8Unorm, Usage = GpuTextureUsage.RenderAttachment }),
+            },
+            [new RenderPath("icicle.2d", []), new RenderPath("icicle.forwardPlus", [])]);
+        app.World.Set(ValueCodec.ResolveEntity(app.World, "eye", "camera"), new Camera());
+
+        app.Step(0);
+
+        var view = Assert.Single((await client.CallAsync("render.view_info"))!["views"]!.AsArray())!;
+        Assert.Equal("icicle.forwardPlus", view["path"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task AGameThatAsksForAnUpscalerTheGpuLacksOrForACameraOfAnotherWindowIsTold()
+    {
+        var (app, client) = await StartAsync();
+        await using var _ = app;
+        var before = (await client.CallAsync("render.view_info"))!.ToJsonString();
+        var views = app.World.GetObjectResource<RenderViews>(RenderViews.Resource)!;
+        var eye = ValueCodec.ResolveEntity(app.World, "eye", "camera");
+
+        var lacking = Assert.Throws<IcicleError>(() => views.SetUpscaling("main", new UpscalingSettings("dlss")));
+        Assert.Contains("Upscaler \"dlss\" is unavailable", lacking.Message, StringComparison.Ordinal);
+        Assert.Throws<ArgumentException>(() => views.SetUpscaling("viewport", new UpscalingSettings("tsr"), eye));
+        Assert.Throws<ArgumentException>(() => views.SetMode("viewport", ViewMode.Depth, eye));
+
+        Assert.Equal(before, (await client.CallAsync("render.view_info"))!.ToJsonString());
+    }
+
     [Theory]
     [InlineData("icicle.2d", "icicle.2d")]
     [InlineData("icicle.2d icicle.ui", "icicle.2d")]

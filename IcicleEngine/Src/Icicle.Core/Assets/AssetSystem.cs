@@ -1591,8 +1591,6 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         throw new NotFoundError($"No file has Asset Id \"{target}\".");
     }
 
-    public uint Request(string reference) => Load(reference);
-
     /// <summary>Requests an Asset to be loaded (idempotent; revokes pending release if re-requested before next Step).</summary>
     public uint Load(string reference)
     {

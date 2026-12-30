@@ -207,9 +207,6 @@ public readonly record struct QueryShape2D(
     public static QueryShape2D Box(float hx, float hy) =>
         Box(new Vector2(hx, hy));
 
-    public static QueryShape2D Rect(float hx, float hy) =>
-        Box(hx, hy);
-
     public static QueryShape2D Capsule(float radius, float halfHeight) =>
         new(ColliderShape2DKind.Capsule, Radius: radius, HalfHeight: halfHeight);
 

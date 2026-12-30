@@ -53,7 +53,7 @@ public static class Game
                 }
                 if (found is not var (tiles, look)) return;
                 var all = new TileArea(0, 0, tiles.Width, tiles.Height);
-                (sprites ??= new TileSprites(world)).Sync(tiles, look, all, look.TextureHandle);
+                (sprites ??= new TileSprites(world)).Sync(tiles, look, all);
                 (colliders ??= new TileColliders(world)).Sync(tiles, look, all);
             });
     }

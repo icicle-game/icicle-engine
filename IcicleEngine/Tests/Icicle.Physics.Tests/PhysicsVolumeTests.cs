@@ -127,7 +127,7 @@ public sealed class PhysicsVolumeTests
                 CoreComponents.Transform.Init(),
                 CoreComponents.ChildOf.Init(("parent", carrier)),
                 VolumeComponents.Volume.Init(("shape", "sphere"), ("radius", 1f), ("blendRadius", 2f)),
-                PhysicsComponents.PhysicsVolume.Init(("force", new[] { 0f, 20f, 0f })));
+                PhysicsComponents.PhysicsVolume.Init(("acceleration", new[] { 0f, 20f, 0f })));
             var pushed = w.Spawn(
                 CoreComponents.Transform.Init(("translation", new[] { 3f, 0f, 2f })),
                 PhysicsComponents.RigidBody.Init(("kind", "dynamic"), ("gravityScale", 0f)),
@@ -154,7 +154,7 @@ public sealed class PhysicsVolumeTests
                 ("gravityScale", 0.5f),
                 ("linearDrag", 1f),
                 ("buoyancy", 0.5f),
-                ("force", Vec3(1f, 0f, 0f)),
+                ("acceleration", Vec3(1f, 0f, 0f)),
                 ("flags", (uint)(PhysicsVolumeFlags.Fluid | PhysicsVolumeFlags.AffectCharacters))));
         for (var i = 0; i < 1000; i++)
         {
@@ -190,7 +190,7 @@ public sealed class PhysicsVolumeTests
             VolumeComponents.Volume.Init(("shape", "box"), ("halfExtents", Vec3(50f, 50f, 50f))),
             PhysicsComponents.PhysicsVolume.Init(
                 ("buoyancy", 2f),
-                ("force", Vec3(6f, 0f, 0f)),
+                ("acceleration", Vec3(6f, 0f, 0f)),
                 ("flags", (uint)(PhysicsVolumeFlags.Fluid | PhysicsVolumeFlags.AffectCharacters))));
         var hero = w.Spawn(
             CoreComponents.Transform.Init(("translation", Vec3(0f, 5f, 0f))),
@@ -247,7 +247,7 @@ public sealed class PhysicsVolumeTests
         w.Spawn(
             CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
             VolumeComponents.Volume.Init(("shape", "box"), ("halfExtents", Vec3(50f, 50f, 50f))),
-            PhysicsComponents.PhysicsVolume.Init(("force", Vec3(6f, 0f, 0f))));
+            PhysicsComponents.PhysicsVolume.Init(("acceleration", Vec3(6f, 0f, 0f))));
         var hero = w.Spawn(
             CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))),
             PhysicsComponents.CharacterController.Init(("maxSlopeAngle", maxSlopeAngle)),
@@ -269,7 +269,7 @@ public sealed class PhysicsVolumeTests
         w.Spawn(
             CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
             VolumeComponents.Volume.Init(("shape", "box"), ("halfExtents", Vec3(50f, 50f, 50f))),
-            PhysicsComponents.PhysicsVolume.Init(("force", Vec3(6f, 0f, 0f))));
+            PhysicsComponents.PhysicsVolume.Init(("acceleration", Vec3(6f, 0f, 0f))));
         var hero = w.Spawn(
             CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))),
             PhysicsComponents.CharacterController.Init(),
@@ -291,7 +291,7 @@ public sealed class PhysicsVolumeTests
         w.Spawn(
             CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
             VolumeComponents.Volume.Init(("shape", "box"), ("halfExtents", Vec3(50f, 50f, 50f))),
-            PhysicsComponents.PhysicsVolume.Init(("force", Vec3(4f, 0f, 4f))));
+            PhysicsComponents.PhysicsVolume.Init(("acceleration", Vec3(4f, 0f, 4f))));
         var hero = w.Spawn(
             CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))),
             PhysicsComponents.CharacterController.Init(),
@@ -315,7 +315,7 @@ public sealed class PhysicsVolumeTests
         w.Spawn(
             CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
             VolumeComponents.Volume.Init(("shape", "box"), ("halfExtents", Vec3(50f, 50f, 50f))),
-            PhysicsComponents.PhysicsVolume.Init(("force", Vec3(6f, 0f, 0f)), ("flags", (uint)PhysicsVolumeFlags.AffectCharacters)));
+            PhysicsComponents.PhysicsVolume.Init(("acceleration", Vec3(6f, 0f, 0f)), ("flags", (uint)PhysicsVolumeFlags.AffectCharacters)));
         var hero = w.Spawn(
             CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))),
             PhysicsComponents.CharacterController.Init(),
@@ -343,7 +343,7 @@ public sealed class PhysicsVolumeTests
         w.Spawn(
             CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
             VolumeComponents.Volume.Init(("shape", "box"), ("halfExtents", Vec3(50f, 50f, 50f))),
-            PhysicsComponents.PhysicsVolume.Init(("force", Vec3(8f, 0f, 0f))));
+            PhysicsComponents.PhysicsVolume.Init(("acceleration", Vec3(8f, 0f, 0f))));
         var hero = w.Spawn(
             CoreComponents.Transform.Init(("translation", Vec3(-8f, -1f, 0f))),
             PhysicsComponents.CharacterController.Init(),

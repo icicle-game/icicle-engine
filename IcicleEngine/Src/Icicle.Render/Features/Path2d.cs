@@ -357,7 +357,7 @@ struct Out {
         Materials.Add(MaterialCodec.Read(new JsonObject { ["shadingModel"] = "icicle.unlit@2" }, [BuiltInShadingModels.Unlit]));
 
         _pool.DrawBucket = mat => Materials.DrawBucketOf((int)mat, 0) ?? -1;
-        _pool.TextureSize = tex => _textures.SizeOf(_pool.TextureHandle(tex));
+        _pool.TextureSize = _textures.SizeOf;
         var imageHandles = new Dictionary<uint, uint>();
         _pool.ImageHandle = img =>
         {

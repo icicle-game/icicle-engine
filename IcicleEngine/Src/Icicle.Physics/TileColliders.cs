@@ -10,9 +10,9 @@ public sealed class TileColliders(World world, float cellSize = 1f, Vector2 orig
     /// Puts Colliders under the solid tiles in <paramref name="simulationArea"/> and removes those outside it, and returns how
     /// many blocks of 16 by 16 cells it built: 0 when nothing had to change.
     /// </summary>
-    public int Sync(TileMap map, TileSet tiles, TileArea simulationArea) => SyncBlocks(map, tiles, simulationArea, 0);
+    public int Sync(TileMap map, TileSet tiles, TileArea simulationArea) => SyncBlocks(map, tiles, simulationArea);
 
-    protected override IEnumerable<Entity> Spawn(TileChunk chunk, TileSet set, uint texture)
+    protected override IEnumerable<Entity> Spawn(TileChunk chunk, TileSet set)
     {
         foreach (var r in chunk.SolidRuns(set))
         {

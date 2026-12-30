@@ -384,6 +384,59 @@ public sealed class GiQualityTests
     }
 
     [Fact]
+    public void ALightProbeFollowsLightFromSurfaceToSurfaceAsOftenAsTheBakeSays()
+    {
+        // A closed room of 4 m whose walls reflect half of the light of the lamp in its middle.
+        var wall = Primitives.CreateBox(0.5f, 0.5f, 0.5f);
+        LightmapBakeInstance Wall(ulong id, Vector3 at, Vector3 size) =>
+            new() { Id = id, Mesh = wall, World = BoxMatrix(at.X, at.Y, at.Z, size.X, size.Y, size.Z), Albedo = (0.5f, 0.5f, 0.5f), ReceiveLightmap = false };
+        float Light(int bounces) => LightmapBaker.SampleProbes(
+            LightmapBaker.Bake(new LightmapBakeInput
+            {
+                Instances =
+                [
+                    Wall(1, new(0f, -2.1f, 0f), new(4.4f, 0.2f, 4.4f)), Wall(2, new(0f, 2.1f, 0f), new(4.4f, 0.2f, 4.4f)),
+                    Wall(3, new(-2.1f, 0f, 0f), new(0.2f, 4.4f, 4.4f)), Wall(4, new(2.1f, 0f, 0f), new(0.2f, 4.4f, 4.4f)),
+                    Wall(5, new(0f, 0f, -2.1f), new(4.4f, 4.4f, 0.2f)), Wall(6, new(0f, 0f, 2.1f), new(4.4f, 4.4f, 0.2f)),
+                ],
+                Lights = [SceneLight.Point(Vector3.Zero, new(20f), 50f)],
+                SkyColor = (0f, 0f, 0f),
+                GroundColor = (0f, 0f, 0f),
+                ImportanceVolumes = [new([-1f, -1f, -1f, 1f, 1f, 1f], 1f, 1f)],
+                Settings = new LightmapBakeSettings { Samples = 32, Bounces = bounces },
+            }).Probes, (0f, 0f, 0f)).Irradiance.R;
+
+        var (none, once, twice, often) = (Light(0), Light(1), Light(2), Light(3));
+        Assert.Equal(0f, none);
+        Assert.True(once > 0.1f, $"The walls send {once} to the middle.");
+        // Every further reflection adds half of what the one before it added, as nothing leaves the room.
+        Assert.InRange((twice - once) / once, 0.4f, 0.6f);
+        Assert.InRange((often - twice) / (twice - once), 0.4f, 0.6f);
+    }
+
+    [Fact]
+    public void EachImportanceVolumeHasLightProbesAsCloseAsItSays()
+    {
+        var input = new LightmapBakeInput
+        {
+            Instances = [new() { Id = 1, Mesh = Primitives.CreatePlane(60, 20), World = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0], ReceiveLightmap = false }],
+            // One asks for 1 m, one for 5 m, and one leaves it to the settings.
+            ImportanceVolumes = [new([-25f, 0f, -5f, -15f, 5f, 5f], 1f, 5f), new([-5f, 0f, -5f, 5f, 5f, 5f], 1f, 1f), new([15f, 0f, -5f, 25f, 5f, 5f], 1f, 0f)],
+            Settings = new LightmapBakeSettings { Samples = 1, ProbeSpacing = 2.5f, ProbeBudget = 4096 },
+        };
+        var probes = LightmapBaker.Bake(input).Probes;
+
+        Assert.Equal([(1f, -5f), (5f, -25f), (2.5f, -25f)], probes.Select(static grid => (grid.Spacing.X, grid.Origin.X)));
+        // The last one lies around all of them and also lights what is between them.
+        Assert.True(LightmapBaker.SampleProbes(probes, (10f, 1f, 0f)).InsideBounds);
+        Assert.False(LightmapBaker.SampleProbes(probes, (40f, 1f, 0f)).InsideBounds);
+
+        // One Volume with a wish of its own needs no second grid around it, and neither does one inside it that asks for less.
+        var one = input with { ImportanceVolumes = [new([-5f, 0f, -5f, 5f, 5f, 5f], 1f, 1f), new([-1f, 0f, -1f, 1f, 1f, 1f], 1f, 2f)] };
+        Assert.Equal([1f], LightmapBaker.Bake(one).Probes.Select(static grid => grid.Spacing.X));
+    }
+
+    [Fact]
     public void LightmapBakerEmissiveStripNeeIlluminatesCornellBoxAtZeroAndOneBounceWithCastShadowTrueAndFalse()
     {
         var box = Primitives.CreateBox(0.5f, 0.5f, 0.5f);
@@ -436,22 +489,22 @@ public sealed class GiQualityTests
         Assert.True(floor0.NonZeroFrac >= 0.99, $"Expected bounces=0 floor NonZeroFrac >= 0.99, got {floor0.NonZeroFrac:F3}.");
         Assert.True(floor0.StdDevR / floor0.MeanR < 0.45, $"Expected low-variance bounces=0 emissive NEE (CV < 0.45), got CV={floor0.StdDevR / floor0.MeanR:F3}.");
 
-        var probeCenter0 = LightmapBaker.SampleProbeGrid(bake0.Probes!, (0f, 2.0f, 0f));
+        var probeCenter0 = LightmapBaker.SampleProbes(bake0.Probes, (0f, 2.0f, 0f));
         Assert.True(probeCenter0.Irradiance.R > 0.02f, $"Expected bounces=0 center probe R > 0.02, got {probeCenter0.Irradiance.R:F5}.");
 
         // 2. bounces = 1 adds colored wall bounce on top of direct emissive NEE, and is bit-exact deterministic.
         var bake1A = LightmapBaker.Bake(BuildCornell(bounces: 1, stripCastShadow: true));
         var bake1B = LightmapBaker.Bake(BuildCornell(bounces: 1, stripCastShadow: true));
         Assert.Equal(bake1A.Atlases[0].Linear, bake1B.Atlases[0].Linear);
-        Assert.Equal(bake1A.Probes!.Irradiance, bake1B.Probes!.Irradiance);
+        Assert.Equal(bake1A.Probes[0].Irradiance, bake1B.Probes[0].Irradiance);
 
         var floor1 = SampleBoxTopFaceStats(bake1A, 1);
         Assert.True(floor1.MeanR > floor0.MeanR * 1.1, $"Expected bounces=1 floor MeanR ({floor1.MeanR:F5}) > bounces=0 ({floor0.MeanR:F5}) * 1.1.");
         Assert.True(floor1.NonZeroFrac >= 0.99, $"Expected bounces=1 floor NonZeroFrac >= 0.99, got {floor1.NonZeroFrac:F3}.");
         Assert.True(floor1.StdDevR / floor1.MeanR < 0.45, $"Expected low-variance bounces=1 floor (CV < 0.45), got CV={floor1.StdDevR / floor1.MeanR:F3}.");
 
-        var probeLeft = LightmapBaker.SampleProbeGrid(bake1A.Probes!, (-1.3f, 1.5f, 0f));
-        var probeRight = LightmapBaker.SampleProbeGrid(bake1A.Probes!, (1.3f, 1.5f, 0f));
+        var probeLeft = LightmapBaker.SampleProbes(bake1A.Probes, (-1.3f, 1.5f, 0f));
+        var probeRight = LightmapBaker.SampleProbes(bake1A.Probes, (1.3f, 1.5f, 0f));
         Assert.True(probeLeft.Irradiance.R > probeLeft.Irradiance.B * 1.12f, $"Expected left probe near red wall to tint red, got {probeLeft.Irradiance}.");
         Assert.True(probeRight.Irradiance.B > probeRight.Irradiance.R * 1.12f, $"Expected right probe near blue wall to tint blue, got {probeRight.Irradiance}.");
 
@@ -459,7 +512,7 @@ public sealed class GiQualityTests
         var bakeNoShadow = LightmapBaker.Bake(BuildCornell(bounces: 1, stripCastShadow: false));
         var floorNoShadow = SampleBoxTopFaceStats(bakeNoShadow, 1);
         Assert.True(floorNoShadow.MeanR > 0.03, $"Expected castShadow=false emissive strip to illuminate floor (MeanR > 0.03), got {floorNoShadow.MeanR:F5}.");
-        var probeNoShadow = LightmapBaker.SampleProbeGrid(bakeNoShadow.Probes!, (0f, 2.0f, 0f));
+        var probeNoShadow = LightmapBaker.SampleProbes(bakeNoShadow.Probes, (0f, 2.0f, 0f));
         Assert.True(probeNoShadow.Irradiance.R > 0.02f, $"Expected castShadow=false emissive strip to illuminate center probe (R > 0.02), got {probeNoShadow.Irradiance.R:F5}.");
 
         // Verify a castShadow=false emissive blocker does NOT shadow a direct sun light onto the floor.
@@ -769,7 +822,7 @@ public sealed class GiQualityTests
         // Bit-exact determinism across repeated textured bakes.
         Assert.Equal(srgbBakeA.Atlases[0].Linear, srgbBakeB.Atlases[0].Linear);
         Assert.Equal(srgbBakeA.Atlases[0].Rgbm, srgbBakeB.Atlases[0].Rgbm);
-        Assert.Equal(srgbBakeA.Probes!.Irradiance, srgbBakeB.Probes!.Irradiance);
+        Assert.Equal(srgbBakeA.Probes[0].Irradiance, srgbBakeB.Probes[0].Irradiance);
 
         var srgbStats = SampleBoxTopFaceStats(srgbBakeA, 1);
         var linStats = SampleBoxTopFaceStats(linBake, 1);
@@ -874,7 +927,7 @@ public sealed class GiQualityTests
             });
 
             Assert.All(result.Atlases[0].Linear, v => Assert.True(float.IsFinite(v), "Non-finite UV0 must not poison lightmap linear texels with NaN/Inf."));
-            Assert.All(result.Probes!.Irradiance, v => Assert.True(float.IsFinite(v), "Non-finite UV0 must not poison light probe irradiance with NaN/Inf."));
+            Assert.All(result.Probes[0].Irradiance, v => Assert.True(float.IsFinite(v), "Non-finite UV0 must not poison light probe irradiance with NaN/Inf."));
 
             var stats = SampleBoxTopFaceStats(result, 1);
             Assert.True(stats.MeanG > 0.05 && double.IsFinite(stats.MeanG), $"Expected clean finite green irradiance from guarded non-finite UV0, got {stats}");

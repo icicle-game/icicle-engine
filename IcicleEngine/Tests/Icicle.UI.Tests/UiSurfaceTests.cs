@@ -208,6 +208,30 @@ public sealed class UiSurfaceTests
     }
 
     [Fact]
+    public void OnlyTheLeftButtonClicks()
+    {
+        var log = new List<string>();
+        var tree = new UiTree(new UiNode
+        {
+            Key = "btn",
+            Role = UiRole.Button,
+            Style = new UiStyle { Width = 100, Height = 40 },
+            OnPointerDown = e => log.Add($"down{e.Button}"),
+            OnPointerUp = e => log.Add($"up{e.Button}"),
+            OnClick = e => log.Add($"click{e.Button}"),
+        }, 200, 200);
+        tree.Layout();
+        var surface = new UiSurface(tree);
+
+        foreach (var (button, bit) in new[] { (0, 1), (1, 4), (2, 2) })
+        {
+            surface.Dispatch(Ptr(PointerPhase.Down, 20, 20, button, bit));
+            surface.Dispatch(Ptr(PointerPhase.Up, 20, 20, button, 0));
+        }
+        Assert.Equal(["down0", "up0", "click0", "down1", "up1", "down2", "up2"], log);
+    }
+
+    [Fact]
     public void TabVisitsEachCompositeOnceAtItsRememberedSelectedOrFirstItemInPaintOrder()
     {
         static UiNode Item(string key, UiRole role, bool selected = false, bool disabled = false) => new()

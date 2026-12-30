@@ -38,7 +38,7 @@ The types of `Icicle.Render` that a Game uses. Written by a test from the commen
 - [Sprite](#sprite): A rectangle that shows a texture or a part of it.
 - [TerrainMeshes](#terrainmeshes): Draws the patches of a `TerrainStream`; two of them in one game need different names.
 - [TileSprites](#tilesprites): Draws a `TileMap` with a Sprite for every tile near the Camera; a tile that the Tile Set does not have shows in magenta.
-- [ToonPlugin](#toonplugin): Registers the Shading Model `icicle.toon`, its components (`icicle.ToonFace`, `icicle.ToonLight`), and the optional `icicle.screen_space_lines` contour feature.
+- [ToonPlugin](#toonplugin): Registers the Shading Model `icicle.toon` and the optional `icicle.screen_space_lines` contour feature.
 - [UpscalingSettings](#upscalingsettings): How the 3D picture is drawn smaller and scaled up to the window.
 - [ViewMode](#viewmode): All 18 debug/render visualization modes in exact shader constant order (`0..17`).
 - [ViewTargets](#viewtargets): The pictures that Cameras draw into.
@@ -101,8 +101,7 @@ Used in: Benchmark, FirstPerson, Platformer, TidalStation.
 - `Vector4 Viewport`: The part of the target to draw into: x, y, width and height from its top left, as shares from 0 to 1.
 - `CameraClear Clear`: What is behind everything the Camera draws.
 - `Vector4 ClearColor`: The color behind everything, with the Clear `CameraClear.Color`. Where its alpha is below 1, earlier Cameras show through.
-- `uint Layers`: A bit mask that is reported with the View. It does not change what the Camera draws.
-- `FixedString64 Path`: The Render Path that draws the picture: `icicle.forwardPlus` or `icicle.visibilityBuffer` for 3D, `icicle.2d` for Sprites. It must be set: a Camera with an empty or unknown one is an error.
+- `FixedString64 Path`: The Render Path that draws the picture: `icicle.forwardPlus` or `icicle.visibilityBuffer` for 3D, `icicle.2d` for Sprites. An unknown one is an error.
 
 ## CameraView
 
@@ -121,7 +120,6 @@ Used in: Benchmark, PhysicsPile, Swarm, TidalStation.
 - `int Order`
 - `<tuple> Viewport`: The part of the window or image that the Camera fills, in pixels from the top left.
 - `float[]? ClearColor`
-- `uint Layers`
 - `float[] Projection`: The projection matrix as 16 numbers, column after column, from the space of the Camera to the picture.
 - `float[] Transform`: The world matrix of the Camera as three rows of four numbers, with its position in 3, 7 and 11.
 - `IReadOnlyList<string>? Ties`
@@ -168,8 +166,8 @@ Used in: Benchmark.
 - `float ViewBias`: How far toward the Camera a point looks the probes up, as a share of their spacing; it adds to `GlobalIllumination.NormalBias`.
 - `float BounceIntensity`: Multiplies the light of every bounce after the first; 0 leaves one bounce.
 - `bool RelocationEnabled`: Moves probes out of walls and away from surfaces. Off, probes inside walls are left out instead.
-- `Vector4 CascadeRadii`: How far each cascade reaches from its middle, in meters, the finest first. 0 keeps the value of `GlobalIllumination.Preset`, and values past its number of cascades do nothing.
-- `float DebugProbeRadius`: Radius in meters of the spheres that stand for probes in the View Mode `giProbes`.
+- `Vector3 CascadeRadii`: How far each cascade reaches from its middle, the finest first. 0 keeps the value of `GlobalIllumination.Preset`. The lower presets have fewer cascades and use the first ones.
+- `float DebugProbeRadius`: Radius of the spheres that stand for probes in the View Mode `giProbes`.
 
 ## InheritedVisibility
 
@@ -260,10 +258,10 @@ What a bake computed.
 
 Used in: TidalStation.
 
-- `LightmapBakeResult(IReadOnlyList<BakedLightmapAtlas> Atlases, IReadOnlyDictionary<ulong, LightmapAllocation> Allocations, LightmapProbeGrid? Probes, LightmapBakeStats Stats)`: What a bake computed.
+- `LightmapBakeResult(IReadOnlyList<BakedLightmapAtlas> Atlases, IReadOnlyDictionary<ulong, LightmapAllocation> Allocations, IReadOnlyList<LightmapProbeGrid> Probes, LightmapBakeStats Stats)`: What a bake computed.
 - `IReadOnlyList<BakedLightmapAtlas> Atlases`: The lightmaps.
 - `IReadOnlyDictionary<ulong, LightmapAllocation> Allocations`: Where in the lightmaps each instance is, by its `LightmapBakeInstance.Id`.
-- `LightmapProbeGrid? Probes`: The light probes; null when there was no mesh.
+- `IReadOnlyList<LightmapProbeGrid> Probes`: The light probes, for `LightmapBaker.SampleProbes`: a grid for each box that asks for a distance of its own, the closest first, and last the one around all. Empty when there was no mesh.
 - `LightmapBakeStats Stats`: How large it all became.
 
 ## LightmapBakeSettings
@@ -277,10 +275,10 @@ Used in: TidalStation.
 - `int AtlasSize`
 - `float TexelsPerUnit`
 - `int Samples`: Rays that each texel of a lightmap sends out, from 1 to 512; a light probe sends 8 to 32 of them.
-- `int Bounces`: How often light is reflected on its way to a lightmap, from 0 to 6; light probes always take it once.
+- `int Bounces`: How often light is reflected on its way to a lightmap or a light probe, from 0 to 6.
 - `bool BakeDirect`
 - `float ProbeSpacing`
-- `int ProbeBudget`: Limit on the volumetric grid, clamped to 8 through 65536 probes per bake.
+- `int ProbeBudget`: The most light probes a grid can have, from 8 to 65536; a grid that would need more has them further apart.
 - `float MaxRange`
 - `bool Denoise`
 
@@ -293,7 +291,7 @@ Deterministic CPU raytraced multi-bounce lightmap and 3D volumetric light probe 
 Used in: TidalStation.
 
 - `int MaxProbes = 1024`
-- `ProbeSample SampleProbeGrid(LightmapProbeGrid grid, <tuple> worldPos)`: Trilinearly samples a baked 3D `LightmapProbeGrid` at `worldPos`.
+- `ProbeSample SampleProbes(IReadOnlyList<LightmapProbeGrid> grids, <tuple> worldPos)`: The light at `worldPos` between the probes of the first grid it lies in, or else that at the edge of the last grid.
 - `LightmapBakeResult Bake(LightmapBakeInput input)`: Runs a deterministic CPU multi-bounce raytraced bake returning RGBM atlases, chart UV rects, and a 3D probe grid.
 
 ## LightmapImportanceRegion
@@ -307,7 +305,7 @@ Used in: TidalStation.
 - `LightmapImportanceRegion(float[] Bounds, float TexelScale, float ProbeSpacing)`: A box in the Scene where the bake is finer.
 - `float[] Bounds`: Its least X, Y and Z, then its greatest, in meters.
 - `float TexelScale`: How many times finer lightmaps are in it, from 0.1; where boxes overlap the greatest counts.
-- `float ProbeSpacing`: Meters between light probes, from 0.25, and 0 for no wish; the smallest of all boxes holds for every probe.
+- `float ProbeSpacing`: Meters between light probes, from 0.25, and 0 for that of the settings; where boxes that name one overlap the smallest counts.
 
 ## LightmapProbeGrid
 
@@ -392,9 +390,9 @@ Used in: Benchmark.
 
 - `Vector3 Color`: Color of the light, multiplied by `PointLight.Intensity`.
 - `float Intensity`: Brightness one meter away; it falls with the square of the distance. 0 turns the light off.
-- `float Range`: Distance in meters at which the light has faded to nothing.
+- `float Range`: Distance at which the light has faded to nothing.
 - `bool CastShadows`: Whether things cast shadows in this light. A Scene has room for 64 shadow maps, of which a Point Light takes 6; a light that finds too few left casts none.
-- `float ShadowBias`: How far in meters a point is moved off its surface before it is tested for shadow, so that the surface does not shadow itself. It is never less than one and a half texels of the shadow map.
+- `float ShadowBias`: How far a point is moved off its surface before it is tested for shadow, so that the surface does not shadow itself. It is never less than one and a half texels of the shadow map.
 - `float SourceRadius`: Radius of the lamp, for shadows only. The larger, the softer a shadow gets away from what casts it; 0 makes hard edges.
 
 ## PostProcess
@@ -413,16 +411,16 @@ Used in: DawnCloister.
 - `float BloomKnee`: How gradually the glow sets in around `PostProcess.BloomThreshold`, as a share of it; 0 is a sharp limit.
 - `FogMode FogMode`: How the fog that fills the whole Scene thickens.
 - `Vector3 FogColor`: Color of the fog. It stays the same in the dark; `PostProcess.FogScattering` adds the light of the lights to it.
-- `float FogStart`: Distance in meters at which `FogMode.Linear` fog begins.
-- `float FogEnd`: Distance in meters at which `FogMode.Linear` fog is at its thickest.
+- `float FogStart`: Distance at which `FogMode.Linear` fog begins.
+- `float FogEnd`: Distance at which `FogMode.Linear` fog is at its thickest.
 - `float FogDensity`: Thickness per meter of `FogMode.Exp2` fog, and of `FogMode.Height` fog at `PostProcess.FogHeight`.
-- `float FogHeight`: World height in meters at which `FogMode.Height` fog is as thick as `PostProcess.FogDensity` says; it is thicker below.
+- `float FogHeight`: World height at which `FogMode.Height` fog is as thick as `PostProcess.FogDensity` says; it is thicker below.
 - `float FogHeightFalloff`: How fast `FogMode.Height` fog thins out upward: at 0.2 it halves every 3.5 meters, at 0 it is the same at all heights.
 - `float FogMaxOpacity`: The largest share of what is behind it that fog hides; at 1 it can hide everything.
 - `float FogScattering`: How strongly `FogMode.Height` fog lights up in the light of the sun, and of all lights where `PostProcess.VolumetricFog` reaches. Fog Volumes ignore it.
 - `float FogAnisotropy`: Where fog lights up most: above 0 when looking toward a light, below 0 when looking away from it, at 0 equally.
 - `bool VolumetricFog`: Computes the fog near the Camera so that lights and shadows show in it as shafts. It needs `FogMode.Height` fog or a Fog Volume.
-- `float VolumetricFogDistance`: How many meters from the Camera `PostProcess.VolumetricFog` reaches. Beyond it Fog Volumes do not show; `FogMode.Linear` and `FogMode.Exp2` fog only begin there.
+- `float VolumetricFogDistance`: How far from the Camera `PostProcess.VolumetricFog` reaches. Beyond it Fog Volumes do not show; `FogMode.Linear` and `FogMode.Exp2` fog only begin there.
 - `float GradeTemperature`: White balance: above 0 the picture gets warmer, below 0 cooler.
 - `float GradeTint`: White balance: above 0 the picture turns toward magenta, below 0 toward green.
 - `float GradeContrast`: Contrast around middle gray: 1 changes nothing, 0 makes all brightness the same.
@@ -440,22 +438,22 @@ Used in: DawnCloister.
 - `float AutoExposureSpeedUp`: How fast the exposure adapts when the picture gets brighter: at 1 it covers 63 % of the way in a second, at 3 it covers 95 %.
 - `float AutoExposureSpeedDown`: How fast the exposure adapts when the picture gets darker: at 1 it covers 63 % of the way in a second, at 3 it covers 95 %.
 - `bool AoEnabled`: Darkens corners and places where opaque surfaces come close to each other (ambient occlusion).
-- `float AoRadius`: How far in meters surfaces darken each other, up to 64 pixels of the picture.
+- `float AoRadius`: How far surfaces darken each other, up to 64 pixels of the picture.
 - `float AoIntensity`: How strong the darkening is; 0 shows none.
 - `float AoPower`: Exponent of the darkening: above 1 it gets deeper, below 1 lighter.
 - `bool SsilEnabled`: Lets what is bright in the picture light the opaque surfaces near it (screen-space indirect light).
 - `float SsilIntensity`: Multiplies that light; 0 turns it off.
-- `float SsilRadius`: How far in meters surfaces light each other.
+- `float SsilRadius`: How far surfaces light each other.
 - `bool SsrEnabled`: Lets smooth opaque surfaces reflect what the picture shows (screen-space reflections). Where it shows nothing fitting, Reflection Probes and the sky stay.
 - `float SsrIntensity`: How much of these reflections replaces those of Reflection Probes and the sky; 0 turns them off.
 - `float SsrMaxRoughness`: Roughness from which surfaces no longer reflect the picture; the reflection fades out over the last quarter below it.
-- `float SsrThickness`: How thick in meters things in the picture count as. A reflected ray that passes farther behind them goes on.
+- `float SsrThickness`: How thick things in the picture count as. A reflected ray that passes farther behind them goes on.
 - `bool DofEnabled`: Blurs what is nearer or farther than `PostProcess.DofFocusDistance` (depth of field). It does nothing for an orthographic Camera.
-- `float DofFocusDistance`: Distance in meters at which things are sharp.
+- `float DofFocusDistance`: Distance at which things are sharp.
 - `float DofAperture`: The f-number of the lens: the smaller, the stronger the blur.
 - `float DofBlurScale`: Multiplies the blur: 1 is that of a full-frame camera with the same field of view, 0 turns it off.
 - `bool MotionBlurEnabled`: Blurs what moves across the picture along its way, also when only the Camera moves. While game time stands still there is no blur.
-- `float MotionBlurShutter`: How long the shutter is open, in seconds of game time: the longer, the longer the streaks. 0 turns the blur off.
+- `float MotionBlurShutter`: How long the shutter is open, in game time: the longer, the longer the streaks. 0 turns the blur off.
 
 ## Primitives
 
@@ -570,10 +568,9 @@ Used in: Benchmark, PhysicsPile, Swarm.
 - `void Extract(World world)`
 - `void SetOverride(string window, ResolvedViewOverride? override)`
 - `bool HasOverride(string window)`
-- `void SetMode(string window, ViewMode mode, Entity? camera = null)`: Shows the window in another way, such as lighting only, or just the View of `camera`; `ViewMode.Lit` goes back to normal.
+- `void SetMode(string window, ViewMode mode, Entity? camera = null)`: Shows the window in another way, such as lighting only, or just the View of `camera`, which only "main" has; `ViewMode.Lit` goes back to normal.
 - `void SetGrid(string window, GridSettings? grid)`
-- `void SetUpscaling(string window, UpscalingSettings? settings, Entity? camera = null)`: Draws the 3D picture of the window, or just that of `camera`, smaller and scales it up; null goes back to full size. When the GPU lacks the upscaler nothing happens, whereas `RenderViews.Upscale` throws.
-- `void Upscale(string window, UpscalingSettings? settings, Entity? camera = null)`: Like `RenderViews.SetUpscaling`, but throws when the GPU has no such upscaler.
+- `void SetUpscaling(string window, UpscalingSettings? settings, Entity? camera = null)`: Draws the 3D picture of the window, or just that of `camera`, which only "main" has, smaller and scales it up; null goes back to full size. Throws when the GPU has no such upscaler.
 - `UpscalingSettings? UpscalingSetting(string window)`
 - `ViewMode WindowMode(string window)`: What `RenderViews.SetMode` set for `window`.
 - `void RemoveWindow(string window)`
@@ -626,11 +623,11 @@ Used in: FeatureGallery.
 - `Vector3 ZenithColor`: Color of the sky straight up. Ambient light from above is the mean of it and `SkyEnvironment.HorizonColor`.
 - `Vector3 HorizonColor`: Color of the sky at the horizon, and of all of it in the mode `SkyMode.Solid`.
 - `Vector3 GroundColor`: Color of the sky straight down, and of the ambient light from below.
-- `float SunDiscSize`: Radius in radians of the sun's disc in the mode `SkyMode.Procedural`. It does not change how soft shadows are.
+- `float SunDiscSize`: Radius of the sun's disc in the mode `SkyMode.Procedural`. It does not change how soft shadows are.
 - `float SunDiscIntensity`: Brightness of the sun's disc in the mode `SkyMode.Procedural`. 0 leaves only the halo around it.
 - `float AmbientIntensity`: Multiplies the ambient light and the reflections of the sky. In the mode `SkyMode.Hdri` the visible sky too.
 - `AssetHandle EnvMap`: The Environment Map that is the sky in the mode `SkyMode.Hdri`; other modes ignore it.
-- `float EnvRotation`: Turns `SkyEnvironment.EnvMap` around the vertical axis, in radians.
+- `float EnvRotation`: Turns `SkyEnvironment.EnvMap` around the vertical axis.
 
 ## Sorting
 
@@ -653,11 +650,11 @@ Used in: Benchmark, NightWatch.
 
 - `Vector3 Color`: Color of the light, multiplied by `SpotLight.Intensity`.
 - `float Intensity`: Brightness one meter away in the middle of the cone; it falls with the square of the distance. 0 turns the light off.
-- `float Range`: Distance in meters at which the light has faded to nothing.
-- `float InnerAngle`: Angle in radians from the middle of the cone up to which the light is at full brightness. It counts as `SpotLight.OuterAngle` when it is larger.
-- `float OuterAngle`: Angle in radians from the middle of the cone to its edge, where the light ends: half of the whole opening.
+- `float Range`: Distance at which the light has faded to nothing.
+- `float InnerAngle`: Angle from the middle of the cone up to which the light is at full brightness. It counts as `SpotLight.OuterAngle` when it is larger.
+- `float OuterAngle`: Angle from the middle of the cone to its edge, where the light ends: half of the whole opening.
 - `bool CastShadows`: Whether things cast shadows in this light. A Scene has room for 64 shadow maps, of which a Spot Light takes 1; a light that finds none left casts none.
-- `float ShadowBias`: How far in meters a point is moved off its surface before it is tested for shadow, so that the surface does not shadow itself. It is never less than one and a half texels of the shadow map.
+- `float ShadowBias`: How far a point is moved off its surface before it is tested for shadow, so that the surface does not shadow itself. It is never less than one and a half texels of the shadow map.
 - `float SourceRadius`: Radius of the lamp, for shadows only. The larger, the softer a shadow gets away from what casts it; 0 makes hard edges.
 
 ## Sprite
@@ -673,7 +670,7 @@ Used in: Benchmark, Platformer, Swarm.
 - `uint Image`: Number of the Image Target to show, with the Source `SpriteSource.Image`: that of the Camera that draws it.
 - `Vector4 Rect`: The part of the texture to show: x, y, width and height from its top left, as shares from 0 to 1.
 - `Vector4 Color`: Multiplies the colors and the opacity of the texture.
-- `Vector2 Size`: Width and height in meters; 0, 0 takes the size of the shown part of `Sprite.Texture`. An Image Target has no size of its own, so it needs one here.
+- `Vector2 Size`: Width and height; 0, 0 takes the size of the shown part of the texture, or of the Image Target at 100 pixels a meter.
 - `Vector2 Anchor`: The point of the rectangle that lies on the Entity: 0, 0 is the bottom left and 1, 1 the top right.
 - `uint Flags`: 1 mirrors left and right, 2 mirrors top and bottom, 3 does both.
 - `AssetHandle Material`: Material that draws the rectangle. Empty shows the texture unlit.
@@ -699,13 +696,13 @@ Draws a `TileMap` with a Sprite for every tile near the Camera; a tile that the 
 Used in: Platformer.
 
 - `TileSprites(World world, float cellSize = 1, Vector2 origin = default(Vector2))`: Draws a `TileMap` with a Sprite for every tile near the Camera; a tile that the Tile Set does not have shows in magenta.
-- `int Sync(TileMap map, TileSet tiles, TileArea view, uint texture)`: Draws the tiles in `view` and removes those outside it, and returns how many blocks of 16 by 16 cells it built: 0 when nothing had to change.
+- `int Sync(TileMap map, TileSet tiles, TileArea view)`: Draws the tiles in `view` and removes those outside it, and returns how many blocks of 16 by 16 cells it built: 0 when nothing had to change.
 
 ## ToonPlugin
 
 `static class ToonPlugin`
 
-Registers the Shading Model `icicle.toon`, its components (`icicle.ToonFace`, `icicle.ToonLight`), and the optional `icicle.screen_space_lines` contour feature.
+Registers the Shading Model `icicle.toon` and the optional `icicle.screen_space_lines` contour feature.
 
 Used in: Benchmark, FeatureGallery.
 

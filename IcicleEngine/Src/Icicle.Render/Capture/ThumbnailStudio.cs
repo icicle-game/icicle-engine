@@ -59,7 +59,7 @@ public static class ThumbnailStudio
 
     private sealed record MeshDrawItem(GeometryMesh Mesh, uint[] Slots, float[] World);
     private sealed record Shot(IReadOnlyList<MeshDrawItem> Draws, float[] Center, float Radius, float[] Box, bool Round = false);
-    private sealed record SpriteDrawItem(SpriteData Sprite, float[] World, SortKeyValue Key);
+    private sealed record SpriteDrawItem(Sprite Sprite, float[] World, SortKeyValue Key);
 
     private const float FovY = MathF.PI / 6f;
     private static readonly float[] Identity = [1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f];
@@ -230,7 +230,6 @@ public static class ThumbnailStudio
             Order = 0,
             Viewport = (0, 0, size, size),
             ClearColor = [0f, 0f, 0f, 0f],
-            Layers = 1u,
             Projection = projection,
             Transform = transform,
         };
@@ -295,13 +294,13 @@ public static class ThumbnailStudio
         {
             foreach (var d in draws)
             {
-                var (w, h) = SpritePool.ResolveSpriteSize(d.Sprite.Size[0], d.Sprite.Size[1], d.Sprite.Texture, d.Sprite.Rect, pool.TextureSize);
-                if (w == 0f || h == 0f) continue;
+                var extent = pool.SizeOf(d.Sprite);
+                if (extent.X == 0f || extent.Y == 0f) continue;
                 pool.Write(new Entity((ulong)(++count)), d.Sprite, d.World, d.Key);
                 for (var c = 0; c < 4; c++)
                 {
-                    var lx = ((c & 1) - d.Sprite.Anchor[0]) * w;
-                    var ly = ((c >> 1) - d.Sprite.Anchor[1]) * h;
+                    var lx = ((c & 1) - d.Sprite.Anchor.X) * extent.X;
+                    var ly = ((c >> 1) - d.Sprite.Anchor.Y) * extent.Y;
                     for (var r = 0; r < 3; r++)
                     {
                         var v = d.World[4 * r] * lx + d.World[4 * r + 1] * ly + d.World[4 * r + 3];
@@ -422,7 +421,7 @@ public static class ThumbnailStudio
             var flat = GetStudio2d(app, renderer, residency);
             _ = flat.SlotOf(asset) ?? throw NotResident(RefOf(app, asset));
             var draw = new SpriteDrawItem(
-                new SpriteData { Size = [1f, 1f], Material = asset },
+                new Sprite { Size = Vector2.One, Material = asset },
                 Identity,
                 SortKeyPacker.Pack(0, 0, 0f));
             return Draw2d(flat, [draw], target, size, 1f);
@@ -595,15 +594,15 @@ public static class ThumbnailStudio
                         if (mat != 0u && flat.SlotOf(mat) is null) throw Unready(app, asset, [mat]);
                         if (tex != 0u && store.GetInfo(tex) is { State: AssetState.Loading })
                             throw Unready(app, asset, [tex]);
-                        var data = new SpriteData
+                        var data = new Sprite
                         {
-                            Source = source,
+                            Source = source == "image" ? SpriteSource.Image : SpriteSource.Texture,
                             Texture = tex,
                             Image = (uint)(RenderJson.OptInt(sp, "image") ?? 0),
-                            Rect = ReadFloats(sp["rect"], [0f, 0f, 1f, 1f]),
-                            Color = ReadFloats(sp["color"], [1f, 1f, 1f, 1f]),
-                            Size = ReadFloats(sp["size"], [0f, 0f]),
-                            Anchor = ReadFloats(sp["anchor"], [0.5f, 0.5f]),
+                            Rect = new Vector4(ReadFloats(sp["rect"], [0f, 0f, 1f, 1f])),
+                            Color = new Vector4(ReadFloats(sp["color"], [1f, 1f, 1f, 1f])),
+                            Size = new Vector2(ReadFloats(sp["size"], [0f, 0f])),
+                            Anchor = new Vector2(ReadFloats(sp["anchor"], [0.5f, 0.5f])),
                             Flags = (uint)(RenderJson.OptInt(sp, "flags") ?? 0),
                             Material = mat,
                         };

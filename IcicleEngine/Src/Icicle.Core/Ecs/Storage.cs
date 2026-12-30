@@ -121,7 +121,7 @@ public sealed class MemoryStorage : HostStorage
 
 /// <summary>What a <see cref="SaveStore{T}"/> holds in one slot.</summary>
 /// <param name="Version">The version of the save format, which is that of the store: older data has been migrated.</param>
-/// <param name="SavedAt">When it was saved, on the clock that the store was given; 0 without one.</param>
+/// <param name="SavedAt">When it was saved: milliseconds since the start of 1970 in UTC, or the time of the clock that the store was given.</param>
 /// <param name="Data">What the game saved.</param>
 public sealed record SaveSlot<T>(int Version, double SavedAt, T Data);
 
@@ -162,7 +162,7 @@ public sealed class SaveStore<T>
         _serialize = serialize;
         _deserialize = deserialize;
         _migrate = migrate;
-        _now = now ?? (static () => 0.0);
+        _now = now ?? (static () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
 
     /// <summary>

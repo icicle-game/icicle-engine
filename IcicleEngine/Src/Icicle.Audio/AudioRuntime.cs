@@ -44,6 +44,8 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
         public int VoiceId { get; } = voiceId;
         public uint ClipHandle { get; set; }
         public bool PlayingOnBackend { get; set; }
+        /// <summary>The Time the last Step left in the Component; another one there now was written by the game, and the sound follows it.</summary>
+        public float Time { get; set; }
         /// <summary>The last update of the voice that plays. The same one again is not sent: on the web each is a message to the page.</summary>
         public AudioVoiceUpdate? Told { get; set; }
     }
@@ -381,6 +383,7 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
                             _backend.StopVoice(voice.VoiceId);
                             voice.PlayingOnBackend = false;
                         }
+                        if (state == AudioPlayState.Stopped && sCol.Get(SrcTime, row) != 0f) sCol.Set(SrcTime, row, 0f);
                         continue;
                     }
 
@@ -456,7 +459,9 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
                     var voiceGain = muted ? 0f : gain * ComputeEffectiveBusGain(in mixerCopy, in busMult, bus);
 
                     var rec = EnsureEntityVoice(e);
-                    if (!rec.PlayingOnBackend || rec.ClipHandle != clipHandle)
+                    var moved = rec.Time != curTime;
+                    rec.Time = (float)time;
+                    if (!rec.PlayingOnBackend || rec.ClipHandle != clipHandle || moved)
                     {
                         if (rec.PlayingOnBackend) _backend.StopVoice(rec.VoiceId);
                         rec.ClipHandle = clipHandle;

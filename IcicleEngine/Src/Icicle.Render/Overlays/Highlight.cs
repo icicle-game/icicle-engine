@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
@@ -66,14 +67,12 @@ fn entry(id: u32) -> i32 {
 }
 """ + FullscreenPass.VertexShader);
 
-    private static void AddQuadCorners(List<(float X, float Y, float Z)> dst, ReadOnlySpan<float> m, float[] anchor, float w, float h)
+    private static void AddQuadCorners(List<(float X, float Y, float Z)> dst, ReadOnlySpan<float> m, Vector2 anchor, Vector2 size)
     {
-        var ax = anchor.Length > 0 ? anchor[0] : 0f;
-        var ay = anchor.Length > 1 ? anchor[1] : 0f;
         for (var k = 0; k < 4; k++)
         {
-            var x = ((k & 1) - ax) * w;
-            var y = ((k >> 1) - ay) * h;
+            var x = ((k & 1) - anchor.X) * size.X;
+            var y = ((k >> 1) - anchor.Y) * size.Y;
             dst.Add((
                 m[0] * x + m[1] * y + m[3],
                 m[4] * x + m[5] * y + m[7],
@@ -204,17 +203,13 @@ fn entry(id: u32) -> i32 {
                         {
                             ranks[SpriteBit | (uint)(sp + 1)] = rank;
                             var gRec = ctx.World.Get(e, CoreComponents.GlobalTransform);
-                            var sRec = ctx.World.Get(e, SpriteComponents.Sprite);
-                            if (gRec is null || sRec is null)
+                            if (gRec is null || !ctx.World.TryGet<Sprite>(e, out var sprite))
                             {
                                 corners = null;
                             }
                             else if (corners is not null)
                             {
-                                var sz = (float[])sRec["size"]!;
-                                var rect = (float[])sRec["rect"]!;
-                                var (sw, sh) = SpritePool.ResolveSpriteSize(sz[0], sz[1], (uint)sRec["texture"]!, rect, sprites!.TextureSize);
-                                AddQuadCorners(corners, TransformMath.CurrentGlobalMatrix(ctx.World, e, (float[])gRec["matrix"]!), (float[])sRec["anchor"]!, sw, sh);
+                                AddQuadCorners(corners, TransformMath.CurrentGlobalMatrix(ctx.World, e, (float[])gRec["matrix"]!), sprite.Anchor, sprites!.SizeOf(sprite));
                             }
                         }
                     }

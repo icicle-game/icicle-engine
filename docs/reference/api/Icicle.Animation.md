@@ -19,9 +19,9 @@ Used in: NightWatch, ThirdPerson.
 - `bool Enabled`: Off, the graph stands still and the Animation Player plays on with the slots it has.
 - `int StateIndex`: Index of the current state in the graph, written by the engine. -1 enters the default state in the next Step.
 - `int NextStateIndex`: Index of the state a transition is fading to, written by the engine; -1 when no transition runs.
-- `float StateTime`: Seconds spent in the current state, multiplied by the speed of the state. The engine writes it and compares it with exit times.
-- `float TransitionTime`: Seconds since the running transition began, written by the engine.
-- `float TransitionDuration`: Length of the running transition in seconds, written by the engine; 0 when none runs.
+- `float StateTime`: Time spent in the current state, multiplied by the speed of the state. The engine writes it and compares it with exit times.
+- `float TransitionTime`: Time since the running transition began, written by the engine.
+- `float TransitionDuration`: Length of the running transition, written by the engine; 0 when none runs.
 - `float Param0`: Value of the first parameter of the graph. A bool or trigger is on when it is not 0; a trigger returns to 0 when a transition uses it.
 - `float Param1`: Value of the second parameter of the graph, as `AnimationController.Param0`.
 - `float Param2`: Value of the third parameter of the graph, as `AnimationController.Param0`.
@@ -60,7 +60,7 @@ Plays up to four Animation Clips at once, each at a weight.
 Used in: Benchmark, Crowd.
 
 - `PerSlot<AssetHandle> Clip`: The Animation Clip of each slot. An empty slot plays nothing.
-- `PerSlot<float> Time`: Position of each slot in its clip, in seconds. The engine advances it by Speed; write it to jump.
+- `PerSlot<float> Time`: Position of each slot in its clip. The engine advances it by Speed; write it to jump.
 - `PerSlot<float> Speed`: Playback rate of each slot: 1 is normal, 0 holds the pose, a negative value plays backwards.
 - `PerSlot<float> Weight`: Share of each slot in the blend, relative to the other slots that drive the same property. At 0 the slot has no effect and sends no AnimationEvent.
 - `PerSlot<float> WeightRate`: Change of Weight per second, for fades. A rising Weight stops at 1; a falling one that reaches 0 empties the slot.

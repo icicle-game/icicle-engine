@@ -17,11 +17,11 @@ public enum AudioBus : byte
 /// <summary>What an <see cref="AudioSource"/> does now.</summary>
 public enum AudioPlayState : byte
 {
-    /// <summary>Silent. Time stays where it is, so set it to 0 to start from the beginning.</summary>
+    /// <summary>Silent, and Time goes back to 0: the clip starts over the next time it plays.</summary>
     Stopped = 0,
     /// <summary>Heard, and Time advances.</summary>
     Playing = 1,
-    /// <summary>Silent, and Time stays where it is.</summary>
+    /// <summary>Silent, and Time stays where it is: the clip goes on from there.</summary>
     Paused = 2,
 }
 
@@ -120,7 +120,7 @@ public partial struct AudioSource
     /// <summary>Set Playing to start the sound, and Paused or Stopped to silence it. The engine sets Stopped at the end of a clip that does not loop.</summary>
     public AudioPlayState State;
 
-    /// <summary>Position in the clip where the sound starts. The engine advances it while the source plays and sets 0 at the end; a change during play does not move the sound.</summary>
+    /// <summary>Position in the clip. The engine advances it while the source plays and sets it to 0 when it stops; write it while the source plays to move the sound there.</summary>
     [IcicleField(Min = 0, Unit = "s")]
     public float Time;
 

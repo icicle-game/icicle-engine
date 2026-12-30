@@ -9,11 +9,13 @@ namespace Icicle.Physics;
 [IcicleComponent("icicle.StepPoses", Derived = true)]
 public partial struct StepPoses
 {
-    /// <summary>Position after the physics step before the latest one, in meters.</summary>
+    /// <summary>Position after the physics step before the latest one.</summary>
+    [IcicleField(Unit = "m")]
     public Vector3 PreviousTranslation;
     /// <summary>Rotation after the physics step before the latest one.</summary>
     public Quaternion PreviousRotation;
-    /// <summary>Position after the latest physics step, in meters.</summary>
+    /// <summary>Position after the latest physics step.</summary>
+    [IcicleField(Unit = "m")]
     public Vector3 Translation;
     /// <summary>Rotation after the latest physics step.</summary>
     public Quaternion Rotation;
@@ -31,9 +33,11 @@ public partial struct PhysicsHandle
 [IcicleComponent("icicle.Velocity")]
 public partial struct Velocity
 {
-    /// <summary>Meters per second along the axes of the world.</summary>
+    /// <summary>Speed along the axes of the world.</summary>
+    [IcicleField(Unit = "m/s")]
     public Vector3 Linear;
-    /// <summary>Radians per second around the axes of the world.</summary>
+    /// <summary>How fast it turns around the axes of the world.</summary>
+    [IcicleField(Unit = "rad/s")]
     public Vector3 Angular;
 }
 
@@ -69,16 +73,16 @@ public partial struct Collider
     /// <summary>The shape around the Entity, with capsules and cylinders along Y. <c>convexHull</c> wraps the points of an <c>icicle.ConvexHull</c> Component.</summary>
     public ColliderShapeKind Shape;
 
-    /// <summary>Half the size of a box along each of its axes, in meters.</summary>
-    [IcicleField(Min = 0)]
+    /// <summary>Half the size of a box along each of its axes.</summary>
+    [IcicleField(Min = 0, Unit = "m")]
     public Vector3 HalfExtents = new(0.5f, 0.5f, 0.5f);
 
-    /// <summary>Radius of a sphere, capsule or cylinder, in meters.</summary>
-    [IcicleField(Min = 0)]
+    /// <summary>Radius of a sphere, capsule or cylinder.</summary>
+    [IcicleField(Min = 0, Unit = "m")]
     public float Radius = 0.5f;
 
-    /// <summary>Half the height of a cylinder, or of the straight part of a capsule without its round ends, in meters.</summary>
-    [IcicleField(Min = 0)]
+    /// <summary>Half the height of a cylinder, or of the straight part of a capsule without its round ends.</summary>
+    [IcicleField(Min = 0, Unit = "m")]
     public float HalfHeight = 0.5f;
 
     /// <summary>Grip of the surface: 0 slides, 1 holds well. A contact takes the square root of the product of the values of both Colliders.</summary>
@@ -125,9 +129,11 @@ public partial struct ExternalImpulse
 [IcicleComponent("icicle.Velocity2D")]
 public partial struct Velocity2D
 {
-    /// <summary>Meters per second along the X and Y of the world.</summary>
+    /// <summary>Speed along the X and Y of the world.</summary>
+    [IcicleField(Unit = "m/s")]
     public Vector2 Linear;
-    /// <summary>Radians per second, counterclockwise when positive.</summary>
+    /// <summary>How fast it turns, counterclockwise when positive.</summary>
+    [IcicleField(Unit = "rad/s")]
     public float Angular;
 }
 
@@ -170,19 +176,20 @@ public partial struct Collider2D
     /// <summary>The shape around the Entity, with a capsule along Y. <c>polygon</c> takes its corners from <see cref="Vertices"/>.</summary>
     public ColliderShape2DKind Shape;
 
-    /// <summary>Half the width and half the height of a box, in meters.</summary>
-    [IcicleField(Min = 0)]
+    /// <summary>Half the width and half the height of a box.</summary>
+    [IcicleField(Min = 0, Unit = "m")]
     public Vector2 HalfExtents = new(0.5f, 0.5f);
 
-    /// <summary>Radius of a circle or capsule, in meters.</summary>
-    [IcicleField(Min = 0)]
+    /// <summary>Radius of a circle or capsule.</summary>
+    [IcicleField(Min = 0, Unit = "m")]
     public float Radius = 0.5f;
 
-    /// <summary>Half the height of the straight part of a capsule without its round ends, in meters.</summary>
-    [IcicleField(Min = 0)]
+    /// <summary>Half the height of the straight part of a capsule without its round ends.</summary>
+    [IcicleField(Min = 0, Unit = "m")]
     public float HalfHeight = 0.5f;
 
-    /// <summary>Corners of a polygon in meters from the Entity, in any order. Dents are filled: the shape is the convex outline around them.</summary>
+    /// <summary>Corners of a polygon as seen from the Entity, in any order. Dents are filled: the shape is the convex outline around them.</summary>
+    [IcicleField(Unit = "m")]
     public PolygonVertices Vertices;
     /// <summary>How many of the <see cref="Vertices"/> count, from 3 to 8; with fewer than 3 a polygon gets no body.</summary>
     public uint VertexCount;
@@ -231,7 +238,8 @@ public partial struct ExternalImpulse2D
 [IcicleComponent("icicle.CharacterMove")]
 public partial struct CharacterMove
 {
-    /// <summary>Wanted velocity in meters per second, which stays until the Game changes it. X and Z add to the velocity of the ground it stands on; Y counts only together with the jump flag.</summary>
+    /// <summary>Wanted velocity, which stays until the Game changes it. X and Z add to the velocity of the ground it stands on; Y counts only together with the jump flag.</summary>
+    [IcicleField(Unit = "m/s")]
     public Vector3 Velocity;
     /// <summary>Sum of 1 to jump, also in the air, with the Y of <see cref="Velocity"/>, and 2 to put the character where its Transform is and stop its fall. The next physics step sets it to 0.</summary>
     public CharacterMoveFlags Flags;
@@ -245,9 +253,11 @@ public partial struct CharacterState
     public CharacterGroundState GroundState;
     /// <summary>Direction away from the ground it touches, of length 1; zero in the air.</summary>
     public Vector3 GroundNormal;
-    /// <summary>Velocity of the ground under it in meters per second, such as that of a moving platform; zero in the air.</summary>
+    /// <summary>Velocity of the ground under it, such as that of a moving platform; zero in the air.</summary>
+    [IcicleField(Unit = "m/s")]
     public Vector3 GroundVelocity;
-    /// <summary>Velocity in meters per second that the latest physics step moved it with, including gravity, the ground and Volumes. The character may have moved less, as against a wall.</summary>
+    /// <summary>Velocity that the latest physics step moved it with, including gravity, the ground and Volumes. The character may have moved less, as against a wall.</summary>
+    [IcicleField(Unit = "m/s")]
     public Vector3 Velocity;
 }
 
@@ -255,24 +265,24 @@ public partial struct CharacterState
 [IcicleComponent("icicle.CharacterController", Requires = [typeof(CharacterMove), typeof(CharacterState), typeof(StepPoses)], Track = true)]
 public partial struct CharacterController
 {
-    /// <summary>Radius of the capsule in meters. The scale of the Transform does not change it.</summary>
-    [IcicleField(Min = 0.01)]
+    /// <summary>Radius of the capsule. The scale of the Transform does not change it.</summary>
+    [IcicleField(Min = 0.01, Unit = "m")]
     public float Radius = 0.35f;
 
-    /// <summary>Half the height of the straight part of the capsule in meters: the whole is twice HalfHeight plus Radius high, with the Entity at its center.</summary>
-    [IcicleField(Min = 0.01)]
+    /// <summary>Half the height of the straight part of the capsule: the whole is twice HalfHeight plus Radius high, with the Entity at its center.</summary>
+    [IcicleField(Min = 0.01, Unit = "m")]
     public float HalfHeight = 0.55f;
 
-    /// <summary>Steepest ground it can walk on, in radians from level.</summary>
-    [IcicleField(Min = 0, Max = 1.56)]
+    /// <summary>Steepest ground it can walk on; level ground is 0.</summary>
+    [IcicleField(Min = 0, Max = 1.56, Unit = "rad")]
     public float MaxSlopeAngle = 0.7853982f;
 
-    /// <summary>Highest step in meters that it climbs without a jump; 0 climbs none.</summary>
-    [IcicleField(Min = 0)]
+    /// <summary>Highest step that it climbs without a jump; 0 climbs none.</summary>
+    [IcicleField(Min = 0, Unit = "m")]
     public float StepUpHeight = 0.4f;
 
-    /// <summary>How far in meters the ground may drop away under a walking character, as on stairs, before it falls instead of following; 0 follows no drop.</summary>
-    [IcicleField(Min = 0)]
+    /// <summary>How far the ground may drop away under a walking character, as on stairs, before it falls instead of following; 0 follows no drop.</summary>
+    [IcicleField(Min = 0, Unit = "m")]
     public float StickToFloorDistance = 0.5f;
 
     /// <summary>Kilograms with which it presses on the dynamic body it stands on. 0 counts as 70.</summary>
@@ -295,7 +305,8 @@ public partial struct CharacterController
 [IcicleComponent("icicle.CharacterMove2D")]
 public partial struct CharacterMove2D
 {
-    /// <summary>Wanted velocity in meters per second, which stays until the Game changes it. X adds to the velocity of the ground it stands on; Y counts only together with the jump flag.</summary>
+    /// <summary>Wanted velocity, which stays until the Game changes it. X adds to the velocity of the ground it stands on; Y counts only together with the jump flag.</summary>
+    [IcicleField(Unit = "m/s")]
     public Vector2 Velocity;
     /// <summary>Sum of 1 to jump, also in the air, with the Y of <see cref="Velocity"/>, and 2 to put the character where its Transform is and stop its fall. The next physics step sets it to 0.</summary>
     public CharacterMoveFlags Flags;
@@ -309,9 +320,11 @@ public partial struct CharacterState2D
     public CharacterGroundState GroundState;
     /// <summary>Direction away from the ground it touches, of length 1; zero in the air.</summary>
     public Vector2 GroundNormal;
-    /// <summary>Velocity of the ground under it in meters per second, such as that of a moving platform; zero in the air.</summary>
+    /// <summary>Velocity of the ground under it, such as that of a moving platform; zero in the air.</summary>
+    [IcicleField(Unit = "m/s")]
     public Vector2 GroundVelocity;
-    /// <summary>Velocity in meters per second that the latest physics step moved it with, including gravity, the ground and Volumes. The character may have moved less, as against a wall.</summary>
+    /// <summary>Velocity that the latest physics step moved it with, including gravity, the ground and Volumes. The character may have moved less, as against a wall.</summary>
+    [IcicleField(Unit = "m/s")]
     public Vector2 Velocity;
 }
 
@@ -319,24 +332,24 @@ public partial struct CharacterState2D
 [IcicleComponent("icicle.CharacterController2D", Requires = [typeof(CharacterMove2D), typeof(CharacterState2D), typeof(StepPoses)], Track = true)]
 public partial struct CharacterController2D
 {
-    /// <summary>Radius of the capsule in meters. The scale of the Transform does not change it.</summary>
-    [IcicleField(Min = 0.01)]
+    /// <summary>Radius of the capsule. The scale of the Transform does not change it.</summary>
+    [IcicleField(Min = 0.01, Unit = "m")]
     public float Radius = 0.35f;
 
-    /// <summary>Half the height of the straight part of the capsule in meters: the whole is twice HalfHeight plus Radius high, with the Entity at its center.</summary>
-    [IcicleField(Min = 0.01)]
+    /// <summary>Half the height of the straight part of the capsule: the whole is twice HalfHeight plus Radius high, with the Entity at its center.</summary>
+    [IcicleField(Min = 0.01, Unit = "m")]
     public float HalfHeight = 0.55f;
 
-    /// <summary>Steepest ground it can walk on, in radians from level.</summary>
-    [IcicleField(Min = 0, Max = 1.56)]
+    /// <summary>Steepest ground it can walk on; level ground is 0.</summary>
+    [IcicleField(Min = 0, Max = 1.56, Unit = "rad")]
     public float MaxSlopeAngle = 0.7853982f;
 
-    /// <summary>Highest step in meters that it climbs without a jump; 0 climbs none.</summary>
-    [IcicleField(Min = 0)]
+    /// <summary>Highest step that it climbs without a jump; 0 climbs none.</summary>
+    [IcicleField(Min = 0, Unit = "m")]
     public float StepUpHeight = 0.4f;
 
-    /// <summary>How far in meters the ground may drop away under a walking character, as on stairs, before it falls instead of following; 0 follows no drop.</summary>
-    [IcicleField(Min = 0)]
+    /// <summary>How far the ground may drop away under a walking character, as on stairs, before it falls instead of following; 0 follows no drop.</summary>
+    [IcicleField(Min = 0, Unit = "m")]
     public float StickToFloorDistance = 0.5f;
 
     /// <summary>Kilograms with which it presses on the dynamic body it stands on. 0 counts as 70.</summary>
@@ -400,12 +413,13 @@ public partial struct PhysicsJoint
 [IcicleComponent("icicle.PhysicsVolume", Requires = [typeof(Volume)])]
 public partial struct PhysicsVolume
 {
-    /// <summary>Meters per second squared that replace gravity and the GravityScale of a dynamic body inside, when <see cref="Flags"/> has the bit 1. Characters do not feel it.</summary>
+    /// <summary>What replaces gravity and the GravityScale of a dynamic body inside, when <see cref="Flags"/> has the bit 1. Characters do not feel it.</summary>
+    [IcicleField(Unit = "m/s²")]
     public Vector3 Gravity = new(0f, -9.81f, 0f);
     /// <summary>Factor on the gravity of dynamic bodies inside, when <see cref="Flags"/> does not have the bit 1. Characters do not feel it.</summary>
     public float GravityScale = 1f;
 
-    /// <summary>Added to the LinearDamping of dynamic bodies inside. On a character it slows the fall and what <see cref="Force"/> adds, but not the walk.</summary>
+    /// <summary>Added to the LinearDamping of dynamic bodies inside. On a character it slows the fall and what <see cref="Acceleration"/> adds, but not the walk.</summary>
     [IcicleField(Min = 0)]
     public float LinearDrag;
 
@@ -413,8 +427,9 @@ public partial struct PhysicsVolume
     [IcicleField(Min = 0)]
     public float AngularDrag;
 
-    /// <summary>Wind or current: an acceleration in meters per second squared along the axes of the world, the same for a light and a heavy body.</summary>
-    public Vector3 Force;
+    /// <summary>Wind or current along the axes of the world. It speeds up a light and a heavy body alike.</summary>
+    [IcicleField(Unit = "m/s²")]
+    public Vector3 Acceleration;
 
     /// <summary>Lift in multiples of the gravity of the World, when <see cref="Flags"/> has the bit 2: 1 lets a body float in place, more makes it rise, whatever its density.</summary>
     [IcicleField(Min = 0)]
@@ -536,7 +551,8 @@ public static class PhysicsComponents
 [IcicleResource("icicle.Gravity")]
 public partial struct Gravity
 {
-    /// <summary>Meters per second squared along the axes of the world. Characters feel only the Y of it.</summary>
+    /// <summary>Acceleration along the axes of the world. Characters feel only the Y of it.</summary>
+    [IcicleField(Unit = "m/s²")]
     public Vector3 Value = new(0f, -9.81f, 0f);
 }
 

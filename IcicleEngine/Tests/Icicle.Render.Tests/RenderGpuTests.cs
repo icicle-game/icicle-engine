@@ -892,6 +892,35 @@ public sealed class RenderGpuTests
     }
 
     [Fact]
+    public async Task ASpriteWithoutASizeIsAsLargeAsTheImageThatItShows()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        await using var app = await StartRenderAppAsync(host, 100, 100);
+        app.World.Spawn(CameraComponents.Camera.Init(
+            ("path", "icicle.2d"), ("target", "image"), ("image", 1u), ("width", 400u), ("height", 200u), ("order", -1), ("clearColor", new[] { 0f, 1f, 0f, 1f })));
+        app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 5f })),
+            CameraComponents.Projection.Init(("kind", "orthographic"), ("scaling", "fixedHeight"), ("height", 10f), ("near", 0.1f), ("far", 20f)),
+            CameraComponents.Camera.Init(("path", "icicle.2d"), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+        var screen = app.World.Spawn(CoreComponents.Transform.Init(), SpriteComponents.Sprite.Init(("source", "image"), ("image", 1u)));
+
+        app.Step(1.0 / 60.0);
+        await CallRpcAsync(app, "render.ready");
+        app.Step(1.0 / 60.0);
+        await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "shot/image-sprite.png" });
+
+        // 400 x 200 pixels are 4 x 2 m, and a meter is 10 pixels of this picture.
+        var img = host.Images["shot/image-sprite.png"];
+        var green = Enumerable.Range(0, 100 * 100).Where(i => img.Pixels[i * 4 + 1] > 200).ToArray();
+        Assert.Equal((30, 69, 40, 59), (green.Min(static i => i % 100), green.Max(static i => i % 100), green[0] / 100, green[^1] / 100));
+
+        var bounds = (await CallRpcAsync(app, "render.bounds", new JsonObject { ["entities"] = new JsonArray { (JsonNode?)screen.Raw } }))!.AsObject();
+        Assert.Equal("[-2,-1,0]", bounds["min"]!.ToJsonString());
+        Assert.Equal("[2,1,0]", bounds["max"]!.ToJsonString());
+    }
+
+    [Fact]
     public async Task DeformerComputePassAppliesMorphAndSkinningAndUpdatesInstanceBounds()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);

@@ -124,17 +124,17 @@ public sealed record UiStyle
     /// <summary>Room between the children, in logical pixels.</summary>
     public Gap? Gap { get; init; }
     /// <summary>
-    /// Whether the node stands in line with its siblings, as by default, or where <see cref="Left"/>, <see cref="Top"/>,
+    /// Whether the node stands in line with its siblings, as by default, or only where <see cref="Left"/>, <see cref="Top"/>,
     /// <see cref="Right"/> and <see cref="Bottom"/> put it.
     /// </summary>
     public PositionMode? Position { get; init; }
-    /// <summary>How far the node is from the top of its parent, only with <see cref="PositionMode.Absolute"/>.</summary>
+    /// <summary>How far the node is from the top of its parent with <see cref="PositionMode.Absolute"/>, else how far it moves down.</summary>
     public DimensionValue? Top { get; init; }
-    /// <summary>How far the node is from the right edge of its parent, only with <see cref="PositionMode.Absolute"/>.</summary>
+    /// <summary>How far the node is from the right edge of its parent with <see cref="PositionMode.Absolute"/>, else how far it moves to the left.</summary>
     public DimensionValue? Right { get; init; }
-    /// <summary>How far the node is from the bottom of its parent, only with <see cref="PositionMode.Absolute"/>.</summary>
+    /// <summary>How far the node is from the bottom of its parent with <see cref="PositionMode.Absolute"/>, else how far it moves up.</summary>
     public DimensionValue? Bottom { get; init; }
-    /// <summary>How far the node is from the left edge of its parent, only with <see cref="PositionMode.Absolute"/>.</summary>
+    /// <summary>How far the node is from the left edge of its parent with <see cref="PositionMode.Absolute"/>, else how far it moves to the right.</summary>
     public DimensionValue? Left { get; init; }
     public OverflowMode? Overflow { get; init; }
     public ScrollAxis? ScrollAxis { get; init; }
@@ -605,8 +605,8 @@ public sealed record UiNode
     public UiHoverIntent? HoverIntent { get; init; }
 
     /// <summary>
-    /// Called when the node is clicked with the left or middle mouse button or a finger, or when Enter or Space is pressed while
-    /// it has the focus.
+    /// Called when the node is clicked with the left mouse button or a finger, or when Enter or Space is pressed while it has the
+    /// focus. Another button shows in <see cref="OnPointerDown"/>.
     /// </summary>
     public Action<UiPointerEvent>? OnClick { get; init; }
     public Action<UiPointerEvent>? OnRightClick { get; init; }

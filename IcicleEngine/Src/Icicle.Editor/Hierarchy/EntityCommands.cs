@@ -38,7 +38,7 @@ public sealed class EntityCommands
 
     private static readonly ImmutableArray<EntityKindSpec> AllKinds =
     [
-        new("icicle.Camera", "camera", "camera", static () => new JsonObject { ["path"] = "icicle.forwardPlus" }),
+        new("icicle.Camera", "camera", "camera", static () => new JsonObject()),
         // What draws the UI of a Game, over the picture of the other cameras.
         new("icicle.Camera", "uiCamera", "ui-camera", static () => new JsonObject { ["path"] = UiRenderer.PathId, ["order"] = 100, ["clear"] = "none" },
             ExtraComponents: static () => new JsonObject { ["icicle.Projection"] = new JsonObject { ["kind"] = "orthographic", ["near"] = -1.0, ["far"] = 1.0 } },

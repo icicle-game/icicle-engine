@@ -52,17 +52,15 @@ public static class BoundsMethod
                 {
                     aabb = meshes.Resolve((uint)mRec["mesh"]!, (uint)mRec["material"]!)?.Mesh.Aabb;
                 }
-                else if (sprites is not null && world.Get(entity, SpriteComponents.Sprite) is { } sRec)
+                else if (sprites is not null && world.TryGet<Sprite>(entity, out var sprite))
                 {
-                    var sz = (float[])sRec["size"]!;
-                    var rect = (float[])sRec["rect"]!;
-                    var anchor = (float[])sRec["anchor"]!;
-                    var (w, h) = SpritePool.ResolveSpriteSize(sz[0], sz[1], (uint)sRec["texture"]!, rect, sprites.TextureSize);
-                    spriteBox[0] = -anchor[0] * w;
-                    spriteBox[1] = -anchor[1] * h;
+                    var size = sprites.SizeOf(sprite);
+                    var anchor = sprite.Anchor;
+                    spriteBox[0] = -anchor.X * size.X;
+                    spriteBox[1] = -anchor.Y * size.Y;
                     spriteBox[2] = 0f;
-                    spriteBox[3] = (1f - anchor[0]) * w;
-                    spriteBox[4] = (1f - anchor[1]) * h;
+                    spriteBox[3] = (1f - anchor.X) * size.X;
+                    spriteBox[4] = (1f - anchor.Y) * size.Y;
                     spriteBox[5] = 0f;
                     aabb = spriteBox;
                 }
