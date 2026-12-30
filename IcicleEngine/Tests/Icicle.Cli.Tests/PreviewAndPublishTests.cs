@@ -357,6 +357,9 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.False(lean.Physics);
         Assert.False(lean.Ui);
         Assert.False(lean.Fonts);
+        var printing = Path.Combine(projDir, "src", "Printing.cs");
+        File.WriteAllText(printing, "static class Printing { static void Say(Icicle.Core.ScreenPrinter screen) => screen.Print(\"hello\"); }");
+        Assert.True(Publish.DetectFeatures([printing], [assetsDir]).Fonts);
 
         var leanWeb = Publish.GenerateWebCsproj("Lean", "/repo", Path.Combine(projDir, "src"), sources, features: lean);
         Assert.DoesNotContain("Icicle.UI.csproj", leanWeb);

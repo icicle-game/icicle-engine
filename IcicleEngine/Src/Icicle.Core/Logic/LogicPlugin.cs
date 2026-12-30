@@ -1,14 +1,20 @@
 namespace Icicle.Core;
 
+/// <summary>Evaluates a Logic Graph for this Entity in every Step: the Game says whether something is inside, and reads the score and whether the gate is open.</summary>
 [IcicleComponent("icicle.Logic")]
 public partial struct LogicRules
 {
+    /// <summary>The Logic Graph to evaluate; without one nothing changes.</summary>
     [IcicleField(AssetKind = "icicle.logicGraph")]
     public AssetHandle Graph;
 
+    /// <summary>Whether something is in the zone that the rules are about. The Game writes it.</summary>
     public bool Inside;
+    /// <summary>What <see cref="Inside"/> was in the Step before, by which the graph notices an entry. The engine writes it.</summary>
     public bool Previous;
+    /// <summary>The score that the graph worked out, which it gets back in the next Step.</summary>
     public int Score;
+    /// <summary>Whether the graph has the gate open, which it gets back in the next Step.</summary>
     public bool Open;
 }
 

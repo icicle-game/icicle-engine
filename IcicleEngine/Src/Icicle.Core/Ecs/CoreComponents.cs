@@ -23,6 +23,7 @@ public abstract class Hierarchy : ISystemParam<Hierarchy>
 [IcicleComponent("icicle.ChildOf", Track = true)]
 public partial struct ChildOf
 {
+    /// <summary>The Entity it belongs to.</summary>
     public Entity Parent;
 
     public ChildOf(Entity parent) => Parent = parent;
@@ -32,12 +33,15 @@ public partial struct ChildOf
 [IcicleComponent("icicle.Transform", Requires = [typeof(GlobalTransform)])]
 public partial record struct Transform
 {
+    /// <summary>Position relative to the parent, or in the world without one.</summary>
     [IcicleField(Animatable = true, Unit = "m", Label = "Position")]
     public Vector3 Translation;
 
+    /// <summary>Rotation relative to the parent, or in the world without one, as a unit quaternion in the order X, Y, Z, W.</summary>
     [IcicleField(Rotation = true)]
     public Quaternion Rotation = Quaternion.Identity;
 
+    /// <summary>Size factor along each of its own axes, which its children take over; a negative value mirrors.</summary>
     [IcicleField(Animatable = true)]
     public Vector3 Scale = Vector3.One;
 

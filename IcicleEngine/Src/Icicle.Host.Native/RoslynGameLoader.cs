@@ -280,7 +280,7 @@ public static class RoslynGameLoader
         ns.ContainingNamespace.IsGlobalNamespace ? ns.MetadataName : $"{NamespaceName(ns.ContainingNamespace)}.{ns.MetadataName}";
 
     /// <summary>The compiled libraries of a Game, each after the ones it uses, then the Game itself.</summary>
-    private static List<Compilation> Compile(GameSource source, string gameName, List<string>? warnings = null)
+    internal static List<Compilation> Compile(GameSource source, string gameName, List<string>? warnings = null)
     {
         if (!File.Exists(source.EntryScript))
         {

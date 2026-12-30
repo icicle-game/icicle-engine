@@ -41,7 +41,9 @@ public enum AnimationConditionOp
 
 public enum AnimationLayerBlendMode
 {
+    /// <summary>Blends from what is below to the pose of the layer.</summary>
     Override,
+    /// <summary>Adds how far the clips of the layer have moved from their pose at time 0.</summary>
     Additive,
 }
 

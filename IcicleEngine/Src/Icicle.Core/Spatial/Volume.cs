@@ -8,7 +8,9 @@ namespace Icicle.Core;
 public enum VolumeFlags : uint
 {
     None = 0,
+    /// <summary>Switches the Volume on.</summary>
     Enabled = 1,
+    /// <summary>Lets the Volume reach everywhere instead of filling its shape.</summary>
     Unbound = 2,
 }
 
@@ -16,6 +18,7 @@ public enum VolumeFlags : uint
 public enum TriggerVolumeFlags : uint
 {
     None = 0,
+    /// <summary>Notices only the first entry of all, and no other after it.</summary>
     Once = 1,
 }
 
@@ -41,59 +44,79 @@ public enum VolumeShape
 {
     Box,
     Sphere,
+    /// <summary>A cylinder along Y with round ends beyond its height.</summary>
     Capsule,
 }
 
+/// <summary>A region of space around the Entity, in which the other Components on it that need one act, such as a <see cref="TriggerVolume"/> or fog.</summary>
 [IcicleComponent("icicle.Volume", Requires = [typeof(Transform)], Track = true)]
 public partial struct Volume
 {
+    /// <summary>The form of the region, with a capsule along Y. It turns and scales with the Transform.</summary>
     public VolumeShape Shape;
 
+    /// <summary>Half the size of a box along each of its axes.</summary>
     [IcicleField(Unit = "m")]
     public Vector3 HalfExtents = Vector3.One;
 
+    /// <summary>Radius of a sphere or capsule.</summary>
     [IcicleField(Min = 0, Unit = "m")]
     public float Radius = 1f;
 
+    /// <summary>Half the height of the straight part of a capsule, without its round ends.</summary>
     [IcicleField(Min = 0, Unit = "m")]
     public float HalfHeight = 1f;
 
+    /// <summary>Where Volumes overlap, higher ones are applied later and so win over lower ones.</summary>
     public int Priority;
 
+    /// <summary>How far outside the shape the effect fades out; 0 ends it at the surface. Triggers, blockers and streaming take the shape alone.</summary>
     [IcicleField(Min = 0, Unit = "m")]
     public float BlendRadius;
 
+    /// <summary>Strength of the effect inside, from 0 to 1, on settings, sound, fog and physics. Triggers, blockers and streaming do not look at it.</summary>
     [IcicleField(Slider = [0, 1])]
     public float Weight = 1f;
 
+    /// <summary>Bits that a <see cref="StreamingSource"/> picks a <see cref="SubScene"/> by, and that the Messages of a <see cref="TriggerVolume"/> carry.</summary>
     public uint Channel = 1u;
+    /// <summary>Sum of 1 to switch the Volume on and 2 to let it reach everywhere instead of filling its shape, which a <c>BlockingVolume</c> cannot.</summary>
     public VolumeFlags Flags = VolumeFlags.Enabled;
 
     public readonly bool IsEnabled => (Flags & VolumeFlags.Enabled) != 0;
     public readonly bool IsUnbound => (Flags & VolumeFlags.Unbound) != 0;
 }
 
+/// <summary>Lets a <see cref="TriggerVolume"/> and a <see cref="KillVolume"/> notice this Entity, by the position of its Transform.</summary>
 [IcicleComponent("icicle.VolumeTarget", Requires = [typeof(Transform)])]
 public partial struct VolumeTarget
 {
+    /// <summary>Bits of the groups it belongs to; a Volume notices it when its FilterMask shares one of them.</summary>
     public uint Mask = 0xFFFF_FFFFu;
 }
 
+/// <summary>Sends <see cref="VolumeEntered"/>, <see cref="VolumeStayed"/> and <see cref="VolumeExited"/> as each <see cref="VolumeTarget"/> comes, stays and goes. It needs no physics.</summary>
 [IcicleComponent("icicle.TriggerVolume", Requires = [typeof(Volume)])]
 public partial struct TriggerVolume
 {
+    /// <summary>Notices only an Entity whose <see cref="VolumeTarget.Mask"/> shares a bit with this.</summary>
     public uint FilterMask = 0xFFFF_FFFFu;
+    /// <summary>1 notices only the first entry of all, and no other after it.</summary>
     public TriggerVolumeFlags Flags;
 
+    /// <summary>Time after an entry in which the same Entity does not count as entering again; if it is inside when the time is over, it enters then.</summary>
     [IcicleField(Min = 0, Unit = "s")]
     public float Cooldown;
 }
 
+/// <summary>Sends <see cref="VolumeHazard"/> in every Step for each <see cref="VolumeTarget"/> inside. The Game decides what that does to it.</summary>
 [IcicleComponent("icicle.KillVolume", Requires = [typeof(Volume)])]
 public partial struct KillVolume
 {
+    /// <summary>Notices only an Entity whose <see cref="VolumeTarget.Mask"/> shares a bit with this.</summary>
     public uint FilterMask = 0xFFFF_FFFFu;
 
+    /// <summary>Damage that an Entity takes per second inside; 0 reports it as lethal instead.</summary>
     [IcicleField(Min = 0)]
     public float DamagePerSecond;
 }
@@ -112,36 +135,53 @@ public static class VolumeComponents
     public static ComponentDefinition<KillVolume> KillVolume => global::Icicle.Core.KillVolume.Definition;
 }
 
+/// <summary>Sent in the Step in which a <see cref="VolumeTarget"/> comes into a <see cref="TriggerVolume"/>.</summary>
 [IcicleMessage("icicle.VolumeEntered")]
 public partial struct VolumeEntered
 {
+    /// <summary>The Entity with the <see cref="TriggerVolume"/>.</summary>
     public Entity Volume;
+    /// <summary>The Entity that came in.</summary>
     public Entity Target;
+    /// <summary>The Channel of the Volume, to tell triggers apart.</summary>
     public uint Channel;
 }
 
+/// <summary>Sent in every Step after the first in which a <see cref="VolumeTarget"/> is still inside a <see cref="TriggerVolume"/>.</summary>
 [IcicleMessage("icicle.VolumeStayed")]
 public partial struct VolumeStayed
 {
+    /// <summary>The Entity with the <see cref="TriggerVolume"/>.</summary>
     public Entity Volume;
+    /// <summary>The Entity that is inside.</summary>
     public Entity Target;
+    /// <summary>The Channel of the Volume, to tell triggers apart.</summary>
     public uint Channel;
 }
 
+/// <summary>Sent when a <see cref="VolumeTarget"/> leaves a <see cref="TriggerVolume"/>, or when either of them is switched off or gone.</summary>
 [IcicleMessage("icicle.VolumeExited")]
 public partial struct VolumeExited
 {
+    /// <summary>The Entity with the <see cref="TriggerVolume"/>; it may no longer exist.</summary>
     public Entity Volume;
+    /// <summary>The Entity that left; it may no longer exist.</summary>
     public Entity Target;
+    /// <summary>The Channel that the Volume had while the Entity was inside, to tell triggers apart.</summary>
     public uint Channel;
 }
 
+/// <summary>Sent in every Step for each <see cref="VolumeTarget"/> inside a <see cref="KillVolume"/>.</summary>
 [IcicleMessage("icicle.VolumeHazard")]
 public partial struct VolumeHazard
 {
+    /// <summary>The Entity with the <see cref="KillVolume"/>.</summary>
     public Entity Volume;
+    /// <summary>The Entity that is inside.</summary>
     public Entity Target;
+    /// <summary>Damage for this Step alone; 0 when lethal.</summary>
     public float Damage;
+    /// <summary>1 when the Volume kills at once, because its <see cref="KillVolume.DamagePerSecond"/> is 0; otherwise 0.</summary>
     public uint Lethal;
 }
 

@@ -5,6 +5,7 @@ namespace Icicle.Audio;
 
 public enum AudioBus : byte
 {
+    /// <summary>The bus all others pass through: a source on it takes the Master gain alone.</summary>
     Master = 0,
     Music = 1,
     Sfx = 2,
@@ -14,8 +15,11 @@ public enum AudioBus : byte
 
 public enum AudioPlayState : byte
 {
+    /// <summary>Silent. Time stays where it is, so set it to 0 to start from the beginning.</summary>
     Stopped = 0,
+    /// <summary>Heard, and Time advances.</summary>
     Playing = 1,
+    /// <summary>Silent, and Time stays where it is.</summary>
     Paused = 2,
 }
 
@@ -78,9 +82,13 @@ public static class AudioBuses
 public enum AudioSourceFlags : uint
 {
     None = 0,
+    /// <summary>Starts over at the end of the clip, so it never sends AudioFinished.</summary>
     Loop = 1,
+    /// <summary>Heard from the position of its Entity: panned, and quieter with distance. Without it the source sounds the same everywhere.</summary>
     Spatial = 2,
+    /// <summary>Starts to play when the Component is added, if State is Stopped and Clip is set.</summary>
     Autoplay = 4,
+    /// <summary>Silent, but Time advances and the clip ends as usual.</summary>
     Muted = 8,
 }
 
@@ -88,6 +96,7 @@ public enum AudioSourceFlags : uint
 public enum AudioBusMask : uint
 {
     None = 0,
+    /// <summary>Silences every bus.</summary>
     Master = 1,
     Music = 2,
     Sfx = 4,
@@ -95,61 +104,82 @@ public enum AudioBusMask : uint
     Ui = 16,
 }
 
+/// <summary>Plays one audio clip, either the same everywhere or from the position of its Entity.</summary>
 [IcicleComponent("icicle.AudioSource", Track = true)]
 public partial struct AudioSource
 {
+    /// <summary>The audio clip to play. Without one nothing plays.</summary>
     [IcicleField(AssetKind = AudioAssets.AssetKindId)]
     public AssetHandle Clip;
 
+    /// <summary>The bus whose gain in <see cref="AudioMixer"/> and <see cref="AudioVolume"/> applies to this source.</summary>
     public AudioBus Bus = AudioBus.Sfx;
+    /// <summary>Set Playing to start the sound, and Paused or Stopped to silence it. The engine sets Stopped at the end of a clip that does not loop.</summary>
     public AudioPlayState State;
 
+    /// <summary>Position in the clip where the sound starts. The engine advances it while the source plays and sets 0 at the end; a change during play does not move the sound.</summary>
     [IcicleField(Min = 0, Unit = "s")]
     public float Time;
 
+    /// <summary>Loudness factor, multiplied by the gain of the bus: 0 is silent, 1 leaves the clip as it is.</summary>
     [IcicleField(Min = 0, Slider = [0, 2], Animatable = true)]
     public float Gain = 1f;
 
+    /// <summary>Playback rate: 2 plays twice as fast and an octave higher, 0.5 half as fast and an octave lower.</summary>
     [IcicleField(Min = 0.01, Max = 16, Slider = [0.25, 4], Animatable = true)]
     public float Pitch = 1f;
 
+    /// <summary>Options: Loop, Spatial, Autoplay and Muted.</summary>
     public AudioSourceFlags Flags;
 
+    /// <summary>Up to this distance from the listener a Spatial source is at full gain; beyond it, the source fades by Rolloff.</summary>
     [IcicleField(Min = 0.001, Unit = "m")]
     public float RefDistance = 1f;
 
+    /// <summary>Beyond this distance from the listener a Spatial source gets no quieter. It does not fall silent there.</summary>
     [IcicleField(Min = 0.001, Unit = "m")]
     public float MaxDistance = 50f;
 
+    /// <summary>How fast a Spatial source fades beyond RefDistance: its gain is RefDistance / (RefDistance + Rolloff * (distance - RefDistance)). 0 keeps full gain at any distance.</summary>
     [IcicleField(Min = 0, Slider = [0, 4])]
     public float Rolloff = 1f;
 }
 
+/// <summary>The ears of the game: Spatial sources are heard from its position, facing its -Z axis. One listener is used at a time; without any, the ears are at the world origin.</summary>
 [IcicleComponent("icicle.AudioListener", Requires = [typeof(Transform)])]
 public partial struct AudioListener
 {
+    /// <summary>Loudness factor of everything heard, Spatial or not, while this listener is the one in use.</summary>
     [IcicleField(Min = 0, Slider = [0, 2])]
     public float Gain = 1f;
 
+    /// <summary>An Inactive listener is never used.</summary>
     public AudioListenerActive Active = AudioListenerActive.Active;
+    /// <summary>The Active listener with the highest Priority is used; on a tie, the one with the lowest Entity id.</summary>
     public int Priority;
 }
 
+/// <summary>Changes the gain of the buses while the listener is in the <see cref="Volume"/> of its Entity, by the weight of that Volume. Where Volumes overlap, the one with the higher Priority goes over the others.</summary>
 [IcicleComponent("icicle.AudioVolume", Requires = [typeof(Volume)])]
 public partial struct AudioVolume
 {
+    /// <summary>Factor on the Master gain of <see cref="AudioMixer"/>, and so on every bus: 0 silences, 1 changes nothing.</summary>
     [IcicleField(Min = 0, Max = 4)]
     public float Master = 1f;
 
+    /// <summary>Factor on the Music gain: 0 silences, 1 changes nothing.</summary>
     [IcicleField(Min = 0, Max = 4)]
     public float Music = 1f;
 
+    /// <summary>Factor on the Sfx gain: 0 silences, 1 changes nothing.</summary>
     [IcicleField(Min = 0, Max = 4)]
     public float Sfx = 1f;
 
+    /// <summary>Factor on the Voice gain: 0 silences, 1 changes nothing.</summary>
     [IcicleField(Min = 0, Max = 4)]
     public float Voice = 1f;
 
+    /// <summary>Factor on the Ui gain: 0 silences, 1 changes nothing.</summary>
     [IcicleField(Min = 0, Max = 4)]
     public float Ui = 1f;
 }
@@ -164,24 +194,31 @@ public static class AudioComponents
     public static ComponentDefinition<AudioVolume> AudioVolume => global::Icicle.Audio.AudioVolume.Definition;
 }
 
+/// <summary>How loud each audio bus is, for the whole game.</summary>
 [IcicleResource("icicle.AudioMixer")]
 public partial struct AudioMixer
 {
+    /// <summary>Gain of all sound, multiplied into every other bus: 0 is silent, 1 changes nothing.</summary>
     [IcicleField(Min = 0, Slider = [0, 2])]
     public float Master = 1f;
 
+    /// <summary>Gain of the sources on the Music bus, multiplied by Master.</summary>
     [IcicleField(Min = 0, Slider = [0, 2])]
     public float Music = 1f;
 
+    /// <summary>Gain of the sources on the Sfx bus, multiplied by Master.</summary>
     [IcicleField(Min = 0, Slider = [0, 2])]
     public float Sfx = 1f;
 
+    /// <summary>Gain of the sources on the Voice bus, multiplied by Master.</summary>
     [IcicleField(Min = 0, Slider = [0, 2])]
     public float Voice = 1f;
 
+    /// <summary>Gain of the sources on the Ui bus, multiplied by Master.</summary>
     [IcicleField(Min = 0, Slider = [0, 2])]
     public float Ui = 1f;
 
+    /// <summary>The buses that are silent whatever their gain; Master silences all of them.</summary>
     public AudioBusMask Muted;
 
     public readonly float GainOf(AudioBus bus) => bus switch
@@ -218,8 +255,10 @@ public static class AudioResources
 [IcicleMessage("icicle.AudioFinished")]
 public partial struct AudioFinished
 {
+    /// <summary>The Entity whose AudioSource ended.</summary>
     public Entity Entity;
 
+    /// <summary>The audio clip that ended.</summary>
     [IcicleField(AssetKind = AudioAssets.AssetKindId)]
     public AssetHandle Clip;
 }

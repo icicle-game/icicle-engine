@@ -8,20 +8,26 @@ namespace Icicle.Physics;
 [IcicleComponent("icicle.FootIk", Requires = [typeof(TwoBoneIk)])]
 public partial struct FootIk
 {
+    /// <summary>How far above the animated foot the ray starts, in meters, so that it also finds ground higher than the foot.</summary>
     [IcicleField(Min = 0)]
     public float RayOriginOffset = 0.5f;
 
+    /// <summary>Length of the ray down from its start, in meters. Ground further below leaves the foot to the animation.</summary>
     [IcicleField(Min = 0.01)]
     public float RayDistance = 1.2f;
 
+    /// <summary>Height in meters at which the foot Joint is held above the ground, such as that of the ankle.</summary>
     [IcicleField(Min = 0)]
     public float FootHeightOffset = 0.05f;
 
+    /// <summary>Bits of the Layers of the Colliders that count as ground. Sensors and the character itself never do.</summary>
     public uint LayerMask = PhysicsConstants.AllLayers;
 
+    /// <summary>How far the leg follows the ground while there is some, given to the <see cref="TwoBoneIk"/> as its weight; 0 leaves the leg to the animation.</summary>
     [IcicleField(Min = 0, Max = 1, Slider = [0, 1])]
     public float MaxWeight = 1f;
 
+    /// <summary>Off, the <see cref="TwoBoneIk"/> is no longer written and keeps its last target and weight.</summary>
     public bool Enabled = true;
 }
 

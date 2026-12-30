@@ -178,7 +178,7 @@ public static partial class Publish
 
     private static readonly string[] FontCodeTokens =
     [
-        "Icicle.Text", "ScreenMessages", "TextEngine", "BuiltInFonts", "SystemParam.Screen", "Screen.Print",
+        "Icicle.Text", "ScreenPrinter", "Screen.Print", "TextEngine", "BuiltInFonts",
     ];
 
     private static readonly string[] PhysicsSceneTokens =

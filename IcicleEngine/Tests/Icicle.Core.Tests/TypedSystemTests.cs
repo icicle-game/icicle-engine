@@ -330,4 +330,40 @@ public sealed class TypedSystemTests
 
         Assert.Equal((0L, 1200f), (allocated, sum));
     }
+
+    [Fact]
+    public async Task AParentGivenAsAValueLinksTheChildHoweverItIsGiven()
+    {
+        var spawn = SystemDefinition.Define(
+            "typed.spawn",
+            on: CoreSchedules.Startup,
+            run: static (Commands commands) =>
+            {
+                var mast = commands.Spawn(new Hat { Height = 1f });
+                commands.Spawn(new Hat { Height = 2f }, new ChildOf(mast));
+                commands.Set(commands.Spawn(new Hat { Height = 3f }), new ChildOf(mast));
+            });
+        await using var app = await StartAsync(spawn);
+        app.Step(0.1);
+        var world = app.World;
+        var mast = world.Roots().Single(root => world.TryGet<Hat>(root, out _));
+        float[] Heights(Entity parent) => [.. world.Children(parent).Select(child => world.Get<Hat>(child).Height)];
+        Assert.Equal([2f, 3f], Heights(mast));
+
+        var other = world.Spawn(new Hat { Height = 4f });
+        var third = world.Spawn(new Hat { Height = 5f }, new ChildOf(other));
+        Assert.Equal([5f], Heights(other));
+        world.Set(third, new ChildOf(mast));
+        Assert.Equal([2f, 3f, 5f], Heights(mast));
+        Assert.Empty(Heights(other));
+        world.Despawn(mast);
+        Assert.False(world.Alive(third));
+    }
+
+    [Fact]
+    public void AParentIsNotAFieldAQueryWrites()
+    {
+        var refused = Assert.ThrowsAny<Exception>(static () => SystemDefinition.Define("typed.move", run: static (Query<Mut<ChildOf>> rows) => { }));
+        Assert.Equal("A Query cannot write \"icicle.ChildOf\": set the parent with Commands or World.", refused.GetBaseException().Message);
+    }
 }

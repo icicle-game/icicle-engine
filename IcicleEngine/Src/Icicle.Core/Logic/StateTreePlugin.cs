@@ -12,18 +12,19 @@ public struct StateTreeSeconds
     private float _first;
 }
 
-/// <summary>
-/// <c>state</c> and <c>seconds</c> are where the tree is: the innermost active state and how long each active one, outermost first,
-/// has been so. They are kept in a Scene and count for the World Hash.
-/// </summary>
+/// <summary>Runs a State Tree on this Entity: its active states give the Entity the Components that make it act.</summary>
 [IcicleComponent("icicle.StateTree")]
 public partial struct StateTreeAgent
 {
+    /// <summary>The State Tree to run. A different one starts from its beginning, while a changed file goes on in the same state.</summary>
     [IcicleField(AssetKind = StateTree.KindId)]
     public AssetHandle Tree;
 
+    /// <summary>Off, the tree stands still: its states and what they gave stay, their time does not pass, and events are lost.</summary>
     public bool Enabled = true;
+    /// <summary>The innermost active state, as the hash of its name; 0 before the tree has started. The engine writes it, and a Scene keeps it.</summary>
     public uint State;
+    /// <summary>For how many seconds each active state has been active, outermost first. The engine writes it, and a Scene keeps it.</summary>
     public StateTreeSeconds Seconds;
 }
 
@@ -31,7 +32,9 @@ public partial struct StateTreeAgent
 [IcicleMessage("icicle.StateTreeEvent")]
 public partial struct StateTreeEvent
 {
+    /// <summary>The Entity whose State Tree gets the event.</summary>
     public Entity Entity;
+    /// <summary>Name of the event, which a transition waits for with <c>on</c>; at most 32 bytes.</summary>
     public FixedString32 Name;
 }
 

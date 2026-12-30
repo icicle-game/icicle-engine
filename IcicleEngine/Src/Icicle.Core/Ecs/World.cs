@@ -905,6 +905,12 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
 
     private static Entity RequireParent(object? value)
     {
+        if (value is ITypedComponentInit typed)
+        {
+            Span<uint> words = stackalloc uint[2];
+            typed.WriteTo(words, 0);
+            return CoreComponents.ChildOf.ReadRow(words, 0).Parent;
+        }
         if (value is IReadOnlyDictionary<string, object?> dict && dict.TryGetValue("parent", out var raw) && raw is not null)
             return raw is Entity e ? e : new Entity(Convert.ToUInt64(raw, System.Globalization.CultureInfo.InvariantCulture));
         throw new InvalidOperationException($"Component \"{CoreComponents.ChildOf.Id}\" needs a \"parent\" Entity value.");
@@ -1091,6 +1097,7 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(component);
+        if (ReferenceEquals(component, CoreComponents.ChildOf)) return Spawn(component.Init(in value));
         var archetype = GetOrCreateSingleArchetype(component);
         var entity = AllocateEntityHandle();
         var (chunk, chunkIdx, row) = AllocateRow(archetype, entity);
@@ -1155,6 +1162,11 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(component);
+        if (ReferenceEquals(component, CoreComponents.ChildOf))
+        {
+            Insert(entity, component.Init(in value));
+            return;
+        }
         var (from, chunk, row) = LocateOrThrow(entity);
         var (to, dstChunk, dstRow, transition) = EnsureComponentSlot(entity, from, chunk, row, component);
         var slot = to.GetSlot(component);
@@ -1189,6 +1201,11 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
     internal void SetRawWords(Entity entity, ComponentDefinition component, ReadOnlySpan<uint> srcWords)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (ReferenceEquals(component, CoreComponents.ChildOf))
+        {
+            Insert(entity, component, new RawWordsComponentInit(srcWords.ToArray()));
+            return;
+        }
         var (from, chunk, row) = LocateOrThrow(entity);
         var (to, dstChunk, dstRow, transition) = EnsureComponentSlot(entity, from, chunk, row, component);
         var slot = to.GetSlot(component);

@@ -8,9 +8,13 @@ namespace Icicle.Physics.Nav;
 /// <summary>Steering status reported by <see cref="NavComponents.NavAgentState"/>.</summary>
 public enum NavAgentStatus : uint
 {
+    /// <summary>The agent is not active.</summary>
     Idle = 0,
+    /// <summary>It is on its way.</summary>
     Moving = 1,
+    /// <summary>It is within its stopping distance of the target.</summary>
     Arrived = 2,
+    /// <summary>No NavMesh is baked, or no path leads to the target.</summary>
     Unreachable = 3,
 }
 
@@ -50,25 +54,34 @@ public sealed class NavMeshStore : IResource<NavMeshStore>
     public void Clear() => Mesh = null;
 }
 
+/// <summary>How a <see cref="NavAgent"/> gets on. The navigation System writes it in every fixed update, and a Game only reads it.</summary>
 [IcicleComponent("icicle.NavAgentState", Derived = true)]
 public partial struct NavAgentState
 {
+    /// <summary>Whether the agent is off, on its way, there, or without a way to its target.</summary>
     public NavAgentStatus Status;
+    /// <summary>Meters left along the path to the target, without height; 0 when idle or unreachable.</summary>
     public float RemainingDistance;
+    /// <summary>Corner of the path in the world that the agent walks to; its target once it is there, its own position when idle or unreachable.</summary>
     public Vector3 NextWaypoint;
 }
 
+/// <summary>Walks a root Entity over the baked NavMesh, through its <see cref="CharacterMove"/> when it has one and by writing its Transform when not.</summary>
 [IcicleComponent("icicle.NavAgent", Requires = [typeof(NavAgentState), typeof(Transform)])]
 public partial struct NavAgent
 {
+    /// <summary>Where to walk, in the world. For a place off the NavMesh the agent stops at the nearest point of the mesh, and counts as moving unless that is within <see cref="StoppingDistance"/>.</summary>
     public Vector3 Target;
 
+    /// <summary>Walking speed in meters per second.</summary>
     [IcicleField(Min = 0)]
     public float Speed = 4f;
 
+    /// <summary>Distance to <see cref="Target"/> in meters, without height, at which the agent has arrived and stops.</summary>
     [IcicleField(Min = 0.01)]
     public float StoppingDistance = 0.25f;
 
+    /// <summary>Whether the agent walks. Switched off, it no longer writes the <see cref="CharacterMove"/>, so a character goes on with its last velocity until the Game stops it.</summary>
     [IcicleField(AsNumber = true)]
     public bool Active;
 }

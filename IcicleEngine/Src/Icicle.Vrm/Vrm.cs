@@ -54,28 +54,39 @@ public sealed record VrmModelData(
 
 public enum VrmLookAtMode
 {
+    /// <summary>The eyes are left alone.</summary>
     Off,
+    /// <summary>Looks at the position of Target.</summary>
     Entity,
+    /// <summary>Looks at Point.</summary>
     Point,
 }
 
 public enum VrmSpringSpace
 {
+    /// <summary>Any movement of the character through the world swings the chain.</summary>
     World,
+    /// <summary>Only movement relative to the Center Entity swings the chain.</summary>
     Center,
 }
 
 public enum VrmSpringStatus
 {
+    /// <summary>The chain is simulated.</summary>
     Active,
+    /// <summary>Not simulated: one of its Joints already belongs to another chain.</summary>
     Duplicate,
+    /// <summary>Not simulated: its Root is below a Joint of another chain.</summary>
     Nested,
+    /// <summary>Simulated only up to a Joint whose Next is not one of its descendants.</summary>
     Invalid,
 }
 
 public enum VrmSpringColliderShape
 {
+    /// <summary>A sphere around Offset.</summary>
     Sphere,
+    /// <summary>A capsule from Offset to Tail.</summary>
     Capsule,
 }
 
@@ -85,75 +96,113 @@ public struct VrmExpressionWeights
     private float _first;
 }
 
+/// <summary>How strongly a VRM character shows each of its Expressions.</summary>
 [IcicleComponent("icicle.vrm.Expressions")]
 public partial struct VrmExpressions
 {
+    /// <summary>Weight of each Expression, in this order: happy, angry, sad, relaxed, surprised, aa, ih, ou, ee, oh, blink, blinkLeft, blinkRight, lookUp, lookDown, lookLeft, lookRight, neutral, then the custom ones of the VRM. An Expression the VRM declares binary is on above 0.5 and off below.</summary>
     [IcicleField(Min = 0, Max = 1, Slider = [0, 1], Animatable = true)]
     public VrmExpressionWeights Weights;
 }
 
+/// <summary>Makes the Entity the root of a VRM character: Expressions, Look At and Spring Bones act on the Entities below it.</summary>
 [IcicleComponent("icicle.vrm.Model", Requires = [typeof(VrmExpressions)])]
 public partial struct VrmModel
 {
+    /// <summary>The VRM Asset with the Expressions, humanoid Joints, Look At limits and Spring Bones of the character. Without it none of these run.</summary>
     [IcicleField(AssetKind = "icicle.vrm")]
     public AssetHandle Vrm;
 }
 
+/// <summary>The Expression weights that Edit Mode previews on a VRM character. The engine writes it; a Game only reads it.</summary>
 [IcicleComponent("icicle.vrm.ExpressionPreview", Derived = true)]
 public partial struct VrmExpressionPreview
 {
+    /// <summary>Previewed weight of each Expression, in the order of <see cref="VrmExpressions"/>.</summary>
     public VrmExpressionWeights Weights;
 }
 
+/// <summary>Turns the eyes of the VRM character on this Entity toward a target, within the limits of the VRM. A VRM that looks by Expression gets its lookUp, lookDown, lookLeft and lookRight weights written instead.</summary>
 [IcicleComponent("icicle.vrm.LookAt")]
 public partial struct VrmLookAt
 {
+    /// <summary>What the eyes follow.</summary>
     public VrmLookAtMode Mode;
+    /// <summary>The Entity to look at in Entity mode. The Step fails when that mode has none.</summary>
     public Entity Target;
+    /// <summary>World position in meters to look at in Point mode.</summary>
     public Vector3 Point;
 }
 
+/// <summary>Lets one Joint of a <see cref="VrmSpringChain"/> swing, as for hair or a skirt. The engine adds it from the VRM; the position of Next is the end that swings.</summary>
 [IcicleComponent("icicle.vrm.SpringJoint")]
 public partial struct VrmSpringJoint
 {
+    /// <summary>The next Joint of the chain, a descendant of this one. The chain ends at a Joint without this Component.</summary>
     public Entity Next;
+    /// <summary>How strongly the Joint returns to its rest rotation: the pull moves its end by this many meters per second. 0 lets it hang freely.</summary>
     public float Stiffness;
+    /// <summary>How strongly GravityDir pulls: it moves the end of the Joint by this many meters per second. 0 turns the pull off.</summary>
     public float GravityPower;
+    /// <summary>Direction of the pull in the world. Its length multiplies GravityPower.</summary>
     public Vector3 GravityDir = new(0f, -1f, 0f);
+    /// <summary>Share of its motion the end of the Joint loses in every simulation step of at most 1/60 second: 0 keeps swinging, 1 has no momentum.</summary>
     public float DragForce;
+    /// <summary>Radius in meters around the end of the Joint that a <see cref="VrmSpringCollider"/> pushes away. The scale of the character does not change it.</summary>
     public float HitRadius;
+    /// <summary>Where the end of the Joint is, in the world or, in Center space, relative to the Center Entity. The engine writes it.</summary>
     public Vector3 Tail;
+    /// <summary>Where the end of the Joint was one simulation step earlier, in the same space as Tail. The engine writes it.</summary>
     public Vector3 PrevTail;
+    /// <summary>The local rotation the Joint returns to. The engine takes it from the Transform while it is all zeros, so set it to zeros to start over from the present pose.</summary>
     public Quaternion Rest;
 }
 
+/// <summary>Simulates a Spring Bone: a row of Joints that swings, starting at Root. The engine adds it from the VRM.</summary>
 [IcicleComponent("icicle.vrm.SpringChain")]
 public partial struct VrmSpringChain
 {
+    /// <summary>The first Joint of the chain, with a <see cref="VrmSpringJoint"/>.</summary>
     public Entity Root;
+    /// <summary>The root Entity of the VRM character; the chain collides only with colliders that have the same Model.</summary>
     public Entity Model;
+    /// <summary>Which movement swings the chain.</summary>
     public VrmSpringSpace Space;
+    /// <summary>The Entity the motion is measured against in Center space. Without one the chain swings as in World space.</summary>
     public Entity Center;
+    /// <summary>The collider groups the chain collides with, one bit each. 0 collides with nothing.</summary>
     public uint ColliderGroups;
+    /// <summary>Whether the chain is simulated, written by the engine in every Step.</summary>
     public VrmSpringStatus Status;
 }
 
+/// <summary>Where a <see cref="VrmSpringCollider"/> is in the world. The engine writes it; a Game only reads it.</summary>
 [IcicleComponent("icicle.vrm.SpringColliderWorld", Derived = true)]
 public partial struct VrmSpringColliderWorld
 {
+    /// <summary>World position in meters of the center of the sphere, or of the first end of the capsule.</summary>
     public Vector3 From;
+    /// <summary>World position in meters of the second end of the capsule; the same as From for a sphere.</summary>
     public Vector3 To;
+    /// <summary>Radius in meters, with the scale of the Entity.</summary>
     public float Radius;
 }
 
+/// <summary>A shape that Spring Bones cannot enter, such as a head or a leg; it moves with its Entity. The engine adds it from the VRM.</summary>
 [IcicleComponent("icicle.vrm.SpringCollider", Requires = [typeof(VrmSpringColliderWorld)])]
 public partial struct VrmSpringCollider
 {
+    /// <summary>The root Entity of the VRM character; only chains with the same Model collide with it.</summary>
     public Entity Model;
+    /// <summary>The collider groups it belongs to, one bit each. A chain collides with it when its ColliderGroups has one of these bits.</summary>
     public uint Groups;
+    /// <summary>Whether it is a sphere at Offset or a capsule from Offset to Tail.</summary>
     public VrmSpringColliderShape Shape;
+    /// <summary>Center of the sphere, or first end of the capsule, in the local space of the Entity.</summary>
     public Vector3 Offset;
+    /// <summary>Second end of the capsule, in the local space of the Entity. A sphere ignores it.</summary>
     public Vector3 Tail;
+    /// <summary>Radius of the shape, multiplied by the scale of the Entity.</summary>
     public float Radius;
 }
 

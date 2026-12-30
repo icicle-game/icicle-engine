@@ -13,31 +13,42 @@ namespace Icicle.Render;
 /// <summary>Whether a <see cref="Sprite"/> shows a texture Asset or an image the Game made.</summary>
 public enum SpriteSource
 {
+    /// <summary>A texture Asset.</summary>
     Texture,
+    /// <summary>An Image Target that a Camera draws.</summary>
     Image,
 }
 
-/// <summary>Strongly-typed unmanaged <c>icicle.Sprite</c> component.</summary>
+/// <summary>A rectangle that shows a texture or a part of it. Only Cameras on the Render Path <c>icicle.2d</c> draw it.</summary>
 [IcicleComponent("icicle.Sprite", Track = true, Requires = [typeof(Transform), typeof(Sorting), typeof(InheritedVisibility)])]
 public partial struct Sprite
 {
+    /// <summary>Whether <see cref="Texture"/> or <see cref="Image"/> is shown.</summary>
     public SpriteSource Source;
 
+    /// <summary>The texture to show; empty is plain white and needs a <see cref="Size"/>.</summary>
     [IcicleField(AssetKind = "icicle.texture")]
     public AssetHandle Texture;
 
+    /// <summary>Number of the Image Target to show, with the Source <see cref="SpriteSource.Image"/>: that of the Camera that draws it.</summary>
     public uint Image;
 
+    /// <summary>The part of the texture to show: x, y, width and height from its top left, as shares from 0 to 1.</summary>
     [IcicleField(Discrete = true)]
     public Vector4 Rect = new(0f, 0f, 1f, 1f);
 
+    /// <summary>Multiplies the colors and the opacity of the texture.</summary>
     [IcicleField(Color = true)]
     public Vector4 Color = new(1f, 1f, 1f, 1f);
 
+    /// <summary>Width and height in meters; 0, 0 takes the size of the shown part of <see cref="Texture"/>. An Image Target has no size of its own, so it needs one here.</summary>
     public Vector2 Size;
+    /// <summary>The point of the rectangle that lies on the Entity: 0, 0 is the bottom left and 1, 1 the top right.</summary>
     public Vector2 Anchor = new(0.5f, 0.5f);
+    /// <summary>1 mirrors left and right, 2 mirrors top and bottom, 3 does both.</summary>
     public uint Flags;
 
+    /// <summary>Material that draws the rectangle. Empty shows the texture unlit.</summary>
     [IcicleField(AssetKind = "icicle.material")]
     public AssetHandle Material;
 }
@@ -405,17 +416,23 @@ public sealed class SpritePool : IDisposable, IResource<SpritePool>
     }
 }
 
+/// <summary>The place of a Sprite in the drawing order; the lowest draws first. The engine works it out from Sorting and the position each Step, and a Game only reads it.</summary>
 [IcicleComponent("icicle.SortKey", Derived = true)]
 public partial struct SortKey
 {
+    /// <summary>The upper 32 bits: Sorting Layer, order in it, and the start of the position along the Sort Axis.</summary>
     public uint Hi;
+    /// <summary>The lower 32 bits: the rest of the position along the Sort Axis.</summary>
     public uint Lo;
 }
 
+/// <summary>Which Sprites cover which: first by layer, then by order, then by the position along the layer's Sort Axis.</summary>
 [IcicleComponent("icicle.Sorting", Requires = [typeof(SortKey)])]
 public partial struct Sorting
 {
+    /// <summary>Index of the Sorting Layer in <c>icicle.SortingLayers</c>, at most 255; a higher one covers a lower one. An index without a layer sorts along +Z.</summary>
     public uint Layer;
+    /// <summary>Order within the layer: the higher covers the lower. It is held between -32768 and 32767.</summary>
     public int Order;
 }
 

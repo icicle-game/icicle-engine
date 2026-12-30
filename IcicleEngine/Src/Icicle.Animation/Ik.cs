@@ -8,17 +8,26 @@ namespace Icicle.Animation;
 [IcicleComponent("icicle.TwoBoneIk")]
 public partial struct TwoBoneIk
 {
+    /// <summary>The upper Joint, such as a shoulder or hip: it turns and stays in place. Nothing happens unless all three Joints are set.</summary>
     public Entity RootJoint;
+    /// <summary>The Joint that bends, such as an elbow or knee; a descendant of RootJoint.</summary>
     public Entity MidJoint;
+    /// <summary>The Joint brought to the target, such as a hand or foot; a descendant of MidJoint. Out of reach, the limb stretches straight toward the target.</summary>
     public Entity EndJoint;
+    /// <summary>The Entity whose position EndJoint reaches for. Without one, TargetPos is used.</summary>
     public Entity TargetEntity;
+    /// <summary>World position in meters that EndJoint reaches for when there is no TargetEntity.</summary>
     public Vector3 TargetPos;
+    /// <summary>The Entity toward which MidJoint bends. Without one, PolePos is used.</summary>
     public Entity PoleEntity;
+    /// <summary>World position in meters toward which MidJoint bends when there is no PoleEntity. It is a point, not a direction.</summary>
     public Vector3 PolePos = new(0f, 0f, 1f);
 
+    /// <summary>How far the Joints turn from their animated pose to the solved one: 0 leaves the pose, 1 reaches the target.</summary>
     [IcicleField(Min = 0, Max = 1, Slider = [0, 1])]
     public float Weight = 1f;
 
+    /// <summary>Off, the Joints keep their animated pose.</summary>
     public bool Enabled = true;
 }
 
@@ -26,23 +35,31 @@ public partial struct TwoBoneIk
 [IcicleComponent("icicle.FabrikIk")]
 public partial struct FabrikIk
 {
+    /// <summary>The last Joint of the chain, brought to the target; without one nothing happens. Out of reach, the chain stretches straight toward the target.</summary>
     public Entity EndJoint;
 
+    /// <summary>How many Joints above EndJoint turn, counted up through its parents. The chain is shorter when there are fewer parents.</summary>
     [IcicleField(Min = IkRuntime.MinFabrikChainLength, Max = IkRuntime.MaxFabrikChainLength)]
     public uint ChainLength = 3u;
 
+    /// <summary>The Entity whose position EndJoint reaches for. Without one, TargetPos is used.</summary>
     public Entity TargetEntity;
+    /// <summary>World position in meters that EndJoint reaches for when there is no TargetEntity.</summary>
     public Vector3 TargetPos;
 
+    /// <summary>The most passes the solver makes in a Step; more bring a long chain closer to the target. It stops earlier within Tolerance.</summary>
     [IcicleField(Min = 1, Max = 32)]
     public uint Iterations = 10u;
 
+    /// <summary>Distance from the target in meters at which the solver stops.</summary>
     [IcicleField(Min = 0.0001, Max = 1)]
     public float Tolerance = 0.001f;
 
+    /// <summary>How far the Joints turn from their animated pose to the solved one: 0 leaves the pose, 1 reaches the target.</summary>
     [IcicleField(Min = 0, Max = 1, Slider = [0, 1])]
     public float Weight = 1f;
 
+    /// <summary>Off, the Joints keep their animated pose.</summary>
     public bool Enabled = true;
 }
 

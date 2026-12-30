@@ -942,16 +942,23 @@ public sealed record InlineAsset(string Ref, object Data, IReadOnlyList<string> 
 
 public enum AssetEventKind
 {
+    /// <summary>It is ready for use.</summary>
     Loaded,
+    /// <summary>It could not be loaded or reloaded; the log says why.</summary>
     Failed,
+    /// <summary>It was ready before and has other content.</summary>
     Reloaded,
+    /// <summary>Its content is gone from memory.</summary>
     Released,
 }
 
+/// <summary>Sent when an Asset has loaded, reloaded, failed or been released.</summary>
 [IcicleMessage("icicle.AssetEvent")]
 public partial struct AssetEvent
 {
+    /// <summary>Handle of the Asset, the number that an Asset field of a Component holds.</summary>
     public uint Asset;
+    /// <summary>What happened to it.</summary>
     public AssetEventKind Event;
 }
 

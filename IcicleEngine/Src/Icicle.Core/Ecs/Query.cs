@@ -12,7 +12,12 @@ public enum QueryAccess
 public sealed record QueryTerm(ComponentDefinition Component, QueryAccess Access)
 {
     public static QueryTerm Read(ComponentDefinition component) => new(component, QueryAccess.Read);
-    public static QueryTerm Write(ComponentDefinition component) => new(component, QueryAccess.Write);
+
+    /// <summary>Writes <paramref name="component"/>. Not a parent: the World keeps the children of every Entity in order, and a written row would pass it by.</summary>
+    public static QueryTerm Write(ComponentDefinition component) => ReferenceEquals(component, CoreComponents.ChildOf)
+        ? throw new ArgumentException($"A Query cannot write \"{component.Id}\": set the parent with Commands or World.")
+        : new(component, QueryAccess.Write);
+
     public static QueryTerm Opt(ComponentDefinition component) => new(component, QueryAccess.Optional);
 }
 

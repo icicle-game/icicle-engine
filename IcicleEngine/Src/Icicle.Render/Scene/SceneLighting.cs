@@ -58,9 +58,13 @@ public sealed record Lighting(
 
 public enum SkyMode
 {
+    /// <summary>Blends the three colors from top to bottom and adds the sun's disc and halo.</summary>
     Procedural = 0,
+    /// <summary>Blends the three colors from top to bottom, without a sun.</summary>
     Gradient = 1,
+    /// <summary>One color everywhere, that of the horizon.</summary>
     Solid = 2,
+    /// <summary>Shows an Environment Map. Without one, or while it loads, it looks like <see cref="Procedural"/>.</summary>
     Hdri = 3,
 }
 
@@ -93,18 +97,27 @@ public sealed record SkySettings() : SettingsRow(LightingComponents.SkyEnvironme
 
 public enum TonemapOperator
 {
+    /// <summary>Leaves colors below 0.76 nearly as they are, squeezes brighter ones and keeps their hue.</summary>
     PbrNeutral = 0,
+    /// <summary>A film curve on red, green and blue: more contrast, and very bright colors change their hue.</summary>
     Aces = 1,
+    /// <summary>A soft film curve on mixed channels: bright colors fade to white.</summary>
     Agx = 2,
+    /// <summary>Divides each channel by itself plus 1: low contrast, and nothing gets fully white.</summary>
     Reinhard = 3,
+    /// <summary>Cuts off what is brighter than 1.</summary>
     None = 4,
 }
 
 public enum FogMode
 {
+    /// <summary>No fog but that of Fog Volumes.</summary>
     None = 0,
+    /// <summary>Thickens evenly between two distances and leaves the sky clear.</summary>
     Linear = 1,
+    /// <summary>Thickens slowly at first and faster farther away, and leaves the sky clear.</summary>
     Exp2 = 2,
+    /// <summary>Is thickest at the bottom and thins out upward. It covers the sky and lights up in the sun.</summary>
     Height = 3,
 }
 

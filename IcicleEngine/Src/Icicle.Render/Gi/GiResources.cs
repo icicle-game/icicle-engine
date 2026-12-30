@@ -86,36 +86,51 @@ public sealed class GiRuntime : IGiProbeCountProvider, IDisposable
 
 public enum GiPreset
 {
+    /// <summary>2 cascades of 8 and 24 meters, each with 16 x 8 x 16 probes of 128 rays.</summary>
     Medium,
+    /// <summary>1 cascade of 8 meters with 8 x 4 x 8 probes of 32 rays: coarse and fast, for automated tests.</summary>
     Test,
+    /// <summary>2 cascades of 8 and 24 meters, each with 8 x 6 x 8 probes of 96 rays.</summary>
     Low,
+    /// <summary>3 cascades of 8, 24 and 72 meters, each with 16 x 8 x 16 probes of 192 rays.</summary>
     High,
 }
 
+/// <summary>Light that bounces between surfaces around the Camera, computed while the Game runs, so it follows lights and things that move.</summary>
 [IcicleResource("icicle.GlobalIllumination")]
 public partial struct GlobalIllumination
 {
+    /// <summary>Computes the bounced light. Off, indirect light comes only from the sky and from lightmaps.</summary>
     public bool Enabled;
+    /// <summary>How much is computed: the number of cascades, of probes and of rays.</summary>
     public GiPreset Preset;
 
+    /// <summary>Multiplies the light that surfaces get from the probes.</summary>
     [IcicleField(Min = 0, Max = 16)]
     public float GiIntensity = 1f;
 
+    /// <summary>The share of its former light that a probe keeps each frame. Higher is steadier, but follows changes more slowly.</summary>
     [IcicleField(Min = 0, Max = 0.99)]
     public float Hysteresis = 0.98f;
 
+    /// <summary>How far off its surface a point looks the probes up, as a share of their spacing, so that the surface does not block its own light.</summary>
     [IcicleField(Min = 0, Max = 2)]
     public float NormalBias = 0.2f;
 
+    /// <summary>How far toward the Camera a point looks the probes up, as a share of their spacing; it adds to <see cref="NormalBias"/>.</summary>
     [IcicleField(Min = 0, Max = 2)]
     public float ViewBias = 0.1f;
 
+    /// <summary>Multiplies the light of every bounce after the first; 0 leaves one bounce.</summary>
     [IcicleField(Min = 0, Max = 2)]
     public float BounceIntensity = 1f;
 
+    /// <summary>Moves probes out of walls and away from surfaces. Off, probes inside walls are left out instead.</summary>
     public bool RelocationEnabled = true;
+    /// <summary>How far each cascade reaches from its middle, in meters, the finest first. 0 keeps the value of <see cref="Preset"/>, and values past its number of cascades do nothing.</summary>
     public Vector4 CascadeRadii;
 
+    /// <summary>Radius in meters of the spheres that stand for probes in the View Mode <c>giProbes</c>.</summary>
     [IcicleField(Min = 0.01, Max = 2)]
     public float DebugProbeRadius = 0.15f;
 }

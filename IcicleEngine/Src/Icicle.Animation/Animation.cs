@@ -16,7 +16,9 @@ namespace Icicle.Animation;
 /// <summary>What a slot does when its clip ends.</summary>
 public enum AnimationWrap
 {
+    /// <summary>Starts the clip over, from its end when Speed is negative.</summary>
     Loop,
+    /// <summary>Stops at the end and holds that pose. A slot of an AnimationPlayer then sends AnimationFinished.</summary>
     Once,
 }
 
@@ -51,13 +53,19 @@ public struct PerLayerSlot<T> where T : unmanaged
 [IcicleComponent("icicle.AnimationPlayer")]
 public partial struct AnimationPlayer
 {
+    /// <summary>The Animation Clip of each slot. An empty slot plays nothing.</summary>
     [IcicleField(AssetKind = "icicle.animationClip")]
     public PerSlot<AssetHandle> Clip;
 
+    /// <summary>Position of each slot in its clip, in seconds. The engine advances it by Speed; write it to jump.</summary>
     public PerSlot<float> Time;
+    /// <summary>Playback rate of each slot: 1 is normal, 0 holds the pose, a negative value plays backwards.</summary>
     public PerSlot<float> Speed = new(1f);
+    /// <summary>Share of each slot in the blend, relative to the other slots that drive the same property. At 0 the slot has no effect and sends no AnimationEvent.</summary>
     public PerSlot<float> Weight;
+    /// <summary>Change of Weight per second, for fades. A rising Weight stops at 1; a falling one that reaches 0 empties the slot.</summary>
     public PerSlot<float> WeightRate;
+    /// <summary>What each slot does when its clip ends.</summary>
     public PerSlot<AnimationWrap> Mode;
 }
 
@@ -65,25 +73,41 @@ public partial struct AnimationPlayer
 [IcicleComponent("icicle.AnimationController", Requires = [typeof(AnimationPlayer)])]
 public partial struct AnimationController
 {
+    /// <summary>The Animation Graph to run. Without one, the Animation Player plays on as it is.</summary>
     [IcicleField(AssetKind = AnimationGraphCodec.KindId)]
     public AssetHandle Graph;
 
+    /// <summary>Off, the graph stands still and the Animation Player plays on with the slots it has.</summary>
     [IcicleField(AsNumber = true)]
     public bool Enabled = true;
 
+    /// <summary>Index of the current state in the graph, written by the engine. -1 enters the default state in the next Step.</summary>
     public int StateIndex = -1;
+    /// <summary>Index of the state a transition is fading to, written by the engine; -1 when no transition runs.</summary>
     public int NextStateIndex = -1;
+    /// <summary>Seconds spent in the current state, multiplied by the speed of the state. The engine writes it and compares it with exit times.</summary>
     public float StateTime;
+    /// <summary>Seconds since the running transition began, written by the engine.</summary>
     public float TransitionTime;
+    /// <summary>Length of the running transition in seconds, written by the engine; 0 when none runs.</summary>
     public float TransitionDuration;
+    /// <summary>Value of the first parameter of the graph. A bool or trigger is on when it is not 0; a trigger returns to 0 when a transition uses it.</summary>
     public float Param0;
+    /// <summary>Value of the second parameter of the graph, as <see cref="Param0"/>.</summary>
     public float Param1;
+    /// <summary>Value of the third parameter of the graph, as <see cref="Param0"/>.</summary>
     public float Param2;
+    /// <summary>Value of the fourth parameter of the graph, as <see cref="Param0"/>.</summary>
     public float Param3;
+    /// <summary>Value of the fifth parameter of the graph, as <see cref="Param0"/>.</summary>
     public float Param4;
+    /// <summary>Value of the sixth parameter of the graph, as <see cref="Param0"/>.</summary>
     public float Param5;
+    /// <summary>Value of the seventh parameter of the graph, as <see cref="Param0"/>.</summary>
     public float Param6;
+    /// <summary>Value of the eighth parameter of the graph, as <see cref="Param0"/>.</summary>
     public float Param7;
+    /// <summary>Which parameters were set, one bit each, the lowest for Param0. One that is 0 and has no bit here starts at the default of the graph.</summary>
     public uint SetParams;
 
     public float GetParam(int index) => index switch
@@ -285,46 +309,71 @@ public sealed record AnimationClip(
     }
 }
 
+/// <summary>Plays up to three layers of Animation Clips over the <see cref="AnimationPlayer"/> of its Entity, which it needs, with four slots each. The engine adds it when the Animation Graph has layers, and an enabled <see cref="AnimationController"/> then writes all of it.</summary>
 [IcicleComponent("icicle.AnimationLayers")]
 public partial struct AnimationLayers
 {
+    /// <summary>Index of the current state of each layer in the graph, written by the engine; -1 before the first Step and for a layer the graph does not have.</summary>
     public PerLayer<int> StateIndex = new(-1);
+    /// <summary>Index of the state each layer is fading to, written by the engine; -1 when no transition runs.</summary>
     public PerLayer<int> NextStateIndex = new(-1);
+    /// <summary>Seconds each layer has spent in its current state, multiplied by the speed of the state. The engine writes it.</summary>
     public PerLayer<float> StateTime;
+    /// <summary>Seconds since the running transition of each layer began, written by the engine.</summary>
     public PerLayer<float> TransitionTime;
+    /// <summary>Length of the running transition of each layer in seconds, written by the engine; 0 when none runs.</summary>
     public PerLayer<float> TransitionDuration;
+    /// <summary>How strongly each layer applies over what is below it, from 0 to 1. 0 turns the layer off.</summary>
     public PerLayer<float> LayerWeight = new(1f);
+    /// <summary>How each layer combines with what is below it.</summary>
     public PerLayer<AnimationLayerBlendMode> BlendMode;
 
+    /// <summary>The Animation Clip of each slot: four slots of the first layer, then of the second, then of the third. An empty slot plays nothing.</summary>
     [IcicleField(AssetKind = "icicle.animationClip")]
     public PerLayerSlot<AssetHandle> Clip;
 
+    /// <summary>Position of each slot in its clip, in seconds. The engine advances it by Speed.</summary>
     public PerLayerSlot<float> Time;
+    /// <summary>Playback rate of each slot: 1 is normal, 0 holds the pose, a negative value plays backwards.</summary>
     public PerLayerSlot<float> Speed = new(1f);
+    /// <summary>Share of each slot in the blend of its own layer, relative to the other slots of that layer. At 0 the slot has no effect.</summary>
     public PerLayerSlot<float> Weight;
+    /// <summary>What each slot does when its clip ends.</summary>
     public PerLayerSlot<AnimationWrap> Mode;
 }
 
+/// <summary>A slot of an <see cref="AnimationPlayer"/> in Once mode reached the end of its clip, or its beginning when it plays backwards. Slots of <see cref="AnimationLayers"/> send none.</summary>
 [IcicleMessage("icicle.AnimationFinished")]
 public partial struct AnimationFinished
 {
+    /// <summary>The Entity with the AnimationPlayer.</summary>
     public Entity Player;
+    /// <summary>Index of the slot that ended, from 0 to 3.</summary>
     public uint Slot;
 }
 
+/// <summary>Playback passed an event placed in an Animation Clip. A slot or layer at weight 0 sends none.</summary>
 [IcicleMessage("icicle.AnimationEvent")]
 public partial struct AnimationEvent
 {
+    /// <summary>The Entity with the AnimationPlayer or AnimationLayers that plays the clip.</summary>
     public Entity Player;
 
+    /// <summary>The Animation Clip that holds the event.</summary>
     [IcicleField(AssetKind = "icicle.animationClip")]
     public AssetHandle Clip;
 
+    /// <summary>Index of the slot that plays the clip, from 0 to 3 within its Layer.</summary>
     public uint Slot;
+    /// <summary>0 for a slot of the AnimationPlayer, 1 to 3 for the layers of AnimationLayers.</summary>
     public uint Layer;
+    /// <summary>Where the event is in the clip, in seconds.</summary>
     public float Time;
+    /// <summary>Name of the event, as written in the clip.</summary>
     public FixedString64 Name;
+    /// <summary>Free text of the event, as written in the clip; empty when it has none.</summary>
     public FixedString64 Payload;
+    /// <summary>Number of the event, as written in the clip; 0 when it has none.</summary>
     public float Value;
 }
 

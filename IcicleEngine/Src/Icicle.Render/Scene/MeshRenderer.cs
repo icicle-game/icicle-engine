@@ -75,15 +75,19 @@ public sealed class MeshExtractTarget(
         outlineReach?.Invoke(materialSlot);
 }
 
+/// <summary>Draws a mesh where its Entity is.</summary>
 [IcicleComponent("icicle.MeshRenderer", Track = true, Requires = [typeof(Transform), typeof(InheritedVisibility)])]
 public partial struct MeshRenderer
 {
+    /// <summary>The mesh to draw; empty draws nothing.</summary>
     [IcicleField(AssetKind = "icicle.mesh")]
     public AssetHandle Mesh;
 
+    /// <summary>Material of the whole mesh; empty takes those that the sections of the mesh name. The mesh does not show while a section has none that is loaded.</summary>
     [IcicleField(AssetKind = "icicle.material")]
     public AssetHandle Material;
 
+    /// <summary>Whether Decals show on the mesh.</summary>
     [IcicleField(AsNumber = true)]
     public bool ReceivesDecals = true;
 }
@@ -94,16 +98,20 @@ public struct MaterialOverrideSlots
     private AssetHandle _first;
 }
 
+/// <summary>Swaps Materials on the mesh of this Entity only, up to 8 pairs.</summary>
 [IcicleComponent("icicle.MaterialOverrides", Track = true)]
 public partial struct MaterialOverrides
 {
+    /// <summary>The Materials to replace, as the mesh shows them without this Component.</summary>
     [IcicleField(AssetKind = "icicle.material")]
     public MaterialOverrideSlots From;
 
+    /// <summary>The Material to show instead of the one at the same place in <see cref="From"/>. An empty one, or one that is not loaded, changes nothing.</summary>
     [IcicleField(AssetKind = "icicle.material")]
     public MaterialOverrideSlots To;
 }
 
+/// <summary>Gives the mesh of this Entity vertices of its own on the GPU, which are posed each frame. Skinned meshes and meshes with morph weights have them without it.</summary>
 [IcicleComponent("icicle.Deformed", Track = true)]
 public partial struct Deformed;
 

@@ -17,293 +17,390 @@ namespace Icicle.Render;
 /// <param name="FromScene">A light or sky Entity set this, not only the base Lighting.</param>
 public sealed record SceneIllumination(Lighting Lighting, bool FromScene, SkySettings? Sky, IReadOnlyList<SceneLight> Lights);
 
+/// <summary>Light from far away that shines along the Entity's -Z everywhere. The one of the lowest Entity is the sun, and only the sun draws shadows.</summary>
 [IcicleComponent("icicle.DirectionalLight", Requires = [typeof(Transform), typeof(InheritedVisibility)])]
 public partial struct DirectionalLight
 {
+    /// <summary>Color of the light, multiplied by <see cref="Intensity"/>.</summary>
     [IcicleField(Color = true, Animatable = true)]
     public Vector3 Color = Vector3.One;
 
+    /// <summary>Brightness of the light: a white surface that faces it shows about a third of this, before exposure.</summary>
     [IcicleField(Min = 0, Max = 1000, Animatable = true)]
     public float Intensity = 3f;
 
+    /// <summary>Whether things cast shadows in this light. For lights other than the sun it only counts in a lightmap bake.</summary>
     [IcicleField(AsNumber = true)]
     public bool CastShadows = true;
 
+    /// <summary>How far from the Camera shadows show; they fade out over the last tenth.</summary>
     [IcicleField(Min = 1, Max = 1000, Unit = "m")]
     public float ShadowDistance = 100f;
 
+    /// <summary>How many shadow maps share <see cref="ShadowDistance"/>, each for a deeper part of it than the one before. More make near shadows finer; <see cref="VirtualShadows"/> takes their place.</summary>
     [IcicleField(Min = 1, Max = SunCascades.Most)]
     public uint ShadowCascades = (uint)SunCascades.Most;
 
+    /// <summary>Draws shadows about as fine as the pixels of the picture at any distance. Only Cameras on the Render Path <c>icicle.visibilityBuffer</c> do so; others keep cascades.</summary>
     [IcicleField(AsNumber = true)]
     public bool VirtualShadows;
 
+    /// <summary>How wide the light looks in the sky. The wider, the softer a shadow gets away from what casts it; 0 makes hard edges.</summary>
     [IcicleField(Min = 0, Max = 0.5, Unit = "rad", Animatable = true)]
     public float SourceAngle = 0.0093f;
 }
 
+/// <summary>Light that shines from the Entity in all directions.</summary>
 [IcicleComponent("icicle.PointLight", Requires = [typeof(Transform), typeof(InheritedVisibility)])]
 public partial struct PointLight
 {
+    /// <summary>Color of the light, multiplied by <see cref="Intensity"/>.</summary>
     [IcicleField(Color = true, Animatable = true)]
     public Vector3 Color = Vector3.One;
 
+    /// <summary>Brightness one meter away; it falls with the square of the distance. 0 turns the light off.</summary>
     [IcicleField(Min = 0, Max = 10000, Animatable = true)]
     public float Intensity = 10f;
 
+    /// <summary>Distance in meters at which the light has faded to nothing.</summary>
     [IcicleField(Min = 0.01, Max = 1000, Animatable = true)]
     public float Range = 10f;
 
+    /// <summary>Whether things cast shadows in this light. A Scene has room for 64 shadow maps, of which a Point Light takes 6; a light that finds too few left casts none.</summary>
     [IcicleField(AsNumber = true)]
     public bool CastShadows;
 
+    /// <summary>How far in meters a point is moved off its surface before it is tested for shadow, so that the surface does not shadow itself. It is never less than one and a half texels of the shadow map.</summary>
     [IcicleField(Min = 0, Max = 0.1)]
     public float ShadowBias = 0.002f;
 
+    /// <summary>Radius of the lamp, for shadows only. The larger, the softer a shadow gets away from what casts it; 0 makes hard edges.</summary>
     [IcicleField(Min = 0, Max = 10, Unit = "m", Animatable = true)]
     public float SourceRadius;
 }
 
+/// <summary>Light that shines from the Entity in a cone along its -Z.</summary>
 [IcicleComponent("icicle.SpotLight", Requires = [typeof(Transform), typeof(InheritedVisibility)])]
 public partial struct SpotLight
 {
+    /// <summary>Color of the light, multiplied by <see cref="Intensity"/>.</summary>
     [IcicleField(Color = true, Animatable = true)]
     public Vector3 Color = Vector3.One;
 
+    /// <summary>Brightness one meter away in the middle of the cone; it falls with the square of the distance. 0 turns the light off.</summary>
     [IcicleField(Min = 0, Max = 10000, Animatable = true)]
     public float Intensity = 20f;
 
+    /// <summary>Distance in meters at which the light has faded to nothing.</summary>
     [IcicleField(Min = 0.01, Max = 1000, Animatable = true)]
     public float Range = 15f;
 
+    /// <summary>Angle in radians from the middle of the cone up to which the light is at full brightness. It counts as <see cref="OuterAngle"/> when it is larger.</summary>
     [IcicleField(Min = 0, Max = 1.55, Animatable = true)]
     public float InnerAngle = 0.35f;
 
+    /// <summary>Angle in radians from the middle of the cone to its edge, where the light ends: half of the whole opening.</summary>
     [IcicleField(Min = 0.01, Max = 1.56, Animatable = true)]
     public float OuterAngle = 0.55f;
 
+    /// <summary>Whether things cast shadows in this light. A Scene has room for 64 shadow maps, of which a Spot Light takes 1; a light that finds none left casts none.</summary>
     [IcicleField(AsNumber = true)]
     public bool CastShadows;
 
+    /// <summary>How far in meters a point is moved off its surface before it is tested for shadow, so that the surface does not shadow itself. It is never less than one and a half texels of the shadow map.</summary>
     [IcicleField(Min = 0, Max = 0.1)]
     public float ShadowBias = 0.002f;
 
+    /// <summary>Radius of the lamp, for shadows only. The larger, the softer a shadow gets away from what casts it; 0 makes hard edges.</summary>
     [IcicleField(Min = 0, Max = 10, Unit = "m", Animatable = true)]
     public float SourceRadius;
 }
 
+/// <summary>The sky behind a 3D Scene, with the ambient light and the reflections it gives. The lowest Entity with one counts everywhere; one with a Volume blends over it while the Camera is in reach of that Volume.</summary>
 [IcicleComponent("icicle.SkyEnvironment", Requires = [typeof(InheritedVisibility)])]
 public partial struct SkyEnvironment
 {
+    /// <summary>What the sky looks like. Each mode uses only some of the fields.</summary>
     public SkyMode Mode;
 
+    /// <summary>Color of the sky straight up. Ambient light from above is the mean of it and <see cref="HorizonColor"/>.</summary>
     [IcicleField(Color = true, Animatable = true)]
     public Vector3 ZenithColor = new(0.16f, 0.34f, 0.72f);
 
+    /// <summary>Color of the sky at the horizon, and of all of it in the mode <see cref="SkyMode.Solid"/>.</summary>
     [IcicleField(Color = true, Animatable = true)]
     public Vector3 HorizonColor = new(0.62f, 0.76f, 0.92f);
 
+    /// <summary>Color of the sky straight down, and of the ambient light from below.</summary>
     [IcicleField(Color = true, Animatable = true)]
     public Vector3 GroundColor = new(0.14f, 0.12f, 0.10f);
 
+    /// <summary>Radius in radians of the sun's disc in the mode <see cref="SkyMode.Procedural"/>. It does not change how soft shadows are.</summary>
     [IcicleField(Min = 0, Max = 0.5, Animatable = true)]
     public float SunDiscSize = 0.02f;
 
+    /// <summary>Brightness of the sun's disc in the mode <see cref="SkyMode.Procedural"/>. 0 leaves only the halo around it.</summary>
     [IcicleField(Min = 0, Max = 200, Animatable = true)]
     public float SunDiscIntensity = 20f;
 
+    /// <summary>Multiplies the ambient light and the reflections of the sky. In the mode <see cref="SkyMode.Hdri"/> the visible sky too.</summary>
     [IcicleField(Min = 0, Max = 10, Animatable = true)]
     public float AmbientIntensity = 1f;
 
+    /// <summary>The Environment Map that is the sky in the mode <see cref="SkyMode.Hdri"/>; other modes ignore it.</summary>
     [IcicleField(AssetKind = "icicle.envMap")]
     public AssetHandle EnvMap;
 
+    /// <summary>Turns <see cref="EnvMap"/> around the vertical axis, in radians.</summary>
     [IcicleField(Min = -6.2831855, Max = 6.2831855, Animatable = true)]
     public float EnvRotation;
 }
 
+/// <summary>Fog, screen effects, exposure and colors of the picture, for Cameras on a 3D Render Path. The lowest Entity with one counts everywhere; one with a Volume blends over it while the Camera is in reach of that Volume.</summary>
 [IcicleComponent("icicle.PostProcess", Requires = [typeof(InheritedVisibility)])]
 public partial struct PostProcess
 {
+    /// <summary>How light of any brightness is brought into the range a display shows.</summary>
     public TonemapOperator Tonemap;
 
+    /// <summary>Brightness of the picture in stops: each 1 more doubles it. It also applies on top of <see cref="AutoExposure"/>.</summary>
     [IcicleField(Min = -10, Max = 10, Animatable = true)]
     public float Exposure;
 
+    /// <summary>Lets bright parts of the picture glow into what is around them.</summary>
     [IcicleField(AsNumber = true)]
     public bool BloomEnabled;
 
+    /// <summary>Brightness after exposure from which a pixel glows.</summary>
     [IcicleField(Min = 0, Max = 10, Animatable = true)]
     public float BloomThreshold = 1f;
 
+    /// <summary>How strong the glow is; 0 turns it off.</summary>
     [IcicleField(Min = 0, Max = 4, Animatable = true)]
     public float BloomIntensity = 0.35f;
 
+    /// <summary>How gradually the glow sets in around <see cref="BloomThreshold"/>, as a share of it; 0 is a sharp limit.</summary>
     [IcicleField(Min = 0, Max = 1)]
     public float BloomKnee = 0.5f;
 
+    /// <summary>How the fog that fills the whole Scene thickens.</summary>
     public FogMode FogMode;
 
+    /// <summary>Color of the fog. It stays the same in the dark; <see cref="FogScattering"/> adds the light of the lights to it.</summary>
     [IcicleField(Color = true, Animatable = true)]
     public Vector3 FogColor = new(0.62f, 0.74f, 0.88f);
 
+    /// <summary>Distance in meters at which <see cref="FogMode.Linear"/> fog begins.</summary>
     [IcicleField(Min = 0, Max = 5000)]
     public float FogStart = 20f;
 
+    /// <summary>Distance in meters at which <see cref="FogMode.Linear"/> fog is at its thickest.</summary>
     [IcicleField(Min = 0.1, Max = 10000)]
     public float FogEnd = 120f;
 
+    /// <summary>Thickness per meter of <see cref="FogMode.Exp2"/> fog, and of <see cref="FogMode.Height"/> fog at <see cref="FogHeight"/>.</summary>
     [IcicleField(Min = 0, Max = 1)]
     public float FogDensity = 0.015f;
 
+    /// <summary>World height in meters at which <see cref="FogMode.Height"/> fog is as thick as <see cref="FogDensity"/> says; it is thicker below.</summary>
     [IcicleField(Min = -10000, Max = 10000, Animatable = true)]
     public float FogHeight;
 
+    /// <summary>How fast <see cref="FogMode.Height"/> fog thins out upward: at 0.2 it halves every 3.5 meters, at 0 it is the same at all heights.</summary>
     [IcicleField(Min = 0, Max = 10)]
     public float FogHeightFalloff = 0.2f;
 
+    /// <summary>The largest share of what is behind it that fog hides; at 1 it can hide everything.</summary>
     [IcicleField(Min = 0, Max = 1, Animatable = true)]
     public float FogMaxOpacity = 1f;
 
+    /// <summary>How strongly <see cref="FogMode.Height"/> fog lights up in the light of the sun, and of all lights where <see cref="VolumetricFog"/> reaches. Fog Volumes ignore it.</summary>
     [IcicleField(Min = 0, Max = 10, Animatable = true)]
     public float FogScattering = 1f;
 
+    /// <summary>Where fog lights up most: above 0 when looking toward a light, below 0 when looking away from it, at 0 equally.</summary>
     [IcicleField(Min = -0.9, Max = 0.9)]
     public float FogAnisotropy = 0.2f;
 
+    /// <summary>Computes the fog near the Camera so that lights and shadows show in it as shafts. It needs <see cref="FogMode.Height"/> fog or a Fog Volume.</summary>
     [IcicleField(AsNumber = true)]
     public bool VolumetricFog;
 
+    /// <summary>How many meters from the Camera <see cref="VolumetricFog"/> reaches. Beyond it Fog Volumes do not show; <see cref="FogMode.Linear"/> and <see cref="FogMode.Exp2"/> fog only begin there.</summary>
     [IcicleField(Min = 1, Max = 1000)]
     public float VolumetricFogDistance = 64f;
 
+    /// <summary>White balance: above 0 the picture gets warmer, below 0 cooler.</summary>
     [IcicleField(Min = -100, Max = 100, Animatable = true)]
     public float GradeTemperature;
 
+    /// <summary>White balance: above 0 the picture turns toward magenta, below 0 toward green.</summary>
     [IcicleField(Min = -100, Max = 100, Animatable = true)]
     public float GradeTint;
 
+    /// <summary>Contrast around middle gray: 1 changes nothing, 0 makes all brightness the same.</summary>
     [IcicleField(Min = 0, Max = 4, Animatable = true)]
     public float GradeContrast = 1f;
 
+    /// <summary>Strength of colors: 1 changes nothing, 0 is black and white.</summary>
     [IcicleField(Min = 0, Max = 4, Animatable = true)]
     public float GradeSaturation = 1f;
 
+    /// <summary>Color that the dark parts of the picture are multiplied by; white changes nothing.</summary>
     [IcicleField(Color = true, Animatable = true)]
     public Vector3 GradeShadows = Vector3.One;
 
+    /// <summary>Color that the parts of medium brightness are multiplied by; white changes nothing.</summary>
     [IcicleField(Color = true, Animatable = true)]
     public Vector3 GradeMidtones = Vector3.One;
 
+    /// <summary>Color that the bright parts of the picture are multiplied by; white changes nothing.</summary>
     [IcicleField(Color = true, Animatable = true)]
     public Vector3 GradeHighlights = Vector3.One;
 
+    /// <summary>Color LUT that replaces each color after tone mapping; empty changes nothing.</summary>
     [IcicleField(AssetKind = "icicle.colorLut")]
     public AssetHandle GradeLut;
 
+    /// <summary>How much of the colors of <see cref="GradeLut"/> is mixed in; 0 turns it off.</summary>
     [IcicleField(Min = 0, Max = 1, Animatable = true)]
     public float GradeLutIntensity = 1f;
 
+    /// <summary>How much the picture darkens toward its corners: 0 not at all, 1 to black.</summary>
     [IcicleField(Min = 0, Max = 1, Animatable = true)]
     public float VignetteIntensity;
 
+    /// <summary>How far the darkening reaches in from the corners; at 1 it begins in the middle of the picture.</summary>
     [IcicleField(Min = 0.01, Max = 1)]
     public float VignetteSmoothness = 0.5f;
 
+    /// <summary>Adapts the exposure to the average brightness of the picture, in which the middle counts most.</summary>
     [IcicleField(AsNumber = true)]
     public bool AutoExposure;
 
+    /// <summary>The darkest average the exposure adapts to, as a power of 2; darker pictures stay dark.</summary>
     [IcicleField(Min = -12, Max = 12, Animatable = true)]
     public float AutoExposureMinEv = -4f;
 
+    /// <summary>The brightest average the exposure adapts to, as a power of 2; brighter pictures stay bright.</summary>
     [IcicleField(Min = -12, Max = 16, Animatable = true)]
     public float AutoExposureMaxEv = 6f;
 
+    /// <summary>How fast the exposure adapts when the picture gets brighter: at 1 it covers 63 % of the way in a second, at 3 it covers 95 %.</summary>
     [IcicleField(Min = 0.01, Max = 20, Animatable = true)]
     public float AutoExposureSpeedUp = 3f;
 
+    /// <summary>How fast the exposure adapts when the picture gets darker: at 1 it covers 63 % of the way in a second, at 3 it covers 95 %.</summary>
     [IcicleField(Min = 0.01, Max = 20, Animatable = true)]
     public float AutoExposureSpeedDown = 1.5f;
 
+    /// <summary>Darkens corners and places where opaque surfaces come close to each other (ambient occlusion).</summary>
     [IcicleField(AsNumber = true)]
     public bool AoEnabled;
 
+    /// <summary>How far in meters surfaces darken each other, up to 64 pixels of the picture.</summary>
     [IcicleField(Min = 0.05, Max = 10, Animatable = true)]
     public float AoRadius = 0.75f;
 
+    /// <summary>How strong the darkening is; 0 shows none.</summary>
     [IcicleField(Min = 0, Max = 4, Animatable = true)]
     public float AoIntensity = 1f;
 
+    /// <summary>Exponent of the darkening: above 1 it gets deeper, below 1 lighter.</summary>
     [IcicleField(Min = 0.25, Max = 8, Animatable = true)]
     public float AoPower = 1.5f;
 
+    /// <summary>Lets what is bright in the picture light the opaque surfaces near it (screen-space indirect light).</summary>
     [IcicleField(AsNumber = true)]
     public bool SsilEnabled;
 
+    /// <summary>Multiplies that light; 0 turns it off.</summary>
     [IcicleField(Min = 0, Max = 8, Animatable = true)]
     public float SsilIntensity = 1f;
 
+    /// <summary>How far in meters surfaces light each other.</summary>
     [IcicleField(Min = 0.05, Max = 50, Animatable = true)]
     public float SsilRadius = 3f;
 
+    /// <summary>Lets smooth opaque surfaces reflect what the picture shows (screen-space reflections). Where it shows nothing fitting, Reflection Probes and the sky stay.</summary>
     [IcicleField(AsNumber = true)]
     public bool SsrEnabled;
 
+    /// <summary>How much of these reflections replaces those of Reflection Probes and the sky; 0 turns them off.</summary>
     [IcicleField(Min = 0, Max = 1, Animatable = true)]
     public float SsrIntensity = 1f;
 
+    /// <summary>Roughness from which surfaces no longer reflect the picture; the reflection fades out over the last quarter below it.</summary>
     [IcicleField(Min = 0, Max = 1, Animatable = true)]
     public float SsrMaxRoughness = 0.6f;
 
+    /// <summary>How thick in meters things in the picture count as. A reflected ray that passes farther behind them goes on.</summary>
     [IcicleField(Min = 0.001, Max = 10)]
     public float SsrThickness = 0.25f;
 
+    /// <summary>Blurs what is nearer or farther than <see cref="DofFocusDistance"/> (depth of field). It does nothing for an orthographic Camera.</summary>
     [IcicleField(AsNumber = true)]
     public bool DofEnabled;
 
+    /// <summary>Distance in meters at which things are sharp.</summary>
     [IcicleField(Min = 0.01, Max = 100000, Animatable = true)]
     public float DofFocusDistance = 10f;
 
+    /// <summary>The f-number of the lens: the smaller, the stronger the blur.</summary>
     [IcicleField(Min = 0.5, Max = 64, Animatable = true)]
     public float DofAperture = 2.8f;
 
+    /// <summary>Multiplies the blur: 1 is that of a full-frame camera with the same field of view, 0 turns it off.</summary>
     [IcicleField(Min = 0, Max = 16, Animatable = true)]
     public float DofBlurScale = 1f;
 
+    /// <summary>Blurs what moves across the picture along its way, also when only the Camera moves. While game time stands still there is no blur.</summary>
     [IcicleField(AsNumber = true)]
     public bool MotionBlurEnabled;
 
+    /// <summary>How long the shutter is open, in seconds of game time: the longer, the longer the streaks. 0 turns the blur off.</summary>
     [IcicleField(Min = 0, Max = 0.1, Animatable = true)]
     public float MotionBlurShutter = 1f / 120f;
 }
 
+/// <summary>A box in which shiny surfaces reflect what is around its Entity instead of the sky. At most 16 count at once.</summary>
 [IcicleComponent("icicle.ReflectionProbe", Requires = [typeof(Transform), typeof(InheritedVisibility)])]
 public partial struct ReflectionProbe
 {
+    /// <summary>The Environment Map to reflect. Empty takes the one baked for this Entity; without either the probe does nothing.</summary>
     [IcicleField(AssetKind = "icicle.envMap")]
     public AssetHandle EnvMap;
 
+    /// <summary>Half the size of the box in meters along the Entity's axes, before its scale.</summary>
     public Vector3 HalfExtents = new(5f, 5f, 5f);
 
+    /// <summary>How many meters inside the box the reflection takes to reach full strength; 0 makes a sharp edge.</summary>
     [IcicleField(Min = 0, Max = 100)]
     public float BlendDistance = 1f;
 
+    /// <summary>Reflects as if the surroundings were on the sides of the box, as in a room. Off, they are infinitely far away.</summary>
     [IcicleField(AsNumber = true)]
     public bool BoxProjection = true;
 
+    /// <summary>Multiplies the reflection; 0 turns the probe off.</summary>
     [IcicleField(Min = 0, Max = 10, Animatable = true)]
     public float Intensity = 1f;
 
+    /// <summary>Where probes overlap, the higher one covers the lower; of equal ones the smallest box does.</summary>
     public int Priority;
+    /// <summary>Where the surroundings are baked from, in meters from the Entity along its axes, before its scale.</summary>
     public Vector3 CaptureOffset;
 }
 
+/// <summary>Adds fog inside its Volume or clears it there. It only shows with volumetric fog in the post-processing, and at most 64 do at once.</summary>
 [IcicleComponent("icicle.FogVolume", Requires = [typeof(Volume), typeof(InheritedVisibility)])]
 public partial struct FogVolume
 {
+    /// <summary>Thickness per meter that the Volume adds; below 0 it takes fog away. Volumes that overlap add up.</summary>
     [IcicleField(Min = -10, Max = 10, Animatable = true)]
     public float Density = 0.1f;
 
+    /// <summary>Color of the fog in white light. Without light from the sky or lights this fog is black.</summary>
     [IcicleField(Color = true, Animatable = true)]
     public Vector3 Color = Vector3.One;
 }

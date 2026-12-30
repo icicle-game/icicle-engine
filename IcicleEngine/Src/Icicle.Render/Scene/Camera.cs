@@ -114,58 +114,87 @@ public sealed record ViewTargets(
 
 public enum ProjectionKind
 {
+    /// <summary>Things look smaller the farther away they are; <see cref="Projection.FovY"/> sets how much shows.</summary>
     Perspective,
+    /// <summary>Things look equally large at any distance; <see cref="Projection.Scaling"/> sets how much shows.</summary>
     Orthographic,
+    /// <summary>Only <see cref="Projection.Matrix"/> counts.</summary>
     Custom,
 }
 
 /// <summary>What decides how much an orthographic camera shows.</summary>
 public enum OrthographicScaling
 {
+    /// <summary>A meter always takes as many pixels, so a larger window shows more.</summary>
     PixelsPerUnit,
+    /// <summary>As many meters always fit from bottom to top, however large the window is.</summary>
     FixedHeight,
 }
 
 public enum CameraTarget
 {
+    /// <summary>The main window of the Game.</summary>
     Window,
+    /// <summary>An Image Target, which Materials and Sprites can show.</summary>
     Image,
 }
 
 public enum CameraClear
 {
+    /// <summary>Fills the Viewport with <see cref="Camera.ClearColor"/>.</summary>
     Color,
+    /// <summary>Leaves what earlier Cameras drew.</summary>
     None,
 }
 
+/// <summary>How a Camera maps the World to its picture.</summary>
 [IcicleComponent("icicle.Projection")]
 public partial struct Projection
 {
+    /// <summary>How distance changes the size of things.</summary>
     public ProjectionKind Kind;
+    /// <summary>Angle in radians that a <see cref="ProjectionKind.Perspective"/> Camera sees from bottom to top.</summary>
     public float FovY = MathF.PI / 4f;
+    /// <summary>Distance in meters before which nothing shows. It must be above 0 for <see cref="ProjectionKind.Perspective"/> and may be below 0 for <see cref="ProjectionKind.Orthographic"/>.</summary>
     public float Near = 0.1f;
+    /// <summary>Distance in meters beyond which nothing shows.</summary>
     public float Far = 1000f;
+    /// <summary>What decides how much an <see cref="ProjectionKind.Orthographic"/> Camera shows.</summary>
     public OrthographicScaling Scaling;
+    /// <summary>Pixels that a meter takes on the target, with the Scaling <see cref="OrthographicScaling.PixelsPerUnit"/>.</summary>
     public float PixelsPerUnit = 100f;
+    /// <summary>Meters that show from bottom to top, with the Scaling <see cref="OrthographicScaling.FixedHeight"/>.</summary>
     public float Height = 10f;
+    /// <summary>The matrix from view space to clip space of a <see cref="ProjectionKind.Custom"/> projection, column by column. Depth is 1 at the near plane and 0 at the far one.</summary>
     public Matrix4x4 Matrix = Matrix4x4.Identity;
 }
 
+/// <summary>Draws the World as its Entity sees it, looking along -Z with +Y up.</summary>
 [IcicleComponent("icicle.Camera", Requires = [typeof(Projection), typeof(Transform)])]
 public partial struct Camera
 {
+    /// <summary>Cameras with the same target draw from the lowest to the highest, each over those before it.</summary>
     public int Order;
+    /// <summary>Where the picture goes.</summary>
     public CameraTarget Target;
+    /// <summary>Number of the Image Target to draw, with the Target <see cref="CameraTarget.Image"/>. A Material shows it as <c>icicle.image:</c> and the number.</summary>
     public uint Image;
+    /// <summary>Width of the Image Target in pixels; 0 takes that of the window. Cameras that share an Image Target must give the same.</summary>
     public uint Width;
+    /// <summary>Height of the Image Target in pixels; 0 takes that of the window. Cameras that share an Image Target must give the same.</summary>
     public uint Height;
+    /// <summary>The part of the target to draw into: x, y, width and height from its top left, as shares from 0 to 1.</summary>
     public Vector4 Viewport = new(0f, 0f, 1f, 1f);
+    /// <summary>What is behind everything the Camera draws.</summary>
     public CameraClear Clear;
 
+    /// <summary>The color behind everything, with the Clear <see cref="CameraClear.Color"/>. Where its alpha is below 1, earlier Cameras show through.</summary>
     [IcicleField(Color = true, Premultiplied = true)]
     public Vector4 ClearColor = new(0f, 0f, 0f, 1f);
 
+    /// <summary>A bit mask that is reported with the View. It does not change what the Camera draws.</summary>
     public uint Layers = 1u;
+    /// <summary>The Render Path that draws the picture: <c>icicle.forwardPlus</c> or <c>icicle.visibilityBuffer</c> for 3D, <c>icicle.2d</c> for Sprites. It must be set: a Camera with an empty or unknown one is an error.</summary>
     public FixedString64 Path;
 }
 

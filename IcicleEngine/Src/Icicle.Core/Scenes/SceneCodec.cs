@@ -221,6 +221,7 @@ public partial struct Generated;
 [IcicleComponent("icicle.SceneInstance", SceneInstance = true)]
 public partial struct SceneInstance
 {
+    /// <summary>The Scene to spawn. A different one replaces the children, and none removes them.</summary>
     [IcicleField(AssetKind = "icicle.scene")]
     public AssetHandle Scene;
 }

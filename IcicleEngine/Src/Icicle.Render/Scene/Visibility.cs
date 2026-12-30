@@ -12,7 +12,9 @@ public sealed record RenderHiddenState(
 
 public enum VisibilityMode
 {
+    /// <summary>Shows unless a parent is hidden.</summary>
     Inherited,
+    /// <summary>Does not show, nor does anything below it in the Hierarchy.</summary>
     Hidden,
 }
 
@@ -22,15 +24,19 @@ public enum VisibilityState
     Hidden,
 }
 
+/// <summary>Hides an Entity and everything below it in the Hierarchy. Simulation, physics and animation go on.</summary>
 [IcicleComponent("icicle.Visibility", Track = true)]
 public partial struct Visibility
 {
+    /// <summary>Whether this Entity hides itself.</summary>
     public VisibilityMode Mode;
 }
 
+/// <summary>Whether an Entity shows once all its parents are counted in. The engine writes it; a Game only reads it.</summary>
 [IcicleComponent("icicle.InheritedVisibility", Derived = true)]
 public partial struct InheritedVisibility
 {
+    /// <summary>Hidden when the Entity or any of its parents is.</summary>
     public VisibilityState State;
 }
 

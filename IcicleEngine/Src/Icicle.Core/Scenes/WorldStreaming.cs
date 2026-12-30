@@ -4,44 +4,62 @@ using Icicle.Core.Protocol;
 
 namespace Icicle.Core;
 
+/// <summary>Loads a Scene under this Entity while a <see cref="StreamingSource"/> is near its <see cref="Volume"/>, and takes it away again when none is.</summary>
 [IcicleComponent("icicle.SubScene", Requires = [typeof(Volume)], Track = true, SceneInstance = true)]
 public partial struct SubScene
 {
+    /// <summary>The Scene to load; empty loads none and takes away the one that is there.</summary>
     [IcicleField(AssetKind = "icicle.scene")]
     public FixedString256 Scene;
 
+    /// <summary>Distance from the surface of the Volume to a source at which the Scene loads.</summary>
     [IcicleField(Min = 0, Unit = "m")]
     public float LoadRadius = 50f;
 
+    /// <summary>Distance beyond which the Scene is taken away again. Less than <see cref="LoadRadius"/> counts as that.</summary>
     [IcicleField(Min = 0, Unit = "m")]
     public float UnloadRadius = 65f;
 
+    /// <summary>When several wait, higher ones load and spawn first, after those with <see cref="Pin"/>; equal ones go by distance.</summary>
     public int Priority;
+    /// <summary>Keeps the Scene loaded at any distance, also in Edit Mode and with the Volume switched off.</summary>
     public bool Pin;
+    /// <summary>Whether the Assets that nothing else uses are released once the Scene is gone. Off keeps them in memory, so that it comes back sooner.</summary>
     public bool CascadeRelease = true;
 }
 
+/// <summary>How far the <see cref="SubScene"/> of this Entity is loaded. World Streaming writes it, and a Game only reads it.</summary>
 [IcicleComponent("icicle.SubSceneState", Derived = true)]
 public partial struct SubSceneState
 {
+    /// <summary>Whether the Scene is away, on its way in, there, on its way out, or could not be loaded.</summary>
     public SubScenePhase State;
+    /// <summary>Asset handle of the Scene while it is in use; 0 when unloaded.</summary>
     public uint SceneHandle;
+    /// <summary>Entities of the Scene that exist so far; while unloading, those still to be despawned.</summary>
     public uint SpawnedEntities;
+    /// <summary>Entities that the Scene has in all; 0 until it has been read.</summary>
     public uint TotalEntities;
+    /// <summary>Meters from the surface of the Volume to the nearest source, divided by its RadiusScale and negative inside. The largest number there is when no source counts.</summary>
     public float Distance;
 }
 
+/// <summary>A place around which each <see cref="SubScene"/> loads, such as the player. Without any, the first Camera that draws to the window takes its place.</summary>
 [IcicleComponent("icicle.StreamingSource", Requires = [typeof(Transform)])]
 public partial struct StreamingSource
 {
+    /// <summary>Off, nothing loads around this Entity.</summary>
     public bool Enabled = true;
 
+    /// <summary>Has no effect on what loads; <c>scene.streaming_status</c> only shows it.</summary>
     [IcicleField(Min = 0)]
     public float Weight = 1f;
 
+    /// <summary>Factor on the radii of every <see cref="SubScene"/> as seen from here: 2 loads from twice as far away.</summary>
     [IcicleField(Min = 0.01)]
     public float RadiusScale = 1f;
 
+    /// <summary>Loads only a <see cref="SubScene"/> whose <see cref="Volume.Channel"/> shares a bit with this.</summary>
     public uint ChannelMask = 0xFFFF_FFFFu;
 }
 
@@ -55,20 +73,26 @@ public static class WorldStreamingComponents
     public static ComponentDefinition<StreamingSource> StreamingSource => global::Icicle.Core.StreamingSource.Definition;
 }
 
+/// <summary>Whether World Streaming runs, and how much it does at a time.</summary>
 [IcicleResource("icicle.WorldStreamingConfig")]
 public partial struct WorldStreamingConfig
 {
+    /// <summary>Off, no <see cref="SubScene"/> loads or unloads any more; what is there stays.</summary>
     public bool Enabled = true;
 
+    /// <summary>How many Scenes are read at the same time; the others wait.</summary>
     [IcicleField(Min = 1)]
     public uint MaxConcurrentLoads = 4u;
 
+    /// <summary>How many Entities of loaded Scenes are spawned in one Step. Fewer keep the Step short, and a Scene takes longer to appear.</summary>
     [IcicleField(Min = 1)]
     public uint MaxSpawnEntitiesPerStep = 64u;
 
+    /// <summary>How many Entities of unloading Scenes are despawned in one Step.</summary>
     [IcicleField(Min = 1)]
     public uint MaxDespawnEntitiesPerStep = 128u;
 
+    /// <summary>Whether distance counts in Edit Mode as well. Off, only a <see cref="SubScene"/> with <see cref="SubScene.Pin"/> is loaded there.</summary>
     public bool EditModeStream;
 }
 
@@ -91,11 +115,17 @@ internal sealed class StagedDespawnJob(List<Entity> leafFirstEntities)
 /// <summary>Where a Sub-Scene is in World Streaming; <see cref="SubSceneLifecycle.WireName"/> gives its <c>icicle.SubSceneState</c> string.</summary>
 public enum SubScenePhase
 {
+    /// <summary>Not there: no source is near, or it waits for others to be read.</summary>
     Unloaded,
+    /// <summary>The Scene is being read.</summary>
     Loading,
+    /// <summary>Its Entities are being spawned, so many in each Step.</summary>
     Spawning,
+    /// <summary>All its Entities are there.</summary>
     Loaded,
+    /// <summary>Its Entities are being despawned, so many in each Step.</summary>
     Unloading,
+    /// <summary>It could not be read or spawned; it tries again after a source has left and come back, or when the Scene changes.</summary>
     Failed,
 }
 

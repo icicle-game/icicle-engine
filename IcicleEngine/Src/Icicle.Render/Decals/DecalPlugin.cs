@@ -15,15 +15,19 @@ public sealed record PlacedDecals(IReadOnlyList<PlacedDecal> All);
 [IcicleComponent("icicle.Decal", Requires = [typeof(Transform), typeof(InheritedVisibility)])]
 public partial struct Decal
 {
+    /// <summary>The Material laid over surfaces. It must be of the Shading Model <c>icicle.pbr</c>, or nothing shows.</summary>
     [IcicleField(AssetKind = "icicle.material")]
     public AssetHandle Material;
 
+    /// <summary>How much the Decal covers what is under it; 0 hides it.</summary>
     [IcicleField(Min = 0, Max = 1, Animatable = true)]
     public float Opacity = 1f;
 
+    /// <summary>The largest angle in radians between a surface and the Decal's +Z at which the Decal shows; it fades out over the last 10 degrees. At π it also covers sides and backs.</summary>
     [IcicleField(Min = 0, Max = Math.PI)]
     public float MaxAngle = MathF.PI / 2f;
 
+    /// <summary>Where Decals overlap, the higher one lies on top.</summary>
     public int SortOrder;
 }
 

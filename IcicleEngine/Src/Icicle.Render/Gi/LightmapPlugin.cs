@@ -130,75 +130,101 @@ public sealed class LightmapRuntimeStore : IDisposable
 
 public enum LightmapMode
 {
+    /// <summary>Baked light takes the place of real-time GI.</summary>
     Baked,
+    /// <summary>Half baked light and half real-time GI; baked light alone while GI is off.</summary>
     Hybrid,
+    /// <summary>Baked light does not show.</summary>
     Realtime,
 }
 
+/// <summary>How lightmaps and Light Probes are baked, and how what was baked shows.</summary>
 [IcicleResource("icicle.LightmapGI")]
 public partial struct LightmapGI
 {
+    /// <summary>Shows baked light. Off, what was baked is kept but not used.</summary>
     [IcicleField(AsNumber = true)]
     public bool Enabled = true;
 
+    /// <summary>How baked light and real-time GI go together.</summary>
     public LightmapMode Mode;
 
+    /// <summary>Bakes the direct light of all lights too. Such surfaces then get no direct light while the Game runs, so nothing that moves casts a shadow on them.</summary>
     [IcicleField(AsNumber = true)]
     public bool BakeDirect;
 
+    /// <summary>How many times a bake follows light from surface to surface. 0 gives the light of the sky with nothing in its way, and that of glowing surfaces.</summary>
     [IcicleField(Min = 0, Max = 6)]
     public uint Bounces = 2u;
 
+    /// <summary>Rays per texel in a bake: more take longer and leave less noise.</summary>
     [IcicleField(Min = 1, Max = 512)]
     public uint Samples = 32u;
 
+    /// <summary>Texels per meter of surface in a bake. One Entity gets at most a whole atlas.</summary>
     [IcicleField(Min = 0.25, Max = 64)]
     public float TexelsPerUnit = 4f;
 
+    /// <summary>Texels along each side of an atlas; a bake makes as many atlases as it needs.</summary>
     [IcicleField(Min = 16, Max = 2048)]
     public uint AtlasSize = 256u;
 
+    /// <summary>Multiplies all baked light, without a new bake.</summary>
     [IcicleField(Min = 0, Max = 16)]
     public float Intensity = 1f;
 
+    /// <summary>Meters between the baked Light Probes, which light what has no lightmap. A Lightmap Importance Volume can ask for another distance.</summary>
     [IcicleField(Min = 0.25, Max = 64)]
     public float ProbeSpacing = 2f;
 
+    /// <summary>The brightest light a bake keeps; what is brighter is cut off. Lightmaps are drawn as if this were 16, so any other value makes them too bright or too dark.</summary>
     [IcicleField(Min = 1, Max = 64)]
     public float MaxRange = LightmapUv.DefaultRgbMMax;
 }
 
+/// <summary>Takes a mesh that does not move into the lightmap bake.</summary>
 [IcicleComponent("icicle.LightmapStatic", Requires = [typeof(MeshRenderer)])]
 public partial struct LightmapStatic
 {
+    /// <summary>Multiplies the texels per meter that this mesh gets in a bake.</summary>
     [IcicleField(Min = 0.1, Max = 16)]
     public float Scale = 1f;
 
+    /// <summary>Whether the mesh blocks and bounces light in a bake. Glowing surfaces give off light either way.</summary>
     [IcicleField(AsNumber = true)]
     public bool CastShadow = true;
 
+    /// <summary>Whether the mesh gets a lightmap. Off, it still affects others and is lit by Light Probes.</summary>
     [IcicleField(AsNumber = true)]
     public bool ReceiveLightmap = true;
 }
 
+/// <summary>Where the baked light of an Entity is in the atlases. The lightmap bake writes it.</summary>
 [IcicleComponent("icicle.BakedLightmap", Track = true)]
 public partial struct BakedLightmap
 {
+    /// <summary>Index of the atlas that holds the light.</summary>
     public uint Atlas;
+    /// <summary>The part of the atlas that belongs to the Entity: x and y scale its second texture coordinates, z and w move them.</summary>
     public Vector4 St = new(1f, 1f, 0f, 0f);
 
+    /// <summary>Multiplies the baked light of this Entity, on top of that of all baked light. A bake sets it back to 1.</summary>
     [IcicleField(Min = 0, Max = 16)]
     public float Intensity = 1f;
 
+    /// <summary>1 when the atlas also holds direct light, so that lights leave this Entity out; else 0.</summary>
     public uint Flags;
 }
 
+/// <summary>Gives meshes that touch its Volume other lightmap detail, and limits Light Probes to the box around all such Volumes.</summary>
 [IcicleComponent("icicle.LightmapImportanceVolume", Requires = [typeof(Volume)])]
 public partial struct LightmapImportanceVolume
 {
+    /// <summary>Multiplies the texels per meter of meshes that touch the Volume. Where several overlap, the largest counts.</summary>
     [IcicleField(Min = 0.1, Max = 16)]
     public float TexelScale = 1f;
 
+    /// <summary>Meters between Light Probes; 0 leaves it to the other Volumes and the lightmap settings. The smallest of all Volumes counts for every probe.</summary>
     [IcicleField(Min = 0, Max = 64)]
     public float ProbeSpacing;
 }

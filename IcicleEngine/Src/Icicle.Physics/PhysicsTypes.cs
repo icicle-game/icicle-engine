@@ -24,8 +24,11 @@ public static class PhysicsConstants
 /// <summary>Motion category of a rigid body.</summary>
 public enum RigidBodyKind : uint
 {
+    /// <summary>Never moved by physics; writing the Transform puts it elsewhere at once.</summary>
     Static = 0,
+    /// <summary>Moved by gravity, forces and collisions; writing the Transform puts it elsewhere at once.</summary>
     Dynamic = 1,
+    /// <summary>Moves to where the Game writes the Transform and pushes dynamic bodies on the way, but nothing pushes it.</summary>
     Kinematic = 2,
 }
 
@@ -34,7 +37,9 @@ public enum RigidBodyKind : uint
 public enum RigidBodyFlags : uint
 {
     None = 0,
+    /// <summary>Lets the body sleep once it rests, which costs no time until something moves it.</summary>
     CanSleep = 1,
+    /// <summary>Sweeps a fast dynamic body along its way, so that it does not pass through thin Colliders.</summary>
     Ccd = 2,
 }
 
@@ -43,7 +48,9 @@ public enum RigidBodyFlags : uint
 public enum ColliderFlags : uint
 {
     None = 0,
+    /// <summary>Stops nothing and reports what comes in and leaves.</summary>
     Sensor = 1,
+    /// <summary>Reports when it begins and stops touching another Collider.</summary>
     Events = 2,
 }
 
@@ -52,8 +59,11 @@ public enum ColliderShapeKind : uint
 {
     Box = 0,
     Sphere = 1,
+    /// <summary>A cylinder along Y with round ends beyond its height.</summary>
     Capsule = 2,
+    /// <summary>Along Y.</summary>
     Cylinder = 3,
+    /// <summary>The smallest convex shape around the points of the <c>icicle.ConvexHull</c> Component, at least 4 that are not in one plane.</summary>
     ConvexHull = 4,
 }
 
@@ -62,7 +72,9 @@ public enum ColliderShape2DKind : uint
 {
     Circle = 0,
     Box = 1,
+    /// <summary>A box along Y with round ends beyond its height.</summary>
     Capsule = 2,
+    /// <summary>The convex outline around 3 to 8 corners.</summary>
     Polygon = 3,
 }
 
@@ -292,10 +304,15 @@ public readonly record struct ContactEndEvent(
 /// <summary>Constraint kinds supported by <c>icicle.PhysicsJoint</c>.</summary>
 public enum PhysicsJointKind : uint
 {
+    /// <summary>Holds the anchors together and gives both bodies the same rotation.</summary>
     Fixed = 0,
+    /// <summary>Holds the anchors together and lets the bodies turn freely.</summary>
     Point = 1,
+    /// <summary>Keeps the anchors as far apart as the limits allow.</summary>
     Distance = 2,
+    /// <summary>Holds the anchors together and lets the bodies turn around the axis only, like a door.</summary>
     Hinge = 3,
+    /// <summary>Lets the bodies move along the axis only, without turning.</summary>
     Slider = 4,
 }
 
@@ -335,9 +352,13 @@ public readonly record struct JointDesc(
 /// <summary>Ground contact classification reported by <c>CharacterController</c> and <c>CharacterController2D</c>.</summary>
 public enum CharacterGroundState : uint
 {
+    /// <summary>Touches nothing.</summary>
     InAir = 0,
+    /// <summary>Stands on ground it can walk on.</summary>
     OnGround = 1,
+    /// <summary>Touches ground that is too steep to walk on.</summary>
     OnSteepGround = 2,
+    /// <summary>Touches something that does not carry it, such as a wall, and falls.</summary>
     NotSupported = 3,
 }
 
@@ -358,7 +379,9 @@ public static class CharacterGroundStateExtensions
 public enum CharacterMoveFlags : uint
 {
     None = 0,
+    /// <summary>Takes the Y of the wanted velocity as the speed upwards, also in the air.</summary>
     Jump = 1,
+    /// <summary>Puts the character where its Transform is and stops its fall.</summary>
     Teleport = 2,
 }
 
@@ -501,7 +524,10 @@ public readonly record struct PhysicsStats(
 public enum PhysicsVolumeFlags : uint
 {
     None = 0,
+    /// <summary>Replaces gravity by that of the Volume instead of scaling it.</summary>
     OverrideGravity = 1,
+    /// <summary>Turns on the buoyancy of the Volume.</summary>
     Fluid = 2,
+    /// <summary>Acts on character controllers as well as on bodies.</summary>
     AffectCharacters = 4,
 }
