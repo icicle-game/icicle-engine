@@ -125,6 +125,36 @@ internal static class AnimationSlots
         /// <summary>True when slot <paramref name="s"/> is sampled and emits events: its clip, its weight and its layer's weight are all live.</summary>
         public bool IsLive(int s) => _layerLive && AnimationSlots.IsLive(Clip(s), Weight(s));
 
+        /// <summary>
+        /// Where slot <paramref name="s"/> was in its <paramref name="clip"/> some seconds ago. At 0 it has just started, and a
+        /// clip that ended may have done so long ago: both read as where they are.
+        /// </summary>
+        public float TimeBefore(int s, float seconds, AnimationClip clip)
+        {
+            var (time, end) = (Time(s), clip.Duration);
+            if (seconds == 0f || time == 0f || !(end > 0f) || (!Loops(s) && time >= end)) return time;
+            var before = time - Speed(s) * seconds;
+            if (!Loops(s)) return Math.Clamp(before, 0f, end);
+            // The step that started the clip took it exactly this far.
+            if (MathF.Abs(before) < 1e-5f) return 0f;
+            return before - MathF.Floor(before / end) * end;
+        }
+
+        /// <summary>
+        /// The weight of slot <paramref name="s"/> between now, at 0, and an earlier moment, at 1, when the slots held other
+        /// clips and weights. A clip that was not there then has its own.
+        /// </summary>
+        public float WeightBefore(int s, ReadOnlySpan<AssetHandle> clips, ReadOnlySpan<float> weights, float part)
+        {
+            var (clip, weight) = (Clip(s), Weight(s));
+            if (part == 0f) return weight;
+            for (var i = 0; i < Count; i++)
+            {
+                if (clips[i] == clip && weights[i] > 0f) return weight + (weights[i] - weight) * part;
+            }
+            return weight;
+        }
+
         private void SetSpeed(int s, float speed) => _w[_speed + s] = Word(speed) ^ _speedMask[_first + s];
 
         private void SetRate(int s, float rate)
@@ -154,6 +184,13 @@ internal static class AnimationSlots
         /// slots, and writes AnimationFinished when a once clip ends on a base slot.
         /// </summary>
         public void Advance(float dt, AssetStore assets, Entity player, MessageWriter events, MessageWriter finished)
+        {
+            var travel = default(RootMotionSum);
+            Advance(dt, assets, player, events, finished, ref travel);
+        }
+
+        /// <summary>Advances every slot and adds the travel of the live ones to <paramref name="travel"/>.</summary>
+        public void Advance(float dt, AssetStore assets, Entity player, MessageWriter events, MessageWriter finished, ref RootMotionSum travel)
         {
             for (var s = 0; s < Count; s++)
             {
@@ -203,6 +240,8 @@ internal static class AnimationSlots
                     finished.Write(("player", player), ("slot", (uint)s));
                 if (nextT != curT)
                     _w[_time + s] = Word(nextT);
+                if (travel.IsWanted && IsLive(s))
+                    travel.Add(clip, Weight(s), curT, nextT, (double)Speed(s) * dt, Loops(s));
             }
         }
 

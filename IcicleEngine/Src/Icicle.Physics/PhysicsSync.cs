@@ -85,6 +85,7 @@ internal sealed class PhysicsSyncState
     public Dictionary<Entity, BodyDynamicProperties> VolumeOverrides { get; } = [];
     public bool HadVolumeOverrides { get; set; }
     public Dictionary<Entity, (Vector3 Acceleration, float Drag)> CharacterVolumeForces { get; } = [];
+    public Dictionary<Entity, CharacterTravel> CharacterTravels { get; } = [];
     public List<PlacedVolume<PhysicsVolume>> ActiveVolumes { get; set; } = [];
     public List<Entity> OrderedKinematics { get; } = [];
     public bool OwnsWorld { get; set; }
@@ -802,6 +803,13 @@ public static class PhysicsStep
             var velocity = planar ? new Vector3(cmCol.Get(Cm2Velocity, row), 0f) : cmCol.Get(CmVelocity, row);
             var flags = (CharacterMoveFlags)cmCol.Get(planar ? Cm2Flags : CmFlags, row);
             var desc = ReadCharacterDesc(planar, ccCol, row);
+            if (!planar && s.CharacterTravels.TryGetValue(e, out var travel))
+            {
+                var wanted = velocity * (1f - travel.Share) + travel.Velocity;
+                // Without height in the clips, a jump and gravity stay as they are.
+                velocity = travel.Height ? wanted : wanted with { Y = velocity.Y };
+                if (travel.Height) flags |= CharacterMoveFlags.Jump;
+            }
             if (s.Teleports.CharacterTeleports(e, tr, planar, (flags & CharacterMoveFlags.Teleport) != 0)) flags |= CharacterMoveFlags.Teleport;
             s.CharacterVolumeForces.TryGetValue(e, out var volume);
             pw.UpsertCharacter(e, in desc, tr);

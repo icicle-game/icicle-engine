@@ -197,7 +197,8 @@ public sealed record AnimationClipData(
     IReadOnlyList<AnimationChannelData> Channels,
     float? Duration = null,
     IReadOnlyDictionary<uint, string>? TargetPaths = null,
-    IReadOnlyList<AnimationEventData>? Events = null);
+    IReadOnlyList<AnimationEventData>? Events = null,
+    AnimationRootTrack? Root = null);
 
 /// <summary>Resolved channel inside a loaded <see cref="AnimationClip"/>.</summary>
 public sealed record AnimationChannel(
@@ -220,7 +221,8 @@ public sealed record AnimationClip(
     float Duration,
     IReadOnlyList<AnimationChannel> Channels,
     IReadOnlyDictionary<uint, string>? TargetPaths = null,
-    IReadOnlyList<AnimationEventData>? Events = null)
+    IReadOnlyList<AnimationEventData>? Events = null,
+    AnimationRootTrack? Root = null)
 {
     private static readonly Dictionary<uint, ResolvedChannel[]> EmptyResolvedChannels = [];
     private ConcurrentDictionary<ComponentDefinition, Dictionary<uint, ResolvedChannel[]>>? _resolvedChannels;
@@ -235,6 +237,7 @@ public sealed record AnimationClip(
         Channels = original.Channels;
         TargetPaths = original.TargetPaths;
         Events = original.Events;
+        Root = original.Root;
     }
 
     public bool Equals(AnimationClip? other) =>
@@ -242,7 +245,8 @@ public sealed record AnimationClip(
         EqualityComparer<float>.Default.Equals(Duration, other.Duration) &&
         EqualityComparer<IReadOnlyList<AnimationChannel>>.Default.Equals(Channels, other.Channels) &&
         EqualityComparer<IReadOnlyDictionary<uint, string>?>.Default.Equals(TargetPaths, other.TargetPaths) &&
-        Events.SequenceEqual(other.Events);
+        Events.SequenceEqual(other.Events) &&
+        Root == other.Root;
 
     public override int GetHashCode() => HashCode.Combine(Duration, Channels, TargetPaths, Events.Count);
 
@@ -434,6 +438,18 @@ public static partial class AnimationCodec
         {
             ["duration"] = new JsonObject { ["type"] = "number" },
             ["targetPaths"] = new JsonObject { ["type"] = "object" },
+            ["root"] = new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject
+                {
+                    ["target"] = new JsonObject { ["type"] = "integer" },
+                    ["height"] = new JsonObject { ["type"] = "boolean" },
+                    ["times"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "number" } },
+                    ["move"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "number" } },
+                    ["turn"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "number" } },
+                },
+            },
             ["channels"] = new JsonObject
             {
                 ["type"] = "array",
@@ -564,7 +580,7 @@ public static partial class AnimationCodec
     /// <summary>The document a <c>.anim</c> file holds for <paramref name="clip"/>.</summary>
     public static JsonObject ToJson(AnimationClipData clip)
     {
-        var duration = clip.Duration ?? ComputeDuration(clip.Channels);
+        var duration = clip.Duration ?? ComputeDuration(clip);
         var doc = new JsonObject { ["duration"] = ValueCodec.ShortestF32(duration) };
         if (clip.TargetPaths is { Count: > 0 })
         {
@@ -573,20 +589,27 @@ public static partial class AnimationCodec
                 tp[k.ToString(CultureInfo.InvariantCulture)] = v;
             doc["targetPaths"] = tp;
         }
+        if (clip.Root is { } root)
+        {
+            doc["root"] = new JsonObject
+            {
+                ["target"] = root.Target,
+                ["height"] = root.Height,
+                ["times"] = Floats(root.Times),
+                ["move"] = Floats(root.Move),
+                ["turn"] = Floats(root.Turn),
+            };
+        }
         var chArr = new JsonArray();
         foreach (var ch in clip.Channels)
         {
-            var times = new JsonArray();
-            foreach (var t in ch.Times) times.Add((JsonNode?)JsonValue.Create(ValueCodec.ShortestF32(t)));
-            var vals = new JsonArray();
-            foreach (var v in ch.Values) vals.Add((JsonNode?)JsonValue.Create(ValueCodec.ShortestF32(v)));
             chArr.Add((JsonNode?)new JsonObject
             {
                 ["target"] = ch.Target,
                 ["path"] = ch.Path,
                 ["interpolation"] = ch.Interpolation.ToWireName(),
-                ["times"] = times,
-                ["values"] = vals,
+                ["times"] = Floats(ch.Times),
+                ["values"] = Floats(ch.Values),
             });
         }
         doc["channels"] = chArr;
@@ -595,6 +618,13 @@ public static partial class AnimationCodec
             doc["events"] = EventsToJsonArray(sortedEvents, omitDefaults: true);
         return doc;
     }
+
+    internal static JsonArray Floats(IEnumerable<float> values) =>
+        new([.. values.Select(static v => (JsonNode?)JsonValue.Create(ValueCodec.ShortestF32(v)))]);
+
+    /// <summary>The numbers of an array; what is no number reads as one that is refused later.</summary>
+    private static float[] ReadFloats(JsonArray from) =>
+        [.. from.Select(static node => JsonSchemaValidator.TryGetDouble(node, out var number) ? (float)number : float.NaN)];
 
     public static AnimationClipData FromToml(string text, string path = "<anim>")
     {
@@ -617,13 +647,7 @@ public static partial class AnimationCodec
                 throw new FormatException($"\"{path}\" channel path must be a string.");
             var interpStr = JsonSchemaValidator.TryGetString(co["interpolation"], out var isStr) ? isStr : null;
             var interp = AnimationInterpolationExtensions.Parse(interpStr);
-            var times = new float[tArr.Count];
-            for (var i = 0; i < tArr.Count; i++)
-                times[i] = JsonSchemaValidator.TryGetDouble(tArr[i], out var td) ? (float)td : float.NaN;
-            var vals = new float[vArr.Count];
-            for (var i = 0; i < vArr.Count; i++)
-                vals[i] = JsonSchemaValidator.TryGetDouble(vArr[i], out var vd) ? (float)vd : float.NaN;
-            channels.Add(new AnimationChannelData((uint)tgt, cPath, times, vals, interp));
+            channels.Add(new AnimationChannelData((uint)tgt, cPath, ReadFloats(tArr), ReadFloats(vArr), interp));
         }
 
         float? duration = JsonSchemaValidator.TryGetDouble(doc["duration"], out var dur) ? (float)dur : null;
@@ -638,13 +662,23 @@ public static partial class AnimationCodec
             }
         }
         var events = ParseEventsJson(doc["events"], path);
-        return new AnimationClipData(channels, duration, targetPaths, events.Length > 0 ? events : null);
+        return new AnimationClipData(channels, duration, targetPaths, events.Length > 0 ? events : null, ReadRoot(doc["root"], path));
+    }
+
+    private static AnimationRootTrack? ReadRoot(JsonNode? node, string path)
+    {
+        if (node is null) return null;
+        if (node is not JsonObject root || root["times"] is not JsonArray times || root["move"] is not JsonArray move || root["turn"] is not JsonArray turn)
+            throw new FormatException($"\"{path}\" root must be a table with the arrays times, move and turn.");
+        if (!JsonSchemaValidator.TryGetInt64(root["target"], out var target) || target < 0 || target > uint.MaxValue)
+            throw new FormatException($"\"{path}\" root target must be a u32.");
+        return new AnimationRootTrack((uint)target, ReadFloats(times), ReadFloats(move), ReadFloats(turn), new JsonFields(root).BoolOrNull("height") ?? false).Checked(path);
     }
 
     /// <summary>Encodes an <see cref="AnimationClipData"/> into the binary wire format: <c>[u32 headerLen][JSON header padded to 4B][Float32 times+values]</c>.</summary>
     public static byte[] EncodeBinary(AnimationClipData clip)
     {
-        var duration = clip.Duration ?? ComputeDuration(clip.Channels);
+        var duration = clip.Duration ?? ComputeDuration(clip);
         var chArr = new JsonArray();
         var totalFloats = 0;
         foreach (var c in clip.Channels)
@@ -671,6 +705,11 @@ public static partial class AnimationCodec
                 tp[k.ToString(CultureInfo.InvariantCulture)] = v;
             header["targetPaths"] = tp;
         }
+        if (clip.Root?.Checked("<anim>") is { } root)
+        {
+            header["root"] = new JsonObject { ["target"] = root.Target, ["height"] = root.Height, ["keys"] = root.Times.Length };
+            totalFloats += root.Times.Length + root.Move.Length + root.Turn.Length;
+        }
         var sortedEvents = ValidateAndSortEvents(clip.Events, "<anim>");
         if (sortedEvents.Length > 0)
             header["events"] = EventsToJsonArray(sortedEvents, omitDefaults: false);
@@ -690,6 +729,12 @@ public static partial class AnimationCodec
             c.Values.CopyTo(floatSpan.Slice(at, c.Values.Length));
             at += c.Values.Length;
         }
+        if (clip.Root is { } track)
+        {
+            track.Times.CopyTo(floatSpan[at..]);
+            track.Move.CopyTo(floatSpan[(at + track.Times.Length)..]);
+            track.Turn.CopyTo(floatSpan[(at + track.Times.Length * 4)..]);
+        }
         return outBytes;
     }
 
@@ -700,7 +745,8 @@ public static partial class AnimationCodec
         clip.Channels.Select(static c => new AnimationChannelData(c.Target, c.Path, c.Times, c.Values, c.Interpolation)).ToArray(),
         clip.Duration,
         clip.TargetPaths,
-        clip.Events.Count > 0 ? clip.Events : null);
+        clip.Events.Count > 0 ? clip.Events : null,
+        clip.Root);
 
     public static (string Component, string Field, int Start, int Stride, bool IsRotation, bool IsInteger) ResolvePropertyPath(
         IRegistry registry,
@@ -791,6 +837,19 @@ public static partial class AnimationCodec
                 resolved.IsRotation, resolved.IsInteger));
         }
 
+        AnimationRootTrack? root = null;
+        if (header["root"] is JsonObject ro)
+        {
+            var keys = ro["keys"]!.GetValue<int>();
+            if (keys <= 0 || keys > (floats.Length - at) / 5) throw new FormatException($"\"{path}\" ends before its root track does.");
+            root = new AnimationRootTrack(
+                (uint)ro["target"]!.GetValue<long>(),
+                floats.Slice(at, keys).ToArray(),
+                floats.Slice(at + keys, keys * 3).ToArray(),
+                floats.Slice(at + keys * 4, keys).ToArray(),
+                ro["height"]!.GetValue<bool>()).Checked(path);
+        }
+
         channels.Sort(static (a, b) =>
         {
             var cmp = a.Target.CompareTo(b.Target);
@@ -808,7 +867,7 @@ public static partial class AnimationCodec
             }
         }
         var events = ParseEventsJson(header["events"], path);
-        return new AnimationClip(duration, channels, targetPaths, events);
+        return new AnimationClip(duration, channels, targetPaths, events, root);
     }
 
     /// <summary>Samples <paramref name="channel"/> at <paramref name="time"/> into <paramref name="output"/> (length &gt;= <c>Stride</c>).</summary>
@@ -934,10 +993,10 @@ public static partial class AnimationCodec
         }
     }
 
-    private static float ComputeDuration(IReadOnlyList<AnimationChannelData> channels)
+    private static float ComputeDuration(AnimationClipData clip)
     {
-        var max = 0f;
-        foreach (var c in channels)
+        var max = clip.Root is { Times.Length: > 0 } root ? MathF.Max(0f, root.Times[^1]) : 0f;
+        foreach (var c in clip.Channels)
         {
             if (c.Times.Length > 0 && c.Times[^1] > max) max = c.Times[^1];
         }
@@ -984,6 +1043,18 @@ public static partial class AnimationCodec
                 var tpObj = new JsonObject();
                 foreach (var (k, v) in clip.TargetPaths) tpObj[k.ToString(CultureInfo.InvariantCulture)] = v;
                 desc["targetPaths"] = tpObj;
+            }
+            if (clip.Root is { } root)
+            {
+                var travel = root.Between(0f, clip.Duration);
+                desc["root"] = new JsonObject
+                {
+                    ["target"] = root.Target,
+                    ["height"] = root.Height,
+                    ["keys"] = root.Times.Length,
+                    ["move"] = Floats([travel.Move.X, travel.Move.Y, travel.Move.Z]),
+                    ["turn"] = ValueCodec.ShortestF32(travel.Turn),
+                };
             }
             if (clip.Events.Count > 0)
                 desc["events"] = EventsToJsonArray(clip.Events, omitDefaults: false);
@@ -1370,6 +1441,8 @@ public static class AnimationPlugin
     public const string EnsureLayersSystemId = "icicle.animation.ensureLayers";
     public const string ControllerSystemId = "icicle.animation.controller";
     public const string AdvanceSystemId = "icicle.animation.advance";
+    internal const string FixedControllerSystemId = "icicle.animation.fixedController";
+    internal const string FixedAdvanceSystemId = "icicle.animation.fixedAdvance";
     public const string EndInvalidPreviewSystemId = "icicle.animation.endInvalidPreview";
     public const string TwoBoneIkSystemId = "icicle.ik.twoBone";
     public const string FabrikIkSystemId = "icicle.ik.fabrik";
@@ -1787,14 +1860,12 @@ public static class AnimationPlugin
         @in: [AnimationSetId],
         after: [BindSystemId],
         edit: EditPolicy.Skip,
-        paramsMap: new()
+        paramsMap: new(MoverParams)
         {
-            ["players"] = SystemParam.Query([QueryTerm.Write(AnimationComponents.AnimationPlayer)]),
-            ["layers"] = SystemParam.Query([QueryTerm.Write(AnimationComponents.AnimationLayers)]),
-            ["time"] = SystemParam.Res(CoreResources.Time),
-            ["assets"] = SystemParam.Res(AssetStore.Resource),
-            ["finished"] = SystemParam.WriteMessages(AnimationComponents.AnimationFinished),
-            ["events"] = SystemParam.WriteMessages(AnimationComponents.AnimationEvent),
+            ["players"] = SystemParam.Query([QueryTerm.Write(AnimationComponents.AnimationPlayer)], new QueryFilter(Without: [RootMotion.Definition])),
+            ["layers"] = SystemParam.Query([QueryTerm.Write(AnimationComponents.AnimationLayers)], new QueryFilter(Without: [RootMotion.Definition])),
+            ["places"] = SystemParam.Query([QueryTerm.Write(CoreComponents.Transform)], new QueryFilter(With: [RootMotion.Definition])),
+            ["fixed"] = SystemParam.Res(FixedAnimation.Definition),
         },
         run: static ctx =>
         {
@@ -1825,7 +1896,124 @@ public static class AnimationPlugin
                         layers.Slots(l).Advance(dt, assets, entities[row], events, finished);
                 }
             });
+
+            if (ctx.Query("movers").Any()) AdvanceMovers(ctx, RootMotionDrive.Transform);
         });
+
+    /// <summary>
+    /// The Systems that advance the Players which drive a character, on the clock of the physics.
+    /// <paramref name="set"/> is where they run, before <paramref name="before"/> takes what they leave in RootMotionStep.
+    /// </summary>
+    internal static SystemDefinition[] CreateFixedSystems(string set, string before) =>
+    [
+        SystemDefinition.Define(
+            "icicle.animation.fixedBefore",
+            on: CoreSchedules.FixedUpdate,
+            @in: [set],
+            before: [FixedControllerSystemId],
+            run: static (FixedAnimation shown, Query<AnimationPlayer, RootMotion, Opt<AnimationLayers>> movers) =>
+            {
+                shown.Before.Clear();
+                foreach (var (entity, slots, motion, layers) in movers)
+                {
+                    if (motion.Drive == RootMotionDrive.Character) shown.Before[entity] = (slots, layers.TryGet(out var held) ? held : default);
+                }
+            }),
+        AnimationGraphRuntime.CreateFixedControllerSystem(set),
+        SystemDefinition.Define(
+            FixedAdvanceSystemId,
+            on: CoreSchedules.FixedUpdate,
+            @in: [set],
+            after: [FixedControllerSystemId],
+            before: [before],
+            paramsMap: MoverParams,
+            run: static ctx =>
+            {
+                if (ctx.Query("movers").Any()) AdvanceMovers(ctx, RootMotionDrive.Character);
+            }),
+    ];
+
+    /// <summary>What <see cref="AdvanceMovers"/> reads and writes.</summary>
+    private static Dictionary<string, SystemParam> MoverParams => new()
+    {
+        ["movers"] = SystemParam.Query([
+            QueryTerm.Write(AnimationComponents.AnimationPlayer),
+            QueryTerm.Read(RootMotion.Definition),
+            QueryTerm.Write(RootMotionStep.Definition),
+            QueryTerm.Opt(AnimationComponents.AnimationController),
+        ]),
+        ["moverLayers"] = SystemParam.Query([QueryTerm.Write(AnimationComponents.AnimationLayers)], new QueryFilter(With: [RootMotion.Definition])),
+        ["time"] = SystemParam.Res(CoreResources.Time),
+        ["assets"] = SystemParam.Res(AssetStore.Resource),
+        ["finished"] = SystemParam.WriteMessages(AnimationComponents.AnimationFinished),
+        ["events"] = SystemParam.WriteMessages(AnimationComponents.AnimationEvent),
+    };
+
+    /// <summary>Advances the Players with Root Motion that <paramref name="drive"/> the same thing, and works out how far their clips went.</summary>
+    private static void AdvanceMovers(SystemContext ctx, RootMotionDrive drive)
+    {
+        var dt = ctx.Resource<TimeData>("time").Dt;
+        var assets = ctx.Resource<AssetStore>("assets");
+        var finished = ctx.MessagesWriter("finished");
+        var events = ctx.MessagesWriter("events");
+        var layersQuery = ctx.Query("moverLayers");
+
+        ctx.Query("movers").ForEachChunk((chunk, from, to) =>
+        {
+            if (!chunk.TryGetColumn(AnimationComponents.AnimationPlayer, out var players) ||
+                !chunk.TryGetColumn(RootMotion.Definition, out var motions) ||
+                !chunk.TryGetColumn(RootMotionStep.Definition, out var steps))
+                return;
+            var hasController = chunk.TryGetColumn(AnimationComponents.AnimationController, out var controllers);
+            var entities = chunk.Entities;
+            var at = new RowLocation();
+            for (var row = from; row < to; row++)
+            {
+                var entity = entities[row];
+                if (motions.Get<RootMotion>(row).Drive != drive)
+                {
+                    if (drive == RootMotionDrive.Transform && !ctx.TryResource<FixedAnimation>("fixed", out _))
+                        throw new InvalidOperationException($"RootMotion on {entity} drives a character, which needs the Plugin icicle.rootMotion.");
+                    continue;
+                }
+
+                var travel = new RootMotionSum { IsWanted = true };
+                AnimationSlots.Player(players.Words, row * players.StrideWords).Advance(dt, assets, entity, events, finished, ref travel);
+                var step = travel.Mean;
+
+                if (layersQuery.Locate(entity, ref at) && at.Chunk is not null &&
+                    at.Chunk.TryGetColumn(AnimationComponents.AnimationLayers, out var layerCol))
+                {
+                    var graph = hasController ? assets.GetData<AnimationGraph>(controllers.Get<AnimationController>(row).Graph) : null;
+                    var layers = AnimationSlots.Layers(layerCol.Words, at.Row * layerCol.StrideWords);
+                    for (var l = 0; l < AnimationComponents.MaxOverlayLayers; l++)
+                    {
+                        var over = new RootMotionSum
+                        {
+                            IsWanted = layers.BlendMode(l) == (uint)AnimationLayerBlendMode.Override,
+                            IsLayer = true,
+                            Mask = graph is not null && l < graph.OverlayLayers.Count ? graph.OverlayLayers[l].Mask : null,
+                            Node = travel.Node,
+                        };
+                        layers.Slots(l).Advance(dt, assets, entity, events, finished, ref over);
+                        step = over.Over(step, layers.Weight(l));
+                        travel.Node = over.Node;
+                    }
+                }
+                steps.Set(row, in step);
+
+                if (drive == RootMotionDrive.Transform && (step.Move != Vector3.Zero || step.Turn != 0f) &&
+                    ctx.Query("places").Locate(entity, ref at) && at.Chunk is not null &&
+                    at.Chunk.TryGetColumn(CoreComponents.Transform, out var places))
+                {
+                    var place = places.Get<Transform>(at.Row);
+                    place.Translation += Vector3.Transform(step.Move * place.Scale, place.Rotation);
+                    place.Rotation = Quaternion.Normalize(place.Rotation * Quaternion.CreateFromAxisAngle(Vector3.UnitY, step.Turn));
+                    places.Set(at.Row, in place);
+                }
+            }
+        });
+    }
 
     internal static float AdvanceClipSlot(
         AnimationClip clip,
@@ -2579,10 +2767,12 @@ public static class AnimationPlugin
             paramsMap: new()
             {
                 ["targets"] = SystemParam.ParallelQuery([QueryTerm.Read(RigComponents.AnimationTarget), QueryTerm.Write(component)]),
-                ["players"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationPlayer)]),
+                ["players"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationPlayer), QueryTerm.Opt(RootMotion.Definition)]),
                 ["layers"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationLayers)]),
                 ["controllers"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationController)]),
                 ["assets"] = SystemParam.Res(AssetStore.Resource),
+                ["fixed"] = SystemParam.Res(FixedAnimation.Definition),
+                ["fixedTime"] = SystemParam.Res(CoreResources.FixedTime),
             },
             run: ctx =>
             {
@@ -2591,6 +2781,9 @@ public static class AnimationPlugin
                 var controllersQuery = ctx.Query("controllers");
                 var assets = ctx.Resource<AssetStore>("assets");
                 var compStore = RestPoseCaches.GetOrCreateValue(ctx.UndeclaredWorld).GetStore(component);
+                var fixedTime = ctx.Resource<FixedTimeData>("fixedTime");
+                var fixedStep = fixedTime.Step;
+                var fixedLate = ctx.TryResource<FixedAnimation>("fixed", out var fixedAnimation) ? fixedAnimation.Late(fixedTime) : 0f;
 
                 ctx.Query("targets").ForEachChunk((chunk, from, to) =>
                 {
@@ -2633,6 +2826,7 @@ public static class AnimationPlugin
                     var lastPlayer = Entity.None;
                     var activeCount = 0;
                     var hasActiveLayers = false;
+                    (AnimationPlayer Slots, AnimationLayers Layers) before = default;
 
                     for (var row = from; row < to; row++)
                     {
@@ -2654,11 +2848,18 @@ public static class AnimationPlugin
                             activeCount = 0;
                             hasActiveLayers = false;
                             baseMaps[0] = baseMaps[1] = baseMaps[2] = baseMaps[3] = null;
+                            // The character is drawn between two physics steps, and so is its pose: this long and this part of a step before the latest.
+                            var (late, part) = (0f, 0f);
 
                             if (players.Locate(playerEntity, ref pLoc) &&
                                 pLoc.Chunk is not null &&
                                 pLoc.Chunk.TryGetColumn(AnimationComponents.AnimationPlayer, out var pCol))
                             {
+                                if (fixedLate != 0f && pLoc.Chunk.TryGetColumn(RootMotion.Definition, out var motions) && motions.Get<RootMotion>(pLoc.Row).Drive == RootMotionDrive.Character)
+                                {
+                                    (late, part) = (fixedLate, fixedLate / fixedStep);
+                                    fixedAnimation!.Before.TryGetValue(playerEntity, out before);
+                                }
                                 var slots = AnimationSlots.Player(pCol.Words, pLoc.Row * pCol.StrideWords);
                                 for (var s = 0; s < AnimationComponents.PlayerSlots; s++)
                                 {
@@ -2666,8 +2867,8 @@ public static class AnimationPlugin
                                     var clip = assets.GetData<AnimationClip>(slots.Clip(s));
                                     if (clip is null) continue;
                                     baseMaps[activeCount] = clip.GetResolvedChannels(component);
-                                    slotTimes[activeCount] = slots.Time(s);
-                                    slotWeights[activeCount] = slots.Weight(s);
+                                    slotTimes[activeCount] = slots.TimeBefore(s, late, clip);
+                                    slotWeights[activeCount] = slots.WeightBefore(s, before.Slots.Clip, before.Slots.Weight, part);
                                     activeCount++;
                                 }
                             }
@@ -2689,6 +2890,8 @@ public static class AnimationPlugin
                                 for (var l = 0; l < AnimationComponents.MaxOverlayLayers; l++)
                                 {
                                     var lw = layers.Weight(l);
+                                    if (part > 0f && AnimationSlots.EffectiveLayerWeight(before.Layers.LayerWeight[l]) is > 0f and var was)
+                                        lw += (was - lw) * part;
                                     layerWeights[l] = lw;
                                     layerBlendModes[l] = layers.BlendMode(l);
                                     layerActiveCounts[l] = 0;
@@ -2708,8 +2911,9 @@ public static class AnimationPlugin
                                         var map = clip.GetResolvedChannels(component, mask);
                                         if (map.Count == 0) continue;
                                         layerMaps[slotStart + count] = map;
-                                        layerSlotTimes[slotStart + count] = slots.Time(s);
-                                        layerSlotWeights[slotStart + count] = slots.Weight(s);
+                                        layerSlotTimes[slotStart + count] = slots.TimeBefore(s, late, clip);
+                                        layerSlotWeights[slotStart + count] = slots.WeightBefore(
+                                            s, ((ReadOnlySpan<AssetHandle>)before.Layers.Clip).Slice(slotStart, AnimationSlots.Count), ((ReadOnlySpan<float>)before.Layers.Weight).Slice(slotStart, AnimationSlots.Count), part);
                                         count++;
                                     }
                                     layerActiveCounts[l] = count;
@@ -2900,9 +3104,6 @@ public static class AnimationPlugin
             path: "clip");
     }
 
-    private static JsonArray Floats(IEnumerable<float> values) =>
-        new([.. values.Select(static v => (JsonNode?)JsonValue.Create(ValueCodec.ShortestF32(v)))]);
-
     public static InspectionMethodDefinition PreviewMethod { get; } = InspectionMethodDefinition.DefineSync(
         "animation.preview",
         "In Edit Mode, poses a Scene Instance's subtree as an Animation Clip does at a time in seconds, clamped to the clip, without modifying authored state.",
@@ -2998,7 +3199,7 @@ public static class AnimationPlugin
             {
                 var value = new float[clip.Channels[i].Stride];
                 AnimationCodec.SampleChannel(clip.Channels[i], (float)at, value);
-                result["channels"]![i]!["value"] = Floats(value);
+                result["channels"]![i]!["value"] = AnimationCodec.Floats(value);
             }
             return result;
         });
@@ -3020,7 +3221,7 @@ public static class AnimationPlugin
                 var target = new JsonObject { ["target"] = channels.Key };
                 if (clip.TargetPaths?.GetValueOrDefault(channels.Key) is { } name) target["targetPath"] = name;
                 target["paths"] = JsonUtil.StringArray([.. channels.Select(static c => c.Path)]);
-                target["times"] = Floats(channels.SelectMany(static c => c.Times).Distinct().Order());
+                target["times"] = AnimationCodec.Floats(channels.SelectMany(static c => c.Times).Distinct().Order());
                 targets.Add((JsonNode)target);
             }
             return new JsonObject { ["clip"] = clipRef, ["duration"] = ValueCodec.ShortestF32(clip.Duration), ["targets"] = targets };
@@ -3110,6 +3311,9 @@ public static class AnimationPlugin
             AnimationComponents.AnimationPlayer,
             AnimationComponents.AnimationController,
             AnimationComponents.AnimationLayers,
+            RootMotion.Definition,
+            RootMotionStep.Definition,
+            FixedAnimation.Definition,
             AnimationComponents.TwoBoneIk,
             AnimationComponents.FabrikIk,
             AnimationComponents.AnimationFinished,

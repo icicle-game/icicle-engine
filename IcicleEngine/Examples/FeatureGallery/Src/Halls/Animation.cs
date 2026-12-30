@@ -56,7 +56,8 @@ public partial struct IkMetrics
 
 /// <summary>
 /// A figure whose Animation Graph blends its gait, waves with the arms alone and breathes on top; its hand reaches for an
-/// orb, its tail for a beacon, and its feet stand on two steps of different heights.
+/// orb, its tail for a beacon, and its feet stand on two steps of different heights. The figure beside it needs no code:
+/// its clip goes and turns, and Root Motion takes it along.
 /// </summary>
 public static class CharacterAnimation
 {

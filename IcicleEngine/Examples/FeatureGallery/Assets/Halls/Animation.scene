@@ -19,6 +19,7 @@ format = "icicle.scene@1"
 "icicle.MeshRenderer" = 1
 "icicle.Projection" = 1
 "icicle.RigidBody" = 1
+"icicle.RootMotion" = 1
 "icicle.SkyEnvironment" = 1
 "icicle.Transform" = 1
 "icicle.TwoBoneIk" = 1
@@ -836,6 +837,354 @@ weight = 1.0
 enabled = true
 
 [[entities]]
+id = "stroller"
+
+[entities.components."icicle.AnimationPlayer"]
+clip = ["icicle.animationClip:cr5a1b2d3s", "", "", ""]
+weight = [1.0, 0.0, 0.0, 0.0]
+
+[entities.components."icicle.RootMotion"]
+
+[entities.components."icicle.Transform"]
+translation = [-2.85, 0.0, -1.5]
+
+[[entities]]
+id = "stroller_hips"
+
+[entities.components."icicle.AnimationTarget"]
+id = 3537553655
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.975, 0.0]
+
+[[entities]]
+id = "stroller_hips_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_hips"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c6g"
+
+[entities.components."icicle.Transform"]
+scale = [0.42, 0.18, 0.26]
+
+[[entities]]
+id = "stroller_spine"
+
+[entities.components."icicle.AnimationTarget"]
+id = 3220306567
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_hips"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.22, 0.0]
+
+[[entities]]
+id = "stroller_spine_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_spine"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c6g"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.17, 0.0]
+scale = [0.46, 0.58, 0.28]
+
+[[entities]]
+id = "stroller_head"
+
+[entities.components."icicle.AnimationTarget"]
+id = 283537426
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_spine"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.62, 0.0]
+
+[[entities]]
+id = "stroller_head_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_head"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Sphere"
+material = "icicle.material:cr4a1b2c9k"
+
+[entities.components."icicle.Transform"]
+scale = [0.32, 0.34, 0.32]
+
+[[entities]]
+id = "stroller_arm_l_upper"
+
+[entities.components."icicle.AnimationTarget"]
+id = 2082503393
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_spine"
+
+[entities.components."icicle.Transform"]
+translation = [-0.3, 0.36, 0.0]
+
+[[entities]]
+id = "stroller_arm_l_upper_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_arm_l_upper"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c7h"
+
+[entities.components."icicle.Transform"]
+translation = [-0.19, 0.0, 0.0]
+scale = [0.36, 0.11, 0.11]
+
+[[entities]]
+id = "stroller_arm_l_lower"
+
+[entities.components."icicle.AnimationTarget"]
+id = 476844732
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_arm_l_upper"
+
+[entities.components."icicle.Transform"]
+translation = [-0.38, 0.0, 0.0]
+
+[[entities]]
+id = "stroller_arm_l_lower_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_arm_l_lower"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c7h"
+
+[entities.components."icicle.Transform"]
+translation = [-0.2, 0.0, 0.0]
+scale = [0.38, 0.09, 0.09]
+
+[[entities]]
+id = "stroller_arm_r_upper"
+
+[entities.components."icicle.AnimationTarget"]
+id = 620119671
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_spine"
+
+[entities.components."icicle.Transform"]
+translation = [0.3, 0.36, 0.0]
+
+[[entities]]
+id = "stroller_arm_r_upper_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_arm_r_upper"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c7h"
+
+[entities.components."icicle.Transform"]
+translation = [0.19, 0.0, 0.0]
+scale = [0.36, 0.11, 0.11]
+
+[[entities]]
+id = "stroller_arm_r_lower"
+
+[entities.components."icicle.AnimationTarget"]
+id = 2030740458
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_arm_r_upper"
+
+[entities.components."icicle.Transform"]
+translation = [0.38, 0.0, 0.0]
+
+[[entities]]
+id = "stroller_arm_r_lower_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_arm_r_lower"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c7h"
+
+[entities.components."icicle.Transform"]
+translation = [0.2, 0.0, 0.0]
+scale = [0.38, 0.09, 0.09]
+
+[[entities]]
+id = "stroller_leg_l_thigh"
+
+[entities.components."icicle.AnimationTarget"]
+id = 173357292
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_hips"
+
+[entities.components."icicle.Transform"]
+translation = [-0.154, -0.05, 0.0]
+
+[[entities]]
+id = "stroller_leg_l_thigh_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_leg_l_thigh"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c7h"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.24, 0.0]
+scale = [0.14, 0.46, 0.14]
+
+[[entities]]
+id = "stroller_leg_l_shin"
+
+[entities.components."icicle.AnimationTarget"]
+id = 2944292732
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_leg_l_thigh"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.48, 0.0]
+
+[[entities]]
+id = "stroller_leg_l_shin_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_leg_l_shin"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c7h"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.24, 0.0]
+scale = [0.12, 0.46, 0.12]
+
+[[entities]]
+id = "stroller_leg_l_foot"
+
+[entities.components."icicle.AnimationTarget"]
+id = 281602552
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_leg_l_shin"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.48, 0.0]
+
+[[entities]]
+id = "stroller_leg_l_foot_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_leg_l_foot"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c6g"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.02, 0.06]
+scale = [0.14, 0.08, 0.26]
+
+[[entities]]
+id = "stroller_leg_r_thigh"
+
+[entities.components."icicle.AnimationTarget"]
+id = 1822097830
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_hips"
+
+[entities.components."icicle.Transform"]
+translation = [0.154, -0.05, 0.0]
+
+[[entities]]
+id = "stroller_leg_r_thigh_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_leg_r_thigh"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c7h"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.24, 0.0]
+scale = [0.14, 0.46, 0.14]
+
+[[entities]]
+id = "stroller_leg_r_shin"
+
+[entities.components."icicle.AnimationTarget"]
+id = 817213246
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_leg_r_thigh"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.48, 0.0]
+
+[[entities]]
+id = "stroller_leg_r_shin_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_leg_r_shin"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c7h"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.24, 0.0]
+scale = [0.12, 0.46, 0.12]
+
+[[entities]]
+id = "stroller_leg_r_foot"
+
+[entities.components."icicle.AnimationTarget"]
+id = 3181526790
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_leg_r_shin"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.48, 0.0]
+
+[[entities]]
+id = "stroller_leg_r_foot_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller_leg_r_foot"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c6g"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.02, 0.06]
+scale = [0.14, 0.08, 0.26]
+
+[[entities]]
 id = "sun"
 
 [entities.components."icicle.DirectionalLight"]
@@ -862,4 +1211,4 @@ id = "hall"
 
 [entities.components."gallery.Hall"]
 order = 6
-title = "Animation: a graph of clips, and limbs that reach"
+title = "Animation: a graph of clips, limbs that reach, and a walk by its clip"

@@ -65,6 +65,7 @@ public static partial class GltfImporter
             ["streaming"] = new JsonObject { ["type"] = "boolean" },
             ["outlineNormals"] = new JsonObject { ["type"] = "boolean" },
             ["sdfResolution"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 64 },
+            ["rootMotion"] = RootTrackExtractor.Schema,
             ["materials"] = new JsonObject
             {
                 ["type"] = "object",
@@ -524,8 +525,9 @@ public static partial class GltfImporter
         assets["scene"] = sceneBytes;
 
         var animNames = AssignNames(doc.Animations.Select(static a => a.Name).ToArray(), "animation");
+        var rootTracks = RootTrackExtractor.Of(doc, ctx.Settings, ids, animNames.Select(static name => name["animation/".Length..]));
         for (int ai = 0; ai < doc.Animations.Count; ai++)
-            assets[animNames[ai]] = BakeClip(doc, doc.Animations[ai], ids, targets);
+            assets[animNames[ai]] = BakeClip(doc, doc.Animations[ai], animNames[ai]["animation/".Length..], ids, targets, rootTracks);
 
         if (doc.Vrm is GltfVrmExtension vrm)
         {
@@ -755,8 +757,10 @@ public static partial class GltfImporter
     private static byte[] BakeClip(
         GltfDocument doc,
         GltfAnimation animation,
+        string name,
         Dictionary<int, string> ids,
-        Dictionary<int, uint> targets)
+        Dictionary<int, uint> targets,
+        RootTrackExtractor? rootTracks)
     {
         var channels = new List<AnimationChannelData>();
         var targetPaths = new Dictionary<uint, string>();
@@ -797,12 +801,13 @@ public static partial class GltfImporter
             channels.Add(new AnimationChannelData(tid, path, times, values, interp));
         }
 
+        var root = rootTracks?.Take(name, channels, targets);
         channels.Sort(static (a, b) =>
         {
             int cmp = a.Target.CompareTo(b.Target);
             return cmp != 0 ? cmp : string.CompareOrdinal(a.Path, b.Path);
         });
-        return AnimationCodec.EncodeBinary(new AnimationClipData(channels, TargetPaths: targetPaths));
+        return AnimationCodec.EncodeBinary(new AnimationClipData(channels, TargetPaths: targetPaths, Root: root));
     }
 
     private static string BuildSceneJson(

@@ -133,6 +133,15 @@ public sealed class TimelineAndVfxPanelTests
     }
 
     [Fact]
+    public void SavingAClipKeepsItsRootMotion()
+    {
+        var root = new JsonObject { ["target"] = 7, ["times"] = new JsonArray(0.0, 1.0), ["move"] = new JsonArray(0.0, 0.0, 0.0, 0.0, 0.0, 1.5), ["turn"] = new JsonArray(0.0, 0.0) };
+        var clip = new ClipData(1.0, null, [new ClipChannel(0, "translation", "linear", [0.0, 1.0], [0, 0, 0, 1, 2, 3])], Root: root);
+        var saved = TimelinePanel.EncodeClip(TimelineKeys.MoveKeys(clip, [new KeyRef(0, 1)], -0.5).Clip);
+        Assert.True(JsonNode.DeepEquals(root, saved["root"]));
+    }
+
+    [Fact]
     public async Task TheTimelineShowsThePlayersClipWhileTheModelsOthersAreStillRead()
     {
         var (rig, panel) = await ShowTimelineAsync(WalkText, [$"{TimelinePanel.ClipKind}:{Walk}"]);

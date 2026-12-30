@@ -1240,111 +1240,129 @@ public static class AnimationGraphRuntime
         after: [AnimationPlugin.BindSystemId],
         before: [AnimationPlugin.AdvanceSystemId],
         edit: EditPolicy.Skip,
-        paramsMap: new()
-        {
-            ["controllers"] = SystemParam.Query([
-                QueryTerm.Write(AnimationComponents.AnimationController),
-                QueryTerm.Write(AnimationComponents.AnimationPlayer),
-            ]),
-            ["layers"] = SystemParam.Query([QueryTerm.Write(AnimationComponents.AnimationLayers)]),
-            ["time"] = SystemParam.Res(CoreResources.Time),
-            ["assets"] = SystemParam.Res(AssetStore.Resource),
-        },
+        paramsMap: ControllerParams(QueryTerm.Opt(RootMotion.Definition)),
+        run: static ctx => StepControllers(ctx, RootMotionDrive.Transform));
+
+    internal static SystemDefinition CreateFixedControllerSystem(string set) => SystemDefinition.Define(
+        AnimationPlugin.FixedControllerSystemId,
+        on: CoreSchedules.FixedUpdate,
+        @in: [set],
+        paramsMap: ControllerParams(QueryTerm.Read(RootMotion.Definition)),
         run: static ctx =>
         {
-            var dt = ctx.Resource<TimeData>("time").Dt;
-            var assets = ctx.Resource<AssetStore>("assets");
-            var layersQuery = ctx.Query("layers");
-
-            ctx.Query("controllers").ForEachChunk((chunk, from, to) =>
-            {
-                if (!chunk.TryGetColumn(AnimationComponents.AnimationController, out var cCol) ||
-                    !chunk.TryGetColumn(AnimationComponents.AnimationPlayer, out var pCol))
-                    return;
-
-                var entities = chunk.Entities;
-                var lLoc = new RowLocation();
-                Span<float> p = stackalloc float[AnimationGraphCodec.MaxParameters];
-                Span<DesiredSlot> desired = stackalloc DesiredSlot[AnimationComponents.PlayerSlots];
-
-                for (var row = from; row < to; row++)
-                {
-                    var ctrl = cCol.Get<AnimationController>(row);
-                    if (!ctrl.Enabled || ctrl.Graph.IsNone) continue;
-
-                    var graph = assets.GetData<AnimationGraph>(ctrl.Graph);
-                    if (graph is null || graph.States.Count == 0) continue;
-
-                    p[0] = ctrl.Param0; p[1] = ctrl.Param1; p[2] = ctrl.Param2; p[3] = ctrl.Param3;
-                    p[4] = ctrl.Param4; p[5] = ctrl.Param5; p[6] = ctrl.Param6; p[7] = ctrl.Param7;
-                    for (var i = 0; i < graph.Parameters.Count; i++)
-                    {
-                        if (!float.IsFinite(p[i]))
-                            throw new InvalidOperationException($"AnimationController on {entities[row]} has non-finite parameter \"{graph.Parameters[i].Name}\" = {p[i].ToString(CultureInfo.InvariantCulture)}.");
-                    }
-
-                    for (var i = 0; i < graph.Parameters.Count; i++) p[i] = ctrl.ParamIn(graph, i);
-
-                    var consumedTriggers = 0u;
-
-                    var stateIdx = ctrl.StateIndex;
-                    var nextStateIdx = ctrl.NextStateIndex;
-                    var stateTime = ctrl.StateTime;
-                    var transTime = ctrl.TransitionTime;
-                    var transDur = ctrl.TransitionDuration;
-                    var desiredCount = StepStateMachine(
-                        graph.States,
-                        graph.Transitions,
-                        graph.DefaultStateIndex,
-                        assets,
-                        p,
-                        dt,
-                        ref stateIdx,
-                        ref nextStateIdx,
-                        ref stateTime,
-                        ref transTime,
-                        ref transDur,
-                        ref consumedTriggers,
-                        desired,
-                        out var resetTimesOnSwitch);
-
-                    AnimationSlots.Player(pCol.Words, row * pCol.StrideWords).Reconcile(desired[..desiredCount], resetTimesOnSwitch);
-
-                    if (layersQuery.Locate(entities[row], ref lLoc) &&
-                        lLoc.Chunk is not null &&
-                        lLoc.Chunk.TryGetColumn(AnimationComponents.AnimationLayers, out var lCol))
-                    {
-                        StepOverlayLayers(graph, assets, p, dt, AnimationSlots.Layers(lCol.Words, lLoc.Row * lCol.StrideWords), ref consumedTriggers);
-                    }
-
-                    if (consumedTriggers != 0u)
-                    {
-                        for (var i = 0; i < AnimationGraphCodec.MaxParameters; i++)
-                        {
-                            if ((consumedTriggers & (1u << i)) != 0u) p[i] = 0f;
-                        }
-                    }
-
-                    var next = ctrl with
-                    {
-                        StateIndex = stateIdx,
-                        NextStateIndex = nextStateIdx,
-                        StateTime = stateTime,
-                        TransitionTime = transTime,
-                        TransitionDuration = transDur,
-                        Param0 = p[0],
-                        Param1 = p[1],
-                        Param2 = p[2],
-                        Param3 = p[3],
-                        Param4 = p[4],
-                        Param5 = p[5],
-                        Param6 = p[6],
-                        Param7 = p[7],
-                    };
-                    cCol.Set(row, in next);
-                }
-            });
+            if (ctx.Query("controllers").Any()) StepControllers(ctx, RootMotionDrive.Character);
         });
+
+    private static Dictionary<string, SystemParam> ControllerParams(QueryTerm motion) => new()
+    {
+        ["controllers"] = SystemParam.Query([
+            QueryTerm.Write(AnimationComponents.AnimationController),
+            QueryTerm.Write(AnimationComponents.AnimationPlayer),
+            motion,
+        ]),
+        ["layers"] = SystemParam.Query([QueryTerm.Write(AnimationComponents.AnimationLayers)]),
+        ["time"] = SystemParam.Res(CoreResources.Time),
+        ["assets"] = SystemParam.Res(AssetStore.Resource),
+    };
+
+    /// <summary>Runs the graphs of the Players that <paramref name="drive"/> the same thing; one without Root Motion counts as driving its Transform.</summary>
+    private static void StepControllers(SystemContext ctx, RootMotionDrive drive)
+    {
+        var dt = ctx.Resource<TimeData>("time").Dt;
+        var assets = ctx.Resource<AssetStore>("assets");
+        var layersQuery = ctx.Query("layers");
+
+        ctx.Query("controllers").ForEachChunk((chunk, from, to) =>
+        {
+            if (!chunk.TryGetColumn(AnimationComponents.AnimationController, out var cCol) ||
+                !chunk.TryGetColumn(AnimationComponents.AnimationPlayer, out var pCol))
+                return;
+
+            var hasMotion = chunk.TryGetColumn(RootMotion.Definition, out var motions);
+            var entities = chunk.Entities;
+            var lLoc = new RowLocation();
+            Span<float> p = stackalloc float[AnimationGraphCodec.MaxParameters];
+            Span<DesiredSlot> desired = stackalloc DesiredSlot[AnimationComponents.PlayerSlots];
+
+            for (var row = from; row < to; row++)
+            {
+                var ctrl = cCol.Get<AnimationController>(row);
+                if (!ctrl.Enabled || ctrl.Graph.IsNone) continue;
+                if ((hasMotion ? motions.Get<RootMotion>(row).Drive : RootMotionDrive.Transform) != drive) continue;
+
+                var graph = assets.GetData<AnimationGraph>(ctrl.Graph);
+                if (graph is null || graph.States.Count == 0) continue;
+
+                p[0] = ctrl.Param0; p[1] = ctrl.Param1; p[2] = ctrl.Param2; p[3] = ctrl.Param3;
+                p[4] = ctrl.Param4; p[5] = ctrl.Param5; p[6] = ctrl.Param6; p[7] = ctrl.Param7;
+                for (var i = 0; i < graph.Parameters.Count; i++)
+                {
+                    if (!float.IsFinite(p[i]))
+                        throw new InvalidOperationException($"AnimationController on {entities[row]} has non-finite parameter \"{graph.Parameters[i].Name}\" = {p[i].ToString(CultureInfo.InvariantCulture)}.");
+                }
+
+                for (var i = 0; i < graph.Parameters.Count; i++) p[i] = ctrl.ParamIn(graph, i);
+
+                var consumedTriggers = 0u;
+
+                var stateIdx = ctrl.StateIndex;
+                var nextStateIdx = ctrl.NextStateIndex;
+                var stateTime = ctrl.StateTime;
+                var transTime = ctrl.TransitionTime;
+                var transDur = ctrl.TransitionDuration;
+                var desiredCount = StepStateMachine(
+                    graph.States,
+                    graph.Transitions,
+                    graph.DefaultStateIndex,
+                    assets,
+                    p,
+                    dt,
+                    ref stateIdx,
+                    ref nextStateIdx,
+                    ref stateTime,
+                    ref transTime,
+                    ref transDur,
+                    ref consumedTriggers,
+                    desired,
+                    out var resetTimesOnSwitch);
+
+                AnimationSlots.Player(pCol.Words, row * pCol.StrideWords).Reconcile(desired[..desiredCount], resetTimesOnSwitch);
+
+                if (layersQuery.Locate(entities[row], ref lLoc) &&
+                    lLoc.Chunk is not null &&
+                    lLoc.Chunk.TryGetColumn(AnimationComponents.AnimationLayers, out var lCol))
+                {
+                    StepOverlayLayers(graph, assets, p, dt, AnimationSlots.Layers(lCol.Words, lLoc.Row * lCol.StrideWords), ref consumedTriggers);
+                }
+
+                if (consumedTriggers != 0u)
+                {
+                    for (var i = 0; i < AnimationGraphCodec.MaxParameters; i++)
+                    {
+                        if ((consumedTriggers & (1u << i)) != 0u) p[i] = 0f;
+                    }
+                }
+
+                var next = ctrl with
+                {
+                    StateIndex = stateIdx,
+                    NextStateIndex = nextStateIdx,
+                    StateTime = stateTime,
+                    TransitionTime = transTime,
+                    TransitionDuration = transDur,
+                    Param0 = p[0],
+                    Param1 = p[1],
+                    Param2 = p[2],
+                    Param3 = p[3],
+                    Param4 = p[4],
+                    Param5 = p[5],
+                    Param6 = p[6],
+                    Param7 = p[7],
+                };
+                cCol.Set(row, in next);
+            }
+        });
+    }
 
     private static int StepStateMachine(
         IReadOnlyList<AnimationGraphState> states,

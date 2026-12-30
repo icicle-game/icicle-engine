@@ -80,6 +80,22 @@ entity = "character"
 name = "waving"
 value = false
 
+# One loop of its clip, 1.2 seconds, takes the walking figure a quarter of its round: from (-2.85, -1.5) 0.675 m on and as far to its left.
+[[steps]]
+frame = 73
+call = "world.get_components"
+
+[steps.params]
+entity = "stroller"
+components = ["icicle.Transform", "icicle.RootMotionStep"]
+
+[steps.expect.components."icicle.Transform"]
+translation = [{ "$approx" = [-2.175, 0.02] }, 0.0, { "$approx" = [-0.825, 0.02] }]
+rotation = [0.0, { "$approx" = [0.7071, 0.001] }, 0.0, { "$approx" = [0.7071, 0.001] }]
+
+[steps.expect.components."icicle.RootMotionStep"]
+share = 1.0
+
 [[steps]]
 frame = 90
 call = "animation.controller_state"
@@ -123,3 +139,16 @@ name = "char-run-ik"
 
 [steps.expect]
 likelyBlank = false
+
+# After two loops it is at the far corner and looks back.
+[[steps]]
+frame = 145
+call = "world.get_components"
+
+[steps.params]
+entity = "stroller"
+components = ["icicle.Transform"]
+
+[steps.expect.components."icicle.Transform"]
+translation = [{ "$approx" = [-1.5, 0.02] }, 0.0, { "$approx" = [-1.5, 0.02] }]
+rotation = [0.0, { "$approx" = [1.0, 0.001] }, 0.0, { "$approx" = [0.0, 0.001] }]

@@ -199,7 +199,8 @@ public sealed class TimelinePanel : IEditorPanel
             JsonNodeHelpers.TryGetDouble(read["duration"], out var duration) ? duration : 0.0,
             (read["targetPaths"] as JsonObject)?.ToDictionary(static kv => kv.Key, static kv => kv.Value!.GetValue<string>(), StringComparer.Ordinal),
             [.. channels],
-            read["events"]?.DeepClone() as JsonArray);
+            read["events"]?.DeepClone() as JsonArray,
+            read["root"]?.DeepClone() as JsonObject);
     }
 
     private async Task<JsonObject> ReadClipAsync(string reference, double? at = null)
@@ -248,6 +249,8 @@ public sealed class TimelinePanel : IEditorPanel
         obj["channels"] = chArr;
         if (clip.Events is { Count: > 0 })
             obj["events"] = (JsonArray)clip.Events.DeepClone();
+        if (clip.Root is not null)
+            obj["root"] = clip.Root.DeepClone();
         return obj;
     }
 

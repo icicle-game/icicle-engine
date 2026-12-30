@@ -16,7 +16,8 @@ public sealed record ClipData(
     double Duration,
     IReadOnlyDictionary<string, string>? TargetPaths,
     ImmutableArray<ClipChannel> Channels,
-    JsonArray? Events = null);
+    JsonArray? Events = null,
+    JsonObject? Root = null);
 
 /// <summary>Identifies one keyframe by its channel index and key index inside that channel.</summary>
 public readonly record struct KeyRef(int Channel, int Index);

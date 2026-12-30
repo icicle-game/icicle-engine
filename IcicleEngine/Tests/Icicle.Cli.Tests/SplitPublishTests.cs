@@ -109,7 +109,7 @@ public sealed class SplitPublishTests : IDisposable
         foreach (var program in new[] { Publish.GenerateDesktopSplitProgram("demo", features), Publish.GenerateWebProgram("game", features) })
         {
             var named = Regex.Matches(program, @"^ +(\w+)\.(?:Instance|Plugin|Default),$", RegexOptions.Multiline).Select(static m => m.Groups[1].Value);
-            Assert.Equal(["RenderPlugins", "HostInputPlugin", .. Words(plugins)], named);
+            Assert.Equal(["RenderPlugins", "InputPlugin", .. Words(plugins)], named);
         }
         Assert.Equal(Words(projects).Order(), Projects(features).Except(Projects(new PublishFeatures([]))).Order());
     }
