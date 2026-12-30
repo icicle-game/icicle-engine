@@ -7,7 +7,6 @@ using Icicle.Render.Extract;
 using Icicle.Text;
 using Icicle.UI.Icons;
 using Icicle.WebGpu.Native;
-using RenderRgbaImage = Icicle.Render.Extract.RgbaImage;
 
 namespace Icicle.UI.Tests;
 
@@ -1147,10 +1146,10 @@ public sealed class UiRendererGpuTests
         public IGpu Gpu { get; } = gpu;
         public string GpuBackend => "vulkan-llvmpipe";
         public IHostInput? Input { get; } = input;
-        public Dictionary<string, RenderRgbaImage> Screenshots { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, RgbaImage> Screenshots { get; } = new(StringComparer.Ordinal);
         public double? Now() => clock?.Invoke();
 
-        public Func<string, RenderRgbaImage, Task> WriteImageAsync => (path, image) =>
+        public Func<string, RgbaImage, Task> WriteImageAsync => (path, image) =>
         {
             Screenshots[path] = image;
             return Task.CompletedTask;

@@ -459,7 +459,7 @@ public sealed class SplitPublishTests : IDisposable
             CancellationToken.None);
         Assert.Single(prepared.Sources);
 
-        // Every engine DLL (including icicle-mcp.dll, Icicle.Mcp.dll, Icicle.WebRunner.dll) must be excluded from customer split packs.
+        // No engine DLL may end up in a customer split pack.
         var (assemblies, entry) = await prepared.BuildCustomerAssembliesAsync(
             "PrepCheck",
             (_, args, _, _) =>
@@ -468,10 +468,9 @@ public sealed class SplitPublishTests : IDisposable
                 var outDir = args[outIdx + 1];
                 Directory.CreateDirectory(outDir);
                 File.WriteAllBytes(Path.Combine(outDir, "PrepCheck.Game.dll"), [1, 2, 3]);
-                File.WriteAllBytes(Path.Combine(outDir, "Icicle.Core.dll"), [9]);
-                File.WriteAllBytes(Path.Combine(outDir, "Icicle.Mcp.dll"), [9]);
-                File.WriteAllBytes(Path.Combine(outDir, "icicle-mcp.dll"), [9]);
-                File.WriteAllBytes(Path.Combine(outDir, "Icicle.WebRunner.dll"), [9]);
+                File.WriteAllBytes(Path.Combine(outDir, "icicle.dll"), [9]);
+                foreach (var project in Directory.EnumerateFiles(Path.Combine(repoRoot, "Src"), "*.csproj", SearchOption.AllDirectories))
+                    File.WriteAllBytes(Path.Combine(outDir, Path.GetFileNameWithoutExtension(project) + ".dll"), [9]);
                 File.WriteAllBytes(Path.Combine(outDir, "User.Helper.dll"), [4, 5]);
                 return Task.FromResult(new PublishProcessResult(0, "", ""));
             },

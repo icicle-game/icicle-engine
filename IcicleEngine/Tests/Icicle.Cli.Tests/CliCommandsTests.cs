@@ -379,13 +379,13 @@ public sealed class CliCommandsTests : IDisposable
         var imgDirB = Path.Combine(_tempRoot, "imgB");
         Directory.CreateDirectory(imgDirA);
         Directory.CreateDirectory(imgDirB);
-        await File.WriteAllBytesAsync(Path.Combine(imgDirA, "a.png"), NativePng.Encode(new RgbaImage(2, 2, new byte[16])));
-        await File.WriteAllBytesAsync(Path.Combine(imgDirB, "a.png"), NativePng.Encode(new RgbaImage(2, 2, new byte[16])));
+        await File.WriteAllBytesAsync(Path.Combine(imgDirA, "a.png"), PngCodec.Encode(new RgbaImage(2, 2, new byte[16])));
+        await File.WriteAllBytesAsync(Path.Combine(imgDirB, "a.png"), PngCodec.Encode(new RgbaImage(2, 2, new byte[16])));
         Assert.Equal(0, (await ExecAsync(["diff", imgDirA, imgDirB], options: PureEcsOptions())).Code);
 
         var red = new byte[16];
         for (var i = 0; i < 16; i += 4) { red[i] = 255; red[i + 3] = 255; }
-        await File.WriteAllBytesAsync(Path.Combine(imgDirB, "a.png"), NativePng.Encode(new RgbaImage(2, 2, red)));
+        await File.WriteAllBytesAsync(Path.Combine(imgDirB, "a.png"), PngCodec.Encode(new RgbaImage(2, 2, red)));
         var (imgDiffCode, imgDiffOut, _) = await ExecAsync(["diff", imgDirA, imgDirB], options: PureEcsOptions());
         Assert.Equal(1, imgDiffCode);
         Assert.Contains("mismatch", imgDiffOut);
@@ -799,7 +799,7 @@ public sealed class CliCommandsTests : IDisposable
             : "format = \"icicle.scene@1\"\n");
         File.WriteAllBytes(
             Path.Combine(root, "assets", "textures", "dot.png"),
-            NativePng.Encode(new RgbaImage(2, 2, new byte[16])));
+            PngCodec.Encode(new RgbaImage(2, 2, new byte[16])));
         if (assignIds)
         {
             File.WriteAllText(Path.Combine(root, "src", "SampleGame.cs.uid"), "id = \"gm10000001\"\n");

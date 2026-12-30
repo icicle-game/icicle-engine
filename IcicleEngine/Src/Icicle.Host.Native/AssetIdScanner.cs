@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Icicle.Core;
 
-namespace Icicle.IO;
+namespace Icicle.Host.Native;
 
 /// <summary>
 /// Recursively scans directories under a root for Asset Ids, reading only the first

@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -266,7 +267,7 @@ public static class Thumbnailers
                 ? BlockTextureCodec.Decode(baked.Levels[0], width, height, baked.EffectiveFormat)
                 : baked.Levels[0];
             var level = new RgbaImage(width, height, pixels);
-            return Task.FromResult(PngEncoder.Resize(
+            return Task.FromResult(RgbaImages.Resize(
                 level,
                 Math.Max(1, (int)Math.Round(sw * scale)),
                 Math.Max(1, (int)Math.Round(sh * scale))));
@@ -547,7 +548,7 @@ public static class Thumbnailers
                 ["generation"] = info.Generation,
                 ["width"] = finalImage.Width,
                 ["height"] = finalImage.Height,
-                ["pixelHash"] = PngEncoder.Fnv1aHex(finalImage.Pixels),
+                ["pixelHash"] = Fnv1a.Hash64(finalImage.Pixels),
             };
             if (path is not null) res["path"] = path;
             if (hit) res["cached"] = true;
@@ -557,7 +558,7 @@ public static class Thumbnailers
                 {
                     ["width"] = finalImage.Width,
                     ["height"] = finalImage.Height,
-                    ["base64"] = Convert.ToBase64String(PngEncoder.Encode(finalImage)),
+                    ["base64"] = Convert.ToBase64String(PngCodec.Encode(finalImage, CompressionLevel.Fastest)),
                 };
             }
             return res;

@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 
-namespace Icicle.IO;
+namespace Icicle.Host.Native;
 
 /// <summary>OS-specific user configuration paths and preferred system language tags.</summary>
 public static class UserConfigPaths

@@ -17,6 +17,9 @@
     <ProjectReference Include="../../Src/Icicle.Importers/Icicle.Importers.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../Shared/TestBytes.cs" Link="TestBytes.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 </Project>

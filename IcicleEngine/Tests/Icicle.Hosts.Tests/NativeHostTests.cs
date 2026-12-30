@@ -7,7 +7,6 @@ using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Host.Native;
-using Icicle.IO;
 
 namespace Icicle.Hosts.Tests;
 
@@ -148,10 +147,10 @@ public sealed class NativeHostTests : IDisposable
         await host.WriteImageAsync(outPath, img);
 
         Assert.True(File.Exists(outPath));
-        var decoded = NativePng.Decode(await File.ReadAllBytesAsync(outPath));
+        var decoded = PngCodec.Decode(await File.ReadAllBytesAsync(outPath), verifyCrc: true);
         Assert.Equal(1, decoded.Width);
         Assert.Equal(1, decoded.Height);
-        Assert.Equal(img.Data, decoded.Data);
+        Assert.Equal(img.Pixels, decoded.Pixels);
     }
 
     [Fact]
@@ -207,7 +206,7 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
-    public async Task NativePng_AndGoldenCompare_RoundTripAndReportMismatch()
+    public async Task PngAndGoldenCompare_RoundTripAndReportMismatch()
     {
         var pixels = new byte[2 * 2 * 4];
         pixels[0] = 255; pixels[1] = 10; pixels[2] = 20; pixels[3] = 255;
@@ -216,20 +215,20 @@ public sealed class NativeHostTests : IDisposable
         pixels[12] = 100; pixels[13] = 100; pixels[14] = 100; pixels[15] = 255;
         var img = new RgbaImage(2, 2, pixels);
 
-        var encoded = NativePng.Encode(img);
-        var decoded = NativePng.Decode(encoded);
+        var encoded = PngCodec.Encode(img);
+        var decoded = PngCodec.Decode(encoded, verifyCrc: true);
         Assert.Equal(2, decoded.Width);
         Assert.Equal(2, decoded.Height);
-        Assert.Equal(pixels, decoded.Data);
+        Assert.Equal(pixels, decoded.Pixels);
 
         Assert.True(Icicle.Core.PngCodec.TryReadInfo(encoded, out var info));
         Assert.Equal((2, 2, (byte)8, (byte)6, 4), (info.Width, info.Height, info.BitDepth, info.ColorType, info.Channels));
         var badCrc = (byte[])encoded.Clone();
         badCrc[32] ^= 0xFF; // flip IHDR CRC byte
-        Assert.Throws<InvalidDataException>(() => NativePng.Decode(badCrc));
+        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(badCrc, verifyCrc: true));
         var badIdatCrc = (byte[])encoded.Clone();
         badIdatCrc[^13] ^= 0xFF; // flip IDAT CRC byte right before 12-byte IEND
-        Assert.Throws<InvalidDataException>(() => NativePng.Decode(badIdatCrc));
+        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(badIdatCrc, verifyCrc: true));
 
         var goldenPath = Path.Combine(MakeDir("golden"), "shot.png");
         var missing = await GoldenCompare.ExpectGoldenAsync(img, goldenPath);
@@ -1554,7 +1553,7 @@ public sealed class NativeHostTests : IDisposable
             {
                 var path = p.String("path");
                 var name = p.String("name");
-                await ctx.App.Host.Files!.WriteAsync(path, NativePng.Encode(new RgbaImage(2, 2, shotBytes)));
+                await ctx.App.Host.Files!.WriteAsync(path, PngCodec.Encode(new RgbaImage(2, 2, shotBytes)));
                 return new JsonObject { ["name"] = name, ["path"] = path };
             });
 
@@ -1565,7 +1564,7 @@ public sealed class NativeHostTests : IDisposable
             register: [DefineCounterComponent()]);
 
         // Seed golden image first.
-        await File.WriteAllBytesAsync(Path.Combine(goldenDir, "s1.png"), NativePng.Encode(new RgbaImage(2, 2, shotBytes)));
+        await File.WriteAllBytesAsync(Path.Combine(goldenDir, "s1.png"), PngCodec.Encode(new RgbaImage(2, 2, shotBytes)));
 
         var saveFile = Path.Combine(work, "final.scene");
         var okRun = await HeadlessRunner.RunHeadlessAsync(new RunOptions

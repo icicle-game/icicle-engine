@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Buffers.Binary;
 using Icicle.Core;
 using Icicle.Gpu;
@@ -549,7 +550,7 @@ public sealed class CompressedTextureTests
         var thumb = await Thumbnailers.TextureThumbnailer.DrawAsync(app, handle, 16);
         Assert.Equal(16, thumb.Width);
         Assert.Equal(16, thumb.Height);
-        var png = PngEncoder.Encode(thumb);
+        var png = PngCodec.Encode(thumb, CompressionLevel.Fastest);
         Assert.True(png.Length > 32);
         Assert.Equal([0x89, 0x50, 0x4E, 0x47], png[..4]);
         Assert.InRange(thumb.Pixels[0], 208, 212);

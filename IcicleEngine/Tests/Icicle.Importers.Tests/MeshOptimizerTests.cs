@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Numerics;
+using Icicle.Tests;
 
 namespace Icicle.Importers.Tests;
 
@@ -203,7 +204,7 @@ public sealed class MeshOptimizerTests
     public void BuildMeshletsFlexHandlesManyDisconnectedTrianglesDeterministicallyInSubLinearFallbackTime()
     {
         const int triCount = 40_000;
-        var next = TestHelpers.CreateRng(1337);
+        var next = TestBytes.CreateRng(1337);
         float Rand() => next() / 4294967296f * 100f;
 
         var pos = new float[triCount * 9];
@@ -259,7 +260,7 @@ public sealed class MeshOptimizerTests
     [Fact]
     public void ComputeSphereBoundsEnclosesEveryInputSphereTightly()
     {
-        var next = TestHelpers.CreateRng(4242);
+        var next = TestBytes.CreateRng(4242);
         float Rand(float lo, float hi) => lo + (next() / 4294967296f) * (hi - lo);
 
         const int count = 128;

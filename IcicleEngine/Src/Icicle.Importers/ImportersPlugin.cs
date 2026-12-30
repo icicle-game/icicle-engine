@@ -14,7 +14,7 @@ public static class ImportersPlugin
 
     public static PluginDefinition Instance { get; } = new(
         PluginName,
-        requires: [RenderPlugin.Plugin],
+        requires: [RenderAssetsPlugin.Plugin],
         register:
         [
             ImageImporter.Definition,

@@ -3,7 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using Icicle.Core;
-using Icicle.IO;
+using Icicle.Host.Native;
 
 namespace Icicle.Cli;
 

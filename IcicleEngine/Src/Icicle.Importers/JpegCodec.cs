@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using Icicle.Core;
 using Icicle.Render.Textures;
 
 namespace Icicle.Importers;
@@ -34,7 +35,7 @@ public static class JpegCodec
     public static bool IsJpeg(ReadOnlySpan<byte> bytes) =>
         bytes.Length >= 2 && bytes[0] == 0xff && bytes[1] == 0xd8;
 
-    public static DecodedImage Decode(ReadOnlySpan<byte> bytes)
+    public static RgbaImage Decode(ReadOnlySpan<byte> bytes)
     {
         var decoder = new Decoder();
         try
@@ -54,7 +55,7 @@ public static class JpegCodec
 
             byte[] pixels = new byte[(int)pixelBytes];
             decoder.ToRgba(pixels);
-            return new DecodedImage((int)decoder.Width, (int)decoder.Height, pixels);
+            return new RgbaImage((int)decoder.Width, (int)decoder.Height, pixels);
         }
         finally
         {

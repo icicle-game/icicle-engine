@@ -1,5 +1,4 @@
 using Icicle.Core;
-using Icicle.IO;
 using Microsoft.Win32.SafeHandles;
 
 namespace Icicle.Host.Native;

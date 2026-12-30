@@ -5,7 +5,6 @@ using Icicle.Editor;
 using Icicle.Gpu;
 using Icicle.Host.Desktop;
 using Icicle.Host.Native;
-using Icicle.IO;
 using Icicle.Render.Extract;
 using Icicle.UI;
 using Icicle.UI.Tokens;

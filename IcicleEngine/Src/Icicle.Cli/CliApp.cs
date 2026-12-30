@@ -2,13 +2,12 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Icicle.Cli.Mcp;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Host.Desktop;
 using Icicle.Host.Native;
-using Icicle.IO;
-using Icicle.Mcp;
 
 namespace Icicle.Cli;
 
@@ -437,7 +436,7 @@ public static class CliApp
 
             var bytesA = await File.ReadAllBytesAsync(Path.Combine(fullA, rel), ct).ConfigureAwait(false);
             var bytesB = await File.ReadAllBytesAsync(Path.Combine(fullB, rel), ct).ConfigureAwait(false);
-            var cmp = GoldenCompare.CompareImages(NativePng.Decode(bytesB), NativePng.Decode(bytesA));
+            var cmp = GoldenCompare.CompareImages(PngCodec.Decode(bytesB, verifyCrc: true), PngCodec.Decode(bytesA, verifyCrc: true));
             if (!cmp.Match)
                 shotMismatch = true;
             shotDiffs.Add((JsonNode?)new JsonObject

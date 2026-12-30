@@ -36,7 +36,7 @@ public sealed class PatchCommandTests : IDisposable
         var fakeNativeDir = CreateFakeNativeDir();
 
         var dllV1 = ReadSampleDll(typeof(PluginDefinition).Assembly);
-        var dllV2 = ReadSampleDll(typeof(Icicle.IO.RootFs).Assembly);
+        var dllV2 = ReadSampleDll(typeof(Icicle.Host.Native.RootFs).Assembly);
         Assert.False(dllV1.SequenceEqual(dllV2));
 
         var currentDll = dllV1;
@@ -224,7 +224,7 @@ public sealed class PatchCommandTests : IDisposable
         await File.WriteAllBytesAsync(Path.Combine(projDir, "Assets", "UI", "icon.txt"), "icon-v1"u8.ToArray());
 
         var gameDll = ReadSampleDll(typeof(PluginDefinition).Assembly);
-        var sharedDll = ReadSampleDll(typeof(Icicle.IO.RootFs).Assembly);
+        var sharedDll = ReadSampleDll(typeof(Icicle.Host.Native.RootFs).Assembly);
         var buildInvoked = 0;
         PublishProcessRunner runner = async (_, args, _, ct) =>
         {

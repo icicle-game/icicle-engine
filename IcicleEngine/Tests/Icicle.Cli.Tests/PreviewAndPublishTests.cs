@@ -192,7 +192,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         await File.WriteAllBytesAsync(Path.Combine(webDir, "engine.wasm.br"), [0xaa, 0xbb]);
         await File.WriteAllTextAsync(Path.Combine(webDir, "data.json"), "{\"ok\":true}");
         await File.WriteAllBytesAsync(Path.Combine(webDir, "blob.bin"), [9, 8, 7]);
-        await File.WriteAllBytesAsync(Path.Combine(webDir, "pic.png"), NativePng.Encode(new RgbaImage(1, 1, [255, 0, 0, 255])));
+        await File.WriteAllBytesAsync(Path.Combine(webDir, "pic.png"), PngCodec.Encode(new RgbaImage(1, 1, [255, 0, 0, 255])));
 
         await using var server = await PreviewServer.StartAsync(new PreviewServerOptions(webDir, "127.0.0.1", 0));
         Assert.True(server.Port > 0);
@@ -1039,7 +1039,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         Directory.CreateDirectory(Path.Combine(root, "assets", "textures"));
         File.WriteAllBytes(
             Path.Combine(root, "assets", "textures", "dot.png"),
-            NativePng.Encode(new RgbaImage(2, 2, new byte[16])));
+            PngCodec.Encode(new RgbaImage(2, 2, new byte[16])));
         File.WriteAllText(Path.Combine(root, "assets", "textures", "dot.png.import"), "id = \"tx00000001\"\n");
         return root;
     }

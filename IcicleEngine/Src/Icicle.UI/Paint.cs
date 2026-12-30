@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.UI.Tokens;
 
@@ -176,9 +177,6 @@ public readonly record struct UiImageInstance(
     Sides? NineSlice = null,
     (double Width, double Height)? Size = null);
 
-/// <summary>8-bit straight-alpha RGBA image pixels, row-major from the top.</summary>
-public readonly record struct RgbaImage(int Width, int Height, byte[] Data);
-
 /// <summary>Reference to another App's offscreen Window Texture.</summary>
 public readonly record struct UiWindowTextureRef(string App, string Window);
 
@@ -213,7 +211,7 @@ public sealed record UiImageSource
 
     public static UiImageSource FromPixels(RgbaImage pixels, string cacheKey)
     {
-        ArgumentNullException.ThrowIfNull(pixels.Data);
+        ArgumentNullException.ThrowIfNull(pixels);
         ArgumentException.ThrowIfNullOrEmpty(cacheKey);
         return new UiImageSource(null, null, pixels, cacheKey);
     }
@@ -774,7 +772,7 @@ public sealed class UiImageCache : IUiImageResolver, IDisposable
         var key = source.CacheKey!;
         if (!_uploads.TryGetValue(key, out var upload))
         {
-            var pixels = source.Pixels!.Value;
+            var pixels = source.Pixels!;
             var w = (uint)pixels.Width;
             var h = (uint)pixels.Height;
             var texture = _device.CreateTexture(new GpuTextureDescriptor
@@ -786,7 +784,7 @@ public sealed class UiImageCache : IUiImageResolver, IDisposable
             });
             _device.Queue.WriteTexture(
                 new GpuTexelCopyTextureInfo { Texture = texture },
-                pixels.Data,
+                pixels.Pixels,
                 new GpuTexelCopyBufferLayout { BytesPerRow = w * 4 },
                 new GpuExtent3D(w, h, 1));
             upload = new UploadEntry(texture, _frame);

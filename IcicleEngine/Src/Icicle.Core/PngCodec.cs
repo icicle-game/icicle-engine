@@ -68,7 +68,7 @@ public static class PngCodec
         ~UpdateCrc32(0xffffffffu, data);
 
     /// <summary>Decodes any standard PNG into tightly packed top-down RGBA8 bytes.</summary>
-    public static (int Width, int Height, byte[] Pixels) DecodeRgba8(ReadOnlySpan<byte> bytes, bool verifyCrc = false)
+    public static RgbaImage Decode(ReadOnlySpan<byte> bytes, bool verifyCrc = false)
     {
         if (!IsPng(bytes) || bytes.Length < 33 ||
             BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(8, 4)) != 13 ||
@@ -256,7 +256,13 @@ public static class PngCodec
             }
         }
 
-        return (imgWidth, (int)height, pixels);
+        return new RgbaImage(imgWidth, (int)height, pixels);
+    }
+
+    public static byte[] Encode(RgbaImage image, CompressionLevel compressionLevel = CompressionLevel.Optimal)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        return EncodeRgba8(image.Width, image.Height, image.Pixels, compressionLevel);
     }
 
     /// <summary>Encodes tightly packed top-down 8-bit RGBA pixels as a standard PNG without copying the full RGBA buffer.</summary>

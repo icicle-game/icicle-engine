@@ -8,6 +8,7 @@ using Icicle.Render.Extract;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
+using Icicle.Tests;
 using Icicle.Vrm;
 
 namespace Icicle.Importers.Tests;
@@ -73,7 +74,7 @@ public sealed class GltfImporterTests
         byte[] idxBytes = new byte[count * 4];
         for (int i = 0; i < count; i++)
             BinaryPrimitives.WriteUInt32LittleEndian(idxBytes.AsSpan(i * 4), (uint)i);
-        byte[] bin = TestHelpers.ConcatBytes(posBytes, normBytes, idxBytes);
+        byte[] bin = TestBytes.ConcatBytes(posBytes, normBytes, idxBytes);
         string attributes = withNormal ? """{ "POSITION": 0, "NORMAL": 1 }""" : """{ "POSITION": 0 }""";
         string indices = indexed ? ", \"indices\": 2" : "";
         string json = $$"""
@@ -236,7 +237,7 @@ public sealed class GltfImporterTests
     {
         byte[] pos = FloatsToBytes(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f);
         byte[] idx = U16ToBytes(0, 1, 9);
-        byte[] bin = TestHelpers.ConcatBytes(pos, idx);
+        byte[] bin = TestBytes.ConcatBytes(pos, idx);
         string json = $$"""
         {
           "asset": { "version": "2.0" },
@@ -266,7 +267,7 @@ public sealed class GltfImporterTests
         // Sparse VEC3 base-zero accessor of 3 vertices with vertices 1 and 2 set.
         byte[] spIdx = U16ToBytes(1, 2);
         byte[] spVal = FloatsToBytes(2f, 0f, 0f, 0f, 3f, 0f);
-        byte[] bin = TestHelpers.ConcatBytes(spIdx, spVal);
+        byte[] bin = TestBytes.ConcatBytes(spIdx, spVal);
         string json = $$"""
         {
           "asset": { "version": "2.0" },
@@ -319,7 +320,7 @@ public sealed class GltfImporterTests
         byte[] pos = FloatsToBytes(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f);
         byte[] norm = FloatsToBytes(0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f);
         byte[] uv = FloatsToBytes(0f, 0f, 1f, 0f, 0f, 1f);
-        byte[] bin = TestHelpers.ConcatBytes(pos, norm, uv, png, new byte[pngPad]);
+        byte[] bin = TestBytes.ConcatBytes(pos, norm, uv, png, new byte[pngPad]);
 
         int normOff = pos.Length;
         int uvOff = normOff + norm.Length;
@@ -378,7 +379,7 @@ public sealed class GltfImporterTests
     [InlineData("""KHR_materials_clearcoat": { "clearcoatFactor": 1 }""", false)]
     public async Task OnlyMeshesWhoseMaterialReadsTangentsGetThem(string extension, bool tangents)
     {
-        byte[] bin = TestHelpers.ConcatBytes(
+        byte[] bin = TestBytes.ConcatBytes(
             FloatsToBytes(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f), FloatsToBytes(0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f), FloatsToBytes(0f, 0f, 1f, 0f, 0f, 1f));
         string json = $$"""
         {
@@ -411,7 +412,7 @@ public sealed class GltfImporterTests
         byte[] weights1 = FloatsToBytes(0.2f, 0.1f, 0.05f, 0f,  0f, 0f, 0f, 0f,  0f, 0f, 0f, 0f);
         byte[] times = FloatsToBytes(0f, 1f);
         byte[] morphAnim = FloatsToBytes(0f, 1f);
-        byte[] bin = TestHelpers.ConcatBytes(pos, norm, morphDelta, joints0, weights0, joints1, weights1, times, morphAnim);
+        byte[] bin = TestBytes.ConcatBytes(pos, norm, morphDelta, joints0, weights0, joints1, weights1, times, morphAnim);
 
         int o = 0;
         int oPos = o; o += pos.Length;
@@ -571,7 +572,7 @@ public sealed class GltfImporterTests
     {
         byte[] pos = FloatsToBytes(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f);
         byte[] delta = FloatsToBytes(0f, 0.1f, 0f, 0f, 0f, 0f, 0f, 0f, 0f);
-        byte[] bin = TestHelpers.ConcatBytes(pos, delta);
+        byte[] bin = TestBytes.ConcatBytes(pos, delta);
         string json = $$"""
         {
           "asset": { "version": "2.0" },
@@ -758,7 +759,7 @@ public sealed class GltfImporterTests
             1f, 0f, 0f,
             1f, 1f, 0f,
             0f, 1f, 0f);
-        byte[] bin = TestHelpers.ConcatBytes(quad, fanQuad);
+        byte[] bin = TestBytes.ConcatBytes(quad, fanQuad);
         string json = $$"""
         {
           "asset": { "version": "2.0" },
@@ -873,7 +874,7 @@ public sealed class GltfImporterTests
         byte[] cubic = FloatsToBytes(
             0f, 0f, 0f,  0f, 0f, 0f,  1f, 0f, 0f,
             1f, 0f, 0f,  2f, 0f, 0f,  0f, 0f, 0f);
-        byte[] bin = TestHelpers.ConcatBytes(pos, j, w, t, cubic);
+        byte[] bin = TestBytes.ConcatBytes(pos, j, w, t, cubic);
         int oj = pos.Length, ow = oj + j.Length, ot = ow + w.Length, oc = ot + t.Length;
 
         string json = $$"""

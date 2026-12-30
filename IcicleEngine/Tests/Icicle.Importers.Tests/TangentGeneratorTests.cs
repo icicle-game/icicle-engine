@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Icicle.Tests;
 
 namespace Icicle.Importers.Tests;
 
@@ -221,7 +222,7 @@ public sealed class TangentGeneratorTests
         Array.Copy(dome.Normals, norm, dome.Normals.Length);
         Array.Copy(dome.Uvs, uv, dome.Uvs.Length);
 
-        var next = TestHelpers.CreateRng(7);
+        var next = TestBytes.CreateRng(7);
         int[] donorCorner = new int[extra];
         for (int i = 0; i < extra; i++)
         {

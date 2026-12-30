@@ -369,7 +369,7 @@ public sealed class BenchAndStressTests : IDisposable
             "--frames", "21", "--out", _tempRoot, .. shots]);
         Assert.True(code == 0, stdout + stderr);
 
-        byte[] Frame(int i) => NativePng.Decode(File.ReadAllBytes(Path.Combine(_tempRoot, $"frame{i}.png"))).Data;
+        byte[] Frame(int i) => PngCodec.Decode(File.ReadAllBytes(Path.Combine(_tempRoot, $"frame{i}.png")), verifyCrc: true).Pixels;
         var previous = Frame(13);
         for (int frame = 14; frame <= 21; frame++)
         {
@@ -468,7 +468,7 @@ public sealed class BenchAndStressTests : IDisposable
         if (code != 0)
             Assert.Fail($"{stdout}{stderr}\nFrame 7 before render.pick, PNG base64: " +
                 (File.Exists(pickShot) ? Convert.ToBase64String(File.ReadAllBytes(pickShot)) : "not written"));
-        byte[] Image(string name) => NativePng.Decode(File.ReadAllBytes(Path.Combine(_tempRoot, name + ".png"))).Data;
+        byte[] Image(string name) => PngCodec.Decode(File.ReadAllBytes(Path.Combine(_tempRoot, name + ".png")), verifyCrc: true).Pixels;
         static int Colors(byte[] data)
         {
             var colors = new HashSet<int>();

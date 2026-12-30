@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
@@ -34,7 +35,7 @@ public sealed class RenderGpuTests
         public Func<string, RgbaImage, Task> WriteImageAsync => (path, image) =>
         {
             Images[path] = image;
-            PngBytes[path] = PngEncoder.Encode(image);
+            PngBytes[path] = PngCodec.Encode(image, CompressionLevel.Fastest);
             return Task.CompletedTask;
         };
     }

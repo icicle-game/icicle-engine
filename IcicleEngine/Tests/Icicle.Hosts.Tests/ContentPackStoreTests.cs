@@ -591,7 +591,7 @@ public sealed class ContentPackStoreTests : IDisposable
         Assert.Equal(1, Volatile.Read(ref destroyed));
 
         // 6. AssetMounts.CreateNativeFiles returns RootFs directly (no shallow pass-through).
-        Assert.IsType<Icicle.IO.RootFs>(AssetMounts.CreateNativeFiles(bakedProj));
+        Assert.IsType<Icicle.Host.Native.RootFs>(AssetMounts.CreateNativeFiles(bakedProj));
 
         // 7. An explicit Baked = true wins over an AssetsDir passed with it.
         IHostFiles? overrideFiles = null;

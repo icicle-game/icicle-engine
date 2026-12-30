@@ -16,7 +16,6 @@ using Icicle.Render.Pools;
 using Icicle.Text;
 using Icicle.Text.Fonts;
 using Icicle.UI;
-using ImporterPng = Icicle.Importers.PngCodec;
 
 namespace Icicle.Cli.Bench;
 
@@ -893,8 +892,8 @@ public static partial class MicroBenchmarkRegistry
             itemsPerSample: pixelCount,
             step: _ =>
             {
-                var encoded = ImporterPng.EncodeRgba8(size, size, rgba);
-                var decoded = ImporterPng.Decode(encoded);
+                var encoded = PngCodec.EncodeRgba8(size, size, rgba);
+                var decoded = PngCodec.Decode(encoded);
                 var mips = MipmapGenerator.GeneratePackedMipChain(decoded.Pixels, decoded.Width, decoded.Height, size, size);
                 pngBytes = encoded.Length;
                 mipBytes = mips.Length;

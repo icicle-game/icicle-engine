@@ -293,7 +293,7 @@ public sealed class ExamplesAndTemplatesTests
             {
                 var to = Path.Combine(copy, Path.GetRelativePath(codeDir, file));
                 Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-                File.WriteAllLines(to, File.ReadLines(file).Where(static line => !Icicle.IO.GameCompileSettings.ImplicitUsings.Any(ns => line == $"using {ns};")));
+                File.WriteAllLines(to, File.ReadLines(file).Where(static line => !Icicle.Host.Native.GameCompileSettings.ImplicitUsings.Any(ns => line == $"using {ns};")));
             }
             var source = new GameSource(copy, Path.Combine(copy, "Game.cs"));
             using var revision = RoslynGameLoader.Load(source);

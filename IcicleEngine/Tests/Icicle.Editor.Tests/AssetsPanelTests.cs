@@ -104,7 +104,7 @@ internal static class CorePanelTestHarness
     {
         private static readonly Lazy<Dictionary<string, (JsonObject Params, JsonObject Result, InspectionEffect Effect)>> Declared = new(static () =>
         {
-            return App.Assemble([InspectionPlugin.Instance, Icicle.Render.Extract.RenderPlugins.Default, UiPlugin.Plugin, DevConsolePlugin.Instance]).Registry
+            return App.Assemble([InspectionPlugin.Instance, .. RealAppRig.EngineModules, UiPlugin.Plugin, DevConsolePlugin.Instance]).Registry
                 .GetEntries(InspectionMethodDefinition.Kind)
                 .Select(static e => (e.Id, e.Value.ParamsSchema, e.Value.ResultSchema, e.Value.Effect))
                 .Concat(Host(static (_, _) => null).Select(static m => (m.Id, m.ParamsSchema, m.ResultSchema, m.Effect)))
@@ -523,7 +523,7 @@ public sealed class AssetsPanelTests
         Assert.NotNull(img);
         Assert.Equal(2, img!.Pixels.Width);
         Assert.Equal(2, img.Pixels.Height);
-        Assert.Equal(255, img.Pixels.Data[0]);
+        Assert.Equal(255, img.Pixels.Pixels[0]);
         Assert.Equal(2, drawn);
 
         rig.Files.SetText("assets/mat.material", Wood + "\n");
@@ -605,7 +605,7 @@ public sealed class AssetsPanelTests
         var first = thumbs.Get("icicle.material", "assets/mat.material");
         Assert.NotNull(first);
         Assert.Same(rendered[0], first!.Texture);
-        Assert.Empty(first.Pixels.Data);
+        Assert.Empty(first.Pixels.Pixels);
         var asked = Assert.Single(rig.Sent("render.thumbnail"));
         Assert.True(asked["skipPng"]?.GetValue<bool>());
         Assert.False(asked["file"]?.GetValue<bool>());
@@ -654,7 +654,7 @@ public sealed class AssetsPanelTests
         Assert.NotNull(img);
         Assert.Null(img!.Texture);
         Assert.Equal(2, img.Pixels.Width);
-        Assert.Equal(10, img.Pixels.Data[0]);
+        Assert.Equal(10, img.Pixels.Pixels[0]);
         var requests = rig.Sent("render.thumbnail");
         Assert.Equal(2, requests.Count);
         Assert.True(requests[0]["skipPng"]?.GetValue<bool>());

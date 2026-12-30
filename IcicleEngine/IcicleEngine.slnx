@@ -16,11 +16,9 @@
     <Project Path="Src/Icicle.Physics.Jolt/Icicle.Physics.Jolt.csproj" />
     <Project Path="Src/Icicle.Importers/Icicle.Importers.csproj" />
     <Project Path="Src/Icicle.WebGpu.Native/Icicle.WebGpu.Native.csproj" />
-    <Project Path="Src/Icicle.IO/Icicle.IO.csproj" />
     <Project Path="Src/Icicle.Host.Native/Icicle.Host.Native.csproj" />
     <Project Path="Src/Icicle.Host.Desktop/Icicle.Host.Desktop.csproj" />
     <Project Path="Src/Icicle.Host.Browser/Icicle.Host.Browser.csproj" />
-    <Project Path="Src/Icicle.Mcp/Icicle.Mcp.csproj" />
     <Project Path="Src/Icicle.Cli/Icicle.Cli.csproj" />
   </Folder>
   <Folder Name="/Tests/">

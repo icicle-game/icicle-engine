@@ -1,7 +1,6 @@
 using System.Xml;
 using System.Xml.Linq;
 using Icicle.Core;
-using Icicle.IO;
 
 namespace Icicle.Host.Native;
 

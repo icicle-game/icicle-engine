@@ -75,7 +75,7 @@ public static class ImageImporter
         defaults: BuildDefaults());
 
     /// <summary>Decodes PNG or JPEG bytes detected by container signature.</summary>
-    public static DecodedImage DecodeImage(string name, ReadOnlySpan<byte> bytes)
+    public static RgbaImage DecodeImage(string name, ReadOnlySpan<byte> bytes)
     {
         try
         {
@@ -96,7 +96,7 @@ public static class ImageImporter
     /// go to <paramref name="emitTile"/> if given, under chunk ids that begin with <paramref name="tiles"/>.
     /// </summary>
     public static byte[] BakeTexture(
-        DecodedImage image,
+        RgbaImage image,
         TextureColorSpace colorSpace,
         TextureUsage usage,
         SamplerKind sampler,
@@ -164,7 +164,7 @@ public static class ImageImporter
     /// one whose texels are to be seen one by one.
     /// </summary>
     private static GpuTextureFormat ResolveCompressionFormat(
-        string? compression, DecodedImage image, TextureColorSpace colorSpace, TextureUsage usage, SamplerKind sampler)
+        string? compression, RgbaImage image, TextureColorSpace colorSpace, TextureUsage usage, SamplerKind sampler)
     {
         bool srgb = colorSpace == TextureColorSpace.Srgb;
         var (width, height) = MipmapGenerator.ChooseSize(image.Width, image.Height);
@@ -203,7 +203,7 @@ public static class ImageImporter
         float pixelsPerUnit = ImporterSettings.PixelsPerUnit(ctx);
 
         byte[] sourceBytes = await ctx.ReadAsync(ctx.Path).ConfigureAwait(false);
-        DecodedImage image = DecodeImage(ctx.Path, sourceBytes);
+        RgbaImage image = DecodeImage(ctx.Path, sourceBytes);
         int width = image.Width;
         int height = image.Height;
 
@@ -250,7 +250,7 @@ public static class ImageImporter
                 (int, int, int, int)? sliceNine = ImporterSettings.NineSlice(slice);
 
                 assets[assetName] = BakeTexture(
-                    new DecodedImage(w, h, cropped),
+                    new RgbaImage(w, h, cropped),
                     colorSpace,
                     TextureUsage.Atlas,
                     s.StringOrNull("sampler") is null ? SamplerKind.LinearClamp : sampler,

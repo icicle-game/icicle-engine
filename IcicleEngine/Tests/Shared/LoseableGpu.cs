@@ -1,3 +1,4 @@
+using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Render;
 
@@ -270,7 +271,7 @@ internal sealed class LoseableGpuHost(IGpu gpu) : IRenderHost, IDisposable
     public int CoreBudget => 2;
     public IGpu? Gpu => null;
     public string GpuBackend => "vulkan-llvmpipe";
-    public Dictionary<string, Icicle.Render.Extract.RgbaImage> Images { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, RgbaImage> Images { get; } = new(StringComparer.Ordinal);
     public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets { get; init; }
     public Func<Task<IGpuDevice>> SharedDeviceFactory => async () =>
     {
@@ -279,7 +280,7 @@ internal sealed class LoseableGpuHost(IGpu gpu) : IRenderHost, IDisposable
         CurrentDevice = new LoseableDevice(session.Device);
         return CurrentDevice;
     };
-    public Func<string, Icicle.Render.Extract.RgbaImage, Task> WriteImageAsync => (path, image) =>
+    public Func<string, RgbaImage, Task> WriteImageAsync => (path, image) =>
     {
         Images[path] = image;
         return Task.CompletedTask;

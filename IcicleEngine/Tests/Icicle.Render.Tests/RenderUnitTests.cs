@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -755,14 +756,14 @@ public sealed class RenderUnitTests
     public void PngEncoderProducesValidHeaderChunksAndHelpers()
     {
         var img = new RgbaImage(2, 2, [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 128, 128, 128, 128]);
-        var png = PngEncoder.Encode(img);
+        var png = PngCodec.Encode(img, CompressionLevel.Fastest);
         Assert.Equal(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }, png[..8]);
         Assert.Equal("IHDR"u8.ToArray(), png[12..16]);
         Assert.Equal(2u, BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(16, 4)));
         Assert.Equal(2u, BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(20, 4)));
         Assert.Equal("IEND"u8.ToArray(), png[^8..^4]);
 
-        var straight = PngEncoder.StraightAlpha([64, 32, 16, 128]);
+        var straight = RgbaImages.StraightAlpha([64, 32, 16, 128]);
         Assert.InRange(straight[0], 126, 129);
         Assert.Equal(128, straight[3]);
 

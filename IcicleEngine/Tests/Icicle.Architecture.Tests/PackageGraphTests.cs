@@ -23,17 +23,14 @@ public sealed class PackageGraphTests
         ["Icicle.Physics.Jolt"] = ["Icicle.Core", "Icicle.Physics"],
         ["Icicle.Importers"] = ["Icicle.Core", "Icicle.Animation", "Icicle.Render"],
         ["Icicle.WebGpu.Native"] = ["Icicle.Gpu"],
-        ["Icicle.IO"] = ["Icicle.Core"],
-        ["Icicle.Host.Native"] = ["Icicle.Core", "Icicle.Generators", "Icicle.IO", "Icicle.Gpu", "Icicle.Render", "Icicle.WebGpu.Native"],
+        ["Icicle.Host.Native"] = ["Icicle.Core", "Icicle.Generators", "Icicle.Gpu", "Icicle.Render", "Icicle.WebGpu.Native"],
         ["Icicle.Host.Desktop"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Host.Native", "Icicle.Render", "Icicle.Text", "Icicle.WebGpu.Native"],
         ["Icicle.Host.Browser"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Text"],
-        ["Icicle.Mcp"] = ["Icicle.Core", "Icicle.Host.Native"],
         ["Icicle.Cli"] =
         [
             "Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Animation", "Icicle.Particles", "Icicle.Vrm", "Icicle.Audio",
             "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.Importers", "Icicle.Text",
-            "Icicle.UI", "Icicle.Editor", "Icicle.IO", "Icicle.Host.Native", "Icicle.Host.Desktop",
-            "Icicle.Mcp",
+            "Icicle.UI", "Icicle.Editor", "Icicle.Host.Native", "Icicle.Host.Desktop",
         ],
         ["Icicle.WebRunner"] =
         [
@@ -272,10 +269,8 @@ public sealed class PackageGraphTests
     [InlineData("Icicle.Physics.Jolt")]
     [InlineData("Icicle.Importers")]
     [InlineData("Icicle.WebGpu.Native")]
-    [InlineData("Icicle.IO")]
     [InlineData("Icicle.Host.Desktop")]
     [InlineData("Icicle.Host.Browser")]
-    [InlineData("Icicle.Mcp")]
     public void CoreAndEnginePackagesHaveZeroThirdPartyPackageDependencies(string project)
     {
         var csproj = Path.Combine(FindRepoRoot(), "Src", project, $"{project}.csproj");

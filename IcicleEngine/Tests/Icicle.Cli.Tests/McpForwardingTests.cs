@@ -1,8 +1,8 @@
 using System.Text.Json.Nodes;
+using Icicle.Cli.Mcp;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Host.Native;
-using Icicle.Mcp;
 
 namespace Icicle.Cli.Tests;
 

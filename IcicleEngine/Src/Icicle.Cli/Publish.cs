@@ -5,7 +5,6 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Host.Native;
-using Icicle.IO;
 using Icicle.Native;
 
 namespace Icicle.Cli;
@@ -130,7 +129,6 @@ public static partial class Publish
         "Icicle.Gpu",
         "Icicle.Text",
         "Icicle.Render",
-        "Icicle.IO",
         "Icicle.WebGpu.Native",
         "Icicle.Host.Native",
         "Icicle.Host.Desktop",
@@ -431,9 +429,7 @@ public static partial class Publish
         "Icicle.Host.Browser.dll",
         "Icicle.Host.Desktop.dll",
         "Icicle.Host.Native.dll",
-        "Icicle.IO.dll",
         "Icicle.Importers.dll",
-        "Icicle.Mcp.dll",
         "Icicle.Particles.dll",
         "Icicle.Physics.Jolt.dll",
         "Icicle.Physics.dll",
@@ -444,7 +440,6 @@ public static partial class Publish
         "Icicle.Vrm.dll",
         "Icicle.WebGpu.Native.dll",
         "Icicle.WebRunner.dll",
-        "icicle-mcp.dll",
         "icicle.dll",
     };
 

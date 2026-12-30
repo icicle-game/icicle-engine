@@ -209,7 +209,7 @@ public static class ThumbnailStudio
             if (!readBack)
                 return new ThumbnailDrawResult(null, target, size, size);
             var raw = await CaptureService.ReadBackAsync(app, state, target).ConfigureAwait(false);
-            return new ThumbnailDrawResult(new RgbaImage(size, size, PngEncoder.StraightAlpha(raw)), target, size, size);
+            return new ThumbnailDrawResult(new RgbaImage(size, size, RgbaImages.StraightAlpha(raw)), target, size, size);
         }
         catch
         {

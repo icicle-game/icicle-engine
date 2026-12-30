@@ -1,5 +1,5 @@
 using System.Text.Json.Nodes;
-using Icicle.IO;
+using Icicle.Core;
 
 namespace Icicle.Host.Native;
 
@@ -86,7 +86,7 @@ public static class GoldenCompare
             var delta = 0;
             for (var c = 0; c < 4; c++)
             {
-                var d = Math.Abs(actual.Data[i + c] - expected.Data[i + c]);
+                var d = Math.Abs(actual.Pixels[i + c] - expected.Pixels[i + c]);
                 if (d > delta) delta = d;
             }
             var norm = delta / 255.0;
@@ -101,7 +101,7 @@ public static class GoldenCompare
             }
             else
             {
-                var lum = 0.299 * actual.Data[i] + 0.587 * actual.Data[i + 1] + 0.114 * actual.Data[i + 2];
+                var lum = 0.299 * actual.Pixels[i] + 0.587 * actual.Pixels[i + 1] + 0.114 * actual.Pixels[i + 2];
                 var faded = (byte)Math.Clamp(Math.Round(255.0 - (255.0 - lum) * 0.3), 0.0, 255.0);
                 diff[i] = faded;
                 diff[i + 1] = faded;
@@ -135,7 +135,7 @@ public static class GoldenCompare
 
         if (shouldUpdate)
         {
-            await AtomicFile.WriteWholeAsync(goldenPath, NativePng.Encode(actual), cancellationToken).ConfigureAwait(false);
+            await AtomicFile.WriteWholeAsync(goldenPath, PngCodec.Encode(actual), cancellationToken).ConfigureAwait(false);
             return new GoldenResult(GoldenStatus.Updated, 0.0, 0.0);
         }
 
@@ -152,18 +152,18 @@ public static class GoldenCompare
         if (bytes is null)
         {
             var actualPath = Beside(goldenPath, "actual");
-            await AtomicFile.WriteWholeAsync(actualPath, NativePng.Encode(actual), cancellationToken).ConfigureAwait(false);
+            await AtomicFile.WriteWholeAsync(actualPath, PngCodec.Encode(actual), cancellationToken).ConfigureAwait(false);
             return new GoldenResult(GoldenStatus.Missing, 1.0, 1.0, ActualPath: actualPath);
         }
 
-        var outcome = cmp(actual, NativePng.Decode(bytes), tol);
+        var outcome = cmp(actual, PngCodec.Decode(bytes, verifyCrc: true), tol);
         if (outcome.Match)
             return new GoldenResult(GoldenStatus.Match, outcome.DiffRatio, outcome.MaxDelta);
 
         var mismatchActual = Beside(goldenPath, "actual");
         var diffPath = Beside(goldenPath, "diff");
-        await AtomicFile.WriteWholeAsync(mismatchActual, NativePng.Encode(actual), cancellationToken).ConfigureAwait(false);
-        await AtomicFile.WriteWholeAsync(diffPath, NativePng.Encode(outcome.Diff), cancellationToken).ConfigureAwait(false);
+        await AtomicFile.WriteWholeAsync(mismatchActual, PngCodec.Encode(actual), cancellationToken).ConfigureAwait(false);
+        await AtomicFile.WriteWholeAsync(diffPath, PngCodec.Encode(outcome.Diff), cancellationToken).ConfigureAwait(false);
         return new GoldenResult(GoldenStatus.Mismatch, outcome.DiffRatio, outcome.MaxDelta, mismatchActual, diffPath);
     }
 

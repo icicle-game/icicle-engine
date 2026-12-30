@@ -7,7 +7,7 @@ using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Host.Native;
 
-namespace Icicle.Mcp;
+namespace Icicle.Cli.Mcp;
 
 /// <summary>Options for constructing an <see cref="McpServer"/> over an existing <see cref="ProtocolClient"/>.</summary>
 public sealed record McpServerOptions

@@ -6,7 +6,6 @@ using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Host.Desktop;
 using Icicle.Host.Native;
-using Icicle.IO;
 
 namespace Icicle.Hosts.Tests;
 

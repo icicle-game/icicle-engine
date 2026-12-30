@@ -13,7 +13,7 @@ public interface IRenderHost : IHost
     Func<Task<IGpuDevice>>? SharedDeviceFactory => null;
     string GpuBackend => "native";
     IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets => null;
-    /// <summary>Optional custom PNG/image writer; falls back to <see cref="IHost.Files"/> with <see cref="PngEncoder"/>.</summary>
+    /// <summary>Optional custom PNG/image writer; falls back to <see cref="IHost.Files"/> with <see cref="PngCodec"/>.</summary>
     Func<string, RgbaImage, Task>? WriteImageAsync => null;
     Func<string, Task<HostFontFile?>>? FallbackFontAsync => null;
     INativeUpscaler? Upscaler => null;

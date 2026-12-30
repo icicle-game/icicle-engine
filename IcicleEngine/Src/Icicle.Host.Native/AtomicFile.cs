@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace Icicle.IO;
+namespace Icicle.Host.Native;
 
 /// <summary>Atomic whole-file writes using sibling temporary files renamed into place.</summary>
 public static partial class AtomicFile

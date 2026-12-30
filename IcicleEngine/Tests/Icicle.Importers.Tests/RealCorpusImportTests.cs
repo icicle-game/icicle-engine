@@ -5,6 +5,7 @@ using Icicle.Core;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
+using Icicle.Tests;
 using Icicle.Vrm;
 
 namespace Icicle.Importers.Tests;
@@ -24,7 +25,7 @@ public sealed class RealCorpusImportTests
 
     private static TheoryData<string> ProjectFiles(string pattern)
     {
-        string root = TestHelpers.FindRepoRoot();
+        string root = TestBytes.FindRepoRoot();
         return new TheoryData<string>(new[] { "Templates", "Examples" }
             .SelectMany(top => Directory.EnumerateFiles(Path.Combine(root, top), pattern, SearchOption.AllDirectories))
             .Select(file => Path.GetRelativePath(root, file).Replace('\\', '/'))
@@ -33,7 +34,7 @@ public sealed class RealCorpusImportTests
 
     public static TheoryData<string> ExtraRepoGlbFiles()
     {
-        string root = TestHelpers.FindRepoRoot();
+        string root = TestBytes.FindRepoRoot();
         var data = new TheoryData<string>();
         string refGlb = "Tests/Icicle.Importers.Tests/Fixtures/mikktspace-reference.glb";
         if (File.Exists(Path.Combine(root, refGlb)))
@@ -43,7 +44,7 @@ public sealed class RealCorpusImportTests
 
     private static Task<byte[]> ReadRepoFileAsync(string relativePath)
     {
-        string full = Path.Combine(TestHelpers.FindRepoRoot(), relativePath.Replace('/', Path.DirectorySeparatorChar));
+        string full = Path.Combine(TestBytes.FindRepoRoot(), relativePath.Replace('/', Path.DirectorySeparatorChar));
         if (!File.Exists(full))
             return Task.FromException<byte[]>(new NotFoundError($"No file \"{relativePath}\"."));
         return File.ReadAllBytesAsync(full);

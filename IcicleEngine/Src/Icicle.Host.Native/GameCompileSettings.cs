@@ -1,4 +1,4 @@
-namespace Icicle.IO;
+namespace Icicle.Host.Native;
 
 /// <summary>
 /// The C# settings a Game compiles with: the dev loader, a published build and the <c>.csproj</c> of a new Project all take

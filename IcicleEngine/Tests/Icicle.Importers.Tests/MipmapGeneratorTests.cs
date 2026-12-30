@@ -1,3 +1,6 @@
+using Icicle.Core;
+using Icicle.Tests;
+
 namespace Icicle.Importers.Tests;
 
 public sealed class MipmapGeneratorTests
@@ -15,10 +18,10 @@ public sealed class MipmapGeneratorTests
     public void GeneratesWrapMipChainMatchingGoldenDigests(
         int width, int height, int colorType, bool nearest, bool srgb, int side, string expectedDigest)
     {
-        byte[] png = TestHelpers.BuildSyntheticPng(width, height, depth: 8, colorType: colorType);
-        DecodedImage img = PngCodec.Decode(png);
+        byte[] png = TestBytes.BuildSyntheticPng(width, height, depth: 8, colorType: colorType);
+        RgbaImage img = PngCodec.Decode(png);
         byte[][] levels = MipmapGenerator.GenerateMipChain(img.Pixels, img.Width, img.Height, side, side, nearest, srgb);
-        Assert.Equal(expectedDigest, TestHelpers.Sha256Prefix(levels));
+        Assert.Equal(expectedDigest, TestBytes.Sha256Prefix(levels));
     }
 
     [Fact]
@@ -57,7 +60,7 @@ public sealed class MipmapGeneratorTests
 
         // Packed chain concatenates all levels.
         byte[] packed = MipmapGenerator.GeneratePackedMipChain(checker, 2, 2, 2, 2, nearest: false, srgb: true);
-        Assert.Equal(TestHelpers.ConcatBytes(srgbMips[0], srgbMips[1]), packed);
+        Assert.Equal(TestBytes.ConcatBytes(srgbMips[0], srgbMips[1]), packed);
     }
 
     [Fact]

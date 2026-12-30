@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using Icicle.Core;
+using Icicle.Tests;
 
 namespace Icicle.Importers.Tests;
 
@@ -6,7 +8,7 @@ public sealed class JpegCodecTests
 {
     private static byte[] ReadFixture(string name)
     {
-        string path = Path.Combine(TestHelpers.FindRepoRoot(), "Tests", "Icicle.Importers.Tests", "Fixtures", "Jpeg", $"{name}.jpg");
+        string path = Path.Combine(TestBytes.FindRepoRoot(), "Tests", "Icicle.Importers.Tests", "Fixtures", "Jpeg", $"{name}.jpg");
         return File.ReadAllBytes(path);
     }
 
@@ -27,7 +29,7 @@ public sealed class JpegCodecTests
     {
         byte[] outBytes = (byte[])jpeg.Clone();
         for (int i = 0; i < factors.Length; i++)
-            outBytes = TestHelpers.PatchFirst(outBytes, [0xff, 0xc0], 11 + i * 3, [factors[i]]);
+            outBytes = TestBytes.PatchFirst(outBytes, [0xff, 0xc0], 11 + i * 3, [factors[i]]);
         return outBytes;
     }
 
@@ -133,8 +135,8 @@ public sealed class JpegCodecTests
     {
         byte[] bytes = ReadFixture(name);
         Assert.True(JpegCodec.IsJpeg(bytes));
-        DecodedImage img = JpegCodec.Decode(bytes);
-        Assert.Equal((name, width, height, expectedDigest), (name, img.Width, img.Height, TestHelpers.Sha256Prefix(img.Pixels)));
+        RgbaImage img = JpegCodec.Decode(bytes);
+        Assert.Equal((name, width, height, expectedDigest), (name, img.Width, img.Height, TestBytes.Sha256Prefix(img.Pixels)));
     }
 
     [Fact]
@@ -149,27 +151,27 @@ public sealed class JpegCodecTests
         byte[] f420 = ReadFixture("420");
         byte[] gray = ReadFixture("gray");
 
-        Assert.Equal("496f6cda4a92f62d", TestHelpers.Sha256Prefix(JpegCodec.Decode(Resample(f64_420, 0x41, 0x11, 0x11)).Pixels));
-        Assert.Equal("644d2c61332c25e5", TestHelpers.Sha256Prefix(JpegCodec.Decode(Resample(f64_420, 0x14, 0x11, 0x11)).Pixels));
-        Assert.Equal("662a96f6e4874880", TestHelpers.Sha256Prefix(JpegCodec.Decode(Resample(f64_422, 0x12, 0x11, 0x11)).Pixels));
-        Assert.Equal("e8d2342ed81e08f7", TestHelpers.Sha256Prefix(JpegCodec.Decode(Resample(f64_422, 0x11, 0x21, 0x11)).Pixels));
-        Assert.Equal("ae35149581b94765", TestHelpers.Sha256Prefix(JpegCodec.Decode(Resample(f24x48, 0x13, 0x12, 0x11)).Pixels));
+        Assert.Equal("496f6cda4a92f62d", TestBytes.Sha256Prefix(JpegCodec.Decode(Resample(f64_420, 0x41, 0x11, 0x11)).Pixels));
+        Assert.Equal("644d2c61332c25e5", TestBytes.Sha256Prefix(JpegCodec.Decode(Resample(f64_420, 0x14, 0x11, 0x11)).Pixels));
+        Assert.Equal("662a96f6e4874880", TestBytes.Sha256Prefix(JpegCodec.Decode(Resample(f64_422, 0x12, 0x11, 0x11)).Pixels));
+        Assert.Equal("e8d2342ed81e08f7", TestBytes.Sha256Prefix(JpegCodec.Decode(Resample(f64_422, 0x11, 0x21, 0x11)).Pixels));
+        Assert.Equal("ae35149581b94765", TestBytes.Sha256Prefix(JpegCodec.Decode(Resample(f24x48, 0x13, 0x12, 0x11)).Pixels));
 
-        byte[] ycck = TestHelpers.PatchFirst(cmyk, "Adobe"u8, 11, [2]);
-        Assert.Equal("3038322d3b21f94d", TestHelpers.Sha256Prefix(JpegCodec.Decode(ycck).Pixels));
+        byte[] ycck = TestBytes.PatchFirst(cmyk, "Adobe"u8, 11, [2]);
+        Assert.Equal("3038322d3b21f94d", TestBytes.Sha256Prefix(JpegCodec.Decode(ycck).Pixels));
 
         byte[] adobeTransform0 = [0xff, 0xd8, 0xff, 0xee, 0, 14, (byte)'A', (byte)'d', (byte)'o', (byte)'b', (byte)'e', 0, 100, 0, 0, 0, 0, 0];
         // JFIF overrides Adobe transform=0 -> still YCbCr.
-        byte[] adobeWithJfif = TestHelpers.ConcatBytes(adobeTransform0, f444[2..]);
-        Assert.Equal("796e4446a8f0cf06", TestHelpers.Sha256Prefix(JpegCodec.Decode(adobeWithJfif).Pixels));
+        byte[] adobeWithJfif = TestBytes.ConcatBytes(adobeTransform0, f444[2..]);
+        Assert.Equal("796e4446a8f0cf06", TestBytes.Sha256Prefix(JpegCodec.Decode(adobeWithJfif).Pixels));
 
         // Without JFIF, Adobe transform=0 -> RGB.
         (_, int app0End) = FindSegment(f444Prog, 0xe0);
-        byte[] adobeRgb = TestHelpers.ConcatBytes(adobeTransform0, f444Prog[app0End..]);
-        Assert.Equal("67147f382cdab27d", TestHelpers.Sha256Prefix(JpegCodec.Decode(adobeRgb).Pixels));
+        byte[] adobeRgb = TestBytes.ConcatBytes(adobeTransform0, f444Prog[app0End..]);
+        Assert.Equal("67147f382cdab27d", TestBytes.Sha256Prefix(JpegCodec.Decode(adobeRgb).Pixels));
 
         // Without JFIF or Adobe, component IDs 'R', 'G', 'B' -> RGB (same pixels as adobeRgb).
-        byte[] bareRgb = TestHelpers.ConcatBytes([0xff, 0xd8], f444Prog[app0End..]);
+        byte[] bareRgb = TestBytes.ConcatBytes([0xff, 0xd8], f444Prog[app0End..]);
         byte[] rgbIds = [(byte)'R', (byte)'G', (byte)'B'];
         for (int at = 2; at + 4 < bareRgb.Length; at++)
         {
@@ -184,7 +186,7 @@ public sealed class JpegCodecTests
             for (int c = 0; c < n; c++)
                 bareRgb[list + c * step] = rgbIds[bareRgb[list + c * step] - 1];
         }
-        Assert.Equal("67147f382cdab27d", TestHelpers.Sha256Prefix(JpegCodec.Decode(bareRgb).Pixels));
+        Assert.Equal("67147f382cdab27d", TestBytes.Sha256Prefix(JpegCodec.Decode(bareRgb).Pixels));
 
         // 16-bit quantization table.
         (int dqtStart, _) = FindSegment(f420, 0xdb);
@@ -195,15 +197,15 @@ public sealed class JpegCodecTests
             wide[i * 2] = (byte)(v >> 4);
             wide[i * 2 + 1] = (byte)((v * 16) & 0xff);
         }
-        byte[] wideJpeg = TestHelpers.ConcatBytes(f420[..dqtStart], [0xff, 0xdb, 0, 131, 0x10], wide, f420[(dqtStart + 69)..]);
-        Assert.Equal("67a6c88b0287f8e8", TestHelpers.Sha256Prefix(JpegCodec.Decode(wideJpeg).Pixels));
+        byte[] wideJpeg = TestBytes.ConcatBytes(f420[..dqtStart], [0xff, 0xdb, 0, 131, 0x10], wide, f420[(dqtStart + 69)..]);
+        Assert.Equal("67a6c88b0287f8e8", TestBytes.Sha256Prefix(JpegCodec.Decode(wideJpeg).Pixels));
 
         // Separate scan per component.
         (int sof, int afterSof) = FindSegment(gray, 0xc0);
         (int sos, int afterSos) = FindSegment(gray, 0xda);
         byte[] sizePart = gray[(sof + 4)..(sof + 9)];
         byte[] scanData = gray[afterSos..^2];
-        byte[] multiScan = TestHelpers.ConcatBytes(
+        byte[] multiScan = TestBytes.ConcatBytes(
             gray[..sof],
             [0xff, 0xc0, 0, 17], sizePart, [3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0],
             gray[afterSof..sos],
@@ -211,14 +213,14 @@ public sealed class JpegCodecTests
             [0xff, 0xda, 0, 8, 1, 2, 0, 0, 63, 0], scanData,
             [0xff, 0xda, 0, 8, 1, 3, 0, 0, 63, 0], scanData,
             [0xff, 0xd9]);
-        Assert.Equal("400b35da2cc5d97f", TestHelpers.Sha256Prefix(JpegCodec.Decode(multiScan).Pixels));
+        Assert.Equal("400b35da2cc5d97f", TestBytes.Sha256Prefix(JpegCodec.Decode(multiScan).Pixels));
 
         // Marker 0xff fill bytes.
-        byte[] filled = TestHelpers.ConcatBytes([0xff, 0xd8, 0xff, 0xff, 0xff], f444[2..]);
-        Assert.Equal("796e4446a8f0cf06", TestHelpers.Sha256Prefix(JpegCodec.Decode(filled).Pixels));
+        byte[] filled = TestBytes.ConcatBytes([0xff, 0xd8, 0xff, 0xff, 0xff], f444[2..]);
+        Assert.Equal("796e4446a8f0cf06", TestBytes.Sha256Prefix(JpegCodec.Decode(filled).Pixels));
 
         // 99 skipping scans on a small 256x256 JPEG is allowed (total 100 scans including DC scan).
-        DecodedImage smallManyScans = JpegCodec.Decode(SkippingScans(256, 99));
+        RgbaImage smallManyScans = JpegCodec.Decode(SkippingScans(256, 99));
         Assert.Equal(256, smallManyScans.Width);
         Assert.Equal(128, smallManyScans.Pixels[0]);
     }
@@ -283,13 +285,13 @@ public sealed class JpegCodecTests
     {
         byte[][] seeds =
         [
-            TestHelpers.BuildSyntheticPng(37, 29, 8, 6),
-            TestHelpers.BuildSyntheticPng(37, 29, 8, 3, interlace: 1, palette: TestHelpers.BuildPalette(256)),
+            TestBytes.BuildSyntheticPng(37, 29, 8, 6),
+            TestBytes.BuildSyntheticPng(37, 29, 8, 3, interlace: 1, palette: TestBytes.BuildPalette(256)),
             ReadFixture("420"),
             ReadFixture("420-progressive-restarts"),
             ReadFixture("cmyk"),
         ];
-        var next = TestHelpers.CreateRng(792);
+        var next = TestBytes.CreateRng(792);
         int failed = 0;
         foreach (byte[] seed in seeds)
         {
@@ -302,7 +304,7 @@ public sealed class JpegCodecTests
 
                 try
                 {
-                    DecodedImage img = PngCodec.IsPng(mutated) ? PngCodec.Decode(mutated) : JpegCodec.Decode(mutated);
+                    RgbaImage img = PngCodec.IsPng(mutated) ? PngCodec.Decode(mutated) : JpegCodec.Decode(mutated);
                     Assert.Equal(img.Width * img.Height * 4, img.Pixels.Length);
                 }
                 catch (InvalidDataException)

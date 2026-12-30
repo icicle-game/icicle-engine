@@ -1,5 +1,5 @@
 using System.Runtime.InteropServices;
-using Icicle.IO;
+using Icicle.Host.Native;
 
 namespace Icicle.Hosts.Tests;
 

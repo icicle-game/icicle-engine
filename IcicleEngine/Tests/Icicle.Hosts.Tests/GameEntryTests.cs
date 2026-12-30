@@ -1,6 +1,5 @@
 using Icicle.Core;
 using Icicle.Host.Native;
-using Icicle.IO;
 
 namespace Icicle.Hosts.Tests;
 

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
+using Icicle.Tests;
 
 namespace Icicle.Importers.Tests;
 
@@ -47,7 +48,7 @@ public sealed class MeshSdfBakerTests
                       $"\"flags\":{sdf.Flags}}}";
         byte[] headerBytes = Encoding.UTF8.GetBytes(json);
         byte[] voxelBytes = MemoryMarshal.AsBytes(sdf.Voxels.AsSpan()).ToArray();
-        return TestHelpers.Sha256Prefix(headerBytes, voxelBytes);
+        return TestBytes.Sha256Prefix(headerBytes, voxelBytes);
     }
 
     private static CorpusMesh Box(double sx, double sy, double sz, double at = 0.0, int resolution = 0)
@@ -107,7 +108,7 @@ public sealed class MeshSdfBakerTests
 
     private static CorpusMesh Soup(int count, double size, uint? seed = null, int resolution = 0)
     {
-        var next = TestHelpers.CreateRng(seed ?? (uint)count);
+        var next = TestBytes.CreateRng(seed ?? (uint)count);
         double Unit() => next() / 4294967296.0;
         var pos = new float[count * 9];
         for (int t = 0; t < count; t++)
@@ -131,7 +132,7 @@ public sealed class MeshSdfBakerTests
 
     private static CorpusMesh Spokes(int count, uint seed)
     {
-        var next = TestHelpers.CreateRng(seed);
+        var next = TestBytes.CreateRng(seed);
         double Unit() => next() / 4294967296.0 - 0.5;
         var pos = new float[count * 9];
         for (int t = 0; t < count; t++)
@@ -184,7 +185,7 @@ public sealed class MeshSdfBakerTests
 
         CorpusMesh HardTriangles(int count, Func<int, Func<double>, double[]> fn)
         {
-            var next = TestHelpers.CreateRng((uint)count);
+            var next = TestBytes.CreateRng((uint)count);
             double Unit() => next() / 4294967296.0;
             var pos = new float[count * 9];
             for (int t = 0; t < count; t++)
@@ -300,7 +301,7 @@ public sealed class MeshSdfBakerTests
             Assert.Equal((name, expected), (name, SdfDigest(sdf)));
             all.Add(Encoding.UTF8.GetBytes(expected));
         }
-        TestHelpers.AssertBakedDigests([(15, ["6d59790160a0c55d"])], TestHelpers.Sha256Prefix([.. all]));
+        BakedDigests.Match([(15, ["6d59790160a0c55d"])], TestBytes.Sha256Prefix([.. all]));
     }
 
     [Fact]

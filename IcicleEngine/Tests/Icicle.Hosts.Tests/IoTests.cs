@@ -6,7 +6,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
-using Icicle.IO;
+using Icicle.Host.Native;
 
 namespace Icicle.Hosts.Tests;
 

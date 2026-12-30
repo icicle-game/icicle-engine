@@ -1,18 +1,10 @@
-using System.IO.Compression;
 using Icicle.Core;
 
 namespace Icicle.Render.Extract;
 
-/// <summary>Raw RGBA8 pixel buffer (top-down row order).</summary>
-public sealed record RgbaImage(int Width, int Height, byte[] Pixels);
-
-/// <summary>RGBA8 PNG encoding (via <see cref="PngCodec"/>) and image downscale/hash helpers.</summary>
-public static class PngEncoder
+/// <summary>Resizing and alpha conversion of <see cref="RgbaImage"/>s.</summary>
+public static class RgbaImages
 {
-    /// <summary>Encodes an RGBA8 image into a valid PNG byte stream (8-bit RGBA, color type 6) without copying the full pixel buffer.</summary>
-    public static byte[] Encode(RgbaImage image) =>
-        PngCodec.EncodeRgba8(image.Width, image.Height, image.Pixels, CompressionLevel.Fastest);
-
     /// <summary>Converts premultiplied RGBA8 pixels to straight alpha in a new buffer.</summary>
     public static byte[] StraightAlpha(ReadOnlySpan<byte> premul)
     {
@@ -73,17 +65,5 @@ public static class PngEncoder
         if (edge <= maxEdge || maxEdge <= 0) return src;
         var scale = (float)maxEdge / edge;
         return Resize(src, Math.Max(1, (int)MathF.Round(src.Width * scale)), Math.Max(1, (int)MathF.Round(src.Height * scale)));
-    }
-
-    /// <summary>Computes a 64-bit FNV-1a lowercase hex digest.</summary>
-    public static string Fnv1aHex(ReadOnlySpan<byte> data)
-    {
-        ulong hash = 0xcbf29ce484222325UL;
-        for (var i = 0; i < data.Length; i++)
-        {
-            hash ^= data[i];
-            hash *= 0x100000001b3UL;
-        }
-        return hash.ToString("x16", System.Globalization.CultureInfo.InvariantCulture);
     }
 }

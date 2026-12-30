@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace Icicle.IO;
+namespace Icicle.Host.Native;
 
 /// <summary>Whether two paths that differ only in case name the same file: on Windows and macOS they do.</summary>
 public static class PathCase

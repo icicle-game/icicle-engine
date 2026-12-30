@@ -21,9 +21,7 @@
     <ProjectReference Include="../Icicle.Text/Icicle.Text.csproj" />
     <ProjectReference Include="../Icicle.UI/Icicle.UI.csproj" />
     <ProjectReference Include="../Icicle.Editor/Icicle.Editor.csproj" />
-    <ProjectReference Include="../Icicle.IO/Icicle.IO.csproj" />
     <ProjectReference Include="../Icicle.Host.Native/Icicle.Host.Native.csproj" />
     <ProjectReference Include="../Icicle.Host.Desktop/Icicle.Host.Desktop.csproj" />
-    <ProjectReference Include="../Icicle.Mcp/Icicle.Mcp.csproj" />
   </ItemGroup>
 </Project>

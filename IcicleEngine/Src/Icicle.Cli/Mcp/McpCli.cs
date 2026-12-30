@@ -1,7 +1,7 @@
 using Icicle.Core;
 using Icicle.Host.Native;
 
-namespace Icicle.Mcp;
+namespace Icicle.Cli.Mcp;
 
 /// <summary>Subcommand entry point for <c>icicle mcp</c>.</summary>
 public static class McpCli

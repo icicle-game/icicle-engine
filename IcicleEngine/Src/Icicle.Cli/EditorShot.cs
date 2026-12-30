@@ -11,7 +11,6 @@ using Icicle.Editor.I18n;
 using Icicle.Editor.Themes;
 using Icicle.Gpu;
 using Icicle.Host.Native;
-using Icicle.IO;
 using Icicle.Particles;
 using Icicle.Render.Extract;
 using UiThemes = Icicle.UI.Tokens.Themes;
@@ -1039,7 +1038,7 @@ public static class EditorShot
                 rgba[o + 3] = 255;
             }
         }
-        return NativePng.Encode(new Host.Native.RgbaImage(size, size, rgba));
+        return PngCodec.Encode(new RgbaImage(size, size, rgba));
     }
 
     /// <summary>Builds a minimal valid binary glTF 2.0 (GLB) containing a unit cube mesh named <c>Cube</c>.</summary>

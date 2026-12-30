@@ -192,7 +192,7 @@ public sealed class AssetThumbnails
                     return null;
                 }
                 var hash = JsonNodeHelpers.TryGetString(answer["pixelHash"], out var ph) ? ph : string.Empty;
-                return new ThumbnailImage(PngDecoder.DecodeRgba(base64), $"thumbnail:{reference}:{hash}");
+                return new ThumbnailImage(PngCodec.Decode(Convert.FromBase64String(base64)), $"thumbnail:{reference}:{hash}");
             }
             catch (Exception ex) when (tries < _maxTries || ex is IcicleError or InvalidOperationException)
             {

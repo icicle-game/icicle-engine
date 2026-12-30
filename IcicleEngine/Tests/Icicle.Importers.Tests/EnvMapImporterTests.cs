@@ -4,6 +4,7 @@ using System.Numerics;
 using System.Text;
 using Icicle.Core;
 using Icicle.Render.Gi;
+using Icicle.Tests;
 
 namespace Icicle.Importers.Tests;
 
@@ -274,7 +275,7 @@ public sealed class EnvMapImporterTests
             {
                 0 => raw,
                 1 => TryCompress(ExrRleCompress(ExrApplyReorderAndPredictor(raw)), raw),
-                2 or 3 => TryCompress(TestHelpers.ZlibCompress(ExrApplyReorderAndPredictor(raw)), raw),
+                2 or 3 => TryCompress(TestBytes.ZlibCompress(ExrApplyReorderAndPredictor(raw)), raw),
                 _ => raw,
             };
 
@@ -662,7 +663,7 @@ public sealed class EnvMapImporterTests
 
             // Craft a ZIPS block whose ZLIB stream decompresses to unpackedSize + 1 bytes (still smaller than unpackedSize when compressed).
             var rawUnpackedLen = 16 * 3 * 4; // 192 bytes
-            var oversizedPayload = TestHelpers.ZlibCompress(new byte[rawUnpackedLen + 1]);
+            var oversizedPayload = TestBytes.ZlibCompress(new byte[rawUnpackedLen + 1]);
             Assert.True(oversizedPayload.Length < rawUnpackedLen);
             var excess = new byte[off0 + 8 + oversizedPayload.Length];
             Buffer.BlockCopy(validZips, 0, excess, 0, off0);

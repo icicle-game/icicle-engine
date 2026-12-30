@@ -10,10 +10,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../Src/Icicle.Core/Icicle.Core.csproj" />
-    <ProjectReference Include="../../Src/Icicle.IO/Icicle.IO.csproj" />
     <ProjectReference Include="../../Src/Icicle.Host.Native/Icicle.Host.Native.csproj" />
     <ProjectReference Include="../../Src/Icicle.Cli/Icicle.Cli.csproj" />
-    <ProjectReference Include="../../Src/Icicle.Mcp/Icicle.Mcp.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

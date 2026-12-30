@@ -3,7 +3,6 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
-using Icicle.IO;
 
 namespace Icicle.Host.Native;
 
@@ -511,7 +510,7 @@ public static class HeadlessRunner
                     var bytes = await File.ReadAllBytesAsync(fullShot, cancellationToken).ConfigureAwait(false);
                     var goldenFile = Path.Combine(options.GoldenDir, $"{shotName}.png");
                     golden = await GoldenCompare.ExpectGoldenAsync(
-                        NativePng.Decode(bytes),
+                        PngCodec.Decode(bytes, verifyCrc: true),
                         goldenFile,
                         shotReq.Tolerance ?? options.Tolerance,
                         cancellationToken: cancellationToken).ConfigureAwait(false);

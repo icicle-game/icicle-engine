@@ -3166,7 +3166,7 @@ public sealed class UiTree
             ?? DiffValue(sa.CacheKey, sb.CacheKey, "source.cacheKey")
             ?? DiffValue(sa.Pixels?.Width, sb.Pixels?.Width, "source.pixels.width")
             ?? DiffValue(sa.Pixels?.Height, sb.Pixels?.Height, "source.pixels.height")
-            ?? (!ReferenceEquals(sa.Pixels?.Data, sb.Pixels?.Data) ? Diff("source.pixels.data", sa.Pixels?.Data, sb.Pixels?.Data) : null)
+            ?? (!ReferenceEquals(sa.Pixels?.Pixels, sb.Pixels?.Pixels) ? Diff("source.pixels.data", sa.Pixels?.Pixels, sb.Pixels?.Pixels) : null)
             ?? DiffValue(a.Fit, b.Fit, "fit")
             ?? DiffValue(a.Sampling, b.Sampling, "sampling")
             ?? DiffValue(a.Opaque, b.Opaque, "opaque")

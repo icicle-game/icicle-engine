@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -533,7 +534,7 @@ fn picked(position: vec4f) -> u32 {
                 ["path"] = path,
                 ["width"] = image.Width,
                 ["height"] = image.Height,
-                ["pixelHash"] = PngEncoder.Fnv1aHex(data),
+                ["pixelHash"] = Fnv1a.Hash64(data),
                 ["likelyBlank"] = likelyBlank,
                 ["meanColor"] = mean,
             };
@@ -565,8 +566,8 @@ fn picked(position: vec4f) -> u32 {
             });
             if (string.Equals(inline, "preview", StringComparison.Ordinal))
             {
-                var small = PngEncoder.Shrink(image, PreviewMaxSide);
-                var b64 = Convert.ToBase64String(PngEncoder.Encode(small));
+                var small = RgbaImages.Shrink(image, PreviewMaxSide);
+                var b64 = Convert.ToBase64String(PngCodec.Encode(small, CompressionLevel.Fastest));
                 result["preview"] = new JsonObject
                 {
                     ["width"] = small.Width,

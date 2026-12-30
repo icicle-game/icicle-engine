@@ -2,7 +2,6 @@ using System.Security.Cryptography;
 using System.Text;
 using Icicle.Core;
 using Icicle.Core.Protocol;
-using Icicle.IO;
 
 namespace Icicle.Host.Native;
 

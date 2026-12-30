@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Icicle.Render.Pools;
+using Icicle.Tests;
 
 namespace Icicle.Importers.Tests;
 
@@ -305,7 +306,7 @@ public sealed class ClusterDagBuilderTests
     public void BuildsDisconnectedMultiComponentMeshFastAndDeterministically()
     {
         const int triCount = 12_000;
-        var next = TestHelpers.CreateRng(9001);
+        var next = TestBytes.CreateRng(9001);
         float Rand() => next() / 4294967296f * 50f;
 
         var positions = new float[triCount * 9];
@@ -450,7 +451,7 @@ public sealed class ClusterDagBuilderTests
         var gridDag = ClusterDagBuilder.Build(
             new MeshSource(gPos, [new MeshSourceSection("l", [.. left]), new MeshSourceSection("r", [.. right])]));
 
-        TestHelpers.AssertBakedDigests(
+        BakedDigests.Match(
             [
                 (14, ["4F111A80908D701BC297ECCEEFD592643D899898E904C666EDEF0D928D79CE84", "6839943F43D4B031D86663C8491C06EC1C9993446CD076D031BB4D17D51F4083"]),
                 (15, ["9E53508D269CFF0093377AC0A3246B515E07BA1A630C9F25E60425056273C2DC", "ACD7046A09D607F35168EBCDFB4A23C01EDF7456239C4733A22F6219C4C74E2D"]),

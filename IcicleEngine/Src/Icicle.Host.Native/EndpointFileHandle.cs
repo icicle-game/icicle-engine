@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 
-namespace Icicle.IO;
+namespace Icicle.Host.Native;
 
 /// <summary>Options for <see cref="EndpointFileHandle"/>.</summary>
 public sealed record EndpointFileOptions(Action<Exception>? OnError = null);

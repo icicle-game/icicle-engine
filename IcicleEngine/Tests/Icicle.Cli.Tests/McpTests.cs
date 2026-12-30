@@ -3,12 +3,11 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
+using Icicle.Cli.Mcp;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Host.Native;
-using Icicle.IO;
-using Icicle.Mcp;
 
 namespace Icicle.Cli.Tests;
 
@@ -94,7 +93,7 @@ public sealed class McpTests : IDisposable
             {
                 var name = p.StringOrNull("name") ?? "frame-0";
                 var relPath = p.StringOrNull("path") ?? $".icicle/out/{name}.png";
-                var png = NativePng.Encode(new RgbaImage(2, 2, new byte[2 * 2 * 4]));
+                var png = PngCodec.Encode(new RgbaImage(2, 2, new byte[2 * 2 * 4]));
                 if (ctx.App.Host.Files is not null)
                     await ctx.App.Host.Files.WriteAsync(relPath, png, ctx.Connection.CancellationToken);
                 var result = new JsonObject
@@ -143,7 +142,7 @@ public sealed class McpTests : IDisposable
                 if (writeFile)
                 {
                     var relPath = ".icicle/thumbnails/game.text/a.txt.png";
-                    var png = NativePng.Encode(new RgbaImage(1, 1, new byte[4]));
+                    var png = PngCodec.Encode(new RgbaImage(1, 1, new byte[4]));
                     if (ctx.App.Host.Files is not null)
                         await ctx.App.Host.Files.WriteAsync(relPath, png, ctx.Connection.CancellationToken);
                     result["path"] = relPath;

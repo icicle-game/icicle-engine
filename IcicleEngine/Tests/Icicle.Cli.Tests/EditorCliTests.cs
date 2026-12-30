@@ -177,7 +177,7 @@ public sealed class EditorCliTests : IDisposable
         {
             Assert.NotEmpty(listed);
             Assert.Equal(
-                Icicle.IO.ProjectTemplateCopier.ListProjectTemplates(Path.Combine(root, folder)),
+                Icicle.Host.Native.ProjectTemplateCopier.ListProjectTemplates(Path.Combine(root, folder)),
                 listed.Select(static p => p.Slug).Order(StringComparer.Ordinal));
             Assert.All(listed, project => Assert.Contains(project, offered));
         }
@@ -570,8 +570,8 @@ public sealed class EditorCliTests : IDisposable
             Assert.True(defaultBytes.AsSpan(0, PngSignature.Length).SequenceEqual(PngSignature));
             Assert.True(selectedBytes.AsSpan(0, PngSignature.Length).SequenceEqual(PngSignature));
 
-            var defImg = NativePng.Decode(defaultBytes);
-            var selImg = NativePng.Decode(selectedBytes);
+            var defImg = PngCodec.Decode(defaultBytes, verifyCrc: true);
+            var selImg = PngCodec.Decode(selectedBytes, verifyCrc: true);
             Assert.Equal(1280, defImg.Width);
             Assert.Equal(720, defImg.Height);
             Assert.Equal(1280, selImg.Width);
@@ -591,7 +591,7 @@ public sealed class EditorCliTests : IDisposable
 
             // The same Entity is selected, so what differs is the open menu.
             Assert.Contains("cube", shots[2]!.AsObject()["selection"]!.AsArray().Select(static n => n!.GetValue<string>()));
-            var menuPixels = CountDifferingPixels(selImg, NativePng.Decode(await File.ReadAllBytesAsync(Path.Combine(outDir, "glacier-field-menu.png"))));
+            var menuPixels = CountDifferingPixels(selImg, PngCodec.Decode(await File.ReadAllBytesAsync(Path.Combine(outDir, "glacier-field-menu.png")), verifyCrc: true));
             Assert.True(menuPixels > 5_000, $"Expected an open field menu over the selected state, got {menuPixels} differing pixels.");
 
             var afterTemp = SnapshotEditorShotTempDirs();
@@ -634,7 +634,7 @@ public sealed class EditorCliTests : IDisposable
 
     private static (int NonBlack, int UniqueColors, double MeanLuma) AnalyzePixels(RgbaImage image)
     {
-        var px = image.Data;
+        var px = image.Pixels;
         var nonBlack = 0;
         var colors = new HashSet<int>();
         double lumaSum = 0.0;
@@ -654,8 +654,8 @@ public sealed class EditorCliTests : IDisposable
 
     private static int CountDifferingPixels(RgbaImage a, RgbaImage b)
     {
-        var pa = a.Data;
-        var pb = b.Data;
+        var pa = a.Pixels;
+        var pb = b.Pixels;
         var diff = 0;
         for (var i = 0; i < pa.Length; i += 4)
         {

@@ -1,7 +1,6 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Host.Native;
-using Icicle.IO;
 
 namespace Icicle.Cli;
 

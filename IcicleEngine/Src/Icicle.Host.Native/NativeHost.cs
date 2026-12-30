@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.Text;
 using Icicle.Core;
 using Icicle.Gpu;
-using Icicle.IO;
 using Icicle.Render;
 using Icicle.Render.Upscale;
 using Icicle.WebGpu.Native;
@@ -41,7 +40,7 @@ public sealed class NativeHost : IRenderHost
     private readonly Func<double>? _clock;
     private readonly string? _root;
     private readonly bool _customFiles;
-    private readonly Func<string, Icicle.Render.Extract.RgbaImage, Task>? _renderWriteImageAsync;
+    private readonly Func<string, RgbaImage, Task>? _renderWriteImageAsync;
 
     public NativeHost(NativeHostOptions? options = null)
     {
@@ -67,7 +66,7 @@ public sealed class NativeHost : IRenderHost
         Upscaler = opts.Upscaler;
         _renderWriteImageAsync = Files is null
             ? null
-            : (path, image) => WriteImageAsync(path, new RgbaImage(image.Width, image.Height, image.Pixels));
+            : (path, image) => WriteImageAsync(path, image);
         FallbackFontAsync = FontFallback is null
             ? null
             : text => !string.IsNullOrEmpty(text) && Rune.DecodeFromUtf16(text, out var rune, out _) == System.Buffers.OperationStatus.Done
@@ -93,7 +92,7 @@ public sealed class NativeHost : IRenderHost
     public Func<uint, Task<HostFontFile?>>? FontFallback { get; }
     public Func<string, Task<HostFontFile?>>? FallbackFontAsync { get; }
     public INativeUpscaler? Upscaler { get; }
-    Func<string, Icicle.Render.Extract.RgbaImage, Task>? IRenderHost.WriteImageAsync => _renderWriteImageAsync;
+    Func<string, RgbaImage, Task>? IRenderHost.WriteImageAsync => _renderWriteImageAsync;
 
     public double? Now() =>
         _clock is not null
@@ -106,11 +105,11 @@ public sealed class NativeHost : IRenderHost
         if ((!_customFiles || Files is ContentPackHostFiles) && _root is not null)
         {
             var target = Path.GetFullPath(path, _root);
-            return AtomicFile.WriteWholeAsync(target, NativePng.Encode(image), cancellationToken);
+            return AtomicFile.WriteWholeAsync(target, PngCodec.Encode(image), cancellationToken);
         }
         if (Files is null)
             throw new IcicleError(IcicleErrorCodes.BadState, "The Native Host has no Files root configured.");
-        return Files.WriteAsync(path, NativePng.Encode(image), cancellationToken);
+        return Files.WriteAsync(path, PngCodec.Encode(image), cancellationToken);
     }
 }
 

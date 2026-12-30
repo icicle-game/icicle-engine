@@ -1,6 +1,5 @@
 using System.Text;
 using Icicle.Core;
-using Icicle.IO;
 #if ICICLE_ROSLYN
 using System.Collections.Concurrent;
 using System.Collections.Immutable;

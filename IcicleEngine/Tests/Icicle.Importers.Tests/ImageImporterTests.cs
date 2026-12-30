@@ -2,6 +2,7 @@ using System.Text;
 using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Render.Textures;
+using Icicle.Tests;
 
 namespace Icicle.Importers.Tests;
 
@@ -124,7 +125,7 @@ public sealed class ImageImporterTests
     [Fact]
     public async Task ImportsJpegFixture()
     {
-        string jpgPath = Path.Combine(TestHelpers.FindRepoRoot(), "Tests", "Icicle.Importers.Tests", "Fixtures", "Jpeg", "24x48-420.jpg");
+        string jpgPath = Path.Combine(TestBytes.FindRepoRoot(), "Tests", "Icicle.Importers.Tests", "Fixtures", "Jpeg", "24x48-420.jpg");
         byte[] jpg = await File.ReadAllBytesAsync(jpgPath);
         var source = new MemoryAssetSource("test", new Dictionary<string, byte[]> { ["photo.jpg"] = jpg });
 

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Render.Upscale;
 using Icicle.Tests;
 using Icicle.Gpu;
 using Icicle.Host.Desktop;
@@ -629,13 +630,13 @@ public sealed class DesktopThreadAffinityTests
             desktopAudio.StopVoice(10);
             desktopAudio.UnloadClip(1);
 
-            var ctx1 = lentUpscaler.CreateContext(dev1, new NativeUpscalerConfig((160, 100), (320, 200), UpscaleQuality.Quality));
-            Assert.True(ctx1.Evaluate(new NativeUpscalerInputs(
-                (160, 100), (320, 200), (0f, 0f), (1f, 1f), 16f, 1f, 1f, true, 0.1f, 100f, 1f, color, output)));
+            var ctx1 = lentUpscaler.CreateContext(dev1, new NativeUpscalerConfig((160, 100), (320, 200), GpuTextureFormat.Rgba16Float, GpuTextureFormat.Depth32Float, GpuTextureFormat.Rg16Float, UpscaleQuality.Quality, Hdr: true, DepthInverted: false));
+            Assert.True(ctx1.Evaluate(new NativeUpscalerDispatchInputs(
+                color, color, color, null, output, (160, 100), (320, 200), (0f, 0f), (1f, 1f), 16, 1f, 1f, true, 0.1f, 100f, 1f, 0f)));
             dev1.TriggerLost();
             Assert.True(SpinWait.SpinUntil(() => ctx1.IsDisposed, TimeSpan.FromSeconds(2)));
 
-            lateCtx = lentUpscaler.CreateContext(dev2, new NativeUpscalerConfig((160, 100), (320, 200), UpscaleQuality.Quality));
+            lateCtx = lentUpscaler.CreateContext(dev2, new NativeUpscalerConfig((160, 100), (320, 200), GpuTextureFormat.Rgba16Float, GpuTextureFormat.Depth32Float, GpuTextureFormat.Rg16Float, UpscaleQuality.Quality, Hdr: true, DepthInverted: false));
         });
 
         await host.CloseAsync();

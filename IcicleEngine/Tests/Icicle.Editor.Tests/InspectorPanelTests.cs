@@ -26,7 +26,7 @@ public sealed partial class InspectorPanelTests
     [InlineData((byte)2)]
     [InlineData((byte)3)]
     [InlineData((byte)4)]
-    public void PngDecoderDecodesAllFiveScanlineFiltersAndReadsHeader(byte filter)
+    public void PngCodecDecodesAllFiveScanlineFiltersAndReadsHeader(byte filter)
     {
         var pixels = new byte[]
         {
@@ -35,24 +35,17 @@ public sealed partial class InspectorPanelTests
         };
         var bytes = CorePanelTestHarness.EncodeRgbaPng(2, 2, pixels, filter);
 
-        Assert.True(PngDecoder.TryReadInfo(bytes, out var info));
+        Assert.True(PngCodec.TryReadInfo(bytes, out var info));
         Assert.Equal(2, info.Width);
         Assert.Equal(2, info.Height);
         Assert.Equal(8, info.BitDepth);
         Assert.Equal(6, info.ColorType);
         Assert.Equal(4, info.Channels);
 
-        var decoded = PngDecoder.DecodeRgba(Convert.ToBase64String(bytes));
+        var decoded = PngCodec.Decode(bytes);
         Assert.Equal(2, decoded.Width);
         Assert.Equal(2, decoded.Height);
-        Assert.Equal(pixels, decoded.Data);
-    }
-
-    [Fact]
-    public void PngDecoderRejectsInvalidSignature()
-    {
-        Assert.False(PngDecoder.TryReadInfo([1, 2, 3, 4], out _));
-        Assert.Throws<InvalidDataException>(() => PngDecoder.DecodeRgba([1, 2, 3, 4]));
+        Assert.Equal(pixels, decoded.Pixels);
     }
 
     [Fact]

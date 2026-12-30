@@ -4,13 +4,12 @@ using Icicle.Editor;
 using Icicle.Editor.Dock;
 using Icicle.Editor.Themes;
 using Icicle.Host.Native;
-using Icicle.IO;
 using CliPublishTarget = Icicle.Cli.PublishTarget;
 using EditorOpenedProject = Icicle.Editor.OpenedProject;
 using EditorPreferenceFile = Icicle.Editor.PreferenceFile;
 using EditorPublishResult = Icicle.Editor.PublishProjectResult;
 using EditorPublishTarget = Icicle.Editor.PublishTarget;
-using IoPreferenceFile = Icicle.IO.PreferenceFile;
+using IoPreferenceFile = Icicle.Host.Native.PreferenceFile;
 
 namespace Icicle.Cli;
 

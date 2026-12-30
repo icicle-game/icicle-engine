@@ -164,7 +164,7 @@ public sealed class MaterialFiles
                 return;
             }
             var hash = JsonNodeHelpers.TryGetString(result["pixelHash"], out var ph) ? ph : string.Empty;
-            _thumbnail = new MaterialThumbnail(PngDecoder.DecodeRgba(base64), hash);
+            _thumbnail = new MaterialThumbnail(PngCodec.Decode(Convert.FromBase64String(base64)), hash);
             _options.Rebuild();
         }
         catch (Exception ex)

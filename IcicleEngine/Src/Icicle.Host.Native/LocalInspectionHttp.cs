@@ -5,7 +5,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace Icicle.IO;
+namespace Icicle.Host.Native;
 
 /// <summary>An open App reported by <c>GET /__icicle/apps</c>.</summary>
 public sealed record ListedApp(string AppId, string Instance, string? Role = null);

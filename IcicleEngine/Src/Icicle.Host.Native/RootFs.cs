@@ -1,6 +1,6 @@
 using Icicle.Core;
 
-namespace Icicle.IO;
+namespace Icicle.Host.Native;
 
 /// <summary>Configuration options for <see cref="RootFs"/>.</summary>
 public sealed record RootFsOptions(

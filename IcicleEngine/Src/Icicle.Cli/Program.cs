@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using Icicle.Host.Native;
-using Icicle.IO;
 
 namespace Icicle.Cli;
 

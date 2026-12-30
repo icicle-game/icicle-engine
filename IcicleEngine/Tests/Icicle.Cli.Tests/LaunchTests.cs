@@ -1,6 +1,6 @@
+using Icicle.Cli.Mcp;
 using Icicle.Core;
 using Icicle.Gpu;
-using Icicle.Mcp;
 
 namespace Icicle.Cli.Tests;
 

@@ -2,7 +2,7 @@ using System.Security;
 using System.Text;
 using Icicle.Core;
 
-namespace Icicle.IO;
+namespace Icicle.Host.Native;
 
 /// <summary>Failure reason returned by <see cref="ProjectTemplateCopier"/>.</summary>
 public enum CopyProjectTemplateFailureReason

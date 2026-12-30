@@ -6,6 +6,7 @@ using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Host.Desktop;
 using Icicle.Host.Native;
+using Icicle.Render.Upscale;
 
 namespace Icicle.Hosts.Tests;
 
@@ -664,15 +665,19 @@ public sealed class DesktopHostTests
         var fakeAddon = new FakeDesktopAddon { UpscalerReport = probeBuiltinOnly.Upscalers };
         var upscaler = DesktopUpscaler.Create("fsr3", fakeAddon);
         var dev = new FakeVulkanDevice();
-        using var ctx = upscaler.CreateContext(dev, new NativeUpscalerConfig((640, 360), (1280, 720), UpscaleQuality.Quality));
+        using var ctx = upscaler.CreateContext(dev, new NativeUpscalerConfig((640, 360), (1280, 720), GpuTextureFormat.Rgba16Float, GpuTextureFormat.Depth32Float, GpuTextureFormat.Rg16Float, UpscaleQuality.Quality, Hdr: true, DepthInverted: false));
 
         var badFmt = new FakeVulkanTexture(GpuTextureFormat.Rgba8Unorm, GpuTextureUsage.TextureBinding, 100);
         var color = new FakeVulkanTexture(GpuTextureFormat.Rgba16Float, GpuTextureUsage.TextureBinding, 101);
         var output = new FakeVulkanTexture(GpuTextureFormat.Rgba16Float, GpuTextureUsage.RenderAttachment | GpuTextureUsage.StorageBinding, 102);
+        var depth = new FakeVulkanTexture(GpuTextureFormat.Depth32Float, GpuTextureUsage.TextureBinding, 103);
+        var motion = new FakeVulkanTexture(GpuTextureFormat.Rg16Float, GpuTextureUsage.TextureBinding, 104);
+        NativeUpscalerDispatchInputs Inputs(IGpuTexture from, bool reset) =>
+            new(from, depth, motion, null, output, (640, 360), (1280, 720), (0, 0), (1, 1), 16, 1f, 1f, reset, 0.1f, 100f, 1f, 0f);
 
-        Assert.False(ctx.Evaluate(new NativeUpscalerInputs((640, 360), (1280, 720), (0, 0), (1, 1), 16f, 1f, 1f, false, 0.1f, 100f, 1f, badFmt, output)));
-        Assert.True(ctx.Evaluate(new NativeUpscalerInputs((640, 360), (1280, 720), (0, 0), (1, 1), 16f, 1f, 1f, true, 0.1f, 100f, 1f, color, output)));
-        Assert.True(ctx.Evaluate(new NativeUpscalerInputs((640, 360), (1280, 720), (0, 0), (1, 1), 16f, 1f, 1f, false, 0.1f, 100f, 1f, color, output)));
+        Assert.False(ctx.Evaluate(Inputs(badFmt, reset: false)));
+        Assert.True(ctx.Evaluate(Inputs(color, reset: true)));
+        Assert.True(ctx.Evaluate(Inputs(color, reset: false)));
         Assert.Equal(1, dev.ClearPassCount); // initialized only once
         Assert.Equal(2, dev.TransitionCount);
 

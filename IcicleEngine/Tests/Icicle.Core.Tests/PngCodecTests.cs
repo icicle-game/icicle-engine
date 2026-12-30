@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
 using System.Text;
+using Icicle.Core;
+using Icicle.Tests;
 
-namespace Icicle.Importers.Tests;
+namespace Icicle.Core.Tests;
 
 public sealed class PngCodecTests
 {
@@ -39,44 +41,44 @@ public sealed class PngCodecTests
     public void DecodesAllColorTypesDepthsAndInterlaceMatchingGoldenDigests(
         string name, int width, int height, int colorType, int depth, int interlace, int chunks, string expectedDigest)
     {
-        byte[]? palette = colorType == 3 ? TestHelpers.BuildPalette(1 << depth) : null;
-        byte[] bytes = TestHelpers.BuildSyntheticPng(width, height, depth, colorType, interlace, palette, chunks: chunks);
+        byte[]? palette = colorType == 3 ? TestBytes.BuildPalette(1 << depth) : null;
+        byte[] bytes = TestBytes.BuildSyntheticPng(width, height, depth, colorType, interlace, palette, chunks: chunks);
         Assert.True(PngCodec.IsPng(bytes));
-        DecodedImage img = PngCodec.Decode(bytes);
-        Assert.Equal((name, width, height, expectedDigest), (name, img.Width, img.Height, TestHelpers.Sha256Prefix(img.Pixels)));
+        RgbaImage img = PngCodec.Decode(bytes);
+        Assert.Equal((name, width, height, expectedDigest), (name, img.Width, img.Height, TestBytes.Sha256Prefix(img.Pixels)));
     }
 
     [Fact]
     public void DecodesTransparencyKeysAndPaletteAlphaMatchingGoldenDigests()
     {
-        byte[] palAlpha = TestHelpers.BuildSyntheticPng(
+        byte[] palAlpha = TestBytes.BuildSyntheticPng(
             23, 9, 8, 3,
-            palette: TestHelpers.BuildPalette(256),
-            transparency: TestHelpers.BuildPalette(30));
-        Assert.Equal("96eab9d47c7f11f7", TestHelpers.Sha256Prefix(PngCodec.Decode(palAlpha).Pixels));
+            palette: TestBytes.BuildPalette(256),
+            transparency: TestBytes.BuildPalette(30));
+        Assert.Equal("96eab9d47c7f11f7", TestBytes.Sha256Prefix(PngCodec.Decode(palAlpha).Pixels));
 
-        byte[] palAlpha1 = TestHelpers.BuildSyntheticPng(
+        byte[] palAlpha1 = TestBytes.BuildSyntheticPng(
             17, 5, 1, 3,
-            palette: TestHelpers.BuildPalette(2),
+            palette: TestBytes.BuildPalette(2),
             transparency: [7]);
-        Assert.Equal("030ce8848bf7d9c9", TestHelpers.Sha256Prefix(PngCodec.Decode(palAlpha1).Pixels));
+        Assert.Equal("030ce8848bf7d9c9", TestBytes.Sha256Prefix(PngCodec.Decode(palAlpha1).Pixels));
 
-        byte[] rgbKey = TestHelpers.BuildSyntheticPng(
+        byte[] rgbKey = TestBytes.BuildSyntheticPng(
             9, 9, 8, 2,
             transparency: [0, 1, 0, 2, 0, 3]);
-        Assert.Equal("fb852c4c049dc17f", TestHelpers.Sha256Prefix(PngCodec.Decode(rgbKey).Pixels));
+        Assert.Equal("fb852c4c049dc17f", TestBytes.Sha256Prefix(PngCodec.Decode(rgbKey).Pixels));
 
-        byte[] grayKey = TestHelpers.BuildSyntheticPng(
+        byte[] grayKey = TestBytes.BuildSyntheticPng(
             21, 13, 2, 0, interlace: 1,
             transparency: [0, 1]);
-        Assert.Equal("9ce5d53a4564087f", TestHelpers.Sha256Prefix(PngCodec.Decode(grayKey).Pixels));
+        Assert.Equal("9ce5d53a4564087f", TestBytes.Sha256Prefix(PngCodec.Decode(grayKey).Pixels));
 
-        byte[] rgb16Key = TestHelpers.BuildSyntheticPng(
+        byte[] rgb16Key = TestBytes.BuildSyntheticPng(
             3, 1, 16, 2,
             rows: [0, 1, 2, 3, 4, 5, 6, 1, 2, 3, 4, 5, 7, 1, 2, 3, 4, 5, 6],
             transparency: [1, 2, 3, 4, 5, 6]);
-        DecodedImage decoded16 = PngCodec.Decode(rgb16Key);
-        Assert.Equal("5d9debd1da527c06", TestHelpers.Sha256Prefix(decoded16.Pixels));
+        RgbaImage decoded16 = PngCodec.Decode(rgb16Key);
+        Assert.Equal("5d9debd1da527c06", TestBytes.Sha256Prefix(decoded16.Pixels));
         Assert.Equal(new byte[] { 1, 3, 5, 0, 1, 3, 5, 255, 1, 3, 5, 0 }, decoded16.Pixels);
     }
 
@@ -87,8 +89,8 @@ public sealed class PngCodecTests
     public void ExpandsSubByteGrayscaleFullRange(int depth, byte[] row, byte[] expectedGrays)
     {
         byte[] rows = [0, .. row];
-        byte[] png = TestHelpers.BuildSyntheticPng(5, 1, depth, colorType: 0, rows: rows);
-        DecodedImage img = PngCodec.Decode(png);
+        byte[] png = TestBytes.BuildSyntheticPng(5, 1, depth, colorType: 0, rows: rows);
+        RgbaImage img = PngCodec.Decode(png);
         for (int i = 0; i < expectedGrays.Length; i++)
         {
             byte g = expectedGrays[i];
@@ -104,55 +106,55 @@ public sealed class PngCodecTests
     {
         var suggested = new byte[768];
         Array.Fill(suggested, (byte)9);
-        byte[] rgb = TestHelpers.BuildSyntheticPng(2, 1, 8, 2, palette: suggested, rows: [0, 10, 20, 30, 40, 50, 60]);
+        byte[] rgb = TestBytes.BuildSyntheticPng(2, 1, 8, 2, palette: suggested, rows: [0, 10, 20, 30, 40, 50, 60]);
         Assert.Equal(new byte[] { 10, 20, 30, 255, 40, 50, 60, 255 }, PngCodec.Decode(rgb).Pixels);
 
         // Trailing data beyond image size is ignored.
         var bigRows = new byte[100_000];
         Array.Fill(bigRows, (byte)7);
         bigRows[0] = 0;
-        byte[] extra = TestHelpers.BuildSyntheticPng(2, 1, 8, 6, chunks: 9, rows: bigRows);
+        byte[] extra = TestBytes.BuildSyntheticPng(2, 1, 8, 6, chunks: 9, rows: bigRows);
         Assert.Equal(new byte[] { 7, 7, 7, 7, 7, 7, 7, 7 }, PngCodec.Decode(extra).Pixels);
 
         // Wrong-length tRNS and tRNS on color types with alpha are ignored.
         var zeroRows = new byte[4 * (4 * 4 + 1)];
-        byte[] badLen = TestHelpers.BuildSyntheticPng(4, 4, 8, 2, transparency: [0, 0], rows: zeroRows);
-        byte[] plain = TestHelpers.BuildSyntheticPng(4, 4, 8, 2, rows: zeroRows);
+        byte[] badLen = TestBytes.BuildSyntheticPng(4, 4, 8, 2, transparency: [0, 0], rows: zeroRows);
+        byte[] plain = TestBytes.BuildSyntheticPng(4, 4, 8, 2, rows: zeroRows);
         Assert.Equal(PngCodec.Decode(plain).Pixels, PngCodec.Decode(badLen).Pixels);
 
         // tRNS after IDAT is ignored; second tRNS before IDAT is ignored.
-        byte[] trnsChunk = TestHelpers.PngChunk("tRNS", [0, 0, 0, 0, 0, 0]);
-        byte[] idatChunk = TestHelpers.PngChunk("IDAT", TestHelpers.ZlibCompress([0, 0, 0, 0]));
-        byte[] lateTrns = TestHelpers.ConcatBytes(
-            TestHelpers.PngSignature,
-            TestHelpers.PngHeader(1, 1, 8, 2),
+        byte[] trnsChunk = TestBytes.PngChunk("tRNS", [0, 0, 0, 0, 0, 0]);
+        byte[] idatChunk = TestBytes.PngChunk("IDAT", TestBytes.ZlibCompress([0, 0, 0, 0]));
+        byte[] lateTrns = TestBytes.ConcatBytes(
+            TestBytes.PngSignature,
+            TestBytes.PngHeader(1, 1, 8, 2),
             idatChunk,
             trnsChunk,
-            TestHelpers.PngChunk("IEND", []));
+            TestBytes.PngChunk("IEND", []));
         Assert.Equal(255, PngCodec.Decode(lateTrns).Pixels[3]);
 
-        byte[] secondTrns = TestHelpers.PngChunk("tRNS", [0, 1, 0, 1, 0, 1]);
-        byte[] dupTrns = TestHelpers.ConcatBytes(
-            TestHelpers.PngSignature,
-            TestHelpers.PngHeader(1, 1, 8, 2),
+        byte[] secondTrns = TestBytes.PngChunk("tRNS", [0, 1, 0, 1, 0, 1]);
+        byte[] dupTrns = TestBytes.ConcatBytes(
+            TestBytes.PngSignature,
+            TestBytes.PngHeader(1, 1, 8, 2),
             trnsChunk,
             secondTrns,
             idatChunk,
-            TestHelpers.PngChunk("IEND", []));
+            TestBytes.PngChunk("IEND", []));
         Assert.Equal(0, PngCodec.Decode(dupTrns).Pixels[3]);
     }
 
     [Fact]
     public void DecodesAllRepositoryRealPngFiles()
     {
-        string root = TestHelpers.FindRepoRoot();
+        string root = TestBytes.FindRepoRoot();
         string[] files = Directory.GetFiles(Path.Combine(root, "Examples"), "*.png", SearchOption.AllDirectories);
         Assert.True(files.Length >= 10, $"Expected at least 10 repo PNGs, found {files.Length}.");
         foreach (string file in files)
         {
             byte[] raw = File.ReadAllBytes(file);
             Assert.True(PngCodec.IsPng(raw), file);
-            DecodedImage img = PngCodec.Decode(raw);
+            RgbaImage img = PngCodec.Decode(raw);
             Assert.True(img.Width > 0 && img.Height > 0, file);
             Assert.Equal(img.Width * img.Height * 4, img.Pixels.Length);
         }
@@ -163,7 +165,7 @@ public sealed class PngCodecTests
     {
         int width = 37, height = 23;
         var rgba = new byte[width * height * 4];
-        var next = TestHelpers.CreateRng(12345);
+        var next = TestBytes.CreateRng(12345);
         for (int i = 0; i < rgba.Length; i++)
             rgba[i] = (byte)(next() >> 24);
 
@@ -188,7 +190,7 @@ public sealed class PngCodecTests
         Assert.Contains("IDAT", types);
         Assert.Equal("IEND", types[^1]);
 
-        DecodedImage decoded = PngCodec.Decode(encoded);
+        RgbaImage decoded = PngCodec.Decode(encoded);
         Assert.Equal(width, decoded.Width);
         Assert.Equal(height, decoded.Height);
         Assert.Equal(rgba, decoded.Pixels);
@@ -197,7 +199,7 @@ public sealed class PngCodecTests
     [Fact]
     public void RejectsMalformedAndBombPngInputs()
     {
-        byte[] valid = TestHelpers.BuildSyntheticPng(37, 29, 8, 6);
+        byte[] valid = TestBytes.BuildSyntheticPng(37, 29, 8, 6);
         byte[] ihdrTag = "IHDR"u8.ToArray();
         byte[] idatTag = "IDAT"u8.ToArray();
 
@@ -205,40 +207,40 @@ public sealed class PngCodecTests
         Assert.Throws<InvalidDataException>(() => PngCodec.Decode([]));
         Assert.Throws<InvalidDataException>(() => PngCodec.Decode(valid.AsSpan(0, 8)));
         Assert.Throws<InvalidDataException>(() => PngCodec.Decode(valid.AsSpan(0, valid.Length - 12)));
-        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestHelpers.PatchFirst(valid, idatTag, -4, [255, 255, 255, 255])));
+        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestBytes.PatchFirst(valid, idatTag, -4, [255, 255, 255, 255])));
 
         // No IDAT chunks.
-        byte[] noPixels = TestHelpers.ConcatBytes(TestHelpers.PngSignature, TestHelpers.PngHeader(37, 29), TestHelpers.PngChunk("IEND", []));
+        byte[] noPixels = TestBytes.ConcatBytes(TestBytes.PngSignature, TestBytes.PngHeader(37, 29), TestBytes.PngChunk("IEND", []));
         Assert.Throws<InvalidDataException>(() => PngCodec.Decode(noPixels));
 
         // 2B x 2B overflow, 65536 x 65536 bomb (exceeds 1032x deflate ratio), and 0x0 size.
-        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestHelpers.PatchFirst(valid, ihdrTag, 4, [127, 255, 255, 255, 127, 255, 255, 255])));
-        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestHelpers.PatchFirst(valid, ihdrTag, 4, [0, 1, 0, 0, 0, 1, 0, 0])));
-        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestHelpers.PatchFirst(valid, ihdrTag, 4, [0, 0, 0, 0])));
+        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestBytes.PatchFirst(valid, ihdrTag, 4, [127, 255, 255, 255, 127, 255, 255, 255])));
+        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestBytes.PatchFirst(valid, ihdrTag, 4, [0, 1, 0, 0, 0, 1, 0, 0])));
+        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestBytes.PatchFirst(valid, ihdrTag, 4, [0, 0, 0, 0])));
 
         // Invalid bit depth, color type, interlace.
-        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestHelpers.BuildSyntheticPng(4, 4, depth: 3, compressedData: new byte[9])));
-        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestHelpers.BuildSyntheticPng(4, 4, colorType: 5, compressedData: new byte[9])));
-        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestHelpers.BuildSyntheticPng(4, 4, interlace: 2, compressedData: new byte[9])));
+        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestBytes.BuildSyntheticPng(4, 4, depth: 3, compressedData: new byte[9])));
+        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestBytes.BuildSyntheticPng(4, 4, colorType: 5, compressedData: new byte[9])));
+        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestBytes.BuildSyntheticPng(4, 4, interlace: 2, compressedData: new byte[9])));
 
         // Non-zlib stream, damaged zlib stream, truncated zlib stream, too few rows, unknown filter.
-        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestHelpers.BuildSyntheticPng(37, 29, compressedData: new byte[900])));
-        byte[] compressed = TestHelpers.ZlibCompress(TestHelpers.BuildSyntheticPngRows(37, 29, 8, 6, 0, 1));
+        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestBytes.BuildSyntheticPng(37, 29, compressedData: new byte[900])));
+        byte[] compressed = TestBytes.ZlibCompress(TestBytes.BuildSyntheticPngRows(37, 29, 8, 6, 0, 1));
         var damaged = (byte[])compressed.Clone();
         for (int i = 49; i < damaged.Length; i += 50)
             damaged[i] = (byte)~damaged[i];
-        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestHelpers.BuildSyntheticPng(37, 29, compressedData: damaged)));
-        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestHelpers.BuildSyntheticPng(37, 29, compressedData: compressed[..^200])));
-        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestHelpers.BuildSyntheticPng(37, 29, rows: TestHelpers.BuildSyntheticPngRows(37, 28, 8, 6, 0, 1))));
+        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestBytes.BuildSyntheticPng(37, 29, compressedData: damaged)));
+        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestBytes.BuildSyntheticPng(37, 29, compressedData: compressed[..^200])));
+        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestBytes.BuildSyntheticPng(37, 29, rows: TestBytes.BuildSyntheticPngRows(37, 28, 8, 6, 0, 1))));
         var badFilter = new byte[29 * (37 * 4 + 1)];
         Array.Fill(badFilter, (byte)5);
-        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestHelpers.BuildSyntheticPng(37, 29, rows: badFilter)));
+        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestBytes.BuildSyntheticPng(37, 29, rows: badFilter)));
 
         // Palette errors.
-        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestHelpers.BuildSyntheticPng(2, 1, 8, 3, palette: [1, 2, 3], rows: [0, 0, 1])));
-        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestHelpers.BuildSyntheticPng(4, 4, 8, 3)));
-        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestHelpers.BuildSyntheticPng(4, 4, 8, 3, palette: [1, 2, 3, 4])));
-        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestHelpers.BuildSyntheticPng(4, 4, 8, 3, palette: [1, 2, 3], transparency: [1, 2])));
+        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestBytes.BuildSyntheticPng(2, 1, 8, 3, palette: [1, 2, 3], rows: [0, 0, 1])));
+        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestBytes.BuildSyntheticPng(4, 4, 8, 3)));
+        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestBytes.BuildSyntheticPng(4, 4, 8, 3, palette: [1, 2, 3, 4])));
+        Assert.Throws<InvalidDataException>(() => PngCodec.Decode(TestBytes.BuildSyntheticPng(4, 4, 8, 3, palette: [1, 2, 3], transparency: [1, 2])));
 
         // Every truncation of a valid PNG fails cleanly.
         for (int len = 0; len < valid.Length; len += 1 + (len >> 5))

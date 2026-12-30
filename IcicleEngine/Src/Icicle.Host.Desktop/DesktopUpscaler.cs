@@ -2,7 +2,6 @@ using System.Runtime.CompilerServices;
 using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Render.Upscale;
-using RenderUpscalerConfig = Icicle.Render.Upscale.NativeUpscalerConfig;
 
 namespace Icicle.Host.Desktop;
 
@@ -18,44 +17,6 @@ public sealed record DesktopUpscalerDiagnostic(
     string? Reason = null,
     string? LibraryName = null,
     string? HardwareSummary = null);
-
-public sealed record UpscalerCapabilities(
-    UpscaleKind Kind,
-    string DisplayName,
-    bool Temporal,
-    bool SupportsDynamicResolution,
-    bool SupportsReactiveMask,
-    bool SupportsExposureTexture,
-    bool SupportsAutoExposure,
-    bool SupportsSharpness,
-    bool PreservesAlpha,
-    bool RequiresCameraParams);
-
-public sealed record NativeUpscalerConfig(
-    (uint Width, uint Height) RenderSize,
-    (uint Width, uint Height) DisplaySize,
-    UpscaleQuality Quality,
-    bool Hdr = true,
-    bool DepthInverted = false);
-
-public sealed record NativeUpscalerInputs(
-    (uint Width, uint Height) RenderSize,
-    (uint Width, uint Height) DisplaySize,
-    (float X, float Y) JitterPx,
-    (float X, float Y) MotionVectorScale,
-    float DeltaTimeMs,
-    float PreExposure,
-    float ExposureScale,
-    bool ResetHistory,
-    float CameraNear,
-    float CameraFar,
-    float CameraFovY,
-    IGpuTexture Color,
-    IGpuTexture Output,
-    IGpuTexture? Depth = null,
-    IGpuTexture? MotionVectors = null,
-    IGpuTexture? ReactiveMask = null,
-    float Sharpness = 0f);
 
 /// <summary>
 /// Probes Vulkan capabilities and the 6 native upscaler backends (<c>dlss -> xess -> fsr4 -> fsr3 -> directsr -> metalfx</c>),
@@ -79,14 +40,9 @@ public sealed class DesktopUpscaler : INativeUpscaler
         UpscaleKind.MetalFx,
     ];
 
-    private static readonly UpscalerCapabilities FallbackCapabilities = new(
-        UpscaleKind.None,
-        "Unavailable Native Upscaler",
+    private static readonly NativeUpscalerCapabilities FallbackCapabilities = new(
         Temporal: true,
-        SupportsDynamicResolution: true,
         SupportsReactiveMask: true,
-        SupportsExposureTexture: true,
-        SupportsAutoExposure: true,
         SupportsSharpness: false,
         PreservesAlpha: false,
         RequiresCameraParams: false);
@@ -95,7 +51,6 @@ public sealed class DesktopUpscaler : INativeUpscaler
     private readonly DesktopWindowThread? _thread;
     private readonly string _preference;
     private readonly NativeUpscalerProbeEntry? _selected;
-    private readonly NativeUpscalerCapabilities _renderCapabilities;
 
     private DesktopUpscaler(
         IDesktopNativeAddon addon,
@@ -109,29 +64,17 @@ public sealed class DesktopUpscaler : INativeUpscaler
         _selected = selected;
         Kind = selected?.Kind ?? UpscaleKind.None;
         Capabilities = selected is not null
-            ? new UpscalerCapabilities(
-                selected.Kind,
-                selected.DisplayName,
+            ? new NativeUpscalerCapabilities(
                 selected.Temporal,
-                selected.SupportsDynamicResolution,
                 selected.SupportsReactiveMask,
-                selected.SupportsExposureTexture,
-                selected.SupportsAutoExposure,
                 selected.SupportsSharpness,
                 selected.PreservesAlpha,
                 selected.RequiresCameraParams)
             : FallbackCapabilities;
-        _renderCapabilities = new NativeUpscalerCapabilities(
-            Temporal: Capabilities.Temporal,
-            SupportsReactiveMask: Capabilities.SupportsReactiveMask,
-            SupportsSharpness: Capabilities.SupportsSharpness,
-            PreservesAlpha: Capabilities.PreservesAlpha,
-            RequiresCameraParams: Capabilities.RequiresCameraParams);
     }
 
     public UpscaleKind Kind { get; }
-    public UpscalerCapabilities Capabilities { get; }
-    NativeUpscalerCapabilities INativeUpscaler.Capabilities => _renderCapabilities;
+    public NativeUpscalerCapabilities Capabilities { get; }
 
     public static VulkanProbeResult ProbeVulkan(IDesktopNativeAddon? addon = null) =>
         (addon ?? DesktopNativeAddon.Load()).ProbeVulkan();
@@ -349,16 +292,7 @@ public sealed class DesktopUpscaler : INativeUpscaler
         return new DesktopUpscalerContext(_addon, device, contextId, vulkan, _thread);
     }
 
-    INativeUpscalerContext INativeUpscaler.CreateContext(IGpuDevice device, RenderUpscalerConfig config)
-    {
-        ArgumentNullException.ThrowIfNull(config);
-        return CreateContext(device, new NativeUpscalerConfig(
-            config.RenderSize,
-            config.DisplaySize,
-            config.Quality,
-            config.Hdr,
-            config.DepthInverted));
-    }
+    INativeUpscalerContext INativeUpscaler.CreateContext(IGpuDevice device, NativeUpscalerConfig config) => CreateContext(device, config);
 
     private static string QualityWireName(UpscaleQuality q) => q switch
     {
@@ -435,30 +369,7 @@ public sealed class DesktopUpscalerContext : INativeUpscalerContext
 
     public bool IsDisposed => Volatile.Read(ref _destroyed) != 0;
 
-    bool INativeUpscalerContext.Evaluate(NativeUpscalerDispatchInputs inputs)
-    {
-        ArgumentNullException.ThrowIfNull(inputs);
-        return Evaluate(new NativeUpscalerInputs(
-            RenderSize: inputs.RenderSize,
-            DisplaySize: inputs.DisplaySize,
-            JitterPx: inputs.JitterPx,
-            MotionVectorScale: inputs.MotionVectorScale,
-            DeltaTimeMs: (float)inputs.DeltaTimeMs,
-            PreExposure: inputs.PreExposure,
-            ExposureScale: inputs.ExposureScale,
-            ResetHistory: inputs.ResetHistory,
-            CameraNear: inputs.CameraNear,
-            CameraFar: inputs.CameraFar,
-            CameraFovY: inputs.CameraFovY,
-            Color: inputs.Color,
-            Output: inputs.Output,
-            Depth: inputs.Depth,
-            MotionVectors: inputs.MotionVectors,
-            ReactiveMask: inputs.ReactiveMask,
-            Sharpness: inputs.Sharpness));
-    }
-
-    public bool Evaluate(NativeUpscalerInputs inputs)
+    public bool Evaluate(NativeUpscalerDispatchInputs inputs)
     {
         ArgumentNullException.ThrowIfNull(inputs);
         if (IsDisposed) return false;
@@ -472,7 +383,7 @@ public sealed class DesktopUpscalerContext : INativeUpscalerContext
             inputs.JitterPx.Y,
             inputs.MotionVectorScale.X,
             inputs.MotionVectorScale.Y,
-            inputs.DeltaTimeMs,
+            (float)inputs.DeltaTimeMs,
             inputs.PreExposure,
             inputs.ExposureScale,
             inputs.ResetHistory,
@@ -529,8 +440,8 @@ public sealed class DesktopUpscalerContext : INativeUpscalerContext
         if (nativeEnc is not null)
         {
             var reads = new List<IGpuTexture>(4) { inputs.Color };
-            if (depth is not null && inputs.Depth is not null) reads.Add(inputs.Depth);
-            if (motion is not null && inputs.MotionVectors is not null) reads.Add(inputs.MotionVectors);
+            if (depth is not null) reads.Add(inputs.Depth);
+            if (motion is not null) reads.Add(inputs.MotionVectors);
             if (reactive is not null && inputs.ReactiveMask is not null) reads.Add(inputs.ReactiveMask);
             nativeEnc.TransitionTextures(reads.ToArray(), [inputs.Output]);
         }
