@@ -1,7 +1,7 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
-using Icicle.Render.Extract;
+using Icicle.Render;
 using Icicle.Tests;
 
 namespace Icicle.UI.Tests;

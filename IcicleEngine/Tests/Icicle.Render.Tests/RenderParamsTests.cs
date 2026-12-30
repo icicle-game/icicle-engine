@@ -3,7 +3,6 @@ using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Particles;
-using Icicle.Render.Extract;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Pools;
 using Icicle.WebGpu.Native;
@@ -181,7 +180,7 @@ public sealed class RenderParamsTests
     [InlineData("icicle.particles", """{"budget":1e300}""", "budget")]
     public void AConfigValueThatIsNoneRefusesTheApp(string id, string config, string path)
     {
-        PluginDefinition[] plugins = [RenderPlugin.Plugin, AssetResidencyPlugin.Plugin];
+        PluginDefinition[] plugins = [RenderPlugin.Plugin, AssetResidencyPlugin.Plugin, ParticlePlugin.Plugin];
         var error = Assert.Throws<AppBuildError>(() => App.Create(new AppOptions([PluginRef.From(plugins.Single(p => p.Name == id), Json(config)), RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin])));
         Assert.Contains($"wrong: \"{path}\" ", error.Message, StringComparison.Ordinal);
     }

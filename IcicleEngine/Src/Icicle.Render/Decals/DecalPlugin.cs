@@ -1,7 +1,6 @@
 using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
-using Icicle.Render.Extract;
 using Icicle.Render.Materials;
 
 namespace Icicle.Render.Decals;

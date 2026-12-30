@@ -2,7 +2,6 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
-using Icicle.Render.Extract;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
 

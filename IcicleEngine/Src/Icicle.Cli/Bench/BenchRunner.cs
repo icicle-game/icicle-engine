@@ -8,7 +8,7 @@ using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Host.Native;
-using Icicle.Render.Extract;
+using Icicle.Render;
 
 namespace Icicle.Cli.Bench;
 

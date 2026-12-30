@@ -2,7 +2,6 @@ using System.Numerics;
 using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Render.Deform;
-using Icicle.Render.Extract;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Gi;
 using Icicle.Render.Materials;

@@ -584,7 +584,7 @@ public static partial class Publish
         return $$"""
             {{BuildFeatureUsings(feat)}}using Icicle.Core;
             using Icicle.Host.Desktop;
-            using Icicle.Render.Extract;
+            using Icicle.Render;
 
             namespace Icicle.Published;
 
@@ -712,7 +712,7 @@ public static partial class Publish
             using System.Runtime.Versioning;
             {{BuildFeatureUsings(feat)}}using Icicle.Core;
             using Icicle.Host.Browser;
-            using Icicle.Render.Extract;
+            using Icicle.Render;
 
             namespace Icicle.Published.Web;
 

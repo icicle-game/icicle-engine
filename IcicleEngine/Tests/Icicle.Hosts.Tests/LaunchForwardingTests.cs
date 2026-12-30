@@ -301,7 +301,7 @@ public sealed class LaunchForwardingTests : IDisposable
             using Icicle.Audio;
             using Icicle.Core;
             using Icicle.Gpu;
-            using Icicle.Render.Extract;
+            using Icicle.Render;
 
             public static class MultiRefGame
             {

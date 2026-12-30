@@ -4,7 +4,6 @@ using Icicle.Gpu;
 using Icicle.Render.Cull;
 using Icicle.Render.Deform;
 using Icicle.Render.Decals;
-using Icicle.Render.Extract;
 using Icicle.Render.Features;
 using Icicle.Render.Fog;
 using Icicle.Render.ForwardPlus;

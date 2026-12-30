@@ -1,7 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using Icicle.Core;
-using Icicle.Render.Extract;
+using Icicle.Render;
 using Icicle.Render.Features;
 
 namespace Icicle.Importers.Tests;

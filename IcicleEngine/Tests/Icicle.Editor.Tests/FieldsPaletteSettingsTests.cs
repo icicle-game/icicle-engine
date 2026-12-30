@@ -15,7 +15,6 @@ using Icicle.Editor.Undo;
 using Icicle.Editor.Viewport;
 using Icicle.Gpu;
 using Icicle.Render;
-using Icicle.Render.Extract;
 using Icicle.UI;
 using Icicle.UI.Icons;
 using Icicle.UI.Tokens;

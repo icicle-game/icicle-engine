@@ -1,6 +1,5 @@
 using System.Numerics;
 using Icicle.Gpu;
-using Icicle.Render.Extract;
 
 namespace Icicle.Render.OpaqueGeometry;
 

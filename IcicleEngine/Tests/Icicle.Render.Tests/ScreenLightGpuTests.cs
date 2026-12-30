@@ -1,6 +1,5 @@
 using System.Numerics;
 using Icicle.Core;
-using Icicle.Render.Extract;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.VisibilityBuffer;
 using static Icicle.Render.Tests.ScreenSpaceStage;

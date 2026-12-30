@@ -19,6 +19,7 @@
     <ProjectReference Include="../Icicle.Physics.Jolt/Icicle.Physics.Jolt.csproj" />
     <ProjectReference Include="../Icicle.Importers/Icicle.Importers.csproj" />
     <ProjectReference Include="../Icicle.Text/Icicle.Text.csproj" />
+    <ProjectReference Include="../Icicle.Text.Fonts/Icicle.Text.Fonts.csproj" />
     <ProjectReference Include="../Icicle.UI/Icicle.UI.csproj" />
     <ProjectReference Include="../Icicle.Editor/Icicle.Editor.csproj" />
     <ProjectReference Include="../Icicle.Host.Native/Icicle.Host.Native.csproj" />

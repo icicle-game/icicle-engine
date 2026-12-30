@@ -1,6 +1,5 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
-using Icicle.Render.Extract;
 using Icicle.Render.ForwardPlus;
 
 namespace Icicle.Render.Fog;

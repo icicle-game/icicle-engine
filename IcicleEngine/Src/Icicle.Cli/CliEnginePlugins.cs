@@ -6,7 +6,7 @@ using Icicle.Importers;
 using Icicle.Particles;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;
-using Icicle.Render.Extract;
+using Icicle.Render;
 using Icicle.UI;
 using Icicle.Vrm;
 

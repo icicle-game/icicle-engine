@@ -905,8 +905,8 @@ public sealed class DesktopHostTests
                         ctx =>
                         {
                             ran++;
-                            var rv = ctx.World.GetObjectResource<Icicle.Render.Extract.RenderViews>(
-                                Icicle.Render.Extract.RenderViews.Resource);
+                            var rv = ctx.World.GetObjectResource<Icicle.Render.RenderViews>(
+                                Icicle.Render.RenderViews.Resource);
                             hadRv = rv is not null;
                             seen = rv?.UpscalingSetting("main");
                         },
@@ -921,7 +921,7 @@ public sealed class DesktopHostTests
                 App = new AppLaunchInputs
                 {
                     GamePlugin = capture,
-                    ExtraPlugins = [Icicle.Render.Extract.RenderPlugins.Default],
+                    ExtraPlugins = [Icicle.Render.RenderPlugins.Default],
                     GpuAdapter = GpuAdapterPreference.Software,
                 },
                 Window = new DesktopWindowOptions { Title = "Upscale Test", Width = 160, Height = 100, Headless = true },
@@ -951,7 +951,7 @@ public sealed class DesktopHostTests
                 App = new AppLaunchInputs
                 {
                     GamePlugin = capture,
-                    ExtraPlugins = [Icicle.Render.Extract.RenderPlugins.Default],
+                    ExtraPlugins = [Icicle.Render.RenderPlugins.Default],
                     GpuAdapter = GpuAdapterPreference.Software,
                 },
                 Window = new DesktopWindowOptions { Title = "Upscale Off Test", Width = 160, Height = 100, Headless = true },
@@ -1015,7 +1015,7 @@ public sealed class DesktopHostTests
                 App = new AppLaunchInputs
                 {
                     GameFactory = static _ => new PluginDefinition("test.game"),
-                    ExtraPlugins = [Icicle.Render.Extract.RenderPlugins.Default],
+                    ExtraPlugins = [Icicle.Render.RenderPlugins.Default],
                     GpuAdapter = GpuAdapterPreference.Software,
                     Mode = AppMode.Edit,
                 },
@@ -1037,8 +1037,8 @@ public sealed class DesktopHostTests
             {
                 var main = host!.TryGetApp("main")!;
                 Icicle.Render.UpscalingSettings? asked = null;
-                main.BetweenSteps(() => asked = main.World.GetObjectResource<Icicle.Render.Extract.RenderViews>(
-                    Icicle.Render.Extract.RenderViews.Resource)!.UpscalingSetting("main"));
+                main.BetweenSteps(() => asked = main.World.GetObjectResource<Icicle.Render.RenderViews>(
+                    Icicle.Render.RenderViews.Resource)!.UpscalingSetting("main"));
                 return (asked?.Backend, asked?.Quality);
             }
 
@@ -1068,16 +1068,16 @@ public sealed class DesktopHostTests
             Icicle.Render.UpscalingSettings? seen = null;
             var capture = new PluginDefinition(
                 "test.upscale.named",
-                requires: [Icicle.Render.Extract.RenderPlugins.Default],
-                startSync: (ctx, _) => ctx.World.GetObjectResource<Icicle.Render.Extract.RenderViews>(
-                    Icicle.Render.Extract.RenderViews.Resource)!.SetUpscaling("main", own),
+                requires: [Icicle.Render.RenderPlugins.Default],
+                startSync: (ctx, _) => ctx.World.GetObjectResource<Icicle.Render.RenderViews>(
+                    Icicle.Render.RenderViews.Resource)!.SetUpscaling("main", own),
                 build: (app, _) => app.AddSystems(
                     CoreSchedules.Update,
                     [
                         SystemDefinition.Define(
                             "test.upscale.named.read",
-                            ctx => seen = ctx.World.GetObjectResource<Icicle.Render.Extract.RenderViews>(
-                                Icicle.Render.Extract.RenderViews.Resource)?.UpscalingSetting("main"),
+                            ctx => seen = ctx.World.GetObjectResource<Icicle.Render.RenderViews>(
+                                Icicle.Render.RenderViews.Resource)?.UpscalingSetting("main"),
                             paramsMap: new() { ["world"] = SystemParam.World() }),
                     ]));
             var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
@@ -1088,7 +1088,7 @@ public sealed class DesktopHostTests
                     App = new AppLaunchInputs(Inspection: null)
                     {
                         GamePlugin = capture,
-                        ExtraPlugins = [Icicle.Render.Extract.RenderPlugins.Default],
+                        ExtraPlugins = [Icicle.Render.RenderPlugins.Default],
                         GpuAdapter = GpuAdapterPreference.Software,
                     },
                     Window = new DesktopWindowOptions { Title = "Named Upscaler Test", Width = 160, Height = 100, Headless = true },

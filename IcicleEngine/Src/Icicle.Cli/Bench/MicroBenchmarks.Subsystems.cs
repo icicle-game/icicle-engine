@@ -10,7 +10,7 @@ using Icicle.Host.Native;
 using Icicle.Importers;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;
-using Icicle.Render.Extract;
+using Icicle.Render;
 using Icicle.Render.Gi;
 using Icicle.Render.Pools;
 using Icicle.Text;

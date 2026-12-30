@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using Icicle.Core;
-using Icicle.Render.Extract;
+using Icicle.Render;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
 

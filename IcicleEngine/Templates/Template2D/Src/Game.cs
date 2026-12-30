@@ -1,6 +1,6 @@
 using System.Numerics;
 using Icicle.Core;
-using Icicle.Render.Extract;
+using Icicle.Render;
 
 /// <summary>Turns its Entity about the Z axis, in radians per second.</summary>
 [IcicleComponent("game.Spin")]

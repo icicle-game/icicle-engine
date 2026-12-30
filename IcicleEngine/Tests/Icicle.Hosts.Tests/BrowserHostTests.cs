@@ -7,7 +7,6 @@ using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Host.Browser;
 using Icicle.Render;
-using Icicle.Render.Extract;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
 using Icicle.Text;

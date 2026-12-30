@@ -6,7 +6,6 @@ using System.Text.Json.Nodes;
 using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Render.Deform;
-using Icicle.Render.Extract;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Gi;
 using Icicle.Render.Materials;

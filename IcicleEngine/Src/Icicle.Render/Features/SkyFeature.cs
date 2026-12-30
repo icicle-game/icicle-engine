@@ -1,6 +1,5 @@
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
-using Icicle.Render.Extract;
 using Icicle.Render.Fog;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Gi;

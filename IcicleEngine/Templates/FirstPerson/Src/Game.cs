@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;
-using Icicle.Render.Extract;
+using Icicle.Render;
 
 /// <summary>Walks and jumps, and looks through its camera.</summary>
 [IcicleComponent("game.Player")]

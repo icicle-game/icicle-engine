@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Animation;
 using Icicle.Core;
-using Icicle.Render.Extract;
+using Icicle.Render;
 
 /// <summary>How many characters fill the plaza, what each is and the Animation Clips it moves by.</summary>
 [IcicleComponent("crowd.Crowd")]

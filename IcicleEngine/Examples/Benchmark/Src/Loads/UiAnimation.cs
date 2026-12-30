@@ -6,7 +6,6 @@ using System.Text.Json.Nodes;
 using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Render;
-using Icicle.Render.Extract;
 using Icicle.Text;
 using Icicle.UI;
 

@@ -2,7 +2,6 @@ using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Host.Desktop;
 using Icicle.Render;
-using Icicle.Render.Extract;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Hosts.Tests;

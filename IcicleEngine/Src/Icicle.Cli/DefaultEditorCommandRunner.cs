@@ -5,7 +5,7 @@ using Icicle.Editor;
 using Icicle.Gpu;
 using Icicle.Host.Desktop;
 using Icicle.Host.Native;
-using Icicle.Render.Extract;
+using Icicle.Render;
 using Icicle.UI;
 using Icicle.UI.Tokens;
 using EditorOpenedProject = Icicle.Editor.OpenedProject;

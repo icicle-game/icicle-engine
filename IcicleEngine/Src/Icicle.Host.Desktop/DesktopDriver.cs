@@ -4,7 +4,6 @@ using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Host.Native;
 using Icicle.Render;
-using Icicle.Render.Extract;
 
 namespace Icicle.Host.Desktop;
 

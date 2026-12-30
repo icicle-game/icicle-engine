@@ -1,7 +1,6 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Gpu;
-using Icicle.Render.Extract;
 using Icicle.Render.Materials;
 using Icicle.Render.Textures;
 

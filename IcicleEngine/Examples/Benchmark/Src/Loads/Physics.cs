@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;
-using Icicle.Render.Extract;
+using Icicle.Render;
 
 /// <summary>A fired high-velocity CCD cannonball; lowest serial is oldest.</summary>
 [IcicleComponent("stress.physics.Cannonball")]

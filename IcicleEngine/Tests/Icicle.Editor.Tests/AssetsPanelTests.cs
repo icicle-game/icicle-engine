@@ -677,7 +677,7 @@ public sealed class AssetsPanelTests
         var t2New = new FakeGpuTexture(64, 64);
         var t3 = new FakeGpuTexture(64, 64);
 
-        using var cache = new Icicle.Render.Extract.ThumbnailTextureCache(capacity: 2);
+        using var cache = new Icicle.Render.ThumbnailTextureCache(capacity: 2);
         cache.Publish("thumbnail:icicle.texture:a.png", [(h1, store.GetInfo(h1)!.Generation)], 64, t1);
         cache.Publish("thumbnail:icicle.texture:b.png", [(h2, store.GetInfo(h2)!.Generation)], 64, t2);
         // Touch a.png so b.png becomes least-recently-used.

@@ -1,5 +1,4 @@
 using Icicle.Gpu;
-using Icicle.Render.Extract;
 
 namespace Icicle.Render.Features;
 

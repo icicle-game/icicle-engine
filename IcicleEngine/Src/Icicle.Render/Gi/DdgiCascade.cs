@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
-using Icicle.Render.Extract;
 using Icicle.Render.Features;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;

@@ -1,5 +1,4 @@
 using System.Numerics;
-using Icicle.Render.Extract;
 
 namespace Icicle.Render.OpaqueGeometry;
 

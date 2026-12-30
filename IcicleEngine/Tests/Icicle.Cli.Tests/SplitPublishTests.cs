@@ -468,9 +468,11 @@ public sealed class SplitPublishTests : IDisposable
                 var outDir = args[outIdx + 1];
                 Directory.CreateDirectory(outDir);
                 File.WriteAllBytes(Path.Combine(outDir, "PrepCheck.Game.dll"), [1, 2, 3]);
-                File.WriteAllBytes(Path.Combine(outDir, "icicle.dll"), [9]);
                 foreach (var project in Directory.EnumerateFiles(Path.Combine(repoRoot, "Src"), "*.csproj", SearchOption.AllDirectories))
-                    File.WriteAllBytes(Path.Combine(outDir, Path.GetFileNameWithoutExtension(project) + ".dll"), [9]);
+                {
+                    var name = Path.GetFileNameWithoutExtension(project);
+                    File.WriteAllBytes(Path.Combine(outDir, (name == "Icicle.Cli" ? "icicle" : name) + ".dll"), [9]);
+                }
                 File.WriteAllBytes(Path.Combine(outDir, "User.Helper.dll"), [4, 5]);
                 return Task.FromResult(new PublishProcessResult(0, "", ""));
             },

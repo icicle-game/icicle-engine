@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Gpu;
-using Icicle.Render.Extract;
 using Icicle.Render.Gi;
 using Icicle.Render.Materials;
 using Icicle.Render.OpaqueGeometry;

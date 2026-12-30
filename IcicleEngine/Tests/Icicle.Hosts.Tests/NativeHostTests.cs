@@ -1341,7 +1341,7 @@ public sealed class NativeHostTests : IDisposable
             Launch = new AppLaunchInputs
             {
                 GamePlugin = new PluginDefinition("test.win"),
-                ExtraPlugins = [Icicle.Render.Extract.RenderPlugins.Default],
+                ExtraPlugins = [Icicle.Render.RenderPlugins.Default],
             },
         });
         await using (rwHost)

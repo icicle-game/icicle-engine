@@ -2,7 +2,6 @@ using System.Runtime.InteropServices;
 using Icicle.Gpu;
 using Icicle.Render.Cull;
 using Icicle.Render.Deform;
-using Icicle.Render.Extract;
 using Icicle.Render.Features;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;

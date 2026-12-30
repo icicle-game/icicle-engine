@@ -5,7 +5,6 @@ using System.Text.RegularExpressions;
 using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Particles;
-using Icicle.Render.Extract;
 using Icicle.Render.Gi;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;

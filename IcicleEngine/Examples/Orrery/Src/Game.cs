@@ -4,7 +4,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
-using Icicle.Render.Extract;
+using Icicle.Render;
 
 /// <summary>How many planets the orrery carries, and how far it reaches as it grows and shrinks to them.</summary>
 [IcicleComponent("orrery.Orrery")]

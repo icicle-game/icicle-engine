@@ -2,7 +2,6 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using Icicle.Core;
 using Icicle.Render.Features;
-using Icicle.Render.Extract;
 using Icicle.Render.Materials;
 
 namespace Icicle.Render.Tests;

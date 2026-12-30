@@ -7,7 +7,6 @@ using Icicle.Core;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;
 using Icicle.Render;
-using Icicle.Render.Extract;
 using Icicle.UI;
 
 /// <summary>Which of <see cref="Game.Loads"/> its Scene is for, from 1, and how much of it there is.</summary>

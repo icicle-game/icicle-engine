@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using Icicle.Core;
-using Icicle.Render.Extract;
+using Icicle.Render;
 
 /// <summary>Declarative texture handle baked with the scene.</summary>
 [IcicleComponent("stress.sprites.Assets")]

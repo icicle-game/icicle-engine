@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;
-using Icicle.Render.Extract;
+using Icicle.Render;
 
 /// <summary>The Tile Map that is drawn and stood on. Paint it in the Inspector.</summary>
 [IcicleComponent("game.Level")]

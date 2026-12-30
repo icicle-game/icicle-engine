@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Icicle.Core;
 using Icicle.Core.Protocol;
-using Icicle.Render.Extract;
+using Icicle.Render;
 using Icicle.Render.Pools;
 
 public static class Game

@@ -6,7 +6,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Icicle.Core;
 using Icicle.Gpu;
-using Icicle.Render.Extract;
+using Icicle.Render;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
 using static Icicle.Gpu.GpuBindGroupEntry;

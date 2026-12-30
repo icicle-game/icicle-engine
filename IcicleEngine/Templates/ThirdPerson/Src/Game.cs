@@ -5,7 +5,7 @@ using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;
-using Icicle.Render.Extract;
+using Icicle.Render;
 
 /// <summary>Walks and jumps where its camera looks; the figure below it turns that way and moves its limbs.</summary>
 [IcicleComponent("game.Player")]

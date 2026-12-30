@@ -6,7 +6,6 @@ using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Particles;
 using Icicle.Render.Cull;
-using Icicle.Render.Extract;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Gi;
 using Icicle.Render.Materials;

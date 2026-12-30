@@ -1,7 +1,6 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using Icicle.Gpu;
-using Icicle.Render.Extract;
 using Icicle.Render.Textures;
 
 namespace Icicle.Render.Gi;

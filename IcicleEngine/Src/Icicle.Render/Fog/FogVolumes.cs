@@ -1,7 +1,6 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Icicle.Core;
-using Icicle.Render.Extract;
 
 namespace Icicle.Render.Fog;
 

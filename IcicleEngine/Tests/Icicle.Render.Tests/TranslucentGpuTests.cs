@@ -4,7 +4,6 @@ using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Particles;
-using Icicle.Render.Extract;
 using Icicle.Render.Features;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Gi;

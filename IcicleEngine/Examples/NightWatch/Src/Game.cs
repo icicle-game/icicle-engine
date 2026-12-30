@@ -7,7 +7,7 @@ using Icicle.Core;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;
 using Icicle.Physics.Nav;
-using Icicle.Render.Extract;
+using Icicle.Render;
 
 [IcicleComponent("watch.Relic")]
 public partial struct RelicComponent

@@ -4,7 +4,6 @@ using System.Globalization;
 using System.Numerics;
 using Icicle.Core;
 using Icicle.Render;
-using Icicle.Render.Extract;
 
 /// <summary>Rotates its Entity around a tilted local Y axis.</summary>
 [IcicleComponent("stress.geometry.Spin")]

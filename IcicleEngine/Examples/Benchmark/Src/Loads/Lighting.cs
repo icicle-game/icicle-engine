@@ -4,7 +4,6 @@ using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Render;
-using Icicle.Render.Extract;
 
 /// <summary>Asset references required by the GI &amp; lighting stress spawner.</summary>
 [IcicleComponent("stress.lighting.Assets")]

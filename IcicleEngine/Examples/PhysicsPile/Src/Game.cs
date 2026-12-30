@@ -6,7 +6,7 @@ using Icicle.Audio;
 using Icicle.Core;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;
-using Icicle.Render.Extract;
+using Icicle.Render;
 
 /// <summary>A launched ball; the one with the lowest number is the oldest.</summary>
 [IcicleComponent("pile.Ball")]

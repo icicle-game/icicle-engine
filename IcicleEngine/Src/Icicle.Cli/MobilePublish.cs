@@ -48,7 +48,7 @@ public static partial class Publish
         return $$"""
             {{BuildFeatureUsings(features)}}using Icicle.Core;
             using Icicle.Host.Native;
-            using Icicle.Render.Extract;
+            using Icicle.Render;
 
             namespace Icicle.Published;
 

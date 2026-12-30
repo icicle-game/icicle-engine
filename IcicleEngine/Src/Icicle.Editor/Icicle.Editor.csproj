@@ -3,6 +3,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
+    <ProjectReference Include="../Icicle.Gpu/Icicle.Gpu.csproj" />
+    <ProjectReference Include="../Icicle.Text/Icicle.Text.csproj" />
     <ProjectReference Include="../Icicle.Animation/Icicle.Animation.csproj" />
     <ProjectReference Include="../Icicle.UI/Icicle.UI.csproj" />
     <ProjectReference Include="../Icicle.Generators/Icicle.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />

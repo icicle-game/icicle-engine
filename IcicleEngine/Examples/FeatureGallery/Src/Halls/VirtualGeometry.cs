@@ -1,7 +1,7 @@
 using System;
 using System.Numerics;
 using Icicle.Core;
-using Icicle.Render.Extract;
+using Icicle.Render;
 
 /// <summary>Swings the Camera around the sculptures, near and far, so that their detail changes with the distance.</summary>
 [IcicleComponent("gallery.OrbitCamera")]

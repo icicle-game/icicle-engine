@@ -1,5 +1,5 @@
 using Icicle.Core;
-using Icicle.Render.Extract;
+using Icicle.Render;
 
 public static class Game
 {

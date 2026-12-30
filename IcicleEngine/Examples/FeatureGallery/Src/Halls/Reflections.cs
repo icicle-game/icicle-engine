@@ -1,6 +1,6 @@
 using System;
 using Icicle.Core;
-using Icicle.Render.Extract;
+using Icicle.Render;
 
 /// <summary>Turns the sky of its Entity, in radians per second.</summary>
 [IcicleComponent("gallery.RotateSky")]

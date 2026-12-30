@@ -1,6 +1,5 @@
 using System.Numerics;
 using Icicle.Core;
-using Icicle.Render.Extract;
 
 namespace Icicle.Render.Tests;
 

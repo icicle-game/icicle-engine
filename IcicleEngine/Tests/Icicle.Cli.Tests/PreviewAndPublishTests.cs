@@ -110,7 +110,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             using Icicle.Text.Fonts;
             using Icicle.Core;
             using Icicle.Host.Native;
-            using Icicle.Render.Extract;
+            using Icicle.Render;
 
             namespace Icicle.Published;
 

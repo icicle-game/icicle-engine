@@ -1,5 +1,4 @@
 using Icicle.Gpu;
-using Icicle.Render.Extract;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.OpaqueGeometry;
 

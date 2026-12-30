@@ -3,7 +3,7 @@ using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Inspector;
-using Icicle.Render.Extract;
+using Icicle.Render;
 using Icicle.Render.Materials;
 using Icicle.UI;
 

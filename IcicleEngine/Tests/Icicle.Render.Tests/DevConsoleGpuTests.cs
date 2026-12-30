@@ -2,7 +2,6 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
-using Icicle.Render.Extract;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Render.Tests;

@@ -4,7 +4,7 @@ using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Physics.Jolt;
-using Icicle.Render.Extract;
+using Icicle.Render;
 using Icicle.Render.Gi;
 using Icicle.UI;
 

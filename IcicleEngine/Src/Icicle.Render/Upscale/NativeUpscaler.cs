@@ -1,6 +1,5 @@
 using Icicle.Core;
 using Icicle.Gpu;
-using Icicle.Render.Extract;
 
 namespace Icicle.Render.Upscale;
 

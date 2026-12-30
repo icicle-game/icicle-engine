@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
 using Icicle.Render;
-using Icicle.Render.Extract;
 using Icicle.Render.Features;
 
 namespace Icicle.UI;

@@ -4,7 +4,7 @@ using System.Linq;
 using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
-using Icicle.Render.Extract;
+using Icicle.Render;
 
 /// <summary>On the camera: which view it goes to.</summary>
 [IcicleComponent("cloister.Visitor")]

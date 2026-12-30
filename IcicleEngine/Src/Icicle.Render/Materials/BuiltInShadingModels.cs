@@ -1,6 +1,5 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
-using Icicle.Render.Extract;
 using Icicle.Render.Gi;
 using Icicle.Render.Shaders;
 

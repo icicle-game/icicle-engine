@@ -1,6 +1,5 @@
 using System.Numerics;
 using Icicle.Core;
-using Icicle.Render.Extract;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;

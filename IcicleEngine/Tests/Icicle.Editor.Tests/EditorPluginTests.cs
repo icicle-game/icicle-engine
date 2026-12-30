@@ -1319,7 +1319,7 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
         }
 
         // No GPU host is attached in unit tests, so disable render view extraction while stepping the Editor App.
-        var renderViews = app.World.GetObjectResource<Icicle.Render.Extract.RenderViews>(Icicle.Render.Extract.RenderViews.Resource);
+        var renderViews = app.World.GetObjectResource<Icicle.Render.RenderViews>(Icicle.Render.RenderViews.Resource);
         if (renderViews is not null) renderViews.Enabled = false;
         var raw = RawSend(app);
         // editor.run_command runs in the Editor's next Step, and nothing else steps this App, so a pending call steps it.

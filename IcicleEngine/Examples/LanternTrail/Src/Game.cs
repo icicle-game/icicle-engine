@@ -6,7 +6,6 @@ using System.Threading.Tasks;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Render;
-using Icicle.Render.Extract;
 using Icicle.UI;
 
 public static class Game

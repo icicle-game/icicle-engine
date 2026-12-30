@@ -2,7 +2,6 @@ using System.Numerics;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
-using Icicle.Render.Extract;
 using Icicle.Render.Materials;
 
 namespace Icicle.Render.Tests;

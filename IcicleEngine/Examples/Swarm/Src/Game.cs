@@ -2,7 +2,7 @@ using System;
 using System.Globalization;
 using System.Numerics;
 using Icicle.Core;
-using Icicle.Render.Extract;
+using Icicle.Render;
 
 /// <summary>How many creatures there are, what they look like and the waters they keep to.</summary>
 [IcicleComponent("swarm.School")]

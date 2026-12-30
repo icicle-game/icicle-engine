@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 using System.Text;
 using Icicle.Core;
 using Icicle.Gpu;
-using Icicle.Render.Extract;
+using Icicle.Render;
 using Icicle.Render.Textures;
 
 namespace Icicle.Importers.Tests;

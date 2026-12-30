@@ -12,7 +12,7 @@ using Icicle.Editor.Selection;
 using Icicle.Editor.Undo;
 using Icicle.Importers;
 using Icicle.Particles;
-using Icicle.Render.Extract;
+using Icicle.Render;
 using Icicle.Render.Materials;
 using Icicle.UI;
 using Icicle.Vrm;
