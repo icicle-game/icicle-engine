@@ -110,7 +110,7 @@ public sealed class SessionTeardownGpuTests
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new LoseableGpuHost(gpu);
-        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin], Host: host));
         await app.StartAsync();
         try
         {
@@ -157,7 +157,7 @@ public sealed class SessionTeardownGpuTests
         var instance = new CountingFeature("test.instance");
         var features = new PluginDefinition(
             "test.features",
-            requires: [RenderPlugins.Default],
+            requires: [RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin],
             register:
             [
                 RenderFeatureEntry.Define("test.factory", _ =>
@@ -225,7 +225,7 @@ public sealed class SessionTeardownGpuTests
         var built = new List<CountingDisposable>();
         var setups = new PluginDefinition(
             "test.failingSetup",
-            requires: [RenderPlugins.Default],
+            requires: [RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin],
             register: [BuiltResource],
             start: async (ctx, _, _) =>
             {
@@ -300,7 +300,7 @@ public sealed class SessionTeardownGpuTests
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new LoseableGpuHost(gpu) { PresentationTargets = new Dictionary<string, IPresentationTarget> { ["main"] = new OneDeviceTarget() } };
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin], Host: host));
         await app.StartAsync();
         try
         {
@@ -325,7 +325,7 @@ public sealed class SessionTeardownGpuTests
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new LoseableGpuHost(gpu);
-        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin], Host: host));
         await app.StartAsync();
         try
         {
@@ -357,7 +357,7 @@ public sealed class SessionTeardownGpuTests
         {
             using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
             using var host = new LoseableGpuHost(gpu);
-            var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: host));
+            var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin], Host: host));
             await app.StartAsync();
             try
             {

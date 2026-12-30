@@ -886,7 +886,7 @@ public sealed class ExtractHotPathGpuTests
     public async Task RefusedTextureKeepsItsHandleOnMagentaEvenAfterPageReuse(bool reload)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        await using var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new TestGpuHost(gpu)));
+        await using var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default, LightmapBakePlugin.Plugin], Host: new TestGpuHost(gpu)));
         await app.StartAsync();
         var residency = app.World.GetObjectResource<AssetResidency>(AssetResidency.Resource)!;
         var renderer = app.World.GetObjectResource<Renderer>(Renderer.Resource)!;
@@ -919,7 +919,7 @@ public sealed class ExtractHotPathGpuTests
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default, LightmapBakePlugin.Plugin], Host: host));
         await app.StartAsync();
         try
         {

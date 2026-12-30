@@ -101,7 +101,7 @@ public sealed class LocalShadowAtlasGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -164,7 +164,7 @@ public sealed class LocalShadowAtlasGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -283,7 +283,7 @@ public sealed class LocalShadowAtlasGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -368,7 +368,7 @@ public sealed class LocalShadowAtlasGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -470,7 +470,7 @@ public sealed class LocalShadowAtlasGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -568,7 +568,7 @@ public sealed class LocalShadowAtlasGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin, GiPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin, GiPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -707,7 +707,7 @@ public sealed class LocalShadowAtlasGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -830,7 +830,7 @@ public sealed class LocalShadowAtlasGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -933,7 +933,7 @@ public sealed class LocalShadowAtlasGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try

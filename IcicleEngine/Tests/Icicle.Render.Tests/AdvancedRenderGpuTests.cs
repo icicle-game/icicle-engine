@@ -69,7 +69,7 @@ public sealed class AdvancedRenderGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin, VisibilityBufferPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -141,7 +141,7 @@ public sealed class AdvancedRenderGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin, VisibilityBufferPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -211,7 +211,7 @@ public sealed class AdvancedRenderGpuTests
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu) { Upscaler = new FailingNativeUpscaler(failCreate) };
-        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin], Host: host));
         await app.StartAsync();
         try
         {
@@ -243,7 +243,7 @@ public sealed class AdvancedRenderGpuTests
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
-        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin], Host: host));
         await app.StartAsync();
         try
         {
@@ -312,7 +312,7 @@ public sealed class AdvancedRenderGpuTests
     public async Task IdleEditModeGiSceneAsksForFramesUntilDdgiHistoryConvergesThenStops_AndAnyChangeRestartsTheCount()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, GiPlugin.Plugin], Host: new TestGpuHost(gpu), Mode: AppMode.Edit));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin, GiPlugin.Plugin], Host: new TestGpuHost(gpu), Mode: AppMode.Edit));
         await app.StartAsync();
         try
         {
@@ -389,7 +389,7 @@ public sealed class AdvancedRenderGpuTests
     public async Task IdleEditModeViewWithTemporalUpscalingAsksForOneFullJitterCycleThenStops()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: new TestGpuHost(gpu), Mode: AppMode.Edit));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin], Host: new TestGpuHost(gpu), Mode: AppMode.Edit));
         await app.StartAsync();
         try
         {
@@ -424,7 +424,7 @@ public sealed class AdvancedRenderGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, GiPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin, GiPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -493,7 +493,7 @@ public sealed class AdvancedRenderGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, LightmapBakePlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -594,7 +594,7 @@ public sealed class AdvancedRenderGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -737,7 +737,7 @@ public sealed class AdvancedRenderGpuTests
     public async Task PlayingParticlePreviewInEditModeAsksForTheNextFrameOnEveryFrame()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin], Host: new TestGpuHost(gpu), Mode: AppMode.Edit));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin], Host: new TestGpuHost(gpu), Mode: AppMode.Edit));
         await app.StartAsync();
         try
         {
@@ -782,7 +782,7 @@ public sealed class AdvancedRenderGpuTests
     public async Task ParticleEffectSwitchFromRibbonToBillboardOfSameCapacityRestartsEmitterCounters()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin], Host: new TestGpuHost(gpu)));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin], Host: new TestGpuHost(gpu)));
         await app.StartAsync();
         try
         {
@@ -1286,7 +1286,7 @@ public sealed class AdvancedRenderGpuTests
 
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
-        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, capturePlugin], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin, capturePlugin], Host: host));
         await app.StartAsync();
         try
         {
@@ -1492,7 +1492,7 @@ public sealed class AdvancedRenderGpuTests
 
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
-        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, capturePlugin], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin, capturePlugin], Host: host));
         await app.StartAsync();
         try
         {
@@ -1585,7 +1585,7 @@ public sealed class AdvancedRenderGpuTests
     public async Task RigidOnlySceneWithUpscalingEmitsZeroDeformMotionPasses()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: new TestGpuHost(gpu)));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin], Host: new TestGpuHost(gpu)));
         await app.StartAsync();
         try
         {

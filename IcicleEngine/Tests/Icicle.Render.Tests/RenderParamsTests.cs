@@ -17,7 +17,7 @@ public sealed class RenderParamsTests
     [Fact]
     public async Task ABurstNamesItsEmitterByAWholeNumberInAnyForm()
     {
-        await using var app = App.Create(new AppOptions([RenderPlugins.Default, InspectionPlugin.Instance]));
+        await using var app = App.Create(new AppOptions([RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin, InspectionPlugin.Instance]));
         await app.StartAsync();
         var system = app.World.Spawn(ParticlePlugin.ParticleSystem.Init());
         var bursts = app.World.GetObjectResource<ParticleStepBuffer>(ParticleEcsPlugin.ParticleStepState)!;
@@ -35,7 +35,7 @@ public sealed class RenderParamsTests
     /// <summary>A drawn App with a box (Entity 0), a reflection probe (1), a particle system (2) and a Camera (3).</summary>
     private static async Task<App> NewAppAsync(IHost host)
     {
-        var app = App.Create(new AppOptions([InspectionPlugin.Instance, PluginRef.From(RenderPlugin.Plugin, new JsonObject { ["width"] = 32, ["height"] = 32 }), RenderPlugins.Default], Host: host));
+        var app = App.Create(new AppOptions([InspectionPlugin.Instance, PluginRef.From(RenderPlugin.Plugin, new JsonObject { ["width"] = 32, ["height"] = 32 }), RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin], Host: host));
         await app.StartAsync();
         var box = app.Assets.Create("icicle.mesh:test/box.mesh", BakedMesh.FromMeshData(Primitives.CreateBox(1f, 1f, 1f)));
         app.World.Spawn(CoreComponents.Transform.Init(), MeshRendererComponents.MeshRenderer.Init(("mesh", box)));
@@ -164,7 +164,7 @@ public sealed class RenderParamsTests
     [Fact]
     public void DiscoverShowsTheValueAParamHasWhenItIsLeftOut()
     {
-        var methods = App.Assemble([RenderPlugins.Default]).Registry.GetEntries(InspectionMethodDefinition.Kind).ToDictionary(static e => e.Id, static e => e.Value.ParamsSchema);
+        var methods = App.Assemble([RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin]).Registry.GetEntries(InspectionMethodDefinition.Kind).ToDictionary(static e => e.Id, static e => e.Value.ParamsSchema);
         string? Default(string method, params string[] path) =>
             path.Aggregate((JsonNode?)methods[method], static (schema, name) => (schema!["items"] ?? schema)["properties"]![name])!["default"]?.ToJsonString();
         Assert.Equal(("\"main\"", "1", "10"), (Default("render.set_grid", "window"), Default("render.set_grid", "grid", "cell"), Default("render.set_grid", "grid", "subdivisions")));
@@ -181,8 +181,8 @@ public sealed class RenderParamsTests
     [InlineData("icicle.particles", """{"budget":1e300}""", "budget")]
     public void AConfigValueThatIsNoneRefusesTheApp(string id, string config, string path)
     {
-        PluginDefinition[] plugins = [RenderPlugin.Plugin, AssetResidencyPlugin.Plugin, ParticlePlugin.Plugin];
-        var error = Assert.Throws<AppBuildError>(() => App.Create(new AppOptions([PluginRef.From(plugins.Single(p => p.Name == id), Json(config)), RenderPlugins.Default])));
+        PluginDefinition[] plugins = [RenderPlugin.Plugin, AssetResidencyPlugin.Plugin];
+        var error = Assert.Throws<AppBuildError>(() => App.Create(new AppOptions([PluginRef.From(plugins.Single(p => p.Name == id), Json(config)), RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin])));
         Assert.Contains($"wrong: \"{path}\" ", error.Message, StringComparison.Ordinal);
     }
 }

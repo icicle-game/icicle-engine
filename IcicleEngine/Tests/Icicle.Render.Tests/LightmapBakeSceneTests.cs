@@ -36,7 +36,7 @@ public sealed class LightmapBakeSceneTests
         public static async Task<Stage> CreateAsync(params ShadingModelDefinition[] models)
         {
             var app = App.Create(new AppOptions(
-                Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, new PluginDefinition("test.models", register: [.. models])],
+                Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, LightmapBakePlugin.Plugin, new PluginDefinition("test.models", register: [.. models])],
                 Host: new CpuHost()));
             await app.StartAsync();
             app.World.InsertObjectResource(SceneLightingResources.SceneLighting, new Lighting([0f, 1f, 0f], [0f, 0f, 0f], [0f, 0f, 0f], [0f, 0f, 0f]));

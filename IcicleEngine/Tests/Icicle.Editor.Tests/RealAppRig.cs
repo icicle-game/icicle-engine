@@ -11,6 +11,7 @@ using Icicle.Editor.I18n;
 using Icicle.Editor.Selection;
 using Icicle.Editor.Undo;
 using Icicle.Importers;
+using Icicle.Particles;
 using Icicle.Render.Extract;
 using Icicle.Render.Materials;
 using Icicle.UI;
@@ -27,6 +28,10 @@ internal sealed class RealAppRig : IAsyncDisposable
     /// <summary>One call the Editor made.</summary>
     internal sealed record Call(string App, string Method, JsonObject? Params);
 
+    /// <summary>The modules that draw, move or emit something, as the command line gives them to every Project.</summary>
+    internal static readonly PluginRef[] EngineModules =
+        [RenderPlugins.Default, AnimationPlugin.Instance, ParticlePlugin.Plugin, VrmMaterialsPlugin.Plugin, LightmapBakePlugin.Plugin];
+
     // The Plugins of the engine that need no GPU.
     private static readonly PluginRef[] Core =
     [
@@ -38,7 +43,7 @@ internal sealed class RealAppRig : IAsyncDisposable
     private static readonly Lazy<PluginDefinition> Declared = new(static () =>
     {
         var core = App.Assemble(Core).Registry;
-        var all = App.Assemble([.. Core, RenderPlugins.Default, ImportersPlugin.Instance]).Registry;
+        var all = App.Assemble([.. Core, .. EngineModules, ImportersPlugin.Instance]).Registry;
         IEnumerable<IRegistrable> New<T>(RegistryKind<T> kind) where T : class, IIdentified =>
             all.GetEntries(kind).Where(e => core.GetEntry(kind, e.Id) is null).Select(e => kind.Define(e.Value));
         return new PluginDefinition("icicle.withoutGpu", register:

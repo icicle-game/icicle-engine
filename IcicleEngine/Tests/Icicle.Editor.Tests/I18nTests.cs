@@ -344,7 +344,7 @@ public sealed class I18nTests
         }
 
         // Verify all registered built-in visible components, state resources, and shading-model fields resolve as localized.
-        var app = App.Assemble([InspectionPlugin.Instance, RenderPlugins.Default, UiPlugin.Plugin]);
+        var app = App.Assemble([InspectionPlugin.Instance, .. RealAppRig.EngineModules, UiPlugin.Plugin]);
         var hidden = new HashSet<string>(StringComparer.Ordinal) { "icicle.SceneId", "icicle.ChildOf", "icicle.Visibility" };
 
         foreach (var entry in app.Registry.GetEntries(ComponentDefinition.Kind))

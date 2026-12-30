@@ -101,7 +101,7 @@ public sealed class HdriAndReflectionProbeGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -262,7 +262,7 @@ public sealed class HdriAndReflectionProbeGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -400,7 +400,7 @@ public sealed class HdriAndReflectionProbeGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -518,7 +518,7 @@ public sealed class HdriAndReflectionProbeGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new LoseableGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -642,7 +642,7 @@ public sealed class HdriAndReflectionProbeGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new LoseableGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -736,7 +736,7 @@ public sealed class HdriAndReflectionProbeGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new LoseableGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -806,7 +806,7 @@ public sealed class HdriAndReflectionProbeGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -890,7 +890,7 @@ public sealed class HdriAndReflectionProbeGpuTests
 
     private static async Task<(App App, Entity Sky)> StartSkyAppAsync(TestGpuHost host)
     {
-        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin], Host: host));
         await app.StartAsync();
         await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
         app.Assets.Create("icicle.mesh:test/thumb.mesh", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
@@ -984,7 +984,7 @@ public sealed class HdriAndReflectionProbeGpuTests
         // 2. Sky HDRI resources, the composite sampler and the Thumbnail Studio go when Renderer tears down the lost session.
         using var host = new LoseableGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -1031,7 +1031,7 @@ public sealed class HdriAndReflectionProbeGpuTests
         IDisposable? sub = null;
         return new PluginDefinition(
             "test.startupBake",
-            requires: [RenderPlugins.Default],
+            requires: [RenderPlugins.Default, ParticlePlugin.Plugin],
             startSync: (ctx, _) => sub = ReflectionProbeBaker.AttachStartupBake(ctx, faceSize),
             disposeSync: (_, _) =>
             {
