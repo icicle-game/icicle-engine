@@ -574,7 +574,7 @@ public sealed class StateTreeTests
         rig.World.Insert(rig.Guard, Walk, new Dictionary<string, object?> { ["done"] = 1f });
         rig.Step();
         rig.Step(0.25);
-        var client = new ProtocolClient(rig.App.Inspection!.CreateHandler());
+        var client = new ProtocolClient(rig.App.Inspection.CreateHandler());
         var entity = ValueCodec.EncodeEntityId(rig.Guard);
         async Task<JsonNode> StateAsync() => (await client.CallAsync("ai.state_tree", new JsonObject { ["entity"] = entity.DeepClone() }))!;
 

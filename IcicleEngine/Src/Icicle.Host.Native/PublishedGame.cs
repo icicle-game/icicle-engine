@@ -101,7 +101,7 @@ public sealed class PublishedGame : IDisposable
             }
 
             // The launch module opens the bundle as a Project: its packs (or loose assets), its start Scene and its roots.
-            var launch = new AppLaunchInputs
+            var launch = new AppLaunchInputs(Inspection: null)
             {
                 GamePath = options.BundleDir,
                 GamePlugin = options.Game ?? split!.Plugin,

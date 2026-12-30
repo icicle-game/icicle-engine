@@ -801,7 +801,7 @@ public sealed class AnimationGraphTests
                 CoreComponents.ChildOf.Init(("parent", root)),
                 AnimationComponents.AnimationTarget.Init(("id", targetId)));
 
-            var client = new ProtocolClient(app.Inspection!.CreateHandler());
+            var client = new ProtocolClient(app.Inspection.CreateHandler());
             var hashes = new List<string>();
             app.Step(0.1);
             hashes.Add(WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash);
@@ -901,7 +901,7 @@ public sealed class AnimationGraphTests
         var plain = app.World.Spawn(CoreComponents.SceneId.Init("plain"), CoreComponents.Transform.Init());
         app.Step(0.05);
 
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var st0 = (JsonObject)(await client.CallAsync("animation.controller_state", new JsonObject { ["entity"] = "hero" }))!;
         Assert.True(st0["ready"]!.GetValue<bool>());
         Assert.Equal("idle", st0["state"]!.GetValue<string>());
@@ -1034,7 +1034,7 @@ public sealed class AnimationGraphTests
             AnimationComponents.AnimationController.Init(("graph", gh)));
         app.Step(0.05);
 
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var err = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("animation.controller_set_param", new JsonObject
         {
             ["entity"] = "hero",
@@ -1344,7 +1344,7 @@ public sealed class AnimationGraphTests
         Assert.Equal(150.0f, spineLevel, 2);
 
         // Inspection RPC animation.controller_state reports "layers".
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var st = (JsonObject)(await client.CallAsync("animation.controller_state", new JsonObject { ["entity"] = "hero" }))!;
         var layersArr = st["layers"]!.AsArray();
         Assert.Equal(2, layersArr.Count);
@@ -2064,7 +2064,7 @@ public sealed class AnimationGraphTests
         var two = app.Assets.Load($"{AnimationGraphCodec.KindId}:anims/two.animgraph");
         await app.Assets.SettledAsync();
         app.Assets.ApplyPending();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         async Task<(double Speed, double Lean)> Parameters()
         {
             var state = (await client.CallAsync("animation.controller_state", new JsonObject { ["entity"] = "hero" }))!["parameters"]!;

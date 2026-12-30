@@ -759,7 +759,7 @@ public sealed class AppAndDriverTests
         await using var app = App.Create(new AppOptions(Mode: mode, Plugins: [InspectionPlugin.Instance], Host: new TimedHost(() => clock)));
         await app.StartAsync();
         if (driven) AppDriver.Start(app, static _ => { });
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         async Task<bool> ShownAsync() => (await client.CallAsync("screen.read"))!["messages"]!.AsArray().Count == 1;
 
         await client.CallAsync(method);

@@ -1365,7 +1365,7 @@ public sealed class NativeHostTests : IDisposable
             Assert.True(rwTransport.ChangeVersion > v0);
             var windows = (await rawClient.CallAsync("render.view_info"))!["windows"]!.AsArray();
             Assert.Equal(["main 640x360", "aux 320x240"], windows.Select(static w => $"{w!["id"]} {w["width"]}x{w["height"]}"));
-            Assert.False(new ProtocolClient(rwHost.TryGetApp("main")!.Inspection!.CreateHandler()).IsDirectInProcess);
+            Assert.False(new ProtocolClient(rwHost.TryGetApp("main")!.Inspection.CreateHandler()).IsDirectInProcess);
         }
     }
 

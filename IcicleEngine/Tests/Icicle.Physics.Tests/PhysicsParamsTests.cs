@@ -52,7 +52,7 @@ public sealed class PhysicsParamsTests
     public async Task AValueAMethodCannotHoldIsRefusedByItsKey(string method, string parameters, string path)
     {
         await using var app = await NewAppAsync();
-        var error = await Assert.ThrowsAsync<IcicleError>(() => new ProtocolClient(app.Inspection!.CreateHandler()).CallAsync(method, Json(parameters)));
+        var error = await Assert.ThrowsAsync<IcicleError>(() => new ProtocolClient(app.Inspection.CreateHandler()).CallAsync(method, Json(parameters)));
         Assert.Equal((IcicleErrorCodes.InvalidParams, path), (error.Code, error.Path));
     }
 
@@ -60,7 +60,7 @@ public sealed class PhysicsParamsTests
     public async Task DiscoverShowsTheValueAParamHasWhenItIsLeftOut()
     {
         await using var app = await NewAppAsync();
-        var methods = app.Inspection!.Methods;
+        var methods = app.Inspection.Methods;
         string? Default(string method, string param) => methods[method].ParamsSchema["properties"]![param]!["default"]?.ToJsonString();
         Assert.Equal(("\"3d\"", "false", "4294967295"), (Default("physics.raycast", "dim"), Default("physics.raycast", "all"), Default("physics.raycast", "mask")));
         Assert.Equal(("0.25", "1.8", "512"), (Default("nav.bake", "cellSize"), Default("nav.bake", "agentHeight"), Default("nav.find_path", "maxPoints")));

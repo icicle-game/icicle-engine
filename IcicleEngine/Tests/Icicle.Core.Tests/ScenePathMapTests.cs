@@ -615,7 +615,7 @@ public sealed class ScenePathMapTests
             ]));
         var world = app.World;
 
-        await new ProtocolClient(app.Inspection!.CreateHandler()).ApplyWorldOpsAsync(JsonNode.Parse("""
+        await new ProtocolClient(app.Inspection.CreateHandler()).ApplyWorldOpsAsync(JsonNode.Parse("""
             [{"op":"mutate","entity":"root/squad/gun/mount","components":{"game.Armor":{"value":9}}}]
             """)!.AsArray());
 
@@ -657,7 +657,7 @@ public sealed class ScenePathMapTests
     private static async Task<Entity> EditMemberAsync(App app, string path)
     {
         var member = app.World.FindBySceneId($"root/{path}")!.Value;
-        await new ProtocolClient(app.Inspection!.CreateHandler()).ApplyWorldOpsAsync(new JsonArray(new JsonObject
+        await new ProtocolClient(app.Inspection.CreateHandler()).ApplyWorldOpsAsync(new JsonArray(new JsonObject
         {
             ["op"] = "mutate",
             ["entity"] = member.Raw,

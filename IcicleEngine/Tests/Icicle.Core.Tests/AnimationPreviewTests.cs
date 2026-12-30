@@ -106,7 +106,7 @@ public sealed class AnimationPreviewTests
             SceneComponents.SceneInstance.Init(("scene", app.Assets.Load("icicle.scene:rig.scene"))),
             VrmComponents.Model.Init(("vrm", app.Assets.Load("icicle.vrm:hero.vrm"))));
         var pushed = new List<JsonObject>();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler(new InspectionServeOptions(
+        var client = new ProtocolClient(app.Inspection.CreateHandler(new InspectionServeOptions(
             Notify: push => pushed.Add(JsonNode.Parse(push)!["params"]!["result"]!.AsObject()))));
         return (app, client, hero, pushed);
     }
@@ -188,7 +188,7 @@ public sealed class AnimationPreviewTests
         await SettleAsync(app);
         if (mode == AppMode.Play) AnimationCodec.Play(app.World, hero, clip, slot: 0, mode: "once", speed: 1f, weight: 1f);
 
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         foreach (var (step, time, level) in new[] { (0.0, 0.0, 0.5f), (0.25, 0.25, 2.5f), (0.75, 1.0, 4f) })
         {
             if (mode == AppMode.Play) app.Step(step);

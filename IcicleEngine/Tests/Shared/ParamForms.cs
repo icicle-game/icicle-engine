@@ -55,7 +55,7 @@ internal static class ParamForms
 
     /// <summary>Fails for each method of the App, or of <paramref name="namespaces"/> when given, whose params Schema has a number and that is not in <paramref name="sampled"/>.</summary>
     public static void AssertCovered(App app, IEnumerable<string> sampled, params string[] namespaces) =>
-        Assert.Empty(app.Inspection!.Methods.Values
+        Assert.Empty(app.Inspection.Methods.Values
             .Where(m => TakesNumber(m.ParamsSchema) && (namespaces.Length == 0 || namespaces.Contains(m.Id.Split('.')[0])))
             .Select(static m => m.Id).Except(sampled));
 
@@ -64,7 +64,7 @@ internal static class ParamForms
     {
         try
         {
-            var result = await app.Inspection!.CreateDirectTransport().CallNodeAsync(method, parameters);
+            var result = await app.Inspection.CreateDirectTransport().CallNodeAsync(method, parameters);
             return JsonUtil.ToCompactJson(WithNumbers(result, static n => JsonValue.Create(n)));
         }
         catch (IcicleError ex)

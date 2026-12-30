@@ -27,7 +27,7 @@ public sealed class PhysicsRpcAndNavPluginTests
             Mode: mode,
             ExecutorMode: ExecutorMode.Single));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         return (app, client);
     }
 

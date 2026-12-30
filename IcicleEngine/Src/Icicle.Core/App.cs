@@ -180,7 +180,19 @@ public sealed class App : IAsyncDisposable
     public IRegistry Registry { get; }
     public World World { get; }
     public AssetStore Assets { get; }
-    public Protocol.InspectionServer? Inspection { get; private set; }
+
+    /// <summary>The App's Inspection Protocol server, made for the first caller: an App nobody asks pays nothing for it. Throws without <see cref="Protocol.InspectionPlugin"/>.</summary>
+    public Protocol.InspectionServer Inspection
+    {
+        get
+        {
+            if (Volatile.Read(ref _inspection) is { } made) return made;
+            using var turn = _turns.Begin();
+            return _inspection ??= new(this);
+        }
+    }
+
+    private Protocol.InspectionServer? _inspection;
     public EngineLog Log { get; }
     public uint Seed { get; private init; }
     public string ExecutorKind => _executor.Kind;
@@ -350,11 +362,6 @@ public sealed class App : IAsyncDisposable
                 mode, host, threads, assembled.Resolution.Plugins,
                 assembled.Registry, world, assets, assembled.Schedules, assembled.ScheduleReport,
                 registryReport, executor, runs, log, screen, stepNumber, collectProfile, profiles) { Seed = seed };
-            if (assembled.Registry.GetEntries(Protocol.InspectionMethodDefinition.Kind)
-                .Any(static e => string.Equals(e.Plugin, Protocol.InspectionPlugin.Name, StringComparison.Ordinal)))
-            {
-                created.Inspection = new Protocol.InspectionServer(created);
-            }
             return created;
         }
         catch
@@ -578,7 +585,7 @@ public sealed class App : IAsyncDisposable
             _turns.SystemsRun = false;
         }
 
-        foreach (var listener in _stepListeners) listener();
+        for (var i = 0; i < _stepListeners.Count; i++) _stepListeners[i]();
     }
 
     public bool Redraw()
@@ -608,7 +615,7 @@ public sealed class App : IAsyncDisposable
             _turns.SystemsRun = false;
         }
 
-        foreach (var listener in _stepListeners) listener();
+        for (var i = 0; i < _stepListeners.Count; i++) _stepListeners[i]();
         return true;
     }
 

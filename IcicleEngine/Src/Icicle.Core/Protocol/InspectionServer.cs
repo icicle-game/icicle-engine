@@ -607,7 +607,7 @@ public static class InspectionPlugin
         InspectionEffect.Read,
         JsonSchemaValidator.EmptyObjectSchema(),
         JsonSchemaValidator.OpenObjectSchema(),
-        static (_, ctx) => (ctx.App.Inspection ?? new InspectionServer(ctx.App)).BuildOpenRpcDocument());
+        static (_, ctx) => ctx.App.Inspection.BuildOpenRpcDocument());
 
     public static InspectionMethodDefinition SubscribeMethod { get; } = InspectionMethodDefinition.DefineSync(
         "rpc.subscribe",

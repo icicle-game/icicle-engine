@@ -116,7 +116,7 @@ public sealed class AssetRefsTests
             ],
             Host: new EditHost(assignIds, disk)));
         await app.StartAsync();
-        return (app, new ProtocolClient(app.Inspection!.CreateHandler()), disk);
+        return (app, new ProtocolClient(app.Inspection.CreateHandler()), disk);
     }
 
     private static async Task<IcicleError> RefusedAsync(ProtocolClient client, string method, JsonObject args, string code)

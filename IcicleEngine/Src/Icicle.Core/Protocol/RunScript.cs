@@ -335,7 +335,7 @@ public sealed class ScriptRunner
         _dt = opts.Dt;
         _recording = script.Recording;
         _assets = _recording?.Assets?.GroupBy(x => x.Frame).ToDictionary(g => g.Key, g => g.ToArray());
-        _send = (app.Inspection ?? new InspectionServer(app)).CreateHandler(new InspectionServeOptions(ReadOnly: opts.ReadOnly));
+        _send = app.Inspection.CreateHandler(new InspectionServeOptions(ReadOnly: opts.ReadOnly));
         _ordered = script.Steps
             .Select(static (s, i) => (Index: i, Step: s))
             .OrderBy(static x => x.Step.Frame)

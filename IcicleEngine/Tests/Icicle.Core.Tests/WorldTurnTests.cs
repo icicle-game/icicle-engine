@@ -63,7 +63,7 @@ public sealed class WorldTurnTests
             ]);
             var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, plugin], ExecutorMode: ExecutorMode.Single));
             await app.StartAsync();
-            var client = new ProtocolClient(app.Inspection!.CreateHandler(new InspectionServeOptions(Notify: _ => { })));
+            var client = new ProtocolClient(app.Inspection.CreateHandler(new InspectionServeOptions(Notify: _ => { })));
             turns = new Turns { App = app, Client = client };
             app.OnStep(() => Run(Listener));
             await client.CallAsync("rpc.subscribe", new JsonObject { ["method"] = "test.feed" });
@@ -274,7 +274,7 @@ public sealed class WorldTurnTests
             ]),
         ]));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var call = client.CallAsync("test.suspended");
         try { await app.DisposeAsync().AsTask().WaitAsync(Long); }
@@ -293,12 +293,12 @@ public sealed class WorldTurnTests
         await app.StartAsync();
         var broken = 0;
         var pushed = new List<string>();
-        var gone = new ProtocolClient(app.Inspection!.CreateHandler(new InspectionServeOptions(Notify: _ =>
+        var gone = new ProtocolClient(app.Inspection.CreateHandler(new InspectionServeOptions(Notify: _ =>
         {
             broken++;
             throw new IOException("Broken pipe");
         })));
-        var kept = new ProtocolClient(app.Inspection!.CreateHandler(new InspectionServeOptions(Notify: pushed.Add)));
+        var kept = new ProtocolClient(app.Inspection.CreateHandler(new InspectionServeOptions(Notify: pushed.Add)));
         var changes = new JsonObject { ["method"] = "world.changes", ["params"] = new JsonObject { ["since"] = ChangeFeed.For(app.World).Cursor } };
         await gone.CallAsync("rpc.subscribe", (JsonObject)changes.DeepClone());
         await gone.CallAsync("rpc.subscribe", (JsonObject)changes.DeepClone());
@@ -323,7 +323,7 @@ public sealed class WorldTurnTests
         await app.StartAsync();
         var frames = new Queue<Action<double>>();
         var driver = AppDriver.Start(app, frames.Enqueue, new DriveOptions(Paused: paused, FixedDt: 1.0 / 60.0));
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         uint Frame() => app.World.GetResource(CoreResources.Time).Frame;
         void Tick()
         {
@@ -366,7 +366,7 @@ public sealed class WorldTurnTests
         ]));
         await app.StartAsync();
         var driver = AppDriver.Start(app, static _ => { }, new DriveOptions(Paused: true));
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         async Task<string?> CodeAsync(Task<JsonNode?> call) => (await Record.ExceptionAsync(() => call) as IcicleError)?.Code;
         var reading = client.CallAsync("test.read");
         var writing = client.CallAsync("test.write");

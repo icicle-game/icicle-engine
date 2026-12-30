@@ -450,7 +450,7 @@ public sealed class CacheCodeDocumentTests
             await app.StartAsync();
             app.World.Spawn([new ComponentInit(CoreComponents.SceneId, "hero")]);
 
-            var server = app.Inspection ?? new InspectionServer(app);
+            var server = app.Inspection;
             var directTransport = server.CreateDirectTransport();
             var directClient = new ProtocolClient(directTransport);
             var wireHandler = server.CreateHandler();
@@ -489,7 +489,7 @@ public sealed class CacheCodeDocumentTests
         await using (app)
         {
             await app.StartAsync();
-            var server = app.Inspection ?? new InspectionServer(app);
+            var server = app.Inspection;
             var direct = server.CreateDirectTransport();
             var calls = 0;
 
@@ -875,7 +875,7 @@ public sealed class CacheCodeDocumentTests
             var root = app.World.Spawn([new ComponentInit(CoreComponents.SceneId, "root")]);
             var child = app.World.Spawn([new ComponentInit(CoreComponents.SceneId, "child"), CoreComponents.ChildOf.Init(("parent", root))]);
             var gone = app.World.Spawn([new ComponentInit(CoreComponents.SceneId, "gone")]);
-            var client = new ProtocolClient((app.Inspection ?? new InspectionServer(app)).CreateDirectTransport());
+            var client = new ProtocolClient(app.Inspection.CreateDirectTransport());
             var calls = new List<string>();
             AppCall call = (m, p) =>
             {

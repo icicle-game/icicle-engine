@@ -427,7 +427,7 @@ public sealed class DevConsoleTests
     {
         await using var app = App.Create(new AppOptions([InspectionPlugin.Instance, DevConsolePlugin.Instance]));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var result = await client.CallAsync("console.run", new JsonObject { ["line"] = "app.timeScale 2; nope.x" });
         Assert.Equal(2, app.Clock.Scale);
         Assert.Equal(
@@ -441,7 +441,7 @@ public sealed class DevConsoleTests
         var input = new HostInputQueue();
         await using var app = App.Create(new AppOptions([InspectionPlugin.Instance, DevConsolePlugin.Instance], Host: new MultithreadedHost(input: input)));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         async Task<string?> Open() => (await client.CallAsync("console.state"))!["window"]?.GetValue<string>();
         Assert.Null(await Open());
         await client.CallAsync("console.open", new JsonObject { ["window"] = "viewport-2" });

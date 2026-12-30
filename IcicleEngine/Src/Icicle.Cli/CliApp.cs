@@ -330,7 +330,7 @@ public static class CliApp
 
         await using var built = await OpenedLaunch.BuildAsync(launch, ct).ConfigureAwait(false);
         var app = built.App;
-        var handler = (app.Inspection ?? new InspectionServer(app)).CreateHandler(new InspectionServeOptions(ReadOnly: true));
+        var handler = app.Inspection.CreateHandler(new InspectionServeOptions(ReadOnly: true));
         var client = new ProtocolClient(handler);
         var registry = await client.CallAsync("registry.schema", null, ct).ConfigureAwait(false);
         var scene = await client.CallAsync("scene.schema", null, ct).ConfigureAwait(false);

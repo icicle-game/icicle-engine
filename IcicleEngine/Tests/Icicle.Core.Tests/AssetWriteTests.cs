@@ -72,7 +72,7 @@ public sealed class AssetWriteTests
             ],
             Host: new EditHost(assignIds)));
         await app.StartAsync();
-        return (app, new ProtocolClient(app.Inspection!.CreateHandler()), files);
+        return (app, new ProtocolClient(app.Inspection.CreateHandler()), files);
     }
 
     internal sealed class EditHost(bool assignIds, IHostFiles? files = null) : IHost

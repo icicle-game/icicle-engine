@@ -277,7 +277,7 @@ public sealed class AnimationEventTests
         AnimationCodec.Play(app.World, root, h, slot: 0, mode: "once", speed: 1f, weight: 1f);
         app.Step(0.5);
 
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var channelsResp = (JsonObject)(await client.CallAsync("animation.clip_channels", new JsonObject { ["clip"] = clipRef }))!;
         var evArr = channelsResp["events"]!.AsArray();

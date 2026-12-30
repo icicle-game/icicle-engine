@@ -879,6 +879,9 @@ public sealed class BrowserHostTests
             Assert.Equal(["icicle.storage", "icicle.content", "test.tool", "test.game", "test.extra"], order[^5..]);
             Assert.Equal(order, Order(mobile.App!));
             Assert.Equal(order, Order(web.App));
+            // Nobody inspects a published Game, so it registers no protocol and pays for no observer.
+            Assert.DoesNotContain(InspectionPlugin.Name, order);
+            Assert.All([desktop.App, mobile.App!, web.App], static app => Assert.Null(app.World.Observe));
         }
         finally
         {

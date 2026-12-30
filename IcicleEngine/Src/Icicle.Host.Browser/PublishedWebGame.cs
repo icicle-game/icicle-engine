@@ -51,7 +51,6 @@ public static class PublishedWebGame
         var host = await BrowserAppHost.MountAsync(bridge, new BrowserAppMountOptions(
             browserHost => App.Create(new AppOptions(
             [
-                InspectionPlugin.Instance,
                 StoragePlugin.ForProject(manifest.StorageId),
                 content.CreatePlugin(manifest.AssetsDir, manifest.CodeDir),
                 PluginRef.From(game),

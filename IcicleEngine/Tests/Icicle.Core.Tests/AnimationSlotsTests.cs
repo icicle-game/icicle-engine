@@ -136,7 +136,7 @@ public sealed class AnimationSlotsTests
         app.World.Set(bare, AnimationComponents.AnimationPlayer, p);
         Assert.True(app.World.TryGet(bare, AnimationComponents.AnimationPlayer, out var copy));
         Assert.Equal(p, copy);
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         async Task<IEnumerable<string>> Layers(Entity entity) =>
             (await client.CallAsync("animation.controller_state", new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(entity) }))!["layers"]!
                 .AsArray().Select(static l => l!.ToJsonString());
@@ -350,7 +350,7 @@ public sealed class AnimationSlotsTests
             AnimationComponents.AnimationPlayer.Init());
         app.World.Spawn(CoreComponents.SceneId.Init("bare"), CoreComponents.Transform.Init());
         AnimationCodec.Play(app.World, root, hold, slot: 0, weight: 1f);
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var assigned = (JsonObject)(await client.CallAsync("animation.assign_clip", new JsonObject
         {
@@ -402,7 +402,7 @@ public sealed class AnimationSlotsTests
         app.World.Insert(part, CoreComponents.ChildOf.Init(("parent", second)));
         app.Step(0.0);
         Assert.Equal(first, (Entity)app.World.Get(part, AnimationComponents.AnimationTarget)!["player"]!);
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var found = (JsonObject)(await client.CallAsync("animation.find_player", new JsonObject { ["entity"] = "part" }))!;
 
@@ -496,7 +496,7 @@ public sealed class AnimationSlotsTests
         var tip = app.World.Archetypes.Where(a => a.Has(tipTag)).SelectMany(a => a.Chunks).SelectMany(c => c.Entities.ToArray()).Single();
         var bound = (Entity)app.World.Get(tip, AnimationComponents.AnimationTarget)!["player"]!;
         Assert.False(bound.IsNone);
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         async Task<JsonObject> FindAsync(JsonNode entity) =>
             (JsonObject)(await client.CallAsync("animation.find_player", new JsonObject { ["entity"] = entity }))!;
         Entity Resolve(JsonNode? entityRef) => ValueCodec.ResolveEntity(app.World, entityRef, "ref");

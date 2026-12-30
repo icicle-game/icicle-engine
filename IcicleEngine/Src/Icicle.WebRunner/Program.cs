@@ -71,7 +71,7 @@ public static partial class WebBoot
         await mainHost.BrowserStorage.RemoveAsync("boot:ping").ConfigureAwait(false);
 
         // Inspection RPC round-trip self-check.
-        var send = mainApp.Inspection!.CreateHandler();
+        var send = mainApp.Inspection.CreateHandler();
         var rpcReply = await send("""{"jsonrpc":"2.0","id":1,"method":"app.info","params":{}}""").ConfigureAwait(false);
 
         var target = mainHost.PresentationTargets.TryGetValue("main", out var t) ? t : null;

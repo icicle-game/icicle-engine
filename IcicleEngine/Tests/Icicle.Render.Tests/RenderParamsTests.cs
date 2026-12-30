@@ -20,7 +20,7 @@ public sealed class RenderParamsTests
         await app.StartAsync();
         var system = app.World.Spawn(ParticlePlugin.ParticleSystem.Init());
         var bursts = app.World.GetObjectResource<ParticleStepBuffer>(ParticleEcsPlugin.ParticleStepState)!;
-        var rpc = app.Inspection!.CreateDirectTransport();
+        var rpc = app.Inspection.CreateDirectTransport();
 
         JsonNode[] forms = [JsonNode.Parse("1")!, JsonNode.Parse("1.0")!, 1, 1L, 1.0];
         foreach (var form in forms)

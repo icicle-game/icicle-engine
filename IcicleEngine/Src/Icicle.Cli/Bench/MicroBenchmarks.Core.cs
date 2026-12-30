@@ -1065,7 +1065,7 @@ public static partial class MicroBenchmarkRegistry
             }
 
             _ = ChangeFeed.For(world);
-            var client = new ProtocolClient(app.Inspection!.CreateHandler());
+            var client = new ProtocolClient(app.Inspection.CreateHandler());
             var initRes = client.CallAsync("world.changes", null, ct).GetAwaiter().GetResult()?.AsObject()
                 ?? throw new InvalidOperationException("world.changes did not return a JSON object.");
             var cursor = initRes["cursor"]?.GetValue<string>()

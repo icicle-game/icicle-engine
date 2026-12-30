@@ -618,7 +618,7 @@ public sealed class FieldsPaletteSettingsTests
 
         var now = 0.0;
         var selection = new SelectionModel();
-        var main = new AppSession(new AppSessionOptions("main", _ => app.Inspection!.CreateHandler(), selection, () => now));
+        var main = new AppSession(new AppSessionOptions("main", _ => app.Inspection.CreateHandler(), selection, () => now));
         var feed = new StatusFeed(main);
         var services = new CorePanelTestHarness.StubServices(selection, (_, m, p) => main.CallAsync(m, p));
         var registry = new EditorCommandRegistry(() => services, () => main.Undo);

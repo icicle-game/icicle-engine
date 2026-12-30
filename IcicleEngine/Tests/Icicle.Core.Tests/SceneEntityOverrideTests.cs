@@ -272,7 +272,7 @@ public sealed class SceneEntityOverrideTests
         {
             var (app, scene, instance) = await StartAsync(start, added);
             await using var _ = app;
-            var client = new ProtocolClient(app.Inspection!.CreateHandler());
+            var client = new ProtocolClient(app.Inspection.CreateHandler());
             var overrides = app.World.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides);
             var instances = Spawn(app, [.. sequences.Select((_, i) => ($"i{i}", overrides))], scene);
             for (var i = 0; i < sequences.Length; i++)
@@ -310,7 +310,7 @@ public sealed class SceneEntityOverrideTests
         {
             var (app, scene, instance) = await StartAsync("""{"game.Lamp": {"power": 1}}""", added);
             await using var _ = app;
-            var client = new ProtocolClient(app.Inspection!.CreateHandler());
+            var client = new ProtocolClient(app.Inspection.CreateHandler());
             foreach (var edit in edits) await EditAsync(app, client, "inst", edit);
             Assert.Equal(expected, Live(app, "inst"));
 
@@ -325,7 +325,7 @@ public sealed class SceneEntityOverrideTests
     {
         var (app, scene, instance) = await StartAsync("""{"game.Note": {"text": "a"}}""");
         await using var _ = app;
-        await EditAsync(app, new ProtocolClient(app.Inspection!.CreateHandler()), "inst", "game.Note");
+        await EditAsync(app, new ProtocolClient(app.Inspection.CreateHandler()), "inst", "game.Note");
 
         var recorded = app.World.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides)!;
         Spawn(app, "again", scene, recorded);
@@ -400,7 +400,7 @@ public sealed class SceneEntityOverrideTests
     {
         var (app, _, instance) = await StartAsync("""{"game.Lamp": {"power": 1}}""", entry: Entry(LampOn));
         await using var running = app;
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var before = await HashAsync(client);
         async Task<JsonArray> EditOverridesAsync()
         {
@@ -436,7 +436,7 @@ public sealed class SceneEntityOverrideTests
     {
         var (app, _, _) = await StartAsync("""{"game.Lamp": {"power": 1}}""", entry: Entry(LampOn));
         await using var running = app;
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var before = await HashAsync(client);
         var undoCopy = (JsonArray)(await client.CallAsync("world.duplicate", new JsonObject { ["entity"] = "inst" }))!["inverse"]!.DeepClone();
         app.Step(1.0 / 60.0);

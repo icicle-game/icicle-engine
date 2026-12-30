@@ -175,7 +175,7 @@ public sealed class SceneOverrideAssetLeavesTests
 
         // Game code can still insert the set directly: Inspect reports it, and reverting its target clears it.
         app.World.Insert(instance, SceneComponents.SceneOverrides.Init(bad));
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var inspected = await Assert.ThrowsAsync<IcicleError>(() =>
             client.CallAsync("scene.instance_overrides", new JsonObject { ["entity"] = instance.Raw }));
         Assert.Equal(IcicleErrorCodes.InvalidParams, inspected.Code);

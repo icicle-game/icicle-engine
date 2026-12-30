@@ -29,7 +29,7 @@ public sealed class ViewMethodTests
             .. CameraComponents.Camera2d(new Dictionary<string, object?> { ["path"] = "icicle.forwardPlus" }),
         ]);
         app.World.Spawn(new ComponentInit(CoreComponents.SceneId, "rock"));
-        return (app, new ProtocolClient(app.Inspection!.CreateHandler()));
+        return (app, new ProtocolClient(app.Inspection.CreateHandler()));
     }
 
     private static async Task<JsonObject> WindowAsync(ProtocolClient client, string id) =>

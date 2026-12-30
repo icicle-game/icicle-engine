@@ -113,6 +113,7 @@ public sealed class EditorCliTests : IDisposable
 
         await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
         {
+            Launch = new(),
             WatchCode = false,
             RequestFrame = static _ => { },
         });

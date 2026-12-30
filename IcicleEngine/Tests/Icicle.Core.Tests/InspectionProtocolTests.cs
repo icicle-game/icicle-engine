@@ -44,11 +44,36 @@ public sealed class InspectionProtocolTests
     }
 
     [Fact]
+    public async Task AppPaysForItsProtocolServerOnlyOnceSomebodyAsks_EvenFromAStepListener()
+    {
+        await using var app = CreateApp();
+        await app.StartAsync();
+        InspectionServer? fromListener = null;
+        app.OnStep(() => fromListener ??= app.Inspection);
+        Assert.Null(app.World.Observe);
+
+        app.Step(.01);
+
+        Assert.NotNull(app.World.Observe);
+        Assert.Same(fromListener, app.Inspection);
+        var version = app.Inspection.ChangeVersion;
+        app.Step(.01);
+        Assert.True(app.Inspection.ChangeVersion > version);
+    }
+
+    [Fact]
+    public async Task AppWithoutTheProtocolPluginNamesItWhenAsked()
+    {
+        await using var app = App.Create(new AppOptions([]));
+        Assert.Contains(InspectionPlugin.Name, Assert.Throws<InvalidOperationException>(() => app.Inspection).Message);
+    }
+
+    [Fact]
     public async Task InputSendQueuesEveryEventOrNone()
     {
         await using var app = CreateApp();
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         static JsonObject Key(string phase) => new() { ["code"] = "Space", ["kind"] = "key", ["phase"] = phase };
         var down = Key("down");
         var up = Key("up");
@@ -81,8 +106,8 @@ public sealed class InspectionProtocolTests
             await app.StartAsync();
             var redraw = new CountingRedraw();
             app.World.InsertObjectResource<IRedrawRequest>(CoreResources.RedrawRequest, redraw);
-            var client = new ProtocolClient(app.Inspection!.CreateHandler());
-            var readOnly = new ProtocolClient(app.Inspection!.CreateHandler(new InspectionServeOptions(ReadOnly: true)));
+            var client = new ProtocolClient(app.Inspection.CreateHandler());
+            var readOnly = new ProtocolClient(app.Inspection.CreateHandler(new InspectionServeOptions(ReadOnly: true)));
 
             await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("world.spawn_entity", new JsonObject { ["bogus"] = 1 }));
             await Assert.ThrowsAsync<IcicleError>(() => readOnly.CallAsync("world.spawn_entity", new JsonObject { ["components"] = new JsonObject() }));
@@ -99,7 +124,7 @@ public sealed class InspectionProtocolTests
         await using var app = CreateApp(AppMode.Edit);
         await app.StartAsync();
         for (var i = 0; i < 3; i++) app.Step(1.0 / 60.0);
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var info = (JsonObject)(await client.CallAsync("app.info"))!;
         Assert.Equal(0u, info["frame"]!.GetValue<uint>());
@@ -283,7 +308,7 @@ public sealed class InspectionProtocolTests
         app.World.Despawn(named);
 
         // RPC world.get_components & world.apply round-trip high-gen entities via string form and inverse ops.
-        var send = app.Inspection!.CreateHandler();
+        var send = app.Inspection.CreateHandler();
         var gotRaw = await send("{\"jsonrpc\":\"2.0\",\"method\":\"world.get_components\",\"params\":{\"entity\":\"9007199254740993\"},\"id\":1}");
         var got = JsonNode.Parse(gotRaw!)!["result"]!;
         Assert.Equal("9007199254740993", got["entity"]!.GetValue<string>());
@@ -314,7 +339,7 @@ public sealed class InspectionProtocolTests
     {
         await using var app = CreateApp();
         await app.StartAsync();
-        var server = app.Inspection!;
+        var server = app.Inspection;
         var handler = server.CreateHandler();
 
         // Parse error -> -32700
@@ -398,7 +423,7 @@ public sealed class InspectionProtocolTests
         await using var app = CreateApp(AppMode.Edit);
         await app.StartAsync();
         app.World.Spawn(CoreComponents.SceneId.Init("hero"), CoreComponents.Transform.Init());
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         async Task<(string Cursor, string[] Changed)> ReadAsync(string? since)
         {
             var read = (await client.CallAsync("world.changes", since is null ? null : new JsonObject { ["since"] = since }))!;
@@ -439,7 +464,7 @@ public sealed class InspectionProtocolTests
 
         await using var app = CreateApp(AppMode.Edit, mem);
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var baseHash = (await client.WorldHashAsync())!["hash"]!.GetValue<string>();
         var feedCursor = (await client.CallAsync("world.changes"))!["cursor"]!.GetValue<string>();
@@ -564,7 +589,7 @@ public sealed class InspectionProtocolTests
     {
         await using var app = CreateApp(AppMode.Edit, new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>()));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var src = app.World.Spawn(CoreComponents.SceneId.Init("src"), CoreComponents.Transform.Init(("translation", new[] { 5f, 6f, 7f })));
         var had = app.World.Spawn(CoreComponents.SceneId.Init("had"), CoreComponents.Transform.Init(("translation", new[] { 1f, 2f, 3f })));
@@ -600,7 +625,7 @@ public sealed class InspectionProtocolTests
         });
         await using var app = CreateApp(AppMode.Play, mem);
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         Assert.NotNull(await client.CallAsync("app.info"));
         Assert.NotNull(await client.CallAsync("app.step", new JsonObject { ["frames"] = 2, ["dt"] = 1.0 / 60.0 }));
@@ -665,7 +690,7 @@ public sealed class InspectionProtocolTests
             CreateApp = p => ValueTask.FromResult<JsonNode?>(new JsonObject { ["appId"] = p.String("appId") }),
         });
 
-        var served = HostMethods.ServeHost(hostDefs, app.Inspection!.CreateHandler());
+        var served = HostMethods.ServeHost(hostDefs, app.Inspection.CreateHandler());
         var client = new ProtocolClient(served);
 
         // Merged rpc.discover includes host.* methods tagged with x-icicle-plugin: "icicle.host".
@@ -683,7 +708,7 @@ public sealed class InspectionProtocolTests
         Assert.Equal(IcicleErrorCodes.InvalidParams, badCreate.Code);
 
         // ReadOnly ServeHost blocks control host methods.
-        var roServed = HostMethods.ServeHost(hostDefs, app.Inspection!.CreateHandler(new InspectionServeOptions(ReadOnly: true)), readOnly: true);
+        var roServed = HostMethods.ServeHost(hostDefs, app.Inspection.CreateHandler(new InspectionServeOptions(ReadOnly: true)), readOnly: true);
         var roClient = new ProtocolClient(roServed);
         Assert.NotNull(await roClient.CallAsync("host.apps"));
         var blocked = await Assert.ThrowsAsync<IcicleError>(() => roClient.CallAsync("host.create_app", new JsonObject { ["appId"] = "p" }));
@@ -854,7 +879,7 @@ public sealed class InspectionProtocolTests
     {
         await using var app = CreateApp();
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var r1 = app.World.Spawn().Raw;
         var r2 = app.World.Spawn().Raw;
@@ -892,7 +917,7 @@ public sealed class InspectionProtocolTests
 
         await using var app = CreateApp(extra: extra);
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var res = (await client.CallAsync("world.write_messages", new JsonObject
         {
@@ -921,7 +946,7 @@ public sealed class InspectionProtocolTests
         var ping = MessageDefinition.Define("test.Ping", ComponentSchema.Create(("count", FieldSchema.U32)));
         await using var app = CreateApp(extra: new PluginDefinition("test.msg", register: [ping]));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         void Send(uint count) => app.World.Messages.Write(ping, new Dictionary<string, object?> { ["count"] = count });
         async Task<(uint[] Counts, long Cursor, long Dropped)> ReadAsync(long? since, int? limit = null)
         {
@@ -951,7 +976,7 @@ public sealed class InspectionProtocolTests
     {
         await using var app = CreateApp();
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         for (var i = 0; i < 3; i++) app.World.Spawn();
 
         var unknown = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("world.changes", new JsonObject { ["components"] = new JsonArray("game.Nope") }));

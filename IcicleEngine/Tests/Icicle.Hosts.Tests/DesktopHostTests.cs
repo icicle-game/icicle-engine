@@ -1080,7 +1080,7 @@ public sealed class DesktopHostTests
                 Host = new DesktopAppHostOptions
                 {
                     Addon = addon,
-                    App = new AppLaunchInputs
+                    App = new AppLaunchInputs(Inspection: null)
                     {
                         GamePlugin = capture,
                         ExtraPlugins = [Icicle.Render.Extract.RenderPlugins.Default],

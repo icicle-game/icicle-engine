@@ -333,7 +333,8 @@ public sealed class OpenedLaunch : IDisposable
                 PresentationTargets = lent?.PresentationTargets,
             });
 
-            List<PluginRef> plugins = [InspectionPlugin.Instance, StoragePlugin.Instance];
+            List<PluginRef> plugins = [StoragePlugin.Instance];
+            if (_request.Inspection is { } inspection) plugins.Insert(0, inspection);
             if (game && AssetPlugin(start.WatchAssets) is { } assets)
                 plugins.Add(assets);
             plugins.Add(PluginRef.From(plugin));

@@ -36,8 +36,12 @@ public sealed class NativeWindowBridge
 }
 
 /// <summary>Base inputs used to launch or reopen a Game or Project App.</summary>
-public sealed record AppLaunchInputs
+/// <param name="Inspection">The plugin that lets tools read and drive each App (<see cref="InspectionPlugin"/>), or <see langword="null"/> for a Game nobody inspects.</param>
+public sealed record AppLaunchInputs(PluginRef? Inspection)
 {
+    /// <summary>A launch whose Apps tools can inspect.</summary>
+    public AppLaunchInputs() : this(InspectionPlugin.Instance) { }
+
     /// <summary>Project directory path, standalone <c>.cs</c> file path, or <see langword="null"/> when supplying <see cref="GamePlugin"/> or starting editor-only.</summary>
     public string? GamePath { get; init; }
     /// <summary>Pre-built static Game <see cref="IPlugin"/> (or bundled project plugin).</summary>
@@ -84,7 +88,7 @@ public sealed record AppLaunchInputs
 
 public sealed record NativeAppHostOptions
 {
-    public AppLaunchInputs Launch { get; init; } = new();
+    public required AppLaunchInputs Launch { get; init; }
     /// <summary>Optional Editor App plugin factory; creates <c>appId = "editor"</c> with <c>role = "editor"</c>.</summary>
     public Func<NativeAppHost, IPlugin>? Editor { get; init; }
     public bool ReadOnly { get; init; }
@@ -224,10 +228,10 @@ public sealed class NativeAppHost : IAsyncDisposable
 
     /// <summary>Creates a <see cref="NativeAppHost"/>, starting <c>main</c> (if a Game/Project is given) and <c>editor</c> (if configured).</summary>
     public static async Task<NativeAppHost> CreateAsync(
-        NativeAppHostOptions? options = null,
+        NativeAppHostOptions opts,
         CancellationToken cancellationToken = default)
     {
-        var opts = options ?? new NativeAppHostOptions();
+        ArgumentNullException.ThrowIfNull(opts);
         var keptBase = opts.Launch with { GamePath = null, GamePlugin = null, GameFactory = null, ScenePath = null, SceneDocument = null, Mounts = null, Files = null, Baked = null };
         var initial = new LaunchState(await OpenedLaunch.OpenAsync(opts.Launch, cancellationToken).ConfigureAwait(false));
         var host = new NativeAppHost(opts, keptBase, initial);
@@ -498,7 +502,7 @@ public sealed class NativeAppHost : IAsyncDisposable
             _routes.GetValue(app, a =>
             {
                 var serveOpts = new InspectionServeOptions(readOnly, notify, serverCt);
-                var server = a.Inspection ?? new InspectionServer(a);
+                var server = a.Inspection;
                 var handler = server.CreateHandler(serveOpts);
                 var direct = server.CreateDirectTransport(serveOpts);
                 var raw = HostMethods.ServeHost(host._methods, handler, readOnly, serverCt);
@@ -762,7 +766,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 revision: revision,
                 adoptAsync: async newApp =>
                 {
-                    if (extraWindows.Length > 0 && newApp.Inspection is not null)
+                    if (extraWindows.Length > 0)
                     {
                         var client = new ProtocolClient(newApp.Inspection.CreateHandler());
                         foreach (var id in extraWindows)

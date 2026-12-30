@@ -152,7 +152,7 @@ public sealed class InspectionParamsTests
     public async Task ANumberAMethodCannotHoldIsRefusedByItsKey()
     {
         await using var app = await NewAppAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         async Task RefusedAsync(string method, JsonObject parameters, string path)
         {
             var error = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync(method, parameters));
@@ -169,7 +169,7 @@ public sealed class InspectionParamsTests
     public async Task DiscoverShowsTheValueAParamHasWhenItIsLeftOut()
     {
         await using var app = await NewAppAsync();
-        var doc = app.Inspection!.BuildOpenRpcDocument();
+        var doc = app.Inspection.BuildOpenRpcDocument();
         string? Default(string method, string param) => doc["methods"]!.AsArray().Single(m => m!["name"]!.GetValue<string>() == method)!["params"]!
             .AsArray().Single(p => p!["name"]!.GetValue<string>() == param)!["schema"]!["default"]?.ToJsonString();
 

@@ -116,9 +116,9 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
             // The Editor's first frame shows a World that has stepped; main's own server takes the step under --read-only too.
             async Task StepMainAsync(NativeAppHost host)
             {
-                if (host.TryGetApp(PanelCatalog.EditedApp)?.Inspection is { } main)
+                if (host.TryGetApp(PanelCatalog.EditedApp) is { } main)
                 {
-                    await new ProtocolClient(main.CreateHandler())
+                    await new ProtocolClient(main.Inspection.CreateHandler())
                         .CallAsync("app.step", new JsonObject(), cancellationToken).ConfigureAwait(false);
                 }
             }

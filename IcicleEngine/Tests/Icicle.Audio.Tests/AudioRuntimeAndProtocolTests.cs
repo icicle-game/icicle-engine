@@ -80,7 +80,7 @@ public sealed class AudioRuntimeAndProtocolTests
         var clip = app.Assets.Load("icicle.audio:a.wav");
         await app.Assets.SettledAsync();
         app.World.Spawn(AudioComponents.AudioSource.Init(("clip", clip), ("state", "playing")));
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         await client.CallAsync("audio.play", new JsonObject { ["clip"] = "a.wav" });
         app.Step(.25);
         Assert.Equal(2, fake.Played.Count);
@@ -684,7 +684,7 @@ public sealed class AudioRuntimeAndProtocolTests
             Plugins: [new PluginDefinition("test.files", register: [mem]), TransformPlugin.Instance, VolumePlugin.Instance, AudioPlugin.Instance, InspectionPlugin.Instance],
             Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var clip = app.Assets.Load("icicle.audio:a.wav");
         await app.Assets.SettledAsync();
         foreach (var on in new[] { "sfx", "music" })
@@ -724,7 +724,7 @@ public sealed class AudioRuntimeAndProtocolTests
             Plugins: [new PluginDefinition("test.files", register: [mem]), TransformPlugin.Instance, AudioPlugin.Instance, InspectionPlugin.Instance],
             Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var clip = app.Assets.Load("icicle.audio:a.wav");
         await app.Assets.SettledAsync();
         var source = app.World.Spawn(AudioComponents.AudioSource.Init(("clip", clip), ("flags", (uint)(AudioSourceFlags.Loop | AudioSourceFlags.Autoplay))));

@@ -23,7 +23,7 @@ public sealed class InspectionResultsTests
     private static (ProtocolClient Client, List<JsonObject> Pushed) Connect(App app)
     {
         var pushed = new List<JsonObject>();
-        return (new ProtocolClient(app.Inspection!.CreateHandler(new InspectionServeOptions(Notify: m => pushed.Add(JsonNode.Parse(m)!.AsObject())))), pushed);
+        return (new ProtocolClient(app.Inspection.CreateHandler(new InspectionServeOptions(Notify: m => pushed.Add(JsonNode.Parse(m)!.AsObject())))), pushed);
     }
 
     private static async Task<JsonObject> CallAsync(ProtocolClient client, string method, string parameters = "{}") =>

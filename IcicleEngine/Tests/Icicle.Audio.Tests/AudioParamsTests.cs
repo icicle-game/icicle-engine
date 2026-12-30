@@ -38,7 +38,7 @@ public sealed class AudioParamsTests
     public async Task PlayGivesTheSourceTheValuesOfEveryNumberType()
     {
         await using var app = await NewAppAsync();
-        await app.Inspection!.CreateDirectTransport().CallNodeAsync("audio.play",
+        await app.Inspection.CreateDirectTransport().CallNodeAsync("audio.play",
             new JsonObject { ["entity"] = 0, ["gain"] = JsonValue.Create((byte)2), ["pitch"] = JsonValue.Create((short)3) });
         var source = AudioSourceData.FromRecord(app.World.Get(new Entity(0), AudioComponents.AudioSource)!);
         Assert.Equal((2f, 3f), (source.Gain, source.Pitch));
@@ -53,7 +53,7 @@ public sealed class AudioParamsTests
     public async Task AValueAMethodCannotHoldIsRefusedByItsKey(string method, string parameters, string path)
     {
         await using var app = await NewAppAsync();
-        var error = await Assert.ThrowsAsync<IcicleError>(() => new ProtocolClient(app.Inspection!.CreateHandler()).CallAsync(method, Json(parameters)));
+        var error = await Assert.ThrowsAsync<IcicleError>(() => new ProtocolClient(app.Inspection.CreateHandler()).CallAsync(method, Json(parameters)));
         Assert.Equal((IcicleErrorCodes.InvalidParams, path), (error.Code, error.Path));
     }
 }

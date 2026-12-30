@@ -13,7 +13,7 @@ public sealed class WorldApplyTests
         var plugin = new PluginDefinition("game.test", requires: [InspectionPlugin.Instance], register: [link]);
         await using var app = App.Create(new AppOptions(Plugins: [plugin]));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var a = app.World.Spawn(CoreComponents.SceneId.Init("a"));
         var b = app.World.Spawn(CoreComponents.SceneId.Init("b"), link.Init(("to", a)));
         app.World.Insert(a, link.Init(("to", b)));
@@ -30,7 +30,7 @@ public sealed class WorldApplyTests
     public async Task RepeatingDuplicateUndoAndRedoKeepsOneSubtreeAction()
     {
         await using var app = await StartHierarchyAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var root = app.World.Spawn(CoreComponents.SceneId.Init("root"));
         app.World.Spawn(CoreComponents.ChildOf.Init(("parent", root)));
         var after = app.World.Spawn();
@@ -56,7 +56,7 @@ public sealed class WorldApplyTests
         var lamp = ComponentDefinition.DefineTag("game.Lamp", requires: [CoreComponents.Transform]);
         await using var app = App.Create(new AppOptions(Plugins: [new PluginDefinition("game", requires: [InspectionPlugin.Instance, TransformPlugin.Instance], register: [lamp])]));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var entity = app.World.Spawn(CoreComponents.SceneId.Init("lamp"), lamp.Init(), CoreComponents.Transform.Init(("translation", new float[] { 1, 2, 3 })));
         Task<JsonNode?> RemoveAsync(string components) => client.ApplyWorldOpsAsync([new JsonObject { ["op"] = "remove", ["entity"] = "lamp", ["components"] = JsonNode.Parse(components) }]);
 
@@ -81,7 +81,7 @@ public sealed class WorldApplyTests
         var plugin = new PluginDefinition("game.test", requires: [InspectionPlugin.Instance], register: [link, target]);
         await using var app = App.Create(new AppOptions(Plugins: [plugin]));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var world = app.World;
         var gone = world.Spawn();
         var a = world.Spawn(CoreComponents.SceneId.Init("a"), link.Init(("to", gone)));
@@ -104,7 +104,7 @@ public sealed class WorldApplyTests
     public async Task KeepWorldTransformRejectsSingularParentWithoutMovingTheChild()
     {
         await using var app = await StartHierarchyAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         app.World.Spawn(CoreComponents.SceneId.Init("parent"), CoreComponents.Transform.Init(("scale", new float[] { 0, 1, 1 })));
         app.World.Spawn(CoreComponents.SceneId.Init("child"), CoreComponents.Transform.Init(("translation", new float[] { 5, 0, 0 })));
         var before = (await client.WorldHashAsync())!["hash"]!.GetValue<string>();
@@ -120,7 +120,7 @@ public sealed class WorldApplyTests
     public async Task KeepWorldTransformRejectsAnInfiniteWorldMatrixWithoutMovingTheChild()
     {
         await using var app = await StartHierarchyAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         // 1e30 * 1e30 overflows float, so the child's world X axis is infinite while its determinant stays infinite too.
         var parent = app.World.Spawn(CoreComponents.SceneId.Init("parent"), CoreComponents.Transform.Init(("scale", new float[] { 1e30f, 1, 1 })));
         app.World.Spawn(
@@ -141,7 +141,7 @@ public sealed class WorldApplyTests
     public async Task KeepWorldTransformRejectsAnInfiniteWorldTranslationWithoutMovingTheChild()
     {
         await using var app = await StartHierarchyAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         // The basis stays finite (X axis 1e30), but 1e30 * 1e30 overflows the child's world X translation.
         var parent = app.World.Spawn(CoreComponents.SceneId.Init("parent"), CoreComponents.Transform.Init(("scale", new float[] { 1e30f, 1, 1 })));
         app.World.Spawn(
@@ -169,7 +169,7 @@ public sealed class WorldApplyTests
         var plugin = new PluginDefinition("game.test", requires: [InspectionPlugin.Instance], register: [fragile]);
         await using var app = App.Create(new AppOptions(Plugins: [plugin]));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         app.World.InsertObjectResource(fragile, "unloadable");
 
         var error = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(JsonNode.Parse("""
@@ -193,7 +193,7 @@ public sealed class WorldApplyTests
         var plugin = new PluginDefinition("game.test", requires: [InspectionPlugin.Instance], register: [hull, path]);
         await using var app = App.Create(new AppOptions(Plugins: [plugin]));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var target = app.World.Spawn(CoreComponents.SceneId.Init("target"));
 
         const string bad = """{"points":[[0,1],[2]]}""";
@@ -233,7 +233,7 @@ public sealed class WorldApplyTests
     public async Task AWrongElementOfAVectorIsNamedByItsPlace()
     {
         await using var app = await StartHierarchyAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var error = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(JsonNode.Parse(
             """[{"op":"spawn","components":{"icicle.Transform":{"translation":[0,"up",0]}}}]""")!.AsArray()));
@@ -252,7 +252,7 @@ public sealed class WorldApplyTests
         var plugin = new PluginDefinition("game.test", requires: [InspectionPlugin.Instance], register: [note, board]);
         await using var app = App.Create(new AppOptions(Plugins: [plugin]));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var target = app.World.Spawn(CoreComponents.SceneId.Init("target"));
 
         var op = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(JsonNode.Parse(
@@ -293,7 +293,7 @@ public sealed class WorldApplyTests
         var plugin = new PluginDefinition("game.test", requires: [InspectionPlugin.Instance], register: [link]);
         await using var app = App.Create(new AppOptions(Plugins: [plugin]));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var world = app.World;
         var target = world.Spawn(CoreComponents.SceneId.Init("target"));
         var owner = world.Spawn(link.Init(("to", target)));
@@ -327,7 +327,7 @@ public sealed class WorldApplyTests
         var plugin = new PluginDefinition("game.test", requires: [InspectionPlugin.Instance], register: [link, target]);
         await using var app = App.Create(new AppOptions(Plugins: [plugin]));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var world = app.World;
         var root = world.Spawn(CoreComponents.SceneId.Init("root"));
         var child = world.Spawn(CoreComponents.SceneId.Init("child"), CoreComponents.ChildOf.Init(("parent", root)));
@@ -354,7 +354,7 @@ public sealed class WorldApplyTests
     public async Task ChildOfRejectsDeadParentsBeforeWriting(string op)
     {
         await using var app = await StartHierarchyAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var parent = app.World.Spawn();
         var target = app.World.Spawn(CoreComponents.SceneId.Init("child"), CoreComponents.ChildOf.Init(("parent", parent)));
         var gone = app.World.Spawn();
@@ -378,7 +378,7 @@ public sealed class WorldApplyTests
     public async Task UndoRequiresTheOldParentButToleratesAStaleSibling(string change)
     {
         await using var app = await StartHierarchyAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var world = app.World;
         var parent = world.Spawn(CoreComponents.SceneId.Init("parent"));
         var child = world.Spawn(CoreComponents.SceneId.Init("child"), CoreComponents.ChildOf.Init(("parent", parent)));
@@ -414,7 +414,7 @@ public sealed class WorldApplyTests
         var plugin = new PluginDefinition("game.test", requires: [InspectionPlugin.Instance], register: [link, target]);
         await using var app = App.Create(new AppOptions(Plugins: [plugin]));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var b = app.World.Spawn(CoreComponents.SceneId.Init("b"));
         var a = app.World.Spawn(CoreComponents.SceneId.Init("a"), link.Init(("to", b), ("count", 0u)));
         app.World.InsertResource(target, ("to", b), ("count", 0u));
@@ -437,7 +437,7 @@ public sealed class WorldApplyTests
     public async Task KeepWorldTransformReadsParentsChangedInTheSameBatch()
     {
         await using var app = await StartHierarchyAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var parent = app.World.Spawn(CoreComponents.SceneId.Init("parent"), CoreComponents.Transform.Init());
         var child = app.World.Spawn(CoreComponents.SceneId.Init("child"), CoreComponents.ChildOf.Init(("parent", parent)),
             CoreComponents.Transform.Init(("translation", new float[] { 1, 0, 0 })));
@@ -463,7 +463,7 @@ public sealed class WorldApplyTests
         var plugin = new PluginDefinition("game.test", requires: [InspectionPlugin.Instance], register: [existing, extra, leaf]);
         await using var app = App.Create(new AppOptions(Plugins: [plugin]));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var e = app.World.Spawn(CoreComponents.SceneId.Init("target"), existing.Init());
         var before = (await client.WorldHashAsync())!["hash"]!.GetValue<string>();
         var undo = paste
@@ -485,7 +485,7 @@ public sealed class WorldApplyTests
     public async Task PasteUndoRestoresTheOrderOfMultipleSiblings()
     {
         await using var app = await StartHierarchyAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var p = app.World.Spawn(CoreComponents.SceneId.Init("parent"));
         var first = app.World.Spawn(CoreComponents.ChildOf.Init(("parent", p)));
         var second = app.World.Spawn(CoreComponents.ChildOf.Init(("parent", p)));
@@ -511,7 +511,7 @@ public sealed class WorldApplyTests
     public async Task UndoingChildOfChangesRestoresSiblingOrder(string op)
     {
         await using var app = await StartHierarchyAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var p = app.World.Spawn(CoreComponents.SceneId.Init("parent"));
         app.World.Spawn(CoreComponents.SceneId.Init("first"), CoreComponents.ChildOf.Init(("parent", p)));
         app.World.Spawn(CoreComponents.SceneId.Init("second"), CoreComponents.ChildOf.Init(("parent", p)));
@@ -534,7 +534,7 @@ public sealed class WorldApplyTests
     public async Task DuplicateFollowsOriginalAndUndoKeepsOtherSiblingsInPlace()
     {
         await using var app = await StartHierarchyAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var a = app.World.Spawn(CoreComponents.SceneId.Init("a"));
         var b = app.World.Spawn(CoreComponents.SceneId.Init("b"));
 
@@ -553,7 +553,7 @@ public sealed class WorldApplyTests
     public async Task DespawnInverseRestoresRootOrder()
     {
         await using var app = await StartHierarchyAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         foreach (var id in new[] { "a", "b", "c" }) app.World.Spawn(CoreComponents.SceneId.Init(id));
         var before = (await client.WorldHashAsync())!["hash"]!.GetValue<string>();
 
@@ -574,7 +574,7 @@ public sealed class WorldApplyTests
     public async Task InvalidBeforeLeavesParentTransformAndOrderUnchanged()
     {
         await using var app = await StartHierarchyAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var world = app.World;
         world.Spawn(CoreComponents.SceneId.Init("parent"),
             CoreComponents.Transform.Init(("translation", new float[] { 10, 0, 0 })));
@@ -598,7 +598,7 @@ public sealed class WorldApplyTests
         var plugin = new PluginDefinition("game.test", requires: [InspectionPlugin.Instance], register: [link]);
         await using var app = App.Create(new AppOptions(Plugins: [plugin]));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var root = app.World.Spawn(CoreComponents.SceneId.Init("root"));
         var child = app.World.Spawn(CoreComponents.SceneId.Init("child"), CoreComponents.ChildOf.Init(("parent", root)));
         app.World.Insert(root, link.Init(("label", "~0"), ("target", child)));
@@ -627,7 +627,7 @@ public sealed class WorldApplyTests
         var plugin = new PluginDefinition("game.test", requires: [InspectionPlugin.Instance], register: [render, source]);
         await using var app = App.Create(new AppOptions(Plugins: [plugin]));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var first = app.Assets.Load("icicle.scene:assets/a.scene");
         var second = app.Assets.Load("icicle.scene:assets/b.scene");
         var target = app.World.Spawn(CoreComponents.SceneId.Init("root"), render.Init(("scene", first), ("weight", 1f)));
@@ -655,7 +655,7 @@ public sealed class WorldApplyTests
         var game = new PluginDefinition("game.test", requires: [TransformPlugin.Instance, InspectionPlugin.Instance], register: [Health, Link, Score, Bag, Stash]);
         var app = App.Create(new AppOptions(Plugins: [game]));
         await app.StartAsync();
-        return (app, new ProtocolClient(app.Inspection!.CreateHandler()));
+        return (app, new ProtocolClient(app.Inspection.CreateHandler()));
     }
 
     private static async Task<string> HashAsync(ProtocolClient client) => (await client.WorldHashAsync())!["hash"]!.GetValue<string>();

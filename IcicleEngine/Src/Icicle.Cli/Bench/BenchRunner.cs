@@ -1021,7 +1021,7 @@ public static class BenchRunner
         var app = started.App;
         {
             var client = new ProtocolClient(
-                (app.Inspection ?? new InspectionServer(app)).CreateHandler(new InspectionServeOptions(ReadOnly: false)));
+                app.Inspection.CreateHandler(new InspectionServeOptions(ReadOnly: false)));
 
             // Apply unified stress.Config tier when the loaded scene exposes a "stress" control entity.
             var appliedTierNote = await TryApplyStressTierAsync(app, client, tier, ct).ConfigureAwait(false);

@@ -922,7 +922,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var tankHandle = app.Assets.Load("icicle.scene:assets/tank.scene");
         var tempHandle = app.Assets.Load("icicle.scene:assets/temp.scene");
@@ -1116,7 +1116,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var propHandle = app.Assets.Load("icicle.scene:assets/prop.scene");
         await app.Assets.SettledAsync();
@@ -1197,7 +1197,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var propHandle = app.Assets.Load("icicle.scene:assets/prop.scene");
         await app.Assets.SettledAsync();
@@ -1369,7 +1369,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var propHandle = app.Assets.Load("icicle.scene:assets/prop.scene");
         await app.Assets.SettledAsync();
@@ -1547,7 +1547,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var propHandle = app.Assets.Load("icicle.scene:assets/prop.scene");
         var varHandle = app.Assets.Load("icicle.scene:assets/variant.scene");
@@ -1717,7 +1717,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var propHandle = app.Assets.Load("icicle.scene:assets/prop.scene");
         await app.Assets.SettledAsync();
@@ -1847,7 +1847,7 @@ public sealed class SceneOverridesAndVariantsTests
                 ["components"] = new JsonObject { [component] = new JsonObject { [field] = value } },
             });
         }
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         return await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(ops));
     }
 
@@ -1876,7 +1876,7 @@ public sealed class SceneOverridesAndVariantsTests
     {
         await using var f = await StartInstanceFixtureAsync();
         var world = f.App.World;
-        var client = new ProtocolClient(f.App.Inspection!.CreateHandler());
+        var client = new ProtocolClient(f.App.Inspection.CreateHandler());
         var hashBefore = WorldHasher.Compute(world).Hash;
 
         var error = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(new JsonArray(
@@ -1903,7 +1903,7 @@ public sealed class SceneOverridesAndVariantsTests
     {
         await using var f = await StartInstanceFixtureAsync();
         var world = f.App.World;
-        var client = new ProtocolClient(f.App.Inspection!.CreateHandler());
+        var client = new ProtocolClient(f.App.Inspection.CreateHandler());
         var health = SceneOverrides.BuildComponentMap(world.Registry)["game.Health"];
         await client.ApplyWorldOpsAsync(new JsonArray(new JsonObject
         {
@@ -1947,7 +1947,7 @@ public sealed class SceneOverridesAndVariantsTests
     {
         await using var f = await StartInstanceFixtureAsync();
         var world = f.App.World;
-        var client = new ProtocolClient(f.App.Inspection!.CreateHandler());
+        var client = new ProtocolClient(f.App.Inspection.CreateHandler());
         var plain = world.Spawn(CoreComponents.SceneId.Init("plain"));
         f.App.Step(1.0 / 60.0);
         var before = WorldHasher.Compute(world).Hash;
@@ -2008,7 +2008,7 @@ public sealed class SceneOverridesAndVariantsTests
         });
         if (batchFails) ops.Add((JsonNode?)new JsonObject { ["op"] = "set_resource", ["resource"] = "game.Missing", ["value"] = new JsonObject() });
 
-        var apply = new ProtocolClient(f.App.Inspection!.CreateHandler()).ApplyWorldOpsAsync(ops);
+        var apply = new ProtocolClient(f.App.Inspection.CreateHandler()).ApplyWorldOpsAsync(ops);
 
         if (batchFails) Assert.Equal(IcicleErrorCodes.UnknownName, (await Assert.ThrowsAsync<IcicleError>(() => apply)).Code);
         else await apply;
@@ -2038,7 +2038,7 @@ public sealed class SceneOverridesAndVariantsTests
     {
         await using var f = await StartInstanceFixtureAsync();
         var world = f.App.World;
-        var client = new ProtocolClient(f.App.Inspection!.CreateHandler());
+        var client = new ProtocolClient(f.App.Inspection.CreateHandler());
         var (instance, spawned) = await SpawnedInstanceAsync(f, client, member);
         Assert.NotNull(world.FindBySceneId(spawned));
         var before = WorldHasher.Compute(world).Hash;
@@ -2065,7 +2065,7 @@ public sealed class SceneOverridesAndVariantsTests
     {
         await using var f = await StartInstanceFixtureAsync();
         var world = f.App.World;
-        var client = new ProtocolClient(f.App.Inspection!.CreateHandler());
+        var client = new ProtocolClient(f.App.Inspection.CreateHandler());
         await MutateHpAsync(client, f.Wing, 7.0);
         var (instance, spawned) = await SpawnedInstanceAsync(f, client, member);
         var before = WorldHasher.Compute(world).Hash;
@@ -2103,7 +2103,7 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.True(f.App.Assets.Release("icicle.scene:assets/prefab.scene"));
         f.App.Assets.ApplyPending();
 
-        var error = await Assert.ThrowsAsync<IcicleError>(() => new ProtocolClient(f.App.Inspection!.CreateHandler()).ApplyWorldOpsAsync(JsonNode.Parse("""
+        var error = await Assert.ThrowsAsync<IcicleError>(() => new ProtocolClient(f.App.Inspection.CreateHandler()).ApplyWorldOpsAsync(JsonNode.Parse("""
             [{"op":"set_resource","resource":"game.Fragile","value":"loaded"},
              {"op":"remove","entity":"inst","components":["icicle.SceneInstance"]},
              {"op":"set_resource","resource":"game.Missing","value":{}}]
@@ -2249,7 +2249,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var varHandle = app.Assets.Load("icicle.scene:assets/variant.scene");
         await app.Assets.SettledAsync();
@@ -2689,7 +2689,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var compHandle = app.Assets.Load("icicle.scene:assets/compound.scene");
         await app.Assets.SettledAsync();
@@ -2790,7 +2790,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         // Spawn an outside entity first so index 0 gen 0 is alive outside the SceneInstance!
         var outsideZero = app.World.Spawn(CoreComponents.SceneId.Init("outside_zero"));
@@ -2908,7 +2908,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var outerHandle = app.Assets.Load("icicle.scene:assets/outer.scene");
         await app.Assets.SettledAsync();
@@ -3043,7 +3043,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var propHandle = app.Assets.Load("icicle.scene:assets/prop.scene");
         await app.Assets.SettledAsync();
@@ -3453,7 +3453,7 @@ public sealed class SceneOverridesAndVariantsTests
         var edit = new SceneOverrideSet(
             entities: new Dictionary<string, SceneEntityOverride> { ["child/unit"] = new SceneEntityOverride(remove: ["game.Base"]) });
         var error = asWorldOpBatch
-            ? await Assert.ThrowsAsync<IcicleError>(() => new ProtocolClient(app.Inspection!.CreateHandler()).ApplyWorldOpsAsync(new JsonArray(new JsonObject
+            ? await Assert.ThrowsAsync<IcicleError>(() => new ProtocolClient(app.Inspection.CreateHandler()).ApplyWorldOpsAsync(new JsonArray(new JsonObject
             {
                 ["op"] = "insert",
                 ["entity"] = outer.Raw,
@@ -3505,7 +3505,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var propHandle = app.Assets.Load("icicle.scene:assets/prop.scene");
         await app.Assets.SettledAsync();
@@ -3620,7 +3620,7 @@ public sealed class SceneOverridesAndVariantsTests
             dispose: (_, _) => new ValueTask(holdDisposal.Task));
         var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var propHandle = app.Assets.Load("icicle.scene:assets/prop.scene");
         await app.Assets.SettledAsync();
         app.Step(1.0 / 60.0);
@@ -3692,7 +3692,7 @@ public sealed class SceneOverridesAndVariantsTests
                 dispose: holdDisposal is null ? null : (_, _) => new ValueTask(holdDisposal))],
             Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var propHandle = app.Assets.Load("icicle.scene:assets/prop.scene");
         await app.Assets.SettledAsync();
         app.Step(1.0 / 60.0);
@@ -3902,7 +3902,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var sceneHandle = app.Assets.Load("icicle.scene:assets/base.scene");
         await app.Assets.SettledAsync();
@@ -4235,7 +4235,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         // 1. ComponentMap is cached per IRegistry (same reference across calls).
         var map1 = SceneOverrides.BuildComponentMap(app.World.Registry);
@@ -4349,7 +4349,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var varHandle = app.Assets.Load("icicle.scene:assets/variant.scene");
         await app.Assets.SettledAsync();
@@ -4552,7 +4552,7 @@ public sealed class SceneOverridesAndVariantsTests
 
         await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
         await app.StartAsync();
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         // Full Variant apply-to-source lifecycle: add folded entities -> apply -> edit -> apply -> reload -> remove -> apply -> reload.
         var varHandle = app.Assets.Load("icicle.scene:assets/variant.scene");
@@ -4774,7 +4774,7 @@ public sealed class SceneOverridesAndVariantsTests
             versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
             addedEntities: [new SceneAddedEntity("knob", "door/frame", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 3 } })]));
         await using var _ = app;
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var mount = app.World.FindBySceneId("root/gun/mount")!.Value;
 
         // A member of the healthy "gun" records its edit; the added Entity under "door" does not get in the way.
@@ -4808,7 +4808,7 @@ public sealed class SceneOverridesAndVariantsTests
                 new SceneAddedEntity("lamp", "gun/mount", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 4 } }),
             ]));
         await using var _ = app;
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var mount = app.World.FindBySceneId("root/gun/mount")!.Value;
         var lamp = app.World.FindBySceneId("root/gun/lamp")!.Value;
 

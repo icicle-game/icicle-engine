@@ -172,6 +172,13 @@ public sealed class RenderViews
         Resolve();
     }
 
+    /// <summary>Like <see cref="SetUpscaling"/>, but throws when the GPU has no such upscaler.</summary>
+    public void Upscale(string window, UpscalingSettings? settings, Entity? camera = null)
+    {
+        if (settings is not null) RequireUpscaler(settings.Backend);
+        SetUpscaling(window, settings, camera);
+    }
+
     public UpscalingSettings? UpscalingSetting(string window) =>
         _windowUpscaling.GetValueOrDefault(window);
 
@@ -756,8 +763,7 @@ public static class RenderViewsPlugin
                 rv.SetUpscaling(win, null, camera);
                 return new JsonObject();
             }
-            rv.RequireUpscaler(backend);
-            rv.SetUpscaling(
+            rv.Upscale(
                 win,
                 new UpscalingSettings(
                     backend,

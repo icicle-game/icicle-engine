@@ -35,7 +35,7 @@ public sealed record FrameHash(int Frame, string Hash);
 public sealed record RunOptions
 {
     /// <summary>The App to run.</summary>
-    public AppLaunchInputs Launch { get; init; } = new();
+    public required AppLaunchInputs Launch { get; init; }
     public int? Frames { get; init; }
     public double Dt { get; init; } = 1.0 / 60.0;
     public string? ScriptPath { get; init; }
@@ -553,7 +553,7 @@ public static class HeadlessRunner
             threads = app.Threads;
             try
             {
-                var client = new ProtocolClient((app.Inspection ?? new InspectionServer(app)).CreateHandler(new InspectionServeOptions(ReadOnly: true)));
+                var client = new ProtocolClient(app.Inspection.CreateHandler(new InspectionServeOptions(ReadOnly: true)));
                 perf = await client.CallAsync("perf.read", null, CancellationToken.None).ConfigureAwait(false);
             }
             catch

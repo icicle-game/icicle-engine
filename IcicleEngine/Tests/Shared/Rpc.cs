@@ -12,7 +12,7 @@ internal static class Rpc
     /// </summary>
     public static async Task<JsonNode?> CallRpcAsync(App app, string method, JsonObject? parameters = null)
     {
-        var server = app.Inspection!;
+        var server = app.Inspection;
         var result = await new ProtocolClient(server.CreateHandler(), Timeout.InfiniteTimeSpan).CallAsync(method, parameters);
         if (JsonSchemaValidator.Validate(result, server.Methods[method].ResultSchema) is { } mismatch)
             Assert.Fail($"The result of \"{method}\" does not match its Schema at \"{mismatch.Path}\": {mismatch.Message}");

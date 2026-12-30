@@ -1,16 +1,16 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
-using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Host.Native;
+using Icicle.Render;
 using Icicle.Render.Extract;
 
 namespace Icicle.Host.Desktop;
 
 public sealed record DesktopAppHostOptions
 {
-    public AppLaunchInputs App { get; init; } = new();
+    public required AppLaunchInputs App { get; init; }
     public DesktopWindowOptions Window { get; init; } = new();
     public Func<NativeAppHost, IPlugin>? Editor { get; init; }
     public double? FixedDt { get; init; }
@@ -26,7 +26,7 @@ public sealed record DesktopAppHostOptions
 
 public sealed record RunDesktopAppOptions
 {
-    public DesktopAppHostOptions Host { get; init; } = new();
+    public required DesktopAppHostOptions Host { get; init; }
     public int? MaxFrames { get; init; }
     public bool StopOnFailure { get; init; }
     public string? RecordPath { get; init; }
@@ -417,38 +417,40 @@ public static class DesktopDriver
             }
 
             var off = pref == "none";
-            async Task UpscaleAsync(string appId, App app)
+            Task Upscale(string appId, App app)
             {
                 // "auto" is also the default when no upscaler is named, so it alone leaves upscaling to the Game.
-                if (appId != "main" || (pref == "auto" && options.UpscaleQuality is null && options.UpscaleSharpness is null)) return;
-                var asked = new JsonObject { ["enabled"] = !off, ["backend"] = pref };
-                if (options.UpscaleQuality is { } quality)
-                    asked["quality"] = quality.ToWireName();
-                if (options.UpscaleSharpness is { } sharpness)
-                    asked["sharpness"] = sharpness;
+                if (appId != "main" || (pref == "auto" && options.UpscaleQuality is null && options.UpscaleSharpness is null)) return Task.CompletedTask;
+                string? problem = null;
                 try
                 {
-                    await new ProtocolClient((app.Inspection ?? new InspectionServer(app)).CreateHandler())
-                        .CallAsync(RenderViewsPlugin.SetUpscalingMethod.Id, asked, cancellationToken)
-                        .ConfigureAwait(false);
+                    app.BetweenSteps(() =>
+                    {
+                        if (app.World.FindObjectResource<RenderViews>(RenderViews.Resource) is { } views)
+                            views.Upscale("main", off ? null : new UpscalingSettings(
+                                pref, options.UpscaleQuality ?? UpscaleQuality.Quality, (float)(options.UpscaleSharpness ?? 0)));
+                        else if (!off)
+                            problem = "the Game does not render.";
+                    });
                 }
-                catch (IcicleError ex) when (off && ex.Code == IcicleErrorCodes.MethodNotFound)
+                // Only the launch itself ends with an upscaler that cannot run; a Project opened later still opens.
+                catch (IcicleError ex) when (running is not null)
                 {
-                    // A Game that does not render has nothing to turn off.
+                    problem = ex.Message;
                 }
-                catch (IcicleError ex) when (ex.Code == IcicleErrorCodes.MethodNotFound || running is not null)
+                if (problem is not null)
                 {
-                    // Only the launch itself ends with an upscaler that cannot run; a Project opened later still opens.
-                    var message = $"--upscaler, --quality and --sharpness were not applied: {ex.Message}";
+                    var message = $"--upscaler, --quality and --sharpness were not applied: {problem}";
                     app.Log.Write(LogLevel.Warn, "host", message);
                     Console.Error.WriteLine($"[icicle] {message}");
                 }
+                return Task.CompletedTask;
             }
 
             running = await DesktopAppHost.CreateAsync(hostOpts with
             {
                 Upscaler = pref,
-                OnStarting = UpscaleAsync,
+                OnStarting = Upscale,
                 OnAppsChanged = () =>
                 {
                     server?.AppsChanged();

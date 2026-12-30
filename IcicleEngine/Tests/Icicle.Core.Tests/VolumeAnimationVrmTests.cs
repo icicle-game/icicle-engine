@@ -163,7 +163,7 @@ public sealed class VolumeAnimationVrmTests
             CoreComponents.ChildOf.Init(("parent", parent)),
             VolumeComponents.Volume.Init(("halfExtents", new[] { 0.5f, 0.5f, 0.5f })));
 
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         async Task AssertAt(double x)
         {
             var list = (JsonObject)(await client.CallAsync("volume.list"))!;
@@ -222,7 +222,7 @@ public sealed class VolumeAnimationVrmTests
         Assert.Empty(DrainMessages(app.World, VolumeMessages.Exited, ref exitedCur));
 
         // Inspect via volume.* RPCs while overlapping.
-        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
         var list = (JsonObject)(await client.CallAsync("volume.list"))!;
         Assert.Equal(3, list["volumes"]!.AsArray().Count);
 

@@ -285,4 +285,4 @@ public class ProtocolClient
 
 /// <summary>Read-only inspection client wrapper refusing non-read invocations locally via discovered metadata or server enforcement.</summary>
 public sealed class ReadOnlyClient(App app, TimeSpan? timeout = null)
-    : ProtocolClient((app.Inspection ?? new InspectionServer(app)).CreateHandler(new InspectionServeOptions(ReadOnly: true)), timeout);
+    : ProtocolClient(app.Inspection.CreateHandler(new InspectionServeOptions(ReadOnly: true)), timeout);
