@@ -192,7 +192,7 @@ public sealed class ExamplesAndTemplatesTests
     [Theory]
     [InlineData("lantern-trail", 9)]
     [InlineData("cliff-gate", 7)]
-    [InlineData("night-watch", 8)]
+    [InlineData("night-watch", 10)]
     [InlineData("dawn-cloister", 9)]
     public async Task PlayableTemplateRespondsToHostInput(string template, int checks)
     {

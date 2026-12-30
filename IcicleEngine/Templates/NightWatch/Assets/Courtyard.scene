@@ -2,6 +2,9 @@ id = "nw6s1t2v3w"
 format = "icicle.scene@1"
 
 [components]
+"icicle.AnimationController" = 1
+"icicle.AnimationPlayer" = 1
+"icicle.AnimationTarget" = 1
 "icicle.Camera" = 1
 "icicle.ChildOf" = 1
 "icicle.Collider" = 1
@@ -17,6 +20,7 @@ format = "icicle.scene@1"
 "watch.Relic" = 1
 "watch.Route" = 1
 "watch.Sight" = 1
+"watch.Stride" = 1
 "watch.Thief" = 1
 
 [[entities]]
@@ -274,27 +278,214 @@ translation = [0.0, 1.0, 0.0]
 [[entities]]
 id = "thief"
 
+[entities.components."icicle.AnimationController"]
+graph = "icicle.animationGraph:nw7g1h2j4m"
+
+[entities.components."icicle.AnimationPlayer"]
+
 [entities.components."icicle.Transform"]
 translation = [-10.0, 0.0, 6.0]
+scale = [1.2, 1.2, 1.2]
+
+[entities.components."watch.Stride"]
 
 [entities.components."watch.Thief"]
 
 [[entities]]
-id = "thief_body"
+id = "thief_hips"
+
+[entities.components."icicle.AnimationTarget"]
+id = 3537553655
 
 [entities.components."icicle.ChildOf"]
 parent = "thief"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:nw3p8q2v6n#mesh/Sphere"
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Hips"
+material = "icicle.material:nw4a1b2c9d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.86, 0.0]
+
+[[entities]]
+id = "thief_torso"
+
+[entities.components."icicle.AnimationTarget"]
+id = 2261783187
+
+[entities.components."icicle.ChildOf"]
+parent = "thief_hips"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Torso"
 material = "icicle.material:nw4a1b2c4d"
 
 [entities.components."icicle.Transform"]
-translation = [0.0, 0.75, 0.0]
-scale = [0.9, 1.6, 0.9]
+translation = [0.0, 0.06, 0.0]
+
+[[entities]]
+id = "thief_head"
+
+[entities.components."icicle.AnimationTarget"]
+id = 2669547718
+
+[entities.components."icicle.ChildOf"]
+parent = "thief_torso"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Head"
+material = "icicle.material:nw4a1b2c8d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.56, 0.0]
+
+[[entities]]
+id = "thief_hood"
+
+[entities.components."icicle.ChildOf"]
+parent = "thief_head"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Hood"
+material = "icicle.material:nw4a1b2c4d"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "thief_arm_l"
+
+[entities.components."icicle.AnimationTarget"]
+id = 199342774
+
+[entities.components."icicle.ChildOf"]
+parent = "thief_torso"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/UpperArm"
+material = "icicle.material:nw4a1b2c4d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.225, 0.455, 0.0]
+
+[[entities]]
+id = "thief_fore_l"
+
+[entities.components."icicle.AnimationTarget"]
+id = 1897200545
+
+[entities.components."icicle.ChildOf"]
+parent = "thief_arm_l"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Forearm"
+material = "icicle.material:nw4a1b2c4d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.26, 0.0]
+
+[[entities]]
+id = "thief_leg_l"
+
+[entities.components."icicle.AnimationTarget"]
+id = 757308824
+
+[entities.components."icicle.ChildOf"]
+parent = "thief_hips"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Thigh"
+material = "icicle.material:nw4a1b2c9d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.09, -0.05, 0.0]
+
+[[entities]]
+id = "thief_shin_l"
+
+[entities.components."icicle.AnimationTarget"]
+id = 4160865457
+
+[entities.components."icicle.ChildOf"]
+parent = "thief_leg_l"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Shin"
+material = "icicle.material:nw4a1b2c9d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.39, 0.0]
+
+[[entities]]
+id = "thief_arm_r"
+
+[entities.components."icicle.AnimationTarget"]
+id = 98677060
+
+[entities.components."icicle.ChildOf"]
+parent = "thief_torso"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/UpperArm"
+material = "icicle.material:nw4a1b2c4d"
+
+[entities.components."icicle.Transform"]
+translation = [0.225, 0.455, 0.0]
+
+[[entities]]
+id = "thief_fore_r"
+
+[entities.components."icicle.AnimationTarget"]
+id = 721095427
+
+[entities.components."icicle.ChildOf"]
+parent = "thief_arm_r"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Forearm"
+material = "icicle.material:nw4a1b2c4d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.26, 0.0]
+
+[[entities]]
+id = "thief_leg_r"
+
+[entities.components."icicle.AnimationTarget"]
+id = 992195490
+
+[entities.components."icicle.ChildOf"]
+parent = "thief_hips"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Thigh"
+material = "icicle.material:nw4a1b2c9d"
+
+[entities.components."icicle.Transform"]
+translation = [0.09, -0.05, 0.0]
+
+[[entities]]
+id = "thief_shin_r"
+
+[entities.components."icicle.AnimationTarget"]
+id = 1377639747
+
+[entities.components."icicle.ChildOf"]
+parent = "thief_leg_r"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Shin"
+material = "icicle.material:nw4a1b2c9d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.39, 0.0]
 
 [[entities]]
 id = "guard"
+
+[entities.components."icicle.AnimationController"]
+graph = "icicle.animationGraph:nw7g1h2j3k"
+
+[entities.components."icicle.AnimationPlayer"]
 
 [entities.components."icicle.StateTree"]
 tree = "icicle.stateTree:nw5g4r3d2t"
@@ -302,6 +493,7 @@ tree = "icicle.stateTree:nw5g4r3d2t"
 [entities.components."icicle.Transform"]
 translation = [-2.0, 0.0, -6.0]
 rotation = [0.0, 0.707107, 0.0, 0.707107]
+scale = [1.2, 1.2, 1.2]
 
 [entities.components."watch.Route"]
 points = [[-7.5, 0.0, -6.0], [7.5, 0.0, -6.0], [9.0, 0.0, 5.5], [-2.0, 0.0, 5.5]]
@@ -309,33 +501,246 @@ points = [[-7.5, 0.0, -6.0], [7.5, 0.0, -6.0], [9.0, 0.0, 5.5], [-2.0, 0.0, 5.5]
 [entities.components."watch.Sight"]
 thief = "thief"
 
+[entities.components."watch.Stride"]
+
 [[entities]]
-id = "guard_body"
+id = "guard_hips"
+
+[entities.components."icicle.AnimationTarget"]
+id = 3537553655
 
 [entities.components."icicle.ChildOf"]
 parent = "guard"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:nw3p8q2v6n#mesh/Sphere"
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Hips"
+material = "icicle.material:nw4a1b2c9d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.86, 0.0]
+
+[[entities]]
+id = "guard_torso"
+
+[entities.components."icicle.AnimationTarget"]
+id = 2261783187
+
+[entities.components."icicle.ChildOf"]
+parent = "guard_hips"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Torso"
 material = "icicle.material:nw4a1b2c3d"
 
 [entities.components."icicle.Transform"]
-translation = [0.0, 0.85, 0.0]
-scale = [1.0, 1.8, 1.0]
+translation = [0.0, 0.06, 0.0]
 
 [[entities]]
-id = "guard_nose"
+id = "guard_head"
+
+[entities.components."icicle.AnimationTarget"]
+id = 2669547718
 
 [entities.components."icicle.ChildOf"]
-parent = "guard"
+parent = "guard_torso"
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:nw3p8q2v6n#mesh/Box"
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Head"
+material = "icicle.material:nw4a1b2c8d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.56, 0.0]
+
+[[entities]]
+id = "guard_hat"
+
+[entities.components."icicle.ChildOf"]
+parent = "guard_head"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Hat"
+material = "icicle.material:nw4a1b2c9d"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "guard_coat"
+
+[entities.components."icicle.ChildOf"]
+parent = "guard_hips"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Coat"
+material = "icicle.material:nw4a1b2c3d"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "guard_belt"
+
+[entities.components."icicle.ChildOf"]
+parent = "guard_hips"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Belt"
+material = "icicle.material:nw4a1b3c0d"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "guard_arm_l"
+
+[entities.components."icicle.AnimationTarget"]
+id = 199342774
+
+[entities.components."icicle.ChildOf"]
+parent = "guard_torso"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/UpperArm"
+material = "icicle.material:nw4a1b2c3d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.225, 0.455, 0.0]
+
+[[entities]]
+id = "guard_fore_l"
+
+[entities.components."icicle.AnimationTarget"]
+id = 1897200545
+
+[entities.components."icicle.ChildOf"]
+parent = "guard_arm_l"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Forearm"
+material = "icicle.material:nw4a1b2c3d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.26, 0.0]
+
+[[entities]]
+id = "guard_leg_l"
+
+[entities.components."icicle.AnimationTarget"]
+id = 757308824
+
+[entities.components."icicle.ChildOf"]
+parent = "guard_hips"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Thigh"
+material = "icicle.material:nw4a1b2c9d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.09, -0.05, 0.0]
+
+[[entities]]
+id = "guard_shin_l"
+
+[entities.components."icicle.AnimationTarget"]
+id = 4160865457
+
+[entities.components."icicle.ChildOf"]
+parent = "guard_leg_l"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Shin"
+material = "icicle.material:nw4a1b2c9d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.39, 0.0]
+
+[[entities]]
+id = "guard_arm_r"
+
+[entities.components."icicle.AnimationTarget"]
+id = 98677060
+
+[entities.components."icicle.ChildOf"]
+parent = "guard_torso"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/UpperArm"
+material = "icicle.material:nw4a1b2c3d"
+
+[entities.components."icicle.Transform"]
+translation = [0.225, 0.455, 0.0]
+
+[[entities]]
+id = "guard_fore_r"
+
+[entities.components."icicle.AnimationTarget"]
+id = 721095427
+
+[entities.components."icicle.ChildOf"]
+parent = "guard_arm_r"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Forearm"
+material = "icicle.material:nw4a1b2c3d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.26, 0.0]
+
+[[entities]]
+id = "guard_leg_r"
+
+[entities.components."icicle.AnimationTarget"]
+id = 992195490
+
+[entities.components."icicle.ChildOf"]
+parent = "guard_hips"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Thigh"
+material = "icicle.material:nw4a1b2c9d"
+
+[entities.components."icicle.Transform"]
+translation = [0.09, -0.05, 0.0]
+
+[[entities]]
+id = "guard_shin_r"
+
+[entities.components."icicle.AnimationTarget"]
+id = 1377639747
+
+[entities.components."icicle.ChildOf"]
+parent = "guard_leg_r"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Shin"
+material = "icicle.material:nw4a1b2c9d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.39, 0.0]
+
+[[entities]]
+id = "guard_lantern"
+
+[entities.components."icicle.ChildOf"]
+parent = "guard_fore_r"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Lantern"
+material = "icicle.material:nw4a1b3c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.3, 0.0]
+rotation = [-0.74314, 0.0, 0.0, 0.66913]
+
+[[entities]]
+id = "guard_flame"
+
+[entities.components."icicle.ChildOf"]
+parent = "guard_lantern"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:nw3p8q2v6n#mesh/Flame"
 material = "icicle.material:nw4a1b2c5d"
 
 [entities.components."icicle.Transform"]
-translation = [0.0, 1.35, -0.5]
-scale = [0.22, 0.22, 0.3]
+translation = [0.0, -0.15, 0.0]
 
 [[entities]]
 id = "guard_lamp"
@@ -351,7 +756,7 @@ outerAngle = 0.65
 castShadows = 1
 
 [entities.components."icicle.Transform"]
-translation = [0.0, 1.5, -0.5]
+translation = [0.3, 1.12, -0.78]
 rotation = [-0.139543, -0.0, -0.0, 0.990216]
 
 [entities.components."watch.Lamp"]

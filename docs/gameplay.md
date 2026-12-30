@@ -57,7 +57,7 @@ icicle=IcicleEngine/Src/Icicle.Cli/bin/Release/net11.0/icicle
 "$icicle" desktop Watch
 ```
 
-[NightWatch](../IcicleEngine/Templates/NightWatch) 是一个潜行小游戏：用 WASD、方向键或左摇杆偷走宝物，带回绿色垫子。守卫的行为由 `Assets/Guard.statetree` 决定。示例脚本让玩家走进守卫的视线，再触发警报，检查八处状态。
+[NightWatch](../IcicleEngine/Templates/NightWatch) 是一个潜行小游戏：用 WASD、方向键或左摇杆偷走宝物，带回绿色垫子。守卫的行为由 `Assets/Guard.statetree` 决定。示例脚本让玩家走进守卫的视线，再触发警报，检查十处状态。
 
 状态树决定 Entity 现在有哪些 Component，System 负责做事。游戏的 `requires` 加上 `StateTreePlugin.Instance`，Entity 加上 `icicle.StateTree`，指向一个 `.statetree`。下面是节选：
 
@@ -106,6 +106,13 @@ System 发事件：
 ```csharp
 // paramsMap: ["events"] = SystemParam.WriteMessages(StateTreePlugin.Event)
 ctx.MessagesWriter("events").Write(new Dictionary<string, object?> { ["entity"] = guard, ["name"] = "alarm" });
+```
+
+身体由动画状态机负责，两边只隔着几个参数。`watch.animate` 把这一步实际走了多快写进 `speed`，站、走、跑按它混合，所以状态树给什么速度都合适。守卫带着 `watch.Turn`（“休息”和“张望”两个状态给的）时，`looking` 为真，`Guard.animgraph` 转到张望。举灯笼和扛宝物各是一个只管手臂的叠加层：
+
+```csharp
+var speed = Vector3.Distance(at, stride.Last) / dt;
+row.Set(AnimationComponents.AnimationController, graph.WithParam(0, speed).WithParam(1, looking ? 1f : 0f)); // 序号是参数在图里的次序
 ```
 
 在编辑器选中 `.statetree` 可以编辑，资产面板的“新建”里有“新建状态树”。播放时选中带状态树的 Entity，检查器显示激活的状态、待了多久，以及最近几次转移的原因。agent 和脚本用协议方法 `ai.state_tree` 读到同样的内容，用 `ai.send_event` 发事件。

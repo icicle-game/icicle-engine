@@ -82,6 +82,17 @@ entity = "relic"
 components = { "watch.Relic" = { taken = true } }
 
 [[steps]]
+frame = 334
+call = "animation.controller_state"
+
+[steps.params]
+entity = "guard"
+
+[steps.expect]
+state = "move"
+parameters = { looking = false }
+
+[[steps]]
 frame = 335
 call = "world.apply"
 
@@ -107,3 +118,14 @@ entity = "guard"
 
 [steps.expect]
 active = [{ name = "duty" }, { name = "search" }, { name = "look around" }]
+
+[[steps]]
+frame = 745
+call = "animation.controller_state"
+
+[steps.params]
+entity = "guard"
+
+[steps.expect]
+state = "look"
+parameters = { looking = true }

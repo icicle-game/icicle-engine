@@ -1,0 +1,46 @@
+id = "nw7g1h2j4m"
+format = "icicle.animationGraph@1"
+defaultState = "move"
+
+[[parameters]]
+name = "speed"
+type = "float"
+default = 0.0
+
+[[parameters]]
+name = "carry"
+type = "float"
+default = 0.0
+
+[[states]]
+name = "move"
+blendType = "1d"
+param = "speed"
+mode = "loop"
+
+[[states.children]]
+clip = "icicle.animationClip:nw5a1b2c1d"
+threshold = 0.0
+
+[[states.children]]
+clip = "icicle.animationClip:nw5a1b2c2d"
+threshold = 1.8
+
+[[states.children]]
+clip = "icicle.animationClip:nw5a1b2c3d"
+threshold = 3.8
+
+[[layers]]
+name = "carry"
+blendMode = "override"
+weight = 1.0
+weightParam = "carry"
+defaultState = "carry"
+
+[layers.mask]
+include = ["Hips/Torso/Arm*"]
+
+[[layers.states]]
+name = "carry"
+clip = "icicle.animationClip:nw5a1b2c6d"
+mode = "loop"

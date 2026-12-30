@@ -1,0 +1,62 @@
+id = "nw7g1h2j3k"
+format = "icicle.animationGraph@1"
+defaultState = "move"
+
+[[parameters]]
+name = "speed"
+type = "float"
+default = 0.0
+
+[[parameters]]
+name = "looking"
+type = "bool"
+default = false
+
+[[states]]
+name = "move"
+blendType = "1d"
+param = "speed"
+mode = "loop"
+
+[[states.children]]
+clip = "icicle.animationClip:nw5a1b2c1d"
+threshold = 0.0
+
+[[states.children]]
+clip = "icicle.animationClip:nw5a1b2c2d"
+threshold = 1.8
+
+[[states.children]]
+clip = "icicle.animationClip:nw5a1b2c3d"
+threshold = 3.8
+
+[[states]]
+name = "look"
+clip = "icicle.animationClip:nw5a1b2c4d"
+mode = "loop"
+
+[[transitions]]
+from = "move"
+to = "look"
+duration = 0.25
+conditions = [{ param = "looking", op = "eq", value = true }]
+
+[[transitions]]
+from = "look"
+to = "move"
+duration = 0.25
+conditions = [{ param = "looking", op = "eq", value = false }]
+
+[[layers]]
+name = "lantern"
+blendMode = "override"
+weight = 1.0
+defaultState = "lantern"
+
+[layers.mask]
+include = ["Hips/Torso/ArmR*"]
+
+[[layers.states]]
+name = "lantern"
+clip = "icicle.animationClip:nw5a1b2c5d"
+mode = "loop"
