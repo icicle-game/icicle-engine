@@ -493,7 +493,7 @@ public sealed class AdvancedRenderGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, LightmapBakePlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try

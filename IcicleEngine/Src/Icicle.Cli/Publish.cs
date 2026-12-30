@@ -31,11 +31,14 @@ public sealed record PublishFeatures(
     bool Ui = false,
     bool Fonts = false,
     bool Importers = false,
-    bool DevConsole = false)
+    bool DevConsole = false,
+    bool Animation = false,
+    bool Vrm = false,
+    bool Particles = false)
 {
     /// <summary>Everything a Game may use; the Dev Console is for whoever publishes it to ask for.</summary>
     public static PublishFeatures All(bool importers = false) =>
-        new(Audio: true, Physics: true, Ui: true, Fonts: true, Importers: importers);
+        new(Audio: true, Physics: true, Ui: true, Fonts: true, Importers: importers, Animation: true, Vrm: true, Particles: true);
 }
 
 public sealed record PublishProcessResult(int ExitCode, string Stdout, string Stderr);
@@ -124,12 +127,9 @@ public static partial class Publish
     private static readonly string[] DesktopBaseEngineProjects =
     [
         "Icicle.Core",
-        "Icicle.Animation",
         "Icicle.Gpu",
         "Icicle.Text",
         "Icicle.Render",
-        "Icicle.Particles",
-        "Icicle.Vrm",
         "Icicle.IO",
         "Icicle.WebGpu.Native",
         "Icicle.Host.Native",
@@ -139,14 +139,28 @@ public static partial class Publish
     private static readonly string[] WebBaseEngineProjects =
     [
         "Icicle.Core",
-        "Icicle.Animation",
         "Icicle.Gpu",
         "Icicle.Text",
         "Icicle.Render",
-        "Icicle.Particles",
-        "Icicle.Vrm",
         "Icicle.Host.Browser",
     ];
+
+    // What names a module in C# as well as in the Assets that set Components.
+    private static readonly string[] AnimationTokens =
+    [
+        "Icicle.Animation", "icicle.animation", "icicle.AnimationPlayer", "icicle.AnimationController", "icicle.AnimationLayers",
+        "icicle.TwoBoneIk", "icicle.FabrikIk",
+    ];
+
+    private static readonly string[] VrmTokens = ["Icicle.Vrm", "icicle.vrm"];
+
+    private static readonly string[] ParticleTokens = ["Icicle.Particles", "icicle.Particle", "icicle.particles", "icicle.vfx"];
+
+    private static readonly string[] FootIkTokens = ["FootIk"];
+
+    private static readonly string[] AudioSceneTokens = ["icicle.Audio", "icicle.audio:"];
+
+    private static readonly string[] UiSceneTokens = ["icicle.Ui", "icicle.ui"];
 
     private static readonly string[] AudioCodeTokens =
     [
@@ -354,41 +368,46 @@ public static partial class Publish
         bool includeFonts = false,
         bool devConsole = false)
     {
-        var audio = false;
-        var physics = false;
-        var ui = false;
-        var fonts = includeFonts;
-
-        foreach (var file in sourceFiles)
+        var found = new HashSet<string[]>(ReferenceEqualityComparer.Instance);
+        void Scan(string file, params ReadOnlySpan<string[]> modules)
         {
-            if (!File.Exists(file)) continue;
             var text = File.ReadAllText(file, Encoding.UTF8);
-            if (!audio && ContainsAny(text, AudioCodeTokens)) audio = true;
-            if (!physics && ContainsAny(text, PhysicsCodeTokens)) physics = true;
-            if (!ui && ContainsAny(text, UiCodeTokens)) ui = true;
-            if (!fonts && ContainsAny(text, FontCodeTokens)) fonts = true;
-            if (audio && physics && ui && fonts) break;
+            foreach (var tokens in modules)
+                if (!found.Contains(tokens) && ContainsAny(text, tokens)) found.Add(tokens);
         }
 
-        if (!string.IsNullOrEmpty(assetsDir) && Directory.Exists(assetsDir) && !(audio && physics && ui))
+        foreach (var file in sourceFiles)
+            if (File.Exists(file)) Scan(file, AnimationTokens, VrmTokens, ParticleTokens, AudioCodeTokens, PhysicsCodeTokens, PhysicsSceneTokens, FootIkTokens, UiCodeTokens, FontCodeTokens);
+
+        var avatar = false;
+        if (!string.IsNullOrEmpty(assetsDir) && Directory.Exists(assetsDir))
         {
-            foreach (var sceneFile in Directory.EnumerateFiles(assetsDir, "*.scene", SearchOption.AllDirectories))
+            foreach (var file in Directory.EnumerateFiles(assetsDir, "*", SearchOption.AllDirectories))
             {
-                var text = File.ReadAllText(sceneFile, Encoding.UTF8);
-                if (!audio && (text.Contains("icicle.Audio", StringComparison.Ordinal) || text.Contains("icicle.audio:", StringComparison.Ordinal)))
-                    audio = true;
-                if (!physics && ContainsAny(text, PhysicsSceneTokens))
-                    physics = true;
-                if (!ui && (text.Contains("icicle.Ui", StringComparison.Ordinal) || text.Contains("icicle.ui", StringComparison.Ordinal)))
-                    ui = true;
-                if (audio && physics && ui) break;
+                switch (Path.GetExtension(file))
+                {
+                    case ".scene" or ".statetree" or ".logic":
+                        Scan(file, AnimationTokens, VrmTokens, ParticleTokens, AudioSceneTokens, PhysicsSceneTokens, FootIkTokens, UiSceneTokens);
+                        break;
+                    case ".vrm":
+                        avatar = true;
+                        break;
+                }
             }
         }
 
-        if (ui || devConsole)
-            fonts = true;
-
-        return new PublishFeatures(audio, physics, ui, fonts, includeImporters, devConsole);
+        var footIk = found.Contains(FootIkTokens);
+        var ui = found.Contains(UiCodeTokens) || found.Contains(UiSceneTokens);
+        return new PublishFeatures(
+            Audio: found.Contains(AudioCodeTokens) || found.Contains(AudioSceneTokens),
+            Physics: footIk || found.Contains(PhysicsCodeTokens) || found.Contains(PhysicsSceneTokens),
+            Ui: ui,
+            Fonts: includeFonts || ui || devConsole || found.Contains(FontCodeTokens),
+            Importers: includeImporters,
+            DevConsole: devConsole,
+            Animation: footIk || found.Contains(AnimationTokens),
+            Vrm: avatar || found.Contains(VrmTokens),
+            Particles: found.Contains(ParticleTokens));
     }
 
     private static bool ContainsAny(string text, string[] tokens)
@@ -531,12 +550,15 @@ public static partial class Publish
 
     private static string BuildFeatureUsings(PublishFeatures feat)
     {
-        var usings = new StringBuilder("using Icicle.Animation;\nusing Icicle.Particles;\nusing Icicle.Vrm;\n");
+        var usings = new StringBuilder();
+        if (feat.Animation) usings.Append("using Icicle.Animation;\n");
         if (feat.Audio) usings.Append("using Icicle.Audio;\n");
         if (feat.Importers) usings.Append("using Icicle.Importers;\n");
+        if (feat.Particles) usings.Append("using Icicle.Particles;\n");
         if (feat.Physics) usings.Append("using Icicle.Physics;\nusing Icicle.Physics.Jolt;\n");
         if (feat.Fonts && !feat.Ui) usings.Append("using Icicle.Text.Fonts;\n");
         if (feat.Ui) usings.Append("using Icicle.UI;\n");
+        if (feat.Vrm) usings.Append("using Icicle.Vrm;\n");
         return usings.ToString();
     }
 
@@ -633,6 +655,12 @@ public static partial class Publish
     {
         foreach (var proj in baseProjects)
             AppendProjectRef(sb, repoRoot, proj);
+        if (features.Animation)
+            AppendProjectRef(sb, repoRoot, "Icicle.Animation");
+        if (features.Particles)
+            AppendProjectRef(sb, repoRoot, "Icicle.Particles");
+        if (features.Vrm)
+            AppendProjectRef(sb, repoRoot, "Icicle.Vrm");
         if (features.Audio)
             AppendProjectRef(sb, repoRoot, "Icicle.Audio");
         if (features.Physics)

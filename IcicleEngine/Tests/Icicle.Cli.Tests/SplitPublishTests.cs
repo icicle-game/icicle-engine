@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Icicle.Core;
 using Icicle.Host.Native;
 using Xunit;
@@ -87,6 +88,38 @@ public sealed class SplitPublishTests : IDisposable
         Assert.Contains("HostInputPlugin.Instance,", web);
         Assert.Contains("PublishedWebGame.BootAsync(bridgeUrl, null, rootUrl, global::Demo.Game.CreatePlugin(),", web);
         Assert.Contains("BrowserJoltBridge.LoadAsync(bridgeUrl, joltWasmUrl)", web);
+    }
+
+    [Theory]
+    [InlineData("Game.cs", "using Icicle.Core;", "")]
+    [InlineData("Game.cs", "using Icicle.Animation;", "AnimationPlugin")]
+    [InlineData("Game.cs", "\"icicle.AnimationPlayer\"", "AnimationPlugin")]
+    [InlineData("Game.cs", "using Icicle.Vrm;", "VrmMaterialsPlugin")]
+    [InlineData("Game.cs", "using Icicle.Particles;", "ParticlePlugin")]
+    [InlineData("Main.scene", "[entities.components.\"icicle.AnimationTarget\"]", "")]
+    [InlineData("Main.scene", "[entities.components.\"icicle.AnimationController\"]", "AnimationPlugin")]
+    [InlineData("Main.scene", "[entities.components.\"icicle.vrm.LookAt\"]", "VrmMaterialsPlugin")]
+    [InlineData("Main.scene", "[entities.components.\"icicle.ParticleSystem\"]", "ParticlePlugin")]
+    [InlineData("Main.scene", "[entities.components.\"icicle.FootIk\"]", "AnimationPlugin PhysicsPlugin JoltPhysicsPlugin FootIk")]
+    [InlineData("Guard.statetree", "\"icicle.AnimationController\" = { param0 = 1 }", "AnimationPlugin")]
+    [InlineData("Door.logic", "component = \"icicle.RigidBody\"", "PhysicsPlugin JoltPhysicsPlugin")]
+    [InlineData("Hero.vrm", "glTF", "VrmMaterialsPlugin")]
+    public void APublishedGameCarriesOnlyTheModulesItsCodeAndAssetsUse(string file, string text, string plugins)
+    {
+        var assets = Directory.CreateDirectory(Path.Combine(_tempRoot, $"features-{Guid.NewGuid():N}")).FullName;
+        var path = Path.Combine(assets, file);
+        File.WriteAllText(path, text);
+        var features = Publish.DetectFeatures(file.EndsWith(".cs", StringComparison.Ordinal) ? [path] : [], assets);
+
+        string[] always = ["RenderPlugins", "HostInputPlugin"];
+        foreach (var program in new[] { Publish.GenerateDesktopSplitProgram("demo", features), Publish.GenerateWebProgram("game", features: features) })
+        {
+            var named = Regex.Matches(program, @"^ +(\w+)\.(?:Instance|Plugin|Default),$", RegexOptions.Multiline).Select(static m => m.Groups[1].Value);
+            Assert.Equal(plugins.Split(' ', StringSplitOptions.RemoveEmptyEntries).Order(), named.Except(always).Order());
+        }
+        var csproj = Publish.GenerateWebCsproj("Demo", "/repo", assets, [], features: features);
+        foreach (var (plugin, project) in new[] { ("AnimationPlugin", "Icicle.Animation"), ("VrmMaterialsPlugin", "Icicle.Vrm"), ("ParticlePlugin", "Icicle.Particles") })
+            Assert.Equal(plugins.Contains(plugin, StringComparison.Ordinal), csproj.Contains($"{project}.csproj", StringComparison.Ordinal));
     }
 
     [Fact]

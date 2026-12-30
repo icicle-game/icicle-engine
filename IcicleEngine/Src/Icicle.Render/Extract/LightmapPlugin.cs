@@ -656,7 +656,6 @@ public static class LightmapPlugin
             LightmapImportanceVolume,
             RuntimeResource,
             ExtractSystem,
-            BakeMethod,
             StatsMethod,
             ClearMethod,
             SampleProbeMethod,
@@ -678,4 +677,13 @@ public static class LightmapPlugin
             ctx.World.GetObjectResource<LightmapRuntimeStore>(RuntimeResource)?.Dispose();
             return ValueTask.CompletedTask;
         });
+}
+
+/// <summary>Lets the Editor and other tools bake lightmaps; a Game shows baked ones with <see cref="LightmapPlugin"/> alone.</summary>
+public static class LightmapBakePlugin
+{
+    public static PluginDefinition Plugin { get; } = new(
+        "icicle.lightmapBake",
+        requires: [LightmapPlugin.Plugin],
+        register: [LightmapPlugin.BakeMethod]);
 }
