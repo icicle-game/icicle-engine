@@ -1431,6 +1431,8 @@ public static class AnimationPlugin
     /// animated pose runs after it and before <see cref="TransformPlugin.TransformSetId"/>.
     /// </summary>
     public const string AnimationSetId = "icicle.animation";
+    /// <summary>The Systems that place limbs after the clips: what follows the finished figure, such as a gaze or swinging hair, runs after it.</summary>
+    public const string LimbsSetId = "icicle.animation.limbs";
     public const string BindSystemId = "icicle.animation.bind";
     public const string EnsureLayersSystemId = "icicle.animation.ensureLayers";
     public const string ControllerSystemId = "icicle.animation.controller";
@@ -1756,6 +1758,8 @@ public static class AnimationPlugin
     public static SystemSetDefinition AnimationSet { get; } = new(
         AnimationSetId,
         new Anchors(Before: [TransformPlugin.TransformSetId]));
+
+    public static SystemSetDefinition LimbsSet { get; } = new(LimbsSetId);
 
     public static SystemDefinition BindSystem { get; } = SystemDefinition.Define(
         BindSystemId,
@@ -3315,6 +3319,7 @@ public static class AnimationPlugin
             AnimationComponents.AnimationFinished,
             AnimationComponents.AnimationEvent,
             AnimationSet,
+            LimbsSet,
             EnsureLayersSystem,
             BindSystem,
             ControllerSystem,

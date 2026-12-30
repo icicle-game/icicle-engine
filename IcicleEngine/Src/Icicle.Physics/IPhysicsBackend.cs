@@ -156,6 +156,9 @@ public abstract class PhysicsWorld : PhysicsQueries, IDisposable
     public abstract bool UpsertJoint(Entity jointEntity, in JointDesc desc);
     public abstract void RemoveJoint(Entity jointEntity);
 
+    /// <summary>Joins two bodies like a shoulder or a knee, until one of them is destroyed. The bodies do not collide with each other.</summary>
+    public abstract bool CreateSwingTwistJoint(in SwingTwistJointDesc desc);
+
     public abstract void UpsertCharacter(Entity entity, in CharacterDesc desc, Vector3 initialPosition);
     public abstract void RemoveCharacter(Entity entity);
     public abstract void PrepareCharacter(Entity entity, in CharacterStepInput input);

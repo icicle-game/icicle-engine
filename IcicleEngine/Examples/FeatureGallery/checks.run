@@ -131,13 +131,13 @@ call = "world.get_components"
 entity = "hall"
 components = ["gallery.Hall"]
 [steps.expect.components."gallery.Hall"]
-order = 1
+order = 9
 
 [[steps]]
 frame = 50
 call = "input.send"
 [steps.params]
-events = [{ kind = "key", code = "ArrowLeft", phase = "down" }, { kind = "key", code = "ArrowLeft", phase = "up" }]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
 
 [[steps]]
 frame = 56
@@ -146,16 +146,31 @@ call = "world.get_components"
 entity = "hall"
 components = ["gallery.Hall"]
 [steps.expect.components."gallery.Hall"]
-order = 8
+order = 1
 
 [[steps]]
 frame = 56
 call = "input.send"
 [steps.params]
-events = [{ kind = "key", code = "Digit5", phase = "down" }, { kind = "key", code = "Digit5", phase = "up" }]
+events = [{ kind = "key", code = "ArrowLeft", phase = "down" }, { kind = "key", code = "ArrowLeft", phase = "up" }]
 
 [[steps]]
 frame = 62
+call = "world.get_components"
+[steps.params]
+entity = "hall"
+components = ["gallery.Hall"]
+[steps.expect.components."gallery.Hall"]
+order = 9
+
+[[steps]]
+frame = 62
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Digit5", phase = "down" }, { kind = "key", code = "Digit5", phase = "up" }]
+
+[[steps]]
+frame = 68
 call = "world.get_components"
 [steps.params]
 entity = "hall"
@@ -164,11 +179,11 @@ components = ["gallery.Hall"]
 order = 5
 
 [[steps]]
-frame = 62
+frame = 68
 call = "render.ready"
 
 [[steps]]
-frame = 64
+frame = 70
 call = "screen.read"
 [steps.expect]
 messages = [{ key = "gallery.hall" }, { key = "gallery.keys" }]

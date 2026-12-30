@@ -368,7 +368,7 @@ public partial struct CharacterController2D
     public uint Mask = PhysicsConstants.AllLayers;
 }
 
-/// <summary>Ties two bodies together, or one body to a place in the world. The bodies still collide with each other unless their layers keep them apart.</summary>
+/// <summary>Ties two bodies together, or one body to a place in the world. Bodies that are joined do not collide with each other unless <see cref="Flags"/> lets them.</summary>
 [IcicleComponent("icicle.PhysicsJoint", Track = true)]
 public partial struct PhysicsJoint
 {
@@ -401,11 +401,11 @@ public partial struct PhysicsJoint
     [IcicleField(Min = 0)]
     public float SpringFrequency;
 
-    /// <summary>How soon the spring of <see cref="SpringFrequency"/> comes to rest: 0 swings on, 1 stops without swinging back.</summary>
+    /// <summary>How soon the spring of <see cref="SpringFrequency"/> and a motor that aims for a position come to rest: 0 swings on, 1 stops without swinging back.</summary>
     [IcicleField(Min = 0)]
-    public float SpringDamping;
+    public float SpringDamping = 1f;
 
-    /// <summary>Sum of 1 to make <see cref="MotorTarget"/> a position instead of a speed, and 2 to tie <see cref="BodyB"/> to the world instead of to <see cref="BodyA"/>.</summary>
+    /// <summary>Sum of 1 to make <see cref="MotorTarget"/> a position instead of a speed, 2 to tie <see cref="BodyB"/> to the world instead of to <see cref="BodyA"/>, and 4 to let the two bodies collide with each other, which joined bodies otherwise do not.</summary>
     public PhysicsJointFlags Flags;
 }
 
@@ -585,7 +585,7 @@ public static class PhysicsResources
             state: false,
             threadSafe: !OperatingSystem.IsBrowser());
 
-    internal static ResourceDefinition SyncState { get; } =
+    internal static ResourceDefinition<PhysicsSyncState> SyncState { get; } =
         ResourceDefinition.DefineObject<PhysicsSyncState>("icicle.physics.SyncState", state: false);
 }
 

@@ -35,6 +35,7 @@
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
 #include <Jolt/Physics/Constraints/PointConstraint.h>
 #include <Jolt/Physics/Constraints/SliderConstraint.h>
+#include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 
@@ -80,10 +81,13 @@ static_assert(offsetof(IjBodyState, rotation) == 40, "IjBodyState.rotation");
 static_assert(offsetof(IjBodyState, linear_velocity) == 56, "IjBodyState.linear_velocity");
 static_assert(offsetof(IjBodyState, angular_velocity) == 68, "IjBodyState.angular_velocity");
 
-static_assert(sizeof(IjJointDesc) == 88, "IjJointDesc size mismatch");
+static_assert(sizeof(IjJointDesc) == 128, "IjJointDesc size mismatch");
 static_assert(offsetof(IjJointDesc, anchor_a) == 16, "IjJointDesc.anchor_a");
 static_assert(offsetof(IjJointDesc, min_limit) == 64, "IjJointDesc.min_limit");
 static_assert(offsetof(IjJointDesc, spring_damping) == 84, "IjJointDesc.spring_damping");
+static_assert(offsetof(IjJointDesc, normal_a) == 88, "IjJointDesc.normal_a");
+static_assert(offsetof(IjJointDesc, swing_bend) == 112, "IjJointDesc.swing_bend");
+static_assert(offsetof(IjJointDesc, friction) == 120, "IjJointDesc.friction");
 
 static_assert(sizeof(IjCharacterDesc) == 56, "IjCharacterDesc size mismatch");
 static_assert(offsetof(IjCharacterDesc, radius) == 20, "IjCharacterDesc.radius");
@@ -303,11 +307,17 @@ public:
 };
 
 // Stores membership in GroupID and filter mask in SubGroupID for lock-free 32x32 bidirectional matching.
+// Bodies without joints share one; a body with joints gets its own, which also knows the bodies it is joined with.
 class BitmaskGroupFilter final : public GroupFilter {
 public:
+    BodyID              self;
+    std::vector<BodyID> joined;  // once for each joint, so that a second joint still counts when the first goes
+
     bool CanCollide(const CollisionGroup& g1, const CollisionGroup& g2) const override {
-        return ((g1.GetGroupID() & g2.GetSubGroupID()) != 0u) &&
-               ((g2.GetGroupID() & g1.GetSubGroupID()) != 0u);
+        if ((g1.GetGroupID() & g2.GetSubGroupID()) == 0u || (g2.GetGroupID() & g1.GetSubGroupID()) == 0u) return false;
+        if (joined.empty()) return true;
+        const BodyID other = static_cast<const BitmaskGroupFilter*>(g2.GetGroupFilter())->self;
+        return std::find(joined.begin(), joined.end(), other) == joined.end();
     }
 };
 
@@ -606,12 +616,14 @@ struct BodyRecord {
     bool           was_active = false;
     bool           dirty = false;
     bool           report_this_step = false;
+    Ref<BitmaskGroupFilter> own_filter;  // null until the body has a joint
 };
 
 struct JointRecord {
     bool                   alive = false;
     uint32_t               kind = IJ_JOINT_FIXED;
     bool                   fixed_to_world = false;
+    bool                   parts_bodies = false;  // the joined bodies do not collide with each other
     uint32_t               body_a_handle = IJ_INVALID_HANDLE;
     uint32_t               body_b_handle = IJ_INVALID_HANDLE;
     float                  spring_frequency = 0.0f;
@@ -1014,7 +1026,7 @@ void ApplyHingeMotor(
         if (position_mode) {
             ms.mSpringSettings.mMode = ESpringMode::FrequencyAndDamping;
             ms.mSpringSettings.mFrequency = (std::isfinite(spring_freq) && spring_freq > 0.0f) ? spring_freq : 8.0f;
-            ms.mSpringSettings.mDamping = (std::isfinite(spring_damp) && spring_damp >= 0.0f) ? spring_damp : 1.0f;
+            ms.mSpringSettings.mDamping = spring_damp;
             hc->SetMotorState(EMotorState::Position);
             hc->SetTargetAngle(std::isfinite(target) ? (target - angle_offset) : 0.0f);
         } else {
@@ -1041,7 +1053,7 @@ void ApplySliderMotor(
         if (position_mode) {
             ms.mSpringSettings.mMode = ESpringMode::FrequencyAndDamping;
             ms.mSpringSettings.mFrequency = (std::isfinite(spring_freq) && spring_freq > 0.0f) ? spring_freq : 8.0f;
-            ms.mSpringSettings.mDamping = (std::isfinite(spring_damp) && spring_damp >= 0.0f) ? spring_damp : 1.0f;
+            ms.mSpringSettings.mDamping = spring_damp;
             sc->SetMotorState(EMotorState::Position);
             sc->SetTargetPosition(std::isfinite(target) ? (target - pos_offset) : 0.0f);
         } else {
@@ -1258,12 +1270,36 @@ QueryShapeHandle AcquireQueryShape(
     return handle;
 }
 
+BitmaskGroupFilter& OwnFilter(WorldContext& w, BodyRecord& rec) {
+    if (rec.own_filter == nullptr) {
+        rec.own_filter = new BitmaskGroupFilter();
+        rec.own_filter->self = rec.body_id;
+        BodyInterface& bi = w.system.GetBodyInterfaceNoLock();
+        CollisionGroup group = bi.GetCollisionGroup(rec.body_id);
+        group.SetGroupFilter(rec.own_filter);
+        bi.SetCollisionGroup(rec.body_id, group);
+    }
+    return *rec.own_filter;
+}
+
 void RemoveJointLocked(WorldContext& w, uint32_t joint_handle) {
     JointRecord* jr = w.GetJoint(joint_handle);
     if (!jr) return;
+    if (jr->parts_bodies) {
+        BodyRecord& a = *w.GetBody(jr->body_a_handle);
+        BodyRecord& b = *w.GetBody(jr->body_b_handle);
+        auto forget = [](std::vector<BodyID>& joined, BodyID other) { joined.erase(std::find(joined.begin(), joined.end(), other)); };
+        forget(a.own_filter->joined, b.body_id);
+        forget(b.own_filter->joined, a.body_id);
+    }
     if (jr->constraint != nullptr) {
         w.system.RemoveConstraint(jr->constraint.GetPtr());
         jr->constraint = nullptr;
+    }
+    // What the joint held up or kept apart moves now, also when it was at rest.
+    for (uint32_t handle : {jr->body_a_handle, jr->body_b_handle}) {
+        const BodyRecord* rec = w.GetBody(handle);
+        if (rec && rec->kind != IJ_BODY_STATIC) w.system.GetBodyInterfaceNoLock().ActivateBody(rec->body_id);
     }
     jr->alive = false;
     jr->body_a_handle = IJ_INVALID_HANDLE;
@@ -1883,6 +1919,7 @@ IJ_API void ij_body_destroy(uint32_t world, uint32_t body_handle) {
     rec->dirty = false;
     rec->report_this_step = false;
     rec->was_active = false;
+    rec->own_filter = nullptr;
     w->free_bodies.push_back(body_handle);
     --w->live_body_count;
 }
@@ -2062,7 +2099,7 @@ IJ_API uint32_t ij_joint_create(uint32_t world, const IjJointDesc* desc) {
     const RVec3 p2(Vec3(desc->anchor_b[0], desc->anchor_b[1], desc->anchor_b[2]) - body_b->GetShape()->GetCenterOfMass());
     const bool has_limits = std::isfinite(desc->min_limit) && std::isfinite(desc->max_limit) && (desc->min_limit <= desc->max_limit);
     const bool has_spring = std::isfinite(desc->spring_frequency) && desc->spring_frequency > 0.0f;
-    const float damp = (std::isfinite(desc->spring_damping) && desc->spring_damping >= 0.0f) ? desc->spring_damping : 0.0f;
+    const float damp = (std::isfinite(desc->spring_damping) && desc->spring_damping >= 0.0f) ? desc->spring_damping : 1.0f;
 
     Ref<TwoBodyConstraint> constraint;
     float limit_offset = 0.0f;
@@ -2074,10 +2111,12 @@ IJ_API uint32_t ij_joint_create(uint32_t world, const IjJointDesc* desc) {
             s.mAutoDetectPoint = false;
             s.mPoint1 = p1;
             s.mPoint2 = p2;
+            // The same directions as each body sees them now, so the joint holds the rotation they start with.
+            const Quat a_to_b = body_b->GetRotation().Conjugated() * body_a->GetRotation();
             s.mAxisX1 = Vec3::sAxisX();
             s.mAxisY1 = Vec3::sAxisY();
-            s.mAxisX2 = Vec3::sAxisX();
-            s.mAxisY2 = Vec3::sAxisY();
+            s.mAxisX2 = a_to_b * Vec3::sAxisX();
+            s.mAxisY2 = a_to_b * Vec3::sAxisY();
             constraint = s.Create(*body_a, *body_b);
             break;
         }
@@ -2192,12 +2231,40 @@ IJ_API uint32_t ij_joint_create(uint32_t world, const IjJointDesc* desc) {
             }
             break;
         }
+        case IJ_JOINT_SWING_TWIST: {
+            const Vec3 a1 = SanitizeAxis(desc->axis_a, Vec3::sAxisY());
+            const Vec3 a2 = SanitizeAxis(desc->axis_b, Vec3::sAxisY());
+            const Vec3 n1 = SanitizeAxis(desc->normal_a, OrthoAxis(a1));
+            const Vec3 n2 = SanitizeAxis(desc->normal_b, OrthoAxis(a2));
+            auto half = [](float angle) { return std::isfinite(angle) ? std::clamp(angle, 0.0f, JPH_PI) : 0.0f; };
+
+            SwingTwistConstraintSettings s;
+            s.mSpace = EConstraintSpace::LocalToBodyCOM;
+            s.mPosition1 = p1;
+            s.mPosition2 = p2;
+            s.mTwistAxis1 = a1;
+            s.mPlaneAxis1 = a1.Cross(n1).NormalizedOr(OrthoAxis(a1));
+            s.mTwistAxis2 = a2;
+            s.mPlaneAxis2 = a2.Cross(n2).NormalizedOr(OrthoAxis(a2));
+            s.mPlaneHalfConeAngle = half(desc->swing_bend);
+            s.mNormalHalfConeAngle = half(desc->swing_side);
+            s.mTwistMinAngle = has_limits ? std::clamp(desc->min_limit, -JPH_PI, JPH_PI) : -JPH_PI;
+            s.mTwistMaxAngle = has_limits ? std::clamp(desc->max_limit, s.mTwistMinAngle, JPH_PI) : JPH_PI;
+            s.mMaxFrictionTorque = (std::isfinite(desc->friction) && desc->friction > 0.0f) ? desc->friction : 0.0f;
+            constraint = s.Create(*body_a, *body_b);
+            break;
+        }
         default:
             return IJ_INVALID_HANDLE;
     }
 
     if (constraint == nullptr) return IJ_INVALID_HANDLE;
     w->system.AddConstraint(constraint.GetPtr());
+    const bool parts_bodies = ra != nullptr && (desc->flags & IJ_JOINT_FLAG_BODIES_COLLIDE) == 0u;
+    if (parts_bodies) {
+        OwnFilter(*w, *ra).joined.push_back(rb->body_id);
+        OwnFilter(*w, *rb).joined.push_back(ra->body_id);
+    }
 
     BodyInterface& bi = w->system.GetBodyInterfaceNoLock();
     if (ra && ra->kind != IJ_BODY_STATIC) bi.ActivateBody(ra->body_id);
@@ -2216,6 +2283,7 @@ IJ_API uint32_t ij_joint_create(uint32_t world, const IjJointDesc* desc) {
     jr.alive = true;
     jr.kind = desc->kind;
     jr.fixed_to_world = fixed_to_world;
+    jr.parts_bodies = parts_bodies;
     jr.body_a_handle = fixed_to_world ? IJ_INVALID_HANDLE : desc->body_a_handle;
     jr.body_b_handle = desc->body_b_handle;
     jr.spring_frequency = desc->spring_frequency;

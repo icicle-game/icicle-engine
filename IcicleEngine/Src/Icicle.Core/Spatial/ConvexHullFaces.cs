@@ -1,9 +1,9 @@
 using System.Numerics;
 
-namespace Icicle.Physics.Nav;
+namespace Icicle.Core;
 
 /// <summary>Finds the surface of a convex hull, which a physics backend keeps to itself.</summary>
-internal static class ConvexHullFaces
+public static class ConvexHullFaces
 {
     private readonly record struct Face(int A, int B, int C, Vector3 Normal)
     {
@@ -17,7 +17,8 @@ internal static class ConvexHullFaces
     /// </summary>
     public static IReadOnlyList<int> Triangulate(Vector3[] points)
     {
-        if (!QueryShape.SpansVolume(points)) return [];
+        ArgumentNullException.ThrowIfNull(points);
+        if (!SpansVolume(points)) return [];
 
         // Start from four points far apart, so that the tolerance is small against the first faces.
         var a = points[0];
@@ -40,6 +41,30 @@ internal static class ConvexHullFaces
             faces.AddRange(edges.Where(e => !edges.Contains((e.To, e.From))).Select(e => Face.Of(points, e.From, e.To, i)));
         }
         return [.. faces.SelectMany(static f => new[] { f.A, f.B, f.C })];
+    }
+
+    /// <summary>True when <paramref name="points"/> do not all lie in one plane; linear in the point count.</summary>
+    public static bool SpansVolume(ReadOnlySpan<Vector3> points)
+    {
+        if (points.Length < 4) return false;
+        var p0 = points[0];
+        var axis = Vector3.Zero;
+        foreach (var p in points)
+        {
+            if ((p - p0).LengthSquared() > axis.LengthSquared()) axis = p - p0;
+        }
+        var normal = Vector3.Zero;
+        foreach (var p in points)
+        {
+            var c = Vector3.Cross(axis, p - p0);
+            if (c.LengthSquared() > normal.LengthSquared()) normal = c;
+        }
+        if (normal.LengthSquared() < 1e-10f) return false;
+        foreach (var p in points)
+        {
+            if (MathF.Abs(Vector3.Dot(normal, p - p0)) > 1e-7f) return true;
+        }
+        return false;
     }
 
     private static int Farthest(Vector3[] points, Func<Vector3, float> distance)

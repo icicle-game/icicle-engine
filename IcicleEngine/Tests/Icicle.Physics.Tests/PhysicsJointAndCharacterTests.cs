@@ -49,6 +49,113 @@ public sealed class PhysicsJointAndCharacterTests
         Assert.InRange(p.Z, -0.1f, 0.1f);
     }
 
+    /// <summary>The angle in radians between two rotations.</summary>
+    private static float AngleBetween(Quaternion a, Quaternion b) => 2f * MathF.Acos(MathF.Min(1f, MathF.Abs(Quaternion.Dot(a, b))));
+
+    [Fact]
+    public async Task AFixedJointKeepsTheRotationTheBodiesStartWith()
+    {
+        await using var app = await StartAppAsync();
+        var w = app.World;
+        var leaning = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.7f);
+        var tilted = Quaternion.CreateFromAxisAngle(Vector3.Normalize(new Vector3(1f, 2f, 3f)), 1.1f);
+        var ball = new Collider { Shape = ColliderShapeKind.Sphere, Radius = 0.1f };
+        var post = w.Spawn(new Transform(new Vector3(0f, 5f, 0f), leaning), new RigidBody { Kind = RigidBodyKind.Static }, ball);
+        var held = w.Spawn(new Transform(new Vector3(1f, 5f, 0f), tilted), new RigidBody { Kind = RigidBodyKind.Dynamic }, ball);
+        w.Spawn(new PhysicsJoint
+        {
+            Kind = PhysicsJointKind.Fixed, BodyA = post, BodyB = held,
+            AnchorA = Vector3.Transform(new Vector3(1f, 0f, 0f), Quaternion.Inverse(leaning)),
+        });
+        var alone = w.Spawn(new Transform(new Vector3(0f, 9f, 0f), tilted), new RigidBody { Kind = RigidBodyKind.Dynamic }, ball);
+        w.Spawn(new PhysicsJoint { Kind = PhysicsJointKind.Fixed, BodyB = alone, AnchorA = new Vector3(0f, 9f, 0f), Flags = PhysicsJointFlags.FixedToWorld });
+
+        for (var i = 0; i < 60; i++) app.Step(1.0 / 60.0);
+
+        Assert.InRange(AngleBetween(tilted, w.Get<Transform>(held).Rotation), 0f, 0.01f);
+        Assert.InRange(AngleBetween(tilted, w.Get<Transform>(alone).Rotation), 0f, 0.01f);
+    }
+
+    [Theory]
+    [InlineData(null, 1.0f, 1.02f)]
+    [InlineData(0f, 1.5f, 2.1f)]
+    public async Task AMotorThatAimsForAPositionSettlesUnlessItsDampingIsTakenAway(float? damping, float leastReached, float mostReached)
+    {
+        await using var app = await StartAppAsync();
+        var w = app.World;
+        w.SetResource(new Gravity { Value = Vector3.Zero });
+        var carriage = w.Spawn(
+            new Transform(Vector3.Zero),
+            new RigidBody { Kind = RigidBodyKind.Dynamic, Mass = 1f, LinearDamping = 0f },
+            new Collider { Shape = ColliderShapeKind.Sphere, Radius = 0.25f });
+        var joint = new PhysicsJoint
+        {
+            Kind = PhysicsJointKind.Slider, BodyB = carriage, AxisA = Vector3.UnitX, AxisB = Vector3.UnitX,
+            MotorTarget = 1f, MotorMaxForce = 1e6f, SpringFrequency = 2f, Flags = PhysicsJointFlags.FixedToWorld | PhysicsJointFlags.MotorPosition,
+        };
+        w.Spawn(damping is { } d ? joint with { SpringDamping = d } : joint);
+
+        var furthest = 0f;
+        for (var i = 0; i < 120; i++)
+        {
+            app.Step(1.0 / 60.0);
+            furthest = MathF.Max(furthest, w.Get<Transform>(carriage).Translation.X);
+        }
+
+        // Without damping a spring goes as far past its target as it started short of it, less what the solver loses.
+        Assert.InRange(furthest, leastReached - 0.01f, mostReached);
+        if (damping is null) Assert.InRange(MathF.Abs(w.Get<Velocity>(carriage).Linear.X), 0f, 0.001f);
+    }
+
+    [Fact]
+    public async Task JoinedBodiesDoNotCollideWithEachOtherButWithAllOthers()
+    {
+        await using var app = await StartAppAsync();
+        var w = app.World;
+        w.SetResource(new Gravity { Value = Vector3.Zero });
+        var starts = new MessageReader(w.Messages, PhysicsMessages.CollisionStarted);
+        Entity Ball(float x) => w.Spawn(
+            new Transform(new Vector3(x, 0f, 0f)),
+            new RigidBody { Kind = RigidBodyKind.Dynamic },
+            new Collider { Shape = ColliderShapeKind.Sphere, Radius = 0.5f, Flags = ColliderFlags.Events });
+        Entity Join(Entity a, Entity b, PhysicsJointFlags flags = PhysicsJointFlags.None) => w.Spawn(new PhysicsJoint
+        {
+            Kind = PhysicsJointKind.Point, BodyA = a, BodyB = b, Flags = flags,
+            AnchorA = new Vector3(0.25f, 0f, 0f), AnchorB = new Vector3(-0.25f, 0f, 0f),
+        });
+        (Entity, Entity)[] Touched(int steps)
+        {
+            var pairs = new HashSet<(Entity, Entity)>();
+            for (var i = 0; i < steps; i++)
+            {
+                app.Step(1.0 / 60.0);
+                starts.BeginWindow();
+                foreach (var m in starts.Read()) pairs.Add(((Entity)m["a"]!, (Entity)m["b"]!));
+            }
+            return [.. pairs];
+        }
+        // A message names the Entity with the smaller number first.
+        static (Entity, Entity) Pair(Entity a, Entity b) => a.Raw < b.Raw ? (a, b) : (b, a);
+
+        var (left, right) = (Ball(0f), Ball(0.5f));
+        var (first, second) = (Join(left, right), Join(left, right));
+        Assert.Empty(Touched(30));
+
+        var third = Ball(-0.6f);
+        Assert.Equal([Pair(left, third)], Touched(1));
+        w.Despawn(third);
+
+        // Both joints keep the pair from colliding, so one of them going changes nothing. The last one wakes the pair.
+        w.Despawn(first);
+        Assert.Empty(Touched(120));
+        w.Despawn(second);
+        Assert.Equal([Pair(left, right)], Touched(1));
+
+        var (above, below) = (Ball(10f), Ball(10.5f));
+        Join(above, below, PhysicsJointFlags.BodiesCollide);
+        Assert.Equal([Pair(above, below)], Touched(1));
+    }
+
     [Fact]
     public async Task AJointHoldsTheAnchorsOfScaledBodies()
     {

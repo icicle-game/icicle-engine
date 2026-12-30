@@ -208,6 +208,10 @@ How exactly the physics is worked out.
 
 #### icicle.physics.SyncState
 
+### With `[plugins."icicle.ragdoll"]`
+
+#### icicle.ragdoll.figures
+
 ### With `[plugins."icicle.stateTree"]`
 
 #### icicle.StateTrees

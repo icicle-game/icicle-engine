@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-#define IJ_ABI_VERSION        4u
+#define IJ_ABI_VERSION        5u
 #define IJ_INVALID_HANDLE     0xFFFFFFFFu
 #define IJ_ALL_LAYERS         0xFFFFFFFFu
 #define IJ_PLANAR_HALF_DEPTH  0.5f
@@ -57,13 +57,15 @@ enum IjJointKind {
     IJ_JOINT_POINT    = 1u,
     IJ_JOINT_DISTANCE = 2u,
     IJ_JOINT_HINGE    = 3u,
-    IJ_JOINT_SLIDER   = 4u
+    IJ_JOINT_SLIDER   = 4u,
+    IJ_JOINT_SWING_TWIST = 5u  /* a shoulder or a knee: limits are those of the twist, in radians */
 };
 
 enum IjJointFlags {
     IJ_JOINT_FLAG_NONE           = 0u,
     IJ_JOINT_FLAG_MOTOR_POSITION = 1u,
-    IJ_JOINT_FLAG_FIXED_TO_WORLD = 2u
+    IJ_JOINT_FLAG_FIXED_TO_WORLD = 2u,
+    IJ_JOINT_FLAG_BODIES_COLLIDE = 4u   /* without it the joined bodies do not collide with each other */
 };
 
 enum IjGroundState {
@@ -143,7 +145,14 @@ typedef struct IjJointDesc {
     float    motor_max_force;  /* offset 76 */
     float    spring_frequency; /* offset 80 */
     float    spring_damping;   /* offset 84 */
-} IjJointDesc;                 /* size 88 */
+    /* The rest only for SWING_TWIST, whose axis_a and axis_b are the twist axes. */
+    float    normal_a[3];      /* offset 88 (bend axis, square to axis_a) */
+    float    normal_b[3];      /* offset 100 (bend axis, square to axis_b) */
+    float    swing_bend;       /* offset 112 (half angle about the bend axis, radians) */
+    float    swing_side;       /* offset 116 (half angle to the sides, radians) */
+    float    friction;         /* offset 120 (torque that slows the joint, N m) */
+    uint32_t _pad0;            /* offset 124 */
+} IjJointDesc;                 /* size 128 */
 
 typedef struct IjCharacterDesc {
     uint64_t entity_raw;              /* offset 0 */

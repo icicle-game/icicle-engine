@@ -199,7 +199,7 @@ public static class IkRuntime
     internal static SystemDefinition CreateTwoBoneIkSystem() => SystemDefinition.Define(
         AnimationPlugin.TwoBoneIkSystemId,
         on: CoreSchedules.PostUpdate,
-        @in: [TransformPlugin.PoseSetId],
+        @in: [TransformPlugin.PoseSetId, AnimationPlugin.LimbsSetId],
         before: [AnimationPlugin.FabrikIkSystemId],
         edit: EditPolicy.Skip,
         paramsMap: new()
@@ -354,7 +354,7 @@ public static class IkRuntime
     internal static SystemDefinition CreateFabrikIkSystem() => SystemDefinition.Define(
         AnimationPlugin.FabrikIkSystemId,
         on: CoreSchedules.PostUpdate,
-        @in: [TransformPlugin.PoseSetId],
+        @in: [TransformPlugin.PoseSetId, AnimationPlugin.LimbsSetId],
         after: [AnimationPlugin.TwoBoneIkSystemId],
         edit: EditPolicy.Skip,
         paramsMap: new()

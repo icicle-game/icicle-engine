@@ -46,6 +46,7 @@ public static class CliEnginePlugins
         new(typeof(JoltPhysicsPlugin), JoltPhysicsPlugin.Instance),
         new(typeof(FootIkPlugin), FootIkPlugin.Plugin),
         new(typeof(RootMotionPlugin), RootMotionPlugin.Plugin),
+        new(typeof(RagdollPlugin), RagdollPlugin.Plugin),
         new(typeof(UiPlugin), UiPlugin.Plugin),
     ];
 

@@ -835,7 +835,7 @@ public static class VrmPlugin
         "icicle.vrm.lookAt",
         on: CoreSchedules.PostUpdate,
         @in: [TransformPlugin.PoseSetId],
-        after: [AnimationPlugin.FabrikIkSystemId],
+        after: [AnimationPlugin.LimbsSetId],
         edit: EditPolicy.Skip,
         paramsMap: new()
         {

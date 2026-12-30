@@ -69,8 +69,9 @@ internal sealed class PlayerSide(bool open)
         public void Dispose() { }
     }
 
-    private sealed class Storage(PlayerSide side, HostStorage host) : HostStorage
+    internal sealed class Storage(PlayerSide side, HostStorage host) : HostStorage
     {
+        internal HostStorage Host => host;
         public override string Backend => host.Backend;
         public override ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default) => host.GetAsync(key, cancellationToken);
         public override ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default) => host.KeysAsync(prefix, cancellationToken);

@@ -80,6 +80,7 @@ public static class Icons
         "icicle.physics.jolt" => IconName.RigidBody,
         "icicle.footIk" => IconName.Skeleton,
         "icicle.rootMotion" => IconName.Translate,
+        "icicle.ragdoll" => IconName.Joint,
         "icicle.ui" => IconName.Layout,
         _ => IconName.Component,
     };

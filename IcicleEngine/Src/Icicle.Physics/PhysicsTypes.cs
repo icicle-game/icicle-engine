@@ -165,29 +165,8 @@ public readonly record struct QueryShape(
         };
     }
 
-    /// <summary>True when <paramref name="points"/> do not all lie in one plane; linear in the point count.</summary>
-    public static bool SpansVolume(ReadOnlySpan<Vector3> points)
-    {
-        if (points.Length < 4) return false;
-        var p0 = points[0];
-        var axis = Vector3.Zero;
-        foreach (var p in points)
-        {
-            if ((p - p0).LengthSquared() > axis.LengthSquared()) axis = p - p0;
-        }
-        var normal = Vector3.Zero;
-        foreach (var p in points)
-        {
-            var c = Vector3.Cross(axis, p - p0);
-            if (c.LengthSquared() > normal.LengthSquared()) normal = c;
-        }
-        if (normal.LengthSquared() < 1e-10f) return false;
-        foreach (var p in points)
-        {
-            if (MathF.Abs(Vector3.Dot(normal, p - p0)) > 1e-7f) return true;
-        }
-        return false;
-    }
+    /// <summary>True when <paramref name="points"/> do not all lie in one plane.</summary>
+    public static bool SpansVolume(ReadOnlySpan<Vector3> points) => ConvexHullFaces.SpansVolume(points);
 }
 
 /// <summary>2D convex shape descriptor in the XY plane used for 2D bodies and queries.</summary>
@@ -304,7 +283,7 @@ public readonly record struct ContactEndEvent(
 /// <summary>Constraint kinds supported by <c>icicle.PhysicsJoint</c>.</summary>
 public enum PhysicsJointKind : uint
 {
-    /// <summary>Holds the anchors together and gives both bodies the same rotation.</summary>
+    /// <summary>Holds the anchors together and keeps the rotation the bodies start with relative to each other.</summary>
     Fixed = 0,
     /// <summary>Holds the anchors together and lets the bodies turn freely.</summary>
     Point = 1,
@@ -325,6 +304,8 @@ public enum PhysicsJointFlags : uint
     MotorPosition = 1,
     /// <summary>Attach <c>BodyB</c> to the fixed world (ignoring <c>BodyA</c>; <c>AnchorA</c> is in world space).</summary>
     FixedToWorld = 2,
+    /// <summary>Lets the two bodies collide with each other, which joined bodies otherwise do not.</summary>
+    BodiesCollide = 4,
 }
 
 /// <summary>Descriptor passed to <see cref="PhysicsWorld.UpsertJoint"/>.</summary>
@@ -347,7 +328,26 @@ public readonly record struct JointDesc(
     public bool HasLimits => MinLimit <= MaxLimit;
     public bool MotorPositionMode => (Flags & PhysicsJointFlags.MotorPosition) != 0;
     public bool FixedToWorld => (Flags & PhysicsJointFlags.FixedToWorld) != 0;
+    public bool BodiesCollide => (Flags & PhysicsJointFlags.BodiesCollide) != 0;
 }
+
+/// <summary>
+/// A joint like a shoulder or a knee: body B hangs with its twist axis along that of body A, may bend and swing to the sides
+/// by half an angle each way and turn around the axis. All in the space of the two bodies, angles in radians, friction in newton meters.
+/// </summary>
+public readonly record struct SwingTwistJointDesc(
+    Entity BodyA,
+    Entity BodyB,
+    Vector3 AnchorA,
+    Vector3 AnchorB,
+    Vector3 TwistAxisA,
+    Vector3 TwistAxisB,
+    Vector3 BendAxisA,
+    Vector3 BendAxisB,
+    float BendHalfAngle,
+    float SideHalfAngle,
+    float TwistHalfAngle,
+    float Friction);
 
 /// <summary>Ground contact classification reported by <c>CharacterController</c> and <c>CharacterController2D</c>.</summary>
 public enum CharacterGroundState : uint
@@ -457,7 +457,11 @@ public readonly record struct PhysicsQueryFilter(
     }
 }
 
-/// <summary>Deterministic 3D raycast or shape-cast hit.</summary>
+/// <summary>What a ray or a shape that moves through the 3D world hits.</summary>
+/// <param name="Entity">The Entity with the Collider.</param>
+/// <param name="Distance">How far it went before it hit.</param>
+/// <param name="Point">Where it touches the Collider, in the world.</param>
+/// <param name="Normal">The direction straight out of the surface there.</param>
 public readonly record struct QueryHit(
     Entity Entity,
     float Distance,

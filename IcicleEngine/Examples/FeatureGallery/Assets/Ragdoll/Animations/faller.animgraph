@@ -1,0 +1,66 @@
+id = "rd7g1h2j3k"
+format = "icicle.animationGraph@1"
+defaultState = "walk"
+
+[[parameters]]
+name = "speed"
+type = "float"
+default = 0.0
+
+[[parameters]]
+name = "onBack"
+type = "bool"
+default = false
+
+[[parameters]]
+name = "onBelly"
+type = "bool"
+default = false
+
+[[states]]
+name = "walk"
+blendType = "1d"
+param = "speed"
+mode = "loop"
+
+[[states.children]]
+clip = "icicle.animationClip:rd5a1b2c1d"
+threshold = 0.0
+
+[[states.children]]
+clip = "icicle.animationClip:rd5a1b2c2d"
+threshold = 1.6
+
+[[states]]
+name = "riseFromBack"
+clip = "icicle.animationClip:rd5a1b2c5d"
+mode = "once"
+
+[[states]]
+name = "riseFromBelly"
+clip = "icicle.animationClip:rd5a1b2c6d"
+mode = "once"
+
+[[transitions]]
+from = "walk"
+to = "riseFromBack"
+duration = 0.0
+conditions = [{ param = "onBack", op = "eq", value = true }]
+
+[[transitions]]
+from = "walk"
+to = "riseFromBelly"
+duration = 0.0
+conditions = [{ param = "onBelly", op = "eq", value = true }]
+
+[[transitions]]
+from = "riseFromBack"
+to = "walk"
+duration = 0.2
+conditions = [{ param = "onBack", op = "eq", value = false }]
+
+[[transitions]]
+from = "riseFromBelly"
+to = "walk"
+duration = 0.2
+conditions = [{ param = "onBelly", op = "eq", value = false }]

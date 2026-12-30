@@ -37,7 +37,7 @@ public sealed class FootIkTests
     public void PhysicsAndPoseScheduleHasZeroAmbiguityAndPlacesFootIkBeforeTwoBoneIk()
     {
         var assembled = App.Assemble(
-            [TransformPlugin.Instance, VolumePlugin.Instance, AnimationPlugin.Instance, VrmPlugin.Instance, JoltPhysicsPlugin.Instance, FootIkPlugin.Plugin],
+            [TransformPlugin.Instance, VolumePlugin.Instance, AnimationPlugin.Instance, VrmPlugin.Instance, JoltPhysicsPlugin.Instance, FootIkPlugin.Plugin, RagdollPlugin.Plugin],
             ambiguity: AmbiguityPolicy.Error);
 
         var postUpdate = assembled.ScheduleReport.Schedules.Single(s => s.Id == CoreSchedules.PostUpdate);
@@ -49,9 +49,15 @@ public sealed class FootIkTests
 
         Assert.True(footIdx >= 0 && twoBoneIdx > footIdx);
         Assert.True(fabrikIdx > twoBoneIdx);
-        Assert.True(lookAtIdx > fabrikIdx);
+        var limpIdx = order.IndexOf("icicle.ragdoll.pose");
+        Assert.True(limpIdx > fabrikIdx);
+        Assert.True(lookAtIdx > limpIdx);
         Assert.All(assembled.ScheduleReport.Schedules, s => Assert.Empty(s.Ambiguities));
     }
+
+    [Fact]
+    public void FiguresFallLimpInAGameWithoutVrm() =>
+        Assert.DoesNotContain(App.Assemble([JoltPhysicsPlugin.Instance, RagdollPlugin.Plugin], ambiguity: AmbiguityPolicy.Error).Resolution.Plugins, static p => p.Plugin.Name.StartsWith("icicle.vrm", StringComparison.Ordinal));
 
     [Fact]
     public void PhysicsRunsWithoutAnimation() =>

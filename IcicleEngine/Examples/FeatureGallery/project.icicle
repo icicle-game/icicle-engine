@@ -16,6 +16,8 @@ storageId = "1377bbd2ffd341b5b3d7cad6db3e3f81"
 [plugins."icicle.physics.jolt"]
 interpolate = false
 
+[plugins."icicle.ragdoll"]
+
 [plugins."icicle.ui"]
 
 [plugins."icicle.render"]

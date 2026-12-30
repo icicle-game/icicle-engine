@@ -56,7 +56,7 @@ public sealed class JoltAbiAndBridgeTests
         Assert.Equal(56, Off<IjBodyState>(nameof(IjBodyState.LinearVelocityX)));
         Assert.Equal(68, Off<IjBodyState>(nameof(IjBodyState.AngularVelocityX)));
 
-        Assert.Equal(88, Marshal.SizeOf<IjJointDesc>());
+        Assert.Equal(128, Marshal.SizeOf<IjJointDesc>());
         Assert.Equal(0, Off<IjJointDesc>(nameof(IjJointDesc.Kind)));
         Assert.Equal(4, Off<IjJointDesc>(nameof(IjJointDesc.Flags)));
         Assert.Equal(8, Off<IjJointDesc>(nameof(IjJointDesc.BodyAHandle)));
@@ -71,6 +71,12 @@ public sealed class JoltAbiAndBridgeTests
         Assert.Equal(76, Off<IjJointDesc>(nameof(IjJointDesc.MotorMaxForce)));
         Assert.Equal(80, Off<IjJointDesc>(nameof(IjJointDesc.SpringFrequency)));
         Assert.Equal(84, Off<IjJointDesc>(nameof(IjJointDesc.SpringDamping)));
+        Assert.Equal(88, Off<IjJointDesc>(nameof(IjJointDesc.NormalAX)));
+        Assert.Equal(100, Off<IjJointDesc>(nameof(IjJointDesc.NormalBX)));
+        Assert.Equal(112, Off<IjJointDesc>(nameof(IjJointDesc.SwingBend)));
+        Assert.Equal(116, Off<IjJointDesc>(nameof(IjJointDesc.SwingSide)));
+        Assert.Equal(120, Off<IjJointDesc>(nameof(IjJointDesc.Friction)));
+        Assert.Equal(124, Off<IjJointDesc>(nameof(IjJointDesc.Pad0)));
 
         Assert.Equal(56, Marshal.SizeOf<IjCharacterDesc>());
         Assert.Equal(0, Off<IjCharacterDesc>(nameof(IjCharacterDesc.EntityRaw)));
@@ -168,7 +174,7 @@ public sealed class JoltAbiAndBridgeTests
         Assert.Equal(44, Off<IjOverlapShapeQuery>(nameof(IjOverlapShapeQuery.RotationX)));
         Assert.Equal(60, Off<IjOverlapShapeQuery>(nameof(IjOverlapShapeQuery.ExcludeSensors)));
 
-        Assert.Equal(4u, JoltAbi.AbiVersion);
+        Assert.Equal(5u, JoltAbi.AbiVersion);
 
         Assert.Equal(40, Marshal.SizeOf<IjQueryHit>());
         Assert.Equal(0, Off<IjQueryHit>(nameof(IjQueryHit.EntityRaw)));
@@ -322,7 +328,7 @@ public sealed class JoltAbiAndBridgeTests
     public void NativeBridge_BatchQueries_ValidateSpansAndReturnDeterministicResults()
     {
         var bridge = NativeJoltBridge.Shared;
-        Assert.Equal(4u, bridge.Version());
+        Assert.Equal(5u, bridge.Version());
         var world = bridge.WorldCreate(32u, 128u, 64u, 0, 4u, 2u);
         try
         {
@@ -426,7 +432,7 @@ public sealed class JoltAbiAndBridgeTests
         Assert.Equal(0, bridge.WorldCreateCalls);
     }
 
-    private sealed class RecordingJoltBridge : IJoltBridge
+    internal sealed class RecordingJoltBridge : IJoltBridge
     {
         private uint _nextBody = 1u;
         private uint _nextJoint = 1u;
@@ -437,22 +443,26 @@ public sealed class JoltAbiAndBridgeTests
         public int WorldDestroyCalls;
         public int QueryCalls;
         public (float Target, float MaxForce, uint PositionMode) LastMotorUpdate;
+        /// <summary>What was made and pushed, in order: the kind of the call and what it was given.</summary>
+        public List<(string Call, byte[] Given)> Made { get; } = [];
+
+        private static byte[] Bytes<T>(T value) where T : unmanaged => MemoryMarshal.AsBytes(new ReadOnlySpan<T>(in value)).ToArray();
 
         public uint VersionValue = JoltAbi.AbiVersion;
         public uint Version() => VersionValue;
         public uint WorldCreate(uint maxBodies, uint maxBodyPairs, uint maxContactConstraints, int workerThreads, uint velocityIterations, uint positionIterations) { WorldCreateCalls++; return 1u; }
         public void WorldDestroy(uint world) => WorldDestroyCalls++;
         public void WorldSetGravity(uint world, float gx, float gy, float gz) { }
-        public uint BodyCreate(uint world, in IjBodyDesc desc, ReadOnlySpan<float> hullVerts, uint hullVertCount) { BodyCreateCalls++; return _nextBody++; }
+        public uint BodyCreate(uint world, in IjBodyDesc desc, ReadOnlySpan<float> hullVerts, uint hullVertCount) { BodyCreateCalls++; Made.Add(("body", Bytes(desc))); return _nextBody++; }
         public void BodyDestroy(uint world, uint bodyHandle) { }
         public void BodySetPose(uint world, uint bodyHandle, float px, float py, float pz, float qx, float qy, float qz, float qw, uint activate) { }
-        public void BodySetVelocity(uint world, uint bodyHandle, float lx, float ly, float lz, float ax, float ay, float az, uint activate) { }
+        public void BodySetVelocity(uint world, uint bodyHandle, float lx, float ly, float lz, float ax, float ay, float az, uint activate) => Made.Add(("velocity", [.. Bytes(bodyHandle), .. Bytes(new Vector3(lx, ly, lz)), .. Bytes(new Vector3(ax, ay, az))]));
         public void BodyMoveKinematic(uint world, uint bodyHandle, float px, float py, float pz, float qx, float qy, float qz, float qw, float dt) { }
         public void BodyAddForce(uint world, uint bodyHandle, float fx, float fy, float fz, float tx, float ty, float tz) { }
         public void BodyAddImpulse(uint world, uint bodyHandle, float lx, float ly, float lz, float ax, float ay, float az) { }
         public void BodySetDynamicProps(uint world, uint bodyHandle, in IjDynamicProps props) { }
         public bool BodyGetInfo(uint world, uint bodyHandle, out IjBodyState state) { state = default; return false; }
-        public uint JointCreate(uint world, in IjJointDesc desc) => _nextJoint++;
+        public uint JointCreate(uint world, in IjJointDesc desc) { Made.Add(("joint", Bytes(desc))); return _nextJoint++; }
         public bool JointUpdateMotor(uint world, uint jointHandle, float target, float maxForce, uint positionMode) { JointMotorUpdateCalls++; LastMotorUpdate = (target, maxForce, positionMode); return true; }
         public void JointDestroy(uint world, uint jointHandle) => JointDestroyCalls++;
         public uint CharacterCreate(uint world, in IjCharacterDesc desc, float px, float py, float pz) => 1u;

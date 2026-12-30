@@ -5,9 +5,11 @@ namespace Icicle.Physics.Jolt;
 /// <summary>ABI version and sentinel constants matching <c>IcicleJolt.h</c>.</summary>
 public static class JoltAbi
 {
-    public const uint AbiVersion = 4u;
+    public const uint AbiVersion = 5u;
     public const uint InvalidHandle = 0xFFFF_FFFFu;
     public const uint AllLayers = 0xFFFF_FFFFu;
+    /// <summary>The kind after those of <see cref="PhysicsJointKind"/>, for <see cref="PhysicsWorld.CreateSwingTwistJoint"/>.</summary>
+    public const uint SwingTwistJoint = 5u;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -111,6 +113,17 @@ public struct IjJointDesc
     public float MotorMaxForce;
     public float SpringFrequency;
     public float SpringDamping;
+    // The rest only for a swing-twist joint.
+    public float NormalAX;
+    public float NormalAY;
+    public float NormalAZ;
+    public float NormalBX;
+    public float NormalBY;
+    public float NormalBZ;
+    public float SwingBend;
+    public float SwingSide;
+    public float Friction;
+    public uint Pad0;
 }
 
 [StructLayout(LayoutKind.Sequential)]

@@ -286,6 +286,7 @@ public sealed class BenchAndStressTests : IDisposable
     [InlineData("feature-gallery", "Examples/FeatureGallery", "Checks/Animation.run", "--scene", "Assets/Halls/Animation.scene", "--config", Small)]
     [InlineData("feature-gallery", "Examples/FeatureGallery", "Checks/WorldStreaming.run", "--scene", "Assets/Halls/WorldStreaming.scene", "--config", Small)]
     [InlineData("feature-gallery", "Examples/FeatureGallery", "Checks/WorldUi.run", "--scene", "Assets/Halls/WorldUi.scene", "--config", Small)]
+    [InlineData("feature-gallery", "Examples/FeatureGallery", "Checks/Ragdoll.run", "--scene", "Assets/Halls/Ragdoll.scene", "--config", Small)]
     [InlineData("feature-gallery", "Examples/FeatureGallery", "Checks/Toon.run", "--scene", "Assets/Halls/Toon.scene", "--config", Small, "--seed", "7", "--frames", "120", "--shot", "1:start", "--shot", "120:end")]
     [InlineData("feature-gallery", "Examples/FeatureGallery", "Checks/Dance.run", "--scene", "Assets/Halls/Toon.scene", "--config", Small, "--seed", "7", "--shot", "30:dance-sway", "--shot", "45:dance-hop")]
     public async Task ExampleCanBeCopiedAndPassesItsRunScriptAndGoldenImages(string slug, string relDir, string script, params string[] flags)

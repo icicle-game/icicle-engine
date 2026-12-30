@@ -22,7 +22,8 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
         int MaxLimit,
         int SpringFrequency,
         int SpringDamping,
-        bool FixedToWorld);
+        bool FixedToWorld,
+        bool BodiesCollide);
 
     private sealed class JointEntry(uint handle, Entity bodyA, Entity bodyB, JointStructuralKey key, float motorTarget, float motorMaxForce, bool motorPositionMode)
     {
@@ -321,7 +322,8 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
             Bits(desc.MaxLimit),
             Bits(desc.SpringFrequency),
             Bits(desc.SpringDamping),
-            desc.FixedToWorld);
+            desc.FixedToWorld,
+            desc.BodiesCollide);
 
         if (_joints.TryGetValue(jointEntity, out var existing) && existing.Key == key)
         {
@@ -380,6 +382,42 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
     {
         if (_disposed || !_joints.Remove(jointEntity, out var entry)) return;
         _bridge.JointDestroy(_world, entry.Handle);
+    }
+
+    public override bool CreateSwingTwistJoint(in SwingTwistJointDesc desc)
+    {
+        ThrowIfDisposed();
+        if (!_bodies.TryGetValue(desc.BodyA, out var handleA) || !_bodies.TryGetValue(desc.BodyB, out var handleB)) return false;
+        var ijDesc = new IjJointDesc
+        {
+            Kind = JoltAbi.SwingTwistJoint,
+            BodyAHandle = handleA,
+            BodyBHandle = handleB,
+            AnchorAX = desc.AnchorA.X,
+            AnchorAY = desc.AnchorA.Y,
+            AnchorAZ = desc.AnchorA.Z,
+            AnchorBX = desc.AnchorB.X,
+            AnchorBY = desc.AnchorB.Y,
+            AnchorBZ = desc.AnchorB.Z,
+            AxisAX = desc.TwistAxisA.X,
+            AxisAY = desc.TwistAxisA.Y,
+            AxisAZ = desc.TwistAxisA.Z,
+            AxisBX = desc.TwistAxisB.X,
+            AxisBY = desc.TwistAxisB.Y,
+            AxisBZ = desc.TwistAxisB.Z,
+            MinLimit = -desc.TwistHalfAngle,
+            MaxLimit = desc.TwistHalfAngle,
+            NormalAX = desc.BendAxisA.X,
+            NormalAY = desc.BendAxisA.Y,
+            NormalAZ = desc.BendAxisA.Z,
+            NormalBX = desc.BendAxisB.X,
+            NormalBY = desc.BendAxisB.Y,
+            NormalBZ = desc.BendAxisB.Z,
+            SwingBend = desc.BendHalfAngle,
+            SwingSide = desc.SideHalfAngle,
+            Friction = desc.Friction,
+        };
+        return _bridge.JointCreate(_world, in ijDesc) is not (0u or JoltAbi.InvalidHandle);
     }
 
     public override void UpsertCharacter(Entity entity, in CharacterDesc desc, Vector3 initialPosition)

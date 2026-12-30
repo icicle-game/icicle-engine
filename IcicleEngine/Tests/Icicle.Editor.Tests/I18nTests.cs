@@ -19,12 +19,12 @@ public sealed class I18nTests
         ("profiler", 13),
         ("dock", 35),
         ("menus", 10),
-        ("commands", 228),
-        ("descriptions", 230),
+        ("commands", 231),
+        ("descriptions", 231),
         ("settings", 55),
         ("projectSettings", 19),
-        ("plugins", 13),
-        ("pluginHints", 13),
+        ("plugins", 14),
+        ("pluginHints", 14),
         ("palette", 7),
         ("categories", 18),
         ("themeDiagnostics", 15),
@@ -45,8 +45,8 @@ public sealed class I18nTests
         ("vfxPins", 5),
         ("vfxParams", 54),
         ("animGraph", 72),
-        ("components", 80),
-        ("inspectorFields", 393),
+        ("components", 83),
+        ("inspectorFields", 402),
     ];
 
     [Fact]

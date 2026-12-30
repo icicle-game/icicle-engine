@@ -24,9 +24,13 @@ The types of `Icicle.Physics` that a Game uses. Written by a test from the comme
 - [OverlapShapeRequest](#overlapshaperequest): Single 3D shape-overlap entry passed to `PhysicsQueries.OverlapShapeBatch`.
 - [PhysicsPlugin](#physicsplugin): Backend-neutral physics contract Plugin (`icicle.physics`).
 - [PhysicsQueries](#physicsqueries): Asks physics what is where, with rays, shapes and points: 3D queries find only 3D Colliders, 2D queries only 2D ones, and lists of Entities always come in the same order.
-- [QueryHit](#queryhit): Deterministic 3D raycast or shape-cast hit.
+- [PhysicsQueryFilter](#physicsqueryfilter): Layer mask, optional entity exclusion list, and sensor inclusion toggle for narrow-phase queries.
+- [QueryHit](#queryhit): What a ray or a shape that moves through the 3D world hits.
 - [QueryPose](#querypose): Where a `QueryShape` is in the world, and how it is turned.
 - [QueryShape](#queryshape): A 3D shape to ask physics with: a box, ball, capsule, cylinder or convex hull.
+- [Ragdoll](#ragdoll): Lets the figure below this Entity fall down limp: physics then moves every Joint that has a `RagdollPart`.
+- [RagdollPart](#ragdollpart): The capsule that stands for a Joint of a limp figure, and how far it may turn.
+- [RagdollPose](#ragdollpose): How a figure lies, for the Game that stands its character up there.
 - [RaycastRequest](#raycastrequest): Single 3D raycast entry passed to `PhysicsQueries.RaycastBatch`.
 - [RigidBody](#rigidbody): Makes an Entity with a `Collider` take part in 3D physics.
 - [RigidBodyFlags](#rigidbodyflags): Bit flags stored on `icicle.RigidBody.flags` and `icicle.RigidBody2D.flags`.
@@ -71,7 +75,7 @@ Used in: FirstPerson, Platformer, ThirdPerson.
 
 What the Game wants a `CharacterController` to do in the next physics step.
 
-Used in: FirstPerson, ThirdPerson.
+Used in: FeatureGallery, FirstPerson, ThirdPerson.
 
 - `Vector3 Velocity`: Wanted velocity, which stays until the Game changes it. X and Z add to the velocity of the ground it stands on; Y counts only together with the jump flag.
 - `CharacterMoveFlags Flags`: Sum of 1 to jump, also in the air, with the Y of `CharacterMove.Velocity`, and 2 to put the character where its Transform is and stop its fall. The next physics step sets it to 0.
@@ -318,7 +322,7 @@ Used in: Benchmark.
 
 Backend-neutral physics contract Plugin (`icicle.physics`). Requires a Plugin providing `PhysicsContracts.BackendContractId`.
 
-Used in: Benchmark, FirstPerson, Platformer, ThirdPerson.
+Used in: Benchmark, FeatureGallery, FirstPerson, Platformer, ThirdPerson.
 
 - `string Name = "icicle.physics"`
 - `string PhysicsSetId = "icicle.physics"`: The Systems of `CoreSchedules.FixedUpdate` that move bodies and characters: a System that writes a `CharacterMove` or a force runs before it, one that reads what came of it after it.
@@ -333,7 +337,7 @@ Used in: Benchmark, FirstPerson, Platformer, ThirdPerson.
 
 Asks physics what is where, with rays, shapes and points: 3D queries find only 3D Colliders, 2D queries only 2D ones, and lists of Entities always come in the same order.
 
-Used in: Benchmark, NightWatch.
+Used in: Benchmark, FeatureGallery, NightWatch.
 
 - `QueryHit? Raycast(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null)`: The nearest 3D Collider along `direction` within `maxDistance` meters, or null; sensors count unless the filter leaves them out.
 - `QueryHit[] RaycastAll(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null)`
@@ -353,19 +357,34 @@ Used in: Benchmark, NightWatch.
 - `PhysicsBodyInfo[] GetBodies()`
 - `PhysicsStats GetStats()`
 
+## PhysicsQueryFilter
+
+`record struct PhysicsQueryFilter : IEquatable<PhysicsQueryFilter>`
+
+Layer mask, optional entity exclusion list, and sensor inclusion toggle for narrow-phase queries.
+
+Used in: FeatureGallery.
+
+- `PhysicsQueryFilter(uint Mask = 4294967295, IReadOnlyList<Entity>? Exclude = null, bool IncludeSensors = true)`: Layer mask, optional entity exclusion list, and sensor inclusion toggle for narrow-phase queries.
+- `uint Mask`
+- `IReadOnlyList<Entity>? Exclude`
+- `bool IncludeSensors`
+- `static PhysicsQueryFilter All`
+- `bool IsExcluded(Entity entity)`
+
 ## QueryHit
 
 `record struct QueryHit : IEquatable<QueryHit>`
 
-Deterministic 3D raycast or shape-cast hit.
+What a ray or a shape that moves through the 3D world hits.
 
-Used in: Benchmark.
+Used in: Benchmark, FeatureGallery.
 
-- `QueryHit(Entity Entity, float Distance, Vector3 Point, Vector3 Normal)`: Deterministic 3D raycast or shape-cast hit.
-- `Entity Entity`
-- `float Distance`
-- `Vector3 Point`
-- `Vector3 Normal`
+- `QueryHit(Entity Entity, float Distance, Vector3 Point, Vector3 Normal)`: What a ray or a shape that moves through the 3D world hits.
+- `Entity Entity`: The Entity with the Collider.
+- `float Distance`: How far it went before it hit.
+- `Vector3 Point`: Where it touches the Collider, in the world.
+- `Vector3 Normal`: The direction straight out of the surface there.
 
 ## QueryPose
 
@@ -400,7 +419,55 @@ Used in: Benchmark.
 - `static QueryShape Capsule(float radius, float halfHeight)`
 - `static QueryShape Cylinder(float radius, float halfHeight)`
 - `static QueryShape ConvexHull(Vector3[] vertices)`
-- `static bool SpansVolume(ReadOnlySpan<Vector3> points)`: True when `points` do not all lie in one plane; linear in the point count.
+- `static bool SpansVolume(ReadOnlySpan<Vector3> points)`: True when `points` do not all lie in one plane.
+
+## Ragdoll
+
+`struct Ragdoll`
+
+Lets the figure below this Entity fall down limp: physics then moves every Joint that has a `RagdollPart`. It belongs on the Animation Player.
+
+Used in: FeatureGallery.
+
+- `bool Limp`: On, the figure falls and lies the way physics moves it, and a `CharacterController` above it takes no part in physics. Off, the figure goes back to its animation.
+- `Vector3 Velocity`: The speed along the axes of the world that every part gets once, on top of its own: how the figure moved before it fell, and the blow that felled it. It goes back to 0 once a limp figure has it.
+- `float Friction`: Newton meters with which every joint resists turning. A little lets the figure come to rest, a lot makes it stiff.
+- `float BlendOut`: How long the figure takes to go from the way it lay to its animation once `Ragdoll.Limp` is off.
+- `uint Layers`: Bits of the groups the parts belong to, which the masks of Colliders and queries are compared with.
+- `uint Mask`: Bits of the groups the parts collide with.
+
+## RagdollPart
+
+`record struct RagdollPart : IEquatable<RagdollPart>`
+
+The capsule that stands for a Joint of a limp figure, and how far it may turn. A part hangs on the nearest Joint above it that is a part too; one part has none, and the whole figure hangs on it.
+
+Used in: FeatureGallery.
+
+- `Vector3 From`: Where the middle line of the capsule starts, in the space of the Joint.
+- `Vector3 To`: Where the middle line of the capsule ends, in the space of the Joint. The Joint turns around the direction from `RagdollPart.From` to here when it twists.
+- `float Radius`: Radius of the capsule.
+- `float Mass`: Kilograms. Parts that hang on each other hold best when one is not more than a few times as heavy as the other.
+- `Vector3 Axis`: The axis around which the Joint bends, in its own space: for a knee, from one side of the leg to the other.
+- `float BendMin`: How far it bends one way from `RagdollPart.Rest`: the least angle around `RagdollPart.Axis`.
+- `float BendMax`: How far it bends the other way from `RagdollPart.Rest`: the largest angle around `RagdollPart.Axis`.
+- `float Side`: How far it swings to either side, square to the bend. 0 makes it a hinge, like a knee.
+- `float Twist`: How far it turns around its own length either way.
+- `Quaternion Rest`: The rotation from which all angles count, relative to the part it hangs on. For the part that hangs on none, the one it has below the Ragdoll when the figure stands upright and looks along -Z.
+
+## RagdollPose
+
+`record struct RagdollPose : IEquatable<RagdollPose>`
+
+How a figure lies, for the Game that stands its character up there.
+
+Used in: FeatureGallery.
+
+- `RagdollPose(Vector3 Position, float Yaw, bool FaceUp)`: How a figure lies, for the Game that stands its character up there.
+- `Vector3 Position`: The ground under the hips of a figure that lies: the lowest point of the `RagdollPart` that all others hang on.
+- `float Yaw`: Radians around Y that a figure which looks along -Z has to be turned to stand up the shortest way: on its back it then looks to where its feet are, on its belly to where its head is.
+- `bool FaceUp`: Whether it lies on its back.
+- `static RagdollPose Root(World world, Entity ragdoll)`: How the figure below `ragdoll` is shown now, limp or not.
 
 ## RaycastRequest
 
@@ -473,7 +540,7 @@ Used in: Platformer.
 
 How fast a body moves and turns. Physics writes it after every physics step; what a Game writes changes the speed of a dynamic body, but not of a static or kinematic one.
 
-Used in: Benchmark, PhysicsPile.
+Used in: Benchmark, FeatureGallery, PhysicsPile.
 
 - `Vector3 Linear`: Speed along the axes of the world.
 - `Vector3 Angular`: How fast it turns around the axes of the world.

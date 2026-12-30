@@ -868,7 +868,7 @@ Stable handle assigned by the physics backend; NoBodyHandle until built. Derived
 
 ### icicle.PhysicsJoint
 
-Ties two bodies together, or one body to a place in the world. The bodies still collide with each other unless their layers keep them apart.
+Ties two bodies together, or one body to a place in the world. Bodies that are joined do not collide with each other unless Flags lets them.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
@@ -884,8 +884,8 @@ Ties two bodies together, or one body to a place in the world. The bodies still 
 | `motorTarget` | number |  | Speed that the motor of a hinge or slider aims for, in radians or meters per second. With the motor position flag it is an angle in radians or a position in meters. |
 | `motorMaxForce` | number, at least 0 |  | Largest torque in newton meters of the motor of a hinge, or largest force in newtons of that of a slider; 0 turns the motor off. |
 | `springFrequency` | number, at least 0 |  | Swings per second of the spring that softens the limits of a distance, hinge or slider joint; 0 makes them hard. It also drives a motor that aims for a position, for which 0 counts as 8. |
-| `springDamping` | number, at least 0 |  | How soon the spring of SpringFrequency comes to rest: 0 swings on, 1 stops without swinging back. |
-| `flags` | whole number, at least 0 |  | Sum of 1 to make MotorTarget a position instead of a speed, and 2 to tie BodyB to the world instead of to BodyA. |
+| `springDamping` | number, at least 0 | `1` | How soon the spring of SpringFrequency and a motor that aims for a position come to rest: 0 swings on, 1 stops without swinging back. |
+| `flags` | whole number, at least 0 |  | Sum of 1 to make MotorTarget a position instead of a speed, 2 to tie BodyB to the world instead of to BodyA, and 4 to let the two bodies collide with each other, which joined bodies otherwise do not. |
 
 ### icicle.PhysicsVolume
 
@@ -956,6 +956,46 @@ How fast a 2D body moves and turns. Physics writes it after every physics step; 
 | --- | --- | --- | --- |
 | `linear` | 2 × number, in m/s |  | Speed along the X and Y of the world. |
 | `angular` | number, in rad/s |  | How fast it turns, counterclockwise when positive. |
+
+## With `[plugins."icicle.ragdoll"]`
+
+### icicle.Ragdoll
+
+Lets the figure below this Entity fall down limp: physics then moves every Joint that has a RagdollPart. It belongs on the Animation Player. Brings `icicle.RagdollState`.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `limp` | true or false |  | On, the figure falls and lies the way physics moves it, and a CharacterController above it takes no part in physics. Off, the figure goes back to its animation. |
+| `velocity` | 3 × number, in m/s |  | The speed along the axes of the world that every part gets once, on top of its own: how the figure moved before it fell, and the blow that felled it. It goes back to 0 once a limp figure has it. |
+| `friction` | number, at least 0 | `3` | Newton meters with which every joint resists turning. A little lets the figure come to rest, a lot makes it stiff. |
+| `blendOut` | number, at least 0, in s | `0.3` | How long the figure takes to go from the way it lay to its animation once Limp is off. |
+| `layers` | whole number, at least 0 | `1` | Bits of the groups the parts belong to, which the masks of Colliders and queries are compared with. |
+| `mask` | whole number, at least 0 | `4294967295` | Bits of the groups the parts collide with. |
+
+### icicle.RagdollPart
+
+The capsule that stands for a Joint of a limp figure, and how far it may turn. A part hangs on the nearest Joint above it that is a part too; one part has none, and the whole figure hangs on it. Brings `icicle.Velocity`, `icicle.StepPoses`.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `from` | 3 × number, in m |  | Where the middle line of the capsule starts, in the space of the Joint. |
+| `to` | 3 × number, in m | `[0, 0.2, 0]` | Where the middle line of the capsule ends, in the space of the Joint. The Joint turns around the direction from From to here when it twists. |
+| `radius` | number, at least 0, in m | `0.05` | Radius of the capsule. |
+| `mass` | number, at least 0 | `1` | Kilograms. Parts that hang on each other hold best when one is not more than a few times as heavy as the other. |
+| `axis` | 3 × number | `[1, 0, 0]` | The axis around which the Joint bends, in its own space: for a knee, from one side of the leg to the other. |
+| `bendMin` | number, -3.141592653589793 to 3.141592653589793, in rad | `-0.5` | How far it bends one way from Rest: the least angle around Axis. |
+| `bendMax` | number, -3.141592653589793 to 3.141592653589793, in rad | `0.5` | How far it bends the other way from Rest: the largest angle around Axis. |
+| `side` | number, 0 to 3.141592653589793, in rad | `0.3` | How far it swings to either side, square to the bend. 0 makes it a hinge, like a knee. |
+| `twist` | number, 0 to 3.141592653589793, in rad | `0.3` | How far it turns around its own length either way. |
+| `rest` | 4 × number | `[0, 0, 0, 1]` | The rotation from which all angles count, relative to the part it hangs on. For the part that hangs on none, the one it has below the Ragdoll when the figure stands upright and looks along -Z. |
+
+### icicle.RagdollState
+
+How much of a figure is limp now. The engine writes it, and a Game only reads it. Derived.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `weight` | number |  | 1 while physics moves the figure, then down to 0 while it goes back to its animation. |
 
 ## With `[plugins."icicle.stateTree"]`
 

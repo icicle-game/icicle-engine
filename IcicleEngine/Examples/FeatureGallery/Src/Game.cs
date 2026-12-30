@@ -32,6 +32,7 @@ public static class Game
     [
         "icicle.scene:h30hrqv6qs", "icicle.scene:jjy7qfqsp1", "icicle.scene:y3wfy40213", "icicle.scene:p8r5q7s3t2",
         "icicle.scene:hac6k7xyb3", "icicle.scene:cr8s1t2v3w", "icicle.scene:ws6s1t2v3w", "icicle.scene:fg7w1v2w3x",
+        "icicle.scene:rd1s1t2v3w",
     ];
 
     private static readonly SystemDefinition SpinSystem = SystemDefinition.Define(
@@ -110,7 +111,7 @@ public static class Game
             [
                 Hall.Definition, Spin.Definition, SpinSystem, VisitSystem(BakeProbes),
                 .. GlobalIllumination.Entries, .. VirtualGeometry.Entries, .. Particles.Entries, .. Reflections.Entries,
-                .. CharacterAnimation.Entries, .. WorldStreaming.Entries, .. WorldUi.Entries,
+                .. CharacterAnimation.Entries, .. WorldStreaming.Entries, .. WorldUi.Entries, .. RagdollHall.Entries,
             ],
             startSync: (ctx, _) =>
             {
@@ -119,6 +120,7 @@ public static class Game
                 var actions = ctx.World.Resource<InputActionsStore>();
                 actions.Bind("next", [new KeyBinding("ArrowRight"), new GamepadButtonBinding(GamepadButton.RightBumper)]);
                 actions.Bind("back", [new KeyBinding("ArrowLeft"), new GamepadButtonBinding(GamepadButton.LeftBumper)]);
+                actions.Bind("push", [new KeyBinding("Space"), new GamepadButtonBinding(GamepadButton.A)]);
                 for (var i = 1; i <= Halls.Length; i++) actions.Bind($"hall{i}", [new KeyBinding($"Digit{i}")]);
             },
             disposeSync: (_, _) => bake?.Dispose());

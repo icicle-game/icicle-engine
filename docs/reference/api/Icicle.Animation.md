@@ -13,7 +13,7 @@ The types of `Icicle.Animation` that a Game uses. Written by a test from the com
 
 Drives the `AnimationPlayer` of its Entity by an Animation Graph.
 
-Used in: NightWatch, ThirdPerson.
+Used in: FeatureGallery, NightWatch, ThirdPerson.
 
 - `AssetHandle Graph`: The Animation Graph to run. Without one, the Animation Player plays on as it is.
 - `bool Enabled`: Off, the graph stands still and the Animation Player plays on with the slots it has.
@@ -75,6 +75,7 @@ Registers `icicle.animationClip`, animation/skeleton components, bind/advance sy
 Used in: FeatureGallery.
 
 - `string AnimationSetId = "icicle.animation"`: The Systems of `CoreSchedules.PostUpdate` that write what Animation Clips drive: a System that changes an animated pose runs after it and before `TransformPlugin.TransformSetId`.
+- `string LimbsSetId = "icicle.animation.limbs"`: The Systems that place limbs after the clips: what follows the finished figure, such as a gaze or swinging hair, runs after it.
 - `string BindSystemId = "icicle.animation.bind"`
 - `string EnsureLayersSystemId = "icicle.animation.ensureLayers"`
 - `string ControllerSystemId = "icicle.animation.controller"`
@@ -83,6 +84,7 @@ Used in: FeatureGallery.
 - `string TwoBoneIkSystemId = "icicle.ik.twoBone"`
 - `string FabrikIkSystemId = "icicle.ik.fabrik"`
 - `SystemSetDefinition AnimationSet`
+- `SystemSetDefinition LimbsSet`
 - `SystemDefinition BindSystem`
 - `SystemDefinition EnsureLayersSystem`
 - `SystemDefinition TwoBoneIkSystem`

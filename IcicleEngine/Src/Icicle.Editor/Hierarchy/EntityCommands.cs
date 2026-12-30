@@ -23,7 +23,7 @@ public sealed record EntityCommandOptions(
 
 /// <summary>
 /// Registers the <c>entity.*</c> commands (create, create-empty, create-child, add-menu, delete,
-/// duplicate, copy, paste, paste-as-child, copy-scene-id, group, unparent, move-up, move-down)
+/// duplicate, copy, paste, paste-as-child, copy-scene-id, build-ragdoll, group, unparent, move-up, move-down)
 /// and constructs the dynamic <c>Create ▸</c> menu filtered by registered components.
 /// </summary>
 public sealed class EntityCommands
@@ -332,6 +332,29 @@ public sealed class EntityCommands
         {
             Icon = IconName.Copy,
             Enabled = NeedsSceneId,
+        });
+
+        ulong[] Animated(CommandContext ctx) => _options.World().LastIndex is { } index
+            ? [.. ctx.Selection.Current.Ids.Select(index.EntityOf).OfType<ulong>().Where(e => index.ComponentsOf(e).Contains("icicle.AnimationPlayer"))]
+            : [];
+        registry.Register(new EditorCommand(
+            Id: "entity.build-ragdoll",
+            Title: static m => m.Get(I18nKeys.CommandsEntityBuildRagdoll),
+            Run: async (ctx, _) =>
+            {
+                var index = await _options.World().CurrentAsync();
+                var ops = new JsonArray();
+                foreach (var player in Animated(ctx))
+                {
+                    foreach (var op in await RagdollBuild.OpsAsync(_options.World(), index, player)) ops.Add(op!.DeepClone());
+                }
+                await ctx.CallAsync(ctx.World, "world.apply", new JsonObject { ["ops"] = ops });
+                return null;
+            })
+        {
+            Icon = IconName.Skeleton,
+            Enabled = ctx => !Registered.Contains("icicle.RagdollPart") ? static m => m.Get(I18nKeys.CommandsRequiresRagdollPlugin)
+                : Animated(ctx).Length == 0 ? static m => m.Get(I18nKeys.CommandsRequiresAnimationPlayer) : null,
         });
 
         registry.Register(new EditorCommand(

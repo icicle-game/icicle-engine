@@ -7,6 +7,7 @@ using Icicle.Editor.Dock;
 using Icicle.Editor.Fields;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Inspector;
+using Icicle.Editor.Menus;
 using Icicle.Editor.Palette;
 using Icicle.Editor.Selection;
 using Icicle.Render;
@@ -371,6 +372,24 @@ public sealed partial class InspectorPanelTests
     }
 
     private static string Label(UiNode root, string row) => FindNodeByKey(FindNodeByKey(root, row)!, "text")!.Text!.PlainText;
+
+    [Fact]
+    public async Task OnlyTheMenuOfAnAnimationPlayerOffersToBuildARagdoll()
+    {
+        await using var rig = await Rig.StartAsync();
+        await rig.App.SpawnAsync("figure", new JsonObject { ["icicle.Transform"] = new JsonObject(), ["icicle.AnimationPlayer"] = new JsonObject() });
+        await rig.SelectAsync("figure");
+        bool Offers(string component)
+        {
+            var head = rig.App.Tree.FindKey($"card-{component}")!;
+            rig.App.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 1, head.X + 40, head.Y + 20, 2, 2, Dx: 0.0, Dy: 0.0));
+            rig.App.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 1, head.X + 40, head.Y + 20, 2, 0, Dx: 0.0, Dy: 0.0));
+            return rig.App.Menus.OpenedContexts[^1].OfType<MenuCommand>().Any(static c => c.Command == "entity.build-ragdoll");
+        }
+
+        Assert.True(Offers("icicle.AnimationPlayer"));
+        Assert.False(Offers("icicle.Transform"));
+    }
 
     [Fact]
     public async Task ComponentCommandsWriteTheSelectedEntitiesAndCanBeUndone()

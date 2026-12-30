@@ -15,6 +15,7 @@ namespace Icicle.Animation;
 /// <param name="hierarchy">The System's Hierarchy.</param>
 public readonly struct JointPose(Query nodes, Query globals, Query parents, Hierarchy hierarchy)
 {
+    private static readonly ColumnField<Vector3> LocalTranslation = CoreComponents.Transform.Schema.Column<Vector3>("translation");
     private static readonly ColumnField<Vector4> LocalRotation = CoreComponents.Transform.Schema.Column<Vector4>("rotation");
     private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.UnmaskedOffset("matrix");
     private static readonly ColumnField<Entity> ChildOfParent = CoreComponents.ChildOf.Schema.Column<Entity>("parent");
@@ -101,6 +102,17 @@ public readonly struct JointPose(Query nodes, Query globals, Query parents, Hier
             !loc.Chunk.TryGetColumn(CoreComponents.Transform, out var col))
             return false;
         col.Set(LocalRotation, loc.Row, rotation.AsVector4());
+        return true;
+    }
+
+    /// <summary>Writes <paramref name="joint"/>'s local translation without re-placing anything, for the one Joint a whole figure hangs on.</summary>
+    public bool SetTranslation(Entity joint, Vector3 translation)
+    {
+        var loc = new RowLocation();
+        if (!nodes.Locate(joint, ref loc) || loc.Chunk is null ||
+            !loc.Chunk.TryGetColumn(CoreComponents.Transform, out var col))
+            return false;
+        col.Set(LocalTranslation, loc.Row, translation);
         return true;
     }
 

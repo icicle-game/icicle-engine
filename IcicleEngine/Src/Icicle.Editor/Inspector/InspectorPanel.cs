@@ -1782,6 +1782,12 @@ public sealed partial class InspectorPanel : IEditorPanel
                 DisabledReason: canPaste ? null : static m => m.Get(I18nKeys.InspectorNoCopiedValues)),
         };
 
+        if (component == "icicle.AnimationPlayer")
+        {
+            entries.Add(MenuEntry.Separator);
+            entries.Add(new MenuCommand("entity.build-ragdoll"));
+        }
+
         if (isComponentOverridden)
         {
             entries.Add(MenuEntry.Separator);

@@ -167,6 +167,7 @@ JOLT_SOURCES=(
   Physics/Constraints/PointConstraint.cpp
   Physics/Constraints/SliderConstraint.cpp
   Physics/Constraints/SpringSettings.cpp
+  Physics/Constraints/SwingTwistConstraint.cpp
   Physics/Constraints/TwoBodyConstraint.cpp
   Physics/IslandBuilder.cpp
   Physics/LargeIslandSplitter.cpp

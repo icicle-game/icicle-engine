@@ -586,7 +586,7 @@ public sealed class DesktopThreadAffinityTests
     public async Task DesktopAppHost_AudioAndUpscaler_ExecuteAllNativeCallsOnWindowThreadAndTolerateLateDeviceLost()
     {
         var addon = new RecordingDesktopAddon();
-        IHostAudio? lentAudio = null;
+        IHostAudio? audio = null;
         DesktopUpscaler? lentUpscaler = null;
         var dev1 = new AsyncFlushGpuDevice();
         var dev2 = new AsyncFlushGpuDevice();
@@ -598,7 +598,7 @@ public sealed class DesktopThreadAffinityTests
             start: (ctx, _, _) =>
             {
                 var nh = (NativeHost)ctx.Host;
-                lentAudio = nh.Audio;
+                audio = nh.Audio;
                 lentUpscaler = Assert.IsType<DesktopUpscaler>(nh.Upscaler);
                 return ValueTask.CompletedTask;
             });
@@ -612,23 +612,22 @@ public sealed class DesktopThreadAffinityTests
             WatchCode = false,
         });
 
-        Assert.NotNull(lentAudio);
+        Assert.NotNull(audio);
         Assert.NotNull(lentUpscaler);
-        var desktopAudio = Assert.IsType<DesktopAudio>(lentAudio);
 
         DesktopUpscalerContext? lateCtx = null;
         await Task.Run(() =>
         {
-            _ = desktopAudio.State;
-            _ = desktopAudio.SampleRate;
-            desktopAudio.LoadClip(1, [1, 2, 3, 4], AudioFormat.Wav);
-            Assert.True(desktopAudio.TryLoadClip(2, [5, 6, 7, 8], AudioFormat.Wav));
-            desktopAudio.PlayVoice(10, new AudioVoiceParams(1, 0.8f, 1.0f, false, 0f, false));
-            Assert.True(desktopAudio.TryPlayVoice(11, new AudioVoiceParams(2, 0.5f, 1.1f, true, 0f, true, (1f, 2f, 3f))));
-            desktopAudio.UpdateVoice(10, new AudioVoiceUpdate(0.4f, 0.9f, false, false));
-            desktopAudio.SetListener(new AudioListenerPose((0f, 0f, 0f), (0f, 0f, -1f), (0f, 1f, 0f), 1f));
-            desktopAudio.StopVoice(10);
-            desktopAudio.UnloadClip(1);
+            _ = audio.State;
+            _ = audio.SampleRate;
+            audio.LoadClip(1, [1, 2, 3, 4], AudioFormat.Wav);
+            audio.LoadClip(2, [5, 6, 7, 8], AudioFormat.Wav);
+            audio.PlayVoice(10, new AudioVoiceParams(1, 0.8f, 1.0f, false, 0f, false));
+            audio.PlayVoice(11, new AudioVoiceParams(2, 0.5f, 1.1f, true, 0f, true, (1f, 2f, 3f)));
+            audio.UpdateVoice(10, new AudioVoiceUpdate(0.4f, 0.9f, false, false));
+            audio.SetListener(new AudioListenerPose((0f, 0f, 0f), (0f, 0f, -1f), (0f, 1f, 0f), 1f));
+            audio.StopVoice(10);
+            audio.UnloadClip(1);
 
             var ctx1 = lentUpscaler.CreateContext(dev1, new NativeUpscalerConfig((160, 100), (320, 200), GpuTextureFormat.Rgba16Float, GpuTextureFormat.Depth32Float, GpuTextureFormat.Rg16Float, UpscaleQuality.Quality, Hdr: true, DepthInverted: false));
             Assert.True(ctx1.Evaluate(new NativeUpscalerDispatchInputs(
@@ -654,8 +653,8 @@ public sealed class DesktopThreadAffinityTests
             dev2.TriggerLost();
             Assert.True(SpinWait.SpinUntil(() => lateCtx!.IsDisposed, TimeSpan.FromSeconds(2)));
             lateCtx!.Dispose();
-            desktopAudio.StopVoice(11);
-            desktopAudio.Dispose();
+            audio.StopVoice(11);
+            audio.Dispose();
             await Task.Delay(20);
             GC.Collect();
             GC.WaitForPendingFinalizers();

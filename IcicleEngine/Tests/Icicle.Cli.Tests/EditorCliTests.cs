@@ -311,7 +311,7 @@ public sealed class EditorCliTests : IDisposable
                 Assert.NotNull(mainInfo);
 
                 var commands = (await editorClient.CallAsync("editor.commands", new JsonObject()))!.AsArray();
-                Assert.Equal(230, commands.Count);
+                Assert.Equal(231, commands.Count);
 
                 var state = (await editorClient.CallAsync("editor.state", new JsonObject()))!.AsObject();
                 Assert.Equal("glacier", state["theme"]!.AsObject()["active"]!.GetValue<string>());

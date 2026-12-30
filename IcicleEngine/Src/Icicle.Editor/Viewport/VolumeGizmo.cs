@@ -43,7 +43,7 @@ public static class VolumeGizmo
 
     private static readonly double[] DefaultColor = [0.8, 0.86, 0.94, 0.8];
 
-    private readonly record struct Basis(Vec3D Origin, Vec3D Ux, Vec3D Uy, Vec3D Uz, double Sx, double Sy, double Sz)
+    internal readonly record struct Basis(Vec3D Origin, Vec3D Ux, Vec3D Uy, Vec3D Uz, double Sx, double Sy, double Sz)
     {
         public Vec3D Point(double lx, double ly, double lz) =>
             Origin + Ux * lx + Uy * ly + Uz * lz;
@@ -176,7 +176,7 @@ public static class VolumeGizmo
         }
     }
 
-    private static void EmitWireShape(JsonArray outArr, Basis b, VolumeGizmoInfo vol, double expand, double[] color, double width)
+    internal static void EmitWireShape(JsonArray outArr, Basis b, VolumeGizmoInfo vol, double expand, double[] color, double width)
     {
         if (vol.Shape == "box")
         {
@@ -252,7 +252,7 @@ public static class VolumeGizmo
         ];
     }
 
-    private static Basis? BasisOf(double[] m)
+    internal static Basis? BasisOf(double[] m)
     {
         double m0 = m.Length > 0 ? m[0] : 1.0;
         double m1 = m.Length > 1 ? m[1] : 0.0;
@@ -278,7 +278,7 @@ public static class VolumeGizmo
             sx, sy, sz);
     }
 
-    private static JsonObject Polyline(Vec3D[] pts, bool closed, double width, double[] color, bool depthTest)
+    internal static JsonObject Polyline(Vec3D[] pts, bool closed, double width, double[] color, bool depthTest)
     {
         var arr = new JsonArray();
         foreach (var p in pts) arr.Add((JsonNode)p.ToJson());
@@ -293,7 +293,7 @@ public static class VolumeGizmo
         };
     }
 
-    private static JsonObject Arc(Vec3D center, Vec3D x, Vec3D y, double start, double end, double width, double[] color) => new()
+    internal static JsonObject Arc(Vec3D center, Vec3D x, Vec3D y, double start, double end, double width, double[] color) => new()
     {
         ["kind"] = "arc",
         ["center"] = center.ToJson(),
@@ -318,7 +318,7 @@ public static class VolumeGizmo
         return fallback;
     }
 
-    private static double[] ReadMatrix(JsonNode? node)
+    internal static double[] ReadMatrix(JsonNode? node)
     {
         if (node is JsonArray arr && arr.Count >= 12)
         {

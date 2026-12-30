@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Icicle.Cli.Tests" />
+    <InternalsVisibleTo Include="Icicle.Hosts.Tests" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />

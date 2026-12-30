@@ -168,6 +168,8 @@ Used in: CliffGate, LanternTrail, TidalStation.
 - `ScheduleReport GetScheduleReport()`
 - `void BetweenSteps(Action action)`: Runs `action` on the calling thread as a turn on the World, which nothing else touches meanwhile; throws once the App is disposed.
 - `void OnStep(Action listener)`: Runs `listener` after each Step or Redraw, in its turn.
+- `StepHistory? History`: The Steps kept to look at again, null for an App that keeps none.
+- `StepHistory KeepHistory(long limit = 268435456)`: Keeps the World after every Step from now on, as many Steps as go into `limit` bytes. Only the Editor asks for it.
 - `static AssembledApp Assemble(IReadOnlyList<PluginRef> plugins, IReadOnlyList<string>? without = null, IReadOnlyDictionary<string, JsonObject>? configure = null, AmbiguityPolicy ambiguity = Warn, Func<string, IReadOnlyList<string>>? offPluginsOf = null)`: Resolves Plugins, executes two-phase Build and Finish, and freezes Registry and Schedules.
 - `static App Create(AppOptions options)`
 - `Task StartAsync(CancellationToken cancellationToken = default(CancellationToken))`
@@ -257,7 +259,6 @@ Used in: Benchmark, CliffGate, FeatureGallery, LanternTrail, PhysicsPile, Platfo
 - `<tuple>? FindSource(string fullPath)`: Where the Asset at this path is read from, and its path there; null when nothing holds such paths.
 - `string CanonicalRef(string reference)`: Resolves `<kind>:<id|path>[#sub]` to its canonical form (preferring Asset Id when indexed).
 - `string ResolveFilePath(string target)`: Resolves a reference's file target (Asset Id or Asset Path) to a mounted Asset Path.
-- `uint Request(string reference)`
 - `uint Load(string reference)`: Requests an Asset to be loaded (idempotent; revokes pending release if re-requested before next Step).
 - `InlineAsset DecodeInline(string kindId, JsonObject json)`: Decodes a synchronous content-addressed inline asset without queueing a load.
 - `uint LoadInline(string kindId, JsonObject json)`: Creates or deduplicates a content-addressed inline Asset (`<kind>:#inline/<16hex>`).
@@ -1285,7 +1286,6 @@ Small random number sequences of your own, apart from `CoreResources.Rng`.
 Used in: Crowd, Orrery.
 
 - `double NextDouble(ref uint state)`: The next random number from 0 up to but not including 1; `state` starts as any seed and moves on, and the same seed gives the same numbers.
-- `double NextDouble(World world)`
 
 ## Mut\<T>
 
@@ -1505,7 +1505,7 @@ Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch
 
 A Resource that a System writes.
 
-Used in: Benchmark, PhysicsPile, StarCatch, Swarm.
+Used in: Benchmark, FeatureGallery, PhysicsPile, StarCatch, Swarm.
 
 - `T Value`: The Resource; setting it replaces it, and reading it throws while nothing has been inserted.
 
@@ -1609,7 +1609,7 @@ Used in: LanternTrail, TidalStation.
 
 - `SaveSlot(int Version, double SavedAt, T Data)`: What a `SaveStore` holds in one slot.
 - `int Version`: The version of the save format, which is that of the store: older data has been migrated.
-- `double SavedAt`: When it was saved, on the clock that the store was given; 0 without one.
+- `double SavedAt`: When it was saved: milliseconds since the start of 1970 in UTC, or the time of the clock that the store was given.
 - `T Data`: What the game saved.
 
 ## SaveStore\<T>
@@ -1795,7 +1795,7 @@ Used in: FeatureGallery.
 - `uint SceneHandle`: Asset handle of the Scene while it is in use; 0 when unloaded.
 - `uint SpawnedEntities`: Entities of the Scene that exist so far; while unloading, those still to be despawned.
 - `uint TotalEntities`: Entities that the Scene has in all; 0 until it has been read.
-- `float Distance`: Meters from the surface of the Volume to the nearest source, divided by its RadiusScale and negative inside. The largest number there is when no source counts.
+- `float Distance`: Distance from the surface of the Volume to the nearest source, divided by its RadiusScale and negative inside. The largest number there is when no source counts.
 
 ## SystemDefinition
 
@@ -1900,10 +1900,10 @@ The tiles that a `TileMap` is painted with: for each the part of one texture tha
 Used in: Platformer.
 
 - `static AssetKindDefinition Kind`
-- `uint TextureHandle`: The Asset handle of the texture; 0 when code made the Tile Set.
+- `uint TextureHandle`: The Asset handle of the texture, which comes with a Tile Set that was loaded; code that makes one gives it.
 - `string Texture`
 - `IReadOnlyDictionary<int, Tile> Tiles`
-- `TileSet(string texture, IEnumerable<Tile> tiles)`
+- `TileSet(string texture, IEnumerable<Tile> tiles, uint textureHandle = 0)`
 - `JsonObject ToJson()`
 - `static TileSet Parse(JsonObject doc)`
 
@@ -2112,6 +2112,11 @@ Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson,
 - `Span<uint> GetResourceWords(ResourceDefinition resource)`
 - `Query Query(QuerySpec spec)`
 - `void Dispose()`
+- `WorldImage? Shown`: The image that `World.Show` put in the place of the present content, or null.
+- `int Replacements`: How often other content took the place of all there was, without a Lifecycle Message or a newer change tick. Who keeps anything per Entity outside the World starts over when this moves.
+- `WorldImage Capture(WorldImage? previous = null)`: An image of the content as it is now. What is equal in `previous`, compared byte by byte, is shared with it.
+- `void Show(WorldImage image)`: Puts `image` in the place of the content until `World.Return`. No Lifecycle Message is written, and the change ticks are those of the image. What is written meanwhile is lost.
+- `void Return()`: Puts the content back that `World.Show` first replaced, bit for bit. Does nothing when nothing is shown.
 
 ## WorldStreamingPlugin
 

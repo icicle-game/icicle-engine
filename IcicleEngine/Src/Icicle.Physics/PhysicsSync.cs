@@ -71,8 +71,10 @@ internal sealed class TrackedBody
     }
 }
 
-internal sealed class PhysicsSyncState
+internal sealed class PhysicsSyncState : IResource<PhysicsSyncState>
 {
+    static ResourceDefinition<PhysicsSyncState> IResource<PhysicsSyncState>.Definition => PhysicsResources.SyncState;
+
     public HashSet<Entity> TouchedBodies { get; } = [];
     public HashSet<Entity> TouchedJoints { get; } = [];
     public HashSet<Entity> TouchedCharacters { get; } = [];
@@ -81,6 +83,10 @@ internal sealed class PhysicsSyncState
     public Dictionary<Entity, (string Reason, Vector3 Translation, Vector3 Scale)> RefusedBodies { get; } = [];
     public Dictionary<Entity, (string Reason, Vector3 Translation, Vector3 Scale)> RefusedCharacters { get; } = [];
     public HashSet<Entity> PendingJoints { get; } = [];
+    /// <summary>Characters whose figure lies limp: the Physics World has the bodies of the figure in place of their capsule.</summary>
+    public HashSet<Entity> LimpCharacters { get; } = [];
+    /// <summary>A Ragdoll made or took away bodies, which a PhysicsJoint may hang on.</summary>
+    public bool RagdollsChanged { get; set; }
     public TeleportLedger Teleports { get; } = new();
     public Dictionary<Entity, BodyDynamicProperties> VolumeOverrides { get; } = [];
     public bool HadVolumeOverrides { get; set; }
@@ -728,8 +734,9 @@ public static class PhysicsStep
             // Reconcile joints in deterministic ascending Entity order.
             var jointRows = ctx.Query("jointRows");
             ctx.Query("changedJoints").ForEach((e, _) => s.TouchedJoints.Add(e));
-            if (bodiesChanged || anchorsMoved)
+            if (bodiesChanged || anchorsMoved || s.RagdollsChanged)
             {
+                s.RagdollsChanged = false;
                 foreach (var p in s.PendingJoints) s.TouchedJoints.Add(p);
                 jointRows.ForEach((e, _) => s.TouchedJoints.Add(e));
             }
@@ -799,6 +806,12 @@ public static class PhysicsStep
                 continue;
             }
             s.RefusedCharacters.Remove(e);
+            if (s.LimpCharacters.Contains(e))
+            {
+                pw.RemoveCharacter(e);
+                s.Teleports.ForgetCharacter(e);
+                continue;
+            }
             var tr = tfCol.Get(TfTranslation, row);
             var velocity = planar ? new Vector3(cmCol.Get(Cm2Velocity, row), 0f) : cmCol.Get(CmVelocity, row);
             var flags = (CharacterMoveFlags)cmCol.Get(planar ? Cm2Flags : CmFlags, row);

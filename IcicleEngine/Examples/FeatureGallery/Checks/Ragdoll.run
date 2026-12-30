@@ -1,0 +1,158 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 2
+call = "render.ready"
+
+[[steps]]
+frame = 20
+call = "world.get_components"
+[steps.params]
+entity = "faller"
+components = ["gallery.Faller"]
+[steps.expect.components."gallery.Faller"]
+act = "stands"
+
+# It is pushed down the stairs.
+[[steps]]
+frame = 20
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Space", phase = "down" }, { kind = "key", code = "Space", phase = "up" }]
+
+[[steps]]
+frame = 50
+call = "world.get_components"
+[steps.params]
+entity = "figure"
+components = ["icicle.Ragdoll", "icicle.RagdollState"]
+[steps.expect.components."icicle.Ragdoll"]
+limp = true
+velocity = [0.0, 0.0, 0.0]
+[steps.expect.components."icicle.RagdollState"]
+weight = 1.0
+
+[[steps]]
+frame = 50
+call = "render.screenshot"
+[steps.params]
+name = "ragdoll-falls"
+[steps.expect]
+likelyBlank = false
+
+# It lies still on the floor below them.
+[[steps]]
+frame = 150
+call = "world.get_components"
+[steps.params]
+entity = "faller"
+components = ["gallery.Faller"]
+[steps.expect.components."gallery.Faller"]
+act = "lies"
+
+[[steps]]
+frame = 150
+call = "world.get_components"
+[steps.params]
+entity = "hips"
+components = ["icicle.Velocity"]
+[steps.expect.components."icicle.Velocity"]
+linear = [{ "$approx" = [0.0, 0.05] }, { "$approx" = [0.0, 0.05] }, { "$approx" = [0.0, 0.05] }]
+
+[[steps]]
+frame = 150
+call = "world.get_components"
+[steps.params]
+entity = "head"
+components = ["icicle.Velocity"]
+[steps.expect.components."icicle.Velocity"]
+linear = [{ "$approx" = [0.0, 0.05] }, { "$approx" = [0.0, 0.05] }, { "$approx" = [0.0, 0.05] }]
+
+[[steps]]
+frame = 150
+call = "world.get_components"
+[steps.params]
+entity = "left_shin"
+components = ["icicle.Velocity"]
+[steps.expect.components."icicle.Velocity"]
+linear = [{ "$approx" = [0.0, 0.05] }, { "$approx" = [0.0, 0.05] }, { "$approx" = [0.0, 0.05] }]
+
+[[steps]]
+frame = 150
+call = "world.get_components"
+[steps.params]
+entity = "right_forearm"
+components = ["icicle.Velocity"]
+[steps.expect.components."icicle.Velocity"]
+linear = [{ "$approx" = [0.0, 0.05] }, { "$approx" = [0.0, 0.05] }, { "$approx" = [0.0, 0.05] }]
+
+[[steps]]
+frame = 150
+call = "render.screenshot"
+[steps.params]
+name = "ragdoll-lies"
+[steps.expect]
+likelyBlank = false
+
+# It gets up from its belly, moved by the clip alone.
+[[steps]]
+frame = 225
+call = "animation.controller_state"
+[steps.params]
+entity = "figure"
+[steps.expect]
+state = "riseFromBelly"
+
+[[steps]]
+frame = 225
+call = "world.get_components"
+[steps.params]
+entity = "figure"
+components = ["icicle.Ragdoll", "icicle.RagdollState"]
+[steps.expect.components."icicle.Ragdoll"]
+limp = false
+[steps.expect.components."icicle.RagdollState"]
+weight = 0.0
+
+[[steps]]
+frame = 235
+call = "render.screenshot"
+[steps.params]
+name = "ragdoll-rises"
+[steps.expect]
+likelyBlank = false
+
+# It has walked back up, and falls on its back the next time.
+[[steps]]
+frame = 530
+call = "world.get_components"
+[steps.params]
+entity = "faller"
+components = ["gallery.Faller", "icicle.Transform"]
+[steps.expect.components."gallery.Faller"]
+act = "stands"
+falls = 1
+[steps.expect.components."icicle.Transform"]
+translation = [{ "$approx" = [0.0, 0.06] }, { "$approx" = [1.82, 0.03] }, { "$approx" = [0.4, 0.06] }]
+
+[[steps]]
+frame = 530
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Space", phase = "down" }, { kind = "key", code = "Space", phase = "up" }]
+
+[[steps]]
+frame = 730
+call = "animation.controller_state"
+[steps.params]
+entity = "figure"
+[steps.expect]
+state = "riseFromBack"
+
+[[steps]]
+frame = 740
+call = "render.screenshot"
+[steps.params]
+name = "ragdoll-rises-from-back"
+[steps.expect]
+likelyBlank = false
