@@ -42,8 +42,8 @@ Execute all three waves of modernization while keeping zero unvetted third-party
   - `IcicleEngine/Tests/Icicle.Importers.Tests/Fixtures/Jpeg/`.
   - `IcicleEngine/Native/` subdirectories use `PascalCase`: `WebGpu/`, `Desktop/` (`Src/`, `Licenses/`), `Text/` (`Config/`, `ConfigWasm/`, `Licenses/`, `IcicleText.c`), `Wasm/`, `Build/`; build script is `IcicleEngine/Scripts/BuildNative.sh`.
   - All 12 project entry scripts live at `Src/Game.cs` (+ `Src/Game.cs.uid`) with `Assets/{Materials,Models,Scenes,Sprites,Textures,Vfx}/` (`assets = "Assets"`, `code = "Src"` in `project.icicle`), preserving every existing 10-character `Asset Id`.
-  - All 10 example directories use `PascalCase`: `Crowd`, `Hello`, `Orrery`, `Particles`, `PhysicsPile`, `RealtimeGi`, `Showcase`, `Swarm`, `UiUpscale`, `VirtualGeometry`.
-  - Both template directories use valid C# identifiers: `IcicleEngine/Templates/Template2D`, `IcicleEngine/Templates/Template3D`. `ProjectTemplateCopier` continues exposing canonical CLI slugs (`3d`, `2d`, `physics-pile`, `realtime-gi`, `virtual-geometry`, `ui-upscale`, `crowd`, `orrery`, `particles`, `showcase`, `swarm`) and accepts both kebab-case slugs and `PascalCase` folder names.
+  - Every directory of `Examples/` uses `PascalCase`, as in `NightWatch` or `FeatureGallery`.
+  - Every directory of `Templates/` is a valid C# identifier, so the 2D and 3D ones are `Template2D` and `Template3D`. `ProjectTemplateCopier` takes both kebab-case slugs (`3d`, `first-person`, `night-watch`) and `PascalCase` folder names.
   - JS/Vitest snapshot folder `examples/*/__golden__/` -> `IcicleEngine/Examples/*/Golden/`.
   - Platform-standard lowercase assets stay as required by web/locale/TOML specs: `wwwroot/{index.html,main.js,icicle-browser.js}`, `icicle-text.wasm`, `I18n/{en-US.json,zh-CN.json}`, `Fonts/{fonts.json,icicle-icons.ttf,NotoSansSC-GB2312.ttf}`, and `project.icicle`.
   - Template `.gitignore` drops `node_modules/` and ignores `bin/`, `obj/`, `release/`.

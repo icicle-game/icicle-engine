@@ -1,0 +1,78 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 0
+call = "world.get_components"
+
+[steps.params]
+entity = "crate-2"
+components = ["icicle.Transform"]
+
+[steps.expect.components."icicle.Transform"]
+translation = [{ "$gte" = -100 }, { "$approx" = [3.5, 0.001] }, { "$gte" = -100 }]
+
+[[steps]]
+frame = 1
+call = "render.ready"
+
+[[steps]]
+frame = 120
+call = "world.get_components"
+
+[steps.params]
+entity = "crate-2"
+components = ["icicle.Transform"]
+
+[steps.expect.components."icicle.Transform"]
+translation = [{ "$gte" = -100 }, { "$lte" = 2 }, { "$gte" = -100 }]
+
+[[steps]]
+frame = 120
+call = "render.graph_snapshot"
+
+[steps.expect]
+views = [
+  { path = "icicle.forwardPlus" },
+  { path = "icicle.2d" },
+]
+passes = [
+  { id = "frame/deform", culled = { "$null" = true }, dispatches = 1 },
+  { id = "frame/bounds", culled = { "$null" = true }, dispatches = 1 },
+  { id = "camera-0/icicle.view", culled = { "$null" = true } },
+  { id = "camera-0/icicle.cullUniforms", culled = { "$null" = true } },
+  { id = "camera-0/cull_instances", culled = { "$null" = true } },
+  { id = "camera-0/cull_pass1", culled = { "$null" = true } },
+  { id = "camera-0/shadow", culled = { "$null" = true }, draws = { "$lte" = 2 } },
+  { id = "camera-0/icicle.sunShadowView2", culled = { "$null" = true } },
+  { id = "camera-0/shadow_2", culled = { "$null" = true }, draws = { "$lte" = 2 } },
+  { id = "camera-0/icicle.sunShadowView3", culled = { "$null" = true } },
+  { id = "camera-0/shadow_3", culled = { "$null" = true }, draws = { "$lte" = 2 } },
+  { id = "camera-0/icicle.sunShadowView4", culled = { "$null" = true } },
+  { id = "camera-0/shadow_4", culled = { "$null" = true }, draws = { "$lte" = 2 } },
+  { id = "camera-0/prepass", culled = { "$null" = true }, draws = { "$lte" = 2 } },
+  { id = "camera-0/hzb_mid", culled = { "$null" = true } },
+  { id = "camera-0/cull_prep2", culled = { "$null" = true } },
+  { id = "camera-0/cull_pass2", culled = { "$null" = true } },
+  { id = "camera-0/prepass_pass2", culled = { "$null" = true }, draws = { "$lte" = 2 } },
+  { id = "camera-0/hzb_final", culled = { "$null" = true } },
+  { id = "camera-0/opaque", culled = { "$null" = true }, draws = { "$lte" = 3 }, drawBuckets = { "icicle.opaque/icicle.pbr/opaque" = 1, "icicle.opaque/icicle.toon/opaque" = 1 } },
+  { id = "camera-0/outline", culled = { "$null" = true }, draws = { "$lte" = 1 }, drawBuckets = { "icicle.outline/icicle.toon/opaque" = 1 } },
+  { id = "camera-0/icicle.sky.uniforms", culled = { "$null" = true } },
+  { id = "camera-0/sky", culled = { "$null" = true } },
+  { id = "camera-0/composite", culled = { "$null" = true } },
+  { id = "camera-1/spriteView", culled = { "$null" = true } },
+  { id = "camera-1/cull", culled = { "$null" = true } },
+  { id = "camera-1/sprites", culled = { "$null" = true }, draws = { "$lte" = 1 }, drawBuckets = { "icicle.transparent2d/icicle.unlit/mask" = 1 } },
+  { id = "camera-1/composite", culled = { "$null" = true } },
+]
+
+[[steps]]
+frame = 120
+call = "perf.read"
+
+[steps.params]
+names = ["icicle.render.instances", "icicle.render.sprites"]
+
+[steps.expect.counters]
+"icicle.render.instances" = 8
+"icicle.render.sprites" = 1

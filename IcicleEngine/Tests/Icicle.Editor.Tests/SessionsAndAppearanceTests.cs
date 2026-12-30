@@ -107,7 +107,7 @@ public sealed class SessionsAndAppearanceTests
 
     private sealed class StubProjectSession : IProjectSession
     {
-        public IReadOnlyList<ProjectTemplate> Templates { get; init; } = [new("3d", IconName.Mesh), new("2d", IconName.Sprite), new("particles", IconName.Vfx)];
+        public IReadOnlyList<OfferedProject> Offered { get; init; } = [new("3d", IconName.Mesh), new("2d", IconName.Sprite), new("crowd", IconName.Avatar, IsExample: true)];
         public string Home => "/home/dev";
         public bool SupportsPublish { get; set; } = true;
         public bool SupportsPatch { get; set; } = true;
@@ -124,8 +124,11 @@ public sealed class SessionsAndAppearanceTests
                 ? Task.FromResult(new OpenedProject(dir))
                 : Task.FromException<OpenedProject>(new InvalidOperationException($"Not a project: {dir}"));
 
+        public OfferedProject? CreatedFrom { get; private set; }
+
         public Task<string?> CreateAsync(NewProject project)
         {
+            CreatedFrom = project.From;
             var path = $"{project.Location}/{project.Name}";
             if (ExistingFolders.Contains(path)) return Task.FromResult<string?>(null);
             ValidProjects.Add(path);
@@ -175,7 +178,12 @@ public sealed class SessionsAndAppearanceTests
         }
         public Task<bool> GoOnAsync(CommandContext ctx) => Task.FromResult(true);
         public string? Keys(string commandId) => commandId == "project.open" ? "Ctrl+O" : null;
-        public void Run(string commandId, JsonObject? args = null) => RanCommands.Add(commandId);
+        public JsonObject? LastArgs { get; private set; }
+        public void Run(string commandId, JsonObject? args = null)
+        {
+            RanCommands.Add(commandId);
+            LastArgs = args;
+        }
         public void Rebuild() => RebuildCount++;
         public List<EditorToast> Toasts { get; } = [];
         public void Toast(EditorToast toast) => Toasts.Add(toast);
@@ -504,27 +512,41 @@ public sealed class SessionsAndAppearanceTests
     }
 
     [Fact]
-    public void StartScreenShowsEachOfferedTemplateWithItsLocalizedNameHintAndIcon()
+    public void StartScreenListsTemplatesAndExamplesApartAndCreatesFromWhatIsPickedInTheShownList()
     {
-        var session = new StubProjectSession { Templates = [new("world-streaming", IconName.Orbit), new("3d", IconName.Mesh)] };
-        var controller = new ProjectController(new StubProjectsHost(session, null));
+        var session = new StubProjectSession { Offered = [new("2d", IconName.Sprite), new("3d", IconName.Mesh), new("crowd", IconName.Avatar, IsExample: true), new("night-watch", IconName.Orbit, IsExample: true)] };
+        var host = new StubProjectsHost(session, null);
+        var controller = new ProjectController(host);
+        UiNode Shown(string key) => FindKey(controller.Build(MakeBuildContext()), key)!;
+        void Press(string key) => Shown(key).OnClick!(null!);
+        string[] Listed() => [.. Shown("projects").Children!.Select(static row => row.Key!)];
 
-        var ui = controller.Build(MakeBuildContext());
-
-        var streaming = FindKey(ui, "world-streaming")!;
-        Assert.Equal("World Streaming", streaming.Name);
-        Assert.Equal("Scene Overrides, Scene Variants and budgeted Sub-Scene streaming", FindKey(streaming, "hint")!.Text!.Text);
-        Assert.Equal(UiIcons.Icon(IconName.Orbit, 20), FindKey(streaming, "icon")!.Icon);
-        var cube = FindKey(ui, "3d")!;
+        Assert.Equal(["2d", "3d"], Listed());
+        var cube = Shown("3d");
         Assert.Equal("3D", cube.Name);
-        Assert.Equal("Lit scene, camera, cube", FindKey(cube, "hint")!.Text!.Text);
+        Assert.False(string.IsNullOrWhiteSpace(FindKey(cube, "hint")!.Text!.Text));
         Assert.Equal(UiIcons.Icon(IconName.Mesh, 20), FindKey(cube, "icon")!.Icon);
+        Press("3d");
+        Press("create");
+        Assert.Equal("""{"template":"3d","name":"my-game","location":"/home/dev"}""", host.LastArgs?.ToJsonString());
+
+        var listHeight = Shown("projects").Style!.Height;
+        Press("examples");
+        Assert.Equal(["crowd", "night-watch"], Listed());
+        Assert.Equal(listHeight, Shown("projects").Style!.Height); // the form below stays where it is
+        Assert.True(Shown("crowd").States!.Selected);
+        Press("night-watch");
+        Press("create");
+        Assert.Equal("""{"example":"night-watch","name":"my-game","location":"/home/dev"}""", host.LastArgs?.ToJsonString());
+
+        Press("templates");
+        Assert.True(Shown("3d").States!.Selected);
     }
 
     [Fact]
-    public void StartScreenRefusesATemplateWithoutMessages()
+    public void StartScreenRefusesAProjectWithoutMessages()
     {
-        var unnamed = new ProjectController(new StubProjectsHost(new StubProjectSession { Templates = [new("no-such-template", IconName.Mesh)] }, null));
+        var unnamed = new ProjectController(new StubProjectsHost(new StubProjectSession { Offered = [new("no-such-template", IconName.Mesh)] }, null));
         Assert.Throws<KeyNotFoundException>(() => unnamed.Build(MakeBuildContext()));
     }
 
@@ -590,6 +612,15 @@ public sealed class SessionsAndAppearanceTests
         var created = await registry.RunAsync("project.new", new JsonObject { ["template"] = "2d", ["name"] = "fresh", ["location"] = "/home/dev" });
         Assert.True(created.Ok);
         Assert.Equal("/home/dev/fresh", host.CurrentPath);
+
+        Assert.Equal("2d", session.CreatedFrom!.Slug);
+
+        // An Example makes a Project as well; one of the two names what to copy.
+        Assert.True((await registry.RunAsync("project.new", new JsonObject { ["example"] = "crowd", ["name"] = "people", ["location"] = "/home/dev" })).Ok);
+        Assert.Equal(("crowd", true), (session.CreatedFrom!.Slug, session.CreatedFrom.IsExample));
+        Assert.False((await registry.RunAsync("project.new", new JsonObject { ["template"] = "crowd", ["name"] = "a" })).Ok);
+        Assert.False((await registry.RunAsync("project.new", new JsonObject { ["template"] = "3d", ["example"] = "crowd", ["name"] = "a" })).Ok);
+        Assert.False((await registry.RunAsync("project.new", new JsonObject { ["name"] = "a" })).Ok);
 
         // Publish + reveal (default optional args stay null for backward compatibility)
         var pub = await registry.RunAsync("project.publish", new JsonObject { ["target"] = "web", ["outDir"] = "/tmp/out", ["name"] = "fresh" });

@@ -1,0 +1,6 @@
+id = "fg7m1d2e4q"
+shadingModel = "icicle.unlit@1"
+
+[params]
+baseColorFactor = [1.0, 1.0, 1.0, 1.0]
+baseColorTexture = "icicle.image:0"

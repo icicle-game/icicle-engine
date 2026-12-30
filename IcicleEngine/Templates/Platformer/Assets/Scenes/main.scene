@@ -1,0 +1,86 @@
+id = "pf1s2c3n4e"
+format = "icicle.scene@1"
+
+[components]
+"game.Figure" = 1
+"game.Level" = 1
+"game.Player" = 1
+"icicle.Camera" = 1
+"icicle.CharacterController2D" = 1
+"icicle.ChildOf" = 1
+"icicle.Projection" = 1
+"icicle.Sorting" = 1
+"icicle.Sprite" = 1
+"icicle.Transform" = 1
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+path = "icicle.2d"
+
+[entities.components."icicle.Projection"]
+kind = "orthographic"
+near = -1000.0
+scaling = "fixedHeight"
+height = 12.0
+
+[entities.components."icicle.Transform"]
+translation = [11.0, 6.0, 0.0]
+
+[[entities]]
+id = "backdrop"
+
+[entities.components."icicle.ChildOf"]
+parent = "camera"
+
+[entities.components."icicle.Sorting"]
+order = -10
+
+[entities.components."icicle.Sprite"]
+texture = "icicle.texture:pf6b7a8c9k"
+size = [28.8, 16.2]
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "level"
+
+[entities.components."game.Level"]
+map = "icicle.tileMap:pf4m5a6p7a"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "player"
+
+[entities.components."game.Player"]
+start = [3.5, 2.57, 0.0]
+
+[entities.components."icicle.CharacterController2D"]
+radius = 0.3
+halfHeight = 0.25
+gravityScale = 3.0
+stepUpHeight = 0.2
+stickToFloorDistance = 0.1
+
+[entities.components."icicle.Transform"]
+translation = [3.5, 2.57, 0.0]
+
+[[entities]]
+id = "figure"
+
+[entities.components."game.Figure"]
+
+[entities.components."icicle.ChildOf"]
+parent = "player"
+
+[entities.components."icicle.Sorting"]
+order = 10
+
+[entities.components."icicle.Sprite"]
+texture = "icicle.texture:pf5h6r7a8b"
+rect = [0.0, 0.0, 0.166667, 1.0]
+size = [1.4, 1.4]
+
+[entities.components."icicle.Transform"]

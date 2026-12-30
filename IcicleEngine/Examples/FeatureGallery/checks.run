@@ -1,0 +1,174 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 1
+call = "render.ready"
+
+[[steps]]
+frame = 1
+call = "world.get_components"
+[steps.params]
+entity = "hall"
+components = ["gallery.Hall"]
+[steps.expect.components."gallery.Hall"]
+order = 1
+
+[[steps]]
+frame = 2
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 8
+call = "world.get_components"
+[steps.params]
+entity = "hall"
+components = ["gallery.Hall"]
+[steps.expect.components."gallery.Hall"]
+order = 2
+
+[[steps]]
+frame = 8
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 14
+call = "world.get_components"
+[steps.params]
+entity = "hall"
+components = ["gallery.Hall"]
+[steps.expect.components."gallery.Hall"]
+order = 3
+
+[[steps]]
+frame = 14
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 20
+call = "world.get_components"
+[steps.params]
+entity = "hall"
+components = ["gallery.Hall"]
+[steps.expect.components."gallery.Hall"]
+order = 4
+
+[[steps]]
+frame = 20
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 26
+call = "world.get_components"
+[steps.params]
+entity = "hall"
+components = ["gallery.Hall"]
+[steps.expect.components."gallery.Hall"]
+order = 5
+
+[[steps]]
+frame = 26
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 32
+call = "world.get_components"
+[steps.params]
+entity = "hall"
+components = ["gallery.Hall"]
+[steps.expect.components."gallery.Hall"]
+order = 6
+
+[[steps]]
+frame = 32
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 38
+call = "world.get_components"
+[steps.params]
+entity = "hall"
+components = ["gallery.Hall"]
+[steps.expect.components."gallery.Hall"]
+order = 7
+
+[[steps]]
+frame = 38
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 44
+call = "world.get_components"
+[steps.params]
+entity = "hall"
+components = ["gallery.Hall"]
+[steps.expect.components."gallery.Hall"]
+order = 8
+
+[[steps]]
+frame = 44
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 50
+call = "world.get_components"
+[steps.params]
+entity = "hall"
+components = ["gallery.Hall"]
+[steps.expect.components."gallery.Hall"]
+order = 1
+
+[[steps]]
+frame = 50
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowLeft", phase = "down" }, { kind = "key", code = "ArrowLeft", phase = "up" }]
+
+[[steps]]
+frame = 56
+call = "world.get_components"
+[steps.params]
+entity = "hall"
+components = ["gallery.Hall"]
+[steps.expect.components."gallery.Hall"]
+order = 8
+
+[[steps]]
+frame = 56
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Digit5", phase = "down" }, { kind = "key", code = "Digit5", phase = "up" }]
+
+[[steps]]
+frame = 62
+call = "world.get_components"
+[steps.params]
+entity = "hall"
+components = ["gallery.Hall"]
+[steps.expect.components."gallery.Hall"]
+order = 5
+
+[[steps]]
+frame = 62
+call = "render.ready"
+
+[[steps]]
+frame = 64
+call = "screen.read"
+[steps.expect]
+messages = [{ key = "gallery.hall" }, { key = "gallery.keys" }]

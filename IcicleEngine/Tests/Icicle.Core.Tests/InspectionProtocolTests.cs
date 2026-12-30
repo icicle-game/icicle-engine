@@ -782,7 +782,7 @@ public sealed class InspectionProtocolTests
     public async Task RunScriptParsesAllRealExampleScriptsSupportsMatchersAndRunsFrames()
     {
         var root = FindRepoRoot();
-        var runFiles = Directory.EnumerateFiles(Path.Combine(root, "Templates"), "*.run", SearchOption.AllDirectories).ToList();
+        var runFiles = Directory.GetFiles(Path.Combine(root, "Examples"), "*.run", SearchOption.AllDirectories);
         Assert.NotEmpty(runFiles);
         foreach (var file in runFiles)
         {

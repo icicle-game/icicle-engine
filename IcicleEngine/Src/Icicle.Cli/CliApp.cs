@@ -29,7 +29,6 @@ public interface IEditorCommandRunner
 public sealed record CliAppOptions
 {
     public IEditorCommandRunner? EditorRunner { get; init; }
-    public IReadOnlyList<string>? TemplateRoots { get; init; }
     public string? ConfigDir { get; init; }
     public string? RepoRoot { get; init; }
     public string? NativeBuildDir { get; init; }
@@ -670,29 +669,28 @@ public static class CliApp
         if (string.IsNullOrEmpty(given))
             throw CliFlagParser.UsageError("Name the new Project's directory, as in `icicle new my-game`.");
 
-        var template = bag.GetString("template", "3d")!;
-        var roots = opts.TemplateRoots ?? CliProjectSession.DefaultTemplateRoots(opts.RepoRoot);
-        var available = CliProjectSession.StartTemplates(roots).Select(t => t.Slug).ToArray();
-        var canonical = ProjectTemplateCopier.ResolveTemplateSlug(roots, template);
-
-        CopyProjectTemplateResult copied = canonical is not null && available.Contains(canonical, StringComparer.Ordinal)
-            ? await ProjectTemplateCopier.CopyProjectTemplateAsync(roots, canonical, given, ct).ConfigureAwait(false)
-            : CopyProjectTemplateResult.BadTemplate(available);
-
-        if (!copied.IsOk)
+        var (template, example) = (bag.GetString("template"), bag.GetString("example"));
+        if (template is not null && example is not null)
+            throw CliFlagParser.UsageError("Use --template or --example, not both.");
+        var name = example ?? template ?? "3d";
+        var root = CliProjectSession.OfferedRoot(opts.RepoRoot);
+        if (CliProjectSession.FindOffered(root, name, example is not null) is not { } from)
         {
-            if (copied.FailureReason == CopyProjectTemplateFailureReason.NotEmpty)
-                throw CliFlagParser.UsageError($"\"{given}\" is not empty.");
-            var near = RegistryRules.Closest(template, copied.Available);
-            var choices = near.Count > 0 ? near : copied.Available;
-            throw CliFlagParser.UsageError($"Unknown template \"{template}\"; use {CliFlagParser.OrList(choices)}.");
+            if (CliProjectSession.FindOffered(root, name, example is null) is { } other)
+                throw CliFlagParser.UsageError($"\"{name}\" is {(other.IsExample ? "an example" : "a template")}; use --{other.Kind} {other.Slug}.");
+            string[] available = [.. CliProjectSession.OfferedUnder(root).Where(p => p.IsExample == example is not null).Select(static p => p.Slug)];
+            var near = RegistryRules.Closest(name, available);
+            throw CliFlagParser.UsageError($"Unknown {(example is null ? "template" : "example")} \"{name}\"; use {CliFlagParser.OrList(near.Count > 0 ? near : available)}.");
         }
+
+        var copied = await CliProjectSession.CopyOfferedAsync(root!, from, given, ct).ConfigureAwait(false);
+        if (!copied.IsOk) throw CliFlagParser.UsageError($"\"{given}\" is not empty.");
 
         var payload = new JsonObject
         {
             ["ok"] = true,
             ["dir"] = copied.Directory,
-            ["template"] = canonical!,
+            [from.Kind] = from.Slug,
             ["next"] = "Ready to run with icicle run, serve, or desktop.",
         };
         await io.Stdout.WriteLineAsync(JsonUtil.ToCompactJson(payload)).ConfigureAwait(false);

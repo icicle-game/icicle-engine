@@ -1,0 +1,78 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 0
+call = "world.mutate_components"
+
+[steps.params]
+entity = "stress"
+components = { "stress.Config" = { tier = 0 } }
+
+[[steps]]
+frame = 1
+call = "render.ready"
+
+[[steps]]
+frame = 5
+call = "physics.stats"
+
+[steps.expect]
+bodies = 133
+
+[[steps]]
+frame = 6
+call = "world.write_messages"
+
+[steps.params]
+message = "stress.physics.FireSalvo"
+values = [{}]
+
+[[steps]]
+frame = 12
+call = "physics.stats"
+
+[steps.expect]
+bodies = 137
+activeBodies = { "$gte" = 4 }
+
+[[steps]]
+frame = 12
+call = "world.get_resources"
+
+[steps.params]
+resources = ["stress.physics.State"]
+
+[steps.expect.resources."stress.physics.State"]
+tier = 0
+bodies = 128
+salvos = 1
+queriesExecuted = { "$gte" = 32 }
+raycastHits = { "$gte" = 1 }
+
+[[steps]]
+frame = 12
+call = "perf.read"
+
+[steps.params]
+names = ["icicle.render.instances"]
+
+[steps.expect.counters]
+"icicle.render.instances" = { "$gte" = 133 }
+
+[[steps]]
+frame = 12
+call = "screen.read"
+
+[steps.expect]
+messages = [
+  { key = "stress.load" },
+  { key = "stress.tier" },
+  { key = "stress.keys", text = "Up/Down: tier | Left/Right or 1 to 6: load | Space: fire | R: rebuild" },
+]
+
+[[steps]]
+frame = 12
+call = "render.graph_snapshot"
+
+[steps.expect]
+views = [{ path = "icicle.forwardPlus" }]

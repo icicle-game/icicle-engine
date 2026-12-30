@@ -146,17 +146,8 @@ public sealed class PngCodecTests
     public void DecodesAllRepositoryRealPngFiles()
     {
         string root = TestHelpers.FindRepoRoot();
-        var files = new List<string>();
-        files.AddRange(Directory.GetFiles(Path.Combine(root, "Templates", "Particles", "Assets", "Textures"), "*.png"));
-        files.AddRange(Directory.GetFiles(Path.Combine(root, "Templates", "Showcase", "Assets", "Textures"), "*.png"));
-        foreach (string templateDir in Directory.GetDirectories(Path.Combine(root, "Templates")))
-        {
-            string goldenDir = Path.Combine(templateDir, "Golden");
-            if (Directory.Exists(goldenDir))
-                files.AddRange(Directory.GetFiles(goldenDir, "*.png"));
-        }
-
-        Assert.True(files.Count >= 10, $"Expected at least 10 repo PNGs, found {files.Count}.");
+        string[] files = Directory.GetFiles(Path.Combine(root, "Examples"), "*.png", SearchOption.AllDirectories);
+        Assert.True(files.Length >= 10, $"Expected at least 10 repo PNGs, found {files.Length}.");
         foreach (string file in files)
         {
             byte[] raw = File.ReadAllBytes(file);

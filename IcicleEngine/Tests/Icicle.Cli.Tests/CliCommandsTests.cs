@@ -465,44 +465,45 @@ public sealed class CliCommandsTests : IDisposable
     }
 
     [Fact]
-    public async Task NewCommandCopiesTemplateAndStripsMonorepoExampleFiles()
+    public async Task NewCopiesATemplateOrAnExampleIntoAProjectOfItsOwn()
     {
-        var out3d = Path.Combine(_tempRoot, "my-3d");
-        var (code3d, json3d, _) = await ExecAsync(["new", out3d]);
-        Assert.Equal(0, code3d);
-        Assert.Equal("3d", JsonNode.Parse(json3d)!["template"]!.GetValue<string>());
-        Assert.True(File.Exists(Path.Combine(out3d, "project.icicle")));
+        async Task<(string Dir, JsonNode Said)> NewAsync(string name, params string[] from)
+        {
+            var dir = Path.Combine(_tempRoot, name);
+            var (code, said, err) = await ExecAsync(["new", dir, .. from]);
+            Assert.True(code == 0, said + err);
+            Assert.True(File.Exists(Path.Combine(dir, "project.icicle")));
+            return (dir, JsonNode.Parse(said)!);
+        }
 
-        var outShowcase = Path.Combine(_tempRoot, "my-showcase");
-        var (codeEx, jsonEx, _) = await ExecAsync(["new", outShowcase, "--template", "showcase"]);
-        Assert.Equal(0, codeEx);
-        Assert.Equal("showcase", JsonNode.Parse(jsonEx)!["template"]!.GetValue<string>());
-        Assert.True(File.Exists(Path.Combine(outShowcase, "project.icicle")));
-        Assert.False(File.Exists(Path.Combine(outShowcase, "package.json")));
-        Assert.False(File.Exists(Path.Combine(outShowcase, "vite.config.ts")));
-        Assert.False(Directory.Exists(Path.Combine(outShowcase, ".tsbuild")));
-        Assert.False(Directory.Exists(Path.Combine(outShowcase, "Golden")));
-        Assert.False(Directory.Exists(Path.Combine(outShowcase, "__golden__")));
+        var (dir3d, plain) = await NewAsync("my-3d");
+        Assert.Equal("3d", (string)plain["template"]!);
+        Assert.Null(plain["example"]);
+        Assert.Equal("3d", (string)(await NewAsync("my-tpl3d", "--template", "Template3D")).Said["template"]!);
 
-        // Accepts case-insensitive PascalCase directory aliases and writes standalone .csproj.
-        var outAlias = Path.Combine(_tempRoot, "my-pile");
-        var (codeAlias, jsonAlias, _) = await ExecAsync(["new", outAlias, "--template", "PhysicsPile"]);
-        Assert.Equal(0, codeAlias);
-        Assert.Equal("physics-pile", JsonNode.Parse(jsonAlias)!["template"]!.GetValue<string>());
-        Assert.True(File.Exists(Path.Combine(outAlias, "project.icicle")));
-        Assert.True(File.Exists(Path.Combine(outAlias, "my-pile.csproj")));
-        Assert.True(File.Exists(Path.Combine(outAlias, ".gitignore")));
+        // The names of the folders work too, and what only the repository needs stays behind.
+        var (pile, said) = await NewAsync("my-pile", "--example", "PhysicsPile");
+        Assert.Equal("physics-pile", (string)said["example"]!);
+        Assert.Null(said["template"]);
+        Assert.True(File.Exists(Path.Combine(pile, "my-pile.csproj")));
+        Assert.True(File.Exists(Path.Combine(pile, ".gitignore")));
+        Assert.False(File.Exists(Path.Combine(pile, "PhysicsPile.csproj")));
+        Assert.False(Directory.Exists(Path.Combine(pile, "Golden")));
 
-        var outTpl3d = Path.Combine(_tempRoot, "my-tpl3d");
-        var (codeTpl3d, jsonTpl3d, _) = await ExecAsync(["new", outTpl3d, "--template", "Template3D"]);
-        Assert.Equal(0, codeTpl3d);
-        Assert.Equal("3d", JsonNode.Parse(jsonTpl3d)!["template"]!.GetValue<string>());
+        Assert.Equal(2, (await ExecAsync(["new", dir3d])).Code);
+    }
 
-        // Rejects non-empty dir and unknown template with suggestion.
-        Assert.Equal(2, (await ExecAsync(["new", out3d])).Code);
-        var (badTplCode, badTplOut, _) = await ExecAsync(["new", Path.Combine(_tempRoot, "x"), "--template", "showcas"]);
-        Assert.Equal(2, badTplCode);
-        Assert.Contains("showcase", badTplOut);
+    [Theory]
+    [InlineData("Unknown example \\\"physics-pil\\\"; use physics-pile.", "--example", "physics-pil")]
+    [InlineData("\\\"physics-pile\\\" is an example; use --example physics-pile.", "--template", "physics-pile")]
+    [InlineData("\\\"3d\\\" is a template; use --template 3d.", "--example", "3d")]
+    [InlineData("Use --template or --example, not both.", "--template", "3d", "--example", "physics-pile")]
+    public async Task NewSaysWhatToUseInstead(string expected, params string[] from)
+    {
+        var (code, said, _) = await ExecAsync(["new", Path.Combine(_tempRoot, "x"), .. from]);
+        Assert.Equal(2, code);
+        Assert.Contains(expected, said, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(Path.Combine(_tempRoot, "x")));
     }
 
     [Fact]

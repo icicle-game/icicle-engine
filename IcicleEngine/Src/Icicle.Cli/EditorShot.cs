@@ -150,8 +150,7 @@ public static class EditorShot
         Directory.CreateDirectory(scratchRoot);
 
         var cliOpts = options.CliOptions;
-        var templateRoots = cliOpts?.TemplateRoots ?? CliProjectSession.DefaultTemplateRoots(cliOpts?.RepoRoot);
-        var templates = CliProjectSession.StartTemplates(templateRoots);
+        var offeredRoot = CliProjectSession.OfferedRoot(cliOpts?.RepoRoot);
         var locales = options.Locales is { Count: > 0 } l ? l : [EditorLocales.EnUs];
         var runs = ExpandRuns(options);
         var results = new List<EditorShotResult>();
@@ -207,7 +206,7 @@ public static class EditorShot
                                 Locale: locale,
                                 Project: projectRoot,
                                 Hierarchy: CliProjectSession.ReadOnlyHierarchyStore(projectRoot),
-                                Projects: new CliProjectSession(host, templateRoots, templates, allowReveal: false, cliOptions: cliOpts),
+                                Projects: new CliProjectSession(host, offeredRoot, allowReveal: false, cliOptions: cliOpts),
                                 CodeDir: host.Project?.Manifest.CodeDir)),
                         NativeWindow = new NativeWindowBridge
                         {
@@ -899,7 +898,7 @@ public static class EditorShot
     private static bool EndsWithId(JsonObject node, string suffix) =>
         JsonSchemaValidator.TryGetString(node["id"], out var id) && id.EndsWith(suffix, StringComparison.Ordinal);
 
-    /// <summary>Creates a self-contained C# 3D demo project inside <paramref name="dir"/> without touching <c>examples/</c> or <c>templates/</c>.</summary>
+    /// <summary>Creates a self-contained C# 3D demo project inside <paramref name="dir"/> without touching <c>Examples/</c> or <c>Templates/</c>.</summary>
     internal static string WriteSelfContainedDemoProject(string dir)
     {
         Directory.CreateDirectory(Path.Combine(dir, "src"));

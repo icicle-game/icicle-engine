@@ -1,9 +1,8 @@
-using System;
 using System.Numerics;
 using Icicle.Core;
 using Icicle.Render.Extract;
 
-/// <summary>Turns its Entity about the world Y axis at <c>speed</c> radians per second.</summary>
+/// <summary>Turns its Entity about the Y axis, in radians per second.</summary>
 [IcicleComponent("game.Spin")]
 public partial struct SpinComponent
 {
@@ -12,42 +11,27 @@ public partial struct SpinComponent
 
 public static class Game
 {
-    /// <summary>Turns its Entity about the world Y axis at <c>speed</c> radians per second.</summary>
-    public static ComponentDefinition<SpinComponent> Spin => SpinComponent.Definition;
-
     private static readonly SystemDefinition SpinSystem = SystemDefinition.Define(
         "game.spin",
         on: CoreSchedules.Update,
         paramsMap: new()
         {
-            ["q"] = SystemParam.Query([QueryTerm.Read(Spin), QueryTerm.Write(CoreComponents.Transform)]),
             ["time"] = SystemParam.Res(CoreResources.Time),
+            ["spinning"] = SystemParam.Query([QueryTerm.Read(SpinComponent.Definition), QueryTerm.Write(CoreComponents.Transform)]),
         },
         run: static ctx =>
         {
             var dt = ctx.Resource<TimeData>("time").Dt;
-            ctx.Query("q").ForEachChunk((chunk, from, to) =>
+            ctx.Query("spinning").ForEach((_, row) =>
             {
-                if (!chunk.TryGetColumn(Spin, out var spinCol) ||
-                    !chunk.TryGetColumn(CoreComponents.Transform, out var txCol))
-                {
-                    return;
-                }
-                var spins = spinCol.AsSpan<SpinComponent>();
-                for (var i = from; i < to; i++)
-                {
-                    var tx = txCol.Get<TransformData>(i);
-                    var delta = Quaternion.CreateFromAxisAngle(Vector3.UnitY, spins[i].Speed * dt);
-                    var cur = new Quaternion(tx.Rotation.X, tx.Rotation.Y, tx.Rotation.Z, tx.Rotation.W);
-                    var next = Quaternion.Normalize(delta * cur);
-                    txCol.Set(i, tx with { Rotation = new Vector4(next.X, next.Y, next.Z, next.W) });
-                }
+                var at = row.Get(CoreComponents.Transform);
+                var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitY, row.Get(SpinComponent.Definition).Speed * dt);
+                row.Set(CoreComponents.Transform, at with { Rotation = Quaternion.Normalize(turn * at.Rotation.AsQuaternion()).AsVector4() });
             });
         });
 
-    /// <summary>The Game: renders with the Forward+ and 2D paths and spins.</summary>
     public static IPlugin CreatePlugin() => new PluginDefinition(
         "game",
         requires: [RenderPlugin.Plugin, RenderPlugins.Default],
-        register: [Spin, SpinSystem]);
+        register: [SpinComponent.Definition, SpinSystem]);
 }

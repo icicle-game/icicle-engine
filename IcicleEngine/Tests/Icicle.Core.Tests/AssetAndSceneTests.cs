@@ -544,7 +544,8 @@ public sealed class AssetAndSceneTests
             dir = dir.Parent;
         Assert.NotNull(dir);
 
-        var manifests = Directory.EnumerateFiles(Path.Combine(dir!.FullName, "Templates"), "project.icicle", SearchOption.AllDirectories).ToArray();
+        var manifests = new[] { "Templates", "Examples" }
+            .SelectMany(top => Directory.EnumerateFiles(Path.Combine(dir!.FullName, top), "project.icicle", SearchOption.AllDirectories)).ToArray();
         Assert.True(manifests.Length >= 8);
         foreach (var file in manifests)
         {

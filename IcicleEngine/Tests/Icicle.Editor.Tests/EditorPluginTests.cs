@@ -1385,7 +1385,7 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
 
     private sealed class FakeProjectSession : IProjectSession
     {
-        public IReadOnlyList<ProjectTemplate> Templates { get; } = [new("3d", IconName.Mesh), new("2d", IconName.Sprite)];
+        public IReadOnlyList<OfferedProject> Offered { get; } = [new("3d", IconName.Mesh), new("2d", IconName.Sprite)];
         public string Home => "/fake";
 
         public Func<string, OpenedProject> Opened { get; init; } = static dir => new OpenedProject(dir);

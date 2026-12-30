@@ -1,0 +1,46 @@
+id = "em1s2c3n4e"
+format = "icicle.scene@1"
+
+[components]
+"icicle.Camera" = 1
+"icicle.DirectionalLight" = 1
+"icicle.PostProcess" = 1
+"icicle.Projection" = 1
+"icicle.SkyEnvironment" = 1
+"icicle.Transform" = 1
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Projection"]
+fovY = 0.9
+near = 0.1
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.5, 5.0]
+rotation = [-0.034899, 0.0, 0.0, 0.999391]
+
+[[entities]]
+id = "sun"
+
+[entities.components."icicle.DirectionalLight"]
+color = [1.0, 0.95, 0.87]
+intensity = 3.2
+shadowDistance = 60.0
+
+[entities.components."icicle.Transform"]
+rotation = [-0.384577, -0.297421, -0.13242, 0.863774]
+
+[[entities]]
+id = "sky"
+
+[entities.components."icicle.PostProcess"]
+aoEnabled = 1
+
+[entities.components."icicle.SkyEnvironment"]
+zenithColor = [0.17, 0.36, 0.68]
+horizonColor = [0.62, 0.74, 0.86]
+groundColor = [0.3, 0.31, 0.33]

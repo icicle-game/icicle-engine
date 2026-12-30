@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Icicle.Core;
+using Icicle.Editor;
 using Icicle.Editor.I18n;
 using Icicle.Gpu;
 using Icicle.Host.Native;
@@ -67,35 +68,30 @@ public static partial class Launch
     ];
 
     /// <summary>The Project Templates <c>new</c> and the Start Screen offer, in display order, each with its icon.</summary>
-    public static IReadOnlyList<Icicle.Editor.ProjectTemplate> ProjectTemplates { get; } =
+    public static IReadOnlyList<OfferedProject> Templates { get; } =
     [
+        new("empty", IconName.Scene),
         new("3d", IconName.Mesh),
         new("2d", IconName.Sprite),
-        new("virtual-geometry", IconName.Model),
-        new("realtime-gi", IconName.LightDirectional),
-        new("particles", IconName.Vfx),
-        new("glass-and-shadows", IconName.LightSpot),
-        new("pbr-env-probes", IconName.Material),
-        new("showcase", IconName.Scene),
-        new("crowd", IconName.Avatar),
-        new("orrery", IconName.Orbit),
-        new("swarm", IconName.ForceField),
-        new("physics-pile", IconName.RigidBody),
-        new("hello", IconName.Game),
-        new("ui-upscale", IconName.Viewport),
-        new("world-streaming", IconName.Scene),
-        new("character-rig", IconName.Skeleton),
-        new("lantern-trail", IconName.Scene),
-        new("cliff-gate", IconName.Scene),
-        new("night-watch", IconName.Avatar),
-        new("dawn-cloister", IconName.LightDirectional),
-        new("tidal-station", IconName.Scene),
-        new("stress-ecs-geometry", IconName.Model),
-        new("stress-particles", IconName.Vfx),
-        new("stress-physics", IconName.RigidBody),
-        new("stress-sprites", IconName.Sprite),
-        new("stress-gi-lighting", IconName.LightDirectional),
-        new("stress-ui-animation", IconName.Avatar),
+        new("first-person", IconName.Camera),
+        new("third-person", IconName.Avatar),
+        new("platformer", IconName.Grid),
+    ];
+
+    /// <summary>The Examples they offer.</summary>
+    public static IReadOnlyList<OfferedProject> Examples { get; } =
+    [
+        new("tidal-station", IconName.Scene, IsExample: true),
+        new("dawn-cloister", IconName.LightDirectional, IsExample: true),
+        new("night-watch", IconName.Avatar, IsExample: true),
+        new("lantern-trail", IconName.Game, IsExample: true),
+        new("cliff-gate", IconName.Model, IsExample: true),
+        new("crowd", IconName.Skeleton, IsExample: true),
+        new("physics-pile", IconName.RigidBody, IsExample: true),
+        new("orrery", IconName.Orbit, IsExample: true),
+        new("swarm", IconName.ForceField, IsExample: true),
+        new("feature-gallery", IconName.ViewGrid, IsExample: true),
+        new("benchmark", IconName.Profiler, IsExample: true),
     ];
 
     public static IReadOnlyList<FlagSpec> HttpFlags { get; } =
@@ -236,7 +232,8 @@ public static partial class Launch
 
     public static IReadOnlyList<FlagSpec> NewFlags { get; } =
     [
-        new("template", $"{CliFlagParser.OrList(ProjectTemplates.Select(t => t.Slug).ToArray())}; 3d by default", "<name>"),
+        new("template", $"The Project Template to start from: {CliFlagParser.OrList(Templates.Select(t => t.Slug).ToArray())}; 3d by default", "<name>"),
+        new("example", $"The Example to copy instead: {CliFlagParser.OrList(Examples.Select(e => e.Slug).ToArray())}", "<name>"),
     ];
 
     public static IReadOnlyList<FlagSpec> ThemeFlags { get; } =
@@ -252,7 +249,7 @@ public static partial class Launch
     [
         .. LaunchFlags.Start,
         new("suite", "Micro-benchmark id, category prefix (e.g. ecs, physics, importer, ui, text), or all", "<name|all>", Multiple: true),
-        new("templates", "Stress Project Template slug (comma-separated) or all", "<slug|all>", Multiple: true),
+        new("stress", "Loads of the Benchmark Example, comma-separated, or all", "<name|all>", Multiple: true),
         new("tier", "Pressure tier: smoke, heavy or extreme; smoke by default", "smoke|heavy|extreme"),
         new("warmup", "Warmup iterations or frames before measurement", "<n>"),
         new("iterations", "Measured iterations for micro-benchmarks", "<n>"),
@@ -260,7 +257,7 @@ public static partial class Launch
         new("dt", "Seconds per Step for Project benchmarks; 1/60 by default", "<seconds>"),
         new("pass-timing", "Enables per-pass GPU timestamp queries when supported", IsBoolean: true),
         new("gpu-sync", "Waits for submitted GPU work after each measured Step", IsBoolean: true),
-        new("list", "Lists available micro-benchmarks and stress Project Templates as JSON", IsBoolean: true),
+        new("list", "Lists the micro-benchmarks and the loads of the Benchmark Example as JSON", IsBoolean: true),
         new("out", "Writes the JSON benchmark report to a file", "<file>"),
         new("markdown", "Writes a Markdown summary report to a file", "<file>"),
         new("compare", "Compares results against a previously saved JSON benchmark report", "<baseline.json>"),

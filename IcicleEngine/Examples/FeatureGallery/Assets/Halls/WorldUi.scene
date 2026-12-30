@@ -1,0 +1,150 @@
+id = "fg7w1v2w3x"
+format = "icicle.scene@1"
+
+[components]
+"gallery.Circle" = 1
+"gallery.Hall" = 1
+"gallery.Panel" = 1
+"icicle.Camera" = 1
+"icicle.DirectionalLight" = 1
+"icicle.MeshRenderer" = 1
+"icicle.Projection" = 1
+"icicle.SkyEnvironment" = 1
+"icicle.Transform" = 1
+
+[resourceVersions]
+"icicle.GlobalIllumination" = 1
+"icicle.WorldStreamingConfig" = 1
+
+[resources."icicle.GlobalIllumination"]
+enabled = false
+
+[resources."icicle.WorldStreamingConfig"]
+enabled = false
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.1, 0.13, 0.2, 1.0]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.72
+near = 0.1
+far = 80.0
+
+[entities.components."icicle.Transform"]
+translation = [1.1, 1.9, 4.6]
+rotation = [-0.057453, 0.116896, 0.006774, 0.991458]
+
+[[entities]]
+id = "ui-camera"
+
+[entities.components."icicle.Camera"]
+target = "image"
+image = 0
+width = 512
+height = 320
+path = "icicle.ui"
+clearColor = [0.0, 0.0, 0.0, 0.0]
+
+[entities.components."icicle.Projection"]
+kind = "orthographic"
+near = -1.0
+far = 1.0
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "sun"
+
+[entities.components."icicle.DirectionalLight"]
+color = [1.0, 0.95, 0.87]
+intensity = 2.8
+castShadows = 1
+shadowDistance = 30.0
+
+[entities.components."icicle.Transform"]
+rotation = [-0.397154, 0.277371, 0.127274, 0.865526]
+
+[[entities]]
+id = "sky"
+
+[entities.components."icicle.SkyEnvironment"]
+mode = "procedural"
+zenithColor = [0.07, 0.11, 0.22]
+horizonColor = [0.26, 0.33, 0.47]
+groundColor = [0.1, 0.09, 0.1]
+ambientIntensity = 1.1
+
+[[entities]]
+id = "floor"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fg7m1d2e3p#mesh/Box"
+material = "icicle.material:fg7m1d2e5r"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.1, 0.0]
+scale = [14.0, 0.2, 14.0]
+
+[[entities]]
+id = "screen"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fg7m1d2e3p#mesh/Screen"
+material = "icicle.material:fg7m1d2e4q"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.4, 0.0]
+scale = [2.72, 1.7, 1.0]
+
+[entities.components."gallery.Panel"]
+width = 1.0
+height = 1.0
+
+[[entities]]
+id = "frame"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fg7m1d2e3p#mesh/Box"
+material = "icicle.material:fg7m1d2e6s"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.4, -0.06]
+scale = [2.88, 1.86, 0.1]
+
+[[entities]]
+id = "foot"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fg7m1d2e3p#mesh/Box"
+material = "icicle.material:fg7m1d2e6s"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.25, -0.06]
+scale = [0.18, 0.5, 0.1]
+
+[[entities]]
+id = "block"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fg7m1d2e3p#mesh/Box"
+material = "icicle.material:fg7m1d2e7t"
+
+[entities.components."icicle.Transform"]
+translation = [2.1, 0.85, 0.0]
+scale = [0.42, 0.42, 0.42]
+
+[entities.components."gallery.Circle"]
+radius = 2.1
+speed = 0.75
+
+[[entities]]
+id = "hall"
+
+[entities.components."gallery.Hall"]
+order = 8
+title = "UI in the world: a screen to click on, behind and before things"

@@ -22,7 +22,7 @@ namespace Icicle.Cli;
 public sealed class CliProjectSession : IProjectSession
 {
     private readonly NativeAppHost _host;
-    private readonly IReadOnlyList<string> _roots;
+    private readonly string? _offeredRoot;
     private readonly bool _allowReveal;
     private readonly ISystemFiles _systemFiles;
     private readonly CliAppOptions? _cliOptions;
@@ -30,16 +30,15 @@ public sealed class CliProjectSession : IProjectSession
 
     public CliProjectSession(
         NativeAppHost host,
-        IReadOnlyList<string> templateRoots,
-        IReadOnlyList<ProjectTemplate> templates,
+        string? offeredRoot,
         string? home = null,
         bool allowReveal = true,
         ISystemFiles? systemFiles = null,
         CliAppOptions? cliOptions = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
-        _roots = templateRoots ?? throw new ArgumentNullException(nameof(templateRoots));
-        Templates = templates ?? throw new ArgumentNullException(nameof(templates));
+        _offeredRoot = offeredRoot;
+        Offered = OfferedUnder(offeredRoot);
         Home = string.IsNullOrEmpty(home)
             ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
             : home;
@@ -48,43 +47,47 @@ public sealed class CliProjectSession : IProjectSession
         _cliOptions = cliOptions;
     }
 
-    public IReadOnlyList<ProjectTemplate> Templates { get; }
+    public IReadOnlyList<OfferedProject> Offered { get; }
     public string Home { get; }
     public bool SupportsPublish => true;
     public bool SupportsPatch => true;
     public bool SupportsRevealPath => _allowReveal;
 
-    /// <summary>Returns the default shipped template roots (<c>Templates/</c>) from the repo checkout or beside the executable.</summary>
-    public static IReadOnlyList<string> DefaultTemplateRoots(
+    /// <summary>The directory with <c>Templates/</c> and <c>Examples/</c>: the checkout, or the one of the executable.</summary>
+    public static string? OfferedRoot(
         string? repoRootOverride = null,
         string? baseDirectory = null,
         bool probeRepoRoot = true)
     {
-        var root = repoRootOverride ?? (probeRepoRoot ? Publish.FindRepoRoot() : null);
-        if (root is not null)
-        {
-            return
-            [
-                Path.Combine(root, "Templates"),
-            ];
-        }
+        if ((repoRootOverride ?? (probeRepoRoot ? Publish.FindRepoRoot() : null)) is { } root) return root;
         var dir = baseDirectory ?? AppContext.BaseDirectory;
-        if (!string.IsNullOrEmpty(dir))
-        {
-            var bundled = Path.Combine(dir, "Templates");
-            if (Directory.Exists(bundled))
-                return [bundled];
-        }
-        return [];
+        return Directory.Exists(Path.Combine(dir, "Templates")) ? dir : null;
     }
 
-    /// <summary>Filters <see cref="Launch.ProjectTemplates"/> to templates actually discovered under <paramref name="roots"/>, preserving display order.</summary>
-    public static IReadOnlyList<ProjectTemplate> StartTemplates(IReadOnlyList<string> roots)
+    /// <summary>The <see cref="Launch.Templates"/> and <see cref="Launch.Examples"/> that are there under <paramref name="root"/>.</summary>
+    public static IReadOnlyList<OfferedProject> OfferedUnder(string? root)
     {
-        ArgumentNullException.ThrowIfNull(roots);
-        var discovered = ProjectTemplateCopier.ListProjectTemplates(roots);
-        return Launch.ProjectTemplates.Where(t => discovered.Contains(t.Slug, StringComparer.Ordinal)).ToArray();
+        if (root is null) return [];
+        IEnumerable<OfferedProject> There(IReadOnlyList<OfferedProject> listed)
+        {
+            var found = ProjectTemplateCopier.ListProjectTemplates(FolderOf(root, listed[0].IsExample));
+            return listed.Where(p => found.Contains(p.Slug, StringComparer.Ordinal));
+        }
+        return [.. There(Launch.Templates), .. There(Launch.Examples)];
     }
+
+    /// <summary>The one offered under <paramref name="root"/> by this slug, or by the name of its folder.</summary>
+    public static OfferedProject? FindOffered(string? root, string name, bool example)
+    {
+        var slug = root is null ? null : ProjectTemplateCopier.ResolveTemplateSlug([FolderOf(root, example)], name);
+        return OfferedUnder(root).FirstOrDefault(p => p.IsExample == example && p.Slug == slug);
+    }
+
+    /// <summary>Copies <paramref name="from"/> under <paramref name="root"/> into the new Project <paramref name="target"/>.</summary>
+    public static Task<CopyProjectTemplateResult> CopyOfferedAsync(string root, OfferedProject from, string target, CancellationToken cancellationToken = default) =>
+        ProjectTemplateCopier.CopyProjectTemplateAsync(FolderOf(root, from.IsExample), from.Slug, target, cancellationToken);
+
+    private static string FolderOf(string root, bool example) => Path.Combine(root, example ? "Examples" : "Templates");
 
     /// <summary>Binds a project's per-project Editor files under <c>&lt;root&gt;/.icicle/editor/</c>.</summary>
     public static EditorOpenedProject ProjectFiles(string root, string? codeDir = null)
@@ -142,15 +145,12 @@ public sealed class CliProjectSession : IProjectSession
     {
         ArgumentNullException.ThrowIfNull(project);
         var target = Path.Combine(Expand(project.Location), project.Name);
-        var copied = await ProjectTemplateCopier.CopyProjectTemplateAsync(_roots, project.Template, target).ConfigureAwait(false);
-        if (copied.IsOk)
-            return copied.Directory;
-        if (copied.FailureReason == CopyProjectTemplateFailureReason.NotEmpty)
-            return null;
+        if (_offeredRoot is not null && Offered.Contains(project.From))
+            return (await CopyOfferedAsync(_offeredRoot, project.From, target).ConfigureAwait(false)).Directory;
         throw new IcicleError(
             IcicleErrorCodes.InvalidInput,
-            $"Unknown template \"{project.Template}\".",
-            data: new JsonObject { ["candidates"] = JsonUtil.StringArray(copied.Available) });
+            $"Unknown {project.From.Kind} \"{project.From.Slug}\".",
+            data: new JsonObject { ["candidates"] = JsonUtil.StringArray(Offered.Where(p => p.IsExample == project.From.IsExample).Select(static p => p.Slug)) });
     }
 
     public Task CloseAsync() => _host.CloseProjectAsync();

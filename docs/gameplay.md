@@ -1,11 +1,11 @@
-# 可玩模板与发布验证
+# 可玩示例与发布验证
 
 以下命令从仓库根目录运行。需要 .NET 11 SDK 和 [README](../README.md) 中的原生库。示例使用 Bash，`icicle` 指向本次 Release 构建的命令行程序。
 
 ```bash
 dotnet build IcicleEngine/IcicleEngine.slnx -c Release
 icicle=IcicleEngine/Src/Icicle.Cli/bin/Release/net11.0/icicle
-"$icicle" new Trail --template lantern-trail
+"$icicle" new Trail --example lantern-trail
 "$icicle" run Trail --script Trail/checks.run --adapter software
 "$icicle" desktop Trail --adapter software --record attempt.run
 "$icicle" run Trail --script attempt.run --executor single
@@ -14,7 +14,7 @@ icicle=IcicleEngine/Src/Icicle.Cli/bin/Release/net11.0/icicle
 
 ## 灯塔小径
 
-[LanternTrail](../IcicleEngine/Templates/LanternTrail) 是一个独立的两关收集游戏。每关点亮三盏灯，再走到最右侧的灯塔。主菜单、暂停和改键属于模板。输入动作、游戏时钟、存档、切关和回放由引擎提供。触摸屏可以直接点按钮和相邻格。
+[LanternTrail](../IcicleEngine/Examples/LanternTrail) 是一个独立的两关收集游戏。每关点亮三盏灯，再走到最右侧的灯塔。主菜单、暂停和改键属于示例。输入动作、游戏时钟、存档、切关和回放由引擎提供。触摸屏可以直接点按钮和相邻格。
 
 | 意图 | 键盘 | 手柄 |
 | --- | --- | --- |
@@ -28,20 +28,20 @@ icicle=IcicleEngine/Src/Icicle.Cli/bin/Release/net11.0/icicle
 | 重试 | R | Y |
 | 暂停或加载失败后回主菜单 | M | 左肩键 |
 
-`trail.status` 可读取模式、关卡、坐标和灯数。模板的 [checks.run](../IcicleEngine/Templates/LanternTrail/checks.run) 通过 `input.send` 发送真实格式的按键并检查九处状态。将新建项目中的第二关改成无法到达终点的布局，第一关仍能留在内存中。修复资源后可以重试。具体破坏与恢复步骤由 [模板测试](../IcicleEngine/Tests/Icicle.Cli.Tests/ExamplesAndTemplatesTests.cs) 在临时项目中执行。
+`trail.status` 可读取模式、关卡、坐标和灯数。示例的 [checks.run](../IcicleEngine/Examples/LanternTrail/checks.run) 通过 `input.send` 发送真实格式的按键并检查九处状态。将新建项目中的第二关改成无法到达终点的布局，第一关仍能留在内存中。修复资源后可以重试。具体破坏与恢复步骤由 [示例测试](../IcicleEngine/Tests/Icicle.Cli.Tests/ExamplesAndTemplatesTests.cs) 在临时项目中执行。
 
 在编辑器使用 Game 面板查看菜单与游玩画面。灯塔小径使用屏幕 UI，没有供独立三维视口显示的场景几何。Game 面板调整尺寸后，静态菜单在下一次绘制时也会按新尺寸重新布局。
 
 ## 山门
 
 ```bash
-"$icicle" new Pass --template cliff-gate
+"$icicle" new Pass --example cliff-gate
 "$icicle" run Pass --script Pass/checks.run --adapter software --out Shots \
   --shot 3:Start --shot 11:Open --shot 15:Raised --shot 19:Undo --shot 23:Reload
 "$icicle" editor Pass
 ```
 
-[CliffGate](../IcicleEngine/Templates/CliffGate) 使用两块踏板。按左键踩下左侧，再按两次右键，经中间空地踩下右侧。重复停在踏板上只计一次，离开后再次进入才加分。空格切换左侧山坡的笔刷效果。按 `cliff.status` 返回的分数、门状态和重建块数检查行为。示例脚本包含七处断言。相同软件 GPU 和构建下，撤销后的画面应与抬升前一致，重载后应回到初始状态。
+[CliffGate](../IcicleEngine/Examples/CliffGate) 使用两块踏板。按左键踩下左侧，再按两次右键，经中间空地踩下右侧。重复停在踏板上只计一次，离开后再次进入才加分。空格切换左侧山坡的笔刷效果。按 `cliff.status` 返回的分数、门状态和重建块数检查行为。示例脚本包含七处断言。相同软件 GPU 和构建下，撤销后的画面应与抬升前一致，重载后应回到初始状态。
 
 在编辑器选择 `Assets/Door.logic` 可调整阈值、连接、预览和撤销。游戏启用 `LogicPlugin.Instance` 并写入 `icicle.Logic.inside`。Update 按依赖顺序执行，随后从组件读取 `score` 和 `open`。规则只接受整数和布尔值，最多 256 个节点，拒绝循环和错误的输入类型。运算集合在 [LogicGraph.cs](../IcicleEngine/Src/Icicle.Core/LogicGraph.cs) 中定义。此版本没有循环、任意 C# 执行或通用脚本虚拟机。
 
@@ -52,12 +52,12 @@ icicle=IcicleEngine/Src/Icicle.Cli/bin/Release/net11.0/icicle
 ## 守夜人与状态树
 
 ```bash
-"$icicle" new Watch --template night-watch
+"$icicle" new Watch --example night-watch
 "$icicle" run Watch --script Watch/checks.run --adapter software
 "$icicle" desktop Watch
 ```
 
-[NightWatch](../IcicleEngine/Templates/NightWatch) 是一个潜行小游戏：用 WASD、方向键或左摇杆偷走宝物，带回绿色垫子。守卫的行为由 `Assets/Guard.statetree` 决定。示例脚本让玩家走进守卫的视线，再触发警报，检查十处状态。
+[NightWatch](../IcicleEngine/Examples/NightWatch) 是一个潜行小游戏：用 WASD、方向键或左摇杆偷走宝物，带回绿色垫子。守卫的行为由 `Assets/Guard.statetree` 决定。示例脚本让玩家走进守卫的视线，再触发警报，检查十处状态。
 
 状态树决定 Entity 现在有哪些 Component，System 负责做事。游戏的 `requires` 加上 `StateTreePlugin.Instance`，Entity 加上 `icicle.StateTree`，指向一个 `.statetree`。下面是节选：
 
@@ -123,7 +123,7 @@ row.Set(AnimationComponents.AnimationController, graph.WithParam(0, speed).WithP
 - **时间。** `App.Clock.Paused` 和 `Scale` 在下一次 Play Step 入口生效。暂停期间仍会运行 First、资源提交、允许 Edit 的派生系统和绘制。菜单按未缩放时钟刷新。恢复保留原有固定步余量，后台时间不会积累成补算。Driver 级暂停和 Redraw 维持各自的调试语义。
 - **切关。** 持有一个 `SceneTransition`，请求后在资源提交之后调用 `Update`，用无副作用的校验函数验收候选实体。加载进度为已发现的依赖数。`Cancel`、加载失败或校验失败继续保留原关卡。激活新关时释放原关卡实体和无其他引用的依赖。各关使用局部编号，原本的根实体仍是根，场景自带的父子关系照常生效。常驻相机、音频、设置和会话资源由游戏拥有。运行时新生的独立根实体需要由游戏负责清理。
 - **数据。** 每个 Project 的 `project.icicle` 必须有 `settings.storageId`，新项目由 `icicle new` 写入，缺少时用 `icicle ids --fix` 补写。各平台的存档只按此值定位，与窗口标题和发布名无关。发布更新时保留此值，独立游戏分配不同值。`PlayerStorage` 按档案划分进度与设置。`SaveStore<T>` 会阻止高版本降级覆盖、损坏覆盖和过期的并发替换。显式 `RestorePreviousAsync`、`ResetAsync` 和 `RemoveAsync` 各有不同效果。旧槽位迁移须指定来源，`ImportAsync` 仅导入空目标，保留原数据。多写入者保证见 [Save Slot](../GLOSSARY.md)。
-- **回放。** 对同一构建、项目内容、起始状态和宿主，按 Step 保存 dt、输入、种子和资源提交顺序，用 World Hash 定位第一次差异。外部服务、未记录的文件变化和图像像素不在确定性保证内。录制过滤界面消费的键与文本输入。分享之前检查项目路径、输入和游戏状态。模板的起始存档和设置会影响回放，复测时使用同一初始档案。
+- **回放。** 对同一构建、项目内容、起始状态和宿主，按 Step 保存 dt、输入、种子和资源提交顺序，用 World Hash 定位第一次差异。外部服务、未记录的文件变化和图像像素不在确定性保证内。录制过滤界面消费的键与文本输入。分享之前检查项目路径、输入和游戏状态。示例的起始存档和设置会影响回放，复测时使用同一初始档案。
 - **类库。** Project 的 `.csproj` 可以用 `<ProjectReference>` 引用自己的类库。`run`、`desktop`、`editor`、`bake` 和 `publish` 都把类库目录下的 `.cs` 文件与游戏一起编译，编辑类库也会触发代码重建。类库不能带 NuGet 包、`<Compile>`、`<Using>` 或自定义编译常量，遇到时报错并指明是哪个类库的哪一项。
 - **故障。** 切关错误可由游戏菜单重试。不可恢复的启动及帧错误显示短诊断码，宿主提供重启或退出路径，避免自动重试。调试时另查本机日志。桌面图形提示已在 Linux X11 流程验证，其他平台需独立核验。
 
@@ -140,12 +140,12 @@ row.Set(AnimationComponents.AnimationController, graph.WithParam(0, speed).WithP
 ## 晨雾回廊与画面效果
 
 ```bash
-"$icicle" new Cloister --template dawn-cloister
+"$icicle" new Cloister --example dawn-cloister
 "$icicle" run Cloister --script Cloister/checks.run --adapter software
 "$icicle" desktop Cloister --adapter hardware
 ```
 
-[DawnCloister](../IcicleEngine/Templates/DawnCloister) 用一座晨雾里的回廊展示画面效果。左右键或 `1` 到 `6` 换视点，空格关掉全部效果做对比。效果都写在 `Assets/Scenes/Cloister.scene` 里，在编辑器里选中对应的 Entity 就能改。代码只负责换视点、转动星盘和登记命令行的名字。
+[DawnCloister](../IcicleEngine/Examples/DawnCloister) 用一座晨雾里的回廊展示画面效果。左右键或 `1` 到 `6` 换视点，空格关掉全部效果做对比。效果都写在 `Assets/Scenes/Cloister.scene` 里，在编辑器里选中对应的 Entity 就能改。代码只负责换视点、转动星盘和登记命令行的名字。
 
 | 视点 | 效果 | 在哪里设置 |
 | --- | --- | --- |

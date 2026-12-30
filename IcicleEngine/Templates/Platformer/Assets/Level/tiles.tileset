@@ -1,0 +1,9 @@
+id = "pf3t4s5e6t"
+format = "icicle.tileset@1"
+texture = "icicle.texture:pf2t3e4s5a"
+tiles = [
+  { id = 1, rect = [0.01389, 0.05556, 0.22222, 0.88889], solid = true },
+  { id = 2, rect = [0.26389, 0.05556, 0.22222, 0.88889], solid = true },
+  { id = 3, rect = [0.51389, 0.05556, 0.22222, 0.88889], solid = true },
+  { id = 4, rect = [0.76389, 0.05556, 0.22222, 0.88889], solid = false },
+]

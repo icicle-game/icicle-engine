@@ -54,43 +54,46 @@ dotnet build IcicleEngine/IcicleEngine.slnx -c Release
 ICICLE_CHECK_BOUNDARIES=1 dotnet test IcicleEngine/IcicleEngine.slnx -v minimal
 ```
 
-### Playable Projects
+### Examples
 
-The [gameplay guide](docs/gameplay.md) covers the playable templates, save recovery, deterministic recording/replay, new asset formats, and native mobile project exports. Every playable template ships with a deterministic `checks.run`.
+Examples are finished projects that show what the engine does. Copy one with `new <dir> --example <name>` and change it. The [gameplay guide](docs/gameplay.md) covers the playable ones, save recovery, deterministic recording/replay, new asset formats, and native mobile project exports. Every example ships with a deterministic `checks.run`.
 
 ```bash
 # Tidal Station: first-person coastal hydroelectric plant with baked GI & temporal AA (press T for the 96-second tour)
-dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- new Station --template tidal-station
+dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- new Station --example tidal-station
 dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Station --adapter hardware
 
 # Lantern Trail: two-level collection game with input recording & parallel replay
-dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Trail --template lantern-trail
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Trail --example lantern-trail
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop Trail --record attempt.run
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Trail --script attempt.run --executor parallel --threads 2
 
 # Cliff Gate: terrain editing, pressure plates, and typed logic graph rules
-dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Pass --template cliff-gate
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Pass --example cliff-gate
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Pass --script Pass/checks.run --shot 11:Open --shot 15:Raised --shot 19:Undo
 
 # Night Watch: a guard whose rounds, chases, and searches are decided by a State Tree
-dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Watch --template night-watch
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Watch --example night-watch
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop Watch
 
 # Dawn Cloister: volumetric fog, page-based shadows, screen-space light, decals, and layered materials in one scene
-dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- new Cloister --template dawn-cloister
+dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- new Cloister --example dawn-cloister
 dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Cloister --adapter hardware
 ```
 
-- **[Tidal Station](IcicleEngine/Templates/TidalStation/README.md)**: explore the causeway, turbine hall, spillway, and control room in first person (`WASD` to move, `T` for the 96-second tour, `Esc`/`F1` for live graphics settings).
+- **[Tidal Station](IcicleEngine/Examples/TidalStation/README.md)**: explore the causeway, turbine hall, spillway, and control room in first person (`WASD` to move, `T` for the 96-second tour, `Esc`/`F1` for live graphics settings).
 - **Lantern Trail**: use arrow keys or a gamepad to collect lights and reach the lighthouse.
 - **Cliff Gate**: open the gate after two visits to the pressure plates (`Left`/`Right` to move, `Space` to toggle a terrain edit).
 - **Night Watch**: steal the relic and bring it back to the green mat without being caught (`WASD`, arrow keys, or a gamepad stick). Select the guard in the Editor while playing to see which states are active and why they changed.
 - **Dawn Cloister**: six views, each about one group of effects (`Left`/`Right` or `1` to `6`). `Space` turns all of them off to compare, and `` ` `` opens the Dev Console to change them one by one.
+- **Feature Gallery** (`feature-gallery`): eight halls, each about one feature: real-time GI, virtual geometry, particles, reflections, toon shading, animation, world streaming, and UI in the world.
+- **Benchmark** (`benchmark`): six stress loads in four tiers. `Left`/`Right` changes the load, `Up`/`Down` the tier.
+- **Crowd**, **Physics Pile**, **Orrery**, **Swarm**: thousands of animated characters, rigid bodies, nested entities, and sprites.
 
 ### Create, Run, Edit, Benchmark, and Publish a Project
 
 ```bash
-# Create a new 3D project from one of the 27 built-in templates
+# Create a new project from a template: empty, 3d, 2d, first-person, third-person, or platformer
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- new my-game --template 3d
 
 # Open the self-hosted GPU Editor (omit dir for the Start Screen)
@@ -106,11 +109,11 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- editor-shot my-game --out sh
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop my-game
 
 # Run a headless deterministic script with GPU screenshots
-dotnet run --project IcicleEngine/Src/Icicle.Cli -- run IcicleEngine/Templates/Showcase --script IcicleEngine/Templates/Showcase/checks.run
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- run IcicleEngine/Examples/FeatureGallery --script IcicleEngine/Examples/FeatureGallery/checks.run
 
-# Run zero-dependency stress micro-benchmarks (22 cases) or extreme Project Templates (smoke|heavy|extreme)
+# Run zero-dependency micro-benchmarks (22 cases) or the loads of the Benchmark example (smoke|heavy|extreme)
 dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- bench --suite all --tier extreme --markdown bench-micro.md
-dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- bench --templates all --tier extreme --adapter hardware --pass-timing --markdown bench-gpu.md
+dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- bench --stress all --tier extreme --adapter hardware --pass-timing --markdown bench-gpu.md
 
 # Publish standalone Desktop (NativeAOT or Split), full-AOT Web, or export native Android / iOS projects
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --target desktop --profile aot
@@ -172,7 +175,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 ## Documentation
 
 - [GLOSSARY.md](GLOSSARY.md) — Canonical engine terminology
-- [docs/gameplay.md](docs/gameplay.md) — Playable templates, gameplay contracts, and desktop/web/mobile verification
+- [docs/gameplay.md](docs/gameplay.md) — Playable examples, gameplay contracts, and desktop/web/mobile verification
 - [docs/conventions.md](docs/conventions.md) — Coding conventions and architecture boundaries
 - [docs/benchmarks/baseline-2026-12-05.md](docs/benchmarks/baseline-2026-12-05.md) & [docs/benchmarks/optimization-2026-12-05.md](docs/benchmarks/optimization-2026-12-05.md) — Stress benchmark baselines & optimization comparisons
 - Architecture decisions: [0076 — .NET 11 Dual-Target Migration](docs/adr/0076-dotnet11-dual-target-migration.md), [0077 — Idiomatic .NET 11 Modernization](docs/adr/0077-idiomatic-dotnet11-modernization.md), [0078 — Jolt Physics Dual-Target Backend](docs/adr/0078-jolt-physics-dual-target-backend.md)

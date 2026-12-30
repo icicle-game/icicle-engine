@@ -4,6 +4,7 @@ using Icicle.Core.Protocol;
 using Icicle.Editor;
 using Icicle.Editor.I18n;
 using Icicle.Host.Native;
+using Icicle.UI.Icons;
 using Xunit.Abstractions;
 
 namespace Icicle.Cli.Tests;
@@ -71,7 +72,7 @@ public sealed class EditorCliTests : IDisposable
             WatchCode = false,
             RequestFrame = static _ => { },
         });
-        var session = new CliProjectSession(host, [], [], home: _tempRoot, allowReveal: false);
+        var session = new CliProjectSession(host, null, home: _tempRoot, allowReveal: false);
 
         var exists = await session.ExistsAsync([projectDir, Path.Combine(_tempRoot, "missing")]);
         Assert.Equal([true, false], exists);
@@ -80,7 +81,7 @@ public sealed class EditorCliTests : IDisposable
         Assert.Contains(projectDir, browse.Folders);
 
         var err = await Assert.ThrowsAsync<IcicleError>(() =>
-            session.CreateAsync(new NewProject("no-such-template", "demo", _tempRoot)));
+            session.CreateAsync(new NewProject(new("no-such-template", IconName.Mesh), "demo", _tempRoot)));
         Assert.Equal(IcicleErrorCodes.InvalidInput, err.Code);
     }
 
@@ -116,7 +117,7 @@ public sealed class EditorCliTests : IDisposable
             RequestFrame = static _ => { },
         });
         await host.OpenProjectAsync(projectDir);
-        var session = new CliProjectSession(host, [], [], home: _tempRoot, allowReveal: false, cliOptions: cliOpts);
+        var session = new CliProjectSession(host, null, home: _tempRoot, allowReveal: false, cliOptions: cliOpts);
 
         var outDir = Path.Combine(_tempRoot, "pub-out");
         var res = await session.PublishAsync(new PublishProjectRequest(
@@ -167,34 +168,43 @@ public sealed class EditorCliTests : IDisposable
     }
 
     [Fact]
-    public void EveryOfferedProjectTemplateShipsWithNameAndHintInEveryPublishedLocale()
+    public void EveryTemplateAndExampleInTheCheckoutIsOfferedWithNameAndHintInEveryPublishedLocale()
     {
-        var shipped = Icicle.IO.ProjectTemplateCopier.ListProjectTemplates(Path.Combine(Publish.FindRepoRoot(AppContext.BaseDirectory)!, "Templates"));
-        Assert.NotEmpty(Launch.ProjectTemplates);
-        foreach (var template in Launch.ProjectTemplates)
+        var root = Publish.FindRepoRoot(AppContext.BaseDirectory)!;
+        var offered = CliProjectSession.OfferedUnder(root);
+        foreach (var (folder, listed) in new[] { ("Templates", Launch.Templates), ("Examples", Launch.Examples) })
         {
-            Assert.Contains(template.Slug, shipped);
+            Assert.NotEmpty(listed);
+            Assert.Equal(
+                Icicle.IO.ProjectTemplateCopier.ListProjectTemplates(Path.Combine(root, folder)),
+                listed.Select(static p => p.Slug).Order(StringComparer.Ordinal));
+            Assert.All(listed, project => Assert.Contains(project, offered));
+        }
+        foreach (var project in offered)
+        {
             foreach (var messages in new[] { MessageCatalog.EnUs, MessageCatalog.ZhCn })
             {
-                Assert.False(string.IsNullOrWhiteSpace(template.Name(messages)), template.Slug);
-                Assert.False(string.IsNullOrWhiteSpace(template.Hint(messages)), template.Slug);
+                Assert.False(string.IsNullOrWhiteSpace(project.Name(messages)), project.Slug);
+                Assert.False(string.IsNullOrWhiteSpace(project.Hint(messages)), project.Slug);
             }
         }
     }
 
     [Fact]
-    public async Task DefaultTemplateRootsDiscoversBundledTemplatesOutsideRepoAndCreatesProject()
+    public async Task TemplatesAndExamplesBesideTheExecutableAreOfferedWithoutARepository()
     {
-        var fakeBundle = Path.Combine(_tempRoot, "standalone-bundle");
-        var bundledTpl = Path.Combine(fakeBundle, "Templates");
-        var templateDir = Path.Combine(bundledTpl, "3d");
-        Directory.CreateDirectory(templateDir);
-        await File.WriteAllTextAsync(Path.Combine(templateDir, "project.icicle"), "format = \"icicle.project@1\"\nname = \"Template3D\"\n");
+        var bundle = Path.Combine(_tempRoot, "standalone-bundle");
+        foreach (var project in new[] { "Templates/3d", "Examples/Crowd" })
+        {
+            Directory.CreateDirectory(Path.Combine(bundle, project));
+            await File.WriteAllTextAsync(Path.Combine(bundle, project, "project.icicle"), "format = \"icicle.project@1\"\n");
+        }
 
-        var roots = CliProjectSession.DefaultTemplateRoots(repoRootOverride: null, baseDirectory: fakeBundle, probeRepoRoot: false);
-        Assert.Equal([bundledTpl], roots);
-        Assert.Equal("3d", Assert.Single(CliProjectSession.StartTemplates(roots)).Slug);
-        Assert.Empty(CliProjectSession.DefaultTemplateRoots(repoRootOverride: null, baseDirectory: Path.Combine(_tempRoot, "no-tpl"), probeRepoRoot: false));
+        var root = CliProjectSession.OfferedRoot(repoRootOverride: null, baseDirectory: bundle, probeRepoRoot: false);
+        Assert.Equal(bundle, root);
+        Assert.Equal(["3d", "crowd"], CliProjectSession.OfferedUnder(root).Select(static p => p.Slug));
+        Assert.Null(CliProjectSession.OfferedRoot(repoRootOverride: null, baseDirectory: Path.Combine(_tempRoot, "no-tpl"), probeRepoRoot: false));
+        Assert.Empty(CliProjectSession.OfferedUnder(null));
 
         await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
         {
@@ -203,11 +213,13 @@ public sealed class EditorCliTests : IDisposable
             RequestFrame = static _ => { },
             Launch = new AppLaunchInputs { GamePath = null },
         });
-        var session = new CliProjectSession(host, roots, CliProjectSession.StartTemplates(roots), home: _tempRoot, allowReveal: false);
+        var session = new CliProjectSession(host, root, home: _tempRoot, allowReveal: false);
         var outParent = Path.Combine(_tempRoot, "created");
-        var created = await session.CreateAsync(new NewProject("3d", "my-game", outParent));
-        Assert.Equal(Path.Combine(outParent, "my-game"), created);
-        Assert.True(File.Exists(Path.Combine(outParent, "my-game", "project.icicle")));
+        foreach (var from in session.Offered)
+        {
+            Assert.Equal(Path.Combine(outParent, from.Slug), await session.CreateAsync(new NewProject(from, from.Slug, outParent)));
+            Assert.True(File.Exists(Path.Combine(outParent, from.Slug, "project.icicle")));
+        }
     }
 
     [Fact]
@@ -497,7 +509,7 @@ public sealed class EditorCliTests : IDisposable
     [Theory]
     [InlineData("lantern-trail", "play-viewport")]
     [InlineData("cliff-gate", "play")]
-    public async Task PlayableTemplatesCanEnterPlayFromAnEditorSnapshot(string template, string state)
+    public async Task PlayableExamplesCanEnterPlayFromAnEditorSnapshot(string example, string state)
     {
         var output = Path.Combine(_tempRoot, "shots");
         var project = Path.Combine(_tempRoot, "Sample");
@@ -505,7 +517,7 @@ public sealed class EditorCliTests : IDisposable
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
         var io = new CliIo(stdout, stderr);
-        var created = await CliApp.RunAsync(["new", project, "--template", template], io, options);
+        var created = await CliApp.RunAsync(["new", project, "--example", example], io, options);
         Assert.True(created == 0, stdout + stderr.ToString());
         stdout.GetStringBuilder().Clear();
         var result = await CliApp.RunAsync(["editor-shot", project, "--out", output, "--theme", "glacier",

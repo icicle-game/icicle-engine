@@ -24,21 +24,24 @@ public sealed record OpenedProject(
     string? CodeDir = null,
     ILayoutStore? AnimGraph = null);
 
-/// <summary>Parameters for creating a new project from <see cref="Template"/> at <c>&lt;Location&gt;/&lt;Name&gt;</c>.</summary>
-public sealed record NewProject(string Template, string Name, string Location);
+/// <summary>Parameters for creating a new project as a copy of <see cref="From"/> at <c>&lt;Location&gt;/&lt;Name&gt;</c>.</summary>
+public sealed record NewProject(OfferedProject From, string Name, string Location);
 
 /// <summary>
-/// A Project Template the Start Screen offers: its slug and its icon.
-/// Its name and hint are the <c>start</c> messages <c>template&lt;Slug&gt;</c> and <c>templateHint&lt;Slug&gt;</c>,
-/// with the slug in PascalCase (<c>world-streaming</c> reads <c>templateWorldStreaming</c>).
+/// A Project that a new one can be copied from: a Project Template to build on, or an Example of what can be built.
+/// Its name and hint are the <c>start</c> messages <c>&lt;kind&gt;&lt;Slug&gt;</c> and <c>&lt;kind&gt;Hint&lt;Slug&gt;</c>,
+/// with the slug in PascalCase (the Example <c>night-watch</c> reads <c>exampleNightWatch</c>).
 /// </summary>
-public sealed record ProjectTemplate(string Slug, IconName Icon)
+public sealed record OfferedProject(string Slug, IconName Icon, bool IsExample = false)
 {
-    /// <summary>The localized template name; throws <see cref="KeyNotFoundException"/> when the message is missing.</summary>
-    public string Name(MessageCatalog messages) => messages.Get("start", "template" + PascalSlug);
+    /// <summary><c>template</c> or <c>example</c>, which is also what it is asked for by.</summary>
+    public string Kind => IsExample ? "example" : "template";
+
+    /// <summary>The localized name; throws <see cref="KeyNotFoundException"/> when the message is missing.</summary>
+    public string Name(MessageCatalog messages) => messages.Get("start", Kind + PascalSlug);
 
     /// <summary>The localized one-line hint; throws <see cref="KeyNotFoundException"/> when the message is missing.</summary>
-    public string Hint(MessageCatalog messages) => messages.Get("start", "templateHint" + PascalSlug);
+    public string Hint(MessageCatalog messages) => messages.Get("start", Kind + "Hint" + PascalSlug);
 
     private string PascalSlug => string.Concat(Slug.Split('-').Select(part => part[..1].ToUpperInvariant() + part[1..]));
 }
@@ -124,7 +127,8 @@ public sealed record BrowseResult(string? Parent, IReadOnlyList<string> Folders)
 /// <summary>Host-provided project lifecycle adapter replacing, creating, publishing, and closing the hosted <c>main</c> App.</summary>
 public interface IProjectSession
 {
-    IReadOnlyList<ProjectTemplate> Templates { get; }
+    /// <summary>What a new Project can be copied from, in display order.</summary>
+    IReadOnlyList<OfferedProject> Offered { get; }
     string Home { get; }
     bool SupportsPublish => false;
     bool SupportsPatch => false;
@@ -177,7 +181,10 @@ public sealed class ProjectController
     private readonly List<RecentProject> _recent = [];
     private readonly Dictionary<string, bool> _found = new(StringComparer.Ordinal);
 
-    private string _template;
+    // What is picked in either list, and which of them is shown.
+    private OfferedProject? _template;
+    private OfferedProject? _example;
+    private bool _examples;
     private string _folder = DefaultProjectName;
     private string? _location;
     private (Func<MessageCatalog, string> Text, StartProblemLocation At)? _problem;
@@ -189,7 +196,8 @@ public sealed class ProjectController
     public ProjectController(IProjectsHost host)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
-        _template = host.Session.Templates.Count > 0 ? host.Session.Templates[0].Slug : "3d";
+        _template = host.Session.Offered.FirstOrDefault(static p => !p.IsExample);
+        _example = host.Session.Offered.FirstOrDefault(static p => p.IsExample);
         _recentFile = new EditorFile(new EditorFileOptions(
             "recent.toml",
             () => EditorFileStore.Of(host.Preferences, PreferenceFile.Recent),
@@ -201,6 +209,8 @@ public sealed class ProjectController
             host.Toast,
             static m => m.Get(I18nKeys.SettingsRecentUnreadable)));
     }
+
+    private OfferedProject? Picked => _examples ? _example : _template;
 
     public bool IsPublishing => _publishing;
     public string? LastPublishedDir => _lastPublishedDir;
@@ -264,11 +274,7 @@ public sealed class ProjectController
     {
         ArgumentNullException.ThrowIfNull(ctx);
         var nowMs = Now().ToUnixTimeMilliseconds();
-        var templates = _host.Session.Templates.Select(t => new StartTemplateItem(
-            Id: t.Slug,
-            Name: t.Name(ctx.Messages),
-            Hint: t.Hint(ctx.Messages),
-            Icon: t.Icon)).ToArray();
+        var shown = _host.Session.Offered.Where(p => p.IsExample == _examples).ToArray();
 
         var recentItems = _recent.Select(p =>
         {
@@ -284,8 +290,13 @@ public sealed class ProjectController
         }).ToArray();
 
         return StartScreenView.Build(ctx, new StartScreenViewModel(
-            Templates: templates,
-            Template: _template,
+            Projects: [.. shown.Select(p => new StartProjectItem(
+                Id: p.Slug,
+                Name: p.Name(ctx.Messages),
+                Hint: p.Hint(ctx.Messages),
+                Icon: p.Icon))],
+            Picked: Picked?.Slug,
+            Examples: _examples,
             Name: _folder,
             Location: Tilde(EffectiveLocation()),
             Problem: _problem is { } prob ? new StartProblem(prob.Text(ctx.Messages), prob.At) : null,
@@ -294,7 +305,14 @@ public sealed class ProjectController
             OpenKeys: _host.Keys("project.open"),
             Pick: id =>
             {
-                _template = id;
+                var picked = Array.Find(shown, p => p.Slug == id);
+                if (_examples) _example = picked;
+                else _template = picked;
+                _host.Rebuild();
+            },
+            ShowExamples: examples =>
+            {
+                _examples = examples;
                 _host.Rebuild();
             },
             SetName: text => _folder = text,
@@ -306,17 +324,21 @@ public sealed class ProjectController
                 _host.Rebuild();
             },
             Browse: () => _host.Run("project.browse-location"),
-            Create: () => _host.Run("project.new", new JsonObject
+            Create: () =>
             {
-                ["template"] = _template,
-                ["name"] = _folder,
-                ["location"] = EffectiveLocation(),
-            }),
+                if (Picked is { } from) _host.Run("project.new", NewArgs(from, _folder, EffectiveLocation()));
+            },
             Open: () => _host.Run("project.open"),
             OpenRecent: at => _host.Run("project.open-recent", new JsonObject { ["path"] = at }),
             Remove: at => _host.Run("project.remove-recent", new JsonObject { ["path"] = at }),
             Measure: measure));
     }
+
+    private static JsonObject NewArgs(OfferedProject from, string name, string location) =>
+        new() { [from.Kind] = from.Slug, ["name"] = name, ["location"] = location };
+
+    private JsonObject SlugSchema(bool examples) =>
+        new() { ["enum"] = JsonUtil.StringArray(_host.Session.Offered.Where(p => p.IsExample == examples).Select(static p => p.Slug)) };
 
     /// <summary>Registers all nine <c>project.*</c> commands into <paramref name="registry"/>.</summary>
     public void Register(EditorCommandRegistry registry)
@@ -389,19 +411,20 @@ public sealed class ProjectController
             Run: async (_, args) =>
             {
                 var obj = (JsonObject)args!;
-                var template = obj["template"]!.GetValue<string>();
+                var from = _host.Session.Offered.First(p => JsonNodeHelpers.TryGetString(obj[p.Kind], out var slug) && slug == p.Slug);
                 var name = obj["name"]!.GetValue<string>();
                 var loc = JsonNodeHelpers.TryGetString(obj["location"], out var ls) ? ls : EffectiveLocation();
-                return await CreateInternalAsync(new NewProject(template, name, loc));
+                return await CreateInternalAsync(new NewProject(from, name, loc));
             })
         {
             ParamsSchema = new JsonObject
             {
                 ["type"] = "object",
-                ["required"] = JsonUtil.StringArray(["template", "name"]),
+                ["required"] = JsonUtil.StringArray(["name"]),
                 ["properties"] = new JsonObject
                 {
-                    ["template"] = new JsonObject { ["enum"] = JsonUtil.StringArray(_host.Session.Templates.Select(t => t.Slug)) },
+                    ["template"] = SlugSchema(examples: false),
+                    ["example"] = SlugSchema(examples: true),
                     ["name"] = new JsonObject { ["type"] = "string" },
                     ["location"] = new JsonObject { ["type"] = "string" },
                 },
@@ -409,24 +432,25 @@ public sealed class ProjectController
             },
             CustomArgsValidator = args =>
             {
-                if (args is JsonObject obj &&
-                    JsonNodeHelpers.TryGetString(obj["name"], out var name) &&
-                    !ContentPackPatch.IsSafeBundleName(name))
-                {
-                    return new SchemaMismatch("$.name", NotAName);
-                }
-                return null;
+                if (args is not JsonObject obj) return null;
+                if (obj.ContainsKey("template") == obj.ContainsKey("example"))
+                    return new SchemaMismatch("$", "must have either \"template\" or \"example\"");
+                return JsonNodeHelpers.TryGetString(obj["name"], out var name) && !ContentPackPatch.IsSafeBundleName(name)
+                    ? new SchemaMismatch("$.name", NotAName)
+                    : null;
             },
             Ask = async ctx =>
             {
-                var (pickedTpl, template) = await ctx.QuickPickAsync(new QuickPickSpec<string>(
+                var (picked, from) = await ctx.QuickPickAsync(new QuickPickSpec<OfferedProject>(
                     Placeholder: static m => m.Get(I18nKeys.CommandsPickTemplate),
-                    ActiveId: _template,
-                    Items: _host.Session.Templates.Select(t => new QuickPickItem<string>(
-                        Id: t.Slug,
-                        Value: t.Slug,
-                        Label: t.Name)).ToArray()));
-                if (!pickedTpl || template is null) return (false, null);
+                    ActiveId: Picked?.Slug,
+                    Items: _host.Session.Offered.Select(p => new QuickPickItem<OfferedProject>(
+                        Id: p.Slug,
+                        Value: p,
+                        Label: p.Name,
+                        Icon: p.Icon,
+                        Group: m => m.Get(p.IsExample ? I18nKeys.StartExamples : I18nKeys.StartTemplates))).ToArray()));
+                if (!picked || from is null) return (false, null);
 
                 var name = await ctx.InputBoxAsync(new InputBoxSpec(
                     Placeholder: static m => m.Get(I18nKeys.CommandsProjectName),
@@ -439,7 +463,7 @@ public sealed class ProjectController
                 var at = await PickFolderAsync(ctx, EffectiveLocation(), static (m, p) => m.Format(I18nKeys.CommandsCreateIn, ("path", p)));
                 if (at is null || !await _host.GoOnAsync(ctx)) return (false, null);
 
-                return (true, new JsonObject { ["template"] = template, ["name"] = name, ["location"] = at });
+                return (true, NewArgs(from, name, at));
             },
         });
 

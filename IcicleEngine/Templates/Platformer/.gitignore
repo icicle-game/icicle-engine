@@ -1,0 +1,5 @@
+.icicle/
+bin/
+obj/
+dist/
+release/

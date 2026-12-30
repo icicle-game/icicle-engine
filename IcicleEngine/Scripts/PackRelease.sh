@@ -66,11 +66,11 @@ if [[ "$RID" == win-x64 ]]; then
   cp "$crt"/*.dll "$stage/"
 fi
 
-# Engine sources and Templates in the repository layout, so `icicle new` finds the Templates and
+# Engine sources, Templates and Examples in the repository layout, so `icicle new` finds what it copies and
 # `icicle publish` can build games (split or Native AOT) from the unpacked bundle.
 git -C "$ROOT/.." archive --format=tar --prefix=IcicleEngine/ HEAD:IcicleEngine -- . ':(exclude)Tests' ':(exclude)Scripts' \
   | tar -x -C "$stage"
-for f in Src/Icicle.Core/Icicle.Core.csproj Templates/Template3D/project.icicle Native/Wasm/icicle-text.wasm; do
+for f in Src/Icicle.Core/Icicle.Core.csproj Templates/Template3D/project.icicle Examples/NightWatch/project.icicle Native/Wasm/icicle-text.wasm; do
   [[ -f "$stage/IcicleEngine/$f" ]] || { echo "error: IcicleEngine/$f was not packed" >&2; exit 1; }
 done
 mkdir -p "$stage/LICENSES"

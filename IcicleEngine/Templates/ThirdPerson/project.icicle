@@ -1,0 +1,8 @@
+format = "icicle.project@2"
+game = "icicle.script:tp7m2k9p4a"
+assets = "Assets"
+code = "Src"
+startScene = "icicle.scene:tp1s2c3n4e"
+
+[settings]
+storageId = "7ad2c95e41b84d0c86f3e52b10c7d9a8"

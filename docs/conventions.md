@@ -23,6 +23,7 @@ All projects compile with `<Nullable>enable</Nullable>`, `<IsAotCompatible>true<
 ## Repository layout and naming
 
 - The repository root contains only non-implementation files and directories (`docs/`, `README.md`, `AGENTS.md`, `CLAUDE.md`, `GLOSSARY.md`, dotfiles, etc.).
-- All concrete engine implementation lives under `IcicleEngine/` (`IcicleEngine.slnx`, `Directory.Build.props`, `Directory.Packages.props`, `global.json`, `Src/`, `Tests/`, `Templates/`, `Native/`, `Scripts/`).
+- All concrete engine implementation lives under `IcicleEngine/` (`IcicleEngine.slnx`, `Directory.Build.props`, `Directory.Packages.props`, `global.json`, `Src/`, `Tests/`, `Templates/`, `Examples/`, `Native/`, `Scripts/`).
 - Every directory, `.cs` source file, and `.sh` script inside `IcicleEngine/` uses `PascalCase` (excluding build/tool directories `bin/`, `obj/`, `.icicle/`, `.vscode/`, `_deps/`, `TestResults/`, `Build/` internals, and `wwwroot/` as the documented `Microsoft.NET.Sdk.WebAssembly` default).
-- Templates place scripts in `Src/Game.cs` and authoring assets in `Assets/{Materials,Models,Scenes,Sprites,Textures,Vfx}/`, preserving 10-character `Asset Id` values.
+- `Templates/` holds starting points: one short `Src/Game.cs`, and only the assets it needs. `Examples/` holds finished pieces that show what the engine does. A small demonstration of one feature becomes a hall of `Examples/FeatureGallery`, and a stress load becomes one of `Examples/Benchmark`, not a Project of its own.
+- Both place scripts in `Src/` (entry `Src/Game.cs`) and authoring assets in `Assets/{Materials,Models,Scenes,Sprites,Textures,Vfx}/`, preserving 10-character `Asset Id` values.

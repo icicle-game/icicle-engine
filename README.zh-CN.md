@@ -53,43 +53,46 @@ dotnet build IcicleEngine/IcicleEngine.slnx -c Release
 ICICLE_CHECK_BOUNDARIES=1 dotnet test IcicleEngine/IcicleEngine.slnx -v minimal
 ```
 
-### 可玩示例项目
+### 示例
 
-[玩法与发布验证指南](docs/gameplay.md) 详细介绍了可玩模板、存档恢复、确定性输入录制与回放、新资产格式以及原生移动工程导出。所有可玩模板均附带确定性验证脚本 `checks.run`。
+示例是做好的完整项目，用来展示引擎能做什么。用 `new <目录> --example <名字>` 复制一份就能改。[玩法与发布验证指南](docs/gameplay.md) 介绍了可玩示例、存档恢复、确定性输入录制与回放、新资产格式以及原生移动工程导出。每个示例都附带确定性验证脚本 `checks.run`。
 
 ```bash
 # Tidal Station：第一人称海岸水电站，含烘焙 GI 与时间抗锯齿（按 T 启动 96 秒导览）
-dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- new Station --template tidal-station
+dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- new Station --example tidal-station
 dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Station --adapter hardware
 
 # Lantern Trail（灯塔小径）：两关收集游戏，支持输入录制与多线程确定性回放
-dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Trail --template lantern-trail
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Trail --example lantern-trail
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop Trail --record attempt.run
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Trail --script attempt.run --executor parallel --threads 2
 
 # Cliff Gate（山门）：地形编辑、双踏板机关与强类型逻辑图规则
-dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Pass --template cliff-gate
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Pass --example cliff-gate
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Pass --script Pass/checks.run --shot 11:Open --shot 15:Raised --shot 19:Undo
 
 # Night Watch（守夜人）：守卫的巡逻、追赶与搜索由状态树决定
-dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Watch --template night-watch
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Watch --example night-watch
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop Watch
 
 # Dawn Cloister（晨雾回廊）：体积雾、页式阴影、屏幕空间光照、贴花与分层材质同在一个场景
-dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- new Cloister --template dawn-cloister
+dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- new Cloister --example dawn-cloister
 dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Cloister --adapter hardware
 ```
 
-- **[Tidal Station](IcicleEngine/Templates/TidalStation/README.md)**：以第一人称游览引道、透平大厅、溢洪道与控制室（`WASD` 移动，`T` 触发 96 秒自动导览，`Esc`/`F1` 打开实时画质设置）。
+- **[Tidal Station](IcicleEngine/Examples/TidalStation/README.md)**：以第一人称游览引道、透平大厅、溢洪道与控制室（`WASD` 移动，`T` 触发 96 秒自动导览，`Esc`/`F1` 打开实时画质设置）。
 - **灯塔小径（Lantern Trail）**：使用方向键或手柄点亮灯塔沿途的灯并抵达终点。
 - **山门（Cliff Gate）**：两次踩踏不同压力板开启山门（左右键移动，空格键切换地形笔刷编辑）。
 - **守夜人（Night Watch）**：偷走宝物并带回绿色垫子，别被守卫抓住（`WASD`、方向键或手柄摇杆）。在编辑器里播放时选中守卫，可以看到激活的状态和换状态的原因。
 - **晨雾回廊（Dawn Cloister）**：六个视点，各讲一组画面效果（左右键或 `1`–`6` 切换）。空格关掉全部效果做对比，`` ` `` 唤出 Dev Console 逐项调整。
+- **功能陈列馆（`feature-gallery`）**：八个展厅，每个讲一类功能：实时全局光照、虚拟几何、粒子、反射、卡通渲染、动画、流式加载和世界中的 UI。
+- **性能测试（`benchmark`）**：六种负载、四个档位。左右键换负载，上下键换档位。
+- **人群、物理积木、天体仪、群游**（`crowd`、`physics-pile`、`orrery`、`swarm`）：成千上万的动画角色、刚体、层级实体和精灵。
 
 ### 创建、运行、编辑、压测与发布项目
 
 ```bash
-# 从 27 套内置模板中创建新 3D 项目
+# 从模板新建项目：empty、3d、2d、first-person、third-person 或 platformer
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- new my-game --template 3d
 
 # 打开自托管 GPU 编辑器（省略项目目录时进入启动页）
@@ -105,11 +108,11 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- editor-shot my-game --out sh
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop my-game
 
 # 运行无头确定性脚本并输出 GPU 截图
-dotnet run --project IcicleEngine/Src/Icicle.Cli -- run IcicleEngine/Templates/Showcase --script IcicleEngine/Templates/Showcase/checks.run
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- run IcicleEngine/Examples/FeatureGallery --script IcicleEngine/Examples/FeatureGallery/checks.run
 
-# 运行零依赖微基准测试（21 项）或极压项目模板基准（smoke|heavy|extreme）
+# 运行零依赖微基准测试（22 项）或性能测试示例的负载（smoke|heavy|extreme）
 dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- bench --suite all --tier extreme --markdown bench-micro.md
-dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- bench --templates all --tier extreme --adapter hardware --pass-timing --markdown bench-gpu.md
+dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- bench --stress all --tier extreme --adapter hardware --pass-timing --markdown bench-gpu.md
 
 # 发布独立桌面包（NativeAOT 或分包 Split）、全 AOT 静态 Web 包，或导出原生 Android / iOS 工程
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --target desktop --profile aot
@@ -171,7 +174,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 ## 文档导航
 
 - [GLOSSARY.md](GLOSSARY.md) — 引擎规范术语表
-- [docs/gameplay.md](docs/gameplay.md) — 可玩模板、运行约定与桌面 / Web / 移动端验证指南
+- [docs/gameplay.md](docs/gameplay.md) — 可玩示例、运行约定与桌面 / Web / 移动端验证指南
 - [docs/conventions.md](docs/conventions.md) — 编码规范与架构边界
 - [docs/benchmarks/baseline-2026-12-05.md](docs/benchmarks/baseline-2026-12-05.md) 与 [docs/benchmarks/optimization-2026-12-05.md](docs/benchmarks/optimization-2026-12-05.md) — 极压基准测试基线与优化对比
 - 核心架构决策记录：[0076 — .NET 11 双目标迁移](docs/adr/0076-dotnet11-dual-target-migration.md)、[0077 — 现代化 .NET 11 架构演进](docs/adr/0077-idiomatic-dotnet11-modernization.md)、[0078 — Jolt 物理双目标后端](docs/adr/0078-jolt-physics-dual-target-backend.md)

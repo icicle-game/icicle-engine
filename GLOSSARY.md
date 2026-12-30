@@ -357,8 +357,12 @@ Project 根目录下固定名字的清单文件，声明资产目录、代码目
 _Avoid_: Config, Project settings file, package.json
 
 **Project Template**:
-新建 Project 时原样复制的一个目录；它本身就是一个能打开的 Project，随引擎一起发布。
+新建 Project 时原样复制的一个目录，只有某一类游戏的起点（如空项目、第一人称、横版跳跃），供人往上加东西；它本身就是一个能打开的 Project，随引擎一起发布。
 _Avoid_: Starter, Boilerplate, Scaffold
+
+**Example**:
+演示引擎能做什么的一个完整 Project，随引擎一起发布，也可以复制成新 Project；和 Project Template 的区别是它已经做成了一件东西，而不是一个起点。
+_Avoid_: Sample, Demo, Showcase
 
 **Bundled Engine**:
 Editor 随附的那份引擎程序集与源码；Editor 打开的 Project 里对 `Icicle.*` 的引用总是解析到它，与 Project 自己的依赖无关。
@@ -472,7 +476,7 @@ Editor 中按目录浏览 Project 的资产与代码的 Panel；在其中选中�
 _Avoid_: Content Browser, Project panel, Asset panel
 
 **Start Screen**:
-没有打开 Project 时 Editor 窗口显示的整窗界面：从 Project Template 新建、打开目录、列出最近的 Project。
+没有打开 Project 时 Editor 窗口显示的整窗界面：从 Project Template 或 Example 新建、打开目录、列出最近的 Project。
 _Avoid_: Welcome page, Launcher, Project Manager, Hub
 
 **Profiler**:

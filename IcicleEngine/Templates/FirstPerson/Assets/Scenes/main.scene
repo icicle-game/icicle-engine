@@ -1,0 +1,379 @@
+id = "fp1s2c3n4e"
+format = "icicle.scene@1"
+
+[components]
+"game.Player" = 1
+"icicle.Camera" = 1
+"icicle.CharacterController" = 1
+"icicle.ChildOf" = 1
+"icicle.Collider" = 1
+"icicle.DirectionalLight" = 1
+"icicle.MeshRenderer" = 1
+"icicle.PostProcess" = 1
+"icicle.Projection" = 1
+"icicle.RigidBody" = 1
+"icicle.SkyEnvironment" = 1
+"icicle.Transform" = 1
+
+[[entities]]
+id = "player"
+
+[entities.components."game.Player"]
+camera = "camera"
+
+[entities.components."icicle.CharacterController"]
+maxStrength = 500.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.92, 7.0]
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.ChildOf"]
+parent = "player"
+
+[entities.components."icicle.Projection"]
+fovY = 1.1
+near = 0.05
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.7, 0.0]
+rotation = [0.0, 0.0, 0.0, 1.0]
+
+[[entities]]
+id = "sun"
+
+[entities.components."icicle.DirectionalLight"]
+color = [1.0, 0.95, 0.87]
+intensity = 3.2
+shadowDistance = 60.0
+
+[entities.components."icicle.Transform"]
+rotation = [-0.384577, -0.297421, -0.13242, 0.863774]
+
+[[entities]]
+id = "sky"
+
+[entities.components."icicle.PostProcess"]
+aoEnabled = 1
+
+[entities.components."icicle.SkyEnvironment"]
+zenithColor = [0.17, 0.36, 0.68]
+horizonColor = [0.62, 0.74, 0.86]
+groundColor = [0.3, 0.31, 0.33]
+
+[[entities]]
+id = "floor"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [12.0, 0.5, 12.0]
+friction = 0.6
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fp3me5h7bk#mesh/Floor"
+material = "icicle.material:fp4ma0b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.5, 0.0]
+
+[[entities]]
+id = "wall_north"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [12.5, 2.0, 0.25]
+friction = 0.6
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fp3me5h7bk#mesh/Wall"
+material = "icicle.material:fp4ma1b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 2.0, -12.25]
+
+[[entities]]
+id = "wall_south"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [12.5, 2.0, 0.25]
+friction = 0.6
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fp3me5h7bk#mesh/Wall"
+material = "icicle.material:fp4ma1b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 2.0, 12.25]
+
+[[entities]]
+id = "wall_west"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [12.5, 2.0, 0.25]
+friction = 0.6
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fp3me5h7bk#mesh/Wall"
+material = "icicle.material:fp4ma1b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-12.25, 2.0, 0.0]
+rotation = [0.0, 0.707107, 0.0, 0.707107]
+
+[[entities]]
+id = "wall_east"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [12.5, 2.0, 0.25]
+friction = 0.6
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fp3me5h7bk#mesh/Wall"
+material = "icicle.material:fp4ma1b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [12.25, 2.0, 0.0]
+rotation = [0.0, 0.707107, 0.0, 0.707107]
+
+[[entities]]
+id = "low"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [2.0, 0.5, 2.0]
+friction = 0.6
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fp3me5h7bk#mesh/Low"
+material = "icicle.material:fp4ma4b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-5.0, 0.5, -4.0]
+
+[[entities]]
+id = "step_1"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [1.5, 0.125, 0.2]
+friction = 0.6
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fp3me5h7bk#mesh/Step1"
+material = "icicle.material:fp4ma4b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-5.0, 0.125, -1.0]
+
+[[entities]]
+id = "step_2"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [1.5, 0.25, 0.2]
+friction = 0.6
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fp3me5h7bk#mesh/Step2"
+material = "icicle.material:fp4ma4b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-5.0, 0.25, -1.4]
+
+[[entities]]
+id = "step_3"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [1.5, 0.375, 0.2]
+friction = 0.6
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fp3me5h7bk#mesh/Step3"
+material = "icicle.material:fp4ma4b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-5.0, 0.375, -1.8]
+
+[[entities]]
+id = "ramp"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [1.6, 0.1, 1.5]
+friction = 0.6
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fp3me5h7bk#mesh/Ramp"
+material = "icicle.material:fp4ma4b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-1.511382, 0.405008, -4.0]
+rotation = [0.0, 0.0, -0.158244, 0.9874]
+
+[[entities]]
+id = "hop_1"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [0.8, 0.25, 0.8]
+friction = 0.6
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fp3me5h7bk#mesh/Hop1"
+material = "icicle.material:fp4ma2b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [1.5, 0.25, -1.5]
+
+[[entities]]
+id = "hop_2"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [0.8, 0.5, 0.8]
+friction = 0.6
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fp3me5h7bk#mesh/Hop2"
+material = "icicle.material:fp4ma2b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [3.6, 0.5, -3.2]
+
+[[entities]]
+id = "hop_3"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [0.8, 0.75, 0.8]
+friction = 0.6
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fp3me5h7bk#mesh/Hop3"
+material = "icicle.material:fp4ma2b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [5.0, 0.75, -5.4]
+
+[[entities]]
+id = "high"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [2.0, 1.0, 2.0]
+friction = 0.6
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fp3me5h7bk#mesh/High"
+material = "icicle.material:fp4ma4b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [7.0, 1.0, -8.6]
+
+[[entities]]
+id = "crate_1"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [0.4, 0.4, 0.4]
+friction = 0.5
+density = 60.0
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fp3me5h7bk#mesh/Crate"
+material = "icicle.material:fp4ma3b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "dynamic"
+
+[entities.components."icicle.Transform"]
+translation = [5.4, 0.4, 2.6]
+
+[[entities]]
+id = "crate_2"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [0.4, 0.4, 0.4]
+friction = 0.5
+density = 60.0
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fp3me5h7bk#mesh/Crate"
+material = "icicle.material:fp4ma3b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "dynamic"
+
+[entities.components."icicle.Transform"]
+translation = [6.3, 0.4, 2.7]
+
+[[entities]]
+id = "crate_3"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [0.4, 0.4, 0.4]
+friction = 0.5
+density = 60.0
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:fp3me5h7bk#mesh/Crate"
+material = "icicle.material:fp4ma3b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "dynamic"
+
+[entities.components."icicle.Transform"]
+translation = [5.85, 1.2, 2.65]

@@ -1,0 +1,46 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 5
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyD", phase = "down" }]
+
+[[steps]]
+frame = 430
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyD", phase = "up" }]
+
+[[steps]]
+frame = 50
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Space", phase = "down" }, { kind = "key", code = "Space", phase = "up" }]
+
+[[steps]]
+frame = 64
+call = "world.get_components"
+[steps.params]
+entity = "player"
+components = ["icicle.Transform"]
+[steps.expect]
+components."icicle.Transform" = { translation = [{ "$gte" = -1000.0 }, { "$gte" = 4.0 }, 0.0] }
+
+[[steps]]
+frame = 110
+call = "world.get_components"
+[steps.params]
+entity = "player"
+components = ["icicle.Transform"]
+[steps.expect]
+components."icicle.Transform" = { translation = [{ "$gte" = -1000.0 }, { "$approx" = [4.55, 0.05] }, 0.0] }
+
+[[steps]]
+frame = 420
+call = "world.get_components"
+[steps.params]
+entity = "player"
+components = ["icicle.Transform"]
+[steps.expect]
+components."icicle.Transform" = { translation = [{ "$approx" = [12.7, 0.25] }, { "$approx" = [2.55, 0.05] }, 0.0] }

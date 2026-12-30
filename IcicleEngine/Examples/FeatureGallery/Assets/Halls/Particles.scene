@@ -1,0 +1,299 @@
+id = "y3wfy40213"
+format = "icicle.scene@1"
+
+[components]
+"gallery.Hall" = 1
+"gallery.WindSway" = 1
+"icicle.Camera" = 1
+"icicle.DirectionalLight" = 1
+"icicle.MeshRenderer" = 1
+"icicle.ParticleForceField" = 1
+"icicle.ParticleSystem" = 1
+"icicle.Projection" = 1
+"icicle.SkyEnvironment" = 1
+"icicle.Transform" = 1
+
+[resourceVersions]
+"icicle.GlobalIllumination" = 1
+"icicle.WorldStreamingConfig" = 1
+
+[resources."icicle.GlobalIllumination"]
+enabled = true
+preset = "test"
+giIntensity = 1.25
+hysteresis = 0.9
+cascadeRadii = [16.0, 0.0, 0.0, 0.0]
+
+[resources."icicle.WorldStreamingConfig"]
+enabled = false
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.04, 0.06, 0.1, 1.0]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.85
+near = 0.1
+far = 160.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 4.2, 10.6]
+rotation = [-0.15, 0.0, 0.0, 0.988686]
+
+[[entities]]
+id = "floor"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:prnbea30ya#mesh/Box"
+material = "icicle.material:tpv5gcmz1b"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.1, -1.5]
+scale = [24.0, 0.2, 18.0]
+
+[[entities]]
+id = "pillar-center"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:prnbea30ya#mesh/Box"
+material = "icicle.material:s8949x186d"
+
+[entities.components."icicle.Transform"]
+translation = [0.95, 0.8, 0.45]
+scale = [0.8, 1.6, 0.8]
+
+[[entities]]
+id = "pillar-right"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:prnbea30ya#mesh/Box"
+material = "icicle.material:s8949x186d"
+
+[entities.components."icicle.Transform"]
+translation = [2.4, 0.5, 0.0]
+scale = [1.4, 1.0, 1.4]
+
+[[entities]]
+id = "pillar-left"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:prnbea30ya#mesh/Box"
+material = "icicle.material:s8949x186d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.4, 0.6, -1.2]
+scale = [0.9, 1.2, 0.9]
+
+[[entities]]
+id = "pedestal-campfire"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:prnbea30ya#mesh/Box"
+material = "icicle.material:s8949x186d"
+
+[entities.components."icicle.Transform"]
+translation = [-5.8, 0.25, -2.5]
+scale = [1.8, 0.5, 1.8]
+
+[[entities]]
+id = "pedestal-lightning"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:prnbea30ya#mesh/Box"
+material = "icicle.material:s8949x186d"
+
+[entities.components."icicle.Transform"]
+translation = [5.8, 0.55, -2.5]
+scale = [1.4, 1.1, 1.4]
+
+[[entities]]
+id = "fountain"
+
+[entities.components."icicle.ParticleSystem"]
+effect = "icicle.vfx:y9trnfcdk3"
+playing = 1
+loop = "asset"
+playbackSpeed = 1.0
+seed = 101
+emissionScale = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.15, 0.0]
+
+[[entities]]
+id = "vortex"
+
+[entities.components."icicle.ParticleSystem"]
+effect = "icicle.vfx:erdjk36j8n"
+playing = 1
+loop = "asset"
+playbackSpeed = 1.0
+seed = 202
+emissionScale = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [-2.9, 0.25, 0.4]
+
+[[entities]]
+id = "debris"
+
+[entities.components."icicle.ParticleSystem"]
+effect = "icicle.vfx:b22qvpc9yf"
+playing = 1
+loop = "asset"
+playbackSpeed = 1.0
+seed = 303
+emissionScale = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [2.4, 2.3, 0.0]
+
+[[entities]]
+id = "campfire"
+
+[entities.components."icicle.ParticleSystem"]
+effect = "icicle.vfx:fp2mes83ev"
+playing = 1
+loop = "asset"
+playbackSpeed = 1.0
+seed = 404
+emissionScale = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [-5.8, 0.55, -2.5]
+
+[[entities]]
+id = "explosion"
+
+[entities.components."icicle.ParticleSystem"]
+effect = "icicle.vfx:pz329jhr1x"
+playing = 1
+loop = "asset"
+playbackSpeed = 1.0
+seed = 505
+emissionScale = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.9, -4.8]
+
+[[entities]]
+id = "magic_portal"
+
+[entities.components."icicle.ParticleSystem"]
+effect = "icicle.vfx:fzq5hwpw90"
+playing = 1
+loop = "asset"
+playbackSpeed = 1.0
+seed = 606
+emissionScale = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [-3.2, 0.4, -4.8]
+
+[[entities]]
+id = "weather_snow"
+
+[entities.components."icicle.ParticleSystem"]
+effect = "icicle.vfx:rj5n448mgw"
+playing = 1
+loop = "asset"
+playbackSpeed = 1.0
+seed = 707
+emissionScale = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 5.6, -1.5]
+
+[[entities]]
+id = "lightning_arc"
+
+[entities.components."icicle.ParticleSystem"]
+effect = "icicle.vfx:sp1b9cmn93"
+playing = 1
+loop = "asset"
+playbackSpeed = 1.0
+seed = 808
+emissionScale = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [5.8, 1.45, -2.5]
+
+[[entities]]
+id = "wind-field"
+
+[entities.components."icicle.ParticleForceField"]
+kind = "wind"
+shape = "global"
+strength = 1.6
+direction = [1.0, 0.12, 0.0]
+enabled = 1
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.5, 0.0]
+
+[entities.components."gallery.WindSway"]
+speed = 0.75
+strength = 1.6
+
+[[entities]]
+id = "vortex-field"
+
+[entities.components."icicle.ParticleForceField"]
+kind = "vortex"
+shape = "sphere"
+strength = 3.0
+radius = 3.2
+falloff = 1.0
+direction = [0.0, 1.0, 0.0]
+enabled = 1
+
+[entities.components."icicle.Transform"]
+translation = [-2.9, 1.4, 0.4]
+
+[[entities]]
+id = "portal-field"
+
+[entities.components."icicle.ParticleForceField"]
+kind = "vortex"
+shape = "sphere"
+strength = 4.0
+radius = 2.8
+falloff = 0.8
+direction = [0.0, 1.0, 0.0]
+enabled = 1
+
+[entities.components."icicle.Transform"]
+translation = [-3.2, 1.4, -4.8]
+
+[[entities]]
+id = "sun"
+
+[entities.components."icicle.DirectionalLight"]
+color = [1.0, 0.93, 0.84]
+intensity = 2.8
+castShadows = 1
+shadowDistance = 40.0
+
+[entities.components."icicle.Transform"]
+rotation = [-0.400000, 0.400000, 0.200000, 0.800000]
+
+[[entities]]
+id = "sky"
+
+[entities.components."icicle.SkyEnvironment"]
+mode = "procedural"
+zenithColor = [0.03, 0.05, 0.11]
+horizonColor = [0.13, 0.17, 0.27]
+groundColor = [0.05, 0.05, 0.06]
+ambientIntensity = 1.0
+
+[[entities]]
+id = "hall"
+
+[entities.components."gallery.Hall"]
+order = 3
+title = "Particles: eight effects on the GPU"

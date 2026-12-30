@@ -49,10 +49,7 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
         var configDir = string.IsNullOrEmpty(_options.ConfigDir)
             ? UserConfigPaths.UserConfigDir()
             : _options.ConfigDir;
-        var roots = _options.TemplateRoots ?? CliProjectSession.DefaultTemplateRoots(_options.RepoRoot);
-        var templates = target.UseSession
-            ? CliProjectSession.StartTemplates(roots)
-            : [];
+        var offeredRoot = CliProjectSession.OfferedRoot(_options.RepoRoot);
         var allowReveal = launch.Window is not null;
         var systemFiles = SystemFiles.Create();
 
@@ -82,7 +79,7 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
                 Recovery: target.Files?.Recovery,
                 Hierarchy: target.Files?.Hierarchy,
                 Projects: target.UseSession
-                    ? new CliProjectSession(host, roots, templates, allowReveal: allowReveal, systemFiles: systemFiles, cliOptions: _options)
+                    ? new CliProjectSession(host, offeredRoot, allowReveal: allowReveal, systemFiles: systemFiles, cliOptions: _options)
                     : null,
                 NotAProject: target.NotAProject,
                 VfxGraph: target.Files?.VfxGraph,

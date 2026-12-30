@@ -154,6 +154,7 @@ theme = "glacier"
 | Editor | Editor；产品名 icicle | 编辑器 | Studio、IDE |
 | Project | Project | 项目 | Workspace、Solution |
 | Project Template | Template | 模板 | Starter、Boilerplate |
+| Example | Example | 示例 | Sample、Demo |
 | Scene | Scene | 场景 | Level、Map、Prefab |
 | Entity | Entity | 实体 | GameObject、Actor、Game Object |
 | Component | Component | 组件 | Property、Properties、Attribute |

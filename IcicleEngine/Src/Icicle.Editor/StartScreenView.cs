@@ -13,15 +13,16 @@ public enum StartProblemLocation
     List,
 }
 
-public sealed record StartTemplateItem(string Id, string Name, string Hint, IconName Icon);
+public sealed record StartProjectItem(string Id, string Name, string Hint, IconName Icon);
 
 public sealed record StartRecentItem(string Path, string Shown, string Name, string When, bool Exists);
 
 public sealed record StartProblem(string Text, StartProblemLocation At);
 
 public sealed record StartScreenViewModel(
-    IReadOnlyList<StartTemplateItem> Templates,
-    string Template,
+    IReadOnlyList<StartProjectItem> Projects,
+    string? Picked,
+    bool Examples,
     string Name,
     string Location,
     StartProblem? Problem,
@@ -29,6 +30,7 @@ public sealed record StartScreenViewModel(
     string? Hovered,
     string? OpenKeys,
     Action<string> Pick,
+    Action<bool> ShowExamples,
     Action<string> SetName,
     Action<string> SetLocation,
     Action<string?> Hover,
@@ -39,7 +41,7 @@ public sealed record StartScreenViewModel(
     Action<string> Remove,
     Func<UiText, double>? Measure = null);
 
-/// <summary>Builds the no-project Start Screen with New Project template cards and Recent Projects list.</summary>
+/// <summary>Builds the no-project Start Screen with the Project Templates, the Examples and the Recent Projects.</summary>
 public static class StartScreenView
 {
     private const double NewWidth = 320.0;
@@ -48,8 +50,10 @@ public static class StartScreenView
     private const double TopSpacer = 96.0;
     private const double MinTopSpacer = 16.0;
     private const double RingPad = 4.0;
-    private const double TemplateRowHeight = 44.0;
-    private const double TemplateGap = 4.0;
+    private const double ProjectRowHeight = 44.0;
+    private const double ProjectGap = 4.0;
+    // Six rows and the edge of a seventh, whichever list is shown, so that the form below does not move.
+    private const double ProjectListHeight = 6.0 * (ProjectRowHeight + ProjectGap) + 2.0 * RingPad + 12.0;
     private const double RecentRowHeight = 40.0;
     private const double LabelWidth = 64.0;
 
@@ -163,24 +167,24 @@ public static class StartScreenView
                 }
                 : null;
 
-        var templateCards = view.Templates.Select(tpl =>
+        var cards = view.Projects.Select(project =>
         {
-            var picked = string.Equals(tpl.Id, view.Template, StringComparison.Ordinal);
+            var picked = string.Equals(project.Id, view.Picked, StringComparison.Ordinal);
             UiNode[] textKids =
             [
-                Label("name", tpl.Name, t.Type.BodyStrong, t.Color.Text.Primary),
-                Label("hint", tpl.Hint, t.Type.Caption, picked ? t.Color.Text.Secondary : t.Color.Text.Tertiary),
+                Label("name", project.Name, t.Type.BodyStrong, t.Color.Text.Primary),
+                Label("hint", project.Hint, t.Type.Caption, picked ? t.Color.Text.Secondary : t.Color.Text.Tertiary),
             ];
             return new UiNode
             {
-                Key = tpl.Id,
+                Key = project.Id,
                 Role = UiRole.Button,
-                Name = tpl.Name,
+                Name = project.Name,
                 States = new UiStates { Selected = picked },
-                OnClick = _ => view.Pick(tpl.Id),
+                OnClick = _ => view.Pick(project.Id),
                 Style = new UiStyle
                 {
-                    Height = TemplateRowHeight,
+                    Height = ProjectRowHeight,
                     FlexShrink = 0,
                     Padding = Edges.Symmetric(0, 12),
                     FlexDirection = FlexDirection.Row,
@@ -198,7 +202,7 @@ public static class StartScreenView
                 },
                 Children =
                 [
-                    EditorControls.IconNode("icon", tpl.Icon, 20),
+                    EditorControls.IconNode("icon", project.Icon, 20),
                     new UiNode
                     {
                         Key = "text",
@@ -211,22 +215,37 @@ public static class StartScreenView
 
         var newKids = new List<UiNode>(5)
         {
-            Label("heading", msg.Get(I18nKeys.StartNewProject), t.Type.Heading, t.Color.Text.Primary, new UiStyle { Margin = new Edges(0, 0, 12, 0) }),
             new()
             {
-                Key = "templates",
+                Key = "title",
+                Style = new UiStyle { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center, Margin = new Edges(0, 0, 12, 0), FlexShrink = 0 },
+                Children =
+                [
+                    Label("heading", msg.Get(I18nKeys.StartNewProject), t.Type.Heading, t.Color.Text.Primary, new UiStyle { FlexGrow = 1 }),
+                    EditorControls.Segmented(t, new SegmentedSpec(
+                        "from",
+                        msg.Get(I18nKeys.StartNewProject),
+                        view.Examples ? "examples" : "templates",
+                        [new("templates", msg.Get(I18nKeys.StartTemplates)), new("examples", msg.Get(I18nKeys.StartExamples))],
+                        shown => view.ShowExamples(shown == "examples"))),
+                ],
+            },
+            new()
+            {
+                Key = "projects",
                 Style = new UiStyle
                 {
                     FlexDirection = FlexDirection.Column,
-                    Gap = TemplateGap,
+                    Gap = ProjectGap,
+                    Height = ProjectListHeight,
                     Margin = new Edges(-RingPad, -RingPad, 16 - RingPad, -RingPad),
                     Padding = RingPad,
-                    MinHeight = TemplateRowHeight,
+                    MinHeight = ProjectRowHeight,
                     FlexShrink = 1,
                     Overflow = OverflowMode.Scroll,
                     ScrollAxis = ScrollAxis.Y,
                 },
-                Children = templateCards,
+                Children = cards,
             },
             new()
             {

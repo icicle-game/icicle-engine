@@ -588,8 +588,9 @@ public sealed class DndDockAndShellTests
         Assert.True(shortPath.Length * 7.0 <= 140.0);
 
         var start = StartScreenView.Build(ctx, new StartScreenViewModel(
-            Templates: [new("3d", "3D", "Empty 3D scene", IconName.Mesh)],
-            Template: "3d",
+            Projects: [new("3d", "3D", "Empty 3D scene", IconName.Mesh)],
+            Picked: "3d",
+            Examples: false,
             Name: "my-game",
             Location: "~/games",
             Problem: new StartProblem("Already exists", StartProblemLocation.Form),
@@ -597,6 +598,7 @@ public sealed class DndDockAndShellTests
             Hovered: "/home/dev/old",
             OpenKeys: "Ctrl+O",
             Pick: _ => { },
+            ShowExamples: _ => { },
             SetName: _ => { },
             SetLocation: _ => { },
             Hover: _ => { },

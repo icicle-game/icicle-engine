@@ -1,0 +1,108 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 0
+call = "world.mutate_components"
+
+[steps.params]
+entity = "stress"
+components = { "stress.Config" = { tier = 0 } }
+
+[[steps]]
+frame = 2
+call = "render.ready"
+
+[[steps]]
+frame = 8
+call = "world.query"
+
+[steps.params]
+with = ["stress.uiAnimation.Rig", "icicle.AnimationPlayer"]
+limit = 1
+
+[steps.expect]
+total = 16
+
+[[steps]]
+frame = 8
+call = "world.query"
+
+[steps.params]
+with = ["icicle.Joint"]
+limit = 1
+
+[steps.expect]
+total = 960
+
+[[steps]]
+frame = 8
+call = "world.query"
+
+[steps.params]
+with = ["icicle.SkinnedMesh", "icicle.MaterialOverrides"]
+limit = 1
+
+[steps.expect]
+total = 16
+
+[[steps]]
+frame = 8
+call = "world.get_resources"
+
+[steps.params]
+resources = ["stress.uiAnimation.State"]
+
+[steps.expect.resources."stress.uiAnimation.State"]
+tier = 0
+rigs = 16
+joints = 960
+uiNodes = 64
+memoEnabled = 1
+
+[[steps]]
+frame = 9
+call = "world.write_messages"
+
+[steps.params]
+message = "stress.uiAnimation.ToggleMemo"
+values = [{}]
+
+[[steps]]
+frame = 11
+call = "world.get_resources"
+
+[steps.params]
+resources = ["stress.uiAnimation.State"]
+
+[steps.expect.resources."stress.uiAnimation.State"]
+tier = 0
+uiNodes = 64
+memoEnabled = 0
+
+[[steps]]
+frame = 11
+call = "perf.read"
+
+[steps.params]
+names = ["icicle.render.instances"]
+
+[steps.expect.counters]
+"icicle.render.instances" = { "$gte" = 16 }
+
+[[steps]]
+frame = 11
+call = "screen.read"
+
+[steps.expect]
+messages = [
+  { key = "stress.load" },
+  { key = "stress.tier" },
+  { key = "stress.keys", text = "Up/Down: tier | Left/Right or 1 to 6: load | B: Memo" },
+]
+
+[[steps]]
+frame = 11
+call = "render.graph_snapshot"
+
+[steps.expect]
+views = [{ path = "icicle.forwardPlus" }, { path = "icicle.ui" }]

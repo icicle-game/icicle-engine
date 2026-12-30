@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Smoke-tests a packed Icicle Editor bundle the way a user meets it: unpacked away from any engine
-# checkout, it must create a Project from a template, run it, and publish it with both desktop profiles.
+# checkout, it must create one Project from an example and one from a template, run both, and publish
+# the latter with both desktop profiles.
 # usage: SmokeRelease.sh <bundle.tar.xz|bundle.zip>
 # Publishing needs the .NET SDK on PATH; the aot profile also needs the platform's C++ toolchain.
 set -euo pipefail
@@ -24,6 +25,8 @@ icicle="$bundle/icicle"
 
 cd "$work"
 step() { echo "::group::$*"; "$@"; echo "::endgroup::"; }
+step "$icicle" new sample --example lantern-trail
+step "$icicle" run sample --script sample/checks.run
 step "$icicle" new game --template 3d
 # Both the bundled compiler and the SDK must supply the generated context.
 printf '%s\n' 'using System.Text.Json.Serialization;' \

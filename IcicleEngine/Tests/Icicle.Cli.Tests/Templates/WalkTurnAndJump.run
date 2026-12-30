@@ -1,0 +1,95 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 2
+call = "input.send"
+[steps.params]
+events = [{ kind = "pointer", phase = "down", x = 100, y = 100, button = 0, buttons = 1 }, { kind = "pointer", phase = "up", x = 100, y = 100, button = 0 }]
+
+[[steps]]
+frame = 5
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyW", phase = "down" }]
+
+[[steps]]
+frame = 65
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyW", phase = "up" }]
+
+[[steps]]
+frame = 40
+call = "animation.controller_state"
+[steps.params]
+entity = "figure"
+[steps.expect]
+state = "ground"
+
+[[steps]]
+frame = 66
+call = "world.get_components"
+[steps.params]
+entity = "player"
+components = ["icicle.Transform"]
+[steps.expect]
+components."icicle.Transform" = { translation = [{ "$approx" = [0.0, 0.25] }, { "$approx" = [0.92, 0.05] }, { "$approx" = [2.5, 0.25] }] }
+
+[[steps]]
+frame = 68
+call = "input.send"
+[steps.params]
+events = [{ kind = "pointer", phase = "move", x = 100, y = 100, dx = -523, dy = 0 }]
+
+[[steps]]
+frame = 70
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyW", phase = "down" }]
+
+[[steps]]
+frame = 130
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyW", phase = "up" }]
+
+[[steps]]
+frame = 131
+call = "world.get_components"
+[steps.params]
+entity = "player"
+components = ["icicle.Transform"]
+[steps.expect]
+components."icicle.Transform" = { translation = [{ "$approx" = [-4.5, 0.25] }, { "$approx" = [0.92, 0.05] }, { "$approx" = [2.5, 0.25] }] }
+
+[[steps]]
+frame = 135
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Space", phase = "down" }, { kind = "key", code = "Space", phase = "up" }]
+
+[[steps]]
+frame = 150
+call = "animation.controller_state"
+[steps.params]
+entity = "figure"
+[steps.expect]
+state = "air"
+
+[[steps]]
+frame = 150
+call = "world.get_components"
+[steps.params]
+entity = "player"
+components = ["icicle.Transform"]
+[steps.expect]
+components."icicle.Transform" = { translation = [{ "$gte" = -1000.0 }, { "$gte" = 1.7 }, { "$gte" = -1000.0 }] }
+
+[[steps]]
+frame = 260
+call = "world.get_components"
+[steps.params]
+entity = "camera"
+components = ["icicle.Transform"]
+[steps.expect]
+components."icicle.Transform" = { translation = [{ "$approx" = [-0.3, 0.4] }, { "$gte" = -1000.0 }, { "$approx" = [2.5, 0.4] }] }

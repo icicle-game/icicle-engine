@@ -13,7 +13,7 @@ using Icicle.Render.Extract;
 
 namespace Icicle.Cli.Bench;
 
-/// <summary>Pressure tier shared across micro-benchmarks and stress Project Templates (index 1 is reserved for each template's interactive default tier).</summary>
+/// <summary>Pressure tier shared across micro-benchmarks and the loads of the Benchmark Example (1 is the tier those start at).</summary>
 public enum BenchTier
 {
     Smoke = 0,
@@ -44,7 +44,7 @@ public static class BenchTierExtensions
         };
     }
 
-    public static uint ToTemplateTierIndex(this BenchTier tier) => (uint)tier;
+    public static uint ToLoadTier(this BenchTier tier) => (uint)tier;
 }
 
 public sealed record BenchStats(
@@ -579,7 +579,7 @@ public sealed record BenchReport(
         var projects = Cases.Where(static c => c.Kind != "micro").ToArray();
         if (projects.Length > 0)
         {
-            sb.AppendLine("## Project Template Stress Benchmarks");
+            sb.AppendLine("## Project Benchmarks");
             sb.AppendLine();
             sb.AppendLine("| Project | Frames | Mean (ms) | P50 (ms) | P95 (ms) | P99 (ms) | FPS | GPU P50 (ms) | Alloc (MiB) | RSS (MiB) | Notes |");
             sb.AppendLine("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |");
@@ -788,20 +788,23 @@ public static partial class MicroBenchmarkRegistry
     }
 }
 
-public static class StressTemplateCatalog
+/// <summary>The loads of the Benchmark Example, each a Scene of it.</summary>
+public static class StressCatalog
 {
-    public static IReadOnlyList<(string Slug, string Directory, string Focus)> All { get; } =
+    public const string Project = "Examples/Benchmark";
+
+    public static IReadOnlyList<(string Slug, string Scene, string Focus)> All { get; } =
     [
-        ("stress-ecs-geometry", "Templates/StressEcsGeometry", "Virtual Geometry Cluster DAG, HZB, Visibility Buffer, 16 Draw Buckets, 256 dynamic lights"),
-        ("stress-particles", "Templates/StressParticles", "Million-scale GPU VFX particles, sub-emitters, 64 Force Fields, Global SDF collision"),
-        ("stress-physics", "Templates/StressPhysics", "Jolt 3D rigid body tower collapse, sensors, CCD volley, high-frequency Physics Queries"),
-        ("stress-sprites", "Templates/StressSprites", "500k 2D Sprite Pool, 4-layer dynamic Sort Key & Sorting.order buckets, parallel spatial boids"),
-        ("stress-gi-lighting", "Templates/StressGiLighting", "Global SDF, DDGI Probe Cascade, moving Mesh SDF occluders, 256 dynamic lights, TSR"),
-        ("stress-ui-animation", "Templates/StressUiAnimation", "Skinned 60-joint Skeleton crowd + GPU Deformer + TSR + GPU UI & CJK Text Engine"),
+        ("geometry", "Assets/Scenes/Geometry.scene", "Hierarchy Transforms, Cluster DAG, HZB, Visibility Buffer, 16 Draw Buckets, 256 dynamic lights"),
+        ("particles", "Assets/Scenes/Particles.scene", "Million-scale GPU VFX particles, 64 Force Fields, Global SDF collision"),
+        ("physics", "Assets/Scenes/Physics.scene", "Jolt 3D rigid body towers, sensors, CCD salvos, Physics Queries in bulk"),
+        ("sprites", "Assets/Scenes/Sprites.scene", "500k 2D Sprite Pool, Sort Keys and Sorting.order buckets in 4 layers, parallel spatial boids"),
+        ("lighting", "Assets/Scenes/Lighting.scene", "Global SDF, DDGI Probe Cascade, moving Mesh SDF occluders, 256 dynamic lights, TSR"),
+        ("ui-animation", "Assets/Scenes/UiAnimation.scene", "Skinned 60-joint Skeleton crowd, GPU Deformer, TSR, GPU UI and CJK Text Engine"),
     ];
 }
 
-/// <summary>Implements <c>icicle bench</c> for zero-dependency micro and Project stress benchmarks.</summary>
+/// <summary>Implements <c>icicle bench</c> for zero-dependency micro and Project benchmarks.</summary>
 public static class BenchRunner
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
@@ -829,13 +832,13 @@ public static class BenchRunner
         var comparePath = bag.GetString("compare");
 
         var suiteSelectors = bag.GetList("suite") ?? [];
-        var templateSelectors = bag.GetList("templates") ?? [];
+        var stressSelectors = bag.GetList("stress") ?? [];
         var targetGame = Launch.ProjectDirOf(bag.Positionals);
 
-        if (suiteSelectors.Count == 0 && templateSelectors.Count == 0 && targetGame is null)
+        if (suiteSelectors.Count == 0 && stressSelectors.Count == 0 && targetGame is null)
         {
             throw CliFlagParser.UsageError(
-                "Specify a Project/Game path, --suite <name|all>, --templates <slug|all>, or --list.");
+                "Specify a Project/Game path, --suite <name|all>, --stress <name|all>, or --list.");
         }
 
         var app = opts.Equip(LaunchFlags.ParseStart(bag, gamePath: null));
@@ -856,24 +859,20 @@ public static class BenchRunner
             }
         }
 
-        var projectTargets = new List<(string Id, string Path)>();
+        var projectTargets = new List<(string Id, AppLaunchInputs Launch)>();
         if (targetGame is not null)
         {
             var full = Path.GetFullPath(targetGame);
             var id = Path.GetFileName(full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-            projectTargets.Add((string.IsNullOrEmpty(id) ? targetGame : id, full));
+            projectTargets.Add((string.IsNullOrEmpty(id) ? targetGame : id, app with { GamePath = full }));
         }
-        if (templateSelectors.Count > 0)
+        if (stressSelectors.Count > 0)
         {
-            var repoRoot = opts.RepoRoot ?? Publish.FindRepoRoot()
-                ?? throw CliFlagParser.UsageError("Cannot locate IcicleEngine repository root for --templates.");
-            foreach (var (slug, relDir) in SelectTemplates(templateSelectors))
-            {
-                var full = Path.Combine(repoRoot, relDir);
-                if (!Directory.Exists(full))
-                    throw CliFlagParser.UsageError($"Stress template \"{slug}\" directory not found at \"{full}\".");
-                projectTargets.Add((slug, full));
-            }
+            var project = CliProjectSession.OfferedRoot(opts.RepoRoot) is { } root ? Path.Combine(root, StressCatalog.Project) : null;
+            if (!Directory.Exists(project))
+                throw CliFlagParser.UsageError($"The Benchmark Example is not beside this program ({StressCatalog.Project}).");
+            foreach (var (slug, scene, _) in SelectStress(stressSelectors))
+                projectTargets.Add(($"stress-{slug}", app with { GamePath = project, ScenePath = scene }));
         }
 
         var defaultWarmup = tier switch
@@ -889,12 +888,12 @@ public static class BenchRunner
             _ => 45,
         };
 
-        foreach (var (id, path) in projectTargets)
+        foreach (var (id, launch) in projectTargets)
         {
             ct.ThrowIfCancellationRequested();
             var (caseRes, devInfo) = await RunProjectAsync(
                 id,
-                app with { GamePath = path },
+                launch,
                 dt,
                 tier,
                 warmup ?? defaultWarmup,
@@ -975,17 +974,16 @@ public static class BenchRunner
             });
         }
 
-        var repoRoot = opts.RepoRoot ?? Publish.FindRepoRoot();
-        var templatesArr = new JsonArray();
-        foreach (var (slug, relDir, focus) in StressTemplateCatalog.All)
+        var root = CliProjectSession.OfferedRoot(opts.RepoRoot);
+        var stressArr = new JsonArray();
+        foreach (var (slug, scene, focus) in StressCatalog.All)
         {
-            var present = repoRoot is not null && Directory.Exists(Path.Combine(repoRoot, relDir));
-            templatesArr.Add((JsonNode)new JsonObject
+            stressArr.Add((JsonNode)new JsonObject
             {
                 ["slug"] = slug,
-                ["directory"] = relDir,
+                ["scene"] = scene,
                 ["focus"] = focus,
-                ["present"] = present,
+                ["present"] = root is not null && File.Exists(Path.Combine(root, StressCatalog.Project, scene)),
             });
         }
 
@@ -993,38 +991,19 @@ public static class BenchRunner
         {
             ["ok"] = true,
             ["suites"] = suitesArr,
-            ["templates"] = templatesArr,
+            ["stress"] = stressArr,
         };
         await io.Stdout.WriteAsync($"{JsonUtil.ToCompactJson(payload)}\n").ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         return 0;
     }
 
-    private static IReadOnlyList<(string Slug, string RelDir)> SelectTemplates(IReadOnlyList<string> selectors)
+    private static IReadOnlyList<(string Slug, string Scene, string Focus)> SelectStress(IReadOnlyList<string> selectors)
     {
-        var picked = new List<(string, string)>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var raw in selectors)
-        {
-            foreach (var token in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                if (string.Equals(token, "all", StringComparison.OrdinalIgnoreCase))
-                {
-                    foreach (var t in StressTemplateCatalog.All)
-                    {
-                        if (seen.Add(t.Slug)) picked.Add((t.Slug, t.Directory));
-                    }
-                    continue;
-                }
-                var match = StressTemplateCatalog.All.FirstOrDefault(t =>
-                    string.Equals(t.Slug, token, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(Path.GetFileName(t.Directory), token, StringComparison.OrdinalIgnoreCase));
-                if (match.Slug is null)
-                    throw CliFlagParser.UsageError($"Unknown stress template \"{token}\". Run `icicle bench --list` to inspect available slugs.");
-                if (seen.Add(match.Slug)) picked.Add((match.Slug, match.Directory));
-            }
-        }
-        return picked;
+        string[] asked = [.. selectors.SelectMany(static s => s.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))];
+        if (asked.FirstOrDefault(static t => t != "all" && StressCatalog.All.All(l => l.Slug != t)) is { } unknown)
+            throw CliFlagParser.UsageError($"Unknown load \"{unknown}\"; use {CliFlagParser.OrList([.. StressCatalog.All.Select(static l => l.Slug), "all"])}.");
+        return [.. asked.SelectMany(static t => StressCatalog.All.Where(l => t == "all" || l.Slug == t)).Distinct()];
     }
 
     private static async Task<(BenchCaseResult Result, (string? Vendor, string? Device, string? Tier)? DeviceInfo)> RunProjectAsync(
@@ -1122,7 +1101,7 @@ public static class BenchRunner
             var result = new BenchCaseResult(
                 Id: id,
                 Kind: "project",
-                Category: "template",
+                Category: "project",
                 Tier: tier.ToSlug(),
                 Description: $"End-to-end headless benchmark for {id}",
                 Unit: "frames/s",
@@ -1186,7 +1165,7 @@ public static class BenchRunner
                 {
                     ["stress.Config"] = new JsonObject
                     {
-                        ["tier"] = tier.ToTemplateTierIndex(),
+                        ["tier"] = tier.ToLoadTier(),
                     },
                 },
             },

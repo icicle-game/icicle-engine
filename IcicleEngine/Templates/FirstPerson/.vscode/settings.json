@@ -1,0 +1,12 @@
+{
+  "files.associations": {
+    "project.icicle": "toml",
+    "*.scene": "toml",
+    "*.material": "toml",
+    "*.vfx": "toml",
+    "*.anim": "toml",
+    "*.run": "toml",
+    "*.import": "toml",
+    "*.uid": "toml"
+  }
+}

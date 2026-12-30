@@ -1,0 +1,48 @@
+id = "tp7g1h2j3k"
+format = "icicle.animationGraph@1"
+defaultState = "ground"
+
+[[parameters]]
+name = "speed"
+type = "float"
+default = 0.0
+
+[[parameters]]
+name = "inAir"
+type = "bool"
+default = false
+
+[[states]]
+name = "ground"
+blendType = "1d"
+param = "speed"
+mode = "loop"
+
+[[states.children]]
+clip = "icicle.animationClip:tp5a1b2c1d"
+threshold = 0.0
+
+[[states.children]]
+clip = "icicle.animationClip:tp5a1b2c2d"
+threshold = 1.6
+
+[[states.children]]
+clip = "icicle.animationClip:tp5a1b2c3d"
+threshold = 4.5
+
+[[states]]
+name = "air"
+clip = "icicle.animationClip:tp5a1b2c4d"
+mode = "loop"
+
+[[transitions]]
+from = "ground"
+to = "air"
+duration = 0.12
+conditions = [{ param = "inAir", op = "eq", value = true }]
+
+[[transitions]]
+from = "air"
+to = "ground"
+duration = 0.15
+conditions = [{ param = "inAir", op = "eq", value = false }]

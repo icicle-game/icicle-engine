@@ -75,7 +75,7 @@ Play 状态在三处同时可见：
 | `window.toggle-fullscreen` | F11 | 全屏 |
 | `panel.focus.<panel-id>` | Ctrl+1 … Ctrl+9 | 按下表前九个 Panel 的顺序；没开的 Panel 开到 home 并聚焦 |
 | `layout.apply` / `layout.save-as` / `layout.delete` / `layout.reset` | — | 参数 `{name}`；`layout.reset` 重新应用当前所基于的预设 |
-| `project.open` / `project.new` / `project.close` | Ctrl+O（open） | `{path?}`、`{template, name, location}`、无参数 |
+| `project.open` / `project.new` / `project.close` | Ctrl+O（open） | `{path?}`、`{template \| example, name, location}`、无参数 |
 | `scene.new` / `scene.open` / `scene.save` / `scene.save-as` | Ctrl+S（save）、Ctrl+Shift+S（save-as） | `{path?}` |
 
 ## Panel 与默认 Layout
@@ -232,11 +232,11 @@ Start Screen, 1600 x 900; content column 880 wide, centered (x 360-1240), 96 bel
 │ [≡] icicle                                     [Search  Ctrl K][◐][⚙]                    _ □ x │
 ├────────────────────────────────────────────────────────────────────────────────────────────────┤
 │                                                                                                │
-│    New Project (320)                       Recent Projects (520)                     Open...   │
-│    [▣ 3D   Lit scene, camera, cube  ]      my-game     ~/games/my-game              2h ago     │
-│    [▣ 2D   Sprites and a 2D camera  ]      toon-demo   ~/dev/toon-demo              3d ago     │
-│    [▣ Virtual Geometry …] (row 44, gap 4)  old-proj    ! Not found                  Remove     │
-│    … Real-Time GI, Particles & VFX, Showcase  (row 40, at most 12)                             │
+│    New Project (320) [Templates|Examples]  Recent Projects (520)                     Open...   │
+│    [▣ Empty  A camera, a sun and a sky ]   my-game     ~/games/my-game              2h ago     │
+│    [▣ 3D     Ground, shadows, a cube   ]   toon-demo   ~/dev/toon-demo              3d ago     │
+│    [▣ 2D …]          (row 44, gap 4)       old-proj    ! Not found                  Remove     │
+│    … First Person, Third Person, Platformer   (row 40, at most 12)                             │
 │    Name      [my-game          ]                                                               │
 │    Location  [~/games    ] [Browse]                                                            │
 │                          [Create]                                                              │
@@ -245,11 +245,11 @@ Start Screen, 1600 x 900; content column 880 wide, centered (x 360-1240), 96 bel
 └────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **New Project**：模板是一列行（图标、名称、一句说明），来自随引擎发布的 `templates/` 与 `examples/`，固定为 3D、2D、Virtual Geometry、Real-Time GI、Particles & VFX、Showcase 六个，与 `icicle new --template` 提供同一套、同一顺序（ADR-0050）；Name 默认 `my-game`，Location 默认上次用的父目录，目标已存在时字段下方报错；Create 是这一屏唯一的主按钮，成功后直接打开新 Project。
+- **New Project**：标题右侧的分段开关在 Templates 与 Examples 之间切换，默认 Templates；下面是一列行（图标、名称、一句说明），来自随引擎发布的 `Templates/` 与 `Examples/`，与 `icicle new --template`、`--example` 提供同一套、同一顺序（ADR-0050）；两边各记住自己选中的那一行；Name 默认 `my-game`，Location 默认上次用的父目录，目标已存在时字段下方报错；Create 是这一屏唯一的主按钮，成功后直接打开新 Project。
 - **Recent Projects**：最多 12 条，最近的在前，每行项目名（一级文字）、路径（三级文字，中间省略）、相对时间；Enter 或单击打开，悬停出现 Remove；路径不存在的行显示警告色 "Not found" 和 Remove。没有最近项目时显示 "No recent projects." · Open…。
 - **Open…**（Ctrl+O）：打开目录选择；没有原生对话框时退回为路径输入框加目录补全。
 - 最近项目记在用户配置目录 `icicle/editor/recent.toml`（`[[projects]] path、opened`），按真实路径去重，Project 成功打开时写入；读写走 ADR-0060 的 `UserPreferenceStore` 同一套注入接口。
-- 新建、打开、关闭 Project 是 Editor Command（`project.new` / `project.open` / `project.close`），不是 Host Method（ADR-0050 的结论不变）。Editor 包只调注入的 `ProjectSession { open(dir), create({template, name, location}), close() }`，由 `cli` 的 `icicle editor` 实现：`create` 复制与 `icicle new` 同一套模板；`open` 丢弃表里的 Game App（旧 Project 的 Endpoint File 随之删除），把 Host 指向新目录，再建 `main`；Editor App 不重建。agent 在运行中的 Editor 里用 `editor.run_command` 做同样的事，不经 Editor 时用 `icicle new` 与 `icicle editor <dir>`。
+- 新建、打开、关闭 Project 是 Editor Command（`project.new` / `project.open` / `project.close`），不是 Host Method（ADR-0050 的结论不变）。Editor 包只调注入的 `ProjectSession { open(dir), create({template | example, name, location}), close() }`，由 `cli` 的 `icicle editor` 实现：`create` 复制与 `icicle new` 同一套模板与示例；`open` 丢弃表里的 Game App（旧 Project 的 Endpoint File 随之删除），把 Host 指向新目录，再建 `main`；Editor App 不重建。agent 在运行中的 Editor 里用 `editor.run_command` 做同样的事，不经 Editor 时用 `icicle new` 与 `icicle editor <dir>`。
 
 ## Considered Options
 

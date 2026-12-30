@@ -16,17 +16,17 @@ public sealed class RealCorpusImportTests
         BuiltInShadingModels.Toon,
     ];
 
-    public static TheoryData<string> ExampleGlbFiles()
+    public static TheoryData<string> ExampleGlbFiles() => ProjectFiles("*.glb");
+
+    public static TheoryData<string> ExamplePngFiles() => ProjectFiles("*.png");
+
+    private static TheoryData<string> ProjectFiles(string pattern)
     {
         string root = TestHelpers.FindRepoRoot();
-        string templatesDir = Path.Combine(root, "Templates");
-        var data = new TheoryData<string>();
-        foreach (string file in Directory.EnumerateFiles(templatesDir, "*.glb", SearchOption.AllDirectories)
-            .OrderBy(static p => p, StringComparer.Ordinal))
-        {
-            data.Add(Path.GetRelativePath(root, file).Replace('\\', '/'));
-        }
-        return data;
+        return new TheoryData<string>(new[] { "Templates", "Examples" }
+            .SelectMany(top => Directory.EnumerateFiles(Path.Combine(root, top), pattern, SearchOption.AllDirectories))
+            .Select(file => Path.GetRelativePath(root, file).Replace('\\', '/'))
+            .OrderBy(static p => p, StringComparer.Ordinal));
     }
 
     public static TheoryData<string> ExtraRepoGlbFiles()
@@ -36,19 +36,6 @@ public sealed class RealCorpusImportTests
         string refGlb = "Tests/Icicle.Importers.Tests/Fixtures/mikktspace-reference.glb";
         if (File.Exists(Path.Combine(root, refGlb)))
             data.Add(refGlb);
-        return data;
-    }
-
-    public static TheoryData<string> ExamplePngFiles()
-    {
-        string root = TestHelpers.FindRepoRoot();
-        string examplesDir = Path.Combine(root, "Templates");
-        var data = new TheoryData<string>();
-        foreach (string file in Directory.EnumerateFiles(examplesDir, "*.png", SearchOption.AllDirectories)
-            .OrderBy(static p => p, StringComparer.Ordinal))
-        {
-            data.Add(Path.GetRelativePath(root, file).Replace('\\', '/'));
-        }
         return data;
     }
 
@@ -149,7 +136,7 @@ public sealed class RealCorpusImportTests
     [Fact]
     public void TemplateGlbCorpusCoversExpectedModels()
     {
-        Assert.Equal(32, ExampleGlbFiles().Count);
+        Assert.Equal(35, ExampleGlbFiles().Count);
     }
 
     [Theory]

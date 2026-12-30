@@ -5,32 +5,8 @@ format = "icicle.scene@1"
 "game.Spin" = 1
 "icicle.Camera" = 1
 "icicle.Projection" = 1
+"icicle.Sorting" = 1
 "icicle.Sprite" = 1
-
-[resourceVersions]
-"icicle.FixedTime" = 1
-"icicle.GlobalIllumination" = 1
-"icicle.LightmapGI" = 1
-"icicle.Rng" = 1
-"icicle.SortingLayers" = 1
-"icicle.Time" = 1
-
-[resources]
-"icicle.SortingLayers" = [
-  { name = "default", axis = [0, 0, 1] },
-]
-
-[resources."icicle.FixedTime"]
-step = 0.016666668
-maxSteps = 4
-
-[resources."icicle.GlobalIllumination"]
-
-[resources."icicle.LightmapGI"]
-
-[resources."icicle.Rng"]
-
-[resources."icicle.Time"]
 
 [[entities]]
 id = "camera"
@@ -42,13 +18,25 @@ path = "icicle.2d"
 kind = "orthographic"
 near = -1000.0
 scaling = "fixedHeight"
+height = 10.0
 
 [[entities]]
-id = "disc"
+id = "background"
+
+[entities.components."icicle.Sorting"]
+order = -10
+
+[entities.components."icicle.Sprite"]
+texture = "icicle.texture:t21gr2d3ta"
+rect = [0.0, 0.0, 20.0, 10.0]
+size = [40.0, 20.0]
+
+[[entities]]
+id = "star"
 
 [entities.components."game.Spin"]
 speed = 0.8
 
 [entities.components."icicle.Sprite"]
-texture = "icicle.texture:y3dtq2kdkt"
-size = [2.0, 2.0]
+texture = "icicle.texture:t25ta7r8ba"
+size = [3.2, 3.2]

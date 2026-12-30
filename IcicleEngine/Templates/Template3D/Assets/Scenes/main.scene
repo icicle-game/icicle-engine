@@ -4,35 +4,12 @@ format = "icicle.scene@1"
 [components]
 "game.Spin" = 1
 "icicle.Camera" = 1
+"icicle.DirectionalLight" = 1
 "icicle.MeshRenderer" = 1
 "icicle.PostProcess" = 1
+"icicle.Projection" = 1
 "icicle.SkyEnvironment" = 1
 "icicle.Transform" = 1
-
-[resourceVersions]
-"icicle.FixedTime" = 1
-"icicle.GlobalIllumination" = 1
-"icicle.LightmapGI" = 1
-"icicle.Rng" = 1
-"icicle.SortingLayers" = 1
-"icicle.Time" = 1
-
-[resources]
-"icicle.SortingLayers" = [
-  { name = "default", axis = [0, 0, 1] },
-]
-
-[resources."icicle.FixedTime"]
-step = 0.016666668
-maxSteps = 4
-
-[resources."icicle.GlobalIllumination"]
-
-[resources."icicle.LightmapGI"]
-
-[resources."icicle.Rng"]
-
-[resources."icicle.Time"]
 
 [[entities]]
 id = "camera"
@@ -40,9 +17,45 @@ id = "camera"
 [entities.components."icicle.Camera"]
 path = "icicle.forwardPlus"
 
+[entities.components."icicle.Projection"]
+fovY = 0.9
+near = 0.1
+
 [entities.components."icicle.Transform"]
-translation = [0.0, 1.5, 4.0]
-rotation = [-0.178425, 0.0, 0.0, 0.983954]
+translation = [2.6, 2.3, 4.6]
+rotation = [-0.14711, 0.251639, 0.038731, 0.955791]
+
+[[entities]]
+id = "sun"
+
+[entities.components."icicle.DirectionalLight"]
+color = [1.0, 0.95, 0.87]
+intensity = 3.2
+shadowDistance = 60.0
+
+[entities.components."icicle.Transform"]
+rotation = [-0.384577, -0.297421, -0.13242, 0.863774]
+
+[[entities]]
+id = "sky"
+
+[entities.components."icicle.PostProcess"]
+aoEnabled = 1
+
+[entities.components."icicle.SkyEnvironment"]
+zenithColor = [0.17, 0.36, 0.68]
+horizonColor = [0.62, 0.74, 0.86]
+groundColor = [0.3, 0.31, 0.33]
+
+[[entities]]
+id = "floor"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:t33me5h7bk#mesh/Floor"
+material = "icicle.material:t34ma0b5c6"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.25, 0.0]
 
 [[entities]]
 id = "cube"
@@ -51,33 +64,8 @@ id = "cube"
 speed = 0.8
 
 [entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:w97938tygd#mesh/Cube"
+mesh = "icicle.mesh:t33me5h7bk#mesh/Cube"
+material = "icicle.material:t34ma2b5c6"
 
-[[entities]]
-id = "environment"
-
-[entities.components."icicle.SkyEnvironment"]
-mode = "procedural"
-zenithColor = [0.16, 0.34, 0.72]
-horizonColor = [0.62, 0.76, 0.92]
-groundColor = [0.14, 0.12, 0.10]
-sunDiscSize = 0.02
-sunDiscIntensity = 20.0
-ambientIntensity = 1.0
-
-[entities.components."icicle.PostProcess"]
-tonemap = "pbrNeutral"
-exposure = 0.0
-bloomEnabled = 1
-bloomThreshold = 1.1
-bloomIntensity = 0.25
-bloomKnee = 0.5
-autoExposure = 1
-autoExposureMinEv = -4.0
-autoExposureMaxEv = 6.0
-autoExposureSpeedUp = 3.0
-autoExposureSpeedDown = 1.5
-aoEnabled = 1
-aoRadius = 0.75
-aoIntensity = 1.0
-aoPower = 1.5
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.75, 0.0]

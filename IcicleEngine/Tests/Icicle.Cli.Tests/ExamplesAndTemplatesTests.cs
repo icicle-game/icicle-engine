@@ -7,35 +7,25 @@ namespace Icicle.Cli.Tests;
 
 public sealed class ExamplesAndTemplatesTests
 {
-    public static TheoryData<string, string?> AllProjects => new()
+    public static TheoryData<string, string> AllProjects => new()
     {
-        { "Templates/Template2D", "ky63xbsjc3" },
+        { "Templates/Empty", "em7m2k9p4a" },
         { "Templates/Template3D", "ky63xbsjc3" },
-        { "Templates/StressEcsGeometry", "z6b4gw1pqd" },
-        { "Templates/StressParticles", "rfabggqb87" },
-        { "Templates/StressPhysics", "hpedsjpn6a" },
-        { "Templates/StressSprites", "wqvat7r4jj" },
-        { "Templates/StressGiLighting", "e865r7bdae" },
-        { "Templates/StressUiAnimation", "m6w71afd0m" },
-        { "Templates/Crowd", "p6tp7nj4rd" },
-        { "Templates/GlassAndShadows", "g7s3k9m2p4" },
-        { "Templates/Hello", null },
-        { "Templates/CliffGate", "cg7m2k9p4a" },
-        { "Templates/LanternTrail", "kt7f3m8v2c" },
-        { "Templates/Orrery", "evp6skhhw0" },
-        { "Templates/Particles", "bdw6bbt0c9" },
-        { "Templates/PbrEnvProbes", "p8r2k6m4n9" },
-        { "Templates/PhysicsPile", "rx3ejv012v" },
-        { "Templates/RealtimeGi", "t6tzh71bc7" },
-        { "Templates/Showcase", "w1a4hyxtyj" },
-        { "Templates/Swarm", "st7v2ewyhr" },
-        { "Templates/UiUpscale", "zrjyjqbm9p" },
-        { "Templates/VirtualGeometry", "e832kyftpd" },
-        { "Templates/WorldStreaming", "ws7m2k9p4a" },
-        { "Templates/CharacterRig", "cr7m2k9p4a" },
-        { "Templates/TidalStation", "ts7m2k9p4a" },
-        { "Templates/NightWatch", "nw7m2k9p4a" },
-        { "Templates/DawnCloister", "dc7m2k9p4a" },
+        { "Templates/Template2D", "ky63xbsjc3" },
+        { "Templates/FirstPerson", "fp7m2k9p4a" },
+        { "Templates/ThirdPerson", "tp7m2k9p4a" },
+        { "Templates/Platformer", "pf7m2k9p4a" },
+        { "Examples/TidalStation", "ts7m2k9p4a" },
+        { "Examples/DawnCloister", "dc7m2k9p4a" },
+        { "Examples/NightWatch", "nw7m2k9p4a" },
+        { "Examples/LanternTrail", "kt7f3m8v2c" },
+        { "Examples/CliffGate", "cg7m2k9p4a" },
+        { "Examples/Crowd", "p6tp7nj4rd" },
+        { "Examples/PhysicsPile", "rx3ejv012v" },
+        { "Examples/Orrery", "evp6skhhw0" },
+        { "Examples/Swarm", "st7v2ewyhr" },
+        { "Examples/FeatureGallery", "w1a4hyxtyj" },
+        { "Examples/Benchmark", "z6b4gw1pqd" },
     };
 
     private static string RepoRoot()
@@ -48,7 +38,7 @@ public sealed class ExamplesAndTemplatesTests
     [Fact]
     public async Task LanternTrailHashLocatesFirstDivergentInputAcrossExecutors()
     {
-        var project = Path.Combine(RepoRoot(), "Templates", "LanternTrail");
+        var project = Path.Combine(RepoRoot(), "Examples", "LanternTrail");
         var script = Icicle.Core.Protocol.RunScriptCodec.Read(await File.ReadAllTextAsync(Path.Combine(project, "checks.run")));
         var options = new RunOptions
         {
@@ -110,7 +100,7 @@ public sealed class ExamplesAndTemplatesTests
         {
             Launch = new AppLaunchInputs
             {
-                GamePath = Path.Combine(RepoRoot(), "Templates", "TidalStation"),
+                GamePath = Path.Combine(RepoRoot(), "Examples", "TidalStation"),
                 EcsPreference = true,
                 ExtraPlugins = CliEnginePlugins.Default,
                 Configure = new Dictionary<string, System.Text.Json.Nodes.JsonObject>
@@ -135,7 +125,7 @@ public sealed class ExamplesAndTemplatesTests
             using var stdout = new StringWriter();
             using var stderr = new StringWriter();
             var io = new CliIo(stdout, stderr);
-            var created = await CliApp.RunAsync(["new", project, "--template", "lantern-trail"], io);
+            var created = await CliApp.RunAsync(["new", project, "--example", "lantern-trail"], io);
             Assert.True(created == 0, stdout + stderr.ToString());
             string summit = Path.Combine(project, "Assets", "Summit.scene");
             string valid = await File.ReadAllTextAsync(summit);
@@ -194,7 +184,7 @@ public sealed class ExamplesAndTemplatesTests
     [InlineData("cliff-gate", 7)]
     [InlineData("night-watch", 10)]
     [InlineData("dawn-cloister", 9)]
-    public async Task PlayableTemplateRespondsToHostInput(string template, int checks)
+    public async Task PlayableExampleRespondsToHostInput(string example, int checks)
     {
         var temp = Directory.CreateTempSubdirectory("icicle-play-");
         try
@@ -203,10 +193,10 @@ public sealed class ExamplesAndTemplatesTests
             using var stdout = new StringWriter();
             using var stderr = new StringWriter();
             var io = new CliIo(stdout, stderr);
-            var created = await CliApp.RunAsync(["new", project, "--template", template], io);
+            var created = await CliApp.RunAsync(["new", project, "--example", example], io);
             Assert.True(created == 0, stdout + stderr.ToString());
             stdout.GetStringBuilder().Clear();
-            string[] shots = template == "cliff-gate" ? ["--shot", "3:Start", "--shot", "11:Open", "--shot", "15:Raised", "--shot", "19:Undo", "--shot", "23:Reload"] : [];
+            string[] shots = example == "cliff-gate" ? ["--shot", "3:Start", "--shot", "11:Open", "--shot", "15:Raised", "--shot", "19:Undo", "--shot", "23:Reload"] : [];
             var result = await CliApp.RunAsync(["run", project, "--adapter", "software", "--script", Path.Combine(project, "checks.run"),
                 "--out", Path.Combine(temp.FullName, "frames"), "--config", "icicle.render={\"width\":512,\"height\":320}", .. shots], io);
             Assert.True(result == 0, stdout + stderr.ToString());
@@ -229,9 +219,35 @@ public sealed class ExamplesAndTemplatesTests
         finally { temp.Delete(recursive: true); }
     }
 
+    /// <summary>What a player does and has to see happen is in <c>Templates/*.run</c> beside this file.</summary>
+    [Theory]
+    [InlineData("first-person", "WalkLookClimbAndJump", 5)]
+    [InlineData("first-person", "PushTheCrates", 1)]
+    [InlineData("third-person", "WalkTurnAndJump", 6)]
+    [InlineData("platformer", "RunJumpAndFall", 3)]
+    public async Task NewProjectFromATemplatePlays(string template, string script, int checks)
+    {
+        var temp = Directory.CreateTempSubdirectory("icicle-template-");
+        try
+        {
+            var project = Path.Combine(temp.FullName, "Game");
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            var io = new CliIo(stdout, stderr);
+            Assert.True(await CliApp.RunAsync(["new", project, "--template", template], io) == 0, stdout + stderr.ToString());
+            stdout.GetStringBuilder().Clear();
+            var result = await CliApp.RunAsync(["run", project, "--adapter", "software", "--script", Path.Combine(RepoRoot(), "Tests", "Icicle.Cli.Tests", "Templates", $"{script}.run"),
+                "--config", "icicle.render={\"width\":320,\"height\":180}"], io);
+            Assert.True(result == 0, stdout + stderr.ToString());
+            using var output = JsonDocument.Parse(stdout.ToString());
+            Assert.Equal(checks, output.RootElement.GetProperty("expects").GetArrayLength());
+        }
+        finally { temp.Delete(recursive: true); }
+    }
+
     [Theory]
     [MemberData(nameof(AllProjects))]
-    public async Task ProjectIdsCheckPassesAndPreservesGameAssetId(string relativeDir, string? expectedGameId)
+    public async Task ProjectIdsCheckPassesAndPreservesGameAssetId(string relativeDir, string expectedGameId)
     {
         var projectDir = Path.Combine(RepoRoot(), relativeDir);
         Assert.True(Directory.Exists(projectDir), $"Missing project directory: {relativeDir}");
@@ -245,11 +261,7 @@ public sealed class ExamplesAndTemplatesTests
         Assert.False(File.Exists(Path.Combine(projectDir, "Src", "main.ts")), $"Legacy Src/main.ts remains in {relativeDir}");
         Assert.False(File.Exists(Path.Combine(projectDir, "Src", "main.ts.uid")), $"Legacy Src/main.ts.uid remains in {relativeDir}");
 
-        if (expectedGameId is not null)
-        {
-            var uidText = await File.ReadAllTextAsync(gameUid);
-            Assert.Contains($"id = \"{expectedGameId}\"", uidText, StringComparison.Ordinal);
-        }
+        Assert.Contains($"id = \"{expectedGameId}\"", await File.ReadAllTextAsync(gameUid), StringComparison.Ordinal);
 
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
@@ -258,10 +270,10 @@ public sealed class ExamplesAndTemplatesTests
     }
 
     [Fact]
-    public async Task EveryTemplateHasItsOwnStorageId()
+    public async Task EveryProjectHasItsOwnStorageId()
     {
         var ids = new List<string>();
-        foreach (var dir in Directory.GetDirectories(Path.Combine(RepoRoot(), "Templates")))
+        foreach (var dir in new[] { "Templates", "Examples" }.SelectMany(top => Directory.GetDirectories(Path.Combine(RepoRoot(), top))))
         {
             var text = await File.ReadAllTextAsync(Path.Combine(dir, Icicle.Core.ProjectManifestCodec.FileName));
             ids.Add(Icicle.Core.ProjectManifestCodec.FromToml(text).StorageId);
@@ -271,7 +283,7 @@ public sealed class ExamplesAndTemplatesTests
 
     [Theory]
     [MemberData(nameof(AllProjects))]
-    public void EveryTemplateLoadsWithoutTheUsingsTheIdeCallsUnnecessary(string relativeDir, string? _)
+    public void EveryProjectLoadsWithoutTheUsingsTheIdeCallsUnnecessary(string relativeDir, string _)
     {
         var codeDir = Path.Combine(RepoRoot(), relativeDir, "Src");
         var copy = Directory.CreateTempSubdirectory("icicle-usings-").FullName;
@@ -296,7 +308,7 @@ public sealed class ExamplesAndTemplatesTests
 
     [Theory]
     [MemberData(nameof(AllProjects))]
-    public async Task CliSchemaBuildsAppWithoutGpu(string relativeDir, string? _)
+    public async Task CliSchemaBuildsAppWithoutGpu(string relativeDir, string _)
     {
         var projectDir = Path.Combine(RepoRoot(), relativeDir);
         using var stdout = new StringWriter();
@@ -308,10 +320,8 @@ public sealed class ExamplesAndTemplatesTests
 
     [Theory]
     [InlineData("Templates/Template3D", "cube")]
-    [InlineData("Templates/Template2D", "disc")]
-    [InlineData("Templates/Showcase", "mascot")]
-    [InlineData("Templates/RealtimeGi", "toon-mascot")]
-    [InlineData("Templates/VirtualGeometry", "hero-knot")]
+    [InlineData("Templates/Template2D", "star")]
+    [InlineData("Examples/FeatureGallery", "toon-mascot")]
     public async Task SpinningEntityKeepsUnitRotationAfterManySteps(string relativeDir, string entityId)
     {
         var projectDir = Path.Combine(RepoRoot(), relativeDir);

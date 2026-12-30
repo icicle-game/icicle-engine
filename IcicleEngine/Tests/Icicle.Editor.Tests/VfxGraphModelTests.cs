@@ -22,7 +22,7 @@ public sealed class VfxGraphModelTests
     [Fact]
     public void RealExampleVfxFilesRoundTripLosslesslyThroughTomlAndGraph()
     {
-        var vfxDir = Path.Combine(FindRepoRoot(), "Templates", "Particles", "Assets", "Vfx");
+        var vfxDir = Path.Combine(FindRepoRoot(), "Examples", "FeatureGallery", "Assets", "Particles", "Vfx");
         var files = Directory.GetFiles(vfxDir, "*.vfx").OrderBy(static f => f, StringComparer.Ordinal).ToArray();
         Assert.NotEmpty(files);
 
