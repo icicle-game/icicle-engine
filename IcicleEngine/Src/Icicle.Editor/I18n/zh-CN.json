@@ -95,6 +95,7 @@
     "remove": "移除",
     "noRecentProjects": "没有最近的项目。",
     "notAProject": "“{path}”不是项目。",
+    "cannotOpen": "“{name}”暂时无法打开。",
     "alreadyExists": "此文件夹中已有“{name}”。"
   },
   "panels": {
@@ -349,6 +350,11 @@
     "patchedProject": "已为“{name}”生成补丁包。",
     "patchFailed": "无法为“{name}”生成补丁包。",
     "projectRebuild": "重建游戏",
+    "projectSettings": "项目设置…",
+    "projectSetPlugins": "更改插件",
+    "projectOpenTurnedOn": "启用{names}并打开",
+    "requiresNotOpened": "仅在项目因缺少插件而未能打开后可用",
+    "pluginsChanged": "已用新的插件重新构建游戏",
     "rebuilt": "已用新代码重建游戏",
     "rebuildFailed": "无法重建游戏，仍在运行之前的版本。",
     "projectReveal": "在文件管理器中显示",
@@ -481,6 +487,9 @@
     "project.reveal-published": "在系统文件管理器中显示最近一次发布的输出目录",
     "project.remove-recent": "从最近列表中移除项目，保留其文件",
     "project.rebuild": "用当前的代码重建游戏，保留场景的改动",
+    "project.settings": "启用或停用当前项目的插件，并设置其选项",
+    "project.set-plugins": "替换 project.icicle 中的插件表并重新构建游戏",
+    "project.open-turned-on": "启用缺少的插件，并打开刚才无法打开的项目",
     "project.reveal": "在系统文件管理器中显示项目文件夹",
     "vfx.open": "选择要在 VFX 节点图中编辑的特效文件",
     "vfx.new": "创建新的 VFX 特效资产并在 VFX 节点图中打开",
@@ -664,6 +673,52 @@
     "keymapBadShortcut": "键位映射文件中“{id}”的“{chord}”不是快捷键，已忽略。",
     "keymapConflictWarning": "{chord} 同时绑定了 {first} 和 {second}。",
     "diagnosticAt": "{path} — {text}"
+  },
+  "projectSettings": {
+    "title": "项目设置",
+    "pagePlugins": "插件",
+    "pluginsHint": "保存在 project.icicle 中。每次更改都会重新构建游戏。",
+    "rebuilding": "正在重新构建游戏…",
+    "unreadable": "无法读取此项目的插件。",
+    "engine": "引擎",
+    "thisGame": "此游戏",
+    "needs": "需要{names}",
+    "neededBy": "{names}需要它",
+    "gameCode": "游戏代码",
+    "usedBy": "{count} 个文件在用",
+    "optionsFrom": "选项由{name}设定",
+    "alsoTurnsOn": "会同时启用{names}。",
+    "turnOn": "启用",
+    "heldByPlugins": "请先停用需要它的插件。",
+    "heldByCode": "请先从游戏的 requires 列表中移除它。",
+    "heldByFiles": "请先从使用它的文件中移除它的组件。",
+    "notSet": "未设置"
+  },
+  "plugins": {
+    "icicle.animation": "动画",
+    "icicle.particles": "粒子",
+    "icicle.vrm.materials": "VRM 材质",
+    "icicle.audio": "音频",
+    "icicle.logic": "逻辑图",
+    "icicle.stateTree": "状态树",
+    "icicle.nav": "导航",
+    "icicle.physics.jolt": "物理",
+    "icicle.footIk": "足部 IK",
+    "icicle.rootMotion": "根运动",
+    "icicle.ui": "游戏界面"
+  },
+  "pluginHints": {
+    "icicle.animation": "播放动画片段，用动画图混合它们，并驱动骨骼。",
+    "icicle.particles": "模拟并绘制 VFX 特效：烟雾、火花、拖尾和力场。",
+    "icicle.vrm.materials": "让 VRM 角色的表情改变颜色和纹理。",
+    "icicle.audio": "播放音效和音乐，支持三维空间与混音器。",
+    "icicle.logic": "在实体上运行小型规则图，例如得分足够就打开的门。",
+    "icicle.stateTree": "根据状态树文件决定角色接下来做什么。",
+    "icicle.nav": "绕开障碍寻路，让导航代理沿路行走。",
+    "icicle.physics.jolt": "驱动刚体、角色和关节，并提供射线检测。",
+    "icicle.footIk": "让行走的角色双脚踩在斜坡和台阶上。",
+    "icicle.rootMotion": "让动画带着角色走，双脚不打滑。",
+    "icicle.ui": "绘制游戏的菜单和 HUD，并把输入交给它们。"
   },
   "palette": {
     "entry": "{category}：{title}",
@@ -1828,6 +1883,14 @@
     "maxConcurrentLoads": "最大并发加载数",
     "maxSpawnEntitiesPerStep": "每步最大生成实体数",
     "maxDespawnEntitiesPerStep": "每步最大销毁实体数",
-    "editModeStream": "编辑模式流式加载"
+    "editModeStream": "编辑模式流式加载",
+    "icicle.physics.jolt.maxBodies": "最大刚体数",
+    "icicle.physics.jolt.maxBodyPairs": "最大刚体对数",
+    "icicle.physics.jolt.maxContactConstraints": "最大接触数",
+    "icicle.physics.jolt.workerThreads": "工作线程",
+    "icicle.physics.jolt.velocityIterations": "速度迭代次数",
+    "icicle.physics.jolt.substeps": "子步数",
+    "icicle.physics.jolt.interpolate": "插值",
+    "icicle.particles.budget": "内存预算（字节）"
   }
 }

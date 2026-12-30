@@ -1,6 +1,7 @@
 using System.Globalization;
 using Icicle.Editor.Controls;
 using Icicle.Editor.I18n;
+using Icicle.Text;
 using Icicle.UI;
 using Icicle.UI.Icons;
 using Icicle.UI.Tokens;
@@ -17,7 +18,11 @@ public sealed record StartProjectItem(string Id, string Name, string Hint, IconN
 
 public sealed record StartRecentItem(string Path, string Shown, string Name, string When, bool Exists);
 
-public sealed record StartProblem(string Text, StartProblemLocation At);
+/// <param name="Reason">What the engine says is wrong.</param>
+public sealed record StartProblem(string Text, StartProblemLocation At, string? Reason = null, StartRepair? Repair = null);
+
+/// <summary>The button beside a <see cref="StartProblem"/> that opens the Project after all.</summary>
+public sealed record StartRepair(string Label, Action Run);
 
 public sealed record StartScreenViewModel(
     IReadOnlyList<StartProjectItem> Projects,
@@ -158,11 +163,26 @@ public static class StartScreenView
                 ? new UiNode
                 {
                     Key = "problem",
-                    Style = new UiStyle { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center, Gap = 6, Margin = new Edges(12, 0, 0, 0) },
+                    Style = new UiStyle { FlexDirection = FlexDirection.Column, AlignItems = AlignItems.Start, Gap = 6, Margin = new Edges(12, 0, 0, 0), FlexShrink = 0 },
                     Children =
                     [
-                        EditorControls.IconNode("icon", IconName.Warning, 14, new UiStyle { Color = t.Color.Status.Warning }),
-                        Data("text", p.Text, t.Type.Body, t.Color.Status.Warning, new UiStyle { FlexShrink = 1 }),
+                        new UiNode
+                        {
+                            Key = "what",
+                            Style = new UiStyle { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center, Gap = 6 },
+                            Children =
+                            [
+                                EditorControls.IconNode("icon", IconName.Warning, 14, new UiStyle { Color = t.Color.Status.Warning }),
+                                Data("text", p.Text, t.Type.Body, t.Color.Status.Warning, new UiStyle { FlexShrink = 1 }),
+                            ],
+                        },
+                        .. p.Reason is { } reason ? (UiNode[])[new UiNode
+                        {
+                            Key = "reason",
+                            Text = new UiText(reason, EditorControls.TextStyleOf(t.Type.Body), Verbatim: true, Wrap: TextWrap.Word, MaxLines: 10),
+                            Style = new UiStyle { Color = t.Color.Text.Secondary, MinWidth = 0 },
+                        }] : [],
+                        .. p.Repair is { } repair ? (UiNode[])[EditorControls.Button(t, new ButtonSpec("repair", repair.Label, _ => repair.Run(), ButtonVariant.Primary, Height: 24))] : [],
                     ],
                 }
                 : null;

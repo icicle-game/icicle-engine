@@ -1211,7 +1211,11 @@ public sealed class NativeAppHost : IAsyncDisposable
                 var (project, main) = OpenGame();
                 return (await ReadPluginsAsync(project, main).ConfigureAwait(false)).ToJson();
             },
-            SetPlugins = async p => new JsonObject { ["previous"] = await SetPluginsAsync((JsonObject)p.Json("plugins")!).ConfigureAwait(false) },
+            SetPlugins = async p =>
+            {
+                try { return new JsonObject { ["previous"] = await SetPluginsAsync((JsonObject)p.Json("plugins")!).ConfigureAwait(false) }; }
+                catch (AppBuildError error) { throw new IcicleError(IcicleErrorCodes.BadState, error.Message, innerException: error); }
+            },
             Window = nw?.Window,
             WindowControl = nw?.WindowControl,
             SetInputFocus = nw?.SetInputFocus,

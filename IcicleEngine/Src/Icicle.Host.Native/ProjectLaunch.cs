@@ -356,7 +356,8 @@ public sealed class OpenedLaunch : IDisposable
                 Configure: MergeConfigure(chosen.Options, game ? _request.Configure : null, _request.Seed),
                 Mode: mode,
                 EcsPreference: game && _request.EcsPreference,
-                OffPluginsOf: chosen.OffPluginsOf));
+                OffPluginsOf: chosen.OffPluginsOf,
+                Echo: _request.Engine.Published ? EngineLog.ToConsole : null));
             revision?.LogWarnings(app);
             if (start.BuildOnly)
                 return (app, plugin, revision);

@@ -59,6 +59,29 @@ public sealed class GameCode
             throw new CommandException($"Main does not run the latest code: {reason}", BuildFailedToast(reason));
     }
 
+    /// <summary>Why the Game cannot be built now, or null when it can.</summary>
+    public Func<MessageCatalog, string>? Refused() => _options.Refused();
+
+    /// <summary>Gives the Project these Optional Plugins, options by id, and rebuilds <c>main</c> with them. Returns those it had.</summary>
+    /// <param name="stepping">Whether the undo stack does it: it waits for no gesture and no rebuild then, which wait for the stack.</param>
+    public async Task<JsonObject> SetPluginsAsync(JsonObject plugins, bool stepping = false)
+    {
+        ArgumentNullException.ThrowIfNull(plugins);
+        if (!stepping) await _building;
+        var made = MakeAsync();
+        _building = FailureOfAsync(Task.WhenAll(_building, made));
+        return await made;
+
+        async Task<JsonObject> MakeAsync()
+        {
+            if (!stepping) await _options.CancelGestures();
+            var answer = await _options.Main.CallAsync("host.set_plugins", new JsonObject { ["plugins"] = plugins.DeepClone() });
+            LastError = null;
+            _options.Dismiss(FailedToastKey);
+            return (JsonObject)answer!["previous"]!;
+        }
+    }
+
     public void Register(EditorCommandRegistry registry)
     {
         ArgumentNullException.ThrowIfNull(registry);
@@ -76,7 +99,7 @@ public sealed class GameCode
             })
         {
             Icon = IconName.Reset,
-            Enabled = _ => _options.Refused(),
+            Enabled = _ => Refused(),
         });
     }
 

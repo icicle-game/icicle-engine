@@ -69,6 +69,7 @@ public static class EditorPlugin
     [
         "project.open",
         "project.new",
+        "project.settings",
         "project.publish",
         "project.patch",
         "project.reveal",
@@ -117,6 +118,7 @@ public static class EditorPlugin
         private readonly CommandPalette _palette;
         private readonly Menus.Menus _menus;
         private readonly SettingsModal _settings;
+        private readonly ProjectSettingsModal _projectSettings;
         private readonly SceneSession _sceneSession;
         private readonly GameCode _code;
         private readonly PlaySession _play;
@@ -273,6 +275,14 @@ public static class EditorPlugin
                 Toast: AddToast,
                 Dismiss: _feedback.DismissByKey));
             _code.Register(_registry);
+            _projectSettings = new ProjectSettingsModal(new ProjectSettingsOptions(
+                Registry: _registry,
+                Main: _main,
+                Code: _code,
+                ProjectOpen: () => !OnStart(),
+                Surface: () => _ui,
+                Rebuild: RebuildShell,
+                Measure: MeasureText));
 
             _play = new PlaySession(new PlaySessionOptions(
                 Main: _main,
@@ -896,6 +906,7 @@ public static class EditorPlugin
             });
 
             _settings.Register(_registry);
+            _projectSettings.Register(_registry);
             _shortcuts.Register();
         }
 
@@ -1325,6 +1336,8 @@ public static class EditorPlugin
 
             if (_settings.Node(ctx) is { } settingsNode)
                 children.Add(settingsNode);
+            if (_projectSettings.Node(ctx) is { } projectSettingsNode)
+                children.Add(projectSettingsNode);
             foreach (var menuNode in _menus.Nodes(ctx))
                 children.Add(menuNode);
             if (_palette.Node(ctx) is { } paletteNode)
@@ -1569,7 +1582,7 @@ public static class EditorPlugin
                 TextInputFocus: focused?.TextInput is not null,
                 ListFocus: isListRole,
                 PopupOpen: _palette.Popup is not null || _menus.Popup is not null,
-                ModalOpen: _settings.IsOpen,
+                ModalOpen: _settings.IsOpen || _projectSettings.IsOpen,
                 Gesture: IsGestureActive(),
                 ProjectOpen: projectOpen,
                 SceneOpen: !OnStart() && sceneOpen,
@@ -1633,7 +1646,7 @@ public static class EditorPlugin
                 Theme: theme,
                 Focus: new EditorFocusState(
                     Panel: OpenedOverPanel() ?? _ui?.FocusedPanel(),
-                    Popup: _palette.Popup ?? _menus.Popup ?? (_settings.IsOpen ? "modal" : null)),
+                    Popup: _palette.Popup ?? _menus.Popup ?? (_settings.IsOpen || _projectSettings.IsOpen ? "modal" : null)),
                 Undo: new EditorUndoState(
                     CanUndo: undo.CanUndo,
                     CanRedo: undo.CanRedo,
@@ -1860,6 +1873,7 @@ public static class EditorPlugin
             public Task MoveToAsync(Func<Task<OpenedProject?>> swap) => owner.MoveToAsync(swap);
             public Task<bool> GoOnAsync(CommandContext ctx) => owner._sceneSession.ConfirmAsync(ctx);
             public void Toast(EditorToast toast) => owner.AddToast(toast);
+            public void Dismiss(string key) => owner._feedback.DismissByKey(key);
 
             public string? Keys(string commandId)
             {

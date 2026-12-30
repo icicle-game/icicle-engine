@@ -104,6 +104,25 @@ public sealed class ProjectPluginsHostTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task APluginWhoseOptionsAreSetInCodeSaysByWhom()
+    {
+        Write("Src/Game.cs", """
+            using Icicle.Core;
+            public static class Game
+            {
+                public static IPlugin CreatePlugin() => new PluginDefinition("game", requires: [PluginRef.From(Icicle.Physics.Jolt.JoltPhysicsPlugin.Instance, new() { ["substeps"] = 2 }), Icicle.Physics.Nav.NavPlugin.Instance]);
+            }
+            """);
+        List("icicle.nav", "icicle.physics.jolt");
+        await _host.OpenProjectAsync(_root);
+        Assert.Equal("game", (string?)(await PluginAsync("icicle.physics.jolt"))["configuredBy"]);
+        Assert.False((await PluginAsync("icicle.nav")).ContainsKey("configuredBy"));
+
+        var twice = await Assert.ThrowsAsync<IcicleError>(() => SetAsync("""{ "icicle.nav": {}, "icicle.physics.jolt": { "substeps": 3 } }"""));
+        Assert.Equal("plugin/config-twice \"icicle.physics.jolt\" has options in project.icicle and in \"game\". Keep one.", twice.Message);
+    }
+
+    [Fact]
     public async Task ANewListIsWrittenOnceTheAppRunsWithItAndThePreviousOneBringsTheFileBack()
     {
         await _host.OpenProjectAsync(_root);

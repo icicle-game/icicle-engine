@@ -20,6 +20,7 @@ internal sealed class ProjectPlugins(EnginePlugins engine, IPlugin game, Project
     public JsonObject ToJson()
     {
         var needs = _offered.ToDictionary(static p => p.Name, p => engine.NeedsOf(p, game), StringComparer.Ordinal);
+        var configured = engine.ConfiguredInCode(game, [.. _tables.Select(static table => table.Key)]);
         var plugins = new JsonArray();
         foreach (var plugin in _offered)
         {
@@ -40,6 +41,7 @@ internal sealed class ProjectPlugins(EnginePlugins engine, IPlugin game, Project
                 ["registers"] = JsonUtil.StringArray(_contents[id].Order(StringComparer.Ordinal)),
                 ["usedBy"] = JsonUtil.StringArray(FilesThatLose([id], others)),
             };
+            if (configured.TryGetValue(id, out var by)) row["configuredBy"] = by;
             if (plugin.Summary is { } summary) row["summary"] = summary;
             plugins.Add((JsonNode)row);
         }

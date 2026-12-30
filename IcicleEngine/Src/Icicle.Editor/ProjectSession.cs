@@ -8,6 +8,7 @@ using Icicle.Editor.Dock;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Menus;
 using Icicle.Editor.Protocol;
+using Icicle.Editor.Settings;
 using Icicle.UI;
 using Icicle.UI.Icons;
 
@@ -134,7 +135,8 @@ public interface IProjectSession
     bool SupportsPatch => false;
     bool SupportsRevealPath => false;
 
-    Task<OpenedProject> OpenAsync(string dir);
+    /// <param name="turnOn">Optional Plugins that the Project does not turn on yet, whose tables its <c>project.icicle</c> gets when it opens with them.</param>
+    Task<OpenedProject> OpenAsync(string dir, IReadOnlyList<string>? turnOn = null);
     Task<string?> CreateAsync(NewProject project);
     Task CloseAsync();
     Task<IReadOnlyList<bool>> ExistsAsync(IReadOnlyList<string> paths);
@@ -160,18 +162,21 @@ public interface IProjectsHost
     void Run(string commandId, JsonObject? args = null);
     void Rebuild();
     void Toast(EditorToast toast);
+    void Dismiss(string key);
     Task<string?>? NativeFolder() => null;
     Func<DateTimeOffset>? Clock => null;
 }
 
 /// <summary>
 /// Manages recent projects persisted in <c>recent.toml</c> (capped at 12), the no-project Start Screen state,
-/// and all nine <c>project.*</c> Editor commands.
+/// and the <c>project.*</c> Editor commands that open, make, publish and close a Project.
 /// </summary>
 public sealed class ProjectController
 {
     public const int MaxRecent = 12;
+    private const string OpenTurnedOnCommand = "project.open-turned-on";
     public const string DefaultProjectName = "my-game";
+    private const string NotOpenedToastKey = "project.not-opened";
     private const string NotAName = "must be a folder name, without slashes or other reserved characters";
 
     private sealed record RecentProject(string Path, string Opened);
@@ -187,7 +192,9 @@ public sealed class ProjectController
     private bool _examples;
     private string _folder = DefaultProjectName;
     private string? _location;
-    private (Func<MessageCatalog, string> Text, StartProblemLocation At)? _problem;
+    private (Func<MessageCatalog, string> Text, StartProblemLocation At, string? Reason)? _problem;
+    // The Project that did not open for want of these Optional Plugins alone.
+    private (string Path, IReadOnlyList<string> TurnOn, StartProblemLocation At)? _repair;
     private string? _hovered;
     private bool _publishing;
     private string? _lastPublishedDir;
@@ -250,7 +257,7 @@ public sealed class ProjectController
     public void Failed(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
-        _problem = (m => m.Format(I18nKeys.StartNotAProject, ("path", path)), StartProblemLocation.List);
+        _problem = (m => m.Format(I18nKeys.StartNotAProject, ("path", path)), StartProblemLocation.List, null);
     }
 
     /// <summary>Returns the current recent-project entries for <c>editor.state</c>.</summary>
@@ -299,7 +306,9 @@ public sealed class ProjectController
             Examples: _examples,
             Name: _folder,
             Location: Tilde(EffectiveLocation()),
-            Problem: _problem is { } prob ? new StartProblem(prob.Text(ctx.Messages), prob.At) : null,
+            Problem: _problem is { } prob
+                ? new StartProblem(prob.Text(ctx.Messages), prob.At, prob.Reason, _repair is null ? null : new StartRepair(RepairTitle(ctx.Messages), () => _host.Run(OpenTurnedOnCommand)))
+                : null,
             Recent: recentItems,
             Hovered: _hovered,
             OpenKeys: _host.Keys("project.open"),
@@ -340,7 +349,11 @@ public sealed class ProjectController
     private JsonObject SlugSchema(bool examples) =>
         new() { ["enum"] = JsonUtil.StringArray(_host.Session.Offered.Where(p => p.IsExample == examples).Select(static p => p.Slug)) };
 
-    /// <summary>Registers all nine <c>project.*</c> commands into <paramref name="registry"/>.</summary>
+    private string RepairTitle(MessageCatalog msg) => msg.Format(
+        I18nKeys.CommandsProjectOpenTurnedOn,
+        ("names", _repair is { } repair ? ProjectSettingsModal.NamesOf(msg, repair.TurnOn) : msg.Get(I18nKeys.ProjectSettingsPagePlugins)));
+
+    /// <summary>Registers its <c>project.*</c> commands into <paramref name="registry"/>.</summary>
     public void Register(EditorCommandRegistry registry)
     {
         ArgumentNullException.ThrowIfNull(registry);
@@ -403,6 +416,21 @@ public sealed class ProjectController
                     ? (true, new JsonObject { ["path"] = at })
                     : (false, null);
             },
+        });
+
+        registry.Register(new EditorCommand(
+            Id: OpenTurnedOnCommand,
+            Title: RepairTitle,
+            Run: async (_, _) =>
+            {
+                var (path, turnOn, at) = _repair!.Value;
+                await OpenInternalAsync(path, at, turnOn);
+                return null;
+            })
+        {
+            Palette = false,
+            Enabled = _ => _repair is null ? static m => m.Get(I18nKeys.CommandsRequiresNotOpened) : null,
+            Ask = async ctx => await _host.GoOnAsync(ctx) ? (true, new JsonObject()) : (false, null),
         });
 
         registry.Register(new EditorCommand(
@@ -914,26 +942,48 @@ public sealed class ProjectController
         _recentFile.Save();
     }
 
-    private async Task OpenInternalAsync(string path, StartProblemLocation at)
+    private async Task OpenInternalAsync(string path, StartProblemLocation at, IReadOnlyList<string>? turnOn = null)
     {
         await _host.MoveToAsync(async () =>
         {
             OpenedProject opened;
             try
             {
-                opened = await _host.Session.OpenAsync(path);
+                opened = await _host.Session.OpenAsync(path, turnOn);
             }
             catch (Exception ex)
             {
-                Func<MessageCatalog, string> text = m => m.Format(I18nKeys.StartNotAProject, ("path", path));
-                _problem = (text, at);
+                var notAProject = ex is IcicleError { Hint: ProjectManifestCodec.NoProjectManifestHint };
+                Func<MessageCatalog, string> text = notAProject
+                    ? m => m.Format(I18nKeys.StartNotAProject, ("path", path))
+                    : m => m.Format(I18nKeys.StartCannotOpen, ("name", Paths.BaseName(path)));
+                var missing = EnginePlugins.ToTurnOn(ex);
+                var reason = ReasonOf(ex, repairs: missing.Count > 0);
+                _problem = (text, at, notAProject ? null : reason);
+                _repair = missing.Count > 0 ? (path, [.. (turnOn ?? []).Concat(missing).Distinct()], at) : null;
                 _host.Rebuild();
-                throw new CommandException(ex.Message, new EditorToast(ToastKind.Error, text, Detail: ex.Message), ex);
+                throw new CommandException(
+                    ex.Message,
+                    new EditorToast(ToastKind.Error, text, Detail: reason, Actions: _repair is null ? null : [OpenTurnedOnCommand], Key: NotOpenedToastKey),
+                    ex);
             }
-            _problem = null;
+            (_problem, _repair) = (null, null);
+            _host.Dismiss(NotOpenedToastKey);
             Remember(opened.Path);
             return opened;
         });
+    }
+
+    // Without the codes of a build error, and without how to do by hand what a button does.
+    private static string ReasonOf(Exception error, bool repairs)
+    {
+        string Told(string message, string? hint) => repairs || string.IsNullOrEmpty(hint) ? message : $"{message} {hint}";
+        return error switch
+        {
+            AppBuildError build => string.Join('\n', build.Issues.Select(issue => Told(issue.Message, issue.Hint))),
+            IcicleError known => Told(known.Message, known.Hint),
+            _ => error.Message,
+        };
     }
 
     private async Task<JsonObject> CreateInternalAsync(NewProject project)
@@ -942,7 +992,7 @@ public sealed class ProjectController
         if (path is null)
         {
             Func<MessageCatalog, string> text = m => m.Format(I18nKeys.StartAlreadyExists, ("name", project.Name));
-            _problem = (text, StartProblemLocation.Form);
+            (_problem, _repair) = ((text, StartProblemLocation.Form, null), null);
             _host.Rebuild();
             throw new CommandException(
                 $"\"{project.Name}\" is not empty in {project.Location}.",

@@ -1,5 +1,7 @@
 # 可选子系统单独成工程：发布的游戏只带它用到的；没有别的使用者的工程并回去
 
+> **Note:** “发布时按需带上”“补丁不能带来新模块”和“先后次序由模块自己说明”三段已由 [ADR-0089](0089-plugins-in-the-project-file.md) 取代：带哪些模块由 `project.icicle` 的 `[plugins]` 决定，Game 总是最后登记。工程怎样划分不变。
+
 [ADR-0008](0008-package-layout-and-dependency-direction.md) 只按依赖边界拆工程，不管一个子系统是不是每个游戏都要。结果动画、VRM 和粒子分别长在 `Icicle.Core` 与 `Icicle.Render` 里，每个发布的游戏都带着它们，也带着检查协议的整套方法表。这里补上可选子系统的规则。
 
 **体积由登记决定，不由程序集决定。** NativeAOT 与裁剪按成员可达性留代码：一个子系统进不进发布包，看有没有 Plugin 登记它，跟它在哪个 dll 里无关。所以先断开登记，再谈拆工程。工程边界另有两个用处：编译器替我们看住“核心不认识这个子系统”，以及 `split` 发布能整个不带那个 dll（`Icicle.Physics` 为足部 IK 引用 `Icicle.Animation`，所以带物理的游戏仍有这个 dll，只是不登记）。ReadyToRun 的代码跨程序集不内联，所以 World、Query 和 Executor 不拆，留在 `Icicle.Core`。

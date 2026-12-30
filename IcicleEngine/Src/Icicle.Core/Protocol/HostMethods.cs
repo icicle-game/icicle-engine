@@ -168,7 +168,7 @@ public static class HostMethods
         }
         if (h.Plugins is not null)
         {
-            list.Add(new("host.plugins", "Lists the Optional Plugins of the open Project: whether each is on, its options and their schema, what it needs, what needs it, what it registers and which files use that.",
+            list.Add(new("host.plugins", "Lists the Optional Plugins of the open Project: whether each is on, its options and their schema or the Plugin whose code sets them, what it needs, what needs it, what it registers and which files use that.",
                 InspectionEffect.Read, empty, open, h.Plugins));
         }
         if (h.SetPlugins is not null)

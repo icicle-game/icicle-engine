@@ -34,7 +34,7 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
     private static readonly ImmutableHashSet<string> ProjectSessionCommands =
     [
         "project.open",
-        "project.open-recent",
+        "project.open-recent", "project.open-turned-on",
         "project.new",
         "project.browse-location",
         "project.publish",
@@ -51,10 +51,10 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
     private static partial Regex TypedMessageKeyRegex();
 
     [Fact]
-    public async Task CommandRegistryMatchesAll223EnUsDescriptionsWithAndWithoutProjectSession()
+    public async Task CommandRegistryMatchesAll226EnUsDescriptionsWithAndWithoutProjectSession()
     {
         var expectedAll = MessageCatalog.EnUs.KeyOrder("descriptions");
-        Assert.Equal(223, expectedAll.Length);
+        Assert.Equal(226, expectedAll.Length);
 
         var (withProjectsApp, withProjectsSend) = await StartEditorAsync(
             project: "/fake/project",
@@ -72,7 +72,7 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
             var extra = actualSet.Except(expectedSet).OrderBy(static s => s, StringComparer.Ordinal).ToArray();
             Assert.Empty(missing);
             Assert.Empty(extra);
-            Assert.Equal(223, ids.Count);
+            Assert.Equal(226, ids.Count);
         }
 
         var (withoutProjectsApp, withoutProjectsSend) = await StartEditorAsync(project: "/fake/project", projects: null);
@@ -84,7 +84,7 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
 
             Assert.Empty(expectedBase.Except(ids));
             Assert.Empty(ids.Except(expectedBase));
-            Assert.Equal(214, ids.Count);
+            Assert.Equal(216, ids.Count);
         }
     }
 
@@ -1395,7 +1395,7 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
 
         public int Opening;
 
-        public async Task<OpenedProject> OpenAsync(string dir)
+        public async Task<OpenedProject> OpenAsync(string dir, IReadOnlyList<string>? turnOn = null)
         {
             Interlocked.Increment(ref Opening);
             // Answers on the completing thread, as a real Project session does, not on the Editor pump that called it.

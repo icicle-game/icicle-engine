@@ -880,7 +880,7 @@ public sealed class BrowserHostTests
             await using var web = await PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", Game(), engine, onFailure: _ => { });
 
             var order = Order(desktop.App);
-            Assert.Equal(["icicle.storage", "icicle.content", "test.tool", "test.game", "test.extra", "test.on", "test.offered"], order[^7..]);
+            Assert.Equal(["icicle.storage", "icicle.content", "test.extra", "test.tool", "test.on", "test.offered", "test.game"], order[^7..]);
             Assert.Equal(order, Order(mobile.App!));
             Assert.Equal(order, Order(web.App));
             // Nobody inspects a published Game, so it registers no protocol and pays for no observer.

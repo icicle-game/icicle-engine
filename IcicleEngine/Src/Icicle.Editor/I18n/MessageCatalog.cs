@@ -519,6 +519,9 @@ public sealed partial class MessageCatalog
             ("settings", "themeKept") => _isZh
                 ? $"“{args.Str("name")}”有 {f.Integer(args.Num("errors"))} 处错误。修复主题文件前保留它上次的颜色。"
                 : $"“{args.Str("name")}” has {f.Plural(args.Num("errors"), new PluralForms("# errors", One: "# error"))}. Keeping its last colors until the theme file is fixed.",
+            ("projectSettings", "usedBy") => _isZh
+                ? f.Plural(args.Num("count"), new PluralForms("# 个文件在用"))
+                : f.Plural(args.Num("count"), new PluralForms("Used by # files", One: "Used by # file")),
             ("themeDiagnostics", "wrong-type") => FormatWrongType(args.Str("expected")),
             ("console", "repeated") => $"×{f.Integer(args.Num("count"))}",
             ("console", "copied") => _isZh

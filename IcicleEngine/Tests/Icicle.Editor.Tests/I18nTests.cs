@@ -14,14 +14,17 @@ public sealed class I18nTests
     private static readonly (string Section, int Count)[] ExpectedSections =
     [
         ("shell", 43),
-        ("start", 51),
+        ("start", 52),
         ("panels", 12),
         ("profiler", 13),
         ("dock", 35),
         ("menus", 10),
-        ("commands", 206),
-        ("descriptions", 223),
+        ("commands", 211),
+        ("descriptions", 226),
         ("settings", 55),
+        ("projectSettings", 18),
+        ("plugins", 11),
+        ("pluginHints", 11),
         ("palette", 7),
         ("categories", 18),
         ("themeDiagnostics", 15),
@@ -43,7 +46,7 @@ public sealed class I18nTests
         ("vfxParams", 54),
         ("animGraph", 72),
         ("components", 82),
-        ("inspectorFields", 386),
+        ("inspectorFields", 394),
     ];
 
     [Fact]
@@ -82,8 +85,8 @@ public sealed class I18nTests
         var en = MessageCatalog.EnUs;
         var zh = MessageCatalog.ZhCn;
 
-        Assert.Equal(31, en.Sections.Count);
-        Assert.Equal(31, zh.Sections.Count);
+        Assert.Equal(34, en.Sections.Count);
+        Assert.Equal(34, zh.Sections.Count);
         Assert.Equal(ExpectedSections.Sum(section => section.Item2), en.TotalCount);
         Assert.Equal(ExpectedSections.Sum(section => section.Item2), zh.TotalCount);
         Assert.Equal<string>(ExpectedSections.Select(static s => s.Section), en.SectionOrder);
@@ -333,7 +336,7 @@ public sealed class I18nTests
         var zh = MessageCatalog.ZhCn;
         var xa = MessageCatalog.EnXa;
 
-        foreach (var sec in new[] { "start", "components", "inspectorFields", "animGraph" })
+        foreach (var sec in new[] { "start", "projectSettings", "plugins", "pluginHints", "components", "inspectorFields", "animGraph" })
         {
             foreach (var key in en.KeyOrder(sec))
             {

@@ -119,10 +119,19 @@ public sealed class SessionsAndAppearanceTests
         public List<string> Revealed { get; } = [];
         public int CloseCount { get; private set; }
 
-        public Task<OpenedProject> OpenAsync(string dir) =>
-            ValidProjects.Contains(dir)
-                ? Task.FromResult(new OpenedProject(dir))
-                : Task.FromException<OpenedProject>(new InvalidOperationException($"Not a project: {dir}"));
+        /// <summary>The error of a Project that opens only with this Plugin turned on.</summary>
+        public Dictionary<string, Exception> Without { get; } = [];
+        public List<string[]> TurnedOn { get; } = [];
+
+        public Task<OpenedProject> OpenAsync(string dir, IReadOnlyList<string>? turnOn = null)
+        {
+            TurnedOn.Add([.. turnOn ?? []]);
+            if (!ValidProjects.Contains(dir))
+                return Task.FromException<OpenedProject>(new IcicleError(IcicleErrorCodes.InvalidInput, $"Not a project: {dir}", hint: ProjectManifestCodec.NoProjectManifestHint));
+            return Without.FirstOrDefault(missing => turnOn?.Contains(missing.Key) != true) is { Value: { } error }
+                ? Task.FromException<OpenedProject>(error)
+                : Task.FromResult(new OpenedProject(dir));
+        }
 
         public OfferedProject? CreatedFrom { get; private set; }
 
@@ -187,6 +196,8 @@ public sealed class SessionsAndAppearanceTests
         public void Rebuild() => RebuildCount++;
         public List<EditorToast> Toasts { get; } = [];
         public void Toast(EditorToast toast) => Toasts.Add(toast);
+        public List<string> Dismissed { get; } = [];
+        public void Dismiss(string key) => Dismissed.Add(key);
         public Func<DateTimeOffset>? Clock => () => new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
     }
 
@@ -544,6 +555,57 @@ public sealed class SessionsAndAppearanceTests
     }
 
     [Fact]
+    public async Task AProjectThatDoesNotOpenSaysWhyAndCanBeOpenedWithThePluginsItMisses()
+    {
+        AppBuildError Requires(string by, string id) => new([new BuildIssue("plugin/not-turned-on", $"\"{by}\" requires \"{id}\".", id, id, Hint: "Add its table.") { TurnOn = [id] }]);
+        var session = new StubProjectSession { Without = { ["icicle.physics.jolt"] = Requires("game", "icicle.physics.jolt"), ["acme.weather"] = Requires("game", "acme.weather") } };
+        var host = new StubProjectsHost(session, null);
+        var controller = new ProjectController(host);
+        var services = new StubServices(new SelectionModel());
+        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), new SelectionModel());
+        var registry = new EditorCommandRegistry(() => services, () => undo);
+        controller.Register(registry);
+        UiNode? Problem() => FindKey(controller.Build(MakeBuildContext()), "problem");
+        string? Says(string key) => Problem() is { } problem && FindKey(problem, key) is { } node ? node.Text?.PlainText ?? node.Name : null;
+
+        // A folder without a Project is told as that, and there is nothing to turn on.
+        Assert.False((await registry.RunAsync("project.open", new JsonObject { ["path"] = "/home/dev/photos" })).Ok);
+        Assert.Equal(("“/home/dev/photos” isn't a project.", null, null), (Says("text"), Says("reason"), Says("repair")));
+        Assert.NotNull(registry.Get("project.open-turned-on")!.Enabled!(registry.CreateContext(CommandSource.Protocol, false)));
+
+        Assert.False((await registry.RunAsync("project.open", new JsonObject { ["path"] = "/home/dev/alpha" })).Ok);
+        Assert.Equal(("“alpha” can't be opened yet.", "\"game\" requires \"icicle.physics.jolt\".", "Turn On Physics and Open"), (Says("text"), Says("reason"), Says("repair")));
+        Assert.Equal(["project.open-turned-on"], services.Toasts[^1].Actions!);
+
+        // What comes up after that adds to it: the file has none of them yet.
+        FindKey(Problem()!, "repair")!.OnClick!(null!);
+        Assert.Equal("project.open-turned-on", host.RanCommands[^1]);
+        Assert.False((await registry.RunAsync("project.open-turned-on")).Ok);
+        Assert.Equal("Turn On Physics, acme.weather and Open", Says("repair"));
+        Assert.Null(host.CurrentPath);
+
+        Assert.True((await registry.RunAsync("project.open-turned-on")).Ok);
+        Assert.Equal(["icicle.physics.jolt", "acme.weather"], session.TurnedOn[^1]);
+        Assert.Equal("/home/dev/alpha", host.CurrentPath);
+        Assert.Null(Problem());
+        Assert.Equal(services.Toasts[^1].Key, host.Dismissed[^1]);
+    }
+
+    [Fact]
+    public async Task AProjectThatPluginsAloneDoNotOpenSaysWhatToDoInstead()
+    {
+        var session = new StubProjectSession { Without = { ["none"] = new AppBuildError([new BuildIssue("system/unregistered", "A System uses \"game.Coins\".", "game", "game.count", Hint: "Register it.")]) } };
+        var controller = new ProjectController(new StubProjectsHost(session, null));
+        var registry = new EditorCommandRegistry(() => new StubServices(new SelectionModel()), () => new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), new SelectionModel()));
+        controller.Register(registry);
+
+        Assert.False((await registry.RunAsync("project.open", new JsonObject { ["path"] = "/home/dev/alpha" })).Ok);
+        var problem = FindKey(controller.Build(MakeBuildContext()), "problem")!;
+        Assert.Equal("A System uses \"game.Coins\". Register it.", FindKey(problem, "reason")!.Text!.PlainText);
+        Assert.Null(FindKey(problem, "repair"));
+    }
+
+    [Fact]
     public void StartScreenRefusesAProjectWithoutMessages()
     {
         var unnamed = new ProjectController(new StubProjectsHost(new StubProjectSession { Offered = [new("no-such-template", IconName.Mesh)] }, null));
@@ -561,7 +623,7 @@ public sealed class SessionsAndAppearanceTests
     }
 
     [Fact]
-    public async Task ProjectControllerRegistersEightCommandsManagesRecentsAndPublishes()
+    public async Task ProjectControllerRegistersItsCommandsManagesRecentsAndPublishes()
     {
         var session = new StubProjectSession();
         var prefs = new MemoryPreferences();
@@ -582,6 +644,7 @@ public sealed class SessionsAndAppearanceTests
         [
             "project.open",
             "project.open-recent",
+            "project.open-turned-on",
             "project.new",
             "project.browse-location",
             "project.publish",

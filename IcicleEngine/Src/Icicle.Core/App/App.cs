@@ -33,7 +33,8 @@ public sealed record AppOptions(
     AppMode Mode = AppMode.Play,
     WorldOptions? WorldOptions = null,
     bool EcsPreference = false,
-    Func<string, IReadOnlyList<string>>? OffPluginsOf = null);
+    Func<string, IReadOnlyList<string>>? OffPluginsOf = null,
+    Action<LogRecord>? Echo = null);
 
 public sealed record AssembledApp(
     PluginResolution Resolution,
@@ -305,7 +306,7 @@ public sealed class App : IAsyncDisposable
             world.InsertObjectResource(CoreResources.StepNumber, stepNumber);
 
             uint ReadFrame() => world.GetResource(CoreResources.Time).Frame;
-            var log = new EngineLog(ReadFrame);
+            var log = new EngineLog(ReadFrame, echo: options.Echo);
             var assets = new AssetStore(
                 assembled.Registry,
                 host.Files,

@@ -149,6 +149,10 @@ Whether World Streaming runs, and how much it does at a time.
 
 #### icicle.WorldStreamingRuntime
 
+### With `[plugins."icicle.animation"]`
+
+#### icicle.FixedAnimation
+
 ### With `[plugins."icicle.audio"]`
 
 #### icicle.AudioMixer

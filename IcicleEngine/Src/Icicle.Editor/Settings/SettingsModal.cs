@@ -49,10 +49,6 @@ public interface ISettingsHost
 public sealed class SettingsModal
 {
     public const double DefaultCameraSpeed = 4.0;
-    private const double ModalWidth = 800.0;
-    private const double ModalHeight = 600.0;
-    private const double ModalMargin = 16.0;
-    private const double NavWidth = 200.0;
     private const double LabelWidth = 200.0;
     private const double CardWidth = 168.0;
     private const double CardPreviewHeight = 76.0;
@@ -315,8 +311,6 @@ public sealed class SettingsModal
         var t = ctx.Tokens;
         var msg = ctx.Messages;
         var tree = _host.Surface()?.Tree;
-        var winWidth = tree is not null && tree.Width > 0.0 ? tree.Width : ModalWidth;
-        var winHeight = tree is not null && tree.Height > 0.0 ? tree.Height : ModalHeight;
         var ring = EditorControls.FocusRing(t);
 
         UiText TextOf(TypeToken token, string content, bool verbatim = false) =>
@@ -1140,143 +1134,9 @@ public sealed class SettingsModal
             _ => BuildAppearance(),
         };
 
-        UiNode BuildTab(string p)
-        {
-            var on = string.Equals(p, _page, StringComparison.Ordinal);
-            var title = PageTitle(msg, p);
-            return new UiNode
-            {
-                Key = p,
-                Role = UiRole.Tab,
-                Name = title,
-                States = new UiStates { Selected = on },
-                AutoFocus = on,
-                Style = new UiStyle
-                {
-                    FlexDirection = FlexDirection.Row,
-                    AlignItems = AlignItems.Center,
-                    Gap = t.Space[2],
-                    Height = t.Size.FieldRow,
-                    Padding = Edges.Symmetric(0.0, t.Space[2]),
-                    Radius = t.Radius.Sm,
-                    Color = on ? t.Color.Text.Primary : t.Color.Text.Secondary,
-                    Background = on ? t.Color.State.Press : null,
-                },
-                Variants = new UiVariants
-                {
-                    Hover = new UiPaintStyle { Background = t.Color.State.Hover },
-                    FocusVisible = ring,
-                },
-                OnFocus = () => Select(p),
-                OnClick = _ => Select(p),
-                Children = [Icon("icon", PageIcon(p)), Label("label", t.Type.Body, title)],
-            };
-        }
-
-        var bottomDivider = new UiBorder(new Sides(0.0, 0.0, t.Stroke.Hairline, 0.0), t.Color.Border.Subtle);
-        var rightDivider = new UiBorder(new Sides(0.0, t.Stroke.Hairline, 0.0, 0.0), t.Color.Border.Subtle);
-
-        return Overlays.Modal(t, new ModalSpec(
-            Key: "settings",
-            Title: msg.Get(I18nKeys.SettingsTitle),
-            Dismissable: true,
-            OnCancel: Cancel,
-            Children:
-            [
-                new UiNode
-                {
-                    Key = "frame",
-                    Style = new UiStyle
-                    {
-                        Width = Math.Max(0.0, Math.Min(ModalWidth, winWidth - 2.0 * ModalMargin)),
-                        Height = Math.Max(0.0, Math.Min(ModalHeight, winHeight - 2.0 * ModalMargin)),
-                        FlexDirection = FlexDirection.Column,
-                        Overflow = OverflowMode.Clip,
-                    },
-                    Children =
-                    [
-                        new UiNode
-                        {
-                            Key = "header",
-                            Style = new UiStyle
-                            {
-                                FlexDirection = FlexDirection.Row,
-                                AlignItems = AlignItems.Center,
-                                Height = t.Space[12],
-                                FlexShrink = 0.0,
-                                Padding = new Edges(0.0, t.Space[2], 0.0, t.Space[5]),
-                                Border = bottomDivider,
-                            },
-                            Children =
-                            [
-                                new UiNode
-                                {
-                                    Key = "title",
-                                    Style = new UiStyle { FlexGrow = 1.0 },
-                                    Children = [Label("text", t.Type.Title, msg.Get(I18nKeys.SettingsTitle), t.Color.Text.Primary)],
-                                },
-                                EditorControls.IconButton(t, new IconButtonSpec(
-                                    Key: "close",
-                                    Icon: IconName.Close,
-                                    Tooltip: new UiTooltip(msg.Get(I18nKeys.CommonClose), Shortcut: "Escape"),
-                                    Size: 28.0,
-                                    OnClick: _ => Close())),
-                            ],
-                        },
-                        new UiNode
-                        {
-                            Key = "body",
-                            Style = new UiStyle { FlexDirection = FlexDirection.Row, FlexGrow = 1.0, MinHeight = 0.0 },
-                            Children =
-                            [
-                                new UiNode
-                                {
-                                    Key = "pages",
-                                    Role = UiRole.TabList,
-                                    Name = msg.Get(I18nKeys.SettingsTitle),
-                                    Style = new UiStyle
-                                    {
-                                        Width = NavWidth,
-                                        FlexShrink = 0.0,
-                                        FlexDirection = FlexDirection.Column,
-                                        Gap = 2.0,
-                                        Padding = t.Space[2],
-                                        Border = rightDivider,
-                                    },
-                                    OnKeyDown = e =>
-                                    {
-                                        var by = e.Chord == "Down" ? 1 : e.Chord == "Up" ? -1 : 0;
-                                        if (by == 0) return;
-                                        e.Stop();
-                                        var at = SettingsPages.IndexOf(_page, 0, StringComparer.Ordinal);
-                                        var n = SettingsPages.Length;
-                                        Select(SettingsPages[(at + by + n) % n]);
-                                    },
-                                    Children = SettingsPages.Select(BuildTab).ToArray(),
-                                },
-                                new UiNode
-                                {
-                                    Key = _page,
-                                    Role = UiRole.Group,
-                                    Name = PageTitle(msg, _page),
-                                    Style = new UiStyle
-                                    {
-                                        FlexGrow = 1.0,
-                                        FlexBasis = 0.0,
-                                        MinWidth = 0.0,
-                                        FlexDirection = FlexDirection.Column,
-                                        Gap = t.Space[3],
-                                        Padding = Edges.Symmetric(t.Space[4], t.Space[6]),
-                                        Overflow = string.Equals(_page, "keymap", StringComparison.Ordinal) ? OverflowMode.Clip : OverflowMode.Scroll,
-                                        ScrollAxis = string.Equals(_page, "keymap", StringComparison.Ordinal) ? null : ScrollAxis.Y,
-                                    },
-                                    Children = pageContent,
-                                },
-                            ],
-                        },
-                    ],
-                },
-            ]));
+        return SettingsFrame.Build(ctx, tree, "settings", msg.Get(I18nKeys.SettingsTitle),
+            [.. SettingsPages.Select(p => new SettingsFrame.Page(p, PageTitle(msg, p), PageIcon(p)))],
+            _page, Select, Cancel, Close, pageContent, scrolls: !string.Equals(_page, "keymap", StringComparison.Ordinal));
     }
 
     private static IconName PageIcon(string page) => page switch

@@ -4,7 +4,7 @@
 
 星星从天上落下来，你用篮子接住它们。一共八步：认识编辑器，写大约 150 行 C#，最后得到一个可以发给朋友的程序。
 
-![做好的游戏](../images/tutorial/finished-zh.png)
+![做好的游戏](../images/tutorial/finished.png)
 
 需要 `icicle` 程序：从[发布页](https://github.com/icicle-game/icicle-engine/releases)下载，或者[从源码构建](../../README.zh-CN.md#快速开始)。最后一步还需要 .NET 11 SDK。写过一点 C# 会更轻松。
 
@@ -176,7 +176,7 @@ Star.Definition, FallSystem, AgainSystem,
 
 ## 5. 接住它们
 
-这一步有声音。声音是一个**可选插件**：引擎的一部分，用到它的游戏才带上它。打开左上角的项目菜单（`StarCatch`），选**项目设置…**，启用**音频**。
+这一步有声音。声音是一个**可选插件**：引擎的一部分，用到它的游戏才带上它。打开左上角图标的主菜单，选**文件 ▸ 项目设置…**，启用**音频**。
 
 新建文件夹 `StarCatch/Assets/Audio`，把 `Finished/Assets/Audio/catch.wav` 复制进去。
 
@@ -393,7 +393,7 @@ MissSystem, RestartSystem,
 icicle publish StarCatch --target desktop --profile split --out Release
 ```
 
-也可以在编辑器菜单里选**发布项目…**。游戏就在新文件夹里，不需要编辑器，也不需要安装 .NET。把文件夹压缩后发出去就行。要在浏览器里玩，用 `--target web`，见[发布](../guides/publish.md)。
+也可以在编辑器里选**文件 ▸ 发布项目…**。游戏就在新文件夹里，不需要编辑器，也不需要安装 .NET。把文件夹压缩后发出去就行。要在浏览器里玩，用 `--target web`，见[发布](../guides/publish.md)。
 
 ## 接下来
 

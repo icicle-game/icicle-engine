@@ -28,7 +28,7 @@ public sealed class ConsoleRenderVariablesTests
         await using var app = await StartAsync();
         var post = Spawn(app, LightingComponents.PostProcess, ("exposure", 0.5f), ("bloomEnabled", 1u), ("tonemap", "aces"));
         var hash = WorldHasher.Compute(app.World).Hash;
-        Assert.Equal("render.exposure = 0.5\n  a number from -10 to 10, default 0", Run(app, "render.exposure"));
+        Assert.Equal("render.exposure = 0.5\n  a number from -10 to 10, default 0\n  Brightness of the picture in stops: each 1 more doubles it. It also applies on top of AutoExposure.", Run(app, "render.exposure"));
         Assert.Equal("render.exposure = 2\nrender.bloomEnabled = 0\nrender.gradeShadows = 1 0.5 0.25", Run(app, "render.exposure 2; render.bloomEnabled off; render.gradeShadows 1 0.5 0.25"));
 
         var drawn = LightingComponents.ExtractFromWorld(app.World).PostProcess!;

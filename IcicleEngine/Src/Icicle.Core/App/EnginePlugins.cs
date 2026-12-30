@@ -62,11 +62,7 @@ public sealed record EnginePlugins(IReadOnlyList<PluginRef> AlwaysOn, IReadOnlyL
         void Report(string code, string id, string message, string hint, params IReadOnlyList<string> turnOn) =>
             issues.Add(new(code, message, null, id, "plugin", [], hint) { TurnOn = turnOn });
 
-        var walk = new RequiresWalk(offered);
-        foreach (var plugin in (PluginRef[])[App.CoreAppPlugin, .. host, .. AlwaysOn]) walk.Visit(plugin, "", null);
-        walk.Visit(PluginRef.From(game), game.Name, null);
-        foreach (var plugin in on) walk.Visit(PluginRef.From(plugin), plugin.Name, null);
-        walk.FindProviders();
+        var walk = WalkApp(game, offered, on, host);
 
         foreach (var (id, node) in tables)
         {
@@ -105,6 +101,24 @@ public sealed record EnginePlugins(IReadOnlyList<PluginRef> AlwaysOn, IReadOnlyL
                 Report("plugin/not-turned-on", id, $"\"{by}\" requires \"{id}\", which {File} does not turn on.", HowToTurnOn([id]), id);
         }
         return issues;
+    }
+
+    // Everything that is in an App of the Game.
+    private RequiresWalk WalkApp(IPlugin game, IReadOnlyList<IPlugin> offered, IEnumerable<IPlugin> on, params IReadOnlyList<PluginRef> host)
+    {
+        var walk = new RequiresWalk(offered);
+        foreach (var plugin in (PluginRef[])[App.CoreAppPlugin, .. host, .. AlwaysOn]) walk.Visit(plugin, "", null);
+        walk.Visit(PluginRef.From(game), game.Name, null);
+        foreach (var plugin in on) walk.Visit(PluginRef.From(plugin), plugin.Name, null);
+        walk.FindProviders();
+        return walk;
+    }
+
+    /// <summary>The Plugins that get their options from code in an App of <paramref name="game"/> with the Plugins <paramref name="on"/>, and which Plugin gives them. The Project Manifest cannot give them any.</summary>
+    public IReadOnlyDictionary<string, string> ConfiguredInCode(IPlugin game, IReadOnlyCollection<string> on)
+    {
+        var offered = OfferedBy(game);
+        return WalkApp(game, offered, offered.Where(p => on.Contains(p.Name))).ConfiguredBy;
     }
 
     /// <summary>The Optional Plugins, by id, without which <paramref name="plugin"/> does not run in an App of <paramref name="game"/>, and what those need.</summary>

@@ -14,6 +14,10 @@ _Avoid_: Engine instance, Game instance, Runtime, Context
 向 App 登记 Registry Entry 的最小单元，以带 Namespace 的名字标识，可以依赖别的 Plugin，并接受一份纯数据的配置；它可以声明这份配置的 JSON Schema，构建 App 时据此补上默认值、拒绝不认识的键和错误的值。引擎自带的子系统和 Game 本身都是 Plugin。
 _Avoid_: Module, Addon, Extension, Mod
 
+**Optional Plugin**:
+只在 Project Manifest 里有它的表 `[plugins."<id>"]` 时才装进 App 的 Plugin，表里的键就是它的配置；Editor、CLI 和发布的游戏都按同一份清单装。引擎的 Optional Plugin 由引擎固定提供，Game 或类库自己的由 Game 在代码里提供（`optional:`）；它需要的别的 Optional Plugin 也必须写进清单。
+_Avoid_: Feature flag, Engine module, 可选模块
+
 **Step**:
 把 App 推进一帧的唯一原语；本帧的 `dt` 由调用方作为输入给出。
 _Avoid_: Tick, Update
@@ -349,7 +353,7 @@ Editor 和 CLI 打开游戏的单位：一个目录，包含 Project Manifest、
 _Avoid_: Game（Game 是其中的模块）, Workspace, Solution
 
 **Project Manifest**:
-Project 根目录下固定名字的清单文件，声明资产目录、代码目录、Game 与起始 Scene（Asset Reference）和项目级设置；设置里必须有 storage ID，它是 Project 不变的身份，玩家存档只按它定位。
+Project 根目录下固定名字的清单文件，声明资产目录、代码目录、Game 与起始 Scene（Asset Reference）、启用的 Optional Plugin 及 Plugin 的配置，和项目级设置；设置里必须有 storage ID，它是 Project 不变的身份，玩家存档只按它定位。
 _Avoid_: Config, Project settings file, package.json
 
 **Project Template**:
@@ -826,8 +830,16 @@ GPU 上每帧由 Extract 写入的全部 Joint 世界变换，一个 Skeleton �
 _Avoid_: Bone buffer, Skeleton buffer, Palette
 
 **Animation Clip**:
-随时间变化的一组 Channel，是一种 Asset；它只按 Target Id 指向目标，不认识具体的 Entity。从模型导入的 Clip 只读；`.anim` 文件（TOML，与 `animation.clip_channels` 读出的形状相同）是可写的 Clip。
+随时间变化的一组 Channel，是一种 Asset；它只按 Target Id 指向目标，不认识具体的 Entity。从模型导入的 Clip 只读；`.anim` 文件（TOML，与 `animation.clip_channels` 读出的形状相同）是可写的 Clip。它还可以有至多一条 Root Track。
 _Avoid_: Animation, Motion, Action, Track
+
+**Root Track**:
+Animation Clip 里与姿态分开存放的路程：每个关键帧的位移、转向和可选的高度，以米和弧度计。导入时从指定的节点取出，或者写在 `.anim` 的 `[root]` 表里；没有 Root Motion 的 Player 播放时动画停在原地。
+_Avoid_: Root bone, Root curve, Trajectory
+
+**Root Motion**:
+让角色按它正在播放的 Root Track 走路的 Component：移动它自己的 Transform，或者交给 Character Controller 去走，这时照样会被墙挡住。
+_Avoid_: Root animation, In-place animation, Motion extraction
 
 **Channel**:
 Animation Clip 里驱动一个 Animation Target 的一个属性的关键帧曲线。

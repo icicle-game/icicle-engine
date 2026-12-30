@@ -95,6 +95,7 @@
     "remove": "Remove",
     "noRecentProjects": "No recent projects.",
     "notAProject": "“{path}” isn't a project.",
+    "cannotOpen": "“{name}” can't be opened yet.",
     "alreadyExists": "“{name}” already exists in this folder."
   },
   "panels": {
@@ -349,6 +350,11 @@
     "patchedProject": "Built patch for “{name}”.",
     "patchFailed": "Couldn't build patch for “{name}”.",
     "projectRebuild": "Rebuild Game",
+    "projectSettings": "Project Settings…",
+    "projectSetPlugins": "Change Plugins",
+    "projectOpenTurnedOn": "Turn On {names} and Open",
+    "requiresNotOpened": "Available after a Project did not open for want of a Plugin",
+    "pluginsChanged": "Rebuilt the Game with other Plugins",
     "rebuilt": "Rebuilt the Game with its changed code",
     "rebuildFailed": "Couldn't rebuild the Game, so its earlier build keeps running.",
     "projectReveal": "Reveal in File Manager",
@@ -481,6 +487,9 @@
     "project.reveal-published": "Show the last published output folder in the system's file manager",
     "project.remove-recent": "Take a Project off the recent list, leaving its files",
     "project.rebuild": "Build the Game from its code as it is now, keeping the Scene's changes",
+    "project.settings": "Turn Plugins of the open Project on and off, and set their options",
+    "project.set-plugins": "Replace the plugins tables of project.icicle and rebuild the Game",
+    "project.open-turned-on": "Open the Project that just failed to open, with the Plugins it misses turned on",
     "project.reveal": "Show the Project's folder in the system's file manager",
     "vfx.open": "Choose an effect file to edit in the VFX Graph",
     "vfx.new": "Create a new VFX Effect asset and open it in the VFX Graph",
@@ -664,6 +673,52 @@
     "keymapBadShortcut": "“{chord}” for “{id}” in keymap.toml isn't a shortcut — ignoring it.",
     "keymapConflictWarning": "{chord} runs both {first} and {second}.",
     "diagnosticAt": "{path} — {text}"
+  },
+  "projectSettings": {
+    "title": "Project Settings",
+    "pagePlugins": "Plugins",
+    "pluginsHint": "Kept in project.icicle. Each change rebuilds the Game.",
+    "rebuilding": "Rebuilding the Game…",
+    "unreadable": "Couldn't read the Plugins of this project.",
+    "engine": "Engine",
+    "thisGame": "This Game",
+    "needs": "Needs {names}",
+    "neededBy": "Needed by {names}",
+    "gameCode": "the Game's code",
+    "usedBy": "Used by {count} files",
+    "optionsFrom": "Options set by {name}",
+    "alsoTurnsOn": "Also turns on {names}.",
+    "turnOn": "Turn On",
+    "heldByPlugins": "Turn off what needs it first.",
+    "heldByCode": "Remove it from the requires list of the Game first.",
+    "heldByFiles": "Remove its Components from the files that use it first.",
+    "notSet": "Not set"
+  },
+  "plugins": {
+    "icicle.animation": "Animation",
+    "icicle.particles": "Particles",
+    "icicle.vrm.materials": "VRM Materials",
+    "icicle.audio": "Audio",
+    "icicle.logic": "Logic Graphs",
+    "icicle.stateTree": "State Trees",
+    "icicle.nav": "Navigation",
+    "icicle.physics.jolt": "Physics",
+    "icicle.footIk": "Foot IK",
+    "icicle.rootMotion": "Root Motion",
+    "icicle.ui": "Game UI"
+  },
+  "pluginHints": {
+    "icicle.animation": "Plays Animation Clips, blends them in Animation Graphs, and moves skeletons.",
+    "icicle.particles": "Simulates and draws VFX Effects: smoke, sparks, trails and force fields.",
+    "icicle.vrm.materials": "Lets the expressions of VRM characters change colors and textures.",
+    "icicle.audio": "Plays sounds and music, in 3D space and through a mixer.",
+    "icicle.logic": "Runs small rule graphs on Entities, such as a gate that opens at a score.",
+    "icicle.stateTree": "Decides what a character does next, from State Tree files.",
+    "icicle.nav": "Finds ways around obstacles and walks Nav Agents along them.",
+    "icicle.physics.jolt": "Moves rigid bodies, characters and joints, and answers ray casts.",
+    "icicle.footIk": "Plants a walking character's feet on slopes and steps.",
+    "icicle.rootMotion": "Lets the clips of a figure move its character, so that the feet do not slide.",
+    "icicle.ui": "Draws the Game's menus and HUD, and hands them the input."
   },
   "palette": {
     "entry": "{category}: {title}",
@@ -1828,6 +1883,14 @@
     "maxConcurrentLoads": "Max Concurrent Loads",
     "maxSpawnEntitiesPerStep": "Max Spawn Entities per Step",
     "maxDespawnEntitiesPerStep": "Max Despawn Entities per Step",
-    "editModeStream": "Stream in Edit Mode"
+    "editModeStream": "Stream in Edit Mode",
+    "icicle.physics.jolt.maxBodies": "Max Bodies",
+    "icicle.physics.jolt.maxBodyPairs": "Max Body Pairs",
+    "icicle.physics.jolt.maxContactConstraints": "Max Contacts",
+    "icicle.physics.jolt.workerThreads": "Worker Threads",
+    "icicle.physics.jolt.velocityIterations": "Velocity Iterations",
+    "icicle.physics.jolt.substeps": "Substeps",
+    "icicle.physics.jolt.interpolate": "Interpolate",
+    "icicle.particles.budget": "Memory Budget (Bytes)"
   }
 }

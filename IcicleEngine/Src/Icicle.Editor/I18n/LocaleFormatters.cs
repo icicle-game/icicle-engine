@@ -96,6 +96,9 @@ public sealed class LocaleFormatters
         return template.Replace("#", formatted, StringComparison.Ordinal);
     }
 
+    /// <summary>Names one after another (for example, <c>Audio, Physics</c>).</summary>
+    public string List(IEnumerable<string> names) => string.Join(_isZh ? "、" : ", ", names);
+
     /// <summary>Seconds formatted as the Play clock <c>mm:ss.t</c>, truncated to the tenth.</summary>
     public string Clock(double seconds)
     {

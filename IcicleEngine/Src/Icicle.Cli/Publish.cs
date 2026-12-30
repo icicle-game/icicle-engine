@@ -519,6 +519,9 @@ public static partial class Publish
         foreach (var proj in projects.Distinct(StringComparer.Ordinal))
             AppendProjectRef(sb, repoRoot, proj);
 
+        // Only the Dev Console tells a player what a setting is for.
+        if (!features.DevConsole)
+            sb.AppendLine("    <RuntimeHostConfigurationOption Include=\"Icicle.Descriptions\" Value=\"false\" Trim=\"true\" />");
         var genPath = Path.Combine(repoRoot, "Src", "Icicle.Generators", "Icicle.Generators.csproj");
         sb.AppendLine($"    <ProjectReference Include=\"{EscapeXml(genPath)}\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\" GlobalPropertiesToRemove=\"PublishAot;PublishReadyToRun;PublishTrimmed;PublishSingleFile;RunAOTCompilation;WasmEnableThreads;SelfContained;RuntimeIdentifier;TargetFramework\" />");
     }

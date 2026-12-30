@@ -123,7 +123,7 @@ public sealed class ProjectPluginsTests
     public void ABareGameModuleGetsWhatItsCodeRequires()
     {
         var chosen = Engine.Choose(Game(Jolt), project: null);
-        Assert.Equal(["icicle.app", "icicle.physics", "icicle.physics.jolt", "game", "icicle.render", "icicle.lighting"], Ids(PluginResolver.Resolve([App.CoreAppPlugin, .. chosen.Plugins])));
+        Assert.Equal(["icicle.app", "icicle.render", "icicle.lighting", "icicle.physics", "icicle.physics.jolt", "game"], Ids(PluginResolver.Resolve([App.CoreAppPlugin, .. chosen.Plugins])));
     }
 
     [Fact]

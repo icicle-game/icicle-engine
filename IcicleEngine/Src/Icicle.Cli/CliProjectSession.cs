@@ -132,11 +132,11 @@ public sealed class CliProjectSession : IProjectSession
         return new UserPreferenceStoreAdapter(new UserPreferenceStore(dir), allowWatch, ignoreSettings);
     }
 
-    public async Task<EditorOpenedProject> OpenAsync(string dir)
+    public async Task<EditorOpenedProject> OpenAsync(string dir, IReadOnlyList<string>? turnOn = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(dir);
         var root = Path.GetFullPath(Expand(dir));
-        await _host.OpenProjectAsync(root).ConfigureAwait(false);
+        await _host.OpenProjectAsync(root, turnOn).ConfigureAwait(false);
         return ProjectFiles(root, _host.Project?.Manifest.CodeDir);
     }
 

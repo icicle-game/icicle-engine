@@ -551,6 +551,25 @@ Bends a chain of joints so that its end reaches a target.
 | `weight` | number, 0 to 1 | `1` | How far the Joints turn from their animated pose to the solved one: 0 leaves the pose, 1 reaches the target. |
 | `enabled` | true or false | `true` | Off, the Joints keep their animated pose. |
 
+### icicle.RootMotion
+
+Moves and turns something by the travel of the Animation Clips that the AnimationPlayer plays. Without it such clips walk on the spot, and clips that have no travel never move anything. Brings `icicle.AnimationPlayer`, `icicle.RootMotionStep`, `icicle.Transform`.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `drive` | `transform`, `character` |  | What moves: the Entity itself, or the character it is the figure of. |
+
+### icicle.RootMotionStep
+
+How far the clips of a Player with RootMotion went when they last advanced. The engine writes it, and a Game only reads it. Derived.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `move` | 3 × number |  | The way in meters, along the axes the Player had before it turned and before its scale. |
+| `turn` | number |  | The turn about the Y axis of the Player in radians, to the left when positive. |
+| `share` | number |  | Part of the pose that comes from clips with travel, from 0 to 1. A character adds the rest of the velocity in its CharacterMove: none of it at 1, all at 0. |
+| `height` | true or false |  | Whether one of the clips moves up and down as well. A character then goes exactly that high, and gravity rests. |
+
 ### icicle.TwoBoneIk
 
 Bends the middle joint of three so that the end joint reaches a target: an arm or a leg.

@@ -58,7 +58,8 @@ public static class PublishedWebGame
             Mode: AppMode.Play,
             // A Web Game reads no saved settings: it starts with the browser's fixed ones.
             ExecutorMode: (EcsSettings.PlatformFixed ?? new EcsSettings()).Mode,
-            Profile: false)),
+            Profile: false,
+            Echo: EngineLog.ToConsole)),
             CanvasSelector: "#icicle-canvas",
             Paused: startScene is not null,
             Files: content.CreateHostFiles(),

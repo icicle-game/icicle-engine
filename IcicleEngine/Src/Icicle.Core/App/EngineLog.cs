@@ -37,19 +37,35 @@ public sealed class EngineLog
 
     private readonly Func<uint> _frame;
     private readonly RingFeed<LogRecord> _feed;
+    private readonly Action<LogRecord>? _echo;
+    private string? _echoed;
 
-    public EngineLog(Func<uint> frame, int capacity = Capacity)
+    /// <param name="echo">Gets every warning and error as well when it is written, and one that repeats itself once.</param>
+    public EngineLog(Func<uint> frame, int capacity = Capacity, Action<LogRecord>? echo = null)
     {
         ArgumentNullException.ThrowIfNull(frame);
         _frame = frame;
         _feed = new RingFeed<LogRecord>(capacity);
+        _echo = echo;
     }
 
     public long Start => _feed.Start;
     public long End => _feed.End;
 
-    public void Write(LogLevel level, string source, string message, JsonNode? data = null) =>
-        _feed.Push(new LogRecord(_frame(), level, source, message, data));
+    public void Write(LogLevel level, string source, string message, JsonNode? data = null)
+    {
+        var record = new LogRecord(_frame(), level, source, message, data);
+        _feed.Push(record);
+        if (_echo is null || level < LogLevel.Warn || Interlocked.Exchange(ref _echoed, message) == message) return;
+        _echo(record);
+    }
+
+    /// <summary>Prints a record to stderr, which is the console of the page in a browser: in a published Game nothing else shows it.</summary>
+    public static void ToConsole(LogRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        Console.Error.WriteLine($"[{(record.Level == LogLevel.Error ? "error" : "warning")}] {record.Source}: {record.Message}");
+    }
 
     public FeedReadResult<LogRecord> Read(
         long since = 0,

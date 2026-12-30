@@ -37,9 +37,9 @@ public sealed class EditorCliTests : IDisposable
     }
 
     [Fact]
-    public void EditorShotDefinesAll35LaunchStates()
+    public void EditorShotDefinesAllLaunchStates()
     {
-        Assert.Equal(35, Launch.EditorShotStates.Count);
+        Assert.Equal(36, Launch.EditorShotStates.Count);
         foreach (var state in Launch.EditorShotStates)
             Assert.True(EditorShot.HasState(state), $"Missing editor-shot state handler \"{state}\".");
     }
@@ -273,7 +273,7 @@ public sealed class EditorCliTests : IDisposable
     }
 
     [Fact]
-    public async Task EditorServeExposesEditorAndMainRpcsWith208CommandsAndCleansEndpointOnClose()
+    public async Task EditorServeExposesEditorAndMainRpcsWithItsCommandsAndCleansEndpointOnClose()
     {
         var prevBoundaries = Environment.GetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES");
         Environment.SetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES", "1");
@@ -311,7 +311,7 @@ public sealed class EditorCliTests : IDisposable
                 Assert.NotNull(mainInfo);
 
                 var commands = (await editorClient.CallAsync("editor.commands", new JsonObject()))!.AsArray();
-                Assert.Equal(223, commands.Count);
+                Assert.Equal(226, commands.Count);
 
                 var state = (await editorClient.CallAsync("editor.state", new JsonObject()))!.AsObject();
                 Assert.Equal("glacier", state["theme"]!.AsObject()["active"]!.GetValue<string>());
@@ -433,6 +433,41 @@ public sealed class EditorCliTests : IDisposable
                 if (pick?["stale"] is not null) await Task.Delay(50);
             }
             Assert.Null(pick?["stale"]);
+        });
+    }
+
+    [Fact]
+    public async Task TheEditorChangesThePluginsOfItsProjectAndOpensOneThatMissesSome()
+    {
+        var projectDir = CreateMinimalProject("plugins-proj");
+        var mute = TestProject.WriteWithIds(Path.Combine(_tempRoot, "mute"));
+        await File.AppendAllTextAsync(Path.Combine(mute, "Assets", "Scenes", "main.scene"), """
+
+            [components]
+            "icicle.AudioSource" = 1
+            """);
+        var configDir = Path.Combine(_tempRoot, "cfg-plugins");
+        Directory.CreateDirectory(configDir);
+        await WhileServingAsync(projectDir, configDir, [], async connect =>
+        {
+            var editor = connect("editor");
+            Task<JsonNode?> RunAsync(string id, JsonObject? args = null) =>
+                editor.CallAsync("editor.run_command", args is null ? new JsonObject { ["id"] = id } : new JsonObject { ["id"] = id, ["args"] = args });
+            bool Listed(string dir) => File.ReadAllText(Path.Combine(dir, "project.icicle")).Contains("[plugins.\"icicle.audio\"]", StringComparison.Ordinal);
+
+            await RunAsync("project.set-plugins", new JsonObject { ["plugins"] = new JsonObject { ["icicle.audio"] = new JsonObject() } });
+            Assert.True(Listed(projectDir));
+            await RunAsync("edit.undo");
+            Assert.False(Listed(projectDir));
+            await RunAsync("edit.redo");
+            Assert.True(Listed(projectDir));
+
+            var refused = await Assert.ThrowsAsync<IcicleError>(() => RunAsync("project.open", new JsonObject { ["path"] = mute }));
+            Assert.Contains("which is not on", refused.Message);
+            Assert.False(Listed(mute));
+            await RunAsync("project.open-turned-on");
+            Assert.True(Listed(mute));
+            Assert.Equal(mute, (string?)(await editor.CallAsync("editor.state", new JsonObject()))!["project"]!["path"]);
         });
     }
 

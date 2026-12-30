@@ -5,6 +5,27 @@ namespace Icicle.Core.Tests;
 public sealed class ScheduleAndExecutorTests
 {
     [Fact]
+    public async Task WarningsAndErrorsOfAnAppAreEchoedOnceToWhoeverAsksForThem()
+    {
+        var echoed = new List<string>();
+        await using var app = App.Create(new AppOptions(Echo: record => echoed.Add($"{record.Level} {record.Message}"), Plugins:
+        [
+            new PluginDefinition("game", register:
+            [
+                SystemDefinition.Define("game.complain", on: CoreSchedules.Update, run: static (SystemLogger log, TimeData time) =>
+                {
+                    log.Info("all is well");
+                    log.Warn("the pipeline failed");
+                    if (time.Frame == 1) log.Error("the disk is full");
+                }),
+            ]),
+        ]));
+        await app.StartAsync();
+        for (var i = 0; i < 2; i++) app.Step(0.1);
+        Assert.Equal(["Warn the pipeline failed", "Error the disk is full"], echoed);
+    }
+
+    [Fact]
     public void ScheduleBuilderLinearizesWithKahnEarliestTieBreakAndDetectsCyclesAndAmbiguities()
     {
         var pos = ComponentDefinition.Define("game.Pos", ComponentSchema.Create(("x", FieldSchema.F32)));

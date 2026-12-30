@@ -79,13 +79,13 @@ public sealed class SplitPublishTests : IDisposable
         var aot = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "demo", new PublishFeatures(["icicle.physics.jolt"]));
         Assert.Contains("PublishedDesktopGame.RunAsync(args, \"demo\", static () => global::Demo.Game.CreatePlugin(),", aot);
         Assert.Contains("JoltPhysicsPlugin.Instance,", aot);
-        Assert.Contains("HostInputPlugin.Instance,", aot);
+        Assert.Contains("InputPlugin.Instance,", aot);
         Assert.DoesNotContain("AudioPlugin", aot);
         Assert.DoesNotContain("baked: false", aot);
         Assert.Contains("baked: false", Publish.GenerateDesktopProgram("game", "demo", new PublishFeatures([], Importers: true)));
         var web = Publish.GenerateWebProgram("global::Demo.Game.CreatePlugin()", new PublishFeatures(["icicle.physics.jolt"]));
         Assert.Contains("[JSExport]", web);
-        Assert.Contains("HostInputPlugin.Instance,", web);
+        Assert.Contains("InputPlugin.Instance,", web);
         Assert.Contains("PublishedWebGame.BootAsync(bridgeUrl, null, rootUrl, global::Demo.Game.CreatePlugin(),", web);
         Assert.Contains("BrowserJoltBridge.LoadAsync(bridgeUrl, joltWasmUrl)", web);
     }
@@ -129,7 +129,7 @@ public sealed class SplitPublishTests : IDisposable
     [Theory]
     [InlineData("using Icicle.UI;", "", "Icicle.UI", "\"icicle.ui\", but project.icicle does not turn it on.")]
     [InlineData("class Uses { Type _ = typeof(Icicle.Physics.RigidBody); }", "", "Icicle.Physics",
-        "\"icicle.nav\" or \"icicle.physics.jolt\" or \"icicle.footIk\", but project.icicle does not turn one of them on.")]
+        "\"icicle.nav\" or \"icicle.physics.jolt\" or \"icicle.footIk\" or \"icicle.rootMotion\", but project.icicle does not turn one of them on.")]
     [InlineData("class Uses { Type _ = typeof(Icicle.Physics.RigidBody); }", "icicle.physics.jolt", null, null)]
     [InlineData("class Uses { Type _ = typeof(Icicle.Render.RenderPlugins); }", "", null, null)]
     public async Task CodeThatUsesAPluginThatIsOffDoesNotPublish(string code, string on, string? project, string? comesWith)
@@ -218,6 +218,10 @@ public sealed class SplitPublishTests : IDisposable
             Assert.Contains("DevConsolePlugin.Instance,", program);
             Assert.Contains("BuiltInFonts.Register();", program);
         });
+        // What a setting is for is shown by the Dev Console alone, so a Game without it is built without those texts.
+        const string NoDescriptions = "Include=\"Icicle.Descriptions\" Value=\"false\" Trim=\"true\"";
+        Assert.Contains(NoDescriptions, Publish.GenerateWebCsproj("Demo", "/repo", "/code", [], new PublishFeatures([])));
+        Assert.DoesNotContain(NoDescriptions, Publish.GenerateWebCsproj("Demo", "/repo", "/code", [], new PublishFeatures([], DevConsole: true)));
     }
 
     [Fact]

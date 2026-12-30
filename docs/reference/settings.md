@@ -55,6 +55,10 @@ The Editor writes these tables in Project Settings. Written by a test from the e
 | `substeps` | whole number, at least 1 | `1` |  |
 | `interpolate` | true or false | `true` |  |
 
+### icicle.rootMotion
+
+
+
 ### icicle.stateTree
 
 

@@ -70,7 +70,7 @@ public static class EditorShot
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly FrozenDictionary<string, StateAction> StateHandlers = BuildStateHandlers();
 
-    /// <summary>Returns <see langword="true"/> when <paramref name="state"/> is one of the 35 supported shot states.</summary>
+    /// <summary>Returns <see langword="true"/> when <paramref name="state"/> is one of the 36 supported shot states.</summary>
     public static bool HasState(string state) => StateHandlers.ContainsKey(state);
 
     /// <summary>Executes <c>icicle editor-shot</c> and prints <c>{"ok":true,"shots":[...]}</c> to stdout.</summary>
@@ -659,6 +659,8 @@ public static class EditorShot
                 RunCommandAsync(editor, "keymap.open", null, ct),
             ["settings-viewport"] = static (editor, _, _, ct) =>
                 RunCommandAsync(editor, "settings.open", new JsonObject { ["page"] = "viewport" }, ct),
+            ["project-settings"] = static (editor, _, _, ct) =>
+                RunCommandAsync(editor, "project.settings", null, ct),
             ["field-menu"] = async (editor, main, play, ct) =>
             {
                 await SelectLastEntityAsync(editor, main, play, ct).ConfigureAwait(false);

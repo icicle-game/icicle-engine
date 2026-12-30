@@ -4,7 +4,7 @@
 
 Stars fall from the sky and you catch them with a basket. In eight steps you get to know the Editor, write about 150 lines of C#, and end with a program that you can send to a friend.
 
-![The finished game](../images/tutorial/finished-en.png)
+![The finished game](../images/tutorial/finished.png)
 
 You need the `icicle` program, from the [releases](https://github.com/icicle-game/icicle-engine/releases) or [built from source](../../README.md#quick-start). The last step also needs the .NET 11 SDK. It helps to have written a little C# before.
 
@@ -176,7 +176,7 @@ Save and press Play. Three stars fall at three speeds and come back at another p
 
 ## 5. Catch them
 
-This step plays a sound. Sound is an **optional Plugin**: a part of the engine that a game only carries when it uses it. Open the menu of the Project (`StarCatch`, at the top left), choose **Project Settings…**, and turn on **Audio**.
+This step plays a sound. Sound is an **optional Plugin**: a part of the engine that a game only carries when it uses it. Open the main menu (the icon at the top left), choose **File ▸ Project Settings…**, and turn on **Audio**.
 
 Make a folder `StarCatch/Assets/Audio` and copy `Finished/Assets/Audio/catch.wav` into it.
 
@@ -393,7 +393,7 @@ Press Play and let three stars fall. Press `Enter` for another round.
 icicle publish StarCatch --target desktop --profile split --out Release
 ```
 
-Or choose **Publish Project…** in the Editor's menu. The game is in the new folder: it runs without the Editor and without .NET installed. Put the folder into a ZIP file and send it. For the browser, use `--target web`, see [Publishing](../guides/publish.md).
+Or choose **File ▸ Publish Project…** in the Editor. The game is in the new folder: it runs without the Editor and without .NET installed. Put the folder into a ZIP file and send it. For the browser, use `--target web`, see [Publishing](../guides/publish.md).
 
 ## Where to go from here
 
