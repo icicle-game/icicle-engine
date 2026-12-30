@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Editor.I18n;
 
 namespace Icicle.Cli.Tests.Docs;
 
@@ -98,7 +99,7 @@ internal sealed class EngineReference
     public static string Settings()
     {
         var engine = CliEnginePlugins.Default;
-        var text = new StringBuilder($"# Plugins in project.icicle\n\nA table turns an Optional Plugin on, and its keys are the options:\n\n```toml\n[plugins.\"icicle.audio\"]\n\n[plugins.\"icicle.physics.jolt\"]\nmaxBodies = 20000\n```\n\nThe Editor writes these tables in Project Settings. {Written}\n\n## Optional Plugins\n");
+        var text = new StringBuilder($"# Plugins in project.icicle\n\nA table turns an Optional Plugin on, and its keys are the options:\n\n```toml\n[plugins.\"icicle.audio\"]\n\n[plugins.\"icicle.physics.jolt\"]\nmaxBodies = 20000\n```\n\nThe Editor writes these tables in **File ▸ Project Settings…**. {Written}\n\n## Optional Plugins\n");
         foreach (var plugin in engine.Optional.OrderBy(static p => p.Name, StringComparer.Ordinal)) Append(plugin);
         text.Append("\n## Plugins that are always on\n\nThey take a table only to be given options.\n");
         foreach (var plugin in PluginResolver.Resolve([App.CoreAppPlugin, .. engine.AlwaysOn]).Plugins.Select(static p => p.Plugin).Where(static p => p.ConfigSchema is not null).OrderBy(static p => p.Name, StringComparer.Ordinal)) Append(plugin);
@@ -106,7 +107,7 @@ internal sealed class EngineReference
 
         void Append(IPlugin plugin)
         {
-            text.Append($"\n### {plugin.Name}\n\n{plugin.Summary}\n");
+            text.Append($"\n### {plugin.Name}\n\n{(MessageCatalog.EnUs.TryGet("pluginHints", plugin.Name, out var hint) ? hint : plugin.Summary)}\n");
             if (plugin.ConfigSchema is { } options) AppendProperties(text, options, "Option");
         }
     }

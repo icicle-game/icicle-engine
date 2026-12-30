@@ -53,13 +53,13 @@ public static class JoltPhysicsPlugin
         config: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
             // The most that Jolt can count; IcicleJolt.cpp has the same numbers.
-            ["maxBodies"] = Count(10240, 8_388_608),
-            ["maxBodyPairs"] = Count(65536, 107_374_182),
-            ["maxContactConstraints"] = Count(10240, 8_521_760),
-            ["workerThreads"] = new JsonObject { ["anyOf"] = new JsonArray(new JsonObject { ["const"] = "auto" }, JsonSchemaValidator.IntegerSchema(0, int.MaxValue)), ["default"] = 0 },
-            ["velocityIterations"] = Count(8),
-            ["substeps"] = Count(1),
-            ["interpolate"] = JsonSchemaValidator.BoolSchema().WithDefault(true),
+            ["maxBodies"] = Count("How many bodies there can be at once. Bodies beyond it are not simulated.", 10240, 8_388_608),
+            ["maxBodyPairs"] = Count("How many pairs of bodies close to each other one Step can look at. Pairs beyond it pass through each other.", 65536, 107_374_182),
+            ["maxContactConstraints"] = Count("How many touching pairs of bodies one Step can keep apart. Pairs beyond it pass through each other.", 10240, 8_521_760),
+            ["workerThreads"] = new JsonObject { ["anyOf"] = new JsonArray(new JsonObject { ["const"] = "auto" }, JsonSchemaValidator.IntegerSchema(0, int.MaxValue)), ["default"] = 0, ["description"] = "How many more threads a Step uses. auto takes as many as the CPU has to spare." },
+            ["velocityIterations"] = Count("How often one Step works out the speeds of touching and joined bodies. More makes stacks and joints firmer, and slower to simulate.", 8),
+            ["substeps"] = Count("Into how many parts each Step is split. More keeps fast bodies and tall stacks steady, and costs as many times the work.", 1),
+            ["interpolate"] = JsonSchemaValidator.BoolSchema().WithDefault(true).WithDescription("Draws bodies between their last two Steps, so that they move smoothly at every frame rate."),
         }),
         registerFactory: static cfg =>
         {
@@ -92,7 +92,7 @@ public static class JoltPhysicsPlugin
             ctx.World.GetObjectResource<JoltPhysicsWorld>(JoltWorldResource)?.Dispose();
         });
 
-    private static JsonObject Count(int usual, int most = int.MaxValue) => JsonSchemaValidator.IntegerSchema(1, most).WithDefault(usual);
+    private static JsonObject Count(string what, int usual, int most = int.MaxValue) => JsonSchemaValidator.IntegerSchema(1, most).WithDefault(usual).WithDescription(what);
 
     private static int ResolveWorkers(JsonFields cfg, IHost host) =>
         cfg.Json("workerThreads")!.GetValueKind() != JsonValueKind.String ? cfg.Integer("workerThreads")

@@ -125,7 +125,7 @@ public sealed class PreviewAndPublishTests : IDisposable
                     new EnginePlugins(
                         [
                             RenderPlugins.Default,
-                            HostInputPlugin.Instance,
+                            InputPlugin.Instance,
                         ],
                         [
                             AudioPlugin.Instance,

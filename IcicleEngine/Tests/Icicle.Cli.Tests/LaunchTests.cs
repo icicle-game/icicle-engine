@@ -209,7 +209,7 @@ public sealed class LaunchTests : IDisposable
         Assert.Equal(GpuAdapterPreference.Hardware, shot.Adapter);
         Assert.True(shot.HideStats);
 
-        Assert.Equal(35, Launch.EditorShotStates.Count);
+        Assert.Equal(36, Launch.EditorShotStates.Count);
         await Assert.ThrowsAsync<IcicleError>(() => Launch.ParseEditorShotAsync(["--demo"], _tempRoot));
         await Assert.ThrowsAsync<IcicleError>(() => Launch.ParseEditorShotAsync(["proj", "--demo", "--out", "o"], _tempRoot));
         await Assert.ThrowsAsync<IcicleError>(() => Launch.ParseEditorShotAsync(["--demo", "--out", "o", "--ui-scale", "1", "--scale", "2"], _tempRoot));

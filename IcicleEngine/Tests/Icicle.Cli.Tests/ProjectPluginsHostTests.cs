@@ -100,7 +100,23 @@ public sealed class ProjectPluginsHostTests : IAsyncLifetime
         Assert.Equal("[]", Json((await PluginAsync("icicle.stateTree"))["usedBy"]));
 
         var weather = await PluginAsync("acme.weather");
-        Assert.Equal("""{"id":"acme.weather","group":"game","on":false,"options":{},"schema":{"type":"object","properties":{"rain":{"type":"integer","default":1}}},"needs":[],"neededBy":[],"registers":[],"usedBy":[],"summary":"Rain and wind."}""", Json(weather));
+        Assert.Equal("""{"id":"acme.weather","group":"game","on":false,"options":{},"schema":{"type":"object","properties":{"rain":{"type":"integer","default":1}}},"summary":"Rain and wind.","needs":[],"neededBy":[],"registers":[],"usedBy":[]}""", Json(weather));
+    }
+
+    [Fact]
+    public async Task APluginThatIsAlwaysOnIsListedWhenItHasOptionsAndTakesThemFromTheFile()
+    {
+        await _host.OpenProjectAsync(_root);
+        var before = Manifest;
+        var always = ((JsonObject)(await Client().CallAsync("host.plugins"))!)["plugins"]!.AsArray().Where(static p => (string)p!["group"]! == "always").ToArray();
+        Assert.Equal(["icicle.app", "icicle.render", "icicle.assetResidency"], always.Select(static p => (string)p!["id"]!));
+        Assert.All(always, static p => Assert.True((bool)p!["on"]!));
+        Assert.Equal("The same seed gives the same random numbers in every run.", (string)always[0]!["schema"]!["properties"]!["seed"]!["description"]!);
+
+        await SetAsync("""{ "icicle.nav": {}, "icicle.app": { "seed": 7 } }""");
+        Assert.Equal(7u, _host.TryGetApp("main")!.Seed);
+        Assert.Equal("""{"seed":7}""", JsonUtil.ToCompactJson((await PluginAsync("icicle.app"))["options"]));
+        Assert.Equal(before + Tables("icicle.app") + "seed = 7\n", Manifest);
     }
 
     [Fact]

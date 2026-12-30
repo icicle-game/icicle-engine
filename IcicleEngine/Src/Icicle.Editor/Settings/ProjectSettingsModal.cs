@@ -26,23 +26,29 @@ public sealed record ProjectSettingsOptions(
     Func<UiText, double?>? Measure = null);
 
 /// <summary>
-/// The settings of the open Project. Its Plugins page turns the Optional Plugins of the engine and of the Game on and off and
-/// sets their options. A change goes into <c>project.icicle</c> and rebuilds the Game, or does neither when that fails.
+/// The settings of the open Project. Its first page turns the Optional Plugins of the engine and of the Game on and off, and each
+/// Plugin that is on and has options has a page for them. A change goes into <c>project.icicle</c> and rebuilds the Game, or does
+/// neither when that fails.
 /// </summary>
 public sealed class ProjectSettingsModal
 {
     private const string PluginsPage = "plugins";
     private const string SetPluginsCommand = "project.set-plugins";
-    private const double OptionsWidth = 360.0;
+    private const double OptionsWidth = 440.0;
+    private const double RowHeight = 52.0;
+    private const int FilesShown = 5;
 
-    /// <summary>What the Host tells of one Optional Plugin.</summary>
+    private enum PluginGroup { Always, Engine, Game }
+
+    /// <summary>What the Host tells of one Plugin.</summary>
     /// <param name="OptionsFrom">The Plugin whose code sets its options, empty for the Game's own; null when the Project does.</param>
-    private sealed record PluginRow(string Id, bool OfGame, string? Summary, JsonObject? Schema, IReadOnlyList<string> Needs, bool GameNeedsIt, IReadOnlyList<string> UsedBy, string? OptionsFrom);
+    private sealed record PluginRow(
+        string Id, PluginGroup Group, string? Summary, JsonObject? Schema, ImmutableArray<SchemaField> Fields, IReadOnlyList<string> Needs, bool GameNeedsIt, IReadOnlyList<string> UsedBy, string? OptionsFrom);
 
     private readonly ProjectSettingsOptions _options;
     private readonly EditorFields _fields;
-    private readonly HashSet<string> _showsFiles = new(StringComparer.Ordinal);
     private bool _open;
+    private string _page = PluginsPage;
     private IReadOnlyList<PluginRow> _rows = [];
     private JsonObject _content = [];
     private string? _problem;
@@ -51,6 +57,7 @@ public sealed class ProjectSettingsModal
     private bool _applying;
     // The Plugin whose switch was pressed in vain: it waits for a yes to what else it turns on, or says what keeps it on.
     private string? _asking;
+    private bool _reveal;
     private (string Option, JsonNode? Value)? _dragged;
 
     public ProjectSettingsModal(ProjectSettingsOptions options)
@@ -77,6 +84,17 @@ public sealed class ProjectSettingsModal
         _options.Rebuild();
     }
 
+    /// <summary>Scrolls to a note that has opened below the edge of the window, once it has its place.</summary>
+    public void Frame()
+    {
+        if (!_reveal) return;
+        var tree = _options.Surface()?.Tree;
+        var note = _asking is null ? null : tree?.FindKey(NoteOf(_asking));
+        _reveal = note is null && _asking is not null;
+        if (note is not null) tree!.ScrollIntoView(note.Id);
+        _options.Rebuild();
+    }
+
     private void Close()
     {
         _open = false;
@@ -94,8 +112,7 @@ public sealed class ProjectSettingsModal
             Title: static m => m.Get(I18nKeys.CommandsProjectSettings),
             Run: async (_, _) =>
             {
-                (_open, _rows, _problem) = (true, [], null);
-                _showsFiles.Clear();
+                (_open, _page, _rows, _problem) = (true, PluginsPage, [], null);
                 await ReadAsync();
                 return null;
             })
@@ -153,9 +170,10 @@ public sealed class ProjectSettingsModal
             var game = read["game"]!.GetValue<string>();
             _rows = [.. read["plugins"]!.AsArray().Select(row => new PluginRow(
                 row!["id"]!.GetValue<string>(),
-                row["group"]!.GetValue<string>() == "game",
+                row["group"]!.GetValue<string>() switch { "always" => PluginGroup.Always, "engine" => PluginGroup.Engine, _ => PluginGroup.Game },
                 row["summary"]?.GetValue<string>(),
                 row["schema"] as JsonObject,
+                row["schema"] is JsonObject schema ? InspectorSchema.FieldsOf(schema) : [],
                 JsonNodeHelpers.Strings(row["needs"]),
                 JsonNodeHelpers.Strings(row["neededBy"]).Contains(game),
                 JsonNodeHelpers.Strings(row["usedBy"]),
@@ -165,9 +183,21 @@ public sealed class ProjectSettingsModal
         }
         catch (Exception ex)
         {
-            _problem = ex.Message;
+            (_rows, _problem) = ([], ex.Message);
         }
+        KeepPage();
         _options.Rebuild();
+    }
+
+    private bool IsOn(PluginRow row) => row.Group == PluginGroup.Always || Shown.ContainsKey(row.Id);
+
+    // Options in a table of their own have no field yet.
+    private bool HasPage(PluginRow row) => IsOn(row) && row.Fields.Any(static field => field.Shape is not GroupFieldShape);
+
+    // The page of a Plugin goes with it.
+    private void KeepPage()
+    {
+        if (!_rows.Any(row => row.Id == _page && HasPage(row))) _page = PluginsPage;
     }
 
     // What is shown: what the user asked for, also while the Game is still being rebuilt with it.
@@ -178,6 +208,7 @@ public sealed class ProjectSettingsModal
         var next = (JsonObject)Shown.DeepClone();
         change(next);
         (_wanted, _asking) = (next, null);
+        KeepPage();
         _options.Rebuild();
         if (!_applying) EditorAsync.Track(ApplyAsync(), "project_settings.apply");
     }
@@ -199,6 +230,7 @@ public sealed class ProjectSettingsModal
         finally
         {
             (_applying, _wanted) = (false, null);
+            KeepPage();
             _options.Rebuild();
         }
     }
@@ -208,10 +240,38 @@ public sealed class ProjectSettingsModal
     {
         ArgumentNullException.ThrowIfNull(ctx);
         if (!_open) return null;
-        var msg = ctx.Messages;
+        var (t, msg) = (ctx.Tokens, ctx.Messages);
+        PluginRow[] withPage = [.. _rows.Where(HasPage)];
+        SettingsFrame.Page PageOf(PluginRow row)
+        {
+            var name = NameOf(msg, row.Id, out var localized);
+            return new(row.Id, name, Icons.PluginIcon(row.Id), HintOf(msg, row),
+                msg.Get(row.Group == PluginGroup.Always ? I18nKeys.ProjectSettingsGroupGame : I18nKeys.ProjectSettingsGroupPlugins), Verbatim: !localized);
+        }
+
+        void Select(string page)
+        {
+            (_page, _asking) = (page, null);
+            _options.Rebuild();
+        }
+
+        var status = !_applying ? null : Line("status", t.Space[1],
+        [
+            EditorControls.IconNode("icon", IconName.Busy, t.Size.IconSm, new UiStyle { Color = t.Color.Accent.Text }),
+            Text("text", t.Type.Caption, msg.Get(I18nKeys.ProjectSettingsRebuilding), t.Color.Accent.Text),
+        ], new UiStyle { FlexShrink = 0.0 });
         return SettingsFrame.Build(ctx, _options.Surface()?.Tree, "project-settings", msg.Get(I18nKeys.ProjectSettingsTitle),
-            [new SettingsFrame.Page(PluginsPage, msg.Get(I18nKeys.ProjectSettingsPagePlugins), IconName.Component)],
-            PluginsPage, static _ => { }, Cancel, Close, _problem is null ? PluginGroups(ctx) : [EditorControls.EmptyState(ctx, "problem", msg.Get(I18nKeys.ProjectSettingsUnreadable), _problem, detailVerbatim: true)]);
+            [
+                new SettingsFrame.Page(PluginsPage, msg.Get(I18nKeys.ProjectSettingsPagePlugins), IconName.Connected, msg.Get(I18nKeys.ProjectSettingsPluginsHint)),
+                .. withPage.Where(static row => row.Group == PluginGroup.Always).Select(PageOf),
+                .. withPage.Where(static row => row.Group != PluginGroup.Always).Select(PageOf),
+            ],
+            _page, Select, Cancel, Close,
+            _problem is not null ? [EditorControls.EmptyState(ctx, "problem", msg.Get(I18nKeys.ProjectSettingsUnreadable), _problem, detailVerbatim: true)]
+                : _page == PluginsPage ? [PluginList(ctx)]
+                // All pages are built, for the fields to begin at one place on each.
+                : [_fields.Aligned(() => withPage.Select(row => (row.Id, Node: Options(ctx, row))).ToArray().First(built => built.Id == _page).Node)],
+            status);
     }
 
     private static UiNode Text(string key, TypeToken type, string text, UiColor color, bool verbatim = false) => new()
@@ -227,171 +287,194 @@ public sealed class ProjectSettingsModal
     private static UiNode Line(string key, double gap, IReadOnlyList<UiNode> children, UiStyle? style = null) =>
         new() { Key = key, Style = (style ?? new UiStyle()) with { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center, Gap = gap }, Children = children };
 
-    private List<UiNode> PluginGroups(BuildContext ctx)
+    private UiNode PluginList(BuildContext ctx)
     {
-        var t = ctx.Tokens;
-        var msg = ctx.Messages;
-        var page = new List<UiNode>
+        var (t, msg) = (ctx.Tokens, ctx.Messages);
+        var groups = new List<UiNode>();
+        foreach (var (key, title, group) in new[] { ("engine", I18nKeys.ProjectSettingsEngine, PluginGroup.Engine), ("game", I18nKeys.ProjectSettingsThisGame, PluginGroup.Game) })
         {
-            _applying
-                ? Text("rebuilding", t.Type.Caption, msg.Get(I18nKeys.ProjectSettingsRebuilding), t.Color.Accent.Text)
-                : Text("hint", t.Type.Caption, msg.Get(I18nKeys.ProjectSettingsPluginsHint), t.Color.Text.Tertiary),
-        };
-        foreach (var (key, title, rows) in new[]
-        {
-            ("engine", I18nKeys.ProjectSettingsEngine, _rows.Where(static row => !row.OfGame).ToArray()),
-            ("game", I18nKeys.ProjectSettingsThisGame, _rows.Where(static row => row.OfGame).ToArray()),
-        })
-        {
+            PluginRow[] rows = [.. _rows.Where(row => row.Group == group)];
             if (rows.Length == 0) continue;
-            page.Add(Column(key, t.Space[4],
-                [Text("title", t.Type.Heading, msg.Get(title), t.Color.Text.Primary), .. rows.Select(row => Row(ctx, row))],
-                new UiStyle { FlexShrink = 0.0, Padding = new Edges(t.Space[2], 0.0, t.Space[2], 0.0) }));
+            groups.Add(Column(key, t.Space[2],
+            [
+                Text("title", t.Type.Heading, msg.Get(title), t.Color.Text.Primary),
+                Column("card", 0.0, [.. rows.Select((row, at) => Row(ctx, row, first: at == 0))], new UiStyle
+                {
+                    Radius = t.Radius.Md,
+                    Border = new UiBorder(t.Stroke.Hairline, t.Color.Border.Subtle),
+                    Overflow = OverflowMode.Clip,
+                }),
+            ], new UiStyle { FlexShrink = 0.0 }));
         }
-        return page;
+        // A press beside the rows closes the open note.
+        return Column("list", t.Space[4], groups, new UiStyle { FlexShrink = 0.0 }) with
+        {
+            Focusable = false,
+            OnClick = _asking is null ? null : _ => Cancel(),
+        };
     }
 
     private static string NameOf(MessageCatalog msg, string id, out bool localized) =>
         (localized = msg.TryGet("plugins", id, out var name)) ? name! : id;
 
+    private static string NoteOf(string plugin) => $"note-{plugin}";
+
+    private static string? HintOf(MessageCatalog msg, PluginRow row) => msg.TryGet("pluginHints", row.Id, out var hint) ? hint : row.Summary;
+
     /// <summary>What the user knows these Plugins by.</summary>
     internal static string NamesOf(MessageCatalog msg, IEnumerable<string> ids) => msg.Formatters.List(ids.Select(id => NameOf(msg, id, out _)));
 
-    private UiNode Row(BuildContext ctx, PluginRow row)
+    // The whole row is the switch.
+    private UiNode Row(BuildContext ctx, PluginRow row, bool first)
     {
-        var t = ctx.Tokens;
-        var msg = ctx.Messages;
-        var on = Shown.ContainsKey(row.Id);
+        var (t, msg) = (ctx.Tokens, ctx.Messages);
+        var on = IsOn(row);
         var locked = _options.Code.Refused()?.Invoke(msg);
         var name = NameOf(msg, row.Id, out var localized);
         string[] missing = [.. row.Needs.Where(id => !Shown.ContainsKey(id))];
-        string[] needingIt = [.. _rows.Where(other => Shown.ContainsKey(other.Id) && other.Needs.Contains(row.Id)).Select(other => NameOf(msg, other.Id, out _))];
-        string[] neededBy = row.GameNeedsIt ? [.. needingIt, msg.Get(I18nKeys.ProjectSettingsGameCode)] : needingIt;
-        var needed = neededBy.Length > 0 ? msg.Format(I18nKeys.ProjectSettingsNeededBy, ("names", ctx.Formatters.List(neededBy))) : null;
-        // The lines above the refusal name who holds it.
-        var held = !on ? null
-            : needingIt.Length > 0 ? msg.Get(I18nKeys.ProjectSettingsHeldByPlugins)
-            : row.GameNeedsIt ? msg.Get(I18nKeys.ProjectSettingsHeldByCode)
-            : row.UsedBy.Count > 0 ? msg.Get(I18nKeys.ProjectSettingsHeldByFiles)
-            : null;
+        var held = on ? HeldBy(ctx, row) : [];
         void TurnOn() => Change(content =>
         {
             foreach (var id in missing) content.TryAdd(id, new JsonObject());
             content[row.Id] = new JsonObject();
         });
 
-        var about = new List<UiNode>
+        void Press()
         {
-            Text("name", t.Type.BodyStrong, name, t.Color.Text.Primary, verbatim: !localized),
-        };
-        if (msg.TryGet("pluginHints", row.Id, out var hint)) about.Add(Text("does", t.Type.Caption, hint, t.Color.Text.Secondary));
-        else if (row.Summary is { } summary) about.Add(Text("does", t.Type.Caption, summary, t.Color.Text.Secondary, verbatim: true));
-
-        var facts = new List<UiNode>();
-        if (row.Needs.Count > 0) facts.Add(Text("needs", t.Type.Caption, msg.Format(I18nKeys.ProjectSettingsNeeds, ("names", NamesOf(msg, row.Needs))), t.Color.Text.Tertiary));
-        if (needed is not null) facts.Add(Text("needed-by", t.Type.Caption, needed, t.Color.Text.Tertiary));
-        if (row.UsedBy.Count > 0) facts.Add(UsedBy(ctx, row));
-        if (facts.Count > 0) about.Add(Line("facts", t.Space[4], facts));
-        if (_showsFiles.Contains(row.Id))
-            about.Add(Column("files", 2.0, [.. row.UsedBy.Select(file => Text(file, t.Type.Caption, file, t.Color.Text.Secondary, verbatim: true))], new UiStyle { Padding = new Edges(0.0, 0.0, 0.0, t.Space[4]) }));
-
-        if (_asking == row.Id && held is not null)
-        {
-            about.Add(Line("refused", t.Space[1],
-            [
-                EditorControls.IconNode("icon", IconName.Warning, t.Size.IconSm, new UiStyle { Color = t.Color.Status.Warning }),
-                Text("why", t.Type.Body, held, t.Color.Text.Primary),
-            ], new UiStyle { Padding = new Edges(t.Space[1], 0.0, 0.0, 0.0) }));
-        }
-        else if (_asking == row.Id && !on && missing.Length > 0)
-        {
-            about.Add(Line("asking", t.Space[2],
-            [
-                Text("also", t.Type.Body, msg.Format(I18nKeys.ProjectSettingsAlsoTurnsOn, ("names", NamesOf(msg, missing))), t.Color.Text.Primary),
-                EditorControls.Button(t, new ButtonSpec("turn-on", msg.Get(I18nKeys.ProjectSettingsTurnOn), _ => TurnOn(), ButtonVariant.Primary)),
-                EditorControls.Button(t, new ButtonSpec("cancel", msg.Get(I18nKeys.CommonCancel), _ => Cancel())),
-            ], new UiStyle { Padding = new Edges(t.Space[1], 0.0, 0.0, 0.0) }));
+            if (_asking != row.Id && on && held.Count == 0) Change(content => content.Remove(row.Id));
+            else if (_asking != row.Id && !on && missing.Length == 0) TurnOn();
+            else
+            {
+                _asking = _asking == row.Id ? null : row.Id;
+                _reveal = _asking is not null;
+                _options.Rebuild();
+            }
         }
 
-        if (on && row.OptionsFrom is { } from)
+        var track = EditorControls.Switch(t, new ToggleSpec("track", name, on, static _ => { }, Disabled: locked is not null));
+        var children = new List<UiNode>
         {
-            about.Add(Text("options-from", t.Type.Caption,
-                msg.Format(I18nKeys.ProjectSettingsOptionsFrom, ("name", from.Length == 0 ? msg.Get(I18nKeys.ProjectSettingsGameCode) : NameOf(msg, from, out _))), t.Color.Text.Tertiary));
-        }
-        else if (on && row.Schema is { } schema && InspectorSchema.FieldsOf(schema) is { Length: > 0 } fields)
-        {
-            about.Add(_fields.Aligned(() => Column("options", 0.0, [.. fields.Select(field => Option(ctx, row, schema, field, locked))],
-                new UiStyle { MaxWidth = OptionsWidth, Padding = new Edges(t.Space[1], 0.0, 0.0, 0.0) })));
-        }
-
-        return new UiNode
-        {
-            Key = row.Id,
-            Role = UiRole.Group,
-            Name = name,
-            Style = new UiStyle { FlexDirection = FlexDirection.Row, Gap = t.Space[3], FlexShrink = 0.0 },
-            Children =
-            [
-                // As high as the line of the name, to stand beside it.
-                Line("turns", 0.0,
+            new()
+            {
+                Key = "switch",
+                Role = UiRole.Switch,
+                Name = name,
+                States = track.States,
+                Tooltip = new UiTooltip(name, row.Needs.Count == 0 ? null : msg.Format(I18nKeys.ProjectSettingsNeeds, ("names", NamesOf(msg, row.Needs))), Data: [row.Id], Reason: locked),
+                Style = new UiStyle
+                {
+                    FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center, Gap = t.Space[3], Height = RowHeight, FlexShrink = 0.0,
+                    Padding = Edges.Symmetric(0.0, t.Space[4]), Cursor = locked is null ? "pointer" : null,
+                },
+                Variants = locked is not null ? new UiVariants() : new UiVariants
+                {
+                    Hover = new UiPaintStyle { Background = t.Color.State.Hover },
+                    Press = new UiPaintStyle { Background = t.Color.State.Press },
+                    // Inside, as the card cuts off what is around it.
+                    FocusVisible = EditorControls.FocusRing(t, -t.Stroke.Focus),
+                },
+                OnClick = locked is null ? _ => Press() : null,
+                Children =
                 [
-                    EditorControls.Switch(t, new ToggleSpec("switch", name, on, _ =>
-                    {
-                        if (on && held is null) Change(content => content.Remove(row.Id));
-                        else if (!on && missing.Length == 0) TurnOn();
-                        else
-                        {
-                            _asking = row.Id;
-                            _options.Rebuild();
-                        }
-                    }, Disabled: locked is not null, Tooltip: new UiTooltip(name, Data: [row.Id], Reason: locked))),
-                ], new UiStyle { Height = t.Type.BodyStrong.LineHeight, FlexShrink = 0.0 }),
-                Column("about", 2.0, about, new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinWidth = 0.0 }),
-            ],
+                    EditorControls.IconNode("icon", Icons.PluginIcon(row.Id), t.Size.Icon, new UiStyle { Color = on ? t.Color.Text.Primary : t.Color.Text.Tertiary }),
+                    Column("about", 2.0,
+                    [
+                        Text("name", t.Type.BodyStrong, name, t.Color.Text.Primary, verbatim: !localized),
+                        .. HintOf(msg, row) is { } hint ? (UiNode[])[Text("does", t.Type.Caption, hint, t.Color.Text.Secondary, verbatim: !localized)] : [],
+                    ], new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinWidth = 0.0 }),
+                    track with { Role = null, Name = null, States = null, Variants = null, OnClick = null },
+                ],
+            },
         };
+        if (_asking == row.Id)
+        {
+            if (held.Count > 0) children.Add(Note(t, row.Id, IconName.Warning, t.Color.Status.Warning, held));
+            else if (!on && missing.Length > 0)
+            {
+                children.Add(Note(t, row.Id, IconName.Info, t.Color.Status.Info,
+                    [Text("also", t.Type.Body, msg.Format(I18nKeys.ProjectSettingsAlsoTurnsOn, ("names", NamesOf(msg, missing))), t.Color.Text.Primary)],
+                    EditorControls.Button(t, new ButtonSpec("turn-on", msg.Get(I18nKeys.ProjectSettingsTurnOn), _ => TurnOn(), ButtonVariant.Primary)),
+                    EditorControls.Button(t, new ButtonSpec("cancel", msg.Get(I18nKeys.CommonCancel), _ => Cancel()))));
+            }
+        }
+        return Column(row.Id, 0.0, children, new UiStyle { Border = first ? null : new UiBorder(new Sides(t.Stroke.Hairline, 0.0, 0.0, 0.0), t.Color.Border.Subtle) });
     }
 
-    private UiNode UsedBy(BuildContext ctx, PluginRow row)
+    // What keeps a Plugin on, and what to do about it.
+    private List<UiNode> HeldBy(BuildContext ctx, PluginRow row)
     {
-        var t = ctx.Tokens;
-        var shows = _showsFiles.Contains(row.Id);
-        var text = ctx.Messages.Format(I18nKeys.ProjectSettingsUsedBy, ("count", row.UsedBy.Count));
-        return new UiNode
+        var (t, msg) = (ctx.Tokens, ctx.Messages);
+        var lines = new List<UiNode>();
+        void Say(string key, string text) => lines.Add(Text(key, t.Type.Body, text, t.Color.Text.Primary));
+
+        string[] needing = [.. _rows.Where(other => Shown.ContainsKey(other.Id) && other.Needs.Contains(row.Id)).Select(static other => other.Id)];
+        if (needing.Length > 0) Say("plugins", msg.Format(I18nKeys.ProjectSettingsHeldByPlugins, ("names", NamesOf(msg, needing))));
+        if (row.GameNeedsIt) Say("code", msg.Get(I18nKeys.ProjectSettingsHeldByCode));
+        if (row.UsedBy.Count > 0)
         {
-            Key = "used-by",
-            Role = UiRole.Button,
-            Name = text,
-            States = new UiStates { Expanded = shows },
-            Style = new UiStyle { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center, FlexShrink = 0.0, Radius = t.Radius.Xs, Color = t.Color.Text.Secondary, Cursor = "pointer" },
-            Variants = new UiVariants { Hover = new UiPaintStyle { Color = t.Color.Text.Primary }, FocusVisible = EditorControls.FocusRing(t) },
-            OnClick = _ =>
-            {
-                if (!_showsFiles.Remove(row.Id)) _showsFiles.Add(row.Id);
-                _options.Rebuild();
-            },
-            Children =
+            Say("files", msg.Get(I18nKeys.ProjectSettingsHeldByFiles));
+            lines.AddRange(row.UsedBy.Take(FilesShown).Select(file => Text(file, t.Type.Caption, file, t.Color.Text.Secondary, verbatim: true)));
+            if (row.UsedBy.Count > FilesShown)
+                lines.Add(Text("more", t.Type.Caption, msg.Format(I18nKeys.ProjectSettingsMore, ("count", row.UsedBy.Count - FilesShown)), t.Color.Text.Tertiary));
+        }
+        return lines;
+    }
+
+    // Under its row, as wide as that.
+    private static UiNode Note(DesignTokens t, string plugin, IconName icon, UiColor color, IReadOnlyList<UiNode> lines, params IReadOnlyList<UiNode> buttons) => new()
+    {
+        Key = NoteOf(plugin),
+        Style = new UiStyle { FlexDirection = FlexDirection.Column, FlexShrink = 0.0, Padding = new Edges(0.0, t.Space[4], t.Space[3], t.Space[4]) },
+        Children =
+        [
+            Line("box", t.Space[2],
             [
-                EditorControls.IconNode("chevron", shows ? IconName.ChevronDown : IconName.ChevronRight, t.Size.IconXs),
-                new UiNode { Key = "label", Text = new UiText(text, EditorControls.TextStyleOf(t.Type.Caption)) },
-            ],
-        };
+                new UiNode
+                {
+                    Key = "mark",
+                    // Beside the first line.
+                    Style = new UiStyle { AlignSelf = AlignSelf.Start, Height = buttons.Count > 0 ? t.Size.Control : t.Type.Body.LineHeight, AlignItems = AlignItems.Center, FlexShrink = 0.0 },
+                    Children = [EditorControls.IconNode("icon", icon, t.Size.Icon, new UiStyle { Color = color })],
+                },
+                Column("lines", 2.0, lines, new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinWidth = 0.0 }),
+                .. buttons,
+            ], new UiStyle { Padding = Edges.Symmetric(t.Space[2], t.Space[3]), Radius = t.Radius.Sm, Background = t.Color.Surface.Input }),
+        ],
+    };
+
+    private UiNode Options(BuildContext ctx, PluginRow row)
+    {
+        var (t, msg) = (ctx.Tokens, ctx.Messages);
+        if (row.OptionsFrom is { } from)
+        {
+            return Text("options-from", t.Type.Body,
+                msg.Format(I18nKeys.ProjectSettingsOptionsFrom, ("name", from.Length == 0 ? msg.Get(I18nKeys.ProjectSettingsGameCode) : NameOf(msg, from, out _))), t.Color.Text.Primary);
+        }
+        var locked = _options.Code.Refused()?.Invoke(msg);
+        return Column("options", 0.0, [.. row.Fields.Select(field => Option(ctx, row, field, locked))], new UiStyle { MaxWidth = OptionsWidth });
     }
 
     // One field of a Plugin's options. The file holds an option only while it is not the usual one, which the schema names.
-    private UiNode Option(BuildContext ctx, PluginRow row, JsonObject schema, SchemaField field, string? disabled)
+    private UiNode Option(BuildContext ctx, PluginRow row, SchemaField field, string? disabled)
     {
         var label = InspectorSchema.FieldLabel(row.Id, field, ctx.Messages, out var localized);
         var tooltip = new UiTooltip(label, Description: field.Description, Data: [field.Key]);
-        var usual = schema["properties"]![field.Key]!["default"];
-        var value = Shown[row.Id]![field.Key] ?? usual;
-        var option = $"{row.Id}/{field.Key}";
+        var usual = row.Schema!["properties"]![field.Key]!["default"];
+        var value = Shown[row.Id]?[field.Key] ?? usual;
+        var option = $"{row.Id}.{field.Key}";
         var shown = _dragged is { } dragged && dragged.Option == option ? dragged.Value : value;
 
         void Set(JsonNode? next) => Change(content =>
         {
-            if (content[row.Id] is not JsonObject table) return;
+            if (content[row.Id] is not JsonObject table)
+            {
+                if (row.Group != PluginGroup.Always) return;
+                content[row.Id] = table = [];
+            }
             table.Remove(field.Key);
             if (next is not null && !JsonNode.DeepEquals(next, usual)) table[field.Key] = next;
+            // Its table turns it on, unless it is always on: then an empty one says nothing.
+            if (row.Group == PluginGroup.Always && table.Count == 0) content.Remove(row.Id);
         });
 
         // A drag rebuilds the Game once, when it ends.
@@ -413,16 +496,16 @@ public sealed class ProjectSettingsModal
         switch (field.Shape)
         {
             case NumberFieldShape number when JsonNodeHelpers.TryGetDouble(usual, out var standard) && JsonNodeHelpers.TryGetDouble(value, out var from) && JsonNodeHelpers.TryGetDouble(shown, out var now):
-                return _fields.Number(ctx, new NumberFieldSpec(field.Key, label, now,
+                return _fields.Number(ctx, new NumberFieldSpec(option, label, now,
                     Edit(from, to => number.Spec.Integer ? JsonValue.Create((long)Math.Round(to)) : JsonValue.Create(to)), number.Spec, standard, disabled, tooltip, !localized));
             case BoolFieldShape { Number: false } when JsonNodeHelpers.TryGetBool(usual, out var standard) && JsonNodeHelpers.TryGetBool(value, out var from):
-                return _fields.Checkbox(ctx, new FieldSpec<bool>(field.Key, label, from, Edit(from, static to => JsonValue.Create(to)), true, standard, disabled, tooltip, !localized));
+                return _fields.Checkbox(ctx, new FieldSpec<bool>(option, label, from, Edit(from, static to => JsonValue.Create(to)), true, standard, disabled, tooltip, !localized));
             case EnumFieldShape choice when JsonNodeHelpers.TryGetString(usual, out var standard) && JsonNodeHelpers.TryGetString(value, out var from):
-                return _fields.Dropdown(ctx, new DropdownFieldSpec(field.Key, label, from, [.. choice.Options.Select(static o => new DropdownOption(o, o))],
+                return _fields.Dropdown(ctx, new DropdownFieldSpec(option, label, from, [.. choice.Options.Select(static o => new DropdownOption(o, o))],
                     Edit(from, static to => JsonValue.Create(to)), standard, disabled, tooltip, !localized));
             default:
                 var asText = field.Shape is StringFieldShape;
-                return _fields.Text(ctx, new TextFieldSpec(field.Key, label, Written(value),
+                return _fields.Text(ctx, new TextFieldSpec(option, label, Written(value),
                     Edit(Written(value), to => asText && to.Length > 0 ? JsonValue.Create(to) : Read(to)),
                     Placeholder: ctx.Messages.Get(I18nKeys.ProjectSettingsNotSet), DefaultValue: usual is null ? null : Written(usual), Disabled: disabled, LabelTooltip: tooltip, LabelVerbatim: !localized));
         }

@@ -106,9 +106,17 @@ public sealed class App : IAsyncDisposable
             "icicle.app",
             config: Protocol.JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
             {
-                ["seed"] = new() { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue, ["default"] = 0 },
-                ["fixedStep"] = new() { ["type"] = "number", ["minimum"] = 0, ["maximum"] = float.MaxValue, ["default"] = 1.0 / 60.0 },
-                ["maxFixedSteps"] = new() { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue, ["default"] = 4 },
+                ["seed"] = new() { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue, ["default"] = 0, ["description"] = "The same seed gives the same random numbers in every run." },
+                ["fixedStep"] = new()
+                {
+                    ["type"] = "number", ["minimum"] = 0, ["maximum"] = float.MaxValue, ["default"] = 1.0 / 60.0, ["x-icicle"] = new JsonObject { ["unit"] = "s" },
+                    ["description"] = "The time between two runs of Fixed Update, whatever the frame rate. 0 turns Fixed Update off.",
+                },
+                ["maxFixedSteps"] = new()
+                {
+                    ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue, ["default"] = 4,
+                    ["description"] = "How often Fixed Update runs in one frame at most. After a longer frame the Game skips time instead of catching up.",
+                },
             }),
             register: items);
     }

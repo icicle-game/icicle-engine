@@ -49,7 +49,7 @@ public interface ISettingsHost
 public sealed class SettingsModal
 {
     public const double DefaultCameraSpeed = 4.0;
-    private const double LabelWidth = 200.0;
+    private const double LabelWidth = 168.0;
     private const double CardWidth = 168.0;
     private const double CardPreviewHeight = 76.0;
 
@@ -959,7 +959,6 @@ public sealed class SettingsModal
                         SecondaryButton("reset-all", msg.Get(I18nKeys.CommonResetAll), () => Run("keymap.reset", new JsonObject())),
                     ],
                 },
-                Label("hint", t.Type.Caption, msg.Get(I18nKeys.SettingsKeymapHint), t.Color.Text.Tertiary),
                 new UiNode
                 {
                     Key = "list",
@@ -989,7 +988,6 @@ public sealed class SettingsModal
 
             return
             [
-                Label("hint", t.Type.Caption, msg.Get(I18nKeys.SettingsViewportHint), t.Color.Text.Tertiary),
                 Choice(
                     "view-mode",
                     msg.Get(I18nKeys.SettingsViewMode),
@@ -1135,7 +1133,7 @@ public sealed class SettingsModal
         };
 
         return SettingsFrame.Build(ctx, tree, "settings", msg.Get(I18nKeys.SettingsTitle),
-            [.. SettingsPages.Select(p => new SettingsFrame.Page(p, PageTitle(msg, p), PageIcon(p)))],
+            [.. SettingsPages.Select(p => new SettingsFrame.Page(p, PageTitle(msg, p), PageIcon(p), PageHint(msg, p)))],
             _page, Select, Cancel, Close, pageContent, scrolls: !string.Equals(_page, "keymap", StringComparison.Ordinal));
     }
 
@@ -1145,6 +1143,13 @@ public sealed class SettingsModal
         "viewport" => IconName.Viewport,
         "upscaling" => IconName.Scale,
         _ => IconName.Theme,
+    };
+
+    private static string? PageHint(MessageCatalog msg, string page) => page switch
+    {
+        "keymap" => msg.Get(I18nKeys.SettingsKeymapHint),
+        "viewport" => msg.Get(I18nKeys.SettingsViewportHint),
+        _ => null,
     };
 
     private static string PageTitle(MessageCatalog msg, string page) => msg.Get("settings", page switch

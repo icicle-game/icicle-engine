@@ -9,67 +9,67 @@ A table turns an Optional Plugin on, and its keys are the options:
 maxBodies = 20000
 ```
 
-The Editor writes these tables in Project Settings. Written by a test from the engine itself, do not edit.
+The Editor writes these tables in **File ▸ Project Settings…**. Written by a test from the engine itself, do not edit.
 
 ## Optional Plugins
 
 ### icicle.animation
 
-
+Plays Animation Clips, blends them in Animation Graphs, and moves skeletons.
 
 ### icicle.audio
 
-
+Plays sounds and music, in 3D space and through a mixer.
 
 ### icicle.footIk
 
-
+Plants a walking character's feet on slopes and steps.
 
 ### icicle.logic
 
-
+Runs small rule graphs on Entities, such as a gate that opens at a score.
 
 ### icicle.nav
 
-
+Finds ways around obstacles and walks Nav Agents along them.
 
 ### icicle.particles
 
-
+Simulates and draws VFX Effects: smoke, sparks, trails and force fields.
 
 | Option | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `budget` | whole number, at least 1 |  |  |
+| `budget` | whole number, at least 1 |  | The most GPU memory for all particles, in bytes. Without it only the GPU sets a limit. |
 
 ### icicle.physics.jolt
 
-
+Moves rigid bodies, characters and joints, and answers ray casts.
 
 | Option | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `maxBodies` | whole number, 1 to 8388608 | `10240` |  |
-| `maxBodyPairs` | whole number, 1 to 107374182 | `65536` |  |
-| `maxContactConstraints` | whole number, 1 to 8521760 | `10240` |  |
-| `workerThreads` | `auto` or whole number, at least 0 | `0` |  |
-| `velocityIterations` | whole number, at least 1 | `8` |  |
-| `substeps` | whole number, at least 1 | `1` |  |
-| `interpolate` | true or false | `true` |  |
+| `maxBodies` | whole number, 1 to 8388608 | `10240` | How many bodies there can be at once. Bodies beyond it are not simulated. |
+| `maxBodyPairs` | whole number, 1 to 107374182 | `65536` | How many pairs of bodies close to each other one Step can look at. Pairs beyond it pass through each other. |
+| `maxContactConstraints` | whole number, 1 to 8521760 | `10240` | How many touching pairs of bodies one Step can keep apart. Pairs beyond it pass through each other. |
+| `workerThreads` | `auto` or whole number, at least 0 | `0` | How many more threads a Step uses. auto takes as many as the CPU has to spare. |
+| `velocityIterations` | whole number, at least 1 | `8` | How often one Step works out the speeds of touching and joined bodies. More makes stacks and joints firmer, and slower to simulate. |
+| `substeps` | whole number, at least 1 | `1` | Into how many parts each Step is split. More keeps fast bodies and tall stacks steady, and costs as many times the work. |
+| `interpolate` | true or false | `true` | Draws bodies between their last two Steps, so that they move smoothly at every frame rate. |
 
 ### icicle.rootMotion
 
-
+Lets the clips of a figure move its character, so that the feet do not slide.
 
 ### icicle.stateTree
 
-
+Decides what a character does next, from State Tree files.
 
 ### icicle.ui
 
-
+Draws the Game's menus and HUD, and hands them the input.
 
 ### icicle.vrm.materials
 
-
+Lets the expressions of VRM characters change colors and textures.
 
 ## Plugins that are always on
 
@@ -77,27 +77,27 @@ They take a table only to be given options.
 
 ### icicle.app
 
-
+The clock and the random numbers of the Game.
 
 | Option | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `seed` | whole number, at least 0 | `0` |  |
-| `fixedStep` | number, at least 0 | `0.016666666666666666` |  |
-| `maxFixedSteps` | whole number, at least 0 | `4` |  |
+| `seed` | whole number, at least 0 | `0` | The same seed gives the same random numbers in every run. |
+| `fixedStep` | number, at least 0, in s | `0.016666666666666666` | The time between two runs of Fixed Update, whatever the frame rate. 0 turns Fixed Update off. |
+| `maxFixedSteps` | whole number, at least 0 | `4` | How often Fixed Update runs in one frame at most. After a longer frame the Game skips time instead of catching up. |
 
 ### icicle.assetResidency
 
-
+Keeps meshes and textures in GPU memory while something draws them.
 
 | Option | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `budgets` | table | `{}` |  |
+| `budgets` | table | `{}` | The most bytes of GPU memory for `geometry`, `textures` and the sprite `atlas`. Without a number textures may take 256 MiB, and the others have no limit. |
 
 ### icicle.render
 
-
+The size of the picture where no window gives one.
 
 | Option | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `width` | whole number, at least 1 | `1280` |  |
-| `height` | whole number, at least 1 | `720` |  |
+| `width` | whole number, at least 1 | `1280` | The width of the picture in a run without a window. A window has its own size. |
+| `height` | whole number, at least 1 | `720` | The height of the picture in a run without a window. A window has its own size. |

@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Editor.Commands;
+using Icicle.Editor.Dock;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Settings;
 using Icicle.UI;
@@ -9,17 +10,19 @@ using Icicle.UI.Tokens;
 
 namespace Icicle.Editor.Tests;
 
-/// <summary>The Plugins page of the Project Settings, on a Host whose Project has four Plugins of the engine and one of its own.</summary>
+/// <summary>The Project Settings on a Host with three Plugins that are always on, whose Project can turn on five of the engine and one of its own.</summary>
 public sealed class ProjectSettingsTests : IAsyncLifetime
 {
     private static readonly BuildContext Ctx = new(CorePanelTestHarness.DefaultTokens(), MessageCatalog.EnUs, static id => new UiTooltip(id));
 
-    private readonly RealAppRig _rig = new();
+    // Too low for the whole list.
+    private readonly RealAppRig _rig = new() { Window = (960, 400) };
     private readonly ProjectSettingsModal _modal;
     private JsonObject _content = [];
     private string? _refusal;
     private Func<MessageCatalog, string>? _locked;
     private TaskCompletionSource? _building;
+    private int _version;
 
     public ProjectSettingsTests()
     {
@@ -27,7 +30,7 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
             Main: _rig.Main, Ready: static () => true, Refused: () => _locked, CancelGestures: () => _rig.Undo.CancelAsync(),
             Status: static _ => { }, Toast: static _ => { }, Dismiss: static _ => { }));
         _modal = new ProjectSettingsModal(new ProjectSettingsOptions(
-            _rig.Registry, _rig.Main, code, ProjectOpen: static () => true, Surface: static () => null, Rebuild: static () => { }));
+            _rig.Registry, _rig.Main, code, ProjectOpen: static () => true, Surface: () => _rig.Surface, Rebuild: Rebuild));
         _modal.Register(_rig.Registry);
         _rig.Faked["host.plugins"] = _ => Plugins();
         _rig.Faked["host.set_plugins"] = given =>
@@ -39,6 +42,12 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
         };
     }
 
+    private void Rebuild()
+    {
+        _version++;
+        _rig.Surface?.Tree.Invalidate();
+    }
+
     public Task InitializeAsync() => _rig.StartAsync();
     public async Task DisposeAsync() => await _rig.DisposeAsync();
 
@@ -46,42 +55,54 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
     {
         JsonObject Row(string id, string[]? needs = null, string[]? usedBy = null, JsonObject? schema = null, string group = "engine", string? summary = null, bool byGame = false, string? configuredBy = null)
         {
-            string[] on = [.. _content.Select(static table => table.Key)];
             var row = new JsonObject
             {
                 ["id"] = id,
                 ["group"] = group,
-                ["on"] = _content.ContainsKey(id),
+                ["on"] = group == "always" || _content.ContainsKey(id),
                 ["options"] = _content[id]?.DeepClone() ?? new JsonObject(),
                 ["schema"] = schema?.DeepClone(),
-                ["needs"] = JsonUtil.StringArray(needs ?? []),
-                ["neededBy"] = JsonUtil.StringArray([.. id is "icicle.animation" or "icicle.physics.jolt" && on.Contains("icicle.footIk") ? ["icicle.footIk"] : (string[])[], .. byGame ? ["game"] : (string[])[]]),
-                ["registers"] = new JsonArray(),
-                ["usedBy"] = JsonUtil.StringArray(usedBy ?? []),
             };
             if (summary is not null) row["summary"] = summary;
             if (configuredBy is not null) row["configuredBy"] = configuredBy;
+            if (group == "always") return row;
+            row["needs"] = JsonUtil.StringArray(needs ?? []);
+            row["neededBy"] = JsonUtil.StringArray([.. id is "icicle.animation" or "icicle.physics.jolt" && _content.ContainsKey("icicle.footIk") ? ["icicle.footIk"] : (string[])[], .. byGame ? ["game"] : (string[])[]]);
+            row["registers"] = new JsonArray();
+            row["usedBy"] = JsonUtil.StringArray(usedBy ?? []);
             return row;
         }
 
-        var physics = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
-        {
-            ["maxBodies"] = JsonSchemaValidator.IntegerSchema(1, 100000).WithDefault(10240),
-            ["workerThreads"] = new() { ["anyOf"] = new JsonArray(new JsonObject { ["const"] = "auto" }, JsonSchemaValidator.IntegerSchema()), ["default"] = 0 },
-            ["interpolate"] = JsonSchemaValidator.BoolSchema().WithDefault(true),
-        });
+        static JsonObject Options(params (string Name, JsonObject Schema)[] options) =>
+            JsonSchemaValidator.ObjectSchema(options.ToDictionary(static o => o.Name, static o => o.Schema));
+
+        var physics = Options(
+            ("maxBodies", JsonSchemaValidator.IntegerSchema(1, 100000).WithDefault(10240).WithDescription("How many bodies there can be at once.")),
+            ("workerThreads", new() { ["anyOf"] = new JsonArray(new JsonObject { ["const"] = "auto" }, JsonSchemaValidator.IntegerSchema()), ["default"] = 0 }),
+            ("interpolate", JsonSchemaValidator.BoolSchema().WithDefault(true)));
         return new JsonObject
         {
             ["content"] = _content.DeepClone(),
             ["game"] = "game",
             ["plugins"] = new JsonArray(
+                Row("icicle.app", group: "always", schema: Options(("seed", JsonSchemaValidator.IntegerSchema(0).WithDefault(0)))),
+                Row("icicle.render", group: "always", schema: Options(("width", JsonSchemaValidator.IntegerSchema(1).WithDefault(1280)))),
+                Row("icicle.assetResidency", group: "always", schema: Options(("budgets", Options(("geometry", JsonSchemaValidator.IntegerSchema()))))),
                 Row("icicle.animation"),
-                Row("icicle.audio", usedBy: ["Assets/Scenes/main.scene", "Assets/Scenes/night.scene"]),
+                Row("icicle.audio", usedBy: [.. Enumerable.Range(1, 7).Select(static i => $"Assets/Scenes/level{i}.scene")]),
                 Row("icicle.nav", byGame: true, configuredBy: "game", schema: physics),
                 Row("icicle.physics.jolt", schema: physics),
                 Row("icicle.footIk", needs: ["icicle.animation", "icicle.physics.jolt"]),
-                Row("acme.weather", group: "game", summary: "Rain, snow and wind.", schema: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["drops"] = JsonSchemaValidator.IntegerSchema(1, 9000) }))),
+                Row("acme.weather", group: "game", summary: "Rain, snow and wind.", schema: Options(("drops", JsonSchemaValidator.IntegerSchema(1, 9000))))),
         };
+    }
+
+    /// <summary>The window where the rig draws its Panels.</summary>
+    private sealed class Drawn(ProjectSettingsTests test) : IEditorPanel
+    {
+        public int Version => test._version;
+        public UiNode Build(BuildContext ctx) => new() { Children = test._modal.Node(ctx) is { } window ? [window] : [] };
+        public void Frame(PanelFrame frame) => test._modal.Frame();
     }
 
     private static UiNode? Find(UiNode? root, string key) =>
@@ -90,10 +111,12 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
     private static IEnumerable<string> Texts(UiNode? node) =>
         node is null ? [] : [.. node.Text is { } text ? [text.PlainText] : (string[])[], .. (node.Children ?? []).SelectMany(Texts)];
 
-    private static void AssertHas(string[] all, IEnumerable<string> texts) => Assert.All(all, text => Assert.Contains(text, texts));
-
-    private UiNode Row(string plugin) => Find(_modal.Node(Ctx), plugin) ?? throw new InvalidOperationException($"No row \"{plugin}\".");
+    private UiNode Window => _modal.Node(Ctx) ?? throw new InvalidOperationException("The window is closed.");
+    private UiNode Tabs => Find(Window, "pages")!;
+    private UiNode Page => Find(Window, "body")!.Children![1];
+    private UiNode Row(string plugin) => Find(Page, plugin) ?? throw new InvalidOperationException($"No row \"{plugin}\".");
     private UiNode Switch(string plugin) => Find(Row(plugin), "switch")!;
+    private UiNode? Note(string plugin) => Find(Row(plugin), $"note-{plugin}");
     private bool Shown(string plugin) => Switch(plugin).States!.Checked == UiCheckedState.Checked;
 
     private static void Press(UiNode? node) =>
@@ -116,37 +139,55 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
     private string Content => _content.ToJsonString();
 
     [Fact]
-    public async Task ThePageGroupsThePluginsAndSaysWhatEachDoesAndWhatHoldsIt()
+    public async Task TheListHasARowOfOneHeightForEachPluginWithItsNameWhatItDoesAndASwitch()
     {
         await OpenAsync("icicle.audio", "icicle.nav", "icicle.animation", "icicle.physics.jolt", "icicle.footIk");
 
-        Assert.Equal(["icicle.animation", "icicle.audio", "icicle.nav", "icicle.physics.jolt", "icicle.footIk"],
-            Find(_modal.Node(Ctx), "engine")!.Children!.Skip(1).Select(static row => row.Key));
-        Assert.Contains("This Game", Texts(Find(_modal.Node(Ctx), "game")));
-        AssertHas(["Foot IK", "Needs Animation, Physics"], Texts(Row("icicle.footIk")));
-        AssertHas(["Physics", "Needed by Foot IK"], Texts(Row("icicle.physics.jolt")));
-        Assert.Contains("Needed by the Game's code", Texts(Row("icicle.nav")));
-        AssertHas(["acme.weather", "Rain, snow and wind."], Texts(Row("acme.weather")));
+        string[] Rows(string group) => [.. Find(Find(Page, group), "card")!.Children!.Select(static row => row.Key!)];
+        Assert.Equal(["icicle.animation", "icicle.audio", "icicle.nav", "icicle.physics.jolt", "icicle.footIk"], Rows("engine"));
+        Assert.Equal(["acme.weather"], Rows("game"));
+        Assert.Contains("This Game", Texts(Find(Page, "game")));
+        Assert.Equal(["Foot IK", "Plants a walking character's feet on slopes and steps."], Texts(Row("icicle.footIk")));
+        Assert.Equal(["acme.weather", "Rain, snow and wind."], Texts(Row("acme.weather")));
+        Assert.Single(Rows("engine").Concat(Rows("game")).Select(id => Switch(id).Style!.Height).Distinct());
 
-        // The files show on demand.
-        Assert.Contains("Used by 2 files", Texts(Row("icicle.audio")));
-        Assert.DoesNotContain("Assets/Scenes/night.scene", Texts(Row("icicle.audio")));
-        Press(Find(Row("icicle.audio"), "used-by"));
-        Assert.Contains("Assets/Scenes/night.scene", Texts(Row("icicle.audio")));
+        // What it needs is in the tooltip, with its id.
+        var tooltip = Switch("icicle.footIk").Tooltip!;
+        Assert.Equal(("Foot IK", "Needs Animation, Physics"), (tooltip.Title, tooltip.Description));
+        Assert.Equal(["icicle.footIk"], tooltip.Data!);
+        Assert.Null(Switch("icicle.animation").Tooltip!.Description);
+    }
 
-        // What holds a Plugin refuses its switch.
-        foreach (var (id, why) in new[]
+    [Fact]
+    public async Task ASwitchThatCannotTurnOffSaysWhatHoldsThePlugin()
+    {
+        await OpenAsync("icicle.audio", "icicle.nav", "icicle.animation", "icicle.physics.jolt", "icicle.footIk");
+
+        foreach (var (id, why) in new (string, string[])[]
         {
-            ("icicle.physics.jolt", "Turn off what needs it first."),
-            ("icicle.audio", "Remove its Components from the files that use it first."),
-            ("icicle.nav", "Remove it from the requires list of the Game first."),
+            ("icicle.physics.jolt", ["Turn off what needs it first: Foot IK."]),
+            ("icicle.nav", ["The Game's code requires it. Remove it from the requires list first."]),
+            ("icicle.audio",
+            [
+                "Remove its Components from these files first:", "Assets/Scenes/level1.scene", "Assets/Scenes/level2.scene", "Assets/Scenes/level3.scene",
+                "Assets/Scenes/level4.scene", "Assets/Scenes/level5.scene", "and 2 more",
+            ]),
         })
         {
             await PressAsync(Switch(id));
-            Assert.Contains(why, Texts(Row(id)));
+            Assert.Equal(why, Texts(Note(id)));
             Assert.True(Shown(id));
         }
-        Assert.DoesNotContain("Turn off what needs it first.", Texts(Row("icicle.physics.jolt")));
+        // Only one is open. It closes with another press of its switch, beside the rows, and with Escape, which leaves the window open.
+        Assert.Null(Note("icicle.physics.jolt"));
+        await PressAsync(Switch("icicle.audio"));
+        Assert.Null(Note("icicle.audio"));
+        await PressAsync(Switch("icicle.audio"));
+        await PressAsync(Find(Page, "list"));
+        Assert.Null(Note("icicle.audio"));
+        await PressAsync(Switch("icicle.audio"));
+        _modal.Cancel();
+        Assert.Null(Note("icicle.audio"));
         Assert.Empty(_rig.Sent("host.set_plugins"));
     }
 
@@ -156,15 +197,14 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
         await OpenAsync("icicle.animation");
 
         await PressAsync(Switch("icicle.footIk"));
-        Assert.Contains("Also turns on Physics.", Texts(Row("icicle.footIk")));
+        Assert.Equal(["Also turns on Physics.", "Turn On", "Cancel"], Texts(Note("icicle.footIk")));
+        await PressAsync(Find(Note("icicle.footIk"), "cancel"));
+        Assert.Null(Note("icicle.footIk"));
+        Assert.False(Shown("icicle.footIk"));
         Assert.Empty(_rig.Sent("host.set_plugins"));
-        // Escape takes the question back, and only then closes the window.
-        _modal.Cancel();
-        Assert.True(_modal.IsOpen);
-        Assert.Null(Find(Row("icicle.footIk"), "turn-on"));
 
         await PressAsync(Switch("icicle.footIk"));
-        await PressAsync(Find(Row("icicle.footIk"), "turn-on"));
+        await PressAsync(Find(Note("icicle.footIk"), "turn-on"));
         Assert.Equal("""{"icicle.animation":{},"icicle.physics.jolt":{},"icicle.footIk":{}}""", Content);
         Assert.Single(_rig.Sent("host.set_plugins"));
         Assert.True(Shown("icicle.footIk") && Shown("icicle.physics.jolt"));
@@ -177,6 +217,49 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
 
         _modal.Cancel();
         Assert.False(_modal.IsOpen);
+    }
+
+    [Fact]
+    public async Task ANoteThatOpensBelowTheEdgeOfTheWindowIsScrolledTo()
+    {
+        await OpenAsync("icicle.animation");
+        _rig.Show(("settings", new Drawn(this)));
+        await _rig.SettleAsync();
+        await PressAsync(Switch("icicle.footIk"));
+
+        var note = _rig.Tree.FindKey("note-icicle.footIk")!;
+        var page = note.Parent!;
+        while (page.Node.Style?.Overflow != OverflowMode.Scroll) page = page.Parent!;
+        Assert.InRange(note.Y + note.Height, page.Y, page.Y + page.Height);
+    }
+
+    [Fact]
+    public async Task APluginWithOptionsHasAPageOfItsOwnWhileItIsOn()
+    {
+        await OpenAsync();
+        string[] TabTexts() => [.. Texts(Tabs)];
+        // The options of the third that is always on are no fields.
+        Assert.Equal(["Plugins", "Game", "Application", "Rendering"], TabTexts());
+
+        await PressAsync(Switch("icicle.animation"));
+        Assert.Equal(["Plugins", "Game", "Application", "Rendering"], TabTexts());
+        await PressAsync(Switch("icicle.physics.jolt"));
+        await PressAsync(Switch("acme.weather"));
+        Assert.Equal(["Plugins", "Game", "Application", "Rendering", "Plugin Settings", "Physics", "acme.weather"], TabTexts());
+
+        await PressAsync(Find(Tabs, "icicle.physics.jolt"));
+        Assert.Equal(["Physics", "Moves rigid bodies, characters and joints, and answers ray casts.", "Max Bodies"], Texts(Page).Take(3));
+        Assert.Null(Find(Page, "list"));
+
+        // When it goes, so does its page, and the list is there again.
+        await _rig.DoAsync(() => _rig.Undo.UndoAsync());
+        await _rig.DoAsync(() => _rig.Undo.UndoAsync());
+        await _rig.SettleAsync();
+        Assert.Equal(["Plugins", "Game", "Application", "Rendering"], TabTexts());
+        Assert.NotNull(Find(Page, "list"));
+        await _rig.DoAsync(() => _rig.Undo.RedoAsync());
+        await _rig.SettleAsync();
+        Assert.NotNull(Find(Page, "list"));
     }
 
     [Fact]
@@ -210,44 +293,53 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
     [Fact]
     public async Task AnOptionIsInTheFileOnlyWhileItIsNotTheUsualOne()
     {
-        await OpenAsync("icicle.physics.jolt", "acme.weather");
-        UiTextInput Box(string plugin, string option) => Find(Find(Row(plugin), option), "input")!.TextInput!;
-        async Task TypeAsync(string plugin, string option, string text)
+        await OpenAsync("icicle.physics.jolt", "icicle.nav", "acme.weather");
+        UiNode Field(string plugin, string option)
         {
-            _rig.Run(() => Box(plugin, option).OnCommit!(text));
+            if (Page.Key != plugin) Press(Find(Tabs, plugin));
+            return Find(Page, $"{plugin}.{option}")!;
+        }
+        UiTextInput Box(string plugin, string option) => Find(Field(plugin, option), "input")!.TextInput!;
+        async Task<string> TypeAsync(string plugin, string option, string text)
+        {
+            var box = Box(plugin, option);
+            _rig.Run(() => box.OnCommit!(text));
             await _rig.SettleAsync();
+            return _content[plugin]?.ToJsonString() ?? "no table";
         }
 
-        Assert.Null(Find(Row("icicle.footIk"), "options"));
-        Assert.Contains("Max Bodies", Texts(Row("icicle.physics.jolt")));
-
-        await PressAsync(Find(Find(Row("icicle.physics.jolt"), "interpolate"), "check"));
-        Assert.Equal("""{"icicle.physics.jolt":{"interpolate":false},"acme.weather":{}}""", Content);
-        await PressAsync(Find(Find(Row("icicle.physics.jolt"), "interpolate"), "check"));
-        Assert.Equal("""{"icicle.physics.jolt":{},"acme.weather":{}}""", Content);
-
-        // What the Game's code sets is not for the file to set.
-        await PressAsync(Switch("icicle.nav"));
-        Assert.Contains("Options set by the Game's code", Texts(Row("icicle.nav")));
-        Assert.Null(Find(Row("icicle.nav"), "options"));
-        _content.Remove("icicle.nav");
-        await OpenAsync();
+        Assert.Equal("How many bodies there can be at once.", Find(Field("icicle.physics.jolt", "maxBodies"), "label")!.Tooltip!.Description);
+        await PressAsync(Find(Field("icicle.physics.jolt", "interpolate"), "check"));
+        Assert.Equal("""{"icicle.physics.jolt":{"interpolate":false},"icicle.nav":{},"acme.weather":{}}""", Content);
+        await PressAsync(Find(Field("icicle.physics.jolt", "interpolate"), "reset"));
+        Assert.Equal("""{"icicle.physics.jolt":{},"icicle.nav":{},"acme.weather":{}}""", Content);
 
         // One that takes a word or a number.
         Assert.Equal("0", Box("icicle.physics.jolt", "workerThreads").Value);
-        await TypeAsync("icicle.physics.jolt", "workerThreads", "auto");
-        Assert.Equal("""{"workerThreads":"auto"}""", _content["icicle.physics.jolt"]!.ToJsonString());
-        await TypeAsync("icicle.physics.jolt", "workerThreads", "4");
-        Assert.Equal("""{"workerThreads":4}""", _content["icicle.physics.jolt"]!.ToJsonString());
-        await TypeAsync("icicle.physics.jolt", "workerThreads", "0");
-        Assert.Equal("{}", _content["icicle.physics.jolt"]!.ToJsonString());
+        Assert.Equal("""{"workerThreads":"auto"}""", await TypeAsync("icicle.physics.jolt", "workerThreads", "auto"));
+        Assert.Equal("""{"workerThreads":4}""", await TypeAsync("icicle.physics.jolt", "workerThreads", "4"));
+        Assert.Equal("{}", await TypeAsync("icicle.physics.jolt", "workerThreads", "0"));
 
         // One without a usual value is not set until it is given, and again when it is emptied.
         Assert.Equal(("", "Not set"), (Box("acme.weather", "drops").Value, Box("acme.weather", "drops").Placeholder));
-        await TypeAsync("acme.weather", "drops", "800");
-        Assert.Equal("""{"drops":800}""", _content["acme.weather"]!.ToJsonString());
-        await TypeAsync("acme.weather", "drops", "");
-        Assert.Equal("{}", _content["acme.weather"]!.ToJsonString());
+        Assert.Equal("""{"drops":800}""", await TypeAsync("acme.weather", "drops", "800"));
+        Assert.Equal("{}", await TypeAsync("acme.weather", "drops", ""));
+
+        // A Plugin that is always on has a table only while that gives it an option.
+        async Task StepAsync(string key)
+        {
+            var seed = Find(Find(Field("icicle.app", "seed"), "control"), "icicle.app.seed")!;
+            _rig.Run(() => seed.OnKeyDown!(new UiKeyEvent("seed", key, key, InputModifier.None, false, key["Arrow".Length..], () => { })));
+            await _rig.SettleAsync();
+        }
+        await StepAsync("ArrowUp");
+        Assert.Equal("""{"seed":1}""", _content["icicle.app"]!.ToJsonString());
+        await StepAsync("ArrowDown");
+        Assert.False(_content.ContainsKey("icicle.app"));
+
+        // What the Game's code sets is not for the file to set.
+        Press(Find(Tabs, "icicle.nav"));
+        Assert.Equal(["Navigation", "Finds ways around obstacles and walks Nav Agents along them.", "Set by the Game's code. Remove them there to set them here."], Texts(Page));
     }
 
     [Fact]
@@ -274,7 +366,9 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
         _rig.Hold = ("host.set_plugins", _building.Task);
         await PressAsync(Switch("icicle.audio"));
         Assert.True(Shown("icicle.audio"));
-        Assert.Contains("Rebuilding the Game…", Texts(_modal.Node(Ctx)));
+        // It is told where nothing moves for it.
+        Assert.Contains("Rebuilding the Game…", Texts(Find(Window, "header")));
+        Assert.DoesNotContain("Rebuilding the Game…", Texts(Page));
         await PressAsync(Switch("icicle.nav"));
         await PressAsync(Switch("icicle.animation"));
         Assert.True(Shown("icicle.audio") && Shown("icicle.nav") && Shown("icicle.animation"));
@@ -284,7 +378,7 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
         await _rig.UntilAsync(() => _content.Count == 3);
         await _rig.SettleAsync();
         Assert.Equal(2, _rig.Sent("host.set_plugins").Count);
-        Assert.DoesNotContain("Rebuilding the Game…", Texts(_modal.Node(Ctx)));
+        Assert.DoesNotContain("Rebuilding the Game…", Texts(Window));
     }
 
     [Fact]
@@ -292,6 +386,6 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
     {
         _rig.Faked["host.plugins"] = static _ => throw new IcicleError(IcicleErrorCodes.BadState, "The App was served from a Game, not a Project.");
         await OpenAsync();
-        Assert.Contains("The App was served from a Game, not a Project.", Texts(_modal.Node(Ctx)));
+        Assert.Contains("The App was served from a Game, not a Project.", Texts(Window));
     }
 }

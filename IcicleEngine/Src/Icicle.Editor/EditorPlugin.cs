@@ -595,6 +595,7 @@ public static class EditorPlugin
                         _pump.RunScoped(() =>
                         {
                             _menus.Frame();
+                            _projectSettings.Frame();
                             if (OnStart()) return;
                             _dock.Frame(h => h - _chrome);
                             _panels.Frame(ctx.World.GetResource(CoreResources.Time).Dt, Now());

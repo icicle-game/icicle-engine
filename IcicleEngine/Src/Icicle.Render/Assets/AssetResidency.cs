@@ -614,6 +614,7 @@ public static class AssetResidencyPlugin
 
     public static PluginDefinition Plugin { get; } = new(
         "icicle.assetResidency",
+        summary: "Keeps meshes and textures in GPU memory while something draws them.",
         config: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
             ["budgets"] = new()
@@ -627,6 +628,7 @@ public static class AssetResidencyPlugin
                 },
                 ["additionalProperties"] = false,
                 ["default"] = new JsonObject(),
+                ["description"] = "The most bytes of GPU memory for `geometry`, `textures` and the sprite `atlas`. Without a number textures may take 256 MiB, and the others have no limit.",
             },
         }),
         requires: [RenderAssetsPlugin.Plugin, RenderPlugin.Plugin],

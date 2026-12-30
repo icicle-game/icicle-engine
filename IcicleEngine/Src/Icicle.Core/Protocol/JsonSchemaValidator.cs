@@ -535,5 +535,12 @@ public static class JsonSchemaValidator
         return schema;
     }
 
+    /// <summary>Says in a sentence or two what the value is for: the tooltip of its field in the Editor, and its line in the manual.</summary>
+    public static JsonObject WithDescription(this JsonObject schema, string text)
+    {
+        schema["description"] = text;
+        return schema;
+    }
+
     public static JsonObject ArraySchema(JsonObject items) => new() { ["type"] = "array", ["items"] = items.DeepClone() };
 }

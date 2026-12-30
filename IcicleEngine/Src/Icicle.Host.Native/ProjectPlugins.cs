@@ -3,7 +3,7 @@ using Icicle.Core;
 
 namespace Icicle.Host.Native;
 
-/// <summary>The Optional Plugins of a Project's running Game: which are on, and what holds them there.</summary>
+/// <summary>The Plugins of a Project's running Game that its manifest has tables for: which Optional Plugins are on and what holds them there, and the options of all.</summary>
 internal sealed class ProjectPlugins(EnginePlugins engine, IPlugin game, ProjectManifest manifest, IReadOnlyList<AuthoredNames> files)
 {
     private readonly IReadOnlyList<IPlugin> _offered = engine.OfferedBy(game);
@@ -22,6 +22,25 @@ internal sealed class ProjectPlugins(EnginePlugins engine, IPlugin game, Project
         var needs = _offered.ToDictionary(static p => p.Name, p => engine.NeedsOf(p, game), StringComparer.Ordinal);
         var configured = engine.ConfiguredInCode(game, [.. _tables.Select(static table => table.Key)]);
         var plugins = new JsonArray();
+
+        JsonObject Add(IPlugin plugin, string group)
+        {
+            var id = plugin.Name;
+            var row = new JsonObject
+            {
+                ["id"] = id,
+                ["group"] = group,
+                ["on"] = group == "always" || _tables.ContainsKey(id),
+                ["options"] = _tables[id]?.DeepClone() ?? new JsonObject(),
+                ["schema"] = plugin.ConfigSchema?.DeepClone(),
+            };
+            if (configured.TryGetValue(id, out var by)) row["configuredBy"] = by;
+            if (plugin.Summary is { } summary) row["summary"] = summary;
+            plugins.Add((JsonNode)row);
+            return row;
+        }
+
+        foreach (var plugin in engine.AlwaysOnWithOptions(game)) Add(plugin, "always");
         foreach (var plugin in _offered)
         {
             var id = plugin.Name;
@@ -29,21 +48,11 @@ internal sealed class ProjectPlugins(EnginePlugins engine, IPlugin game, Project
             if (engine.NeedsOf(game, game).Contains(id)) neededBy.Add(game.Name);
             // What needs it would have to go first.
             var others = _tables.Select(static table => table.Key).Where(other => other != id && !(needs.GetValueOrDefault(other)?.Contains(id) ?? false));
-            var row = new JsonObject
-            {
-                ["id"] = id,
-                ["group"] = engine.Optional.Contains(plugin) ? "engine" : "game",
-                ["on"] = _tables.ContainsKey(id),
-                ["options"] = _tables[id]?.DeepClone() ?? new JsonObject(),
-                ["schema"] = plugin.ConfigSchema?.DeepClone(),
-                ["needs"] = JsonUtil.StringArray(needs[id]),
-                ["neededBy"] = JsonUtil.StringArray(neededBy),
-                ["registers"] = JsonUtil.StringArray(_contents[id].Order(StringComparer.Ordinal)),
-                ["usedBy"] = JsonUtil.StringArray(FilesThatLose([id], others)),
-            };
-            if (configured.TryGetValue(id, out var by)) row["configuredBy"] = by;
-            if (plugin.Summary is { } summary) row["summary"] = summary;
-            plugins.Add((JsonNode)row);
+            var row = Add(plugin, engine.Optional.Contains(plugin) ? "engine" : "game");
+            row["needs"] = JsonUtil.StringArray(needs[id]);
+            row["neededBy"] = JsonUtil.StringArray(neededBy);
+            row["registers"] = JsonUtil.StringArray(_contents[id].Order(StringComparer.Ordinal));
+            row["usedBy"] = JsonUtil.StringArray(FilesThatLose([id], others));
         }
         return new JsonObject { ["content"] = _tables.DeepClone(), ["game"] = game.Name, ["plugins"] = plugins };
     }

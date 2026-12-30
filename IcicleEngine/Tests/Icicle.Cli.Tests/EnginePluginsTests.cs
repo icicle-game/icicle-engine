@@ -114,9 +114,9 @@ public sealed class EnginePluginsTests : IDisposable
         written.Remove("systems", out var systems);
         Assert.Equal(printed.ToJsonString(), written.ToJsonString());
 
-        // Where nothing else orders two Systems, the one registered later has the last word: the Game's after the clip and
-        // the particles, and the physics Step after what the Game pushed.
-        string[] order = ["icicle.animation.advance", "icicle.particles.step", "game.last", "icicle.physics.step"];
+        // Where nothing else orders two Systems, the one registered later has the last word: the physics Step after the clip and
+        // the particles, and the Game after all of the engine.
+        string[] order = ["icicle.animation.advance", "icicle.particles.step", "icicle.physics.step", "game.last"];
         Assert.Equal(order, systems!.AsArray().Select(static id => id!.GetValue<string>()).Where(order.Contains));
     }
 
@@ -170,7 +170,8 @@ public sealed class EnginePluginsTests : IDisposable
         Assert.DoesNotContain("icicle.UiRuntime", await ResourcesAsync());
         Assert.Contains("icicle.InputFrame", await ResourcesAsync());
 
-        Assert.Null(await RunAsync("icicle.ui", "icicle.devConsole", "icicle.hostInput"));
+        // It comes with what requires it, and goes with the last of them.
+        Assert.Null(await RunAsync("icicle.ui", "icicle.devConsole", "icicle.input"));
         Assert.DoesNotContain("icicle.InputFrame", await ResourcesAsync());
 
         Assert.Contains("\"icicle.hostInput\" was removed, but \"icicle.ui\" requires it.", await RunAsync("icicle.hostInput"), StringComparison.Ordinal);

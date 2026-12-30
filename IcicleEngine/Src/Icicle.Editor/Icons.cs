@@ -3,7 +3,7 @@ using Icicle.UI.Icons;
 
 namespace Icicle.Editor;
 
-/// <summary>Maps ECS components and entity component sets to Editor <see cref="IconName"/> values.</summary>
+/// <summary>Maps Components, sets of them, and Plugins to Editor <see cref="IconName"/> values.</summary>
 public static class Icons
 {
     private static readonly ImmutableArray<(string Component, IconName Icon)> EntityIconOrder =
@@ -65,4 +65,23 @@ public static class Icons
         }
         return IconName.Component;
     }
+
+    /// <summary>The icon of a Plugin in the Project Settings; those of a Game share one.</summary>
+    public static IconName PluginIcon(string plugin) => plugin switch
+    {
+        "icicle.app" => IconName.Game,
+        "icicle.render" => IconName.Camera,
+        "icicle.animation" => IconName.Animation,
+        "icicle.particles" => IconName.Vfx,
+        "icicle.vrm.materials" => IconName.Avatar,
+        "icicle.audio" => IconName.Audio,
+        "icicle.logic" => IconName.Link,
+        "icicle.stateTree" => IconName.Hierarchy,
+        "icicle.nav" => IconName.Agent,
+        "icicle.physics.jolt" => IconName.RigidBody,
+        "icicle.footIk" => IconName.Skeleton,
+        "icicle.rootMotion" => IconName.Translate,
+        "icicle.ui" => IconName.Layout,
+        _ => IconName.Component,
+    };
 }

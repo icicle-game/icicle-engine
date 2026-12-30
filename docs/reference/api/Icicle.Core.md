@@ -1159,6 +1159,7 @@ Used in: CliffGate, LanternTrail, TidalStation.
 - `JsonObject IntegerSchema(long? min = null, long? max = null)`
 - `JsonObject EnumSchema(params string[] values)`
 - `JsonObject WithDefault(this JsonObject schema, JsonNode value)`: Gives `schema` the value a property of it has when it is left out, as `JsonFields` reads it.
+- `JsonObject WithDescription(this JsonObject schema, string text)`: Says in a sentence or two what the value is for: the tooltip of its field in the Editor, and its line in the manual.
 - `JsonObject ArraySchema(JsonObject items)`
 
 ## KeyBinding

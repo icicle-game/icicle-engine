@@ -42,6 +42,10 @@ public sealed record EnginePlugins(IReadOnlyList<PluginRef> AlwaysOn, IReadOnlyL
                 : []);
     }
 
+    /// <summary>The Plugins of every App of <paramref name="game"/> that a table in the Project Manifest can give options to.</summary>
+    public IReadOnlyList<IPlugin> AlwaysOnWithOptions(IPlugin game) =>
+        [.. WalkApp(game, OfferedBy(game), []).Reached.Values.Where(static met => met.Root.Length == 0 && met.Plugin.ConfigSchema is not null).Select(static met => met.Plugin)];
+
     /// <summary>The ids of the Components, Resources, Messages and Asset Kinds an Optional Plugin registers, with those of the Plugins that come with it.</summary>
     public IReadOnlySet<string> Contents(IPlugin plugin, IPlugin game)
     {
