@@ -228,6 +228,8 @@ public static partial class Keymap
             ["play.toggle"] = new(["F5"]),
             ["play.pause"] = new(["F7"]),
             ["play.step"] = new(["F8"], Repeat: true),
+            ["play.step-back"] = new([","], When: "playState == 'paused' && !textInputFocus", Repeat: true),
+            ["play.step-forward"] = new(["."], When: "playState == 'paused' && !textInputFocus", Repeat: true),
             ["entity.create-empty"] = new(["Ctrl+N"], When: "sceneOpen"),
             ["view.zoom-in"] = new(["Ctrl+=", "Ctrl+Shift+=", "Ctrl+NumpadAdd"]),
             ["view.zoom-out"] = new(["Ctrl+-", "Ctrl+NumpadSubtract"]),

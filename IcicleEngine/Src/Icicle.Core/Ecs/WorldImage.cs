@@ -1,0 +1,288 @@
+using System.Runtime.InteropServices;
+
+namespace Icicle.Core;
+
+/// <summary>
+/// All a <see cref="World"/> held at one moment: the rows, ids and change ticks of every Chunk, which ids are free, the
+/// order of siblings, the plain Resources and the tick. Of objects it holds the references, so one that a Game changes in
+/// place shows as it is now. Object Resources that are no state of the game, and Messages, are no part of it.
+/// </summary>
+public sealed class WorldImage
+{
+    internal sealed record ChunkImage(int Rows, byte[] Entities, byte[] Ticks, Array?[] Columns);
+
+    internal sealed record Content(
+        uint Tick,
+        ChunkImage[][] Archetypes,
+        byte[][] Locations,
+        uint NextIndex,
+        byte[][] FreeIndices,
+        uint FreeHead,
+        uint FreeTail,
+        uint FirstRoot,
+        uint LastRoot,
+        int Alive,
+        KeyValuePair<string, Entity[]>[] SceneIds,
+        byte[][] Resources,
+        object?[] Objects);
+
+    /// <summary>Arrays of images that went, to fill again: what is kept for thousands of Steps costs the garbage collector its most.</summary>
+    internal sealed class Arrays
+    {
+        private readonly Dictionary<int, Stack<byte[]>> _byLength = [];
+        private long _bytes;
+
+        public byte[]? Take(int length)
+        {
+            if (!_byLength.TryGetValue(length, out var found) || !found.TryPop(out var array)) return null;
+            _bytes -= length;
+            return array;
+        }
+
+        public void Clear()
+        {
+            _byLength.Clear();
+            _bytes = 0;
+        }
+
+        /// <summary>Takes the arrays of <paramref name="gone"/>, which nobody reads any more, but for those that <paramref name="next"/> shares.</summary>
+        public void Add(WorldImage gone, WorldImage next)
+        {
+            // Lengths that no image has any more would stay for ever.
+            if (_bytes > next.Bytes) Clear();
+
+            void Give(byte[] array, byte[]? kept)
+            {
+                if (ReferenceEquals(array, kept)) return;
+                ref var stack = ref CollectionsMarshal.GetValueRefOrAddDefault(_byLength, array.Length, out _);
+                (stack ??= new()).Push(array);
+                _bytes += array.Length;
+            }
+
+            void GiveAll(byte[][] pages, byte[][] kept)
+            {
+                for (var i = 0; i < pages.Length; i++) Give(pages[i], i < kept.Length ? kept[i] : null);
+            }
+
+            for (var a = 0; a < gone.Held.Archetypes.Length; a++)
+            {
+                var (chunks, kept) = (gone.Held.Archetypes[a], next.Held.Archetypes[a]);
+                for (var c = 0; c < chunks.Length; c++)
+                {
+                    var (old, now) = (chunks[c], c < kept.Length ? kept[c] : null);
+                    if (ReferenceEquals(old, now)) continue;
+                    Give(old.Entities, now?.Entities);
+                    Give(old.Ticks, now?.Ticks);
+                    for (var s = 0; s < old.Columns.Length; s++)
+                    {
+                        if (old.Columns[s] is byte[] column) Give(column, now?.Columns[s] as byte[]);
+                    }
+                }
+            }
+            GiveAll(gone.Held.Locations, next.Held.Locations);
+            GiveAll(gone.Held.FreeIndices, next.Held.FreeIndices);
+            GiveAll(gone.Held.Resources, next.Held.Resources);
+        }
+    }
+
+    internal WorldImage(World world, Content held, long bytes, long ownBytes) =>
+        (World, Held, Bytes, OwnBytes) = (world, held, bytes, ownBytes);
+
+    internal World World { get; }
+    internal Content Held { get; }
+
+    /// <summary>What the image would take alone.</summary>
+    public long Bytes { get; }
+
+    /// <summary>What it takes beside the image it was compared with.</summary>
+    public long OwnBytes { get; }
+}
+
+public sealed unsafe partial class World
+{
+    // Small enough that a spawned Entity does not copy the table of all of them, large enough that a comparison is cheap.
+    private const int PageBytes = 1 << 14;
+
+    private WorldImage? _present;
+    // _sceneIdIndex as the last image holds it, until it changes.
+    private KeyValuePair<string, Entity[]>[]? _sceneIds;
+
+    /// <summary>The image that <see cref="Show"/> put in the place of the present content, or null.</summary>
+    public WorldImage? Shown { get; private set; }
+
+    /// <summary>How often other content took the place of all there was, without a Lifecycle Message or a newer change tick. Who keeps anything per Entity outside the World starts over when this moves.</summary>
+    public int Replacements { get; private set; }
+
+    /// <summary>An image of the content as it is now. What is equal in <paramref name="previous"/>, compared byte by byte, is shared with it.</summary>
+    public WorldImage Capture(WorldImage? previous = null) => Capture(previous, null);
+
+    internal WorldImage Capture(WorldImage? previous, WorldImage.Arrays? spare)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var old = previous?.Held;
+        long all = 0, own = 0;
+
+        T Taken<T>(T kept, T? before, long bytes) where T : class
+        {
+            all += bytes;
+            if (!ReferenceEquals(kept, before)) own += bytes;
+            return kept;
+        }
+
+        byte[] Bytes(ReadOnlySpan<byte> now, byte[]? before)
+        {
+            if (before is not null && now.SequenceEqual(before)) return Taken(before, before, now.Length);
+            var copy = spare?.Take(now.Length) ?? GC.AllocateUninitializedArray<byte>(now.Length);
+            now.CopyTo(copy);
+            return Taken(copy, before, now.Length);
+        }
+
+        byte[][] Pages(ReadOnlySpan<byte> now, byte[][]? before)
+        {
+            var pages = new byte[(now.Length + PageBytes - 1) / PageBytes][];
+            for (var i = 0; i < pages.Length; i++)
+                pages[i] = Bytes(now.Slice(i * PageBytes, Math.Min(PageBytes, now.Length - i * PageBytes)), before?.ElementAtOrDefault(i));
+            return pages;
+        }
+
+        object?[] Objects(ReadOnlySpan<object?> now, object?[]? before)
+        {
+            var same = before?.Length == now.Length;
+            for (var i = 0; same && i < now.Length; i++) same = ReferenceEquals(now[i], before![i]);
+            return Taken(same ? before! : now.ToArray(), before, now.Length * (long)sizeof(nint));
+        }
+
+        WorldImage.ChunkImage ChunkOf(Archetype archetype, Chunk chunk, WorldImage.ChunkImage? before)
+        {
+            var rows = chunk.Length;
+            var entities = Bytes(MemoryMarshal.AsBytes(chunk.Entities), before?.Entities);
+            var ticks = Bytes(MemoryMarshal.AsBytes(chunk.Ticks), before?.Ticks);
+            var same = before is not null && ReferenceEquals(entities, before.Entities) && ReferenceEquals(ticks, before.Ticks);
+            var columns = new Array?[archetype.Components.Count];
+            for (var s = 0; s < columns.Length; s++)
+            {
+                var was = before?.Columns[s];
+                columns[s] = chunk.GetObjectsBySlot(s) is { } objects ? Objects(objects.AsSpan(0, rows), (object?[]?)was)
+                    : archetype.Strides[s] > 0 ? Bytes(new(chunk.ColumnWordPtr(s), rows * archetype.Strides[s] * 4), (byte[]?)was)
+                    : null;
+                same &= ReferenceEquals(columns[s], was);
+            }
+            return same ? before! : new(rows, entities, ticks, columns);
+        }
+
+        var archetypes = new WorldImage.ChunkImage[_archetypes.Count][];
+        for (var a = 0; a < archetypes.Length; a++)
+        {
+            var chunks = _archetypes[a].ChunkList;
+            var before = old?.Archetypes.ElementAtOrDefault(a);
+            var kept = chunks.Count == 0 ? [] : new WorldImage.ChunkImage[chunks.Count];
+            for (var c = 0; c < kept.Length; c++) kept[c] = ChunkOf(_archetypes[a], chunks[c], before?.ElementAtOrDefault(c));
+            archetypes[a] = kept;
+        }
+
+        _sceneIds ??= [.. _sceneIdIndex.Select(static id => KeyValuePair.Create(id.Key, id.Value.ToArray()))];
+        var held = new WorldImage.Content(
+            Tick,
+            archetypes,
+            Pages(MemoryMarshal.AsBytes(_locations.AsSpan(0, (int)_nextIndex)), old?.Locations),
+            _nextIndex,
+            Pages(MemoryMarshal.AsBytes(_freeIndices.AsSpan()), old?.FreeIndices),
+            _freeHead,
+            _freeTail,
+            _firstRoot,
+            _lastRoot,
+            AliveEntityCount,
+            Taken(_sceneIds, old?.SceneIds, _sceneIds.Length * 64L),
+            Pages(new(_resourceBuffer, _resourceBytes), old?.Resources),
+            Objects(_objectResources, old?.Objects));
+        return new WorldImage(this, held, all, own);
+    }
+
+    /// <summary>
+    /// Puts <paramref name="image"/> in the place of the content until <see cref="Return"/>. No Lifecycle Message is written, and
+    /// the change ticks are those of the image. What is written meanwhile is lost.
+    /// </summary>
+    public void Show(WorldImage image)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        if (!ReferenceEquals(image.World, this)) throw new ArgumentException("The image is one of another World.", nameof(image));
+        _present ??= Capture(image);
+        Put(image.Held);
+        Shown = image;
+    }
+
+    /// <summary>Puts the content back that <see cref="Show"/> first replaced, bit for bit. Does nothing when nothing is shown.</summary>
+    public void Return()
+    {
+        if (_present is not { } present) return;
+        Put(present.Held);
+        _present = null;
+        Shown = null;
+    }
+
+    private void Put(WorldImage.Content image)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        static void Fill(byte[][] pages, Span<byte> to)
+        {
+            for (var i = 0; i < pages.Length; i++) pages[i].CopyTo(to[(i * PageBytes)..]);
+        }
+
+        // Archetypes are only ever added, so those of the image are the first ones here.
+        for (var a = 0; a < _archetypes.Count; a++)
+        {
+            var archetype = _archetypes[a];
+            var kept = image.Archetypes.ElementAtOrDefault(a) ?? [];
+            var chunks = archetype.ChunkList;
+            while (chunks.Count > kept.Length) ReleaseTailChunk(archetype);
+            while (chunks.Count < kept.Length) chunks.Add(AcquireChunk(archetype));
+            for (var c = 0; c < kept.Length; c++)
+            {
+                var (rows, entities, ticks, columns) = kept[c];
+                var chunk = chunks[c];
+                chunk.Length = rows;
+                entities.CopyTo(MemoryMarshal.AsBytes(chunk.AllEntities));
+                ticks.CopyTo(MemoryMarshal.AsBytes(chunk.Ticks));
+                for (var s = 0; s < columns.Length; s++)
+                {
+                    if (chunk.GetObjectsBySlot(s) is { } objects)
+                    {
+                        columns[s]!.CopyTo(objects, 0);
+                        Array.Clear(objects, rows, objects.Length - rows);
+                    }
+                    else if (columns[s] is byte[] words)
+                    {
+                        words.CopyTo(new Span<byte>(chunk.ColumnWordPtr(s), words.Length));
+                    }
+                }
+            }
+        }
+
+        Fill(image.Locations, MemoryMarshal.AsBytes(_locations.AsSpan()));
+        _nextIndex = image.NextIndex;
+        var free = image.FreeIndices.Sum(static page => page.Length) / sizeof(uint);
+        if (_freeIndices.Length != free) _freeIndices = new uint[free];
+        Fill(image.FreeIndices, MemoryMarshal.AsBytes(_freeIndices.AsSpan()));
+        (_freeHead, _freeTail) = (image.FreeHead, image.FreeTail);
+        (_firstRoot, _lastRoot) = (image.FirstRoot, image.LastRoot);
+        AliveEntityCount = image.Alive;
+
+        _sceneIdIndex.Clear();
+        foreach (var (id, entities) in image.SceneIds) _sceneIdIndex[id] = [.. entities];
+        _sceneIds = image.SceneIds;
+
+        Fill(image.Resources, new(_resourceBuffer, _resourceBytes));
+        foreach (var (resource, dense) in _resourceDense)
+        {
+            if (resource is { IsObject: true, IsState: true }) _objectResources[dense] = image.Objects[dense];
+        }
+
+        Tick = image.Tick;
+        for (var i = 0; i < _stamps.Length; i++) _stamps[i]++;
+        Revision++;
+        Structure++;
+        Replacements++;
+        Observe?.Invoke(StructuralChangeKind.Replace, Entity.None, []);
+    }
+}

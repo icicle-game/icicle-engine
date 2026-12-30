@@ -13,14 +13,14 @@ public sealed class I18nTests
 {
     private static readonly (string Section, int Count)[] ExpectedSections =
     [
-        ("shell", 43),
+        ("shell", 44),
         ("start", 52),
         ("panels", 12),
         ("profiler", 13),
         ("dock", 35),
         ("menus", 10),
-        ("commands", 211),
-        ("descriptions", 226),
+        ("commands", 228),
+        ("descriptions", 230),
         ("settings", 55),
         ("projectSettings", 19),
         ("plugins", 13),
@@ -123,8 +123,8 @@ public sealed class I18nTests
         Assert.Equal("Create Empty Entity", en.Get("commands", "entityCreateEmpty"));
         Assert.Equal("Playing · 00:12.4", en.Format("shell", "playing", ("seconds", 12.4)));
         Assert.Equal("运行中 · 00:12.4", zh.Format("shell", "playing", ("seconds", 12.4)));
-        Assert.Equal("Paused · frame 1,204", en.Format("shell", "paused", ("frame", 1204)));
-        Assert.Equal("已暂停 · 第 1,204 帧", zh.Format("shell", "paused", ("frame", 1204)));
+        Assert.Equal("Paused · Step 1,204", en.Format("shell", "paused", ("frame", 1204)));
+        Assert.Equal("已暂停 · 第 1,204 步", zh.Format("shell", "paused", ("frame", 1204)));
         Assert.Equal("1 entity", en.Format("shell", "entities", ("selected", 0), ("entities", 1)));
         Assert.Equal("3 selected · 12 entities", en.Format("shell", "entities", ("selected", 3), ("entities", 12)));
         Assert.Equal("已选 3 个 · 12 个实体", zh.Format("shell", "entities", ("selected", 3), ("entities", 12)));

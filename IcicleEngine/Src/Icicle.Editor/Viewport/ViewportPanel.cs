@@ -236,6 +236,8 @@ public sealed class ViewportPanel : IEditorPanel
     private readonly ShowState _show = new();
     private readonly StatGroups _stats;
     private (double Width, double Height) _statsSize;
+    private readonly PlayTimeline _timeline;
+    private bool _hasTimeline;
     private readonly FrameStatsOverlay _mainStats;
     private readonly FrameStatsOverlay _gameStats;
 
@@ -317,6 +319,7 @@ public sealed class ViewportPanel : IEditorPanel
         var main = options.Play.Main;
         var game = options.Play.Game;
         _stats = options.Stats ?? new StatGroups();
+        _timeline = new PlayTimeline(options.Play, options.Surface, RunCommand, () => { if (_hasTimeline) Bump(); });
         _mainStats = new FrameStatsOverlay(main, "viewport.stats", _stats, Bump);
         _gameStats = new FrameStatsOverlay(game, "viewport.stats", _stats, Bump);
         _lastFeedSignature = FeedSignature(options.Feed);
@@ -566,7 +569,13 @@ public sealed class ViewportPanel : IEditorPanel
 
         if (SyncTopLeftReveal()) changed = true;
         if (UpdateFold()) changed = true;
+        if (_hasTimeline != (IsPlaying && !_options.Play.GameViewSeen))
+        {
+            _hasTimeline = !_hasTimeline;
+            changed = true;
+        }
         if (changed) Bump();
+        _timeline.Frame();
 
         LeaseSplitWindows(frame.Visible);
 
@@ -660,9 +669,13 @@ public sealed class ViewportPanel : IEditorPanel
                 FlexGrow = 1.0,
                 MinHeight = 0.0,
             },
-            Children = _count == 4
-                ? [Row([builtCells[0], builtCells[1]], "row-0", gap), Row([builtCells[2], builtCells[3]], "row-1", gap)]
-                : [Row(builtCells, "row-0", gap)],
+            Children =
+            [
+                .. _count == 4
+                    ? new[] { Row([builtCells[0], builtCells[1]], "row-0", gap), Row([builtCells[2], builtCells[3]], "row-1", gap) }
+                    : [Row(builtCells, "row-0", gap)],
+                .. IsPlaying && _hasTimeline ? new[] { _timeline.Build(ctx) } : [],
+            ],
         };
     }
 

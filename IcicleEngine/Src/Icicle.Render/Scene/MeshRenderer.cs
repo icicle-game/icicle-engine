@@ -135,6 +135,7 @@ public static class MeshRendererPlugin
     private sealed class TargetTracker
     {
         public int? LastHiddenVersion;
+        public int Replacements;
         public bool Initialized;
         public readonly Dictionary<Entity, string> Refused = [];
         public readonly HashSet<Entity> PreviouslyWarned = [];
@@ -267,14 +268,27 @@ public static class MeshRendererPlugin
             var hidden = world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
             var tracker = Trackers.GetOrCreateValue(target);
             var loadedAny = ctx.MessagesReader("loaded").DrainCount() > 0;
-            var reload = loadedAny || !tracker.Initialized || tracker.LastHiddenVersion != hidden?.Version;
+            var replaced = tracker.Replacements != world.Replacements;
+            var reload = loadedAny || !tracker.Initialized || tracker.LastHiddenVersion != hidden?.Version || replaced;
             tracker.Initialized = true;
             tracker.LastHiddenVersion = hidden?.Version;
+            tracker.Replacements = world.Replacements;
 
             var full = tracker.Refused;
             var previouslyWarned = tracker.PreviouslyWarned;
             previouslyWarned.Clear();
             foreach (var k in full.Keys) previouslyWarned.Add(k);
+            if (replaced)
+            {
+                // Slots of their own again, so nothing seems to have moved here from where it was in the other content.
+                for (var s = 0; s < target.Instances.Length; s++)
+                {
+                    if (target.Instances.EntityOf(s) is not { } owner) continue;
+                    target.Instances.Free(owner);
+                    target.Deformer?.Free(new Entity(owner));
+                }
+                full.Clear();
+            }
 
             foreach (var e in ctx.MessagesReader("removed").ReadEntities())
             {

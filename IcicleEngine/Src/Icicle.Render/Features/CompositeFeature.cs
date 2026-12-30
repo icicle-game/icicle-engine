@@ -451,7 +451,7 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                     var evRange = maxEv - minEv;
                     var dt = MathF.Max(frame?.DeltaTime ?? 0f, 0f);
                     var expHist = graph.History("icicle.autoExposure", new GraphBufferDescriptor(16));
-                    var mode = !expHist.HasState || dt <= 0f ? 0f : 1f;
+                    var mode = !expHist.HasState || view.ResetHistory || dt <= 0f ? 0f : 1f;
 
                     Span<float> aeFloats = stackalloc float[8]
                     {

@@ -117,7 +117,7 @@ internal static class CorePanelTestHarness
             Func<JsonFields, ValueTask<JsonNode?>> can = static _ => default;
             return [.. HostMethods.Create(new HostHandlers
             {
-                Apps = can, Project = can, OpenProject = can, CloseProject = can, CreateApp = can, DisposeApp = can, RebuildApp = can, Plugins = can, SetPlugins = can,
+                Apps = can, Project = can, OpenProject = can, CloseProject = can, CreateApp = can, DisposeApp = can, RebuildApp = can, ContinueApp = can, Plugins = can, SetPlugins = can,
                 Window = can, WindowControl = can, SetInputFocus = can, ImportFiles = can, Reveal = can, OpenCode = can, PickFiles = can,
             }).Select(m => new HostMethodDefinition(m.Id, m.Summary, m.Effect, m.ParamsSchema, m.ResultSchema, p => ValueTask.FromResult(answer(m.Id, new JsonObject(p.Names.Select(name => KeyValuePair.Create(name, p.Json(name)?.DeepClone())))))))];
         }

@@ -4,7 +4,7 @@ namespace Icicle.Core.Protocol;
 
 public readonly record struct RecordedAsset(int Frame, uint Handle, string Outcome);
 
-/// <summary>Session metadata and checksums, indexed by completed Step starting at zero.</summary>
+/// <summary>Session metadata and checksums, indexed by completed Step starting at zero. A checksum is empty for a Step that has none.</summary>
 public sealed record RunRecording(uint Seed, string Scene, string Build, string Content,
     IReadOnlyList<double> Deltas, IReadOnlyList<string> Hashes, int Omitted, IReadOnlyList<RecordedAsset>? Assets = null)
 {
@@ -69,12 +69,18 @@ public sealed record RunRecording(uint Seed, string Scene, string Build, string 
     }
 }
 
-/// <summary>Opt-in recording from the first Step. Text, IME, clipboard data and file drops never enter the script.</summary>
+/// <summary>
+/// Opt-in recording from the first Step. Text, IME, clipboard data and file drops never enter the script, but for a
+/// whole one, which must not leave the process.
+/// </summary>
 public sealed class GameplayRecorder
 {
     private readonly App _app;
     private readonly bool _hasInput;
-    private readonly List<RunScriptStep> _steps = [];
+    private readonly bool _whole;
+    private readonly int _hashEvery;
+    private readonly List<RunScriptStep> _calls = [];
+    private readonly List<(int Frame, List<HostInputEvent> Events)> _inputs = [];
     private readonly List<double> _deltas = [];
     private readonly List<string> _hashes = [];
     private readonly RunRecording _info;
@@ -83,29 +89,48 @@ public sealed class GameplayRecorder
     private long _assetCursor;
     private int _omitted;
 
-    public GameplayRecorder(App app, uint seed, string scene = "", string build = "", string content = "")
+    /// <param name="hashEvery">Every how many Steps one World Hash is taken.</param>
+    public GameplayRecorder(App app, uint seed, string scene = "", string build = "", string content = "", bool whole = false, int hashEvery = 1)
     {
         if (app.Mode != AppMode.Play || app.World.GetResource(CoreResources.Time).Frame != 0)
             throw new InvalidOperationException("Recording must start before the first Play Step.");
-        _app = app;
+        (_app, _whole, _hashEvery) = (app, whole, hashEvery);
         _hasInput = app.Registry.GetEntry(ResourceDefinition.Kind, HostInputPlugin.InputFrame.Id) is not null;
         _info = new(seed, scene, build, content, [], [], 0);
         _assetCursor = app.Assets.Changes.End;
         app.OnStep(Record);
     }
 
-    public RunScript Snapshot() => new(RunScript.CurrentFormat, _steps.ToArray(),
-        _info with { Deltas = _deltas.ToArray(), Hashes = _hashes.ToArray(), Omitted = _omitted, Assets = _assets.ToArray() });
+    /// <summary>What was recorded, of the first <paramref name="steps"/> Steps alone when given.</summary>
+    public RunScript Snapshot(int steps = int.MaxValue) => new(RunScript.CurrentFormat,
+        [
+            .. _calls.Where(call => call.Frame < steps),
+            .. _inputs.Where(input => input.Frame < steps).Select(static input =>
+                new RunScriptStep(input.Frame, "input.send", new JsonObject { ["events"] = new JsonArray([.. input.Events.Select(HostInputCodec.Encode)]) })),
+        ],
+        _info with
+        {
+            Deltas = [.. _deltas.Take(steps)], Hashes = [.. _hashes.Take(steps)], Omitted = _omitted, Assets = [.. _assets.Where(asset => asset.Frame < steps)],
+        });
+
+    /// <summary>Records a call between two Steps, which a replay repeats before the later one.</summary>
+    internal void Call(string method, JsonObject parameters) => _calls.Add(new(_deltas.Count, method, (JsonObject)parameters.DeepClone()));
 
     private void Record()
     {
         var world = _app.World;
         if (_hasInput && world.GetObjectResource<InputFrameStore>(HostInputPlugin.InputFrame) is { } frame)
         {
-            var events = new JsonArray();
+            var events = new List<HostInputEvent>();
             for (int index = 0; index < frame.Events.Count; index++)
             {
                 var input = frame.Events[index];
+                if (_whole)
+                {
+                    // What the Dev Console or a tool took never came to the game.
+                    if (!frame.IsTaken(index)) events.Add(input);
+                    continue;
+                }
                 if (input is KeyInputEvent key)
                 {
                     var id = (key.Window, key.Code);
@@ -122,10 +147,9 @@ public sealed class GameplayRecorder
                     }
                 }
                 if (input is TextInputEvent or ImeInputEvent or DropInputEvent || frame.IsTaken(index)) _omitted++;
-                else events.Add((JsonNode)HostInputCodec.Encode(input));
+                else events.Add(input);
             }
-            if (events.Count > 0)
-                _steps.Add(new RunScriptStep(_deltas.Count, "input.send", new JsonObject { ["events"] = events }));
+            if (events.Count > 0) _inputs.Add((_deltas.Count, events));
         }
         var feed = _app.Assets.Changes;
         if (feed.End != _assetCursor)
@@ -138,6 +162,6 @@ public sealed class GameplayRecorder
                 else _assets.Add(new(_deltas.Count, change.Handle, change.Event));
         }
         _deltas.Add(_app.Clock.UnscaledDelta);
-        _hashes.Add(WorldHasher.Compute(world, _app.Assets.ResolveCanonicalForHash).Hash);
+        _hashes.Add(_deltas.Count % _hashEvery == 0 ? WorldHasher.Compute(world, _app.Assets.ResolveCanonicalForHash).Hash : "");
     }
 }

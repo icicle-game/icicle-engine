@@ -195,6 +195,11 @@ public sealed class WorldCache
         {
             return await _call("world.changes", new JsonObject { ["since"] = since }) as JsonObject;
         }
+        catch (IcicleError ex) when (ex is { Code: IcicleErrorCodes.InvalidParams, Path: "since" })
+        {
+            // What came after the cursor is gone, or the App shows another Step: read all of it again.
+            return null;
+        }
         catch (Exception ex)
         {
             EditorAsync.ReportIfUnexpected("world.changes", ex);

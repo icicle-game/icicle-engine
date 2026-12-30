@@ -121,7 +121,8 @@ public sealed class InspectionServer
         app.World.Observe = (kind, entity, components) =>
         {
             prevObserve?.Invoke(kind, entity, components);
-            Interlocked.Increment(ref _changeVersion);
+            // An image brings its own World tick, which can be any older one, and the version must still advance.
+            Interlocked.Add(ref _changeVersion, kind == StructuralChangeKind.Replace ? 1L << 32 : 1);
         };
     }
 
@@ -227,7 +228,11 @@ public sealed class InspectionServer
                     try
                     {
                         var running = def.InvokeAsync(parameters, ctx);
-                        if (running.IsCompleted) result = running.GetAwaiter().GetResult();
+                        if (running.IsCompleted)
+                        {
+                            result = running.GetAwaiter().GetResult();
+                            _app.History?.Called(def, parameters);
+                        }
                         else suspended = running.AsTask();
                     }
                     finally
@@ -240,8 +245,15 @@ public sealed class InspectionServer
                 if (suspended is null) return result;
 
                 // What the handler does from here on takes its own turns, inside ctx.BetweenSteps.
-                try { result = await suspended.ConfigureAwait(false); }
-                finally { ran = _app.TryBetweenSteps(() => EndCall(effect)); }
+                try
+                {
+                    result = await suspended.ConfigureAwait(false);
+                    _app.TryBetweenSteps(() => _app.History?.Called(def, parameters));
+                }
+                finally
+                {
+                    ran = _app.TryBetweenSteps(() => EndCall(effect));
+                }
                 return ran ? result : throw Disposing($"\"{def.Id}\" resumed after that, so its result was dropped");
             }).ConfigureAwait(false);
     }

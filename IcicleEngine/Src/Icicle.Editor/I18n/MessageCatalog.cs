@@ -499,8 +499,11 @@ public sealed partial class MessageCatalog
                 ? $"运行中 · {f.Clock(args.Num("seconds"))}"
                 : $"Playing · {f.Clock(args.Num("seconds"))}",
             ("shell", "paused") => _isZh
-                ? $"已暂停 · 第 {f.Integer(args.Num("frame"))} 帧"
-                : $"Paused · frame {f.Integer(args.Num("frame"))}",
+                ? $"已暂停 · 第 {f.Integer(args.Num("frame"))} 步"
+                : $"Paused · Step {f.Integer(args.Num("frame"))}",
+            ("shell", "playedStep") => _isZh
+                ? $"{f.Clock(args.Num("seconds"))} · 第 {f.Integer(args.Num("step"))} 步"
+                : $"{f.Clock(args.Num("seconds"))} · Step {f.Integer(args.Num("step"))}",
             ("shell", "count") => f.Integer(args.Num("n")),
             ("shell", "importing") => _isZh
                 ? $"正在导入 {f.Integer(args.Num("done"))} / {f.Integer(args.Num("total"))}"

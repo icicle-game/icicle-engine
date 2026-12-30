@@ -62,6 +62,9 @@ public interface IHostAudio : IDisposable
     /// <summary>0 when nothing is mixed.</summary>
     int SampleRate { get; }
 
+    /// <summary>Whether the App is to be heard. While it is not, no clip is loaded and no voice started; what still plays when it is starts where it has come to.</summary>
+    bool Heard => true;
+
     /// <summary>
     /// Sets the data that later voices of the clip play; voices that already started keep theirs. When the data cannot be decoded
     /// the clip stays as it was, and this throws <see cref="InvalidOperationException"/>. A backend that decodes after the call

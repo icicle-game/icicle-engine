@@ -119,7 +119,22 @@ public sealed class InspectionParamsTests
     };
 
     [Fact]
-    public Task EveryCoreMethodGivesOneAnswerForEveryFormOfANumber() => ParamForms.AssertOneAnswerAsync(NewAppAsync, Samples);
+    public async Task EveryCoreMethodGivesOneAnswerForEveryFormOfANumber()
+    {
+        // Only an App in Play Mode has Steps to show.
+        await ParamForms.AssertOneAnswerAsync(NewPlayAppAsync, new Dictionary<string, JsonObject> { ["play.show_step"] = new() { ["step"] = 1 } }, "play");
+        await using var app = await NewAppAsync();
+        await ParamForms.AssertOneAnswerAsync(NewAppAsync, Samples, [.. app.Inspection.Methods.Keys.Select(static id => id.Split('.')[0]).Where(static ns => ns != "play")]);
+    }
+
+    private static async Task<App> NewPlayAppAsync()
+    {
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance]));
+        await app.StartAsync();
+        app.KeepHistory();
+        for (var i = 0; i < 3; i++) app.Step(1 / 60.0);
+        return app;
+    }
 
     [Fact]
     public async Task AValueAMethodCannotHoldIsRefusedByItsKey()

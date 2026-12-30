@@ -43,7 +43,8 @@ public sealed record StepOutcome(
 
 public sealed record RunScriptReport(bool Ok, IReadOnlyList<StepOutcome> Steps);
 
-public sealed record RunScriptOptions(double Dt = 1.0 / 60.0, bool ReadOnly = false);
+/// <param name="DrawEvery">Every how many Steps one is drawn. The last one always is, and one before an input: the interface of the game is laid out as it is drawn, and hit where it was.</param>
+public sealed record RunScriptOptions(double Dt = 1.0 / 60.0, bool ReadOnly = false, int DrawEvery = 1);
 
 public sealed record ScriptRunnerHooks(
     Func<int, ValueTask>? BeforeStep = null,
@@ -309,6 +310,7 @@ public sealed class ScriptRunner
     private readonly App _app;
     private readonly ProtocolSend _send;
     private readonly double _dt;
+    private readonly int _drawEvery;
     private readonly RunRecording? _recording;
     private readonly Dictionary<int, RecordedAsset[]>? _assets;
     private readonly (int Index, RunScriptStep Step)[] _ordered;
@@ -332,7 +334,7 @@ public sealed class ScriptRunner
 
         var opts = options ?? new RunScriptOptions();
         _app = app;
-        _dt = opts.Dt;
+        (_dt, _drawEvery) = (opts.Dt, opts.DrawEvery);
         _recording = script.Recording;
         _assets = _recording?.Assets?.GroupBy(x => x.Frame).ToDictionary(g => g.Key, g => g.ToArray());
         _send = app.Inspection.CreateHandler(new InspectionServeOptions(ReadOnly: opts.ReadOnly));
@@ -397,14 +399,15 @@ public sealed class ScriptRunner
         if (hooks?.BeforeStep is not null) await hooks.BeforeStep(_done).ConfigureAwait(false);
         bool recorded = _recording is not null && _done < _recording.Deltas.Count;
         var stepDelta = recorded ? _recording!.Deltas[_done] : _dt;
-        if (!recorded || _assets is null) _app.Step(stepDelta);
+        var draw = (_done + 1) % _drawEvery == 0 || _done + 1 == _recording?.Deltas.Count || (_next < _ordered.Length && _ordered[_next].Step.Frame == _done + 1);
+        if (!recorded || _assets is null) _app.Step(stepDelta, draw);
         else
         {
             var due = _assets.GetValueOrDefault(_done) ?? [];
             var store = _app.Assets;
             long cursor = store.Changes.End;
             store.ReplayCommits = due.Length == 0 ? [] : due.Select(a => a.Handle).ToArray();
-            try { _app.Step(stepDelta); }
+            try { _app.Step(stepDelta, draw); }
             finally { store.ReplayCommits = null; }
             if (due.Length != 0 || store.Changes.End != cursor)
             {
@@ -415,9 +418,8 @@ public sealed class ScriptRunner
             }
         }
         _done++;
-        if (recorded)
+        if (recorded && _recording!.Hashes[_done - 1] is { Length: > 0 } expected)
         {
-            string expected = _recording!.Hashes[_done - 1];
             string actual = WorldHasher.Compute(_app.World, _app.Assets.ResolveCanonicalForHash).Hash;
             if (actual != expected)
                 throw new IcicleError(IcicleErrorCodes.InvalidScript, $"Recording diverged at Step {_done}. Expected {expected}, got {actual}.",

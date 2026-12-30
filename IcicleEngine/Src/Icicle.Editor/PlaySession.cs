@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Dock;
@@ -28,6 +29,14 @@ public static class PlayStateExtensions
 
 public readonly record struct PlayClock(double Time, long Frame);
 
+/// <summary>The Steps that the Play App can show again: the first and the last one, and the one shown, which is the last one in the present.</summary>
+/// <param name="Missing">The first change that playing again would miss, so that the game can continue only from the Steps up to it.</param>
+/// <param name="Continuing">How many Steps have been played again on the way to the one shown, null while nothing is on its way there.</param>
+public readonly record struct PlayPast(long First, long Last, long Shown, PlayMissed? Missing = null, long? Continuing = null);
+
+/// <summary>A change that playing again would miss, as <c>play.history</c> names it.</summary>
+public sealed record PlayMissed(long Step, string Kind, string What, string? Of);
+
 public sealed record PlaySessionOptions(
     AppSession Main,
     AppSession Game,
@@ -51,6 +60,7 @@ public sealed class PlaySession
     private readonly PlaySessionOptions _options;
     private readonly List<Action> _entered = [];
     private readonly List<Action> _left = [];
+    private readonly List<Action> _moved = [];
     // Play starts and stops in a command, on the frame thread like Frame; listeners hear of them at the next Frame. True is entered, false is left.
     private readonly Queue<bool> _transitions = new();
     private bool _playing;
@@ -60,10 +70,19 @@ public sealed class PlaySession
     private bool _busy;
     private bool _creating;
     private readonly AppPoll _clockPoll;
+    private PlayPast? _past;
+    private long? _target;
+    private bool _showing;
 
     public PlayState State => _state;
     public bool FocusGameView => _focusGameView;
     public PlayClock Clock => _clock;
+
+    /// <summary>The past Steps of a paused Play App, null while it runs. <see cref="PlayPast.Shown"/> is already the Step on its way.</summary>
+    public PlayPast? Past => _target is { } target ? _past.GetValueOrDefault() with { Shown = target } : _past;
+
+    /// <summary>Whether the Game View is in front, so that the row of past Steps is under its picture and not under that of the Viewport.</summary>
+    public bool GameViewSeen { get; internal set; } = true;
 
     public AppSession Main => _options.Main;
     public AppSession Game => _options.Game;
@@ -96,6 +115,19 @@ public sealed class PlaySession
     {
         ArgumentNullException.ThrowIfNull(listener);
         _left.Add(listener);
+    }
+
+    /// <summary>Runs <paramref name="listener"/> whenever the state, the clock or the past Steps of the Play App change.</summary>
+    public void OnMoved(Action listener)
+    {
+        ArgumentNullException.ThrowIfNull(listener);
+        _moved.Add(listener);
+    }
+
+    private void Moved()
+    {
+        foreach (var listener in _moved) listener();
+        _options.Changed();
     }
 
     public PlaySession(PlaySessionOptions options)
@@ -163,6 +195,7 @@ public sealed class PlaySession
                         ["appId"] = _options.Game.Id,
                         ["mode"] = "play",
                         ["sceneFrom"] = _options.Main.Id,
+                        ["history"] = true,
                     });
                 }
                 finally
@@ -208,18 +241,52 @@ public sealed class PlaySession
                     SetState(PlayState.Paused);
                 }
                 var stepped = await _options.Game.CallAsync("app.step", new JsonObject()) as JsonObject;
-                if (stepped is not null)
-                {
-                    var time = JsonNodeHelpers.TryGetDouble(stepped["time"], out var tm) ? tm : _clock.Time;
-                    var frame = JsonNodeHelpers.TryGetInt64(stepped["frame"], out var fr) ? fr : _clock.Frame;
-                    _clock = new PlayClock(time, frame);
-                }
-                _options.Changed();
+                SetClock(stepped);
+                // The Step made is one more to show, and the oldest one may have gone.
+                _past = null;
+                _clockPoll.Forget();
+                Moved();
                 return null;
             })
         {
             Icon = IconName.Step,
             Enabled = WhilePlaying,
+        });
+
+        void ShowCommand(string id, Func<MessageCatalog, string> title, IconName icon, Func<PlayPast, bool> can, Func<MessageCatalog, string> cannot, Func<PlayPast, long> step) =>
+            registry.Register(new EditorCommand(
+                Id: id,
+                Title: title,
+                Run: async (_, _) =>
+                {
+                    await ShowStepAsync(step);
+                    return null;
+                })
+            {
+                Description = static m => m.Get(I18nKeys.CommandsPlayPastHint),
+                Icon = icon,
+                Enabled = ctx => WhilePlaying(ctx) ?? (Past is { } past && !can(past) ? cannot : null),
+            });
+
+        ShowCommand("play.step-back", static m => m.Get(I18nKeys.CommandsPlayStepBack), IconName.ChevronLeft,
+            static past => past.Shown > past.First, static m => m.Get(I18nKeys.CommandsPlayNoEarlierStep), static past => past.Shown - 1);
+        ShowCommand("play.step-forward", static m => m.Get(I18nKeys.CommandsPlayStepForward), IconName.ChevronRight,
+            static past => past.Shown < past.Last, static m => m.Get(I18nKeys.CommandsPlayIsNow), static past => past.Shown + 1);
+        ShowCommand("play.now", static m => m.Get(I18nKeys.CommandsPlayNow), IconName.SkipForward,
+            static past => past.Shown < past.Last, static m => m.Get(I18nKeys.CommandsPlayIsNow), static past => past.Last);
+
+        registry.Register(new EditorCommand(
+            Id: "play.continue",
+            Title: static m => m.Get(I18nKeys.CommandsPlayContinue),
+            Run: async (_, _) =>
+            {
+                await ContinueAsync();
+                return null;
+            })
+        {
+            Description = static m => m.Get(I18nKeys.CommandsPlayContinueHint),
+            Icon = IconName.Play,
+            Enabled = ctx => WhilePlaying(ctx) ?? CannotContinue(),
         });
 
         registry.Register(new EditorCommand(
@@ -246,6 +313,115 @@ public sealed class PlaySession
         });
     }
 
+    /// <summary>
+    /// Shows the Step that <paramref name="choose"/> picks from those kept, and pauses a Play App that runs. While an
+    /// answer is under way only the newest pick waits, so a drag shows as many Steps as the App can keep up with.
+    /// </summary>
+    public async Task ShowStepAsync(Func<PlayPast, long> choose)
+    {
+        ArgumentNullException.ThrowIfNull(choose);
+        if (_state == PlayState.Running)
+        {
+            await _options.Game.CallAsync("app.pause", new JsonObject());
+            SetState(PlayState.Paused);
+        }
+        if (_past is null && await ReadPastAsync() is { } read) _past = read;
+        if (Past is not { } past) return;
+        _target = Math.Clamp(choose(past), past.First, past.Last);
+        Moved();
+        if (_showing) return;
+        _showing = true;
+        try
+        {
+            for (long? shown = null; _target is { } target && target != shown; shown = target)
+            {
+                SetClock(await _options.Game.CallAsync("play.show_step", new JsonObject { ["step"] = target == past.Last ? null : target }) as JsonObject);
+                _past = past with { Shown = target, Continuing = null };
+                Moved();
+            }
+        }
+        finally
+        {
+            _showing = false;
+            _target = null;
+            // An answer read before says where it was then.
+            _clockPoll.Forget();
+            Moved();
+        }
+    }
+
+    /// <summary>
+    /// Has the game go on from the past Step shown: another Play App plays it all again up to there and takes the place of this
+    /// one. <see cref="PlayPast.Continuing"/> tells how far it is, and showing any Step cancels it.
+    /// </summary>
+    public async Task ContinueAsync()
+    {
+        _past = _past.GetValueOrDefault() with { Continuing = 0 };
+        _clockPoll.Forget();
+        Moved();
+        try
+        {
+            await _options.Main.CallAsync("host.continue_app", new JsonObject { ["appId"] = _options.Game.Id });
+            _past = null;
+        }
+        catch (Exception ex)
+        {
+            if (_past is { } past) _past = past with { Continuing = null };
+            // Cancelled.
+            if (ex is IcicleError { Code: IcicleErrorCodes.Conflict }) return;
+            throw;
+        }
+        finally
+        {
+            _clockPoll.Forget();
+            Moved();
+        }
+    }
+
+    private Func<MessageCatalog, string>? CannotContinue()
+    {
+        if (Past is not { } past || past.Shown == past.Last) return static m => m.Get(I18nKeys.CommandsPlayIsNow);
+        if (past.Continuing is not null) return static m => m.Get(I18nKeys.CommandsPlayContinueBusy);
+        if (past.Missing is not { } missing || past.Shown <= missing.Step) return null;
+        return m => m.Format(
+            missing.Kind switch
+            {
+                "edit" => I18nKeys.CommandsPlayMissedEdit,
+                "console" => I18nKeys.CommandsPlayMissedConsole,
+                "reload" => I18nKeys.CommandsPlayMissedReload,
+                "save" => I18nKeys.CommandsPlayMissedSave,
+                _ => I18nKeys.CommandsPlayMissedCall,
+            },
+            ("what", missing.What), ("of", missing.Of ?? ""), ("step", m.Formatters.Integer(missing.Step)));
+    }
+
+    private async Task<PlayPast?> ReadPastAsync()
+    {
+        if (await _options.Game.CallAsync("play.history", new JsonObject()) is not JsonObject read ||
+            !JsonNodeHelpers.TryGetInt64(read["first"], out var first) ||
+            !JsonNodeHelpers.TryGetInt64(read["last"], out var last) ||
+            last == 0)
+        {
+            return null;
+        }
+        return new PlayPast(
+            first,
+            last,
+            JsonNodeHelpers.TryGetInt64(read["shown"], out var shown) ? shown : last,
+            read["missing"] is JsonObject missing && JsonNodeHelpers.TryGetInt64(missing["step"], out var step)
+                ? new(step, missing["kind"]!.GetValue<string>(), missing["what"]!.GetValue<string>(), missing["of"]?.GetValue<string>())
+                : null,
+            JsonNodeHelpers.TryGetInt64(read["continuing"], out var continuing) ? continuing : null);
+    }
+
+    private void SetClock(JsonObject? read)
+    {
+        if (read is null) return;
+        var time = JsonNodeHelpers.TryGetDouble(read["time"], out var tm) ? tm : _clock.Time;
+        var frame = JsonNodeHelpers.TryGetInt64(read["frame"], out var fr) ? fr : _clock.Frame;
+        _clock = new PlayClock(time, frame);
+    }
+
     private async Task StopAsync()
     {
         _busy = true;
@@ -261,7 +437,7 @@ public sealed class PlaySession
         }
     }
 
-    private sealed record ClockRead(PlayState Asked, JsonObject? Info, Exception? Error);
+    private sealed record ClockRead(PlayState Asked, JsonObject? Info, PlayPast? Past, Exception? Error);
 
     // Any failure, transient ones included, ends this Play, so the read hands it to ApplyClock instead of throwing.
     private async Task<ClockRead> ReadClockAsync()
@@ -269,11 +445,12 @@ public sealed class PlaySession
         var asked = _state;
         try
         {
-            return new ClockRead(asked, await _options.Game.CallAsync("app.info", new JsonObject()) as JsonObject, null);
+            var info = await _options.Game.CallAsync("app.info", new JsonObject()) as JsonObject;
+            return new ClockRead(asked, info, asked == PlayState.Paused ? await ReadPastAsync() : null, null);
         }
         catch (Exception ex)
         {
-            return new ClockRead(asked, null, ex);
+            return new ClockRead(asked, null, null, ex);
         }
     }
 
@@ -287,17 +464,13 @@ public sealed class PlaySession
             EditorAsync.Track(StopAsync(), "play.poll_clock");
             return;
         }
-        if (_state != read.Asked || _busy || read.Info is not { } info) return;
+        if (_state != read.Asked || _busy || _showing || read.Info is not { } info) return;
         var paused = JsonNodeHelpers.TryGetBool(info["paused"], out var p) && p;
         SetState(paused ? PlayState.Paused : PlayState.Running);
-        var time = JsonNodeHelpers.TryGetDouble(info["time"], out var tm) ? tm : _clock.Time;
-        var frame = JsonNodeHelpers.TryGetInt64(info["frame"], out var fr) ? fr : _clock.Frame;
-        var next = new PlayClock(time, frame);
-        if (next != _clock)
-        {
-            _clock = next;
-            _options.Changed();
-        }
+        var was = (_clock, _past);
+        SetClock(info);
+        if (paused) _past = read.Past ?? _past;
+        if ((_clock, _past) != was) Moved();
     }
 
     private void SetState(PlayState next)
@@ -305,10 +478,11 @@ public sealed class PlaySession
         if (next == _state) return;
         var prev = _state;
         _state = next;
+        _past = null;
         if (prev == PlayState.Stopped || next == PlayState.Stopped)
         {
             _transitions.Enqueue(next != PlayState.Stopped);
         }
-        _options.Changed();
+        Moved();
     }
 }

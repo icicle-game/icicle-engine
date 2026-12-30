@@ -103,8 +103,10 @@ public static class StateTreePlugin
         JsonSchemaValidator.OpenObjectSchema(),
         static (p, ctx) =>
         {
+            ctx.App.History?.RequirePresent();
             var world = ctx.App.World;
             world.Messages.Write(Event, new Dictionary<string, object?> { ["entity"] = p.Entity(world, "entity"), ["name"] = p.String("event") });
+            ctx.App.History?.Missed("call", "ai.send_event");
             return new JsonObject();
         });
 

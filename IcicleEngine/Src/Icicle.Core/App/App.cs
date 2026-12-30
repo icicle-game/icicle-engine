@@ -249,6 +249,24 @@ public sealed class App : IAsyncDisposable
         _stepListeners.Add(listener);
     }
 
+    /// <summary>The Steps kept to look at again, null for an App that keeps none.</summary>
+    public StepHistory? History { get; private set; }
+
+    /// <summary>Keeps the World after every Step from now on, as many Steps as go into <paramref name="limit"/> bytes. Only the Editor asks for it.</summary>
+    public StepHistory KeepHistory(long limit = StepHistory.DefaultLimit)
+    {
+        if (Mode != AppMode.Play) throw new InvalidOperationException("Only an App in Play Mode has Steps to keep.");
+        if (History is null)
+        {
+            History = new StepHistory(this, limit);
+            if (World.FindObjectResource<DevConsole>(DevConsole.Resource) is { } console) console.Ran = line => History.Missed("console", line);
+        }
+        return History;
+    }
+
+    /// <summary>What draws sees all of the World as changed: other content took its place.</summary>
+    internal void DrawAnew() => _runs.StartOver(CoreSchedules.Extract, CoreSchedules.Render);
+
     /// <summary>Resolves Plugins, executes two-phase Build and Finish, and freezes Registry and Schedules.</summary>
     public static AssembledApp Assemble(
         IReadOnlyList<PluginRef> plugins,
@@ -496,7 +514,10 @@ public sealed class App : IAsyncDisposable
         foreach (var (resource, words) in _startedWith) World.InsertResource(resource, resource.Schema.ReadRecord(words, 0));
     }
 
-    public void Step(double dt)
+    public void Step(double dt) => Step(dt, draw: true);
+
+    /// <summary>A Step that leaves out the <c>Render</c> Schedule unless it is to <paramref name="draw"/>: the World comes out the same.</summary>
+    internal void Step(double dt, bool draw)
     {
         if (Stepping)
             throw new InvalidOperationException("A Step is already running; Systems cannot step their own App.");
@@ -507,6 +528,7 @@ public sealed class App : IAsyncDisposable
         using var turn = _turns.Begin();
         if (_state != LifecycleState.Started)
             throw new InvalidOperationException($"The App cannot step: it is {_state}, not Started.");
+        if (World.Shown is not null) History!.Show(null);
         _turns.SystemsRun = true;
         var isEdit = Mode == AppMode.Edit;
         var step = ++_stepNumber.Value;
@@ -538,6 +560,7 @@ public sealed class App : IAsyncDisposable
 
             foreach (var sched in _schedules)
             {
+                if (!draw && sched.Id == CoreSchedules.Render) continue;
                 var startMs = Host.Now();
                 var recording = spans is not null ? new ScheduleRecording(spans, 0) : null;
 
@@ -631,6 +654,7 @@ public sealed class App : IAsyncDisposable
             _turns.SystemsRun = false;
         }
 
+        History?.Record();
         for (var i = 0; i < _stepListeners.Count; i++) _stepListeners[i]();
     }
 
@@ -646,10 +670,13 @@ public sealed class App : IAsyncDisposable
         _systemMs.Clear();
         try
         {
+            // A past Step is as its own Systems left it: loads, streaming and previews wait for the present.
+            var past = World.Shown is not null;
             foreach (var sched in _schedules)
             {
-                if (!string.Equals(sched.Id, CoreSchedules.Startup, StringComparison.Ordinal) &&
-                    !string.Equals(sched.Id, CoreSchedules.FixedUpdate, StringComparison.Ordinal))
+                if (past
+                    ? sched.Id is CoreSchedules.Extract or CoreSchedules.Render
+                    : sched.Id is not (CoreSchedules.Startup or CoreSchedules.FixedUpdate))
                 {
                     _runs.Run(_executor, sched.Id, recording: null, editOnly: true);
                 }
@@ -674,6 +701,7 @@ public sealed class App : IAsyncDisposable
         {
             if (_disposingTask is not null) return new ValueTask(_disposingTask);
             _state = LifecycleState.Disposed;
+            History?.StopContinuing();
             turnOver = _turns.Close();
             disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _disposingTask = disposed.Task;

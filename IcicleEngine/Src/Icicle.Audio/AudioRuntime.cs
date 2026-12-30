@@ -135,6 +135,7 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
 
     private void UploadClip(uint handle, AudioClip clip, int generation)
     {
+        if (!_backend.Heard) return;
         var reupload = _uploadedClips.TryGetValue(handle, out var existing);
         if (reupload && existing == generation)
             return;
@@ -453,7 +454,7 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
                     }
                     sCol.Set(SrcTime, row, (float)time);
 
-                    if (clip is null) continue;
+                    if (clip is null || !_backend.Heard) continue;
                     UploadClip(clipHandle, clip, GenerationOf(store, clipHandle));
                     var bus = (AudioBus)sCol.Get(SrcBus, row);
                     var voiceGain = muted ? 0f : gain * ComputeEffectiveBusGain(in mixerCopy, in busMult, bus);
@@ -537,6 +538,7 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
                 throw new IcicleError(IcicleErrorCodes.BadState, $"Transient audio voice {id} was removed: {reason}.");
             }
 
+            if (!_backend.Heard) continue;
             UploadClip(v.ClipHandle, clip, GenerationOf(store, v.ClipHandle));
             var voiceGain = v.Gain * ComputeEffectiveBusGain(in mixer, in busMult, v.Bus);
             if (!v.StartedOnBackend)
@@ -590,7 +592,7 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
         var clipData = store.GetData<AudioClip>(options.ClipHandle);
 
         bool startNow = false;
-        if (!_paused && clipData is not null)
+        if (!_paused && _backend.Heard && clipData is not null)
         {
             startNow = true;
             // The next Step reports a bus whose gain is not finite.

@@ -11,6 +11,8 @@ public enum StructuralChangeKind
     Insert,
     Remove,
     Reorder,
+    /// <summary>Other content took the place of all there was, so no single change can be told.</summary>
+    Replace,
 }
 
 public sealed record WorldOptions(int ChunkRows = 256)
@@ -381,6 +383,7 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
     private readonly Dictionary<ResourceDefinition, int> _resourceDense = new(ReferenceEqualityComparer.Instance);
     private readonly int[] _resourceByteOffsets;
     private readonly int[] _resourceStrides;
+    private readonly int _resourceBytes;
     private byte* _resourceBuffer;
     private readonly object?[] _objectResources;
 
@@ -494,9 +497,9 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
         }
         if (resBytes > 0)
         {
-            var aligned = (nuint)FieldSchema.RoundUp(16, resBytes);
-            _resourceBuffer = (byte*)NativeMemory.AlignedAlloc(aligned, 16);
-            NativeMemory.Clear(_resourceBuffer, aligned);
+            _resourceBytes = FieldSchema.RoundUp(16, resBytes);
+            _resourceBuffer = (byte*)NativeMemory.AlignedAlloc((nuint)_resourceBytes, 16);
+            NativeMemory.Clear(_resourceBuffer, (nuint)_resourceBytes);
         }
 
         // Register declared Messages and Lifecycle Messages for tracked Components.
@@ -901,6 +904,7 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
     private void UpdateSceneId(Entity entity, string? oldId, string? newId)
     {
         if (string.Equals(oldId, newId, StringComparison.Ordinal)) return;
+        _sceneIds = null;
         if (oldId is not null && _sceneIdIndex.TryGetValue(oldId, out var oldList))
         {
             oldList.Remove(entity);

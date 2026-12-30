@@ -242,7 +242,8 @@ public static class ParticlePlugin
         {
             var world = ctx.World;
             var runtime = world.GetObjectResource<ParticleRuntime>(RuntimeResource);
-            if (runtime is null) return;
+            // Particles live on the GPU alone, so those of the present stay while a past Step is shown.
+            if (runtime is null || world.Shown is not null) return;
             var sim = runtime.Simulator;
             var renderer = runtime.Renderer;
             var tracked = runtime.Tracked;

@@ -1664,7 +1664,9 @@ public sealed class ViewportAndGamePanelTests
         var game = new AppSession(new AppSessionOptions("play", rpc.Connect, sel, () => 0.0));
         var tokens = CorePanelTestHarness.DefaultTokens();
         var boxW = 800.0;
-        var boxH = 600.0;
+        // The row of past Steps under the picture is 40 high.
+        const double Row = 40.0;
+        var boxH = 600.0 + Row;
 
         var play = new CorePanelTestHarness.PlayDriver(main, game);
         await play.ToggleAsync();
@@ -1734,7 +1736,7 @@ public sealed class ViewportAndGamePanelTests
         // 3. Resizing the panel box to 600x400 resends render.set_screen_layout (cropX = 660, cropY = 340).
         var countBeforeResize = LayoutCalls().Count;
         boxW = 600.0;
-        boxH = 400.0;
+        boxH = 400.0 + Row;
         tree.SetViewport(boxW, boxH);
         StepFrames();
         Assert.True(LayoutCalls().Count > countBeforeResize, "Resizing the Game panel box should resend render.set_screen_layout.");
@@ -1749,14 +1751,14 @@ public sealed class ViewportAndGamePanelTests
         Assert.True((await registry.RunAsync("game.scale", new JsonObject { ["scale"] = 1.0 }, CommandSource.Protocol)).Ok);
         Assert.True((await registry.RunAsync("game.size", new JsonObject { ["size"] = "16:9" }, CommandSource.Protocol)).Ok);
         boxW = 800.0;
-        boxH = 800.0;
+        boxH = 800.0 + Row;
         tree.SetViewport(boxW, boxH);
         StepFrames();
         AssertLayout(LayoutCalls()[^1], scale: 1.0, top: 8.0, right: 8.0, bottom: 8.0, left: 8.0);
 
         // 6. Partially letterboxed 16:9 in 800x490 box (picture 800x450 starts at y = 20, so toolbar reaches 28px into picture).
         boxW = 800.0;
-        boxH = 490.0;
+        boxH = 490.0 + Row;
         tree.SetViewport(boxW, boxH);
         StepFrames();
         AssertLayout(LayoutCalls()[^1], scale: 1.0, top: 28.0, right: 8.0, bottom: 8.0, left: 8.0);

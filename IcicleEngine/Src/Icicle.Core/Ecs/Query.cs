@@ -259,6 +259,9 @@ public sealed class Query
         if (!_hasRun) _tick = _world.Tick;
     }
 
+    /// <summary>Forgets the last run, so everything there counts as changed in the next one.</summary>
+    internal void StartOver() => (_hasRun, _lastRun) = (false, null);
+
     public void Resume(uint? previousLastRun, uint? tickOverride = null)
     {
         _hasRun = true;

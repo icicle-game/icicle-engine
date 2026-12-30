@@ -667,7 +667,7 @@ public sealed class InspectionProtocolTests
     [Fact]
     public async Task HostMethodsProtocolClientAndEndpointFileWorkCorrectly()
     {
-        Assert.Equal(16, HostMethods.StandardNames.Count);
+        Assert.Equal(17, HostMethods.StandardNames.Count);
         Assert.Equal(".icicle/endpoint.json", ProtocolClient.EndpointFileName);
 
         var ep = new EndpointFile(EndpointFile.CurrentFormat, "http://127.0.0.1:4321", ["main", "editor"]);
@@ -740,6 +740,7 @@ public sealed class InspectionProtocolTests
     [InlineData("host.open_code", """{"path":"src/Game.cs"}""")]
     [InlineData("host.rebuild_app", """{"appId":"main"}""")]
     [InlineData("host.rebuild_app", """{"appId":"main","executor":"single"}""")]
+    [InlineData("host.continue_app", """{"appId":"play"}""")]
     public async Task AHostMethodHandsWhatTheEditorSendsToTheHost(string method, string parameters)
     {
         var seen = new List<string>();
@@ -794,6 +795,7 @@ public sealed class InspectionProtocolTests
             Project = Take,
             CreateApp = Take,
             RebuildApp = Take,
+            ContinueApp = Take,
             Window = Take,
             WindowControl = Take,
             SetInputFocus = Take,

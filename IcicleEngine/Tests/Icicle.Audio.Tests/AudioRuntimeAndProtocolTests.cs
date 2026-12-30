@@ -31,6 +31,7 @@ public sealed class AudioRuntimeAndProtocolTests
         public AudioBackendState State => _state;
         public int SampleRate { get; }
 
+        public bool Heard { get; set; } = true;
         public bool FailLoad { get; set; }
         public bool FailPlay { get; set; }
         public Queue<AudioClipFailure> LateFailures { get; } = [];
@@ -98,6 +99,32 @@ public sealed class AudioRuntimeAndProtocolTests
         Assert.All(fake.Played.Skip(2), voice => Assert.Equal(.25f, voice.Params.Offset, 4));
     }
 
+    [Fact]
+    public async Task WhatNobodyIsToHearGoesOnSilentlyAndStartsWhereItIsOnceSomebodyMay()
+    {
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 48_000) });
+        var fake = new FakeAudioBackend { Heard = false };
+        await using var app = App.Create(new AppOptions(
+            Plugins: [InspectionPlugin.Instance, new PluginDefinition("test.files", register: [mem]), AudioPlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+        var clip = app.Assets.Load("icicle.audio:a.wav");
+        await app.Assets.SettledAsync();
+        var source = app.World.Spawn(AudioComponents.AudioSource.Init(("clip", clip), ("state", "playing")));
+        await new ProtocolClient(app.Inspection.CreateHandler()).CallAsync("audio.play", new JsonObject { ["clip"] = "a.wav" });
+
+        app.Step(.25);
+        app.Step(.5);
+
+        Assert.Empty(fake.LoadClipCalls);
+        Assert.Empty(fake.Played);
+        Assert.Equal(.75f, app.World.Get<AudioSource>(source).Time, 4);
+
+        fake.Heard = true;
+        app.Step(.1);
+        Assert.Equal(2, fake.Played.Count);
+        Assert.All(fake.Played, voice => Assert.Equal(.75f, voice.Params.Offset, 4));
+    }
 
     [Fact]
     public async Task TheDevConsoleSetsAVolumeOverThatOfTheMixer()

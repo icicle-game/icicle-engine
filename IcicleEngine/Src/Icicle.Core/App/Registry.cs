@@ -227,6 +227,7 @@ public static partial class RegistryRules
     [
         "rpc",
         "app",
+        "play",
         "world",
         "registry",
         "schedule",

@@ -118,6 +118,11 @@ internal sealed class RealAppRig : IAsyncDisposable
         Files = MemoryAssetSource.FromText("test.files", files);
         _plugins = plugins;
         foreach (var id in new[] { "main", "play" }) _apps[id] = Create(id);
+        Faked["host.create_app"] = given =>
+        {
+            if (given["history"]?.GetValue<bool>() == true) _apps["play"].App.KeepHistory();
+            return new JsonObject();
+        };
         Main = Session("main");
         Assets = new AssetCatalogue(Main);
         Game = Session("play");
@@ -165,6 +170,7 @@ internal sealed class RealAppRig : IAsyncDisposable
         }));
     }
 
+    public StepHistory History => _apps["play"].App.History!;
     public World World(string id = "main") => _apps[id].App.World;
     public EngineLog Log => LogOf("main");
     public EngineLog LogOf(string id) => _apps[id].App.Log;
@@ -453,7 +459,11 @@ internal sealed class RealAppRig : IAsyncDisposable
     }
 
     /// <summary>Whether a command can run now.</summary>
-    public bool Offers(string command) => Registry.Get(command)!.Enabled?.Invoke(Registry.CreateContext(CommandSource.Protocol, false)) is null;
+    public bool Offers(string command) => Reason(command) is null;
+
+    /// <summary>Why a command cannot run now, null when it can.</summary>
+    public string? Reason(string command) =>
+        Registry.Get(command)!.Enabled?.Invoke(Registry.CreateContext(CommandSource.Protocol, false))?.Invoke(MessageCatalog.EnUs);
 
     public async Task PlayAsync()
     {

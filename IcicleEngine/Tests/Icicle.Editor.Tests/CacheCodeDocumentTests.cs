@@ -322,16 +322,18 @@ public sealed class CacheCodeDocumentTests
     }
 
     [Fact]
-    public async Task ARebuildOfAnAppMayTakeAnyTimeWhileOtherCallsKeepTheirDeadline()
+    public async Task ARebuildOfAnAppAndContinuingItMayTakeAnyTimeWhileOtherCallsKeepTheirDeadline()
     {
         var deadlines = new Dictionary<string, bool>(StringComparer.Ordinal);
         var transport = new DeadlineTransport(deadlines);
         var main = new AppSession(new AppSessionOptions("main", _ => transport.SendAsync, new SelectionModel(), () => 0.0));
 
         await main.CallAsync("host.rebuild_app", new JsonObject { ["appId"] = "main" });
+        await main.CallAsync("host.continue_app", new JsonObject { ["appId"] = "play" });
         await main.CallAsync("host.apps");
 
         Assert.False(deadlines["host.rebuild_app"]);
+        Assert.False(deadlines["host.continue_app"]);
         Assert.True(deadlines["host.apps"]);
     }
 

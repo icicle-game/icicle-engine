@@ -112,9 +112,9 @@ public sealed class CommandsWhenKeymapTests
     }
 
     [Fact]
-    public void DefaultKeymapHas97ValidCanonicalBindingsAndExpectedRepeats()
+    public void DefaultKeymapHas99ValidCanonicalBindingsAndExpectedRepeats()
     {
-        Assert.Equal(97, Keymap.DefaultBindings.Count);
+        Assert.Equal(99, Keymap.DefaultBindings.Count);
         foreach (var (id, binding) in Keymap.DefaultBindings)
         {
             Assert.True(EditorCommandRegistry.IsValidCommandId(id), $"Invalid command id {id}");
@@ -140,7 +140,7 @@ public sealed class CommandsWhenKeymapTests
             .ToArray();
         Assert.Equal<string>(
             [
-                "edit.redo", "edit.undo", "entity.move-down", "entity.move-up", "play.step",
+                "edit.redo", "edit.undo", "entity.move-down", "entity.move-up", "play.step", "play.step-back", "play.step-forward",
                 "timeline.back-ten-frames", "timeline.forward-ten-frames", "timeline.next-frame", "timeline.previous-frame",
             ],
             repeats);

@@ -113,6 +113,7 @@ public sealed class SpritePool : IDisposable, IResource<SpritePool>
     private IGpuBuffer? _segmentsBuffer;
     private GpuSession? _session;
     private SpriteExtractScratch? _extractScratch;
+    internal int Replacements;
 
     public ReadOnlySpan<uint> Records => _words.AsSpan(0, _entities.Count * RecordWords);
     public int SlotCount => _entities.Count;
@@ -592,6 +593,14 @@ public static class SpritePlugin
             foreach (var e in ctx.MessagesReader("removed").ReadEntities())
             {
                 if (!alive.Has(e)) pool.Free(e);
+            }
+            if (pool.Replacements != ctx.World.Replacements)
+            {
+                pool.Replacements = ctx.World.Replacements;
+                for (var s = 0; s < pool.SlotCount; s++)
+                {
+                    if (pool.EntityOf(s) is { } e && !alive.Has(e)) pool.Free(e);
+                }
             }
 
             var chunks = ctx.Query("sprites").Slices(1);

@@ -410,6 +410,13 @@ public sealed class WindowTextures
         }
     }
 
+    /// <summary>Lets <paramref name="targets"/> be the App's Window Textures, and releases those it had.</summary>
+    public void Replace(string appId, OnDemandTargets targets)
+    {
+        Release(appId);
+        lock (_gate) _apps[appId] = targets;
+    }
+
     public void Release(string appId)
     {
         OnDemandTargets? targets;

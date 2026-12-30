@@ -64,7 +64,7 @@ public static partial class Launch
         "animate", "anim-graph", "vfx", "vfx-graph", "menu", "menu-scroll", "palette-assets", "palette-help",
         "layout-pick", "drag", "drag-row", "start", "fields", "timeline", "material",
         "theme-editor", "play", "settings", "keymap", "settings-viewport", "project-settings", "field-menu",
-        "assets", "code", "prototype", "console-editor", "play-viewport", "stats",
+        "assets", "code", "prototype", "console-editor", "play-viewport", "play-past", "stats",
     ];
 
     /// <summary>The Project Templates <c>new</c> and the Start Screen offer, in display order, each with its icon.</summary>

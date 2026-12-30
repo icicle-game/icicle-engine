@@ -234,6 +234,15 @@ public sealed class ScheduleRuns
         if (recording is not null) state.RecordCriticalPath(recording);
     }
 
+    /// <summary>The Systems of <paramref name="schedules"/> run next as if for the first time: whatever is there counts as changed.</summary>
+    internal void StartOver(params ReadOnlySpan<string> schedules)
+    {
+        foreach (var id in schedules)
+        {
+            foreach (var run in _schedules[id].All) run.StartOver();
+        }
+    }
+
     internal sealed class SystemRunState : ISystemRun
     {
         internal enum RunPhase { Ready, Started, Finished }
@@ -426,6 +435,11 @@ public sealed class ScheduleRuns
         public int ActiveIndex => Owner.EditOnly ? IndexEdit : IndexAll;
         internal int[] After => Owner.EditOnly ? AfterEdit : AfterAll;
         IReadOnlyList<int> ISystemRun.After => After;
+
+        internal void StartOver()
+        {
+            foreach (var query in _queries.Values) query.StartOver();
+        }
 
         public int Start()
         {

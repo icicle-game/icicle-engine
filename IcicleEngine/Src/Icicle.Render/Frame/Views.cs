@@ -54,6 +54,7 @@ public sealed class RenderViews : IResource<RenderViews>
     private int _revisionAtStepStart;
     private uint _tickAfterFrame;
     private long _assetChangesSeen;
+    private int _replacements;
 
     public Func<IReadOnlyDictionary<string, WindowSummary>>? WindowSummariesProvider { get; set; }
     public INativeUpscaler? NativeUpscaler { get; set; }
@@ -117,6 +118,19 @@ public sealed class RenderViews : IResource<RenderViews>
         var hidden = world.FindObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
         _inspectingVisibility = hidden is { Only: true } or { Entities.Count: > 0 };
         _extracted = CameraComponents.ExtractViews(world, _targets, out _sceneSource);
+
+        if (_replacements != world.Replacements)
+        {
+            _replacements = world.Replacements;
+            _rendered.Clear();
+        }
+        if (world.Shown is not null)
+        {
+            // Only what draws runs in a past Step, and a Camera made after it is still there in the present.
+            StepStarted(world);
+            Resolve();
+            return;
+        }
 
         // What was set for a Camera goes with it, so an Entity given a Camera again starts fresh.
         foreach (var camera in _cameraModes.Keys)

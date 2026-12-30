@@ -29,6 +29,9 @@ public static class CoreInspectionMethods
         AppPause,
         AppResume,
         AppStep,
+        // play.*
+        PlayHistory,
+        PlayShowStep,
         // registry.* & schedule.*
         RegistrySchema,
         RegistryReportMethod,
@@ -194,6 +197,54 @@ public static class CoreInspectionMethods
             };
             if (p.Bool("hash")) obj["hash"] = WorldHasher.Compute(ctx.App.World).Hash;
             return obj;
+        });
+
+    // -------------------------------------------------------------------------
+    // play.*
+    // -------------------------------------------------------------------------
+
+    private static StepHistory HistoryOf(App app) => app.History
+        ?? throw new IcicleError(IcicleErrorCodes.BadState, "The App keeps no past Steps.", hint: "host.create_app with history true makes one that does, as the Editor does to play.");
+
+    private static InspectionMethodDefinition PlayHistory => InspectionMethodDefinition.DefineSync(
+        "play.history",
+        "Tells which past Steps the App still has to look at: the first and last one, the one shown (null in the present), and the bytes they take of the limit. host.continue_app can go on from the Steps up to continuesTo; missing is the change after it that no run from the start would do again, and continuing the Steps such a run has made so far.",
+        InspectionEffect.Read,
+        Empty,
+        Open,
+        static (_, ctx) =>
+        {
+            var history = HistoryOf(ctx.App);
+            return new JsonObject
+            {
+                ["first"] = history.First,
+                ["last"] = history.Last,
+                ["shown"] = history.Shown,
+                ["bytes"] = history.Bytes,
+                ["limit"] = history.Limit,
+                ["continuesTo"] = history.ContinuesTo,
+                ["missing"] = history.Missing is { } missing ? new JsonObject { ["step"] = missing.Step, ["kind"] = missing.Kind, ["what"] = missing.What, ["of"] = missing.Of } : null,
+                ["continuing"] = history.Continuing,
+            };
+        });
+
+    private static InspectionMethodDefinition PlayShowStep => InspectionMethodDefinition.DefineSync(
+        "play.show_step",
+        "Shows a past Step of the paused App as it was, or the present again with null. The World reads as it was then and refuses writes; particles, sound, global illumination and the interface of the game stay those of the present.",
+        InspectionEffect.Control,
+        JsonSchemaValidator.ObjectSchema(
+            new Dictionary<string, JsonObject> { ["step"] = new() { ["type"] = new JsonArray("integer", "null"), ["minimum"] = 1, ["maximum"] = uint.MaxValue } },
+            required: ["step"]),
+        Open,
+        static (p, ctx) =>
+        {
+            var history = HistoryOf(ctx.App);
+            var step = (uint?)p.LongOrNull("step");
+            if (step is not null && AppDriver.GetPaused(ctx.App) == false)
+                throw new IcicleError(IcicleErrorCodes.BadState, "The App is running; only a paused App shows a past Step.", hint: "Call app.pause first.");
+            history.Show(step);
+            var time = ctx.App.World.GetResource(CoreResources.Time);
+            return new JsonObject { ["frame"] = time.Frame, ["time"] = (double)time.Elapsed };
         });
 
     // -------------------------------------------------------------------------

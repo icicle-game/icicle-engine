@@ -115,6 +115,8 @@ public sealed record CreateAppRequest
     public JsonObject? SceneDocument { get; init; }
     public string? SceneFrom { get; init; }
     public bool? Paused { get; init; }
+    /// <summary>Whether the App keeps its last Steps: see <see cref="App.KeepHistory"/>.</summary>
+    public bool History { get; init; }
     public ExecutorMode? ExecutorMode { get; init; }
 }
 
@@ -152,7 +154,8 @@ public sealed class NativeAppHost : IAsyncDisposable
         IPlugin game,
         LoadedGameRevision? loadedRevision,
         AppDriver driver,
-        bool paused)
+        bool paused,
+        Beginning? beginning)
     {
         public string AppId { get; } = appId;
         public App App { get; } = app;
@@ -165,8 +168,29 @@ public sealed class NativeAppHost : IAsyncDisposable
         public IPlugin Game { get; } = game;
         public LoadedGameRevision? LoadedRevision { get; } = loadedRevision;
         public AppDriver Driver { get; } = driver;
+        public Beginning? Beginning { get; } = beginning;
         public bool Paused = paused;
         public string? LastError;
+    }
+
+    /// <summary>What an App had before its first Step, to give the same to another.</summary>
+    private sealed record Beginning(LaunchState Launch, string[] ExtraWindows, JsonObject? Scene = null, string? ScenePath = null)
+    {
+        public async Task LoadAsync(App app, CancellationToken ct)
+        {
+            if (ExtraWindows.Length > 0)
+            {
+                var client = new ProtocolClient(app.Inspection.CreateHandler());
+                foreach (var id in ExtraWindows)
+                    await client.CallAsync("render.add_window", new JsonObject { ["window"] = id }, ct).ConfigureAwait(false);
+            }
+            if (Scene is not null)
+            {
+                try { SceneCodec.LoadScene(app.World, Scene, SceneLoadMode.Replace); }
+                catch (SceneError ex) { throw ex.InScene(null); }
+            }
+            else if (ScenePath is not null) await Launch.Opened.LoadSceneAsync(app, ScenePath, ScenePath, ct).ConfigureAwait(false);
+        }
     }
 
     private readonly NativeAppHostOptions _options;
@@ -388,6 +412,13 @@ public sealed class NativeAppHost : IAsyncDisposable
             "The App was served from a Game, not a Project.",
             hint: $"Serve a Project directory, one with {ProjectManifestCodec.FileName}, to have a Project.");
     }
+
+    /// <summary>
+    /// Puts a new App, paused, in the place of <paramref name="appId"/> that has come to the past Step it shows by playing the game
+    /// again from its start. The old one stays when that fails or is cancelled: see <see cref="StepHistory.ContinueAsync"/>.
+    /// </summary>
+    public Task<HostAppInfo> ContinueAsync(string appId, CancellationToken cancellationToken = default) =>
+        TrackBuildAsync(ct => ContinueCoreAsync(appId, ct), cancellationToken);
 
     /// <summary>Disposes and removes <paramref name="appId"/> from the host table.</summary>
     public async Task DisposeAppAsync(string appId, CancellationToken cancellationToken = default)
@@ -675,21 +706,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 explicitPlugin: null,
                 generation: 1,
                 revision: revision,
-                adoptAsync: async app =>
-                {
-                    if (cloneSource is not null)
-                    {
-                        SceneCodec.LoadScene(app.World, SceneCodec.SaveScene(cloneSource).Scene, SceneLoadMode.Replace);
-                    }
-                    else if (request.SceneDocument is not null)
-                    {
-                        SceneCodec.LoadScene(app.World, request.SceneDocument, SceneLoadMode.Replace);
-                    }
-                    else if (request.ScenePath is not null)
-                    {
-                        await launch.Opened.LoadSceneAsync(app, request.ScenePath, request.ScenePath, ct).ConfigureAwait(false);
-                    }
-                },
+                begin: _ => new(launch, [], cloneSource is null ? request.SceneDocument : SceneCodec.SaveScene(cloneSource).Scene.ToJson(), request.ScenePath),
                 checkBeforeCommit: () =>
                 {
                     lock (_gate)
@@ -737,7 +754,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 explicitPlugin: editorPlugin,
                 generation: 1,
                 revision: 0,
-                adoptAsync: null,
+                begin: null,
                 checkBeforeCommit: () =>
                 {
                     lock (_gate)
@@ -762,34 +779,9 @@ public sealed class NativeAppHost : IAsyncDisposable
         ManifestChange? change,
         CancellationToken ct)
     {
-        ArgumentException.ThrowIfNullOrEmpty(appId);
-        LaunchState current;
-        Entry old;
-        lock (_gate)
-        {
-            if (!_table.TryGetValue(appId, out var found))
-                throw UnknownApp(appId);
-            old = found;
-            current = _current;
-        }
-
-        if (old.IsEditor)
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.BadState,
-                "The Editor App is not built from the Game.",
-                hint: "Rebuild a Game App, such as main.");
-        }
-
+        var (current, old) = GameApp(appId);
         var revision = _revisions.NextRevision();
-        void CheckSame()
-        {
-            lock (_gate)
-            {
-                if (!_table.TryGetValue(appId, out var now) || !ReferenceEquals(now, old))
-                    throw new IcicleError(IcicleErrorCodes.MethodFailed, $"The App \"{appId}\" changed during rebuild.");
-            }
-        }
+        void CheckSame() => CheckStill(old);
 
         IDisposable? held = null;
         var written = false;
@@ -816,29 +808,21 @@ public sealed class NativeAppHost : IAsyncDisposable
                 explicitPlugin: null,
                 generation: old.Generation + 1,
                 revision: revision,
-                adoptAsync: async newApp =>
+                begin: newApp =>
                 {
-                    if (extraWindows.Length > 0)
-                    {
-                        var client = new ProtocolClient(newApp.Inspection.CreateHandler());
-                        foreach (var id in extraWindows)
-                            await client.CallAsync("render.add_window", new JsonObject { ["window"] = id }, ct).ConfigureAwait(false);
-                    }
                     CheckSame();
-                    if (keepWorld)
-                    {
-                        // What the earlier build stepped after the snapshot would be lost.
-                        held = old.Driver.Hold();
-                        try { SceneCodec.LoadScene(newApp.World, SceneCodec.ForBuild(SceneCodec.SaveScene(old.App).Scene, newApp.Registry), SceneLoadMode.Replace); }
-                        catch (SceneError ex) { throw ex.InScene(null); }
-                    }
-                    if (change is null) return;
+                    // What the earlier build stepped after the snapshot would be lost.
+                    if (keepWorld) held = old.Driver.Hold();
+                    return new(launch, extraWindows, keepWorld ? SceneCodec.ForBuild(SceneCodec.SaveScene(old.App).Scene, newApp.Registry).ToJson() : null);
+                },
+                checkBeforeCommit: CheckSame,
+                ct,
+                begun: change is null ? null : async () =>
+                {
                     await change.WriteAsync(ct).ConfigureAwait(false);
                     written = true;
                     _revisions.Wrote(revision, change.Path);
-                },
-                checkBeforeCommit: CheckSame,
-                ct).ConfigureAwait(false);
+                }).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -861,6 +845,77 @@ public sealed class NativeAppHost : IAsyncDisposable
         {
             if (ReferenceEquals(_current, current)) _current = launch;
         }
+        await EndEarlierAsync(old, next).ConfigureAwait(false);
+        TableChanged();
+        return ToInfo(next);
+    }
+
+    private async Task<HostAppInfo> ContinueCoreAsync(string appId, CancellationToken ct)
+    {
+        var (_, old) = GameApp(appId);
+        if (old.App.History is not { } history)
+            throw new IcicleError(IcicleErrorCodes.BadState, $"The App \"{appId}\" keeps no Steps.", hint: "Create it with history.");
+        if (old.Code.Changes > 0)
+            throw new IcicleError(IcicleErrorCodes.BadState, "The code of the game has changed since it began, so it would not come to the same Step.");
+
+        // That of its start: the Project may have been opened anew for another App since.
+        var launch = old.Beginning!.Launch;
+        var player = new PlayerSide(open: false);
+        var windows = new OnDemandTargets();
+        var next = await history.ContinueAsync(
+            (playAgain, left) => BuildAndStartAppAsync(
+                launch,
+                old.Asked with { Paused = true },
+                explicitPlugin: null,
+                generation: old.Generation + 1,
+                revision: launch.CurrentRevision,
+                begin: _ => old.Beginning with { ExtraWindows = ExtraWindows(old.App) },
+                checkBeforeCommit: () =>
+                {
+                    left.ThrowIfCancellationRequested();
+                    CheckStill(old);
+                },
+                left,
+                new(player, windows, playAgain)),
+            ct).ConfigureAwait(false);
+
+        await EndEarlierAsync(old, next).ConfigureAwait(false);
+        lock (_tickGate) WindowTextures.Replace(appId, windows);
+        TableChanged();
+        // Those who route input have heard of the new App by now.
+        lock (_tickGate) player.Open();
+        return ToInfo(next);
+    }
+
+    private (LaunchState Launch, Entry Entry) GameApp(string appId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(appId);
+        lock (_gate)
+        {
+            if (!_table.TryGetValue(appId, out var entry)) throw UnknownApp(appId);
+            if (entry.IsEditor)
+            {
+                throw new IcicleError(
+                    IcicleErrorCodes.BadState,
+                    "The Editor App is not built from the Game.",
+                    hint: "Name a Game App, such as main.");
+            }
+            return (_current, entry);
+        }
+    }
+
+    private void CheckStill(Entry entry)
+    {
+        lock (_gate)
+        {
+            if (!_table.TryGetValue(entry.AppId, out var now) || !ReferenceEquals(now, entry))
+                throw new IcicleError(IcicleErrorCodes.MethodFailed, $"The App \"{entry.AppId}\" changed meanwhile.");
+        }
+    }
+
+    /// <summary>Disposes the App whose place <paramref name="next"/> has taken.</summary>
+    private async Task EndEarlierAsync(Entry old, Entry next)
+    {
         lock (_tickGate) old.Driver.Stop();
         try
         {
@@ -874,10 +929,10 @@ public sealed class NativeAppHost : IAsyncDisposable
         {
             UnloadIfUnused(old.LoadedRevision);
         }
-
-        TableChanged();
-        return ToInfo(next);
     }
+
+    /// <summary>An App that plays again out of sight before it takes its place, with the player's things and Window Textures it gets for later.</summary>
+    private sealed record OutOfSight(PlayerSide Player, OnDemandTargets Windows, Func<App, Task> PlayAgain);
 
     private async Task<Entry> BuildAndStartAppAsync(
         LaunchState launch,
@@ -885,9 +940,11 @@ public sealed class NativeAppHost : IAsyncDisposable
         IPlugin? explicitPlugin,
         int generation,
         int revision,
-        Func<App, Task>? adoptAsync,
+        Func<App, Beginning>? begin,
         Action checkBeforeCommit,
-        CancellationToken ct)
+        CancellationToken ct,
+        OutOfSight? hidden = null,
+        Func<Task>? begun = null)
     {
         var isEditor = explicitPlugin is not null;
         LoadedGameRevision? loadedRev = null;
@@ -898,6 +955,8 @@ public sealed class NativeAppHost : IAsyncDisposable
         try
         {
             var lent = _options.Lend?.Invoke(request.AppId) ?? new LentHostOptions();
+            var player = hidden?.Player ?? new PlayerSide(open: true);
+            Beginning? beginning = null;
             (app, game, loadedRev) = await launch.Opened.StartAppAsync(new AppStart
             {
                 GpuDevice = GetSharedGpuDeviceAsync,
@@ -908,11 +967,19 @@ public sealed class NativeAppHost : IAsyncDisposable
                 Revisions = _revisions,
                 AssignIds = !_options.ReadOnly,
                 WatchAssets = _options.WatchCode,
-                Lent = lent with { PresentationTargets = lent.PresentationTargets ?? WindowTextures.PresentationTargets(request.AppId) },
+                Lent = player.Of(lent) with { PresentationTargets = lent.PresentationTargets ?? hidden?.Windows ?? WindowTextures.PresentationTargets(request.AppId) },
                 Adopt = async started =>
                 {
                     if (_options.OnStarting is { } onStarting) await onStarting(request.AppId, started).ConfigureAwait(false);
-                    if (adoptAsync is not null) await adoptAsync(started).ConfigureAwait(false);
+                    beginning = begin?.Invoke(started);
+                    if (beginning is not null) await beginning.LoadAsync(started, ct).ConfigureAwait(false);
+                    if (begun is not null) await begun().ConfigureAwait(false);
+                    if (request.History)
+                    {
+                        var history = started.KeepHistory();
+                        player.Saved = key => history.Missed("save", key);
+                    }
+                    if (hidden is not null) await hidden.PlayAgain(started).ConfigureAwait(false);
                 },
             }, ct).ConfigureAwait(false);
 
@@ -964,7 +1031,8 @@ public sealed class NativeAppHost : IAsyncDisposable
                 game,
                 loadedRev,
                 driver,
-                startPaused);
+                startPaused,
+                request.History ? beginning : null);
 
             Action<double>? pendingToSchedule;
             lock (_gate)
@@ -1192,6 +1260,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                     ScenePath = scene,
                     SceneFrom = p.StringOrNull("sceneFrom"),
                     Paused = p.BoolOrNull("paused"),
+                    History = p.Bool("history"),
                     ExecutorMode = ExecutorOf(p),
                 }).ConfigureAwait(false);
                 return created.ToJson();
@@ -1201,6 +1270,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 await DisposeAppAsync(p.String("appId")).ConfigureAwait(false);
                 return null;
             },
+            ContinueApp = async p => (await ContinueAsync(p.String("appId")).ConfigureAwait(false)).ToJson(),
             RebuildApp = async p =>
             {
                 var rebuilt = await RebuildAsync(p.String("appId"), ExecutorOf(p), p.Bool("keepWorld")).ConfigureAwait(false);

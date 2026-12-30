@@ -658,6 +658,49 @@ public sealed class AdvancedRenderGpuTests
     }
 
     [Fact]
+    public async Task ParticlesOfThePresentStandStillWhileAPastStepIsShownAndGoOnAfterIt()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        await using var app = App.Create(new AppOptions(
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin],
+            Host: new TestGpuHost(gpu)));
+        await app.StartAsync();
+        await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 64, ["height"] = 64 });
+        app.World.Spawn(CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })), CameraComponents.Projection.Init(), CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId)));
+        var history = app.KeepHistory();
+        app.Step(1.0 / 60.0);
+
+        // 60 a second that live for longer than the test.
+        app.World.Spawn(CoreComponents.Transform.Init(), ParticlePlugin.ParticleSystem.Init(("effect", app.Assets.Create("icicle.vfx:steady", VfxAsset.ParseToml("""
+            format = "icicle.vfx@1"
+            boundsHalfExtent = [4.0, 4.0, 4.0]
+            [[emitters]]
+            name = "steady"
+            capacity = 128
+            duration = 100.0
+            looping = true
+            [emitters.spawn]
+            rate = 60.0
+            [emitters.init]
+            lifetime = [50.0, 50.0]
+            """)))));
+        await app.World.GetObjectResource<ParticleRuntime>(ParticleRuntime.Resource)!.ReadyAsync();
+        async Task<uint> AliveAsync() =>
+            (await CallRpcAsync(app, "particles.stats", new JsonObject { ["readback"] = true }))!["details"]![0]!["emitters"]![0]!["alive"]!.GetValue<uint>();
+        for (var i = 0; i < 30; i++) app.Step(1.0 / 60.0);
+        var alive = await AliveAsync();
+        Assert.InRange(alive, 28u, 31u);
+
+        history.Show(history.First);
+        for (var i = 0; i < 5; i++) app.Redraw();
+        history.Show(null);
+        app.Redraw();
+        Assert.Equal(alive, await AliveAsync());
+        for (var i = 0; i < 10; i++) app.Step(1.0 / 60.0);
+        Assert.Equal(alive + 10u, await AliveAsync());
+    }
+
+    [Fact]
     public async Task ParticlePluginCompilesAllShadersSimulatesSortsRendersAndServesRpcs()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);

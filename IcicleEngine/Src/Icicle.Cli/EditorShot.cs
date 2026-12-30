@@ -248,7 +248,10 @@ public static class EditorShot
                         {
                             if (HasApp(PanelCatalog.EditedApp))
                                 await main.CallAsync("app.step", new JsonObject(), cancellationToken).ConfigureAwait(false);
-                            if (HasApp(PlaySession.PlayApp))
+                            // A step would leave the past Step that a state shows.
+                            if (appHost.TryGetApp(PlaySession.PlayApp) is { History.Shown: not null } past)
+                                past.Redraw();
+                            else if (HasApp(PlaySession.PlayApp))
                                 await play.CallAsync("app.step", new JsonObject { ["dt"] = 0.0 }, cancellationToken).ConfigureAwait(false);
                             await editor.CallAsync("app.step", new JsonObject(), cancellationToken).ConfigureAwait(false);
                         }
@@ -712,6 +715,15 @@ public static class EditorShot
                 }
                 await RunCommandAsync(editor, "panel.focus.console", null, ct).ConfigureAwait(false);
                 await RunCommandAsync(editor, "console.source", new JsonObject { ["source"] = "editor" }, ct).ConfigureAwait(false);
+            },
+            ["play-past"] = async (editor, main, play, ct) =>
+            {
+                await StateHandlers["play-viewport"](editor, main, play, ct).ConfigureAwait(false);
+                await RunCommandAsync(editor, "panel.focus.game", null, ct).ConfigureAwait(false);
+                await editor.CallAsync("app.step", new JsonObject(), ct).ConfigureAwait(false);
+                var kept = (await play.CallAsync("play.history", new JsonObject(), ct).ConfigureAwait(false))!.AsObject();
+                var (first, last) = (kept["first"]!.GetValue<uint>(), kept["last"]!.GetValue<uint>());
+                await play.CallAsync("play.show_step", new JsonObject { ["step"] = first + (last - first) / 3 }, ct).ConfigureAwait(false);
             },
             ["play-viewport"] = async (editor, main, play, ct) =>
             {

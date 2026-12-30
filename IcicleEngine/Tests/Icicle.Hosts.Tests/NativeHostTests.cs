@@ -76,7 +76,8 @@ public sealed class NativeHostTests : IDisposable
         string name = "test.game",
         float deltaPerStep = 1f,
         Action? onStep = null,
-        string versionTag = "v1")
+        string versionTag = "v1",
+        Func<float>? delta = null)
     {
         var counter = DefineCounterComponent();
         var stepSys = SystemDefinition.Define(
@@ -92,7 +93,7 @@ public sealed class NativeHostTests : IDisposable
                         foreach (var entity in chunk.Entities)
                         {
                             var cur = (float)ctx.World.Get(entity, counter)!["value"]!;
-                            ctx.World.Insert(entity, counter, new Dictionary<string, object?> { ["value"] = cur + deltaPerStep });
+                            ctx.World.Insert(entity, counter, new Dictionary<string, object?> { ["value"] = cur + (delta?.Invoke() ?? deltaPerStep) });
                         }
                     }
                 }
@@ -597,6 +598,221 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task NativeAppHost_OnlyAnAppAskedToKeepsItsStepsAndARebuildTakesThePresent()
+    {
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = MakeCounterPlugin() },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+        });
+        var main = new ProtocolClient(host.Connect("main"));
+        await main.CallAsync("world.spawn_entity", new JsonObject { ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = 10 } } });
+        await main.CallAsync("host.create_app", new JsonObject { ["appId"] = "play", ["mode"] = "play", ["sceneFrom"] = "main", ["paused"] = true, ["history"] = true });
+        Assert.Null(host.TryGetApp("main")!.History);
+
+        var play = new ProtocolClient(host.Connect("play"));
+        await play.CallAsync("app.step", new JsonObject { ["frames"] = 5 });
+        await play.CallAsync("play.show_step", new JsonObject { ["step"] = 2 });
+
+        async Task<double> ValueAsync()
+        {
+            var found = await play.CallAsync("world.query", new JsonObject { ["with"] = new JsonArray("test.Counter"), ["select"] = new JsonArray("test.Counter") });
+            return found!["entities"]![0]!["components"]!["test.Counter"]!["value"]!.GetValue<double>();
+        }
+        Assert.Equal(12, await ValueAsync());
+        await main.CallAsync("host.rebuild_app", new JsonObject { ["appId"] = "play" });
+        Assert.Equal(15, await ValueAsync());
+
+        // The new App has steps of its own to keep, and none of the old one's.
+        Assert.Equal(0u, host.TryGetApp("play")!.History!.Last);
+    }
+
+    /// <summary>A paused Play App "play" that keeps its Steps, with one Entity whose <c>test.Counter</c> starts at 10.</summary>
+    private static async Task<(NativeAppHost Host, ProtocolClient Play)> PlayWithHistoryAsync(PluginDefinition game, Func<string, LentHostOptions>? lend = null)
+    {
+        var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = game },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+            Lend = lend,
+        });
+        var main = new ProtocolClient(host.Connect("main"));
+        await main.CallAsync("world.spawn_entity", new JsonObject { ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = 10 } } });
+        await main.CallAsync("host.create_app", new JsonObject { ["appId"] = "play", ["mode"] = "play", ["sceneFrom"] = "main", ["paused"] = true, ["history"] = true });
+        // The Game goes on from the Scene as it was when Play began.
+        await main.CallAsync("world.spawn_entity", new JsonObject { ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = 1000 } } });
+        return (host, new ProtocolClient(host.Connect("play")));
+    }
+
+    private static async Task<double> CounterAsync(ProtocolClient app)
+    {
+        var found = await app.CallAsync("world.query", new JsonObject { ["with"] = new JsonArray("test.Counter"), ["select"] = new JsonArray("test.Counter") });
+        return Assert.Single(found!["entities"]!.AsArray())!["components"]!["test.Counter"]!["value"]!.GetValue<double>();
+    }
+
+    [Fact]
+    public async Task NativeAppHost_ContinuesFromThePastStepShownInANewApp()
+    {
+        var (host, play) = await PlayWithHistoryAsync(MakeCounterPlugin());
+        await using var closing = host;
+        await play.CallAsync("app.step", new JsonObject { ["frames"] = 5 });
+        await play.CallAsync("play.show_step", new JsonObject { ["step"] = 2 });
+        var before = host.TryGetApp("play")!;
+
+        var made = (await play.CallAsync("host.continue_app", new JsonObject { ["appId"] = "play" }))!;
+
+        Assert.Equal("paused", made["status"]!.GetValue<string>());
+        Assert.NotSame(before, host.TryGetApp("play"));
+        Assert.Equal(12, await CounterAsync(play));
+        var history = host.TryGetApp("play")!.History!;
+        Assert.Equal((1u, 2u, null, 2u), (history.First, history.Last, history.Shown, history.ContinuesTo));
+
+        await play.CallAsync("app.step", new JsonObject { ["frames"] = 3 });
+        Assert.Equal(15, await CounterAsync(play));
+
+        // And from there again.
+        await play.CallAsync("play.show_step", new JsonObject { ["step"] = 1 });
+        await play.CallAsync("host.continue_app", new JsonObject { ["appId"] = "play" });
+        Assert.Equal(11, await CounterAsync(play));
+    }
+
+    [Fact]
+    public async Task NativeAppHost_AGameThatComesOutDifferentDoesNotContinue()
+    {
+        var other = 0;
+        var (host, play) = await PlayWithHistoryAsync(MakeCounterPlugin(delta: () => ++other));
+        await using var closing = host;
+        await play.CallAsync("app.step", new JsonObject { ["frames"] = 5 });
+        await play.CallAsync("play.show_step", new JsonObject { ["step"] = 2 });
+        var before = host.TryGetApp("play")!;
+
+        var error = await Assert.ThrowsAsync<IcicleError>(() => play.CallAsync("host.continue_app", new JsonObject { ["appId"] = "play" }));
+
+        Assert.Contains("not the same at Step 2,", error.Message);
+        Assert.Same(before, host.TryGetApp("play"));
+        Assert.Equal(13, await CounterAsync(play));
+        Assert.Equal((2u, null), (before.History!.Shown, before.History.Continuing));
+        await play.CallAsync("play.show_step", new JsonObject { ["step"] = null });
+        Assert.Equal(25, await CounterAsync(play));
+    }
+
+    [Fact]
+    public async Task NativeAppHost_ShowingAnotherStepOrStoppingEndsTheRunThatWasToContinue()
+    {
+        Action? onStep = null;
+        var (host, play) = await PlayWithHistoryAsync(MakeCounterPlugin(onStep: () => onStep?.Invoke()));
+        await using var closing = host;
+        await play.CallAsync("app.step", new JsonObject { ["frames"] = 5 });
+        await play.CallAsync("play.show_step", new JsonObject { ["step"] = 4 });
+        var before = host.TryGetApp("play")!;
+        uint? seen = null;
+        var steps = 0;
+        onStep = () =>
+        {
+            if (++steps != 3) return;
+            seen = before.History!.Continuing;
+            before.History.Show(3);
+        };
+
+        var error = await Assert.ThrowsAsync<IcicleError>(() => play.CallAsync("host.continue_app", new JsonObject { ["appId"] = "play" }));
+
+        Assert.Equal(IcicleErrorCodes.Conflict, error.Code);
+        Assert.Contains("no longer shows Step 4", error.Message);
+        Assert.Equal((3, 2u), (steps, seen));
+        Assert.Same(before, host.TryGetApp("play"));
+        Assert.Equal(13, await CounterAsync(play));
+
+        steps = 0;
+        Task? stopped = null;
+        onStep = () =>
+        {
+            if (++steps == 2) stopped = host.DisposeAppAsync("play");
+        };
+        await Assert.ThrowsAnyAsync<IcicleError>(() => host.ContinueAsync("play"));
+        await stopped!;
+        Assert.Null(host.TryGetApp("play"));
+        Assert.Equal(2, steps);
+    }
+
+    [Fact]
+    public async Task NativeAppHost_AGameThatPlaysAgainGetsNoInputAndIsNotHeardAndSavesNothing()
+    {
+        var input = new QueuedInput();
+        var audio = new CountingAudio();
+        var saves = new MemoryStorage();
+        HostStorage? saveTo = null;
+        IHostInput? locks = null;
+        IHostAudio? heard = null;
+        var again = false;
+        var game = MakeCounterPlugin("test.counter", onStep: () =>
+        {
+            locks!.SetPointerLock("main", true);
+            if (!again) return;
+            Assert.False(heard!.Heard);
+            Assert.Throws<IcicleError>(() => { _ = saveTo!.SetAsync("slot", "again"); });
+        });
+        var capture = new PluginDefinition("test.game", requires: [HostInputPlugin.Instance, game], startSync: (ctx, _) =>
+            (saveTo, locks, heard) = (ctx.Host.Storage, ctx.Host.Input, ctx.Host.Audio));
+        var (host, play) = await PlayWithHistoryAsync(
+            capture,
+            _ => new LentHostOptions { Input = input, Audio = audio, Storage = saves });
+        await using var closing = host;
+        await play.CallAsync("app.step", new JsonObject { ["frames"] = 3 });
+        await play.CallAsync("play.show_step", new JsonObject { ["step"] = 2 });
+        input.Locks.Clear();
+        input.Waiting = [new KeyInputEvent("main", KeyPhase.Down, "KeyA", "a")];
+        again = true;
+
+        await play.CallAsync("host.continue_app", new JsonObject { ["appId"] = "play" });
+
+        again = false;
+        // The last word only, once the App is the one that the player has.
+        Assert.Equal([true], input.Locks);
+        Assert.Single(input.Waiting);
+        Assert.True(heard!.Heard);
+        Assert.False(audio.Disposed);
+        Assert.Null(await saves.GetAsync("slot"));
+
+        await saveTo!.SetAsync("slot", "first");
+        await play.CallAsync("app.step", new JsonObject { ["frames"] = 2 });
+        Assert.Empty(input.Waiting);
+        var history = host.TryGetApp("play")!.History!;
+        Assert.Equal((new MissedChange(1, "save", "slot"), 1u), (history.Missing, history.ContinuesTo));
+    }
+
+    private sealed class QueuedInput : IHostInput
+    {
+        public List<bool> Locks { get; } = [];
+        public IReadOnlyList<HostInputEvent> Waiting { get; set; } = [];
+        public IReadOnlyList<HostInputEvent> Drain()
+        {
+            var all = Waiting;
+            Waiting = [];
+            return all;
+        }
+        public void SetPointerLock(string window, bool locked) => Locks.Add(locked);
+    }
+
+    private sealed class CountingAudio : IHostAudio
+    {
+        public bool Disposed { get; private set; }
+        public string Backend => "counting";
+        public AudioBackendState State => AudioBackendState.Running;
+        public int SampleRate => 48000;
+        public void LoadClip(int clipId, ReadOnlySpan<byte> bytes, AudioFormat format) { }
+        public void UnloadClip(int clipId) { }
+        public void PlayVoice(int voiceId, in AudioVoiceParams parameters) { }
+        public void UpdateVoice(int voiceId, in AudioVoiceUpdate update) { }
+        public void StopVoice(int voiceId) { }
+        public void SetListener(in AudioListenerPose pose) { }
+        public void Dispose() => Disposed = true;
+    }
+
+    [Fact]
     public async Task NativeAppHost_AppsChangedListenerThatWaitsOnAnotherThreadReadingTheHostDoesNotDeadlock()
     {
         NativeAppHost? host = null;
@@ -614,7 +830,7 @@ public sealed class NativeHostTests : IDisposable
                     otherThreadReadApps.Add(Task.Run(() => host.Apps()).Wait(TimeSpan.FromSeconds(5)));
             },
         });
-        await using var _ = host;
+        await using var closing = host;
 
         await host.CreateAsync(new CreateAppRequest { AppId = "play", Paused = true });
 
@@ -632,7 +848,7 @@ public sealed class NativeHostTests : IDisposable
             RequestFrame = _ => { },
             WatchCode = false,
         });
-        await using var _ = host;
+        await using var closing = host;
 
         var notifications = new List<string>();
         var mainSend = host.Connect("main", new AppConnectOptions(Notify: notifications.Add));

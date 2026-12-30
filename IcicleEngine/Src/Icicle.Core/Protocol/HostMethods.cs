@@ -66,6 +66,7 @@ public sealed class HostHandlers
     public Func<JsonFields, ValueTask<JsonNode?>>? RebuildApp { get; init; }
     public Func<JsonFields, ValueTask<JsonNode?>>? Plugins { get; init; }
     public Func<JsonFields, ValueTask<JsonNode?>>? SetPlugins { get; init; }
+    public Func<JsonFields, ValueTask<JsonNode?>>? ContinueApp { get; init; }
     public Func<JsonFields, ValueTask<JsonNode?>>? Window { get; init; }
     public Func<JsonFields, ValueTask<JsonNode?>>? WindowControl { get; init; }
     public Func<JsonFields, ValueTask<JsonNode?>>? SetInputFocus { get; init; }
@@ -89,6 +90,7 @@ public static class HostMethods
         "host.rebuild_app",
         "host.plugins",
         "host.set_plugins",
+        "host.continue_app",
         "host.window",
         "host.window_control",
         "host.set_input_focus",
@@ -131,7 +133,7 @@ public static class HostMethods
         if (h.CreateApp is not null)
         {
             var createHandler = h.CreateApp;
-            list.Add(new("host.create_app", "Builds and starts an App, optionally loading scene or cloning sceneFrom (mutually exclusive).",
+            list.Add(new("host.create_app", "Builds and starts an App, optionally loading scene or cloning sceneFrom (mutually exclusive). With history, one in Play Mode keeps its last Steps for play.show_step.",
                 InspectionEffect.Control,
                 JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
                 {
@@ -140,6 +142,7 @@ public static class HostMethods
                     ["scene"] = str,
                     ["sceneFrom"] = str,
                     ["paused"] = JsonSchemaValidator.BoolSchema(),
+                    ["history"] = JsonSchemaValidator.BoolSchema().WithDefault(false),
                     ["executor"] = executor,
                 }, ["appId", "mode"]),
                 open,
@@ -180,6 +183,11 @@ public static class HostMethods
                     ["plugins"] = new JsonObject { ["type"] = "object", ["additionalProperties"] = new JsonObject { ["type"] = "object" } },
                 }, ["plugins"]),
                 open, h.SetPlugins));
+        }
+        if (h.ContinueApp is not null)
+        {
+            list.Add(new("host.continue_app", "Continues the game of an App that keeps its Steps from the past one it shows: a new App plays it all again up to there, out of sight, and takes the place of the old one, paused. play.history tells how far it is. Showing another Step or letting the App go on cancels it, and the App stays as it is then, or when a Step comes out different.",
+                InspectionEffect.Control, appIdParams, open, h.ContinueApp));
         }
         if (h.Window is not null)
         {

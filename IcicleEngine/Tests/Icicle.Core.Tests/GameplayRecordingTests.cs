@@ -111,4 +111,40 @@ public sealed class GameplayRecordingTests
         Assert.Equal(app.Clock.UnscaledElapsed, play.Clock.UnscaledElapsed);
         Assert.Equal(restored.Recording.Hashes[^1], WorldHasher.Compute(play.World).Hash);
     }
+
+    [Fact]
+    public async Task AWholeRecordingKeepsWhatWasTypedAndRunsUpToAnyOfItsStepsWithoutDrawingThemAll()
+    {
+        var drawn = new List<string>();
+        App Create(string name) => App.Create(new AppOptions([
+            InputPlugin.Instance, InspectionPlugin.Instance,
+            new PluginDefinition("game.draw", register: [SystemDefinition.Define("game.draw", on: CoreSchedules.Render, run: _ => drawn.Add(name))]),
+        ]));
+        await using var app = Create("first");
+        await app.StartAsync();
+        var input = app.World.GetObjectResource<InputFrameStore>(HostInputPlugin.InputFrame)!;
+        var recorder = new GameplayRecorder(app, seed: 0, whole: true, hashEvery: 60);
+        for (var step = 1; step <= 130; step++)
+        {
+            if (step == 65) input.Queue([new TextInputEvent("main", "typed"), new KeyInputEvent("main", KeyPhase.Down, "KeyE", "e")]);
+            app.Step(.01);
+        }
+        var whole = recorder.Snapshot();
+        Assert.Equal([60, 120], whole.Recording!.Hashes.Index().Where(static h => h.Item.Length > 0).Select(static h => h.Index + 1));
+        Assert.Equal(0, whole.Recording.Omitted);
+
+        await using var copy = Create("copy");
+        await copy.StartAsync();
+        var part = recorder.Snapshot(70);
+        Assert.Equal(70, part.Recording!.Deltas.Count);
+        drawn.Clear();
+        var runner = new ScriptRunner(copy, part, new RunScriptOptions(DrawEvery: 30));
+        var frames = copy.World.GetObjectResource<InputFrameStore>(HostInputPlugin.InputFrame)!;
+        while (runner.Frame < 65) await runner.StepFrameAsync();
+        Assert.Equal(["typed"], frames.Events.OfType<TextInputEvent>().Select(static text => text.Text));
+        while (runner.Frame < 70) await runner.StepFrameAsync();
+        // The 30th and the 60th, the one before what was typed, and the last.
+        Assert.Equal(4, drawn.Count);
+        Assert.Equal(70u, copy.World.GetResource(CoreResources.Time).Frame);
+    }
 }

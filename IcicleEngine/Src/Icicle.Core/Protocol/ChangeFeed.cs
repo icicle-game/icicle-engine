@@ -74,6 +74,8 @@ public sealed partial class ChangeFeed
 
     private readonly World _world;
     private readonly RingFeed<StoredEntry> _feed = new(Capacity);
+    // No cursor before this one can be followed: other content took the place of what it was read from.
+    private long _replacedAt;
 
     private ChangeFeed(World world)
     {
@@ -82,6 +84,12 @@ public sealed partial class ChangeFeed
         world.Observe = (kind, entity, components) =>
         {
             previous?.Invoke(kind, entity, components);
+            if (kind == StructuralChangeKind.Replace)
+            {
+                _feed.PushGap();
+                _replacedAt = _feed.End;
+                return;
+            }
             string? sceneId = null;
             if (kind is StructuralChangeKind.Spawn or StructuralChangeKind.Despawn)
             {
@@ -122,7 +130,7 @@ public sealed partial class ChangeFeed
                 "is not a cursor of this App's Change Feed",
                 hint: "Call world.changes without since to get a cursor.");
         }
-        if (fromSeq < _feed.Start)
+        if (fromSeq < Math.Max(_feed.Start, _replacedAt))
         {
             throw IcicleError.InvalidParams(
                 path,

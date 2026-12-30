@@ -51,6 +51,9 @@ public sealed class DevConsole : IResource<DevConsole>
     private bool _keyTypes;
     private Task<string>? _pasting;
 
+    /// <summary>Told every line before it runs, wherever it was typed.</summary>
+    internal Action<string>? Ran { get; set; }
+
     public DevConsole(World world, IRegistry registry, IHostInput? host = null)
     {
         _world = world;
@@ -86,6 +89,7 @@ public sealed class DevConsole : IResource<DevConsole>
     /// </summary>
     public IReadOnlyList<ConsoleLine> Run(string line)
     {
+        Ran?.Invoke(line);
         Revision++;
         var said = new List<ConsoleLine>();
         var clear = false;
@@ -516,10 +520,14 @@ public static class DevConsolePlugin
         InspectionEffect.Control,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["line"] = JsonSchemaValidator.StringSchema() }, ["line"]),
         JsonSchemaValidator.OpenObjectSchema(),
-        static (p, ctx) => new JsonObject
+        static (p, ctx) =>
         {
-            ["lines"] = new JsonArray([.. ctx.App.World.GetObjectResource(DevConsole.Resource)!.Run(p.String("line"))
-                .Select(static line => (JsonNode)new JsonObject { ["text"] = line.Text, ["error"] = line.IsError })]),
+            ctx.App.History?.RequirePresent();
+            return new JsonObject
+            {
+                ["lines"] = new JsonArray([.. ctx.App.World.GetObjectResource(DevConsole.Resource)!.Run(p.String("line"))
+                    .Select(static line => (JsonNode)new JsonObject { ["text"] = line.Text, ["error"] = line.IsError })]),
+            };
         });
 
     private static readonly InspectionMethodDefinition OpenMethod = InspectionMethodDefinition.DefineSync(

@@ -119,6 +119,7 @@ public sealed class AppDriver : IRedrawRequest
     {
         if (!_paused) return;
         FailureCode = null;
+        _app.TryBetweenSteps(() => _app.History?.Show(null));
         SetPaused(false);
         _lastTimestampMs = null;
         ScheduleLoop();
@@ -145,7 +146,11 @@ public sealed class AppDriver : IRedrawRequest
     /// </summary>
     public IDisposable Hold()
     {
-        _app.BetweenSteps(() => _holds++);
+        _app.BetweenSteps(() =>
+        {
+            _app.History?.Show(null);
+            _holds++;
+        });
         return new Holding(this);
     }
 

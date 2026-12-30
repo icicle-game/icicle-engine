@@ -65,13 +65,13 @@ public sealed class EnginePluginsTests : IDisposable
         Func<JsonFields, ValueTask<JsonNode?>> unused = static _ => default;
         var host = HostMethods.Create(new HostHandlers
         {
-            Apps = unused, Project = unused, OpenProject = unused, CloseProject = unused, CreateApp = unused, DisposeApp = unused, RebuildApp = unused,
+            Apps = unused, Project = unused, OpenProject = unused, CloseProject = unused, CreateApp = unused, DisposeApp = unused, RebuildApp = unused, ContinueApp = unused,
             Window = unused, WindowControl = unused, SetInputFocus = unused, ImportFiles = unused, Reveal = unused, OpenCode = unused, PickFiles = unused,
         }).Select(static m => (m.Id, m.ParamsSchema));
         string[] tested =
         [
             "ai", "animation", "app", "asset", "audio", "editor", "host", "lightmap", "log", "nav", "particles",
-            "perf", "physics", "render", "scene", "screen", "ui", "volume", "vrm", "world",
+            "perf", "physics", "play", "render", "scene", "screen", "ui", "volume", "vrm", "world",
         ];
         var taken = methods.Concat(host).Where(static m => ParamForms.TakesNumber(m.ParamsSchema)).Select(static m => m.Id.Split('.')[0]).ToHashSet();
         Assert.Equal((string.Empty, string.Empty), (string.Join(' ', taken.Except(tested)), string.Join(' ', tested.Except(taken))));

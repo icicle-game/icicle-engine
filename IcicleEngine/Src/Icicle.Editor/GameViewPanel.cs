@@ -48,6 +48,7 @@ public sealed class GameViewPanel : IEditorPanel
     private readonly GameViewOptions _options;
     private readonly StatGroups _statGroups;
     private readonly FrameStatsOverlay _stats;
+    private readonly PlayTimeline _timeline;
 
     private string _size = "free";
     private double _scale = 1.0;
@@ -70,6 +71,7 @@ public sealed class GameViewPanel : IEditorPanel
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _statGroups = options.Stats ?? new StatGroups();
         _stats = new FrameStatsOverlay(options.Play.Game, "game.stats", _statGroups, Bump);
+        _timeline = new PlayTimeline(options.Play, options.Surface, RunCommand, Bump);
         _focusPoll = options.Play.Main.Poll("game_view.poll_focus", FocusPollMs, ReadInputFocusAsync, ApplyInputFocus);
         options.Play.OnEntered(Bump);
         options.Play.OnLeft(() =>
@@ -120,7 +122,7 @@ public sealed class GameViewPanel : IEditorPanel
         _built = ctx;
         var fitted = CurrentFit();
 
-        return new UiNode
+        var game = new UiNode
         {
             Key = "game",
             Style = new UiStyle
@@ -223,6 +225,12 @@ public sealed class GameViewPanel : IEditorPanel
                     Math.Min(fitted.PictureHeight, _boxHeight)),
             ],
         };
+        return new UiNode
+        {
+            Key = "game-and-timeline",
+            Style = new UiStyle { FlexDirection = FlexDirection.Column, FlexGrow = 1.0, FlexBasis = 0.0, MinWidth = 0.0, MinHeight = 0.0 },
+            Children = [game, _timeline.Build(ctx)],
+        };
     }
 
     /// <summary>Displays the <c>Shift+F1 to release</c> hint in the tab strip while the game holds input.</summary>
@@ -269,6 +277,8 @@ public sealed class GameViewPanel : IEditorPanel
     public void Frame(PanelFrame frame)
     {
         var now = frame.Now;
+        _options.Play.GameViewSeen = frame.Visible;
+        _timeline.Frame();
         if (!_options.Play.Playing)
         {
             _stats.Hide();
